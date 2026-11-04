@@ -10,6 +10,7 @@ import { TeamHat } from '~/components/HatTurf/TeamHat';
 import { useTurfFeed, useTurfSummary } from '~/components/HatTurf/TurfSummaryProvider';
 import { useHatTurfStore } from '~/components/HatTurf/hat-turf.store';
 import { useChosenHat } from '~/components/HatTurf/useHatTurf';
+import { useHatTurfAction } from '~/components/HatTurf/useHatTurfAction';
 import {
   HAT_DEFAULT_SCALE,
   badgeLeader,
@@ -84,6 +85,7 @@ function HatTurfLayerContent({
   const teamColor = useTeamColor();
   const utils = trpc.useUtils();
   const place = trpc.hatTurf.place.useMutation();
+  const track = useHatTurfAction('feed-card');
   const ref = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<Box | null>(null);
   const stickers = stickersProp ?? feed?.stickers[imageId];
@@ -206,6 +208,7 @@ function HatTurfLayerContent({
         onSuccess: () => {
           setDraft(null);
           setPlaced(spot);
+          if (source === 'feed') track('feed_place_save', feed.event);
           void utils.hatTurf.getStock.invalidate();
           void utils.hatTurf.getSummaries.invalidate();
           void utils.hatTurf.getStickersForImages.invalidate();
@@ -229,7 +232,8 @@ function HatTurfLayerContent({
           {drawn.map((sticker) => {
             const pose = readHatPose(sticker.data);
             if (!pose) return null;
-            const tone = hatTone(sticker.team, leader);
+            const own = sticker.userId === user?.id;
+            const tone = hatTone(sticker.team, leader, own);
             return (
               <div
                 key={String(sticker.id)}
@@ -251,7 +255,7 @@ function HatTurfLayerContent({
                 }}
               >
                 <TeamHat color={colorOf(sticker.team)} size={hatSize(pose.scale)} />
-                {sticker.userId === user?.id && <i className={classes.own} />}
+                {own && <i className={classes.own} />}
               </div>
             );
           })}

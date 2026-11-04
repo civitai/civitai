@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as Trpc from '~/utils/trpc';
 
 const h = vi.hoisted(() => ({
-  gate: { event: 'birthday2026' } as { event: string } | null,
+  gate: { event: 'birthday2026', arm: 'control' } as {
+    event: string;
+    arm: 'control' | 'badge-popover';
+  } | null,
   asked: [] as { proc: string; input: any }[],
   mark: vi.fn(),
   fetch: vi.fn(async () => ({} as Record<number, unknown[]>)),
@@ -64,6 +67,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
                         .map((id: number) => [id, summary('blue', id === 1)])
                     ),
                     open: Object.fromEntries(input.imageIds.map((id: number) => [id, id !== 4])),
+                    hidden: input.imageIds.includes(6) ? { 6: true } : {},
                   }
                 : Object.fromEntries(
                     input.imageIds.map((id: number) => [
@@ -112,7 +116,7 @@ const mount = (imageIds: number[]) =>
   );
 
 beforeEach(() => {
-  h.gate = { event: 'birthday2026' };
+  h.gate = { event: 'birthday2026', arm: 'control' };
   h.asked = [];
   h.mark.mockClear();
   h.fetch.mockClear();
@@ -138,6 +142,12 @@ describe('TurfSummaryProvider', () => {
     expect(latest!.open[4]).toBe(false);
     expect(latest!.open[5]).toBe(true);
     expect(latest!.stickers[120]).toHaveLength(1);
+  });
+
+  test('hands the viewer’s arm to the cards', async () => {
+    h.gate = { event: 'birthday2026', arm: 'badge-popover' };
+    await mount(ids(3));
+    await vi.waitFor(() => expect(latest?.arm).toBe('badge-popover'));
   });
 
   test('asks nothing, and offers no context, with Hat Turf off', async () => {
@@ -166,6 +176,23 @@ describe('TurfSummaryProvider', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(h.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('a contest entry (hidden) keeps no hats and no counts, even from a push', async () => {
+    await mount([5, 6]);
+    await vi.waitFor(() => expect(latest!.stickers[5]).toBeDefined());
+    expect(latest!.hidden).toEqual({ 6: true });
+    expect(latest!.stickers[6]).toBeUndefined();
+    const counts = {
+      shown: { pink: 5 },
+      counted: { pink: 5 },
+      leader: 'pink',
+      leaderCosmeticId: 12,
+    };
+    act(() => h.push!({ event: 'birthday2026', imageId: 6, counts }));
+    act(() => h.push!({ event: 'birthday2026', imageId: 5, counts }));
+    await vi.waitFor(() => expect(latest!.images[5].leader).toBe('pink'));
+    expect(latest!.images[6]).toBeUndefined();
   });
 
   test('loading another page does not wipe the pushes already applied to the first', async () => {
@@ -205,6 +232,24 @@ describe('TurfSummaryProvider', () => {
     const last = h.mark.mock.calls.slice(-3).map(([arg]) => arg.imageIds.length);
     expect(last).toEqual([50, 50, 20]);
     stops.forEach((stop) => stop());
+  });
+
+  test('cards mounting over a scroll burst are marked in one request', async () => {
+    vi.useFakeTimers();
+    try {
+      await mount([1]);
+      const stops: (() => void)[] = [];
+      for (const id of [11, 12, 13, 14, 15]) {
+        stops.push(latest!.watch(id));
+        await vi.advanceTimersByTimeAsync(20);
+      }
+      expect(h.mark).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.mark.mock.calls.map(([arg]) => arg.imageIds)).toEqual([[11, 12, 13, 14, 15]]);
+      stops.forEach((stop) => stop());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
