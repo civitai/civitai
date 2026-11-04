@@ -1,5 +1,6 @@
 import type { CsamReport } from '~/shared/utils/prisma/models';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { kyselyV3Read } from '~/server/db/kyselyDb';
 import type {
   CreateCsamReportSchema,
   CreateExternalCsamReportSchema,
@@ -476,15 +477,17 @@ const SEND_SCRATCH_NAME = /^(\d+)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 /**
  * Removes the send scratch directories no live claim owns: a run that died never reached its own
- * cleanup. Run at the start of the send job, before any claim is taken. Archive directories in the
- * same roots, named by report id alone, are not send directories and are left.
+ * cleanup. Archive directories in the same roots, named by report id alone, are left.
  */
 export async function sweepStaleSendDirs(root = baseDir) {
   const found: { path: string; reportId: number; claimId: string }[] = [];
   for (const scratch of SEND_SCRATCH_ROOTS) {
     const rootDir = `${root}/${scratch}`;
-    if (!fs.existsSync(rootDir)) continue;
-    for (const name of fs.readdirSync(rootDir)) {
+    const names = await fsAsync.readdir(rootDir).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT') return [];
+      throw e;
+    });
+    for (const name of names) {
       const match = SEND_SCRATCH_NAME.exec(name);
       if (match)
         found.push({ path: `${rootDir}/${name}`, reportId: Number(match[1]), claimId: match[2] });
@@ -502,7 +505,7 @@ export async function sweepStaleSendDirs(root = baseDir) {
   });
   const liveDirs = new Set(live.map(({ id, sendClaimId }) => `${id}-${sendClaimId}`));
   const stale = found.filter(({ reportId, claimId }) => !liveDirs.has(`${reportId}-${claimId}`));
-  for (const { path } of stale) fs.rmSync(path, { recursive: true, force: true });
+  for (const { path } of stale) await fsAsync.rm(path, { recursive: true, force: true });
   return stale.map(({ path }) => path);
 }
 
@@ -1513,8 +1516,8 @@ async function sendGenerationData(
   // that cannot be fetched is held for and sent without as an image's is.
   const budget = spoolBudget();
   let n = 0;
-  // A report past the cap fails whole. No fetch rejects, so every one has settled before the caller
-  // removes `dir`, and none starts once the cap is passed.
+  // No fetch rejects, so every one has settled before the caller removes `dir`; a report past the cap
+  // fails whole after they settle.
   const cap: { passed?: SpoolLimitError } = {};
   const blobs = await Limiter({ batchSize: 1, limit: 2 }).process(generatedImages, ([job]) =>
     Promise.all(
@@ -2229,6 +2232,29 @@ async function* flattenPages<T>(pages: AsyncIterable<T[]>): AsyncGenerator<T, vo
   for await (const page of pages) for (const row of page) yield row;
 }
 
+/** The reported user's own content, written to `data.json` under `name` after `images`. Comments are not held, so this archive may be their only copy. */
+export const userContentSections: {
+  name: string;
+  rows: (userId: number) => AsyncIterable<unknown>;
+}[] = [
+  {
+    name: 'comments',
+    rows: (userId) =>
+      flattenPages(
+        scanPagesById(({ afterId, take }) => {
+          let query = kyselyV3Read
+            .selectFrom('CommentV3')
+            .selectAll()
+            .where('userId', '=', userId)
+            .orderBy('id', 'asc')
+            .limit(take);
+          if (afterId !== undefined) query = query.where('id', '>', afterId);
+          return query.execute();
+        })
+      ),
+  },
+];
+
 /**
  * Releases an archive and its sink after a failure that skipped `finalize()`.
  *
@@ -2486,6 +2512,12 @@ async function archiveAndUpload({
 const bigintReplacer: JsonReplacer = (_key, value) =>
   typeof value === 'bigint' ? value.toString() : value;
 
+/** The error's name and code without its message, which can quote a storage key or a URL. */
+const errorClass = (e: unknown) => ({
+  errorName: (e as Error | undefined)?.name,
+  errorCode: (e as { code?: unknown } | undefined)?.code,
+});
+
 export async function archiveCsamDataForReport(data: CsamReportProps) {
   const { userId } = data;
   if (!userId) {
@@ -2524,9 +2556,10 @@ export async function archiveCsamDataForReport(data: CsamReportProps) {
    * pinned disabled — all of which leave the disk-staging path, which is unchanged and stays
    * reachable, in charge. That is the rollback: flip the flag off, no deploy.
    *
-   * `data.json` and `training-data.zip` are NOT affected by this flag. The first is small; the
-   * second is a file this code downloads rather than builds, and the NCMEC submission path reads
-   * it back off disk, so neither has the disk ceiling this removes.
+   * `data.json` and `training-data.zip` are NOT affected by this flag. The first is staged on disk
+   * and grows with the user's comment count; the second is a file this code downloads rather than
+   * builds, and the NCMEC submission path reads it back off disk. Neither is the media archive whose
+   * disk ceiling this removes.
    */
   const streamArchivesToStorage = await isFlipt(FLIPT_FEATURE_FLAGS.CSAM_ARCHIVE_STREAM_UPLOAD);
 
@@ -2629,6 +2662,15 @@ export async function archiveCsamDataForReport(data: CsamReportProps) {
     for (const dir of Object.values(reportDirs)) removeDir(dir);
   } catch (e) {
     console.log(e);
+    logToAxiom({
+      name: 'csam-report',
+      type: 'error',
+      subType: 'archive-failed',
+      message: `archiving report ${report.id} failed after ${archived.length} object(s)`,
+      reportId: report.id,
+      stored: archived.map((object) => object.kind),
+      ...errorClass(e),
+    });
     if (e instanceof Error) {
       if (e.message === 'training data not found') {
         await dbWrite.csamReport.update({
@@ -2655,36 +2697,19 @@ export async function archiveCsamDataForReport(data: CsamReportProps) {
   }
 
   /**
-   * Writes the base evidence bundle to disk, then uploads it.
+   * Writes the base evidence bundle to disk, then uploads it: `user`, `reportId`, `models`,
+   * `modelVersions`, `images`, then one section per `userContentSections` entry.
    *
-   * 🔴 WHAT EVIDENCE IS IN THE BUNDLE IS UNCHANGED: the same five properties in the same order,
-   * the same `where` clauses with no `select` so every column still lands in it, and the same
-   * bigint replacer. `json-stream-helpers.test.ts` pins the serialiser's byte-identity against
-   * `JSON.stringify` — note that is a claim about the SERIALISER, over one fixed row order.
-   *
-   * Two things ARE different, and neither adds or removes a row. The queries now also carry
-   * `orderBy: { id: 'asc' }`, `take` and an `id > cursor` predicate, because they are paged. And
-   * as a consequence of that ordering, array element order is now `id ASC` where it was
-   * previously whatever the query plan happened to produce — so against real data this writes a
-   * document that is set-identical to the old one but NOT byte-identical to it. Making the order
-   * deterministic is an improvement for an evidence artefact, but it is a change, and anything
-   * that diffs two bundles across this commit will see it.
-   *
-   * Why it had to change: the previous shape loaded every `Image`, `Model` and `ModelVersion`
-   * row the reported user owns into three arrays and rendered them with one `JSON.stringify`.
-   * That has two ceilings. The soft one is memory — rows and rendered string resident together.
-   * The hard one is that `JSON.stringify` returns a single JavaScript string, and a JS string
-   * cannot exceed V8's maximum length — 536,870,888 characters on 64-bit
-   * (`require('buffer').constants.MAX_STRING_LENGTH`). Past that it throws
-   * `RangeError: Invalid string length`, which no amount of memory or retrying fixes. A report
-   * whose bundle crosses that line can never be archived.
+   * Streamed because `JSON.stringify` cannot exceed V8's maximum string length: a bundle past it
+   * could never be archived. Rows are written `id ASC`, so a bundle is not byte-comparable with one
+   * written before paging.
    */
   async function archiveBaseReportData() {
     const { userId, reportId } = report;
     if (userId === -1) return;
     const user = await getReportedUser(userId);
 
-    // Model IDs are accumulated because `modelVersions` is filtered by them, exactly as before.
+    // Model IDs are accumulated because `modelVersions` is filtered by them.
     // Only the 4-byte ids are kept; the model ROWS stream through without being retained.
     const modelIds: number[] = [];
     let modelScanComplete = false;
@@ -2756,6 +2781,10 @@ export async function archiveCsamDataForReport(data: CsamReportProps) {
         ['models', { items: streamModels() }],
         ['modelVersions', { items: streamModelVersions() }],
         ['images', { items: flattenPages(scanUserImages()) }],
+        ...userContentSections.map(
+          ({ name, rows }) =>
+            [name, { items: rows(userId) }] as [string, { items: AsyncIterable<unknown> }]
+        ),
       ],
     });
 
@@ -2820,11 +2849,20 @@ export async function archiveCsamDataForReport(data: CsamReportProps) {
           } catch (e) {
             // A full URL may be on a host we do not control: after a day of retries its failing
             // no longer holds the archive back. A stored object's failure is always retried.
-            if (
-              !isEdgeUrlPassthrough(image.url) ||
-              hoursSinceSent < CSAM_ARCHIVE_GIVE_UP_AFTER_HOURS
-            )
-              throw e;
+            const retried =
+              !isEdgeUrlPassthrough(image.url) || hoursSinceSent < CSAM_ARCHIVE_GIVE_UP_AFTER_HOURS;
+            logToAxiom({
+              name: 'csam-report',
+              type: retried ? 'error' : 'info',
+              subType: 'archive-image-read',
+              message: `report ${report.id}: image ${image.id} could not be read`,
+              reportId: report.id,
+              imageId: image.id,
+              ...errorClass(e),
+              fullUrl: isEdgeUrlPassthrough(image.url),
+              retried,
+            });
+            if (retried) throw e;
             original = { source: 'missing', reason: 'full url unreadable' };
           }
           if (original.source === 'missing') {

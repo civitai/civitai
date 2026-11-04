@@ -53,6 +53,9 @@ function getDialogState<T extends { id?: number }>(imageId: number, images: T[] 
   return images.slice(minIndex, index + 50);
 }
 
+/** The masonry adds this to each card's image height for the reaction footer. */
+export const IMAGES_CARD_FOOTER_HEIGHT = 38;
+
 export function ImagesCard({ data, height }: { data: ImagesInfiniteModel; height: number }) {
   return (
     <HatTurfCardProvider>
@@ -422,6 +425,7 @@ function ImageReactions({
         return (
           <div
             className={clsx(cardClasses.footer, classes.actionsFooter)}
+            style={{ ['--footer-height' as string]: `${IMAGES_CARD_FOOTER_HEIGHT}px` }}
             onClick={(e) => {
               // The padding around the buttons must not open the card's image link.
               if (!readonly) {
@@ -430,7 +434,7 @@ function ImageReactions({
               }
             }}
           >
-            <div className={cardClasses.actions}>
+            <div className={clsx(cardClasses.actions, cardClasses.oneLine)}>
               <div className={cardClasses.actionRow}>
                 <Reactions
                   className={clsx(cardClasses.reactions, classes.bar)}
@@ -459,7 +463,7 @@ function ImageReactions({
                 )}
                 <div className={cardClasses.tipEnd}>
                   {showStickerBadge && <StickerPlacementCardBadge imageId={image.id} />}
-                  {turf && <HatTurfButton imageId={image.id} surface="panel" />}
+                  {turf && <HatTurfButton imageId={image.id} />}
                 </div>
               </div>
             </div>
