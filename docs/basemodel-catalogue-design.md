@@ -23,8 +23,9 @@ edits.
    `baseModel` and what code branches on, seeded from today's name) and an optional `name`, set
    only where people should see something other than the key. AIR segment (required, seeded
    from today, so no later regrouping can change a public identifier), media types, licence,
-   hidden, disabled. Licence terms are their own table (`licence`), carried over from today's
-   list as is. What it supports is its own table (decision 2a).
+   hidden, disabled. Licence terms are their own table (`licence`): name, link, notice and
+   the restriction flags. A licence is optional, and attribution and Civitai's own agreements
+   belong to the base model, not the licence (plan, step 6, decided 2026-11-04). What it supports is its own table (decision 2a).
    - **Columns for what is filtered, joined or constrained; `settings` (JSON) for the rest**
      (decided 2026-10-27): what is read only once the base model is in hand. One zod schema
      (`baseModelSettingsSchema`) checks it alongside the other data rules, and a key left out
@@ -64,12 +65,13 @@ edits.
      the 3D models generate. Support changes on its own schedule, often by someone other than
      whoever added the base model, and is queried by support type, so each change is one row.
    - **A generation row's settings hold `{ defaultVersionId, modelLocked, apiOnly,
-experimental, defaultFor? }`**: the checkpoint the form starts on (null where there is none
+experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null where there is none
      to pick, which is every sibling of the base model the default is filed under), whether
      only it may generate, whether it runs only through an external provider's API (replacing
      today's per-ecosystem self-hosted list, decided 2026-10-23), whether the generator warns
      it is experimental (today a base model flag), and the output types the generator opens
-     on it (`defaultFor`, one base model per type). A default checkpoint is declared on the
+     on it (`defaultFor`, one base model per type), and the generator's own name for it where a grouped
+     picker entry lists it under its old ecosystem's name (`label`: "LTX Video 2" for LTXV2). A default checkpoint is declared on the
      one base model it is filed under, and a surface opens on that base model. Data rows
      declare their own defaults, and a re-render from the constants keeps them. Locking
      is its own flag, not inferred from the add-on types: nearly every locked ecosystem today
@@ -81,8 +83,9 @@ experimental, defaultFor? }`**: the checkpoint the form starts on (null where th
      checkpoints (its siblings need not: a default is filed under one base model), a base model
      that generates being listed in a surface, and one default base model per output type. A
      check that each default exists and is generatable belongs beside it once versions are real.
-   - Today's defaults on ecosystems that do not generate (Mochi, Other) are dead settings and
-     are not carried over.
+   - Today's defaults on ecosystems that do not generate (Mochi, Other) are not carried over;
+     their only reader is the compatibility modal's prefetch, which loses three non-generating
+     versions (LTXV's, Mochi's checkpoint and Other's upscaler).
    - **Training rows are seeded from the trainers** (decided 2026-10-23), one per base model
      the in-app trainer (`trainingModelInfo`) or the Training Studio offers, LoRA only. The
      constants' training support has no reader outside the catalogue and disagrees with the
@@ -120,7 +123,7 @@ experimental, defaultFor? }`**: the checkpoint the form starts on (null where th
    `accelerator { kind, fromBaseModelId, toBaseModelId }`, unique on (kind, fromBaseModelId).
    A LoRA version names only the kind, `settings.accelerator = 'lightning'`, wherever it is
    filed, so a Lightning LoRA filed under SDXL 1.0 samples as SDXL Lightning on a Pony
-   checkpoint through Pony's Lightning row. (Found 2026-10-23: a LoRA pointing at a
+   checkpoint through Pony's Lightning row (a later data edit: today only the two turbo rows exist). (Found 2026-10-23: a LoRA pointing at a
    source-specific row only worked on the base model it was filed under.) With a LoRA of that
    kind applied, the generation uses the target's sampling, under the LoRA's own band where its
    uploader set one. There is no separate recipe band (decided 2026-10-28): the target's band is
@@ -128,7 +131,7 @@ experimental, defaultFor? }`**: the checkpoint the form starts on (null where th
    turbo LoRAs sample as the Anima Turbo checkpoint does (steps 1–15, CFG 1–2), not as today's
    turbo preset (steps 8–16, CFG 1–1.4). A new kind is an enum value (deploy the regenerated client before the
    migration); a new base model for an existing kind is data. The display label comes from a
-   map in code.
+   map in code (not built yet).
 6. **Few-step builds are base models.** Anima Turbo, MOSS Image Turbo, ZImage Turbo and
    Flux.1 S are base models with their own bands. Ernie Turbo, Boogu Turbo, Lens Turbo and MageFlow
    Turbo join them (decided 2026-10-23): today the graphs give those versions their own
@@ -164,8 +167,10 @@ the rest. `catalogue/explicit/__tests__/parity.test.ts` checks the rules the row
 each picker entry's default checkpoint, every settings bucket still a surface, the problem
 checks). On the app side, `src/shared/utils/__tests__/catalogue-training-parity.test.ts` checks
 training rows against what the trainers offer, `catalogue-air-parity.test.ts` compares every
-label's AIR segment with `getAirEcosystem`, and `catalogue-sampling-parity.test.ts` checks each
-base model's sampling against the sliders its form shows. Removing the root-fallback rows, the
+label's AIR segment with `getAirEcosystem`, `catalogue-sampling-parity.test.ts` checks each
+base model's sampling against the sliders its form shows, and `catalogue-workflow-parity.test.ts`
+holds workflow availability to today's for every base model that generates.
+`catalogue/explicit/__tests__/rules.test.ts` holds the data rules that outlive the constants. Removing the root-fallback rows, the
 full rows or all rows makes the compatibility comparison fail, so it is not passing vacuously.
 
 ## Open
@@ -176,6 +181,6 @@ full rows or all rows makes the compatibility comparison fail, so it is not pass
 
 ## Closing condition
 
-Adopted when the base model database migration carries these tables and its cut-over test is
-the parity suite above, or when that work records here why it chose otherwise. Delete this file
-then.
+Adopted when the constants are deleted and the catalogue's tables are in the database (plan,
+steps 6 and 8, in that order), or when that work records here why it chose otherwise. Delete this
+file then.

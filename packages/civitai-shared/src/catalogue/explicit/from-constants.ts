@@ -99,6 +99,7 @@ function generationRowsToday(
   }
   const defaults = ecosystemSettings.find((e) => e.ecosystemId === ecosystemId)?.defaults;
   const defaultVersionId = defaultVersionToday(baseModelId, ecosystemId, declared);
+  const label = generatorLabelToday(baseModelId, ecosystemId);
   const settings = {
     defaultVersionId,
     modelLocked: !!defaultVersionId && !!defaults?.modelLocked,
@@ -107,8 +108,20 @@ function generationRowsToday(
     ...(declared.get(baseModelId)?.defaultFor && {
       defaultFor: declared.get(baseModelId)!.defaultFor,
     }),
+    ...(label && { label }),
   };
   return [{ baseModelId, support: 'generation', enabled, modelTypes, settings }];
+}
+
+/**
+ * A grouped picker entry lists its members by their ecosystem's name, which the catalogue keeps
+ * only where it is not the base model's own.
+ */
+function generatorLabelToday(baseModelId: number, ecosystemId: number): string | undefined {
+  if (!ecosystemGroups.some((g) => g.ecosystemIds.includes(ecosystemId))) return undefined;
+  const name = ecosystems.find((e) => e.id === ecosystemId)?.displayName;
+  const key = baseModelRecords.find((b) => b.id === baseModelId)?.name;
+  return name && name !== key ? name : undefined;
 }
 
 /**
@@ -422,6 +435,7 @@ export function tablesFromConstants(
     attribution: l.attribution ?? null,
     disableMature: !!l.disableMature,
     nonCommercial: !!l.nonCommercial,
+    requiresSameLicense: !!l.requiresSameLicense,
   }));
   return {
     baseModel,

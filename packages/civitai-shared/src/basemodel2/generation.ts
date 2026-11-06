@@ -19,6 +19,16 @@ export function getGenerationSettings(key: string): GenerationSupportSettings | 
   return b ? catalogue.generationSettings(b.id) : null;
 }
 
+/**
+ * What the generator calls a base model: its own label where a grouped picker entry lists it
+ * ("LTX Video 2" for LTXV2), else its name. Replaces the child ecosystems' `displayName`.
+ */
+export function getGeneratorLabel(key: string): string {
+  const b = getBaseModel(key);
+  if (!b) return key;
+  return catalogue.generationSettings(b.id)?.label ?? catalogue.name(b.id);
+}
+
 /** The base model the generator opens on for an output type. Replaces the hubs' literals. */
 export function getDefaultBaseModel(outputType: OutputType): string | undefined {
   const row = data.baseModelSupport.find(

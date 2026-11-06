@@ -193,7 +193,8 @@ same thing. Where they agree, the agreement is worth more than any one proposal 
   modeller keeps an explicit edge table and warns that a derivation rule gets reimplemented
   in three places; the survey notes that diffusers and ComfyUI are binary, offered or not
   with a warning, and that nobody grades. Resolution: the runtime answer is an explicit
-  table, binary plus an optional note, seeded from today. A lineage derivation was prototyped
+  table, binary plus an optional note, seeded from today (since graded: full, partial or none;
+  design doc, decision 3). A lineage derivation was prototyped
   as a review tool and removed; proposing rows for a new label is now `addLike` in
   `packages/civitai-shared/src/catalogue/explicit/authoring.ts`, which copies a sibling's rows.
 - _Label or version for the distilled flag._ Resolution: neither. A LoRA version names an

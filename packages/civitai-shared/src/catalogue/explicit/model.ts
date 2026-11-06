@@ -61,7 +61,9 @@ export type BaseModelSettings = z.infer<typeof baseModelSettingsSchema>;
  * A generation support row's settings: the checkpoint the form starts on (none for base models
  * with no checkpoint to pick, such as the 3D models), whether only it may generate, whether it
  * runs only through an external provider's API, whether the generator warns it is
- * experimental, and the output types the generator opens on it.
+ * experimental, the output types the generator opens on it, and the generator's own name for
+ * it where that is not the base model's (the members of a grouped picker entry: "LTX Video 2"
+ * for LTXV2).
  */
 export const generationSupportSettingsSchema = z.object({
   defaultVersionId: z.number().int().positive().nullable(),
@@ -69,6 +71,7 @@ export const generationSupportSettingsSchema = z.object({
   apiOnly: z.boolean(),
   experimental: z.boolean(),
   defaultFor: z.array(z.enum(outputTypes)).min(1).optional(),
+  label: z.string().min(1).optional(),
 });
 export type GenerationSupportSettings = z.infer<typeof generationSupportSettingsSchema>;
 
@@ -131,6 +134,8 @@ export type LicenceRow = {
   attribution: string | null;
   disableMature: boolean;
   nonCommercial: boolean;
+  /** Derivatives must carry the same licence, so the creator's `allowDifferentLicense` cannot apply. */
+  requiresSameLicense: boolean;
 };
 
 /**
@@ -437,6 +442,57 @@ export function supportProblems(t: Tables): string[] {
     for (const r of defaults)
       if (!makers.includes(r))
         problems.push(`${name(r.baseModelId)} is the ${type} default but does not generate it`);
+  }
+  return problems;
+}
+
+/**
+ * What the database's keys and foreign keys would hold across tables: every id a row names
+ * exists, and fit, accelerator and surface rows are unique where their key says. Checked here
+ * while the rows live in code.
+ */
+export function tableProblems(t: Tables): string[] {
+  const problems: string[] = [];
+  const baseModels = new Map(t.baseModel.map((b) => [b.id, b]));
+  const name = (id: number) => baseModels.get(id)?.key ?? String(id);
+  const surfaces = new Set(t.surface.map((s) => s.id));
+  const licences = new Set(t.licence.map((l) => l.id));
+  const missing = (what: string, id: number) =>
+    problems.push(`${what} names base model ${id}, which does not exist`);
+  for (const b of t.baseModel) {
+    if (b.licenceId !== null && !licences.has(b.licenceId))
+      problems.push(`${b.key} names licence ${b.licenceId}, which does not exist`);
+    if (b.surfaceId !== null && !surfaces.has(b.surfaceId))
+      problems.push(`${b.key} names surface ${b.surfaceId}, which does not exist`);
+  }
+  for (const r of t.baseModelSupport)
+    if (!baseModels.has(r.baseModelId)) missing(`a ${r.support} row`, r.baseModelId);
+  const fits = new Set<string>();
+  for (const f of t.fit) {
+    for (const id of [f.fromBaseModelId, f.toBaseModelId])
+      if (!baseModels.has(id)) missing('a fit row', id);
+    const key = `${name(f.fromBaseModelId)} > ${name(f.toBaseModelId)} for ${f.modelType}`;
+    if (fits.has(key)) problems.push(`two fit rows for ${key}`);
+    fits.add(key);
+  }
+  const accelerators = new Set<string>();
+  for (const a of t.accelerator) {
+    for (const id of [a.fromBaseModelId, a.toBaseModelId])
+      if (!baseModels.has(id)) missing(`accelerator ${a.id}`, id);
+    const key = `${a.kind} from ${name(a.fromBaseModelId)}`;
+    if (accelerators.has(key)) problems.push(`two accelerator rows for ${key}`);
+    accelerators.add(key);
+    if (baseModels.has(a.toBaseModelId) && !baseModels.get(a.toBaseModelId)!.settings.sampling)
+      problems.push(`${key} samples as ${name(a.toBaseModelId)}, which has no sampling`);
+  }
+  const surfaceKeys = new Set<string>();
+  for (const s of t.surface) {
+    if (surfaceKeys.has(s.key)) problems.push(`two surfaces keyed ${s.key}`);
+    surfaceKeys.add(s.key);
+    if (s.defaultBaseModelId !== null && !baseModels.has(s.defaultBaseModelId))
+      missing(`surface ${s.key}`, s.defaultBaseModelId);
+    if (s.parentId !== null && !surfaces.has(s.parentId))
+      problems.push(`surface ${s.key} names parent ${s.parentId}, which does not exist`);
   }
   return problems;
 }

@@ -138,6 +138,17 @@ describe('support', () => {
     expect(mismatches).toEqual([]);
   });
 
+  it('the generator names each member of a grouped picker entry as its ecosystem does', () => {
+    const grouped = new Set(old.ecosystemGroups.flatMap((g) => g.ecosystemIds));
+    const mismatches = records
+      .filter((b) => grouped.has(b.ecosystemId) && old.hasGenerationSupport(b.name))
+      .filter(
+        (b) => next.getGeneratorLabel(b.name) !== old.ecosystemById.get(b.ecosystemId)?.displayName
+      )
+      .map((b) => b.name);
+    expect(mismatches).toEqual([]);
+  });
+
   // Except that a disabled base model takes no bids; today's rule never looked.
   it('auctionable base models', () => {
     for (const b of records.filter((r) => r.disabled)) expect(next.canAuction(b.name)).toBe(false);
@@ -280,11 +291,14 @@ describe('add-on options and defaults', () => {
     const mismatches: string[] = [];
     for (const c of records.filter((b) => !b.disabled && old.hasGenerationSupport(b.name))) {
       const eco = old.ecosystemById.get(c.ecosystemId)!.key;
-      const today = old.getGenerationBaseModelResourceOptions(eco).map((o) => ({
-        type: o.type,
-        full: o.baseModels,
-        partial: o.partialSupport.filter((a) => old.isBaseModelGenerationSupported(a, o.type)),
-      }));
+      const today = old
+        .getGenerationBaseModelResourceOptions(eco)
+        .map((o) => ({
+          type: o.type,
+          full: o.baseModels.filter((a) => old.isBaseModelGenerationSupported(a, o.type)),
+          partial: o.partialSupport.filter((a) => old.isBaseModelGenerationSupported(a, o.type)),
+        }))
+        .filter((o) => o.full.length || o.partial.length);
       const derived = next.getAddonOptions(c.name);
       const norm = (o: { type: string; full: string[]; partial: string[] }[]) =>
         o

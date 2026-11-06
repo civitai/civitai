@@ -9,7 +9,7 @@ import {
   getEcosystemSupport,
   isSelfHostedEcosystem,
 } from '../../../basemodel.constants';
-import { CatalogueReader, baseModelProblems, supportProblems, type BaseModelRow } from '../model';
+import { CatalogueReader, type BaseModelRow } from '../model';
 import { addLike, familyDrift, familyOf, supportLike } from '../authoring';
 import { FEW_STEP_BUILDS } from '../from-constants';
 import { data } from '../data';
@@ -65,18 +65,6 @@ describe('few-step builds', () => {
 });
 
 describe('fit rows', () => {
-  // The primary key once the rows are in the database; checked while they live in code.
-  it('never give one direction two answers for the same type', () => {
-    const seen = new Set<string>();
-    const clashes: string[] = [];
-    for (const f of data.fit) {
-      const key = `${f.fromBaseModelId}>${f.toBaseModelId}:${f.modelType}`;
-      if (seen.has(key)) clashes.push(key);
-      seen.add(key);
-    }
-    expect(clashes).toEqual([]);
-  });
-
   it('counts a pair as family only when it is full both ways for every shared type', () => {
     const sdxl = byName('SDXL 1.0').id;
     const lightning = byName('SDXL Lightning').id;
@@ -182,23 +170,6 @@ describe('generation settings', () => {
     expect(catalogue.generationSettings(byName('Grok').id)?.apiOnly).toBe(true);
     expect(catalogue.generationSettings(byName('SDXL 1.0').id)?.apiOnly).toBe(false);
   });
-
-  it('support rows pass the rules the database cannot hold', () => {
-    expect(supportProblems(data)).toEqual([]);
-    const grok = byName('Grok').id;
-    const broken = {
-      ...data,
-      baseModelSupport: data.baseModelSupport.map((r) =>
-        r.baseModelId === grok && r.support === 'generation'
-          ? { ...r, settings: { ...r.settings, defaultVersionId: null } }
-          : r
-      ),
-    };
-    expect(supportProblems(broken)).toEqual([
-      'Grok is locked but names no default',
-      'Grok opens on Grok, which names no default checkpoint',
-    ]);
-  });
 });
 
 describe('sampling and base model rows', () => {
@@ -230,24 +201,5 @@ describe('sampling and base model rows', () => {
     expect(reader.samplingFor(1, [4])).toEqual(catalogue.sampling(anima.id));
     expect(reader.samplingFor(1, [3, 2])).toEqual({ ...catalogue.sampling(turbo.id), steps });
     expect(catalogue.sampling(turbo.id)).not.toEqual(catalogue.sampling(anima.id));
-  });
-
-  it('base model rows pass the rules the database cannot hold', () => {
-    expect(baseModelProblems(data)).toEqual([]);
-    const sd15 = byName('SD 1.5');
-    const broken = {
-      ...data,
-      baseModel: [
-        ...data.baseModel.map((b) =>
-          b.id === sd15.id ? { ...b, name: b.key, settings: { ...b.settings, steps: 20 } } : b
-        ),
-        { ...sd15, id: 9999 },
-      ],
-    };
-    expect(baseModelProblems(broken)).toEqual([
-      'SD 1.5 repeats its key as its name',
-      'SD 1.5 has malformed settings',
-      'two base models keyed SD 1.5',
-    ]);
   });
 });

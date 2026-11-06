@@ -1,6 +1,6 @@
 # Catalogue integration plan
 
-> 2026-10-22, updated 2026-11-03. How the explicit catalogue in
+> 2026-10-22, updated 2026-11-04. How the explicit catalogue in
 > `packages/civitai-shared/src/catalogue/explicit/` (tables and readers in `model.ts`, rows in
 > `data.ts`, parity pinned by `packages/civitai-shared/src/__tests__/basemodel2.test.ts` and the app-side
 > `src/shared/utils/__tests__/catalogue-*-parity.test.ts`) replaces what the site does today. The
@@ -8,7 +8,8 @@
 > functions are staged (step 6).
 >
 > **End state:** the catalogue is the source of truth and `basemodel.constants.ts` is deleted, with
-> every caller on the catalogue (closing condition).
+> every caller on the catalogue (closing condition). Until then the catalogue is a placeholder in
+> code; it moves to Postgres only after the constants are gone (step 8, decided 2026-11-04).
 
 ## The model in one paragraph
 
@@ -53,7 +54,9 @@ keeps accepting the old block until then.
 `versions.turbo` (boolean, filterable) becomes `versions.accelerator`, the kind, with
 `versions.turbo` kept as `accelerator is not null` until the picker's turbo filter reads the
 new field. The generator's picker behind an accelerator filters on the kind, and the fit rows
-decide which of those LoRAs load on the checkpoint.
+decide which of those LoRAs load on the checkpoint. Adding `versions.accelerator` to the filterable
+attributes is a Meilisearch settings update and a reindex of the models index, both before the
+picker reads the field.
 
 ### 3. Generator
 
@@ -77,7 +80,12 @@ decide which of those LoRAs load on the checkpoint.
   family graphs as each family moves.
 - **Pending SQL, not yet run (planning phase).** Once the app knows the few-step labels
   (decision 6 in `docs/basemodel-catalogue-design.md`), the official versions the graphs give
-  their own sliders move to them. Each statement moves only versions still on the old label:
+  their own sliders move to them. Two prerequisites: the Lookups group has moved (step 6), since
+  the filters validate base models against the constants' list (`FiltersProvider.tsx`,
+  `useModelFilters.ts`, `image-query-params.ts` use `z.enum(baseModels)`) and none of these
+  labels is in it; and the labels have `GenerationBaseModel` rows, inserted in the same
+  transaction, or the coverage view stops covering the moved versions. Each statement moves only
+  versions still on the old label:
 
   ```sql
   UPDATE "ModelVersion" SET "baseModel" = 'Anima Turbo'    WHERE id IN (3108589)          AND "baseModel" = 'Anima';
@@ -88,6 +96,12 @@ decide which of those LoRAs load on the checkpoint.
   ```
 
   Community turbo merges under these families need a review pass, not this statement.
+
+- **Pending SQL, not written yet: per-version sampling.** The versions the graphs give their own
+  sliders by id that are not few-step builds (Boogu Edit, HiDream-O1 Full and Dev, the Krea 2 API
+  versions) get `ModelVersion.settings.sampling` (design doc, decision 6) before the graph
+  literals are removed. A test pins each official version's sampling defaults before then (the
+  day-one rule).
 
 ### 5. Generation presets
 
@@ -150,6 +164,9 @@ base, LTX, ZImage) carry a key that is not a surface key.
   COMMIT;
   ```
 
+  It runs after the deploy that resolves child keys to their surface, or presets saved under a
+  child key vanish in between.
+
   Measured on prod 2026-10-23: the rewrite touches about 1,200 presets and renames 2. One
   preset carries a key for an ecosystem that no longer exists (`MiniMax`); it is already
   invisible and is left alone.
@@ -172,26 +189,81 @@ row's `defaultVersionId` and `defaultFor` as `data.ts` declares them; everything
 regenerated.
 
 **After:** once the last caller has moved, the builder and renderer are deleted with the
-constants, along with everything that compares against them: `basemodel2.test.ts`, the app-side
-`catalogue-*-parity.test.ts`, the `parity.test.ts` tests that read the constants, and
-`graph-sampling.ts`. `data.ts` and `workflow-base-models.ts` are then edited by hand, starting
-from `addLike` and `supportLike`, under the data rules (`supportProblems`, `baseModelProblems`,
-`familyDrift`, one fit row per direction and type).
+constants, along with everything that compares against them: `basemodel2.test.ts`, the
+`parity.test.ts` tests that read the constants, `catalogue-air-parity.test.ts`, and
+`catalogue-sampling-parity.test.ts` with `graph-sampling.ts` once every family graph reads its
+sampling from the catalogue (until then the two can drift). `catalogue-training-parity.test.ts`
+(it reads only the trainers) and the workflow coverage test in `catalogue-workflow-parity.test.ts`
+(every base model that generates offers a workflow, and every listed one generates) stay. `data.ts`
+and `workflow-base-models.ts` are then edited by hand, starting from `addLike` and `supportLike`,
+under the data rules in `catalogue/explicit/__tests__/rules.test.ts`, which reads no constants:
+`supportProblems`, `baseModelProblems`, `tableProblems` (every id a row names exists; one fit row
+per direction and type; one accelerator per kind and base model, whose target has sampling;
+unique surface keys), and `familyDrift`. The licence guards (`base-model-license-parity.test.ts`,
+`restricted-base-models-parity.test.ts` and the per-licence tests) read the constants' licences and
+are re-pointed at the catalogue's `licence` rows, not deleted.
 
-| Group              | Old exports                                                                                                                                                                                                                                                                                                                                  | Replaced from                                  |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Lookups            | `baseModels`, `activeBaseModels`, `getActiveBaseModels`, `baseModelByName`, `baseModelSelectData`, `DEPRECATED_BASE_MODELS`, `defaultBaseModel`                                                                                                                                                                                              | `base_model`, by `hidden` and `disabled`       |
-| Compatibility      | `getCompatibleBaseModels`, `areResourcesCompatible`, `filterCompatibleResources`, `getResourceEcosystemCompatibility`, `getResourceGenerationSupport`, `getGenerationBaseModelResourceOptions`, `getGenerationBaseModels`                                                                                                                    | `fit` (`compatibleAddons`, `addonLevel`)       |
-| Generation support | `getGenerationSupport`, `isModelSupported`, `isBaseModelGenerationSupported`, `hasGenerationSupport`, `getEcosystemDefaults`, `allEcosystemDefaultVersionIds`, `getGenerationEcosystemsForMediaType`, `isModelLockedBaseModel`, `isEcosystemExperimental`, `getCanAuctionForGeneration`, `SELF_HOSTED_ECOSYSTEM_KEYS`, `getEcosystemSetting` | `base_model_support` and its settings          |
-| Surfaces           | `getEcosystemDisplayItems`, `EcosystemDisplayItem`, `getEcosystemGroupByKey`, `getEcosystemGroup`, `ecosystemGroups`, `ecosystemFamilies`, `ecosystemFamilyById`, `ecosystems`, `getEcosystemSupport`                                                                                                                                        | `surface`, `base_model.surfaceId`              |
-| Per base model     | `getBaseModelMediaType`, `getBaseModelSeoName`, `getBaseModelLicense`, `baseModelHasFileSize`, `baseModelSupportsClipSkip`, `MODEL3D_ECOSYSTEM_KEYS`                                                                                                                                                                                         | `base_model` columns and `settings`, `licence` |
-| Routing            | `ecosystemByKey`, `ecosystemById`, `getEcosystem`, `getRootEcosystem`, `ECO`, `getBaseModelsByEcosystemId`, `getBaseModelGroup`, `getBaseModelsByGroup`, `getBaseModelConfig`, `getBaseModelEngine`, `getBaseModelGenerationConfig`, `getGenerationBaseModelAssociatedGroups`, `workflowConfigs` (in `generation/config/workflows.ts`)       | `base_model.key` (step 7)                      |
-| Turbo              | `getEcosystemTurboSettings`, `TurboSettings`                                                                                                                                                                                                                                                                                                 | `accelerator` (steps 1–3)                      |
+| Group              | Old exports                                                                                                                                                                                                                                                                                                                                                                   | Replaced from                                  |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| Lookups            | `baseModels`, `baseModelRecords`, `activeBaseModels`, `getActiveBaseModels`, `baseModelByName`, `baseModelSelectData`, `DEPRECATED_BASE_MODELS`, `defaultBaseModel`, `BaseModel` (becomes `string`), `Range` (the catalogue's)                                                                                                                                                | `base_model`, by `hidden` and `disabled`       |
+| Compatibility      | `getCompatibleBaseModels`, `areResourcesCompatible`, `filterCompatibleResources`, `getResourceGenerationSupport`, `getGenerationBaseModelResourceOptions`                                                                                                                                                                                                                     | `fit` (`compatibleAddons`, `addonLevel`)       |
+| Generation support | `getGenerationSupport`, `isModelSupported`, `isBaseModelGenerationSupported`, `isBaseModelGenerationDisabled`, `hasGenerationSupport`, `getEcosystemDefaults`, `allEcosystemDefaultVersionIds`, `getGenerationEcosystemsForMediaType`, `isModelLockedBaseModel`, `isEcosystemExperimental`, `getCanAuctionForGeneration`, `SELF_HOSTED_ECOSYSTEM_KEYS`, `getEcosystemSetting` | `base_model_support` and its settings          |
+| Surfaces           | `getEcosystemDisplayItems`, `EcosystemDisplayItem`, `getEcosystemGroupByKey`, `getEcosystemGroup`, `ecosystemGroups`, `ecosystemFamilies`, `ecosystemFamilyById`, `ecosystems`, `getEcosystemSupport`                                                                                                                                                                         | `surface`, `base_model.surfaceId`              |
+| Per base model     | `getBaseModelMediaType`, `getBaseModelSeoName`, `getBaseModelLicense`, `baseModelHasFileSize`, `baseModelSupportsClipSkip`, `MODEL3D_ECOSYSTEM_KEYS`                                                                                                                                                                                                                          | `base_model` columns and `settings`, `licence` |
+| Routing            | `BaseModelGroup`, `ecosystemByKey`, `ecosystemById`, `getEcosystem`, `getRootEcosystem`, `ECO`, `getBaseModelsByEcosystemId`, `getBaseModelGroup`, `getBaseModelsByGroup`, `getBaseModelConfig`, `getBaseModelEngine`, `getBaseModelGenerationConfig`, `getGenerationBaseModelAssociatedGroups`, `workflowConfigs` (in `generation/config/workflows.ts`)                      | `base_model.key` (step 7)                      |
+| Turbo              | `getEcosystemTurboSettings`, `TurboSettings`                                                                                                                                                                                                                                                                                                                                  | `accelerator` (steps 1–3)                      |
 
 `DEFAULT_UPSCALER` and `DEFAULT_UPSCALER_AIR` name a version, not a base model, and move to the
-generation constants unchanged. The other exports of `basemodel.constants.ts` had no caller
-outside the file when last swept (2026-11-02) and are deleted; re-sweep before deleting. The first five groups move independently. `DEPRECATED_BASE_MODELS` becomes the
+generation constants unchanged. The other exports of `basemodel.constants.ts` have no caller
+outside the file (swept 2026-11-04, after the table gained `BaseModel`, `BaseModelGroup`, `Range`,
+`baseModelRecords` and `isBaseModelGenerationDisabled`) and are deleted, as are
+`getResourceEcosystemCompatibility` and `getGenerationBaseModels`, which have none either;
+re-sweep before deleting. `isBaseModelGenerationDisabled` is the generator's off switch
+(`generation.service.ts`): it answers true for a disabled base model or one whose generation an
+override switches off (Ideogram 4.0), and false for an unknown one, which neither
+`isBaseModelDisabled` nor `!isSupported` matches. Tests that import the constants for their own
+assertions (the training-wiring, upscaler, self-hosted and licence tests) move to the new
+functions or go with the export. The file is deleted with its re-export shim,
+`src/shared/constants/basemodel.constants.ts`. The first five groups move independently. `DEPRECATED_BASE_MODELS` becomes the
 `disabled` base models; there is no separate `deprecated`.
+
+**Licences have a second copy in the app, and most enforcement reads that copy.** It lives in `src/server/common/constants.ts` as `baseLicenses` and `baseModelLicenses`, keyed by base model name. That copy decides:
+
+- the licence a version page shows (`getDisplayedBaseModelLicense`, plus the licence slug in `model-version.controller.ts`);
+- the commercial-use override (`getEffectiveCommercialUse`, `nonCommercialBaseModels`);
+- the mature restriction (`nsfwRestrictedBaseModels`);
+- same-licence enforcement (`getEffectiveDifferentLicense`, `sameLicenseBaseModels`).
+
+The package's licences (`getBaseModelLicense`) have two readers: the generator footer (`FormFooter.tsx`) and creator-studio's licensing-fee check (`apps/creator-studio/src/lib/server/monetization/licensing-fee.ts`), which refuses a fee on any base model whose licence is `nonCommercial`. The app copy decides commercial use everywhere else, so the two can answer differently for the same base model.
+
+Both copies move to the catalogue's `licence` table with the per-base-model group, and the app copy is deleted. #7785 checked every licence row against its source and made the two copies agree: every base model except the ODOR, Other and Upscaler catch-alls has a licence, and `src/server/__tests__/base-model-license-parity.test.ts` fails on any field the copies disagree on. Left for the move:
+
+- **Turbo builds:** the Anima, Ernie, MOSS Image, Boogu, Lens and MageFlow Turbo base models exist only in the catalogue, on their original's licence row. The app copy needs no entry for them, since it is deleted at the move.
+- **Mature:** the app lists the mature levels (`restrictedNsfwLevels`) where the package sets `disableMature`. Both restrict the same levels, so `restrictedNsfwLevels` goes.
+- **Agreements:** `civitaiLicenseAgreements` (MiniMax H3's agreement with Civitai) has no catalogue home yet. It moves to the base model's settings, with attribution (below).
+
+Non-commercial flags stay exactly as main has them (decided 2026-11-04). Some licences named non-commercial leave the flag off on purpose: CircleStone (Anima), FLUX.1 [dev] (Flux.1 D) and CC BY-NC 4.0 (YuE2).
+
+Decided 2026-11-04:
+
+- **A licence is optional.** A base model can have none: today only the catch-alls (ODOR, Other, and the Upscaler for upscale models) do.
+- **Selling generation means Civitai holds an agreement.** Every base model the generator offers is covered by one, whatever its public licence says about hosting, revenue caps or commercial use; the catalogue does not track the agreements themselves. It records an agreement only where the product shows it (MiniMax H3's notice).
+- **Attribution is set per base model, not on the licence.** The string a base model must show ("Built on NVIDIA Cosmos" for Anima, "Powered by PurpleSmartAI, INC" for Pony V7) depends on that model's lineage or agreement, not on the licence text another model could share. It moves to the base model's settings, beside Civitai's own agreements, and the licence keeps name, link, notice and its restriction flags. Not built yet: `LicenceRow` still carries `poweredBy` and `attribution`, and `baseModelSettingsSchema` has no key for either.
+- **The catalogue gets no mature-generation flag.** API-only models do not allow mature generation, so neither vendor use policies nor a generation-support setting add one. The licence's `disableMature` stays for what it does today: restricting the content posted on that base model's versions (`nsfwRestrictedBaseModels`).
+
+**Database tables that copy base model facts.** Three tables hold base model lists today, kept
+by hand at onboarding. They are derived from the catalogue once it is in the database (step 8,
+decided 2026-11-04); until then onboarding keeps writing them:
+
+- `GenerationBaseModel`: the base models whose community checkpoints and LoRAs the coverage view
+  counts as generatable. Derived from the enabled generation rows that are not API-only. The step
+  4 relabel inserts its rows first.
+- `RestrictedBaseModels`: the mature-restricted list the hourly `reconcile-restricted-images` job
+  and the image feeds read, with copies in `apps/event-engine`'s feed constants and the
+  `event-engine-common` submodule. Derived from `licence.disableMature`.
+  `restricted-base-models-parity.test.ts` keeps them in line until then.
+- `EcosystemCheckpoints`: per-version coverage overrides. A new base model's `defaultVersionId`
+  generates only once covered, which the catalogue does not check (design doc, decision 2a).
 
 **Staging: `packages/civitai-shared/src/basemodel2/`** (exported as `@civitai/shared/basemodel2`),
 one file per area: `base-models.ts` (lookups and per-base-model facts), `generation.ts` (support,
@@ -201,7 +273,11 @@ export that has no counterpart (`getBaseModelGroup`, `getBaseModelsByGroup`) mov
 answers its question, usually a surface or the base model itself. `training.ts` holds the
 training AIR lookups; the trainer's parameters join it when the trainer moves.
 `packages/civitai-shared/src/__tests__/basemodel2.test.ts` holds each function to the export it
-replaces for every base model. Not written yet: the routing group, designed in step 7.
+replaces for every base model. Written: `resolveBaseModel`, `getDefaultBaseModel` and the
+workflow availability (step 7). Not written yet: the rest of the routing group (the graph arms,
+handlers and gate rules). A grouped picker entry names each member as its ecosystem did ("LTX
+Video 2" for LTXV2), which the generation row keeps as `label` (`getGeneratorLabel`); the base
+model's own `name` stays as the select lists show it today.
 
 **Behaviour changes that ship with the cut-over.** These are deliberate, so the caller that moves
 onto the new function changes behaviour with it; each is part of the final state, and none is to
@@ -214,15 +290,25 @@ be fixed in today's constants first:
   add-on auctions are keyed by surface (step 7).
 - **Other has no media type or preset settings:** it stands for an unknown architecture.
   Today's resolver already answers no media type for it.
-- **No lock on base models that do not generate** (Mochi, the original Wan Video ones); today's
-  list carries their ecosystems' unused settings, which nothing acts on.
+- **No lock on base models that do not generate** (LTXV, Mochi, the original Wan Video ones, and
+  Ideogram 4.0, switched off by an override); today's list carries their ecosystems' unused
+  settings, which nothing acts on.
+- **No default checkpoint on ecosystems that do not generate** (LTXV, Mochi, Other), so the
+  compatibility modal stops prefetching their three versions.
+- **No experimental flag on base models that do not generate:** the catalogue keeps it on the
+  generation row, and SD 3 and 3.5 have none. Re-enabling SD 3 means setting it again.
 - **The 3D models answer `model3d`** (decision 2), and a base model with several media types
   answers the item's own (Grok). So the 3D entries leave the picker's image list and appear only
   under model3d.
 - **An add-on is offered only where it can generate.** Today's resource options
   (`getGenerationBaseModelResourceOptions`) list AuraFlow LoRAs on Pony V7, which generation then
   refuses because AuraFlow does not generate LoRAs; `getAddonOptions` leaves them out, as the
-  picker's own list (`getCompatibleBaseModels`) already does.
+  picker's own list (`getCompatibleBaseModels`) already does. The resource options likewise still
+  list Ideogram 4.0, switched off per base model (`supportOverrides`). They also narrow the post
+  editor's resource picker (`AddedImage.tsx`), which drops checkpoints from the list and treats an
+  empty list as unfiltered. `getAddonOptions` answers nothing for Ideogram 4.0, which does not
+  generate, and only checkpoints for Ideogram 4.5, which takes no LoRAs, so that picker becomes
+  unfiltered for images of either.
 - **An accelerator samples as its target's band** (design doc, decision 5). Anima's turbo LoRAs
   move from today's preset (steps 8–16, CFG 1–1.4) to the Anima Turbo checkpoint's band (steps
   1–15, CFG 1–2); a LoRA whose owner set its own band keeps it.
@@ -237,12 +323,24 @@ be fixed in today's constants first:
   display names and ids are not branched on. Once the handlers branch on a key that is data, a
   fallback for an unknown key is reachable, so the commit that moves them makes these throw, as
   `stable-diffusion.handler.ts` already does: `z-image.handler.ts` (`?? 'turbo'`),
-  `flux2-klein.handler.ts` (`?? '9b'`) and `zimage.graph.ts`'s `modeOf` (`default: 'turbo'`).
-- **One fit row per direction and model type** (decision 3; the primary key is (from, to, type)).
-- **The seed is made from what is deployed.** When the rows move to the database, step 0 is to
-  regenerate them from the `basemodel.constants.ts` actually being deployed, not a copy from
-  an earlier branch. Every later check compares against that run's own output, never a fixed
-  count: a pinned row count turns correct data into a failure.
+  `flux2-klein.handler.ts` (`?? '9b'`), `flux2-klein.graph.ts` (`ecosystemToMode[…] ?? '9b'`) and
+  `zimage.graph.ts`'s `modeOf` (`default: 'turbo'`).
+- **`getBaseModelGroup` has callers a grep for its name misses:** two wrappers in
+  `generation.constants.ts` call it. `getBaseModelSetType` is called by the bid button,
+  `ResourceSelectCard`, `blocks.router.ts`, and the App Block checkpoint and workflow services.
+  `getBaseModelFromResources` is called by `caches.ts`, `generation.service.ts`,
+  `image.service.ts` and `legacy-metadata-mapper.ts`. (`getBaseModelFromResourcesWithDefault`
+  has no callers; only `getResourceGenerationType`'s parameter type names it.) `blocks.router.ts` relies on an unknown key
+  answering `'Other'` to refuse App Block LoRA and checkpoint pairs, so the port refuses both an
+  unknown key and Other. None of the `getIs*` helpers there have callers; they are deleted, not
+  ported.
+- **One fit row per direction and model type** (decision 3; the primary key is (from, to, type);
+  `tableProblems` checks it while the rows live in code).
+- **The seed is made from what is deployed.** Every merge of main re-renders `data.ts` from the
+  constants actually on main, never a copy from an earlier branch, until the constants are
+  deleted; after that `data.ts` is the source and the database is seeded from it (step 8). A check
+  compares against that run's own output, never a fixed count: a pinned row count turns correct
+  data into a failure.
 - **AIR checks.** `orchestration-new.service.ts` compares a caller-supplied AIR segment on a
   training-epoch blob with the blob's own (two call sites), so an owned blob cannot be relabelled
   under another base model; `raw-air-seed.ts` uses the same lookup. With AIR per base model,
@@ -257,16 +355,21 @@ be fixed in today's constants first:
   (`pony`, `illustrious`, `flux2klein_9b` and others) are names no hand-off sends. So no alias
   list: the port looks base models up by `getBaseModelsByTrainingAir`, over the training row's
   `trainingAirs` (design doc, decision 2a).
-- **Authoring helpers ship with the admin UI.** `addLike` and `supportLike` write every row a new
+- **Authoring helpers ship with the admin UI** (step 8). `addLike` and `supportLike` write every row a new
   base model needs from one like it. Without them each base model is hand-authored, and a wrong
   family assignment writes a wrong row per pair (`familyOf` requires full both ways for every
   shared type, in the mock-up).
 - **`FEW_STEP_BUILDS` leaves the package.** Its version ids are inputs to the step 4 relabel, and a
   stale id matches nothing silently. They move into the relabel SQL, and the package keeps only
   the base models.
-- **Onboarding skills.** `add-ecosystem`, `add-generation-support`, `add-training-support` and
-  `add-trainer-model` write into `basemodel.constants`; they are rewritten to add base model,
-  support, fit and surface rows before the constants are deleted.
+- **Onboarding skills.** `add-ecosystem`, `add-generation-support`, `add-training-support`,
+  `add-trainer-model`, `onboard-generator-model`, `official-model-admin`,
+  `add-prompt-enhancement-guide`, `ecosystem-seo-page` and `generation-gate-rules` write or read
+  `basemodel.constants` or ecosystem keys. They are rewritten before the constants are deleted to
+  add every row a base model needs: base model (with its id, today's `BM`), licence or none,
+  support (with `defaultFor` and `trainingAirs` where they apply), fit, accelerator, surface, the
+  `workflow-base-models.ts` entry, and, until step 8, the `GenerationBaseModel`,
+  `RestrictedBaseModels` and `EcosystemCheckpoints` rows.
 
 ### 7. Generation routing
 
@@ -310,8 +413,9 @@ place of `ecosystem`. Old params and `Image.meta` hold an ecosystem key in `ecos
 `baseModel`, so one function reads any of them: `ecosystem` first, then `baseModel`; a base model
 key is that base model; a surface key is the surface's default base model; otherwise the AIR of
 exactly one base model is that base model (`resolveBaseModel`). Every ecosystem key in the
-constants resolves to a base model on its own family's surface, except the four `Flux2Klein_*`
-keys, whose base models share the AIR `flux2`: those params always carry a model, which decides.
+constants that has a base model resolves to one on its own family's surface, except the four
+`Flux2Klein_*` keys, whose base models share the AIR `flux2`: those params always carry a model,
+which decides. (`Haiper` and `Lightricks` have no base model and resolve to nothing.)
 An old value cannot be
 told from a new one (`Anima` was the ecosystem and is now the base model), and need not be: both
 land on the same surface, and the selected model decides the base model wherever there is one.
@@ -334,19 +438,25 @@ explicitly, and the `aliases` entries fold into the lists. The Wan `workflowGrou
 which shows T2V and I2V on every Wan base model, folds in too: every Wan base model is listed
 under both, since the graph picks the T2V or I2V backend from the mode. Staged as `workflow-base-models.ts` (written by the
 renderer) and `workflow-availability.ts` in `src/shared/generation/config/`; a parity test holds
-them to today's functions, and checks that every base model that generates offers a workflow and
+them to today's functions for every base model that generates (a base model switched off, such as
+Ideogram 4.0, offers no workflow, where today its ecosystem's list still offers it), and checks that every base model that generates offers a workflow and
 every listed id generates.
 
 **Gate rules and generator messages** target `surfaces` and `baseModels`, beside `workflows` and
 `modelVersionIds`. A surface target covers every base model on the surface, including later ones.
-The stored rules are rewritten once: an ecosystem key that is a surface key becomes a surface
-target (`SDXL`, `Flux1`), and a narrower key becomes base model targets (`WanVideo-25-I2V`
-becomes Wan Video 2.5 I2V), so each rule covers what it covers now; rule ids stay. The moderator
+The stored rules (`gateRuleSchema` in `src/shared/generation/gates.ts`, whose `ecosystems`
+target this replaces) are rewritten once, by a script run after the deploy that reads the new
+targets and before `ecosystems` is dropped: an ecosystem key that is a surface key becomes a
+surface target (`SDXL`, `Flux1`), and a narrower key becomes base model targets
+(`WanVideo-25-I2V` becomes Wan Video 2.5 I2V), so each rule covers what it covers now; rule ids
+stay, including the gates held for onboardings in flight. The moderator
 generation-config page, the experimental targets and the `generation-gate-rules` skill move with
 them. `base_model.hidden` is not a gate: MOSS Image Turbo is hidden and generates.
 
 **Auctions.** `AuctionBase` gains `kind` (`addons`, `misc`, `checkpoints`) and `surface`, set only
-for `addons`; `ecosystem` is dropped once its readers move. The three kinds today, all keyed by
+for `addons`; `ecosystem` is dropped once its readers move. That is a migration and a backfill:
+an enum `kind` deploys the regenerated client first, and the unique key `(type, ecosystem)`
+becomes `(type, kind, surface)`. The three kinds today, all keyed by
 `ecosystem`:
 
 | `ecosystem`      | Auction                    | Accepts                                                               | Special handling                                                               |
@@ -359,7 +469,10 @@ The backfill sets `kind`, and `surface` to the ecosystem key, which is already a
 every add-on auction except `ZImageTurbo` (becomes `ZImage`); slugs stay. An add-on auction
 accepts the union of `getAddonOptions` over its surface's base models, which keeps today's
 cross-family partial fits (the Pony auction takes SDXL LoRAs) and adds the Turbo siblings (Anima
-Turbo, Boogu Turbo, SDXL Turbo). The bid button sends a resource to the auction of its base
+Turbo, Boogu Turbo, SDXL Turbo). It also drops add-on types a surface's base models no longer
+generate: on Ideogram the union is empty (4.0 does not generate, 4.5 takes no LoRAs), and an empty
+list leaves the auction's picker unfiltered, so such a surface needs an explicit answer before it
+moves (open). The bid button sends a resource to the auction of its base
 model's surface (an SDXL Lightning LoRA to `SDXL`), and the auctions page groups by surface. The
 checkpoint auction stays one auction across surfaces; a winner's base model is read from its
 version, never copied. Surfaces change only when base models are added, so an auction's scope is
@@ -371,8 +484,14 @@ stable.
   work.
 - **Raw AIR landing** (`/generate?air=`, `raw-air-seed.ts`) lands on the AIR's resource, and the
   model decides the base model; it never picks one by segment.
-- **LTX prompt enhancement** sends `base_model.air` to the orchestrator's guide lookup in place of
-  our ecosystem key.
+- **Prompt enhancement** sends `base_model.air` to the orchestrator's guide lookup for every
+  ecosystem (`promptEnhancement.ts` sends `getAirEcosystem(ecosystem)` today, not only for LTX). An
+  unnormalised value misses the guide and permanently registers a bogus entry, so never send a
+  base model key there.
+- **Ecosystem SEO pages** (`ECOSYSTEM_SEO`, keyed by ecosystem key, and
+  `ecosystem-seo.service.ts`, which lists base models by ecosystem id) move to surfaces, keeping
+  their public slugs (`slug`, else the key lower-cased). The `ZImageTurbo` entry, whose surface is
+  `ZImage`, keeps `/ecosystems/z-image`.
 - **Saved browser state** is mapped once by the function above: the form's `ecosystem@<output>`
   selection, `workflow-preferences.store`, `workflow-history.store` and the old
   `generation-graph.ecosystem.<key>` checkpoint key. `ecosystem-group-preferences.store` is
@@ -386,17 +505,42 @@ stable.
   `baseModel`.
 - The `imageGen` input's `ecosystem` is each handler's engine name and stays as it is.
 
+### 8. The catalogue moves to Postgres
+
+After the constants are deleted and every caller reads the catalogue (decided 2026-11-04). The
+tables are created by a migration under `packages/civitai-db-schema/prisma/migrations/`, applied
+by hand, and seeded from `data.ts`, which is the source by then. In the same step:
+
+- `GenerationBaseModel` and `RestrictedBaseModels` are derived from the catalogue (generation rows,
+  `licence.disableMature`), not kept by hand, and the event engine's feed copies read the same
+  source. `EcosystemCheckpoints` either becomes a check that each `defaultVersionId` is covered,
+  or the coverage view reads the defaults.
+- Readers that import `data.ts` statically read through a cached service instead.
+- The admin UI ships, with `addLike` and `supportLike`.
+
+`docs/base-model-constants-management.md` is an older database plan built on ecosystems and
+groups; this step and the design doc replace it.
+
 ## The day-one rule
 
 Compatibility answers are preserved exactly; the evidence-backed differences recorded in
 `docs/basemodel-weights-lineage-research.md` are later, reviewed data changes. Sampling
-defaults per official version and toggle state are pinned before cut-over.
+defaults per official version and toggle state are pinned by a test before cut-over (not written
+yet; step 4).
 
 ## Closing condition
 
-Done when the generator's Turbo toggle reads accelerator rows, LoRA versions carry
-`settings.accelerator`, and `settings.turbo`, `settings.generation.turboLora` and the
-ecosystem turbo presets have no reader, and `basemodel.constants.ts` is deleted with every
-caller on the catalogue's functions, auctions included, so the behaviour changes above are live.
-`basemodel2/` then takes its name, and its comparison test goes with the old file. A
-grep for those names and the catalogue tests together check it. Delete this file then.
+Done when all of these hold, and the catalogue's data rules (`rules.test.ts`) pass:
+
+1. `packages/civitai-shared/src/basemodel.constants.ts` and its shim
+   `src/shared/constants/basemodel.constants.ts` are deleted, with `basemodel2.test.ts`, and
+   `basemodel2/` is renamed `basemodel/`.
+2. `git grep -nE "settings\.turbo|turboLora|getEcosystemTurboSettings|versions\.turbo|baseModelLicenses|baseLicenses|civitaiLicenseAgreements|getEcosystemByAirSegment|ecosystemGroups"`
+   over `src apps packages .claude/skills` finds nothing.
+3. The step 1, 4 and 5 SQL has run: on prod no `ModelVersion.settings` has a `turbo` key, and no
+   `GenerationPreset.ecosystem` holds one of step 5's child keys.
+4. No stored gate rule has an `ecosystems` target, and `AuctionBase.ecosystem` is dropped.
+5. Step 8 is done: the catalogue is in Postgres, and `GenerationBaseModel` and
+   `RestrictedBaseModels` are derived from it.
+
+Delete this file then.
