@@ -151,7 +151,8 @@ export type FitRow = {
 };
 
 /** A database enum: the recipe needs a name, not a table. */
-export type AcceleratorKind = 'turbo' | 'lightning' | 'hyper' | 'lcm';
+export const acceleratorKinds = ['turbo', 'lightning', 'hyper', 'lcm'] as const;
+export type AcceleratorKind = (typeof acceleratorKinds)[number];
 
 /** One kind from one base model; unique on (fromBaseModelId, kind). */
 export type AcceleratorRow = {

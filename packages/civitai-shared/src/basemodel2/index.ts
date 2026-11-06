@@ -16,6 +16,7 @@ export type {
   TrainingSupportSettings,
 } from '../catalogue/explicit/model';
 export { catalogue, getBaseModel } from './catalogue';
+export { acceleratorKinds } from '../catalogue/explicit/model';
 export { BM } from '../catalogue/explicit/data';
 export * from './base-models';
 export * from './generation';

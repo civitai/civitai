@@ -90,7 +90,7 @@
   reindex like any version edit.
 - **`versions.accelerator`** (filterable) holds the version's accelerator LoRA kind,
   ahead of `settings.accelerator` replacing the turbo block: that key where it is
-  set, even to null, otherwise `turbo` for a turbo block (`getVersionAccelerator`).
+  set, even to null, otherwise `turbo` for a turbo block (`getLoraAccelerator`).
   Nothing filters on it yet. `queue-accelerator-models-reindex` queues the models
   whose documents predate it.
 

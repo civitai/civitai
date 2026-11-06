@@ -10,19 +10,37 @@ const range = { min: 4, max: 12, default: 8 };
 const turbo = { steps: range, cfgScale: { min: 1, max: 1.5, default: 1 } };
 
 describe('assertRecommendedSettingsForType', () => {
-  it('takes a turbo block on a LoRA of an ecosystem with turbo defaults', () => {
+  const accelerator = 'turbo' as const;
+
+  it('takes an accelerator on a LoRA whose base model has that accelerator', () => {
     expect(() =>
-      assertRecommendedSettingsForType({ turbo }, { modelType: 'LORA', baseModel: 'MOSS Image' })
+      assertRecommendedSettingsForType(
+        { accelerator, sampling: turbo },
+        { modelType: 'LORA', baseModel: 'MOSS Image' }
+      )
     ).not.toThrow();
   });
 
-  it.each(['LoCon', 'DoRA'] as const)('takes a turbo block on a %s too', (modelType) => {
+  it('takes an accelerator with no band of its own', () => {
     expect(() =>
-      assertRecommendedSettingsForType({ turbo }, { modelType, baseModel: 'MOSS Image' })
+      assertRecommendedSettingsForType({ accelerator }, { modelType: 'LORA', baseModel: 'Anima' })
     ).not.toThrow();
   });
 
-  it('refuses a checkpoint block on a LoRA, even in an opted-in ecosystem', () => {
+  it.each(['LoCon', 'DoRA'] as const)('takes an accelerator on a %s too', (modelType) => {
+    expect(() =>
+      assertRecommendedSettingsForType({ accelerator }, { modelType, baseModel: 'MOSS Image' })
+    ).not.toThrow();
+  });
+
+  // A client that predates `accelerator` still sends the block during the deploy.
+  it('reads a turbo block as the turbo accelerator', () => {
+    expect(() =>
+      assertRecommendedSettingsForType({ turbo }, { modelType: 'LORA', baseModel: 'HiDream' })
+    ).toThrow(/Turbo LoRAs are not supported for HiDream/);
+  });
+
+  it('refuses a checkpoint block on a LoRA, even where the base model has an accelerator', () => {
     expect(() =>
       assertRecommendedSettingsForType(
         { generation: { turboLora: { id: 1 } } },
@@ -31,23 +49,38 @@ describe('assertRecommendedSettingsForType', () => {
     ).toThrow(/checkpoint/);
   });
 
-  it('refuses a turbo block on a checkpoint', () => {
+  it('refuses an accelerator on a checkpoint', () => {
     expect(() =>
       assertRecommendedSettingsForType(
-        { turbo },
+        { accelerator },
         { modelType: 'Checkpoint', baseModel: 'MOSS Image' }
       )
     ).toThrow(/LoRA/);
   });
 
-  // The editor never offers the section outside an opted-in ecosystem; the API must not either.
-  it('refuses a turbo block where the ecosystem has no turbo defaults', () => {
+  // The editor never offers a kind the base model has no row for; the API must not either.
+  it('refuses a kind the base model has no accelerator row for', () => {
     expect(() =>
-      assertRecommendedSettingsForType({ turbo }, { modelType: 'LORA', baseModel: 'HiDream' })
+      assertRecommendedSettingsForType({ accelerator }, { modelType: 'LORA', baseModel: 'HiDream' })
     ).toThrow(/not supported/);
+    expect(() =>
+      assertRecommendedSettingsForType(
+        { accelerator: 'lightning' },
+        { modelType: 'LORA', baseModel: 'Anima' }
+      )
+    ).toThrow(/Lightning LoRAs are not supported/);
   });
 
-  it('refuses a default turbo LoRA on a checkpoint outside such an ecosystem', () => {
+  it('refuses a band on a LoRA that is no accelerator', () => {
+    expect(() =>
+      assertRecommendedSettingsForType(
+        { sampling: turbo },
+        { modelType: 'LORA', baseModel: 'Anima' }
+      )
+    ).toThrow(/sampling/);
+  });
+
+  it('refuses a default turbo LoRA on a checkpoint outside an opted-in ecosystem', () => {
     expect(() =>
       assertRecommendedSettingsForType(
         { generation: { turboLora: { id: 1 } } },

@@ -1,4 +1,5 @@
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
+import { getLoraAccelerator } from '~/shared/utils/lora-accelerator';
 import { asResourceValue } from '~/shared/utils/resource.utils';
 import { stopsCreatorEarnings } from '~/server/common/constants';
 import {
@@ -1354,6 +1355,7 @@ export async function getResourceData(
     const hasAccess = !!(item.hasAccess || isOwnedByUser || user.isModerator);
     const isPrivate =
       item.availability === 'Private' || ['Draft', 'Training'].includes(item.status);
+    const accelerator = getLoraAccelerator(settings);
 
     const covered = coveredForUser(item, next, {
       member,
@@ -1421,7 +1423,10 @@ export async function getResourceData(
           },
         }),
       },
-      ...(settings?.turbo && { turbo: true, recommendedSettings: settings.turbo }),
+      ...(accelerator?.kind === 'turbo' && {
+        turbo: true,
+        recommendedSettings: accelerator.sampling,
+      }),
       hasAccess,
       canGenerate,
       epochNumber,

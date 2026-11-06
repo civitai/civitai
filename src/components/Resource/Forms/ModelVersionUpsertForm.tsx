@@ -76,6 +76,12 @@ import {
   getBaseModelConfig,
   getEcosystemTurboSettings,
 } from '~/shared/constants/basemodel.constants';
+import { type AcceleratorKind, getAccelerators } from '@civitai/shared/basemodel2';
+import {
+  acceleratorLoraLabel,
+  readAcceleratorSettings,
+  writeAcceleratorSettings,
+} from '~/shared/utils/lora-accelerator';
 import {
   BASE_MODEL_ATTESTATION_STATEMENT,
   hasBaseModelAttestation,
@@ -327,6 +333,7 @@ export function ModelVersionUpsertForm({
     licensingSourceVersionId: version?.licensingSourceVersionId ?? null,
     requireAuth: version?.requireAuth ?? true,
     recommendedResources: version?.recommendedResources ?? [],
+    settings: readAcceleratorSettings(version?.settings),
     // Being extra safe here and ensuring this value exists.
     usageControl: !!version?.usageControl
       ? version?.usageControl ?? ModelUsageControl.Download
@@ -353,12 +360,16 @@ export function ModelVersionUpsertForm({
     'settings.minStrength',
     'settings.maxStrength',
   ]) as number[];
-  const isTurbo = !!form.watch('settings.turbo');
+  const loraAccelerator = form.watch('settings.accelerator');
+  const accelerators = TURBO_VARIANT_MODEL_TYPES.includes(model?.type as ModelType)
+    ? getAccelerators(baseModel)
+    : [];
+  const showAcceleratorSection = accelerators.length > 0;
+  const setLoraAccelerator = (kind: AcceleratorKind | null) =>
+    form.setValue('settings.accelerator', kind, { shouldDirty: true, shouldValidate: true });
   const ecosystemTurboSettings = getEcosystemTurboSettings(
     getBaseModelConfig(baseModel).ecosystemId
   );
-  const showTurboSection =
-    !!ecosystemTurboSettings && TURBO_VARIANT_MODEL_TYPES.includes(model?.type as ModelType);
   const showTurboLoraPicker = isCheckpointVersion && !!ecosystemTurboSettings;
   // The form keeps only the id; the card needs the resource, picked here or fetched for a stored id.
   const turboLoraId = form.watch('settings.generation.turboLora')?.id;
@@ -692,10 +703,13 @@ export function ModelVersionUpsertForm({
     ...data
   }: Schema) => {
     const schemaResult = querySchema.safeParse(router.query);
-    const settings = scopeRecommendedSettings(data.settings, {
-      turboSection: showTurboSection,
-      turboLoraPicker: showTurboLoraPicker,
-    });
+    const settings = writeAcceleratorSettings(
+      scopeRecommendedSettings(data.settings, {
+        acceleratorSection: showAcceleratorSection,
+        turboLoraPicker: showTurboLoraPicker,
+      }),
+      ecosystemTurboSettings
+    );
     const decision = decideModelVersionSubmit(
       { ...data, settings, recommendedResources: rawRecommendedResources },
       {
@@ -1333,38 +1347,51 @@ export function ModelVersionUpsertForm({
                   </Group>
                 </Stack>
               )}
-              {showTurboSection && (
+              {showAcceleratorSection && (
                 <Stack gap="xs">
-                  <Divider label="Turbo" />
-                  <Checkbox
-                    label="Turbo variant"
-                    description="A distillation LoRA for fewer steps. The generator's Turbo picker lists it and applies these settings when it is on."
-                    checked={isTurbo}
-                    onChange={(e) =>
-                      form.setValue(
-                        'settings.turbo',
-                        e.currentTarget.checked ? ecosystemTurboSettings ?? null : null,
-                        { shouldDirty: true, shouldValidate: true }
-                      )
-                    }
-                  />
-                  {isTurbo && (
+                  <Divider label="Accelerator" />
+                  {accelerators.length === 1 ? (
+                    <Checkbox
+                      label={acceleratorLoraLabel(accelerators[0].kind)}
+                      description="A distillation LoRA for fewer steps. The generator lists it under its toggle and samples with the settings below when it is on."
+                      checked={loraAccelerator === accelerators[0].kind}
+                      onChange={(e) =>
+                        setLoraAccelerator(e.currentTarget.checked ? accelerators[0].kind : null)
+                      }
+                    />
+                  ) : (
+                    <Select
+                      label="Accelerator"
+                      description="A distillation LoRA for fewer steps. The generator lists it under its toggle and samples with the settings below when it is on."
+                      placeholder="None"
+                      clearable
+                      data={accelerators.map((a) => ({
+                        value: a.kind,
+                        label: acceleratorLoraLabel(a.kind),
+                      }))}
+                      value={loraAccelerator ?? null}
+                      onChange={(value) => setLoraAccelerator((value as AcceleratorKind) ?? null)}
+                    />
+                  )}
+                  {loraAccelerator && (
                     <>
+                      <Text size="xs" c="dimmed">
+                        Optional. A row left empty uses the base model&apos;s own settings for this
+                        LoRA type.
+                      </Text>
                       <RecommendedRangeInputs
-                        name="settings.turbo.steps"
+                        name="settings.sampling.steps"
                         label="Steps"
                         min={1}
                         max={100}
-                        required
                       />
                       <RecommendedRangeInputs
-                        name="settings.turbo.cfgScale"
+                        name="settings.sampling.cfgScale"
                         label="CFG scale"
                         min={0}
                         max={30}
                         step={0.5}
                         decimalScale={1}
-                        required
                       />
                     </>
                   )}

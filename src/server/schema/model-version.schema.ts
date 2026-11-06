@@ -2,6 +2,8 @@ import type { ModelVersionTerms, RightsAffirmation } from '@civitai/buzz';
 import type { BaseModelAttestation } from '~/shared/constants/base-model-attestation.constants';
 import { MAX_LICENSING_FEE, maxLicensingFeeCeiling } from '@civitai/buzz';
 import * as z from 'zod';
+// The catalogue-free path: the barrel builds the whole catalogue, and client bundles import this schema.
+import { acceleratorKinds } from '@civitai/shared/basemodel2/model';
 import { MAX_DONATION_GOAL, MIN_DONATION_GOAL } from '~/shared/constants/donation-goal.constants';
 import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import {
@@ -349,15 +351,32 @@ export const recommendedGenerationSettingsSchema = z.object({
 });
 
 /**
- * A LoRA's turbo block. Its presence marks the version as a turbo variant, so both ranges are
- * required: the generator applies them whole when the LoRA is on.
+ * A turbo LoRA's band as stored before `accelerator`. Read only: a save moves it to
+ * `accelerator` and `sampling`.
  */
 export const turboSettingsSchema = z.object({
   steps: recommendedRangeSchema,
   cfgScale: recommendedRangeSchema,
 });
 
-/** The model types a turbo block may be saved on. */
+const isBlankRange = (value: unknown) =>
+  !!value &&
+  typeof value === 'object' &&
+  Object.values(value).every((v) => blankToUndefined(v) === undefined);
+const optionalRangeSchema = z
+  .preprocess(
+    (value) => (isBlankRange(value) ? undefined : value),
+    recommendedRangeSchema.optional()
+  )
+  .optional();
+
+/** An accelerator LoRA's own band; a band left empty is the accelerator target's. */
+export const loraSamplingSchema = z.object({
+  steps: optionalRangeSchema,
+  cfgScale: optionalRangeSchema,
+});
+
+/** The model types an accelerator may be saved on. */
 export { TURBO_VARIANT_MODEL_TYPES };
 
 export type RecommendedSettingsSchema = z.infer<typeof recommendedSettingsSchema>;
@@ -366,6 +385,9 @@ export const recommendedSettingsSchema = z.object({
   maxStrength: z.coerce.number().nullish(),
   strength: z.coerce.number().nullish(),
   generation: recommendedGenerationSettingsSchema.nullish(),
+  /** The accelerator recipe this LoRA is a variant of; refused where the base model has none. */
+  accelerator: z.enum(acceleratorKinds).nullish(),
+  sampling: loraSamplingSchema.nullish(),
   turbo: turboSettingsSchema.nullish(),
 });
 

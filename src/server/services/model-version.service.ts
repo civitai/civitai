@@ -202,6 +202,12 @@ import {
   getBaseModelsByGroup,
   getEcosystemTurboSettings,
 } from '~/shared/constants/basemodel.constants';
+import { getAccelerators } from '@civitai/shared/basemodel2';
+import {
+  acceleratorLoraLabel,
+  getLoraAccelerator,
+  writeAcceleratorSettings,
+} from '~/shared/utils/lora-accelerator';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
@@ -633,17 +639,31 @@ function assertOwnerBaseModelChange(
     );
 }
 
-/** Turbo is an ecosystem opt-in: a turbo block or default turbo LoRA is refused where the ecosystem has no turbo defaults. */
+/**
+ * An accelerator is refused where the version's own base model has no accelerator row of that
+ * kind; a default turbo LoRA, where its ecosystem has no turbo defaults.
+ */
 export function assertRecommendedSettingsForType(
   settings: ModelVersionUpsertInput['settings'],
   { modelType, baseModel }: { modelType: ModelType; baseModel?: string | null }
 ) {
-  if (settings?.turbo && !TURBO_VARIANT_MODEL_TYPES.includes(modelType))
-    throw throwBadRequestError('Only LoRA versions can be turbo variants');
+  const accelerator = getLoraAccelerator(settings);
+  if (accelerator && !TURBO_VARIANT_MODEL_TYPES.includes(modelType))
+    throw throwBadRequestError('Only LoRA versions can be accelerator variants');
+  if (settings?.sampling && !accelerator)
+    throw throwBadRequestError('Only accelerator LoRAs carry their own sampling');
   if (settings?.generation && modelType !== 'Checkpoint')
     throw throwBadRequestError('Only checkpoint versions carry recommended generation settings');
-  const namesTurbo = !!settings?.turbo || !!settings?.generation?.turboLora;
-  if (namesTurbo && !getEcosystemTurboSettings(getBaseModelConfig(baseModel ?? '').ecosystemId))
+  if (accelerator && !getAccelerators(baseModel ?? '').some((a) => a.kind === accelerator.kind))
+    throw throwBadRequestError(
+      `${acceleratorLoraLabel(accelerator.kind)}s are not supported for ${
+        baseModel ?? 'this base model'
+      }`
+    );
+  if (
+    settings?.generation?.turboLora &&
+    !getEcosystemTurboSettings(getBaseModelConfig(baseModel ?? '').ecosystemId)
+  )
     throw throwBadRequestError(
       `Turbo LoRAs are not supported for ${baseModel ?? 'this base model'}`
     );
@@ -679,7 +699,7 @@ async function withExistingTurboLora<T extends ModelVersionUpsertInput['settings
   const sameEcosystem =
     getBaseModelConfig(lora.baseModel).ecosystemId ===
     getBaseModelConfig(baseModel ?? '').ecosystemId;
-  const isTurbo = !!(lora.settings as { turbo?: unknown } | null)?.turbo;
+  const isTurbo = getLoraAccelerator(lora.settings)?.kind === 'turbo';
   if (!TURBO_VARIANT_MODEL_TYPES.includes(lora.model.type) || !sameEcosystem || !isTurbo)
     throw throwBadRequestError('The default turbo LoRA must be a turbo LoRA of this ecosystem');
   return settings;
@@ -791,6 +811,10 @@ export const upsertModelVersion = async ({
     where: { id: data.modelId },
     select: { nsfw: true, meta: true, userId: true, poi: true, availability: true, type: true },
   });
+  settings = writeAcceleratorSettings(
+    settings,
+    getEcosystemTurboSettings(getBaseModelConfig(data.baseModel ?? '').ecosystemId)
+  );
   assertRecommendedSettingsForType(settings, { modelType: model.type, baseModel: data.baseModel });
   settings = await withExistingTurboLora(settings, data.baseModel);
 
