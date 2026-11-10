@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { resolveBaseModel } from '@civitai/shared/basemodel2';
 import { branch, defFamily, defineGraph } from 'form-graph';
 import { getAspectRatioOptions } from '~/shared/constants/generation.constants';
 import type { GenerationAspectRatio } from '~/shared/constants/generation.constants';
@@ -159,6 +160,17 @@ function deriveWanBackendEcosystem(
       : (def.ecosystems as { i2v_480p: string }).i2v_480p;
   }
   return isImg2vid ? def.ecosystems.i2v : def.ecosystems.t2v;
+}
+
+/**
+ * The version picker's value: the base model a Wan version generates with under a workflow, at
+ * the version's default resolution. Resolution is scoped per version, so the picker cannot see the
+ * one the version will open on; where it differs (v2.1 image-to-video at 720p), the checkpoint
+ * that resolution loads moves the selection to its base model.
+ */
+export function wanBaseModelFor(version: string, workflow: string | undefined): string | undefined {
+  const def = wanVersionDefs.find((d) => d.version === version);
+  return def && resolveBaseModel(deriveWanBackendEcosystem(def.ecosystems.t2v, workflow ?? ''));
 }
 
 // Module-local lists; the option tables they build are

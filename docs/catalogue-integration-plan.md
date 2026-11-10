@@ -516,16 +516,19 @@ server).
   enhance, avatar) have no base model and keep branching on the workflow.
 - The graphs keep their selection logic and are re-keyed, not redesigned. Wan's version picker,
   T2V/I2V switch and v2.1 resolution already pick the variant and move the model with it
-  (`deriveWanBackendEcosystem`); its tables (`wanVersionDefs`) change from ecosystem keys to base
-  model keys (`WanVideo14B_T2V` becomes `Wan Video 14B t2v`), and the derived value emits
-  `baseModel`.
+  (`deriveWanBackendEcosystem`). The picker sets `baseModel` (phase 2, built 2026-11-10). The
+  ZImage, Klein and Qwen modes only read the family key; a model pick (ZImage, Klein) or a picker
+  entry (each Qwen version is its own surface) sets `baseModel`. Re-keying `wanVersionDefs` to
+  base model keys, and the sd/ltx/wan derived values emitting `baseModel` in place of
+  `ecosystem`, go with step 9: the handlers read the emitted `ecosystem`, so moving it earlier
+  would add a translation to each handler that step 9 removes again.
 - The arms stay keyed by the derived `ecosystem`, and so do the tables that read it
   (`VID_QUANTITY_ECOSYSTEMS`, `SDCPP_SUPPORTED_ECOSYSTEMS`, `EXPERIMENTAL_MODE_SUPPORTED_MODELS`,
   the sampler compatibility table). Re-keying them per base model is not needed for parity
   (decided 2026-11-10).
 - A guard: every base model with an enabled generation row has a surface (`supportProblems`,
   live) and reaches exactly one arm per hub (not written yet: it comes with the re-keyed arms in
-  form phase 2). MOSS Image Turbo, which had none, is listed on the MOSS Image surface.
+  step 9). MOSS Image Turbo, which had none, is listed on the MOSS Image surface.
 - The surface is never stored in params; it follows from the base model. It names the per-user
   settings bucket (every bucket string today already equals a surface key) and the preset key
   (step 5).
@@ -716,8 +719,9 @@ saved params, remix data and presets all carry those keys.
 - Not branching on `baseModel` itself: every base model would become an arm literal, most arms
   would repeat their surface, and the inferred types would grow with the catalogue.
 
-Phase 2 of step 7 is the precondition: once nothing inside an arm writes `ecosystem`, the rekey
-changes the branch keys and the handlers' model choice.
+Phase 2 of step 7 moved the last store write inside an arm (the Wan version picker) to
+`baseModel`. The sd/ltx/wan derived values still emit `ecosystem` for the handlers, and move with
+them here.
 
 ## The day-one rule
 
