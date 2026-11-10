@@ -553,6 +553,41 @@ same change: all three gate on the family key today, which agrees with the gate 
 while the family keys equal the constants' ecosystem keys (pinned in `base-model.test.ts`). The picker still lists
 ecosystems through the constants until the cutover.
 
+**The gate phase, redesigned (proposed 2026-11-10, not built).** Phase 1 left the selection hard
+to read. Its field holds three jobs (gate availability, workflow compatibility, and the
+base model to family key translation), and the policy that workflow, base model and model agree
+is split across four mechanisms whose order matters. The stored `GateRule` shape (one named gate,
+any number of targets) stays; what changes is how it is used. The gate phase builds two things,
+then moves the targets to catalogue keys on them:
+
+- **Availability, resolved once.** One cached value per context (keyed on the gate rules and the
+  self-hosted toggle, so no context builder changes): `stateOf(kind, key)` and
+  `offer(workflow)`, the ordered options a workflow offers, each a base model with its surface
+  and state, hidden ones left out. The self-hosted toggle is folded in there as one more source.
+  Every reader of gate states uses it instead of folding the rules itself (`rulesToStates` runs
+  at about eight sites today), and the picker renders `offer(workflow)` in place of the
+  compatible, hidden and states lists it is handed now.
+- **One selection resolver.** A pure `resolveSelection({ workflow, baseModel, model },
+availability)` returns the corrected `{ workflow, baseModel }` and notes on what moved. It
+  replaces the field's `correct`, `selectorCoherence`, `modelSelectorRules` and the policy in
+  `reconcileSelectors`: the store attaches it as one rule on the three keys, and the parse boundary
+  and the server call it. The `baseModel` field is left with a plain input (drop what is not
+  offered) and output (refuse what is disabled).
+- **Then the targets move** to surface and base model keys, with the post-deploy rewrite of
+  stored rules, and the translation in every check goes. The legacy key paths stay until no
+  stored value needs them; the derived `ecosystem` stays until step 9.
+
+Files it touches (a sizing from a sweep, to confirm when it is built):
+
+| Area                          | Files                                                                                                                                                                                        |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Availability                  | `shared/generation/gates.ts`, `form-graph/generation/ecosystem-gates.ts` (replaced), `checkpoint.ts` (version gates), the workflow field in `hub.graph.ts`                                   |
+| Gate readers in the UI        | `generation_v2/inputs/workflow-visibility.ts`, `generation_v2/gate-block.ts`, `Generation/footer-parts.tsx`, `generation_v2/inputs/BaseModelInput.tsx` (renders the offer)                   |
+| Selection resolver            | `form-graph/generation/reconcile.ts`, `selector-coherence.ts`, `shared.ts` (`baseModelDef`), the image and video hubs, `video/ltx.graph.ts` and `image/sd.graph.ts` (`effectiveEcosystemOf`) |
+| Server                        | `orchestration-new.service.ts` (`refuseGatedSelection`, `validateInput`), `generation.service.ts` (`canGenerate` blocked targets)                                                            |
+| Callers of the parse boundary | `WhatIfProvider.tsx`, `legacy-metadata-mapper.ts`, `field-probe.ts`                                                                                                                          |
+| Tests                         | the reconcile, base-model-selection, gates and ecosystem-correction suites; test contexts keep their shape                                                                                   |
+
 **Params keep the field name `baseModel`.** New generations record the base model key there, in
 place of `ecosystem`. Old params and `Image.meta` hold an ecosystem key in `ecosystem` or
 `baseModel`, so one function reads any of them: `ecosystem` first, then `baseModel`; a base model
