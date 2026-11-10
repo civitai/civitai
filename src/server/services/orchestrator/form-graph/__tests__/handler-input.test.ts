@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import type { GenerationHandlerCtx, GenerationData } from '../../orchestration-new.service';
 import type * as FliptClient from '~/server/flipt/client';
@@ -68,7 +69,7 @@ async function dispatch({
   const ext = expectFlags
     ? { ...BASE, flags: { ...BASE.flags, ...(expectFlags as object) } as GenerationCtx['flags'] }
     : BASE;
-  const parsed = generationHub.parse(input, ext);
+  const parsed = generationHub.parse(normalizeSelection(input), ext);
   if (!parsed.success) throw new Error(`parse failed: ${JSON.stringify(parsed.errors)}`);
 
   const parsedEco = (parsed.data as { ecosystem?: string }).ecosystem;

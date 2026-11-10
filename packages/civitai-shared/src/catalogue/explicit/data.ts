@@ -346,6 +346,7 @@ export const data: Tables = {
       mediaTypes: ['image'],
       licenceId: 30,
       surfaceId: 1,
+      legacyEcosystemKey: 'Flux2Klein_9B',
       settings: {
         sampling: { steps: { min: 4, max: 12, default: 8, step: 1 } },
         seoName: 'Flux.2 Klein',
@@ -361,6 +362,7 @@ export const data: Tables = {
       mediaTypes: ['image'],
       licenceId: 30,
       surfaceId: 1,
+      legacyEcosystemKey: 'Flux2Klein_9B_base',
       settings: {
         sampling: {
           cfgScale: { min: 2, max: 20, default: 7, step: 0.5 },
@@ -379,6 +381,7 @@ export const data: Tables = {
       mediaTypes: ['image'],
       licenceId: 13,
       surfaceId: 1,
+      legacyEcosystemKey: 'Flux2Klein_4B',
       settings: {
         sampling: { steps: { min: 4, max: 12, default: 8, step: 1 } },
         seoName: 'Flux.2 Klein',
@@ -394,6 +397,7 @@ export const data: Tables = {
       mediaTypes: ['image'],
       licenceId: 13,
       surfaceId: 1,
+      legacyEcosystemKey: 'Flux2Klein_4B_base',
       settings: {
         sampling: {
           cfgScale: { min: 2, max: 20, default: 7, step: 0.5 },
@@ -436,6 +440,7 @@ export const data: Tables = {
       mediaTypes: ['image'],
       licenceId: 49,
       surfaceId: 2,
+      legacyEcosystemKey: 'Flux3Klein_base',
       settings: {
         sampling: {
           cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 },
@@ -739,6 +744,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 35,
       surfaceId: 6,
+      legacyEcosystemKey: 'LTXV2',
       settings: {
         sampling: {
           cfgScale: { min: 1, max: 10, default: 3, step: 0.5 },
@@ -757,6 +763,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 35,
       surfaceId: 6,
+      legacyEcosystemKey: 'LTXV23',
       settings: {
         sampling: {
           cfgScale: { min: 1, max: 10, default: 3, step: 0.5 },
@@ -775,6 +782,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 40,
       surfaceId: 6,
+      legacyEcosystemKey: 'LTXV25',
       settings: {
         sampling: {
           cfgScale: { min: 1, max: 10, default: 3, step: 0.5 },
@@ -1518,6 +1526,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 13,
       surfaceId: 3,
+      legacyEcosystemKey: 'WanVideo1_3B_T2V',
       settings: { seoName: 'Wan Video' },
       hidden: false,
       disabled: false,
@@ -1530,6 +1539,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 13,
       surfaceId: 3,
+      legacyEcosystemKey: 'WanVideo14B_T2V',
       settings: {
         sampling: { cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 } },
         seoName: 'Wan Video',
@@ -1545,6 +1555,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 13,
       surfaceId: 3,
+      legacyEcosystemKey: 'WanVideo14B_I2V_480p',
       settings: {
         sampling: { cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 } },
         seoName: 'Wan Video',
@@ -1560,6 +1571,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 13,
       surfaceId: 3,
+      legacyEcosystemKey: 'WanVideo14B_I2V_720p',
       settings: {
         sampling: { cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 } },
         seoName: 'Wan Video',
@@ -1575,6 +1587,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 13,
       surfaceId: 3,
+      legacyEcosystemKey: 'WanVideo-22-TI2V-5B',
       settings: {
         sampling: {
           cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 },
@@ -1593,6 +1606,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 13,
       surfaceId: 3,
+      legacyEcosystemKey: 'WanVideo-22-I2V-A14B',
       settings: {
         sampling: { cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 } },
         seoName: 'Wan Video',
@@ -1608,6 +1622,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 13,
       surfaceId: 3,
+      legacyEcosystemKey: 'WanVideo-22-T2V-A14B',
       settings: {
         sampling: { cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 } },
         seoName: 'Wan Video',
@@ -1623,6 +1638,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 31,
       surfaceId: 3,
+      legacyEcosystemKey: 'WanVideo-25-T2V',
       settings: {
         sampling: { cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 } },
         seoName: 'Wan Video',
@@ -1638,6 +1654,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 31,
       surfaceId: 3,
+      legacyEcosystemKey: 'WanVideo-25-I2V',
       settings: {
         sampling: { cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 } },
         seoName: 'Wan Video',
@@ -1653,6 +1670,7 @@ export const data: Tables = {
       mediaTypes: ['image'],
       licenceId: 31,
       surfaceId: 4,
+      legacyEcosystemKey: 'WanImage27',
       settings: {
         sampling: { cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 } },
         seoName: 'Wan Image',
@@ -1668,6 +1686,7 @@ export const data: Tables = {
       mediaTypes: ['video'],
       licenceId: 31,
       surfaceId: 3,
+      legacyEcosystemKey: 'WanVideo27',
       settings: {
         sampling: { cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 } },
         seoName: 'Wan Video',
@@ -1695,6 +1714,7 @@ export const data: Tables = {
       mediaTypes: ['image'],
       licenceId: 13,
       surfaceId: 5,
+      legacyEcosystemKey: 'ZImageTurbo',
       settings: {
         sampling: {
           cfgScale: { min: 1, max: 2, default: 1, step: 0.1 },
@@ -1713,6 +1733,7 @@ export const data: Tables = {
       mediaTypes: ['image'],
       licenceId: 13,
       surfaceId: 5,
+      legacyEcosystemKey: 'ZImageBase',
       settings: {
         sampling: {
           cfgScale: { min: 1, max: 10, default: 4, step: 0.5 },

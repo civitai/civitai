@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { cachedFactory, defFamily, defineGraph, rootScope, type Scope } from 'form-graph';
 import { ecosystemByKey, getEcosystemGroupByKey } from '~/shared/constants/basemodel.constants';
-import { resolveCompatibleEcosystem } from './ecosystem-gates';
+import { resolveBaseModel } from '@civitai/shared/basemodel2';
+import { familyKeyFor } from './base-model';
+import { getEcosystemStates, resolveCompatibleEcosystem } from './ecosystem-gates';
 
 import type { GenerationCtx } from '~/shared/generation/context';
 import {
@@ -270,14 +272,13 @@ export const textBlock = makeTextBlock();
 export const promptOnlyTextBlock = makeTextBlock({ negativePrompt: false });
 
 /**
- * The per-output hubs' `ecosystem` field schemas, memoized on what they
- * actually depend on — the workflow (`correct` redirects unsupported
- * selections) and the hidden/disabled/usable sets (the output refuses the
- * first two, `correct` redirects into the third). Unmemoized these rebuilt
- * every pass, the single hottest schema on the keystroke path. Meta and the
- * default stay per-pass at the call site.
+ * The per-output hubs' `baseModel` field schemas, memoized on what they actually depend on — the
+ * workflow (`correct` redirects unsupported selections) and the hidden/disabled/usable sets of
+ * family keys (the output refuses the first two, `correct` redirects into the third). Unmemoized
+ * these rebuilt every pass, the single hottest schema on the keystroke path. Meta and the default
+ * stay per-pass in `baseModelDef`.
  */
-export const ecosystemFieldSchemas = cachedFactory(function ecosystemFieldSchemas(
+const baseModelFieldSchemas = cachedFactory(function baseModelFieldSchemas(
   workflow: string,
   hiddenEcosystems: readonly string[],
   disabledKeys: readonly string[],
@@ -285,33 +286,99 @@ export const ecosystemFieldSchemas = cachedFactory(function ecosystemFieldSchema
 ) {
   const hiddenSet = new Set(hiddenEcosystems);
   const disabledSet = new Set(disabledKeys);
+  const familyOf = (v: string) => familyKeyFor(v) ?? '';
+  const unavailable = (family: string) => hiddenSet.has(family) || disabledSet.has(family);
   return {
     input: z
       .string()
       .optional()
       .transform((v) => {
-        if (!v) return undefined;
-        // Hidden values are dropped at the boundary so a stale stored value
-        // falls back to the default; disabled/memberOnly are kept so the
-        // picker can explain them, and refused on output. An unknown key
-        // would have no member graph — it falls to the default too.
-        if (!ecosystemByKey.has(v) || hiddenSet.has(v)) return undefined;
-        return v;
+        const baseModel = resolveBaseModel(v);
+        if (!baseModel) return undefined;
+        // Hidden values are dropped at the boundary so a stale stored value falls back to the
+        // default; disabled/memberOnly are kept so the picker can explain them, and refused on
+        // output. A base model with no arm falls to the default too.
+        const family = familyOf(baseModel);
+        if (!ecosystemByKey.has(family) || hiddenSet.has(family)) return undefined;
+        return baseModel;
       }),
     output:
       hiddenSet.size || disabledSet.size
-        ? z.string().refine((v) => !hiddenSet.has(v) && !disabledSet.has(v), {
+        ? z.string().refine((v) => !unavailable(familyOf(v)), {
             message: 'Ecosystem is currently unavailable',
           })
         : z.string(),
-    // This used to be an effect keyed on `workflow`, so a one-shot parse that
-    // supplied `ecosystem` without `workflow` skipped it and failed validation
-    // instead. On the field it runs whatever the caller sent.
+    // On the field, not an effect keyed on `workflow`: a one-shot parse that omits `workflow` must
+    // still be corrected.
     correct: (value: string) => {
-      const target = resolveCompatibleEcosystem(workflow, value, usableEcosystems);
-      return target === value
+      const baseModel = resolveBaseModel(value) ?? value;
+      const family = familyOf(baseModel);
+      // A trusted write naming no base model (a handoff link) would leave the branch no arm.
+      const target = ecosystemByKey.has(family)
+        ? resolveCompatibleEcosystem(workflow, family, usableEcosystems)
+        : usableEcosystems[0] ?? family;
+      if (target !== family)
+        return {
+          value: resolveBaseModel(target) ?? baseModel,
+          reason: 'ecosystem_workflow_unavailable',
+        };
+      // A store write skips the input, so an ecosystem key written here is resolved here.
+      return baseModel === value
         ? undefined
-        : { value: target, reason: 'ecosystem_workflow_unavailable' };
+        : { value: baseModel, reason: 'ecosystem_key_as_base_model' };
     },
   };
 });
+
+/**
+ * A hub's selection: a base model, chosen from the ecosystems the workflow offers (the constants,
+ * until the cutover) and stored per output type. The hub branches on its family key (`ecosystem`),
+ * derived from it.
+ */
+export function baseModelDef(
+  ext: RootCtx,
+  mediaType: RootCtx['output'],
+  { preferred, fallback = preferred }: { preferred: string; fallback?: string }
+) {
+  const { compatibleEcosystems, hiddenEcosystems, ecosystemStates } = getEcosystemStates(
+    ext.workflow,
+    ext
+  );
+  const disabledSet = new Set(ecosystemStates.map((e) => e.key));
+  const usableEcosystems = disabledSet.size
+    ? compatibleEcosystems.filter((key) => !disabledSet.has(key))
+    : compatibleEcosystems;
+  const defaultEcosystem = usableEcosystems.includes(preferred)
+    ? preferred
+    : usableEcosystems[0] ?? compatibleEcosystems[0] ?? fallback;
+  return {
+    ...baseModelFieldSchemas(
+      ext.workflow,
+      hiddenEcosystems,
+      ecosystemStates.map((e) => e.key),
+      usableEcosystems
+    ),
+    default: resolveBaseModel(defaultEcosystem),
+    scope: mediaType,
+    meta: { compatibleEcosystems, hiddenEcosystems, ecosystemStates, mediaType },
+  };
+}
+
+const FAMILY_INPUT = z.string().optional();
+const FAMILY_OUTPUT = z.string();
+
+/**
+ * The family key a hub branches on (`ecosystem`), derived from `baseModel`. A field, not a computed,
+ * so a family's own derived `ecosystem` can still take over the wire key. Store writes and adopted
+ * defaults skip validation, so `correct` is what keeps it on the selection.
+ */
+export const familyKeyDef = ({ baseModel }: { baseModel?: string }) => {
+  const family = familyKeyFor(baseModel) ?? '';
+  return {
+    input: FAMILY_INPUT,
+    output: FAMILY_OUTPUT,
+    default: family,
+    correct: (value: string | undefined) =>
+      value === family ? undefined : { value: family, reason: 'ecosystem_from_base_model' },
+  };
+};

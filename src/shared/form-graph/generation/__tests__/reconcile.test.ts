@@ -32,10 +32,10 @@ const LTXV23_MODEL = { id: 2749948, baseModel: 'LTXV 2.3' };
 const FLUX2_KLEIN_4B_MODEL = { id: 2612557, baseModel: 'Flux.2 Klein 4B' };
 
 describe('deriveSelectorsFromModel', () => {
-  it('moves the ecosystem when the workflow survives the switch', () => {
+  it('moves the base model when the workflow survives the switch', () => {
     expect(
       deriveSelectorsFromModel(SD15_MODEL, { ecosystem: 'SDXL', workflow: 'txt2img' })
-    ).toEqual({ ecosystem: 'SD1' });
+    ).toEqual({ baseModel: 'SD 1.5' });
   });
 
   it('is a no-op for a same-ecosystem model, a missing model, and an id-only model', () => {
@@ -55,7 +55,7 @@ describe('deriveSelectorsFromModel', () => {
       ecosystem: 'SDXL',
       workflow: 'img2img',
     });
-    expect(fromImage?.ecosystem).toBe('LTXV23');
+    expect(fromImage?.baseModel).toBe('LTXV 2.3');
     expect(fromImage?.workflow).toBeDefined();
   });
 
@@ -71,7 +71,7 @@ describe('deriveSelectorsFromModel', () => {
   it('version siblings re-pick THROUGH the lock', () => {
     expect(
       deriveSelectorsFromModel(LTXV23_MODEL, { ecosystem: 'LTXV2', workflow: 'txt2vid' })
-    ).toEqual({ ecosystem: 'LTXV23' });
+    ).toEqual({ baseModel: 'LTXV 2.3' });
     // Klein's four variants are four ecosystems, and each one is model-locked,
     // so its version buttons ARE this switch — refuse it and they do nothing.
     expect(
@@ -79,7 +79,7 @@ describe('deriveSelectorsFromModel', () => {
         ecosystem: 'Flux2Klein_9B',
         workflow: 'txt2img',
       })
-    ).toEqual({ ecosystem: 'Flux2Klein_4B' });
+    ).toEqual({ baseModel: 'Flux.2 Klein 4B' });
   });
 });
 
@@ -162,9 +162,10 @@ describe('reconcileSelectors', () => {
       model: SD15_MODEL,
       prompt: 'a cat',
     });
+    expect(raw.baseModel).toBe('SD 1.5');
     expect(raw.ecosystem).toBe('SD1');
     expect(raw.prompt).toBe('a cat');
-    expect(note).toEqual({ reason: 'model_wins', ecosystem: 'SD1' });
+    expect(note).toEqual({ reason: 'model_wins', baseModel: 'SD 1.5' });
   });
 
   it('is idempotent', () => {
@@ -174,9 +175,9 @@ describe('reconcileSelectors', () => {
     expect(twice.note).toBeUndefined();
   });
 
-  it('passes an unreadable model through untouched', () => {
+  it('passes an unreadable model through, with only the selection normalized', () => {
     const input = { ecosystem: 'SDXL', model: 'garbage' };
-    expect(reconcileSelectors(input).raw).toBe(input);
+    expect(reconcileSelectors(input).raw).toEqual({ ...input, baseModel: 'SDXL 1.0' });
   });
 });
 

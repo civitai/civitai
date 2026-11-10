@@ -84,7 +84,7 @@ import {
   validateInput,
 } from '~/server/services/orchestrator/orchestration-new.service';
 import { generationValidationRefusedCounter } from '~/server/prom/generation-validation.metrics';
-import { GENERATION_SURFACES } from '~/shared/generation/model-substitution';
+import type { GENERATION_SURFACES } from '~/shared/generation/model-substitution';
 import { getWorkflowCapability } from '~/shared/generation/workflow-capability';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
@@ -270,5 +270,25 @@ describe('validateInput records a refusal', () => {
       (metric.values ?? []).some((v) => v.labels.workflow === bogus),
       'an arbitrary caller string reached the label — that is one series per bogus workflow'
     ).toBe(false);
+  });
+});
+
+// The pre-parse normalizers read `ecosystem`, so a caller sending only `baseModel` still gets them.
+describe('validateInput reads a base model selection before normalizing the workflow', () => {
+  it('moves txt2img with images to the edit workflow for a base model sent alone', async () => {
+    const externalCtx = await ctxFor('api');
+    const { data } = validateInput(
+      {
+        workflow: 'txt2img',
+        baseModel: 'Qwen',
+        images: [{ url: 'https://image.civitai.com/x/a.jpeg', width: 1024, height: 1024 }],
+        resources: [],
+        prompt: 'a cat',
+        quantity: 1,
+        priority: 'low',
+      },
+      externalCtx
+    );
+    expect(data).toMatchObject({ workflow: 'img2img:edit', baseModel: 'Qwen' });
   });
 });

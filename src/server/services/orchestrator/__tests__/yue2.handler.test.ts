@@ -5,6 +5,7 @@ import {
   isSelfHostedEcosystem,
 } from '@civitai/shared/basemodel.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { getEcosystemStates } from '~/shared/form-graph/generation/ecosystem-gates';
 import { createFormGraphStepInput } from '../form-graph';
@@ -36,7 +37,8 @@ const base = {
   seed: 42,
 };
 
-const parse = (input: Record<string, unknown>) => generationHub.parse(input, ext);
+const parse = (input: Record<string, unknown>) =>
+  generationHub.parse(normalizeSelection(input), ext);
 const dispatch = createFormGraphStepInput;
 
 describe('YuE2', () => {

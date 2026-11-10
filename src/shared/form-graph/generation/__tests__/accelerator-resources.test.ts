@@ -6,6 +6,7 @@ import {
   type ResourcesAcceleratorMeta,
 } from '~/shared/form-graph/generation/accelerator';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { animaVersionIds } from '~/shared/form-graph/generation/image/anima.graph';
 import { mossImageVersionIds } from '~/shared/form-graph/generation/image/moss-image.graph';
 import type { GenerationCtx } from '~/shared/generation/context';
@@ -110,7 +111,7 @@ describe('the accelerator row', () => {
   // The server parses the request through the same graph.
   it('the server keeps one accelerator LoRA from a request that sends two', () => {
     const parsed = generationHub.parse(
-      {
+      normalizeSelection({
         workflow: 'txt2img',
         ecosystem: 'MossImage',
         model: {
@@ -124,7 +125,7 @@ describe('the accelerator row', () => {
           mossTurboLora,
           lora(9000007, 'MOSS Image', { accelerator: 'turbo' }),
         ],
-      },
+      }),
       EXT
     );
     const resources = parsed.success

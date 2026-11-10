@@ -1,5 +1,6 @@
 import type { GenerationCtx } from '~/shared/generation/context';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 
 /**
  * The entitlement a probe answers under: the NARROWEST one, so a limit it reports is a
@@ -61,7 +62,7 @@ export function probeFieldMeta(
   ext: GenerationCtx
 ): unknown {
   try {
-    const store = generationHub.createStore({ ext, defaults: pin } as never);
+    const store = generationHub.createStore({ ext, defaults: normalizeSelection(pin) } as never);
     const state = store.getState() as { workflow?: string; ecosystem?: string };
     if (state.workflow !== pin.workflow) return undefined;
     if (state.ecosystem !== undefined && state.ecosystem !== pin.ecosystem) return undefined;

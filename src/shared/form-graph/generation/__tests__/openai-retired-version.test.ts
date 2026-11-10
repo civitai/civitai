@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import {
   openaiModeVersionOptions,
   openaiVersionIds,
@@ -21,13 +22,13 @@ const EXT: GenerationCtx = {
 
 const parseV1 = (workflow: string, extra: Record<string, unknown> = {}) =>
   generationHub.parse(
-    {
+    normalizeSelection({
       workflow,
       ecosystem: 'OpenAI',
       prompt: 'a cat',
       model: { id: openaiVersionIds.v1, model: { type: 'Checkpoint' } },
       ...extra,
-    } as never,
+    } as never),
     EXT as never
   );
 

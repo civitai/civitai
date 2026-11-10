@@ -1,12 +1,8 @@
 import { branch, defineGraph, rootScope } from 'form-graph';
-import {
-  getEcosystemStates,
-  supportsEnhancedCompatibility,
-  supportsSdcpp,
-} from '../ecosystem-gates';
+import { supportsEnhancedCompatibility, supportsSdcpp } from '../ecosystem-gates';
 import { boolDef, quantityDef } from '../defs';
 import { modelSelectorRules } from '../reconcile';
-import { ecosystemFieldSchemas, familyScope, type RootCtx } from '../shared';
+import { baseModelDef, familyKeyDef, familyScope, type RootCtx } from '../shared';
 
 import { chroma } from './chroma.graph';
 import { flux } from './flux.graph';
@@ -41,7 +37,7 @@ import { sd } from './sd.graph';
 import { zimage } from './zimage.graph';
 
 /**
- * The IMAGE hub: ecosystem selection scoped to image output, the image-only
+ * The IMAGE hub: base model selection scoped to image output, the image-only
  * family dispatch (a keyed branch whose table types each arm) and the two
  * fields declared AFTER the family discriminator because they read family state (`enhancedCompatibility` reads the model; `quantity` reads
  * both). Workflow and the output/input computeds live on the root
@@ -49,37 +45,10 @@ import { zimage } from './zimage.graph';
  */
 
 export const imageHub = defineGraph<RootCtx>()
-  .field('ecosystem', ({ _ext }) => {
-    const { compatibleEcosystems, hiddenEcosystems, ecosystemStates } = getEcosystemStates(
-      _ext.workflow,
-      _ext
-    );
-    const disabledSet = new Set(ecosystemStates.map((e) => e.key));
-    const usableEcosystems = disabledSet.size
-      ? compatibleEcosystems.filter((key) => !disabledSet.has(key))
-      : compatibleEcosystems;
-    const defaultValue = usableEcosystems.includes('ZImageTurbo')
-      ? 'ZImageTurbo'
-      : usableEcosystems[0] ?? compatibleEcosystems[0] ?? 'SDXL';
-
-    return {
-      ...ecosystemFieldSchemas(
-        _ext.workflow,
-        hiddenEcosystems,
-        ecosystemStates.map((e) => e.key),
-        usableEcosystems
-      ),
-      default: defaultValue,
-      // The ecosystem selection is stored per OUTPUT type.
-      scope: 'image',
-      meta: {
-        compatibleEcosystems,
-        hiddenEcosystems,
-        ecosystemStates,
-        mediaType: 'image' as const,
-      },
-    };
-  })
+  .field('baseModel', ({ _ext }) =>
+    baseModelDef(_ext, 'image', { preferred: 'ZImageTurbo', fallback: 'SDXL' })
+  )
+  .field('ecosystem', familyKeyDef)
   .use(
     // one entry per family, however many ecosystems it serves — the keys
     // type each arm's `ecosystem` literal

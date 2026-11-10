@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { createFormGraphStepInput } from '../form-graph';
 import type { GenerationHandlerCtx } from '../orchestration-new.service';
@@ -21,7 +22,8 @@ const ctx = {
 } as unknown as GenerationHandlerCtx;
 const base = { workflow: 'txt2music', ecosystem: 'Sonilo', prompt: 'warm lo-fi hip hop' };
 
-const parse = (input: Record<string, unknown>) => generationHub.parse(input, ext);
+const parse = (input: Record<string, unknown>) =>
+  generationHub.parse(normalizeSelection(input), ext);
 const dispatch = createFormGraphStepInput;
 
 describe('Sonilo', () => {

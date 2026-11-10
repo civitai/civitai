@@ -116,6 +116,11 @@ export type BaseModelRow = {
   licenceId: number | null;
   /** The picker entry that lists it. */
   surfaceId: number | null;
+  /**
+   * The constants' ecosystem key, set only where it is not its surface's key: the generator's
+   * arms branch on it. Goes when they branch on surfaces (step 9 of the integration plan).
+   */
+  legacyEcosystemKey?: string;
   /** Display text; nothing reads it yet (see docs/basemodel-descriptions.md). */
   description?: string;
   settings: BaseModelSettings;

@@ -425,6 +425,13 @@ export function tablesFromConstants(
     if (surfaceId && !listedIn.has(id)) listedIn.set(id, surfaceId);
   }
   for (const b of baseModel) b.surfaceId = listedIn.get(b.id) ?? null;
+  const surfaceKey = new Map(surface.map((s) => [s.id, s.key]));
+  for (const r of baseModelRecords) {
+    const b = baseModel.find((row) => row.id === r.id);
+    const ecosystemKey = ecosystems.find((e) => e.id === r.ecosystemId)?.key;
+    if (b && ecosystemKey && ecosystemKey !== surfaceKey.get(b.surfaceId ?? 0))
+      b.legacyEcosystemKey = ecosystemKey;
+  }
 
   const licence: LicenceRow[] = licenses.map((l) => ({
     id: l.id,

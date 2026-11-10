@@ -38,7 +38,7 @@ describe('familyScope', () => {
 });
 
 describe('scope layout through the store', () => {
-  it('family fields bucket per ecosystem; globals stay bare; ecosystem per output', () => {
+  it('family fields bucket per ecosystem; globals stay bare; base model per output', () => {
     const storage = captureAdapter();
     const store = generationHub.createStore({ ext: CTX, storage });
     store.set({ ecosystem: 'SDXL', steps: 40, prompt: 'a cat', seed: 42, controlNets: [] });
@@ -46,7 +46,7 @@ describe('scope layout through the store', () => {
     expect(saved['steps@SDXL']).toBe(40);
     expect(saved['prompt']).toBe('a cat');
     expect(saved['seed']).toBe(42);
-    expect(saved['ecosystem@image']).toBe('SDXL');
+    expect(saved['baseModel@image']).toBe('SDXL 1.0');
     expect(saved['controlNets']).toEqual([]);
   });
 
@@ -98,7 +98,7 @@ describe('scope layout through the store', () => {
   it('a saved record REHYDRATES: scoped values restore, per bucket', () => {
     const stored: Record<string, unknown> = {
       workflow: 'txt2img',
-      'ecosystem@image': 'Chroma',
+      'baseModel@image': 'Chroma',
       'steps@Chroma': 22,
       'steps@SDXL': 40,
       prompt: 'a cat',

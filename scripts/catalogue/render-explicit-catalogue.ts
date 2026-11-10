@@ -110,6 +110,7 @@ const baseModelBlock = byEcosystem(
     mediaTypes: b.mediaTypes,
     licenceId: b.licenceId,
     surfaceId: b.surfaceId,
+    ...(b.legacyEcosystemKey !== undefined && { legacyEcosystemKey: b.legacyEcosystemKey }),
     settings: b.settings,
     hidden: b.hidden,
     disabled: b.disabled,

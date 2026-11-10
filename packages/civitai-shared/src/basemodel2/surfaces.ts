@@ -15,6 +15,13 @@ export type Surface = {
 };
 
 const surfaceById = new Map(data.surface.map((s) => [s.id, s]));
+const surfaceByKey = new Map(data.surface.map((s) => [s.key, s]));
+const baseModelByLegacyKey = new Map(
+  data.baseModel.flatMap((b) => (b.legacyEcosystemKey ? [[b.legacyEcosystemKey, b.key]] : []))
+);
+const baseModelsByAir = new Map<string, string[]>();
+for (const b of data.baseModel)
+  baseModelsByAir.set(b.air, [...(baseModelsByAir.get(b.air) ?? []), b.key]);
 const keyOf = (id: number | null) => (id === null ? null : catalogue.baseModel(id).key);
 
 function familyOf(parentId: number | null): SurfaceFamily | null {
@@ -69,24 +76,30 @@ export function getSurface(key: string): Surface | undefined {
 
 /**
  * The base model a saved `baseModel` or `ecosystem` value names. New generations record a base
- * model key; older params, image metadata and presets an ecosystem key, which is a surface key
- * (its default base model) or the AIR of one base model. Undefined otherwise (an AIR several
- * share, as the Flux.2 Klein variants do): the selected model decides. Old and new values can
- * coincide (`Anima`) and resolve alike. Replaces the ecosystem lookups in `inferBaseModel`.
+ * model key; older params, image metadata and presets an ecosystem key: a base model's
+ * `legacyEcosystemKey`, a surface key (its default base model) or the AIR of one base model.
+ * Undefined otherwise. Old and new values can coincide (`Anima`) and resolve alike. Replaces the
+ * ecosystem lookups in `inferBaseModel`.
  */
 export function resolveBaseModel(value: string | null | undefined): string | undefined {
   if (!value) return undefined;
   if (getBaseModel(value)) return value;
-  const surface = data.surface.find((s) => s.key === value);
+  const legacy = baseModelByLegacyKey.get(value);
+  if (legacy) return legacy;
+  const surface = surfaceByKey.get(value);
   if (surface) return keyOf(surface.defaultBaseModelId) ?? undefined;
-  const byAir = data.baseModel.filter((b) => b.air === value.toLowerCase());
-  return byAir.length === 1 ? byAir[0].key : undefined;
+  const byAir = baseModelsByAir.get(value.toLowerCase());
+  return byAir?.length === 1 ? byAir[0] : undefined;
+}
+
+/** The key of the surface listing a base model, without building the surface list. */
+export function getSurfaceKeyFor(baseModelKey: string): string | undefined {
+  const surfaceId = getBaseModel(baseModelKey)?.surfaceId;
+  return surfaceId ? surfaceById.get(surfaceId)?.key : undefined;
 }
 
 /** The surface listing a base model. */
 export function getSurfaceFor(baseModelKey: string): Surface | undefined {
-  const surfaceId = getBaseModel(baseModelKey)?.surfaceId;
-  return surfaceId
-    ? getSurfaces().find((s) => s.key === surfaceById.get(surfaceId)?.key)
-    : undefined;
+  const key = getSurfaceKeyFor(baseModelKey);
+  return key ? getSurface(key) : undefined;
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { resolveCompatibleEcosystem } from '../ecosystem-gates';
 import { generationHub } from '../hub.graph';
+import { normalizeSelection } from '../base-model';
 
 const EXT = {
   limits: { maxQuantity: 4, maxResources: 9, vidQuantity: 4 },
@@ -12,7 +13,10 @@ const EXT = {
 
 describe('an ecosystem the workflow does not support', () => {
   const parsed = () =>
-    generationHub.parse({ workflow: 'txt2img', ecosystem: 'Ace', prompt: 'a cat' }, EXT);
+    generationHub.parse(
+      normalizeSelection({ workflow: 'txt2img', ecosystem: 'Ace', prompt: 'a cat' }),
+      EXT
+    );
 
   it('is corrected rather than refused', () => {
     const result = parsed();
@@ -24,7 +28,7 @@ describe('an ecosystem the workflow does not support', () => {
   it('says why, so the UI and the metrics tap can read it', () => {
     const result = parsed();
     expect(result.notes).toContainEqual(
-      expect.objectContaining({ key: 'ecosystem', kind: 'ecosystem_workflow_unavailable' })
+      expect.objectContaining({ key: 'baseModel', kind: 'ecosystem_workflow_unavailable' })
     );
   });
 

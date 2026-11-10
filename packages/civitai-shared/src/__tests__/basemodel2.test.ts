@@ -377,23 +377,19 @@ describe('saved params', () => {
     expect(wrong).toEqual([]);
   });
 
-  it('only keys whose AIR several base models share resolve to nothing, and the model decides', () => {
+  it('every old ecosystem key with a listed base model resolves', () => {
     const unresolved = old.ecosystems
       .filter((e) => records.some((b) => b.ecosystemId === e.id && next.getSurfaceFor(b.name)))
       .filter((e) => !next.resolveBaseModel(e.key))
       .map((e) => e.key);
-    expect(unresolved).toEqual([
-      'Flux2Klein_9B',
-      'Flux2Klein_9B_base',
-      'Flux2Klein_4B',
-      'Flux2Klein_4B_base',
-    ]);
+    expect(unresolved).toEqual([]);
   });
 
   it('a base model key is itself, and a surface key its default base model', () => {
     expect(next.resolveBaseModel('Flux.2 Klein 4B')).toBe('Flux.2 Klein 4B');
     expect(next.resolveBaseModel('SDXL')).toBe('SDXL 1.0');
     expect(next.resolveBaseModel('WanVideo-25-I2V')).toBe('Wan Video 2.5 I2V');
+    expect(next.resolveBaseModel('Flux2Klein_4B')).toBe('Flux.2 Klein 4B');
     expect(next.resolveBaseModel('No Such Key')).toBeUndefined();
   });
 });

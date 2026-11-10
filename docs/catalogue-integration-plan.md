@@ -31,6 +31,7 @@ Several PRs, not one release:
    picker, presets saved under ecosystem keys).
 
    **Release checklist** (steps 1–3: LoRA settings, search index, generator):
+
    1. **Before it ships:**
       - Apply the settings backfill (`20261227120000_lora_accelerator_settings`) again, just
         before the deploy (decided 2026-11-10). Nothing in the release needs it, since a block
@@ -52,6 +53,7 @@ Several PRs, not one release:
       ```sql
       UPDATE "ModelVersion" SET settings = settings - 'generation' WHERE settings ? 'generation';
       ```
+
    4. **Once a rollback is off the table:** the cleanup PR. It stops writing the turbo block, and
       deletes `readAcceleratorSettings`, `writeAcceleratorSettings`, the old-block branch of
       `getLoraAccelerator`, and `turboSettingsSchema`. The generator step's compatibility goes with
@@ -84,6 +86,7 @@ Several PRs, not one release:
      is Upscaler (root `upscaler`, AIR `other`).
 3. **Then step 4's relabel,** which needs the few-step labels in the lookups. After that, the
    constants file is deleted (step 6), and then the catalogue moves to Postgres (step 8).
+4. **After the cutover, the generator's hubs branch on surfaces** (step 9, decided 2026-11-10).
 
 ## Steps
 
@@ -163,6 +166,7 @@ attribute and the queue endpoint (see the release checklist). The picker's move 
   `turbo.ts`.
 
 **Built (2026-11-06)**, decided with Briant:
+
 - **One option, on the graphs that mount the accelerator block (Anima, MOSS Image), wherever the
   checkpoint's base model has an accelerator row.** A new row on another base model also needs
   its graph to mount the block. It is named by the
@@ -226,8 +230,8 @@ base, LTX, ZImage) carry a key that is not a surface key.
 - **Visibility:** a preset shows in the entry whose key it carries. Elsewhere it shows only if
   its add-ons fit the current checkpoint through `fit` rows. The shared-root rule for
   settings-only presets goes away with ecosystems.
-- **The column** becomes `surfaceKey` (or keeps its name with the new meaning), unique on
-  (userId, surfaceKey, name) as today.
+- **The column** keeps its name, `ecosystem`, and holds the surface key (decided 2026-11-10); a
+  rename can come with step 8. Unique on (userId, ecosystem, name) as today.
 - **Pending SQL, not yet run (planning phase).** Merging sibling keys can collide on that
   unique key, so a later duplicate is renamed first, with its old key appended:
 
@@ -492,16 +496,21 @@ server).
 
 **The base model is the form's value; the surface is derived.**
 
-- The form field is `baseModel`, a base model key. It discriminates the graph arms, the
-  orchestrator handlers, the gate rules and the img2img edit routing. A surface is a list in the
-  picker: choosing one sets `baseModel` to the surface's `defaultBaseModelId`, and the model opens
+- The form field is `baseModel`, a base model key, declared on each output hub. The
+  `ecosystem` the arms, family graphs and handlers read is derived from it (decided 2026-11-10),
+  so they keep branching on today's keys unchanged. A surface is a list in the picker: choosing one sets `baseModel` to the surface's `defaultBaseModelId`, and the model opens
   on that base model's `defaultVersionId`.
 - Two reusable rules keep `baseModel` and `model` in line. A `baseModel` the model does not match
   moves the model to that base model's default version; a model of another base model moves
   `baseModel` to it (today's `modelWins`). Picking an SD 1.5 LCM checkpoint while on SD 1.5 moves
   `baseModel` to SD 1.5 LCM.
-- **Open:** what the generator does when a picked base model has no default checkpoint (SDXL
-  Lightning, SD 1.5 LCM and most siblings: a default is filed under one base model). Not decided.
+- **A base model without a default checkpoint** (decided 2026-11-10): the picker offers surfaces,
+  and each surface's default base model is what a pick sets, so a sibling such as SDXL Lightning
+  is reached only by picking one of its checkpoints. Where a surface's default base model has no
+  default checkpoint, the model field stays empty and submitting without one is a form error.
+  Where gate rules hide the default base model from a user, a pick sets the first usable base
+  model on the surface (default first, then the surface's order); with none usable the surface
+  shows disabled.
 - Graphs with no `model` field (Grok, the 3D graphs) sit on surfaces with one generating base
   model, which is the value. Standalone workflows (upscale, remove background, interpolate, video
   enhance, avatar) have no base model and keep branching on the workflow.
@@ -510,16 +519,39 @@ server).
   (`deriveWanBackendEcosystem`); its tables (`wanVersionDefs`) change from ecosystem keys to base
   model keys (`WanVideo14B_T2V` becomes `Wan Video 14B t2v`), and the derived value emits
   `baseModel`.
-- Arms are keyed per base model, as typed literal unions, so a literal comparison left on an old
-  key (`=== 'SD1'` in `sd.graph.ts`, `=== 'Qwen21'`, `VID_QUANTITY_ECOSYSTEMS`,
-  `SDCPP_SUPPORTED_ECOSYSTEMS`, `EXPERIMENTAL_MODE_SUPPORTED_MODELS`, the sampler compatibility
-  table keyed by `ECO`) fails typecheck. A family-level check compares the surface.
+- The arms stay keyed by the derived `ecosystem`, and so do the tables that read it
+  (`VID_QUANTITY_ECOSYSTEMS`, `SDCPP_SUPPORTED_ECOSYSTEMS`, `EXPERIMENTAL_MODE_SUPPORTED_MODELS`,
+  the sampler compatibility table). Re-keying them per base model is not needed for parity
+  (decided 2026-11-10).
 - A guard: every base model with an enabled generation row has a surface (`supportProblems`,
   live) and reaches exactly one arm per hub (not written yet: it comes with the re-keyed arms in
   form phase 2). MOSS Image Turbo, which had none, is listed on the MOSS Image surface.
 - The surface is never stored in params; it follows from the base model. It names the per-user
   settings bucket (every bucket string today already equals a surface key) and the preset key
   (step 5).
+
+**Built (2026-11-10), phase 1 of the step:** each output hub's `baseModel` field is the selection,
+stored at `baseModel@<output>`, and its `ecosystem` is derived from it
+(`src/shared/form-graph/generation/base-model.ts`: the surface key, or the base model row's
+`legacyEcosystemKey`, set on the split families).
+`ecosystem` is a field corrected to follow `baseModel`, so sd, ltx and wan keep emitting their
+own derived value. An ecosystem key `set()` on the store as `ecosystem` (`legacySelectionRules`) or
+as `baseModel` (the field's `correct`), sent to the server or any parse caller (`normalizeSelection`,
+which `reconcileSelectors` runs before every parse), or saved at `ecosystem@<output>` (`migrateSelectionStorage`, which keeps
+the old address for a rollback) is read as its base model. The keys a workflow offers reach the
+same arm as before; the legacy root key `WanVideo` now resolves to its surface's default (Wan 2.5)
+rather than the workflow default. A model pick moves `baseModel` to the model's own base model,
+siblings included, except where `modelWins` already refused (a locked model slot, a family that
+serves no workflow).
+
+Not in phase 1, because the selection still opens on its family's checkpoint and gates name
+family keys: a surface pick setting the base model's own `defaultVersionId`, the empty model and
+form error where it has none, and the first usable base model of a gated surface. They come when
+the defaults and gate targets move (the cutover and the gate phase). When gate targets move to base model
+keys, the field's input and output checks and the server's `refuseGatedSelection` move in the
+same change: all three gate on the family key today, which agrees with the gate targets only
+while the family keys equal the constants' ecosystem keys (pinned in `base-model.test.ts`). The picker still lists
+ecosystems through the constants until the cutover.
 
 **Params keep the field name `baseModel`.** New generations record the base model key there, in
 place of `ecosystem`. Old params and `Image.meta` hold an ecosystem key in `ecosystem` or
@@ -605,17 +637,17 @@ stable.
   `ecosystem-seo.service.ts`, which lists base models by ecosystem id) move to surfaces, keeping
   their public slugs (`slug`, else the key lower-cased). The `ZImageTurbo` entry, whose surface is
   `ZImage`, keeps `/ecosystems/z-image`.
-- **Saved browser state** is mapped once by the function above: the form's `ecosystem@<output>`
-  selection, `workflow-preferences.store`, `workflow-history.store` and the old
-  `generation-graph.ecosystem.<key>` checkpoint key. `ecosystem-group-preferences.store` is
-  deleted.
+- **Saved browser state** is mapped once by the function above: `workflow-preferences.store`,
+  `workflow-history.store` and the old `generation-graph.ecosystem.<key>` checkpoint key.
+  `ecosystem-group-preferences.store` is deleted. (The form's `ecosystem@<output>` selection is
+  mapped in phase 1.)
 - **Old values elsewhere:** the lineage passthrough that returns old params unchanged runs them
   through the function, and the queue filter matches orchestrator workflow tags by old ecosystem
   keys as well as new base model keys, since old tags are permanent.
 - **Readers to reassign:** `QueueItem` and `MetadataExtractionPanel` stop writing
-  `params.ecosystem` and send only the model; the hard-coded `PolyGen` replays, the reset exclude
-  lists, and the `ecosystem_*` correction reasons feeding the substitution metric move to
-  `baseModel`.
+  `params.ecosystem` and send only the model; the hard-coded `PolyGen` replays and the
+  `ecosystem_*` correction reasons feeding the substitution metric move to `baseModel`. (The reset
+  exclude lists name `baseModel` since phase 1.)
 - The `imageGen` input's `ecosystem` is each handler's engine name and stays as it is.
 
 ### 8. The catalogue moves to Postgres
@@ -633,6 +665,24 @@ by hand, and seeded from `data.ts`, which is the source by then. In the same ste
 
 `docs/base-model-constants-management.md` is an older database plan built on ecosystems and
 groups; this step and the design doc replace it.
+
+### 9. The hubs branch on surfaces
+
+After the cutover (decided 2026-11-10). Until then each output hub branches on `ecosystem`, the
+old ecosystem key derived from `baseModel` (step 7), because handlers, the sd/ltx/wan wire field,
+saved params, remix data and presets all carry those keys.
+
+- Each hub's `branch('ecosystem', …)` becomes `branch('surface', …)`, on the surface key derived
+  from `baseModel`. A split family is one arm, and reads `baseModel` for its variant (Klein
+  9B/4B/-base, the Wan and LTX versions, ZImage Turbo/Base).
+- Handlers choose the orchestrator model from the base model, not the arm's `ecosystem` literal.
+- Deleted with it: `legacyEcosystemKey` on the base model row, and `normalizeSelection`'s
+  ecosystem-key paths once no stored value needs them.
+- Not branching on `baseModel` itself: every base model would become an arm literal, most arms
+  would repeat their surface, and the inferred types would grow with the catalogue.
+
+Phase 2 of step 7 is the precondition: once nothing inside an arm writes `ecosystem`, the rekey
+changes the branch keys and the handlers' model choice.
 
 ## The day-one rule
 

@@ -11,6 +11,8 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { VID_QUANTITY_BY_TIER } from '~/shared/constants/generation.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { resolveBaseModel } from '@civitai/shared/basemodel2';
+import { familyKeyFor } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { getWorkflowModes } from '~/shared/generation/config';
 import {
@@ -49,7 +51,7 @@ import { AudioGenerationForm } from './AudioGenerationForm';
 import { Model3dGenerationForm } from './Model3dGenerationForm';
 import { FormFooter } from './FormFooter';
 import { WhatIfProvider } from './WhatIfProvider';
-import { migrateV1GenerationStorage } from './migrate-v1-storage';
+import { migrateSelectionStorage, migrateV1GenerationStorage } from './migrate-v1-storage';
 import { useGenerationIngestion } from './ingestion';
 import { useOutputType, type GenerationStore } from './store';
 import { useWhatIfContext } from './WhatIfProvider';
@@ -65,7 +67,7 @@ import { useActiveGenerationForm } from '~/store/active-generation-form.store';
  * rendering splits.
  *
  * Persistence: one localStorage record of scoped intent addresses
- * (`steps@SDXL`, `ecosystem@image`, …) — the scopes themselves live on the
+ * (`steps@SDXL`, `baseModel@image`, …) — the scopes themselves live on the
  * graphs (`familyScope`/`workflowScoped`/field `scope`), so this component
  * only attaches the adapter. Debounced writes; flushed on pagehide.
  */
@@ -110,6 +112,7 @@ export function BaseGenerationForm() {
 
   const storage = useMemo(() => {
     migrateV1GenerationStorage(STORAGE_KEY);
+    migrateSelectionStorage(STORAGE_KEY);
     return persistedStorage(STORAGE_KEY);
   }, []);
   useEffect(() => () => storage?.dispose(), [storage]);
@@ -252,11 +255,11 @@ function GenerationFormBody({ store, isMember }: { store: GenerationStore; isMem
             ecosystemInput={
               <Controller
                 graph={generationHub}
-                name="ecosystem"
-                render={({ value: ecosystemValue, meta, onChange: onEcosystemChange }) => (
+                name="baseModel"
+                render={({ value: baseModel, meta, onChange: onBaseModelChange }) => (
                   <BaseModelInput
-                    value={ecosystemValue}
-                    onChange={onEcosystemChange}
+                    value={familyKeyFor(baseModel)}
+                    onChange={(key) => onBaseModelChange(resolveBaseModel(key) ?? key)}
                     compatibleEcosystems={meta?.compatibleEcosystems}
                     excludeEcosystems={meta?.hiddenEcosystems}
                     ecosystemStates={meta?.ecosystemStates}

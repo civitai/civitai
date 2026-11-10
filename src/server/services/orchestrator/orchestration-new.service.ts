@@ -150,6 +150,7 @@ import { createAvatarSteps, expandAvatarData } from './form-graph/avatar.handler
 import { substitutionsFromNotes } from '~/shared/generation/model-substitution';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { createComfyInput, resourcesToImageMetadataResources } from './handlers/comfy-input';
 import { withImageMetadata } from './step-image-metadata';
 import { sanitizeStepErrors } from './provider-errors';
@@ -810,6 +811,7 @@ function normalizeVideoWorkflow(input: Record<string, unknown>): Record<string, 
  * Handles txt2img ↔ img2img:edit and video workflow corrections.
  */
 function normalizeInput(input: Record<string, unknown>): Record<string, unknown> {
+  input = normalizeSelection(input);
   // Back-compat: older stored/remixed inputs carry a singular `sourceImage`;
   // fold it into `images[]` so normalization and the graph nodes see one shape.
   if (input.sourceImage && !input.images) {

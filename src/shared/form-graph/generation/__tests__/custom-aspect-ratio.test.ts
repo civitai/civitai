@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generationHub } from '../hub.graph';
+import { normalizeSelection } from '../base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { CUSTOM_ASPECT_RATIO } from '~/shared/constants/generation.constants';
 import { MEGAPIXEL } from '~/utils/aspect-ratio-helpers';
@@ -26,7 +27,10 @@ type Dims = { value: string; width: number; height: number };
 
 function parseHub(ecosystem: string, aspectRatio: unknown, extra: Record<string, unknown> = {}) {
   const input = { workflow: 'txt2img', ecosystem, prompt: 'a cat', aspectRatio, ...extra };
-  const hub = generationHub.parse(input, ctx) as { success: boolean; data?: { aspectRatio: Dims } };
+  const hub = generationHub.parse(normalizeSelection(input), ctx) as {
+    success: boolean;
+    data?: { aspectRatio: Dims };
+  };
   expect(hub.success, 'hub parse').toBe(true);
   const { value, width, height } = hub.data!.aspectRatio;
   return { value, width, height };
@@ -55,7 +59,12 @@ describe('custom aspect ratio', () => {
   // the data-graph engine is being removed and keeps the ~1 MP limits throughout.
   const hubOnly = (ecosystem: string, width: number, height: number) => {
     const r = generationHub.parse(
-      { workflow: 'txt2img', ecosystem, prompt: 'a cat', aspectRatio: custom(width, height) },
+      normalizeSelection({
+        workflow: 'txt2img',
+        ecosystem,
+        prompt: 'a cat',
+        aspectRatio: custom(width, height),
+      }),
       ctx
     ) as { success: boolean; data?: { aspectRatio: Dims } };
     expect(r.success).toBe(true);
@@ -129,13 +138,13 @@ describe('custom aspect ratio', () => {
 describe('Krea 2', () => {
   const krea2 = (versionId: number, extra: Record<string, unknown>) => {
     const r = generationHub.parse(
-      {
+      normalizeSelection({
         workflow: 'txt2img',
         ecosystem: 'Krea2',
         prompt: 'a cat',
         model: { id: versionId, model: { type: 'Checkpoint' } },
         ...extra,
-      },
+      }),
       ctx
     ) as { success: boolean; data?: { aspectRatio: Dims } };
     expect(r.success).toBe(true);

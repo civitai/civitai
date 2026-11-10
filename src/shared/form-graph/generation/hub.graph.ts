@@ -6,7 +6,7 @@ import {
   workflowConfigByKey,
 } from '~/shared/generation/config/workflows';
 import { mergeGateStates, rulesToStates } from '~/shared/generation/gates';
-import { selectorCoherence } from './selector-coherence';
+import { legacySelectionRules, selectorCoherence } from './selector-coherence';
 import type { GenerationCtx } from '~/shared/generation/context';
 
 import { imageHub } from './image/hub.graph';
@@ -26,7 +26,7 @@ import { videoInterpolation, videoPreprocess, videoUpscale } from './workflows/v
 /**
  * The composed root: workflow (key migration + gate refusal) and the output/input
  * computeds, then a dispatch to ONE hub per output type — each hub owns its own
- * ecosystems, defaults and head fields. Deliberately NOT one shared `ecosystem`
+ * ecosystems, defaults and head fields. Deliberately NOT one shared `baseModel`
  * field serving all four outputs.
  */
 
@@ -122,7 +122,12 @@ const PRIORITY_OUTPUT = z.enum(priorityOptions);
 const OUTPUT_FORMAT_INPUT = z.enum(outputFormatOptions).optional();
 const OUTPUT_FORMAT_OUTPUT = z.enum(outputFormatOptions);
 
+/**
+ * Parse callers run the raw payload through `reconcileSelectors` first, which also reads an
+ * ecosystem key sent in place of `baseModel` (older params, presets, API callers).
+ */
 export const generationHub = defineGraph<GenerationCtx>()
+  .effect(legacySelectionRules)
   .field('workflow', ({ _ext }) => {
     const { hidden, states } = mergeGateStates(
       undefined,
