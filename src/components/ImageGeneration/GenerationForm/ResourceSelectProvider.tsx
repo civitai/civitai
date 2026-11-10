@@ -9,6 +9,7 @@ import type {
   ResourceSelectSource,
   ResourceSort,
   Tabs,
+  VersionFilter,
 } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { resourceSort } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { useCurrentUserSettings } from '~/components/UserSettings/hooks';
@@ -67,6 +68,7 @@ type ResourceSelectState = Omit<
   setFilters: React.Dispatch<React.SetStateAction<ResourceFilter>>;
   acceleratorPinned: boolean;
   excludeAccelerators: AcceleratorKind[];
+  versionFilter: VersionFilter;
   sort: ResourceSort;
   setSort: React.Dispatch<React.SetStateAction<ResourceSort>>;
   categoryTag?: string;
@@ -210,6 +212,12 @@ export function ResourceSelectProvider({
     [types.join(), baseModels.join(), loadedOnly, accelerator, hidePaid] // eslint-disable-line react-hooks/exhaustive-deps
   );
 
+  const canGenerate = activeOptions?.canGenerate;
+  const versionFilter = useMemo(
+    () => ({ canGenerate, loadedOnly, accelerator, excludeAccelerators, excludedIds }),
+    [canGenerate, loadedOnly, accelerator, excludeAccelerators, excludedIds]
+  );
+
   function handleSelect(value: GenerationResource) {
     props.onSelect(value);
     dialog.onClose();
@@ -241,7 +249,7 @@ export function ResourceSelectProvider({
       value={{
         ...props,
         selectSource,
-        canGenerate: activeOptions?.canGenerate,
+        canGenerate,
         excludedIds,
         resources,
         tab,
@@ -250,6 +258,7 @@ export function ResourceSelectProvider({
         setFilters,
         acceleratorPinned,
         excludeAccelerators,
+        versionFilter,
         sort,
         setSort,
         categoryTag,

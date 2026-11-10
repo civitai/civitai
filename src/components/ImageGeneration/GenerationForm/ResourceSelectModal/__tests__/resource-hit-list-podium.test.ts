@@ -74,12 +74,10 @@ vi.mock(
 );
 vi.mock('~/components/ImageGeneration/GenerationForm/ResourceSelectProvider', () => ({
   useResourceSelectContext: () => ({
-    canGenerate: undefined,
     resources: state.resources,
     selectSource: state.selectSource,
-    excludedIds: [],
     tab: 'featured',
-    filters: { loadedOnly: false },
+    versionFilter: { loadedOnly: false, excludedIds: [] },
   }),
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({

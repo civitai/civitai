@@ -4,8 +4,11 @@ import type {
   ResourceFilter,
   SelectableVersion,
 } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
-import { selectableVersions } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
-import { versionGeneratableFor } from '~/shared/generation/coverage-fields';
+import {
+  selectableVersions,
+  versionHiddenReason,
+  type VersionHiddenReason,
+} from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { versionSatisfiesPricingFilter } from '~/shared/search/model-pricing-filter';
 import { parseCivitaiUrlSafe } from '~/utils/civitai-url';
 import { getDisplayName } from '~/utils/string-helpers';
@@ -41,8 +44,6 @@ type LookupVersion = SelectableVersion & {
   name: string;
   pricing?: ModelVersionPricingSignal[];
 };
-
-type HiddenReason = 'added' | 'baseModel' | 'generate' | 'loaded' | 'accelerator' | 'excluded';
 
 export type LookupContext = {
   modelVersionId?: number;
@@ -102,7 +103,7 @@ export function resolveLookupHit<V extends LookupVersion>(
     .filter((r) => r.type === model.type)
     .flatMap((r) => r.baseModels);
 
-  const visible = selectableVersions(model.versions, {
+  const scope = {
     canGenerate: ctx.canGenerate,
     coverageNext: ctx.coverageNext,
     member: ctx.member,
@@ -113,37 +114,10 @@ export function resolveLookupHit<V extends LookupVersion>(
     skipBaseModel: false,
     modelBaseModels: allowedBaseModels,
     excludedIds: ctx.excludedIds,
-  });
-
-  const reasonFor = (v: V): HiddenReason | null => {
-    if (ctx.excludedIds.includes(v.id)) return 'added';
-    if (allowedBaseModels.length > 0 && !allowedBaseModels.includes(v.baseModel))
-      return 'baseModel';
-    if (
-      ctx.canGenerate &&
-      !versionGeneratableFor(v, {
-        coverageNext: ctx.coverageNext,
-        member: !!ctx.member,
-        isCheckpoint,
-      })
-    )
-      return 'generate';
-    if (
-      filters.loadedOnly &&
-      !selectableVersions([v], {
-        loadedOnly: true,
-        skipBaseModel: true,
-        modelBaseModels: [],
-        excludedIds: [],
-      }).length
-    )
-      return 'loaded';
-    if (filters.accelerator && v.accelerator !== filters.accelerator) return 'accelerator';
-    if (v.accelerator && ctx.excludeAccelerators?.includes(v.accelerator)) return 'excluded';
-    return null;
   };
+  const visible = selectableVersions(model.versions, scope);
 
-  const noteFor = (reason: HiddenReason | null, subject: string, baseModels: string[]) => {
+  const noteFor = (reason: VersionHiddenReason | null, subject: string, baseModels: string[]) => {
     switch (reason) {
       case 'added':
         return `${subject} is already added.`;
@@ -172,9 +146,11 @@ export function resolveLookupHit<V extends LookupVersion>(
 
   if (requested) {
     if (visible.includes(requested)) return { versions: [requested], note: null };
-    const note = noteFor(reasonFor(requested), `${requested.name} of “${model.name}”`, [
-      requested.baseModel,
-    ]);
+    const note = noteFor(
+      versionHiddenReason(requested, scope),
+      `${requested.name} of “${model.name}”`,
+      [requested.baseModel]
+    );
     return {
       versions: visible,
       note: visible.length ? `${note} Versions you can add are shown below.` : note,
@@ -183,7 +159,7 @@ export function resolveLookupHit<V extends LookupVersion>(
 
   if (visible.length) return { versions: visible, note: null };
 
-  const reasons = model.versions.map(reasonFor);
+  const reasons = model.versions.map((v) => versionHiddenReason(v, scope));
   const reason = reasons.every((r) => r === 'baseModel') ? 'baseModel' : reasons[0];
   return {
     versions: [],
