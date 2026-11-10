@@ -6,6 +6,7 @@ import type { ModelType } from '~/shared/utils/prisma/enums';
 import { MediaType, TrainingStatus } from '~/shared/utils/prisma/enums';
 import { baseModels } from '~/shared/constants/basemodel.constants';
 import type { ModelPricingFilter } from '~/shared/search/model-pricing-filter';
+import type { AcceleratorKind } from '@civitai/shared/basemodel2/model';
 import { hasPricingFilter } from '~/shared/search/model-pricing-filter';
 
 export type ResourceSelectOptions = {
@@ -16,13 +17,14 @@ export type ResourceSelectOptions = {
     partialSupport?: string[];
   }[];
   excludeIds?: number[];
-  /** Pins the picker to turbo variants; the chip is then not offered. */
-  turboOnly?: boolean;
+  /** Pins the picker to accelerator LoRAs of one kind; the chip is then not offered. */
+  acceleratorOnly?: AcceleratorKind;
   /**
-   * Hides turbo variants, where another control owns them; the chip is then not offered.
-   * Filtered client-side: a Meilisearch negation would hide models that mix turbo and plain versions.
+   * Hides accelerator LoRAs of these kinds, where another control owns them; the chip is then not
+   * offered. Filtered client-side: a Meilisearch negation would hide models that mix accelerator
+   * and plain versions.
    */
-  excludeTurbo?: boolean;
+  excludeAccelerators?: AcceleratorKind[];
 };
 
 const selectSources = ['generation', 'training', 'addResource', 'modelVersion', 'auction'] as const;
@@ -32,7 +34,7 @@ export type ResourceFilter = {
   types: ModelType[];
   baseModels: BaseModel[];
   loadedOnly: boolean;
-  turboOnly: boolean;
+  accelerator: AcceleratorKind | undefined;
 } & ModelPricingFilter;
 
 export const resourceSelectTabs = [
@@ -59,7 +61,7 @@ export type SelectableVersion = {
   canGenerate?: boolean;
   canGenerateNext?: boolean;
   generatorLoaded?: boolean;
-  turbo?: boolean;
+  accelerator?: string | null;
 };
 
 /**
@@ -75,8 +77,8 @@ export function selectableVersions<V extends SelectableVersion>(
     member,
     isCheckpoint,
     loadedOnly,
-    turboOnly,
-    excludeTurbo,
+    accelerator,
+    excludeAccelerators,
     skipBaseModel,
     modelBaseModels,
     excludedIds,
@@ -88,8 +90,8 @@ export function selectableVersions<V extends SelectableVersion>(
     member?: boolean;
     isCheckpoint?: boolean;
     loadedOnly?: boolean;
-    turboOnly?: boolean;
-    excludeTurbo?: boolean;
+    accelerator?: AcceleratorKind;
+    excludeAccelerators?: readonly string[];
     skipBaseModel: boolean;
     modelBaseModels: string[];
     excludedIds: number[];
@@ -106,8 +108,8 @@ export function selectableVersions<V extends SelectableVersion>(
           })
         : true) &&
       (!loadedOnly || !!version.generatorLoaded) &&
-      (!turboOnly || !!version.turbo) &&
-      (!excludeTurbo || !version.turbo) &&
+      (!accelerator || version.accelerator === accelerator) &&
+      (!version.accelerator || !excludeAccelerators?.includes(version.accelerator)) &&
       (skipBaseModel ||
         modelBaseModels.length === 0 ||
         modelBaseModels.includes(version.baseModel)) &&
@@ -120,10 +122,14 @@ export const needsVersionFilter = (f: {
   canGenerate?: boolean;
   resources: readonly unknown[];
   loadedOnly: boolean;
-  turboOnly: boolean;
-  excludeTurbo: boolean;
+  accelerator?: AcceleratorKind;
+  excludeAccelerators?: readonly string[];
 }): boolean =>
-  !!f.canGenerate || f.resources.length > 0 || f.loadedOnly || f.turboOnly || f.excludeTurbo;
+  !!f.canGenerate ||
+  f.resources.length > 0 ||
+  f.loadedOnly ||
+  !!f.accelerator ||
+  !!f.excludeAccelerators?.length;
 
 /** The chip asks a generate-price question, which is the wrong one for the other picker sources. */
 export const showsPricingFilter = (selectSource: ResourceSelectSource): boolean =>
@@ -212,7 +218,9 @@ export const toResourceSelectFilterInput = (filters: ResourceFilter) => ({
   filterBaseModels: filters.baseModels,
   hidePaid: filters.hidePaid,
   filterLoaded: filters.loadedOnly,
-  filterTurbo: filters.turboOnly,
+  filterAccelerator: filters.accelerator,
+  // A previous-release server knows only this, mid-deploy.
+  filterTurbo: filters.accelerator === 'turbo',
 });
 
 export const resourceSort = {

@@ -2,7 +2,7 @@ import { defineGraph } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
 import { SDXL_FULL_AR, SEED } from '../defs';
 import { familyScope, makeTextBlock, versionModeOf, type FamilyExt } from '../shared';
-import { comfyResourceBlock } from '../turbo';
+import { comfyResourceBlock } from '../accelerator';
 
 /**
  * Base and SFT share one ecosystem (their LoRAs are interchangeable), so the
@@ -36,8 +36,6 @@ export const mossImage = defineGraph<FamilyExt>({ scope: familyScope })
     comfyResourceBlock({
       cfgScale: { min: 1, max: 10, step: 0.5, default: 3 },
       steps: { min: 4, max: 60, default: 25 },
-      // SFT 8-step LoRA
-      turbo: { lora: 3411385 },
     })
   )
   .field('aspectRatio', SDXL_FULL_AR)

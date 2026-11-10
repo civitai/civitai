@@ -54,9 +54,10 @@ describe('recommendedSettingsSchema', () => {
     expect(result.error?.issues.map((i) => i.path.join('.'))).toContain('turbo.cfgScale.default');
   });
 
-  it('keeps the turbo LoRA a checkpoint names', () => {
+  // A client of the previous release still sends the checkpoint's default turbo LoRA.
+  it('drops the checkpoint block, which nothing reads any more', () => {
     const parsed = recommendedSettingsSchema.parse({ generation: { turboLora: { id: 3413516 } } });
-    expect(parsed.generation).toEqual({ turboLora: { id: 3413516 } });
+    expect(parsed).not.toHaveProperty('generation');
   });
 });
 

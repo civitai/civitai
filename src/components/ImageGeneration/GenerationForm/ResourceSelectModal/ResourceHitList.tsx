@@ -95,11 +95,11 @@ function FillingMasonryGrid({
 }
 
 export function ResourceHitList({ query }: { query: string }) {
-  const { canGenerate, resources, selectSource, excludedIds, tab, filters, excludeTurbo } =
+  const { canGenerate, resources, selectSource, excludedIds, tab, filters, excludeAccelerators } =
     useResourceSelectContext();
   const compact = useIsMobile({ type: 'media' });
   const loadedOnly = filters.loadedOnly;
-  const turboOnly = filters.turboOnly;
+  const accelerator = filters.accelerator;
 
   const { data: featured } = trpc.model.getFeaturedModels.useQuery(undefined, {
     enabled: tab === 'featured',
@@ -147,8 +147,8 @@ export function ResourceHitList({ query }: { query: string }) {
         member,
         isCheckpoint: model.type === 'Checkpoint',
         loadedOnly,
-        turboOnly,
-        excludeTurbo,
+        accelerator,
+        excludeAccelerators,
         skipBaseModel,
         modelBaseModels,
         excludedIds,
@@ -159,8 +159,8 @@ export function ResourceHitList({ query }: { query: string }) {
       coverageNext,
       member,
       loadedOnly,
-      turboOnly,
-      excludeTurbo,
+      accelerator,
+      excludeAccelerators,
       resources,
       excludedIds,
       tab,
@@ -264,7 +264,15 @@ export function ResourceHitList({ query }: { query: string }) {
   const topItemIds = useMemo(() => new Set(topItems.map((m) => m.id)), [topItems]);
 
   const filtered = useMemo(() => {
-    if (!needsVersionFilter({ canGenerate, resources, loadedOnly, turboOnly, excludeTurbo }))
+    if (
+      !needsVersionFilter({
+        canGenerate,
+        resources,
+        loadedOnly,
+        accelerator,
+        excludeAccelerators,
+      })
+    )
       return models;
 
     const ret = models
@@ -290,8 +298,8 @@ export function ResourceHitList({ query }: { query: string }) {
   }, [
     canGenerate,
     loadedOnly,
-    turboOnly,
-    excludeTurbo,
+    accelerator,
+    excludeAccelerators,
     featured,
     models,
     resources,

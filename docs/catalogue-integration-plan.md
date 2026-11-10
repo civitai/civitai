@@ -30,10 +30,13 @@ Several PRs, not one release:
 1. **The generator first:** steps 1–3, 5 and 7, which own every ecosystem question (routing, the
    picker, presets saved under ecosystem keys).
 
-   **Release checklist** (step 1's LoRA settings, step 2's search index):
+   **Release checklist** (steps 1–3: LoRA settings, search index, generator):
    1. **Before it ships:**
-      - The settings backfill (`20261227120000_lora_accelerator_settings`) needs nothing. It was
-        first applied to prod on 2026-11-06, covering 128 versions with the block kept.
+      - Apply the settings backfill (`20261227120000_lora_accelerator_settings`) again, just
+        before the deploy (decided 2026-11-10). Nothing in the release needs it, since a block
+        alone still reads as kind turbo until the cleanup PR; item 4's run is the one that must
+        come before that PR. First applied to prod on 2026-11-06, covering 128 versions with the
+        block kept.
       - The search index needs nothing. `versions.accelerator` goes out ahead of the release, in
         its own PR to main (branch `feat/search-index-accelerator`). That PR's indexer reads a
         turbo block as `turbo`, so documents written before the release are already right.
@@ -41,12 +44,21 @@ Several PRs, not one release:
         `apply-models-index-filterable-attributes` (dry run first), which can take hours. Then
         queue the models with `queue-accelerator-models-reindex` (102 on 2026-11-06).
    2. **Just after it ships:**
-      - Apply the settings backfill again, to catch what the live site saved since.
-   3. **Once a rollback is off the table:** the cleanup PR. It stops writing the turbo block, and
+      - Apply the settings backfill again, to catch what the previous release saved during
+        the rollout.
+   3. **Once a rollback is off the table**, also drop the stored checkpoint default turbo LoRA,
+      which nothing reads any more:
+
+      ```sql
+      UPDATE "ModelVersion" SET settings = settings - 'generation' WHERE settings ? 'generation';
+      ```
+   4. **Once a rollback is off the table:** the cleanup PR. It stops writing the turbo block, and
       deletes `readAcceleratorSettings`, `writeAcceleratorSettings`, the old-block branch of
-      `getLoraAccelerator`, and `turboSettingsSchema`. Apply the backfill once more before merging
+      `getLoraAccelerator`, and `turboSettingsSchema`. The generator step's compatibility goes with
+      it: the resource search's `filterTurbo` and `versions.turbo` in the index (the picker's chip
+      reads `versions.accelerator`). Apply the backfill once more before merging
       it, since a rollback or an open tab of the old editor may have saved a block alone.
-   4. **Once the cleanup PR is deployed:** drop the `turbo` keys. This includes the `turbo: null`
+   5. **Once the cleanup PR is deployed:** drop the `turbo` keys. This includes the `turbo: null`
       ones, which nothing reads by then:
 
       ```sql
@@ -103,8 +115,10 @@ block, mid-deploy and after a rollback. So:
 - `getLoraAccelerator` (`src/shared/utils/lora-accelerator.ts`) reads `accelerator` where the
   key exists, and otherwise reads a turbo block as the turbo accelerator.
 - Every save of a turbo LoRA, from the editor and on the server (`writeAcceleratorSettings`),
-  also writes a full turbo block: the LoRA's own band over the ecosystem preset, which is what
-  the previous release applied for it. A previous-release server strips the new keys and keeps
+  also writes a full turbo block: the LoRA's own band over the target base model's catalogue
+  band. For MOSS Image that equals the ecosystem preset the previous release filled in; for
+  Anima it does not (Anima Turbo's band is wider and defaults to 8 steps), so a previous-release
+  pod applies the catalogue band to an Anima turbo LoRA saved with blank bands. A previous-release server strips the new keys and keeps
   that block; a previous-release client's block is read as the accelerator.
 - **Backfill** (`20261227120000_lora_accelerator_settings`, applied by hand, safe at any time):
   each turbo block with no `accelerator` beside it gains `accelerator = 'turbo'` and `sampling`
@@ -114,24 +128,29 @@ block, mid-deploy and after a rollback. So:
   with only a block. When to apply it and when the cleanup follows: the generator release's
   checklist under "Release order".
 
-**Built (2026-11-06):** schema, editor, server check, and the three readers (the
-search index's `versions.turbo`, the generator resource's `turbo` and band, the default turbo
-LoRA check) on `getLoraAccelerator`. The generator still fills an empty band from the ecosystem
-turbo preset until step 3 reads the target's.
+**Built (2026-11-06):** schema, editor, server check, and the readers (the search index's
+`versions.turbo`, the generator resource's kind and band) on `getLoraAccelerator`. The default
+turbo LoRA check went with step 3, and the generator reads the target's band from the
+catalogue; the ecosystem turbo presets are no longer read.
 
-### 2. Search index and picker
+### 2. Search index and picker (folded into step 3)
 
-`versions.turbo` (boolean, filterable) becomes `versions.accelerator`, the kind, with
-`versions.turbo` kept, true for the turbo kind only, until the picker's turbo filter reads the
-new field. The generator's picker behind an accelerator filters on the kind, and the fit rows
-decide which of those LoRAs load on the checkpoint.
-
-- `versions.accelerator` itself (indexer field, filterable attribute, queue endpoint) ships
-  to main ahead of the release; see the release checklist. The picker can filter on it from the
-  first day of the release, with no fallback to `versions.turbo`.
+The index side shipped to main ahead of the release: `versions.accelerator`, its filterable
+attribute and the queue endpoint (see the release checklist). The picker's move from
+`versions.turbo` to a kind filter is built with step 3, the only place that asks for a kind
+(decided 2026-11-06).
 
 ### 3. Generator
 
+- **The picker filters by kind.** The server's resource search takes a kind
+  (`versions.accelerator = kind`) and still accepts `filterTurbo` from previous-release clients.
+  The client sends both until the cleanup. The client-side version check and the generator
+  resource data carry only the kind (decided 2026-11-10); a block alone still reads as kind
+  turbo. Two accepted gaps: generator forms saved in the browser before the release hold a
+  turbo LoRA as an ordinary LoRA until it is picked again, and a MOSS tab still running the
+  previous release doesn't recognise a community turbo LoRA from its resource data until it
+  reloads (it still recognises the family default and its own pick, and its Turbo only filter
+  still works).
 - One option per kind with an accelerator row from the checkpoint's base model, listing the
   LoRAs of that kind the fit rows say load on it, labelled with the kind. A Lightning LoRA filed
   under SDXL 1.0 is offered on Pony through Pony's own Lightning row. On Anima and MOSS that is
@@ -142,6 +161,28 @@ decide which of those LoRAs load on the checkpoint.
 - Sampling with an accelerator LoRA applied is the target's band under the LoRA's own
   override (`samplingFor`). This replaces the ecosystem turbo presets and the clamp in
   `turbo.ts`.
+
+**Built (2026-11-06)**, decided with Briant:
+- **One option, on the graphs that mount the accelerator block (Anima, MOSS Image), wherever the
+  checkpoint's base model has an accelerator row.** A new row on another base model also needs
+  its graph to mount the block. It is named by the
+  kind where there is one ("Turbo"), and called "Accelerator" with a kind choice where there are
+  several. Anima base gains it. The MOSS toggle is the same option.
+- **Switching it on opens the picker**, pinned to the kind and to the base models the fit rows
+  load on the checkpoint. It is on once a LoRA is chosen; cancelling leaves it off.
+- **Bands stay advisory.** With an accelerator LoRA on, the slider keeps the graph's range,
+  widened (never narrowed) to take in the target's band, so Anima base reaches Anima Turbo's
+  steps below 8. It recommends the LoRA's own band, clamped to that range since it is
+  uploader-supplied, or else the target's band from the catalogue.
+- `src/shared/form-graph/generation/accelerator.ts` replaces `turbo.ts`, and `AcceleratorRow`
+  replaces `TurboRow`. The accelerator LoRA lives only in `resources`, so the `turboLora` form
+  field and its checkpoint-switch swap are gone.
+- **The checkpoint's `settings.generation.turboLora` is no longer accepted or read.** A
+  version saved through the new release's server loses the key, whichever client sent it. A
+  previous-release server then passes on no default for it, and a previous-release client's MOSS
+  Turbo toggle starts on the family default LoRA.
+- **The generator now loads the catalogue in the browser.** It measured 16.8 KB gzipped (2026-11-06), alongside
+  `basemodel.constants` until that file is deleted.
 
 ### 4. Base models
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { acceleratorKinds, type AcceleratorKind } from '@civitai/shared/basemodel2/model';
 import { rangeSchema } from '~/shared/zod/range.schema';
 import { rootScope } from 'form-graph';
 import type { FieldDef } from 'form-graph';
@@ -375,17 +376,12 @@ export const SNIPPETS: FieldDef<SnippetsValue> = {
 
 // --- resources / model ---------------------------------------------------------
 
-/** Client state: `settings` comes from a hydrated checkpoint and `resourceSchema` omits it, so it never reaches the request. */
-const resourceStateSchema = z.object({
-  settings: z
-    .object({ turboLora: z.object({ id: z.number(), strength: z.number().optional() }).optional() })
-    .optional(),
+export const resourceSchema = z.object({
   id: z.number(),
   baseModel: z.string().optional(),
   model: z.object({ type: z.string() }),
   strength: z.number().optional(),
-  // Form state saved before the flag carries the band here; it still means turbo.
-  turbo: z.preprocess((v) => (v && typeof v === 'object' ? true : v), z.boolean().optional()),
+  accelerator: z.enum(acceleratorKinds).optional(),
   // Client-supplied: clamp before use.
   recommendedSettings: z
     .object({ steps: rangeSchema.optional(), cfgScale: rangeSchema.optional() })
@@ -393,14 +389,13 @@ const resourceStateSchema = z.object({
   trainedWords: z.array(z.string()).optional(),
   epochDetails: z.object({ epochNumber: z.number().optional() }).optional(),
   // Raw orchestrator-blob AIR resources (training epochs without a ModelVersion row):
-  // negative id + air + workflowId. Dropping them from `resourceSchema` (derived from this)
-  // makes the server's StrictAirMap 400 on the synthetic id.
+  // negative id + air + workflowId. The schema must keep them, or the server's StrictAirMap
+  // 400s on the synthetic id.
   air: z.string().optional(),
   workflowId: z.string().optional(),
   name: z.string().optional(),
 });
-export type ResourceData = z.infer<typeof resourceStateSchema>;
-export const resourceSchema = resourceStateSchema.omit({ settings: true });
+export type ResourceData = z.infer<typeof resourceSchema>;
 
 export const resourceInputSchema = z.union([
   z.number().transform((id) => ({ id })),
@@ -441,8 +436,8 @@ export interface ResourcesMeta {
     canGenerate: boolean;
     resources: ResourceSelectOption[];
     excludeIds: number[];
-    turboOnly?: boolean;
-    excludeTurbo?: boolean;
+    acceleratorOnly?: AcceleratorKind;
+    excludeAccelerators?: AcceleratorKind[];
   };
   limit: number;
 }

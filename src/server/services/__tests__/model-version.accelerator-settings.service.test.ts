@@ -2,10 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { ModelStatus } from '~/shared/utils/prisma/enums';
 import { turboSettingsSchema } from '~/server/schema/model-version.schema';
-import {
-  getBaseModelConfig,
-  getEcosystemTurboSettings,
-} from '~/shared/constants/basemodel.constants';
+import { getAccelerators } from '@civitai/shared/basemodel2';
 
 // What upsertModelVersion writes to a LoRA's settings: the previous release reads only the turbo
 // block, so a turbo save keeps one, mid-deploy or after a rollback. Scaffold mirrors
@@ -136,7 +133,7 @@ describe('upsertModelVersion: accelerator settings', () => {
     expect(written).toMatchObject({ accelerator: 'turbo', sampling: { steps: band } });
     expect(written.turbo.steps).toEqual(band);
     expect(written.turbo.cfgScale).toEqual(
-      getEcosystemTurboSettings(getBaseModelConfig('Anima').ecosystemId)?.cfgScale
+      getAccelerators('Anima').find((a) => a.kind === 'turbo')?.sampling?.cfgScale
     );
     expect(turboSettingsSchema.safeParse(written.turbo).success).toBe(true);
   });

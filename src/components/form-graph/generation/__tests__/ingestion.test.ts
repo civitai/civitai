@@ -337,30 +337,32 @@ describe('replay null params (QueueItem shape)', () => {
   });
 });
 
-// Remix rebuilds each resource through `toResourceData`; MOSS Image keys its turbo
-// defaults off `model.id`, so a remix that dropped it would leave turbo values behind
-// once the LoRA is removed.
-describe('applyGenerationData: MOSS Image turbo LoRA remix', () => {
-  it('a remixed turbo LoRA is recognised, so removing it restores the standard values', () => {
+// The remixed values belong to the accelerator LoRA, so removing it restores the checkpoint's.
+describe('applyGenerationData: MOSS Image accelerator LoRA remix', () => {
+  it('a remixed accelerator LoRA is recognised, so removing it restores the standard values', () => {
     const store = makeStore();
     applyGenerationData(store, {
       runType: 'remix',
-      params: { workflow: 'txt2img', ecosystem: 'MossImage', prompt: 'p', steps: 9, cfgScale: 1 },
+      params: { workflow: 'txt2img', ecosystem: 'MossImage', prompt: 'p', steps: 6, cfgScale: 1 },
       resources: [
         res({ id: 3409867, model: { id: 2960000, type: 'Checkpoint' }, baseModel: 'MOSS Image' }),
-        res({ id: 3411385, model: { id: 3006599, type: 'LORA' }, baseModel: 'MOSS Image' }),
+        res({
+          id: 3411385,
+          model: { id: 3006599, type: 'LORA' },
+          baseModel: 'MOSS Image',
+          accelerator: 'turbo',
+        }),
       ],
     } satisfies Payload);
-    expect(state(store)).toMatchObject({ steps: 9, cfgScale: 1 });
+    expect(state(store)).toMatchObject({ steps: 6, cfgScale: 1 });
     expect(state(store).resources).toHaveLength(1);
 
     store.set({ resources: [] });
     expect(state(store)).toMatchObject({ steps: 25, cfgScale: 3 });
   });
 
-  // A community turbo LoRA is recognised only by its `turbo` flag; a rebuild that drops it
-  // (toResourceData) would file it under Additional Resources.
-  it('a remixed turbo LoRA keeps its turbo flag, so the Turbo row claims it', () => {
+  // A rebuild that drops the kind (toResourceData) would file the LoRA under Additional Resources.
+  it('a remixed accelerator LoRA keeps its kind, so the accelerator row claims it', () => {
     const store = makeStore();
     const recommendedSettings = {
       steps: { min: 4, max: 8, default: 8 },
@@ -375,32 +377,15 @@ describe('applyGenerationData: MOSS Image turbo LoRA remix', () => {
           id: 3418353,
           model: { id: 2994272, type: 'LORA' },
           baseModel: 'MOSS Image',
-          turbo: true,
+          accelerator: 'turbo',
           recommendedSettings,
         }),
       ],
     } satisfies Payload);
     const meta = store.getField('resources')?.meta as {
-      turbo: { enabled: boolean; active?: { id: number }; withoutTurbo: unknown[] };
+      accelerator: { active?: { id: number }; withoutAccelerator: unknown[] };
     };
-    expect(meta.turbo).toMatchObject({ enabled: true, active: { id: 3418353 }, withoutTurbo: [] });
+    expect(meta.accelerator).toMatchObject({ active: { id: 3418353 }, withoutAccelerator: [] });
     expect(state(store)).toMatchObject({ steps: 8, cfgScale: 1 });
-  });
-
-  it('a remixed checkpoint keeps its own default turbo LoRA, so the pick starts on it', () => {
-    const store = makeStore();
-    applyGenerationData(store, {
-      runType: 'remix',
-      params: { workflow: 'txt2img', ecosystem: 'MossImage', prompt: 'p' },
-      resources: [
-        res({
-          id: 3409868,
-          model: { id: 3005406, type: 'Checkpoint' },
-          baseModel: 'MOSS Image',
-          settings: { turboLora: { id: 3413516, strength: 0.7 } },
-        }),
-      ],
-    } satisfies Payload);
-    expect(store.getField('turboLora')?.value).toMatchObject({ id: 3413516, strength: 0.7 });
   });
 });

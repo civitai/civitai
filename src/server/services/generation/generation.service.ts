@@ -1416,15 +1416,9 @@ export async function getResourceData(
           default: settings?.strength ?? 1,
         },
         ...(clipSkip != null && { clipSkip }),
-        ...(settings?.generation?.turboLora && {
-          turboLora: {
-            id: settings.generation.turboLora.id,
-            strength: settings.generation.turboLora.strength ?? undefined,
-          },
-        }),
       },
-      ...(accelerator?.kind === 'turbo' && {
-        turbo: true,
+      ...(accelerator && {
+        accelerator: accelerator.kind,
         recommendedSettings: accelerator.sampling,
       }),
       hasAccess,

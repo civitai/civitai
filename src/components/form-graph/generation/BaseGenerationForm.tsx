@@ -130,7 +130,7 @@ export function BaseGenerationForm() {
   );
 }
 
-/** A checkpoint's own turbo LoRA rides on its hydrated data, but the store holds a default checkpoint as a bare id, so the graph would never see it. */
+/** The accelerator row reads the checkpoint's base model from hydrated data, but the store holds a default checkpoint as a bare id. */
 function useModelWriteBack(store: GenerationStore) {
   const { getResourceData } = useResourceDataContext();
   useEffect(() => {

@@ -61,13 +61,11 @@ export function toResourceData(r: GenerationResourceValue): ResourceData {
   return {
     id: r.id,
     baseModel: r.baseModel,
-    // model.id rides along in form state (the output schema drops it): families key
-    // behaviour off the model, e.g. MOSS Image's turbo LoRA defaults
+    // model.id rides along in form state (the output schema drops it); families key behaviour off it.
     model: { id: r.model?.id, type: r.model?.type } as ResourceData['model'],
     strength: r.strength,
-    ...(r.turbo && { turbo: true }),
+    ...(r.accelerator && { accelerator: r.accelerator }),
     ...(r.recommendedSettings && { recommendedSettings: r.recommendedSettings }),
-    ...(r.settings?.turboLora && { settings: { turboLora: r.settings.turboLora } }),
     trainedWords: r.trainedWords && r.trainedWords.length > 0 ? r.trainedWords : undefined,
   };
 }

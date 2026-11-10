@@ -334,22 +334,6 @@ export const recommendedRangeSchema = z
     path: ['default'],
   });
 
-/** A checkpoint's generation settings. */
-export const recommendedGenerationSettingsSchema = z.object({
-  /** The LoRA the generator's Turbo toggle starts on with this checkpoint, over the family's default. */
-  turboLora: z
-    .object({
-      id: z.number().int().positive(),
-      /** Over the LoRA's own default strength. */
-      strength: z.coerce
-        .number()
-        .min(LORA_STRENGTH_BOUNDS.min)
-        .max(LORA_STRENGTH_BOUNDS.max)
-        .nullish(),
-    })
-    .nullish(),
-});
-
 /**
  * A turbo LoRA's band as stored before `accelerator`. Read only: a save moves it to
  * `accelerator` and `sampling`.
@@ -384,7 +368,6 @@ export const recommendedSettingsSchema = z.object({
   minStrength: z.coerce.number().nullish(),
   maxStrength: z.coerce.number().nullish(),
   strength: z.coerce.number().nullish(),
-  generation: recommendedGenerationSettingsSchema.nullish(),
   /** The accelerator recipe this LoRA is a variant of; refused where the base model has none. */
   accelerator: z.enum(acceleratorKinds).nullish(),
   sampling: loraSamplingSchema.nullish(),

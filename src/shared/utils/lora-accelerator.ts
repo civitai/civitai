@@ -7,12 +7,13 @@ const acceleratorNames: Record<AcceleratorKind, string> = {
   lcm: 'LCM',
 };
 
+export const acceleratorName = (kind: AcceleratorKind) => acceleratorNames[kind];
+
 /** The name uploaders use for a kind's LoRAs, e.g. "Turbo LoRA". */
 export const acceleratorLoraLabel = (kind: AcceleratorKind) => `${acceleratorNames[kind]} LoRA`;
 
 export type LoraAccelerator = { kind: AcceleratorKind; sampling?: Partial<Sampling> };
 
-type TurboBlock = { steps: Sampling['steps']; cfgScale: Sampling['cfgScale'] };
 type StoredSettings = {
   accelerator?: AcceleratorKind | null;
   sampling?: Partial<Sampling> | null;
@@ -49,16 +50,19 @@ export function readAcceleratorSettings<T extends StoredSettings | null | undefi
 
 /**
  * The settings a save writes. A turbo LoRA also keeps a full turbo block, its own band over
- * `turboPreset`, so code that predates `accelerator` still reads it as turbo with the band it
- * applied before: a server or client from the previous release mid-deploy, or after a rollback.
+ * `turboPreset` (the target's catalogue band), so code that predates `accelerator` still reads it
+ * as turbo: a server or client from the previous release mid-deploy, or after a rollback.
  */
 export function writeAcceleratorSettings<T extends StoredSettings | null | undefined>(
   settings: T,
-  turboPreset: TurboBlock | undefined
+  turboPreset: Sampling | undefined
 ): T {
   const read = readAcceleratorSettings(settings);
   if (!read || read.accelerator !== 'turbo' || !turboPreset) return read;
   // A blank band parses to a key holding undefined, which would spread over the preset's.
   const own = Object.fromEntries(Object.entries(read.sampling ?? {}).filter(([, v]) => v));
-  return { ...read, turbo: { ...turboPreset, ...own } } as T;
+  const turbo = { ...turboPreset, ...own };
+  // The previous release needs both bands.
+  if (!turbo.steps || !turbo.cfgScale) return read;
+  return { ...read, turbo } as T;
 }

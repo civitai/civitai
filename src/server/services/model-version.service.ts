@@ -197,11 +197,7 @@ import { deregisterFileLocations } from '~/utils/storage-resolver';
 import { purgeCache } from '~/server/cloudflare/client';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import type { BaseModel, BaseModelGroup } from '~/shared/constants/basemodel.constants';
-import {
-  getBaseModelConfig,
-  getBaseModelsByGroup,
-  getEcosystemTurboSettings,
-} from '~/shared/constants/basemodel.constants';
+import { getBaseModelsByGroup } from '~/shared/constants/basemodel.constants';
 import { getAccelerators } from '@civitai/shared/basemodel2';
 import {
   acceleratorLoraLabel,
@@ -639,10 +635,7 @@ function assertOwnerBaseModelChange(
     );
 }
 
-/**
- * An accelerator is refused where the version's own base model has no accelerator row of that
- * kind; a default turbo LoRA, where its ecosystem has no turbo defaults.
- */
+/** An accelerator is refused where the version's own base model has no accelerator row of that kind. */
 export function assertRecommendedSettingsForType(
   settings: ModelVersionUpsertInput['settings'],
   { modelType, baseModel }: { modelType: ModelType; baseModel?: string | null }
@@ -652,20 +645,11 @@ export function assertRecommendedSettingsForType(
     throw throwBadRequestError('Only LoRA versions can be accelerator variants');
   if (settings?.sampling && !accelerator)
     throw throwBadRequestError('Only accelerator LoRAs carry their own sampling');
-  if (settings?.generation && modelType !== 'Checkpoint')
-    throw throwBadRequestError('Only checkpoint versions carry recommended generation settings');
   if (accelerator && !getAccelerators(baseModel ?? '').some((a) => a.kind === accelerator.kind))
     throw throwBadRequestError(
       `${acceleratorLoraLabel(accelerator.kind)}s are not supported for ${
         baseModel ?? 'this base model'
       }`
-    );
-  if (
-    settings?.generation?.turboLora &&
-    !getEcosystemTurboSettings(getBaseModelConfig(baseModel ?? '').ecosystemId)
-  )
-    throw throwBadRequestError(
-      `Turbo LoRAs are not supported for ${baseModel ?? 'this base model'}`
     );
 }
 
@@ -679,30 +663,6 @@ export function withPairedStrength<T extends GenerationResource>(
 ): T & { strength: number } {
   const strength = (row as { strength?: number | null } | null | undefined)?.strength;
   return asResourceValue(resource, strength);
-}
-
-/**
- * Only a deleted version is dropped (an unpublished one is kept); the id becomes every viewer's
- * default, so the server re-checks it is a turbo LoRA of this ecosystem.
- */
-async function withExistingTurboLora<T extends ModelVersionUpsertInput['settings']>(
-  settings: T,
-  baseModel: string | undefined
-): Promise<T> {
-  const id = settings?.generation?.turboLora?.id;
-  if (!id) return settings;
-  const lora = await getVersionById({
-    id,
-    select: { id: true, baseModel: true, settings: true, model: { select: { type: true } } },
-  });
-  if (!lora) return { ...settings, generation: { ...settings?.generation, turboLora: null } };
-  const sameEcosystem =
-    getBaseModelConfig(lora.baseModel).ecosystemId ===
-    getBaseModelConfig(baseModel ?? '').ecosystemId;
-  const isTurbo = getLoraAccelerator(lora.settings)?.kind === 'turbo';
-  if (!TURBO_VARIANT_MODEL_TYPES.includes(lora.model.type) || !sameEcosystem || !isTurbo)
-    throw throwBadRequestError('The default turbo LoRA must be a turbo LoRA of this ecosystem');
-  return settings;
 }
 
 type VersionText = { name: string; trainedWords: string[] };
@@ -813,10 +773,9 @@ export const upsertModelVersion = async ({
   });
   settings = writeAcceleratorSettings(
     settings,
-    getEcosystemTurboSettings(getBaseModelConfig(data.baseModel ?? '').ecosystemId)
+    getAccelerators(data.baseModel ?? '').find((a) => a.kind === 'turbo')?.sampling ?? undefined
   );
   assertRecommendedSettingsForType(settings, { modelType: model.type, baseModel: data.baseModel });
-  settings = await withExistingTurboLora(settings, data.baseModel);
 
   // Model-level monetization policy, enforced here because the editors are only the explanation. A POI
   // model earns nothing; a private model can't be sold. STRIPPED rather than rejected: every edit

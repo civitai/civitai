@@ -57,7 +57,7 @@ const version = (id: number, baseModel: string, extra: Record<string, unknown> =
 
 const ctx = (overrides: Partial<LookupContext> = {}): LookupContext => ({
   resources: [{ type: 'LORA', baseModels: ['Pony', 'Illustrious'] }],
-  filters: { types: [], baseModels: [], loadedOnly: false, turboOnly: false },
+  filters: { types: [], baseModels: [], loadedOnly: false, accelerator: undefined },
   excludedIds: [],
   ...overrides,
 });
@@ -112,13 +112,18 @@ describe('resolveLookupHit', () => {
   });
 
   it("names the viewer's own base model filter", () => {
-    const filters = { types: [], baseModels: ['Illustrious'], loadedOnly: false, turboOnly: false };
+    const filters = {
+      types: [],
+      baseModels: ['Illustrious'],
+      loadedOnly: false,
+      accelerator: undefined,
+    };
     const { note } = resolveLookupHit(lora([version(1, 'Pony')]), ctx({ filters } as never));
     expect(note).toBe('“Ink Style” is hidden by your base model filter.');
   });
 
   it("names the viewer's own type filter", () => {
-    const filters = { types: ['VAE'], baseModels: [], loadedOnly: false, turboOnly: false };
+    const filters = { types: ['VAE'], baseModels: [], loadedOnly: false, accelerator: undefined };
     const { note } = resolveLookupHit(lora(), ctx({ filters } as never));
     expect(note).toBe('“Ink Style” is hidden by your type filter.');
   });
@@ -132,7 +137,12 @@ describe('resolveLookupHit', () => {
 
   // The grid matches the viewer's base-model filter on ANY version, then shows every compatible one.
   it('applies the viewer base model filter per model, as the grid does', () => {
-    const filters = { types: [], baseModels: ['Illustrious'], loadedOnly: false, turboOnly: false };
+    const filters = {
+      types: [],
+      baseModels: ['Illustrious'],
+      loadedOnly: false,
+      accelerator: undefined,
+    };
     const model = lora([version(1, 'Pony'), version(3, 'Illustrious')]);
     const { versions, note } = resolveLookupHit(model, ctx({ filters } as never));
     expect(versions.map((v) => v.id)).toEqual([1, 3]);
@@ -144,7 +154,7 @@ describe('resolveLookupHit', () => {
       types: [],
       baseModels: [],
       loadedOnly: false,
-      turboOnly: false,
+      accelerator: undefined,
       hidePaid: true,
     };
     const model = lora([
@@ -155,27 +165,33 @@ describe('resolveLookupHit', () => {
     );
   });
 
-  it.each([
-    ['Loaded only', { loadedOnly: true }, {}, { generatorLoaded: false }],
-    ['Turbo only', { turboOnly: true }, {}, { turbo: false }],
-  ])('names the “%s” filter', (label, filterOverrides, ctxOverrides, versionExtra) => {
-    const filters = {
-      types: [],
-      baseModels: [],
-      loadedOnly: false,
-      turboOnly: false,
-      ...filterOverrides,
-    };
-    const model = lora([version(1, 'Pony', versionExtra)]);
-    expect(resolveLookupHit(model, ctx({ filters, ...ctxOverrides })).note).toBe(
-      `“Ink Style” is hidden by your “${label}” filter.`
-    );
+  it.each([['Loaded only', { loadedOnly: true }, {}, { generatorLoaded: false }]])(
+    'names the “%s” filter',
+    (label, filterOverrides, ctxOverrides, versionExtra) => {
+      const filters = {
+        types: [],
+        baseModels: [],
+        loadedOnly: false,
+        accelerator: undefined,
+        ...(filterOverrides as object),
+      };
+      const model = lora([version(1, 'Pony', versionExtra)]);
+      expect(resolveLookupHit(model, ctx({ filters, ...ctxOverrides })).note).toBe(
+        `“Ink Style” is hidden by your “${label}” filter.`
+      );
+    }
+  );
+
+  it('names the kind the picker is filtered to', () => {
+    const filters = { types: [], baseModels: [], loadedOnly: false, accelerator: 'turbo' as const };
+    const model = lora([version(1, 'Pony', { accelerator: 'lightning' })]);
+    expect(resolveLookupHit(model, ctx({ filters })).note).toBe("“Ink Style” isn't a Turbo LoRA.");
   });
 
-  it('says a turbo version cannot be added where turbo is excluded', () => {
-    const model = lora([version(1, 'Pony', { turbo: true })]);
-    expect(resolveLookupHit(model, ctx({ excludeTurbo: true })).note).toBe(
-      "“Ink Style” is a turbo version, which can't be added here."
+  it('says an accelerator LoRA cannot be added where its kind is excluded', () => {
+    const model = lora([version(1, 'Pony', { accelerator: 'turbo' })]);
+    expect(resolveLookupHit(model, ctx({ excludeAccelerators: ['turbo'] })).note).toBe(
+      "“Ink Style” is an accelerator LoRA, which can't be added here."
     );
   });
 

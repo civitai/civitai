@@ -97,6 +97,15 @@ describe('writeAcceleratorSettings', () => {
     expect(turboSettingsSchema.safeParse(written?.turbo).success).toBe(true);
   });
 
+  // The previous release's schema needs both bands in a block.
+  it('writes no turbo block where neither the LoRA nor the preset has both bands', () => {
+    const written = writeAcceleratorSettings<Stored>(
+      { accelerator: 'turbo', sampling: { steps: band.steps } },
+      { steps: preset.steps }
+    );
+    expect(written).toEqual({ accelerator: 'turbo', sampling: { steps: band.steps } });
+  });
+
   it('writes no turbo block once the accelerator is switched off', () => {
     expect(writeAcceleratorSettings({ accelerator: null, turbo: band }, preset)).toEqual({
       accelerator: null,

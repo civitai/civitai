@@ -1,4 +1,5 @@
 import type { ModelVersionPricingSignal } from '@civitai/buzz';
+import { acceleratorLoraLabel } from '~/shared/utils/lora-accelerator';
 import type {
   ResourceFilter,
   SelectableVersion,
@@ -41,7 +42,7 @@ type LookupVersion = SelectableVersion & {
   pricing?: ModelVersionPricingSignal[];
 };
 
-type HiddenReason = 'added' | 'baseModel' | 'generate' | 'loaded' | 'turbo' | 'excludeTurbo';
+type HiddenReason = 'added' | 'baseModel' | 'generate' | 'loaded' | 'accelerator' | 'excluded';
 
 export type LookupContext = {
   modelVersionId?: number;
@@ -51,7 +52,7 @@ export type LookupContext = {
   canGenerate?: boolean;
   coverageNext?: boolean;
   member?: boolean;
-  excludeTurbo?: boolean;
+  excludeAccelerators?: readonly string[];
 };
 
 function listOf(items: string[], max = 3) {
@@ -107,8 +108,8 @@ export function resolveLookupHit<V extends LookupVersion>(
     member: ctx.member,
     isCheckpoint,
     loadedOnly: filters.loadedOnly,
-    turboOnly: filters.turboOnly,
-    excludeTurbo: ctx.excludeTurbo,
+    accelerator: filters.accelerator,
+    excludeAccelerators: ctx.excludeAccelerators,
     skipBaseModel: false,
     modelBaseModels: allowedBaseModels,
     excludedIds: ctx.excludedIds,
@@ -137,8 +138,8 @@ export function resolveLookupHit<V extends LookupVersion>(
       }).length
     )
       return 'loaded';
-    if (filters.turboOnly && !v.turbo) return 'turbo';
-    if (ctx.excludeTurbo && v.turbo) return 'excludeTurbo';
+    if (filters.accelerator && v.accelerator !== filters.accelerator) return 'accelerator';
+    if (v.accelerator && ctx.excludeAccelerators?.includes(v.accelerator)) return 'excluded';
     return null;
   };
 
@@ -154,10 +155,12 @@ export function resolveLookupHit<V extends LookupVersion>(
         return `${subject} isn't available for generation.`;
       case 'loaded':
         return `${subject} is hidden by your “Loaded only” filter.`;
-      case 'turbo':
-        return `${subject} is hidden by your “Turbo only” filter.`;
-      case 'excludeTurbo':
-        return `${subject} is a turbo version, which can't be added here.`;
+      case 'accelerator':
+        return filters.accelerator
+          ? `${subject} isn't a ${acceleratorLoraLabel(filters.accelerator)}.`
+          : `${subject} can't be added here.`;
+      case 'excluded':
+        return `${subject} is an accelerator LoRA, which can't be added here.`;
       default:
         return `${subject} can't be added here.`;
     }
