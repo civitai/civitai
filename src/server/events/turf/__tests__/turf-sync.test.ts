@@ -75,7 +75,13 @@ function deferred<T>() {
   return { promise, resolve };
 }
 const countsOf = (rows: ReturnType<typeof sticker>[]) =>
-  JSON.stringify(computeImageTurf(rows, 25, (t) => (t === 'Blue' ? 11 : 12)).counts);
+  JSON.stringify(
+    computeImageTurf(
+      rows,
+      () => 25,
+      (t) => (t === 'Blue' ? 11 : 12)
+    ).counts
+  );
 
 describe('syncTurfImages', () => {
   it('pushes counts only for the images whose counts changed', async () => {
@@ -199,9 +205,16 @@ describe('requestTurfSync', () => {
 
 const visibleOf = (sql: string) =>
   sql.slice(sql.indexOf(' p."publishedAt"'), sql.indexOf('"blockedFor" IS NULL'));
+// The whole contestEntry fragment: the contest check and the running flag Crucible check.
 const contestOf = (sql: string) => {
-  const at = sql.indexOf('EXISTS ( SELECT 1 FROM "CollectionItem"');
-  return at < 0 ? '' : sql.slice(at, sql.indexOf(')', sql.indexOf("'Contest'", at)) + 1);
+  const at = sql.indexOf('(EXISTS ( SELECT 1 FROM "CollectionItem"');
+  if (at < 0) return '';
+  let depth = 0;
+  for (let i = at; i < sql.length; i++) {
+    if (sql[i] === '(') depth++;
+    else if (sql[i] === ')' && --depth === 0) return sql.slice(at, i + 1);
+  }
+  return '';
 };
 const OWNER_ALLOWS_TURF =
   'EXISTS (SELECT 1 FROM "User" ow WHERE ow.id = i."userId" AND ow."bannedAt" IS NULL AND ow."deletedAt" IS NULL AND (ow.settings -> ? ->> ?) IS DISTINCT FROM \'true\')';
@@ -310,7 +323,13 @@ describe('reconcileTurf', () => {
     const event = (await getTurfEvent('e', NOW))!;
     const a = { ...sticker(900, 5, 'Blue'), eligible: true };
     const b = { ...sticker(901, 6, 'Pink'), eligible: true };
-    const bCounts = JSON.stringify(computeImageTurf([b], 25, () => 12).counts);
+    const bCounts = JSON.stringify(
+      computeImageTurf(
+        [b],
+        () => 25,
+        () => 12
+      ).counts
+    );
     // After the snapshot, an older sync moved 901: the write differs for both, so both are pushed.
     realWrite({ [KEYS.counts]: { 'Image:901': 'moved since' } });
     redisMock.sysRedis.hGetAll.mockResolvedValueOnce({ 'Image:901': bCounts }); // 900 changed, 901 not

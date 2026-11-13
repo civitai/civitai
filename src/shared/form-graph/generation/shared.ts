@@ -4,6 +4,7 @@ import { ecosystemByKey, getEcosystemGroupByKey } from '~/shared/constants/basem
 import { resolveBaseModel } from '@civitai/shared/basemodel2';
 import { familyKeyFor } from './base-model';
 import { getEcosystemStates, resolveCompatibleEcosystem } from './ecosystem-gates';
+import { ECOSYSTEM_UNAVAILABLE, gateRefusalText } from '~/shared/generation/gates';
 
 import type { GenerationCtx } from '~/shared/generation/context';
 import {
@@ -281,13 +282,14 @@ export const promptOnlyTextBlock = makeTextBlock({ negativePrompt: false });
 const baseModelFieldSchemas = cachedFactory(function baseModelFieldSchemas(
   workflow: string,
   hiddenEcosystems: readonly string[],
-  disabledKeys: readonly string[],
+  disabled: readonly { key: string; message?: string }[],
   usableEcosystems: readonly string[]
 ) {
   const hiddenSet = new Set(hiddenEcosystems);
-  const disabledSet = new Set(disabledKeys);
+  const disabledRefusals = new Map(
+    disabled.map((e) => [e.key, gateRefusalText(ECOSYSTEM_UNAVAILABLE, e.message)])
+  );
   const familyOf = (v: string) => familyKeyFor(v) ?? '';
-  const unavailable = (family: string) => hiddenSet.has(family) || disabledSet.has(family);
   return {
     input: z
       .string()
@@ -303,9 +305,13 @@ const baseModelFieldSchemas = cachedFactory(function baseModelFieldSchemas(
         return baseModel;
       }),
     output:
-      hiddenSet.size || disabledSet.size
-        ? z.string().refine((v) => !unavailable(familyOf(v)), {
-            message: 'Ecosystem is currently unavailable',
+      hiddenSet.size || disabledRefusals.size
+        ? z.string().superRefine((v, ctx) => {
+            const family = familyOf(v);
+            const refusal = hiddenSet.has(family)
+              ? ECOSYSTEM_UNAVAILABLE
+              : disabledRefusals.get(family);
+            if (refusal) ctx.addIssue({ code: 'custom', message: refusal });
           })
         : z.string(),
     // On the field, not an effect keyed on `workflow`: a one-shot parse that omits `workflow` must
@@ -352,12 +358,7 @@ export function baseModelDef(
     ? preferred
     : usableEcosystems[0] ?? compatibleEcosystems[0] ?? fallback;
   return {
-    ...baseModelFieldSchemas(
-      ext.workflow,
-      hiddenEcosystems,
-      ecosystemStates.map((e) => e.key),
-      usableEcosystems
-    ),
+    ...baseModelFieldSchemas(ext.workflow, hiddenEcosystems, ecosystemStates, usableEcosystems),
     default: resolveBaseModel(defaultEcosystem),
     scope: mediaType,
     meta: { compatibleEcosystems, hiddenEcosystems, ecosystemStates, mediaType },

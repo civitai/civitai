@@ -56,10 +56,12 @@ import {
   assertUnlockReleasesOutput,
   formatGenerationResponse2,
 } from '~/server/services/orchestrator/orchestration-new.service';
+import { GenerationStatusRefusedError } from '~/server/services/generation/generation-kill-switch';
 import {
   getPresetModelConfig,
   pickAspectRatioSize,
   PRESET_MODEL_CONFIG,
+  assertPresetGenerationAllowed,
   submitPresetImageGen,
   whatIfPresetImageGen,
   type PresetModelConfig,
@@ -310,7 +312,9 @@ function normalizeCandidateNsfwLevel(value: unknown): number | undefined {
 }
 
 /** Detect orchestrator/generator offline errors and return a user-friendly message. */
-function getOrchestratorErrorMessage(error: unknown): string {
+export function getOrchestratorErrorMessage(error: unknown): string {
+  // The generation kill switch's refusal is the operator's own message: shown as written.
+  if (error instanceof GenerationStatusRefusedError) return error.message;
   const msg = error instanceof Error ? error.message : String(error);
   const lower = msg.toLowerCase();
 
@@ -2334,9 +2338,10 @@ export const comicsRouter = router({
         });
       }
 
-      await comicsSearchIndex.queueUpdate([
-        { id: project.id, action: SearchIndexUpdateQueueAction.Update },
-      ]);
+      await comicsSearchIndex.queueUpdate(
+        [{ id: project.id, action: SearchIndexUpdateQueueAction.Update }],
+        { reason: 'comic-image' }
+      );
 
       return project;
     }),
@@ -2358,9 +2363,10 @@ export const comicsRouter = router({
         data: { status: ComicProjectStatus.Deleted },
       });
 
-      await comicsSearchIndex.queueUpdate([
-        { id: input.id, action: SearchIndexUpdateQueueAction.Delete },
-      ]);
+      await comicsSearchIndex.queueUpdate(
+        [{ id: input.id, action: SearchIndexUpdateQueueAction.Delete }],
+        { reason: 'comic-edit' }
+      );
 
       return { success: true };
     }),
@@ -2441,9 +2447,10 @@ export const comicsRouter = router({
         updated = await dbWrite.comicProject.findUniqueOrThrow({ where: { id: input.id } });
       }
 
-      await comicsSearchIndex.queueUpdate([
-        { id: input.id, action: SearchIndexUpdateQueueAction.Update },
-      ]);
+      await comicsSearchIndex.queueUpdate(
+        [{ id: input.id, action: SearchIndexUpdateQueueAction.Update }],
+        { reason: 'comic-image' }
+      );
 
       return updated;
     }),
@@ -4567,6 +4574,8 @@ export const comicsRouter = router({
     .input(planChapterPanelsSchema)
     .use(isProjectOwner)
     .mutation(async ({ ctx, input }) => {
+      // The plan is a paid step toward panels the kill switch would refuse: refuse it first.
+      await assertPresetGenerationAllowed(ctx.user! as SessionUser);
       let token: string;
       try {
         token = await getOrchestratorToken(ctx.user!.id, ctx);
@@ -4610,6 +4619,9 @@ export const comicsRouter = router({
         isModerator: ctx.user?.isModerator,
         surface: 'comic',
       });
+      // Every panel here is submitted now or queued for the job, so the kill switch refuses the
+      // whole create up front rather than leaving a chapter of panels that fail later.
+      await assertPresetGenerationAllowed(ctx.user! as SessionUser);
       // Check how many queue slots the user has available upfront.
       // Panels that fit will be submitted immediately; the rest get enqueued
       // for the background job to process when slots free up.
@@ -4923,9 +4935,10 @@ export const comicsRouter = router({
       }
 
       // Update search index — publishing a chapter may make the project discoverable
-      await comicsSearchIndex.queueUpdate([
-        { id: input.projectId, action: SearchIndexUpdateQueueAction.Update },
-      ]);
+      await comicsSearchIndex.queueUpdate(
+        [{ id: input.projectId, action: SearchIndexUpdateQueueAction.Update }],
+        { reason: 'chapter-publish' }
+      );
 
       return updated;
     }),
@@ -4979,9 +4992,10 @@ export const comicsRouter = router({
       });
 
       // Update search index — unpublishing may affect discoverability
-      await comicsSearchIndex.queueUpdate([
-        { id: input.projectId, action: SearchIndexUpdateQueueAction.Update },
-      ]);
+      await comicsSearchIndex.queueUpdate(
+        [{ id: input.projectId, action: SearchIndexUpdateQueueAction.Update }],
+        { reason: 'comic-edit' }
+      );
 
       return updated;
     }),
@@ -5218,14 +5232,17 @@ export const comicsRouter = router({
       });
 
       // Remove from search index if flagged
-      await comicsSearchIndex.queueUpdate([
-        {
-          id: input.id,
-          action: !project.tosViolation
-            ? SearchIndexUpdateQueueAction.Delete
-            : SearchIndexUpdateQueueAction.Update,
-        },
-      ]);
+      await comicsSearchIndex.queueUpdate(
+        [
+          {
+            id: input.id,
+            action: !project.tosViolation
+              ? SearchIndexUpdateQueueAction.Delete
+              : SearchIndexUpdateQueueAction.Update,
+          },
+        ],
+        { reason: 'comic-edit' }
+      );
 
       return { success: true, tosViolation: !project.tosViolation };
     }),
@@ -5265,9 +5282,10 @@ export const comicsRouter = router({
         activity: 'setNsfwLevel',
       });
 
-      await comicsSearchIndex.queueUpdate([
-        { id: input.id, action: SearchIndexUpdateQueueAction.Update },
-      ]);
+      await comicsSearchIndex.queueUpdate(
+        [{ id: input.id, action: SearchIndexUpdateQueueAction.Update }],
+        { reason: 'nsfw-level' }
+      );
 
       return { success: true };
     }),
@@ -5306,9 +5324,10 @@ export const comicsRouter = router({
         activity: 'setNsfwLevel',
       });
 
-      await comicsSearchIndex.queueUpdate([
-        { id: input.projectId, action: SearchIndexUpdateQueueAction.Update },
-      ]);
+      await comicsSearchIndex.queueUpdate(
+        [{ id: input.projectId, action: SearchIndexUpdateQueueAction.Update }],
+        { reason: 'nsfw-level' }
+      );
 
       return { success: true };
     }),
@@ -5359,9 +5378,10 @@ export const comicsRouter = router({
         activity: 'unpublishChapter',
       });
 
-      await comicsSearchIndex.queueUpdate([
-        { id: input.projectId, action: SearchIndexUpdateQueueAction.Update },
-      ]);
+      await comicsSearchIndex.queueUpdate(
+        [{ id: input.projectId, action: SearchIndexUpdateQueueAction.Update }],
+        { reason: 'chapter-edit' }
+      );
 
       return { success: true };
     }),

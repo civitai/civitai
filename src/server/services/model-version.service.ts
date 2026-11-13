@@ -59,7 +59,11 @@ import {
 } from '~/server/services/hot-reads-8.reads';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { logToAxiom } from '~/server/logging/client';
-import { dataForModelsCache, modelVersionAccessCache } from '~/server/redis/caches';
+import {
+  dataForModelsCache,
+  modelVersionAccessCache,
+  refreshHasReceivedReviews,
+} from '~/server/redis/caches';
 import type { DonationGoalWithTotal } from '~/server/redis/caches';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
@@ -97,11 +101,7 @@ import type {
 } from '~/server/schema/model-version.schema';
 import { TURBO_VARIANT_MODEL_TYPES } from '~/server/schema/model-version.schema';
 import type { ModelMeta, UnpublishModelSchema } from '~/server/schema/model.schema';
-import {
-  imagesMetricsSearchIndex,
-  imagesSearchIndex,
-  modelsSearchIndex,
-} from '~/server/search-index';
+import { imagesMetricsSearchIndex, modelsSearchIndex } from '~/server/search-index';
 import { deleteBidsForModelVersion } from '~/server/services/auction.service';
 import {
   assertPaidAccessInput,
@@ -140,6 +140,11 @@ import {
 } from '~/server/services/buzz.service';
 import { hasEntityAccess } from '~/server/services/common.service';
 import {
+  getModelVersionAccessPermissions,
+  EARLY_ACCESS_PURCHASES,
+  grantModelVersionAccess,
+} from '~/server/services/model-version-access.service';
+import {
   checkDonationGoalComplete,
   ensureDonationGoal,
   getDonationGoals,
@@ -153,9 +158,18 @@ import {
 } from '~/server/services/image.service';
 import { createNotification } from '~/server/services/notification.service';
 import { scanEntitiesInBackground, scanModelAndRules } from '~/server/services/text-scan/submit';
-import { queueComFaceRecheck } from '~/server/services/model-com-face-recheck.service';
-import { bustOrchestratorModelCache } from '~/server/services/orchestrator/models';
+import {
+  queueComFaceRecheck,
+  queueComFaceRestore,
+} from '~/server/services/model-com-face-recheck.service';
+import {
+  bustOrchestratorAirs,
+  bustOrchestratorModelCache,
+  getOrchestratorVersionAirs,
+} from '~/server/services/orchestrator/models';
+import { bustVersionScannedFileAirs } from '~/server/services/orchestrator/scanned-file-airs';
 import { addPostImage, createPost } from '~/server/services/post.service';
+import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
 import { createCachedArray } from '~/server/utils/cache-helpers';
 import {
   runClickHouseRead,
@@ -169,6 +183,10 @@ import {
 import { assertNoFailedScanFiles } from '~/server/utils/failed-scan';
 import {
   assertFileTypeChangeAllowed,
+  assertFormatChangeAllowed,
+  scanResetConflictMessage,
+  scanResetForFileChange,
+  scanResetWriteGuard,
   versionAcceptsNewTrainingData,
 } from '~/server/utils/model-file-replace';
 import {
@@ -206,7 +224,7 @@ import {
 } from '~/shared/utils/lora-accelerator';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { hasCompleteSfwFace, resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
 
 export const getModelVersionRunStrategies = async ({
   modelVersionId,
@@ -718,9 +736,11 @@ export const upsertModelVersion = async ({
    */
   licensingSourceCoercedReason?: LicensingSourceRejection;
 }) => {
+  const patternLogIds = { entityType: 'ModelVersion', entityId: id, userId: actorUserId };
   await throwOnBlockedUserContent(data.description, {
     isModerator,
     surface: 'modelVersion',
+    ...patternLogIds,
   });
 
   // Name and trained words are scanned only where they DIFFER from the stored row.
@@ -742,12 +762,16 @@ export const upsertModelVersion = async ({
   await throwOnBlockedUserContent(changedVersionText(data, storedText), {
     isModerator,
     surface: 'modelVersion',
+    ...patternLogIds,
   });
-  // Trigger words are part of the listing the .com face re-check reads (queued after commit).
+  // Version names and trigger words show on .com unchanged: the .com face re-check rates them
+  // (queued after commit).
   const trainedWordsChanged =
     data.trainedWords !== undefined &&
     [...new Set(data.trainedWords)].sort().join('\n') !==
       [...new Set(storedText?.trainedWords ?? [])].sort().join('\n');
+  const comTextChanged =
+    trainedWordsChanged || (data.name !== undefined && data.name !== storedText?.name);
 
   // `undefined` means the caller didn't send a fee at all — requestReviewHandler / declineReviewHandler
   // pass a partial version — so only an explicitly supplied fee may rewrite fee state below. Treating
@@ -829,7 +853,11 @@ export const upsertModelVersion = async ({
     data.description = expansion.html;
     // The guard at the top of this function saw the CLIENT's html. Blurb bodies were spliced in
     // since, so the string about to be written is one it never checked.
-    await throwOnBlockedUserContent(data.description, { isModerator, surface: 'modelVersion' });
+    await throwOnBlockedUserContent(data.description, {
+      isModerator,
+      surface: 'modelVersion',
+      ...patternLogIds,
+    });
   }
 
   // Validate NSFW + restricted base model combination
@@ -1021,7 +1049,10 @@ export const upsertModelVersion = async ({
       { maxWait: 10000, timeout: 30000 }
     );
     // First after commit, so a later step that throws cannot drop it.
-    if (!isModerator && trainedWordsChanged) await queueComFaceRecheck(version.modelId);
+    if (!isModerator && comTextChanged) {
+      await queueComFaceRecheck(version.modelId);
+      await queueComFaceRestore(version.modelId);
+    }
 
     // Native: derive the gate straight from the config input (endsAt materialized at publish for a
     // timed window), and create the EA donation goal here (option A) instead of at publish.
@@ -1277,7 +1308,10 @@ export const upsertModelVersion = async ({
       { maxWait: 10000, timeout: 30000 }
     );
     // First after commit, so a later step that throws cannot drop it.
-    if (!isModerator && trainedWordsChanged) await queueComFaceRecheck(version.modelId);
+    if (!isModerator && comTextChanged) {
+      await queueComFaceRecheck(version.modelId);
+      await queueComFaceRestore(version.modelId);
+    }
 
     const paidAccessBefore = tracker ? await readPaidAccessAuditState(version.id) : null;
     const keptGate = await writeModelVersionGateAndGoal(
@@ -1382,7 +1416,11 @@ export async function applyModelVersionContentChange({
 }) {
   // The blocklist can move after a blurb was saved, and the fan-out has no user in the loop to
   // catch it — same reason `applyArticleContentChange` re-checks.
-  await throwOnBlockedUserContent(description, { surface: 'modelVersion' });
+  await throwOnBlockedUserContent(description, {
+    surface: 'modelVersion',
+    entityType: 'ModelVersion',
+    entityId: id,
+  });
 
   let modelId: number;
   if (context) {
@@ -1551,14 +1589,36 @@ async function purgeModelVersionByHashCache(hashes: string[]) {
   await purgeCache({ urls });
 }
 
-// Resolve a version's file hashes then purge the by-hash edge cache. Used by
-// publish/unpublish where the ModelFile/ModelFileHash rows still exist. The
+/**
+ * Purge the edge-cached public API bodies that carry a model's showcase, once its minor or SFW-only
+ * flag or its held gallery level changes: by-hash for every file of its versions, and the model and
+ * version by-id URLs. The origin's model response goes first, so the edge cannot refill from it.
+ * URLs with a query string are left to their TTL.
+ */
+export async function purgePublicModelShowcaseEdgeCache(
+  modelId: number,
+  modelVersionIds: number[]
+) {
+  await bustPublicModelResponseCache(modelId);
+  await purgeModelVersionByHashCacheById(modelVersionIds);
+  const origin = getBaseUrl();
+  await purgeCache({
+    urls: [
+      `${origin}/api/v1/models/${modelId}`,
+      ...modelVersionIds.map((id) => `${origin}/api/v1/model-versions/${id}`),
+    ],
+  });
+}
+
+// Resolve versions' file hashes then purge the by-hash edge cache. Used by the
+// showcase purge and publish/unpublish, where the ModelFile/ModelFileHash rows still exist. The
 // delete path can't use this (the cascade removes the rows), so it snapshots
 // the hashes inside the transaction and calls purgeModelVersionByHashCache
 // directly.
-async function purgeModelVersionByHashCacheById(modelVersionId: number) {
+async function purgeModelVersionByHashCacheById(modelVersionIds: number[]) {
+  if (!modelVersionIds.length) return;
   const hashes = await dbRead.modelFileHash.findMany({
-    where: { file: { modelVersionId } },
+    where: { file: { modelVersionId: { in: modelVersionIds } } },
     select: { hash: true },
   });
   await purgeModelVersionByHashCache(hashes.map((h) => h.hash));
@@ -1956,9 +2016,6 @@ export const publishModelVersionsWithEarlyAccess = async ({
         // await modelsSearchIndex.queueUpdate([
         //   { id: version.model.id, action: SearchIndexUpdateQueueAction.Update },
         // ]);
-        // await imagesSearchIndex.queueUpdate(
-        //   images.map((image) => ({ id: image.id, action: SearchIndexUpdateQueueAction.Update }))
-        // );
         // await imagesMetricsSearchIndex.queueUpdate(
         //   images.map((image) => ({ id: image.id, action: SearchIndexUpdateQueueAction.Update }))
         // );
@@ -2080,6 +2137,7 @@ export const publishModelVersionById = async ({
     select: { entityId: true },
   });
 
+  let movedPostIds: number[] = [];
   const version = await dbWrite.$transaction(
     async (tx) => {
       // Re-checked here, under a lock, because the caller's check ran before this transaction and
@@ -2088,6 +2146,11 @@ export const publishModelVersionById = async ({
       const downed = await readDownedVersion(tx, id, 'update');
       if (enforceTakedown && downed)
         throw throwAuthorizationError('You are not authorized to publish this model version');
+      // Under the lock: a replica read can still show a version the owner just published as Draft.
+      const [stored] = await tx.$queryRaw<{ status: ModelStatus }[]>`
+        SELECT status FROM "ModelVersion" WHERE id = ${id}
+      `;
+      const isLive = stored?.status === ModelStatus.Published;
 
       let updatedVersion;
       if (status === ModelStatus.Published && paidAccessGate) {
@@ -2110,7 +2173,9 @@ export const publishModelVersionById = async ({
         updatedVersion = await tx.modelVersion.update({
           where: { id },
           data: {
-            status,
+            // A live version stays live: put back to Scheduled with its past date, the job would
+            // re-release it at once, taking a scheduled model with it.
+            status: isLive ? ModelStatus.Published : status,
             meta,
             availability: currentVersion.model.availability,
           },
@@ -2142,7 +2207,7 @@ export const publishModelVersionById = async ({
       // overwrite every attached post's publishedAt and let an owner repeatedly
       // bump old posts to the top of feeds. Mirrors the `WHERE "publishedAt" IS
       // NOT NULL` guard in the unpublish path below.
-      await tx.$executeRaw`
+      const movedPosts = await tx.$queryRaw<{ id: number }[]>`
         UPDATE "Post"
         SET
           "publishedAt" = CASE
@@ -2154,7 +2219,9 @@ export const publishModelVersionById = async ({
         WHERE "userId" = ${updatedVersion.model.userId}
         AND "modelVersionId" = ${updatedVersion.id}
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
+        RETURNING id
       `;
+      movedPostIds = movedPosts.map((post) => post.id);
 
       if (!currentVersion.model.publishedAt) {
         // Safeguard to ensure the model is marked as published if it wasn't
@@ -2199,6 +2266,11 @@ export const publishModelVersionById = async ({
     posts.map((p) => p.id)
   );
   void onStorySparkPostsRestored({ postIds: posts.map((p) => p.id) });
+  syncReviewsOfMovedPosts({
+    change: 'publish',
+    postIds: movedPostIds,
+    onReviews: (reviews) => refreshHasReceivedReviews(reviews),
+  });
 
   await updateModelLastVersionAt({ id: version.modelId, onlyForward: republishing });
   await bustMvCache(version.id, version.modelId);
@@ -2207,7 +2279,7 @@ export const publishModelVersionById = async ({
   // freshly-published version starts resolving by-hash immediately instead of
   // serving the stale not-found until the edge cache TTL expires.
   try {
-    await purgeModelVersionByHashCacheById(version.id);
+    await purgeModelVersionByHashCacheById([version.id]);
   } catch (error) {
     logToAxiom({
       type: 'error',
@@ -2221,9 +2293,6 @@ export const publishModelVersionById = async ({
   await modelsSearchIndex.queueUpdate([
     { id: version.model.id, action: SearchIndexUpdateQueueAction.Update },
   ]);
-  await imagesSearchIndex.queueUpdate(
-    images.map((image) => ({ id: image.id, action: SearchIndexUpdateQueueAction.Update }))
-  );
   await imagesMetricsSearchIndex.queueUpdate(
     images.map((image) => ({ id: image.id, action: SearchIndexUpdateQueueAction.Update }))
   );
@@ -2388,6 +2457,11 @@ export const unpublishModelVersionById = async ({
     select: { id: true },
   });
   void onStorySparkPostsHidden({ postIds: posts.map((x) => x.id) });
+  syncReviewsOfMovedPosts({
+    change: 'unpublish',
+    postIds: posts.map((x) => x.id),
+    onReviews: (reviews) => refreshHasReceivedReviews(reviews),
+  });
   const images = await dbWrite.image.findMany({
     where: { postId: { in: posts.map((x) => x.id) } },
     select: { id: true },
@@ -2396,9 +2470,6 @@ export const unpublishModelVersionById = async ({
   await modelsSearchIndex.queueUpdate([
     { id: version.model.id, action: SearchIndexUpdateQueueAction.Update },
   ]);
-  await imagesSearchIndex.queueUpdate(
-    images.map((image) => ({ id: image.id, action: SearchIndexUpdateQueueAction.Delete }))
-  );
   await imagesMetricsSearchIndex.queueUpdate(
     images.map((image) => ({ id: image.id, action: SearchIndexUpdateQueueAction.Delete }))
   );
@@ -2412,7 +2483,7 @@ export const unpublishModelVersionById = async ({
   // Best-effort: evict the by-hash single-lookup endpoint so an unpublished
   // version stops resolving by-hash before the edge cache TTL expires.
   try {
-    await purgeModelVersionByHashCacheById(version.id);
+    await purgeModelVersionByHashCacheById([version.id]);
   } catch (error) {
     logToAxiom({
       type: 'error',
@@ -2721,6 +2792,27 @@ You agree to the following with respect to the Model (each a “Permission”):
   return license;
 }
 
+// Read from the primary: the face can have been removed seconds ago. Neutral message: it must not
+// disclose the model's .com status.
+export async function assertSellableInDomainCurrency({
+  modelId,
+  buzzType,
+}: {
+  modelId: number;
+  buzzType: BuzzSpendType;
+}) {
+  if (buzzType !== 'green') return;
+  const face = await dbWrite.model.findUniqueOrThrow({
+    where: { id: modelId },
+    select: { nsfw: true, nsfwLevel: true, sfwName: true, sfwCoverImageId: true },
+  });
+  // A rated model with no PG/PG-13 bit is off .com whatever its nsfw flag says. Level 0 is unrated
+  // (a new model's launch) and stays sellable.
+  const noSfwLevel = face.nsfwLevel > 0 && (face.nsfwLevel & sfwBrowsingLevelsFlag) === 0;
+  if (noSfwLevel || (face.nsfw && !hasCompleteSfwFace(face)))
+    throw throwBadRequestError('This model version is not available with this currency.');
+}
+
 export const earlyAccessPurchase = async ({
   userId,
   modelVersionId,
@@ -2736,7 +2828,9 @@ export const earlyAccessPurchase = async ({
     type === 'generation'
       ? EntityAccessPermission.EarlyAccessGeneration
       : EntityAccessPermission.EarlyAccessDownload;
-  const buzzTransactionKey = `${type}-buzzTransactionId`;
+  const purchase = EARLY_ACCESS_PURCHASES.find((kind) => kind.type === type);
+  if (!purchase) throw throwBadRequestError('Unknown early access type.');
+  const buzzTransactionKey = purchase.transactionKey;
 
   const modelVersion = await getVersionById({
     id: modelVersionId,
@@ -2751,7 +2845,6 @@ export const earlyAccessPurchase = async ({
           id: true,
           name: true,
           userId: true,
-          nsfw: true,
         },
       },
     },
@@ -2781,6 +2874,8 @@ export const earlyAccessPurchase = async ({
   if (buzzType === 'blue' && !acceptsBlueBuzz(terms)) {
     throw throwBadRequestError('This model version does not accept Blue Buzz.');
   }
+
+  await assertSellableInDomainCurrency({ modelId: modelVersion.model.id, buzzType });
 
   // The EA donation goal is the forward relation (DonationGoal entity target), not a config back-link.
   // Only an active goal receives the purchase's donation record. We use the raw owner accessor (not the
@@ -2836,14 +2931,10 @@ export const earlyAccessPurchase = async ({
   const sales = await getFreshSalesForPermanentGate(modelVersionId, permanent, paidAccess.ownerId);
   const amount = discountedPrice(storedPrice, sales);
 
-  const accessRecord = await dbWrite.entityAccess.findFirst({
-    where: {
-      accessorId: userId,
-      accessorType: 'User',
-      accessToId: modelVersionId,
-      accessToType: 'ModelVersion',
-    },
-  });
+  const heldPermissions = await getModelVersionAccessPermissions(userId, modelVersionId);
+  const requestedPermissions = purchase.permissions;
+  if ((heldPermissions & requestedPermissions) === requestedPermissions)
+    throw throwBadRequestError('You already have access to this model version.');
 
   try {
     // A timed early-access window and a permanent paid-access sale are different products and must be
@@ -2880,40 +2971,17 @@ export const earlyAccessPurchase = async ({
     // statement on purpose: the previous interactive transaction's client-side timeout
     // could fire while the COMMIT was still in flight on the server, so the catch
     // refunded buyers who ended up keeping access (see ClickUp 868k97v07).
-    await dbWrite.entityAccess.upsert({
-      where: {
-        accessToId_accessToType_accessorId_accessorType: {
-          accessToId: modelVersionId,
-          accessToType: 'ModelVersion',
-          accessorId: userId,
-          accessorType: 'User',
-        },
+    await grantModelVersionAccess({
+      userId,
+      modelVersionId,
+      permissions: requestedPermissions,
+      // Dated per purchase: a later download lands on the same row as an earlier generation
+      // purchase, and the unpublish refund window runs from each one's own date.
+      meta: {
+        [buzzTransactionKey]: buzzTransactionId,
+        [purchase.purchasedAtKey]: new Date().toISOString(),
       },
-      create: {
-        accessToId: modelVersionId,
-        accessToType: 'ModelVersion',
-        accessorId: userId,
-        accessorType: 'User',
-        permissions:
-          type === 'generation'
-            ? EntityAccessPermission.EarlyAccessGeneration
-            : EntityAccessPermission.EarlyAccessGeneration +
-              EntityAccessPermission.EarlyAccessDownload,
-        meta: { [buzzTransactionKey]: buzzTransactionId },
-        addedById: userId, // Since it's a purchase
-      },
-      // An existing row means the user previously acquired partial access
-      // (e.g. generation-only) and is now upgrading.
-      update: {
-        permissions: Math.max(
-          EntityAccessPermission.EarlyAccessDownload + EntityAccessPermission.EarlyAccessGeneration,
-          accessRecord?.permissions ?? 0
-        ),
-        meta: {
-          ...((accessRecord?.meta as Prisma.JsonObject | null) ?? {}),
-          [buzzTransactionKey]: buzzTransactionId,
-        },
-      },
+      addedById: userId,
     });
 
     // Post-grant side effects: failures here must not trigger a refund,
@@ -3128,7 +3196,9 @@ export function publicModelResponseKey(
   modelId: number,
   browsingLevel: number
 ): RedisKeyTemplateCache {
-  return `${REDIS_KEYS.CACHES.PUBLIC_MODEL_RESPONSE}:${modelId}:${browsingLevel}`;
+  // `v2`: bodies whose card images are held to the level. Bump when the body's filtering changes,
+  // so entries built by the previous code are not read.
+  return `${REDIS_KEYS.CACHES.PUBLIC_MODEL_RESPONSE}:v2:${modelId}:${browsingLevel}`;
 }
 
 // Best-effort, fail-open invalidation of the origin-side public response cache for
@@ -3175,7 +3245,9 @@ export async function bustModelLevelVersionCaches(modelIds: number | number[]) {
 export const bustMvCache = async (
   ids: number | number[],
   modelIds?: number | number[],
-  userId?: number
+  userId?: number,
+  /** `orchestrator: false` for a caller that busts the orchestrator itself, with its own pacing. */
+  { orchestrator = true }: { orchestrator?: boolean } = {}
 ) => {
   const versionIds = Array.isArray(ids) ? ids : [ids];
   await resourceDataCache.bust(versionIds);
@@ -3200,7 +3272,7 @@ export const bustMvCache = async (
     // Best-effort: a stale price on the model page is not worth failing an unpublish over.
     logToAxiom({ type: 'error', name: 'bust-paid-access-cache', message: 'gate row', error });
   }
-  await bustOrchestratorModelCache(versionIds, userId);
+  if (orchestrator) await bustOrchestratorModelCache(versionIds, userId);
   await modelVersionAccessCache.refresh(versionIds);
   // Refresh imagesForModelVersionsCache too — TTL is up to 1 day on Datapacket,
   // so a stale `images: []` entry from the publish race will hide the model
@@ -3617,6 +3689,7 @@ export const mergeVersions = async ({
     where: { id: modelId },
     select: {
       userId: true,
+      type: true,
       modelVersions: {
         select: {
           id: true,
@@ -3691,6 +3764,11 @@ export const mergeVersions = async ({
   let sourceFileUrls: string[] = [];
 
   let movedPostIds: number[] = [];
+  let baseModelByVersion = new Map<number, string>();
+  let movedFiles: { id: number; modelVersionId: number }[] = [];
+  // Read before the write, while the versions still derive them: the bust after it finds the sources
+  // deleted and derives only the target's new AIR.
+  const oldAirs = await getOrchestratorVersionAirs([targetVersionId, ...sourceVersionIds]);
   await dbWrite.$transaction(
     async (tx) => {
       // 0. Lock the rows, in id order, so a run can't change status under these checks.
@@ -3710,6 +3788,7 @@ export const mergeVersions = async ({
       `;
       if (runs.length !== new Set([targetVersionId, ...sourceVersionIds]).size)
         throw throwNotFoundError('One or more versions to merge no longer exist.');
+      baseModelByVersion = new Map(runs.map((r) => [r.id, r.baseModel]));
       const sourceRuns = runs.filter((r) => sourceVersionIds.includes(r.id));
       const lockedSource = sourceRuns.find(
         (r) => r.trainingStatus && versionRemovalLockedTrainingStatuses.includes(r.trainingStatus)
@@ -3760,7 +3839,10 @@ export const mergeVersions = async ({
           select: {
             id: true,
             type: true,
+            name: true,
             metadata: true,
+            virusScanResult: true,
+            pickleScanResult: true,
             modelVersion: { select: { uploadType: true, trainingStatus: true } },
           },
         });
@@ -3770,6 +3852,8 @@ export const mergeVersions = async ({
           const file = fileById.get(mapping.fileId);
           if (!file) throw throwBadRequestError('A file to update is not part of this merge.');
           assertFileTypeChangeAllowed(file, mapping.type);
+          const change = { type: mapping.type, format: mapping.metadata?.format };
+          assertFormatChangeAllowed(file, change, false);
 
           const updateData: Record<string, unknown> = {};
           if (mapping.type) updateData.type = mapping.type;
@@ -3778,18 +3862,31 @@ export const mergeVersions = async ({
               ...((file.metadata as Record<string, unknown>) ?? {}),
               ...mapping.metadata,
             };
+          Object.assign(updateData, scanResetForFileChange(file, change));
           if (Object.keys(updateData).length > 0) {
             const { count } = await tx.modelFile.updateMany({
-              where: { id: mapping.fileId, ...inMerge },
+              where: {
+                id: mapping.fileId,
+                ...inMerge,
+                ...scanResetWriteGuard(file, change),
+              },
               data: updateData,
             });
             if (count !== 1)
-              throw throwBadRequestError('A file to update is not part of this merge.');
+              throw throwBadRequestError(
+                Object.keys(scanResetWriteGuard(file, change)).length
+                  ? scanResetConflictMessage(file)
+                  : 'A file to update is not part of this merge.'
+              );
           }
         }
       }
 
       // 2. Move all files from source versions to target
+      movedFiles = await tx.modelFile.findMany({
+        where: { modelVersionId: { in: sourceVersionIds } },
+        select: { id: true, modelVersionId: true },
+      });
       await tx.modelFile.updateMany({
         where: { modelVersionId: { in: sourceVersionIds } },
         data: { modelVersionId: targetVersionId },
@@ -4051,6 +4148,32 @@ export const mergeVersions = async ({
     preventReplicationLag('model', modelId),
     preventReplicationLag('modelVersion', targetVersionId),
   ]);
+  // Then the AIRs read before the write, and the file-pinned AIRs, which version busts never reach: a
+  // pinned AIR names its version, so a moved file is cached under its source's AIR, and the target's
+  // coverage now counts the moved files.
+  const versionAir = (id: number) => ({
+    modelId,
+    baseModel: baseModelByVersion.get(id) ?? '',
+    model: { type: model.type },
+  });
+  await Promise.all([
+    bustOrchestratorAirs(oldAirs),
+    bustVersionScannedFileAirs(targetVersionId, versionAir(targetVersionId)),
+    ...sourceVersionIds.map((id) =>
+      bustVersionScannedFileAirs(
+        id,
+        versionAir(id),
+        movedFiles.filter((f) => f.modelVersionId === id).map((f) => f.id)
+      )
+    ),
+  ]).catch((error) =>
+    logToAxiom({
+      type: 'error',
+      name: 'model-version-merge',
+      message: `Failed to bust file AIRs for merged versions of model ${modelId}`,
+      error,
+    }).catch(() => undefined)
+  );
   scanModelAndRules(modelId);
 
   // Post-commit S3 cleanup for any stragglers the move missed.

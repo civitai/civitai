@@ -7,7 +7,9 @@ import {
   MatureAckRequiredError,
   type ContinueOpts,
 } from '$lib/server/train';
+import { TrainingBatchValidationError } from '$lib/train-core';
 import { textCheckCookie, throwTextCheckHttpError } from '$lib/server/text-check';
+import { datasetRatingFor } from '$lib/server/dataset-rating';
 
 function parse(v: string | null): number | null {
   const n = Number(v);
@@ -28,8 +30,11 @@ export const GET: RequestHandler = async ({ locals, url }) => {
   };
   const token = await requireToken(locals, 'Pricing is unavailable right now.');
   try {
-    return json(await continueTrainingWhatIf(token, locals.user.id, opts));
+    return json(
+      await continueTrainingWhatIf(token, locals.user.id, opts, await datasetRatingFor(locals.user))
+    );
   } catch (err) {
+    if (err instanceof TrainingBatchValidationError) error(400, err.message);
     console.warn('[training-studio] continue whatif failed', err);
     error(502, err instanceof Error ? err.message : 'Could not price the continuation.');
   }
@@ -62,10 +67,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         token,
         locals.user.id,
         opts,
-        textCheckCookie(locals, request)
+        textCheckCookie(locals, request),
+        await datasetRatingFor(locals.user)
       ),
     });
   } catch (err) {
+    if (err instanceof TrainingBatchValidationError) error(400, err.message);
     if (err instanceof MatureAckRequiredError)
       error(409, { message: err.message, matureCount: err.matureCount });
     throwTextCheckHttpError(err);

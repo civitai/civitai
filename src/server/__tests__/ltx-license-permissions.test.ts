@@ -28,6 +28,8 @@ const OTHER_SAME: BaseModel[] = [
   'Pony V7',
   'Ideogram 4.0',
   'MiniMax H3',
+  'MiniMax H3 Image',
+  'Fibo 2.0',
   'Krea 2',
   'Krea 2 Turbo',
 ];

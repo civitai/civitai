@@ -7,6 +7,7 @@ import { ImageMetaPopover2 } from '~/components/Image/Meta/ImageMetaPopover';
 import { DurationBadge } from '~/components/DurationBadge/DurationBadge';
 import { AspectRatioImageCard } from '~/components/CardTemplates/AspectRatioImageCard';
 import { CardRemixButton } from '~/components/Image/Remix/CardRemixButton';
+import { MoreLikeThisButton } from '~/components/Image/MoreLikeThisButton';
 import { REMIX_FRAME } from '~/components/RemixGallery/remix-card-state';
 import { useRemixCardData } from '~/components/RemixGallery/use-remix-card-data';
 import { RemixedCardFlyout } from '~/components/RemixGallery/RemixedCardFlyout';
@@ -17,6 +18,7 @@ import { HatTurfBadge } from '~/components/HatTurf/HatTurfBadge';
 import { HatTurfButton } from '~/components/HatTurf/HatTurfButton';
 import { HatTurfCardProvider } from '~/components/HatTurf/HatTurfCardProvider';
 import { HatTurfLayer } from '~/components/HatTurf/HatTurfLayer';
+import { useReactionNudgeClass } from '~/components/HatTurf/reaction-nudge';
 import { UserAvatarSimple } from '~/components/UserAvatar/UserAvatarSimple';
 import cardClasses from '~/components/Cards/Cards.module.css';
 import { ThemeIcon } from '@mantine/core';
@@ -68,6 +70,7 @@ function ImageCardContent({ data, hideCreator }: Props) {
           <div className="ml-auto flex flex-col gap-2">
             <ImageContextMenu image={data} />
             <CardRemixButton image={data} />
+            <MoreLikeThisButton image={data} />
           </div>
         </div>
       }
@@ -96,13 +99,18 @@ function ImageCardContent({ data, hideCreator }: Props) {
 
 function ImageCardActionRow({ data }: { data: ImagesInfiniteModel }) {
   const features = useFeatureFlags();
+  const nudge = useReactionNudgeClass({
+    imageId: data.id,
+    ownerId: data.user.id,
+    reactions: data.reactions,
+  });
   const hasMetaButton = features.imageCardInfoButton && data.hasMeta;
 
   return (
     <div className={cardClasses.actions}>
       <div className={cardClasses.actionRow}>
         <Reactions
-          className={cardClasses.reactions}
+          className={clsx(cardClasses.reactions, nudge)}
           entityId={data.id}
           entityType="image"
           reactions={data.reactions}

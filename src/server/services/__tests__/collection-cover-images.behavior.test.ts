@@ -73,6 +73,7 @@ beforeAll(async () => {
       "name"        text,
       "url"         text NOT NULL,
       "nsfwLevel"   integer NOT NULL DEFAULT 1,
+      "modelRestricted" boolean NOT NULL DEFAULT false,
       "width"       integer,
       "height"      integer,
       "hash"        text,
@@ -108,7 +109,7 @@ beforeAll(async () => {
     CREATE TABLE "Article" (
       "id" integer PRIMARY KEY, "cover" text, "coverId" integer,
       "status" text NOT NULL DEFAULT 'Published', "publishedAt" timestamp DEFAULT now(),
-      "availability" text NOT NULL DEFAULT 'Public', "ingestion" text NOT NULL DEFAULT 'Scanned'
+      "availability" text NOT NULL DEFAULT 'Public', "ingestion" text NOT NULL DEFAULT 'Scanned', "bannerId" integer
     );
     CREATE TABLE "Model3D" (
       "id" integer PRIMARY KEY, "thumbnailImageId" integer,

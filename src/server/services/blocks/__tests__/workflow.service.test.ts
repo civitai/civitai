@@ -54,6 +54,7 @@ import { getRecipe, REGISTERED_RECIPE_IDS } from '../recipes';
 import {
   getStepByOrchestratorType,
   listRegisteredSteps,
+  NATIVE_STEP_OUTPUT_KEY,
   NATIVELY_EXTRACTED_STEP_TYPES,
   postureProducesMedia,
   type AnyBlockStep,
@@ -142,6 +143,82 @@ describe('snapshotFromWorkflow', () => {
     });
     const snap = snapshotFromWorkflow(wf as never);
     expect(snap.imageUrls).toEqual(['https://cdn/ok.png']);
+  });
+
+  describe('blocked outputs', () => {
+    // A videoGen output reports `available: true` even when the orchestrator has blocked it.
+    const videoWorkflow = (video: Record<string, unknown>) =>
+      fakeWorkflow({
+        steps: [
+          {
+            $type: 'videoGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: { video: { id: 'v1', type: 'video', available: true, ...video } },
+          },
+        ],
+      });
+    const CSAM_RULE = 'Potentially ToS violating content detected';
+
+    it('CONTROL: a clean video surfaces on the snapshot and the projection', () => {
+      const wf = videoWorkflow({ url: 'https://cdn/clean.mp4', nsfwLevel: 'pg' });
+      expect(snapshotFromWorkflow(wf as never).imageUrls).toEqual(['https://cdn/clean.mp4']);
+      expect(projectAppWorkflow(wf as never).images.map((i) => i.url)).toEqual([
+        'https://cdn/clean.mp4',
+      ]);
+    });
+
+    it('never surfaces an available blob that carries a block reason', () => {
+      const wf = videoWorkflow({
+        url: 'https://cdn/blocked.mp4',
+        nsfwLevel: 'na',
+        blockedReason: CSAM_RULE,
+      });
+      const snap = snapshotFromWorkflow(wf as never);
+      expect(snap.imageUrls ?? []).toEqual([]);
+      expect(JSON.stringify(snap)).not.toContain('blocked.mp4');
+      const projected = projectAppWorkflow(wf as never);
+      expect(projected.images).toEqual([]);
+      expect(JSON.stringify(projected)).not.toContain('blocked.mp4');
+    });
+
+    it('never surfaces a blocked image on a native step either', () => {
+      const wf = fakeWorkflow({
+        steps: [
+          {
+            $type: 'textToImage',
+            name: 's1',
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              images: [
+                { id: 'b1', url: 'https://cdn/ok.png', available: true, type: 'image' },
+                {
+                  id: 'b2',
+                  url: 'https://cdn/blocked.png',
+                  available: true,
+                  type: 'image',
+                  nsfwLevel: 'na',
+                  blockedReason: CSAM_RULE,
+                },
+              ],
+            },
+          },
+        ],
+      });
+      expect(snapshotFromWorkflow(wf as never).imageUrls).toEqual(['https://cdn/ok.png']);
+      expect(projectAppWorkflow(wf as never).images.map((i) => i.url)).toEqual([
+        'https://cdn/ok.png',
+      ]);
+    });
+
+    it("reads blockedReason 'none' (any case) as not blocked", () => {
+      for (const blockedReason of ['none', 'None', 'NONE']) {
+        const wf = videoWorkflow({ url: 'https://cdn/ok.mp4', nsfwLevel: 'pg', blockedReason });
+        expect(snapshotFromWorkflow(wf as never).imageUrls).toEqual(['https://cdn/ok.mp4']);
+      }
+    });
   });
 
   it('emits a non-empty sentinel workflowId when an orchestrator id is absent', () => {
@@ -352,6 +429,7 @@ describe('snapshotFromWorkflow', () => {
     expect(snap.imageUrls).toEqual(['https://cdn/gen.png']);
   });
 
+  // A comfy step's output is `{ blobs }` (ComfyOutput), never `{ images }`.
   it('surfaces images from a comfy step', () => {
     const wf = fakeWorkflow({
       steps: [
@@ -360,7 +438,9 @@ describe('snapshotFromWorkflow', () => {
           name: 's1',
           status: 'succeeded',
           metadata: {},
-          output: { images: [{ id: 'c1', url: 'https://cdn/comfy.png', available: true }] },
+          output: {
+            blobs: [{ id: 'c1', type: 'image', url: 'https://cdn/comfy.png', available: true }],
+          },
         },
       ],
     });
@@ -391,7 +471,9 @@ describe('snapshotFromWorkflow', () => {
           name: 's3',
           status: 'succeeded',
           metadata: {},
-          output: { images: [{ id: 'b', url: 'https://cdn/b.png', available: true }] },
+          output: {
+            blobs: [{ id: 'b', type: 'image', url: 'https://cdn/b.png', available: true }],
+          },
         },
       ],
     });
@@ -790,6 +872,79 @@ describe('resolveBlockVersionContext', () => {
   });
 });
 
+describe('buildImageWorkflowInput — an omitted sampler is the family default', () => {
+  // The literals are the CONTRACT, written out by hand from the graph files and matching what
+  // `GET /api/v1/blocks/generation-samplers` reports (sampler-options.test.ts pins the same
+  // values on that side). On `main` the submit path sent 'Euler' for every family.
+  const body = {
+    kind: 'textToImage' as const,
+    modelId: 7,
+    modelVersionId: 99,
+    params: { prompt: 'a cat', quantity: 1 },
+  };
+  const resolvedFor = (baseModel: string, checkpointVersionId = 99) => ({
+    baseModel,
+    modelType: 'Checkpoint',
+    checkpointVersionId,
+    checkpointBaseModel: baseModel,
+    additionalResourceTypes: new Map<number, string>(),
+  });
+
+  it.each([
+    // SD family: the generator preselects 'Euler a', not 'Euler'.
+    ['SDXL 1.0', 'SDXL', 'Euler a'],
+    ['SD 1.5', 'SD1', 'Euler a'],
+    // Anima offers no 'Euler' at all; its default is not its first option.
+    ['Anima', 'Anima', 'euler_ancestral'],
+    // Chroma's default happens to be 'Euler' (a control: unchanged by this fix).
+    ['Chroma', 'Chroma', 'Euler'],
+  ])('%s → %s family default %s', (baseModel, ecosystem, sampler) => {
+    const out = buildImageWorkflowInput(body as never, resolvedFor(baseModel));
+    expect(out.ecosystem).toBe(ecosystem);
+    expect(out.sampler).toBe(sampler);
+  });
+
+  it('a family with no sampler control (Flux1) gets no sampler key at all', () => {
+    const out = buildImageWorkflowInput(body as never, resolvedFor('Flux.1 D', 691639));
+    expect(out.ecosystem).toBe('Flux1');
+    expect('sampler' in out).toBe(false);
+  });
+
+  it('HiDream resolves by VERSION: Full (1772448) gets UniPC, the default Dev version none', () => {
+    const full = buildImageWorkflowInput(body as never, resolvedFor('HiDream', 1772448));
+    expect(full.ecosystem).toBe('HiDream');
+    expect(full.sampler).toBe('UniPC');
+    const dev = buildImageWorkflowInput(body as never, resolvedFor('HiDream', 1771369));
+    expect(dev.ecosystem).toBe('HiDream');
+    expect('sampler' in dev).toBe(false);
+  });
+
+  it('an SD img2img body (source image) gets the same family default', () => {
+    const out = buildImageWorkflowInput(
+      { ...body, sourceImage: { url: 'https://x/y.png', width: 512, height: 512 } } as never,
+      resolvedFor('SDXL 1.0')
+    );
+    expect(out.workflow).toBe('img2img');
+    expect(out.sampler).toBe('Euler a');
+  });
+
+  it.each([
+    ['SDXL 1.0', 99, 'DPM++ 2M Karras'],
+    ['Anima', 99, 'heun'],
+    // Explicit values pass through untouched even where the family has no control.
+    ['Flux.1 D', 691639, 'Euler'],
+  ])(
+    '%s (version %s): an explicit sampler %s is sent unchanged',
+    (baseModel, versionId, sampler) => {
+      const out = buildImageWorkflowInput(
+        { ...body, params: { ...body.params, sampler } } as never,
+        resolvedFor(baseModel, versionId)
+      );
+      expect(out.sampler).toBe(sampler);
+    }
+  );
+});
+
 describe('buildTextToImageInput', () => {
   const baseBody = {
     kind: 'textToImage' as const,
@@ -870,7 +1025,8 @@ describe('buildTextToImageInput', () => {
 
   it('defaults sampler/steps and pins workflow to txt2img', () => {
     const out = buildTextToImageInput(baseBody as never, checkpointResolved);
-    expect(out.sampler).toBe('Euler');
+    // SDXL's family default, not a literal 'Euler' — see "omitted sampler" below.
+    expect(out.sampler).toBe('Euler a');
     expect(out.steps).toBe(25);
     expect(out.workflow).toBe('txt2img');
     expect(out.priority).toBe('low');
@@ -2221,6 +2377,172 @@ describe('projectAppWorkflow: customComfy blobs', () => {
       cost: 47,
       createdAt: '2026-07-17T00:00:00.000Z',
     });
+  });
+
+  it('carries numeric width/height from a customComfy blob, null otherwise', () => {
+    const wf = fakeWorkflow({
+      status: 'succeeded',
+      steps: [
+        {
+          $type: 'customComfy',
+          name: 'block-custom-comfy',
+          status: 'succeeded',
+          metadata: {},
+          output: {
+            blobs: [
+              {
+                id: 'p1',
+                type: 'image',
+                url: 'https://cdn/sized.png',
+                available: true,
+                width: 2048,
+                height: 1024,
+              },
+              {
+                id: 'p2',
+                type: 'image',
+                url: 'https://cdn/unsized.png',
+                available: true,
+                width: '2048',
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(
+      projectAppWorkflow(wf as never).images.map(({ url, width, height }) => ({
+        url,
+        width,
+        height,
+      }))
+    ).toEqual([
+      { url: 'https://cdn/sized.png', width: 2048, height: 1024 },
+      { url: 'https://cdn/unsized.png', width: null, height: null },
+    ]);
+  });
+});
+
+// Fixtures carry ONLY blobs, as the orchestrator returns for a comfy step.
+describe('comfy step blobs (output.blobs, not .images)', () => {
+  const comfyWorkflow = () =>
+    fakeWorkflow({
+      id: 'wf_comfy',
+      createdAt: '2026-11-07T00:00:00.000Z',
+      status: 'succeeded',
+      cost: { total: 12 },
+      steps: [
+        {
+          $type: 'comfy',
+          name: BLOCK_STEP_NAME,
+          status: 'succeeded',
+          metadata: {},
+          output: {
+            blobs: [
+              {
+                id: 'c1',
+                type: 'image',
+                url: 'https://cdn/comfy-1.jpeg',
+                available: true,
+                nsfwLevel: 'pg13',
+              },
+              {
+                id: 'c2',
+                type: 'image',
+                url: 'https://cdn/comfy-2.jpeg',
+                available: true,
+                nsfwLevel: 'pg',
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+  it('snapshotFromWorkflow surfaces every available comfy blob url, in order', () => {
+    expect(snapshotFromWorkflow(comfyWorkflow() as never).imageUrls).toEqual([
+      'https://cdn/comfy-1.jpeg',
+      'https://cdn/comfy-2.jpeg',
+    ]);
+  });
+
+  it('projectAppWorkflow projects comfy blobs to images with the mapped nsfwLevel', () => {
+    expect(projectAppWorkflow(comfyWorkflow() as never).images).toEqual([
+      {
+        url: 'https://cdn/comfy-1.jpeg',
+        width: null,
+        height: null,
+        nsfwLevel: nsfwLevelFromContentRating('pg13'),
+      },
+      {
+        url: 'https://cdn/comfy-2.jpeg',
+        width: null,
+        height: null,
+        nsfwLevel: nsfwLevelFromContentRating('pg'),
+      },
+    ]);
+  });
+
+  it('excludes comfy blobs that are unavailable, blocked or url-less on BOTH read surfaces', () => {
+    const wf = fakeWorkflow({
+      id: 'wf_comfy_mixed',
+      createdAt: '2026-11-07T00:00:00.000Z',
+      status: 'succeeded',
+      steps: [
+        {
+          $type: 'comfy',
+          name: BLOCK_STEP_NAME,
+          status: 'succeeded',
+          metadata: {},
+          output: {
+            blobs: [
+              { id: 'ok', type: 'image', url: 'https://cdn/ok.jpeg', available: true },
+              { id: 'pending', type: 'image', url: 'https://cdn/pending.jpeg', available: false },
+              {
+                id: 'blocked',
+                type: 'image',
+                url: 'https://cdn/blocked.jpeg',
+                available: false,
+                blockedReason: 'moderation',
+              },
+              { id: 'nourl', type: 'image', url: null, available: true },
+              { id: 'empty', type: 'image', url: '', available: true },
+            ],
+          },
+        },
+      ],
+    });
+    expect(snapshotFromWorkflow(wf as never).imageUrls).toEqual(['https://cdn/ok.jpeg']);
+    expect(projectAppWorkflow(wf as never).images.map((i) => i.url)).toEqual([
+      'https://cdn/ok.jpeg',
+    ]);
+  });
+
+  it('yields nothing for a comfy step whose blobs are ALL unavailable', () => {
+    const wf = fakeWorkflow({
+      status: 'succeeded',
+      steps: [
+        {
+          $type: 'comfy',
+          name: BLOCK_STEP_NAME,
+          status: 'succeeded',
+          metadata: {},
+          output: {
+            blobs: [{ id: 'x', type: 'image', url: 'https://cdn/x.jpeg', available: false }],
+          },
+        },
+      ],
+    });
+    expect(snapshotFromWorkflow(wf as never).imageUrls).toBeUndefined();
+    expect(projectAppWorkflow(wf as never).images).toEqual([]);
+  });
+
+  // INVARIANT GUARD (not regression coverage): every natively extracted `$type`
+  // has a declared output key, and no key exists for a non-native `$type`.
+  it('NATIVE_STEP_OUTPUT_KEY covers exactly NATIVELY_EXTRACTED_STEP_TYPES', () => {
+    expect(Object.keys(NATIVE_STEP_OUTPUT_KEY).sort()).toEqual(
+      [...NATIVELY_EXTRACTED_STEP_TYPES].sort()
+    );
   });
 });
 

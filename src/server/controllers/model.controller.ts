@@ -35,6 +35,7 @@ import {
 } from '~/server/services/hot-reads-3.reads';
 import { getDbWithoutLag, getKyselyWithoutLag } from '~/server/db/db-lag-helpers';
 import { readModelMetaViaKysely } from '~/server/services/hot-reads-5.reads';
+import { getComCoverState } from '~/server/services/model-cover.service';
 import { readModelAssociationTargetsViaKysely } from '~/server/services/hot-reads-6.reads';
 import { findHashOwnership } from '~/server/services/model-file-hash-owner.service';
 import {
@@ -49,6 +50,7 @@ import {
   emptyTrainingOverlay,
 } from '~/server/services/orchestrator/training/workflow-state';
 import { eventEngine } from '~/server/events';
+import { eventViewerOf } from '~/server/events/event-viewer';
 import {
   getValidCreatorMembershipMap,
   hasValidCreatorMembershipCached,
@@ -123,6 +125,7 @@ import {
   getLinkedVaeIds,
   withPairedStrength,
 } from '~/server/services/model-version.service';
+import { getLinkedFileData } from '~/server/services/linked-file-data.service';
 import { getModelVersionCountsByModelId } from '~/server/services/model-version-count.service';
 import {
   copyGallerySettingsToAllModelsByUser,
@@ -150,6 +153,7 @@ import {
   unpublishModelById,
   removedWithOwnerEditError,
   updateModelById,
+  purgeHeldShowcase,
   queueModelEarlyAccessReindex,
   upsertModel,
 } from '~/server/services/model.service';
@@ -206,7 +210,7 @@ import {
 import {
   allBrowsingLevelsFlag,
   getIsSafeBrowsingLevel,
-  sfwBrowsingLevelsFlag,
+  modelBrowsingLevelLimit,
 } from '~/shared/constants/browsingLevel.constants';
 import {
   Availability,
@@ -221,15 +225,24 @@ import {
   ModelUploadType,
   ModelUsageControl,
 } from '~/shared/utils/prisma/enums';
+import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { isModelDeleted, isModelTakenDown } from '~/server/utils/model-version-gates';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import { failedScanFileWhere } from '~/server/utils/failed-scan';
 import { countsAsPublicDownload, resolveActorFor } from '~/utils/resolve-attribution';
 import { primaryModelFileTypes } from '~/utils/file-display-helpers';
 import { isDefined } from '~/utils/type-guards';
 import { bustModelGallerySettings } from '~/server/services/creator-gallery-hidden-users.service';
+import { notifyNewlyPinnedPosts } from '~/server/services/model-gallery-pin-notify.service';
+import { logToAxiom } from '~/server/logging/client';
 import type { BountyDetailsSchema } from '../schema/bounty.schema';
 import { withoutRemovedWithOwner } from '~/server/services/model-removed-with-owner.service';
 import { isRemovedWithOwner } from '~/server/utils/legal-hold';
+import {
+  trainingDataOwnerView,
+  withoutEpochUrls,
+} from '~/server/services/training-data-restricted.service';
+import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
 import {
   getResourceData,
   resolveCanGenerateForVersions,
@@ -377,23 +390,7 @@ export const getModelHandler = async ({
         )
       ),
     ];
-    const linkedFileDataMap = new Map<
-      number,
-      { name: string; sizeKB: number; type: string; metadata: Record<string, unknown> | null }
-    >();
-    if (allLinkedFileIds.length > 0) {
-      const fileData = await dbRead.modelFile.findMany({
-        where: { id: { in: allLinkedFileIds } },
-        select: { id: true, name: true, sizeKB: true, type: true, metadata: true },
-      });
-      for (const f of fileData)
-        linkedFileDataMap.set(f.id, {
-          name: f.name,
-          sizeKB: f.sizeKB,
-          type: f.type,
-          metadata: f.metadata as Record<string, unknown> | null,
-        });
-    }
+    const linkedFileDataMap = await getLinkedFileData(allLinkedFileIds);
 
     // Creator Controls metric privacy: resolve once per request. Owners/mods bypass;
     // otherwise flags apply only while the owner holds a valid CP membership.
@@ -555,9 +552,7 @@ export const getModelHandler = async ({
                 fileName: fileData?.name ?? s.fileName,
                 sizeKB: fileData?.sizeKB,
                 fileType: fileData?.type,
-                fileMetadata: fileData?.metadata as
-                  | { format?: string | null; size?: string | null; fp?: string | null }
-                  | undefined,
+                fileMetadata: fileData?.metadata ?? undefined,
                 isRequired: s.isRequired,
               };
             }),
@@ -584,9 +579,10 @@ export const getModelHandler = async ({
         })
       : null;
 
-    const [ownerMetricPrivacyDefaults, ownerCosmetics] = await Promise.all([
+    const [ownerMetricPrivacyDefaults, ownerCosmetics, comCoverState] = await Promise.all([
       getOwnerMetricPrivacyDefaultsForEditor(ctx.user, model.user.id),
       getCosmeticsAndProfilePicturesForUsers([model.user.id]),
+      isOwner ? getComCoverState({ ...model, userId: model.user.id }) : Promise.resolve(null),
     ]);
 
     return {
@@ -594,8 +590,12 @@ export const getModelHandler = async ({
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
       sfwDescription: isOwner ? model.sfwDescription : null,
-      // The listing re-check took the model off .com; the editor tells the owner.
-      comFaceRemoved: !!isOwner && !!(model.meta as ModelMeta | null)?.comFaceRemoved,
+      // The listing re-check took the model off .com; the editor tells the owner. Only the kind of
+      // removal: the check's own reason (`detail`) stays with moderators.
+      comFaceRemoved: isOwner
+        ? comFaceRemovedKind((model.meta as ModelMeta | null)?.comFaceRemoved)
+        : null,
+      comCoverState,
       user: { ...model.user, ...ownerCosmetics(model.user.id) },
       metrics: undefined,
       hiddenMetrics: modelHidden,
@@ -693,7 +693,7 @@ export async function getModelsFeed(input: GetAllModelsOutput, ctx: Context) {
       biasImageSlice: slim,
       metricPrivacyEnabled,
       // model.getAll never edge-caches a signed-in response (skipEdgeCache).
-      eventDecorationViewer: ctx.user,
+      eventDecorationViewer: eventViewerOf(ctx),
       coverage: await coverageAudience(ctx.user ?? undefined),
     };
 
@@ -757,13 +757,14 @@ export const getModelsPagedSimpleHandler = async ({
       name: true,
       nsfw: true,
       meta: true,
-      modelVersions: input.needsReview
-        ? {
-            select: { id: true, name: true, meta: true },
-            where: { meta: { path: ['needsReview'], equals: true } },
-            take: 1,
-          }
-        : false,
+      modelVersions:
+        input.needsReview && ctx.user?.isModerator
+          ? {
+              select: { id: true, name: true, meta: true },
+              where: { meta: { path: ['needsReview'], equals: true } },
+              take: 1,
+            }
+          : false,
     },
   });
 
@@ -876,7 +877,10 @@ export const upsertModelHandler = async ({
       isModerator: ctx.user.isModerator,
       gallerySettings: {
         ...gallerySettings,
-        level: input.minor || input.sfwOnly ? sfwBrowsingLevelsFlag : gallerySettings?.level,
+        level:
+          input.minor || input.sfwOnly
+            ? modelBrowsingLevelLimit({ minor: !!input.minor, sfwOnly: !!input.sfwOnly })
+            : gallerySettings?.level,
       },
       tracker: ctx.track,
     });
@@ -1251,6 +1255,7 @@ export const getDownloadCommandHandler = async ({
       where: { modelId, id: modelVersionId },
       select: {
         id: true,
+        status: true,
         model: {
           select: {
             id: true,
@@ -1290,6 +1295,10 @@ export const getDownloadCommandHandler = async ({
       orderBy: { index: 'asc' },
     });
     if (!modelVersion) throw throwNotFoundError();
+    // Matches the download route: a deleted or taken-down model is moderators-only, and that is
+    // decided before any other refusal.
+    if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !ctx.user?.isModerator)
+      throw throwNotFoundError();
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
     const isDownloadable =
@@ -1312,7 +1321,9 @@ export const getDownloadCommandHandler = async ({
       throw throwAuthorizationError();
     }
 
-    const { model, files } = modelVersion;
+    const { model } = modelVersion;
+    // The command hands out model files only, to everyone.
+    const files = modelVersion.files.filter((f) => f.type !== 'Training Data');
     const castedFiles = files as Array<
       Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
     >;
@@ -1548,6 +1559,7 @@ export const getMyTrainingModelsHandler = async ({
             id: true,
             name: true,
             status: true,
+            mode: true,
             // `_count: { select: { modelVersions: true } }` intentionally
             // omitted — see getMyDraftModelsHandler: Prisma compiles it to a
             // full-table grouped subquery (~1344ms) instead of pushing the id
@@ -1602,13 +1614,21 @@ export const getMyTrainingModelsHandler = async ({
 
     return {
       ...results,
-      items: results.items.map((item) => ({
-        ...applyTrainingWorkflowOverlay(item, overlay),
-        model: {
-          ...item.model,
-          _count: { modelVersions: versionCountByModelId.get(item.model.id) ?? 0 },
-        },
-      })),
+      items: results.items.map((item) => {
+        const version = applyTrainingWorkflowOverlay(item, overlay);
+        const ownerFiles = trainingDataOwnerView(version.files);
+        return {
+          ...version,
+          files:
+            isModelDeletedOrTakenDown(item.model) && !ctx.user.isModerator
+              ? withoutEpochUrls(ownerFiles)
+              : ownerFiles,
+          model: {
+            ...item.model,
+            _count: { modelVersions: versionCountByModelId.get(item.model.id) ?? 0 },
+          },
+        };
+      }),
     };
   } catch (error) {
     throw throwDbError(error);
@@ -2106,7 +2126,7 @@ export const getAssociatedResourcesCardDataHandler = async ({
             collectedCount: rank?.collectedCountAllTime ?? 0,
             tippedAmountCount: hiddenMetrics.buzz ? null : rank?.tippedAmountCountAllTime ?? 0,
           },
-          images: model.mode !== ModelModifier.TakenDown ? (versionImages as typeof images) : [],
+          images: !isModelWithheld(model) ? (versionImages as typeof images) : [],
           canGenerate,
           version,
         };
@@ -2338,6 +2358,8 @@ export const updateGallerySettingsHandler = async ({
   try {
     const { id, gallerySettings } = input;
     const { user: sessionUser } = ctx;
+    let prevPinnedPosts: ModelGallerySettingsSchema['pinnedPosts'];
+    let heldLevelChanged = false;
 
     const updatedModel = await updateModelById({
       id,
@@ -2345,6 +2367,7 @@ export const updateGallerySettingsHandler = async ({
       data: (model) => {
         if (!model || (model.userId !== sessionUser.id && !sessionUser.isModerator))
           throw throwNotFoundError(`No model with id ${id}`);
+        prevPinnedPosts = (model.gallerySettings as ModelGallerySettingsSchema | null)?.pinnedPosts;
 
         // A minor/sfwOnly flag is a moderator decision; an owner must not be able to raise the
         // gallery back above SFW from here. Moderators keep full control.
@@ -2355,16 +2378,42 @@ export const updateGallerySettingsHandler = async ({
               hiddenImages: gallerySettings.hiddenImages,
               users: gallerySettings.hiddenUsers.map(({ id }) => id),
               tags: gallerySettings.hiddenTags.map(({ id }) => id),
-              level: sfwLocked ? sfwBrowsingLevelsFlag : gallerySettings.level,
+              level: sfwLocked ? modelBrowsingLevelLimit(model) : gallerySettings.level,
               pinnedPosts: gallerySettings.pinnedPosts,
             }
           : sfwLocked
-          ? { level: sfwBrowsingLevelsFlag }
+          ? { level: modelBrowsingLevelLimit(model) }
           : null;
+        heldLevelChanged =
+          (model.minor || model.sfwOnly) &&
+          (model.gallerySettings as ModelGallerySettingsSchema | null)?.level !==
+            updatedSettings?.level;
         return { gallerySettings: updatedSettings !== null ? updatedSettings : Prisma.JsonNull };
       },
     });
     await bustModelGallerySettings([id]);
+    if (heldLevelChanged) await purgeHeldShowcase(id);
+
+    // A moderator's pin on someone else's model is curation, not the creator's credit.
+    if (gallerySettings && updatedModel.userId === sessionUser.id) {
+      await notifyNewlyPinnedPosts({
+        model: { id, name: updatedModel.name },
+        owner: { id: sessionUser.id, username: sessionUser.username },
+        prev: prevPinnedPosts,
+        next: {
+          pinnedPosts: gallerySettings.pinnedPosts,
+          hiddenUserIds: gallerySettings.hiddenUsers.map(({ id }) => id),
+          hiddenImages: gallerySettings.hiddenImages,
+        },
+      }).catch((e) =>
+        logToAxiom({
+          type: 'warning',
+          name: 'model-gallery-post-pinned',
+          message: (e as Error).message,
+          details: { modelId: id },
+        }).catch()
+      );
+    }
 
     return { ...updatedModel, gallerySettings };
   } catch (error) {
@@ -2636,3 +2685,8 @@ export const publishPrivateModelHandler = async ({
     else throw throwDbError(error);
   }
 };
+
+/** A marker written before `reason` existed was a detection. */
+function comFaceRemovedKind(marker: ModelMeta['comFaceRemoved'] | undefined) {
+  return marker ? marker.reason ?? 'detected' : null;
+}

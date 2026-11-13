@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   save: vi.fn(),
   setEnabled: vi.fn(),
   order: vi.fn(),
+  remove: vi.fn(),
   list: vi.fn(),
   start: vi.fn(),
 }));
@@ -25,6 +26,7 @@ vi.mock('~/server/services/remix-app-registry.service', async (importOriginal) =
   saveRemixApp: h.save,
   setRemixAppEnabled: h.setEnabled,
   orderRemixApps: h.order,
+  deleteRemixApp: h.remove,
   listRemixAppsForAdmin: h.list,
 }));
 vi.mock('~/server/services/remix-app-run.service', async (importOriginal) => ({
@@ -76,6 +78,7 @@ describe('remixApp.admin', () => {
       () => as(user).save({ ...restyle }),
       () => as(user).setEnabled({ slug: 'restyle', enabled: false }),
       () => as(user).order({ slugs: ['restyle'] }),
+      () => as(user).delete({ slug: 'test-charcoal' }),
       () => as(user).testStart({ ...tap(), quote: 30 }),
     ];
     for (const call of calls) await expect(call()).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -86,7 +89,9 @@ describe('remixApp.admin', () => {
     await as(moderator).save({ ...restyle });
     await as(moderator).setEnabled({ slug: 'restyle', enabled: false });
     await as(moderator).order({ slugs: ['restyle'] });
-    for (const fn of [h.list, h.save, h.setEnabled, h.order]) expect(fn).toHaveBeenCalledTimes(1);
+    await as(moderator).delete({ slug: 'test-charcoal' });
+    await as(moderator).testStart({ ...tap(), quote: 30 });
+    for (const fn of Object.values(h)) expect(fn).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a moderator while the remix apps flag is off', async () => {

@@ -833,6 +833,7 @@ export type Article = {
   lockedProperties: Generated<string[]>;
   isOfficial: Generated<boolean>;
   status: Generated<ArticleStatus>;
+  systemCategoryId: number | null;
 };
 export type ArticleContentLinkHold = {
   articleId: number;
@@ -1948,6 +1949,10 @@ export type BoxOpening = {
    * granted | refunded (text + CHECK)
    */
   rewardStatus: string;
+  /**
+   * Drawn from a pack's guaranteed tiers only.
+   */
+  guaranteed: Generated<boolean>;
   createdAt: Generated<Timestamp>;
 };
 export type BoxRevision = {
@@ -2439,6 +2444,7 @@ export type Collection = {
   moderatorNsfwLevel: number | null;
   moderatorNsfwLevelBasis: number | null;
   collaborationDisabledAt: Timestamp | null;
+  archivedAt: Timestamp | null;
 };
 export type CollectionContributor = {
   createdAt: Generated<Timestamp | null>;
@@ -2635,40 +2641,10 @@ export type ComicReferenceImage = {
   position: Generated<number>;
   createdAt: Generated<Timestamp>;
 };
-export type Comment = {
-  id: Generated<number>;
-  content: string;
-  createdAt: Generated<Timestamp>;
-  updatedAt: Timestamp;
-  nsfw: Generated<boolean>;
-  tosViolation: Generated<boolean>;
-  parentId: number | null;
-  userId: number;
-  modelId: number;
-  locked: Generated<boolean | null>;
-  hidden: Generated<boolean | null>;
-  pinnedAt: Timestamp | null;
-  /**
-   * No longer set; only the reverse copy reads it. Kept until a migration drops it.
-   */
-  removedByAuthor: Generated<boolean>;
-};
 export type CommentMute = {
   userId: number;
   commentId: number;
   mutedAt: Generated<Timestamp>;
-};
-export type CommentReaction = {
-  id: Generated<number>;
-  commentId: number;
-  userId: number;
-  reaction: ReviewReactions;
-  createdAt: Generated<Timestamp>;
-  updatedAt: Timestamp;
-};
-export type CommentReport = {
-  commentId: number;
-  reportId: number;
 };
 export type CommentTopic = {
   entityType: CommentEntityType;
@@ -2681,32 +2657,6 @@ export type CommentTopicMute = {
   entityType: CommentEntityType;
   entityId: number;
   mutedAt: Generated<Timestamp>;
-};
-export type CommentV2 = {
-  id: Generated<number>;
-  content: string;
-  createdAt: Generated<Timestamp>;
-  updatedAt: Timestamp;
-  nsfw: Generated<boolean>;
-  tosViolation: Generated<boolean>;
-  userId: number;
-  threadId: number;
-  metadata: unknown | null;
-  hidden: Generated<boolean | null>;
-  pinnedAt: Timestamp | null;
-  reactionCount: Generated<number>;
-};
-export type CommentV2Reaction = {
-  id: Generated<number>;
-  commentId: number;
-  userId: number;
-  reaction: ReviewReactions;
-  createdAt: Generated<Timestamp>;
-  updatedAt: Timestamp;
-};
-export type CommentV2Report = {
-  commentV2Id: number;
-  reportId: number;
 };
 export type CommentV3 = {
   id: Generated<number>;
@@ -2727,7 +2677,6 @@ export type CommentV3 = {
   pinnedAt: Timestamp | null;
   reactionCount: Generated<number>;
   legacyV1Id: number | null;
-  removedByAuthor: Generated<boolean>;
 };
 export type CommentV3Reaction = {
   id: Generated<number>;
@@ -3102,6 +3051,30 @@ export type CustomerSubscription = {
   endedAt: Timestamp | null;
   updatedAt: Timestamp | null;
 };
+export type CustomerSubscriptionHistory = {
+  id: Generated<number>;
+  userId: number;
+  subscriptionId: string;
+  buzzType: string;
+  productId: string;
+  priceId: string;
+  status: string;
+  metadata: Generated<unknown>;
+  cancelAtPeriodEnd: Generated<boolean>;
+  cancelAt: Timestamp | null;
+  canceledAt: Timestamp | null;
+  startedAt: Timestamp;
+  currentPeriodStart: Timestamp;
+  currentPeriodEnd: Timestamp;
+  endedAt: Timestamp | null;
+  /**
+   * Set when the live row moved on: 'removed' | 'replaced' | 'plan-changed' | 'restarted'
+   */
+  closedAt: Timestamp | null;
+  closedReason: string | null;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Generated<Timestamp>;
+};
 export type Donation = {
   id: Generated<number>;
   userId: number;
@@ -3184,6 +3157,24 @@ export type EntityModeration = {
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
+export type EventAwardResult = {
+  id: Generated<number>;
+  event: string;
+  sourceId: string;
+  kind: string;
+  team: string | null;
+  points: number;
+  /**
+   * When the award counts from: the Crucible's end, or the flag's cut.
+   */
+  at: Timestamp;
+  /**
+   * What the result was computed from, kept for audit.
+   */
+  inputs: unknown;
+  frozenAt: Generated<Timestamp>;
+  voidedAt: Timestamp | null;
+};
 export type EventCosmeticPlacement = {
   id: Generated<string>;
   event: string;
@@ -3214,6 +3205,17 @@ export type EventCosmeticScoreDaily = {
   modelLikes: Generated<number>;
   points: Generated<number>;
   updatedAt: Generated<Timestamp>;
+};
+export type EventTurfFlagSticker = {
+  id: Generated<string>;
+  event: string;
+  flagDayId: number;
+  imageId: number;
+  userId: number;
+  team: string;
+  cosmeticId: number;
+  count: number;
+  createdAt: Generated<Timestamp>;
 };
 export type EventTurfSticker = {
   id: Generated<string>;
@@ -3262,21 +3264,6 @@ export type EvidenceHold = {
   releasedAt: Timestamp | null;
   releasedById: number | null;
   releaseReason: string | null;
-};
-export type EvidenceHoldComment = {
-  commentId: number;
-  userId: number;
-  threadId: number | null;
-  content: string;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
-  nsfw: boolean | null;
-  tosViolation: boolean | null;
-  hidden: boolean | null;
-  metadata: unknown | null;
-  thread: unknown | null;
-  source: string;
-  keptAt: Generated<Timestamp>;
 };
 export type EvidenceHoldImage = {
   imageId: number;
@@ -3362,6 +3349,23 @@ export type File = {
   entityType: string;
   metadata: unknown | null;
 };
+export type FlagDay = {
+  id: Generated<number>;
+  event: string;
+  crucibleId: number;
+  startsAt: Timestamp;
+  /**
+   * Random within the day's last hour, so nobody can time a last-second pile-on. Never sent to a
+   * client before it passes.
+   */
+  cutAt: Timestamp;
+  /**
+   * The end of the hour the cut falls in: public, unlike the cut.
+   */
+  closesAt: Timestamp;
+  imageIds: number[];
+  createdAt: Generated<Timestamp>;
+};
 export type GameFrameGame = {
   id: Generated<number>;
   slug: string;
@@ -3420,22 +3424,6 @@ export type GenerationSizePreset = {
   width: number;
   height: number;
   createdAt: Generated<Timestamp>;
-};
-export type HeldAnswer = {
-  /**
-   * The original Answer id.
-   */
-  id: number;
-  questionId: number;
-  userId: number;
-  content: string;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
-  heldAt: Generated<Timestamp>;
-  /**
-   * The holds on the author when it was copied.
-   */
-  holdReasons: string[];
 };
 export type HeldResourceReview = {
   /**
@@ -3632,6 +3620,27 @@ export type ImageConnection = {
   imageId: number;
   entityId: number;
   entityType: string;
+};
+export type ImageDeferredBlockEffect = {
+  imageId: number;
+  /**
+   * The violation the moderator chose, if any; the notice states it.
+   */
+  violationType: string | null;
+  /**
+   * False for a re-block of an image already removed: only its reports are deferred.
+   */
+  notifyOwner: Generated<boolean>;
+  /**
+   * Open reports of this reason on the image are actioned at the close.
+   */
+  reportReason: string | null;
+  /**
+   * These reports are actioned at the close, if still open.
+   */
+  reportIds: Generated<number[]>;
+  blockedBy: number | null;
+  createdAt: Generated<Timestamp>;
 };
 export type ImageEngagement = {
   userId: number;
@@ -3928,6 +3937,10 @@ export type ModActivity = {
   entityId: number | null;
   createdAt: Generated<Timestamp>;
   host: string | null;
+  /**
+   * Which credential fetched a held-media view: 'sheet' or 'web'. NULL on every other row.
+   */
+  credential: string | null;
 };
 export type Model = {
   id: Generated<number>;
@@ -4339,6 +4352,34 @@ export type ModelVersionExploration = {
   prompt: string;
   modelVersionId: number;
 };
+export type ModelVersionGiftLink = {
+  id: Generated<number>;
+  modelVersionId: number;
+  createdById: number;
+  codeHash: string;
+  codeHint: string;
+  label: string | null;
+  batchId: string | null;
+  /**
+   * null = uncapped. CHECKs (> 0, redemptionCount <= maxRedemptions) live only in the migration.
+   */
+  maxRedemptions: number | null;
+  redemptionCount: Generated<number>;
+  expiresAt: Timestamp | null;
+  revokedAt: Timestamp | null;
+  revokedById: number | null;
+  createdAt: Generated<Timestamp>;
+};
+export type ModelVersionGiftRedemption = {
+  giftLinkId: number;
+  userId: number;
+  claimedAt: Generated<Timestamp>;
+  /**
+   * Set when the link's owner or a moderator removed this claimer's gifted access.
+   */
+  revokedAt: Timestamp | null;
+  revokedById: number | null;
+};
 export type ModelVersionMetric = {
   modelVersionId: number;
   downloadCount: Generated<number>;
@@ -4375,6 +4416,16 @@ export type ModelVersionSale = {
 export type ModelVersionSaleItem = {
   saleId: number;
   modelVersionId: number;
+};
+export type ModelVersionShowcaseItem = {
+  modelVersionId: number;
+  site: string;
+  imageId: number;
+  source: string;
+  position: number | null;
+  excluded: Generated<boolean>;
+  addedById: number;
+  createdAt: Generated<Timestamp>;
 };
 export type ModelVersionSponsorshipSettings = {
   id: Generated<number>;
@@ -4477,6 +4528,14 @@ export type OauthConsent = {
   createdAt: Generated<Timestamp>;
   updatedAt: Generated<Timestamp>;
 };
+export type OauthInvite = {
+  tokenHash: string;
+  clientId: string;
+  email: string;
+  returnUrl: string;
+  expiresAt: Timestamp;
+  createdAt: Generated<Timestamp>;
+};
 export type Outbox = {
   id: Generated<string>;
   event: string;
@@ -4519,6 +4578,49 @@ export type Partner = {
   tier: Generated<number>;
   logo: string | null;
   disabled: Generated<boolean>;
+};
+export type PersonalDataExport = {
+  id: Generated<number>;
+  userId: number;
+  requestedById: number;
+  /**
+   * queued | building | built | held | failed | released
+   */
+  status: Generated<string>;
+  /**
+   * Always text-redacted-separate-file: the notes file beside the archive.
+   */
+  modNotesMode: Generated<string>;
+  /**
+   * Neutral codes for the holds found when the archive was built; re-checked at release.
+   */
+  holdReasons: Generated<string[]>;
+  archiveKey: string | null;
+  modNotesKey: string | null;
+  /**
+   * Per-source row counts and notes: what the archive's manifest.json holds, without data.
+   */
+  manifest: unknown | null;
+  error: string | null;
+  attempts: Generated<number>;
+  createdAt: Generated<Timestamp>;
+  startedAt: Timestamp | null;
+  builtAt: Timestamp | null;
+  /**
+   * When the requester was emailed the link.
+   */
+  sentAt: Timestamp | null;
+  linkExpiresAt: Timestamp | null;
+  releasedAt: Timestamp | null;
+  releasedById: number | null;
+  /**
+   * The help-desk ticket the request came in on, when it did.
+   */
+  ticketId: number | null;
+  /**
+   * The date the user asked (the ticket's own date, or as entered): starts the response deadline.
+   */
+  requestedAt: Timestamp | null;
 };
 export type Placement = {
   id: Generated<number>;
@@ -5167,6 +5269,15 @@ export type ResourceReview = {
   nsfw: Generated<boolean>;
   tosViolation: Generated<boolean>;
   metadata: unknown | null;
+  /**
+   * The unpublished post the review was written from. The review stays hidden until that post is live.
+   */
+  postId: number | null;
+  /**
+   * When a review linked to a post was announced: notified and recounted. Cleared when the post is
+   * unpublished, so the next go-live announces it again.
+   */
+  releasedAt: Timestamp | null;
 };
 export type ResourceReviewHelper = {
   resourceReviewId: number;
@@ -5398,7 +5509,7 @@ export type ServiceDealFile = {
   mimeType: string;
   size: number;
   /**
-   * Uploading until the seller confirms the object is in the bucket.
+   * Uploading until the uploader confirms the object is in the bucket.
    */
   status: Generated<ServiceDealFileStatus>;
   failReason: string | null;
@@ -5434,6 +5545,15 @@ export type ServiceDealFile = {
   deliveryKey: string | null;
   deliverySize: number | null;
   repackedAt: Timestamp | null;
+  /**
+   * An Attachment only: when the buyer confirmed the rights and likeness attestations for it.
+   */
+  attestedAt: Timestamp | null;
+  /**
+   * Set when the uploader removed the file but its row and objects must stay; only moderators
+   * see it after that. Null is a live file.
+   */
+  removedAt: Timestamp | null;
   createdAt: Generated<Timestamp>;
 };
 export type ServiceDealFileEntry = {
@@ -5998,38 +6118,6 @@ export type TextScanPrompt = {
   note: string | null;
   createdById: number | null;
   createdAt: Generated<Timestamp>;
-};
-export type Thread = {
-  id: Generated<number>;
-  locked: Generated<boolean>;
-  parentThreadId: number | null;
-  rootThreadId: number | null;
-  questionId: number | null;
-  answerId: number | null;
-  imageId: number | null;
-  postId: number | null;
-  reviewId: number | null;
-  commentId: number | null;
-  modelId: number | null;
-  articleId: number | null;
-  bountyId: number | null;
-  bountyEntryId: number | null;
-  clubPostId: number | null;
-  comicProjectId: number | null;
-  comicChapterPosition: number | null;
-  challengeId: number | null;
-  model3dId: number | null;
-  model3dReviewId: number | null;
-  appListingId: number | null;
-  crucibleId: number | null;
-  storylineId: number | null;
-  metadata: Generated<unknown>;
-  commentCount: Generated<number>;
-};
-export type ThreadMute = {
-  userId: number;
-  threadId: number;
-  mutedAt: Generated<Timestamp>;
 };
 export type TipConnection = {
   transactionId: string;
@@ -6632,15 +6720,9 @@ export type DB = {
   ComicProjectReport: ComicProjectReport;
   ComicReference: ComicReference;
   ComicReferenceImage: ComicReferenceImage;
-  Comment: Comment;
   CommentMute: CommentMute;
-  CommentReaction: CommentReaction;
-  CommentReport: CommentReport;
   CommentTopic: CommentTopic;
   CommentTopicMute: CommentTopicMute;
-  CommentV2: CommentV2;
-  CommentV2Reaction: CommentV2Reaction;
-  CommentV2Report: CommentV2Report;
   CommentV3: CommentV3;
   CommentV3Reaction: CommentV3Reaction;
   CommentV3Report: CommentV3Report;
@@ -6670,6 +6752,7 @@ export type DB = {
   CsamReportArchiveObject: CsamReportArchiveObject;
   CsamReportAudit: CsamReportAudit;
   CustomerSubscription: CustomerSubscription;
+  CustomerSubscriptionHistory: CustomerSubscriptionHistory;
   Donation: Donation;
   DonationGoal: DonationGoal;
   DownloadHistory: DownloadHistory;
@@ -6679,18 +6762,20 @@ export type DB = {
   EntityMetric: EntityMetric;
   EntityMetricImage: EntityMetricImage;
   EntityModeration: EntityModeration;
+  EventAwardResult: EventAwardResult;
   EventCosmeticPlacement: EventCosmeticPlacement;
   EventCosmeticScoreDaily: EventCosmeticScoreDaily;
+  EventTurfFlagSticker: EventTurfFlagSticker;
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;
   EvidenceHeldUser: EvidenceHeldUser;
   EvidenceHold: EvidenceHold;
-  EvidenceHoldComment: EvidenceHoldComment;
   EvidenceHoldImage: EvidenceHoldImage;
   EvidenceHoldPost: EvidenceHoldPost;
   FeaturedModelVersion: FeaturedModelVersion;
   Feedback: Feedback;
   File: File;
+  FlagDay: FlagDay;
   GameFrameGame: GameFrameGame;
   GameFrameGameReport: GameFrameGameReport;
   GameFrameReportReceipt: GameFrameReportReceipt;
@@ -6699,7 +6784,6 @@ export type DB = {
   GenerationPreset: GenerationPreset;
   GenerationServiceProvider: GenerationServiceProvider;
   GenerationSizePreset: GenerationSizePreset;
-  HeldAnswer: HeldAnswer;
   HeldResourceReview: HeldResourceReview;
   HomeBlock: HomeBlock;
   HuggingFaceImport: HuggingFaceImport;
@@ -6711,6 +6795,7 @@ export type DB = {
   ImageCdnModeratorDelete: ImageCdnModeratorDelete;
   ImageCdnShopTakedown: ImageCdnShopTakedown;
   ImageConnection: ImageConnection;
+  ImageDeferredBlockEffect: ImageDeferredBlockEffect;
   ImageEngagement: ImageEngagement;
   ImageFlag: ImageFlag;
   ImageMetaFlags: ImageMetaFlags;
@@ -6766,10 +6851,13 @@ export type DB = {
   ModelVersion: ModelVersion;
   ModelVersionEngagement: ModelVersionEngagement;
   ModelVersionExploration: ModelVersionExploration;
+  ModelVersionGiftLink: ModelVersionGiftLink;
+  ModelVersionGiftRedemption: ModelVersionGiftRedemption;
   ModelVersionMetric: ModelVersionMetric;
   ModelVersionMonetization: ModelVersionMonetization;
   ModelVersionSale: ModelVersionSale;
   ModelVersionSaleItem: ModelVersionSaleItem;
+  ModelVersionShowcaseItem: ModelVersionShowcaseItem;
   ModelVersionSponsorshipSettings: ModelVersionSponsorshipSettings;
   ModerationRule: ModerationRule;
   ModerationRuleVersion: ModerationRuleVersion;
@@ -6779,9 +6867,11 @@ export type DB = {
   NewOrderSmite: NewOrderSmite;
   OauthClient: OauthClient;
   OauthConsent: OauthConsent;
+  OauthInvite: OauthInvite;
   Outbox: Outbox;
   PaidAccess: PaidAccess;
   Partner: Partner;
+  PersonalDataExport: PersonalDataExport;
   Placement: Placement;
   PlacementSpace: PlacementSpace;
   PlacementSuspension: PlacementSuspension;
@@ -6889,8 +6979,6 @@ export type DB = {
   Technique: Technique;
   TextScanHold: TextScanHold;
   TextScanPrompt: TextScanPrompt;
-  Thread: Thread;
-  ThreadMute: ThreadMute;
   TipConnection: TipConnection;
   Tool: Tool;
   TrustedSpokeDomain: TrustedSpokeDomain;

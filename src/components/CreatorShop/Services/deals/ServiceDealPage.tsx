@@ -18,6 +18,7 @@ import { useChatStore } from '~/components/Chat/ChatProvider';
 import { DealAccountabilitySheet } from '~/components/CreatorShop/Services/deals/DealAccountabilitySheet';
 import { DealActionsPanel } from '~/components/CreatorShop/Services/deals/DealActionsPanel';
 import { DealEscrowPanel } from '~/components/CreatorShop/Services/deals/DealEscrowPanel';
+import { DealAttachmentsPanel } from '~/components/CreatorShop/Services/deals/DealAttachmentsPanel';
 import { DealFilesPanel } from '~/components/CreatorShop/Services/deals/DealFilesPanel';
 import { ServiceRatingBadge } from '~/components/CreatorShop/Services/ServiceRatingBadge';
 import { ReportServiceButton } from '~/components/CreatorShop/Services/ReportServiceButton';
@@ -144,7 +145,8 @@ export function ServiceDealPage({ dealId }: { dealId: number }) {
   // A mature deal opened on green redirects to red. Exits stay open on the server either way.
   return (
     <Gated contentNsfwLevel={deal.maxNsfwLevel} meta={{ title: 'Service deal', deIndex: true }}>
-      <Stack gap="lg" py="md">
+      {/* Room under the last card for the fixed footer bar and its floating buttons on a phone. */}
+      <Stack gap="lg" pt="md" pb={{ base: 96, sm: 'md' }}>
         <Stack gap={4}>
           <Text size="sm" c="dimmed">
             Deal #{deal.id} ·{' '}
@@ -212,6 +214,7 @@ export function ServiceDealPage({ dealId }: { dealId: number }) {
               )}
               <DealActionsPanel deal={deal} />
               <DealFilesPanel deal={deal} />
+              <DealAttachmentsPanel deal={deal} />
               <Paper withBorder radius="md" p="md">
                 <Stack gap={6}>
                   <Text fw={600}>The request</Text>

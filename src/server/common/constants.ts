@@ -63,23 +63,11 @@ const v3PageBudgetOverrides: Record<string, number> = {
   bountyEntry: 10,
   review: 10,
   post: 15,
+  model: 8,
 };
 const v3PageBudget = 40;
-const v3ReadSurfaces: string[] = [
-  'article',
-  'post',
-  'image',
-  'review',
-  'bounty',
-  'bountyEntry',
-  'challenge',
-  'crucible',
-  'storyline',
-  'model3d',
-  'appListing',
-  'comicChapter',
-];
-
+/** Surfaces whose section leaves hidden top-level comments out, where every other shows them folded. */
+const hiddenCommentsLeftOut = new Set(['model']);
 function getCommentAutoExpandDepth(entityType: string) {
   const override = autoExpandDepthOverrides[entityType];
   if (override === undefined && !wideCommentSurfaces.has(entityType)) return 0;
@@ -351,6 +339,8 @@ export const constants = {
     minCreateAmount: 500,
     maxCreateAmount: 100000000,
     supportedBountyToModels: [BountyType.ModelCreation, BountyType.LoraCreation],
+    // The edit form saves back only the images its read returned, so writes are capped at the same number.
+    maxEntryImagesForEdit: 100,
   },
   defaultCurrency: Currency.BUZZ,
   referrals: {
@@ -462,16 +452,9 @@ export const constants = {
     getV3PageBudget({ entityType }: { entityType: string }) {
       return v3PageBudgetOverrides[entityType] ?? v3PageBudget;
     },
-    /**
-     * Surfaces whose comments are read from CommentV3 through the v3 suite. A surface's flip adds
-     * it here and mounts `CommentSection`; notifications build their deep links from this list.
-     */
-    v3ReadSurfaces,
-    /**
-     * Surfaces whose comments are written to CommentV3 directly (stage B of a flip): a new comment
-     * on one exists only there. A surface read-flipped ahead of its write flip must be left out.
-     */
-    v3WriteSurfaces: [...v3ReadSurfaces],
+    leavesOutHiddenComments({ entityType }: { entityType: string }) {
+      return hiddenCommentsLeftOut.has(entityType);
+    },
     /** Most replies the v3 suite opens up front under one top-level comment. */
     v3RepliesPerRoot: 10,
     /** Replies per "show more" page in the v3 suite. */
@@ -560,14 +543,11 @@ export const constants = {
     // Hosts a chat link may point at, matched exactly against the parsed hostname
     // (see `src/components/Chat/util.tsx`). Links to these hosts are rendered in-app.
     civHosts: chatCivHosts(),
-    // Off-site hosts chat will link (and preview server-side). Exact hostnames only.
-    externalHosts: [
-      'github.com',
-      'twitter.com',
-      'x.com',
-      'civitai.red',
-      'education.civitai.com',
-    ].flatMap((host) => [host, `www.${host}`]),
+    // Off-site hosts chat will link (and preview server-side). Exact hostnames only. Our other
+    // sites (civitai.red, civitai.green) come from the domain config: see `isExternalChatLink`.
+    externalHosts: ['github.com', 'twitter.com', 'x.com', 'education.civitai.com'].flatMap(
+      (host) => [host, `www.${host}`]
+    ),
   },
   entityCollaborators: {
     maxCollaborators: 15,
@@ -918,6 +898,24 @@ const baseLicenses: Record<string, LicenseDetails> = {
     poweredBy: 'MiniMax H3',
     requiresSameLicense: true,
   },
+  'minimax h3 image': {
+    // Same text and permalink as licence 55 in basemodel.constants.
+    url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/492fd8c4eca666f1085f57e30738c1e0d86b3439/LICENSE',
+    name: 'MiniMax-H3-Image Community License Agreement',
+    notice:
+      'MiniMax-H3-Image is licensed under the MiniMax-H3-Image Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.',
+    attribution: 'MiniMax-H3-Image',
+    poweredBy: 'MiniMax-H3-Image',
+    requiresSameLicense: true,
+  },
+  'bria fibo': {
+    // Same as licence 56 in basemodel.constants.
+    url: 'https://civitai.com/content/licenses/fibo-2-platform-license',
+    name: 'FIBO 2.0 Platform License',
+    poweredBy: 'Powered by Bria AI',
+    disableMature: true,
+    requiresSameLicense: true,
+  },
   'minimax music 3': {
     // Permalinked for the same reason as H3 above: section 5.2 lets MiniMax amend
     // the published text.
@@ -1059,6 +1057,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   'Flux.3 Klein': baseLicenses['flux kommunity'],
   'Flux.3 Klein-base': baseLicenses['flux kommunity'],
   'MOSS Image': baseLicenses['apache 2.0'],
+  'Fibo 2.0': baseLicenses['bria fibo'],
   'Flux 3 Video': baseLicenses['bfl tos'],
   'Flux.2 D': baseLicenses['flux2 dev nc'],
   'Flux.2 Klein 9B': baseLicenses['flux nc'],
@@ -1080,6 +1079,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   'Nano Banana': baseLicenses['imagen4'],
   Imagen4: baseLicenses['imagen4'],
   'Veo 3': baseLicenses['veo3'],
+  'Gemini Omni': baseLicenses['veo3'],
   'Wan Video': baseLicenses['apache 2.0'],
   'Wan Video 1.3B t2v': baseLicenses['apache 2.0'],
   'Wan Video 14B t2v': baseLicenses['apache 2.0'],
@@ -1104,6 +1104,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   'Ideogram 4.5': baseLicenses['ideogram tos'],
   'MiniMax H3': baseLicenses['minimax h3'],
   'MiniMax Music 3': baseLicenses['minimax music 3'],
+  'MiniMax H3 Image': baseLicenses['minimax h3 image'],
   'Krea 2': baseLicenses['krea 2 community'],
   'Krea 2 Turbo': baseLicenses['krea 2 community'],
   Ernie: baseLicenses['apache 2.0'],

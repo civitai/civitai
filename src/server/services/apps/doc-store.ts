@@ -48,7 +48,11 @@
 //   - resolve `author.uid` to a username (and never forward the uid).
 //
 // A collection's declared `schema` it DOES check, on every document write (put and create;
-// counters and marks are not document bodies): `doc-store-schema.ts`.
+// counters and marks are not document bodies): `doc-store-schema.ts`. Every write of a body also
+// stamps the schema major the caller passes (`DocCollection.schemaMajor`) into
+// `doc.schema_major`, once that manual-apply column exists (`stampWrittenDoc`). It is read only by
+// a read path that migrates a body on serve (a caller of `applyMajorChain` in
+// `storage-schema-majors.ts`, which takes the stamped major as `from`); any other read ignores it.
 //
 // Deliberately not supported yet, refused with `invalid_request` so a
 // declaration that uses them fails loudly: `write: 'anyone'`, `ttlSeconds`,
@@ -96,6 +100,7 @@ import { escapeLiteral } from 'pg';
 import type { AugmentedPool } from '~/server/db/db-helpers';
 import { logToAxiom } from '~/server/logging/client';
 import { newUlid } from '~/server/utils/app-block-ids';
+import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { validateDocAgainstCollectionSchema } from '~/server/services/apps/doc-store-schema';
 import type { StorageHoldings } from '~/shared/utils/app-storage-usage';
 import type {
@@ -142,6 +147,12 @@ export type DocStoreDeps = {
   /** The least-privilege appdata pool, or null when it is not configured (→ `storage_disabled`). */
   db: DocStoreDb | null;
   limits?: DocStoreLimits;
+  /**
+   * The per-user ceiling of user `uid`, in place of `limits.userBytes` / `limits.userDocs`.
+   * Production wires the viewer's membership-tier caps (`docStoreUserLimits`); read only for a
+   * charge that adds bytes or documents to that user, never for one that frees them.
+   */
+  userLimits?: (uid: number) => Promise<{ userBytes: number; userDocs: number }>;
   /** Called once, the first time the connected role is found to be superuser or BYPASSRLS. */
   onRefused?: (role: { name: string; superuser: boolean; bypassRls: boolean }) => void;
   /**
@@ -583,6 +594,17 @@ const SQL_CHARGE_USER = `INSERT INTO appdata.usage_user AS u (app_id, ns, user_i
 const SQL_STAMP_SEQ = `UPDATE appdata.doc d SET seq = $6::bigint
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int AND d.key = $5
   RETURNING ${docColumns('$7::int')}`;
+// The same, also stamping the schema major the body was written under (NULL = not known). Only
+// once the manual migration `20261106130000_appdata_doc_schema_major.sql` added the column (see
+// `hasSchemaMajorColumn`). $8 the major.
+const SQL_STAMP_SEQ_MAJOR = `UPDATE appdata.doc d SET seq = $6::bigint, schema_major = $8::int
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int AND d.key = $5
+  RETURNING ${docColumns('$7::int')}`;
+// Whether `appdata.doc.schema_major` exists: fails with undefined_column (42703) until the manual
+// migration is applied. Reads no row. Run under a savepoint, so that failure leaves the write's
+// transaction usable. $1 app, $2 ns
+const SQL_SCHEMA_MAJOR_PROBE = `SELECT d.schema_major FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 LIMIT 0`;
 
 // $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key, $6 seq
 const SQL_TOMBSTONE = `INSERT INTO appdata.doc_tomb AS tb (app_id, ns, coll, scope_uid, key, seq)
@@ -870,7 +892,7 @@ const SQL_APP_PURGE_BATCH = [
 // included — in (scope_uid, key) order after a keyset cursor. Keys only: each document is then
 // re-read under its own lock. $1 app, $2 ns, $3 coll, $4 scope_uid and $5 key of the cursor
 // (exclusive), $6 limit.
-const SQL_MIGRATE_PAGE = `SELECT d.scope_uid, d.key FROM appdata.doc d
+const SQL_MIGRATE_PAGE = `SELECT d.scope_uid, d.key, d.author_uid, d.author_kind FROM appdata.doc d
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3
     AND (d.scope_uid, d.key) > ($4::int, $5::text COLLATE "C")
   ORDER BY d.scope_uid, d.key LIMIT $6::int`;
@@ -1273,6 +1295,11 @@ export type MigrateDocumentsResult = {
 /** The production namespace: published data, never a developer's dev or a moderator's review namespace. */
 export const PUBLISHED_NS = 'prod';
 
+/** Postgres `undefined_column`: what a statement naming `schema_major` gets before the migration. */
+const PG_UNDEFINED_COLUMN = '42703';
+/** How long a store trusts "no `schema_major` column" before probing again. */
+const SCHEMA_MAJOR_RECHECK_MS = 60_000;
+
 /** One shared document matched by `findSharedByKey`. */
 export type SharedKeyMatch = {
   collection: string;
@@ -1285,6 +1312,66 @@ function buildDocStore(deps: DocStoreDeps) {
   const limits = deps.limits ?? DEFAULT_DOC_STORE_LIMITS;
   // Settled only by a successful role read; a failed read is retried next call.
   let privileges: 'safe' | 'refused' | undefined;
+  // Whether `appdata.doc.schema_major` exists (a manual migration). Found once and kept; while
+  // absent, probed again at most every SCHEMA_MAJOR_RECHECK_MS, so applying the migration starts
+  // the stamping without a restart.
+  let schemaMajorColumn: { present: boolean; at: number } | undefined;
+
+  /**
+   * Whether this write can stamp `schema_major`. Probed inside the write's own transaction under
+   * a savepoint: a missing column (42703) rolls back to the savepoint and the write goes on
+   * without the stamp. Any other failure is the transaction's own and is thrown as it is.
+   */
+  async function hasSchemaMajorColumn(c: DocStoreClient, ctx: DocStoreContext): Promise<boolean> {
+    if (
+      schemaMajorColumn &&
+      (schemaMajorColumn.present || Date.now() - schemaMajorColumn.at < SCHEMA_MAJOR_RECHECK_MS)
+    ) {
+      return schemaMajorColumn.present;
+    }
+    await c.query('SAVEPOINT schema_major_probe');
+    try {
+      await c.query(SQL_SCHEMA_MAJOR_PROBE, [ctx.appId, ctx.ns]);
+      await c.query('RELEASE SAVEPOINT schema_major_probe');
+      schemaMajorColumn = { present: true, at: Date.now() };
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code !== PG_UNDEFINED_COLUMN) throw err;
+      await c.query('ROLLBACK TO SAVEPOINT schema_major_probe');
+      schemaMajorColumn = { present: false, at: Date.now() };
+    }
+    return schemaMajorColumn.present;
+  }
+
+  /**
+   * Stamp the seq of a document whose body this transaction just wrote, and return it. With
+   * `coll.schemaMajor` given and the column present, also stamp the major the body was written
+   * under. Every write of a document body ends here (`finishWrite`, the counter document a first
+   * increment creates, `migrateDocuments`), and nothing else does.
+   */
+  async function stampWrittenDoc(
+    c: DocStoreClient,
+    ctx: DocStoreContext,
+    coll: DocCollection,
+    scope: number,
+    key: string,
+    seq: number,
+    viewer: number | null
+  ): Promise<DocStoreQueryResult> {
+    const base = [ctx.appId, ctx.ns, coll.name, scope, key, seq, viewer];
+    if (coll.schemaMajor === undefined || !(await hasSchemaMajorColumn(c, ctx))) {
+      return c.query(SQL_STAMP_SEQ, base);
+    }
+    try {
+      return await c.query(SQL_STAMP_SEQ_MAJOR, [...base, coll.schemaMajor]);
+    } catch (err) {
+      // The column was dropped after it was found (a rollback of the migration): look again on
+      // the next write. This write fails; the next one writes without the stamp.
+      if ((err as { code?: string } | null)?.code === PG_UNDEFINED_COLUMN) {
+        schemaMajorColumn = undefined;
+      }
+      throw err;
+    }
+  }
 
   /**
    * Refuse to run on a role row-level security does not bind. Checked on the
@@ -1448,6 +1535,42 @@ function buildDocStore(deps: DocStoreDeps) {
     }
   }
 
+  /**
+   * The per-user ceiling of `uid`: `deps.userLimits` (production: their membership tier's), else
+   * the store-wide `limits`. The one rule the write charge and the `info` figures both apply.
+   */
+  async function viewerLimits(uid: number): Promise<{ userBytes: number; userDocs: number }> {
+    if (deps.userLimits) return deps.userLimits(uid);
+    return { userBytes: limits.userBytes, userDocs: limits.userDocs };
+  }
+
+  /**
+   * The per-user ceilings a write will charge against, resolved BEFORE its transaction opens
+   * (`resolveCeilings`), so the charge never waits on the resolver while holding the app's
+   * usage-row lock that `SQL_CHARGE_APP` takes: the viewer's for a put or an increment, every
+   * owner on the page for a migration. Keyed on the call's context; set at the start of each call.
+   */
+  const preResolvedCeilings = new WeakMap<
+    DocStoreContext,
+    Map<number, { userBytes: number; userDocs: number }>
+  >();
+
+  /** How many users' ceilings `resolveCeilings` looks up at once. */
+  const CEILING_LOOKUP_CONCURRENCY = 10;
+
+  async function resolveCeilings(ctx: DocStoreContext, uids: Iterable<number>): Promise<void> {
+    if (!deps.userLimits) return;
+    const resolved = new Map<number, { userBytes: number; userDocs: number }>();
+    // A migration page can name up to 1,000 owners: look their tiers up a bounded few at a time.
+    await limitConcurrency(
+      [...new Set(uids)].map((uid) => async () => {
+        resolved.set(uid, await viewerLimits(uid));
+      }),
+      CEILING_LOOKUP_CONCURRENCY
+    );
+    preResolvedCeilings.set(ctx, resolved);
+  }
+
   /** Charge one write: `usage_app` (which also yields the seq), then the caller's `usage_user`. */
   async function charge(
     c: DocStoreClient,
@@ -1468,14 +1591,22 @@ function buildDocStore(deps: DocStoreDeps) {
       throw new DocStoreError('quota_exceeded', 'app storage quota exceeded', { ceiling: 'app' });
     }
     if (user.bytes !== 0 || user.docs !== 0) {
+      // A charge that only frees passes whatever the ceiling (SQL_CHARGE_USER), so it reads none.
+      // Every charge that adds bytes or documents is to a user resolved before the transaction:
+      // the viewer (put, increment) or, for a migration, the owners on the page — the only
+      // charge to someone other than the caller. The lookup here, under the lock, is a fallback
+      // no call path reaches; it keeps a missed pre-resolution correct, only slower.
+      const ceiling = !(user.bytes > 0 || user.docs > 0)
+        ? limits
+        : preResolvedCeilings.get(ctx)?.get(user.uid) ?? (await viewerLimits(user.uid));
       const res = await c.query(SQL_CHARGE_USER, [
         ctx.appId,
         ctx.ns,
         user.uid,
         user.bytes,
         user.docs,
-        limits.userBytes,
-        limits.userDocs,
+        ceiling.userBytes,
+        ceiling.userDocs,
       ]);
       if (res.rows.length === 0) {
         throw new DocStoreError('quota_exceeded', 'storage quota exceeded', {
@@ -1527,6 +1658,7 @@ function buildDocStore(deps: DocStoreDeps) {
     const indexRows = indexRowsFor(coll, data as Record<string, unknown>);
     const scope = scopeUid(ctx, coll);
     const base = [ctx.appId, ctx.ns, coll.name, scope, key];
+    await resolveCeilings(ctx, [viewer]);
 
     return withTx(ctx, async (c) => {
       // Two passes at most: a concurrent creator of the same key can win the
@@ -1593,15 +1725,7 @@ function buildDocStore(deps: DocStoreDeps) {
       indexRows.map((r) => r.type),
     ]);
     const seq = await charge(c, ctx, usage.app, usage.user);
-    const res = await c.query(SQL_STAMP_SEQ, [
-      ctx.appId,
-      ctx.ns,
-      coll.name,
-      scope,
-      key,
-      seq,
-      ctx.viewerUid,
-    ]);
+    const res = await stampWrittenDoc(c, ctx, coll, scope, key, seq, ctx.viewerUid);
     return toDocRecord(res.rows[0], ctx, coll);
   }
 
@@ -1728,6 +1852,7 @@ function buildDocStore(deps: DocStoreDeps) {
       throw invalid(`by must be an integer from 1 to ${B.incrementMax}`);
     }
     const viewer = requireViewer(ctx);
+    await resolveCeilings(ctx, [viewer]);
     return withTx(ctx, async (c) => {
       const bump = async () =>
         Number(
@@ -1767,7 +1892,7 @@ function buildDocStore(deps: DocStoreDeps) {
           { bytes: size, docs: 1 },
           { uid: viewer, bytes: size, docs: 1, ceiling: 'viewer' }
         );
-        await c.query(SQL_STAMP_SEQ, [ctx.appId, ctx.ns, coll.name, 0, key, seq, ctx.viewerUid]);
+        await stampWrittenDoc(c, ctx, coll, 0, key, seq, ctx.viewerUid);
         return { value };
       }
       throw new DocStoreError('version_conflict', 'concurrent write; retry', {
@@ -2261,7 +2386,7 @@ function buildDocStore(deps: DocStoreDeps) {
    * between the page read and the lock is what gets transformed: the transform must leave a
    * document already in the new shape unchanged (the migration ops do — `applyMigrationOps`), and
    * then a write racing the run, or a re-run of the same page, is safe. A changed document gets a new version
-   * and seq, its index rows are re-derived, and its size delta is charged exactly as a write
+   * and seq (and `coll.schemaMajor` as its schema major, as any write stamps it), its index rows are re-derived, and its size delta is charged exactly as a write
    * would charge it (the app's ceiling for a shared document, and the user the document is
    * charged to: its viewer for a private one, its author or counter creator for a shared one).
    * A document the write would refuse — over the size cap, an index value of the wrong type, a
@@ -2271,6 +2396,16 @@ function buildDocStore(deps: DocStoreDeps) {
    * schema afterwards — what an `acknowledge` op accepted. `next` is the cursor of the next page,
    * or null when this one was the last.
    */
+  /** Whose per-user usage a migrated document's size change is charged to; null for none. */
+  function migrationOwner(scope: number, row: Record<string, unknown>): number | null {
+    if (scope !== 0) return scope;
+    return (row.author_kind === 'user' || row.author_kind === 'counter') &&
+      row.author_uid !== null &&
+      row.author_uid !== undefined
+      ? Number(row.author_uid)
+      : null;
+  }
+
   async function migrateDocuments(
     appId: string,
     coll: DocCollection,
@@ -2294,7 +2429,17 @@ function buildDocStore(deps: DocStoreDeps) {
           after.key,
           limit,
         ])
-      ).rows.map((r) => ({ scopeUid: Number(r.scope_uid), key: r.key as string }))
+      ).rows.map((r) => ({
+        scopeUid: Number(r.scope_uid),
+        key: r.key as string,
+        owner: migrationOwner(Number(r.scope_uid), r),
+      }))
+    );
+    // Each owner's ceiling, once per page and before any document's transaction: a migration
+    // charges its documents' owners, and must not resolve their tiers under the usage-row lock.
+    await resolveCeilings(
+      ctx,
+      page.flatMap((d) => (d.owner === null ? [] : [d.owner]))
     );
     const result: MigrateDocumentsResult = {
       scanned: 0,
@@ -2303,7 +2448,10 @@ function buildDocStore(deps: DocStoreDeps) {
       failed: 0,
       invalid: 0,
       failures: [],
-      next: page.length < limit ? null : page[page.length - 1],
+      next:
+        page.length < limit
+          ? null
+          : { scopeUid: page[page.length - 1].scopeUid, key: page[page.length - 1].key },
     };
     const stillInvalid = (data: unknown) => {
       try {
@@ -2327,14 +2475,7 @@ function buildDocStore(deps: DocStoreDeps) {
             const indexRows = indexRowsFor(coll, next);
             const res = await c.query(SQL_MIGRATE_DOC, [...base, json]);
             const delta = Number(res.rows[0].size_bytes) - Number(row.size_bytes);
-            const owner =
-              scope !== 0
-                ? scope
-                : (row.author_kind === 'user' || row.author_kind === 'counter') &&
-                  row.author_uid !== null &&
-                  row.author_uid !== undefined
-                ? Number(row.author_uid)
-                : null;
+            const owner = migrationOwner(scope, row);
             await c.query(SQL_SYNC_INDEX, [
               appId,
               ctx.ns,
@@ -2359,7 +2500,7 @@ function buildDocStore(deps: DocStoreDeps) {
                     ceiling: scope !== 0 ? 'viewer' : 'author',
                   }
             );
-            await c.query(SQL_STAMP_SEQ, [...base, seq, null]);
+            await stampWrittenDoc(c, ctx, coll, scope, key, seq, null);
             return { changed: true, invalid: stillInvalid(next) };
           });
         // A lock wait that timed out (a burst of writes to this app) is retried once; the
@@ -2508,6 +2649,7 @@ function buildDocStore(deps: DocStoreDeps) {
     unmark,
     usage,
     limits,
+    viewerLimits,
     isUsable,
   };
   /**

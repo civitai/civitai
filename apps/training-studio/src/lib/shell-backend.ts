@@ -17,9 +17,13 @@ import type {
   TrainingRow,
 } from '$lib/data/trainingRows';
 import type { EpochArchive } from '$lib/orchestrator-core';
-import type { TrainingServiceStatus } from '$lib/service-status-core';
+import { parseServiceStatus } from '$lib/service-status-core';
+import type { DatasetRatingCount } from '$lib/dataset-rating';
+import type { ReadinessCheck, ReadinessProbe } from '$lib/upload-readiness';
+import { FILES_PROCESSING_CODE, FilesProcessingError } from '$lib/files-processing';
 import { MatureAckRequiredError } from '$lib/mature-charge';
 import { UploadError, uploadProblem } from '$lib/upload';
+import { AUTO_LABEL_UNAVAILABLE_CODE, AutoLabelRefusedError } from '$lib/autolabel-errors';
 
 /** Pull `message` out of a SvelteKit error body, falling back to a status-tagged default. */
 async function messageOf(res: Response, fallback: string): Promise<string> {
@@ -32,13 +36,28 @@ async function messageOf(res: Response, fallback: string): Promise<string> {
   return fallback;
 }
 
+/** Why an auto-label submit failed. Our route answers 4xx only for a refusal made before any workflow
+ *  existed (its own, or the main app's gates, validation and limits), and its marked 503 when
+ *  auto-label is unavailable: those return the image's cap slot. Every other failure (a 502, a gateway
+ *  503) may have come after a workflow was created and stays counted. */
+async function autoLabelSubmitFailure(res: Response): Promise<Error> {
+  const fallback = `auto-label submit failed (${res.status})`;
+  const body = (await res.json().catch(() => null)) as { message?: string; code?: string } | null;
+  const refused =
+    (res.status >= 400 && res.status < 500) ||
+    (res.status === 503 && body?.code === AUTO_LABEL_UNAVAILABLE_CODE);
+  return refused ? new AutoLabelRefusedError(body?.message || fallback) : new Error(fallback);
+}
+
 /** A refused training submit; a 409 carrying the server's mature count becomes `MatureAckRequiredError`,
  *  so the caller can show the confirm. */
 async function startFailure(res: Response, fallback: string): Promise<Error> {
   const body = (await res.json().catch(() => null)) as {
     message?: string;
     matureCount?: unknown;
+    code?: unknown;
   } | null;
+  if (body?.code === FILES_PROCESSING_CODE) return new FilesProcessingError();
   if (res.status === 409 && typeof body?.matureCount === 'number' && body.matureCount > 0)
     return new MatureAckRequiredError(body.matureCount);
   return new Error(body?.message || fallback);
@@ -65,6 +84,20 @@ async function postFor(path: string, body: unknown, fallback: string) {
   });
   if (!res.ok) throw new Error(await messageOf(res, fallback));
   return (await res.json()) as { workflowId: string };
+}
+
+const READINESS_REQUEST_TIMEOUT_MS = 60_000;
+
+async function postReadiness<T>(body: unknown): Promise<T> {
+  const res = await fetch('/api/dataset-readiness', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    // A hung request would hold Start with no way out; failing releases it.
+    signal: AbortSignal.timeout(READINESS_REQUEST_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`Dataset readiness failed (${res.status})`);
+  return (await res.json()) as T;
 }
 
 export const shellBackend: StudioBackend = {
@@ -125,7 +158,7 @@ export const shellBackend: StudioBackend = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ mode, media, items }),
     });
-    if (!res.ok) throw new Error(`auto-label submit failed (${res.status})`);
+    if (!res.ok) throw await autoLabelSubmitFailure(res);
     return (await res.json()) as { workflowId: string };
   },
 
@@ -145,6 +178,19 @@ export const shellBackend: StudioBackend = {
     const { workflowIds, failure } = (await res.json()) as SubmittedBatch;
     return { workflowIds, failure };
   },
+
+  datasetRating: async (blobIds) => {
+    const res = await fetch('/api/dataset-rating', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ blobIds }),
+    });
+    if (!res.ok) throw new Error(`Dataset rating failed (${res.status})`);
+    return (await res.json()) as DatasetRatingCount;
+  },
+
+  datasetReadiness: (blobIds) => postReadiness<ReadinessProbe>({ blobIds }),
+  datasetReadyToTrain: (run) => postReadiness<ReadinessCheck>({ run }),
 
   listEditGenerations: async () =>
     (
@@ -249,6 +295,6 @@ export const shellBackend: StudioBackend = {
   getServiceStatus: async () => {
     const res = await fetch('/api/training-status');
     if (!res.ok) return null;
-    return (await res.json()) as TrainingServiceStatus;
+    return parseServiceStatus(await res.json());
   },
 };

@@ -1,4 +1,5 @@
 import type { Logger } from '@civitai/next-axiom';
+import { requestVerifiedCrawler } from '~/server/utils/browsing-level';
 import { withAxiom } from '@civitai/next-axiom';
 import { hostSessionCookieName, legacySessionCookieName, sessionCookieName } from '@civitai/auth';
 import { TRPCError } from '@trpc/server';
@@ -13,11 +14,7 @@ import { checkNotUpToDate } from '~/server/db/db-helpers';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
-import {
-  credentialLogFields,
-  getRequestCredential,
-  type RequestCredential,
-} from '~/server/auth/request-credential';
+import { credentialLogFields, getRequestCredential } from '~/server/auth/request-credential';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { Flags } from '~/shared/utils/flags';
 import { generateSecretHash } from '~/server/utils/key-generator';
@@ -29,6 +26,8 @@ import { isDefined } from '~/utils/type-guards';
 import { PRIVATE_CACHE_CONTROL } from '~/server/middleware/middleware-utils';
 import { isConfiguredSecret } from '~/server/utils/configured-secret';
 import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
+import { matchProbeToken, matchWebhookToken } from '~/server/utils/webhook-token';
+import { recordWebhookTokenMatch } from '~/server/prom/webhook-token.metrics';
 import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 import { requireFullScopeSession } from '~/server/utils/require-full-scope-session';
 import { logToAxiom, buildCentralErrorLog, wasServerFaultLogged } from '~/server/logging/client';
@@ -123,8 +122,8 @@ function logRestServerFault(e: unknown, res: NextApiResponse) {
  * RELOCATES the driver text rather than destroying it. But it must not land on
  * the error board, and one status makes that concrete rather than theoretical.
  *
- * 🔴 The only Prisma codes that reach **408** are `P1008` / `P2024` — connection
- * pool exhaustion. That is wave-shaped: during an incident every affected public
+ * 🔴 The only Prisma code that reaches **408** is `P1008` — an engine operation
+ * timeout (`P2024`, pool exhaustion, is a 503 with a generic message). That is wave-shaped: during an incident every affected public
  * request would add an error-severity line, on routes that previously logged
  * nothing at all. It is the same "fires in high-volume waves" property for which
  * `isRestServerFault` excludes 503 from the error stream.
@@ -173,7 +172,7 @@ function logRestGenericizedClientFault(e: unknown, res: NextApiResponse) {
  *
  *     🔴 That used to be stated without the "usually", and as written it was
  *     FALSE — civitai#3845 investigation 3. `throwDbError` maps a large slice of
- *     Prisma codes to 4xx (P2000→400, P2025→404, P2003→409, P2024→408) while
+ *     Prisma codes to 4xx (P2000→400, P2025→404, P2003→409, P1008→408) while
  *     copying the driver's own `message` verbatim, so a 4xx body could be a raw
  *     `Invalid \`prisma.<model>.<method>()\` invocation` dump disclosing the table,
  *     the column or the constraint name. Those are now caught by a SECOND
@@ -325,12 +324,7 @@ export function TokenSecuredEndpoint(
       return;
     }
 
-    // `Authorization: Bearer` keeps the token out of URLs and the access logs that record them;
-    // `?token=` stays accepted until every caller has moved to the header. Either one passing is
-    // enough: some callers send their own unrelated Bearer alongside `?token=`. A repeated `?token=`
-    // arrives as an array and is refused rather than read.
-    const bearer = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
-    const queryToken = typeof req.query.token === 'string' ? req.query.token : undefined;
+    const { bearer, queryToken } = presentedTokens(req);
     const bearerOk = timingSafeEqualStrings(token, bearer);
     const queryOk = timingSafeEqualStrings(token, queryToken);
     if (!bearerOk && !queryOk) {
@@ -340,6 +334,19 @@ export function TokenSecuredEndpoint(
 
     await handler(req, res);
   });
+}
+
+/**
+ * `Authorization: Bearer` keeps the token out of URLs and the access logs that record them;
+ * `?token=` stays accepted until every caller has moved to the header. Either one passing is
+ * enough: some callers send their own unrelated Bearer alongside `?token=`. A repeated `?token=`
+ * arrives as an array and is refused rather than read.
+ */
+function presentedTokens(req: NextApiRequest) {
+  return {
+    bearer: req.headers.authorization?.match(/^Bearer (.+)$/)?.[1],
+    queryToken: typeof req.query.token === 'string' ? req.query.token : undefined,
+  };
 }
 
 const MIN_HEADER_TOKEN_LENGTH = 32;
@@ -380,10 +387,49 @@ export function JobEndpoint(
   return TokenSecuredEndpoint(env.JOB_TOKEN, handler);
 }
 
+/**
+ * `TokenSecuredEndpoint` for the webhook token, also accepting `WEBHOOK_TOKEN_PREVIOUS` when that
+ * is set. Only `WEBHOOK_TOKEN` decides whether the endpoint is configured.
+ */
 export function WebhookEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>
 ) {
-  return TokenSecuredEndpoint(env.WEBHOOK_TOKEN, handler);
+  return webhookTokenEndpoint(handler, false);
+}
+
+/**
+ * `WebhookEndpoint` that also accepts `PROBE_TOKEN`, for /api/live, /api/ready and /api/health
+ * only (pinned by webhook-endpoint-probe-token.test.ts).
+ */
+export function ProbeEndpoint(
+  handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>
+) {
+  return webhookTokenEndpoint(handler, true);
+}
+
+function webhookTokenEndpoint(
+  handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
+  acceptProbeToken: boolean
+) {
+  return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
+    if (!isConfiguredSecret(env.WEBHOOK_TOKEN)) {
+      res.status(503).json({ error: 'Endpoint not configured' });
+      return;
+    }
+
+    const { bearer, queryToken } = presentedTokens(req);
+    const slot =
+      matchWebhookToken(bearer) ??
+      matchWebhookToken(queryToken) ??
+      (acceptProbeToken ? matchProbeToken(bearer) ?? matchProbeToken(queryToken) : undefined);
+    if (!slot) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    recordWebhookTokenMatch(req, slot);
+
+    await handler(req, res);
+  });
 }
 
 const PUBLIC_CACHE_MAX_AGE = 300;
@@ -596,7 +642,9 @@ export function PublicEndpoint(
     // are not flushed until it responds, and last write wins. That is what keeps
     // the `no-store` error arms (`handleEndpointError`, and the 503 sheds in
     // `v1/images`/`v1/users`) authoritative.
-    if (credentialed) res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);
+    // A verified crawler's answer can differ from a signed-out visitor's at the same URL.
+    if (credentialed || requestVerifiedCrawler(req) !== null)
+      res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);
     else addPublicCacheHeaders(req, res, maxAge);
 
     await handler(req, res);
@@ -669,7 +717,8 @@ export function MixedAuthEndpoint(
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
 
-    if (credentialed) res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);
+    if (credentialed || requestVerifiedCrawler(req) !== null)
+      res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);
     else addPublicCacheHeaders(req, res);
 
     // Acts as the signed-in user, so a banned session is refused rather than served as anonymous.
@@ -873,32 +922,6 @@ export function handleEndpointError(res: NextApiResponse, e: unknown) {
   }
 }
 
-// Off while `orchestrator-endpoint-scope-would-refuse` counts show which keys call these routes
-// without the route's scope; true refuses them on every `OrchestratorEndpoint` route.
-let enforceOrchestratorEndpointScope = false;
-
-export const orchestratorEndpointScopeTesting = {
-  isEnforcing: () => enforceOrchestratorEndpointScope,
-  setEnforce(value: boolean) {
-    enforceOrchestratorEndpointScope = value;
-  },
-};
-
-/** Records a call `OrchestratorEndpoint` would refuse once enforcing. No user, key or IP. */
-function logScopeWouldRefuse(
-  req: AxiomAPIRequest,
-  requiredScope: number,
-  credential: RequestCredential
-) {
-  logToAxiom({
-    name: 'orchestrator-endpoint-scope-would-refuse',
-    type: 'info',
-    route: req.url?.split('?')[0],
-    requiredScope,
-    ...credentialLogFields(credential),
-  }).catch(() => undefined);
-}
-
 export function OrchestratorEndpoint(
   handler: (
     req: AxiomAPIRequest,
@@ -916,11 +939,17 @@ export function OrchestratorEndpoint(
       credential.tokenScope !== TokenScope.Full &&
       !Flags.hasFlag(credential.tokenScope, requiredScope)
     ) {
-      if (enforceOrchestratorEndpointScope)
-        return res
-          .status(403)
-          .json({ error: 'Your API key does not have the required scope for this action' });
-      logScopeWouldRefuse(req, requiredScope, credential);
+      // No user, key or IP.
+      logToAxiom({
+        name: 'orchestrator-endpoint-scope-refused',
+        type: 'info',
+        route: req.url?.split('?')[0],
+        requiredScope,
+        ...credentialLogFields(credential),
+      }).catch(() => undefined);
+      return res
+        .status(403)
+        .json({ error: 'Your API key does not have the required scope for this action' });
     }
     let token: string;
     try {

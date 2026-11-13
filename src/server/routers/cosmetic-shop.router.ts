@@ -24,6 +24,7 @@ import {
   getPaginatedCosmeticShopItems,
   getSectionById,
   getShopItemById,
+  getEventTagSuggestions,
   getShopItemEventTags,
   getShopItemSections,
   getShopSections,
@@ -47,6 +48,7 @@ import {
   router,
   verifiedProcedure,
 } from '~/server/trpc';
+import { eventViewerOf } from '~/server/events/event-viewer';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
@@ -122,6 +124,7 @@ export const cosmeticShopRouter = router({
   getShopItemEventTags: moderatorProcedure
     .input(shopItemSectionInput.pick({ shopItemId: true }))
     .query(({ input }) => getShopItemEventTags(input)),
+  getEventTagSuggestions: moderatorProcedure.query(() => getEventTagSuggestions()),
   setShopItemEventTags: moderatorProcedure
     .input(setShopItemEventTagsInput)
     .mutation(({ input }) => setShopItemEventTags(input)),
@@ -133,7 +136,7 @@ export const cosmeticShopRouter = router({
     .query(({ input, ctx }) => {
       return getShopSectionsWithItems({
         ...input,
-        isModerator: ctx?.user?.isModerator,
+        isModerator: eventViewerOf(ctx).isModerator,
         creatorShopEnabled: ctx?.features?.creatorShop,
         stickersEnabled: ctx?.features?.stickers,
         userId: ctx?.user?.id,
@@ -154,7 +157,7 @@ export const cosmeticShopRouter = router({
         mysteryBoxEnabled: ctx.features.mysteryBox,
         countryCode: ctx.req ? getRegion(ctx.req).countryCode : null,
         userId: ctx.user.id,
-        isModerator: ctx.user.isModerator,
+        isModerator: eventViewerOf(ctx).isModerator,
         buzzType,
       });
     }),

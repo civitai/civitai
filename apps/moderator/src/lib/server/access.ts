@@ -214,7 +214,11 @@ export const NAVIGATION: NavLink[] = [
       { path: '/audit/scanner-audit', label: 'Scanner Audit' },
       { path: GENERATOR_RESTRICTIONS_PATH, label: 'Generator Restrictions' },
       { path: '/audit/training-models', label: 'Training Models' },
-      { path: '/audit/training-data', label: 'Training Data Review' },
+      {
+        path: '/audit/training-data',
+        label: 'Training Data Review',
+        countKey: 'trainingDataReview',
+      },
       { path: '/audit/relabel', label: 'Removal Label Relabel' },
       { path: '/audit/text-relabel', label: 'Automated Text Relabel' },
     ],
@@ -336,6 +340,7 @@ export const NAVIGATION: NavLink[] = [
       { path: '/users/newest', label: 'Newest Users' },
       { path: SCAM_RESTRICTIONS_PATH, label: 'Scam Restrictions', countKey: 'scamRestrictions' },
       { path: '/users/strike-review', label: 'Strike Review', countKey: 'strikeReview' },
+      { path: '/users/data-exports', label: 'Data Exports' },
     ],
   },
   // No path of its own, so each queue is granted on its own: whoever handles account appeals need not

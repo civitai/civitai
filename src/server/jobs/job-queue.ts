@@ -3,11 +3,8 @@ import dayjs from '~/shared/utils/dayjs';
 import { chunk, uniq } from 'lodash-es';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
-import {
-  collectionsSearchIndex,
-  imagesMetricsSearchIndex,
-  imagesSearchIndex,
-} from '~/server/search-index';
+import { bustContestCollectionItemsCache } from '~/server/services/contest-collection-items.cache';
+import { collectionsSearchIndex, imagesMetricsSearchIndex } from '~/server/search-index';
 import {
   getNsfwLevelRelatedEntities,
   updateCollectionsNsfwLevels,
@@ -31,8 +28,6 @@ const jobQueueMap = {
   [EntityType.Collection]: 'collectionIds',
   [EntityType.Model]: 'modelIds',
   [EntityType.ModelVersion]: 'modelVersionIds',
-  [EntityType.Comment]: 'commentIds', // unused
-  [EntityType.CommentV2]: 'commentV2Ids', // unused
   [EntityType.CommentV3]: 'commentV3Ids', // unused
   [EntityType.User]: 'userIds', // unused
   [EntityType.UserProfile]: 'userProfileIds', // unused
@@ -52,7 +47,11 @@ export function reduceJobQueueToIds(jobs: { entityId: number; entityType: Entity
     jobIds[jobQueueMap[key as keyof JobQueueMap]] = [];
   }
   for (const job of jobs) {
-    const key = jobQueueMap[job.entityType];
+    // An entity type that no longer queues (Comment, CommentV2) has no ids to collect.
+    const key = jobQueueMap[job.entityType as keyof JobQueueMap] as
+      | JobQueueMap[keyof JobQueueMap]
+      | undefined;
+    if (!key) continue;
     if (!jobIds[key]) jobIds[key] = [];
     jobIds[key]!.push(job.entityId);
   }
@@ -243,6 +242,7 @@ const handleJobQueueCleanup = createJob('job-queue-cleanup', '*/1 * * * *', asyn
     chunk(jobQueueIds.imageIds, batchSize).map((ids) => async () => {
       await dbWrite.imageConnection.deleteMany({ where: { imageId: { in: ids } } });
       await dbWrite.collectionItem.deleteMany({ where: { imageId: { in: ids } } });
+      await bustContestCollectionItemsCache(ids);
     });
   const cleanupPosts = () =>
     chunk(jobQueueIds.postIds, batchSize).map((ids) => async () => {

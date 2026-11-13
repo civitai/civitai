@@ -62,6 +62,7 @@
     IconChevronLeft,
     IconChevronRight,
     IconExternalLink,
+    IconGift,
   } from '@tabler/icons-svelte';
   import { modelUrl, siteModelUrl } from '$lib/model-url';
   import type { PageData } from './$types';
@@ -163,6 +164,7 @@
     { value: 'both', label: 'On both sites' },
     { value: 'com', label: 'Only on civitai.com' },
     { value: 'red', label: 'Only on civitai.red' },
+    { value: 'com-face', label: 'Customized for civitai.com' },
   ];
   const feeOptions = [
     { value: '', label: 'All fees' },
@@ -1000,6 +1002,16 @@
                           />
                         </span>
                       </button>
+                      {#if data.giftLinksEnabled && version.paidAccessConfig}
+                        <a
+                          href="/models/gifts/{version.id}"
+                          title="Gift links"
+                          aria-label="Gift links for {version.name}"
+                          class="shrink-0 rounded-md p-1 text-dark-2 hover:bg-dark-6 hover:text-white"
+                        >
+                          <IconGift size={16} />
+                        </a>
+                      {/if}
                     </div>
                   </li>
                 {/each}

@@ -17,6 +17,7 @@ import {
   PrizeSourceType,
 } from '~/shared/utils/prisma/enums';
 import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
+import { crucibleScannedSql } from '~/server/services/crucible-visibility.sql';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
 import { CrucibleSort } from '../schema/crucible.schema';
 import { dbRead, dbWrite } from '../db/client';
@@ -134,8 +135,9 @@ import {
   afterPostsPublish,
   afterPostsUnpublish,
 } from '~/server/services/post.service';
+import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
 import { NotificationCategory } from '~/server/common/enums';
-import { imageResourcesCache } from '~/server/redis/caches';
+import { imageResourcesCache, refreshHasReceivedReviews } from '~/server/redis/caches';
 import {
   areCrucibleEntriesClosed,
   getCrucibleLiveMinVotes,
@@ -663,8 +665,7 @@ const greenSiteSql = (isGreen: boolean) =>
 
 /** Crucible `c` with cover `i`, as list surfaces may show it to a viewer at `viewerLevel`. */
 const crucibleListedSql = (viewerLevel: number) => Prisma.sql`
-  c.ingestion = ${CrucibleIngestionStatus.Scanned}::"CrucibleIngestionStatus"
-  AND i.ingestion = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"
+  ${crucibleScannedSql}
   ${
     viewerLevel > 0 && !Flags.intersects(viewerLevel, nsfwBrowsingLevelsFlag)
       ? Prisma.sql`AND NOT c."textNsfw"`
@@ -1823,6 +1824,8 @@ export const createCrucibleEntryPost = async ({
 };
 
 const CANNOT_ENTER_OWN_CRUCIBLE = "You can't enter a crucible you created";
+const UPLOAD_PROCESSING_FAILED_MESSAGE =
+  'Processing this upload failed. Upload it again, or try again later.';
 
 export type CrucibleEntryIneligibleReason =
   | 'created-before-start'
@@ -2174,6 +2177,9 @@ export const submitEntry = async ({
       return throwBadRequestError('Only published images can be entered');
     }
 
+    if (image.ingestion === ImageIngestionStatus.Error) {
+      return throwBadRequestError(UPLOAD_PROCESSING_FAILED_MESSAGE);
+    }
     // Judging and the grid only show scanned entries, so an unscanned one would be paid for unseen.
     if (image.ingestion !== ImageIngestionStatus.Scanned) {
       return throwBadRequestError('This image is still being checked. Try again once it finishes.');
@@ -4450,7 +4456,7 @@ async function revealCrucibleEntryPosts(entries: { crucibleId: number } | { imag
         )`
       : Prisma.sql`i.id = ${entries.imageId}`;
   try {
-    const posts = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
+    const posts = await dbWrite.$queryRaw<{ id: number; userId: number; hidden: boolean }[]>`
       WITH entry_posts AS (
         SELECT DISTINCT p.id, p."userId", p."publishedAt" > now() AS hidden
         FROM "Image" i
@@ -4463,9 +4469,14 @@ async function revealCrucibleEntryPosts(entries: { crucibleId: number } | { imag
         FROM entry_posts e
         WHERE p.id = e.id AND e.hidden
       )
-      SELECT id, "userId" FROM entry_posts
+      SELECT id, "userId", hidden FROM entry_posts
     `;
     await afterPostsPublish(posts.map((post) => ({ postId: post.id, userId: post.userId })));
+    syncReviewsOfMovedPosts({
+      change: 'publish',
+      postIds: posts.filter((post) => post.hidden).map((post) => post.id),
+      onReviews: (reviews) => refreshHasReceivedReviews(reviews),
+    });
   } catch (error) {
     logToAxiom({
       type: 'error',
@@ -4478,7 +4489,8 @@ async function revealCrucibleEntryPosts(entries: { crucibleId: number } | { imag
 
 type EntryRemover =
   | { role: 'moderator'; userId: number }
-  | { role: 'owner'; userId: number; reasonText: string };
+  | { role: 'owner'; userId: number; reasonText: string }
+  | { role: 'review'; userId: number; reasonText: string };
 
 const OWNER_CAP_REACHED = `You've already removed ${CRUCIBLE_OWNER_REMOVAL_CAP} entries from this crucible, the most an owner can. Ask a moderator to remove any others.`;
 
@@ -4508,9 +4520,23 @@ export const removeCrucibleEntryAsOwner = async ({
   });
 };
 
+/** The AI theme review removes an off-theme entry: a moderator's removal, with its reason shown. */
+export const removeCrucibleEntryForThemeReview = ({
+  entryId,
+  reasonText,
+}: {
+  entryId: number;
+  reasonText: string;
+}) => removeEntry(entryId, { role: 'review', userId: constants.system.user.id, reasonText });
+
 async function removeEntry(entryId: number, remover: EntryRemover) {
   const isOwnerRemoval = remover.role === 'owner';
-  const actor = isOwnerRemoval ? { ownerId: remover.userId } : { moderatorId: remover.userId };
+  const actor =
+    remover.role === 'owner'
+      ? { ownerId: remover.userId }
+      : remover.role === 'review'
+      ? { reviewerId: remover.userId }
+      : { moderatorId: remover.userId };
   const moderatorId = remover.userId;
   const entry = await dbWrite.crucibleEntry.findUnique({
     where: { id: entryId },
@@ -4671,7 +4697,7 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
       crucibleId,
       crucibleName: getCruciblePublishableName(crucible),
       refundedAmount: fee,
-      ...(isOwnerRemoval && { removedBy: 'owner' as const, reason: remover.reasonText }),
+      ...(remover.role !== 'moderator' && { removedBy: remover.role, reason: remover.reasonText }),
     },
   });
 

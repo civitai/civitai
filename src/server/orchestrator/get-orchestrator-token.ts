@@ -11,7 +11,7 @@ import {
   decodeOwnedToken,
   encodeOwnedToken,
 } from '~/server/orchestrator/orchestrator-token-identity';
-import { REDIS_KEYS, sysRedis, withSysReadDeadline } from '~/server/redis/client';
+import { REDIS_KEYS, sysRedis, withSysReadBreaker } from '~/server/redis/client';
 import { decodeRedisString } from '~/server/redis/buffer-decode';
 import { hSetWithTTL } from '~/server/redis/atomic';
 import { logSysRedisFailOpen } from '~/server/redis/fail-open-log';
@@ -87,7 +87,7 @@ export async function getOrchestratorToken(
     // ~11min on every authenticated generation call. A fast DOWN already
     // rejects into the catch below; the SLOW half-open needs the race.
     const raw = decodeRedisString(
-      await withSysReadDeadline(
+      await withSysReadBreaker(
         sysRedis.hGet<string | Buffer>(REDIS_KEYS.GENERATION.TOKENS_OWNED, redisKey)
       )
     );
@@ -180,17 +180,6 @@ export async function getOrchestratorToken(
   return token;
 }
 
-// Off while `orchestrator-token-system-read-would-refuse` counts show which system integrations
-// still use a key without AI Services write scope.
-let enforceSystemReadRefusal = false;
-
-export const __testing = {
-  isEnforcing: () => enforceSystemReadRefusal,
-  setEnforceSystemReadRefusal(value: boolean) {
-    enforceSystemReadRefusal = value;
-  },
-};
-
 type RequestSessionUser = { id?: number; meta?: unknown };
 
 /**
@@ -220,16 +209,14 @@ async function assertCredentialMayUseOrchestrator(userId: number, ctx?: Context)
     .catch(() => undefined);
   if (account !== undefined && !isSystemAccountMeta(account?.meta)) return;
 
-  if (!enforceSystemReadRefusal) {
-    logToAxiom({
-      name: 'orchestrator-token-system-read-would-refuse',
-      type: 'info',
-      route: ctx.req.url?.split('?')[0],
-      accountUnreadable: account === undefined,
-      ...credentialLogFields(credential),
-    }).catch(() => undefined);
-    return;
-  }
+  // No user, key or IP.
+  logToAxiom({
+    name: 'orchestrator-token-system-read-refused',
+    type: 'info',
+    route: ctx.req.url?.split('?')[0],
+    accountUnreadable: account === undefined,
+    ...credentialLogFields(credential),
+  }).catch(() => undefined);
   throw new TRPCError({
     code: 'FORBIDDEN',
     message: 'Your API key does not have the required scope for this action',

@@ -10,11 +10,19 @@ import { ConsentBlockedEmbed } from '~/components/Consent/ConsentBlockedEmbed';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { EdgeMediaComponent } from '~/components/TipTap/EdgeMediaNode';
+import {
+  GuardedBodyMedia,
+  type BodyImageGuard,
+} from '~/components/RichTextEditor/GuardedBodyMedia';
+import { extractCloudflareUuid } from '~/utils/article-helpers';
+import { parseImageWidth } from '~/shared/tiptap/image-width';
 import classes from './RichTextEditorComponent.module.scss';
 import { CustomHeading } from '~/shared/tiptap/custom-heading.node';
 import { EdgeMediaNode } from '~/shared/tiptap/edge-media.node';
 import { SizedImage } from '~/shared/tiptap/sized-image.node';
 import { MentionNode } from '~/components/TipTap/MentionNode';
+import mentionClasses from '~/components/TipTap/MentionNode.module.scss';
+import { mentionHref } from '~/components/RenderHtml/mention-href';
 import { InstagramNode } from '~/components/TipTap/InstagramNode';
 import { StrawPollNode } from '~/components/TipTap/StrawPollNode';
 import { CustomYoutubeNode } from '~/shared/tiptap/custom-youtube-node';
@@ -30,7 +38,14 @@ import { CivitaiEmbedNode } from '~/shared/tiptap/civitai-embed.node';
 import { collectCivitaiEmbedIds } from '~/shared/tiptap/civitai-embed.utils';
 import { CivitaiEmbedProvider } from '~/components/CivitaiEmbed/CivitaiEmbedProvider';
 import { useCurrentDomainHref } from '~/hooks/useCurrentDomainHref';
-import { sanitizeBlurbInterior } from '~/utils/html-sanitize-helpers';
+import { removeSpoilers, sanitizeBlurbInterior } from '~/utils/html-sanitize-helpers';
+import { SpoilerBlockNode, SpoilerMark } from '~/shared/tiptap/spoiler.node';
+import {
+  SpoilerBlock,
+  SpoilerRunNode,
+  SpoilerText,
+  groupSpoilerRuns,
+} from '~/components/RichTextEditor/RichTextSpoiler';
 
 // The feed cards are heavy and most articles hold none.
 const CivitaiEmbedBlock = dynamic(() =>
@@ -52,6 +67,9 @@ const extensions = [
   EmbedNode,
   TextAlignExtension,
   CivitaiEmbedNode,
+  SpoilerMark,
+  SpoilerBlockNode,
+  SpoilerRunNode,
 ];
 
 type JsonNode = {
@@ -78,24 +96,80 @@ export function RenderRichText({
   content,
   fallbackHtml,
   className,
+  imageGuard,
 }: {
   content: Record<string, any>;
   fallbackHtml?: string;
   className?: string;
+  /** Article bodies: guard each image and video by its scanned level. Omitted, media renders bare. */
+  imageGuard?: BodyImageGuard;
 }) {
   const { allowed } = useThirdPartyConsent();
   const contentRef = useRef<HTMLDivElement>(null);
   const toCurrentDomain = useCurrentDomainHref();
   const embedIds = useMemo(() => collectCivitaiEmbedIds(content), [content]);
   const host = useMaybeAppContext()?.host;
+  const imagesByUrl = useMemo(
+    () => new Map(imageGuard?.images.map((image) => [image.url, image])),
+    [imageGuard?.images]
+  );
+  const guardNsfwLevel = imageGuard?.nsfwLevel;
   const memoized = useMemo(() => {
+    // Content images are linked by Cloudflare uuid: a media node's url is one, an img's src holds one.
+    const guard = (urlKey: string, size: unknown, media: React.ReactElement) => (
+      <GuardedBodyMedia
+        linked={imagesByUrl.get(urlKey)}
+        urlKey={urlKey}
+        fallbackNsfwLevel={guardNsfwLevel ?? 0}
+        size={parseImageWidth(size)}
+      >
+        {media}
+      </GuardedBodyMedia>
+    );
     try {
       const el = renderToReactElement({
-        content: rewriteLinkMarks(content, toCurrentDomain) as typeof content,
+        content: groupSpoilerRuns(rewriteLinkMarks(content, toCurrentDomain)) as typeof content,
         extensions,
         options: {
           nodeMapping: {
-            media: ({ node }) => <EdgeMediaComponent {...(node.attrs as any)} />,
+            media: ({ node }) => {
+              const attrs = node.attrs as any;
+              if (guardNsfwLevel === undefined) return <EdgeMediaComponent {...attrs} />;
+              return guard(
+                attrs.url ?? '',
+                attrs.size,
+                <EdgeMediaComponent {...attrs} size={null} />
+              );
+            },
+            ...(guardNsfwLevel !== undefined && {
+              image: ({ node }) => {
+                const { src, alt, title, size } = node.attrs as Record<string, string | null>;
+                return guard(
+                  extractCloudflareUuid(src ?? '') ?? src ?? '',
+                  size,
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={src ?? undefined} alt={alt ?? undefined} title={title ?? undefined} />
+                );
+              },
+            }),
+            // The same profile link RenderHtml gives a comment mention, so MentionHoverCard still
+            // validates it. Inside an author's link it stays a span: an <a> in an <a> is invalid
+            // HTML, and the browser splits it apart on parse.
+            mention: ({ node }) => {
+              const { id, label } = node.attrs as { id?: string; label?: string };
+              const Tag = node.marks.some((m) => m.type.name === 'link') ? 'span' : 'a';
+              return (
+                <Tag
+                  href={Tag === 'a' ? mentionHref({ id, label }) : undefined}
+                  className={mentionClasses.mention}
+                  data-type="mention"
+                  data-id={id}
+                  data-label={label}
+                >
+                  @{label ?? id}
+                </Tag>
+              );
+            },
             timestamp: ({ node }) => (
               <LocalTimestamp value={node.attrs.value} style={node.attrs.style} />
             ),
@@ -114,6 +188,8 @@ export function RenderRichText({
                 }}
               />
             ),
+            spoilerRun: ({ children }) => <SpoilerText>{children}</SpoilerText>,
+            spoilerBlock: ({ children }) => <SpoilerBlock>{children}</SpoilerBlock>,
             civitaiEmbed: ({ node }) => <CivitaiEmbedBlock items={node.attrs.items} />,
             embed: ({ node }) => {
               const src = node.attrs.src as string | null;
@@ -147,10 +223,13 @@ export function RenderRichText({
       // sync with `tiptapExtensions` by hand, so treat drift as reachable.
       return { ok: false as const };
     }
-  }, [content, allowed, toCurrentDomain, host]);
+  }, [content, allowed, toCurrentDomain, host, imagesByUrl, guardNsfwLevel]);
 
   if (!memoized.ok)
-    return fallbackHtml ? <RenderHtml html={fallbackHtml} className={className} /> : null;
+    // The fallback cannot mask a spoiler, so it leaves spoilers out rather than show them.
+    return fallbackHtml ? (
+      <RenderHtml html={removeSpoilers(fallbackHtml)} className={className} />
+    ) : null;
 
   const body = (
     <TypographyStylesWrapper className={clsx(classes.htmlRenderer, className)}>
