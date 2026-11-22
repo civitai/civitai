@@ -191,6 +191,40 @@ export const scanKeepsRowSql = (alias = 'i') => {
   )`;
 };
 
+/**
+ * Whether an image may be sent off Civitai (to a third-party service or a webhook subscriber).
+ * Stricter than what the site serves: scanned and rated, no block, no ToS violation, and no
+ * review flag of any kind. Neither the uploader nor a moderator lifts it.
+ */
+export const imageMayLeaveSiteSql = (alias = 'i') => {
+  const t = Prisma.raw(`"${alias}"`);
+  return Prisma.sql`(
+    NOT ${hasBlockMarkerSql(alias)}
+    AND ${t}."needsReview" IS NULL
+    AND ${t}."ingestion" = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"
+    AND ${t}."nsfwLevel" <> 0
+    AND ${t}."tosViolation" = FALSE
+  )`;
+};
+
+type RawQueryClient = {
+  $queryRaw: <T>(query: Prisma.Sql) => Prisma.PrismaPromise<T>;
+};
+
+/**
+ * Of `ids`, the images that may leave Civitai now (`imageMayLeaveSiteSql`). Pass the primary:
+ * this is the last check before a send, so a replica's lag would let a fresh block through.
+ * Throws when the read fails; the caller sends nothing then.
+ */
+export async function getImageIdsThatMayLeaveSite(db: RawQueryClient, ids: number[]) {
+  if (!ids.length) return new Set<number>();
+  const rows = await db.$queryRaw<{ id: number }[]>(Prisma.sql`
+    SELECT i.id FROM "Image" i
+    WHERE i.id = ANY(${ids}::int[]) AND ${imageMayLeaveSiteSql()}
+  `);
+  return new Set(rows.map((row) => row.id));
+}
+
 // Blocked is a ToS removal; NotFound has no media behind the row.
 const ingestionStatesModRatingCannotOverride: ImageIngestionStatus[] = [
   ImageIngestionStatus.Blocked,

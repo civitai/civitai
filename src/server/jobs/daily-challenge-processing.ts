@@ -6,7 +6,11 @@ import { CollectionReadConfiguration, Prisma } from '@prisma/client';
 import dayjs from '~/shared/utils/dayjs';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { NotificationCategory } from '~/server/common/enums';
-import { imageNotRestrictedSql } from '~/server/common/image-visibility';
+import {
+  getImageIdsThatMayLeaveSite,
+  imageMayLeaveSiteSql,
+  imageNotRestrictedSql,
+} from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { eventEngine } from '~/server/events';
 import {
@@ -1026,6 +1030,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
     ${reviewedSince}
     AND ${notYetReviewedByJudge}
     AND ${imageNotRestrictedSql()}
+    AND ${imageMayLeaveSiteSql()}
   `;
   log('Recent entries:', recentEntries.length);
 
@@ -1078,12 +1083,13 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
     AND NOT ${participationBannedSql()}
     AND ${notYetReviewedByJudge}
     AND ${imageNotRestrictedSql()}
+    AND ${imageMayLeaveSiteSql()}
   `;
   log('Requested review:', requestReview.length);
   // Owed reviews: a review that failed on an earlier tick, or a moderator re-judge.
   // Banned entrants are excluded: resolved, not retried; a paid review is refunded at completion.
-  const pendingEntries = pendingIds.length
-    ? await dbWrite.$queryRaw<RecentEntry[]>`
+  const pendingRows = pendingIds.length
+    ? await dbWrite.$queryRaw<(RecentEntry & { mayLeaveSite: boolean })[]>`
         SELECT
           ci."imageId",
           i."userId",
@@ -1092,7 +1098,8 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
           i."nsfwLevel",
           i."ingestion",
           i."blockedFor",
-          i."needsReview"
+          i."needsReview",
+          ${imageMayLeaveSiteSql()} AS "mayLeaveSite"
         FROM "CollectionItem" ci
         JOIN "Image" i ON i.id = ci."imageId"
         JOIN "User" u ON u.id = i."userId"
@@ -1105,7 +1112,14 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         AND ${imageNotRestrictedSql()}
       `
     : [];
-  log('Pending review:', pendingEntries.length);
+  // Not sent while the image may not leave Civitai; it stays owed, its attempts untouched.
+  const withheldReviews = new Set<number>();
+  const pendingEntries: RecentEntry[] = [];
+  for (const { mayLeaveSite, ...entry } of pendingRows) {
+    if (mayLeaveSite) pendingEntries.push(entry);
+    else withheldReviews.add(entry.imageId);
+  }
+  log('Pending review:', pendingEntries.length, 'withheld:', withheldReviews.size);
   // Paid and owed entries bypass the per-user cap. A re-judge can owe the whole field, so owed
   // entries are drawn at most MAX_OWED_REVIEWS_PER_TICK at a time; the rest wait for later ticks.
   const queued = new Set(toReview.map((entry) => entry.imageId));
@@ -1149,6 +1163,19 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       `;
       if (alreadyReviewed?.exists) {
         log('Skipping already-reviewed entry', entry.imageId);
+        return;
+      }
+
+      // The image may have been blocked since it was selected: check again before the model
+      // sees it and before the review is posted. A failed check counts as no.
+      const mayLeaveSite = () =>
+        getImageIdsThatMayLeaveSite(dbWrite, [entry.imageId]).then(
+          (ids) => ids.has(entry.imageId),
+          () => false
+        );
+      if (!(await mayLeaveSite())) {
+        withheldReviews.add(entry.imageId);
+        log('Withholding entry', entry.imageId);
         return;
       }
 
@@ -1200,6 +1227,12 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       }
 
       const normalizedScore = normalizeJudgeScore(review.score);
+
+      if (!(await mayLeaveSite())) {
+        withheldReviews.add(entry.imageId);
+        log('Withholding entry', entry.imageId);
+        return;
+      }
 
       // Include judgeId for tracking
       const note = JSON.stringify({
@@ -1519,6 +1552,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
     pending: pendingReview,
     failed: reviewsFailed,
     deferred: deferredReviews,
+    withheld: withheldReviews,
     succeeded: reviewsSucceeded,
   });
   if (pending.dropped.length) {
@@ -1547,23 +1581,27 @@ export const MAX_OWED_REVIEWS_PER_TICK = 50;
 /**
  * A failed entry is retried, but its attempt counts only on a tick where some review succeeded, so
  * a provider outage retries until it recovers instead of using up the attempts. A deferred entry
- * keeps its place; every other owed entry is resolved: judged, or no longer eligible.
+ * keeps its place, and so does a withheld one (its image may not leave Civitai at the moment);
+ * every other owed entry is resolved: judged, or no longer eligible.
  */
 export function settlePendingReview({
   pending,
   failed,
   deferred,
+  withheld,
   succeeded,
 }: {
   pending: Record<string, number>;
   failed: Set<number>;
   deferred: Set<number>;
+  withheld: Set<number>;
   succeeded: number;
 }) {
   const counts = succeeded > 0;
   const retry: Record<string, number> = {};
   const dropped: number[] = [];
   for (const imageId of deferred) retry[imageId] = pending[imageId] ?? 0;
+  for (const imageId of withheld) if (imageId in pending) retry[imageId] = pending[imageId];
   for (const imageId of failed) {
     const attempts = (pending[imageId] ?? 0) + (counts ? 1 : 0);
     if (attempts >= MAX_PENDING_REVIEW_ATTEMPTS) dropped.push(imageId);
