@@ -1,5 +1,9 @@
 import { Prisma } from '@prisma/client';
-import { challengeCoverSql, imageNotRestrictedSql } from '~/server/common/image-visibility';
+import {
+  challengeCoverSql,
+  hasBlockMarkerSql,
+  imageNotRestrictedSql,
+} from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import {
   getReportListedHiddenImageIds,
@@ -156,7 +160,7 @@ type ChallengeDbRow = Omit<
   judgeId: number | null;
 };
 
-const challengeCoverImageSql = Prisma.sql`${imageNotRestrictedSql()} AND ${challengeCoverSql()}`;
+const challengeCoverImageSql = Prisma.sql`${imageNotRestrictedSql()} AND ${challengeCoverSql()} AND NOT ${hasBlockMarkerSql()}`;
 
 // Shared column list for both the single-row and batched challenge lookups — keeps the two
 // queries (and their cover-image subquery hydration) from drifting apart.

@@ -497,7 +497,7 @@ export const upsertChallengeBaseSchema = z.object({
   invitation: z.string().optional(),
   coverImage: challengeCoverInputSchema,
   nsfwLevel: z.number().min(1).max(32).default(1),
-  allowedNsfwLevel: z.number().min(1).max(63).default(sfwBrowsingLevelsFlag),
+  allowedNsfwLevel: z.number().min(1).max(allBrowsingLevelsFlag).default(sfwBrowsingLevelsFlag),
   modelVersionIds: z.array(z.number()).default([]),
   judgeId: z.number().optional().nullable(),
   judgingPrompt: z.string().optional().nullable(),
