@@ -15,7 +15,9 @@ const {
   getDeletedModelVersionIds,
   getHeldGalleryLevel,
   getHeldLevelsByPost,
+  getHeldLevelsByVersion,
   getWithheldVersionIds,
+  holdHubRows,
 } = await import('~/server/services/model.service');
 
 // Model 1 is minor with PG stored, model 2 is SFW-only with PG13 stored, model 3 is unflagged.
@@ -337,5 +339,77 @@ describe('getDeletedModelVersionIds', () => {
 
   it('names a deleted model version passed with its model', async () => {
     expect([...(await getDeletedModelVersionIds([21], new Map([[21, 2]])))]).toEqual([21]);
+  });
+});
+
+describe('getHeldLevelsByVersion', () => {
+  it('gives each version on a held model its level, and no other version', async () => {
+    // 10 is looked up; 20 comes with its model; 30 is unheld; 990 does not exist.
+    const held = await getHeldLevelsByVersion([10, 20, 30, 990], new Map([[20, 2]]));
+
+    expect(Object.fromEntries(held)).toEqual({ 10: 1, 20: 2 });
+  });
+});
+
+// #317: a hub serves each image at the level of the held versions it carries, not the whole hub
+// at the level of its most held model.
+describe('holdHubRows', () => {
+  const [PG, PG13, R] = [1, 2, 4];
+  type Resource = { imageId: number; modelVersionId: number; detected: boolean };
+  // Stands in for the ImageResourceNew read, filtering by the ids the query was built with.
+  const stubResources = (resources: Resource[]) =>
+    dbMock.dbRead.$queryRaw.mockImplementation((async (
+      _strings: TemplateStringsArray,
+      ...values: { values: number[] }[]
+    ) =>
+      resources.filter(
+        (r) => values[0].values.includes(r.imageId) && values[1].values.includes(r.modelVersionId)
+      )) as never);
+  const ids = (rows: { id: number }[]) => rows.map((row) => row.id);
+
+  it('drops an image above the level of a held version, however it is attributed', async () => {
+    // Post 300 is on unheld version 30 (a user source's post); post 100 is on held version 10.
+    stubResources([
+      { imageId: 3, modelVersionId: 10, detected: true },
+      { imageId: 4, modelVersionId: 10, detected: false },
+    ]);
+    const rows = [
+      { id: 1, postId: 300, nsfwLevel: R }, // carries no held version
+      { id: 2, postId: 100, nsfwLevel: R }, // posted to the held version
+      { id: 3, postId: 300, nsfwLevel: R }, // held version detected in its resources
+      { id: 4, postId: 300, nsfwLevel: R }, // held version added by hand
+      { id: 5, postId: 100, nsfwLevel: PG }, // posted to the held version, within its level
+    ];
+
+    expect(ids(await holdHubRows(rows, [[10, PG]]))).toEqual([1, 5]);
+  });
+
+  it('holds each image to the held versions it carries, not to every held version', async () => {
+    stubResources([{ imageId: 3, modelVersionId: 10, detected: false }]);
+    const rows = [
+      { id: 1, postId: 200, nsfwLevel: PG13 }, // version 20, held at PG13
+      { id: 2, postId: 100, nsfwLevel: PG13 }, // version 10, held at PG
+      { id: 3, postId: 200, nsfwLevel: PG13 }, // both: the narrower wins
+    ];
+
+    expect(
+      ids(
+        await holdHubRows(rows, [
+          [10, PG],
+          [20, PG13],
+        ])
+      )
+    ).toEqual([1]);
+  });
+
+  it('holds every image to every held level when the attributions cannot be read', async () => {
+    dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('statement timeout'));
+    const rows = [
+      { id: 1, postId: 300, nsfwLevel: R },
+      { id: 2, postId: 300, nsfwLevel: PG13 },
+      { id: 3, postId: 100, nsfwLevel: R },
+    ];
+
+    expect(ids(await holdHubRows(rows, [[10, PG | PG13]]))).toEqual([2]);
   });
 });

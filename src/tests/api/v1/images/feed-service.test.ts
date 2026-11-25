@@ -15,6 +15,8 @@ import type * as Meili from '~/server/meilisearch/client';
 import type * as DbHelpers from '~/server/db/db-helpers';
 import type * as PromClient from '~/server/prom/client';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
+import type * as UserHubService from '~/server/services/user-hub.service';
+import type * as ModelService from '~/server/services/model.service';
 
 const h = vi.hoisted(() => ({
   degradeOn: vi.fn(() => false),
@@ -35,6 +37,17 @@ const h = vi.hoisted(() => ({
   // The replica's user-id-by-username read (a Kysely statement); a miss falls back to the primary
   // through Prisma.
   userIdByUsername: vi.fn(),
+  resolveHubSources: vi.fn(),
+  holdHubRows: vi.fn(),
+}));
+
+vi.mock('~/server/services/user-hub.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof UserHubService>()),
+  resolveHubSources: (...args: unknown[]) => h.resolveHubSources(...args),
+}));
+vi.mock('~/server/services/model.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof ModelService>()),
+  holdHubRows: (...args: unknown[]) => h.holdHubRows(...args),
 }));
 
 vi.mock('@civitai/db-queries/hot-reads-6', async (importOriginal) => ({
@@ -729,6 +742,72 @@ describe('getAllImagesIndex (the website feed) beside the REST branch', () => {
     h.hydrate.mockResolvedValue([]);
     const r = await getAllImagesIndex(request(undefined));
     expect(r).toEqual({ items: [], nextCursor: 'feed:17:5', source: 'feed' });
+  });
+
+  // #317: a hub with a held model beside other sources is served at its own level, and the held
+  // model's images above its level are dropped once loaded.
+  describe('a hub with a held model', () => {
+    const heldVersionLevels: [number, number][] = [[10, 1]];
+    const hub = () =>
+      ({ ...request(undefined), period: 'AllTime', hubId: 12 } as Parameters<
+        typeof getAllImagesIndex
+      >[0]);
+
+    beforeEach(() => {
+      h.fetchFeedPrimary.mockResolvedValue({
+        status: 200,
+        ms: 3,
+        ids: [9, 5],
+        nextCursor: '17|5',
+        route: 'union-walk',
+      });
+      h.hydrate.mockImplementation(async (ids: number[]) => ids.map(row));
+      h.resolveHubSources.mockResolvedValue({
+        userIds: [7],
+        modelVersionIds: [10],
+        collectionIds: [],
+        tagGroups: [],
+        truncated: false,
+        forcedBrowsingLevel: 0,
+        heldVersionLevels,
+        excluded: { userIds: [], modelVersionIds: [], tagGroups: [] },
+      });
+    });
+
+    it('serves the rows the hold keeps', async () => {
+      h.holdHubRows.mockImplementation(async (rows: { id: number }[]) =>
+        rows.filter((r) => r.id === 5)
+      );
+      const r = await getAllImagesIndex(hub());
+      expect(h.holdHubRows).toHaveBeenCalledWith(
+        [expect.objectContaining({ id: 9 }), expect.objectContaining({ id: 5 })],
+        heldVersionLevels
+      );
+      expect(r.items.map((i) => i.id)).toEqual([5]);
+      expect(r.nextCursor).toBe('feed:17:5');
+    });
+
+    it('steps past a first page the hold empties, on the feed cursor', async () => {
+      h.holdHubRows.mockResolvedValue([]);
+      const r = await getAllImagesIndex(hub());
+      expect(r).toEqual({ items: [], nextCursor: 'feed:17:5', source: 'feed' });
+      expect(await counted()).toContainEqual({
+        outcome: 'error',
+        reason: 'hydrate:empty',
+        route: 'website',
+        value: 1,
+      });
+    });
+
+    it('does not hold a hub with no held model', async () => {
+      h.resolveHubSources.mockResolvedValue({
+        ...(await h.resolveHubSources()),
+        heldVersionLevels: [],
+      });
+      const r = await getAllImagesIndex(hub());
+      expect(h.holdHubRows).not.toHaveBeenCalled();
+      expect(r.items.map((i) => i.id)).toEqual([9, 5]);
+    });
   });
 
   it('answers a tag list of only impossible ids with an empty page, as the search index does', async () => {

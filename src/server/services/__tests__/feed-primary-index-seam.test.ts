@@ -85,6 +85,7 @@ const hubSources = (over: Partial<ResolvedHubSources> = {}): ResolvedHubSources 
   tagGroups: [],
   truncated: false,
   forcedBrowsingLevel: 0,
+  heldVersionLevels: [],
   excluded: { userIds: [], modelVersionIds: [], tagGroups: [] },
   ...over,
 });

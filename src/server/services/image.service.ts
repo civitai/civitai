@@ -3979,6 +3979,8 @@ async function serveImagesFromFeedService(
       : undefined,
     searchInput.hubId ? resolveHubForFeed(searchInput) : undefined,
   ]);
+  // A hub's images above the level of a held model they carry are dropped once loaded.
+  const heldVersionLevels = hub?.hubSources?.heldVersionLevels;
   const served = await withSpan('image:feedPrimary', () =>
     serveFromFeed(
       { ...searchInput, followedUserIds, newCreatorUserIds, ...hub },
@@ -3990,6 +3992,13 @@ async function serveImagesFromFeedService(
             async (query) => (await getAllImagesUncaptured(query)).items,
             (outcome) => feedHydrateDatapacketRescueCounter.inc({ outcome })
           ),
+        hold: heldVersionLevels?.length
+          ? async (rows) => {
+              // Loaded on demand: the model service imports this one.
+              const { holdHubRows } = await import('~/server/services/model.service');
+              return holdHubRows(rows, heldVersionLevels);
+            }
+          : undefined,
         route,
       }
     )

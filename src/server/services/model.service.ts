@@ -6991,11 +6991,133 @@ export async function getShowcaseHeldLevels(
   return levels;
 }
 
+/** Whether an image's rating is one a held level allows; any rating when nothing holds it. */
+export function passesHold(level: number | undefined, nsfwLevel: number) {
+  return level === undefined || Flags.intersects(level, nsfwLevel);
+}
+
 /** The images a held level allows; all of them when the level is undefined. */
 export function withinHeldLevel<T extends { nsfwLevel: number }>(images: T[], level?: number) {
-  return level === undefined
-    ? images
-    : images.filter((image) => Flags.intersects(level, image.nsfwLevel));
+  return level === undefined ? images : images.filter((image) => passesHold(level, image.nsfwLevel));
+}
+
+/** The versions an image is attributed to: the version it was posted to, and its resources. */
+export type ImageAttribution = {
+  postedTo?: number;
+  /** Resources detected from the generation data. */
+  auto: number[];
+  /** Resources the uploader added by hand. */
+  manual: number[];
+};
+
+/**
+ * The level an image may be served at given the held versions it is attributed to: the intersection
+ * of their held levels, or undefined when it carries none. Every attribution counts, whatever the
+ * viewer's resource filters say: those choose what collects an image, not which hold applies to it.
+ */
+export function heldLevelOf(attribution: ImageAttribution, heldLevels: ReadonlyMap<number, number>) {
+  let level: number | undefined;
+  const versionIds = [attribution.postedTo, ...attribution.auto, ...attribution.manual];
+  for (const versionId of versionIds) {
+    const held = versionId === undefined ? undefined : heldLevels.get(versionId);
+    if (held !== undefined) level = Flags.intersection(level ?? allBrowsingLevelsFlag, held);
+  }
+  return level;
+}
+
+/**
+ * How each image is attributed to the named versions: posted to one, or carrying one as a detected
+ * or hand-added resource. Images attributed to none of them are absent.
+ */
+async function getImageAttributions(
+  images: { id: number; postId?: number | null }[],
+  versionIds: number[]
+) {
+  const attributions = new Map<number, ImageAttribution>();
+  const of = (imageId: number) => {
+    let attribution = attributions.get(imageId);
+    if (!attribution) attributions.set(imageId, (attribution = { auto: [], manual: [] }));
+    return attribution;
+  };
+  const postIds = uniq(images.map((image) => image.postId)).filter(isDefined);
+  // Read where the resource joins read while the replica is missing ImageResourceNew rows.
+  const db = (await isFlipt(FLIPT_FEATURE_FLAGS.IMAGE_RESOURCE_USE_WRITE)) ? dbWrite : dbRead;
+  const [resources, posts] = await Promise.all([
+    db.$queryRaw<{ imageId: number; modelVersionId: number; detected: boolean }[]>`
+      SELECT "imageId", "modelVersionId", detected
+      FROM "ImageResourceNew"
+      WHERE "imageId" IN (${Prisma.join(images.map((image) => image.id))})
+        AND "modelVersionId" IN (${Prisma.join(versionIds)})
+    `,
+    postIds.length ? postVersionCache().fetch(postIds) : {},
+  ]);
+  for (const { imageId, modelVersionId, detected } of resources)
+    (detected ? of(imageId).auto : of(imageId).manual).push(modelVersionId);
+  for (const image of images) {
+    const postedTo = image.postId ? posts[image.postId]?.modelVersionId : undefined;
+    if (postedTo) of(image.id).postedTo = postedTo;
+  }
+  return attributions;
+}
+
+/**
+ * A page of a hub's images without those above the level of a held version they are attributed to
+ * (see `heldLevelOf`). `heldVersionLevels` is the hub's (`ResolvedHubSources`). When the attributions
+ * cannot be read, every image is held to the intersection of all those levels instead, as if the
+ * whole hub were held: the page is never served unheld.
+ */
+export async function holdHubRows<T extends { id: number; postId?: number | null; nsfwLevel: number }>(
+  rows: T[],
+  heldVersionLevels: [number, number][]
+): Promise<T[]> {
+  if (!rows.length || !heldVersionLevels.length) return rows;
+  const heldLevels = new Map(heldVersionLevels);
+  try {
+    const attributions = await getImageAttributions(rows, [...heldLevels.keys()]);
+    return rows.filter((row) => {
+      const attribution = attributions.get(row.id);
+      return !attribution || passesHold(heldLevelOf(attribution, heldLevels), row.nsfwLevel);
+    });
+  } catch (error) {
+    let level = allBrowsingLevelsFlag;
+    for (const held of heldLevels.values()) level = Flags.intersection(level, held);
+    logToAxiom({
+      type: 'warning',
+      name: 'hub-hold-attribution-read',
+      message: 'image attributions unreadable; hub page held at every held level for this request',
+      error: safeError(error),
+    });
+    return rows.filter((row) => passesHold(level, row.nsfwLevel));
+  }
+}
+
+/**
+ * For each named version on a minor or SFW-only model, the level its images may be served at.
+ * `modelOf` maps versions whose model the caller already has; the rest are looked up. A version
+ * that cannot be found serves no images, so it is left out.
+ */
+export async function getHeldLevelsByVersion(
+  versionIds: number[],
+  modelOf: ReadonlyMap<number, number> = new Map()
+) {
+  const held = new Map<number, number>();
+  const ids = uniq(versionIds);
+  if (!ids.length) return held;
+  const models = new Map(modelOf);
+  const unknown = ids.filter((id) => !models.has(id));
+  if (unknown.length) {
+    const versions = await versionModelCache().fetch(unknown);
+    for (const version of Object.values(versions)) models.set(version.id, version.modelId);
+  }
+  const levels = await getShowcaseHeldLevels(
+    uniq(ids.flatMap((id) => models.get(id) ?? [])).map((modelId) => ({ modelId }))
+  );
+  for (const id of ids) {
+    const modelId = models.get(id);
+    const level = modelId === undefined ? undefined : levels.get(modelId);
+    if (level !== undefined) held.set(id, level);
+  }
+  return held;
 }
 
 /**
