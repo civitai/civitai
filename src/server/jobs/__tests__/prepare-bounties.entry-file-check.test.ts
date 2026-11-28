@@ -159,7 +159,11 @@ describe('prepare-bounties auto-award, blocks with the host', () => {
         "bountyId" int, "userId" int, "unitAmount" int, currency "Currency",
         "awardedToId" int, "awardedAt" timestamp
       );
-      CREATE TABLE "UserEngagement" ("userId" int, "targetUserId" int, type text);
+      CREATE TYPE "UserEngagementType" AS ENUM ('Follow', 'Hide', 'Block');
+      CREATE TABLE "UserEngagement" (
+        "userId" int, "targetUserId" int, type "UserEngagementType",
+        PRIMARY KEY ("userId", "targetUserId")
+      );
       INSERT INTO "BountyBenefactor" VALUES (${BOUNTY_ID}, ${HOST}, 100, 'BUZZ', NULL, NULL);
       INSERT INTO "BountyEntry" VALUES (${TOP}, ${BOUNTY_ID}, 20), (${NEXT}, ${BOUNTY_ID}, 21);
       INSERT INTO "BountyEntryStat" VALUES (${TOP}, 50), (${NEXT}, 5);
