@@ -165,7 +165,7 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 		return nil, fallback.New("method")
 	}
 	// Parsed before the session: Node answers a 400/401/429 without it.
-	if _, err := v1models.ParseList(r.URL.RawQuery); err != nil {
+	if _, err := s.V1Models.Deps.ParseList(r.URL.RawQuery); err != nil {
 		return nil, err
 	}
 	// An API credential falls back (the route's block-scope middleware decides it; DESIGN.md §4.2).

@@ -213,7 +213,7 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		if !detail {
 			// nsfw, for the headers; the port already parsed this query.
-			list, err := v1models.ParseList(r.URL.RawQuery)
+			list, err := s.v1ModelsDeps().ParseList(r.URL.RawQuery)
 			if err != nil {
 				c.release()
 				return nil, err
@@ -232,6 +232,15 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		return c, nil
 	}
+}
+
+// v1ModelsDeps is the model port's deps, nil when not configured (v1models.Deps.ParseList then parses
+// with every list switch off).
+func (s *Server) v1ModelsDeps() *v1models.Deps {
+	if s.V1Models == nil {
+		return nil
+	}
+	return s.V1Models.Deps
 }
 
 // notModified is Next's `fresh(req.headers, { etag })` for the answer c (v1models.Fresh, over the
