@@ -35,20 +35,7 @@ import { constants } from '~/server/common/constants';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import { assertBountyStarted } from '~/server/services/bounty-schedule';
 import { assertBountyVisible } from '~/server/services/bounty-visibility';
-
-/**
- * A block either way between the viewer and `otherUserId`, confirmed on the primary as a write
- * gate must be. Moderators are exempt, as on crucible entry.
- */
-const hasBlockWith = async (user: ProtectedContext['user'], otherUserId: number | null) =>
-  !!otherUserId &&
-  !user.isModerator &&
-  (
-    await Promise.all([
-      amIBlockedByUser({ userId: user.id, targetUserId: otherUserId, confirmOnPrimary: true }),
-      amIBlockedByUser({ userId: otherUserId, targetUserId: user.id, confirmOnPrimary: true }),
-    ])
-  ).some(Boolean);
+import { throwIfBlockedEitherWay } from '~/server/services/block-check.service';
 
 export const getBountyEntryHandler = async ({
   input,
@@ -157,7 +144,11 @@ export const upsertBountyEntryHandler = async ({
     });
     if (!bounty) throw throwNotFoundError('Bounty not found');
     // A block either way reads as a missing bounty.
-    if (await hasBlockWith(ctx.user, bounty.userId)) throw throwNotFoundError();
+    await throwIfBlockedEitherWay({
+      userId,
+      otherUserId: bounty.userId,
+      isModerator: ctx.user.isModerator,
+    });
     if (bounty.complete) throw throwBadRequestError('Bounty is already complete');
     if (!input.id) assertBountyStarted(bounty);
     if (!input.id && bounty.userId === userId)
@@ -237,7 +228,11 @@ export const awardBountyEntryHandler = async ({
   try {
     // A block either way reads as a missing entry.
     const entry = await getEntryById({ input, select: { userId: true } });
-    if (await hasBlockWith(ctx.user, entry?.userId ?? null)) throw throwNotFoundError();
+    await throwIfBlockedEitherWay({
+      userId: ctx.user.id,
+      otherUserId: entry?.userId,
+      isModerator: ctx.user.isModerator,
+    });
 
     const benefactor = await awardBountyEntry({
       ...input,
