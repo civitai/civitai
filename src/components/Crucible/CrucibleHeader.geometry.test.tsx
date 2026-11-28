@@ -8,6 +8,7 @@ import { page } from 'vitest/browser';
 import { cleanup } from 'vitest-browser-react';
 import { CrucibleStatus, MediaType } from '~/shared/utils/prisma/enums';
 import { CrucibleHeader, type CrucibleHeaderData } from '~/components/Crucible/CrucibleHeader';
+import { mediaContentRect } from '~/components/Sticker/media-content-rect';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import {
   cascadeEvidence,
@@ -47,20 +48,22 @@ const crucible: CrucibleHeaderData = {
 
 type Rect = { top: number; right: number; bottom: number; left: number };
 
-/** Where an `object-fit: contain | cover` image actually paints, clipped to its element box. */
+/** Where an `object-fit` image actually paints, in viewport coordinates, clipped to its element box. */
 function paintedRect(img: HTMLImageElement): Rect {
   const r = img.getBoundingClientRect();
-  const fit = getComputedStyle(img).objectFit;
-  const ratio = COVER.width / COVER.height;
-  let width = r.width;
-  let height = r.height;
-  if (fit === 'contain') {
-    if (r.width / r.height > ratio) width = r.height * ratio;
-    else height = r.width / ratio;
-  }
-  const left = r.left + (r.width - width) / 2;
-  const top = r.top + (r.height - height) / 2;
-  return { left, top, right: left + width, bottom: top + height };
+  const s = getComputedStyle(img);
+  const c = mediaContentRect({
+    box: { width: r.width, height: r.height },
+    natural: COVER,
+    fit: s.objectFit,
+    position: s.objectPosition,
+  });
+  return {
+    left: Math.max(r.left, r.left + c.left),
+    top: Math.max(r.top, r.top + c.top),
+    right: Math.min(r.right, r.left + c.left + c.width),
+    bottom: Math.min(r.bottom, r.top + c.top + c.height),
+  };
 }
 
 function overlapArea(a: Rect, b: Rect) {
