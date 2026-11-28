@@ -1717,6 +1717,13 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     await applyForkSessionToFirstPublishRequest({ publishRequestId, slug, submittedByUserId });
   }
 
+  // SHARED-CONTENT HTML SINK CHECK: the review hold, once the request exists (fire-and-forget).
+  scheduleSharedHtmlSinkHold({
+    publishRequestId,
+    manifest,
+    readBundle: async () => bundleBuffer,
+  });
+
   // App Assistant session trace: fired, never awaited, never throws, so a trace that fails or
   // hangs can neither fail nor slow a submit.
   void import('~/server/services/app-assistant/submission-trace.service')
@@ -2446,6 +2453,53 @@ async function readBundleFiles(
 }
 
 /**
+ * The files of an in-memory bundle ZIP the shared-content HTML sink check reads
+ * (`isScannedSourcePath`: script and markup source, never dependencies or build output), under
+ * the same per-file + aggregate caps. A cap breach throws.
+ */
+async function readBundleSourceFiles(
+  bundleBuffer: Buffer
+): Promise<Array<{ path: string; content: Buffer }>> {
+  const { isScannedSourcePath } = await import('./shared-html-sink-check');
+  const zip = await JSZip.loadAsync(bundleBuffer);
+  const out: Array<{ path: string; content: Buffer }> = [];
+  let totalBytes = 0;
+  for (const [path, entry] of Object.entries(zip.files)) {
+    if (entry.dir || !isScannedSourcePath(path)) continue;
+    const content = await readZipEntryCapped(entry, {
+      maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
+      remainingTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES - totalBytes,
+      maxTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES,
+      path,
+    });
+    totalBytes += content.length;
+    out.push({ path, content });
+  }
+  return out;
+}
+
+/**
+ * The shared-content HTML sink check's hold for a request just recorded: fired, never awaited,
+ * never throws (`syncSharedHtmlSinkHold`), so it can neither fail nor slow a submission. The
+ * approve runs the check again and places a hold this missed. See `shared-html-sink-check.service.ts`.
+ */
+function scheduleSharedHtmlSinkHold(input: {
+  publishRequestId: string;
+  manifest: unknown;
+  readBundle: () => Promise<Buffer>;
+}): void {
+  void Promise.all([import('~/server/db/client'), import('./shared-html-sink-check.service')])
+    .then(([{ dbWrite }, { syncSharedHtmlSinkHold }]) =>
+      syncSharedHtmlSinkHold(dbWrite, {
+        publishRequestId: input.publishRequestId,
+        manifest: input.manifest,
+        readSourceFiles: async () => readBundleSourceFiles(await input.readBundle()),
+      })
+    )
+    .catch(() => undefined);
+}
+
+/**
  * The bytes of the named files of the pushed commit `ref` in civitai-apps/<slug> (a path the tree
  * lacks is absent from the map). For the permission-hook pin on the git-push path, which has no
  * bundle: only the hook files are fetched, not the whole tree.
@@ -2834,6 +2888,13 @@ export async function recordPendingFromPush(args: {
       slug: args.slug,
     });
   }
+
+  // SHARED-CONTENT HTML SINK CHECK: the review hold, from the pushed sha (fire-and-forget).
+  scheduleSharedHtmlSinkHold({
+    publishRequestId,
+    manifest: args.manifest,
+    readBundle: () => reconstructBundleFromForgejo(args.slug, args.sha),
+  });
 
   // Fire-and-forget: fill in the real diff + bundle size. enrichPushRequestRow
   // has its own try/catch + is scoped to status='pending', so it never gates the
@@ -3914,6 +3975,27 @@ async function approveRequestUnderClaim(
   if (!request) throw new Error(`publish request ${params.publishRequestId} not found`);
   if (request.status !== 'pending') {
     throw new Error(`cannot approve a request in status ${request.status}`);
+  }
+  // 🔴 SHARED-CONTENT HTML SINK CHECK (GATE-2 in `shared-content-safety.ts` rests on it): run
+  // again on the bytes this approve ships, BEFORE the hold check. A finding whose hold the submit
+  // did not place gets it now, and the hold check below refuses it as placed after the review
+  // loaded; a check that cannot run refuses here. A no-op, reading nothing, for an app that
+  // declares no shared storage. See `shared-html-sink-check.service.ts`.
+  {
+    const { assertSharedHtmlSinksHeldAtApprove } = await import('./shared-html-sink-check.service');
+    await assertSharedHtmlSinksHeldAtApprove(dbWrite, {
+      publishRequestId: request.id,
+      manifest: request.manifest,
+      readSourceFiles: async () => {
+        if (request.bundleKey)
+          return readBundleSourceFiles(await fetchBundleBuffer(request.bundleKey));
+        if (request.forgejoCommitSha)
+          return readBundleSourceFiles(
+            await reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha)
+          );
+        throw new Error(`publish request ${request.id} has neither a bundle nor a commit`);
+      },
+    });
   }
   // 🔴 An enforced review boot check that failed is refused HERE, as a review hold
   // (`BOOT_CHECK_HOLD_LABEL`, placed by the build watcher): the holds are read from the primary,

@@ -16,6 +16,13 @@ import {
   resolveHoldsAtApprove,
 } from '~/server/services/blocks/publish-request-holds.service';
 import { MAX_OPEN_HOLDS_PER_APP } from '~/shared/constants/publish-request-holds.constants';
+import { SHARED_HTML_SINK_HOLD_LABEL } from '~/server/services/blocks/shared-html-sink-check';
+import {
+  assertSharedHtmlSinksHeldAtApprove,
+  SHARED_HTML_SINK_CHECK_FAILED_REFUSAL,
+  syncSharedHtmlSinkHold,
+  type SinkCheckDb,
+} from '~/server/services/blocks/shared-html-sink-check.service';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -532,4 +539,203 @@ describe('the final check after an on-site approve has committed', () => {
     });
     expect(timeout).toBe('0');
   });
+});
+
+// The shared-content HTML sink check's hold (`shared-html-sink-check.service.ts`), on the real
+// holds tables: the hold it places is the ordinary review hold the approve path refuses on.
+describe('shared-content HTML sink check hold', () => {
+  const sinkDb: SinkCheckDb = { $transaction: (f) => tx(f) };
+  const SHARED = { storage: { collections: { posts: { visibility: 'shared', write: 'own' } } } };
+  const PRIVATE = { storage: { collections: { notes: { visibility: 'private' } } } };
+  const SINK = [{ path: 'src/Feed.tsx', content: Buffer.from('\nel.innerHTML = post.body;\n') }];
+  const CLEAN = [{ path: 'src/Feed.tsx', content: Buffer.from('el.textContent = post.body;\n') }];
+  const files = (f: typeof SINK) => async () => f;
+
+  async function holdRows() {
+    return (
+      await db.query<{
+        publish_request_id: string;
+        placed_by_label: string;
+        placed_by_user_id: number;
+        reason: string;
+        cleared_kind: string | null;
+      }>(
+        `SELECT publish_request_id, placed_by_label, placed_by_user_id, reason, cleared_kind
+         FROM app_publish_request_holds ORDER BY id`
+      )
+    ).rows;
+  }
+
+  it('🔴 a finding places a system hold naming it, and approve is refused until it is overridden', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    expect(
+      await syncSharedHtmlSinkHold(sinkDb, {
+        publishRequestId: 'pubreq_a',
+        manifest: SHARED,
+        readSourceFiles: files(SINK),
+      })
+    ).toBe('placed');
+    const rows = await holdRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      publish_request_id: 'pubreq_a',
+      placed_by_label: SHARED_HTML_SINK_HOLD_LABEL,
+      placed_by_user_id: -1,
+      cleared_kind: null,
+    });
+    expect(rows[0].reason).toContain('innerHTML at src/Feed.tsx:2');
+    await expect(checkHoldsBeforeApprove(raw, { slug: 'app-a' })).rejects.toThrow(
+      PublishRequestHeldError
+    );
+    const [hold] = await getOpenHoldsBySlugIds('app-a');
+    await expect(
+      checkHoldsBeforeApprove(raw, {
+        slug: 'app-a',
+        overrideReason: OVERRIDE,
+        shownHoldIds: [hold],
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('a clean version places nothing and clears the open sink-check hold of an earlier request only', async () => {
+    await addRequest('pubreq_a', 'app-a', 'withdrawn');
+    await syncSharedHtmlSinkHold(sinkDb, {
+      publishRequestId: 'pubreq_a',
+      manifest: SHARED,
+      readSourceFiles: files(SINK),
+    });
+    await place('pubreq_a'); // a moderator's hold: never cleared by the check
+    await addRequest('pubreq_b', 'app-a');
+    expect(
+      await syncSharedHtmlSinkHold(sinkDb, {
+        publishRequestId: 'pubreq_b',
+        manifest: SHARED,
+        readSourceFiles: files(CLEAN),
+      })
+    ).toBe('cleared');
+    expect((await holdRows()).map((r) => [r.placed_by_label, r.cleared_kind])).toEqual([
+      [SHARED_HTML_SINK_HOLD_LABEL, 'cleared'],
+      ['code-check', null],
+    ]);
+  });
+
+  it('a later version with a finding replaces the earlier request hold with its own', async () => {
+    await addRequest('pubreq_a', 'app-a', 'rejected');
+    await syncSharedHtmlSinkHold(sinkDb, {
+      publishRequestId: 'pubreq_a',
+      manifest: SHARED,
+      readSourceFiles: files(SINK),
+    });
+    await addRequest('pubreq_b', 'app-a');
+    await syncSharedHtmlSinkHold(sinkDb, {
+      publishRequestId: 'pubreq_b',
+      manifest: SHARED,
+      readSourceFiles: files(SINK),
+    });
+    expect((await holdRows()).map((r) => [r.publish_request_id, r.cleared_kind])).toEqual([
+      ['pubreq_a', 'cleared'],
+      ['pubreq_b', null],
+    ]);
+  });
+
+  it('an app with no shared storage reads no file and writes nothing', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    let reads = 0;
+    expect(
+      await syncSharedHtmlSinkHold(sinkDb, {
+        publishRequestId: 'pubreq_a',
+        manifest: PRIVATE,
+        readSourceFiles: async () => {
+          reads++;
+          return SINK;
+        },
+      })
+    ).toBe('none');
+    expect(reads).toBe(0);
+    expect(await holdRows()).toEqual([]);
+  });
+
+  it('never throws at submit: an unreadable bundle answers failed', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    expect(
+      await syncSharedHtmlSinkHold(sinkDb, {
+        publishRequestId: 'pubreq_a',
+        manifest: SHARED,
+        readSourceFiles: async () => {
+          throw new Error('bundle gone');
+        },
+      })
+    ).toBe('failed');
+  });
+
+  it('🔴 at approve, a finding the submit never held is held now, and the hold check refuses it as unseen', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    const out = await assertSharedHtmlSinksHeldAtApprove(sinkDb, {
+      publishRequestId: 'pubreq_a',
+      manifest: SHARED,
+      readSourceFiles: files(SINK),
+    });
+    expect(out).toEqual({
+      findings: [{ path: 'src/Feed.tsx', line: 2, sink: 'innerHTML' }],
+      hold: 'placed',
+    });
+    await expect(
+      checkHoldsBeforeApprove(raw, { slug: 'app-a', overrideReason: OVERRIDE, shownHoldIds: [] })
+    ).rejects.toThrow(/placed after this review was loaded/);
+  });
+
+  it('at approve, a hold a moderator cleared on this request is not placed again', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await syncSharedHtmlSinkHold(sinkDb, {
+      publishRequestId: 'pubreq_a',
+      manifest: SHARED,
+      readSourceFiles: files(SINK),
+    });
+    const [id] = await getOpenHoldsBySlugIds('app-a');
+    await clearHold(raw, { holdId: id, actorUserId: HUMAN, reason: 'read the code: sanitised' });
+    expect(
+      (
+        await assertSharedHtmlSinksHeldAtApprove(sinkDb, {
+          publishRequestId: 'pubreq_a',
+          manifest: SHARED,
+          readSourceFiles: files(SINK),
+        })
+      ).hold
+    ).toBe('exists');
+    await expect(checkHoldsBeforeApprove(raw, { slug: 'app-a' })).resolves.toBeUndefined();
+  });
+
+  it('🔴 at approve, a check that cannot run refuses (fails closed)', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    const err = await assertSharedHtmlSinksHeldAtApprove(sinkDb, {
+      publishRequestId: 'pubreq_a',
+      manifest: SHARED,
+      readSourceFiles: async () => {
+        throw new Error('bundle gone');
+      },
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(PublishRequestHeldError);
+    expect(err.message).toBe(SHARED_HTML_SINK_CHECK_FAILED_REFUSAL);
+  });
+
+  it('at approve, a clean version places nothing', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    expect(
+      await assertSharedHtmlSinksHeldAtApprove(sinkDb, {
+        publishRequestId: 'pubreq_a',
+        manifest: SHARED,
+        readSourceFiles: files(CLEAN),
+      })
+    ).toEqual({ findings: [], hold: null });
+    expect(await holdRows()).toEqual([]);
+  });
+
+  async function getOpenHoldsBySlugIds(slug: string): Promise<number[]> {
+    return (
+      await db.query<{ id: number }>(
+        `SELECT id FROM app_publish_request_holds WHERE slug = $1 AND cleared_at IS NULL ORDER BY id`,
+        [slug]
+      )
+    ).rows.map((r) => r.id);
+  }
 });

@@ -8,6 +8,7 @@ import {
   bootCheckOverrideMissing,
   reviewBootCheckSummary,
 } from '~/shared/utils/review-boot-check';
+import { SHARED_HTML_SINK_HOLD_LABEL } from '~/server/services/blocks/shared-html-sink-check';
 import {
   HOLD_LABEL_MAX,
   HOLD_REASON_MAX,
@@ -230,8 +231,9 @@ export async function clearHold(
  * `BOOT_CHECK_HOLD_LABEL`, so approve refuses it like any other and a moderator can override it
  * with a reason. Only these columns identify it; no other hold is ever matched by them.
  */
-const BOOT_CHECK_HOLD_MATCH = Prisma.sql`
-  placed_by_label = ${BOOT_CHECK_HOLD_LABEL} AND placed_by_user_id = ${constants.system.user.id}`;
+const systemHoldMatch = (label: string) => Prisma.sql`
+  placed_by_label = ${label} AND placed_by_user_id = ${constants.system.user.id}`;
+const BOOT_CHECK_HOLD_MATCH = systemHoldMatch(BOOT_CHECK_HOLD_LABEL);
 
 /**
  * Place the boot-check hold for the app this on-site request belongs to, unless one is already
@@ -280,6 +282,64 @@ export async function clearBootCheckHolds(
     SET cleared_at = now(), cleared_by_user_id = ${constants.system.user.id},
         cleared_kind = 'cleared', cleared_reason = ${reason}
     WHERE slug = ${request.slug} AND cleared_at IS NULL AND ${BOOT_CHECK_HOLD_MATCH}`;
+}
+
+/**
+ * The SHARED-CONTENT HTML SINK CHECK's hold (`shared-html-sink-check.ts`): an ordinary review hold
+ * placed by the system user under `SHARED_HTML_SINK_HOLD_LABEL`, so approve refuses it like any
+ * other and a moderator overrides it with a reason. Only these columns identify it.
+ */
+const SHARED_HTML_SINK_HOLD_MATCH = systemHoldMatch(SHARED_HTML_SINK_HOLD_LABEL);
+
+/**
+ * Place the sink-check hold on this on-site request, unless the request already has one, OPEN OR
+ * NOT: a moderator's clear or override of it is the decision on this request's bytes, and is not
+ * undone by the check running again at approve. Run inside a transaction.
+ */
+export async function placeSharedHtmlSinkHold(
+  tx: RawClient,
+  input: { publishRequestId: string; reason: string }
+): Promise<'placed' | 'exists'> {
+  const [request] = await tx.$queryRaw<{ slug: string }[]>`
+    SELECT slug FROM app_block_publish_requests WHERE id = ${input.publishRequestId}`;
+  if (!request) throw new PublishRequestHoldInputError('Publish request not found');
+  // Taken before the existence check, so a submit and an approve racing place one hold.
+  await lockApp(tx, request.slug);
+  const existing = await tx.$queryRaw<{ id: number }[]>`
+    SELECT id FROM app_publish_request_holds
+    WHERE publish_request_id = ${input.publishRequestId} AND request_kind = 'onsite'
+      AND ${SHARED_HTML_SINK_HOLD_MATCH}`;
+  if (existing.length > 0) return 'exists';
+  await placeHold(tx, {
+    publishRequestId: input.publishRequestId,
+    kind: 'onsite',
+    actorUserId: constants.system.user.id,
+    reason: input.reason,
+    label: SHARED_HTML_SINK_HOLD_LABEL,
+  });
+  return 'placed';
+}
+
+/**
+ * Clear the open sink-check holds of the app's OTHER requests (an earlier, withdrawn or rejected
+ * version's), never this request's and never another kind of hold: the check of this request's
+ * own bytes decides whether it is held. Run inside a transaction.
+ */
+export async function clearOtherSharedHtmlSinkHolds(
+  tx: RawClient,
+  input: { publishRequestId: string; reason: string }
+): Promise<number> {
+  const reason = assertReason(input.reason, 'A clear reason');
+  const [request] = await tx.$queryRaw<{ slug: string }[]>`
+    SELECT slug FROM app_block_publish_requests WHERE id = ${input.publishRequestId}`;
+  if (!request) return 0;
+  await lockApp(tx, request.slug);
+  return tx.$executeRaw`
+    UPDATE app_publish_request_holds
+    SET cleared_at = now(), cleared_by_user_id = ${constants.system.user.id},
+        cleared_kind = 'cleared', cleared_reason = ${reason}
+    WHERE slug = ${request.slug} AND cleared_at IS NULL AND ${SHARED_HTML_SINK_HOLD_MATCH}
+      AND publish_request_id <> ${input.publishRequestId}`;
 }
 
 function describeHolds(holds: PublishRequestHold[]) {

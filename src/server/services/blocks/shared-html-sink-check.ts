@@ -1,0 +1,285 @@
+import { SHARED_STORAGE_SCOPE_PREFIX } from '~/components/AppBlocks/sandbox';
+import { EXCLUDED_PATH } from '~/shared/app-assistant/trace-signals';
+import {
+  APP_STORAGE_ALL_FEATURES_ON,
+  parseManifestStorage,
+} from '~/shared/constants/block-storage.constants';
+import { HOLD_REASON_MAX } from '~/shared/constants/publish-request-holds.constants';
+
+/**
+ * App Block review: the SHARED-CONTENT HTML SINK CHECK, the pure half (the hold it places and the
+ * approve gate: `shared-html-sink-check.service.ts`).
+ *
+ * WHY: a document in a shared collection is written by one user and read by every viewer of the
+ * app, signed-out included, and its writes get no HTML filtering. Under the
+ * `appBlocksSameOriginFrames` flag an unverified app that declares shared collections runs at its
+ * real origin, so a stored value the app renders AS HTML could run script there, and what that
+ * script writes (storage, a service worker) outlives the visit. GATE-2 in
+ * `src/server/services/apps/shared-content-safety.ts` rests on this check plus text rendering.
+ *
+ * APPLIES to an app whose manifest declares shared storage ({@link appRendersSharedContent}).
+ *
+ * WHAT IT READS: the SUBMITTED SOURCE, never the built bundle: the files of the version under
+ * review whose extension is a script or markup one ({@link isScannedSourcePath}), less the paths
+ * the theme-evidence scanner also skips (`EXCLUDED_PATH`: `node_modules`, `dist`, `build`, tests,
+ * type declarations and the rest of its list). A framework's own HTML handling (React's
+ * `dangerouslySetInnerHTML` support, Lit's template creation) lives in dependencies the build
+ * installs, so it is never read.
+ *
+ * WHAT IT FINDS: each place the app's own code passes a value into an HTML sink
+ * ({@link HTML_SINK_KINDS}). An assignment-shaped sink (`innerHTML`, `outerHTML`, `srcdoc`, the
+ * `__html` of `dangerouslySetInnerHTML`) whose whole value is ONE string literal with no `${`
+ * is not a finding: no data reaches it. Every call-shaped sink is a finding whatever its arguments.
+ *
+ * KNOWN LIMITS (deterministic pattern matching, not a proof): it matches source text, so a sink
+ * reached by a computed name (`el['inner' + 'HTML']`), through `eval`, or from code the app ships
+ * prebuilt inside an excluded directory is not found, and a sink spelled in a comment is. The
+ * moderator still reads the version's code.
+ */
+
+/** The `placed_by_label` of this check's review hold (placed by the system user). */
+export const SHARED_HTML_SINK_HOLD_LABEL = 'Shared-content HTML sink check';
+
+/** The clear reason recorded when a later version of the app lifts an earlier version's hold. */
+export const SHARED_HTML_SINK_HOLD_CLEAR_REASON =
+  'A later version of this app was submitted; the shared-content HTML sink check ran on it.';
+
+export const HTML_SINK_KINDS = [
+  'innerHTML',
+  'outerHTML',
+  'insertAdjacentHTML',
+  'document.write',
+  'document.writeln',
+  'dangerouslySetInnerHTML',
+  'v-html',
+  '{@html}',
+  'createContextualFragment',
+  'parseFromString',
+  'srcdoc',
+  'setHTMLUnsafe',
+  'parseHTMLUnsafe',
+  'unsafeHTML',
+] as const;
+export type HtmlSinkKind = (typeof HTML_SINK_KINDS)[number];
+
+export type HtmlSinkFinding = { path: string; line: number; sink: HtmlSinkKind };
+
+/** Script and markup sources (`[cm]?[jt]sx?`, Vue, Svelte, Astro, HTML). Matched case-insensitively. */
+const SCANNED_SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?)$/i;
+
+/** True when the check reads this bundle path. */
+export function isScannedSourcePath(path: string): boolean {
+  return SCANNED_SOURCE_FILE.test(path) && !EXCLUDED_PATH.test(path);
+}
+
+/**
+ * True when the manifest declares shared storage: a collection with `visibility: 'shared'`, an
+ * import (it can read another app's shared collection; the source app's manifest is not read, so
+ * every import counts), or an `apps:storage:shared:*` scope. A `storage` value that does not parse
+ * counts as shared: what it declares cannot be read.
+ */
+export function appRendersSharedContent(manifest: unknown): boolean {
+  const parsed = parseManifestStorage(manifest, APP_STORAGE_ALL_FEATURES_ON);
+  if (parsed.declared && parsed.errors.length > 0) return true;
+  for (const collection of parsed.collections.values())
+    if (collection.visibility === 'shared') return true;
+  if (parsed.imports.size > 0) return true;
+  const scopes =
+    manifest && typeof manifest === 'object' ? (manifest as { scopes?: unknown }).scopes : null;
+  return (
+    Array.isArray(scopes) &&
+    scopes.some((s) => typeof s === 'string' && s.startsWith(SHARED_STORAGE_SCOPE_PREFIX))
+  );
+}
+
+const QUOTES = new Set(["'", '"', '`']);
+/** After a string literal, one of these continues the expression (`'<b>' + name`). */
+const CONTINUATION = /[+\-*/%.[(?|&^<=`]/;
+const WHITESPACE = /\s/;
+
+function skipWhitespace(text: string, i: number): number {
+  while (i < text.length && WHITESPACE.test(text[i])) i++;
+  return i;
+}
+
+/**
+ * True when the value starting at `start` is ONE string literal and nothing else: quoted with
+ * `'`, `"` or a backtick, holding no `${` (in any quote: a quoted attribute inside a template
+ * literal is interpolated), and not continued by an operator. A `'` or `"` literal cannot cross a
+ * line.
+ */
+function isLiteralValue(text: string, start: number): boolean {
+  let i = skipWhitespace(text, start);
+  const quote = text[i];
+  if (!QUOTES.has(quote)) return false;
+  for (i++; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') {
+      i++;
+      continue;
+    }
+    if (c === '$' && text[i + 1] === '{') return false;
+    if (c === quote) break;
+    if (quote !== '`' && (c === '\n' || c === '\r')) return false;
+  }
+  if (i >= text.length) return false;
+  const next = skipWhitespace(text, i + 1);
+  if (next >= text.length) return true;
+  if (text[next] === '/' && text[next + 1] === '>') return true;
+  return !CONTINUATION.test(text[next]);
+}
+
+/** A Vue binding (`:innerHTML="expr"`, `v-bind:srcdoc="expr"`): its quoted value is an expression. */
+function isBinding(text: string, nameStart: number): boolean {
+  return text[nameStart - 1] === ':';
+}
+
+type Rule = {
+  sink: HtmlSinkKind;
+  re: RegExp;
+  /** Assignment-shaped: the match ends where the value starts; a literal-only value is not a finding. */
+  literalAllowed?: boolean;
+};
+
+const assignment = (name: string) =>
+  // `name =`, `name +=`, `['name'] =`; never `==` / `===`. `\b` keeps `getinnerHTML` out.
+  new RegExp(`(?:\\b${name}\\b|\\[\\s*(['"\`])${name}\\1\\s*\\])\\s*\\+?=(?!=)`, 'g');
+const call = (name: string) => new RegExp(`\\b${name}\\s*\\(`, 'g');
+
+const RULES: readonly Rule[] = [
+  { sink: 'innerHTML', re: assignment('innerHTML'), literalAllowed: true },
+  { sink: 'outerHTML', re: assignment('outerHTML'), literalAllowed: true },
+  {
+    sink: 'srcdoc',
+    re: new RegExp(assignment('srcdoc').source, 'gi'),
+    literalAllowed: true,
+  },
+  { sink: 'srcdoc', re: /\bsetAttribute\s*\(\s*(['"`])srcdoc\1/gi },
+  { sink: 'insertAdjacentHTML', re: call('insertAdjacentHTML') },
+  // Two kinds: `write\s*\(` cannot match `writeln(`.
+  { sink: 'document.write', re: /\bdocument\s*\.\s*write\s*\(/g },
+  { sink: 'document.writeln', re: /\bdocument\s*\.\s*writeln\s*\(/g },
+  { sink: 'v-html', re: /\bv-html\s*=/g },
+  { sink: '{@html}', re: /\{\s*@html\b/g },
+  { sink: 'createContextualFragment', re: call('createContextualFragment') },
+  { sink: 'setHTMLUnsafe', re: call('setHTMLUnsafe') },
+  { sink: 'parseHTMLUnsafe', re: call('parseHTMLUnsafe') },
+  { sink: 'unsafeHTML', re: call('unsafeHTML') },
+];
+
+const DANGEROUSLY = /\bdangerouslySetInnerHTML\b/g;
+/**
+ * The opening of an inline `__html` value right after the prop name: JSX `={{ __html:` or a
+ * props object's `: { __html:`. Sticky, so a later, unrelated `__html` is never read as this one's.
+ */
+const INLINE_HTML_KEY = /\s*(?:=\s*\{|:)\s*\{\s*(['"]?)__html\1\s*:/y;
+
+const PARSE_FROM_STRING = /\bparseFromString\s*\(/g;
+/** The longest `parseFromString(` argument list read for its MIME type literal. */
+const PARSE_ARGS_MAX = 500;
+const MIME_LITERAL = /(['"`])([a-z]+\/[a-z0-9.+-]+)\1/i;
+/** The `DOMParser` types whose documents carry HTML elements (scripts, event-handler attributes). */
+const HTML_MIME_TYPES = new Set(['text/html', 'application/xhtml+xml', 'image/svg+xml']);
+
+/**
+ * The argument text of a call whose `(` ends at `from`: up to its matching `)` (parentheses
+ * counted, strings not parsed), at most {@link PARSE_ARGS_MAX} characters.
+ */
+function callArguments(text: string, from: number): string {
+  let depth = 1;
+  const end = Math.min(text.length, from + PARSE_ARGS_MAX);
+  for (let i = from; i < end; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')' && --depth === 0) return text.slice(from, i);
+  }
+  return text.slice(from, end);
+}
+
+/** The 1-based line of each index, by binary search over the line starts. */
+function lineIndex(text: string): (index: number) => number {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text[i] === '\n') starts.push(i + 1);
+  return (index) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= index) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+}
+
+/** The HTML sinks one file's text passes a value into, in source order. */
+export function findHtmlSinksInText(path: string, text: string): HtmlSinkFinding[] {
+  const hits: { index: number; sink: HtmlSinkKind }[] = [];
+  for (const rule of RULES) {
+    rule.re.lastIndex = 0;
+    for (let m = rule.re.exec(text); m; m = rule.re.exec(text)) {
+      if (rule.literalAllowed && !isBinding(text, m.index)) {
+        if (isLiteralValue(text, m.index + m[0].length)) continue;
+      }
+      hits.push({ index: m.index, sink: rule.sink });
+    }
+  }
+  DANGEROUSLY.lastIndex = 0;
+  for (let m = DANGEROUSLY.exec(text); m; m = DANGEROUSLY.exec(text)) {
+    // `{ __html: '<b>static</b>' }` is not a finding; a computed `__html`, a shorthand
+    // `{ __html }` or a whole object passed in (`dangerouslySetInnerHTML={props}`) is.
+    INLINE_HTML_KEY.lastIndex = m.index + m[0].length;
+    const key = INLINE_HTML_KEY.exec(text);
+    if (key && isLiteralValue(text, key.index + key[0].length)) continue;
+    hits.push({ index: m.index, sink: 'dangerouslySetInnerHTML' });
+  }
+  PARSE_FROM_STRING.lastIndex = 0;
+  for (let m = PARSE_FROM_STRING.exec(text); m; m = PARSE_FROM_STRING.exec(text)) {
+    const mime = MIME_LITERAL.exec(callArguments(text, m.index + m[0].length));
+    // A literal non-HTML type (`'application/xml'`) is not a sink; a computed type may be HTML.
+    if (mime && !HTML_MIME_TYPES.has(mime[2].toLowerCase())) continue;
+    hits.push({ index: m.index, sink: 'parseFromString' });
+  }
+  if (!hits.length) return [];
+  const lineOf = lineIndex(text);
+  return hits
+    .sort((a, b) => a.index - b.index)
+    .map(({ index, sink }) => ({ path, line: lineOf(index), sink }));
+}
+
+/**
+ * Every HTML sink in the version's scanned source ({@link isScannedSourcePath}; other paths are
+ * ignored), by path then line.
+ */
+export function findHtmlSinks(files: Iterable<{ path: string; text: string }>): HtmlSinkFinding[] {
+  const out: HtmlSinkFinding[] = [];
+  for (const { path, text } of files) {
+    if (!isScannedSourcePath(path)) continue;
+    out.push(...findHtmlSinksInText(path, text));
+  }
+  return out.sort((a, b) => (a.path === b.path ? a.line - b.line : a.path < b.path ? -1 : 1));
+}
+
+/** How many findings the hold's reason names; the rest are counted. */
+export const HOLD_REASON_MAX_FINDINGS = 10;
+const MAX_PATH_CHARS = 120;
+
+const REASON_TAIL =
+  '. Documents in shared storage are written by other users, and the app can run at its own ' +
+  'origin, so a value rendered as HTML could run script there. Render shared values as text. ' +
+  'Override only with a reason saying why none of these sinks can receive shared content. A ' +
+  'later version of this app that declares shared storage is checked again and replaces this hold';
+
+/** The hold's reason: what was found, where, and what lifts it. Never longer than a hold allows. */
+export function sharedHtmlSinkHoldReason(findings: readonly HtmlSinkFinding[]): string {
+  const named = findings.slice(0, HOLD_REASON_MAX_FINDINGS).map(({ path, line, sink }) => {
+    const p = path.length > MAX_PATH_CHARS ? `…${path.slice(-(MAX_PATH_CHARS - 1))}` : path;
+    return `${sink} at ${p}:${line}`;
+  });
+  const more = findings.length - named.length;
+  const head =
+    'This app declares shared storage and its own code passes a value into an HTML sink: ' +
+    named.join('; ') +
+    (more > 0 ? `; and ${more} more` : '');
+  const reason = head + REASON_TAIL;
+  return reason.length <= HOLD_REASON_MAX ? reason : `${reason.slice(0, HOLD_REASON_MAX - 1)}…`;
+}

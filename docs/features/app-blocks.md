@@ -326,6 +326,23 @@ its REAL origin, `https://<slug>.<APPS_DOMAIN>` for a published app,
   published app behave alike for the same viewer. While the flag is off for a
   viewer the frame stays opaque, so an app must tolerate storage being
   unavailable. Use `app.storage` for anything that must persist.
+- **Shared storage:** an unverified app that declares an `apps:storage:shared:*`
+  scope stays opaque even with the flag on. An app that declares shared
+  COLLECTIONS (`storage`: a collection with `visibility: shared`, or an import)
+  does not: under the flag it runs at its real origin like any other app.
+  Documents in a shared collection are written by other users and get no HTML
+  filtering, so the app must render them as text. App review holds it to that:
+  the shared-content HTML sink check
+  (`src/server/services/blocks/shared-html-sink-check.ts`) places a review hold
+  on a version whose own source passes a value into an HTML sink (`innerHTML` /
+  `outerHTML`, `insertAdjacentHTML`, `document.write` / `writeln`, a computed
+  `dangerouslySetInnerHTML`, `v-html`, `{@html}`, `createContextualFragment`, an
+  HTML `parseFromString`, `srcdoc`, `setHTMLUnsafe` / `parseHTMLUnsafe`, Lit's
+  `unsafeHTML`), and Approve is refused until a moderator overrides the hold
+  with a written reason. It reads the submitted source, not the build output or
+  dependencies, so a framework's own HTML handling is never a finding. That
+  check plus text rendering is what keeps injected shared content from
+  executing (GATE-2, `shared-content-safety.ts`).
 - **Partitioned:** browser storage (and any service worker) in the frame is
   keyed by the app's origin AND the top-level site, so it is the app's own under
   civitai.com and separate from the same app opened directly or under another
@@ -379,8 +396,10 @@ its REAL origin, `https://<slug>.<APPS_DOMAIN>` for a published app,
   (so an app is never framed at another app's origin). Never for a review host
   (`review-<sha16>`, and every review mount is refused by `reviewMode` whatever
   its host), never under a root on the embedding site. An unverified app that
-  declares an `apps:storage:shared:*` scope stays opaque even with the flag on
-  (GATE-2, `shared-content-safety.ts`). See "Frame origin and storage" below.
+  declares an `apps:storage:shared:*` scope stays opaque even with the flag on.
+  One that declares shared collections does not, and is held to the review's
+  shared-content HTML sink check instead (GATE-2, `shared-content-safety.ts`).
+  See "Frame origin and storage" below.
 - **CORS** on `/api/v1/block-tokens` is same-origin only (exact-host
   match). Block iframes never call this endpoint; the host page fetches
   and passes the token via `BLOCK_INIT`.
