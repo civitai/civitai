@@ -76,7 +76,10 @@ export async function purgeCache({ urls, tags }: { urls?: string[]; tags?: strin
     for (const host of targets.skipped) {
       if (loggedSkippedHosts.has(host)) continue;
       loggedSkippedHosts.add(host);
-      logToAxiom({ name: 'cloudflare-purge-no-zone', type: 'warn', host }, 'civitai-prod');
+      logToAxiom(
+        { name: 'cloudflare-purge-no-zone', type: 'warn', payload: { host } },
+        'civitai-prod'
+      );
     }
     for (const [zone, zoneUrls] of targets.byZone)
       byZone.set(zone, [...(byZone.get(zone) ?? []), ...zoneUrls]);
@@ -105,10 +108,8 @@ export async function purgeCache({ urls, tags }: { urls?: string[]; tags?: strin
           {
             name: 'cloudflare-purge-failed',
             type: 'error',
-            zone,
-            urls: files.length,
-            refused: refusal(error),
             error: safeError(error),
+            payload: { zone, urls: files.length, refused: refusal(error) },
           },
           'civitai-prod'
         );
