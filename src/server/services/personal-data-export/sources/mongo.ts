@@ -1,3 +1,4 @@
+import { foldStepTypeCase } from '~/server/services/blocks/steps/orchestrator-denylist';
 import { CREDENTIAL_NAME_RE, CLASSIFIER_NAME_RE } from '../column-policy';
 import { jsonLinesFile, type ExportWriter, type ManifestFile } from '../output';
 
@@ -61,11 +62,18 @@ const NESTED_DENY_RE =
 
 /**
  * Step types the generator submits for a user: every type `normalizeStepOutput`
- * (orchestration-new.service.ts) shows the user, which a test checks, plus training.
- * Language-model steps are not listed: their input carries the site's own instructions.
+ * (orchestration-new.service.ts) shows the user, which a test checks, plus training, plus the
+ * language-model, captioning and App Block types. Those last five carry the site's or an App
+ * author's own text in their input, so each is written through its own `STEP_SHAPES` entry, never
+ * the generation step's whole-input shape.
  */
 export const USER_STEP_TYPES: ReadonlySet<string> = new Set(
   [
+    'chatCompletion',
+    'promptEnhancement',
+    'mediaCaptioning',
+    'audioCaptioning',
+    'customComfy',
     'textToImage',
     'imageGen',
     'comfy',
@@ -86,7 +94,7 @@ export const USER_STEP_TYPES: ReadonlySet<string> = new Set(
     'polyGen',
     'training',
     'imageResourceTraining',
-  ].map((t) => t.toLowerCase())
+  ].map(foldStepTypeCase)
 );
 
 /**
@@ -103,8 +111,9 @@ const isSystemPurpose = (purpose: string) =>
     .split(/[^a-z]+/)
     .some((w) => SYSTEM_PURPOSE_WORD_RE.test(w));
 
+/** The step type as the block denylist compares it, with any `Step` class-name suffix removed. */
 const stepType = (t: unknown) =>
-  typeof t === 'string' ? t.toLowerCase().replace(/step$/, '') : undefined;
+  typeof t === 'string' ? foldStepTypeCase(t).replace(/step$/, '') : undefined;
 
 /**
  * Only generations the user asked for are written: a workflow is kept when EVERY step's type is in
@@ -130,11 +139,24 @@ export function isUserGeneration(doc: unknown): boolean {
 
 /**
  * Which keys of a stored workflow document are written. `leaf`: a plain value (or a list of them),
- * never an object. `tree`: the user's own settings, kept whole except for credential-, classifier-
- * and `NESTED_DENY_RE` keys. An object: only the keys it names. Every other key is left out, so a
- * field the orchestrator adds later stays out of the archive until it is listed here.
+ * never an object. `text`: a string, or the `Text` of each part in a list of message parts. `tree`:
+ * the user's own settings, kept whole except for credential-, classifier- and `NESTED_DENY_RE` keys.
+ * An object: only the keys it names. A function: the shape for that object, chosen from its value.
+ * Every other key is left out, so a field the orchestrator adds later stays out of the archive
+ * until it is listed here.
  */
-type Shape = 'leaf' | 'tree' | { readonly [key: string]: Shape };
+type Shape =
+  | 'leaf'
+  | 'text'
+  | 'tree'
+  | ((value: Record<string, unknown>) => Shape)
+  | { readonly [key: string]: Shape };
+
+/** A map keyed by the user's own names (one entry per file), each entry reduced by `shape`. */
+const eachValue =
+  (shape: Shape): Shape =>
+  (value) =>
+    Object.fromEntries(Object.keys(value).map((k) => [k, shape]));
 
 const PAYMENT_TIPS: Shape = { Civitai: 'leaf', Creators: 'leaf' };
 
@@ -159,7 +181,7 @@ const ANIMATIONS: Shape = Object.fromEntries(
   )
 );
 
-const STEP: Shape = {
+const STEP_BASE = {
   _t: 'leaf',
   Name: 'leaf',
   Status: 'leaf',
@@ -167,6 +189,41 @@ const STEP: Shape = {
   StartedAt: 'leaf',
   CompletedAt: 'leaf',
   Cost: { Base: 'leaf', Factors: 'tree', Fixed: 'tree', Fees: 'tree', Tips: PAYMENT_TIPS },
+  Jobs: { Status: 'leaf', StartedAt: 'leaf', CompletedAt: 'leaf', Cost: 'leaf' },
+} as const satisfies Shape;
+
+/**
+ * Steps whose input holds text the user did not write, by `stepType`. Each lists only the user's
+ * own values and the results: never a chat message (system, user-role templates and App Block
+ * prompts all sit in the messages; the user's own prompt is in the workflow's `Metadata.params`),
+ * a site-built instruction, the prompt checker's issues, or an App Block author's graph.
+ */
+const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
+  ['chatcompletion', { ...STEP_BASE, Output: { Choices: { Message: { Content: 'text' } } } }],
+  [
+    'promptenhancement',
+    {
+      ...STEP_BASE,
+      Input: { Ecosystem: 'leaf', Prompt: 'leaf', NegativePrompt: 'leaf' },
+      Output: { EnhancedPrompt: 'leaf', EnhancedNegativePrompt: 'leaf', Recommendations: 'leaf' },
+    },
+  ],
+  ['mediacaptioning', { ...STEP_BASE, Input: { MediaUrl: 'leaf' }, Output: { Caption: 'leaf' } }],
+  [
+    'audiocaptioning',
+    {
+      ...STEP_BASE,
+      Input: { MediaUrl: 'leaf' },
+      Output: { Results: eachValue({ Caption: 'leaf' }) },
+    },
+  ],
+  // The form values a user typed are baked into the author's graph and cannot be told apart from
+  // the author's own text there, so only the run's files and the models it used are written.
+  ['customcomfy', { ...STEP_BASE, Input: { Resources: 'leaf' }, Output: { Blobs: MEDIA } }],
+]);
+
+const GENERATION_STEP: Shape = {
+  ...STEP_BASE,
   Input: 'tree',
   // Every output key the generator shows the user (`normalizeStepOutput`), plus training epochs.
   Output: {
@@ -186,8 +243,9 @@ const STEP: Shape = {
     BasicAnimations: ANIMATIONS,
     Epochs: { EpochNumber: 'leaf', Model: MEDIA, Samples: MEDIA },
   },
-  Jobs: { Status: 'leaf', StartedAt: 'leaf', CompletedAt: 'leaf', Cost: 'leaf' },
 };
+
+const STEP: Shape = (step) => STEP_SHAPES.get(stepType(step._t) ?? '') ?? GENERATION_STEP;
 
 export const WORKFLOW_SHAPE: Shape = {
   _id: 'leaf',
@@ -214,6 +272,8 @@ export const WORKFLOW_SHAPE: Shape = {
     cardType: 'leaf',
     trigger: 'leaf',
     isPrivateGeneration: 'leaf',
+    // A prompt enhancement's own instruction; the step's `Instruction` is the site's wrapping of it.
+    userInstruction: 'leaf',
   },
   Steps: STEP,
 };
@@ -243,10 +303,16 @@ function reduceBy(value: unknown, shape: Shape): unknown {
     if (Array.isArray(value)) return value.filter((v) => !isObject(v)).map(plain);
     return isObject(value) ? undefined : plain(value);
   }
+  if (shape === 'text') {
+    if (typeof value === 'string') return value;
+    if (!Array.isArray(value)) return undefined;
+    return value.flatMap((p) => (isObject(p) && typeof p.Text === 'string' ? [p.Text] : []));
+  }
   if (Array.isArray(value))
     return value.filter((v) => isObject(v) && !isBlockedOutput(v)).map((v) => reduceBy(v, shape));
   if (!isObject(value)) return undefined;
   if (isBlockedOutput(value)) return undefined;
+  if (typeof shape === 'function') return reduceBy(value, shape(value));
   const out: Record<string, unknown> = {};
   for (const [k, child] of Object.entries(shape)) {
     if (!(k in value)) continue;
@@ -279,7 +345,7 @@ export async function exportWorkflows({
     source: 'mongo',
     rows: 0,
     description:
-      'Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Not included: workflows the site runs itself, and generations that include chat (language-model), App Block custom-workflow or image format conversion steps.',
+      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
     status: 'complete',
   };
   // One past the cap, so reaching it is distinguishable from having exactly that many.

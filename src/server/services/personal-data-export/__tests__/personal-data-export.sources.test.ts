@@ -527,6 +527,192 @@ describe('exportWorkflows', () => {
     });
   });
 
+  describe('language-model, captioning and App Block steps', () => {
+    // Template text the site or an App Block author wrote. It must never reach the export.
+    const SITE = 'SITE-TEMPLATE-TEXT';
+    const AUTHOR = 'AUTHOR-GRAPH-TEXT';
+    const one = (stepDoc: object, Metadata: object = {}) => {
+      const doc = { _id: '777-5', Status: 3, Metadata, Steps: [stepDoc] };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      return { out, step: out.Steps[0], text: JSON.stringify(out) };
+    };
+
+    it('chat: writes the assistant reply and the params prompt, never any input message', () => {
+      const { out, step, text } = one(
+        {
+          _t: 'ChatCompletionStep',
+          Name: '0',
+          Input: {
+            Model: 'm',
+            Messages: [
+              { Role: 'system', Content: `${SITE} system` },
+              { Role: 'developer', Content: `${SITE} developer` },
+              { Role: 'user', Content: `Write a song. ${SITE} Output JSON.` },
+              { Role: 'tool', Content: `${SITE} tool` },
+            ],
+            Tools: [{ Function: { Name: SITE } }],
+          },
+          Output: {
+            Id: 'chatcmpl-1',
+            Choices: [
+              {
+                Index: 0,
+                Message: {
+                  Role: 'assistant',
+                  Content: 'the reply',
+                  ToolCalls: [{ Function: { Arguments: SITE } }],
+                },
+                FinishReason: 'stop',
+              },
+            ],
+            Usage: { TotalTokens: 5 },
+            Parsed: { lyrics: SITE },
+          },
+        },
+        { params: { prompt: 'my own song idea' } }
+      );
+      expect(step).not.toHaveProperty('Input');
+      expect(step.Output).toEqual({ Choices: [{ Message: { Content: 'the reply' } }] });
+      expect(out.Metadata.params).toEqual({ prompt: 'my own song idea' });
+      expect(text).not.toContain(SITE);
+    });
+
+    it('chat: a reply made of parts keeps only their text', () => {
+      const { step, text } = one({
+        _t: 'chatCompletion',
+        Name: '0',
+        Output: {
+          Choices: [
+            {
+              Message: {
+                Content: [
+                  { Type: 'text', Text: 'part one' },
+                  { Type: 'imageUrl', ImageUrl: { Url: `https://x/${SITE}` } },
+                ],
+              },
+            },
+          ],
+        },
+      });
+      expect(step.Output.Choices[0].Message.Content).toEqual(['part one']);
+      expect(text).not.toContain(SITE);
+    });
+
+    it('chat: with no params prompt, only the reply is written', () => {
+      const { out, step } = one({
+        _t: 'chatCompletion',
+        Name: '0',
+        Input: { Messages: [{ Role: 'user', Content: SITE }] },
+        Output: { Choices: [{ Message: { Content: 'only this' } }] },
+      });
+      expect(out.Metadata ?? {}).toEqual({});
+      expect(step).toEqual({
+        _t: 'chatCompletion',
+        Name: '0',
+        Output: { Choices: [{ Message: { Content: 'only this' } }] },
+      });
+    });
+
+    it('prompt enhancement: prompt in, enhanced prompt out, no site instruction or issues', () => {
+      const { out, step, text } = one(
+        {
+          _t: 'PromptEnhancementStep',
+          Name: '0',
+          Input: {
+            Ecosystem: 'flux',
+            Prompt: 'a cat',
+            NegativePrompt: 'blurry',
+            Instruction: `${SITE} expand`,
+            Temperature: 0.7,
+          },
+          Output: {
+            EnhancedPrompt: 'a fluffy cat',
+            EnhancedNegativePrompt: 'blurry, lowres',
+            Recommendations: ['add lighting'],
+            Issues: [{ Kind: SITE }],
+          },
+        },
+        { userInstruction: 'make it cozy', instruction: SITE }
+      );
+      expect(step.Input).toEqual({ Ecosystem: 'flux', Prompt: 'a cat', NegativePrompt: 'blurry' });
+      expect(step.Output).toEqual({
+        EnhancedPrompt: 'a fluffy cat',
+        EnhancedNegativePrompt: 'blurry, lowres',
+        Recommendations: ['add lighting'],
+      });
+      expect(out.Metadata).toEqual({ userInstruction: 'make it cozy' });
+      expect(text).not.toContain(SITE);
+    });
+
+    it('media captioning: the media link and the caption, no custom instructions', () => {
+      const { step, text } = one({
+        _t: 'mediaCaptioning',
+        Name: '0',
+        Input: { MediaUrl: 'https://u/img.png', CustomInstructions: SITE, Model: 'joy-caption' },
+        Output: { Caption: 'a cat on a mat' },
+      });
+      expect(step.Input).toEqual({ MediaUrl: 'https://u/img.png' });
+      expect(step.Output).toEqual({ Caption: 'a cat on a mat' });
+      expect(text).not.toContain(SITE);
+    });
+
+    it('audio captioning: the media link and each caption', () => {
+      const { step, text } = one({
+        _t: 'AudioCaptioningStep',
+        Name: '0',
+        Input: { MediaUrl: 'https://u/a.mp3', PrepareForModeration: true },
+        Output: {
+          Results: { 'a.mp3': { Caption: 'calm piano', Text: SITE, FinishReason: 'stop' } },
+          HasAudio: true,
+        },
+      });
+      expect(step.Input).toEqual({ MediaUrl: 'https://u/a.mp3' });
+      expect(step.Output).toEqual({ Results: { 'a.mp3': { Caption: 'calm piano' } } });
+      expect(text).not.toContain(SITE);
+    });
+
+    it("App Block run: outputs and resources only, never the author's graph", () => {
+      const { step, text } = one({
+        _t: 'customComfy',
+        Name: '0',
+        Input: {
+          Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
+          Workflow: { '3': { inputs: { text: `${AUTHOR} with my words` } } },
+          Trace: 'full',
+          SessionId: 's',
+        },
+        Output: {
+          Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1, JobId: 'j' }],
+          TempBlobs: [{ Url: `https://blob/${AUTHOR}` }],
+          TraceUrl: `https://trace/${AUTHOR}`,
+        },
+      });
+      expect(step.Input).toEqual({ Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'] });
+      expect(step.Output).toEqual({ Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1 }] });
+      expect(text).not.toContain(AUTHOR);
+    });
+
+    it('a generation step still keeps its whole input next to a chat step', () => {
+      const doc = {
+        _id: '777-6',
+        Steps: [
+          { _t: 'imageGen', Name: '0', Input: { Prompt: 'cover art' } },
+          { _t: 'chatCompletion', Name: '1', Input: { Messages: [{ Content: SITE }] } },
+        ],
+      };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps[0].Input).toEqual({ Prompt: 'cover art' });
+      expect(JSON.stringify(out)).not.toContain(SITE);
+    });
+
+    it('matches step types case-blind, with or without the Step suffix', () => {
+      for (const t of ['CHATCOMPLETION', 'ChatCompletionStep', 'customcomfystep', 'ImageGenStep'])
+        expect(isUserGeneration({ Steps: [{ _t: t, Name: '0' }] }), t).toBe(true);
+    });
+  });
+
   it("inside the user's settings, still drops credential and check-shaped keys", () => {
     // One key per term, so dropping any term from the deny lists turns this red.
     const denied = {
