@@ -87,6 +87,13 @@ type Engine struct {
 	// FeedSampleRate is the `feed-events-sample-rate` Flipt variant read as parseSampleRate does, and
 	// whether a current reading exists. Nil, or no reading: a batch with a feed event falls back.
 	FeedSampleRate func() (rate float64, ok bool)
+	// PingServeRollDue is BEACON_GO_PING_SERVE_ROLL_DUE (serve mode only, default off): answer a ping
+	// whose session token is due a rolling refresh (rollDue) with the token as it is, instead of the
+	// `session-roll-due` fallback. The answer is Node's without the roll's Set-Cookie: the refresh
+	// changes only the cookie, never the session the row is written from, and this service never sets
+	// cookies, so the viewer's next Node request rolls it (as feed-go leaves it). Off, and always in
+	// the shadow comparison, the request falls back as before.
+	PingServeRollDue bool
 }
 
 func (e *Engine) now() time.Time {
@@ -111,10 +118,18 @@ func (e *Engine) Compute(ctx context.Context, endpoint string, r *Request) (Outc
 
 // ComputeShadow is Compute for the shadow comparison: /api/track/batch is computed with every sink
 // this service has ported (AllSinks), whatever the serve switches say, so the comparison measures the
-// whole port and Outcome.Sinks says which switches a batch would need. It never writes either way.
+// whole port and Outcome.Sinks says which switches a batch would need; a ping is computed with
+// PingServeRollDue off. It never writes either way.
 func (e *Engine) ComputeShadow(ctx context.Context, endpoint string, r *Request) (Outcome, error) {
 	if endpoint == EndpointTrackBatch {
 		return e.TrackBatch(ctx, r, AllSinks)
+	}
+	if endpoint == EndpointPing && e.PingServeRollDue {
+		// Node's sampled answer to a roll-due ping carries the roll's Set-Cookie, which a served answer
+		// never has: the comparison keeps counting such a ping as the fallback.
+		shadow := *e
+		shadow.PingServeRollDue = false
+		return shadow.Ping(ctx, r)
 	}
 	return e.Compute(ctx, endpoint, r)
 }
@@ -221,9 +236,11 @@ func (e *Engine) Ping(ctx context.Context, r *Request) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	// The session is resolved (awaited) before the response here, so a rolling refresh would add a
-	// Set-Cookie to this response: left to the Node app, which can mint it.
-	if user != nil && e.rollDue(user, r.HTTP.Host) {
+	// The session is resolved (awaited) before the response here, so Node's rolling refresh adds its
+	// Set-Cookie to this response. This service never sets cookies: without PingServeRollDue the
+	// request is left to the Node app, which asks the hub to mint the fresh token; with it, the ping is
+	// answered without the roll, which the viewer's next Node request makes.
+	if user != nil && !e.PingServeRollDue && e.rollDue(user, r.HTTP.Host) {
 		return Outcome{}, fallback.New("session-roll-due")
 	}
 	row := jsvalue.NewObject()

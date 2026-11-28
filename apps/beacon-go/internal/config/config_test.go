@@ -278,3 +278,32 @@ func TestTrackBatchSinkSwitches(t *testing.T) {
 		t.Fatalf("shadow: %v %+v", err, cfg)
 	}
 }
+
+// BEACON_GO_PING_SERVE_ROLL_DUE reads like the other serve switches: exactly `true` (surrounding
+// whitespace ignored) is on, anything else, unset included, is off.
+func TestPingServeRollDueSwitch(t *testing.T) {
+	for _, c := range []struct {
+		value string
+		want  bool
+	}{
+		{"", false},
+		{"true", true},
+		{" true ", true},
+		{"TRUE", false},
+		{"1", false},
+		{"yes", false},
+		{"false", false},
+	} {
+		m := base()
+		if c.value != "" {
+			m["BEACON_GO_PING_SERVE_ROLL_DUE"] = c.value
+		}
+		cfg, err := Load(env(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.PingServeRollDue != c.want {
+			t.Errorf("BEACON_GO_PING_SERVE_ROLL_DUE=%q: %v, want %v", c.value, cfg.PingServeRollDue, c.want)
+		}
+	}
+}
