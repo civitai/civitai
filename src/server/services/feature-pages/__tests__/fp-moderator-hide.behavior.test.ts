@@ -44,7 +44,6 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
     flag === 'feature-pages-mirror' ? flags.mirror : flag === 'text-scan',
 }));
 
-// The system user, as constants.system.user.id.
 const SYSTEM = -1;
 const MOD = 1;
 

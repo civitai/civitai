@@ -589,6 +589,22 @@ export const FP_AUTO_HIDE_REPORT_COMMENT = 'auto-hidden by scan';
  * Takes, in the order an edit takes them, the hold decision's lock, the comment and its mirror row,
  * each in a statement of its own, so what is read after sees what any writer it waited on committed.
  */
+/** The moderator's audit rows, one per [entityType, entityId]. */
+function recordModActivity(
+  trx: Kysely<DB>,
+  userId: number,
+  activity: string,
+  entities: [entityType: string, entityId: number][]
+) {
+  const values = entities.map((_, i) => `($1, $2, $${i * 2 + 3}, $${i * 2 + 4}::int)`).join(', ');
+  return rows(
+    trx,
+    `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId")
+     VALUES ${values} ON CONFLICT DO NOTHING`,
+    [userId, activity, ...entities.flat()]
+  );
+}
+
 async function lockFpCommentForLift(trx: Kysely<DB>, commentId: number) {
   await rows(trx, `SELECT pg_advisory_xact_lock(hashtext($2), $1::int)`, [
     commentId,
@@ -730,13 +746,10 @@ export async function unactionReportLiftingScanHide(
       [commentId, actorId, systemUserId, reportId, FP_AUTO_HIDE_REPORT_COMMENT]
     );
     if (!lifted) return { changed: true, lifted: null };
-    await rows(
-      trx,
-      `INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
-       VALUES ($1, 'commentV3', 'scanLift', $2), ($1, 'report', 'scanLift', $3)
-       ON CONFLICT DO NOTHING`,
-      [actorId, commentId, reportId]
-    );
+    await recordModActivity(trx, actorId, 'scanLift', [
+      ['commentV3', commentId],
+      ['report', reportId],
+    ]);
     return { changed: true, lifted };
   });
 }
@@ -838,12 +851,7 @@ export async function liftModeratorFpHide(
        RETURNING "commentId", version`,
       [commentId, actorId, f.at]
     );
-    await rows(
-      trx,
-      `INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
-       VALUES ($1, 'commentV3', 'fpUnhide', $2) ON CONFLICT DO NOTHING`,
-      [actorId, commentId]
-    );
+    await recordModActivity(trx, actorId, 'fpUnhide', [['commentV3', commentId]]);
     return { lifted };
   });
 }
