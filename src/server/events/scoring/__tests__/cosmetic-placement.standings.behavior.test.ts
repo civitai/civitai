@@ -46,7 +46,9 @@ const {
   refreshStandings,
   teamHourlySeries,
 } = await import('~/server/events/scoring/cosmetic-placement.service');
-const { runEventPointsReferee } = await import('~/server/events/points/referee');
+const { refereeStageEvents, runEventPointsReferee } = await import(
+  '~/server/events/points/referee'
+);
 const { eventPointsRefereeUsersSql } = await import('~/server/events/points/referee.sql');
 const { logToAxiom } = await import('~/server/logging/client');
 const { isCrucibleTeamAwardRowsSql } = await import('~/server/events/scoring/crucible-team-awards');
@@ -959,6 +961,102 @@ describe('referee snapshot', () => {
     expect(given).toMatchObject({ recomputeFrom: '2026-11-30T00:00:00.000Z', final: true });
     expect(alerts()).toHaveLength(1);
     expect(alerts()[0][0]).toMatchObject({ type: 'error', event: scored.name });
+  });
+
+  // A whole-season settle spread over runs must leave the snapshot exactly as one run would, and
+  // touch nothing of the event's until its last shard has landed.
+  describe('whole-season queue', () => {
+    const QUEUED = { shards: 4, perRun: 2 };
+    const NIGHTLY = new Date('2026-11-05T03:07:00.000Z');
+    const NEXT_HOUR = new Date('2026-11-05T04:07:00.000Z');
+    const OLD = day('2026-11-02', 1, 21, 'claimed', 'Yellow', 999);
+    const { stageEvent, landedEvent } = refereeStageEvents(scored, 'live');
+    type ShardArg = {
+      query: string;
+      query_params?: { actorShard?: number; recomputeFrom?: string };
+    };
+    // Every shard gives the shared hat a share, and a hat of its own on an older and a recent day;
+    // only the days the query recomputes, as ClickHouse would.
+    const shardRows = ({ query_params }: ShardArg) => {
+      const s = query_params?.actorShard ?? 0;
+      const from = String(query_params?.recomputeFrom ?? '').slice(0, 10);
+      return [
+        refereeRow('2026-11-02', 1 + s),
+        { ...refereeRow('2026-11-03', 2 + s), userId: 10 + s, cosmeticId: 30 + s },
+        { ...refereeRow('2026-11-04', 3), userId: 20 + s, cosmeticId: 40 + s },
+      ].filter((r) => r.day >= from);
+    };
+    const snapshot = async () =>
+      (
+        await db.pg.query<Record<string, unknown>>(
+          `SELECT event, to_char(day, 'YYYY-MM-DD') AS day, "userId", "cosmeticId", "claimKey", team,
+             impressions, "anonImpressions", reactions, comments, stickers, remixes, "modelLikes",
+             points
+           FROM "EventCosmeticScoreDaily"
+           ORDER BY event, day, "userId", "cosmeticId", "claimKey"`
+        )
+      ).rows;
+
+    beforeEach(() => {
+      redisMock.sysRedis.set.mockImplementation(async (k: string, v: string) => {
+        strings.set(k, v);
+        return 'OK';
+      });
+      redisMock.sysRedis.del.mockImplementation(async (k: string) =>
+        Number(strings.delete(k) || hashes.delete(k))
+      );
+      ch.query.mockImplementation(async (arg: ShardArg) => ({
+        json: async () => (arg.query === eventPointsRefereeUsersSql ? [involved] : shardRows(arg)),
+      }));
+    });
+
+    // The snapshot one whole-season run leaves, from the same start.
+    const whole = async () => {
+      await insertDays([OLD]);
+      await runEventPointsReferee(scored, 'live', NIGHTLY);
+      await runEventPointsReferee(scored, 'live', NEXT_HOUR);
+      const rows = await snapshot();
+      await db.pg.exec(`TRUNCATE "EventCosmeticScoreDaily"`);
+      strings.clear();
+      hashes.clear();
+      return rows;
+    };
+
+    it('promotes, once its last shard lands, exactly the snapshot one run leaves', async () => {
+      const expected = await whole();
+      expect(expected.filter((r) => r.day === '2026-11-02' && r.userId === 1)).toMatchObject([
+        { points: 1 + 2 + 3 + 4 },
+      ]);
+
+      await insertDays([OLD]);
+      const first = await runEventPointsReferee(scored, 'live', NIGHTLY, undefined, QUEUED);
+      expect(first).not.toHaveProperty('queueLanded');
+      // Half the shards staged: the event's own days before the hourly window are untouched.
+      const event1 = (await snapshot()).filter((r) => r.event === scored.name);
+      expect(event1.filter((r) => r.day < '2026-11-04')).toMatchObject([{ points: 999 }]);
+      expect((await snapshot()).filter((r) => r.event === landedEvent)).toHaveLength(2);
+
+      const second = await runEventPointsReferee(scored, 'live', NEXT_HOUR, undefined, QUEUED);
+      expect(second).toMatchObject({ queueLanded: true });
+      expect(await snapshot()).toEqual(expected);
+      expect(strings.get(keys.fullAt)).toBe(String(NIGHTLY.getTime()));
+      expect(strings.has(keys.fullQueue)).toBe(false);
+    });
+
+    it('drops a dead queue’s leftovers rather than counting them into the next', async () => {
+      const expected = await whole();
+      await insertDays([OLD]);
+      await db.pg.query(
+        `INSERT INTO "EventCosmeticScoreDaily" (event, day, "userId", "cosmeticId", "claimKey", team, points)
+         VALUES ($1, '2026-11-02', 1, 21, 'claimed', 'Yellow', 50),
+                ($1, '2026-11-03', 99, 99, 'claimed', 'Yellow', 7),
+                ($2, '2026-11-01', -4, 0, '', '', 0)`,
+        [stageEvent, landedEvent]
+      );
+      await runEventPointsReferee(scored, 'live', NIGHTLY, undefined, QUEUED);
+      await runEventPointsReferee(scored, 'live', NEXT_HOUR, undefined, QUEUED);
+      expect(await snapshot()).toEqual(expected);
+    });
   });
 
   // finalDayTotals reads the final days' counts from the snapshot, in Postgres, beside the points.

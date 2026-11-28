@@ -78,6 +78,8 @@ export function eventSeasonKeys(event: string, season: EventPointSeason) {
     fullAt: `${root}:full-at` as const,
     // ms of the referee's last whole-season settle whose ClickHouse query failed
     fullFailedAt: `${root}:full-failed-at` as const,
+    // JSON: the open whole-season queue's window, restricted list and weights (RefereeFullQueue)
+    fullQueue: `${root}:full-queue` as const,
     // UTC day -> JSON { team: points per UTC hour (24) }, plus `cut`: when the hours were settled to
     teamHours: `${root}:team-hours` as const,
   } as const;

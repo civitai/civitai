@@ -26,7 +26,9 @@ import {
 } from '~/server/events/points/referee.sql';
 import {
   REFEREE_ACTOR_SHARDS,
+  REFEREE_FULL_PLAN,
   refereeShardMerge,
+  type RefereeFullPlan,
   type RefereeRow,
 } from '~/server/events/points/referee-shards';
 import { drainEventPointsPush, markEventPointsDirty } from '~/server/events/points/push';
@@ -120,7 +122,9 @@ export function refereeWindow(
   // When the last whole-season settle landed (ms); absent when none is recorded.
   lastFullAt?: number,
   // When the last whole-season settle's ClickHouse query failed (ms); absent when none is recorded.
-  lastFullFailedAt?: number
+  lastFullFailedAt?: number,
+  // The hourly window whatever the hour: the run that carries a whole-season queue settles it apart.
+  hourly = false
 ) {
   const start = season === 'preview' ? event.previewFrom ?? event.startDate : event.startDate;
   const end = season === 'preview' ? event.startDate : event.endDate;
@@ -137,11 +141,12 @@ export function refereeWindow(
   const failedSinceEnd =
     (lastFullFailedAt ?? 0) >= end.getTime() && (lastFullFailedAt ?? 0) > landed;
   const full =
-    now.getUTCHours() === FULL_RECOMPUTE_HOUR ||
-    (now.getUTCHours() === FULL_RECOMPUTE_HOUR + 1 && landed < fullHour) ||
-    (ended &&
-      !failedSinceEnd &&
-      (landed >= end.getTime() || now.getTime() < end.getTime() + POST_SEASON_FULL_GRACE_MS));
+    !hourly &&
+    (now.getUTCHours() === FULL_RECOMPUTE_HOUR ||
+      (now.getUTCHours() === FULL_RECOMPUTE_HOUR + 1 && landed < fullHour) ||
+      (ended &&
+        !failedSinceEnd &&
+        (landed >= end.getTime() || now.getTime() < end.getTime() + POST_SEASON_FULL_GRACE_MS)));
   const dayBefore = new Date(startOfUtcDay(cut).getTime() - DAY_MS);
   const recomputeFrom = full || dayBefore < start ? start : dayBefore;
   // The settled bucket of the run that recorded the last whole-season landing.
@@ -317,25 +322,42 @@ async function restrictedUsers(event: RefereeEvent, window: Window, deadline: nu
   return { hidden, newAccountMinId: Math.min(newAccountMinId, first?.id ?? MAX_INT32) };
 }
 
-export async function queryReferee(
+type RefereeInputs = {
+  weights: Record<string, string>;
+  restricted: Awaited<ReturnType<typeof restrictedUsers>>;
+};
+
+async function refereeInputs(
   event: RefereeEvent,
   window: Window,
-  deadline = Date.now() + REFEREE_CLICKHOUSE_BUDGET_S * 1000
-) {
-  if (!clickhouse) throw new Error('ClickHouse is not configured');
+  deadline: number
+): Promise<RefereeInputs> {
   const [weights, restricted] = await Promise.all([
     sysRedis.hGetAll(eventPointKeys(event.name).weights),
     restrictedUsers(event, window, deadline),
   ]);
-  const shards = REFEREE_ACTOR_SHARDS;
+  return { weights, restricted };
+}
+
+export async function queryReferee(
+  event: RefereeEvent,
+  window: Window,
+  deadline = Date.now() + REFEREE_CLICKHOUSE_BUDGET_S * 1000,
+  // Settle only some of the shards, with inputs fixed earlier (a whole-season queue's).
+  part?: { shards: number; only: number[]; inputs: RefereeInputs }
+) {
+  if (!clickhouse) throw new Error('ClickHouse is not configured');
+  const { weights, restricted } = part?.inputs ?? (await refereeInputs(event, window, deadline));
+  const shards = part?.shards ?? REFEREE_ACTOR_SHARDS;
+  const only = part?.only ?? [...Array(shards).keys()];
   // One after another: run together they would hold as much memory as the single query.
   const merge = refereeShardMerge();
   let longestShardMs = 0;
-  for (let shard = 0; shard < shards; shard++) {
+  for (const shard of only) {
     for (let attempt = 1; ; attempt++) {
       const started = Date.now();
       try {
-        merge.add(await settleShard(event, window, weights, restricted, shard, deadline));
+        merge.add(await settleShard(event, window, weights, restricted, shard, shards, deadline));
         longestShardMs = Math.max(longestShardMs, Date.now() - started);
         break;
       } catch (error) {
@@ -381,9 +403,9 @@ async function settleShard(
   weights: Record<string, string>,
   restricted: Awaited<ReturnType<typeof restrictedUsers>>,
   shard: number,
+  shards: number,
   deadline: number
 ) {
-  const shards = REFEREE_ACTOR_SHARDS;
   const limit = queryLimit(deadline);
   const queryId = refereeQueryId(event, 'settle', `:${shard + 1}of${shards}`);
   const result = await withQueryId(queryId, () =>
@@ -444,6 +466,207 @@ async function writeDailySnapshot(event: RefereeEvent, window: Window, rows: Ref
       `
     ),
   ]);
+}
+
+// A whole-season settle spread over runs. Its shards are staged under their own event names, never
+// read as the event's: the summed rows under stageEvent, and one row per landed shard under
+// landedEvent (userId -1 - shard, so no user's), written in the same transaction as the shard's sums.
+// That row's primary key makes a shard landing twice fail rather than count twice.
+export type RefereeFullQueue = {
+  // The run that opened it (ms): recorded as the whole-season landing once it is promoted.
+  at: number;
+  start: string;
+  cut: string;
+  removeCut: string;
+  shards: number;
+  inputs: RefereeInputs;
+};
+
+export const refereeStageEvents = (event: RefereeEvent, season: EventPointSeason) => ({
+  stageEvent: `${event.name}~full-stage~${season}`,
+  landedEvent: `${event.name}~full-landed~${season}`,
+});
+
+function queueWindow(queue: RefereeFullQueue): Window {
+  const start = new Date(queue.start);
+  return {
+    start,
+    cut: new Date(queue.cut),
+    removeCut: new Date(queue.removeCut),
+    recomputeFrom: start,
+    final: false,
+    finalOnFallback: false,
+    full: true,
+  };
+}
+
+async function readFullQueue(key: string) {
+  try {
+    const raw = await sysRedis.get(key);
+    const queue = raw ? (JSON.parse(raw) as RefereeFullQueue) : undefined;
+    return queue?.at && queue.inputs ? queue : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function clearFullStage(event: RefereeEvent, season: EventPointSeason) {
+  const { stageEvent, landedEvent } = refereeStageEvents(event, season);
+  await dbWrite.$executeRaw`
+    DELETE FROM "EventCosmeticScoreDaily" WHERE event IN (${stageEvent}, ${landedEvent})
+  `;
+}
+
+async function landedShards(event: RefereeEvent, season: EventPointSeason) {
+  const { landedEvent } = refereeStageEvents(event, season);
+  const rows = await dbWrite.$queryRaw<{ shard: number }[]>`
+    SELECT (-1 - "userId")::int AS shard FROM "EventCosmeticScoreDaily" WHERE event = ${landedEvent}
+  `;
+  return new Set(rows.map((r) => Number(r.shard)));
+}
+
+// Adds the shards' sums to the stage, and marks them landed, in one transaction.
+async function stageShards(
+  event: RefereeEvent,
+  season: EventPointSeason,
+  queue: RefereeFullQueue,
+  shards: number[],
+  rows: RefereeRow[]
+) {
+  const { stageEvent, landedEvent } = refereeStageEvents(event, season);
+  await dbWrite.$transaction([
+    dbWrite.$executeRaw`
+      INSERT INTO "EventCosmeticScoreDaily" (event, day, "userId", "cosmeticId", "claimKey", team)
+      SELECT ${landedEvent}, ${utcDay(new Date(queue.start))}::date, -1 - s, 0, '', ''
+      FROM unnest(${shards}::int[]) AS s
+    `,
+    ...chunk(rows, 5000).map(
+      (part) => dbWrite.$executeRaw`
+        INSERT INTO "EventCosmeticScoreDaily" AS d
+          (event, day, "userId", "cosmeticId", "claimKey", team, impressions, "anonImpressions",
+           reactions, comments, stickers, remixes, "modelLikes", points)
+        SELECT ${stageEvent}, u.day, u."userId", u."cosmeticId", u."claimKey", u.team, u.views, 0,
+          u.reactions, u.comments, u.stickers, u.remixes, u."modelLikes", u.points
+        FROM unnest(
+          ${part.map((r) => r.day)}::date[],
+          ${part.map((r) => r.userId)}::int[],
+          ${part.map((r) => r.cosmeticId)}::int[],
+          ${part.map((r) => r.claimKey)}::text[],
+          ${part.map((r) => r.team)}::text[],
+          ${part.map((r) => r.views)}::int[],
+          ${part.map((r) => r.reactions)}::int[],
+          ${part.map((r) => r.comments)}::int[],
+          ${part.map((r) => r.stickers)}::int[],
+          ${part.map((r) => r.remixes)}::int[],
+          ${part.map((r) => r.modelLikes)}::int[],
+          ${part.map((r) => r.points)}::int[]
+        ) AS u(day, "userId", "cosmeticId", "claimKey", team, views, reactions, comments, stickers,
+               remixes, "modelLikes", points)
+        ON CONFLICT (event, "userId", "cosmeticId", "claimKey", day) DO UPDATE SET
+          impressions = d.impressions + EXCLUDED.impressions,
+          reactions = d.reactions + EXCLUDED.reactions,
+          comments = d.comments + EXCLUDED.comments,
+          stickers = d.stickers + EXCLUDED.stickers,
+          remixes = d.remixes + EXCLUDED.remixes,
+          "modelLikes" = d."modelLikes" + EXCLUDED."modelLikes",
+          points = d.points + EXCLUDED.points
+      `
+    ),
+  ]);
+}
+
+// The stage replaces the queue's days in the snapshot, as writeDailySnapshot would have, in one
+// transaction, and only with every shard landed.
+async function promoteFullStage(
+  event: RefereeEvent,
+  season: EventPointSeason,
+  queue: RefereeFullQueue
+) {
+  const { stageEvent, landedEvent } = refereeStageEvents(event, season);
+  const window = queueWindow(queue);
+  const [{ landed }] = await dbWrite.$queryRaw<{ landed: number }[]>`
+    SELECT count(*)::int AS landed FROM "EventCosmeticScoreDaily" WHERE event = ${landedEvent}
+  `;
+  if (Number(landed) !== queue.shards) return false;
+  await dbWrite.$transaction([
+    dbWrite.$executeRaw`
+      DELETE FROM "EventCosmeticScoreDaily"
+      WHERE event = ${event.name}
+        AND day >= ${utcDay(window.recomputeFrom)}::date AND day <= ${utcDay(window.cut)}::date
+    `,
+    dbWrite.$executeRaw`
+      INSERT INTO "EventCosmeticScoreDaily"
+        (event, day, "userId", "cosmeticId", "claimKey", team, impressions, "anonImpressions",
+         reactions, comments, stickers, remixes, "modelLikes", points)
+      SELECT ${event.name}, day, "userId", "cosmeticId", "claimKey", team, impressions, 0,
+        reactions, comments, stickers, remixes, "modelLikes", points
+      FROM "EventCosmeticScoreDaily"
+      WHERE event = ${stageEvent}
+    `,
+    dbWrite.$executeRaw`
+      DELETE FROM "EventCosmeticScoreDaily" WHERE event IN (${stageEvent}, ${landedEvent})
+    `,
+  ]);
+  return true;
+}
+
+// Carries the whole-season queue a step: opens one when this run is whole-season and none is open,
+// settles the next plan.perRun shards, and promotes the stage once every shard has landed. A queue
+// whose cut's day is older than the day before this run's is dropped, since the hourly window no
+// longer reaches back to its last day. Returns when the promoted queue was opened (ms), if it was.
+async function runFullQueue(
+  event: RefereeEvent,
+  season: EventPointSeason,
+  now: Date,
+  window: Window,
+  plan: RefereeFullPlan,
+  deadline: number
+) {
+  const keys = eventSeasonKeys(event.name, season);
+  let queue = await readFullQueue(keys.fullQueue);
+  if (
+    queue &&
+    (queue.start !== window.start.toISOString() ||
+      queue.shards !== plan.shards ||
+      startOfUtcDay(new Date(queue.cut)).getTime() < startOfUtcDay(window.cut).getTime() - DAY_MS)
+  ) {
+    logToAxiom({
+      type: 'warning',
+      name: 'event-points-referee-queue-dropped',
+      event: event.name,
+      season,
+      openedAt: new Date(queue.at).toISOString(),
+    });
+    queue = undefined;
+    await sysRedis.del(keys.fullQueue);
+  }
+  if (!queue) {
+    if (!window.full) return undefined;
+    // Leftovers of a queue that never promoted must not join this one.
+    await clearFullStage(event, season);
+    queue = {
+      at: now.getTime(),
+      start: window.start.toISOString(),
+      cut: window.cut.toISOString(),
+      removeCut: window.removeCut.toISOString(),
+      shards: plan.shards,
+      inputs: await refereeInputs(event, window, deadline),
+    };
+    await sysRedis.set(keys.fullQueue, JSON.stringify(queue));
+  }
+  const landed = await landedShards(event, season);
+  const next = [...Array(queue.shards).keys()].filter((s) => !landed.has(s)).slice(0, plan.perRun);
+  if (next.length) {
+    const rows = await queryReferee(event, queueWindow(queue), deadline, {
+      shards: queue.shards,
+      only: next,
+      inputs: queue.inputs,
+    });
+    await stageShards(event, season, queue, next, rows);
+  }
+  if (!(await promoteFullStage(event, season, queue))) return undefined;
+  await sysRedis.del(keys.fullQueue);
+  return queue.at;
 }
 
 // Per-hat points on the days this run leaves final, from the snapshot.
@@ -597,7 +820,8 @@ export async function runEventPointsReferee(
   season: EventPointSeason,
   now = new Date(),
   // Shared by every settle under one hold of the lock, so a run settling several events stays in it.
-  deadline = Date.now() + REFEREE_CLICKHOUSE_BUDGET_S * 1000
+  deadline = Date.now() + REFEREE_CLICKHOUSE_BUDGET_S * 1000,
+  plan = REFEREE_FULL_PLAN
 ) {
   const keys = eventSeasonKeys(event.name, season);
   // Unread, they count as none recorded: the hour after FULL_RECOMPUTE_HOUR then runs whole-season,
@@ -612,22 +836,53 @@ export async function runEventPointsReferee(
     lastFullAt = Number(fullAt) || undefined;
     lastFullFailedAt = Number(fullFailedAt) || undefined;
   } catch {}
-  const window = refereeWindow(event, season, now, lastFullAt, lastFullFailedAt);
+  const recordFullFailed = async () => {
+    // Only decides whether a run after the season's end falls back to the hourly window.
+    try {
+      await sysRedis.set(keys.fullFailedAt, String(now.getTime()));
+    } catch (writeError) {
+      logSysRedisFailOpen('write-degraded', 'refereeFullFailedAt', writeError, {
+        event: event.name,
+      });
+    }
+  };
+  let window = refereeWindow(event, season, now, lastFullAt, lastFullFailedAt);
   if (window.cut <= window.start) return { season, rows: 0, changed: 0, final: false };
   await alertOnStaleCut(sysRedis, event, season, window.removeCut);
+  // Spread over runs, the whole-season settle is a queue this run carries a step before it settles
+  // the hourly window. A failed step leaves the queue for the next run, and this run's hourly settle
+  // still goes ahead.
+  let queueLanded = false;
+  if (plan.perRun < plan.shards) {
+    try {
+      const openedAt = await runFullQueue(event, season, now, window, plan, deadline);
+      if (openedAt) {
+        queueLanded = true;
+        lastFullAt = openedAt;
+        try {
+          await sysRedis.set(keys.fullAt, String(openedAt));
+        } catch (error) {
+          logSysRedisFailOpen('write-degraded', 'refereeFullAt', error, { event: event.name });
+        }
+      }
+    } catch (error) {
+      await recordFullFailed();
+      lastFullFailedAt = now.getTime();
+      logToAxiom({
+        type: 'error',
+        name: 'event-points-referee-queue',
+        event: event.name,
+        season,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+    window = refereeWindow(event, season, now, lastFullAt, lastFullFailedAt, true);
+  }
   let rows: Awaited<ReturnType<typeof queryReferee>>;
   try {
     rows = await queryReferee(event, window, deadline);
   } catch (error) {
-    // Only decides whether a run after the season's end falls back to the hourly window.
-    if (window.full)
-      try {
-        await sysRedis.set(keys.fullFailedAt, String(now.getTime()));
-      } catch (writeError) {
-        logSysRedisFailOpen('write-degraded', 'refereeFullFailedAt', writeError, {
-          event: event.name,
-        });
-      }
+    if (window.full) await recordFullFailed();
     throw error;
   }
   // Before the snapshot: if an award source can't be read, the settle stops here and the last good
@@ -687,5 +942,6 @@ export async function runEventPointsReferee(
     unpushed,
     recomputeFrom: window.recomputeFrom.toISOString(),
     final: window.final,
+    ...(queueLanded && { queueLanded }),
   };
 }

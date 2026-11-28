@@ -11,6 +11,17 @@
 // Each shard rescans the ledger, so more shards cost time against REFEREE_CLICKHOUSE_BUDGET_S.
 export const REFEREE_ACTOR_SHARDS = 4;
 
+// A whole-season settle's shards, and how many of them one run settles. With fewer per run than
+// shards, the settle is a queue the following runs carry on (runFullQueue in referee.ts): one cut and
+// one restricted list for the whole queue, its shards staged apart from the snapshot, which is
+// replaced only when the last has landed. Each run also settles the hourly window, so the live totals
+// keep moving while a queue is open.
+export type RefereeFullPlan = { shards: number; perRun: number };
+export const REFEREE_FULL_PLAN: RefereeFullPlan = {
+  shards: REFEREE_ACTOR_SHARDS,
+  perRun: REFEREE_ACTOR_SHARDS,
+};
+
 export type RefereeRow = {
   day: string;
   userId: number;
