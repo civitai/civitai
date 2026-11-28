@@ -187,3 +187,44 @@ test('AutocompleteSearch on the Models target queries as the user types', async 
   await userEvent.type(input, 'rainy neon street');
   await expect.poll(() => state.meiliQueries).toContain('rainy neon street');
 });
+
+// The phone header passes `onClear`, which closes its search bar. Reaching the category selector
+// blurs the search input, and that blur must not close the bar before a category is picked.
+describe('AutocompleteSearch in the phone header', () => {
+  const renderPhone = (onClear: () => void) =>
+    renderWithProviders(
+      <ContainerProvider containerName="main">
+        {/* The selector's phone rules are container queries; this harness has no Tailwind
+            `@container` class, so the query container is set here. */}
+        <div style={{ width: 360, containerType: 'inline-size' }}>
+          <AutocompleteSearch variant="filled" onClear={onClear} onSubmit={onClear} />
+        </div>
+      </ContainerProvider>
+    );
+  const category = () => page.getByRole('textbox', { name: 'Search category' });
+
+  test('offers the categories, and picking one keeps the search open on that target', async () => {
+    state.pathname = '/models';
+    const onClear = vi.fn();
+    renderPhone(onClear);
+    await expect.element(category()).toBeVisible();
+
+    await userEvent.click(page.getByPlaceholder('Search Civitai'));
+    await userEvent.click(category());
+    await userEvent.click(page.getByRole('option', { name: 'Users' }));
+
+    await expect.element(category()).toHaveValue('Users');
+    await expect.element(page.getByPlaceholder('Search Civitai')).toBeVisible();
+    expect(onClear).not.toHaveBeenCalled();
+  });
+
+  // The control: leaving the search for anything else still closes it.
+  test('blurring the search input elsewhere still closes it', async () => {
+    state.pathname = '/models';
+    const onClear = vi.fn();
+    renderPhone(onClear);
+    await userEvent.click(page.getByPlaceholder('Search Civitai'));
+    await userEvent.click(document.body);
+    await expect.poll(() => onClear.mock.calls.length).toBe(1);
+  });
+});

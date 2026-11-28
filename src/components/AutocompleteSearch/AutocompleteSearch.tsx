@@ -296,6 +296,9 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
 
 IndexSearch.displayName = 'IndexSearch';
 
+const isTargetSelector = (element: EventTarget | null) =>
+  element instanceof Element && !!element.closest(`.${classes.targetSelectorRoot}`);
+
 /** The header bar: a plain search of the page on pages that search their own content, else the index search. */
 const AutocompleteSearchInner = forwardRef<{ focus: () => void }, Props>((props, ref) => {
   const features = useFeatureFlags();
@@ -644,9 +647,12 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
   // emptied the carrier immediately before every selector-driven index switch — the one path the
   // carry exists for. `onClear?.()` still fires, unchanged: on mobile it is what closes the search
   // overlay (`AppHeader` passes `onSearchDone`), and that is not ours to change here.
-  const handleBlur = () => {
+  const handleBlur = (event: React.FocusEvent<HTMLInputElement>) => {
     if (filtersFeedInPlace) feedSearch.commit(search);
     else clearDisplayedText();
+    // Moving to the category selector beside this input is not leaving the search: on mobile,
+    // `onClear` closes the search bar, selector and all, before a category can be picked.
+    if (isTargetSelector(event.relatedTarget)) return;
     onClear?.();
   };
 
