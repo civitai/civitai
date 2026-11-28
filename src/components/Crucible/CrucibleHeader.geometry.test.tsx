@@ -1,8 +1,7 @@
 /**
- * Phones must see the crucible cover. The header draws the cover as a background layer behind the
- * info card; on a phone the card is the full width of the screen, so it sat on top of the whole
- * cover. These tests measure where the cover is actually drawn (its `object-fit` box, not its
- * element box) against the card, at a phone width and at a laptop width.
+ * Measures where the cover paints (its `object-fit` box, not its element box) against the info
+ * card: the background layer's element box spans the whole hero, so only the painted box says
+ * whether the card hides it.
  */
 import { afterEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
@@ -123,9 +122,7 @@ describe('CrucibleHeader cover', () => {
     expect(clear).toHaveLength(1);
     const [cover] = clear;
     expect(cover.right - cover.left).toBeGreaterThanOrEqual(PHONE_VIEWPORT.width - 1);
-    // 16:9, uncropped.
     expect(Math.round(area(cover))).toBe(Math.round(PHONE_VIEWPORT.width ** 2 * (9 / 16)));
-    // Above the card, so it is the first thing under the Back button.
     expect(cover.bottom).toBeLessThanOrEqual(cardRect.top);
   });
 
@@ -134,7 +131,6 @@ describe('CrucibleHeader cover', () => {
 
     const covers = visibleCovers();
     expect(covers).toHaveLength(1);
-    // The background layer: positioned, filling the hero.
     expect(getComputedStyle(covers[0]).position).toBe('absolute');
     expect(getComputedStyle(covers[0]).objectFit).toBe('contain');
   });
