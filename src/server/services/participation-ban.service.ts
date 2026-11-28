@@ -4,6 +4,7 @@ import { dbWrite } from '~/server/db/client';
 import { syncEventRosterMember } from '~/server/events/points/roster-sync';
 import { syncOwnerEventHats } from '~/server/events/points/sync';
 import { trackModActivity } from '~/server/services/moderator.service';
+import { isParticipationBannedMeta } from '~/server/services/participation-ban';
 import {
   handleLogError,
   throwBadRequestError,
@@ -63,12 +64,12 @@ export async function setParticipationBan(
     throw throwBadRequestError('You cannot change the participation ban on your own account.');
 
   const result = await client.$transaction(async (tx) => {
-    const [row] = await tx.$queryRawUnsafe<{ banned: boolean }[]>(
-      `SELECT (meta ->> 'contestBanDetails') IS NOT NULL AS banned FROM "User" WHERE id = $1 FOR NO KEY UPDATE`,
+    const [row] = await tx.$queryRawUnsafe<{ meta: unknown }[]>(
+      `SELECT meta FROM "User" WHERE id = $1 FOR NO KEY UPDATE`,
       userId
     );
     if (!row) throw throwNotFoundError(`No user with id ${userId}.`);
-    const before = row.banned;
+    const before = isParticipationBannedMeta(row.meta);
     const after = action === 'set';
 
     if (before !== after) {

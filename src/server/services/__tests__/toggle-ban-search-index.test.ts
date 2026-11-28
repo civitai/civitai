@@ -878,3 +878,68 @@ describe('toggleBanHandler audit', () => {
     expect(userActivity).not.toHaveBeenCalled();
   });
 });
+
+// The contest-ban page posts toggleBan type 'contest'; it must decide from the primary, as the replica
+// can lag a ban made moments ago (a double-click against a lagging replica re-banned instead of lifting).
+describe('toggleBanHandler: a participation ban, with the grant held', () => {
+  const BANNED_META = { contestBanDetails: { bannedAt: ALREADY_BANNED_AT.toISOString() } };
+  const updates: string[] = [];
+  const updateParams: unknown[][] = [];
+  const contestBan = (input: { setTo?: boolean }, primaryMeta: object) => {
+    const tx = {
+      $queryRawUnsafe: vi.fn(async (sql: string, ...params: unknown[]) => {
+        if (sql.startsWith('SELECT')) return [{ meta: primaryMeta }];
+        updates.push(sql);
+        updateParams.push(params);
+        return [];
+      }),
+      $executeRaw: vi.fn(async () => 1),
+    };
+    dbMock.dbWrite.$transaction.mockImplementation((async (fn: (t: typeof tx) => unknown) =>
+      fn(tx)) as never);
+    userFindUnique.mockResolvedValue({ meta: primaryMeta } as never);
+    const ctx = {
+      user: { id: ACTOR_ID, isModerator: true, roles: ['moderator:admin'] },
+      track: { userActivity: vi.fn() },
+    } as never;
+    return toggleBanHandler({
+      input: { id: USER_ID, type: 'contest', detailsInternal: '<p>Rule violation</p>', ...input },
+      ctx,
+    } as never);
+  };
+
+  beforeEach(() => {
+    updates.length = 0;
+    updateParams.length = 0;
+  });
+
+  it('lifts the ban when the primary has it, even while the replica shows none', async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ meta: {} } as never);
+    const result = await contestBan({}, BANNED_META);
+    expect(result).toMatchObject({ action: 'clear', changed: true });
+    expect(updates).toEqual([expect.stringContaining("meta - 'contestBanDetails'")]);
+  });
+
+  it.each([
+    ['setTo true on a banned account', true, BANNED_META],
+    ['setTo false on an account without the ban', false, {}],
+  ] as const)('%s changes nothing', async (_label, setTo, meta) => {
+    const result = await contestBan({ setTo }, meta);
+    expect(result).toMatchObject({ action: setTo ? 'set' : 'clear', changed: false });
+    expect(updates).toEqual([]);
+  });
+
+  it("sets the ban with the page's rich-text reason stored as plain text", async () => {
+    const result = await contestBan({ setTo: true }, {});
+    expect(result).toMatchObject({ action: 'set', changed: true });
+    expect(updates).toEqual([expect.stringContaining('jsonb_set')]);
+    expect(updateParams[0]).toEqual([USER_ID, expect.any(String), 'Rule violation']);
+  });
+
+  it('refuses a ban with no reason, and writes nothing', async () => {
+    await expect(
+      contestBan({ setTo: true, detailsInternal: '<p></p>' } as never, {})
+    ).rejects.toThrow('A reason is required.');
+    expect(updates).toEqual([]);
+  });
+});

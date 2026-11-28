@@ -277,6 +277,6 @@ describe('contest ban', () => {
   });
 
   it('does not refuse an unbanned user for the ban', async () => {
-    await expect(entry()).rejects.not.toThrow('banned from participating');
+    await expect(entry()).rejects.not.toThrow("can't take part in contests");
   });
 });

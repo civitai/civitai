@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
+import { TRPCError } from '@trpc/server';
 import { dbRead, dbWrite } from '~/server/db/client';
 import type { UserMeta } from '~/server/schema/user.schema';
+import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 
 // A leaf module: `user.service` is too large to import from the services that need only this.
 export { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
@@ -40,6 +42,12 @@ export const participationBannedFromSql = (u: Prisma.Sql = Prisma.raw('u')) => {
     ELSE DATE '1970-01-01'
   END)`;
 };
+
+/** For the paths a moderator otherwise skips: the ban beats the moderator exemption. Reads the primary. */
+export async function assertNotParticipationBanned(userId: number) {
+  if (await isParticipationBanned(userId, dbWrite))
+    throw new TRPCError({ code: 'FORBIDDEN', message: PARTICIPATION_BANNED_MESSAGE });
+}
 
 export const isParticipationBanned = async (
   userId: number,

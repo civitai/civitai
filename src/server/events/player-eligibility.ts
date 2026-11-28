@@ -31,8 +31,9 @@ const EXCLUDED_FROM_FORMAT =
  * The first UTC day the user aliased `u` neither gives nor earns event points, as a date: 1970-01-01
  * (the whole season) when banned or excluded with no valid start; the day of the delete for a deleted
  * account, and the day of the ban for a participation-banned one, so what it earned and gave before
- * then stands (the earliest such day when more than one applies); NULL when none of these. The exclusion start is built from the month's first day plus days, so a
- * value like '2026-02-31' rolls over instead of failing the query that reads it.
+ * then stands (the earliest such day when more than one applies); NULL when none of these. The
+ * exclusion start is built from the month's first day plus days, so a value like '2026-02-31' rolls
+ * over instead of failing the query that reads it.
  */
 export const eventPointsExcludedFromSql = (u: Prisma.Sql = Prisma.raw('u')) => {
   const value = Prisma.sql`(${u}.meta ->> ${Prisma.raw(

@@ -137,6 +137,25 @@ beforeEach(() => {
   crucibleDelete.mockResolvedValue({ id: 1 });
 });
 
+describe('createCrucible — a participation-banned moderator', () => {
+  it('is refused before anything is written or charged: the ban beats the moderator exemption', async () => {
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({
+      meta: { contestBanDetails: { bannedAt: '2026-11-28T00:00:00.000Z' } },
+    } as never);
+    await expect(createCrucible(input({ isModerator: true }))).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(crucibleCreate).not.toHaveBeenCalled();
+    expect(createMultiAccountBuzzTransaction).not.toHaveBeenCalled();
+  });
+
+  it('control: a moderator without the ban creates one', async () => {
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({ meta: {} } as never);
+    await createCrucible(input({ isModerator: true }));
+    expect(crucibleCreate).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('createCrucible — cover image', () => {
   it('stores the cover from the scanned upload path, not a row rated by the allowed levels', async () => {
     await createCrucible(input({ nsfwLevel: 31 }));

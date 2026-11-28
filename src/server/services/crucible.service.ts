@@ -230,6 +230,7 @@ import { logToAxiom } from '~/server/logging/client';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { createPrizes, voidPrizes } from '~/server/services/prize.service';
 import {
+  assertNotParticipationBanned,
   PARTICIPATION_BANNED_MESSAGE,
   participationBannedSql,
   isParticipationBanned,
@@ -668,6 +669,7 @@ export const createCrucible = async ({
   }
 
   if (!isModerator) await assertCanCreateCrucible(userId);
+  else await assertNotParticipationBanned(userId);
   if (isNonSfwForGreen(buzzType, nsfwLevel))
     throw throwBadRequestError('A green Buzz crucible can only allow PG and PG-13 content.');
 

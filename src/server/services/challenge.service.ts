@@ -104,6 +104,7 @@ import {
   getProfilePicturesForUsers,
 } from '~/server/services/user.service';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
+import { assertNotParticipationBanned } from '~/server/services/participation-ban';
 import { challengeScanGates } from '~/server/services/challenge-visibility.sql';
 import { resolveJudgingCategories } from '~/server/services/challenge-category.service';
 import {
@@ -1392,6 +1393,8 @@ export async function upsertChallenge({
       message: 'End date must be after start date',
     });
   }
+
+  if (!id) await assertNotParticipationBanned(userId);
 
   // Resolved before the cover image below: only the create path (no id) needs this, and a
   // misconfigured judge must not leave an orphaned cover Image behind.

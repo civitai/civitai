@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ExcludedJudgesReader } from '~/server/services/crucible-bradley-terry';
 import { redisMock } from '~/__tests__/mocks';
 import {
   getAnchorVotesKey,
@@ -111,10 +112,10 @@ describe('fitCrucibleScoresForPrizes — the prize-ranking guard', () => {
   };
   const now = new Date('2026-12-01T12:00:00Z');
   const endedAgo = (ms: number) => new Date(now.getTime() - ms);
-  const noneExcluded = async () => new Set<number>();
+  const noneExcluded: ExcludedJudgesReader = async () => new Set<number>();
   const fit = (
     endedAt = endedAgo(BRADLEY_TERRY_INGEST_WAIT_MS + 1),
-    excludedJudgesOf = noneExcluded
+    excludedJudgesOf: ExcludedJudgesReader = noneExcluded
   ) => fitCrucibleScoresForPrizes(1, { endedAt, now, excludedJudgesOf });
 
   beforeEach(() => {
