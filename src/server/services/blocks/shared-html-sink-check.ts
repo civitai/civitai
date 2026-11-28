@@ -1,4 +1,5 @@
 import { SHARED_STORAGE_SCOPE_PREFIX } from '~/components/AppBlocks/sandbox';
+import { bundleIsBuilt } from '~/server/services/blocks/bundle-module-graph';
 import {
   APP_STORAGE_ALL_FEATURES_ON,
   parseManifestStorage,
@@ -18,17 +19,34 @@ import { HOLD_REASON_MAX } from '~/shared/constants/publish-request-holds.consta
  *
  * APPLIES to an app whose manifest declares shared storage ({@link appRendersSharedContent}).
  *
- * WHAT IT READS: the SUBMITTED SOURCE, never the built bundle: the files of the version under
- * review whose extension is a script or markup one ({@link isScannedSourcePath}), less this
- * check's OWN skip list ({@link SKIPPED_PATH}): any path under a directory named `node_modules`,
- * `.git`, `dist`, `build` or `coverage` (at any depth), under `__tests__`, and any `*.test.*`,
- * `*.spec.*` or `.d.ts` file. A framework's own HTML handling (React's `dangerouslySetInnerHTML`
- * support, Lit's template creation) lives in dependencies the build installs, so it is never read.
+ * WHAT IT READS: the files of the version under review whose extension is a script or markup one
+ * ({@link SCANNED_SOURCE_FILE}), less a skip list that depends on whether the platform BUILDS the
+ * bundle ({@link sinkCheckSourcePaths}, which asks `bundleIsBuilt` in `bundle-module-graph.ts`,
+ * the build pipeline's own rule: a `package.json` at the bundle root):
+ *   - BUILT: the submitted files are source, and what is served is the build's output. Skipped
+ *     ({@link SKIPPED_PATH_BUILT}): any path under a directory named `node_modules`, `.git`,
+ *     `dist`, `build` or `coverage` (at any depth), under `__tests__`, and any `*.test.*`,
+ *     `*.spec.*` or `.d.ts` file. A framework's own HTML handling (React's
+ *     `dangerouslySetInnerHTML` support, Lit's template creation) lives in dependencies the build
+ *     installs, so it is never read.
+ *   - AS SHIPPED (no root `package.json`): the files are served exactly as submitted, so a file
+ *     under `dist/`, `build/` or `node_modules/` is code that runs in the frame. Only `.git/` is
+ *     skipped ({@link SKIPPED_PATH_AS_SHIPPED}). Tests (`__tests__/`, `*.test.*`, `*.spec.*`) are
+ *     served like any other file, so they are read. A `.d.ts` is read too, failing closed: its
+ *     name does not stop a page loading it with a `<script src>`, and whether it then runs
+ *     depends on the content type the static server sends, which this check does not decide; a
+ *     declarations-only file that spells a sink costs one override. So framework or library code
+ *     the app vendors (a copy of React DOM under `node_modules/`) can be a finding; the moderator
+ *     reads it and overrides the hold with a reason when no shared value reaches it. That is the
+ *     intended trade: what runs is read.
  *
- * WHAT IT FINDS: each place the app's own code passes a value into an HTML sink
- * ({@link HTML_SINK_KINDS}). An assignment-shaped sink (`innerHTML`, `outerHTML`, `srcdoc`, the
- * `__html` of `dangerouslySetInnerHTML`) whose whole value is ONE string literal with no `${`
- * is not a finding: no data reaches it. Every call-shaped sink is a finding whatever its arguments.
+ * WHAT IT FINDS: each place the code passes a value into an HTML sink ({@link HTML_SINK_KINDS}).
+ * An assignment-shaped sink (`innerHTML`, `outerHTML`, `srcdoc`, the `__html` of
+ * `dangerouslySetInnerHTML`) whose whole value is ONE string literal with no `${` is not a
+ * finding: no data reaches it. Every call-shaped sink is a finding whatever its arguments, with
+ * one exception: a `parseFromString(` call whose arguments hold a MIME type string literal that is
+ * not an HTML one (`'application/xml'`, `'text/xml'`; the HTML ones are `text/html`,
+ * `application/xhtml+xml` and `image/svg+xml`) is not a finding. A computed MIME type is.
  *
  * KNOWN LIMITS (deterministic pattern matching, not a proof). Not found:
  *   - a sink reached by a computed name (`el['inner' + 'HTML']`), through `eval`, or set without an
@@ -36,8 +54,10 @@ import { HOLD_REASON_MAX } from '~/shared/constants/publish-request-holds.consta
  *   - library HTML helpers not listed above (jQuery `.html(x)` / `$(html)`);
  *   - script run WITHOUT an HTML sink: a `javascript:` URL in an `href`, an event-handler
  *     attribute set from data (`setAttribute('onclick', x)`), a `blob:`/`data:` HTML frame;
- *   - any file the skip list above skips, even one the app's own code imports (for example a
- *     component under a directory named `build`).
+ *   - in a BUILT bundle, any file its skip list skips, even one the app's own code imports (for
+ *     example a component under a directory named `build`);
+ *   - in either kind, script in a file whose extension is not a script or markup one (a `.txt`
+ *     loaded by a `<script src>`), and anything under `.git/`.
  * A sink spelled in a comment IS a finding. The moderator still reads the version's code.
  */
 
@@ -73,16 +93,36 @@ export type HtmlSinkFinding = { path: string; line: number; sink: HtmlSinkKind }
 const SCANNED_SOURCE_FILE = /\.(?:[cm]?[jt]sx?|mdx|vue|svelte|astro|html?)$/i;
 
 /**
- * This check's skip list: dependencies, build output and tests, which are not the app's own shipped
- * code. Its own (not shared with any other scanner), so a change made for another purpose cannot
- * widen what this gate does not read.
+ * This check's skip list for a BUILT bundle: dependencies, build output and tests, which are not
+ * what the platform serves (it serves the build's output). Its own (not shared with any other
+ * scanner), so a change made for another purpose cannot widen what this gate does not read.
  */
-export const SKIPPED_PATH =
+export const SKIPPED_PATH_BUILT =
   /(?:^|\/)(?:node_modules|\.git|dist|build|coverage|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/i;
 
-/** True when the check reads this bundle path. */
-export function isScannedSourcePath(path: string): boolean {
-  return SCANNED_SOURCE_FILE.test(path) && !SKIPPED_PATH.test(path);
+/** This check's skip list for an AS-SHIPPED bundle: every served file is read; only `.git/` is not. */
+export const SKIPPED_PATH_AS_SHIPPED = /(?:^|\/)\.git\//i;
+
+/** Whether the platform builds the bundle (`bundleIsBuilt`), which decides the skip list. */
+export type SinkCheckBundle = { built: boolean };
+
+/** True when the check reads this path of a bundle that is (or is not) built. */
+export function isScannedSourcePath(path: string, { built }: SinkCheckBundle): boolean {
+  const skipped = built ? SKIPPED_PATH_BUILT : SKIPPED_PATH_AS_SHIPPED;
+  return SCANNED_SOURCE_FILE.test(path) && !skipped.test(path);
+}
+
+/**
+ * From EVERY file path of a bundle (the root `package.json` that makes it built is not itself a
+ * scanned file, so this must see the unfiltered list): whether it is built, and the paths the
+ * check reads.
+ */
+export function sinkCheckSourcePaths(
+  paths: Iterable<string>
+): SinkCheckBundle & { paths: string[] } {
+  const all = Array.from(paths);
+  const bundle = { built: bundleIsBuilt(all) };
+  return { ...bundle, paths: all.filter((path) => isScannedSourcePath(path, bundle)) };
 }
 
 /**
@@ -267,13 +307,16 @@ export function findHtmlSinksInText(path: string, text: string): HtmlSinkFinding
 }
 
 /**
- * Every HTML sink in the version's scanned source ({@link isScannedSourcePath}; other paths are
- * ignored), by path then line.
+ * Every HTML sink in the version's scanned source ({@link isScannedSourcePath} for this bundle;
+ * other paths are ignored), by path then line.
  */
-export function findHtmlSinks(files: Iterable<{ path: string; text: string }>): HtmlSinkFinding[] {
+export function findHtmlSinks(
+  files: Iterable<{ path: string; text: string }>,
+  bundle: SinkCheckBundle
+): HtmlSinkFinding[] {
   const out: HtmlSinkFinding[] = [];
   for (const { path, text } of files) {
-    if (!isScannedSourcePath(path)) continue;
+    if (!isScannedSourcePath(path, bundle)) continue;
     out.push(...findHtmlSinksInText(path, text));
   }
   return out.sort((a, b) => (a.path === b.path ? a.line - b.line : a.path < b.path ? -1 : 1));
