@@ -2,37 +2,14 @@
  * The eye-icon popover must open fully on screen and paint over the sticky header and sub-nav.
  * It sits in a body portal, so those only cover it if its own z-index fails to apply.
  */
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { box, nextLayout, renderAtViewport } from '../../../test/geometry-setup';
 
-const settings = {
-  showNsfw: true,
-  blurNsfw: true,
-  disableHidden: false,
-  showEventCosmetics: true,
-  eventPointPops: 'all',
-  browsingLevel: 31,
-  setState: () => undefined,
-};
-vi.mock('~/providers/BrowserSettingsProvider', () => ({
-  useBrowsingSettings: (selector: (s: typeof settings) => unknown) => selector(settings),
-  useToggleBrowsingLevel: () => () => undefined,
-  useShowEventCosmetics: () => true,
-}));
-vi.mock('~/providers/FeatureFlagsProvider', () => ({
-  useFeatureFlags: () => ({ canViewNsfw: true, isRed: false, knights: false }),
-}));
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 1 }) }));
-vi.mock('~/hooks/useIsRegionRestricted', () => ({
-  useIsRegionRestricted: () => ({ isRestricted: false }),
-}));
-vi.mock('~/shared/constants/knights.constants', () => ({
-  getKnightsLink: () => ({ visible: false, href: '' }),
-}));
+import { BrowsingModePopover } from '~/components/BrowsingMode/BrowsingMode';
 
-import { BrowsingModeIcon } from '~/components/BrowsingMode/BrowsingMode';
-
+// Roughly the height of the real menu.
+const MENU_HEIGHT = 420;
 const HEADER = 60;
 const SUBNAV = 90;
 
@@ -52,7 +29,15 @@ function Page() {
           padding: 8,
         }}
       >
-        <BrowsingModeIcon />
+        <BrowsingModePopover
+          target={
+            <button type="button" aria-label="Browsing mode">
+              eye
+            </button>
+          }
+        >
+          <div style={{ height: MENU_HEIGHT, width: 380 }}>menu</div>
+        </BrowsingModePopover>
       </div>
       <div
         className="z-50"
