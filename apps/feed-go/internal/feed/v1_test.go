@@ -502,6 +502,41 @@ func TestServeV1VersionGallery(t *testing.T) {
 	}
 }
 
+// With FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS, a request carrying a key outside the schema is the page
+// Node answers it: the same body as without the key (zod strips it before anything reads the input),
+// but with the key kept where req.query had it in `nextPage` (getNextPage spreads req.query).
+func TestServeV1UnknownKeyKeptInNextPage(t *testing.T) {
+	rows := func() []RawImage {
+		return []RawImage{
+			row(10, 100, "video", "vid-uuid", 1, `{"width":640,"height":360,"duration":45}`),
+			row(11, 101, "image", "img-uuid.png", 1, ""),
+		}
+	}
+	plain := newV1Fixture(rows())
+	plain.deps.Ports.UnknownKeys = true
+	without, err := serveV1(t, plain, "modelVersionId=9&limit=2&sort=Newest", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newV1Fixture(rows())
+	f.deps.Ports.UnknownKeys = true
+	with, err := serveV1(t, f, "modelVersionId=9&utm_source=x&limit=2&sort=Newest", nil)
+	if err != nil {
+		t.Fatalf("an unknown key with the port on: %v (reason %q)", err, fallback.Reason(err))
+	}
+	const nextWithout = `"nextPage":"https://civitai.example/api/v1/images?modelVersionId=9&limit=2&sort=Newest&cursor=feed%3A1700000000000%3A10"}}`
+	const nextWith = `"nextPage":"https://civitai.example/api/v1/images?modelVersionId=9&utm_source=x&limit=2&sort=Newest&cursor=feed%3A1700000000000%3A10"}}`
+	if !strings.HasSuffix(without, nextWithout) {
+		t.Fatalf("control body does not end in %s:\n%s", nextWithout, without)
+	}
+	if want := strings.TrimSuffix(without, nextWithout) + nextWith; with != want {
+		t.Fatalf("body:\n got %s\nwant %s", with, want)
+	}
+	if q := f.feed.queries; len(q) != 1 || q[0] != "levels=1&excludedTags=5&versionIds=9&excludeMinor=1&excludePoi=1&sort=newest&limit=2" {
+		t.Fatalf("feed queries = %v (the unknown key must not reach the feed query)", q)
+	}
+}
+
 func TestServeV1PagingMetadata(t *testing.T) {
 	f := newV1Fixture([]RawImage{row(11, 101, "image", "img-uuid", 1, "")})
 	f.feed.ans = feedsvc.Answer{Status: 200, IDs: []int{11}}

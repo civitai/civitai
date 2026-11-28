@@ -23,12 +23,32 @@ const (
 	// RetryHandedBack: the request's deadline left less than one full feed call, so there was no
 	// second call here: the request is handed back unmarked and the app's own call is the retry.
 	RetryHandedBack = "handed_back"
+	// RetryNoTimeAnswered: the request's deadline left less than one full feed call, so there was no
+	// second call here, and with WithNoTimeAnswer the first failure is answered as the app's 503
+	// (UnavailableError, still marked) instead of handed back: the client's own retry is the second call.
+	RetryNoTimeAnswered = "no_time_answered"
 )
 
 // RetryOutcomes is every outcome of the retry, in a fixed order (the series are seeded).
-var RetryOutcomes = []string{RetryRecovered, RetryFailed, RetryOther, RetryHandedBack}
+var RetryOutcomes = []string{RetryRecovered, RetryFailed, RetryOther, RetryHandedBack, RetryNoTimeAnswered}
 
 type feedRetryKey struct{}
+
+type noTimeAnswerKey struct{}
+
+// WithNoTimeAnswer marks computes under ctx to answer, rather than hand back, a feed failure the retry
+// has no time for (FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME): when the request's deadline
+// leaves less than one full feed call, fetchInfiniteFeed returns the first failure still marked as the
+// app's 503 (outcome no_time_answered) instead of unmarked (handed_back). It changes nothing without
+// WithFeedRetry on the same ctx (no retry, no deadline check: the failure is returned marked as always).
+func WithNoTimeAnswer(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noTimeAnswerKey{}, true)
+}
+
+func noTimeAnswerFrom(ctx context.Context) bool {
+	on, _ := ctx.Value(noTimeAnswerKey{}).(bool)
+	return on
+}
 
 // WithFeedRetry turns on the feed-call retry for computes under ctx: an image.getInfinite feed call
 // that fails as the app's 503 (UnavailableError) is made once more before that 503 is answered.
@@ -66,7 +86,9 @@ func attemptTimeout(f FeedFetcher) time.Duration {
 // or a 5xx, on a page no last-good copy can answer). The second call is the one the app would make
 // after a hand-back: the same query at once (a GET, no delay), with a whole call's time. If the
 // request's deadline leaves less than that, nothing is retried here and the first failure is
-// returned unmarked, so the request is handed back and the app's call is the retry. Every other
+// returned unmarked, so the request is handed back and the app's call is the retry; with
+// WithNoTimeAnswer it is returned still marked instead, so the route answers the app's 503 and the
+// client's retry is the second call. Every other
 // first result (an answer, a refusal status, an unmarked failure, the request ending) is returned as
 // it was, without a second call.
 func fetchInfiniteFeed(ctx context.Context, f FeedFetcher, query string, viewer Viewer) (feedsvc.Answer, error) {
@@ -80,6 +102,10 @@ func fetchInfiniteFeed(ctx context.Context, f FeedFetcher, query string, viewer 
 		return ans, err
 	}
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < attemptTimeout(f) {
+		if noTimeAnswerFrom(ctx) {
+			observe(RetryNoTimeAnswered)
+			return ans, err
+		}
 		observe(RetryHandedBack)
 		return ans, unavailable.Fallback
 	}

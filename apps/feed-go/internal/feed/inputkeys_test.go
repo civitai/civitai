@@ -221,6 +221,41 @@ func TestParseV1UnknownKeyFallsBack(t *testing.T) {
 	}
 }
 
+// With FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS (V1Ports.UnknownKeys), a key outside imagesEndpointSchema
+// is ignored, as zod strips it, and stays in Query (in req.query order, a repeat kept) for nextPage:
+// v1-models' policy. The unported shapes still win, and a schema key's own checks are unchanged.
+func TestParseV1UnknownKeyIgnoredWithPort(t *testing.T) {
+	on := V1Ports{UnknownKeys: true}
+	for q, want := range map[string]string{
+		"limit=2&utm_source=x":   "",
+		"foo":                    "",
+		"utm=a&utm=b&limit=2":    "", // a repeated unknown key is no array a schema member reads
+		"tags=5&utm_source=x":    "v1-tags",
+		"utm_source=x&imageId=3": "v1-image-id",
+		"baseModels=Pony&foo=1":  "v1-base-models",
+		"limit=2&limit=3&foo=1":  "v1-input-duplicate",
+	} {
+		_, err := ParseV1With(q, on)
+		if got := fallback.Reason(err); got != want || (want == "" && err != nil) {
+			t.Errorf("%s: reason %q (err %v), want %q", q, got, err, want)
+		}
+	}
+	in, err := ParseV1With("utm=a&limit=2&utm=b&sort=Newest", on)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Limit != 2 || in.Sort != "Newest" {
+		t.Errorf("limit %d sort %q, want 2, Newest", in.Limit, in.Sort)
+	}
+	if got := QSStringify(in.Query); got != "utm=a&utm=b&limit=2&sort=Newest" {
+		t.Errorf("Query = %s, want utm=a&utm=b&limit=2&sort=Newest", got)
+	}
+	// Off (the default), the same query is the fallback, as before.
+	if _, err := ParseV1With("limit=2&utm_source=x", V1Ports{}); fallback.Reason(err) != "input-unknown-key" {
+		t.Errorf("port off: reason %q, want input-unknown-key", fallback.Reason(err))
+	}
+}
+
 func TestSchemaNamesResolve(t *testing.T) {
 	for _, n := range []string{inputschema.InfiniteImages, inputschema.ImagesEndpoint} {
 		if len(inputschema.Get(n).Keys()) == 0 {

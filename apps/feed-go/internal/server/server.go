@@ -141,6 +141,13 @@ type Server struct {
 	// is made here instead, once, before the 503 (feed.WithFeedRetry, feed_go_feed_retry_total). Off,
 	// the request is handed back as before, with no retry here.
 	AnswerInfiniteFeedUnavailable bool
+	// AnswerInfiniteFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
+	// off): with AnswerInfiniteFeedUnavailable on, a failed feed call whose retry the request's budget
+	// has no room for (less than one whole feed call left) is answered with the same 503 here
+	// (feed.WithNoTimeAnswer, feed_go_feed_retry_total outcome no_time_answered) instead of handed back
+	// (handed_back), so the client's retry, not the app, makes the second call. Off, or with
+	// AnswerInfiniteFeedUnavailable off, nothing changes.
+	AnswerInfiniteFeedUnavailableNoTime bool
 	// Fallback serves what this service does not (a reverse proxy to the Node app). Required to serve
 	// public traffic; nil only in shadow-only deployments, where the public route is not exposed.
 	Fallback http.Handler
@@ -991,7 +998,13 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.AnswerInfiniteFeedUnavailable {
 		// The 503 answered here takes away the app's own feed call after a hand-back, so the second call
 		// is made here instead (feed.WithFeedRetry). Off, the hand-back makes it: no retry here.
-		r = r.WithContext(feed.WithFeedRetry(r.Context(), s.countFeedRetry))
+		ctx := feed.WithFeedRetry(r.Context(), s.countFeedRetry)
+		if s.AnswerInfiniteFeedUnavailableNoTime {
+			// No time left for the retry: the 503 is answered too, the client's retry being the
+			// second call (feed.WithNoTimeAnswer). Off, such a request is handed back.
+			ctx = feed.WithNoTimeAnswer(ctx)
+		}
+		r = r.WithContext(ctx)
 	}
 	s.serve(w, r, EndpointInfinite, ProcedureInfinite, off, fn)
 }

@@ -526,6 +526,44 @@ func TestLoadInfiniteAnswerFeedUnavailableDefaultOff(t *testing.T) {
 	}
 }
 
+// The three hand-back switches of this batch are each off unless set, and each its own: setting one
+// turns on neither of the others, nor FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (the no-time switch
+// needs it on to change anything, but does not imply it).
+func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	names := []string{
+		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME",
+		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR",
+		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS",
+	}
+	read := func(c *Config) []bool {
+		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys}
+	}
+	for _, n := range names {
+		t.Setenv(n, "")
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		for i, n := range names {
+			t.Setenv(n, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for j, got := range read(c) {
+				if w := want && i == j; got != w {
+					t.Errorf("%s=%q: %s -> %v, want %v", n, in, names[j], got, w)
+				}
+			}
+			if c.InfiniteAnswerFeedUnavailable {
+				t.Errorf("%s=%q turned on FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", n, in)
+			}
+			t.Setenv(n, "")
+		}
+	}
+}
+
 // The publishedOnly port's switch is off unless set, and is its own: FEED_GO_SERVE_INFINITE does not
 // turn it on, and it does not turn on FEED_GO_SERVE_INFINITE.
 func TestLoadInfinitePublishedOnlyPortDefaultOff(t *testing.T) {

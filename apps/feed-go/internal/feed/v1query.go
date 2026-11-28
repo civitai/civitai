@@ -60,6 +60,10 @@ type V1Ports struct {
 	// ModelOnly is FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY: answer a `modelId` without a `modelVersionId` on
 	// the legacy path instead of the `v1-model-only` fallback.
 	ModelOnly bool
+	// UnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS: ignore a key outside the schema, as zod
+	// strips it (it stays in Query, so nextPage keeps it as req.query does), instead of the
+	// `input-unknown-key` fallback: v1-models' policy.
+	UnknownKeys bool
 }
 
 // Legacy is runImageSearch's useLegacyMethod on this route (`postOrder` is the posts route's only):
@@ -226,7 +230,7 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	for _, p := range params {
 		keys = append(keys, p.Key)
 	}
-	if k, ok := v1Schema.Unknown(keys, v1TransportKeys); ok {
+	if k, ok := v1Schema.Unknown(keys, v1TransportKeys); ok && !ports.UnknownKeys {
 		return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k)
 	}
 
