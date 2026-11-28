@@ -265,6 +265,9 @@ type fakeV1Sources struct {
 	meta      map[int]any
 	// metaAsked is each V1Page call's MetaIDs.
 	metaAsked [][]int
+	// tags answers V1Page's Tags (with V1PageRequest.Tags); tagsAsked is each call's Tags.
+	tags      map[int][]any
+	tagsAsked []bool
 	// follows answers UserFollows (absent: no follows); followsErr fails it; followsAsked is each
 	// call's user id.
 	follows      map[int][]int
@@ -305,6 +308,10 @@ func (f *fakeV1Sources) V1Page(_ context.Context, req hydrate.V1PageRequest) (*h
 	}
 	if len(req.MetaIDs) > 0 {
 		p.Meta = pickIDs(f.meta, req.MetaIDs)
+	}
+	f.tagsAsked = append(f.tagsAsked, req.Tags)
+	if req.Tags {
+		p.Tags = pickIDs(f.tags, req.ImageIDs)
 	}
 	return p, nil
 }

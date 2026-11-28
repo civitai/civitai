@@ -1828,15 +1828,34 @@ compared at `POST /internal/shadow/api/v1/images`. The public route exists but c
 
 | Area | Ported | Falls back (reason) |
 |---|---|---|
-| Query | every member above except those on the right, `ids` (the legacy path, §13.2.1), `imageId` and a `modelId` without a version (the legacy path too, each behind its own switch: `FEED_GO_V1_IMAGES_SERVE_IMAGE_ID`, `FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY`, default off), `withMeta` / `flatMeta`, Next's `req.query` parsing (repeated keys, `Object.keys` order for `nextPage`) | `imageId` with its switch off, and `imageId=0` with it on (`v1-image-id`: 0 is falsy to the routing, a present key to the feed mapper); a `modelId` without a version with its switch off (`v1-model-only`); `tags` (`v1-tags`), `baseModels` (`v1-base-models`), `withTags=true` (`v1-with-tags`); any value `Number()` would read differently from a plain integer (`v1-input-number`), an `ids` part that is not a plain decimal from 1 to 2^31-1, or more than 100 parts (`v1-input-ids`: hex, exponents and a `.0` read as integers there), a repeated schema key (`v1-input-duplicate`), a sort the feed does not have (`v1-sort`), `userId=0` (`v1-user-zero`), a malformed escape (`v1-query-encoding`), a key outside the schema other than `token` (`input-unknown-key`, §5.1) |
+| Query | every member above except those on the right, `ids` (the legacy path, §13.2.1), `imageId` and a `modelId` without a version (the legacy path too, each behind its own switch: `FEED_GO_V1_IMAGES_SERVE_IMAGE_ID`, `FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY`, default off), `withMeta` / `flatMeta`, `tags`, `baseModels` and `withTags=true` (each behind its own switch, §13.2.2: `FEED_GO_V1_IMAGES_SERVE_TAGS`, `FEED_GO_V1_IMAGES_SERVE_BASE_MODELS`, `FEED_GO_V1_IMAGES_SERVE_WITH_TAGS`, default off), Next's `req.query` parsing (repeated keys, `Object.keys` order for `nextPage`) | `imageId` with its switch off, and `imageId=0` with it on (`v1-image-id`: 0 is falsy to the routing, a present key to the feed mapper); a `modelId` without a version with its switch off (`v1-model-only`); `tags` (`v1-tags`), `baseModels` (`v1-base-models`), `withTags=true` (`v1-with-tags`), each with its switch off; a `tags` part that is not a plain decimal from 1 to 2^31-1 (`v1-input-tags`: Node reads an empty part as 0, and takes fractions and negatives), a `baseModels` part that is not a base model name (`v1-input-base-models`: Node's 400); any value `Number()` would read differently from a plain integer (`v1-input-number`), an `ids` part that is not a plain decimal from 1 to 2^31-1, or more than 100 parts (`v1-input-ids`: hex, exponents and a `.0` read as integers there), a repeated schema key (`v1-input-duplicate`), a sort the feed does not have (`v1-sort`), `userId=0` (`v1-user-zero`), a malformed escape (`v1-query-encoding`), a key outside the schema other than `token` (`input-unknown-key`, §5.1) |
 | Viewer | signed out; session cookies (the same resolver as §4); a banned session as signed out | API keys / bearer tokens (`bearer-token`); the sampler does not send them at all (§13.4) |
 | Gates | withheld, held level, unknown version / post; the per-post hold on every page | a gallery settings key Node would rebuild (`gallery-settings-miss`); a held model whose settings carry no level (`v1-held-level-unset`) |
 | Pages | the feed's page, its cursor, the empty-page answers (`requiringMeta`, `limit=0`, an empty feed answer); the legacy page (§13.2.1) | a feed failure or a non-200 (`feed-unavailable`, `feed-status`), a refusal Node answers with a 400 (`feed-refused`, `v1-cursor`, `v1-page-limit`), a hydrate that errors or empties the page (`feed-hydrate-error`, `feed-hydrate-empty`: Node retries an empty one on another replica); on the legacy path a cursor that is not a positive integer (`v1-legacy-cursor`) and a query error (`v1-legacy-error`) |
 | Hydration | basic users (cache, replica on a miss), thumbnails, metric hashes, image resources (cache; a miss computed from the replica while the Node lookup reads it too, §3.1), the hold's post→version and version→model caches (replica on a miss or past their TTL), a `username` on the replica; with `withMeta`, `imageMetaCache` (brotli-compressed values and plain ones, notFound markers; a miss computed from the replica with its lookup's query, §3.1, never written back) | a metric hash miss without a ClickHouse reader (`metrics-miss`; with one it is computed, §3.1), an image-resources miss Node would not answer from the replica (`image-resources-miss`: `image-resource-use-write` on or not known off, a lag-flagged image, a debounce marker or a failed read; `image-resources-miss-failed` for a failed query), a username the replica does not hold (`v1-username-miss`: Node reads the primary next); an image-meta miss without the miss computation (`image-meta-miss`) or one whose lookup failed (`image-meta-miss-failed`), a cached meta holding a value JSON.stringify writes as a Buffer (`image-meta-shape`) |
 | Config | | no `FEED_SERVICE_URL` (`index-feed-unconfigured`), no `NEXT_PUBLIC_IMAGE_LOCATION` (`v1-image-location-unconfigured`) |
 
-The endpoint publishes no cosmetics, frames, tags, reactions or event decorations, so this port does
-not read them, and their cache misses (a fallback on the gallery procedure) cost nothing here.
+The endpoint publishes no cosmetics, frames, reactions or event decorations (and tags only with
+`withTags`, §13.2.2), so this port does not read them, and their cache misses (a fallback on the gallery
+procedure) cost nothing here.
+
+### 13.2.2 `tags`, `baseModels`, `withTags`
+
+Each behind its own switch (`feed.V1Ports`, default off; off, the request falls back with the reason it
+had before its port), on the feed path and the legacy path alike:
+
+- `tags` (commaDelimitedNumberArray) is stripped of the blocked browsing tags
+  (enforceBlockedBrowsingTags, the same `system:blocked-browsing-tags` list image.getInfinite reads); a
+  list made only of blocked tags is an empty page before any query (a feed cursor included). What is
+  left is sent to the feed as `tags` and kept in the hydrate (getImagesFromFeedServiceForRest's
+  `tags: input.tags`), and is the legacy query's tag clause.
+- `baseModels` (commaDelimitedEnumArray over the base model names, read from the app's own schema
+  projection: `inputschema` `itemEnums`) is sent to the feed and kept in the hydrate and the legacy
+  query (the `ImageResourceNew` base-model clause).
+- `withTags=true` reads `imageTagsCache` for the page (`hydrate.V1PageRequest.Tags`; a miss computed
+  with the miss computation, else `image-tags-miss`) and publishes each image's tags as `{ id, name }`
+  after `modelVersionIds`, `[]` for an image without tags. The viewer's votes are not read: only the id
+  and name are published.
 
 ### 13.2.1 The legacy path (`ids`, `imageId`, a model without a version)
 

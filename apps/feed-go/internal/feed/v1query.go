@@ -47,6 +47,15 @@ type V1Input struct {
 	// feed path, wrapped as `{id, meta}` on the legacy path).
 	WithMeta bool
 	FlatMeta *bool
+	// Tags is `tags` as sent (order and repeats kept; read only with V1Ports.Tags): the tag inclusion
+	// filter, before enforceBlockedBrowsingTags strips the blocked ones.
+	Tags []int
+	// BaseModels is `baseModels` as sent, each name trimmed (order and repeats kept; read only with
+	// V1Ports.BaseModels): only images with a resource on one of these base models.
+	BaseModels []string
+	// WithTags is `withTags=true` (read only with V1Ports.WithTags): each image's `tags`, as
+	// `{ id, name }`.
+	WithTags bool
 	// Query is req.query in Object.keys order, for nextPage.
 	Query []QueryParam
 }
@@ -64,6 +73,15 @@ type V1Ports struct {
 	// strips it (it stays in Query, so nextPage keeps it as req.query does), instead of the
 	// `input-unknown-key` fallback: v1-models' policy.
 	UnknownKeys bool
+	// Tags is FEED_GO_V1_IMAGES_SERVE_TAGS: answer a `tags` filter (blocked tags stripped) instead of
+	// the `v1-tags` fallback.
+	Tags bool
+	// BaseModels is FEED_GO_V1_IMAGES_SERVE_BASE_MODELS: answer a `baseModels` filter instead of the
+	// `v1-base-models` fallback.
+	BaseModels bool
+	// WithTags is FEED_GO_V1_IMAGES_SERVE_WITH_TAGS: answer `withTags=true` (each image's tags) instead
+	// of the `v1-with-tags` fallback.
+	WithTags bool
 }
 
 // Legacy is runImageSearch's useLegacyMethod on this route (`postOrder` is the posts route's only):
@@ -87,6 +105,10 @@ var v1TransportKeys = map[string]bool{"token": true}
 var v1Defaults = struct{ period, sort string }{
 	period: v1Schema.DefaultString("period"), sort: v1Schema.DefaultString("sort"),
 }
+
+// v1BaseModelNames are the names `baseModels` may hold (commaDelimitedEnumArray([...baseModels]):
+// the base model record names, as the app's own schema projection lists them).
+var v1BaseModelNames = v1Schema.ItemEnum("baseModels")
 
 // v1ParsedKeys are the schema keys ParseV1 reads: every one (TestInputKeyLedger), so a key added to
 // the schema must be ported or made a fallback.
@@ -229,9 +251,9 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	switch {
 	case has("imageId") && !ports.ImageID:
 		return nil, fallback.New("v1-image-id")
-	case has("tags"):
+	case has("tags") && !ports.Tags:
 		return nil, fallback.New("v1-tags")
-	case has("baseModels"):
+	case has("baseModels") && !ports.BaseModels:
 		return nil, fallback.New("v1-base-models")
 	}
 	// After unsupported keys so the reason names the parity gap (the app's shape counter uses this order).
@@ -339,6 +361,16 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 			return nil, err
 		}
 	}
+	if v, ok := vals["tags"]; ok {
+		if in.Tags, err = v1Tags(v); err != nil {
+			return nil, err
+		}
+	}
+	if v, ok := vals["baseModels"]; ok {
+		if in.BaseModels, err = v1BaseModels(v); err != nil {
+			return nil, err
+		}
+	}
 	in.Cursor = vals["cursor"]
 	if v, ok := vals["type"]; ok {
 		if !v1Types[v] {
@@ -362,7 +394,10 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 		in.FlatMeta = &flatMeta
 	}
 	if withTags {
-		return nil, fallback.New("v1-with-tags")
+		if !ports.WithTags {
+			return nil, fallback.New("v1-with-tags")
+		}
+		in.WithTags = true
 	}
 	return in, nil
 }
@@ -401,6 +436,41 @@ func v1IDs(v string) ([]int, error) {
 		ids = append(ids, n)
 	}
 	return ids, nil
+}
+
+// v1Tags is commaDelimitedNumberArray() (z.number().array(), no bounds) for the spellings that read
+// the same in Go: split on `,`, each part trimmed, every part a plain decimal integer from 1 to
+// 2^31-1, order and repeats kept. Number() reads more (an empty part as 0, fractions, negatives, hex,
+// exponents) and the schema takes those, so they fall back rather than being refused; so do ids past
+// int4.
+func v1Tags(v string) ([]int, error) {
+	parts := strings.Split(v, ",")
+	tags := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := v1Int(strings.Trim(p, " \t\n\v\f\r"))
+		if err != nil || n < 1 {
+			return nil, fallback.New("v1-input-tags")
+		}
+		tags = append(tags, n)
+	}
+	return tags, nil
+}
+
+// v1BaseModels is commaDelimitedEnumArray([...baseModels]): split on `,`, each part trimmed, every
+// part one of the base model names (case-sensitive; an empty part is none), order and repeats kept.
+// Any other part is the schema's 400, and so is a part String.prototype.trim would trim to a name
+// this ASCII trim does not (a Unicode space): both fall back.
+func v1BaseModels(v string) ([]string, error) {
+	parts := strings.Split(v, ",")
+	names := make([]string, 0, len(parts))
+	for _, p := range parts {
+		name := strings.Trim(p, " \t\n\v\f\r")
+		if !v1BaseModelNames[name] {
+			return nil, fallback.New("v1-input-base-models")
+		}
+		names = append(names, name)
+	}
+	return names, nil
 }
 
 func stringbool(v string) (bool, error) {

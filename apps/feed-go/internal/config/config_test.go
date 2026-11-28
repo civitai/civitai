@@ -706,6 +706,35 @@ func TestLoadV1ImagesLegacyShapesDefaultOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_IMAGES_SERVE_TAGS, _BASE_MODELS and _WITH_TAGS are off unless set, each its own switch:
+// setting one turns on exactly that one.
+func TestLoadV1ImagesFilterShapesDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	keys := []string{"FEED_GO_V1_IMAGES_SERVE_TAGS", "FEED_GO_V1_IMAGES_SERVE_BASE_MODELS", "FEED_GO_V1_IMAGES_SERVE_WITH_TAGS"}
+	read := func(c *Config) [3]bool {
+		return [3]bool{c.V1ImagesServeTags, c.V1ImagesServeBaseModels, c.V1ImagesServeWithTags}
+	}
+	for i, key := range keys {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, k := range keys {
+				t.Setenv(k, "")
+			}
+			t.Setenv(key, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantAll [3]bool
+			wantAll[i] = want
+			if got := read(c); got != wantAll {
+				t.Errorf("%s=%q -> [tags baseModels withTags] = %v, want %v", key, in, got, wantAll)
+			}
+		}
+	}
+}
+
 // TRPC_WRITE_DEVALUE is read as the main app reads it (`=== 'true'`): only the exact string turns it
 // on, and unset is off.
 func TestLoadWriteDevalue(t *testing.T) {
