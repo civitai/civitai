@@ -142,10 +142,14 @@ export async function distributeParticipationPrizes(args: {
 export const challengeReviewRefundTxId = (challengeId: number, imageId: number) =>
   `challenge-review-refund-${challengeId}-${imageId}`;
 
+export const challengeFlatReviewRefundTxId = (challengeId: number, userId: number) =>
+  `challenge-review-flat-refund-${challengeId}-${userId}`;
+
 /**
- * Refunds per-entry paid reviews still waiting at completion that the judge will never run — a
- * banned or participation-banned entrant's, or an entry restricted by its base model after it was
- * paid for — for the purchase's own amount. The entry then leaves the paid-review queue, so a later pass refunds nothing more.
+ * Refunds paid reviews still waiting at completion that the judge will never run, for the
+ * purchase's own amount. Per entry: a banned or participation-banned entrant's, or an entry
+ * restricted by its base model after it was paid for. Flat rate: a participation-banned entrant's
+ * whole purchase, once per user.
  */
 export async function refundBannedEntrantReviews(args: {
   challengeId: number;
@@ -167,7 +171,8 @@ export async function refundBannedEntrantReviews(args: {
       AND (u."bannedAt" IS NOT NULL OR ${participationBannedSql()} OR ${imageRestrictedSql()})
     ORDER BY ci."imageId"
   `;
-  if (waiting.length === 0) return [];
+  const flatRefunded = await refundParticipationBannedFlatReviews(args);
+  if (waiting.length === 0) return flatRefunded;
 
   const refunds: { imageId: number; userId: number; amount: number }[] = [];
   for (const entry of waiting) {
@@ -177,7 +182,7 @@ export async function refundBannedEntrantReviews(args: {
     if (!purchase || purchase.fromAccountId !== entry.userId || purchase.amount <= 0) continue;
     refunds.push({ ...entry, amount: purchase.amount });
   }
-  if (refunds.length === 0) return [];
+  if (refunds.length === 0) return flatRefunded;
 
   await withRetries(() =>
     createBuzzTransactionMany(
@@ -193,6 +198,65 @@ export async function refundBannedEntrantReviews(args: {
   );
 
   const refundedIds = refunds.map((e) => e.imageId);
+  await dbWrite.$executeRaw`
+    UPDATE "CollectionItem"
+    SET note = 'refunded-' || note, "tagId" = NULL
+    WHERE "collectionId" = ${collectionId}
+      AND "imageId" = ANY(${refundedIds}::int[])
+  `;
+  await bustContestCollectionItemsCache(refundedIds);
+  return [...refundedIds, ...flatRefunded].sort((a, b) => a - b);
+}
+
+async function refundParticipationBannedFlatReviews({
+  challengeId,
+  collectionId,
+  reviewMeTagId,
+}: {
+  challengeId: number;
+  collectionId: number;
+  reviewMeTagId: number;
+}): Promise<number[]> {
+  const waiting = await dbWrite.$queryRaw<{ imageId: number; userId: number }[]>`
+    SELECT ci."imageId", i."userId"
+    FROM "CollectionItem" ci
+    JOIN "Image" i ON i.id = ci."imageId"
+    JOIN "User" u ON u.id = i."userId"
+    WHERE ci."collectionId" = ${collectionId}
+      AND ci.status IN ('ACCEPTED', 'REVIEW')
+      AND ci."tagId" = ${reviewMeTagId}
+      AND ci.note = 'challenge-review-flat-' || ${String(challengeId)} || '-' || ci."imageId"
+      AND ${participationBannedSql()}
+    ORDER BY ci."imageId"
+  `;
+  if (waiting.length === 0) return [];
+
+  const userIds = [...new Set(waiting.map((e) => e.userId))];
+  const refunds: { userId: number; amount: number }[] = [];
+  for (const userId of userIds) {
+    const purchase = await getTransactionByExternalId(
+      `challenge-review-flat-${challengeId}-${userId}`
+    );
+    if (!purchase || purchase.fromAccountId !== userId || purchase.amount <= 0) continue;
+    refunds.push({ userId, amount: purchase.amount });
+  }
+  if (refunds.length === 0) return [];
+
+  await withRetries(() =>
+    createBuzzTransactionMany(
+      refunds.map((e) => ({
+        fromAccountId: 0,
+        toAccountId: e.userId,
+        type: TransactionType.Refund,
+        amount: e.amount,
+        description: 'Challenge review refund: all entries (flat rate)',
+        externalTransactionId: challengeFlatReviewRefundTxId(challengeId, e.userId),
+      }))
+    )
+  );
+
+  const refundedUsers = new Set(refunds.map((e) => e.userId));
+  const refundedIds = waiting.filter((e) => refundedUsers.has(e.userId)).map((e) => e.imageId);
   await dbWrite.$executeRaw`
     UPDATE "CollectionItem"
     SET note = 'refunded-' || note, "tagId" = NULL

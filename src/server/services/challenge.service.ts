@@ -2509,6 +2509,8 @@ export async function requestReview(
   userId: number,
   canAccessUserChallenges = false
 ) {
+  await assertNotParticipationBanned(userId);
+
   // 1. Get challenge with reviewCostType + reviewCost
   const challenge = await getChallengeById(challengeId);
   if (!challenge) {

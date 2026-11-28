@@ -4,13 +4,14 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import type { UserMeta } from '~/server/schema/user.schema';
 import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 
-// A leaf module: `user.service` is too large to import from the services that need only this.
+// Leaf module: do not import user.service here (cycle).
 export { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 
 /**
  * The participation ban: no contests, challenges, crucibles, events or leaderboards. Stored as
- * `User.meta.contestBanDetails`, the key it had when it covered contests alone. Every surface decides
- * through this module, and it is set and lifted only through `setParticipationBan`.
+ * `User.meta.contestBanDetails`, the key it had when it covered contests alone. Server-side decisions
+ * go through this module, and it is set and lifted only through `setParticipationBan`. The client
+ * hook and the moderator app read the same key and must change with it.
  */
 export const isParticipationBannedMeta = (meta: unknown) =>
   !!(meta as UserMeta | null | undefined)?.contestBanDetails;
@@ -30,8 +31,7 @@ const BANNED_AT_FORMAT = '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T';
 
 /**
  * The UTC day the ban took effect, as a date; NULL when not banned. A ban with an unreadable
- * `bannedAt` counts from 1970-01-01. Built from the month's first day plus days, so a value like
- * '2026-02-31' rolls over instead of failing the query that reads it.
+ * `bannedAt` counts from 1970-01-01. Built the way eventPointsExcludedFromSql builds its start day.
  */
 export const participationBannedFromSql = (u: Prisma.Sql = Prisma.raw('u')) => {
   const value = Prisma.sql`(${u}.meta #>> '{contestBanDetails,bannedAt}')`;

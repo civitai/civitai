@@ -880,7 +880,7 @@ describe('toggleBanHandler audit', () => {
 });
 
 // The contest-ban page posts toggleBan type 'contest'; it must decide from the primary, as the replica
-// can lag a ban made moments ago (a double-click against a lagging replica re-banned instead of lifting).
+// can lag a fresh ban.
 describe('toggleBanHandler: a participation ban, with the grant held', () => {
   const BANNED_META = { contestBanDetails: { bannedAt: ALREADY_BANNED_AT.toISOString() } };
   const updates: string[] = [];

@@ -130,6 +130,7 @@ describe('crucible judging requires a creator score', () => {
     await expect(getJudgeEligibilityHandler({ ctx: ctxFor() })).resolves.toEqual({
       canJudge: false,
       score: 120,
+      participationBanned: false,
     });
     expect(dbMock.dbRead.user.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 7 } })

@@ -1,4 +1,5 @@
 import { clickhouse } from '~/server/clickhouse/client';
+import { dbRead } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { sysRedis } from '~/server/redis/client';
 import { CRUCIBLE_DEFAULT_ELO } from '~/server/redis/crucible-elo.redis';
@@ -166,10 +167,13 @@ async function fetchJudgeVotes(
 /** Judges whose votes no fit counts: the participation-banned. Injectable for tests. */
 export type ExcludedJudgesReader = (judgeIds: number[]) => Promise<Set<number>>;
 
-/** For display: the fit over whatever ClickHouse holds now, lag and all. */
+/**
+ * For display: the fit over whatever ClickHouse holds now, lag and all. Banned judges come from
+ * the replica here; the prize fit reads them from the primary.
+ */
 export async function fitCrucibleScores(
   crucibleId: number,
-  excludedJudgesOf: ExcludedJudgesReader = getParticipationBannedUserIds
+  excludedJudgesOf: ExcludedJudgesReader = (ids) => getParticipationBannedUserIds(ids, dbRead)
 ) {
   const { anchors, excludedJudges } = await readRedisJudging(crucibleId, excludedJudgesOf);
   const votes = await fetchJudgeVotes(crucibleId, excludedJudges);

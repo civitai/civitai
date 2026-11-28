@@ -13,6 +13,7 @@ import {
 import { PARTICIPATION_BANNED_MESSAGE } from '~/server/services/participation-ban';
 import { CRUCIBLE_JUDGE_MIN_CREATOR_SCORE } from '~/shared/constants/crucible.constants';
 
+// Who the participation ban refuses (civitai/civitai#10774), the moderator exemption included.
 const HIGH_SCORE = { scores: { total: CRUCIBLE_JUDGE_MIN_CREATOR_SCORE * 100 } };
 const BANNED = {
   ...HIGH_SCORE,

@@ -2640,7 +2640,7 @@ export async function reverseMemorial(userId: number): Promise<ActionResult> {
   return { ok: true };
 }
 
-// A repeat is a no-op on the endpoint, so a lost response is safe to retry once the page shows the state.
+// A repeat changes nothing but is still audited, so a retry is safe.
 const PARTICIPATION_BAN_MAY_HAVE_COMPLETED =
   'Could not confirm the change. Reload the account to see whether it applied.';
 

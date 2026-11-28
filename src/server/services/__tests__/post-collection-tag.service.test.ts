@@ -5,19 +5,14 @@ import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-b
 
 // A post's entry category in a contest collection, changed from the post editor.
 
-const { getCollectionById, permissions, isParticipationBanned } = vi.hoisted(() => ({
+const { getCollectionById, permissions } = vi.hoisted(() => ({
   getCollectionById: vi.fn(),
   permissions: vi.fn(),
-  isParticipationBanned: vi.fn(),
 }));
 vi.mock('~/server/services/collection.service', async (importOriginal) => ({
   ...(await importOriginal<typeof CollectionService>()),
   getCollectionById,
   getUserCollectionPermissionsById: permissions,
-}));
-vi.mock('~/server/services/participation-ban', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  isParticipationBanned,
 }));
 // Reached at import through the orchestrator caller, which throws without a token.
 vi.mock('~/server/services/training.service', () => ({}));
@@ -45,7 +40,7 @@ beforeEach(() => {
   permissions.mockImplementation(async ({ userId }: { userId: number }) => ({
     manage: userId === MANAGER,
   }));
-  isParticipationBanned.mockResolvedValue(false);
+  dbMock.dbRead.user.findUnique.mockResolvedValue({ meta: {} } as never);
   // The shape getCollectionById returns: each tag flattened to { id, name, filterableOnly }.
   getCollectionById.mockResolvedValue({
     id: COLLECTION_ID,
@@ -109,7 +104,9 @@ describe('when submissions are closed', () => {
 });
 
 it('refuses a change from an entrant barred from contests', async () => {
-  isParticipationBanned.mockResolvedValue(true);
+  dbMock.dbRead.user.findUnique.mockResolvedValue({
+    meta: { contestBanDetails: { bannedAt: '2026-11-28T00:00:00.000Z' } },
+  } as never);
   await expect(change(CATEGORY_B)).rejects.toMatchObject({ message: PARTICIPATION_BANNED_MESSAGE });
   expect(dbMock.dbWrite.collectionItem.updateMany).not.toHaveBeenCalled();
 });
