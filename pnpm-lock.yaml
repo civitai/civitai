@@ -1970,6 +1970,9 @@ importers:
       '@civitai/db-schema':
         specifier: workspace:*
         version: link:../civitai-db-schema
+      obscenity:
+        specifier: ^0.4.5
+        version: 0.4.5
       semver:
         specifier: ^7.6.0
         version: 7.8.5

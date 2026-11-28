@@ -1,11 +1,9 @@
-import { foldConfusables } from '~/server/utils/confusable-fold';
-
-// Usernames are ASCII-only, so the confusables fold alone never sees `clvitai`.
-const ASCII_I_LOOKALIKES = /[1l|!]/g;
+import { foldConfusables } from '@civitai/shared/confusable-fold';
+import { I_STANDINS } from '@civitai/shared/username-lookalike';
 
 function matchForms(value: string) {
   const folded = foldConfusables(value);
-  const forms = [value.toLowerCase(), folded, folded.replace(ASCII_I_LOOKALIKES, 'i')];
+  const forms = [value.toLowerCase(), folded, folded.replace(I_STANDINS, 'i')];
   return [...new Set([...forms, ...forms.map((form) => form.replace(/_/g, ''))])];
 }
 
