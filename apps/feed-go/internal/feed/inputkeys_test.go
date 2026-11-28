@@ -234,6 +234,14 @@ func TestParseV1UnknownKeyIgnoredWithPort(t *testing.T) {
 		"utm_source=x&imageId=3": "v1-image-id",
 		"baseModels=Pony&foo=1":  "v1-base-models",
 		"limit=2&limit=3&foo=1":  "v1-input-duplicate",
+		// Object.prototype names are not stripped in Node's req.query: still the fallback.
+		"limit=2&__proto__=x":        "input-unknown-key",
+		"limit=2&constructor=x":      "input-unknown-key",
+		"utm=a&toString=1":           "input-unknown-key",
+		"limit=2&hasOwnProperty=x":   "input-unknown-key",
+		"limit=2&__lookupSetter__=x": "input-unknown-key",
+		"limit=2&Constructor=x":      "", // case-sensitive: an ordinary unknown key
+		"limit=2&constructorx=x":     "",
 	} {
 		_, err := ParseV1With(q, on)
 		if got := fallback.Reason(err); got != want || (want == "" && err != nil) {

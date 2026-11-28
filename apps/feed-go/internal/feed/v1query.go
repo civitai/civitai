@@ -192,6 +192,15 @@ func objectKeyOrder(params []QueryParam) []QueryParam {
 	return jskeys.Order(params, func(p QueryParam) string { return p.Key })
 }
 
+// jsObjectPrototypeKeys are the property names a plain JavaScript object inherits from
+// Object.prototype (and `__proto__`): a query key named after one is not an ordinary unknown key in
+// Node's req.query (ParseV1With).
+var jsObjectPrototypeKeys = map[string]bool{
+	"__proto__": true, "constructor": true, "hasOwnProperty": true, "isPrototypeOf": true,
+	"propertyIsEnumerable": true, "toLocaleString": true, "toString": true, "valueOf": true,
+	"__defineGetter__": true, "__defineSetter__": true, "__lookupGetter__": true, "__lookupSetter__": true,
+}
+
 // ParseV1 is ParseV1With every port off.
 func ParseV1(raw string) (*V1Input, error) { return ParseV1With(raw, V1Ports{}) }
 
@@ -232,6 +241,17 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	}
 	if k, ok := v1Schema.Unknown(keys, v1TransportKeys); ok && !ports.UnknownKeys {
 		return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k)
+	}
+	if ports.UnknownKeys {
+		// Next builds req.query on a plain object, so a key named after an Object.prototype member is
+		// not stripped the way zod strips other keys: `__proto__` replaces the object's prototype (a
+		// schema member such as `sort` then reads an Array.prototype function: a 400), and the others
+		// become own properties holding [function, value] that getNextPage spreads. Those still fall back.
+		for _, k := range keys {
+			if jsObjectPrototypeKeys[k] && !v1Schema.Has(k) {
+				return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k)
+			}
+		}
 	}
 
 	// The limit's default is not in the projection (numericString's preprocess hides it); it is the

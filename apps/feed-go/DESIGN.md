@@ -703,6 +703,10 @@ That holds even when the app's deploy runs ahead of this service's.
   (§16.2), for the same reason (hand-written REST requests carry tracking and stray keys). The unported
   shapes still win, and a key the app adds to the schema still needs the projection regenerated, which
   `TestInputKeyLedger` forces; the deploy-gap risk above is the one `/api/v1/models` already accepts.
+  A key named after an `Object.prototype` member (`__proto__`, `constructor`, `toString`, …) still
+  falls back: Next builds `req.query` on a plain object, so `__proto__` replaces its prototype (a
+  schema member then reads an inherited function: the app's 400) and the others become own
+  properties `getNextPage` spreads. `/api/v1/models` has the same gap, not closed here.
   Off, it is the `input-unknown-key` fallback.
 - **Exception: the stripped URL keys.** `view`, `section`, `query` and `similarTo` are
   `imagesQueryParamSchema` URL keys that `getInfiniteImagesSchema` lacks, so zod strips them, and
