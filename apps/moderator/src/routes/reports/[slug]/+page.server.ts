@@ -73,7 +73,6 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
     serviceOfferings,
     // Keyed by report id: only a review report is in it.
     serviceReviews: Object.fromEntries(serviceReviews),
-    // Keyed by comment id: only a Feature Pages comment is in it.
     fpComments: Object.fromEntries(fpComments),
   };
 };

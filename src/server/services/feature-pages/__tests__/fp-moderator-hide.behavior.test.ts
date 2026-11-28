@@ -7,6 +7,7 @@ import type * as ModerationService from '~/server/services/commentv3/moderation.
 import type * as MirrorService from '~/server/services/feature-pages/mirror.service';
 import { getTextScanProfile } from '~/server/services/text-scan/profiles';
 import { textScanTextHash } from '~/server/services/text-scan/prompt';
+import { unactionReportLiftingScanHide } from '@civitai/db-queries/feature-page-comments';
 import {
   bootFpDatabase,
   decided,
@@ -262,6 +263,33 @@ describe("a moderator's hide and unhide of a Feature Pages comment", () => {
     expect(await unhide(id, shown)).toEqual({ held: 'changed' });
     expect(await unhide(id)).toEqual({ held: 'scan' });
     expect((await seen(id)).hidden).toBe(true);
+  });
+
+  it("a moderator's hide after the scan's hide was dismissed for this text can be unhidden again", async () => {
+    const id = (await seedFpComment(mirror, 'flagged, then cleared by a moderator')).comment
+      .sourceId;
+    await flagScan(id);
+    let reportId = 0;
+    await moderation.hideFlaggedFpComment(id, {
+      textHash: await judgedText(id),
+      createReport: (async () => {
+        const r = await scanReport(id);
+        reportId = r.id;
+        return r;
+      }) as never,
+    });
+    const dismissed = await unactionReportLiftingScanHide(holder.kysely as never, {
+      reportId,
+      actorId: MOD,
+      systemUserId: SYSTEM,
+    });
+    expect(dismissed.lifted).toBeTruthy();
+    expect(await mirrorRow(id)).toMatchObject({ liftGrantedVersion: 1 });
+    await runMirror(mirror);
+    expect(await hide(id)).toEqual({ hidden: true });
+    await runMirror(mirror);
+    expect(await unhide(id)).toMatchObject({ lifted: { commentId: id } });
+    expect((await seen(id)).hidden).toBe(false);
   });
 
   it('a lift timed the same as the hide sent lifts nothing on the platform', async () => {

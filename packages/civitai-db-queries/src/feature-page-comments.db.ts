@@ -585,7 +585,6 @@ export async function hasOpenPersonFpReport(
 /** The details.comment of the report the scan files when it hides a Feature Pages comment. */
 export const FP_AUTO_HIDE_REPORT_COMMENT = 'auto-hidden by scan';
 
-/** The moderator's audit rows, one per [entityType, entityId]. */
 function recordModActivity(
   trx: Kysely<DB>,
   userId: number,
@@ -627,7 +626,6 @@ const fpLiftHolds = (system: string, except = 'NULL') => `
   NOT ${fpAuthorInStanding('u')} AS author,
   ${csamQueueHeldText('CommentV3', 'm."commentId"')} AS held`;
 
-/** The order lift holds are named in when several apply. */
 const FP_LIFT_HOLDS = ['foreign', 'reported', 'pushing', 'author', 'held'] as const;
 
 /** SQL SET: a lift granted at `at` by `by` for text version `version`, due for a push now. */
@@ -782,8 +780,9 @@ export type FpUnhideHeld =
 
 /**
  * A moderator shows again a Feature Pages comment a moderator hid, bound to the hide and text version
- * they saw (`seenHiddenAt` is `hiddenAt::text`). Made only over a clean finished scan of the current
- * text (`contentHash`), and grants no version: a later scan of the text still hides it. Never lifts
+ * they saw (`seenHiddenAt` is `hiddenAt::text`). Made only over a finished scan of the current text
+ * (`contentHash`) that is clean, or not clean but already lifted for this version by its report's
+ * dismissal; grants no version itself, so a later scan of the text still hides it. Never lifts
  * the scan's own hide: its report's Unactioned does (unactionReportLiftingScanHide).
  * `exceptReportId` does not hold the unhide.
  * `held`: nothing was written, and why.
@@ -819,7 +818,8 @@ export async function liftModeratorFpHide(
            OR n.t <= c."hiddenAt") AS changed,
          ${FP_SCAN_HIDE} AS scan,
          c."tosViolation" AS tos,
-         ${fpTextScan('em')} = 'not clean' AS flagged,
+         ${fpTextScan('em')} = 'not clean'
+           AND m."liftGrantedVersion" IS DISTINCT FROM m.version AS flagged,
          ${fpTextScan('em')} = 'pending' AS scanning,
          ${fpLiftHolds('$2', '$5::int')},
          COALESCE(n.t <= m."modHideSentAt", false) AS "sentLater"
