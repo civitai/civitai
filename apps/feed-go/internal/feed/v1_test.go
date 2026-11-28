@@ -279,10 +279,12 @@ type fakeV1Sources struct {
 	collectionsAsked [][2]int
 	// showcase answers VersionShowcase (zero: ShowcaseUncurated), with no error, unless
 	// showcaseFrom is set, which then answers it (a real cache read and miss computation);
-	// showcaseAsked is each call's ids.
-	showcase      hydrate.Showcase
-	showcaseFrom  *hydrate.Sources
-	showcaseAsked [][]int
+	// showcaseAsked is each call's ids. VersionShowcaseReadThrough answers the same way (through
+	// showcaseFrom's VersionShowcaseReadThrough) and records its calls in readThroughAsked instead.
+	showcase         hydrate.Showcase
+	showcaseFrom     *hydrate.Sources
+	showcaseAsked    [][]int
+	readThroughAsked [][]int
 }
 
 func pickIDs[V any](m map[int]V, ids []int) map[int]V {
@@ -347,6 +349,14 @@ func (f *fakeV1Sources) VersionShowcase(ctx context.Context, ids []int) (hydrate
 	f.showcaseAsked = append(f.showcaseAsked, ids)
 	if f.showcaseFrom != nil {
 		return f.showcaseFrom.VersionShowcase(ctx, ids)
+	}
+	return f.showcase, nil
+}
+
+func (f *fakeV1Sources) VersionShowcaseReadThrough(ctx context.Context, ids []int) (hydrate.Showcase, error) {
+	f.readThroughAsked = append(f.readThroughAsked, ids)
+	if f.showcaseFrom != nil {
+		return f.showcaseFrom.VersionShowcaseReadThrough(ctx, ids)
 	}
 	return f.showcase, nil
 }

@@ -172,6 +172,14 @@ type Config struct {
 	// request is the `infinite-hat-turf` fallback, as before the port; on, a signed-in viewer's main
 	// feed still is.
 	InfiniteServeHatTurfIgnored bool
+	// InfiniteServeShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS (default off): on an
+	// `image.getInfinite` carousel (prioritizedUserIds with a modelVersionId), a version-showcase miss
+	// that is a bust's debounce marker or a lag-flagged version is decided as Node's lookup decides it
+	// (the flagged version on the primary; feed.InfinitePorts.ShowcaseMiss) instead of the
+	// `prioritized-showcase-miss` fallback. Nothing is written. Needs FEED_GO_COMPUTE_MISSES (otherwise
+	// the miss falls back); a flagged version also needs the primary, which is opened only for a
+	// written-back cache that reads it (without it the flagged miss still falls back).
+	InfiniteServeShowcaseMiss bool
 	// V1ImagesServeImageID is FEED_GO_V1_IMAGES_SERVE_IMAGE_ID (default off): compute a `GET
 	// /api/v1/images` request with `imageId` on the legacy Postgres path (feed.V1Ports.ImageID). Off,
 	// such a request is the `v1-image-id` fallback, as before the port.
@@ -389,6 +397,7 @@ func Load() (*Config, error) {
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
+		InfiniteServeShowcaseMiss:   boolEnv("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", false),
 
 		V1ImagesServeImageID:   boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),
 		V1ImagesServeModelOnly: boolEnv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", false),

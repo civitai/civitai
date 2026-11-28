@@ -364,6 +364,26 @@ func TestLoadInfiniteGallerySettingsMissDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_INFINITE_SERVE_SHOWCASE_MISS is off unless set, and neither FEED_GO_SERVE_INFINITE nor
+// FEED_GO_COMPUTE_MISSES turns it on.
+func TestLoadInfiniteShowcaseMissDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	t.Setenv("FEED_GO_COMPUTE_MISSES", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeShowcaseMiss != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS=%q -> %v, want %v", in, c.InfiniteServeShowcaseMiss, want)
+		}
+	}
+}
+
 // FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS is off unless set, and neither FEED_GO_SERVE_V1_IMAGES
 // nor the image.getInfinite switch turns it on.
 func TestLoadV1ImagesGallerySettingsMissDefaultsOff(t *testing.T) {
