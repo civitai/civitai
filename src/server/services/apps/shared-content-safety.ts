@@ -20,27 +20,35 @@ import { isPromptCheckUnavailable } from '~/server/services/orchestrator/prompt-
  * the entire new abuse surface, so every `append` runs this SYNCHRONOUSLY before a
  * row can land:
  *   - C2 (stored XSS): shared text is PLAIN TEXT and is STORED RAW. Escape-at-rest
- *     was REMOVED (2026-07 security review): it was the WRONG layer. Apps render the
- *     value as React TEXT (children) and the host forwards `value` as DATA over
- *     postMessage — there is NO HTML render path (no `dangerouslySetInnerHTML` /
- *     `innerHTML` / `.html()` sink consumes it), so escaping only made stored
- *     entities display LITERALLY (a title `Tom & Jerry <3` rendered as
- *     `Tom &amp; Jerry &lt;3`). XSS containment now rests on (b) text-render and
- *     (c) the opaque-origin sandbox — an app that declares `apps:storage:shared:*`
- *     is never given `allow-same-origin` at the `unverified` tier, even with the
- *     `appBlocksSameOriginFrames` flag on (`mayGrantSameOrigin`,
- *     `src/components/AppBlocks/sandbox.ts`), so an injected `<script>` runs in an
- *     opaque origin: nothing it writes (storage, a service worker) outlives the
- *     session. The raw text is STILL run through the full block below
- *     (minor/POI/link/audit/size) — only the entity-escape of the stored form is
- *     gone.
- *     🔴 GATE-2 (pre-GA): a STRUCTURAL opaque-origin pin MUST be enforced before any
- *     `verified`/`internal`-tier app is ever granted `apps:storage:shared:*` — a
- *     verified app receives `allow-same-origin`, and escape-at-rest was the only
- *     belt for that case. Do not grant a shared scope to a non-`unverified` tier
- *     until that pin exists, and do not lift the shared-scope exclusion in
- *     `mayGrantSameOrigin` for unverified apps either: a real origin lets injected
- *     shared content persist (storage, a service worker) for every later viewer.
+ *     was REMOVED (2026-07 security review): it was the WRONG layer, and escaping only
+ *     made stored entities display LITERALLY (a title `Tom & Jerry <3` rendered as
+ *     `Tom &amp; Jerry &lt;3`). The host forwards `value` as DATA over postMessage and
+ *     never renders it as HTML. Inside the app frame, XSS containment rests on (b) text
+ *     rendering and (c) the opaque-origin sandbox: an app that declares
+ *     `apps:storage:shared:*` is never given `allow-same-origin` at the `unverified` tier,
+ *     even with the `appBlocksSameOriginFrames` flag on (`mayGrantSameOrigin`,
+ *     `src/components/AppBlocks/sandbox.ts`), so an injected `<script>` runs in an opaque
+ *     origin: nothing it writes (storage, a service worker) outlives the session. The raw
+ *     text is STILL run through the full block below (minor/POI/link/audit/size); only the
+ *     entity-escape of the stored form is gone.
+ *     🔴 GATE-2: an app with document-store SHARED COLLECTIONS (manifest `storage`: a
+ *     collection with `visibility: 'shared'`, or an import) is NOT under (c). The scope
+ *     rule does not read collections, so under the flag such an app runs at its real
+ *     origin. For it, the guarantee that injected shared content cannot execute rests on
+ *     (b) text rendering plus the review's SHARED-CONTENT HTML SINK CHECK
+ *     (`src/server/services/blocks/shared-html-sink-check.ts`): a version of an app that
+ *     declares shared storage, whose own source passes a value into an HTML sink
+ *     (`innerHTML`, `insertAdjacentHTML`, a computed `dangerouslySetInnerHTML`, `v-html`,
+ *     `{@html}`, `srcdoc`, ...), carries a system review hold, and Approve is refused until a
+ *     moderator overrides that hold with a written reason. The approve re-runs the check on
+ *     the bytes it ships and places the hold itself if the submit did not
+ *     (`assertSharedHtmlSinksHeldAtApprove`). It is a pattern check on the app's own source,
+ *     not a proof: script that runs WITHOUT an HTML sink (a `javascript:` URL in an `href`, an
+ *     event-handler attribute set from data) and the other gaps listed in that module's KNOWN
+ *     LIMITS are left to the moderator's reading of the code. A `verified`/`internal`-tier app
+ *     receives `allow-same-origin` whatever it declares, so do not grant one a shared scope
+ *     until a structural opaque-origin pin exists, and do not lift the shared-scope
+ *     exclusion in `mayGrantSameOrigin` for unverified apps either.
  *   - C3 (illegal content): `includesMinor` / `includesPoi` are a HARD legal fail
  *     (minor/POI/CSAM signals) — reject + the caller files a Report. Then
  *     `auditPromptServer` runs the full platform audit (regex + external

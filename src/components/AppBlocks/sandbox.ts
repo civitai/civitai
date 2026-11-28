@@ -41,8 +41,13 @@ export type AppFrameOriginPolicy = {
   unverifiedEnabled: boolean;
 };
 
-/** A shared-storage scope: cross-user content the app renders (see GATE-2, `shared-content-safety.ts`). */
-const SHARED_STORAGE_SCOPE_PREFIX = 'apps:storage:shared:';
+/**
+ * A shared-storage SCOPE: cross-user content the app renders. An unverified app declaring one never
+ * gets `allow-same-origin` (`mayGrantSameOrigin`). Shared COLLECTIONS (manifest `storage`) are not
+ * read here; see GATE-2 in `shared-content-safety.ts`. Also read by the review's shared-content
+ * HTML sink check (`shared-html-sink-check.ts`).
+ */
+export const SHARED_STORAGE_SCOPE_PREFIX = 'apps:storage:shared:';
 
 function normaliseHost(host: string): string {
   return host
@@ -125,8 +130,11 @@ export function isAppFrameHost(
  *  - A review mount (`reviewMode`) never gets it: pending code runs in a moderator's tab.
  *    (The review host also forces `unverified`, so this matters for every tier.)
  *  - `unverified`: only with the viewer flag on, `src` on the app's own frame host, and no
- *    shared-storage scope declared (GATE-2 in `shared-content-safety.ts`: shared content
- *    is contained by the opaque origin until a structural pin exists).
+ *    `apps:storage:shared:*` scope declared. An app that declares shared COLLECTIONS
+ *    (manifest `storage`) is not excluded: under the flag it runs at its real origin, and
+ *    what keeps injected shared content from executing there is the review's shared-content
+ *    HTML sink check (`shared-html-sink-check.ts`) plus text rendering (GATE-2 in
+ *    `shared-content-safety.ts`).
  *  - `verified` / `internal`: only on the app's own frame host; the flag is not read.
  */
 export function mayGrantSameOrigin(args: {
