@@ -70,6 +70,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/**
+ * Fake Date and timers for a TTL test. lru-cache memoises its clock for 1ms (`ttlResolution`) and
+ * clears the memo on a real timer; a test that awaits only microtasks never lets that timer run, so
+ * a memo left by the previous test freezes the cache's clock. Waiting it out first starts clean.
+ */
+async function useFakeClock() {
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+}
+
 describe('readHomeBlockRowThrough', () => {
   it('flag off: every call reads the row (the old path)', async () => {
     const fn = read();
@@ -100,7 +110,7 @@ describe('readHomeBlockRowThrough', () => {
 
   it('flag on: a copy is served for 10s and no longer', async () => {
     expect(HOME_BLOCK_ROW_TTL_MS).toBe(10_000);
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    await useFakeClock();
     resetHomeBlockL1ForTests(() => true);
     const fn = read();
     await readHomeBlockRowThrough(41, fn);
@@ -176,7 +186,7 @@ describe('the L1 purges expired entries on time', () => {
   const evictions = () => counted(homeBlockL1EvictionCounter, 'home-block-l1');
 
   it('control: three live entries do not fit, so one is evicted', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    await useFakeClock();
     resetHomeBlockL1ForTests(() => true);
     const before = await evictions();
     for (const sourceId of [1, 2, 3]) await fill(sourceId);
@@ -185,7 +195,7 @@ describe('the L1 purges expired entries on time', () => {
 
   it('two entries past their 10s hold no budget: a third fits with no eviction', async () => {
     expect(HOME_BLOCK_L1_TTL_MS).toBe(10_000);
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    await useFakeClock();
     resetHomeBlockL1ForTests(() => true);
     const before = await evictions();
     await fill(1);
