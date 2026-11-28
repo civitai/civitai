@@ -216,6 +216,14 @@ describe('AutocompleteSearch in the phone header', () => {
     await expect.element(category()).toHaveValue('Users');
     await expect.element(page.getByPlaceholder('Search Civitai')).toBeVisible();
     expect(onClear).not.toHaveBeenCalled();
+
+    // Back to the search box is still inside the search; anywhere else after that closes it.
+    await userEvent.click(page.getByPlaceholder('Search Civitai'));
+    expect(onClear).not.toHaveBeenCalled();
+    await userEvent.click(category());
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(document.body);
+    await expect.poll(() => onClear.mock.calls.length).toBe(1);
   });
 
   // The control: leaving the search for anything else still closes it.

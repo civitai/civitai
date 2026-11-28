@@ -181,6 +181,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   // Owned above the keyed search provider below, so it outlives the remount an index switch
   // causes.
   const carriedSearchText = useRef('');
+  const wrapperRef = useRef<HTMLDivElement>(null);
 
   // Follow the section the user navigates to. This has to live ABOVE the keyed provider for the
   // same reason the carrier does: inside it, the effect would run again on the mount that a
@@ -234,7 +235,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   );
 
   return (
-    <Group className={classes.wrapper} gap={0} wrap="nowrap">
+    <Group ref={wrapperRef} className={classes.wrapper} gap={0} wrap="nowrap">
       {/*
         ABOVE the keyed provider, and that placement is the point. `<InstantSearch>` returns `null`
         whenever its search instance is not STARTED, and outside server rendering it is started
@@ -272,6 +273,11 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
         onChange={(v: string | null) => handleTargetChange(v as SearchIndexKey)}
         autoComplete="off"
         allowDeselect={false}
+        // Leaving the selector for anything outside the search leaves the search, as a blur of the
+        // input does: on mobile `onClear` closes the search bar.
+        onBlur={(event) => {
+          if (!wrapperRef.current?.contains(event.relatedTarget as Node | null)) props.onClear?.();
+        }}
       />
       <InstantSearch
         // Needs re-render, the same way `SearchLayout` does it. Otherwise the search fires with the
