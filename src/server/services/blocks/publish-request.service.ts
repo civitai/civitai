@@ -2488,15 +2488,20 @@ function scheduleSharedHtmlSinkHold(input: {
   manifest: unknown;
   readBundle: () => Promise<Buffer>;
 }): void {
-  void Promise.all([import('~/server/db/client'), import('./shared-html-sink-check.service')])
-    .then(([{ dbWrite }, { syncSharedHtmlSinkHold }]) =>
-      syncSharedHtmlSinkHold(dbWrite, {
-        publishRequestId: input.publishRequestId,
-        manifest: input.manifest,
-        readSourceFiles: async () => readBundleSourceFiles(await input.readBundle()),
-      })
-    )
-    .catch(() => undefined);
+  void (async () => {
+    // The pure applicability test first: an app that declares no shared storage loads nothing else.
+    const { appRendersSharedContent } = await import('./shared-html-sink-check');
+    if (!appRendersSharedContent(input.manifest)) return;
+    const [{ dbWrite }, { syncSharedHtmlSinkHold }] = await Promise.all([
+      import('~/server/db/client'),
+      import('./shared-html-sink-check.service'),
+    ]);
+    await syncSharedHtmlSinkHold(dbWrite, {
+      publishRequestId: input.publishRequestId,
+      manifest: input.manifest,
+      readSourceFiles: async () => readBundleSourceFiles(await input.readBundle()),
+    });
+  })().catch(() => undefined);
 }
 
 /**
@@ -3981,7 +3986,7 @@ async function approveRequestUnderClaim(
   // did not place gets it now, and the hold check below refuses it as placed after the review
   // loaded; a check that cannot run refuses here. A no-op, reading nothing, for an app that
   // declares no shared storage. See `shared-html-sink-check.service.ts`.
-  {
+  if ((await import('./shared-html-sink-check')).appRendersSharedContent(request.manifest)) {
     const { assertSharedHtmlSinksHeldAtApprove } = await import('./shared-html-sink-check.service');
     await assertSharedHtmlSinksHeldAtApprove(dbWrite, {
       publishRequestId: request.id,
