@@ -16,7 +16,7 @@ import {
   updateEntityImages,
   enqueueImageIngestion,
 } from '~/server/services/image.service';
-import { throwBadRequestError } from '~/server/utils/errorHandling';
+import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { constants } from '~/server/common/constants';
 import { dbRead, dbWrite } from '../db/client';
 import { dbReadFallbackCounter } from '~/server/prom/client';
@@ -249,7 +249,16 @@ export const upsertBountyEntry = async ({
   return result;
 };
 
-export const awardBountyEntry = async ({ id, userId }: { id: number; userId: number }) => {
+export const awardBountyEntry = async ({
+  id,
+  userId,
+  blockedUserIds = [],
+}: {
+  id: number;
+  userId: number;
+  /** Users with a block either way with the awarder: their entries read as missing. */
+  blockedUserIds?: number[];
+}) => {
   const logData = { entryId: id, userId, bountyId: 0 };
   const log = (type: 'info' | 'error', message: string, extra: Record<string, unknown> = {}) =>
     logToAxiom({ ...logData, name: 'bounty-award', type, message, ...extra });
@@ -264,6 +273,10 @@ export const awardBountyEntry = async ({ id, userId }: { id: number; userId: num
         select: { id: true, bountyId: true, userId: true },
       });
       logData.bountyId = entry.bountyId;
+
+      if (entry.userId && blockedUserIds.includes(entry.userId)) {
+        throw throwNotFoundError('Bounty entry not found');
+      }
 
       if (!entry.userId) {
         log('error', 'Entry has no user');

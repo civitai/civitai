@@ -35,6 +35,7 @@ import { constants } from '~/server/common/constants';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import { assertBountyStarted } from '~/server/services/bounty-schedule';
 import { assertBountyVisible } from '~/server/services/bounty-visibility';
+import { getAllBlockedCreatorIds } from '~/server/services/crucible.service';
 
 export const getBountyEntryHandler = async ({
   input,
@@ -141,7 +142,9 @@ export const upsertBountyEntryHandler = async ({
         entries: { select: { userId: true } },
       },
     });
-    if (!bounty) throw throwNotFoundError('Bounty not found');
+    // A block either way reads as a missing bounty, as crucible entry does.
+    if (!bounty || (await getAllBlockedCreatorIds(ctx.user)).includes(bounty.userId))
+      throw throwNotFoundError('Bounty not found');
     if (bounty.complete) throw throwBadRequestError('Bounty is already complete');
     if (!input.id) assertBountyStarted(bounty);
     if (!input.id && bounty.userId === userId)
@@ -222,6 +225,7 @@ export const awardBountyEntryHandler = async ({
     const benefactor = await awardBountyEntry({
       ...input,
       userId: ctx.user.id,
+      blockedUserIds: await getAllBlockedCreatorIds(ctx.user),
     });
 
     if (benefactor.awardedToId)
