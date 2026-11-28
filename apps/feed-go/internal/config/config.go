@@ -236,6 +236,14 @@ type Config struct {
 	// answers as an unknown key without a lookup. Read only with BearerAuth.
 	OrchestratorServiceToken string
 
+	// SessionHubFetch is FEED_GO_SESSION_HUB_FETCH (default off): on a session-cache miss for a session
+	// cookie, fetch the session user from the auth hub as the Node app does (auth.Resolver.HubFetch)
+	// instead of falling back (`session-cache-miss`).
+	SessionHubFetch bool
+	// AuthHubInternalURL is AUTH_HUB_INTERNAL_URL (same var as the Node app): where that fetch goes when
+	// set; unset, it goes to the token's issuer (AUTH_JWT_ISSUER).
+	AuthHubInternalURL string
+
 	// RevocationMarkerCache is SESSION_REVOCATION_CACHE (default on; off|0|false turns it off, as
 	// isEnvSwitchOn): a failed revocation read still denies a revocation this process has already read.
 	RevocationMarkerCache bool
@@ -449,6 +457,8 @@ func Load() (*Config, error) {
 	ms := intEnv("REDIS_SYS_READ_TIMEOUT_MS", 1000)
 	c.SysReadTimeout = time.Duration(ms) * time.Millisecond
 	c.RevocationMarkerCache = envSwitchOn(os.Getenv("SESSION_REVOCATION_CACHE"))
+	c.SessionHubFetch = boolEnv("FEED_GO_SESSION_HUB_FETCH", false)
+	c.AuthHubInternalURL = os.Getenv("AUTH_HUB_INTERNAL_URL")
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
 		c.OrchestratorServiceToken = os.Getenv("ORCHESTRATOR_SERVICE_TOKEN")

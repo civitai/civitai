@@ -8,6 +8,8 @@
 total 79
 cmd/beacon-go 21
 internal/auth 94
+# authhub: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/authhub 80
 internal/beacon 94
 internal/config 91
 internal/flipt 97

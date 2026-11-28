@@ -21,6 +21,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/civitai/civitai/apps/beacon-go/internal/auth"
+	"github.com/civitai/civitai/apps/beacon-go/internal/authhub"
 	"github.com/civitai/civitai/apps/beacon-go/internal/beacon"
 	"github.com/civitai/civitai/apps/beacon-go/internal/config"
 	"github.com/civitai/civitai/apps/beacon-go/internal/flipt"
@@ -159,7 +160,12 @@ func run(log *slog.Logger) error {
 		CookieNames:         cfg.CookieNames,
 		OnSlot:              func(slot string) { metrics.SessionCookieSlot.WithLabelValues(slot).Inc() },
 		ModerationAccountID: cfg.ModerationAccountID,
+		HubFetch:            cfg.SessionHubFetch,
 	}
+	if cfg.SessionHubFetch {
+		resolver.Hub = &authhub.Client{Issuer: cfg.AuthIssuer, JWKSURI: cfg.AuthJWKSURI, InternalURL: cfg.AuthHubInternalURL}
+	}
+	log.Info("session hub fetch", "BEACON_GO_SESSION_HUB_FETCH", cfg.SessionHubFetch, "AUTH_HUB_INTERNAL_URL_set", cfg.AuthHubInternalURL != "")
 	engine := &beacon.Engine{
 		Sessions: resolver,
 		// In shadow mode the sampler only runs where the Node Tracker is configured, so the computed

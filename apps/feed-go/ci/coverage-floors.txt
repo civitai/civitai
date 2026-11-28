@@ -12,6 +12,8 @@ cmd/feed-eval 97
 cmd/feed-go 23
 internal/apipolicy 88
 internal/auth 94
+# authhub: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/authhub 80
 internal/browsing 98
 internal/chread 93
 internal/chwrite 96

@@ -210,6 +210,31 @@ func TestTrackBatchServeSwitch(t *testing.T) {
 	}
 }
 
+// BEACON_GO_SESSION_HUB_FETCH reads like the other BEACON_GO_* switches (exactly `true` after trimming,
+// default off); AUTH_HUB_INTERNAL_URL is the Node app's variable, read as given.
+func TestSessionHubFetchSwitch(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "false": false, "1": false, "TRUE": false, "true": true, " true ": true} {
+		m := base()
+		m["BEACON_GO_SESSION_HUB_FETCH"] = value
+		cfg, err := Load(env(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SessionHubFetch != want {
+			t.Errorf("BEACON_GO_SESSION_HUB_FETCH=%q: %v, want %v", value, cfg.SessionHubFetch, want)
+		}
+	}
+	m := base()
+	m["AUTH_HUB_INTERNAL_URL"] = "http://hub-internal.example.test:3000"
+	cfg, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuthHubInternalURL != "http://hub-internal.example.test:3000" {
+		t.Fatalf("AuthHubInternalURL = %q", cfg.AuthHubInternalURL)
+	}
+}
+
 // The two sink switches read like the route's (exactly `true`), default off, and serve only with the
 // route on; each requires what it writes through in serve mode, and is not checked in shadow mode.
 func TestTrackBatchSinkSwitches(t *testing.T) {
