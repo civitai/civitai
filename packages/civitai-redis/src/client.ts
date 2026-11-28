@@ -3012,6 +3012,9 @@ export const REDIS_SYS_KEYS = {
   HEADLESS_POST: {
     IDEMPOTENCY: 'headless-post:idempotency',
   },
+  POST_GENERATED_MEDIA: {
+    IDEMPOTENCY: 'post-generated-media:idempotency',
+  },
   MESSAGE_AS_CIVITAI: {
     IDEMPOTENCY: 'message-as-civitai:idempotency',
   },

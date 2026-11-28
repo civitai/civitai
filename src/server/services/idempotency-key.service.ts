@@ -46,6 +46,14 @@ const SCOPES = {
   // A marker, not a result: taken before AIR is told, held for 30 days, freed only if telling AIR
   // failed. A crash in between leaves it held, so AIR hears about a checkout at most once. 30 days
   // is well past Stripe's retry window.
+  // One generator output copied into a post by `post.addGeneratedMedia`. Pending for longer than
+  // the call's 80 s deadline; the result (the Image id) is re-checked against a live row on read.
+  'post-generated-media': {
+    sysPrefix: REDIS_SYS_KEYS.POST_GENERATED_MEDIA.IDEMPOTENCY,
+    pendingSeconds: 5 * 60,
+    resultSeconds: 7 * 24 * 60 * 60,
+    marker: false,
+  },
   'stripe-air': {
     sysPrefix: REDIS_SYS_KEYS.WEBHOOKS.STRIPE_AIR_NOTIFIED,
     pendingSeconds: 30 * 24 * 60 * 60,
@@ -171,6 +179,20 @@ export async function claimIdempotencyKey(
     : readSys(await sysRedis.get(sysKey).catch(() => null));
   await releasePg().catch(() => undefined);
   return { ...answer, store: storeBoth, release: async () => undefined };
+}
+
+/**
+ * What a key holds now, without claiming it: for a caller polling a claim someone else holds.
+ * Read from sysRedis, which both flag states write: `none` (never claimed, freed, or evicted) means
+ * the poller should claim it itself, which is where the authoritative answer comes from.
+ */
+export async function peekIdempotencyKey(
+  scope: IdempotencyScope,
+  key: string
+): Promise<{ status: 'none' | 'pending' | 'done'; result?: string }> {
+  const stored = await sysRedis.get(`${SCOPES[scope].sysPrefix}:${key}`);
+  if (stored === null) return { status: 'none' };
+  return readSys(stored);
 }
 
 /** Deletes rows past their expiry, in batches. Returns how many were deleted. */

@@ -97,6 +97,7 @@ import {
   type PresetModelConfig,
 } from '~/server/services/orchestrator/preset-image-gen.service';
 import { blockedReasonMessage, WorkflowData } from '~/shared/orchestrator/workflow-data';
+import { toServerWorkflowData } from '~/server/services/orchestrator/postable-output';
 import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
 import { enhanceComicPrompt } from '~/server/services/comics/prompt-enhance';
 import { orchestratorChatCompletionCost } from '~/server/services/comics/orchestrator-chat';
@@ -3175,15 +3176,7 @@ export const comicsRouter = router({
           // misses the derived path, so mature outputs slipped through and
           // we'd download the blurred preview as if it were a clean image.
           const [normalized] = await formatGenerationResponse2([workflow as any], ctx.user);
-          const domainFlags: Record<ColorDomain, boolean> = colorDomainNames.reduce(
-            (acc, c) => ({ ...acc, [c]: false }),
-            {} as Record<ColorDomain, boolean>
-          );
-          domainFlags[ctx.domain as ColorDomain] = true;
-          const wfData = new WorkflowData(normalized as any, {
-            domain: domainFlags,
-            holdUnrated: true,
-          });
+          const wfData = toServerWorkflowData(normalized, ctx.domain as ColorDomain);
           const firstStep = wfData.steps[0];
           const rawOutputs = firstStep?.output ?? [];
           const imageUrl = rawOutputs[0]?.url ?? null;
@@ -3696,15 +3689,7 @@ export const comicsRouter = router({
         // Same BlobData pipeline as pollPanelStatus, inline so Unlock returns the final state in one round-trip.
         const fresh = await getWorkflow({ token, path: { workflowId: panel.workflowId } });
         const [normalized] = await formatGenerationResponse2([fresh as any], ctx.user);
-        const domainFlags: Record<ColorDomain, boolean> = colorDomainNames.reduce(
-          (acc, c) => ({ ...acc, [c]: false }),
-          {} as Record<ColorDomain, boolean>
-        );
-        domainFlags[ctx.domain as ColorDomain] = true;
-        const wfData = new WorkflowData(normalized as any, {
-          domain: domainFlags,
-          holdUnrated: true,
-        });
+        const wfData = toServerWorkflowData(normalized, ctx.domain as ColorDomain);
         const firstStep = wfData.steps[0];
         const outputs = firstStep?.output ?? [];
 

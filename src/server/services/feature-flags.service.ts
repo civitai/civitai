@@ -641,6 +641,10 @@ const featureFlags = createFeatureFlags({
     displayName: 'Batch post scheduling',
   },
   postPresets: { availability: ['mod'], fliptKey: 'post-presets', displayName: 'Post presets' },
+  // `post.addGeneratedMedia`: the post editor copies generator outputs on the server instead of
+  // downloading and re-uploading them in the browser. `[]`, not `['mod']`: the Flipt flag is the
+  // only on-switch, so turning it off turns it off for moderators too. Checked on every call.
+  generatorPostServerCopy: { availability: [], fliptKey: 'generator-post-server-copy' },
   articleScheduling: {
     availability: ['mod'],
     fliptKey: 'article-scheduling',

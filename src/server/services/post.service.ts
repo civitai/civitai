@@ -1656,6 +1656,28 @@ export async function keepSentIndex(postId: number, index: number) {
   return !holder && index > (hiddenEnd?._max.index ?? -1);
 }
 
+/** One image of a post as the editor shows it, from the primary; undefined when it is not on that post. */
+export async function getPostEditImage({
+  imageId,
+  postId,
+  user,
+  asModerator = false,
+}: {
+  imageId: number;
+  postId: number;
+  user: SessionUser;
+  asModerator?: boolean;
+}) {
+  // primary: answers a retry right after the row was written
+  const row = await dbWrite.image.findFirst({
+    where: { id: imageId, postId },
+    select: editPostImageSelect,
+  });
+  if (!row) return undefined;
+  const [image] = await combinePostEditImageData([row], user, asModerator);
+  return image;
+}
+
 export const addPostImage = async ({
   modelVersionId,
   meta,

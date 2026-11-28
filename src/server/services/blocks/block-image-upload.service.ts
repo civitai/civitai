@@ -177,20 +177,20 @@ const SUPPORTED_IMAGE_CONTENT_TYPE: Record<ImageMagicFormat, string> = {
 };
 
 /**
- * Hardened fetch of a generation output blob: host-allowlisted ({@link isAllowedOutputHost}),
- * redirects followed manually up to {@link MAX_OUTPUT_REDIRECTS} hops with the host re-validated
- * before each socket opens, byte-capped ({@link BLOCK_IMAGE_MAX_BYTES}), and magic-byte-validated
- * ({@link sniffSupportedImage}). A rejected host / failed fetch / oversize / non-image is a
- * client-correctable upstream problem — BAD_REQUEST.
+ * The final response for a generation output url: host-allowlisted ({@link isAllowedOutputHost})
+ * on every hop, redirects followed manually up to {@link MAX_OUTPUT_REDIRECTS}, and refused unless
+ * it is a 2xx. The body is unread. A rejected host or failed fetch is BAD_REQUEST; past `signal`
+ * it is the TIMEOUT refusal.
  */
-export async function fetchGenerationOutputImage(
+export async function openGenerationOutputResponse(
   imageUrl: string,
+  signal?: AbortSignal,
   /**
-   * The caller's deadline. Bounds every hop and the body read on top of the per-hop 60 s
-   * timeout; when it fires the fetch fails with the TIMEOUT refusal. Absent: per-hop only.
+   * Each hop's own timeout, which also bounds reading the final hop's body. A caller streaming a
+   * large body under its own `signal` raises it past that deadline.
    */
-  signal?: AbortSignal
-): Promise<{ bytes: Buffer; contentType: string }> {
+  { hopTimeoutMs = 60_000 }: { hopTimeoutMs?: number } = {}
+): Promise<Response> {
   // The real output blob url 301s to a SAME-host content url, so we FOLLOW
   // redirects manually (up to MAX_OUTPUT_REDIRECTS hops) instead of the browser
   // `redirect:'error'`/`'follow'`. `redirect:'manual'` in Node/undici exposes the
@@ -214,8 +214,8 @@ export async function fetchGenerationOutputImage(
       hopResponse = await fetch(currentUrl, {
         redirect: 'manual', // follow manually so we can re-validate each hop's host
         signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(60_000)])
-          : AbortSignal.timeout(60_000),
+          ? AbortSignal.any([signal, AbortSignal.timeout(hopTimeoutMs)])
+          : AbortSignal.timeout(hopTimeoutMs),
       });
     } catch {
       throwIfGenerationOutputDeadlinePassed(signal);
@@ -264,6 +264,25 @@ export async function fetchGenerationOutputImage(
       message: 'could not fetch the generation output to publish',
     });
   }
+  return response;
+}
+
+/**
+ * Hardened fetch of a generation output blob: host-allowlisted ({@link isAllowedOutputHost}),
+ * redirects followed manually up to {@link MAX_OUTPUT_REDIRECTS} hops with the host re-validated
+ * before each socket opens, byte-capped ({@link BLOCK_IMAGE_MAX_BYTES}), and magic-byte-validated
+ * ({@link sniffSupportedImage}). A rejected host / failed fetch / oversize / non-image is a
+ * client-correctable upstream problem — BAD_REQUEST.
+ */
+export async function fetchGenerationOutputImage(
+  imageUrl: string,
+  /**
+   * The caller's deadline. Bounds every hop and the body read on top of the per-hop 60 s
+   * timeout; when it fires the fetch fails with the TIMEOUT refusal. Absent: per-hop only.
+   */
+  signal?: AbortSignal
+): Promise<{ bytes: Buffer; contentType: string }> {
+  const response = await openGenerationOutputResponse(imageUrl, signal);
   // Reject early on a declared oversize, then hard-cap the buffered bytes.
   const declaredLen = Number(response.headers.get('content-length') ?? '');
   if (Number.isFinite(declaredLen) && declaredLen > BLOCK_IMAGE_MAX_BYTES) {

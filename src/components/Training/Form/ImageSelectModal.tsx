@@ -98,6 +98,8 @@ export type SelectedImage = {
   meta?: Record<string, unknown>;
   /** Generator selections only — lets the server verify what the job was made from. */
   generationWorkflowId?: string;
+  /** Generator selections only: the output's blob id, for the server copy. */
+  blobId?: string;
   /** Uploaded selections only: the image row. */
   imageId?: number;
 };
@@ -132,6 +134,7 @@ function toSelectedImage(item: GridItem): SelectedImage {
         type: item.img.type,
         meta: getStepMeta(item.img.step),
         generationWorkflowId: item.img.workflowId,
+        blobId: item.img.id,
       };
     case 'uploaded':
       return {

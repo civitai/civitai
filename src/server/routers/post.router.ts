@@ -66,7 +66,22 @@ import {
 } from './../services/post-planner.service';
 import { scheduleBatch, validateBatchSchedule } from './../services/post-batch.service';
 import { clientKeysToReupload } from '~/server/services/image-url-ownership';
-import { guardedProcedure, isFlagProtected, publicProcedure, verifiedProcedure } from './../trpc';
+import {
+  guardedProcedure,
+  guardFlagEnabled,
+  isFlagProtected,
+  publicProcedure,
+  verifiedProcedure,
+} from './../trpc';
+import { TRPCError } from '@trpc/server';
+import {
+  addGeneratedMediaSchema,
+  generatedMediaStatusSchema,
+} from '~/server/schema/post-generated-media.schema';
+import {
+  addGeneratedMedia,
+  getGeneratedMediaStatus,
+} from '~/server/services/post-generated-media.service';
 import { enqueueJobs } from '~/server/services/job-queue.service';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -118,6 +133,13 @@ const isImageOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => 
       user: ctx.user,
     },
   });
+});
+
+/** `PRECONDITION_FAILED` while `generatorPostServerCopy` is off: the client takes the browser path. */
+const generatorPostServerCopyOn = middleware(({ ctx, next }) => {
+  if (!guardFlagEnabled(ctx, 'generatorPostServerCopy'))
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'server-copy-off' });
+  return next();
 });
 
 export const postRouter = router({
@@ -185,6 +207,20 @@ export const postRouter = router({
     .mutation(({ ctx, input }) =>
       addPostImage({ ...input, user: ctx.user, asModerator: actsAsModerator(ctx) })
     ),
+  // Flag before rate limit: a flag-off call spends no quota. Every call counts, failures included
+  // (no onlyCountSuccess), so a failing client cannot stream bytes without limit.
+  addGeneratedMedia: guardedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(addGeneratedMediaSchema)
+    .use(generatorPostServerCopyOn)
+    .use(rateLimit({ limit: 600, period: CacheTTL.md }))
+    .mutation(({ ctx, input }) => addGeneratedMedia({ input, ctx })),
+  generatedMediaStatus: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(generatedMediaStatusSchema)
+    .use(generatorPostServerCopyOn)
+    .use(rateLimit({ limit: 1200, period: CacheTTL.md }))
+    .query(({ ctx, input }) => getGeneratedMediaStatus({ input, ctx })),
   updateImage: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(updatePostImageSchema)

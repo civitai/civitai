@@ -22,6 +22,8 @@ import {
   useExternalMetaStore,
   useOrchestratorUrlStore,
 } from '~/store/post-image-transmitter.store';
+import { copyGeneratedMediaOnServer } from '~/components/Post/EditV2/generated-media-server-copy';
+import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { hideNotification, showNotification } from '@mantine/notifications';
 import { downloadGeneratorImages } from '~/utils/generator-import';
 import { showErrorNotification } from '~/utils/notifications';
@@ -47,6 +49,8 @@ export function PostImageDropzone({
   const params = usePostEditParams();
   const currentUser = useCurrentUser();
   const showCreatePostError = useShowCreatePostError();
+  // Optional: the dropzone also renders where no flag provider wraps it.
+  const features = useOptionalFeatureFlags();
   const { src, modelVersionId, model3dId, storyline, continues, tag, collectionId } = params;
   // #endregion
 
@@ -68,6 +72,7 @@ export function PostImageDropzone({
       submittedUrlsRef.current.delete(payload.url);
     },
   });
+  const addGeneratedMediaMutation = trpc.post.addGeneratedMedia.useMutation();
   // #endregion
 
   // Dedupe by S3 key across this component's lifetime. Each pre-sign call
@@ -212,6 +217,55 @@ export function PostImageDropzone({
     });
   }
 
+  /**
+   * Copies the generator outputs it can on the server (`post.addGeneratedMedia`) and returns the
+   * rest, which take the browser path: everything while the flag is off or before a post exists,
+   * and any item the server sends back (flag turned off since page load, a video it cannot check,
+   * a pod without the route). The page-load flag only saves a call; the server checks it per call.
+   */
+  async function copyOnServer<T extends { generationWorkflowId?: string; blobId?: string }>(
+    items: T[]
+  ): Promise<T[]> {
+    if (!features?.generatorPostServerCopy || !post || currentUser?.muted) return items;
+    const eligible = items.filter((item) => item.generationWorkflowId && item.blobId);
+    if (!eligible.length) return items;
+    const outcomes = await copyGeneratedMediaOnServer({
+      items: eligible.map((item) => ({
+        item,
+        workflowId: item.generationWorkflowId as string,
+        blobId: item.blobId as string,
+      })),
+      postId: post.id,
+      firstIndex: images.length,
+      add: (input) => addGeneratedMediaMutation.mutateAsync(input),
+      status: (input) => queryUtils.post.generatedMediaStatus.fetch(input, { staleTime: 0 }),
+    });
+    const failed: string[] = [];
+    for (const outcome of outcomes) {
+      if (outcome.status === 'added') {
+        const data = outcome.image;
+        setImages((images) => {
+          const index = images.findIndex((x) => x.type === 'added' && x.data.id === data.id);
+          if (index > -1) images[index] = { type: 'added', data: { ...data, index: data.index! } };
+          else images.push({ type: 'added', data: { ...data, index: data.index! } });
+          return images;
+        });
+      } else if (outcome.status === 'error') failed.push(outcome.message);
+    }
+    if (failed.length)
+      showErrorNotification({
+        title: `${failed.length} file${
+          failed.length !== 1 ? 's' : ''
+        } from the generator couldn't be added`,
+        error: { message: [...new Set(failed)].join(' ') },
+        autoClose: false,
+      });
+    const browser = new Set(
+      outcomes.filter((o) => o.status === 'fallback').map((o) => o.item.item)
+    );
+    return items.filter((item) => !eligible.includes(item) || browser.has(item));
+  }
+
   const handleDrop = (args: { file: File; meta?: Record<string, unknown> }[]) => {
     for (const { file } of args) if (!isPickSnapshot(file)) pickedFilesRef.current.add(file);
     setUnreadablePicks(0);
@@ -238,7 +292,9 @@ export function PostImageDropzone({
         type: asset.type === 'video' ? 'video' : 'image',
       })),
       async () => {
-        const goodFiles = await downloadGeneratorImages(assets);
+        const browserAssets = await copyOnServer(assets);
+        if (!browserAssets.length) return;
+        const goodFiles = await downloadGeneratorImages(browserAssets);
         if (goodFiles.length > 0) await handleUpload(goodFiles);
       }
     );
@@ -278,7 +334,10 @@ export function PostImageDropzone({
       await whilePreparing(
         sources.map(({ url }) => ({ url })),
         async () => {
-          const result = await orchestratorMediaTransmitter.getFiles(src);
+          const taken = useOrchestratorUrlStore.getState().getData(src) ?? [];
+          const browserItems = await copyOnServer(taken);
+          if (!browserItems.length) return;
+          const result = await orchestratorMediaTransmitter.fetchFiles(browserItems);
           failedCount = result.failedCount;
           if (result.files.length) await handleUpload([...result.files]);
         }

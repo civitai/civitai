@@ -5,11 +5,13 @@ import { isOrchestratorUrl } from '~/server/common/constants';
 import { fetchBlob, fetchBlobAsFile, MEDIA_IDLE_TIMEOUT_MS } from '~/utils/file-utils';
 import { isDefined } from '~/utils/type-guards';
 
-type DataProps = {
+export type DataProps = {
   url: string;
   meta?: Record<string, unknown>;
   /** The generation this output came from — lets the server verify its provenance. */
   generationWorkflowId?: string;
+  /** The output's blob id, for the server copy (`post.addGeneratedMedia`). */
+  blobId?: string;
 };
 
 export const useOrchestratorUrlStore = create<{
@@ -72,8 +74,10 @@ function fileNameOf(url: string) {
 export const orchestratorMediaTransmitter = {
   setUrls: useOrchestratorUrlStore.getState().setData,
   /** One failed fetch drops only that item; `failedCount` lets the caller say so. */
-  getFiles: async (key: string) => {
-    const data = useOrchestratorUrlStore.getState().getData(key) ?? [];
+  getFiles: async (key: string) =>
+    orchestratorMediaTransmitter.fetchFiles(useOrchestratorUrlStore.getState().getData(key) ?? []),
+  /** The browser path for items already taken out of the store: download each in full. */
+  fetchFiles: async (data: DataProps[]) => {
     const results = await Promise.allSettled(
       data.map(async ({ url, meta, generationWorkflowId }) => {
         // requireOk: an expired or refused URL's error body is not an image.

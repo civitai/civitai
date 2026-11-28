@@ -28,6 +28,13 @@ export type ImageMoveRefusal =
   | { kind: 'unauthorized'; message: string }
   | { kind: 'bad-request'; message: string };
 
+/** Why adding `adding` images to a post that holds `current` must be refused, or null. */
+export function postImageLimitRefusal(current: number, adding: number): string | null {
+  if (current + adding > POST_IMAGE_LIMIT)
+    return `A post can hold at most ${POST_IMAGE_LIMIT} images`;
+  return null;
+}
+
 function isLive(post: MovePostRow, now: Date): post is MovePostRow & { publishedAt: Date } {
   return !!post.publishedAt && post.publishedAt <= now;
 }
@@ -101,11 +108,8 @@ export function getImageMoveRefusal({
   if (source.isChapter && images.length >= sourceImageCount)
     return { kind: 'bad-request', message: 'A storyline chapter must keep at least one image' };
 
-  if (targetImageCount + images.length > POST_IMAGE_LIMIT)
-    return {
-      kind: 'bad-request',
-      message: `A post can hold at most ${POST_IMAGE_LIMIT} images`,
-    };
+  const overLimit = postImageLimitRefusal(targetImageCount, images.length);
+  if (overLimit) return { kind: 'bad-request', message: overLimit };
 
   return null;
 }
