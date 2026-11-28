@@ -144,7 +144,7 @@ export const upsertBountyEntryHandler = async ({
     });
     if (!bounty) throw throwNotFoundError('Bounty not found');
     // A block either way reads as a missing bounty.
-    if ((await getAllBlockedCreatorIds(ctx.user)).includes(bounty.userId))
+    if (bounty.userId && (await getAllBlockedCreatorIds(ctx.user)).includes(bounty.userId))
       throw throwNotFoundError();
     if (bounty.complete) throw throwBadRequestError('Bounty is already complete');
     if (!input.id) assertBountyStarted(bounty);
