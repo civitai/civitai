@@ -265,31 +265,50 @@ describe("a moderator's hide and unhide of a Feature Pages comment", () => {
     expect((await seen(id)).hidden).toBe(true);
   });
 
-  it("a moderator's hide after the scan's hide was dismissed for this text can be unhidden again", async () => {
-    const id = (await seedFpComment(mirror, 'flagged, then cleared by a moderator')).comment
-      .sourceId;
-    await flagScan(id);
-    let reportId = 0;
-    await moderation.hideFlaggedFpComment(id, {
-      textHash: await judgedText(id),
-      createReport: (async () => {
-        const r = await scanReport(id);
-        reportId = r.id;
-        return r;
-      }) as never,
-    });
-    const dismissed = await unactionReportLiftingScanHide(holder.kysely as never, {
-      reportId,
-      actorId: MOD,
-      systemUserId: SYSTEM,
-    });
-    expect(dismissed.lifted).toBeTruthy();
-    expect(await mirrorRow(id)).toMatchObject({ liftGrantedVersion: 1 });
-    await runMirror(mirror);
-    expect(await hide(id)).toEqual({ hidden: true });
-    await runMirror(mirror);
-    expect(await unhide(id)).toMatchObject({ lifted: { commentId: id } });
-    expect((await seen(id)).hidden).toBe(false);
+  it("a moderator's hide after the scan's hide was dismissed unhides for that text version, never a newer flagged one", async () => {
+    const dismissedThenHidden = async (text: string, edit: boolean) => {
+      const id = (await seedFpComment(mirror, text)).comment.sourceId;
+      await flagScan(id);
+      let reportId = 0;
+      await moderation.hideFlaggedFpComment(id, {
+        textHash: await judgedText(id),
+        createReport: (async () => {
+          const r = await scanReport(id);
+          reportId = r.id;
+          return r;
+        }) as never,
+      });
+      const dismissed = await unactionReportLiftingScanHide(holder.kysely as never, {
+        reportId,
+        actorId: MOD,
+        systemUserId: SYSTEM,
+      });
+      expect(dismissed.lifted).toBeTruthy();
+      expect(await mirrorRow(id)).toMatchObject({ liftGrantedVersion: 1 });
+      await runMirror(mirror);
+      if (edit) {
+        await q(`UPDATE "CommentV3" SET content = '<p>now a scam</p>' WHERE id = $1`, [id]);
+        await q(
+          `UPDATE "FeaturePageCommentMirror" SET version = version + 1, "contentAt" = now(),
+             "nextPushAt" = now() WHERE "commentId" = $1`,
+          [id]
+        );
+        await flagScan(id);
+      }
+      expect(await hide(id)).toEqual({ hidden: true });
+      await runMirror(mirror);
+      return id;
+    };
+
+    const same = await dismissedThenHidden('cleared for this text', false);
+    expect(await unhide(same)).toMatchObject({ lifted: { commentId: same } });
+    expect((await seen(same)).hidden).toBe(false);
+    await settle();
+    expect(decided(same)).toBe('visible');
+
+    const edited = await dismissedThenHidden('cleared, then edited to flagged text', true);
+    expect(await unhide(edited)).toEqual({ held: 'flagged' });
+    expect((await seen(edited)).hidden).toBe(true);
   });
 
   it('a lift timed the same as the hide sent lifts nothing on the platform', async () => {
