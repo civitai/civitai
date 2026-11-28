@@ -420,8 +420,9 @@ export async function moderatorHideFpComment({
 
 /**
  * A moderator shows again a Feature Pages comment they or another moderator hid
- * (liftModeratorFpHide), bound to what they saw, and only over a clean finished scan of its text
- * now. An edit after the hash is read bumps the version, which the bind refuses.
+ * (liftModeratorFpHide), bound to what they saw, and only over a finished scan of its current text
+ * that is clean, or already lifted for this version. An edit after the hash is read bumps the
+ * version, which the bind refuses.
  */
 export async function moderatorUnhideFpComment(input: {
   commentId: number;
