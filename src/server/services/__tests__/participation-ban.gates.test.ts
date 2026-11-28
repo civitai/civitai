@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { assertUserAccountInGoodStanding } from '~/server/services/challenge-eligibility.service';
 import {
+  assertCanCreateUserChallenge,
+  assertUserAccountInGoodStanding,
+} from '~/server/services/challenge-eligibility.service';
+import {
+  assertCanCreateCrucible,
   assertCanJudgeCrucible,
   getCrucibleCreateEligibility,
   getCrucibleJudgeEligibility,
@@ -73,5 +77,19 @@ describe('creating challenges and crucibles', () => {
     });
     const { requirements } = await getCrucibleCreateEligibility(1);
     expect(requirements.find((r) => r.key === 'standing')?.met).toBe(true);
+  });
+});
+
+describe('creating, when only the primary has the ban yet', () => {
+  it.each([
+    ['a crucible', () => assertCanCreateCrucible(1)],
+    ['a user challenge', () => assertCanCreateUserChallenge(1)],
+  ])('refuses %s although the replica still reads the account as clean', async (_label, create) => {
+    asUser(HIGH_SCORE);
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({ meta: BANNED } as never);
+    await expect(create()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: PARTICIPATION_BANNED_MESSAGE,
+    });
   });
 });

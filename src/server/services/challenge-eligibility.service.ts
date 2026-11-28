@@ -10,7 +10,10 @@ import {
 import { ChallengeSource, ChallengeStatus, StrikeStatus } from '~/shared/utils/prisma/enums';
 import { MUTE_POINTS } from '~/shared/constants/strike.constants';
 import { creatorScoreFromMeta } from '~/shared/utils/creator-score';
-import { isParticipationBannedMeta } from '~/server/services/participation-ban';
+import {
+  assertNotParticipationBanned,
+  isParticipationBannedMeta,
+} from '~/server/services/participation-ban';
 
 function forbidden(message: string) {
   return new TRPCError({ code: 'FORBIDDEN', message });
@@ -145,6 +148,7 @@ export async function assertUnderActiveChallengeLimit(
 
 /** Full gate for creating a new user challenge. */
 export async function assertCanCreateUserChallenge(userId: number): Promise<void> {
+  await assertNotParticipationBanned(userId);
   await assertUserInGoodStanding(userId);
   await assertUnderDailyCreateLimit(userId);
   await assertUnderActiveChallengeLimit(userId);

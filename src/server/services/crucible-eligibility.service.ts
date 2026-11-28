@@ -15,6 +15,7 @@ import {
 import { CrucibleStatus } from '~/shared/utils/prisma/enums';
 import { creatorScoreFromMeta } from '~/shared/utils/creator-score';
 import {
+  assertNotParticipationBanned,
   isParticipationBannedMeta,
   PARTICIPATION_BANNED_MESSAGE,
 } from '~/server/services/participation-ban';
@@ -54,6 +55,7 @@ function unmetRequirementMessage(requirement: ChallengeCreateRequirement) {
 }
 
 export async function assertCanCreateCrucible(userId: number) {
+  await assertNotParticipationBanned(userId);
   const { requirements } = await getCrucibleCreateEligibility(userId);
   const unmet = requirements.find((requirement) => !requirement.met);
   if (unmet) throw new TRPCError({ code: 'FORBIDDEN', message: unmetRequirementMessage(unmet) });
