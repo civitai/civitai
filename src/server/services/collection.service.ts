@@ -33,7 +33,10 @@ import {
   bustContestCollectionItemsCache,
   bustContestCollectionItemsCacheForItems,
 } from '~/server/services/contest-collection-items.cache';
-import { CONTEST_BANNED_MESSAGE, isContestBanned } from '~/server/services/contest-ban';
+import {
+  PARTICIPATION_BANNED_MESSAGE,
+  isParticipationBanned,
+} from '~/server/services/participation-ban';
 import { getEntityOwnerId } from '~/server/services/entity-owner.service';
 import { logToAxiom } from '~/server/logging/client';
 import { queueCollectionMembershipUpdate } from '~/server/services/collection-index-sync';
@@ -3421,7 +3424,7 @@ export const validateContestCollectionEntry = async ({
   deferEntryFeeCharge?: boolean;
   canAccessUserChallenges?: boolean;
 }) => {
-  if (await isContestBanned(userId)) throw throwBadRequestError(CONTEST_BANNED_MESSAGE);
+  if (await isParticipationBanned(userId)) throw throwBadRequestError(PARTICIPATION_BANNED_MESSAGE);
 
   // The source=User challenge (if any) that owns this collection. One lookup, reused by the flag
   // gate, the block gate, and the accepting-entries timing gate below — System/Mod (daily) and

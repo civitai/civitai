@@ -141,7 +141,6 @@ const BASELINE: Counts = {
   'src/pages/moderator/announcements.tsx': 1,
   'src/pages/moderator/buzz-withdrawal-requests.tsx': 1,
   'src/pages/moderator/code-gifts.tsx': 1,
-  'src/pages/moderator/contests/bans.tsx': 1,
   'src/pages/moderator/cosmetic-store/products/index.tsx': 1,
   'src/pages/moderator/rewards-bonus-events.tsx': 1,
   'src/pages/services/[id]/[[...slug]].tsx': 1,

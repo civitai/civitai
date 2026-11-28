@@ -14,6 +14,10 @@ import {
 } from '~/shared/constants/crucible.constants';
 import { CrucibleStatus } from '~/shared/utils/prisma/enums';
 import { creatorScoreFromMeta } from '~/shared/utils/creator-score';
+import {
+  isParticipationBannedMeta,
+  PARTICIPATION_BANNED_MESSAGE,
+} from '~/server/services/participation-ban';
 
 export async function getCrucibleCreateEligibility(
   userId: number
@@ -55,8 +59,13 @@ export async function assertCanCreateCrucible(userId: number) {
   if (unmet) throw new TRPCError({ code: 'FORBIDDEN', message: unmetRequirementMessage(unmet) });
 }
 
-export type CrucibleJudgeEligibility = { canJudge: boolean; score: number };
+export type CrucibleJudgeEligibility = {
+  canJudge: boolean;
+  score: number;
+  participationBanned: boolean;
+};
 
+/** The participation ban wins over the moderator exemption. */
 export async function getCrucibleJudgeEligibility({
   userId,
   isModerator,
@@ -66,11 +75,21 @@ export async function getCrucibleJudgeEligibility({
 }): Promise<CrucibleJudgeEligibility> {
   const user = await dbRead.user.findUnique({ where: { id: userId }, select: { meta: true } });
   const score = creatorScoreFromMeta(user?.meta);
-  return { canJudge: !!isModerator || score >= CRUCIBLE_JUDGE_MIN_CREATOR_SCORE, score };
+  const participationBanned = isParticipationBannedMeta(user?.meta);
+  return {
+    canJudge: !participationBanned && (!!isModerator || score >= CRUCIBLE_JUDGE_MIN_CREATOR_SCORE),
+    score,
+    participationBanned,
+  };
 }
 
 export async function assertCanJudgeCrucible(args: { userId: number; isModerator?: boolean }) {
-  const { canJudge } = await getCrucibleJudgeEligibility(args);
+  const { canJudge, participationBanned } = await getCrucibleJudgeEligibility(args);
   if (!canJudge)
-    throw new TRPCError({ code: 'FORBIDDEN', message: CRUCIBLE_JUDGE_SCORE_REQUIRED_MESSAGE });
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: participationBanned
+        ? PARTICIPATION_BANNED_MESSAGE
+        : CRUCIBLE_JUDGE_SCORE_REQUIRED_MESSAGE,
+    });
 }

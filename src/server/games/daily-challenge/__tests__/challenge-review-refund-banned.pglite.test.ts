@@ -42,7 +42,7 @@ async function seed() {
   await db?.close();
   db = new PGlite();
   await db.exec(`
-    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp);
+    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, meta jsonb);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, "nsfwLevel" int NOT NULL DEFAULT 1,
       "modelRestricted" boolean NOT NULL DEFAULT false
@@ -146,6 +146,13 @@ it("refunds a banned entrant's waiting paid review, for what the purchase cost",
       })
     )
   );
+});
+
+it("refunds a participation-banned entrant's waiting paid review too", async () => {
+  await db!.exec(
+    `UPDATE "User" SET "bannedAt" = NULL, meta = '{"contestBanDetails":{"bannedAt":"2026-11-28T00:00:00.000Z"}}' WHERE id = ${BANNED}`
+  );
+  expect(await refund()).toEqual([1, 8]);
 });
 
 it('refunds nothing more on a second completion pass', async () => {

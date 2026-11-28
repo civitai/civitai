@@ -1,23 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as CollectionService from '~/server/services/collection.service';
-import { CONTEST_BANNED_MESSAGE } from '~/shared/constants/contest-ban.constants';
+import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 
 // A post's entry category in a contest collection, changed from the post editor.
 
-const { getCollectionById, permissions, isContestBanned } = vi.hoisted(() => ({
+const { getCollectionById, permissions, isParticipationBanned } = vi.hoisted(() => ({
   getCollectionById: vi.fn(),
   permissions: vi.fn(),
-  isContestBanned: vi.fn(),
+  isParticipationBanned: vi.fn(),
 }));
 vi.mock('~/server/services/collection.service', async (importOriginal) => ({
   ...(await importOriginal<typeof CollectionService>()),
   getCollectionById,
   getUserCollectionPermissionsById: permissions,
 }));
-vi.mock('~/server/services/contest-ban', async (importOriginal) => ({
+vi.mock('~/server/services/participation-ban', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  isContestBanned,
+  isParticipationBanned,
 }));
 // Reached at import through the orchestrator caller, which throws without a token.
 vi.mock('~/server/services/training.service', () => ({}));
@@ -45,7 +45,7 @@ beforeEach(() => {
   permissions.mockImplementation(async ({ userId }: { userId: number }) => ({
     manage: userId === MANAGER,
   }));
-  isContestBanned.mockResolvedValue(false);
+  isParticipationBanned.mockResolvedValue(false);
   // The shape getCollectionById returns: each tag flattened to { id, name, filterableOnly }.
   getCollectionById.mockResolvedValue({
     id: COLLECTION_ID,
@@ -109,7 +109,7 @@ describe('when submissions are closed', () => {
 });
 
 it('refuses a change from an entrant barred from contests', async () => {
-  isContestBanned.mockResolvedValue(true);
-  await expect(change(CATEGORY_B)).rejects.toMatchObject({ message: CONTEST_BANNED_MESSAGE });
+  isParticipationBanned.mockResolvedValue(true);
+  await expect(change(CATEGORY_B)).rejects.toMatchObject({ message: PARTICIPATION_BANNED_MESSAGE });
   expect(dbMock.dbWrite.collectionItem.updateMany).not.toHaveBeenCalled();
 });

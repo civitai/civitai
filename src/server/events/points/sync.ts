@@ -22,7 +22,7 @@ import type { EventHat, EventPointEntityType } from '~/server/events/points/type
 import { logToAxiom } from '~/server/logging/client';
 import { delIfValue } from '~/server/redis/atomic';
 import { sysRedis } from '~/server/redis/client';
-import { UserFlag } from '~/shared/constants/user-flags.constants';
+import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 
 // Enough log for an app server that missed a few refreshes; one further behind reloads the hash.
 const HATS_LOG_MAX = 50_000;
@@ -63,9 +63,7 @@ async function openEventPlacements(
       COALESCE(
         p."entityOwnerId" = p."userId"
           AND p."entityType"::text = ANY(${[...event.entityTypes]}::text[])
-          AND u."bannedAt" IS NULL AND u."deletedAt" IS NULL AND (u.flags & ${
-            UserFlag.ExcludeFromEventPoints
-          }::int) = 0,
+          AND ${eventInGoodStandingSql()},
         false
       ) AS eligible
     FROM "EventCosmeticPlacement" p

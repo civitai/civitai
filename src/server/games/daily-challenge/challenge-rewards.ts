@@ -1,3 +1,4 @@
+import { participationBannedSql } from '~/server/services/participation-ban';
 import { Prisma } from '@prisma/client';
 import dayjs from '~/shared/utils/dayjs';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -101,6 +102,7 @@ export async function distributeParticipationPrizes(args: {
     WHERE ci."collectionId" = ${collectionId}
       AND ci.status = 'ACCEPTED'
       AND u."bannedAt" IS NULL
+      AND NOT ${participationBannedSql()}
       AND ${imageNotRestrictedSql()}
     GROUP BY i."userId"
     HAVING COUNT(*) >= ${entryPrizeRequirement}
@@ -141,9 +143,9 @@ export const challengeReviewRefundTxId = (challengeId: number, imageId: number) 
   `challenge-review-refund-${challengeId}-${imageId}`;
 
 /**
- * Refunds per-entry paid reviews still waiting at completion that the judge will never run — a banned
- * entrant's, or an entry restricted by its base model after it was paid for — for the purchase's own
- * amount. The entry then leaves the paid-review queue, so a later pass refunds nothing more.
+ * Refunds per-entry paid reviews still waiting at completion that the judge will never run — a
+ * banned or participation-banned entrant's, or an entry restricted by its base model after it was
+ * paid for — for the purchase's own amount. The entry then leaves the paid-review queue, so a later pass refunds nothing more.
  */
 export async function refundBannedEntrantReviews(args: {
   challengeId: number;
@@ -162,7 +164,7 @@ export async function refundBannedEntrantReviews(args: {
       AND ci.status IN ('ACCEPTED', 'REVIEW')
       AND ci."tagId" = ${reviewMeTagId}
       AND ci.note = 'challenge-review-' || ${String(challengeId)} || '-' || ci."imageId"
-      AND (u."bannedAt" IS NOT NULL OR ${imageRestrictedSql()})
+      AND (u."bannedAt" IS NOT NULL OR ${participationBannedSql()} OR ${imageRestrictedSql()})
     ORDER BY ci."imageId"
   `;
   if (waiting.length === 0) return [];

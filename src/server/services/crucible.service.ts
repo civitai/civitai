@@ -230,10 +230,10 @@ import { logToAxiom } from '~/server/logging/client';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { createPrizes, voidPrizes } from '~/server/services/prize.service';
 import {
-  CONTEST_BANNED_MESSAGE,
-  contestBannedSql,
-  isContestBanned,
-} from '~/server/services/contest-ban';
+  PARTICIPATION_BANNED_MESSAGE,
+  participationBannedSql,
+  isParticipationBanned,
+} from '~/server/services/participation-ban';
 import { canAddManualResources } from '~/utils/manual-image-resources';
 import { removeTags } from '~/utils/string-helpers';
 
@@ -2416,7 +2416,7 @@ const entryIneligibleMessages: Record<CrucibleEntryIneligibleReason, string> = {
   'required-model-level':
     'A model this crucible requires can only be used for PG and PG-13 content, so this entry can only be PG or PG-13.',
   'restricted-model': `This image can't be entered: ${RESTRICTED_IMAGE_REASON}.`,
-  'contest-banned': CONTEST_BANNED_MESSAGE,
+  'contest-banned': PARTICIPATION_BANNED_MESSAGE,
   'not-found': 'Image not found',
 };
 
@@ -2455,7 +2455,7 @@ const getEntryIneligibleReasons = async (
   images: Pick<Selectable<DB['Image']>, 'id' | 'createdAt' | 'nsfwLevel' | 'modelRestricted'>[],
   userId: number
 ) => {
-  const contestBanned = images.length > 0 && (await isContestBanned(userId));
+  const contestBanned = images.length > 0 && (await isParticipationBanned(userId));
   const startedAt = crucible.startAt ?? crucible.createdAt;
   const allowedResources = getAllowedResources(crucible);
   const { allowedBaseModels } = crucible;
@@ -4386,7 +4386,7 @@ const getContestBannedEntrantIds = async (
       FROM "CrucibleEntry" ce
       JOIN "User" u ON u.id = ce."userId"
       WHERE ce."crucibleId" = ${crucibleId}
-        AND ${contestBannedSql}
+        AND ${participationBannedSql()}
     `
   ).map((u) => u.userId);
 

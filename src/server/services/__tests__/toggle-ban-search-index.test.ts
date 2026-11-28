@@ -133,9 +133,7 @@ vi.mock('@aws-sdk/client-s3', async (importOriginal) => {
   return { ...mocked, default: mocked };
 });
 
-const { toggleBan, toggleContestBan, AlreadyBannedError } = await import(
-  '~/server/services/user.service'
-);
+const { toggleBan, AlreadyBannedError } = await import('~/server/services/user.service');
 const { BanReasonCode } = await import('~/server/common/enums');
 const { toggleBanHandler } = await import('~/server/controllers/user.controller');
 
@@ -771,40 +769,6 @@ describe('toggleBan when the replica lags the primary', () => {
   });
 });
 
-describe('toggleContestBan when the replica lags the primary', () => {
-  const contestBan = () =>
-    toggleContestBan({ id: USER_ID, userId: ACTOR_ID } as Parameters<typeof toggleContestBan>[0]);
-  const writtenContestBan = () =>
-    (
-      userUpdate.mock.calls.at(-1)?.[0] as
-        | { data: { meta: { contestBanDetails?: { bannedAt: Date } } } }
-        | undefined
-    )?.data.meta.contestBanDetails;
-
-  it('bans an account the primary shows unbanned, though the replica still shows it banned', async () => {
-    dbMock.dbRead.user.findUnique.mockResolvedValue({
-      meta: { contestBanDetails: { bannedAt: ALREADY_BANNED_AT } },
-    });
-    dbMock.dbWrite.user.findUnique.mockResolvedValue({ meta: {} });
-
-    await contestBan();
-
-    expect(writtenContestBan()?.bannedAt).toBeInstanceOf(Date);
-  });
-
-  it('unbans an account the primary shows banned, though the replica shows it unbanned', async () => {
-    dbMock.dbRead.user.findUnique.mockResolvedValue({ meta: {} });
-    dbMock.dbWrite.user.findUnique.mockResolvedValue({
-      meta: { contestBanDetails: { bannedAt: ALREADY_BANNED_AT } },
-    });
-
-    await contestBan();
-
-    expect(userUpdate).toHaveBeenCalledTimes(1);
-    expect(writtenContestBan()).toBeUndefined();
-  });
-});
-
 describe('toggleBan with an explicit setTo', () => {
   const row = (bannedAt: Date | null) => ({ bannedAt, meta: {}, username: 'someone', email: null });
   const banTo = (setTo?: boolean) =>
@@ -853,53 +817,6 @@ describe('toggleBan with an explicit setTo', () => {
     expect(mockQueueUpdate).not.toHaveBeenCalled();
     expect(mockInvalidateSession).not.toHaveBeenCalled();
     expect(mockSendModerationEmail).not.toHaveBeenCalled();
-  });
-});
-
-describe('toggleContestBan with an explicit setTo', () => {
-  const banned = { meta: { contestBanDetails: { bannedAt: ALREADY_BANNED_AT } } };
-  const contestBanTo = (setTo?: boolean) =>
-    toggleContestBan({ id: USER_ID, userId: ACTOR_ID, setTo } as Parameters<
-      typeof toggleContestBan
-    >[0]);
-  const writtenContestBan = () =>
-    (
-      userUpdate.mock.calls.at(-1)?.[0] as
-        | { data: { meta: { contestBanDetails?: { bannedAt: Date } } } }
-        | undefined
-    )?.data.meta.contestBanDetails;
-
-  beforeEach(() => {
-    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue({ id: USER_ID });
-  });
-
-  it.each([
-    ['no setTo, unbanned', undefined, { meta: {} }, 'ban'],
-    ['no setTo, banned', undefined, banned, 'unban'],
-    ['setTo true, unbanned', true, { meta: {} }, 'ban'],
-    ['setTo false, banned', false, banned, 'unban'],
-  ] as const)('%s: %ss', async (_, setTo, current, direction) => {
-    dbMock.dbWrite.user.findUnique.mockResolvedValue(current);
-
-    const result = await contestBanTo(setTo);
-
-    expect(result.changed).toBe(true);
-    expect(userUpdate).toHaveBeenCalledTimes(1);
-    if (direction === 'ban') expect(writtenContestBan()?.bannedAt).toBeInstanceOf(Date);
-    else expect(writtenContestBan()).toBeUndefined();
-  });
-
-  it.each([
-    ['setTo true on a contest-banned account', true, banned],
-    ['setTo false on an account without a contest ban', false, { meta: {} }],
-  ] as const)('%s writes nothing', async (_, setTo, current) => {
-    dbMock.dbWrite.user.findUnique.mockResolvedValue(current);
-
-    const result = await contestBanTo(setTo);
-
-    expect(result).toMatchObject({ changed: false });
-    expect(userUpdate).not.toHaveBeenCalled();
-    expect(mockRefreshSession).not.toHaveBeenCalled();
   });
 });
 
@@ -953,12 +870,11 @@ describe('toggleBanHandler audit', () => {
     expect(userActivity).not.toHaveBeenCalled();
   });
 
-  it('records no activity for a contest ban', async () => {
-    userFindUnique.mockResolvedValue({ meta: {} });
-
+  it('refuses a participation ban from a moderator without its grant, and writes nothing', async () => {
     const { run, userActivity } = handle({ type: 'contest' });
-    await expect(run).resolves.toMatchObject({ changed: true });
+    await expect(run).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
+    expect(userUpdate).not.toHaveBeenCalled();
     expect(userActivity).not.toHaveBeenCalled();
   });
 });

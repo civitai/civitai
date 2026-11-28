@@ -10,6 +10,7 @@ import {
 import { ChallengeSource, ChallengeStatus, StrikeStatus } from '~/shared/utils/prisma/enums';
 import { MUTE_POINTS } from '~/shared/constants/strike.constants';
 import { creatorScoreFromMeta } from '~/shared/utils/creator-score';
+import { isParticipationBannedMeta } from '~/server/services/participation-ban';
 
 function forbidden(message: string) {
   return new TRPCError({ code: 'FORBIDDEN', message });
@@ -20,6 +21,7 @@ export type UserChallengeStanding = {
   bannedAt: Date | null;
   muted: boolean;
   deletedAt: Date | null;
+  participationBanned: boolean;
   activePoints: number;
 };
 
@@ -53,6 +55,7 @@ export async function getUserChallengeStanding(userId: number): Promise<UserChal
     bannedAt: user.bannedAt,
     muted: user.muted,
     deletedAt: user.deletedAt,
+    participationBanned: isParticipationBannedMeta(user.meta),
     activePoints: _sum.points ?? 0,
   };
 }
@@ -66,7 +69,7 @@ export async function assertUserAccountInGoodStanding(
   userId: number
 ): Promise<UserChallengeStanding> {
   const standing = await getUserChallengeStanding(userId);
-  if (standing.bannedAt || standing.deletedAt)
+  if (standing.bannedAt || standing.deletedAt || standing.participationBanned)
     throw forbidden('Your account is not eligible to create challenges.');
   if (standing.muted) throw forbidden('Muted accounts cannot create challenges.');
   if (standing.activePoints >= MUTE_POINTS)
@@ -177,7 +180,7 @@ export function buildCreateEligibility({
   tier?: string | null;
 }): ChallengeCreateEligibility {
   const activeLimit = getChallengeActiveLimit(tier);
-  const banned = !!(standing.bannedAt || standing.deletedAt);
+  const banned = !!(standing.bannedAt || standing.deletedAt || standing.participationBanned);
 
   const requirements: ChallengeCreateRequirement[] = [
     {

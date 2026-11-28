@@ -1,3 +1,7 @@
+import {
+  getParticipationBannedUserIds,
+  participationBannedSql,
+} from '~/server/services/participation-ban';
 import { CollectionReadConfiguration, Prisma } from '@prisma/client';
 import dayjs from '~/shared/utils/dayjs';
 import { getEdgeUrl } from '~/client-utils/edge-url';
@@ -266,9 +270,7 @@ async function preComputeContext(): Promise<ChallengeCreationContext> {
 }
 
 /** The featured model as the content steps describe it: name, creator, description. */
-export async function getChallengeResource(
-  modelId: number
-): Promise<SelectedResource | undefined> {
+export async function getChallengeResource(modelId: number): Promise<SelectedResource | undefined> {
   const [resource] = await dbRead.$queryRaw<SelectedResource[]>`
     SELECT
       m.id as "modelId",
@@ -1020,6 +1022,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
     AND ci.status = 'ACCEPTED'
     AND ci."tagId" IS NULL
     AND u."bannedAt" IS NULL
+    AND NOT ${participationBannedSql()}
     ${reviewedSince}
     AND ${notYetReviewedByJudge}
     AND ${imageNotRestrictedSql()}
@@ -1072,6 +1075,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
     AND ci.status = 'ACCEPTED'
     AND ci."tagId" = ${config.reviewMeTagId}
     AND u."bannedAt" IS NULL
+    AND NOT ${participationBannedSql()}
     AND ${notYetReviewedByJudge}
     AND ${imageNotRestrictedSql()}
   `;
@@ -1096,6 +1100,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         AND ci.status = 'ACCEPTED'
         AND ci."imageId" = ANY(${pendingIds}::int[])
         AND u."bannedAt" IS NULL
+        AND NOT ${participationBannedSql()}
         AND ${notYetReviewedByJudge}
         AND ${imageNotRestrictedSql()}
       `
@@ -2373,11 +2378,16 @@ export async function getJudgedEntries(
     AND ci.note IS NOT NULL
     AND ci.status = 'ACCEPTED'
     AND u."bannedAt" IS NULL
+    AND NOT ${participationBannedSql()}
     AND ${imageNotRestrictedSql()}
   `;
   // Re-checked on the primary: the refund and participation payout read it there, so a ban the
   // replica has not seen yet must not let the same user be refunded and still place.
-  const bannedIds = await getBannedUserIds(judgedRows.map((e) => e.userId));
+  const entrantIds = judgedRows.map((e) => e.userId);
+  const [bannedIds, participationBannedIds] = await Promise.all([
+    getBannedUserIds(entrantIds),
+    getParticipationBannedUserIds(entrantIds),
+  ]);
   // An entry accepted before the compatible-base-model rule existed must not place. Primary, like
   // the ban re-check: the replica can lack image resource rows, and a missing row passes.
   const incompatible = await getIncompatibleEntryImageIds(
@@ -2386,7 +2396,12 @@ export async function getJudgedEntries(
     dbWrite
   );
   const userBestEntries = judgedRows
-    .filter((e) => !bannedIds.has(e.userId) && !incompatible.has(e.imageId))
+    .filter(
+      (e) =>
+        !bannedIds.has(e.userId) &&
+        !participationBannedIds.has(e.userId) &&
+        !incompatible.has(e.imageId)
+    )
     .map(({ featuredVersionIds: _, ...entry }) => entry);
   log('Users with judged entries:', userBestEntries.length);
   if (!userBestEntries.length) {
