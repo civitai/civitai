@@ -598,13 +598,14 @@ describe('shared-content HTML sink check hold', () => {
   });
 
   it('a clean version places nothing and clears the open sink-check hold of an earlier request only', async () => {
-    await addRequest('pubreq_a', 'app-a', 'withdrawn');
+    await addRequest('pubreq_a', 'app-a');
     await syncSharedHtmlSinkHold(sinkDb, {
       publishRequestId: 'pubreq_a',
       manifest: SHARED,
       readSourceFiles: files(SINK),
     });
     await place('pubreq_a'); // a moderator's hold: never cleared by the check
+    await setStatus('pubreq_a', 'withdrawn');
     await addRequest('pubreq_b', 'app-a');
     expect(
       await syncSharedHtmlSinkHold(sinkDb, {
@@ -620,12 +621,13 @@ describe('shared-content HTML sink check hold', () => {
   });
 
   it('a later version with a finding replaces the earlier request hold with its own', async () => {
-    await addRequest('pubreq_a', 'app-a', 'rejected');
+    await addRequest('pubreq_a', 'app-a');
     await syncSharedHtmlSinkHold(sinkDb, {
       publishRequestId: 'pubreq_a',
       manifest: SHARED,
       readSourceFiles: files(SINK),
     });
+    await setStatus('pubreq_a', 'rejected');
     await addRequest('pubreq_b', 'app-a');
     await syncSharedHtmlSinkHold(sinkDb, {
       publishRequestId: 'pubreq_b',
@@ -636,6 +638,62 @@ describe('shared-content HTML sink check hold', () => {
       ['pubreq_a', 'cleared'],
       ['pubreq_b', null],
     ]);
+  });
+
+  it('🔴 a superseded request whose check finishes LAST neither clears the newer hold nor places its own', async () => {
+    // Clean A, then dirty B; B's check lands first, A's (now withdrawn) lands after it.
+    await addRequest('pubreq_a', 'app-a');
+    await setStatus('pubreq_a', 'withdrawn');
+    await addRequest('pubreq_b', 'app-a');
+    await syncSharedHtmlSinkHold(sinkDb, {
+      publishRequestId: 'pubreq_b',
+      manifest: SHARED,
+      readSourceFiles: files(SINK),
+    });
+    expect(
+      await syncSharedHtmlSinkHold(sinkDb, {
+        publishRequestId: 'pubreq_a',
+        manifest: SHARED,
+        readSourceFiles: files(CLEAN),
+      })
+    ).toBe('stale');
+    // Dirty A late: still nothing placed on A.
+    expect(
+      await syncSharedHtmlSinkHold(sinkDb, {
+        publishRequestId: 'pubreq_a',
+        manifest: SHARED,
+        readSourceFiles: files(SINK),
+      })
+    ).toBe('stale');
+    expect((await holdRows()).map((r) => [r.publish_request_id, r.cleared_kind])).toEqual([
+      ['pubreq_b', null],
+    ]);
+  });
+
+  it('🔴 at approve, a hold the SYSTEM cleared on this request is placed again', async () => {
+    await addRequest('pubreq_b', 'app-a');
+    await syncSharedHtmlSinkHold(sinkDb, {
+      publishRequestId: 'pubreq_b',
+      manifest: SHARED,
+      readSourceFiles: files(SINK),
+    });
+    // Another request's check cleared it (the shape an out-of-order check used to produce).
+    await db.query(
+      `UPDATE app_publish_request_holds SET cleared_at = now(), cleared_by_user_id = -1,
+         cleared_kind = 'cleared', cleared_reason = 'system clear' WHERE publish_request_id = 'pubreq_b'`
+    );
+    expect(
+      (
+        await assertSharedHtmlSinksHeldAtApprove(sinkDb, {
+          publishRequestId: 'pubreq_b',
+          manifest: SHARED,
+          readSourceFiles: files(SINK),
+        })
+      ).hold
+    ).toBe('placed');
+    await expect(checkHoldsBeforeApprove(raw, { slug: 'app-a' })).rejects.toThrow(
+      PublishRequestHeldError
+    );
   });
 
   it('an app with no shared storage reads no file and writes nothing', async () => {
@@ -729,6 +787,10 @@ describe('shared-content HTML sink check hold', () => {
     ).toEqual({ findings: [], hold: null });
     expect(await holdRows()).toEqual([]);
   });
+
+  async function setStatus(id: string, status: string) {
+    await db.query(`UPDATE app_block_publish_requests SET status = $2 WHERE id = $1`, [id, status]);
+  }
 
   async function getOpenHoldsBySlugIds(slug: string): Promise<number[]> {
     return (

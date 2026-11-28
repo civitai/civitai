@@ -292,9 +292,10 @@ export async function clearBootCheckHolds(
 const SHARED_HTML_SINK_HOLD_MATCH = systemHoldMatch(SHARED_HTML_SINK_HOLD_LABEL);
 
 /**
- * Place the sink-check hold on this on-site request, unless the request already has one, OPEN OR
- * NOT: a moderator's clear or override of it is the decision on this request's bytes, and is not
- * undone by the check running again at approve. Run inside a transaction.
+ * Place the sink-check hold on this on-site request, unless the request already has one that is
+ * OPEN, or that a MODERATOR cleared or overrode: that is the decision on this request's bytes, and
+ * is not undone by the check running again at approve. A hold the system cleared (another
+ * request's check) decides nothing, so the hold is placed again. Run inside a transaction.
  */
 export async function placeSharedHtmlSinkHold(
   tx: RawClient,
@@ -308,7 +309,8 @@ export async function placeSharedHtmlSinkHold(
   const existing = await tx.$queryRaw<{ id: number }[]>`
     SELECT id FROM app_publish_request_holds
     WHERE publish_request_id = ${input.publishRequestId} AND request_kind = 'onsite'
-      AND ${SHARED_HTML_SINK_HOLD_MATCH}`;
+      AND ${SHARED_HTML_SINK_HOLD_MATCH}
+      AND (cleared_at IS NULL OR cleared_by_user_id IS DISTINCT FROM ${constants.system.user.id})`;
   if (existing.length > 0) return 'exists';
   await placeHold(tx, {
     publishRequestId: input.publishRequestId,
@@ -323,17 +325,23 @@ export async function placeSharedHtmlSinkHold(
 /**
  * Clear the open sink-check holds of the app's OTHER requests (an earlier, withdrawn or rejected
  * version's), never this request's and never another kind of hold: the check of this request's
- * own bytes decides whether it is held. Run inside a transaction.
+ * own bytes decides whether it is held. Returns `null`, clearing nothing, when this request is no
+ * longer PENDING: a superseded request's late check must neither clear the newer request's hold
+ * nor place one of its own (the caller then stops). Run inside a transaction.
  */
 export async function clearOtherSharedHtmlSinkHolds(
   tx: RawClient,
   input: { publishRequestId: string; reason: string }
-): Promise<number> {
+): Promise<number | null> {
   const reason = assertReason(input.reason, 'A clear reason');
   const [request] = await tx.$queryRaw<{ slug: string }[]>`
     SELECT slug FROM app_block_publish_requests WHERE id = ${input.publishRequestId}`;
-  if (!request) return 0;
+  if (!request) return null;
   await lockApp(tx, request.slug);
+  // Read under the app lock, which a submit's or push's check for the same app also takes.
+  const [current] = await tx.$queryRaw<{ status: string }[]>`
+    SELECT status FROM app_block_publish_requests WHERE id = ${input.publishRequestId}`;
+  if (current?.status !== 'pending') return null;
   return tx.$executeRaw`
     UPDATE app_publish_request_holds
     SET cleared_at = now(), cleared_by_user_id = ${constants.system.user.id},

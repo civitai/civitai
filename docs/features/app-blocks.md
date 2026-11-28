@@ -336,13 +336,17 @@ its REAL origin, `https://<slug>.<APPS_DOMAIN>` for a published app,
   (`src/server/services/blocks/shared-html-sink-check.ts`) places a review hold
   on a version whose own source passes a value into an HTML sink (`innerHTML` /
   `outerHTML`, `insertAdjacentHTML`, `document.write` / `writeln`, a computed
-  `dangerouslySetInnerHTML`, `v-html`, `{@html}`, `createContextualFragment`, an
+  `dangerouslySetInnerHTML`, `v-html`, Alpine's `x-html`, `{@html}`,
+  `createContextualFragment`, an
   HTML `parseFromString`, `srcdoc`, `setHTMLUnsafe` / `parseHTMLUnsafe`, Lit's
   `unsafeHTML`), and Approve is refused until a moderator overrides the hold
   with a written reason. It reads the submitted source, not the build output or
   dependencies, so a framework's own HTML handling is never a finding. That
   check plus text rendering is what keeps injected shared content from
-  executing (GATE-2, `shared-content-safety.ts`).
+  executing (GATE-2, `shared-content-safety.ts`). It is a pattern check, not a
+  proof: script that runs without an HTML sink (a `javascript:` URL in an
+  `href`, an event-handler attribute set from data) is not found, so check the
+  scheme of any URL taken from a shared document before rendering it.
 - **Partitioned:** browser storage (and any service worker) in the frame is
   keyed by the app's origin AND the top-level site, so it is the app's own under
   civitai.com and separate from the same app opened directly or under another

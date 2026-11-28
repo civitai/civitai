@@ -116,6 +116,12 @@ const POSITIVE: Fixture[] = [
       'render() { return html`<div>${unsafeHTML(this.entry.body)}</div>`; }\n',
     line: 16,
   },
+  {
+    sink: 'x-html',
+    path: 'public/board.htm',
+    text: '<div>\n'.repeat(16) + '<p x-html="post.body"></p>\n',
+    line: 17,
+  },
 ];
 
 describe('findHtmlSinksInText: each sink alone', () => {
@@ -183,6 +189,9 @@ describe('findHtmlSinksInText: shapes that pass data', () => {
       "p.parseFromString(row, type);\nfetch(u, { headers: { accept: 'application/xml' } });",
       'parseFromString',
     ],
+    ['an iframe contentDocument.write', 'frame.contentDocument.write(row);', 'document.write'],
+    ['an ownerDocument.writeln', 'el.ownerDocument.writeln(row);', 'document.writeln'],
+    ['an optional call', "el.insertAdjacentHTML?.('beforeend', row);", 'insertAdjacentHTML'],
     [
       'an insertAdjacentHTML of a literal (calls are always findings)',
       "el.insertAdjacentHTML('beforeend', '<hr>');",
@@ -256,6 +265,7 @@ describe('findHtmlSinks: what is read', () => {
   it('reads every fixture of a whole tree, by path then line', () => {
     const findings = findHtmlSinks(POSITIVE.map(({ path, text }) => ({ path, text })));
     expect(findings).toEqual([
+      { path: 'public/board.htm', line: 17, sink: 'x-html' },
       { path: 'public/legacy.html', line: 6, sink: 'document.write' },
       { path: 'src/components/Comment.tsx', line: 8, sink: 'dangerouslySetInnerHTML' },
       { path: 'src/dom/frag.ts', line: 11, sink: 'createContextualFragment' },
@@ -283,12 +293,29 @@ describe('findHtmlSinks: what is read', () => {
         'e.astro',
         'index.html',
         'f.htm',
+        'docs/k.mdx',
         'g.json',
         'h.md',
         'node_modules/x/i.js',
         'dist/j.js',
+        // Not on this check's skip list (the theme scanner skips these; this gate reads them).
+        'src/dev/l.ts',
+        'scratch/m.ts',
+        'test/n.ts',
       ].filter(isScannedSourcePath)
-    ).toEqual(['src/a.ts', 'src/b.TSX', 'c.vue', 'd.svelte', 'e.astro', 'index.html', 'f.htm']);
+    ).toEqual([
+      'src/a.ts',
+      'src/b.TSX',
+      'c.vue',
+      'd.svelte',
+      'e.astro',
+      'index.html',
+      'f.htm',
+      'docs/k.mdx',
+      'src/dev/l.ts',
+      'scratch/m.ts',
+      'test/n.ts',
+    ]);
   });
 });
 

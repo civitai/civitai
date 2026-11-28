@@ -18,13 +18,15 @@ import {
  *
  *   - SUBMIT (a bundle upload, `submitVersion`) and GIT PUSH (`recordPendingFromPush`), once the
  *     request exists, fire-and-forget: for an app that declares shared storage,
- *     {@link syncSharedHtmlSinkHold} clears the open sink-check holds of the app's earlier
- *     requests, then places one on this request when its source has a finding.
+ *     {@link syncSharedHtmlSinkHold}, while this request is still pending, clears the open
+ *     sink-check holds of the app's other requests, then places one on this request when its
+ *     source has a finding. A check that finishes after its request was superseded does nothing.
  *     The moderator sees it in the holds panel, with what was found and where, and Approve is
  *     refused by the ordinary review-hold check until it is overridden with a written reason.
  *   - APPROVE: {@link assertSharedHtmlSinksHeldAtApprove} runs the check again on the bytes the
- *     approve ships, before the hold check. A finding with no sink-check hold on this request (the
- *     submit-time write failed, or the request predates the check) places it now, and the hold
+ *     approve ships, before the hold check. A finding with no sink-check hold on this request that
+ *     is open or a moderator decided (the submit-time write failed, the request predates the
+ *     check, or another request's check cleared it) places it now, and the hold
  *     check then refuses it as placed after the review loaded. A check that cannot run refuses the
  *     approve: this is the gate GATE-2 in `shared-content-safety.ts` rests on, so it fails closed.
  *
@@ -62,7 +64,7 @@ export async function sharedHtmlSinkFindings(
 export async function syncSharedHtmlSinkHold(
   db: SinkCheckDb,
   input: SinkCheckInput
-): Promise<'placed' | 'exists' | 'cleared' | 'none' | 'failed'> {
+): Promise<'placed' | 'exists' | 'cleared' | 'none' | 'stale' | 'failed'> {
   try {
     const findings = await sharedHtmlSinkFindings(input.manifest, input.readSourceFiles);
     // No shared storage: nothing is read or written. An earlier version's open hold stays for a
@@ -73,6 +75,8 @@ export async function syncSharedHtmlSinkHold(
         publishRequestId: input.publishRequestId,
         reason: SHARED_HTML_SINK_HOLD_CLEAR_REASON,
       });
+      // Superseded (or gone) before its check finished: a newer request's check decides.
+      if (cleared === null) return 'stale' as const;
       if (findings?.length) {
         return placeSharedHtmlSinkHold(tx, {
           publishRequestId: input.publishRequestId,

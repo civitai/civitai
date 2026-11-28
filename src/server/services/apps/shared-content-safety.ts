@@ -43,7 +43,9 @@ import { isPromptCheckUnavailable } from '~/server/services/orchestrator/prompt-
  *     moderator overrides that hold with a written reason. The approve re-runs the check on
  *     the bytes it ships and places the hold itself if the submit did not
  *     (`assertSharedHtmlSinksHeldAtApprove`). It is a pattern check on the app's own source,
- *     not a proof; its limits are listed in that module. A `verified`/`internal`-tier app
+ *     not a proof: script that runs WITHOUT an HTML sink (a `javascript:` URL in an `href`, an
+ *     event-handler attribute set from data) and the other gaps listed in that module's KNOWN
+ *     LIMITS are left to the moderator's reading of the code. A `verified`/`internal`-tier app
  *     receives `allow-same-origin` whatever it declares, so do not grant one a shared scope
  *     until a structural opaque-origin pin exists, and do not lift the shared-scope
  *     exclusion in `mayGrantSameOrigin` for unverified apps either.

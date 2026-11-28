@@ -1,5 +1,4 @@
 import { SHARED_STORAGE_SCOPE_PREFIX } from '~/components/AppBlocks/sandbox';
-import { EXCLUDED_PATH } from '~/shared/app-assistant/trace-signals';
 import {
   APP_STORAGE_ALL_FEATURES_ON,
   parseManifestStorage,
@@ -20,21 +19,26 @@ import { HOLD_REASON_MAX } from '~/shared/constants/publish-request-holds.consta
  * APPLIES to an app whose manifest declares shared storage ({@link appRendersSharedContent}).
  *
  * WHAT IT READS: the SUBMITTED SOURCE, never the built bundle: the files of the version under
- * review whose extension is a script or markup one ({@link isScannedSourcePath}), less the paths
- * the theme-evidence scanner also skips (`EXCLUDED_PATH`: `node_modules`, `dist`, `build`, tests,
- * type declarations and the rest of its list). A framework's own HTML handling (React's
- * `dangerouslySetInnerHTML` support, Lit's template creation) lives in dependencies the build
- * installs, so it is never read.
+ * review whose extension is a script or markup one ({@link isScannedSourcePath}), less this
+ * check's OWN skip list ({@link SKIPPED_PATH}): any path under a directory named `node_modules`,
+ * `.git`, `dist`, `build` or `coverage` (at any depth), under `__tests__`, and any `*.test.*`,
+ * `*.spec.*` or `.d.ts` file. A framework's own HTML handling (React's `dangerouslySetInnerHTML`
+ * support, Lit's template creation) lives in dependencies the build installs, so it is never read.
  *
  * WHAT IT FINDS: each place the app's own code passes a value into an HTML sink
  * ({@link HTML_SINK_KINDS}). An assignment-shaped sink (`innerHTML`, `outerHTML`, `srcdoc`, the
  * `__html` of `dangerouslySetInnerHTML`) whose whole value is ONE string literal with no `${`
  * is not a finding: no data reaches it. Every call-shaped sink is a finding whatever its arguments.
  *
- * KNOWN LIMITS (deterministic pattern matching, not a proof): it matches source text, so a sink
- * reached by a computed name (`el['inner' + 'HTML']`), through `eval`, or from code the app ships
- * prebuilt inside an excluded directory is not found, and a sink spelled in a comment is. The
- * moderator still reads the version's code.
+ * KNOWN LIMITS (deterministic pattern matching, not a proof). Not found:
+ *   - a sink reached by a computed name (`el['inner' + 'HTML']`), through `eval`, or set without an
+ *     assignment (`Object.assign(el, { innerHTML })`, render-function props `{ innerHTML: x }`);
+ *   - library HTML helpers not listed above (jQuery `.html(x)` / `$(html)`);
+ *   - script run WITHOUT an HTML sink: a `javascript:` URL in an `href`, an event-handler
+ *     attribute set from data (`setAttribute('onclick', x)`), a `blob:`/`data:` HTML frame;
+ *   - any file the skip list above skips, even one the app's own code imports (for example a
+ *     component under a directory named `build`).
+ * A sink spelled in a comment IS a finding. The moderator still reads the version's code.
  */
 
 /** The `placed_by_label` of this check's review hold (placed by the system user). */
@@ -52,6 +56,7 @@ export const HTML_SINK_KINDS = [
   'document.writeln',
   'dangerouslySetInnerHTML',
   'v-html',
+  'x-html',
   '{@html}',
   'createContextualFragment',
   'parseFromString',
@@ -64,12 +69,20 @@ export type HtmlSinkKind = (typeof HTML_SINK_KINDS)[number];
 
 export type HtmlSinkFinding = { path: string; line: number; sink: HtmlSinkKind };
 
-/** Script and markup sources (`[cm]?[jt]sx?`, Vue, Svelte, Astro, HTML). Matched case-insensitively. */
-const SCANNED_SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?)$/i;
+/** Script and markup sources (`[cm]?[jt]sx?`, MDX, Vue, Svelte, Astro, HTML). Case-insensitive. */
+const SCANNED_SOURCE_FILE = /\.(?:[cm]?[jt]sx?|mdx|vue|svelte|astro|html?)$/i;
+
+/**
+ * This check's skip list: dependencies, build output and tests, which are not the app's own shipped
+ * code. Its own (not shared with any other scanner), so a change made for another purpose cannot
+ * widen what this gate does not read.
+ */
+export const SKIPPED_PATH =
+  /(?:^|\/)(?:node_modules|\.git|dist|build|coverage|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/i;
 
 /** True when the check reads this bundle path. */
 export function isScannedSourcePath(path: string): boolean {
-  return SCANNED_SOURCE_FILE.test(path) && !EXCLUDED_PATH.test(path);
+  return SCANNED_SOURCE_FILE.test(path) && !SKIPPED_PATH.test(path);
 }
 
 /**
@@ -144,7 +157,8 @@ type Rule = {
 const assignment = (name: string) =>
   // `name =`, `name +=`, `['name'] =`; never `==` / `===`. `\b` keeps `getinnerHTML` out.
   new RegExp(`(?:\\b${name}\\b|\\[\\s*(['"\`])${name}\\1\\s*\\])\\s*\\+?=(?!=)`, 'g');
-const call = (name: string) => new RegExp(`\\b${name}\\s*\\(`, 'g');
+// `name(` and the optional call `name?.(`.
+const call = (name: string) => new RegExp(`\\b${name}\\s*(?:\\?\\.\\s*)?\\(`, 'g');
 
 const RULES: readonly Rule[] = [
   { sink: 'innerHTML', re: assignment('innerHTML'), literalAllowed: true },
@@ -157,9 +171,15 @@ const RULES: readonly Rule[] = [
   { sink: 'srcdoc', re: /\bsetAttribute\s*\(\s*(['"`])srcdoc\1/gi },
   { sink: 'insertAdjacentHTML', re: call('insertAdjacentHTML') },
   // Two kinds: `write\s*\(` cannot match `writeln(`.
-  { sink: 'document.write', re: /\bdocument\s*\.\s*write\s*\(/g },
-  { sink: 'document.writeln', re: /\bdocument\s*\.\s*writeln\s*\(/g },
+  // `document`, an iframe's `contentDocument`, a node's `ownerDocument`.
+  { sink: 'document.write', re: /\b(?:document|contentDocument|ownerDocument)\s*\.\s*write\s*\(/g },
+  {
+    sink: 'document.writeln',
+    re: /\b(?:document|contentDocument|ownerDocument)\s*\.\s*writeln\s*\(/g,
+  },
   { sink: 'v-html', re: /\bv-html\s*=/g },
+  // Alpine.js.
+  { sink: 'x-html', re: /\bx-html\s*=/g },
   { sink: '{@html}', re: /\{\s*@html\b/g },
   { sink: 'createContextualFragment', re: call('createContextualFragment') },
   { sink: 'setHTMLUnsafe', re: call('setHTMLUnsafe') },
