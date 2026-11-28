@@ -178,7 +178,12 @@ DESIGN.md §15.2.8), and `publishedFrom` / `publishedTo` only behind
 reading the tier under the app's own `TIER_METADATA_KEY`. A later page (a cursor) of the Hot feed of a
 viewer the `personal-hot-lead` flag is on for is computed only with
 `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` (default off: the `model-getall-personal-hot-lead` fallback;
-DESIGN.md §15.2.3), with the viewer's cached lead excluded; page 1 always falls back. `image.getInfinite`'s
+DESIGN.md §15.2.3), with the viewer's cached lead excluded; page 1 always falls back. A text `query`, `hidden` and Recently Added
+beside a collection are computed only behind `FEED_GO_GETALL_SERVE_INPUT_QUERY`,
+`FEED_GO_GETALL_SERVE_INPUT_HIDDEN` and `FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED` (each default off:
+the `input-query`, `input-hidden`, `model-sort-recently-added` fallbacks; DESIGN.md §15.2.10–§15.2.12),
+and a gallery-settings miss on the showcase hold only with `FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS`
+(default off: the `gallery-settings-miss` fallback; DESIGN.md §15.2.13). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a

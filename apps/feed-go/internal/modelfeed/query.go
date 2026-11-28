@@ -74,6 +74,12 @@ type PageQuery struct {
 	// both or neither).
 	PublishedGte time.Time
 	PublishedLt  time.Time
+	// SearchIDs are the text search's hits (getModelsRaw's searchModelIds): a non-empty list holds the
+	// page to those models, as the first clause.
+	SearchIDs []int
+	// Hidden is `hidden` with a signed-in viewer (`hidden && sessionUser?.id`): the page is held to the
+	// models the viewer hid (a Hide engagement).
+	Hidden bool
 }
 
 // SQL is one statement and its arguments.
@@ -145,6 +151,9 @@ func orderBy(sort, p string) string {
 		return p + `."imageCount" DESC, ` + p + `."thumbsUpCount" DESC, ` + p + `."modelId"`
 	case SortOldest:
 		return `mm."lastVersionAt" ASC, ` + p + `."modelId"`
+	case SortRecentlyAdded:
+		// Beside a collection only (ParseWith): the joined item's id.
+		return `ci."id" DESC`
 	}
 	// Newest, and the default.
 	return `mm."lastVersionAt" DESC NULLS LAST, ` + p + `."modelId" DESC`
@@ -363,6 +372,11 @@ func (q *PageQuery) Build() (SQL, error) {
       )`
 	}
 
+	// `searchModelIds.length`: the text search's hits, pushed before every other clause. The `int4[]`
+	// cast (the same type as `int[]`) keeps its text apart from the pin's and the ids'.
+	if len(q.SearchIDs) > 0 {
+		and = append(and, `mm."modelId" = ANY(`+b.arg(q.SearchIDs)+`::int4[])`)
+	}
 	if !q.Archived {
 		and = append(and, `(`+p+`."mode" IS NULL OR `+p+`."mode" != 'Archived'::"ModelModifier")`)
 	}
@@ -414,6 +428,12 @@ func (q *PageQuery) Build() (SQL, error) {
 	}
 	if len(q.Types) > 0 {
 		and = append(and, `m.type = ANY(`+b.arg(q.Types)+`::text[]::"ModelType"[])`)
+	}
+	// `hidden && sessionUser?.id`: the viewer's Hide engagements, after the type filter.
+	if q.Hidden && q.ViewerID != 0 {
+		and = append(and, `EXISTS (
+          SELECT 1 FROM "ModelEngagement" e
+          WHERE e."modelId" = mm."modelId" AND e."userId" = `+b.arg(q.ViewerID)+` AND e."type" = 'Hide'::"ModelEngagementType")`)
 	}
 	// `followed && sessionUser?.id`: the viewer's follows (`IN (…)`), or no row at all.
 	if q.Followed {
@@ -535,33 +555,60 @@ func (q *PageQuery) Build() (SQL, error) {
 	if !q.IsModerator {
 		and = append(and, p+`."availability" != 'Private'::"Availability"`)
 	}
+	// collectionJoin is Recently Added's CollectionItem join (getModelsRaw's collectionJoin): it follows
+	// the FROM, so the ORDER BY can read the item's id.
+	collectionJoin := ""
 	if q.CollectionID != 0 {
-		// The semi-join of every sort but Recently Added (ParseWith refuses that one), with
 		// getAvailableCollectionItemsFilterForUser's item filter built without `statuses`: accepted
 		// items, and for a signed-in viewer also the items they added that are still in review.
-		clause := `EXISTS (
+		items := func() string {
+			cond := `ci."collectionId" = ` + b.arg(q.CollectionID) + `
+        AND `
+			if q.ViewerID != 0 {
+				cond += `(ci."status" = 'ACCEPTED'::"CollectionItemStatus" OR (ci."status" = 'REVIEW'::"CollectionItemStatus" AND ci."addedById" = ` + b.arg(q.ViewerID) + `))`
+			} else {
+				cond += `ci."status" = 'ACCEPTED'::"CollectionItemStatus"`
+			}
+			if q.CollectionTagID != 0 {
+				cond += `
+        AND ci."tagId" = ` + b.arg(q.CollectionTagID)
+			}
+			return cond
+		}
+		if q.Sort == SortRecentlyAdded {
+			// CollectionItem is unique on ("collectionId", "modelId"), so the join cannot multiply rows.
+			collectionJoin = `JOIN "CollectionItem" ci ON ci."modelId" = mm."modelId"
+        AND ` + items()
+		} else {
+			// The semi-join of every other sort.
+			and = append(and, `EXISTS (
         SELECT 1 FROM "CollectionItem" ci
         WHERE ci."modelId" = mm."modelId"
-        AND ci."collectionId" = ` + b.arg(q.CollectionID) + `
-        AND `
-		if q.ViewerID != 0 {
-			clause += `(ci."status" = 'ACCEPTED'::"CollectionItemStatus" OR (ci."status" = 'REVIEW'::"CollectionItemStatus" AND ci."addedById" = ` + b.arg(q.ViewerID) + `))`
-		} else {
-			clause += `ci."status" = 'ACCEPTED'::"CollectionItemStatus"`
-		}
-		if q.CollectionTagID != 0 {
-			clause += `
-        AND ci."tagId" = ` + b.arg(q.CollectionTagID)
-		}
-		and = append(and, clause+`
+        AND `+items()+`
       )`)
+		}
 	}
 	if len(q.ExcludedUserIDs) > 0 {
 		and = append(and, `mm."userId" != ALL(`+b.arg(q.ExcludedUserIDs)+`::int[])`)
 	}
 
+	if q.Sort == SortRecentlyAdded && q.CollectionID == 0 {
+		// getModelsRaw throws before any read (ParseWith refuses it first).
+		return SQL{}, fallback.New("model-sort-recently-added")
+	}
 	order := orderBy(q.Sort, p)
 	fields := parseSortString(order)
+	if q.Sort == SortRecentlyAdded && q.Cursor != "" {
+		// A date-like token Node binds as a Date against the integer item id, which Postgres refuses
+		// (Node's 500): not answered here.
+		values, err := parseCursor(fields, q.Cursor)
+		if err != nil {
+			return SQL{}, err
+		}
+		if _, isTime := values[0].(time.Time); isTime {
+			return SQL{}, fallback.Safef("model-cursor", "a date for the item id")
+		}
+	}
 	cur, err := b.cursorClauses(fields, q.Cursor)
 	if err != nil {
 		return SQL{}, err
@@ -635,6 +682,10 @@ func (q *PageQuery) Build() (SQL, error) {
 	if ranged != "" {
 		from += `
       JOIN ranged ON ranged."id" = m."id"`
+	}
+	if collectionJoin != "" {
+		from += `
+      ` + collectionJoin
 	}
 
 	// The enum and citext columns are read as text, which is what node-postgres hands Node for them.

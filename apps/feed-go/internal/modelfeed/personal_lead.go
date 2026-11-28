@@ -21,16 +21,16 @@ import (
 // so a request Node would refuse the lead for lack of one is a superset this side can only
 // over-report (and over-reporting costs a fallback, never a page that differs from Node's).
 //
-// query and hidden are not checked either: ParseWith already falls back on each. `followed` (truthy) and
-// a non-empty `ids` (`input.ids?.length`: an empty list keeps the lead) are, for when their ports
-// read them.
+// `followed` (truthy), a non-empty `ids` (`input.ids?.length`: an empty list keeps the lead), a
+// non-empty `query` and a truthy `hidden` are checked, for when their ports read them (otherwise
+// ParseWith falls back on each).
 //
 // Temporary: it exists for the model-getall-personal-hot-lead fallback until the experiment is
 // decided (DESIGN.md §15.2.3).
 func (in *Input) PersonalHotLeadEligible() bool {
 	return in.Sort == SortHot &&
 		in.Username == "" && in.User == "" && in.CollectionID == 0 && !in.Favorites && !in.Archived &&
-		!in.Followed && len(in.IDs) == 0
+		!in.Followed && len(in.IDs) == 0 && in.Query == "" && !in.Hidden
 }
 
 // The personal Hot lead on a later page (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR, DESIGN.md §15.2.3).
