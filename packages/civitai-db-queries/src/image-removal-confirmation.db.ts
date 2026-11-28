@@ -239,8 +239,9 @@ export async function holdSameReasonRemovals(opts: {
   if (!toHold.length) return { held: [], proceed };
 
   // A removal that joins a pending request adds its reports to it, so confirming actions them all,
-  // and moves it to the appeal it was checked against, so a confirmation weighs the latest one. Its
-  // moderator joins `joinedByIds`, and so may not confirm it either.
+  // and moves it to the appeal it was checked against, so a confirmation weighs the latest one. A
+  // moderator other than the requester who joins is recorded in `joinedByIds` and may not confirm it
+  // either.
   const rows = await db
     .insertInto('ImageRemovalConfirmation')
     .values(

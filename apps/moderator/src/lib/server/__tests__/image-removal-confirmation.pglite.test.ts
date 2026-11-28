@@ -685,6 +685,35 @@ describe('deciding a held removal', () => {
       expect((await image()).ingestion).toBe('Scanned');
     });
 
+    it('refuses a moderator whose removal joins after their confirm read the request', async () => {
+      const id = await hold();
+      // Their removal lands between the confirm's read, which passed them, and its claim.
+      const query = db.query.bind(db);
+      let joined = false;
+      vi.spyOn(db, 'query').mockImplementation(async (text, params, options) => {
+        if (!joined && /^update "ImageRemovalConfirmation" set "status"/i.test(text.trim())) {
+          joined = true;
+          await blockImage({
+            imageId: IMAGE,
+            userId: JOINER,
+            violationType: 'animatedMinorNsfw',
+            reportIds: [7],
+          });
+        }
+        return query(text, params, options);
+      });
+
+      expect(await confirmRemoval({ id, userId: JOINER })).toEqual({
+        ok: false,
+        error: expect.stringContaining('changed since the page loaded'),
+      });
+      expect(joined).toBe(true);
+      expect(await confirmations()).toEqual([
+        expect.objectContaining({ status: 'Pending', decidedById: null, joinedByIds: [JOINER] }),
+      ]);
+      expect((await image()).ingestion).toBe('Scanned');
+    });
+
     it('still refuses the requester', async () => {
       const id = await holdAndJoin();
 

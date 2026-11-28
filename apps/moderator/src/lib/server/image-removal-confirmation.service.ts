@@ -203,8 +203,9 @@ export async function confirmRemoval({
         .execute();
       throw e;
     }
-  // The image is down either way, so the reports the removal answered are actioned, unless it is
-  // held. One a moderator has reviewed since the hold keeps its status.
+  // The image is down either way, so the reports are actioned, unless the removal was held. That
+  // includes TOS reports filed since the hold when this path settles them; a report a moderator has
+  // reviewed since keeps its status.
   const settlesTos = !voidNote && TOS_SETTLING_SOURCES.includes(row.source);
   const openReportIds =
     skipped || (!settlesTos && !claimed.reportIds.length)
