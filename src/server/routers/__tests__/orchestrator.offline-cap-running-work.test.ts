@@ -10,11 +10,18 @@ import type * as OrchestrationClient from '@civitai/orchestration-client';
 
 // An OAuth app whose consent's Buzz cap is spent can still read, list and cancel its work, but
 // cannot boost or unlock work that is already running: the orchestrator does not hold those spends
-// to the cap. The cap holds whichever grant minted the token. Everything from the router to the orchestrator client is real; the boundaries are
-// the client package, Flipt, the databases and the orchestrator's spend snapshot over fetch.
+// to the cap. The cap holds whichever grant minted the token. Everything from the router to the
+// orchestrator client is real; the boundaries are the client package, Flipt, the databases, the
+// redis writeback and the orchestrator's spend snapshot over fetch.
 
 const USER = 4242;
 const TOKEN = 'civitai_app-token';
+
+// A caller that is not sent as its own key gets a System token from the real mint, which hashes it.
+vi.hoisted(() => {
+  process.env.NEXTAUTH_SECRET = 'running-work-test-secret-0123456789';
+});
+vi.mock('~/server/redis/atomic', () => ({ hSetWithTTL: vi.fn(async () => undefined) }));
 
 vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
   ...(await importOriginal<typeof OrchestrationClient>()),
@@ -76,15 +83,17 @@ const credentials = {
   personal: { apiKeyId: 7, apiKeyType: 'User', subject: { type: 'apiKey', id: 7 } },
 };
 
-const caller = (credential: keyof typeof credentials = 'oauth') => {
+const caller = (
+  credential: keyof typeof credentials | 'session' = 'oauth',
+  buzzLimit: unknown = LIMIT
+) => {
+  const bearer = credential !== 'session';
   const req = {
     url: '/api/trpc/orchestrator.boostWorkflow',
-    headers: { authorization: `Bearer ${TOKEN}` },
+    headers: bearer ? { authorization: `Bearer ${TOKEN}` } : {},
     context: {
       session: { user: { id: USER, meta: {} } },
-      tokenScope: TokenScope.Full,
-      buzzLimit: LIMIT,
-      ...credentials[credential],
+      ...(bearer ? { tokenScope: TokenScope.Full, buzzLimit, ...credentials[credential] } : {}),
     },
   };
   return orchestratorRouter.createCaller({
@@ -103,7 +112,7 @@ const caller = (credential: keyof typeof credentials = 'oauth') => {
     features: {},
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
-    ...credentials[credential],
+    ...(bearer ? credentials[credential] : {}),
   } as never);
 };
 
@@ -150,6 +159,9 @@ beforeEach(() => {
     deletedAt: null,
     meta: {},
   } as never);
+  dbMock.dbWrite.apiKey.create.mockResolvedValue({} as never);
+  dbMock.dbWrite.apiKey.deleteMany.mockResolvedValue({ count: 0 } as never);
+  redisMock.sysRedis.hGet.mockResolvedValue(null as never);
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -257,4 +269,22 @@ it('a personal key with a spent limit still boosts, reading no spend', async () 
   await caught(boost(caller('personal')));
   expect(boostWrites().length).toBeGreaterThan(0);
   expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+// Callers the cap does not apply to boost as before, on a System token, without reading any spend.
+describe.each([
+  ['an OAuth token with no cap, minted as auth_code', () => caller('oauth', null)],
+  ['a cookie session', () => caller('session')],
+])('%s', (_, make) => {
+  beforeEach(() => {
+    origin.current = 'auth_code';
+    answerWith(() => snapshot(0));
+  });
+
+  it('boosts work already running', async () => {
+    await caught(boost(make()));
+    expect(boostWrites().length).toBeGreaterThan(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.apiKey.create).toHaveBeenCalledTimes(1);
+  });
 });
