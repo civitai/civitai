@@ -585,10 +585,6 @@ export async function hasOpenPersonFpReport(
 /** The details.comment of the report the scan files when it hides a Feature Pages comment. */
 export const FP_AUTO_HIDE_REPORT_COMMENT = 'auto-hidden by scan';
 
-/**
- * Takes, in the order an edit takes them, the hold decision's lock, the comment and its mirror row,
- * each in a statement of its own, so what is read after sees what any writer it waited on committed.
- */
 /** The moderator's audit rows, one per [entityType, entityId]. */
 function recordModActivity(
   trx: Kysely<DB>,
@@ -605,6 +601,10 @@ function recordModActivity(
   );
 }
 
+/**
+ * Takes, in the order an edit takes them, the hold decision's lock, the comment and its mirror row,
+ * each in a statement of its own, so what is read after sees what any writer it waited on committed.
+ */
 async function lockFpCommentForLift(trx: Kysely<DB>, commentId: number) {
   await rows(trx, `SELECT pg_advisory_xact_lock(hashtext($2), $1::int)`, [
     commentId,
