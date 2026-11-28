@@ -1,5 +1,10 @@
 import { Container, Group, Stack, Title } from '@mantine/core';
 import { IconTrophy } from '@tabler/icons-react';
+import { useState } from 'react';
+import {
+  CrucibleEntryMediaViewer,
+  type CrucibleEntryMedia,
+} from '~/components/Crucible/CrucibleEntryMediaViewer';
 import { WinnerPodiumCard, type WinnerPodiumData } from '~/components/Challenge/WinnerPodiumCard';
 import type { RouterOutput } from '~/types/router';
 import type { CrucibleDisplayPrize } from '~/utils/crucible-helpers';
@@ -9,11 +14,38 @@ export function CruciblePodium({
   entries,
   prizeWinners,
   buzzType,
+  blockRelations,
 }: {
   entries: RouterOutput['crucible']['getEntries']['podium'];
   prizeWinners: CrucibleDisplayPrize[];
   buzzType: 'green' | 'yellow';
+  /** As on `CrucibleEntryGrid`: these winners open in the media-only viewer. */
+  blockRelations?: Map<number, boolean>;
 }) {
+  const [viewerEntryId, setViewerEntryId] = useState<number | null>(null);
+  const viewerMedia: CrucibleEntryMedia[] = entries.flatMap(({ id, userId, image }) =>
+    image?.url && blockRelations?.has(userId)
+      ? [
+          {
+            entryId: id,
+            imageId: image.id,
+            url: image.url,
+            name: image.name,
+            type: image.type,
+            metadata: image.metadata as MixedObject | null | undefined,
+          },
+        ]
+      : []
+  );
+  const viewerIndex = viewerMedia.findIndex(({ entryId }) => entryId === viewerEntryId);
+  const entryIdByPlace = new Map(entries.map((entry) => [entry.prizePlace, entry.id]));
+  const imageClickFor = (place: number) => {
+    const entryId = entryIdByPlace.get(place);
+    return viewerMedia.some((media) => media.entryId === entryId)
+      ? () => setViewerEntryId(entryId ?? null)
+      : undefined;
+  };
+
   const prizeByEntryId = new Map(prizeWinners.map((w) => [w.entryId, w.prizeAmount]));
   const winners: WinnerPodiumData[] = entries.map((entry) => ({
     place: entry.prizePlace,
@@ -62,6 +94,7 @@ export function CruciblePodium({
                 isFirst={winner.place === 1}
                 className={winner.place === 1 ? 'z-10' : ''}
                 buzzType={buzzType}
+                onImageClick={imageClickFor(winner.place)}
               />
             ))}
           </div>
@@ -74,11 +107,19 @@ export function CruciblePodium({
                 isFirst={winner.place === 1}
                 isMobile
                 buzzType={buzzType}
+                onImageClick={imageClickFor(winner.place)}
               />
             ))}
           </Stack>
         </Stack>
       </Container>
+
+      <CrucibleEntryMediaViewer
+        media={viewerMedia}
+        index={viewerIndex === -1 ? null : viewerIndex}
+        onIndexChange={(index) => setViewerEntryId(viewerMedia[index]?.entryId ?? null)}
+        onClose={() => setViewerEntryId(null)}
+      />
     </section>
   );
 }

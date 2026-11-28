@@ -1,0 +1,64 @@
+import { describe, expect, test, vi } from 'vitest';
+import type * as EdgeMediaModule from '~/components/EdgeMedia/EdgeMedia';
+import type * as UserAvatarModule from '~/components/UserAvatar/UserAvatar';
+// `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
+import { renderWithProviders } from '../../../test/component-setup';
+
+vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => ({
+  ...(await importOriginal<typeof EdgeMediaModule>()),
+  EdgeMedia2: () => null,
+}));
+vi.mock('~/components/UserAvatar/UserAvatar', async (importOriginal) => ({
+  ...(await importOriginal<typeof UserAvatarModule>()),
+  UserAvatar: () => null,
+}));
+
+// The gated-thumb link to the mature site needs the app's domain providers; no case here uses it.
+vi.mock('~/hooks/useRedHref', () => ({ useRedHref: () => (path: string) => path }));
+
+const { CruciblePodium } = await import('~/components/Crucible/CruciblePodium');
+type PodiumEntries = Parameters<typeof CruciblePodium>[0]['entries'];
+
+const winner = (place: number) => ({
+  id: place,
+  prizePlace: place,
+  userId: 100 + place,
+  user: { id: 100 + place, username: `entrant${place}`, profilePicture: null },
+  image: {
+    id: place * 10,
+    name: null,
+    url: `image-${place}`,
+    nsfwLevel: 1,
+    hash: null,
+    type: 'image',
+    metadata: null,
+  },
+});
+
+const imageLinks = () =>
+  Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href^="/images/"]')).map((a) =>
+    a.getAttribute('href')
+  );
+const imageButtons = () =>
+  Array.from(document.querySelectorAll<HTMLButtonElement>('button.block.size-full'));
+const viewerOpen = () => !!document.querySelector('[role="dialog"]');
+
+describe('CruciblePodium — a winner across a block', () => {
+  test('opens in the media viewer instead of linking to the image page', async () => {
+    renderWithProviders(
+      <CruciblePodium
+        entries={[winner(1), winner(2)] as unknown as PodiumEntries}
+        prizeWinners={[]}
+        buzzType="yellow"
+        blockRelations={new Map([[winner(2).userId, true]])}
+      />
+    );
+    await expect.poll(() => imageButtons().length).toBeGreaterThan(0);
+
+    // Desktop and mobile layouts each render every winner.
+    expect(new Set(imageLinks())).toEqual(new Set(['/images/10']));
+
+    imageButtons()[0].click();
+    await expect.poll(viewerOpen).toBe(true);
+  });
+});

@@ -73,6 +73,7 @@ export function WinnerPodiumCard({
   judgeInfo,
   judgingCategories,
   buzzType,
+  onImageClick,
 }: {
   winner: WinnerPodiumData;
   isFirst: boolean;
@@ -84,6 +85,8 @@ export function WinnerPodiumCard({
   // Required, not defaulted: a missing value would silently render yellow, which is the exact bug
   // this prop exists to fix.
   buzzType: 'green' | 'yellow';
+  /** Opens the image in place instead of linking to its page. */
+  onImageClick?: () => void;
 }) {
   const [reasonExpanded, setReasonExpanded] = useState(false);
   const colorScheme = useComputedColorScheme('dark');
@@ -164,41 +167,50 @@ export function WinnerPodiumCard({
               url: winner.imageUrl,
             }}
           >
-            {(safe) => (
-              <>
-                <Link href={`/images/${winner.imageId}`} className="block size-full">
-                  {safe ? (
-                    <EdgeMedia2
-                      src={winner.imageUrl!}
-                      type={winner.imageType ?? MediaType.image}
-                      metadata={winner.imageMetadata}
-                      skip={getSkipValue({
-                        type: winner.imageType ?? MediaType.image,
-                        metadata: winner.imageMetadata,
-                      })}
-                      imageId={winner.imageId!}
-                      width={450}
-                      className="size-full object-cover transition-transform duration-300 hover:scale-105"
-                      wrapperProps={{ className: 'size-full' }}
-                    />
+            {(safe) => {
+              const media = safe ? (
+                <EdgeMedia2
+                  src={winner.imageUrl!}
+                  type={winner.imageType ?? MediaType.image}
+                  metadata={winner.imageMetadata}
+                  skip={getSkipValue({
+                    type: winner.imageType ?? MediaType.image,
+                    metadata: winner.imageMetadata,
+                  })}
+                  imageId={winner.imageId!}
+                  width={450}
+                  className="size-full object-cover transition-transform duration-300 hover:scale-105"
+                  wrapperProps={{ className: 'size-full' }}
+                />
+              ) : (
+                <MediaHash hash={winner.imageHash ?? null} width={450} height={450} />
+              );
+              return (
+                <>
+                  {onImageClick ? (
+                    <button type="button" onClick={onImageClick} className="block size-full">
+                      {media}
+                    </button>
                   ) : (
-                    <MediaHash hash={winner.imageHash ?? null} width={450} height={450} />
+                    <Link href={`/images/${winner.imageId}`} className="block size-full">
+                      {media}
+                    </Link>
                   )}
-                </Link>
-                <div className="absolute left-2 top-2 z-10 flex items-center gap-1">
-                  <ImageGuard2.BlurToggle radius="xl" h={26} style={{ pointerEvents: 'auto' }} />
-                  {safe && winner.judgeScore && (
-                    <JudgeScoreBadge
-                      score={winner.judgeScore}
-                      imageId={winner.imageId!}
-                      judgeInfo={judgeInfo}
-                      judgingCategories={judgingCategories}
-                      size={compact ? 'xs' : 'sm'}
-                    />
-                  )}
-                </div>
-              </>
-            )}
+                  <div className="absolute left-2 top-2 z-10 flex items-center gap-1">
+                    <ImageGuard2.BlurToggle radius="xl" h={26} style={{ pointerEvents: 'auto' }} />
+                    {safe && winner.judgeScore && (
+                      <JudgeScoreBadge
+                        score={winner.judgeScore}
+                        imageId={winner.imageId!}
+                        judgeInfo={judgeInfo}
+                        judgingCategories={judgingCategories}
+                        size={compact ? 'xs' : 'sm'}
+                      />
+                    )}
+                  </div>
+                </>
+              );
+            }}
           </ImageGuard2>
         </div>
       ) : isGatedThumb ? (
