@@ -27,7 +27,7 @@ export function BrowsingModeIcon({ iconProps = {} }: BrowsingModeIconProps) {
           </LegacyActionIcon>
         </Indicator>
       </Popover.Target>
-      <Popover.Dropdown p="md" style={{ zIndex: 'calc(var(--dialog-z-index) + 2)' }}>
+      <Popover.Dropdown p="md">
         <BrowsingModeMenu />
       </Popover.Dropdown>
     </Popover>
