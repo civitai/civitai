@@ -201,6 +201,8 @@ describe("a moderator's hide and unhide of a Feature Pages comment", () => {
       `SELECT set_config('TimeZone', 'Asia/Kolkata', true), $1::timestamptz::text AS zoned`,
       [view.hiddenAt]
     );
+    expect(zoned).not.toBe(view.hiddenAt);
+    expect(zoned).toMatch(/\+05:30$/);
     expect(fpVisibilitySchema.safeParse(body(zoned)).success).toBe(true);
     expect(fpVisibilitySchema.safeParse(body('2026-11-20 01:00:00+00')).success).toBe(true);
   });
