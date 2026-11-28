@@ -249,7 +249,7 @@ Fallback reasons (`beacon_go_fallback_total{reason}`):
 | `session-cache-miss`, `session-cache-cleared`, `session-id-mismatch`, `session-no-id`, `session-tier-type` | the session cannot be resolved exactly from the cache (the Node path would ask the hub, or the cached user is unusual) |
 | `jwks-unavailable` | a session cookie is present but no key set is held (the first fetch has not landed, or the set was dropped as stale): the token may be valid, so it is not written as signed out |
 | `revocation-unavailable` | the revocation registry read failed: Node would still deny the revocations its marker cache has seen, which this service does not hold, so it does not guess |
-| `session-roll-due` | ping only: the session's token is due a rolling refresh, which only Node can mint; Node answers with the `Set-Cookie` |
+| `session-roll-due` | ping only: the session's token is due a rolling refresh. Node asks the hub to mint the fresh token and answers with its `Set-Cookie`; this service never sets cookies. With `BEACON_GO_PING_SERVE_ROLL_DUE` on (serve mode, default off) the ping is answered instead, without the roll, as feed-go leaves it: the refresh changes only the cookie, never the session the row is written from, so the answer is Node's less the `Set-Cookie`, and the viewer's next Node request rolls the token. The shadow comparison counts such a ping as this fallback either way |
 | `url` | the Referer/Origin is outside the reproduced URL subset: a scheme other than http(s), userinfo, an IPv6 or IPv4-number host, punycode or non-ASCII, percent-encoding, backslashes, controls or spaces, or other than exactly two slashes |
 | `client-ip` | an ip candidate holding `:` reaches request-ip's IPv6 regex (lookaheads and backreferences, not reproduced) |
 | `client-ip-socket` | no header resolves an ip, so request-ip would read the socket peer |
@@ -282,6 +282,11 @@ ClickHouse, as Node's do) and `BEACON_GO_TRACK_BATCH_SERVE_FEED` (requires `FLIP
 the route on and both off, the route serves exactly what step 1 served. The shadow comparison
 ignores both switches: it computes every batch with every ported sink, so it measures the whole
 port and says per batch which switches it would need (§4).
+
+`BEACON_GO_PING_SERVE_ROLL_DUE` (exactly `true`; default off; serve mode only) answers a ping whose
+session token is due a rolling refresh instead of handing it back (`session-roll-due`, §2): the row
+and the answer are Node's, without the roll's `Set-Cookie`, and the viewer's next Node request rolls
+the token.
 
 `BEACON_GO_MODE=shadow` (default): only the internal listener runs. Nothing is written. The Node
 sampler (below) posts samples; each one is computed and compared.

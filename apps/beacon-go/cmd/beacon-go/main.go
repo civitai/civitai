@@ -171,6 +171,7 @@ func run(log *slog.Logger) error {
 	}
 	if cfg.Mode == server.ModeServe {
 		engine.TrackBatchSinks.Impressions, engine.TrackBatchSinks.Feed = cfg.ServeSinks()
+		engine.PingServeRollDue = cfg.PingServeRollDue
 	}
 	if engine.FeedSampleRate, err = feedSampleRate(ctx, cfg, log); err != nil {
 		return err
@@ -206,7 +207,7 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("starting", "mode", cfg.Mode, "track_batch_serve", cfg.TrackBatchServe,
 		"track_batch_impressions", engine.TrackBatchSinks.Impressions, "track_batch_feed", engine.TrackBatchSinks.Feed,
-		"feed_sample_rate", engine.FeedSampleRate != nil)
+		"ping_serve_roll_due", engine.PingServeRollDue, "feed_sample_rate", engine.FeedSampleRate != nil)
 
 	servers := append([]*http.Server{internal}, public...)
 	errs := make(chan error, len(servers))
