@@ -66,6 +66,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/**
+ * Fake Date and timers for a TTL test. lru-cache memoises its clock for 1ms (`ttlResolution`) and
+ * clears the memo on a real timer; a test that awaits only microtasks never lets that timer run, so
+ * a memo left by the previous test freezes the cache's clock. Waiting it out first starts clean.
+ */
+async function useFakeClock() {
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+}
+
 describe('getHomeBlockById row read', () => {
   it('flag off: every call reads the row (the old path)', async () => {
     await get();
@@ -89,7 +99,7 @@ describe('getHomeBlockById row read', () => {
   });
 
   it('flag on: a gate added in ANOTHER process applies here after 10s, not before', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    await useFakeClock();
     resetHomeBlockL1ForTests(() => true);
     expect(await get()).not.toBeNull();
     // The edit lands elsewhere: nothing in this process forgets the row.
