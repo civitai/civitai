@@ -207,8 +207,8 @@ export const postRouter = router({
     .mutation(({ ctx, input }) =>
       addPostImage({ ...input, user: ctx.user, asModerator: actsAsModerator(ctx) })
     ),
-  // Flag before rate limit: a flag-off call spends no quota. Every call counts, failures included
-  // (no onlyCountSuccess), so a failing client cannot stream bytes without limit.
+  // Flag before rate limit: a flag-off call spends no quota. Every call counts, failures included:
+  // a failing client cannot stream bytes without limit.
   addGeneratedMedia: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(addGeneratedMediaSchema)

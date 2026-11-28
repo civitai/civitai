@@ -16,11 +16,8 @@ import {
   GenerationVideoRefusal,
   stageGenerationOutputVideo,
 } from '~/server/services/generation-output-video';
-import {
-  claimIdempotencyKey,
-  IdempotencyUnavailableError,
-  peekIdempotencyKey,
-} from '~/server/services/idempotency-key.service';
+import { peekIdempotencyKey } from '~/server/services/idempotency-key.service';
+import { addOnce } from '~/server/services/idempotent-add';
 import { formatGenerationResponse2 } from '~/server/services/orchestrator/orchestration-new.service';
 import {
   resolvePostableOutput,
@@ -37,6 +34,13 @@ import { auditPostImageMeta } from '~/utils/metadata/audit';
 
 /** Under the edge's 100 s origin timeout. The client gives up on an item at 90 s. */
 export const GENERATED_MEDIA_DEADLINE_MS = 80_000;
+
+/**
+ * What the deadline can carry at a modest server link (~2.5 MB/s); a bigger video goes down the
+ * browser path at once (declared length) instead of streaming until the deadline cuts it off. The
+ * largest generated video in a week of posts was 125 MB.
+ */
+export const GENERATED_VIDEO_MAX_BYTES = 200 * 1024 ** 2;
 
 /**
  * Answers that send the item down the browser path instead (download and re-upload, as before this
@@ -77,37 +81,42 @@ export async function addGeneratedMedia({
 }): Promise<AddGeneratedMediaResult> {
   const started = Date.now();
   const user = ctx.user;
-  const { postId, workflowId, blobId, index } = input;
+  const { postId, workflowId, blobId } = input;
   const logBase = { postId, workflowId, blobId };
 
   const post = await dbRead.post.findFirst({ where: { id: postId }, select: { userId: true } });
   if (!post || post.userId !== user.id)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'You can only add to your own posts.' });
 
-  let claim: Awaited<ReturnType<typeof claimIdempotencyKey>>;
-  try {
-    claim = await claimIdempotencyKey('post-generated-media', keyOf(user.id, input));
-  } catch (error) {
-    if (error instanceof IdempotencyUnavailableError) {
-      log('error', { ...logBase, cause: 'store-unavailable', ms: Date.now() - started });
-      return { status: 'fallback', cause: 'store-unavailable' };
-    }
-    throw error;
-  }
-  if (claim.status === 'pending') return { status: 'pending' };
-  if (claim.status === 'done') {
-    const existing = await findAddedImage(Number(claim.result), postId, ctx);
-    if (existing) return { status: 'added', image: existing };
-    // The row went (deleted from the post): this call adds it again under the same key. A done key
-    // is not always ours to free (the Postgres path), so when it cannot be re-claimed the add goes
-    // ahead under it and overwrites its result: answering `pending` would leave the poller asking a
-    // key that never changes.
-    await claim.release().catch(() => undefined);
-    const again = await claimIdempotencyKey('post-generated-media', keyOf(user.id, input));
-    if (again.status === 'pending') return { status: 'pending' };
-    if (again.status === 'claimed') claim = again;
-  }
+  const outcome = await addOnce({
+    scope: 'post-generated-media',
+    key: keyOf(user.id, input),
+    find: (result) => findAddedImage(Number(result), postId, ctx),
+    act: async () => {
+      const result = await copyIntoPost({ input, ctx, started, logBase });
+      return { store: result.status === 'added' ? String(result.image.id) : null, value: result };
+    },
+  });
+  if (outcome.status === 'found') return { status: 'added', image: outcome.value };
+  if (outcome.status === 'acted') return outcome.value;
+  if (outcome.status === 'pending') return { status: 'pending' };
+  log('error', { ...logBase, cause: 'store-unavailable', ms: Date.now() - started });
+  return { status: 'fallback', cause: 'store-unavailable' };
+}
 
+/** The copy itself, run under the item's idempotency claim. A refusal throws; a fallback returns. */
+async function copyIntoPost({
+  input: { postId, workflowId, blobId, index },
+  ctx,
+  started,
+  logBase,
+}: {
+  input: AddGeneratedMediaInput;
+  ctx: ProtectedContext;
+  started: number;
+  logBase: Record<string, unknown>;
+}): Promise<AddGeneratedMediaResult> {
+  const user = ctx.user;
   // Not a fetch timeout (so not `fetchTimeoutSignal`): it is what keeps a late attach from racing
   // the client's fallback, so it holds even while outbound fetch timeouts are switched off.
   const deadlineController = new AbortController();
@@ -136,14 +145,14 @@ export async function addGeneratedMedia({
     );
     if (!resolved.ok) {
       if (resolved.cause === 'unsupported-workflow')
-        return await fallback(claim, 'unsupported-workflow');
+        return { status: 'fallback', cause: 'unsupported-workflow' };
       throw new TRPCError({ code: 'BAD_REQUEST', message: resolved.message });
     }
     const { blob, step } = resolved.output;
     mediaType = blob.type;
 
     const parsedMeta = imageSchema.shape.meta.safeParse(getStepMeta(step));
-    if (!parsedMeta.success) return await fallback(claim, 'unsupported-meta');
+    if (!parsedMeta.success) return { status: 'fallback', cause: 'unsupported-meta' };
     const meta = parsedMeta.data ?? undefined;
     const audit = auditPostImageMeta(meta ?? undefined, false);
     if (audit.blockedFor.length)
@@ -169,10 +178,11 @@ export async function addGeneratedMedia({
               duration: numberOrUndefined((blob as { duration?: unknown }).duration),
             },
             signal: deadline,
+            maxBytes: GENERATED_VIDEO_MAX_BYTES,
           });
     const bytes = staged.metadata.size;
 
-    // Past the deadline the client has already moved on (it gives up at 90 s): never attach late.
+    // Past the deadline the client has already fallen back: never attach late.
     throwIfGenerationOutputDeadlinePassed(deadline);
     const image = await addPostImage({
       url: staged.url,
@@ -191,17 +201,9 @@ export async function addGeneratedMedia({
       asModerator: actsAsModerator(ctx),
     });
 
-    await claim.store(String(image.id)).catch(() => undefined);
-    log('info', {
-      ...logBase,
-      imageId: image.id,
-      mediaType,
-      bytes,
-      ms: Date.now() - started,
-    });
+    log('info', { ...logBase, imageId: image.id, mediaType, bytes, ms: Date.now() - started });
     return { status: 'added', image };
   } catch (error) {
-    await claim.release().catch(() => undefined);
     const cause =
       error instanceof GenerationVideoRefusal
         ? error.reason
@@ -236,14 +238,6 @@ export async function getGeneratedMediaStatus({
   if (peeked.status !== 'done') return { status: peeked.status };
   const image = await findAddedImage(Number(peeked.result), input.postId, ctx);
   return image ? { status: 'added', image } : { status: 'none' };
-}
-
-async function fallback(
-  claim: { release(): Promise<void> },
-  cause: GeneratedMediaFallbackCause
-): Promise<AddGeneratedMediaResult> {
-  await claim.release().catch(() => undefined);
-  return { status: 'fallback', cause };
 }
 
 /** The row a stored result names, if it is still on that post. */

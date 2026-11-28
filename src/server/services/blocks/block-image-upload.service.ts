@@ -186,8 +186,8 @@ export async function openGenerationOutputResponse(
   imageUrl: string,
   signal?: AbortSignal,
   /**
-   * Each hop's own timeout, which also bounds reading the final hop's body. A caller streaming a
-   * large body under its own `signal` raises it past that deadline.
+   * Each hop's timeout; it also bounds reading the final hop's body, so a caller streaming a large
+   * body raises it above its own deadline.
    */
   { hopTimeoutMs = 60_000 }: { hopTimeoutMs?: number } = {}
 ): Promise<Response> {

@@ -4,6 +4,7 @@ import { kyselyWrite } from '~/server/db/kyselyDb';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import { TIPALTI_SIGNATURE_LIFETIME_SECONDS } from '~/server/http/tipalti/tipalti.caller';
+import { delIfValue } from '~/server/redis/atomic';
 import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
 
 /**
@@ -46,19 +47,19 @@ const SCOPES = {
   // A marker, not a result: taken before AIR is told, held for 30 days, freed only if telling AIR
   // failed. A crash in between leaves it held, so AIR hears about a checkout at most once. 30 days
   // is well past Stripe's retry window.
-  // One generator output copied into a post by `post.addGeneratedMedia`. Pending for longer than
-  // the call's 80 s deadline; the result (the Image id) is re-checked against a live row on read.
-  'post-generated-media': {
-    sysPrefix: REDIS_SYS_KEYS.POST_GENERATED_MEDIA.IDEMPOTENCY,
-    pendingSeconds: 5 * 60,
-    resultSeconds: 7 * 24 * 60 * 60,
-    marker: false,
-  },
   'stripe-air': {
     sysPrefix: REDIS_SYS_KEYS.WEBHOOKS.STRIPE_AIR_NOTIFIED,
     pendingSeconds: 30 * 24 * 60 * 60,
     resultSeconds: 30 * 24 * 60 * 60,
     marker: true,
+  },
+  // One generator output copied into a post by `post.addGeneratedMedia`. Pending outlasts the
+  // call's deadline; the result (the Image id) is re-checked against a live row on read.
+  'post-generated-media': {
+    sysPrefix: REDIS_SYS_KEYS.POST_GENERATED_MEDIA.IDEMPOTENCY,
+    pendingSeconds: 5 * 60,
+    resultSeconds: 7 * 24 * 60 * 60,
+    marker: false,
   },
   // A Tipalti event id. In flight for as long as a signature stays accepted; once handled, kept a
   // week so a retry Tipalti signs again later is still a repeat, well past common retry windows.
@@ -193,6 +194,31 @@ export async function peekIdempotencyKey(
   const stored = await sysRedis.get(`${SCOPES[scope].sysPrefix}:${key}`);
   if (stored === null) return { status: 'none' };
   return readSys(stored);
+}
+
+/**
+ * Forgets a stored result that no longer stands (the thing it names was undone), so the next claim
+ * acts again. Only while the key still holds `result`: a newer claim or result is left alone, so
+ * of two callers forgetting the same result, one claims and the other sees it pending.
+ */
+export async function forgetIdempotencyResult(
+  scope: IdempotencyScope,
+  key: string,
+  result: string,
+  deps: Partial<Store> = {}
+): Promise<void> {
+  const { db } = { ...defaults(), ...deps };
+  const cfg = SCOPES[scope];
+  if (await isFlipt(FLIPT_FEATURE_FLAGS.IDEMPOTENCY_KEYS_PG)) {
+    await sql`
+      DELETE FROM "IdempotencyKey"
+      WHERE scope = ${scope} AND key = ${key} AND state = 'done' AND result::text = ${result}`
+      .execute(db)
+      .catch((error) => {
+        throw unavailable(scope, error);
+      });
+  }
+  await delIfValue(sysRedis, `${cfg.sysPrefix}:${key}`, result);
 }
 
 /** Deletes rows past their expiry, in batches. Returns how many were deleted. */
