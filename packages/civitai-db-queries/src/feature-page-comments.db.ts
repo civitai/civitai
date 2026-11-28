@@ -637,7 +637,6 @@ export async function unactionReportLiftingScanHide(
       [reportId]
     );
     const commentId = link?.commentId;
-    // The report after the comment's locks, as an edit takes them.
     if (commentId !== undefined) await lockFpCommentForLift(trx, commentId);
     const [prior] = await rows<{ status: string }>(
       trx,
