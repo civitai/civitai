@@ -19,6 +19,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitesearch"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
@@ -205,21 +206,6 @@ func searchServeOnly(r *http.Request, serving bool, handBack error) error {
 	return nil
 }
 
-// searchProfane is civitai.com's profanity refusal (isProfaneSearch: the managed list, the shipped
-// one, the moderators' benign words). Not ported: on the SFW site any query with text is taken as
-// refused, which a public request hands back (`search-profanity`).
-func searchProfane(color string, req *sitesearch.Request) bool {
-	if color != "green" {
-		return false
-	}
-	for _, q := range req.QueryTexts() {
-		if q != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // SyntheticSearchRequest rebuilds the request a site-search sample describes: a POST to its path with
 // its JSON body (`input`, the body Node parsed, as JSON.stringify writes it) and the forwarded headers,
 // with the backend response Node recorded (`upstream`) on its context. It is marked as a sample, its
@@ -377,9 +363,11 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 			return nil, fallback.New("search-session-shape")
 		}
 		color := s.Hosts.ColorOf(r.Host)
-		// civitai.com refuses a profane search (searchProfane). A shadow sample is computed: Node samples
-		// a request only after its own check has passed it.
-		if searchProfane(color, req) {
+		// civitai.com refuses a profane search (searchProfane). Serving, a refusal or an unproven answer
+		// is handed back; a shadow sample is checked and counted (feed_go_search_profanity_total), noted on
+		// its servable probe, and computed regardless (Node samples a request only after its own check
+		// has passed it).
+		if s.searchProfane(ctx, serving, color, req) {
 			if err := searchServeOnly(r, serving, fallback.New("search-profanity")); err != nil {
 				return nil, err
 			}
@@ -429,6 +417,24 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 		}
 		return c, nil
 	}
+}
+
+// searchProfane is civitai.com's profanity refusal (profaneSearchCheck, over isProfaneSearch's
+// queries) on the SFW site: true when the request is not proven clean, because the check refuses it
+// (`profane`) or cannot prove Node's answer (`unproven`: non-ASCII text, an unread flag or list; see
+// internal/profanity). Counted per mode in feed_go_search_profanity_total: a shadow sample is one Node
+// passed, so `profane` there is a disagreement and `unproven` the share the check hands back.
+func (s *Server) searchProfane(ctx context.Context, serving bool, color string, req *sitesearch.Request) bool {
+	if color != "green" {
+		return false
+	}
+	res := s.SearchProfanity.Check(ctx, req.QueryTexts())
+	mode := "shadow"
+	if serving {
+		mode = "serve"
+	}
+	s.SearchProfanity.Observe(mode, res)
+	return res.Verdict != profanity.Clean
 }
 
 // searchRateKey is checkSiteSearchRateLimit's key and ceiling: the signed-in user's bucket, else the
