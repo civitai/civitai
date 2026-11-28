@@ -57,6 +57,11 @@ const FULL_RECOMPUTE_HOUR = 3;
 // has landed this long after the end. From then on it runs as the live season does (the day before
 // the cut each hour, the whole season at FULL_RECOMPUTE_HOUR) until a whole-season one lands again.
 const POST_SEASON_FULL_GRACE_MS = 3 * HOUR_MS;
+// The winner is named on the first final run, so a final run must have every removal netted: one
+// whole-season settle up to the finalize window's close. While none has, final is held this long past
+// the close, then given on the hourly window's numbers with an alert, so a person can check the days
+// it did not recompute before the result is used.
+const FINAL_HOLD_MS = 4 * HOUR_MS;
 // Both ClickHouse queries of one settle together, sized for a whole-season window (the nightly run,
 // and every run once the season has ended). It, the hat sync and the Postgres and Redis writes must
 // stay under SETTLE_LOCK_S.
@@ -106,7 +111,8 @@ const startOfUtcDay = (time: Date) =>
 // past, never past the season's end), the cut-off removals settle to (the same boundary, but running
 // on through the live season's finalize window), and the first day it recomputes: the day before the
 // cut's day, or the whole season on the nightly full run and on every run once the season has ended.
-// `final`: this run settles the live season's whole finalize window, so its totals are the final ones.
+// `final`: this run settles the live season's whole finalize window, so its totals are the final ones;
+// `finalOnFallback`: final only because FINAL_HOLD_MS ran out, with days the run did not recompute.
 export function refereeWindow(
   event: RefereeEvent,
   season: EventPointSeason,
@@ -124,7 +130,6 @@ export function refereeWindow(
   // is decided on these totals.
   const removeEnd = season === 'live' ? eventPointsWindow(event).to.getTime() : end.getTime();
   const removeCut = new Date(Math.min(settled, removeEnd));
-  const final = season === 'live' && settled >= removeEnd;
   const fullHour = startOfUtcDay(now).getTime() + FULL_RECOMPUTE_HOUR * HOUR_MS;
   // Once the season has ended a late removal can reach any day, so no day is final.
   const ended = settled >= end.getTime();
@@ -139,12 +144,18 @@ export function refereeWindow(
       (landed >= end.getTime() || now.getTime() < end.getTime() + POST_SEASON_FULL_GRACE_MS));
   const dayBefore = new Date(startOfUtcDay(cut).getTime() - DAY_MS);
   const recomputeFrom = full || dayBefore < start ? start : dayBefore;
+  // The settled bucket of the run that recorded the last whole-season landing.
+  const landedSettled = Math.floor((landed - SETTLE_LAG_MS) / LIVE_BUCKET_MS) * LIVE_BUCKET_MS;
+  const netted = full || (landed > 0 && landedSettled >= removeEnd);
+  const closed = season === 'live' && settled >= removeEnd;
+  const final = closed && (netted || now.getTime() >= removeEnd + FINAL_HOLD_MS);
   return {
     start,
     cut,
     removeCut,
     recomputeFrom,
     final,
+    finalOnFallback: final && !netted,
     full,
   };
 }
@@ -632,6 +643,16 @@ export async function runEventPointsReferee(
     } catch (error) {
       logSysRedisFailOpen('write-degraded', 'refereeFullAt', error, { event: event.name });
     }
+  // Before the snapshot is used: the result named on it misses removals on the days it kept.
+  if (window.finalOnFallback)
+    logToAxiom({
+      type: 'error',
+      name: 'event-points-referee-final-on-fallback',
+      event: event.name,
+      recomputeFrom: window.recomputeFrom.toISOString(),
+      cut: window.removeCut.toISOString(),
+      lastFullAt: lastFullAt ? new Date(lastFullAt).toISOString() : null,
+    });
   const final = await finalDayTotals(event, window);
   const totals = refereeTotals([...final, ...rows]);
   for (const { team, points } of awards)

@@ -48,6 +48,7 @@ const {
 } = await import('~/server/events/scoring/cosmetic-placement.service');
 const { runEventPointsReferee } = await import('~/server/events/points/referee');
 const { eventPointsRefereeUsersSql } = await import('~/server/events/points/referee.sql');
+const { logToAxiom } = await import('~/server/logging/client');
 const { isCrucibleTeamAwardRowsSql } = await import('~/server/events/scoring/crucible-team-awards');
 const { eventSeasonKeys, hatTopicId, LIVE_BUCKET_MS, previewTopicId } = await import(
   '~/server/events/points/keys'
@@ -922,6 +923,42 @@ describe('referee snapshot', () => {
     expect(nightly.recomputeFrom).toBe(seasonStart);
     const after = await runEventPointsReferee(scored, 'live', new Date('2026-12-01T06:10:00.000Z'));
     expect(after.recomputeFrom).toBe(seasonStart);
+  });
+
+  // The winner is named on the first final run: not on totals with removals left un-netted.
+  it('holds final while falling back, then gives it with an alert four hours past the close', async () => {
+    redisMock.sysRedis.set.mockImplementation(async (k: string, v: string) => {
+      strings.set(k, v);
+      return 'OK';
+    });
+    const settle = ch.query.getMockImplementation()!;
+    ch.query.mockImplementation(async (arg: QueryArg) =>
+      arg.query === eventPointsRefereeUsersSql ? settle(arg) : Promise.reject(new Error('boom'))
+    );
+    await expect(
+      runEventPointsReferee(scored, 'live', new Date('2026-12-01T00:10:00.000Z'))
+    ).rejects.toThrow('boom');
+    // The hourly window after the end recomputes from 2026-11-30, so the rows are on it.
+    ch.query.mockImplementation(async (arg: QueryArg) => ({
+      json: async () =>
+        arg.query === eventPointsRefereeUsersSql
+          ? [involved]
+          : firstShard(arg.query_params, [refereeRow('2026-11-30', 4)]),
+    }));
+    const alerts = () =>
+      vi
+        .mocked(logToAxiom)
+        .mock.calls.filter(([entry]) => entry.name === 'event-points-referee-final-on-fallback');
+    vi.mocked(logToAxiom).mockClear();
+
+    const held = await runEventPointsReferee(scored, 'live', new Date('2026-12-01T01:10:00.000Z'));
+    expect(held).toMatchObject({ recomputeFrom: '2026-11-30T00:00:00.000Z', final: false });
+    expect(alerts()).toHaveLength(0);
+
+    const given = await runEventPointsReferee(scored, 'live', new Date('2026-12-01T05:10:00.000Z'));
+    expect(given).toMatchObject({ recomputeFrom: '2026-11-30T00:00:00.000Z', final: true });
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0][0]).toMatchObject({ type: 'error', event: scored.name });
   });
 
   // finalDayTotals reads the final days' counts from the snapshot, in Postgres, beside the points.

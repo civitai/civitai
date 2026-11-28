@@ -73,10 +73,57 @@ describe('refereeWindow', () => {
       const close = new Date('2026-12-02T00:00:00.000Z').getTime();
       for (let minute = -60; minute <= 60; minute++) {
         const run = new Date(close + minute * 60 * 1000);
-        const { removeCut, final } = refereeWindow(FINALIZING, 'live', run);
+        // The whole-season settles since the end have landed, the last an hour back.
+        const landed = run.getTime() - 60 * 60 * 1000;
+        const { removeCut, final } = refereeWindow(FINALIZING, 'live', run, landed);
         expect(final, run.toISOString()).toBe(minute >= 10);
         if (final) expect(removeCut.getTime(), run.toISOString()).toBe(close);
       }
+    });
+
+    // A winner named on totals with takedowns not netted cannot be taken back.
+    describe('while the whole-season settle is falling back', () => {
+      const at = (time: string, landed?: string, failed = '2026-12-01T00:07:00.000Z') =>
+        refereeWindow(
+          FINALIZING,
+          'live',
+          new Date(time),
+          landed ? Date.parse(landed) : undefined,
+          Date.parse(failed)
+        );
+
+      it('holds final past the close until four hours on, then gives it flagged', () => {
+        expect(at('2026-12-02T00:10:00.000Z')).toMatchObject({ full: false, final: false });
+        expect(at('2026-12-02T02:59:00.000Z').final).toBe(false);
+        expect(at('2026-12-02T05:10:00.000Z')).toMatchObject({
+          full: false,
+          final: true,
+          finalOnFallback: true,
+        });
+      });
+
+      // Landed, and a later one failed: this run is on the hourly window.
+      it('gives final unflagged once a whole-season settle up to the close has landed', () => {
+        const failed = '2026-12-02T00:40:00.000Z';
+        expect(at('2026-12-02T01:10:00.000Z', '2026-12-02T00:10:00.000Z', failed)).toMatchObject({
+          full: false,
+          final: true,
+          finalOnFallback: false,
+        });
+        // One that settled to before the close missed the window's last removals.
+        expect(at('2026-12-02T01:10:00.000Z', '2026-12-02T00:09:00.000Z', failed)).toMatchObject({
+          full: false,
+          final: false,
+        });
+      });
+
+      it('gives final on a run that is itself whole-season', () => {
+        expect(at('2026-12-02T03:10:00.000Z')).toMatchObject({
+          full: true,
+          final: true,
+          finalOnFallback: false,
+        });
+      });
     });
 
     it('is never final mid-season or in the preview', () => {
