@@ -1043,6 +1043,29 @@ describe('referee snapshot', () => {
       expect(strings.has(keys.fullQueue)).toBe(false);
     });
 
+    // The winner must be named on the queue's numbers, not on the fallback's at the hold's bound.
+    it('gives final on the run that promotes a queue opened at the close', async () => {
+      const plan = { shards: 16, perRun: 4 };
+      const alerts = () =>
+        vi
+          .mocked(logToAxiom)
+          .mock.calls.filter(([entry]) => entry.name === 'event-points-referee-final-on-fallback');
+      vi.mocked(logToAxiom).mockClear();
+      const run = (time: string) =>
+        runEventPointsReferee(scored, 'live', new Date(time), undefined, plan);
+      for (const time of [
+        '2026-12-01T00:10:00.000Z',
+        '2026-12-01T01:10:00.000Z',
+        '2026-12-01T02:10:00.000Z',
+      ])
+        expect(await run(time), time).toMatchObject({ final: false });
+      expect(await run('2026-12-01T03:10:00.000Z')).toMatchObject({
+        final: true,
+        queueLanded: true,
+      });
+      expect(alerts()).toHaveLength(0);
+    });
+
     it('drops a dead queue’s leftovers rather than counting them into the next', async () => {
       const expected = await whole();
       await insertDays([OLD]);

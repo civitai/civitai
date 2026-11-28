@@ -60,10 +60,11 @@ const FULL_RECOMPUTE_HOUR = 3;
 // the cut each hour, the whole season at FULL_RECOMPUTE_HOUR) until a whole-season one lands again.
 const POST_SEASON_FULL_GRACE_MS = 3 * HOUR_MS;
 // The winner is named on the first final run, so a final run must have every removal netted: one
-// whole-season settle up to the finalize window's close. While none has, final is held this long past
-// the close, then given on the hourly window's numbers with an alert, so a person can check the days
-// it did not recompute before the result is used.
-const FINAL_HOLD_MS = 4 * HOUR_MS;
+// whole-season settle up to the finalize window's close. While none has, final is held past the close
+// for as many runs as a whole-season queue opened at the close takes, plus two, then given on the
+// hourly window's numbers with an alert, so a person can check the days it did not recompute before
+// the result is used.
+const finalHoldMs = (plan: RefereeFullPlan) => (Math.ceil(plan.shards / plan.perRun) + 2) * HOUR_MS;
 // Both ClickHouse queries of one settle together, sized for a whole-season window (the nightly run,
 // and every run once the season has ended). It, the hat sync and the Postgres and Redis writes must
 // stay under SETTLE_LOCK_S.
@@ -114,7 +115,7 @@ const startOfUtcDay = (time: Date) =>
 // on through the live season's finalize window), and the first day it recomputes: the day before the
 // cut's day, or the whole season on the nightly full run and on every run once the season has ended.
 // `final`: this run settles the live season's whole finalize window, so its totals are the final ones;
-// `finalOnFallback`: final only because FINAL_HOLD_MS ran out, with days the run did not recompute.
+// `finalOnFallback`: final only because the hold (finalHoldMs) ran out, with days it did not recompute.
 export function refereeWindow(
   event: RefereeEvent,
   season: EventPointSeason,
@@ -124,7 +125,8 @@ export function refereeWindow(
   // When the last whole-season settle's ClickHouse query failed (ms); absent when none is recorded.
   lastFullFailedAt?: number,
   // The hourly window whatever the hour: the run that carries a whole-season queue settles it apart.
-  hourly = false
+  hourly = false,
+  plan = REFEREE_FULL_PLAN
 ) {
   const start = season === 'preview' ? event.previewFrom ?? event.startDate : event.startDate;
   const end = season === 'preview' ? event.startDate : event.endDate;
@@ -153,7 +155,7 @@ export function refereeWindow(
   const landedSettled = Math.floor((landed - SETTLE_LAG_MS) / LIVE_BUCKET_MS) * LIVE_BUCKET_MS;
   const netted = full || (landed > 0 && landedSettled >= removeEnd);
   const closed = season === 'live' && settled >= removeEnd;
-  const final = closed && (netted || now.getTime() >= removeEnd + FINAL_HOLD_MS);
+  const final = closed && (netted || now.getTime() >= removeEnd + finalHoldMs(plan));
   return {
     start,
     cut,
@@ -500,7 +502,7 @@ function queueWindow(queue: RefereeFullQueue): Window {
   };
 }
 
-async function readFullQueue(key: string) {
+async function readFullQueue(key: ReturnType<typeof eventSeasonKeys>['fullQueue']) {
   try {
     const raw = await sysRedis.get(key);
     const queue = raw ? (JSON.parse(raw) as RefereeFullQueue) : undefined;
@@ -846,7 +848,7 @@ export async function runEventPointsReferee(
       });
     }
   };
-  let window = refereeWindow(event, season, now, lastFullAt, lastFullFailedAt);
+  let window = refereeWindow(event, season, now, lastFullAt, lastFullFailedAt, false, plan);
   if (window.cut <= window.start) return { season, rows: 0, changed: 0, final: false };
   await alertOnStaleCut(sysRedis, event, season, window.removeCut);
   // Spread over runs, the whole-season settle is a queue this run carries a step before it settles
@@ -876,7 +878,7 @@ export async function runEventPointsReferee(
         message: error instanceof Error ? error.message : String(error),
       });
     }
-    window = refereeWindow(event, season, now, lastFullAt, lastFullFailedAt, true);
+    window = refereeWindow(event, season, now, lastFullAt, lastFullFailedAt, true, plan);
   }
   let rows: Awaited<ReturnType<typeof queryReferee>>;
   try {

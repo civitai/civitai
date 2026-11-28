@@ -92,7 +92,7 @@ describe('refereeWindow', () => {
           Date.parse(failed)
         );
 
-      it('holds final past the close until four hours on, then gives it flagged', () => {
+      it('holds final past the close for a run plus two hours, then gives it flagged', () => {
         expect(at('2026-12-02T00:10:00.000Z')).toMatchObject({ full: false, final: false });
         expect(at('2026-12-02T02:59:00.000Z').final).toBe(false);
         expect(at('2026-12-02T05:10:00.000Z')).toMatchObject({
@@ -115,6 +115,22 @@ describe('refereeWindow', () => {
           full: false,
           final: false,
         });
+      });
+
+      // A whole-season queue opened at the close takes shards / perRun runs to land.
+      it('holds final for as many more hours as a queue takes to land', () => {
+        const hold = (time: string) =>
+          refereeWindow(
+            FINALIZING,
+            'live',
+            new Date(time),
+            undefined,
+            Date.parse('2026-12-01T00:07:00.000Z'),
+            true,
+            { shards: 16, perRun: 4 }
+          ).final;
+        expect(hold('2026-12-02T05:59:00.000Z')).toBe(false);
+        expect(hold('2026-12-02T06:00:00.000Z')).toBe(true);
       });
 
       it('gives final on a run that is itself whole-season', () => {
