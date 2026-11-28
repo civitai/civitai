@@ -645,8 +645,8 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
   // it commits the text, which stays as the active filter. Reaching
   // the category selector REQUIRES blurring this input, so a blur that wrote through `setSearch`
   // emptied the carrier immediately before every selector-driven index switch — the one path the
-  // carry exists for. `onClear?.()` still fires, unchanged: on mobile it is what closes the search
-  // overlay (`AppHeader` passes `onSearchDone`), and that is not ours to change here.
+  // carry exists for. `onClear?.()` fires on every other blur: on mobile it closes the search
+  // overlay (`AppHeader` passes `onSearchDone`).
   const handleBlur = (event: React.FocusEvent<HTMLInputElement>) => {
     if (filtersFeedInPlace) feedSearch.commit(search);
     else clearDisplayedText();
