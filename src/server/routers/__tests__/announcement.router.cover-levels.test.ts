@@ -59,6 +59,7 @@ beforeEach(() => {
   ] as never);
 });
 
+// civitai/civitai#10767
 describe('announcement covers follow the site’s browsing levels', () => {
   it('civitai.com sends a signed-out profile visitor no R cover, url or rating; the PG cover stays', async () => {
     const rows = await callerFor(GREEN).getCreatorAnnouncements({ userId: AUTHOR });
@@ -85,6 +86,18 @@ describe('announcement covers follow the site’s browsing levels', () => {
       { id: R_COVER, cover: null, nsfwLevel: 0 },
       { id: PG_COVER, cover: 'cover-key-2', nsfwLevel: NsfwLevel.PG },
     ]);
+  });
+
+  it('civitai.com sends an unrated cover to its own author only', async () => {
+    const unrated = { ...row(3, 0), cover: { ...row(3, 0).cover, ingestion: 'Pending' } };
+    dbMock.dbRead.announcement.findMany.mockResolvedValue([unrated] as never);
+
+    const seen = async (viewer?: number) =>
+      covers(await callerFor(GREEN, viewer).getCreatorAnnouncements({ userId: AUTHOR }))[0].cover;
+
+    expect(await seen(AUTHOR)).toBe('cover-key-3');
+    expect(await seen(VIEWER)).toBeNull();
+    expect(await seen()).toBeNull();
   });
 
   it('civitai.red keeps the R cover on the profile and in the feed', async () => {

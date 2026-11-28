@@ -90,8 +90,8 @@ type RawCreatorAnnouncement = {
 };
 
 /**
- * The cover a viewer may see, without the fields only this check reads. Its uploader may see it
- * past the image rule, never past `servableLevels`: what the request's domain may be sent.
+ * The cover a viewer may see, without the fields only this check reads. Held to `servableLevels`,
+ * what the request's domain may be sent; its uploader alone also gets it while still unrated.
  */
 function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
   cover: C | null,
