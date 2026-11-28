@@ -261,7 +261,10 @@ async function seeded() {
 describe('flag on: an index a reindex run is building', () => {
   it('🔴 a sort or filter on it answers 409 index_building with Retry-After; lists on ready indexes and by key are served', async () => {
     const { A, token } = await seeded();
-    for (const query of [{ sort: 'rank' }, { sort: '-rank' }, { 'where[rank]': '30' }]) {
+    for (const query of [{ sort: 'rank' }, { sort: '-rank' }, { 'where[rank]': '30' }] as Record<
+      string,
+      string
+    >[]) {
       const r = await get(token, '/cards', query);
       expect({ query, status: r.status, code: codeOf(r), retry: r.headers['retry-after'] }).toEqual(
         {

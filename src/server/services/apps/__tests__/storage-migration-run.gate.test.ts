@@ -382,6 +382,7 @@ describe("the runner after a later approval (F1: loadTarget supersedes only on a
     collection: 'cards',
     appBlockId: APP,
     ops: [{ op: 'remove' as const, path: '/legacy' }],
+    reindex: null,
     status: 'running' as const,
     cursor: null,
     scanned: 0,
