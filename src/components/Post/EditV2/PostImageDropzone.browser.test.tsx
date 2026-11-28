@@ -323,31 +323,42 @@ describe('PostImageDropzone — items on their way to the post', () => {
     expect(mocks.uploadToS3).not.toHaveBeenCalled();
   });
 
-  test('with upload progress hidden, a file being uploaded gets no tile, but generator media still shows preparing', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => undefined));
-    const file = imageFile('photo.jpg');
-    mocks.files = [
-      {
-        file,
-        progress: 30,
-        uploaded: 1,
-        size: file.size,
-        speed: 0,
-        timeRemaining: 0,
-        status: 'uploading',
-        abort: () => undefined,
-        url: '',
-        name: file.name,
-      },
-    ];
-    orchestratorMediaTransmitter.setUrls('generator', [{ url: SOURCE_URL }]);
-    mocks.params = { src: 'generator' };
-    renderDropzone({ showProgress: false });
+  test.each([
+    { showProgress: true, tiles: [expect.stringMatching(/^blob:/), SOURCE_URL] },
+    // Hidden upload progress hides the upload tile, not the preparing one.
+    { showProgress: false, tiles: [SOURCE_URL] },
+  ])(
+    'showProgress $showProgress: an uploading file and preparing generator media',
+    async ({ showProgress, tiles }) => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => undefined));
+      const file = imageFile('photo.jpg');
+      mocks.files = [
+        {
+          file,
+          progress: 30,
+          uploaded: 1,
+          size: file.size,
+          speed: 0,
+          timeRemaining: 0,
+          status: 'uploading',
+          abort: () => undefined,
+          url: '',
+          name: file.name,
+        },
+      ];
+      orchestratorMediaTransmitter.setUrls('generator', [{ url: SOURCE_URL }]);
+      mocks.params = { src: 'generator' };
+      renderDropzone({ showProgress });
 
-    const tileSrcs = () =>
-      [...document.querySelectorAll('[aria-label="Uploading"] img')].map((img) =>
-        img.getAttribute('src')
-      );
-    await vi.waitFor(() => expect(tileSrcs()).toEqual([SOURCE_URL]));
-  });
+      const tileSrcs = () =>
+        [...document.querySelectorAll('[aria-label="Uploading"] img')].map((img) =>
+          img.getAttribute('src')
+        );
+      await vi.waitFor(() => expect(tileSrcs()).toEqual(tiles));
+      // An upload tile mounts its img a render later, once its local url is made; the true case
+      // shows it does within this wait.
+      await sleep(200);
+      expect(tileSrcs()).toEqual(tiles);
+    }
+  );
 });
