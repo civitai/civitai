@@ -143,7 +143,7 @@ export const upsertBountyEntryHandler = async ({
       },
     });
     if (!bounty) throw throwNotFoundError('Bounty not found');
-    // A block either way reads as a missing bounty, with assertBountyVisible's message, as crucible entry does.
+    // A block either way reads as a missing bounty.
     if ((await getAllBlockedCreatorIds(ctx.user)).includes(bounty.userId))
       throw throwNotFoundError();
     if (bounty.complete) throw throwBadRequestError('Bounty is already complete');
