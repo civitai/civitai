@@ -243,7 +243,6 @@ export function PostImageDropzone({
       }
     );
 
-    // Hide notification after a short delay to allow upload to start
     setTimeout(() => {
       hideNotification(importNotifId);
     }, 500);

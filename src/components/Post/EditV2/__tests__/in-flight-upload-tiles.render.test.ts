@@ -2,13 +2,13 @@
 import { MantineProvider } from '@mantine/core';
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
-import type { act as actType } from 'react-dom/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TrackedFile } from '~/components/FileUpload/FileUploadProvider';
 import type { PreparingMedia } from '~/components/Post/EditV2/InFlightUploadTiles';
 import { InFlightUploadTiles } from '~/components/Post/EditV2/InFlightUploadTiles';
 
-const act = (React as unknown as { act: typeof actType }).act;
+// Our @types/react predates the typing of React 18.3's `act`.
+const act = (React as unknown as { act: (cb: () => unknown) => void }).act;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: ReturnType<typeof createRoot> | undefined;
@@ -83,7 +83,9 @@ describe('InFlightUploadTiles', () => {
     const img = el.querySelector('img');
     expect(img?.getAttribute('src')).toBe('https://example.com/out');
 
-    act(() => img!.dispatchEvent(new Event('error')));
+    act(() => {
+      img!.dispatchEvent(new Event('error'));
+    });
 
     expect(el.querySelector('img')).toBeNull();
     expect(el.querySelector('video')?.getAttribute('src')).toBe('https://example.com/out');

@@ -16,11 +16,19 @@ const mocks = vi.hoisted(() => ({
   post: { id: 1 } as { id: number } | null,
   uploadToS3: vi.fn(),
   showErrorNotification: vi.fn(),
+  createPost: vi.fn(),
 }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
-  return { ...(await importOriginal<typeof TrpcMod>()), trpc: makeTrpcProxy() };
+  return {
+    ...(await importOriginal<typeof TrpcMod>()),
+    trpc: makeTrpcProxy({
+      'post.create': {
+        useMutation: () => ({ isPending: false, mutate: mocks.createPost, reset: vi.fn() }),
+      },
+    }),
+  };
 });
 
 vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
@@ -68,6 +76,8 @@ describe('PostImageDropzone — items on their way to the post', () => {
     mocks.post = { id: 1 };
     mocks.uploadToS3.mockReset().mockImplementation(() => new Promise(() => undefined));
     mocks.showErrorNotification.mockReset();
+    // Never answers: a batch with no post waits on its create.
+    mocks.createPost.mockReset();
   });
   afterEach(() => vi.restoreAllMocks());
 
@@ -117,7 +127,7 @@ describe('PostImageDropzone — items on their way to the post', () => {
   test('a batch whose post create a newer batch replaced does not stay preparing', async () => {
     const png = await (await fetch(SOURCE_URL)).blob();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(png));
-    // No post yet, and the stubbed create never answers: each batch waits on its own create.
+    // No post yet: each batch waits on its own create, which never answers.
     mocks.post = null;
     const first = `${SOURCE_URL}#first`;
     const second = `${SOURCE_URL}#second`;
@@ -130,8 +140,7 @@ describe('PostImageDropzone — items on their way to the post', () => {
 
     orchestratorMediaTransmitter.setUrls('generator', [{ url: first }]);
     await vi.waitFor(() => expect(preparingSrcs()).toEqual([first]));
-    // Long enough for the first download to finish and its create to start.
-    await new Promise((r) => setTimeout(r, 200));
+    await vi.waitFor(() => expect(mocks.createPost).toHaveBeenCalledTimes(1));
 
     orchestratorMediaTransmitter.setUrls('generator', [{ url: second }]);
     await vi.waitFor(() => expect(preparingSrcs()).toEqual([second]));
