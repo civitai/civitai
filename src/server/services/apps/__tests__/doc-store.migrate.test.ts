@@ -238,4 +238,38 @@ describe('migrateDocuments', () => {
     expect([b?.data, b?.version]).toEqual([{ stars: 4 }, 2]);
     await assertUsageConsistent(h, app, NS_PROD);
   });
+
+  it('🔴 REINDEX: a stored value the newly declared type refuses gets no row, its other indexes do, and it is reported index_value', async () => {
+    const app = freshApp('REINDEXVALUE');
+    const me = ctx(app, NS_PROD, ALICE);
+    const before: DocCollection = { name: 'tags', config: decl({ visibility: 'private' }) };
+    const after: DocCollection = {
+      name: 'tags',
+      config: decl({ visibility: 'private', indexes: { rank: 'number', label: 'string' } }),
+    };
+    await store.put(me, before, 'bad', { rank: 'high', label: 'lab-bad' });
+    await store.put(me, before, 'good', { rank: 7, label: 'lab-good' });
+    const r = await maint.migrateDocuments(app, after, () => null, { limit: 10, reindex: true });
+    expect([r.scanned, r.migrated, r.unchanged, r.failed, r.failures]).toEqual([
+      2,
+      0,
+      1,
+      1,
+      [{ scopeUid: ALICE, key: 'bad', code: 'index_value' }],
+    ]);
+    const rows = await h.raw(
+      `SELECT key, name, v_text, v_num FROM appdata.doc_index WHERE app_id = $1 ORDER BY key, name`,
+      [app]
+    );
+    expect(
+      rows.map((x) => [x.key, x.name, x.v_text, x.v_num === null ? null : Number(x.v_num)])
+    ).toEqual([
+      ['bad', 'label', 'lab-bad', null],
+      ['good', 'label', 'lab-good', null],
+      ['good', 'rank', null, 7],
+    ]);
+    // The document itself is untouched.
+    const bad = await store.get(me, after, 'bad');
+    expect([bad?.data, bad?.version]).toEqual([{ rank: 'high', label: 'lab-bad' }, 1]);
+  });
 });

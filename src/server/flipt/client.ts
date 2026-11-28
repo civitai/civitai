@@ -502,7 +502,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // `409 index_building` (info reports the index `building`). EVALUATED PER APP like the hold above
   // (entityId = the app block id whose documents are listed, NO context). DEFAULT-OFF — absent or
   // Flipt unreachable: no run is planned and every declared index is served as before (an added
-  // index then lists only documents written since). See `storage-migration-run.service.ts`.
+  // index then lists only documents written since). 🔴 Turn it on only after every pod runs the
+  // code that reads it, and never roll back past that code while a reindex run is open: older code
+  // reads the run's reindex op as a remove and ends the run without reindexing. See
+  // `storage-migration-run.service.ts`.
   APP_BLOCKS_STORAGE_INDEX_BACKFILL = 'app-blocks-storage-index-backfill',
   // A shared document PUT that would change no stored row is free of the shared-write budget:
   // when the body's content hash and index rows equal the stored document's (the caller's own,

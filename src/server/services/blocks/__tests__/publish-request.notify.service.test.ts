@@ -142,6 +142,8 @@ vi.mock('~/server/db/client', () => ({ dbRead: db.read, dbWrite: db.write }));
 // Only the staff platform-updates flag is answered here (off unless the describe at the end turns
 // it on); every other flag reads as it did before.
 const puFlag = vi.hoisted(() => ({ on: false }));
+/** The App Storage reindex-run flag, by app block id (off unless the reindex describe sets it). */
+const backfillFlag = vi.hoisted(() => ({ apps: new Set<string>() }));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const actual = await importOriginal<typeof FliptClient>();
   return {
@@ -149,6 +151,8 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
     isFlipt: async (...args: Parameters<typeof actual.isFlipt>) =>
       args[0] === actual.FLIPT_FEATURE_FLAGS.APP_BLOCKS_PLATFORM_UPDATES
         ? puFlag.on
+        : args[0] === actual.FLIPT_FEATURE_FLAGS.APP_BLOCKS_STORAGE_INDEX_BACKFILL
+        ? backfillFlag.apps.has(String(args[1]))
         : actual.isFlipt(...args),
   };
 });
@@ -1105,5 +1109,95 @@ describe('approveRequest — staff platform updates', () => {
     expect(result.publishRequestId).toBe('req_appr_1');
     expect(shippedWrites()).toEqual([]);
     warn.mockRestore();
+  });
+});
+
+describe('approveRequest — App Storage reindex runs (app-blocks-storage-index-backfill)', () => {
+  // The enforced manifest declares `cards` without `rank`; the approved version adds it.
+  const STORAGE_V1 = {
+    name: 'Cool App',
+    scopes: ['apps:storage'],
+    storage: { collections: { cards: { visibility: 'private', indexes: { phase: 'string' } } } },
+  };
+  const STORAGE_V2 = {
+    ...STORAGE_V1,
+    storage: {
+      collections: {
+        cards: { visibility: 'private', indexes: { phase: 'string', rank: 'number' } },
+      },
+    },
+  };
+
+  /** Every statement the approve sent through a transaction client or the primary, as text + values. */
+  async function approveCapturing(): Promise<
+    { via: 'tx' | 'primary'; sql: string; values: unknown[] }[]
+  > {
+    const sent: { via: 'tx' | 'primary'; sql: string; values: unknown[] }[] = [];
+    const recorder =
+      (via: 'tx' | 'primary') =>
+      async (strings: unknown, ...values: unknown[]) => {
+        sent.push({
+          via,
+          sql: Array.isArray(strings) ? strings.join('?') : String(strings),
+          values,
+        });
+        return [];
+      };
+    const record = recorder('tx');
+    db.read.appBlockPublishRequest.findUnique.mockResolvedValueOnce({
+      ...pendingApproveRow(),
+      manifest: STORAGE_V2,
+    });
+    db.read.appBlock.findFirst.mockResolvedValueOnce(existingAppBlock());
+    // The storage-migration baseline: what the store enforces now, and the approved history.
+    db.write.appBlock.findFirst.mockResolvedValue({ id: 'apb_existing', manifest: STORAGE_V1 });
+    db.write.appBlockPublishRequest.findMany.mockResolvedValue([
+      { id: 'req_prev', manifest: STORAGE_V1 },
+    ]);
+    const original = db.write.$transaction.getMockImplementation();
+    const originalRaw = db.write.$queryRaw.getMockImplementation();
+    db.write.$queryRaw.mockImplementation(recorder('primary') as never);
+    db.write.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) =>
+      fn({
+        ...db.write,
+        $queryRaw: record,
+        $executeRaw: async () => 0,
+        $executeRawUnsafe: async () => 0,
+      })
+    );
+    try {
+      await approveRequest({ publishRequestId: 'req_appr_1', reviewerUserId: 9 });
+    } finally {
+      if (original) db.write.$transaction.mockImplementation(original);
+      if (originalRaw) db.write.$queryRaw.mockImplementation(originalRaw);
+      db.write.appBlock.findFirst.mockResolvedValue(null);
+      db.write.appBlockPublishRequest.findMany.mockResolvedValue([]);
+    }
+    return sent;
+  }
+  /** The runs the approve reserved: collection → its ops, from the INSERT's two arrays. */
+  const reserved = (sent: { via: string; sql: string; values: unknown[] }[]) =>
+    sent
+      .filter((st) => st.sql.includes('INSERT INTO "app_storage_migration_runs"'))
+      .map((st) => {
+        const collections = st.values.find(Array.isArray) as string[];
+        const ops = st.values.filter(Array.isArray)[1] as string[];
+        return [st.via, Object.fromEntries(collections.map((c, i) => [c, JSON.parse(ops[i])]))];
+      });
+
+  afterEach(() => backfillFlag.apps.clear());
+
+  it('🔴 flag on: the approve reserves (and records) a reindex run building the added index', async () => {
+    backfillFlag.apps.add('apb_existing');
+    const run = { cards: [{ op: 'reindex', build: ['rank'] }] };
+    // Reserved under the gate's lock (in its transaction), then re-recorded by the start.
+    expect(reserved(await approveCapturing())).toEqual([
+      ['tx', run],
+      ['primary', run],
+    ]);
+  });
+
+  it('flag off: the same approve reserves nothing', async () => {
+    expect(reserved(await approveCapturing())).toEqual([]);
   });
 });

@@ -3030,6 +3030,14 @@ function buildDocStore(deps: DocStoreDeps) {
     return { ...result, done: true };
   }
 
+  /** Whose per-user usage a migrated document's size change is charged to; null for none. */
+  function migrationOwner(scope: number, row: Record<string, unknown>): number | null {
+    if (scope !== 0) return scope;
+    return row.author_kind === 'user' && row.author_uid !== null && row.author_uid !== undefined
+      ? Number(row.author_uid)
+      : null;
+  }
+
   /**
    * SCHEMA MIGRATION (`storage-migration-run.service.ts`): run `transform` over ONE PAGE of one
    * collection's PRODUCTION documents — every key space, hidden documents included — after
@@ -3051,21 +3059,15 @@ function buildDocStore(deps: DocStoreDeps) {
    * schema afterwards — what an `acknowledge` op accepted. `next` is the cursor of the next page,
    * or null when this one was the last.
    *
-   * `opts.reindex` (the reindex run, for an index added or removed by a later version): a document
-   * the transform leaves unchanged still gets its index rows re-derived from its stored body under
-   * the collection's declared indexes, in its own locked transaction, with no new version, seq or
-   * charge. Without it an unchanged document's index rows are left as they were, so an index added
-   * since it was written has no row for it. A stored value the declared type refuses gets no row
-   * and the document is counted in `failed` (code `index_value`).
+   * `opts.reindex` (the reindex run, planned when a later version adds or re-types an index): a
+   * document the transform leaves unchanged still gets its index rows re-derived from its stored
+   * body under the collection's CURRENT declared indexes, in the same locked transaction, with no
+   * new version, seq or charge; so the added index gains its rows and any index no longer declared
+   * loses them in the same pass. Without it an unchanged document's index rows are left as they
+   * were. A stored value the declared type refuses gets no row for that index (its other rows are
+   * still written) and the document is counted in `failed` with code `index_value`, not as left
+   * as it was.
    */
-  /** Whose per-user usage a migrated document's size change is charged to; null for none. */
-  function migrationOwner(scope: number, row: Record<string, unknown>): number | null {
-    if (scope !== 0) return scope;
-    return row.author_kind === 'user' && row.author_uid !== null && row.author_uid !== undefined
-      ? Number(row.author_uid)
-      : null;
-  }
-
   async function migrateDocuments(
     appId: string,
     coll: DocCollection,

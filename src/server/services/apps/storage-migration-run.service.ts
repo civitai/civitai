@@ -39,15 +39,23 @@
 // reindex run is planned and no index reads as building). A document's index rows are written
 // only by a write of that document, so an index ADDED by a later version has no rows for the
 // documents stored before it, and a list filtering or sorting on it would silently omit them. On
-// approve of a version that adds, re-types or removes an index of a collection an earlier version
-// declared ({@link planIndexRebuilds}), the collection's run carries a `reindex` op naming the
-// indexes it builds: `migrateDocuments` then re-derives every document's index rows (a removed
-// index's rows go too), changed or not. It is an ordinary run here: the same row (merged with the
-// collection's migration ops, if any), the same paging, claim, resume, hold and approve gate. While
-// it is open (pending, running, or failed: never a partial list), {@link buildingIndexesFor} reports
-// its indexes as building, and a list on one answers `409 index_building` (`doc-store.ts`). The op
-// lives in the run's `ops` column, so no schema change is needed; `applyMigrationOps` never sees it
+// approve of a version that adds or re-types an index of a collection an earlier version declared,
+// or the first approve with the flag on of an app whose indexes were added earlier
+// ({@link planIndexRebuilds}), the collection's run carries a `reindex` op naming the indexes it
+// builds: `migrateDocuments` then re-derives every document's index rows (rows of an index no
+// longer declared go too), changed or not. It is an ordinary run here: the same row (merged with
+// the collection's migration ops, if any), the same paging, claim, resume, hold and approve gate,
+// except that it is first claimed only {@link REINDEX_START_DELAY_MINUTES} after it was reserved
+// (replica lag). Until a run of the collection completes, {@link reindexState} reports its indexes
+// as building, and a list on one answers `409 index_building` (`doc-store.ts`). The op lives in the
+// run's `ops` column, so no schema change is needed; `applyMigrationOps` never sees it
 // ({@link toRun} splits it out).
+//
+// 🔴 ROLLOUT: a pod running code from before reindex runs reads the reindex op as a `remove` with
+// no path and throws on every document, so the run ends `completed_with_failures` having
+// reindexed nothing and applied none of its merged migration ops. Turn the flag on only after
+// every pod runs this code, and never roll back past it while a reindex run is open. A run that
+// ended that way (every sampled failure `internal`) keeps its indexes building.
 
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
@@ -82,6 +90,23 @@ export const STORAGE_MIGRATION_STALE_MINUTES = 15;
  * Prisma binds a number as int8, so a bound `${n}` fails every call.
  */
 const STALE_INTERVAL = Prisma.raw(`make_interval(mins => ${STORAGE_MIGRATION_STALE_MINUTES})`);
+/**
+ * How long after it is reserved a run carrying a reindex op waits before it is first claimed: a
+ * bound on replica lag. The store resolves a request's collection declarations from the read
+ * replica (`doc-store-access.ts`), and every write re-derives its document's index rows from the
+ * declaration it resolved; a write still served the declaration from before the approve would
+ * drop the rows of the added index. Once the replica has the new manifest no write does that, so
+ * a run that starts after the bound passes over every document whose last write could have.
+ * While it waits the run is pending, so its indexes read as building.
+ */
+export const REINDEX_START_DELAY_MINUTES = 5;
+/**
+ * SQL: the row is claimable now as far as the start delay goes (inlined like `STALE_INTERVAL`).
+ * A run without a reindex op is never delayed.
+ */
+const REINDEX_DELAY_PASSED = Prisma.raw(
+  `NOT ("ops" @> '[{"op":"reindex"}]'::jsonb AND "created_at" > CURRENT_TIMESTAMP - make_interval(mins => ${REINDEX_START_DELAY_MINUTES}))`
+);
 /** Consecutive failed attempts after which a run is `failed` and the job stops picking it. */
 export const STORAGE_MIGRATION_MAX_ATTEMPTS = 5;
 /** Approved manifests read for a re-declared collection's baseline (newest first). */
@@ -489,6 +514,7 @@ async function claim(
         "heartbeat_at" = CURRENT_TIMESTAMP
     WHERE "publish_request_id" = ${publishRequestId} AND "collection" = ${collection}
       AND "attempts" < ${STORAGE_MIGRATION_MAX_ATTEMPTS}::int
+      AND ${REINDEX_DELAY_PASSED}
       AND ("status" = 'pending'
         OR ("status" = 'running'
           AND "heartbeat_at" < CURRENT_TIMESTAMP - ${STALE_INTERVAL}))
@@ -726,72 +752,149 @@ export async function isIndexBackfillOn(appBlockId: string): Promise<boolean> {
 }
 
 /**
- * THE reindex plan of an approve: for every collection `next` declares whose declared indexes
- * differ from `prev`'s (one added, re-typed or removed), a reindex op building the added and
- * re-typed ones. A collection `prev` does not declare is planned only when an earlier approved
- * manifest (`approved`) declared it (documents of that declaration may still be stored) and `next`
- * declares an index on it; a collection no version declared before has no documents to reindex.
+ * THE reindex plan of an approve: for every collection `next` declares, a reindex op building
+ * - the indexes added or re-typed against `prev` (what the store enforced before this approve), and
+ * - unless the collection already had a completed reindex run (`reindexed`), every declared index
+ *   that some earlier declaration of the collection (`prev` or any `approved` manifest) did not
+ *   declare with the same type: documents written under that declaration may lack its rows. This
+ *   covers indexes added while the flag was off (or before it existed): the first approve with the
+ *   flag on backfills them. An index every declaration of the collection carried, with the same
+ *   type, was written with every document, so it needs nothing.
+ * A collection no earlier version declared has no documents and is never planned. A version that
+ * only removes an index plans nothing: an undeclared index is never read, a later write of the
+ * document drops its rows, and any reindex run deletes them in passing.
  */
 export function planIndexRebuilds(
   prev: unknown,
   next: unknown,
-  approved: readonly unknown[] = []
+  approved: readonly unknown[] = [],
+  reindexed: ReadonlySet<string> = new Set()
 ): Map<string, ReindexOp> {
   const collectionsOf = (m: unknown) =>
     parseManifestStorage(m, APP_STORAGE_ALL_FEATURES_ON).collections;
   const before = collectionsOf(prev);
+  const history = [prev, ...approved].map(collectionsOf);
   const plan = new Map<string, ReindexOp>();
   for (const [name, decl] of collectionsOf(next)) {
+    const earlier = history.flatMap((c) => {
+      const d = c.get(name);
+      return d ? [d] : [];
+    });
+    if (earlier.length === 0) continue;
     const old = before.get(name);
-    if (!old) {
-      if (decl.indexes.size === 0) continue;
-      if (!approved.some((m) => collectionsOf(m).has(name))) continue;
-      plan.set(name, { op: 'reindex', build: [...decl.indexes.keys()].sort() });
-      continue;
+    const build = new Set<string>();
+    for (const [index, type] of decl.indexes) {
+      if (old && old.indexes.get(index) !== type) build.add(index);
+      if (!reindexed.has(name) && earlier.some((d) => d.indexes.get(index) !== type)) {
+        build.add(index);
+      }
     }
-    const build = [...decl.indexes]
-      .filter(([index, type]) => old.indexes.get(index) !== type)
-      .map(([index]) => index)
-      .sort();
-    const removed = [...old.indexes.keys()].some((index) => !decl.indexes.has(index));
-    if (build.length > 0 || removed) plan.set(name, { op: 'reindex', build });
+    if (build.size > 0) plan.set(name, { op: 'reindex', build: [...build].sort() });
   }
   return plan;
 }
 
+/** One reindex run as {@link reindexState} reads it. */
+export type ReindexRunRow = {
+  collection: string;
+  status: string;
+  build: string[];
+  /** The sampled failures' codes. */
+  failureCodes: string[];
+};
+
 /**
- * The indexes of an app's collections still being built: those named by the reindex op of a run
- * that is pending, running or failed (a failed run never finished, so its index stays unserved
- * rather than answering a partial list). Keyed by collection; only `collection` when given. Reads
- * the main database; a missing runs table means no run exists, so nothing is building. Callers
- * consult it only while {@link isIndexBackfillOn} is on for the app.
+ * Whether a finished run left its documents reindexed. `completed` did. `completed_with_failures`
+ * did unless every sampled failure is `internal`: that is what a pod without reindex support
+ * leaves (it reads the reindex op as a remove and throws on every document), so such a run did
+ * not reindex anything and counts as failed.
+ */
+function reindexCompleted(run: ReindexRunRow): boolean {
+  if (run.status === 'completed') return true;
+  return (
+    run.status === 'completed_with_failures' &&
+    !(run.failureCodes.length > 0 && run.failureCodes.every((code) => code === 'internal'))
+  );
+}
+
+/**
+ * THE building rule, over one app's reindex runs in creation order. A completed run rebuilt EVERY
+ * index the collection declared when it ran, so it clears whatever earlier runs were building.
+ * After the collection's last completed run, a run that is pending, running or failed (or
+ * completed with only `internal` failures) keeps its `build` indexes building: a failed run never
+ * finished, so its index is not served partial; the next approve that changes an index of the
+ * collection plans a new run, which clears it when it completes. A superseded run counts for
+ * neither. `reindexed`: the collections with at least one completed run.
+ */
+export function reindexState(runs: readonly ReindexRunRow[]): {
+  building: Map<string, Set<string>>;
+  reindexed: Set<string>;
+} {
+  const building = new Map<string, Set<string>>();
+  const reindexed = new Set<string>();
+  for (const run of runs) {
+    if (reindexCompleted(run)) {
+      building.delete(run.collection);
+      reindexed.add(run.collection);
+      continue;
+    }
+    if (run.status === 'superseded') continue;
+    const set = building.get(run.collection) ?? new Set<string>();
+    for (const index of run.build) set.add(index);
+    if (set.size > 0) building.set(run.collection, set);
+  }
+  return { building, reindexed };
+}
+
+/**
+ * An app's reindex runs (only `collection`'s when given), oldest first, from the main database's
+ * primary. A missing runs table means no run exists.
+ */
+async function loadReindexRuns(appBlockId: string, collection?: string): Promise<ReindexRunRow[]> {
+  let rows: Record<string, unknown>[];
+  try {
+    rows = (await raw().$queryRaw`
+      SELECT "collection", "status", "ops", "failures" FROM "app_storage_migration_runs"
+      WHERE "app_block_id" = ${appBlockId}
+        AND (${collection ?? null}::text IS NULL OR "collection" = ${collection ?? null}::text)
+        AND "ops" @> '[{"op":"reindex"}]'::jsonb
+      ORDER BY "created_at", "publish_request_id"
+    `) as Record<string, unknown>[];
+  } catch (err) {
+    if (await isRunsTableMissing(err)) return [];
+    throw err;
+  }
+  return rows.flatMap((r) => {
+    const op = (Array.isArray(r.ops) ? (r.ops as unknown[]) : []).find(isReindexOp);
+    if (!op) return [];
+    const failures = Array.isArray(r.failures) ? (r.failures as { code?: unknown }[]) : [];
+    return [
+      {
+        collection: r.collection as string,
+        status: r.status as string,
+        build: op.build,
+        failureCodes: failures.map((f) => String(f?.code)),
+      },
+    ];
+  });
+}
+
+/**
+ * The indexes of an app's collections still being built ({@link reindexState}), keyed by
+ * collection; only `collection` when given. Callers consult it only while
+ * {@link isIndexBackfillOn} is on for the app, and serve only indexes the collection still
+ * declares (an undeclared name is refused as undeclared first).
  */
 export async function buildingIndexesFor(
   appBlockId: string,
   collection?: string
 ): Promise<Map<string, Set<string>>> {
-  let rows: Record<string, unknown>[];
-  try {
-    rows = (await raw().$queryRaw`
-      SELECT "collection", "ops" FROM "app_storage_migration_runs"
-      WHERE "app_block_id" = ${appBlockId}
-        AND (${collection ?? null}::text IS NULL OR "collection" = ${collection ?? null}::text)
-        AND "status" IN ('pending', 'running', 'failed')
-        AND "ops" @> '[{"op":"reindex"}]'::jsonb
-    `) as Record<string, unknown>[];
-  } catch (err) {
-    if (await isRunsTableMissing(err)) return new Map();
-    throw err;
-  }
-  const out = new Map<string, Set<string>>();
-  for (const r of rows) {
-    const op = (Array.isArray(r.ops) ? (r.ops as unknown[]) : []).find(isReindexOp);
-    if (!op) continue;
-    const set = out.get(r.collection as string) ?? new Set<string>();
-    for (const index of op.build) set.add(index);
-    out.set(r.collection as string, set);
-  }
-  return out;
+  return reindexState(await loadReindexRuns(appBlockId, collection)).building;
+}
+
+/** The app's collections with at least one completed reindex run ({@link planIndexRebuilds}). */
+export async function reindexedCollections(appBlockId: string): Promise<Set<string>> {
+  return reindexState(await loadReindexRuns(appBlockId)).reindexed;
 }
 
 /**
@@ -917,6 +1020,7 @@ export async function resumeStorageMigrationRuns(
     rows = (await raw().$queryRaw`
       SELECT "publish_request_id", "collection", "app_block_id" FROM "app_storage_migration_runs"
       WHERE "attempts" < ${STORAGE_MIGRATION_MAX_ATTEMPTS}::int
+        AND ${REINDEX_DELAY_PASSED}
         AND ("status" = 'pending'
           OR ("status" = 'running'
             AND "heartbeat_at" < CURRENT_TIMESTAMP - ${STALE_INTERVAL}))

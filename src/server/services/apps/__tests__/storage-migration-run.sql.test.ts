@@ -562,15 +562,38 @@ describe('reindex runs (app-blocks-storage-index-backfill) on a real database', 
     },
   };
 
-  /** One run row with its own `ops`, for the building-state reads. */
-  async function insertOpsRun(request: string, collection: string, status: string, ops: unknown) {
+  /**
+   * One run row with its own `ops`, reserved `minutesAgo` minutes ago (the creation order the
+   * building rule reads, and the reindex start delay), with sampled failure codes.
+   */
+  async function insertOpsRun(
+    request: string,
+    collection: string,
+    status: string,
+    ops: unknown,
+    opts: { minutesAgo?: number; failureCodes?: string[] } = {}
+  ) {
     await db.query(
       `INSERT INTO app_storage_migration_runs
-         (publish_request_id, collection, app_block_id, ops, status)
-       VALUES ($1, $2, $3, $4::jsonb, $5)`,
-      [request, collection, APP, JSON.stringify(ops), status]
+         (publish_request_id, collection, app_block_id, ops, status, failures, created_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6::jsonb, now() - make_interval(mins => $7::int))`,
+      [
+        request,
+        collection,
+        APP,
+        JSON.stringify(ops),
+        status,
+        JSON.stringify(
+          (opts.failureCodes ?? []).map((code, i) => ({ scopeUid: 0, key: `k${i}`, code }))
+        ),
+        opts.minutesAgo ?? 0,
+      ]
     );
   }
+  const building = async (collection?: string) =>
+    Object.fromEntries(
+      [...(await buildingIndexesFor(APP, collection))].map(([c, set]) => [c, [...set].sort()])
+    );
 
   it('🔴 a reindex is reserved as a run: its own row, or appended to the migration ops of the same collection', async () => {
     await insertRequest('pubreq_X', withRank, 'pending');
@@ -618,41 +641,125 @@ describe('reindex runs (app-blocks-storage-index-backfill) on a real database', 
     expect((await rows()).map((r) => r.publish_request_id)).toEqual(['pubreq_A']);
   });
 
-  it('🔴 an index is building while its run is pending, running or failed, and ready once it completed or was superseded', async () => {
-    for (const [i, status] of [
-      'pending',
-      'running',
-      'failed',
-      'completed',
-      'completed_with_failures',
-      'superseded',
-    ].entries()) {
+  it('🔴 an index is building while its run is pending, running or failed, and not once it completed or was superseded', async () => {
+    for (const [i, status] of ['pending', 'running', 'failed', 'superseded'].entries()) {
       await insertRequest(`pubreq_S${i}`, withRank);
-      await insertOpsRun(`pubreq_S${i}`, 'notes', status, [
+      await insertOpsRun(`pubreq_S${i}`, `c_${status}`, status, [
         { op: 'reindex', build: [`ix_${status}`] },
       ]);
     }
-    // A migration-only run builds no index, and another collection's reindex is its own.
-    await insertRequest('pubreq_M', withRank);
-    await insertOpsRun('pubreq_M', 'notes', 'running', [{ op: 'remove', path: '/old' }]);
-    await insertOpsRun('pubreq_M', 'cards', 'pending', [
-      { op: 'remove', path: '/legacy' },
-      { op: 'reindex', build: ['status'] },
-    ]);
-    const all = await buildingIndexesFor(APP);
-    expect(Object.fromEntries([...all].map(([c, set]) => [c, [...set].sort()]))).toEqual({
-      cards: ['status'],
-      notes: ['ix_failed', 'ix_pending', 'ix_running'],
+    await insertRequest('pubreq_C', withRank);
+    await insertOpsRun('pubreq_C', 'c_completed', 'completed', [{ op: 'reindex', build: ['ix'] }]);
+    // A migration-only run builds no index.
+    await insertOpsRun('pubreq_C', 'c_migration', 'running', [{ op: 'remove', path: '/old' }]);
+    expect(await building()).toEqual({
+      c_failed: ['ix_failed'],
+      c_pending: ['ix_pending'],
+      c_running: ['ix_running'],
     });
-    const notes = await buildingIndexesFor(APP, 'notes');
-    expect([...notes.keys()]).toEqual(['notes']);
+    expect(await building('c_failed')).toEqual({ c_failed: ['ix_failed'] });
     // Another app's runs are not this app's.
     expect([...(await buildingIndexesFor('apb_SQL_OTHER'))]).toEqual([]);
   });
 
+  it('🔴 a later completed reindex of the collection clears an earlier failed one; a newer open run builds again', async () => {
+    await insertRequest('pubreq_F', withRank);
+    await insertRequest('pubreq_G', withRank);
+    await insertRequest('pubreq_H', withRank);
+    await insertOpsRun('pubreq_F', 'notes', 'failed', [{ op: 'reindex', build: ['rank'] }], {
+      minutesAgo: 30,
+    });
+    expect(await building()).toEqual({ notes: ['rank'] });
+    await insertOpsRun('pubreq_G', 'notes', 'completed', [{ op: 'reindex', build: ['tag'] }], {
+      minutesAgo: 20,
+    });
+    expect(await building()).toEqual({});
+    await insertOpsRun('pubreq_H', 'notes', 'pending', [{ op: 'reindex', build: ['at'] }], {
+      minutesAgo: 10,
+    });
+    expect(await building()).toEqual({ notes: ['at'] });
+  });
+
+  it('🔴 a run that ended with only internal failures (a pod without reindex support) did not reindex: still building', async () => {
+    await insertRequest('pubreq_I', withRank);
+    await insertRequest('pubreq_J', withRank);
+    await insertOpsRun(
+      'pubreq_I',
+      'notes',
+      'completed_with_failures',
+      [{ op: 'reindex', build: ['rank'] }],
+      { failureCodes: ['internal', 'internal'] }
+    );
+    await insertOpsRun(
+      'pubreq_J',
+      'cards',
+      'completed_with_failures',
+      [{ op: 'reindex', build: ['status'] }],
+      { failureCodes: ['internal', 'index_value'] }
+    );
+    // A real failure among them means the pass ran: the stored values the type refused are simply
+    // not indexed, as a write would have refused them.
+    expect(await building()).toEqual({ notes: ['rank'] });
+  });
+
+  it('🔴 a reindex run waits out the replica-lag delay before it is first claimed; a migration-only run does not', async () => {
+    await insertRequest('pubreq_D', withRank);
+    await insertOpsRun('pubreq_D', 'notes', 'pending', [REINDEX], { minutesAgo: 1 });
+    await insertOpsRun('pubreq_D', 'cards', 'pending', [{ op: 'remove', path: '/legacy' }], {
+      minutesAgo: 1,
+    });
+    dbMock.dbWrite.appBlockPublishRequest.findUnique.mockResolvedValue({
+      slug: SLUG,
+      manifest: withRank,
+      status: 'approved',
+    });
+    dbMock.dbWrite.appBlockPublishRequest.findFirst.mockResolvedValue({
+      id: 'pubreq_D',
+      manifest: withRank,
+    });
+    const paged: string[] = [];
+    pageStub.migrate = async (_app, coll) => {
+      paged.push((coll as { name: string }).name);
+      return {
+        scanned: 0,
+        migrated: 0,
+        unchanged: 0,
+        failed: 0,
+        invalid: 0,
+        failures: [],
+        next: null,
+      };
+    };
+    try {
+      await runStorageMigrationsForRequest('pubreq_D', ['notes', 'cards'], APP);
+      // The job's sweep does not select it either.
+      expect(await resumeStorageMigrationRuns()).toEqual({
+        advanced: 0,
+        held: 0,
+        tableMissing: false,
+      });
+      expect(paged).toEqual(['cards']);
+      const notes = (await rows()).find((r) => r.collection === 'notes');
+      expect([notes?.status, notes?.attempts, notes?.claim_token]).toEqual(['pending', 0, null]);
+      expect(await building()).toEqual({ notes: ['rank'] });
+      // Past the delay, the sweep takes it.
+      await db.query(
+        `UPDATE app_storage_migration_runs SET created_at = now() - interval '6 minutes'
+         WHERE collection = 'notes'`
+      );
+      expect((await resumeStorageMigrationRuns()).advanced).toBe(1);
+      expect(paged).toEqual(['cards', 'notes']);
+    } finally {
+      pageStub.migrate = null;
+    }
+    expect(await building()).toEqual({});
+  });
+
   it('🔴 a claimed run with a reindex op pages with `reindex`, and its migration ops never see the reindex op', async () => {
     await insertRequest('pubreq_P', withRank);
-    await insertOpsRun('pubreq_P', 'notes', 'pending', [{ op: 'remove', path: '/old' }, REINDEX]);
+    await insertOpsRun('pubreq_P', 'notes', 'pending', [{ op: 'remove', path: '/old' }, REINDEX], {
+      minutesAgo: 6,
+    });
     dbMock.dbWrite.appBlockPublishRequest.findUnique.mockResolvedValue({
       slug: SLUG,
       manifest: withRank,
@@ -721,15 +828,29 @@ describe('planIndexRebuilds', () => {
     });
   });
 
-  it('a removal alone is planned with nothing to build; unchanged indexes plan nothing', () => {
+  it('🔴 a removal alone plans nothing; unchanged indexes plan nothing', () => {
     const next = m({
       posts: { visibility: 'shared', write: 'own', indexes: { status: 'string' } },
       notes: { visibility: 'private' },
     });
-    expect(Object.fromEntries(planIndexRebuilds(V1, next, [V1]))).toEqual({
-      posts: { op: 'reindex', build: [] },
-    });
+    expect(planIndexRebuilds(V1, next, [V1]).size).toBe(0);
     expect(planIndexRebuilds(V1, V1, [V1]).size).toBe(0);
+  });
+
+  it('🔴 an index added before the flag is backfilled by the next approve, unless the collection was reindexed since', () => {
+    // `score` arrived in V1 (no plan then); `status` was declared from the start.
+    const V0 = m({ posts: { visibility: 'shared', write: 'own', indexes: { status: 'string' } } });
+    expect(Object.fromEntries(planIndexRebuilds(V1, V1, [V1, V0]))).toEqual({
+      posts: { op: 'reindex', build: ['score'] },
+    });
+    expect(planIndexRebuilds(V1, V1, [V1, V0], new Set(['posts'])).size).toBe(0);
+    // A change against the enforced manifest is planned even after a completed reindex.
+    const next = m({
+      posts: { visibility: 'shared', write: 'own', indexes: { status: 'string', at: 'time' } },
+    });
+    expect(Object.fromEntries(planIndexRebuilds(V1, next, [V1, V0], new Set(['posts'])))).toEqual({
+      posts: { op: 'reindex', build: ['at'] },
+    });
   });
 
   it('a collection new to the app has no documents to reindex; one an earlier version declared does', () => {
