@@ -345,8 +345,10 @@ its REAL origin, `https://<slug>.<APPS_DOMAIN>` for a published app,
   dependencies, so a framework's own HTML handling is never a finding. A bundle
   without one is served as shipped, so every script and markup file it serves
   is read, `dist/`, `build/`, `node_modules/` and tests included (only `.git/`
-  is not): library code such a bundle vendors can be a finding, which the
-  moderator reads and overrides with a reason when no shared value reaches it. That
+  is not; a root `node_modules/`, which the build pipeline removes before
+  serving, is read anyway rather than resting on that step): library code
+  such a bundle vendors can be a finding, which the moderator reads and
+  overrides with a reason when no shared value reaches it. That
   check plus text rendering is what keeps injected shared content from
   executing (GATE-2, `shared-content-safety.ts`). It is a pattern check, not a
   proof: script that runs without an HTML sink (a `javascript:` URL in an

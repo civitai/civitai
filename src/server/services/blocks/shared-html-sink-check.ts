@@ -29,24 +29,27 @@ import { HOLD_REASON_MAX } from '~/shared/constants/publish-request-holds.consta
  *     `*.spec.*` or `.d.ts` file. A framework's own HTML handling (React's
  *     `dangerouslySetInnerHTML` support, Lit's template creation) lives in dependencies the build
  *     installs, so it is never read.
- *   - AS SHIPPED (no root `package.json`): the files are served exactly as submitted, so a file
- *     under `dist/`, `build/` or `node_modules/` is code that runs in the frame. Only `.git/` is
- *     skipped ({@link SKIPPED_PATH_AS_SHIPPED}). Tests (`__tests__/`, `*.test.*`, `*.spec.*`) are
- *     served like any other file, so they are read. A `.d.ts` is read too, failing closed: its
- *     name does not stop a page loading it with a `<script src>`, and whether it then runs
- *     depends on the content type the static server sends, which this check does not decide; a
- *     declarations-only file that spells a sink costs one override. So framework or library code
- *     the app vendors (a copy of React DOM under `node_modules/`) can be a finding; the moderator
- *     reads it and overrides the hold with a reason when no shared value reaches it. That is the
- *     intended trade: what runs is read.
+ *   - AS SHIPPED (no root `package.json`): the files are served as submitted, so a file under
+ *     `dist/`, `build/` or a nested `node_modules/` is code that runs in the frame. Only `.git/` is
+ *     skipped ({@link SKIPPED_PATH_AS_SHIPPED}). A ROOT `node_modules/` is read too, though the
+ *     build pipeline removes it before serving today: that step lives outside this repository and
+ *     nothing here pins it, so the check does not rest on it (failing closed). Tests
+ *     (`__tests__/`, `*.test.*`, `*.spec.*`) are served like any other file, so they are read. A
+ *     `.d.ts` is read too, failing closed: its name does not stop a page loading it with a
+ *     `<script src>`, and whether it then runs depends on the content type the static server
+ *     sends, which this check does not decide; a declarations-only file that spells a sink costs
+ *     one override. So framework or library code the app vendors (a copy of React DOM) can be a
+ *     finding; the moderator reads it and overrides the hold with a reason when no shared value
+ *     reaches it. That is the intended trade.
  *
  * WHAT IT FINDS: each place the code passes a value into an HTML sink ({@link HTML_SINK_KINDS}).
  * An assignment-shaped sink (`innerHTML`, `outerHTML`, `srcdoc`, the `__html` of
  * `dangerouslySetInnerHTML`) whose whole value is ONE string literal with no `${` is not a
  * finding: no data reaches it. Every call-shaped sink is a finding whatever its arguments, with
- * one exception: a `parseFromString(` call whose arguments hold a MIME type string literal that is
- * not an HTML one (`'application/xml'`, `'text/xml'`; the HTML ones are `text/html`,
- * `application/xhtml+xml` and `image/svg+xml`) is not a finding. A computed MIME type is.
+ * one exception: a `parseFromString(` call whose first MIME-type-shaped string literal (within
+ * its first 500 argument characters) is not an HTML one (`'application/xml'`, `'text/xml'`; the
+ * HTML ones are `text/html`, `application/xhtml+xml` and `image/svg+xml`) is not a finding. A
+ * computed MIME type is.
  *
  * KNOWN LIMITS (deterministic pattern matching, not a proof). Not found:
  *   - a sink reached by a computed name (`el['inner' + 'HTML']`), through `eval`, or set without an
@@ -56,6 +59,9 @@ import { HOLD_REASON_MAX } from '~/shared/constants/publish-request-holds.consta
  *     attribute set from data (`setAttribute('onclick', x)`), a `blob:`/`data:` HTML frame;
  *   - in a BUILT bundle, any file its skip list skips, even one the app's own code imports (for
  *     example a component under a directory named `build`);
+ *   - in a BUILT bundle, prebuilt files COMMITTED under `dist/` or `build/`: when that directory
+ *     is the build's output and the build leaves them in place they are served, and this check
+ *     skips them;
  *   - in either kind, script in a file whose extension is not a script or markup one (a `.txt`
  *     loaded by a `<script src>`), and anything under `.git/`.
  * A sink spelled in a comment IS a finding. The moderator still reads the version's code.

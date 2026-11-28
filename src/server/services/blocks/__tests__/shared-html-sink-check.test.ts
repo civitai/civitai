@@ -331,8 +331,8 @@ describe('findHtmlSinks: what is read in a BUILT bundle', () => {
 });
 
 /**
- * An AS-SHIPPED bundle (no root `package.json`) is served exactly as submitted, so its `dist/`,
- * `build/` and `node_modules/` files run in the frame and are read; a BUILT one serves its build's
+ * An AS-SHIPPED bundle (no root `package.json`) is served as submitted, so its `dist/`, `build/`
+ * and nested `node_modules/` files run in the frame and are read; a BUILT one serves its build's
  * output, so the same paths are skipped. Each fixture: its own path, sink kind and line.
  */
 describe('findHtmlSinks: the skip list follows the bundle kind', () => {
@@ -350,7 +350,7 @@ describe('findHtmlSinks: the skip list follows the bundle kind', () => {
       sink: 'document.write',
     },
     {
-      path: 'node_modules/widget/index.js',
+      path: 'lib/node_modules/widget/index.js',
       text: 'export function mount(r, html) {\n  return r.createContextualFragment(html);\n}\n',
       line: 2,
       sink: 'createContextualFragment',
@@ -409,6 +409,9 @@ describe('findHtmlSinks: the skip list follows the bundle kind', () => {
   it('as shipped: a .d.ts is read (fails closed); .git/ is not', () => {
     expect(isScannedSourcePath('types/globals.d.ts', { built: false })).toBe(true);
     expect(isScannedSourcePath('types/globals.d.ts', { built: true })).toBe(false);
+    // A root node_modules/ is read too: the check does not rest on the build removing it.
+    expect(isScannedSourcePath('node_modules/x/index.mjs', { built: false })).toBe(true);
+    expect(isScannedSourcePath('node_modules/x/index.mjs', { built: true })).toBe(false);
     expect(isScannedSourcePath('.git/hooks/pre-commit.js', { built: false })).toBe(false);
     expect(isScannedSourcePath('vendor/.git/x.js', { built: false })).toBe(false);
   });
@@ -422,7 +425,7 @@ describe('findHtmlSinks: the skip list follows the bundle kind', () => {
       paths: [
         'dist/app.js',
         'build/static/render.mjs',
-        'node_modules/widget/index.js',
+        'lib/node_modules/widget/index.js',
         'src/__tests__/feed.test.js',
         'coverage/lcov-report/prettify.js',
         'src/main.ts',
