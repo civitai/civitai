@@ -6,14 +6,15 @@ import { renderWithProviders } from '../../../test/component-setup';
 
 vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => ({
   ...(await importOriginal<typeof EdgeMediaModule>()),
-  EdgeMedia2: () => null,
+  EdgeMedia2: ({ src }: { src: string }) => <span data-src={src} />,
 }));
 vi.mock('~/components/UserAvatar/UserAvatar', async (importOriginal) => ({
   ...(await importOriginal<typeof UserAvatarModule>()),
   UserAvatar: () => null,
 }));
 
-// The gated-thumb link to the mature site needs the app's domain providers; no case here uses it.
+// The gated thumbnail's link to the mature site reads the app's domain providers; this keeps the
+// path, so the gated case can see whether that link is drawn.
 vi.mock('~/hooks/useRedHref', () => ({ useRedHref: () => (path: string) => path }));
 
 const { CruciblePodium } = await import('~/components/Crucible/CruciblePodium');
@@ -41,7 +42,10 @@ const imageLinks = () =>
   );
 const imageButtons = () =>
   Array.from(document.querySelectorAll<HTMLButtonElement>('button.block.size-full'));
-const viewerOpen = () => !!document.querySelector('[role="dialog"]');
+const viewerShows = () =>
+  document
+    .querySelector('[data-testid="crucible-entry-media-viewer"] [data-src]')
+    ?.getAttribute('data-src');
 
 describe('CruciblePodium — a winner across a block', () => {
   test('opens in the media viewer instead of linking to the image page', async () => {
@@ -59,7 +63,7 @@ describe('CruciblePodium — a winner across a block', () => {
     expect(new Set(imageLinks())).toEqual(new Set(['/images/10']));
 
     imageButtons()[0].click();
-    await expect.poll(viewerOpen).toBe(true);
+    await expect.poll(viewerShows).toBe('image-2');
   });
 
   test('leaves a gated thumbnail unlinked, as there is nothing to open in place', async () => {

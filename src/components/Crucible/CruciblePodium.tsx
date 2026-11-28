@@ -3,7 +3,7 @@ import { IconTrophy } from '@tabler/icons-react';
 import { useState } from 'react';
 import {
   CrucibleEntryMediaViewer,
-  type CrucibleEntryMedia,
+  toCrucibleEntryMedia,
 } from '~/components/Crucible/CrucibleEntryMediaViewer';
 import { WinnerPodiumCard, type WinnerPodiumData } from '~/components/Challenge/WinnerPodiumCard';
 import type { RouterOutput } from '~/types/router';
@@ -23,20 +23,9 @@ export function CruciblePodium({
   blockRelations?: Map<number, boolean>;
 }) {
   const [viewerEntryId, setViewerEntryId] = useState<number | null>(null);
-  const viewerMedia: CrucibleEntryMedia[] = entries.flatMap(({ id, userId, image }) =>
+  const viewerMedia = entries.flatMap(({ id, userId, image }) =>
     image?.url && blockRelations?.has(userId)
-      ? [
-          {
-            entryId: id,
-            imageId: image.id,
-            url: image.url,
-            name: image.name,
-            type: image.type,
-            metadata: image.metadata as MixedObject | null | undefined,
-            nsfwLevel: image.nsfwLevel,
-            hash: image.hash,
-          },
-        ]
+      ? [toCrucibleEntryMedia(id, { ...image, url: image.url })]
       : []
   );
   const viewerIndex = viewerMedia.findIndex(({ entryId }) => entryId === viewerEntryId);

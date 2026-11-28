@@ -22,6 +22,23 @@ export type CrucibleEntryMedia = {
   hash?: string | null;
 };
 
+export const toCrucibleEntryMedia = (
+  entryId: number,
+  image: Omit<CrucibleEntryMedia, 'entryId' | 'imageId' | 'metadata'> & {
+    id: number;
+    metadata?: unknown;
+  }
+): CrucibleEntryMedia => ({
+  entryId,
+  imageId: image.id,
+  url: image.url,
+  name: image.name,
+  type: image.type,
+  metadata: image.metadata as MixedObject | null | undefined,
+  nsfwLevel: image.nsfwLevel,
+  hash: image.hash,
+});
+
 export function CrucibleEntryMediaViewer({
   media,
   index,

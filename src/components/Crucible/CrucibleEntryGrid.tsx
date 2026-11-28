@@ -19,7 +19,7 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import {
   CrucibleEntryMediaViewer,
-  type CrucibleEntryMedia,
+  toCrucibleEntryMedia,
 } from '~/components/Crucible/CrucibleEntryMediaViewer';
 import { CrucibleUserLink } from '~/components/Crucible/CrucibleUserLink';
 import { InViewLoader } from '~/components/InView/InViewLoader';
@@ -150,16 +150,7 @@ export function CrucibleEntryGrid({
     canSeeDetails(entry) && !blockRelations?.has(entry.userId);
   const openableImageIds = gridOrder.filter(opensImageDetail).map((entry) => entry.imageId);
   const hiddenEntries = gridOrder.filter((entry) => !opensImageDetail(entry));
-  const hiddenMedia: CrucibleEntryMedia[] = hiddenEntries.map(({ id, imageId, image }) => ({
-    entryId: id,
-    imageId,
-    url: image.url,
-    name: image.name,
-    type: image.type,
-    metadata: image.metadata,
-    nsfwLevel: image.nsfwLevel,
-    hash: image.hash,
-  }));
+  const hiddenMedia = hiddenEntries.map(({ id, image }) => toCrucibleEntryMedia(id, image));
   // Keyed by entry, not position, so a list that changes under the viewer can't swap what it shows.
   const [viewerEntryId, setViewerEntryId] = useState<number | null>(null);
   const viewerIndex = hiddenMedia.findIndex(({ entryId }) => entryId === viewerEntryId);
