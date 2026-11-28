@@ -5,6 +5,8 @@ package metrics
 
 import (
 	"log/slog"
+	"slices"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -115,6 +117,9 @@ var CacheKinds = []string{"block", "user", "snapshot"}
 // ResumeOutcomes are the `outcome` values of app_data_stream_resumes_total (session.Resume*).
 var ResumeOutcomes = []string{"synced", "cursor_refused", "unsupported", "discarded"}
 
+// OpenStages are the `stage` values of app_data_stream_open_seconds (session.Stage*).
+var OpenStages = []string{"exchange", "subscribe", "snapshot", "total"}
+
 // Metrics holds the series.
 type Metrics struct {
 	Reads         *prometheus.CounterVec
@@ -122,6 +127,9 @@ type Metrics struct {
 	StreamsOpened prometheus.Counter
 	StreamsClosed *prometheus.CounterVec
 	ReadTime      *prometheus.HistogramVec
+	// StreamOpen is the time of each stage of a private stream's open, by stage (OpenStages;
+	// ObserveStreamOpen): how long a stream takes to warm up, and where.
+	StreamOpen *prometheus.HistogramVec
 	// BlockExchanges counts App Block token exchanges by outcome and refusal code; zero while the block
 	// exchange is off.
 	BlockExchanges *prometheus.CounterVec
@@ -231,6 +239,11 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 			Help:    "Time to answer a read, by where the answer came from.",
 			Buckets: []float64{.001, .005, .01, .05, .1, .25, .5, 1, 2, 4, 8},
 		}, []string{"source"}),
+		StreamOpen: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "app_data_stream_open_seconds",
+			Help:    "Time of each stage of a private stream's open, by stage (exchange: the token exchange; subscribe: a subscription call that returned a stream; snapshot: from that call to Live, or a resume's sync; total: from the read that opened the stream to Live). A stream that never reaches Live observes no snapshot and no total.",
+			Buckets: []float64{.01, .05, .1, .25, .5, 1, 2, 4, 8, 15, 30, 60, 120},
+		}, []string{"stage"}),
 		BlockExchanges: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "app_data_block_exchanges_total",
 			Help: "App Block token exchanges at the hub, by outcome (issued, reused, refused, remembered, failed, spent, full, unverifiable) and the refusal code (local: refused here, never sent).",
@@ -278,7 +291,7 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 			return float64(pick(stats()))
 		})
 	}
-	reg.MustRegister(m.Reads, m.Fallbacks, m.StreamsOpened, m.StreamsClosed, m.ReadTime, m.BlockExchanges, m.UserExchangeGuard,
+	reg.MustRegister(m.Reads, m.Fallbacks, m.StreamsOpened, m.StreamsClosed, m.ReadTime, m.StreamOpen, m.BlockExchanges, m.UserExchangeGuard,
 		m.Writes, m.WriteForward, m.FloorReopens, m.ImpliedMajor, m.Overlays, m.SignedOutReads, m.SharedRefusals, m.ServiceTokenFetches,
 		gauge("app_data_streams_open", "Per-user registry streams open now (each counts against the origin's subscription caps).",
 			func(s, _, _, _ int) int { return s }),
@@ -298,6 +311,9 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 	}
 	for _, r := range FallbackReasons {
 		m.Fallbacks.WithLabelValues(r)
+	}
+	for _, st := range OpenStages {
+		m.StreamOpen.WithLabelValues(st)
 	}
 	for _, r := range CloseReasons {
 		m.StreamsClosed.WithLabelValues(r)
@@ -339,6 +355,15 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 		}
 	}
 	return m
+}
+
+// ObserveStreamOpen observes one stage of a stream's open (session.Options.OpenStage). A stage outside
+// OpenStages is not observed, so the label set stays the registered one.
+func (m *Metrics) ObserveStreamOpen(stage string, d time.Duration) {
+	if !slices.Contains(OpenStages, stage) {
+		return
+	}
+	m.StreamOpen.WithLabelValues(stage).Observe(d.Seconds())
 }
 
 // ObserveSharedRefusal counts one shared read answered with a refusal. A reason outside
