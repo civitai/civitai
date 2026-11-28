@@ -33,7 +33,9 @@ const DefaultEnvironment = "civitai-app"
 // GlobalEntityID is the entity id Node's client evaluates with when the caller names none.
 const GlobalEntityID = "global"
 
-// ErrFlagNotFound is Flipt answering that the flag does not exist (HTTP 404).
+// ErrFlagNotFound is Flipt answering that the flag does not exist: an HTTP 404 whose body is Flipt's
+// own not-found error naming the flag. Any other 404 (a wrong path, environment or proxy route) is a
+// plain HTTP error. Rate treats both as no reading.
 var ErrFlagNotFound = errors.New("flag not found")
 
 // Config is where Flipt is.
@@ -85,8 +87,8 @@ type variantRequest struct {
 }
 
 // Variant evaluates flag for the global entity with no context: whether a rule matched, and the
-// variant key it picked. Anything but a 200 whose body carries a boolean `match` is an error; an
-// unknown flag is ErrFlagNotFound.
+// variant key it picked. Anything but a 200 whose body carries a boolean `match` is an error; a 404
+// whose body is Flipt's not-found error for this flag is ErrFlagNotFound.
 func (c *Client) Variant(ctx context.Context, flag string) (match bool, variantKey string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -113,8 +115,7 @@ func (c *Client) Variant(ctx context.Context, flag string) (match bool, variantK
 		return false, "", fmt.Errorf("flipt: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode == http.StatusNotFound && flagNotFound(resp.Body, flag) {
 		return false, "", fmt.Errorf("flipt: %s: %w", flag, ErrFlagNotFound)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -134,6 +135,21 @@ func (c *Client) Variant(ctx context.Context, flag string) (match bool, variantK
 	return *out.Match, out.VariantKey, nil
 }
 
+// flagNotFound reads a 404's body: whether it is Flipt's error for a missing flag, a JSON object whose
+// `message` says the flag, quoted by key (`flag "default/<key>" not found`, or without the namespace),
+// was not found. Classification only: Rate treats every 404 as no reading.
+func flagNotFound(body io.Reader, flag string) bool {
+	var out struct {
+		Message string `json:"message"`
+	}
+	b, _ := io.ReadAll(io.LimitReader(body, 4<<10))
+	if json.Unmarshal(b, &out) != nil {
+		return false
+	}
+	named := strings.Contains(out.Message, `/`+flag+`"`) || strings.Contains(out.Message, `"`+flag+`"`)
+	return named && strings.Contains(out.Message, "not found")
+}
+
 // RefreshInterval is the recorder's CONFIG_TTL_MS: how long Node reuses one reading of the dial.
 const RefreshInterval = 15 * time.Second
 
@@ -141,9 +157,18 @@ const RefreshInterval = 15 * time.Second
 // reading, and every batch with a feed event falls back to Node.
 const DefaultMaxAge = time.Minute
 
+// DecreaseHold is how long a reading keeps counting after it was read: Value is the highest reading
+// of the last DecreaseHold, so an increase of the rate takes effect at the next refresh and a decrease
+// only once every higher reading is DecreaseHold old. Node sees a change later than this service does
+// (its snapshot of the flags is polled every 60 s, it caches the evaluation, and the recorder reuses
+// a reading for 15 s: about 75 s or more), and a session Go treats as unsampled while Node still
+// records it is a feedEvents row nobody writes. Holding the higher rate only sends more batches to
+// Node, which writes them either way. 2 min covers Node's lag with margin.
+const DecreaseHold = 2 * time.Minute
+
 // Rate is one variant flag read in the background and turned into a value by Parse, so a request
 // never waits on Flipt. Value reports no reading until the first read succeeds, and again once the
-// last success is older than MaxAge.
+// last success is older than MaxAge; otherwise it is the highest reading of the last DecreaseHold.
 type Rate struct {
 	read  func(ctx context.Context) (match bool, variantKey string, err error)
 	parse func(variantKey string) float64
@@ -154,14 +179,21 @@ type Rate struct {
 	// Now is the clock (nil: time.Now).
 	Now func() time.Time
 
-	mu    sync.Mutex
+	mu sync.Mutex
+	// readings are the successful reads of the last DecreaseHold, oldest first (empty: none).
+	readings []reading
+}
+
+type reading struct {
 	value float64
-	at    time.Time // zero: never read successfully
+	at    time.Time
 }
 
 // NewRate reads with read (Client.Variant of one flag, in production) and turns a matched variant key
-// into the value with parse; no match is 0, as is a flag Flipt says does not exist (Node's evaluation
-// of a missing key throws, getVariantDetailSync returns null and the recorder reads that as 0).
+// into the value with parse; no match is 0. A failed read is no reading, ErrFlagNotFound included:
+// Node reads a missing flag as 0, but a 0 here makes every session unsampled and Go then answers every
+// feed batch, so a 404 this service misreads (a wrong environment or route) would lose Node's sampled
+// rows; with no reading those batches go to Node instead.
 func NewRate(read func(ctx context.Context) (bool, string, error), parse func(string) float64) *Rate {
 	return &Rate{read: read, parse: parse}
 }
@@ -173,29 +205,46 @@ func (r *Rate) Value() (float64, bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.at.IsZero() || r.now().Sub(r.at) > r.maxAge() {
+	now := r.now()
+	if len(r.readings) == 0 || now.Sub(r.readings[len(r.readings)-1].at) > r.maxAge() {
 		return 0, false
 	}
-	return r.value, true
+	// The latest reading counts whatever its age (MaxAge, not DecreaseHold, decides when it lapses).
+	v := r.readings[len(r.readings)-1].value
+	for _, rd := range r.readings {
+		if now.Sub(rd.at) <= DecreaseHold && rd.value > v {
+			v = rd.value
+		}
+	}
+	return v, true
 }
 
-// Refresh reads the flag once. A success (or ErrFlagNotFound, read as 0) replaces the reading; any
-// other failure keeps the last one until it is MaxAge old.
+// Refresh reads the flag once. A success adds a reading (and forgets the ones older than
+// DecreaseHold); any failure, ErrFlagNotFound included, adds none, so the last success stays current
+// until it is MaxAge old.
 func (r *Rate) Refresh(ctx context.Context) {
 	match, key, err := r.read(ctx)
-	if err != nil && r.OnError != nil {
-		r.OnError(err)
-	}
-	if err != nil && !errors.Is(err, ErrFlagNotFound) {
+	if err != nil {
+		if r.OnError != nil {
+			r.OnError(err)
+		}
 		return
 	}
 	v := 0.0
-	if err == nil && match {
+	if match {
 		v = r.parse(key)
 	}
 	r.mu.Lock()
-	r.value, r.at = v, r.now()
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	now := r.now()
+	keep := r.readings[:0]
+	for _, rd := range r.readings {
+		if now.Sub(rd.at) <= DecreaseHold {
+			keep = append(keep, rd)
+		}
+	}
+	keep = append(keep, reading{value: v, at: now})
+	r.readings = keep
 }
 
 func (r *Rate) maxAge() time.Duration {

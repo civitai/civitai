@@ -2,7 +2,10 @@ package beacon
 
 import (
 	"context"
+	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/civitai/civitai/apps/beacon-go/internal/auth"
 	"github.com/civitai/civitai/apps/beacon-go/internal/fallback"
+	"github.com/civitai/civitai/apps/beacon-go/internal/flipt"
 	"github.com/civitai/civitai/apps/beacon-go/internal/jsvalue"
 )
 
@@ -838,4 +842,27 @@ func dump(o *objSpec) string {
 		}
 	}
 	return b.String() + "}"
+}
+
+// The seam with internal/flipt: a Flipt answering 404 (any body, here a route miss) is no reading,
+// so a feed batch falls back `track-feed-sample-rate`, never served as if the rate were 0. Read
+// through the real client and Rate, as cmd/beacon-go wires them.
+func TestTrackBatchFeedFlipt404FallsBack(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "404 page not found")
+	}))
+	defer srv.Close()
+	c, err := flipt.New(flipt.Config{URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := flipt.NewRate(func(ctx context.Context) (bool, string, error) { return c.Variant(ctx, FeedEventsSampleRateFlag) }, ParseSampleRate)
+	r.Refresh(context.Background())
+	e := sinkEngine(&atomic.Int32{}, nil)
+	e.FeedSampleRate = r.Value
+	body := `[{"kind":"feed","data":{"event":"load","sessionKey":"k1","feed":"models","page":"/models"}}]`
+	if _, err := e.Compute(context.Background(), EndpointTrackBatch, batchReq(body, nil)); fallback.Reason(err) != ReasonTrackFeedSampleRate {
+		t.Fatalf("a 404 from Flipt: %v, want %s", err, ReasonTrackFeedSampleRate)
+	}
 }

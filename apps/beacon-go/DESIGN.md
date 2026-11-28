@@ -201,12 +201,13 @@ still end `failed` or `dropped` at shutdown (§3), as a Node send can fail:
 | `track-impression` | the batch has an `impression` event and the impressions sink is off |
 | `track-feed` | the batch has a `feed` event and the feed sink is off |
 | `track-impression-event-points` | an impression names an Image, Model or Article while a scored event's points window (`previewFrom ?? startDate` to `endDate + finalizeAfterMs`, widened by an hour each side) is open: Node may award view points for it, which depends on the hat map in Redis and writes Redis and the ledger; not reproduced |
-| `track-feed-sample-rate` | a feed event, and no current reading of the `feed-events-sample-rate` variant (Flipt not configured, or no successful read in the last minute) |
+| `track-feed-sample-rate` | a feed event, and no current reading of the `feed-events-sample-rate` variant (Flipt not configured, or no successful read in the last minute; any 404 is a failed read, never a rate of 0). The rate used is the highest reading of the last 2 min, so a decrease takes effect only after Node has seen it |
 | `track-feed-sampled` | a feed event of a sampled session: its row needs the viewer's personal-hot-lead cohort (a per-user Flipt evaluation), the build's page manifest and the recorder's buffer clock; not reproduced |
 | `track-action-unported` | an `Experiment_Exposure` action (its schema reads the experiment registry) |
 | `track-event-invalid` | an element this service's copy of the schema does not accept: Node would drop it, but a value Node has started accepting since the copy was taken would be lost, so Node decides |
 | `disabled` | serve mode with `BEACON_GO_TRACK_BATCH_SERVE` off (§3): every request |
 | `track-queue-full` | serve mode: the batch was computed, but the tracker or the insert queue has room for fewer than its rows (or a client is closing); nothing is queued |
+| `no-writer` | serve mode: the request has rows for a writer the process was not given (a wiring mistake; ping and pulse too); nothing is queued |
 
 When several apply, the first in that order is counted. With the two sinks off, the `track-impression`
 and `track-feed` rates are the share of batches carrying one, as before they were ported.

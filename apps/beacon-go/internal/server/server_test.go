@@ -827,3 +827,73 @@ func TestInsertOf(t *testing.T) {
 		t.Fatalf("%+v %q", got, got.Body)
 	}
 }
+
+// A served request with rows for a writer this process was not given falls back whole (`no-writer`)
+// instead of answering 200 and dropping them: a track batch with tracker rows and no tracker writer,
+// one with impression inserts and no insert writer (its tracker rows are not reserved either), and a
+// ping or pulse row with no tracker writer. A request with no rows for the missing writer is served.
+func TestServeNoWriterFallsBack(t *testing.T) {
+	search := `[{"kind":"search","data":{"query":"q","index":"i"}}]`
+	mixed := `[{"kind":"search","data":{"query":"q","index":"i"}},` +
+		`{"kind":"impression","data":{"sessionKey":"s","entities":[{"entityType":"Post","entityId":1}]}}]`
+	for _, c := range []struct {
+		name               string
+		body               string
+		noTracker, noInsrt bool
+		served             bool
+	}{
+		{"tracker rows, no tracker writer", search, true, false, false},
+		{"impression inserts, no insert writer", mixed, false, true, false},
+		{"tracker rows only, no insert writer", search, false, true, true},
+	} {
+		proxied := 0
+		backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { proxied++; w.WriteHeader(299) })
+		engine := &beacon.Engine{Sessions: nilSessions{}, TrackerEnabled: true, TrackBatchSinks: beacon.Sinks{Impressions: true},
+			Now: func() time.Time { return golden.GoldenNow }}
+		s, _ := newServer(t, engine, backend)
+		tw, iw := &recordingWriter{}, &recordingWriter{}
+		s.Writer, s.Inserts = tw, iw
+		if c.noTracker {
+			s.Writer = nil
+		}
+		if c.noInsrt {
+			s.Inserts = nil
+		}
+		r := trackBatchRequest(t)
+		r.Body = io.NopCloser(strings.NewReader(c.body))
+		rec := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(rec, r)
+		fellBack := testutil.ToFloat64(s.Metrics.Fallbacks.WithLabelValues("track-batch", "serve", "no-writer"))
+		if c.served {
+			if rec.Code != 200 || proxied != 0 || len(tw.rows) != 1 || fellBack != 0 {
+				t.Errorf("%s: %d proxied %d, %d tracker rows, no-writer %v", c.name, rec.Code, proxied, len(tw.rows), fellBack)
+			}
+			continue
+		}
+		if rec.Code != 299 || proxied != 1 || len(tw.rows)+len(iw.rows) != 0 || tw.batches+iw.batches != 0 || fellBack != 1 {
+			t.Errorf("%s: %d proxied %d, %d+%d rows, %d+%d reservations, no-writer %v", c.name, rec.Code, proxied,
+				len(tw.rows), len(iw.rows), tw.batches, iw.batches, fellBack)
+		}
+	}
+	// Ping and pulse: every served fixture with a row falls back with no tracker writer.
+	pings := 0
+	for _, fx := range golden.LoadFixtures(t, golden.Dir) {
+		if fx.Endpoint == beacon.EndpointTrackBatch || fx.Fallback != "" || len(fx.Expect.Writes) == 0 {
+			continue
+		}
+		proxied := 0
+		backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { proxied++; w.WriteHeader(299) })
+		s, _ := newServer(t, fx.Engine(), backend)
+		s.Writer = nil
+		hreq, _ := fx.HTTPRequest(t)
+		rec := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(rec, hreq)
+		if rec.Code != 299 || proxied != 1 || testutil.ToFloat64(s.Metrics.Fallbacks.WithLabelValues(fx.Endpoint, "serve", "no-writer")) != 1 {
+			t.Errorf("%s/%s: %d proxied %d", fx.Endpoint, fx.Name, rec.Code, proxied)
+		}
+		pings++
+	}
+	if pings < 10 {
+		t.Fatalf("only %d ping/pulse fixtures with a row", pings)
+	}
+}

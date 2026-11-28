@@ -53,7 +53,11 @@ func TestVariantRequestAndAnswers(t *testing.T) {
 		body   string
 		notFnd bool
 	}{
-		{404, `{}`, true},
+		{404, `{}`, false},
+		{404, `404 page not found`, false},
+		{404, `{"code":5,"message":"flag \"default/other\" not found","details":[]}`, false},
+		{404, `{"code":5,"message":"flag \"default/f\" not found","details":[]}`, true},
+		{404, `{"message":"flag \"f\" not found"}`, true},
 		{500, `{}`, false},
 		{200, `{"variantKey":"0.1"}`, false},
 		{200, `not json`, false},
@@ -99,7 +103,7 @@ type clock struct{ t time.Time }
 func (c *clock) now() time.Time { return c.t }
 
 // No reading before the first success; a success sets the value (no match is 0); a failure keeps the
-// last reading for MaxAge and then there is none; a missing flag reads 0.
+// last reading for MaxAge and then there is none.
 func TestRate(t *testing.T) {
 	var match bool
 	var key string
@@ -134,17 +138,14 @@ func TestRate(t *testing.T) {
 	if _, ok := r.Value(); ok {
 		t.Fatal("a reading older than MaxAge is still current")
 	}
+	// Past DecreaseHold, so the 0.5 no longer counts.
+	ck.t = ck.t.Add(2 * time.Minute)
 	match, key, err = false, "0.5", nil
 	r.Refresh(context.Background())
 	if v, ok := r.Value(); !ok || v != 0 {
 		t.Fatalf("no match: %v %v", v, ok)
 	}
-	match, err = true, ErrFlagNotFound
-	r.Refresh(context.Background())
-	if v, ok := r.Value(); !ok || v != 0 {
-		t.Fatalf("a missing flag: %v %v", v, ok)
-	}
-	if reads != 5 {
+	if reads != 4 {
 		t.Fatalf("%d reads", reads)
 	}
 	var nilRate *Rate
@@ -190,5 +191,103 @@ func TestRateRun(t *testing.T) {
 	case <-reads:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Start did not read")
+	}
+}
+
+// A 404 is no reading whatever its body, Flipt's own not-found error for this flag included: before
+// any success there is none, and after one the last success lapses at MaxAge as with any failure
+// (the 404s are not readings that keep it current, and not a reading of 0).
+func TestRateNotFoundIsNoReading(t *testing.T) {
+	for _, body := range []string{`{}`, `404 page not found`, `{"code":5,"message":"flag \"default/feed-events-sample-rate\" not found","details":[]}`} {
+		status, answer := 404, body
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, answer)
+		}))
+		c, err := New(Config{URL: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		errs := 0
+		r := NewRate(func(ctx context.Context) (bool, string, error) { return c.Variant(ctx, "feed-events-sample-rate") },
+			func(k string) float64 { v, _ := strconv.ParseFloat(k, 64); return v })
+		ck := &clock{t: time.Unix(5000, 0)}
+		r.Now, r.OnError = ck.now, func(error) { errs++ }
+		r.Refresh(context.Background())
+		if v, ok := r.Value(); ok || errs != 1 {
+			t.Fatalf("%q: a first-read 404 gave %v %v (errors %d)", body, v, ok, errs)
+		}
+		status, answer = 200, `{"match":true,"variantKey":"0.4"}`
+		r.Refresh(context.Background())
+		status, answer = 404, body
+		ck.t = ck.t.Add(30 * time.Second)
+		r.Refresh(context.Background())
+		ck.t = ck.t.Add(30 * time.Second)
+		r.Refresh(context.Background())
+		if v, ok := r.Value(); !ok || v != 0.4 {
+			t.Fatalf("%q: the 0.4 within MaxAge: %v %v", body, v, ok)
+		}
+		ck.t = ck.t.Add(time.Nanosecond)
+		if v, ok := r.Value(); ok {
+			t.Fatalf("%q: 404s kept a reading current past MaxAge: %v", body, v)
+		}
+		srv.Close()
+	}
+}
+
+// The rate is the highest reading of the last DecreaseHold (2 min): a decrease 0.1 -> 0, refreshed
+// every 15 s, still reads 0.1 until the 0.1 is exactly 2 min old and 0 just after; an increase
+// 0 -> 0.1 reads 0.1 at once.
+func TestRateDecreaseHold(t *testing.T) {
+	key := "0.1"
+	r := NewRate(func(context.Context) (bool, string, error) { return true, key, nil },
+		func(k string) float64 { v, _ := strconv.ParseFloat(k, 64); return v })
+	t0 := time.Unix(10000, 0)
+	ck := &clock{t: t0}
+	r.Now = ck.now
+	r.Refresh(context.Background())
+	if v, ok := r.Value(); !ok || v != 0.1 {
+		t.Fatalf("start: %v %v", v, ok)
+	}
+	key = "0"
+	for s := 15; s <= 120; s += 15 {
+		ck.t = t0.Add(time.Duration(s) * time.Second)
+		r.Refresh(context.Background())
+		if v, ok := r.Value(); !ok || v != 0.1 {
+			t.Fatalf("%d s after the 0.1: %v %v, want 0.1", s, v, ok)
+		}
+	}
+	ck.t = t0.Add(2*time.Minute + time.Nanosecond)
+	if v, ok := r.Value(); !ok || v != 0 {
+		t.Fatalf("past the hold: %v %v, want 0", v, ok)
+	}
+	ck.t = t0.Add(135 * time.Second)
+	r.Refresh(context.Background())
+	if v, ok := r.Value(); !ok || v != 0 {
+		t.Fatalf("decreased: %v %v, want 0", v, ok)
+	}
+	// 15 s … 135 s: the 0.1 read at 0 s is 135 s old and forgotten.
+	if n := len(r.readings); n != 9 {
+		t.Fatalf("%d readings kept, want the 9 of the last 2 min", n)
+	}
+	key = "0.1"
+	ck.t = t0.Add(150 * time.Second)
+	r.Refresh(context.Background())
+	if v, ok := r.Value(); !ok || v != 0.1 {
+		t.Fatalf("increase: %v %v, want 0.1 at once", v, ok)
+	}
+}
+
+// With a MaxAge longer than DecreaseHold the latest reading still counts after DecreaseHold.
+func TestRateLatestOutlivesHold(t *testing.T) {
+	r := NewRate(func(context.Context) (bool, string, error) { return true, "0.2", nil },
+		func(k string) float64 { v, _ := strconv.ParseFloat(k, 64); return v })
+	t0 := time.Unix(20000, 0)
+	ck := &clock{t: t0}
+	r.Now, r.MaxAge = ck.now, 5*time.Minute
+	r.Refresh(context.Background())
+	ck.t = t0.Add(3 * time.Minute)
+	if v, ok := r.Value(); !ok || v != 0.2 {
+		t.Fatalf("%v %v, want 0.2", v, ok)
 	}
 }

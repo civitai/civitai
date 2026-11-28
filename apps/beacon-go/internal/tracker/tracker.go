@@ -67,7 +67,7 @@ type Client struct {
 
 	queue  chan beacon.Write
 	wg     sync.WaitGroup
-	mu     sync.RWMutex
+	mu     sync.Mutex
 	closed bool
 	// reserved is the queue room held by Reservations not yet committed or cancelled (under mu).
 	reserved int
@@ -159,9 +159,15 @@ func (c *Client) record(table, result string) {
 
 // Enqueue queues a row without blocking; false (and a `dropped` count) when the queue is full or the
 // client is closed.
+//
+// It holds the write lock, as every send to the queue does (EnqueueAll, Commit): under a read lock two
+// calls could both pass the room check below and the second would take room a Reservation holds.
+// With every send under the write lock, len(queue)+reserved <= cap(queue) holds whenever the lock is
+// free (the workers only take rows off), which is what lets Commit send without ever blocking. The
+// critical section is one non-blocking send.
 func (c *Client) Enqueue(w beacon.Write) bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	// Room held by a Reservation is not this row's to take.
 	if c.closed || len(c.queue)+c.reserved >= cap(c.queue) {
 		c.record(w.Table, ResultDropped)
@@ -220,10 +226,12 @@ type reservation struct {
 	done bool
 }
 
-// Commit queues the reserved rows (at most n: any beyond are dropped and counted). The room was held,
-// so it queues without dropping; it can wait for a worker only in the narrow case of two concurrent
-// Enqueue calls both passing their room check into held room. If the client closed after Reserve, the
-// rows are counted as dropped, as Enqueue counts a row after Close.
+// Commit queues the reserved rows (at most n: any beyond are dropped and counted). It never blocks:
+// the room was held, and since every send to the queue checks held room under the write lock (see
+// Enqueue), the queue has room for all n. Should a send ever find the queue full anyway, that row is
+// dropped and counted rather than waited on, so Commit cannot stall the callers waiting on the lock.
+// If the client closed after Reserve, the rows are counted as dropped, as Enqueue counts a row after
+// Close.
 func (r *reservation) Commit(ws []beacon.Write) {
 	c := r.c
 	c.mu.Lock()
@@ -238,7 +246,11 @@ func (r *reservation) Commit(ws []beacon.Write) {
 			c.record(w.Table, ResultDropped)
 			continue
 		}
-		c.queue <- w
+		select {
+		case c.queue <- w:
+		default:
+			c.record(w.Table, ResultDropped)
+		}
 	}
 }
 

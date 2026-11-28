@@ -164,8 +164,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, endpoint string) 
 		s.fallBack(w, r, endpoint, reason, body)
 		return
 	}
-	if !s.enqueue(endpoint, out.Writes) {
-		s.fallBack(w, r, endpoint, ReasonTrackQueueFull, body)
+	if reason := s.enqueue(endpoint, out.Writes); reason != "" {
+		s.fallBack(w, r, endpoint, reason, body)
 		return
 	}
 	s.Metrics.Requests.WithLabelValues(endpoint, "served").Inc()
@@ -185,9 +185,13 @@ func (s *Server) fallBack(w http.ResponseWriter, r *http.Request, endpoint, reas
 	s.proxy(w, r)
 }
 
-// enqueue hands a served request's rows to their writers, and reports whether they took them.
+// enqueue hands a served request's rows to their writers: "" when they took them, else the fallback
+// reason, and then nothing is queued.
 //
 // Ping and pulse write one tracker row, queued with Enqueue (a full queue drops and counts it).
+//
+// A row whose writer is not configured is never dropped behind a 200: the whole request falls back
+// (ReasonNoWriter), so Node writes it.
 //
 // A track batch is queued whole or not at all, across BOTH writers: its tracker rows (up to
 // beacon.TrackBatchMax) and its impression inserts (one JSONEachRow insert per impression event, as
@@ -195,14 +199,15 @@ func (s *Server) fallBack(w http.ResponseWriter, r *http.Request, endpoint, reas
 // reservations hold. If either queue cannot take its share, nothing is queued, the other reservation
 // is released, and false hands the whole request to Node, so no 200 answers a partly written batch
 // and no row is written by both services.
-func (s *Server) enqueue(endpoint string, writes []beacon.Write) bool {
+func (s *Server) enqueue(endpoint string, writes []beacon.Write) string {
 	if endpoint != beacon.EndpointTrackBatch {
-		if s.Writer != nil {
-			for _, wr := range writes {
-				s.Writer.Enqueue(wr)
-			}
+		if len(writes) > 0 && s.Writer == nil {
+			return ReasonNoWriter
 		}
-		return true
+		for _, wr := range writes {
+			s.Writer.Enqueue(wr)
+		}
+		return ""
 	}
 	var rows, inserts []beacon.Write
 	for i := 0; i < len(writes); {
@@ -219,19 +224,22 @@ func (s *Server) enqueue(endpoint string, writes []beacon.Write) bool {
 		inserts = append(inserts, InsertOf(writes[i:j]))
 		i = j
 	}
+	if (len(rows) > 0 && s.Writer == nil) || (len(inserts) > 0 && s.Inserts == nil) {
+		return ReasonNoWriter
+	}
 	var tracked, inserted Reservation
 	var ok bool
-	if len(rows) > 0 && s.Writer != nil {
+	if len(rows) > 0 {
 		if tracked, ok = s.Writer.Reserve(len(rows)); !ok {
-			return false
+			return ReasonTrackQueueFull
 		}
 	}
-	if len(inserts) > 0 && s.Inserts != nil {
+	if len(inserts) > 0 {
 		if inserted, ok = s.Inserts.Reserve(len(inserts)); !ok {
 			if tracked != nil {
 				tracked.Cancel()
 			}
-			return false
+			return ReasonTrackQueueFull
 		}
 	}
 	if tracked != nil {
@@ -240,7 +248,7 @@ func (s *Server) enqueue(endpoint string, writes []beacon.Write) bool {
 	if inserted != nil {
 		inserted.Commit(inserts)
 	}
-	return true
+	return ""
 }
 
 // InsertOf is one direct insert of rows (all of one table): their JSONEachRow body, one row per line.
@@ -258,6 +266,10 @@ const ReasonDisabled = "disabled"
 // ReasonTrackQueueFull is the fallback reason of a served /api/track/batch request whose rows the
 // tracker queue cannot all take (it is too full, or the client is closing).
 const ReasonTrackQueueFull = "track-queue-full"
+
+// ReasonNoWriter is the fallback reason of a served request with rows for a writer this process was
+// not given (a wiring mistake): Node writes them rather than this service answering 200 and losing them.
+const ReasonNoWriter = "no-writer"
 
 // proxy hands a request to the Node app; without one (never in serve mode) it is a 503.
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
