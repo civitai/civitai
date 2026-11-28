@@ -7,6 +7,7 @@ import {
   HTML_SINK_KINDS,
   isScannedSourcePath,
   sharedHtmlSinkHoldReason,
+  sinkCheckSourcePaths,
   type HtmlSinkFinding,
 } from '~/server/services/blocks/shared-html-sink-check';
 import {
@@ -227,7 +228,8 @@ describe('findHtmlSinksInText: not findings', () => {
   });
 });
 
-describe('findHtmlSinks: what is read', () => {
+describe('findHtmlSinks: what is read in a BUILT bundle', () => {
+  const BUILT = { built: true };
   // React DOM's own `dangerouslySetInnerHTML` handling and Lit's template creation: the shapes the
   // framework-internals measurement matched. Only the app's own source is read.
   const REACT_DOM = 'function setInnerHTML(node, html) {\n  node.innerHTML = html;\n}\n';
@@ -236,26 +238,32 @@ describe('findHtmlSinks: what is read', () => {
 
   it('skips dependencies, build output, tests and non-source files', () => {
     expect(
-      findHtmlSinks([
-        { path: 'node_modules/react-dom/cjs/react-dom.development.js', text: REACT_DOM },
-        { path: 'packages/x/node_modules/lit-html/lit-html.js', text: LIT },
-        { path: 'dist/assets/index-3f2a.js', text: REACT_DOM },
-        { path: 'build/static/js/main.js', text: LIT },
-        { path: 'src/__tests__/card.test.ts', text: REACT_DOM },
-        { path: 'src/card.spec.tsx', text: REACT_DOM },
-        { path: 'src/types.d.ts', text: 'declare let x: { innerHTML = 1 };' },
-        { path: 'README.md', text: 'el.innerHTML = value' },
-        { path: 'styles/app.css', text: 'a{}/* innerHTML = x */' },
-      ])
+      findHtmlSinks(
+        [
+          { path: 'node_modules/react-dom/cjs/react-dom.development.js', text: REACT_DOM },
+          { path: 'packages/x/node_modules/lit-html/lit-html.js', text: LIT },
+          { path: 'dist/assets/index-3f2a.js', text: REACT_DOM },
+          { path: 'build/static/js/main.js', text: LIT },
+          { path: 'src/__tests__/card.test.ts', text: REACT_DOM },
+          { path: 'src/card.spec.tsx', text: REACT_DOM },
+          { path: 'src/types.d.ts', text: 'declare let x: { innerHTML = 1 };' },
+          { path: 'README.md', text: 'el.innerHTML = value' },
+          { path: 'styles/app.css', text: 'a{}/* innerHTML = x */' },
+        ],
+        BUILT
+      )
     ).toEqual([]);
   });
 
   it('positive control: the same framework text in the app own source is a finding', () => {
     expect(
-      findHtmlSinks([
-        { path: 'src/vendor-copy/react-dom.js', text: REACT_DOM },
-        { path: 'src/vendor-copy/lit.js', text: LIT },
-      ])
+      findHtmlSinks(
+        [
+          { path: 'src/vendor-copy/react-dom.js', text: REACT_DOM },
+          { path: 'src/vendor-copy/lit.js', text: LIT },
+        ],
+        BUILT
+      )
     ).toEqual([
       { path: 'src/vendor-copy/lit.js', line: 2, sink: 'innerHTML' },
       { path: 'src/vendor-copy/react-dom.js', line: 2, sink: 'innerHTML' },
@@ -263,7 +271,10 @@ describe('findHtmlSinks: what is read', () => {
   });
 
   it('reads every fixture of a whole tree, by path then line', () => {
-    const findings = findHtmlSinks(POSITIVE.map(({ path, text }) => ({ path, text })));
+    const findings = findHtmlSinks(
+      POSITIVE.map(({ path, text }) => ({ path, text })),
+      BUILT
+    );
     expect(findings).toEqual([
       { path: 'public/board.htm', line: 17, sink: 'x-html' },
       { path: 'public/legacy.html', line: 6, sink: 'document.write' },
@@ -302,7 +313,7 @@ describe('findHtmlSinks: what is read', () => {
         'src/dev/l.ts',
         'scratch/m.ts',
         'test/n.ts',
-      ].filter(isScannedSourcePath)
+      ].filter((path) => isScannedSourcePath(path, BUILT))
     ).toEqual([
       'src/a.ts',
       'src/b.TSX',
@@ -316,6 +327,114 @@ describe('findHtmlSinks: what is read', () => {
       'scratch/m.ts',
       'test/n.ts',
     ]);
+  });
+});
+
+/**
+ * An AS-SHIPPED bundle (no root `package.json`) is served as submitted, so its `dist/`, `build/`
+ * and nested `node_modules/` files run in the frame and are read; a BUILT one serves its build's
+ * output, so the same paths are skipped. Each fixture: its own path, sink kind and line.
+ */
+describe('findHtmlSinks: the skip list follows the bundle kind', () => {
+  const SERVED_OUTPUT = [
+    {
+      path: 'dist/app.js',
+      text: 'const a = 1;\nconst b = 2;\nfeed.insertAdjacentHTML("beforeend", doc.data.body);\n',
+      line: 3,
+      sink: 'insertAdjacentHTML',
+    },
+    {
+      path: 'build/static/render.mjs',
+      text: '// 1\n// 2\n// 3\n// 4\ndocument.write(entry.html);\n',
+      line: 5,
+      sink: 'document.write',
+    },
+    {
+      path: 'lib/node_modules/widget/index.js',
+      text: 'export function mount(r, html) {\n  return r.createContextualFragment(html);\n}\n',
+      line: 2,
+      sink: 'createContextualFragment',
+    },
+    {
+      path: 'src/__tests__/feed.test.js',
+      text: '\n\n\nhost.setHTMLUnsafe(comment.text);\n',
+      line: 4,
+      sink: 'setHTMLUnsafe',
+    },
+    {
+      path: 'coverage/lcov-report/prettify.js',
+      text: '\n'.repeat(6) + 'pre.outerHTML = code;\n',
+      line: 7,
+      sink: 'outerHTML',
+    },
+  ] as const;
+  // Read by both kinds: the control that each run reads something.
+  const OWN = {
+    path: 'src/main.ts',
+    text: '\n'.repeat(7) + 'frame.srcdoc = post.preview;\n',
+    line: 8,
+    sink: 'srcdoc',
+  } as const;
+  // Never served code: skipped in both kinds.
+  const GIT = { path: '.git/hooks/pre-commit.js', text: 'el.innerHTML = x;\n' };
+  const tree = [...SERVED_OUTPUT, OWN, GIT].map(({ path, text }) => ({ path, text }));
+  const finding = ({ path, line, sink }: { path: string; line: number; sink: string }) => ({
+    path,
+    line,
+    sink,
+  });
+
+  it('fixtures are pairwise distinct', () => {
+    const all = [...SERVED_OUTPUT, OWN];
+    expect(new Set(all.map((f) => f.path)).size).toBe(all.length);
+    expect(new Set(all.map((f) => f.line)).size).toBe(all.length);
+    expect(new Set(all.map((f) => f.sink)).size).toBe(all.length);
+  });
+
+  it('🔴 as shipped: a sink under dist/, build/, node_modules/, a test or coverage is a finding', () => {
+    expect(findHtmlSinks(tree, { built: false })).toEqual([
+      finding(SERVED_OUTPUT[1]),
+      finding(SERVED_OUTPUT[4]),
+      finding(SERVED_OUTPUT[0]),
+      finding(SERVED_OUTPUT[2]),
+      finding(SERVED_OUTPUT[3]),
+      finding(OWN),
+    ]);
+  });
+
+  it('built: the same paths are skipped, the own source is still read', () => {
+    expect(findHtmlSinks(tree, { built: true })).toEqual([finding(OWN)]);
+  });
+
+  it('as shipped: a .d.ts is read (fails closed); .git/ is not', () => {
+    expect(isScannedSourcePath('types/globals.d.ts', { built: false })).toBe(true);
+    expect(isScannedSourcePath('types/globals.d.ts', { built: true })).toBe(false);
+    // A root node_modules/ is read too: the check does not rest on the build removing it.
+    expect(isScannedSourcePath('node_modules/x/index.mjs', { built: false })).toBe(true);
+    expect(isScannedSourcePath('node_modules/x/index.mjs', { built: true })).toBe(false);
+    expect(isScannedSourcePath('.git/hooks/pre-commit.js', { built: false })).toBe(false);
+    expect(isScannedSourcePath('vendor/.git/x.js', { built: false })).toBe(false);
+  });
+
+  it('🔴 sinkCheckSourcePaths decides the kind from EVERY path, by the root package.json only', () => {
+    const paths = [...tree.map((f) => f.path), 'README.md', 'assets/logo.png'];
+    // A package.json below the root does not make the bundle built (the build pipeline's rule).
+    const asShipped = sinkCheckSourcePaths([...paths, 'node_modules/widget/package.json']);
+    expect(asShipped).toEqual({
+      built: false,
+      paths: [
+        'dist/app.js',
+        'build/static/render.mjs',
+        'lib/node_modules/widget/index.js',
+        'src/__tests__/feed.test.js',
+        'coverage/lcov-report/prettify.js',
+        'src/main.ts',
+      ],
+    });
+    expect(sinkCheckSourcePaths(['package.json', ...paths])).toEqual({
+      built: true,
+      paths: ['src/main.ts'],
+    });
   });
 });
 

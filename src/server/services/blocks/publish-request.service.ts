@@ -81,6 +81,7 @@ import { isMarketplaceCategory } from '~/server/services/blocks/marketplace-cate
 // approveRequest). The mapper VALUE itself is dynamically imported at use.
 import type { SourceAppBlock } from '~/server/services/blocks/app-listing-mapper';
 import type { SourceRepoReadClient } from '~/server/services/blocks/app-listing-source-repo.service';
+import type { SinkCheckSource } from '~/server/services/blocks/shared-html-sink-check.service';
 import type { IssueTrackerReadClient } from '~/server/services/blocks/app-listing-issue-tracker.service';
 import type {
   ActionsRunSource,
@@ -2453,19 +2454,21 @@ async function readBundleFiles(
 }
 
 /**
- * The files of an in-memory bundle ZIP the shared-content HTML sink check reads
- * (`isScannedSourcePath`: script and markup source, never dependencies or build output), under
- * the same per-file + aggregate caps. A cap breach throws.
+ * The files of an in-memory bundle ZIP the shared-content HTML sink check reads, and whether the
+ * platform builds the bundle (`sinkCheckSourcePaths`, decided from EVERY file path: a built bundle
+ * skips dependencies, build output and tests; an as-shipped one reads every served script and
+ * markup file), under the same per-file + aggregate caps. A cap breach throws.
  */
-async function readBundleSourceFiles(
-  bundleBuffer: Buffer
-): Promise<Array<{ path: string; content: Buffer }>> {
-  const { isScannedSourcePath } = await import('./shared-html-sink-check');
+async function readBundleSourceFiles(bundleBuffer: Buffer): Promise<SinkCheckSource> {
+  const { sinkCheckSourcePaths } = await import('./shared-html-sink-check');
   const zip = await JSZip.loadAsync(bundleBuffer);
-  const out: Array<{ path: string; content: Buffer }> = [];
+  const entries = new Map(Object.entries(zip.files).filter(([, entry]) => !entry.dir));
+  const { built, paths } = sinkCheckSourcePaths(entries.keys());
+  const files: Array<{ path: string; content: Buffer }> = [];
   let totalBytes = 0;
-  for (const [path, entry] of Object.entries(zip.files)) {
-    if (entry.dir || !isScannedSourcePath(path)) continue;
+  for (const path of paths) {
+    const entry = entries.get(path);
+    if (!entry) continue;
     const content = await readZipEntryCapped(entry, {
       maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
       remainingTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES - totalBytes,
@@ -2473,9 +2476,9 @@ async function readBundleSourceFiles(
       path,
     });
     totalBytes += content.length;
-    out.push({ path, content });
+    files.push({ path, content });
   }
-  return out;
+  return { built, files };
 }
 
 /**
