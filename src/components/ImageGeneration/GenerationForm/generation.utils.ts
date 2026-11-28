@@ -300,7 +300,6 @@ export function keyupEditAttention(event: React.KeyboardEvent<HTMLTextAreaElemen
 
 export const isMadeOnSite = (meta: ImageMetaProps | null) => isImageMetaOnSite(meta);
 
-// Moved to `~/shared/generation/step-meta` so the server builds the same post meta.
 export { getStepMeta } from '~/shared/generation/step-meta';
 
 export function ResourceSelectHandler(options?: ResourceSelectOptions) {

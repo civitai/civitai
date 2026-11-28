@@ -5,7 +5,11 @@ import {
   throwIfGenerationOutputDeadlinePassed,
 } from '~/server/services/blocks/block-image-upload.service';
 import { isHeifBrand, sniffIntentMedia } from '~/server/services/post-intent/post-intent.logic';
-import { checkStagedVideoLimits, type StagedVideoCheck } from '~/server/services/video-limits';
+import {
+  checkStagedVideoLimits,
+  type StagedVideoCheck,
+  videoLimitsMessage,
+} from '~/server/services/video-limits';
 import {
   abortImageMultipartToStore,
   completeImageMultipartToStore,
@@ -157,10 +161,7 @@ export async function stageGenerationOutputVideo({
     await store.remove(key);
     throw checked.reason === 'unverified'
       ? new GenerationVideoRefusal('video-unverified', 'The video could not be checked here.')
-      : new GenerationVideoRefusal(
-          'video-limits',
-          `Videos must be at most ${constants.mediaUpload.maxVideoDurationSeconds} seconds and ${constants.mediaUpload.maxVideoDimension}px.`
-        );
+      : new GenerationVideoRefusal('video-limits', videoLimitsMessage());
   }
   return {
     url: key,

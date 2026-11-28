@@ -67,7 +67,7 @@ describe('resolvePostableOutput', () => {
     expect(video.ok && video.output.blob.type).toBe('video');
   });
 
-  // Lane 4's states: each was postable through `canUse('post')` alone.
+  // Each of these states was postable through `canUse('post')` alone.
   it.each([
     ['blocked by the orchestrator', { output: { blockedReason: 'NSFWLevel' } }, 'blue'],
     ['not available', { output: { available: false } }, 'blue'],

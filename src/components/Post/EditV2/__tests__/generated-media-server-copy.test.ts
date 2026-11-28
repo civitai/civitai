@@ -99,14 +99,23 @@ describe('copyGeneratedMediaOnServer', () => {
 
   it('gives up on a pending item at its deadline instead of falling back', async () => {
     const clock = fakeClock();
+    // Bounded fakes: if the deadline check regresses, the loop ends here and the test fails,
+    // instead of spinning on resolved promises and hanging the run.
+    let polls = 0;
+    const status = async () => {
+      polls += 1;
+      if (polls > 50) throw new Error('polled past the deadline');
+      return { status: 'pending' as const };
+    };
     const [out] = await copyGeneratedMediaOnServer({
       items: [item('a')],
       postId: 7,
       add: async () => ({ status: 'pending' as const }),
-      status: async () => ({ status: 'pending' as const }),
+      status,
       ...clock,
     });
-    expect(out.status).toBe('error');
+    expect(out).toMatchObject({ status: 'error', message: 'This is taking too long. Try again.' });
+    expect(polls).toBeLessThan(50);
     expect(clock.now()).toBeGreaterThanOrEqual(SERVER_COPY_ITEM_DEADLINE_MS);
   });
 
