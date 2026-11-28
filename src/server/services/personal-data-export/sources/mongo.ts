@@ -198,8 +198,16 @@ const STEP_BASE = {
  * prompts all sit in the messages; the user's own prompt is in the workflow's `Metadata.params`),
  * a site-built instruction, the prompt checker's issues, or an App Block author's graph.
  */
+const CHAT_STEP: Shape = { ...STEP_BASE, Output: { Choices: { Message: { Content: 'text' } } } };
+
+/** A step the site ran without showing its result (it fed the next step). */
+function isSuppressed(step: Record<string, unknown>): boolean {
+  return [step.Metadata, step.metadata].some((m) => isObject(m) && m.suppressOutput === true);
+}
+
 const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
-  ['chatcompletion', { ...STEP_BASE, Output: { Choices: { Message: { Content: 'text' } } } }],
+  // A reply the user was never shown is the model's answer to the site's or the author's prompt.
+  ['chatcompletion', (step) => (isSuppressed(step) ? STEP_BASE : CHAT_STEP)],
   [
     'promptenhancement',
     {
@@ -222,32 +230,39 @@ const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
   ['customcomfy', { ...STEP_BASE, Input: { Resources: 'leaf' }, Output: { Blobs: MEDIA } }],
 ]);
 
-const GENERATION_STEP: Shape = {
-  ...STEP_BASE,
-  Input: 'tree',
-  // Every output key the generator shows the user (`normalizeStepOutput`), plus training epochs.
-  Output: {
-    Images: MEDIA,
-    Image: MEDIA,
-    Video: MEDIA,
-    AdditionalVideos: MEDIA,
-    Blob: MEDIA,
-    Blobs: MEDIA,
-    Model: MEDIA,
-    FbxModel: MEDIA,
-    Thumbnail: MEDIA,
-    RiggedModel: MEDIA,
-    RiggedFbxModel: MEDIA,
-    AnimatedModel: MEDIA,
-    AnimatedFbxModel: MEDIA,
-    BasicAnimations: ANIMATIONS,
-    Epochs: { EpochNumber: 'leaf', Model: MEDIA, Samples: MEDIA },
-  },
+// Every output key the generator shows the user (`normalizeStepOutput`), plus training epochs.
+const GENERATION_OUTPUT: Shape = {
+  Images: MEDIA,
+  Image: MEDIA,
+  Video: MEDIA,
+  AdditionalVideos: MEDIA,
+  Blob: MEDIA,
+  Blobs: MEDIA,
+  Model: MEDIA,
+  FbxModel: MEDIA,
+  Thumbnail: MEDIA,
+  RiggedModel: MEDIA,
+  RiggedFbxModel: MEDIA,
+  AnimatedModel: MEDIA,
+  AnimatedFbxModel: MEDIA,
+  BasicAnimations: ANIMATIONS,
+  Epochs: { EpochNumber: 'leaf', Model: MEDIA, Samples: MEDIA },
 };
 
-const STEP: Shape = (step) => STEP_SHAPES.get(stepType(step._t) ?? '') ?? GENERATION_STEP;
+const GENERATION_STEP: Shape = { ...STEP_BASE, Input: 'tree', Output: GENERATION_OUTPUT };
 
-export const WORKFLOW_SHAPE: Shape = {
+/**
+ * A generation step chained to a chat, captioning, enhancement or App Block step: the site or the
+ * App author built its input (an album-cover prompt wrapped around the user's text, an App's own
+ * prompt), so only its outputs are written. The user's own prompt is in `Metadata.params`.
+ */
+const CHAINED_GENERATION_STEP: Shape = { ...STEP_BASE, Output: GENERATION_OUTPUT };
+
+const stepShape = (step: Record<string, unknown>) => STEP_SHAPES.get(stepType(step._t) ?? '');
+const STEP: Shape = (step) => stepShape(step) ?? GENERATION_STEP;
+const CHAINED_STEP: Shape = (step) => stepShape(step) ?? CHAINED_GENERATION_STEP;
+
+const WORKFLOW_FIELDS = {
   _id: 'leaf',
   Status: 'leaf',
   CreatedAt: 'leaf',
@@ -275,7 +290,12 @@ export const WORKFLOW_SHAPE: Shape = {
     // A prompt enhancement's own instruction; the step's `Instruction` is the site's wrapping of it.
     userInstruction: 'leaf',
   },
-  Steps: STEP,
+} as const satisfies Shape;
+
+export const WORKFLOW_SHAPE: Shape = (doc) => {
+  const steps = Array.isArray(doc.Steps) ? doc.Steps : [];
+  const chained = steps.some((s) => isObject(s) && stepShape(s));
+  return { ...WORKFLOW_FIELDS, Steps: chained ? CHAINED_STEP : STEP };
 };
 
 function plain(value: unknown): unknown {
@@ -345,7 +365,7 @@ export async function exportWorkflows({
     source: 'mongo',
     rows: 0,
     description:
-      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
+      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. Some runs don't include inputs because they can't be separated from template text: the messages sent to a language model, and the input of a step chained to a language-model, captioning or App Block step. App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
     status: 'complete',
   };
   // One past the cap, so reaching it is distinguishable from having exactly that many.

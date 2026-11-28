@@ -693,18 +693,59 @@ describe('exportWorkflows', () => {
       expect(text).not.toContain(AUTHOR);
     });
 
-    it('a generation step still keeps its whole input next to a chat step', () => {
-      const doc = {
-        _id: '777-6',
+    // A generation step chained to a chat, captioning, enhancement or App Block step is built by
+    // the site or the App author (an album-cover prompt wrapped around the user's text, an App's
+    // own prompt), so its input is left out; the user's own prompt stays in `Metadata.params`.
+    it.each(['chatCompletion', 'promptEnhancement', 'mediaCaptioning', 'customComfy'])(
+      'a generation step next to a %s step keeps its outputs but not its input',
+      (sibling) => {
+        const doc = {
+          _id: '777-6',
+          Metadata: { params: { prompt: 'my song idea' } },
+          Steps: [
+            {
+              _t: 'imageGen',
+              Name: '0',
+              Input: { Prompt: `${SITE} album cover for: my song idea`, Seed: 3 },
+              Output: { Images: [{ _id: 'i', Url: 'https://blob/cover.png' }] },
+            },
+            { _t: sibling, Name: '1', Input: { Messages: [{ Content: SITE }] } },
+          ],
+        };
+        expect(isUserGeneration(doc)).toBe(true);
+        const out = reduceWorkflow(doc) as Record<string, any>;
+        expect(out.Steps[0]).not.toHaveProperty('Input');
+        expect(out.Steps[0].Output.Images).toEqual([{ _id: 'i', Url: 'https://blob/cover.png' }]);
+        expect(out.Metadata.params).toEqual({ prompt: 'my song idea' });
+        expect(JSON.stringify(out)).not.toContain(SITE);
+      }
+    );
+
+    it('generation steps chained only to each other keep their whole input', () => {
+      const out = reduceWorkflow({
         Steps: [
-          { _t: 'imageGen', Name: '0', Input: { Prompt: 'cover art' } },
-          { _t: 'chatCompletion', Name: '1', Input: { Messages: [{ Content: SITE }] } },
+          { _t: 'videoGen', Name: '0', Input: { Prompt: 'a wave', Seed: 1 } },
+          { _t: 'videoInterpolation', Name: '1', Input: { InterpolationFactor: 2 } },
         ],
-      };
-      expect(isUserGeneration(doc)).toBe(true);
-      const out = reduceWorkflow(doc) as Record<string, any>;
-      expect(out.Steps[0].Input).toEqual({ Prompt: 'cover art' });
-      expect(JSON.stringify(out)).not.toContain(SITE);
+      }) as Record<string, any>;
+      expect(out.Steps[0].Input).toEqual({ Prompt: 'a wave', Seed: 1 });
+      expect(out.Steps[1].Input).toEqual({ InterpolationFactor: 2 });
+    });
+
+    it('chat: a reply the user was never shown (suppressOutput) is left out', () => {
+      for (const meta of [
+        { Metadata: { suppressOutput: true } },
+        { metadata: { suppressOutput: true } },
+      ]) {
+        const { step, text } = one({
+          _t: 'chatCompletion',
+          Name: '0',
+          ...meta,
+          Output: { Choices: [{ Message: { Content: `${SITE} lyrics` } }] },
+        });
+        expect(step).not.toHaveProperty('Output');
+        expect(text).not.toContain(SITE);
+      }
     });
 
     it('matches step types case-blind, with or without the Step suffix', () => {
