@@ -160,7 +160,8 @@ func hasFallback(ctx context.Context) bool {
 	return v
 }
 
-// The `stage` of a stream's open (Options.OpenStage; metrics.OpenStages): the exchange call, each
+// The `stage` of a stream's open (Options.OpenStage; metrics.OpenStages): the exchange call (a refused
+// or failed one included), each
 // subscription call that returned a stream, the subscription's snapshot (from that call's return to
 // Live, or for a resume to its sync), and the whole open (from the read that opened it to Live).
 const (

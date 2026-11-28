@@ -241,7 +241,7 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 		}, []string{"source"}),
 		StreamOpen: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "app_data_stream_open_seconds",
-			Help:    "Time of each stage of a private stream's open, by stage (exchange: the token exchange; subscribe: a subscription call that returned a stream; snapshot: from that call to Live, or a resume's sync; total: from the read that opened the stream to Live). A stream that never reaches Live observes no snapshot and no total.",
+			Help:    "Time of each stage of a private stream's open, by stage (exchange: the token exchange call, a refused or failed one included; subscribe: a subscription call that returned a stream; snapshot: from that call to Live, or a resume's sync; total: from the read that opened the stream to Live). A stream that never reaches Live observes no snapshot and no total.",
 			Buckets: []float64{.01, .05, .1, .25, .5, 1, 2, 4, 8, 15, 30, 60, 120},
 		}, []string{"stage"}),
 		BlockExchanges: prometheus.NewCounterVec(prometheus.CounterOpts{

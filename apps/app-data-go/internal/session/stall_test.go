@@ -194,8 +194,10 @@ func TestAStreamsOpenIsTimedByStage(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	observed := func() int { mu.Lock(); defer mu.Unlock(); return len(seen) }
 	r := readAsync(ctx, h.m, "tok-a")
-	eventually(t, "the subscription", func() bool { return h.o.opens("tok-a") == 1 })
+	// Past the subscribe stage's own observation, so the snapshot's clock starts before this add.
+	eventually(t, "the subscribe stage", func() bool { return observed() == 2 })
 	h.c.add(4 * time.Second)
 	h.o.last(t, "tok-a").push(t, step{ev: registry.Event{Type: registry.Live, Cursor: liveCursor}})
 	if res := <-r; res.err != nil {
@@ -217,6 +219,8 @@ func TestAStreamsOpenIsTimedByStage(t *testing.T) {
 	if _, err := h.m.ReadAt(short, "tok-b", schemaA, 0); !errors.Is(err, ErrNotLive) {
 		t.Fatalf("tok-b: %v", err)
 	}
+	// The stream's goroutine observes on its own schedule, not the read's.
+	eventually(t, "tok-b's two stages", func() bool { return observed() >= len(want)+2 })
 	mu.Lock()
 	got = slices.Clone(seen[len(want):])
 	mu.Unlock()
