@@ -115,6 +115,7 @@ import {
   viewerKeyedDocKey,
 } from '~/server/services/apps/doc-store-viewer-keyed';
 import {
+  docStoreDependency,
   DOC_STORE_BOUNDS,
   DocStoreError,
   REPORT_MARK,
@@ -741,6 +742,34 @@ async function withSchemaMajor(access: StorageAccess, coll: DocCollection): Prom
   return { ...coll, schemaMajor };
 }
 
+/**
+ * The indexes of the listed app's collections that a reindex run is still building
+ * (`buildingIndexesFor`), or null when none can be: outside the production namespace (the run
+ * rebuilds production documents only), or while `app-blocks-storage-index-backfill` is off for the
+ * app whose documents are listed (the SOURCE app through an import). A failed read is a retryable
+ * 503, never "ready". The run service is loaded lazily, as `publish-request.service` loads it.
+ */
+async function buildingIndexes(
+  ctx: StorageAccess['ctx'],
+  collection?: string
+): Promise<Map<string, Set<string>> | null> {
+  if (ctx.ns !== PUBLISHED_NS) return null;
+  const { buildingIndexesFor, isIndexBackfillOn } = await import(
+    '~/server/services/apps/storage-migration-run.service'
+  );
+  if (!(await isIndexBackfillOn(ctx.appId))) return null;
+  return docStoreDependency(buildingIndexesFor(ctx.appId, collection));
+}
+
+/** Whether a list filters or sorts on a declared index (so may meet one still being built). */
+function listUsesIndex(query: DocListQuery): boolean {
+  const field = query.sort?.replace(/^-/, '');
+  return (
+    Object.keys(query.where ?? {}).length > 0 ||
+    (field !== undefined && field !== 'key' && field !== 'createdAt' && field !== 'updatedAt')
+  );
+}
+
 export function requireViewer(access: StorageAccess): number {
   if (access.ctx.viewerUid === null) {
     throw new DocStoreError('sign_in_required', 'sign in required');
@@ -1160,12 +1189,31 @@ async function run(
       store.viewerLimits(requireViewer(access)),
     ]);
     const L = store.limits;
+    // Only while reindex runs are on for the app: each declared index's state, `building` while a
+    // run rebuilds it (its lists answer `index_building`), else `ready`. Absent while off, so the
+    // reply is unchanged.
+    const building = await buildingIndexes(ctx);
     const collections = await Promise.all(
       [...access.collections].map(
         async ([name, decl]) =>
           [
             name,
-            presentDeclaration(decl, decl.keyedBy ? await isViewerKeyedWritable(ctx, name) : false),
+            {
+              ...presentDeclaration(
+                decl,
+                decl.keyedBy ? await isViewerKeyedWritable(ctx, name) : false
+              ),
+              ...(building
+                ? {
+                    indexStates: Object.fromEntries(
+                      [...decl.indexes.keys()].map((index) => [
+                        index,
+                        building.get(name)?.has(index) ? 'building' : 'ready',
+                      ])
+                    ),
+                  }
+                : {}),
+            },
           ] as const
       )
     );
@@ -1224,7 +1272,12 @@ async function run(
       });
     case 'list': {
       const query = parseListQuery(req, decl);
-      const result = await store.list(ctx, coll, query);
+      const building = listUsesIndex(query) ? await buildingIndexes(ctx, coll.name) : null;
+      const result = await store.list(
+        ctx,
+        building ? { ...coll, buildingIndexes: building.get(coll.name) ?? new Set() } : coll,
+        query
+      );
       return ok({
         items: await presentDocs(result.items, decl, signedIn),
         nextCursor: result.nextCursor,

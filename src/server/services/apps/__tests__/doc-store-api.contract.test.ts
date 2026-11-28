@@ -788,7 +788,8 @@ describe('the contract file', () => {
     // here until a case reaches it or it is excluded with a reason.
     const UNREACHABLE_IN_PHASE_1: Record<string, string> = {
       service_unavailable: 'the approval read failed; pinned in the REST characterisation table',
-      index_building: 'declared indexes are backfilled inline; nothing raises it yet',
+      index_building:
+        'raised only while a reindex run builds an index (flag app-blocks-storage-index-backfill), which the request table cannot express; doc-store-api.index-building.test.ts',
       cursor_expired: 'change feed, a later phase',
       internal_error: 'an unexpected fault; its own test below',
       resource_not_owned:

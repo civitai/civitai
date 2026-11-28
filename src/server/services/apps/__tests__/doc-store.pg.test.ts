@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createDocStore } from '~/server/services/apps/doc-store';
+import { createDocStore, createDocStoreMaintenance } from '~/server/services/apps/doc-store';
 import { DocStoreError } from '~/server/services/apps/doc-store.types';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
 import { barrier, createRealPgHarness, REAL_PG_URL } from './doc-store.harness';
@@ -226,7 +226,12 @@ describe.skipIf(!REAL_PG_URL)('concurrency on Postgres (appdata_rw, RLS on)', ()
   });
 
   it('an index added by a later version lists the documents written before it (where and sort)', async () => {
-    await assertAddedIndexCoversExistingDocs(createDocStore({ db: h.db }), freshApp('pg_addedidx'));
+    await assertAddedIndexCoversExistingDocs(
+      h,
+      createDocStore({ db: h.db }),
+      createDocStoreMaintenance({ db: h.db }),
+      freshApp('pg_addedidx')
+    );
   });
 
   it('an index whose type changed sorts only rows of the declared type, paging both ways', async () => {
