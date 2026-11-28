@@ -98,10 +98,14 @@ export async function addGeneratedMedia({
   if (claim.status === 'done') {
     const existing = await findAddedImage(Number(claim.result), postId, ctx);
     if (existing) return { status: 'added', image: existing };
-    // The row went (deleted from the post): this call adds it again under the same key.
-    await claim.release();
-    claim = await claimIdempotencyKey('post-generated-media', keyOf(user.id, input));
-    if (claim.status !== 'claimed') return { status: 'pending' };
+    // The row went (deleted from the post): this call adds it again under the same key. A done key
+    // is not always ours to free (the Postgres path), so when it cannot be re-claimed the add goes
+    // ahead under it and overwrites its result: answering `pending` would leave the poller asking a
+    // key that never changes.
+    await claim.release().catch(() => undefined);
+    const again = await claimIdempotencyKey('post-generated-media', keyOf(user.id, input));
+    if (again.status === 'pending') return { status: 'pending' };
+    if (again.status === 'claimed') claim = again;
   }
 
   // Not a fetch timeout (so not `fetchTimeoutSignal`): it is what keeps a late attach from racing

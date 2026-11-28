@@ -96,6 +96,14 @@ describe('resolvePostableOutput', () => {
     expect(result).toMatchObject({ ok: false, cause: 'not-postable' });
   });
 
+  // An audio step can emit a VideoBlob (a song with its cover), so the blob type alone lets it by.
+  it('refuses an audio output, even one carried in a video blob', () => {
+    for (const type of ['audio', 'video']) {
+      const result = resolve({ stepType: 'aceStepAudio', workflow: 'txt2music', output: { type } });
+      expect(result).toMatchObject({ ok: false, cause: 'not-postable' });
+    }
+  });
+
   it('holds an output that is not rated yet', () => {
     expect(resolve({ output: { nsfwLevel: undefined } })).toMatchObject({
       ok: false,
