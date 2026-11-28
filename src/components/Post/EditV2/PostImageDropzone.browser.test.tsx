@@ -9,6 +9,7 @@ import type * as MediaPreprocessors from '~/utils/media-preprocessors';
 import type * as Notifications from '~/utils/notifications';
 import type * as DeviceHelpers from '~/utils/device-helpers';
 import type * as ApplicationError from '~/utils/application-error';
+import type { TrackedFile } from '~/components/FileUpload/FileUploadProvider';
 
 /**
  * The post editor offers the Files fallback for a dropped file whose read fails later on, but only
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   post: { id: 1 } as { id: number } | null,
   params: {} as Record<string, unknown>,
   createPost: vi.fn(),
+  files: [] as TrackedFile[],
 }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
@@ -53,7 +55,7 @@ vi.mock('~/components/Post/showCreatePostError', async (orig) => ({
 
 vi.mock('~/hooks/useS3Upload', () => ({
   useS3Upload: () => ({
-    files: [],
+    files: mocks.files,
     uploadToS3: mocks.uploadToS3,
     resetFiles: vi.fn(),
     removeFile: vi.fn(),
@@ -118,10 +120,10 @@ function dropzoneInput() {
   });
 }
 
-function renderDropzone() {
+function renderDropzone(props: { showProgress?: boolean } = {}) {
   renderWithProviders(
     <div data-testid="post-dropzone">
-      <PostImageDropzone />
+      <PostImageDropzone {...props} />
     </div>,
     { user: { id: 1, muted: false } }
   );
@@ -238,6 +240,7 @@ describe('PostImageDropzone — items on their way to the post', () => {
     vi.restoreAllMocks();
     mocks.post = { id: 1 };
     mocks.params = {};
+    mocks.files = [];
   });
 
   test('generator media shows from its source url, preparing, while it is still downloading', async () => {
@@ -257,7 +260,6 @@ describe('PostImageDropzone — items on their way to the post', () => {
   test('a downloaded item stays preparing until it is queued for upload, then its tile goes', async () => {
     const png = await (await fetch(SOURCE_URL)).blob();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(png));
-    // Whether the preparing tile was still up when the upload began.
     let preparingAtUpload: boolean | undefined;
     mocks.uploadToS3.mockImplementation(() => {
       preparingAtUpload = !!document.body.textContent?.includes('Preparing…');
@@ -319,5 +321,33 @@ describe('PostImageDropzone — items on their way to the post', () => {
     await vi.waitFor(() => expect(mocks.createPost).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(document.body.textContent).not.toContain('Preparing…'));
     expect(mocks.uploadToS3).not.toHaveBeenCalled();
+  });
+
+  test('with upload progress hidden, a file being uploaded gets no tile, but generator media still shows preparing', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => undefined));
+    const file = imageFile('photo.jpg');
+    mocks.files = [
+      {
+        file,
+        progress: 30,
+        uploaded: 1,
+        size: file.size,
+        speed: 0,
+        timeRemaining: 0,
+        status: 'uploading',
+        abort: () => undefined,
+        url: '',
+        name: file.name,
+      },
+    ];
+    orchestratorMediaTransmitter.setUrls('generator', [{ url: SOURCE_URL }]);
+    mocks.params = { src: 'generator' };
+    renderDropzone({ showProgress: false });
+
+    const tileSrcs = () =>
+      [...document.querySelectorAll('[aria-label="Uploading"] img')].map((img) =>
+        img.getAttribute('src')
+      );
+    await vi.waitFor(() => expect(tileSrcs()).toEqual([SOURCE_URL]));
   });
 });
