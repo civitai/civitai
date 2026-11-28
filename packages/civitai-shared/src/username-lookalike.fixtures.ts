@@ -10,8 +10,8 @@ export const RESERVED_LOOKALIKES = [
   'Civitai-Moderation',
   'Civitai_Moderation',
   'Civ1taiModeration',
-  'CivitaiModeratіon',
-  'Civitai​Moderation',
+  'CivitaiModerat\u0456on',
+  'Civitai\u200bModeration',
   'CivitaiModeration482',
   'TheCivitaiModeration',
 ];
