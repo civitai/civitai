@@ -282,9 +282,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // list on failure.
   OAUTH_PROVIDERS_SERVE_STALE = 'oauth-providers-serve-stale',
   // Offline access as a separate OAuth grant. Also read by the auth hub (apps/auth
-  // OFFLINE_GRANT_FLAG, same key). Here: a refresh-minted OAuth token's orchestrator work is held to
-  // its consent's Buzz cap (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing
-  // key or an unreachable Flipt reads false, today's behaviour.
+  // OFFLINE_GRANT_FLAG, same key). Here: an OAuth token's orchestrator work is held to its consent's
+  // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
+  // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
   // A personal API key with a Buzz limit, used by its own user, is sent to the orchestrator as itself
   // instead of the user's System token, so its limit also applies to generation through civitai.com

@@ -1028,7 +1028,7 @@ function withoutUnlockClaim(metadata: Prisma.JsonValue | null) {
 }
 
 export const QUEUED_PANELS_REFUSED_FOR_OWN_KEY =
-  "Queued panels can't be created with a limited API key.";
+  "Queued panels can't be created with a limited API key or a capped connected app.";
 
 /**
  * Queued panels are submitted later by a job on the user's System token, outside the key's own
