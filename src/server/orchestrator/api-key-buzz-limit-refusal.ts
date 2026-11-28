@@ -1,13 +1,13 @@
 import { TRPCError } from '@trpc/server';
 
 // The orchestrator's refusal of a call that would spend past the Buzz limit on the key that made it:
-// a personal API key's own limit, or the cap a user set for an app's offline access. The reply is the
+// a personal API key's own limit, or the cap a user set for an app in Connected apps. The reply is the
 // same for both, so whose limit it was comes from the token the call was sent with.
 
 export const API_KEY_BUZZ_LIMIT_REACHED =
   'This API key has used its daily Buzz limit. You can change it in Settings > API keys.';
 export const OFFLINE_BUZZ_CAP_REACHED =
-  "This app has used the Buzz limit you set for it while you're away. You can raise it in Connected apps.";
+  'This app has used the Buzz limit you set for it. You can raise it in Connected apps.';
 
 /** The ProblemDetails `detail` of the orchestrator's over-limit 402, at submit and at whatif. */
 export const BUDGET_EXCEEDED_DETAIL = 'budgetExceeded';

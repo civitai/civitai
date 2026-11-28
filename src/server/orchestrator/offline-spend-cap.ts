@@ -1,8 +1,4 @@
-import { sql } from 'kysely';
 import type { NextApiRequest } from 'next';
-import type { kyselyWrite } from '~/server/db/kyselyDb';
-
-type KyselyWrite = typeof kyselyWrite;
 import { readRequestBearerToken } from '~/server/auth/request-bearer-token';
 import { getRequestCredential, type RequestCredential } from '~/server/auth/request-credential';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
@@ -19,15 +15,14 @@ import { OFFLINE_BUZZ_CAP_REACHED } from '~/server/orchestrator/api-key-buzz-lim
 // orchestrator meters the work under that key's subject and holds it to that key's Buzz limit. Two
 // cases, each behind its own flag:
 //
-// - An OAuth access token the auth hub minted from a refresh grant (`ApiKey.mintOrigin = 'refresh'`,
-//   renewed by the app with no user present; flag `oauth-offline-grant`; apps/auth offline-grant.ts
-//   mints them). Its limit is the consent's `buzzLimit`: the cap the user set on the consent screen's
-//   "Stay connected while you're away" line, or later in Connected apps.
+// - An OAuth access token whose consent has a Buzz cap, whichever grant minted it (flag
+//   `oauth-offline-grant`). Its limit is the consent's `buzzLimit`: the cap the user set on the
+//   consent screen or later in Connected apps. The cap belongs to the consent, so it does not depend
+//   on how the token was minted.
 // - A personal API key (`User`) with a Buzz limit, used by its own user (flag
 //   `user-key-buzz-limit-proxy`). Its limit is the one set on the key.
 //
-// Null has always meant "no limit" for the `buzzLimit` column (`buzzLimitSchema`). Only flag-on code
-// reads `mintOrigin` (a no-type column, see schema.full.prisma).
+// Null has always meant "no limit" for the `buzzLimit` column (`buzzLimitSchema`).
 
 /** What `getServerAuthSession` recorded on the request beside the credential. */
 type RequestContext = { buzzLimit?: unknown; session?: { user?: { id?: number } } | null };
@@ -49,7 +44,6 @@ export interface OwnKeyRequest {
 export interface OwnKeyReads {
   offlineGrantFlagOn: () => Promise<boolean>;
   userKeyFlagOn: () => Promise<boolean>;
-  mintOrigin: (apiKeyId: number) => Promise<string | null>;
 }
 
 /**
@@ -62,25 +56,24 @@ export async function resolveOwnKeyToken(
   reads: OwnKeyReads
 ): Promise<string | null> {
   const { subject, apiKeyId, apiKeyType } = input.credential;
-  const offlineGrant = subject?.type === 'oauth' && apiKeyType === 'Access';
+  const oauthToken = subject?.type === 'oauth' && apiKeyType === 'Access';
   const userKey = subject?.type === 'apiKey' && apiKeyType === 'User';
-  if (apiKeyId == null || (!offlineGrant && !userKey)) return null;
+  if (apiKeyId == null || (!oauthToken && !userKey)) return null;
   // A moderator path can fetch a token for another user; the limit is the caller's own.
   if (input.sessionUserId !== input.userId) return null;
   if (!input.buzzLimit || input.buzzLimit.length === 0) return null;
   const bearerToken = input.bearerToken();
   if (!bearerToken) return null;
 
-  if (userKey) return (await reads.userKeyFlagOn()) ? bearerToken : null;
-  if (!(await reads.offlineGrantFlagOn())) return null;
-  return (await reads.mintOrigin(apiKeyId)) === 'refresh' ? bearerToken : null;
+  const flagOn = userKey ? reads.userKeyFlagOn : reads.offlineGrantFlagOn;
+  return (await flagOn()) ? bearerToken : null;
 }
 
 /** The orchestrator's spend snapshot for a subject; null when it tracks none. */
 export type SpendRead = (userId: number, subject: Subject) => Promise<BuzzSpendEntry | null>;
 
 /**
- * Refuses a spend on work already running (a boost, an unlock) for a capped offline OAuth token whose
+ * Refuses a spend on work already running (a boost, an unlock) for a capped OAuth token whose
  * cap is spent, or has less left than the spend's price when that is known. The orchestrator does not hold such a spend to the cap, so it is checked here. A
  * snapshot that cannot be read refuses too. Every other request, including a personal key, passes.
  */
@@ -119,7 +112,6 @@ function ownKeyRequest(userId: number, req: NextApiRequest): OwnKeyRequest {
 const ownKeyReads: OwnKeyReads = {
   offlineGrantFlagOn: () => isFlipt(FLIPT_FEATURE_FLAGS.OAUTH_OFFLINE_GRANT),
   userKeyFlagOn: () => isFlipt(FLIPT_FEATURE_FLAGS.USER_KEY_BUZZ_LIMIT_PROXY),
-  mintOrigin: (id) => readMintOrigin(id),
 };
 
 /** `assertOfflineCapLeftForRunningWork` for this request. */
@@ -137,35 +129,4 @@ export function ownKeyOrchestratorToken(
   req: NextApiRequest
 ): Promise<string | null> {
   return resolveOwnKeyToken(ownKeyRequest(userId, req), ownKeyReads);
-}
-
-/** Postgres `undefined_column`: the migration adding `ApiKey.mintOrigin` has not been applied. */
-const UNDEFINED_COLUMN = '42703';
-
-/**
- * The `mintOrigin` of an `Access` key, or null. Null too when the column does not exist yet (the
- * flag turned on before the manual migration), so that ordering mistake skips the cap instead of
- * breaking generation; any other error is thrown.
- */
-export async function readMintOrigin(
-  apiKeyId: number,
-  executor?: Pick<KyselyWrite, 'selectFrom'>
-): Promise<string | null> {
-  // Loaded on first use: this module sits on getOrchestratorToken's import path, and the Kysely
-  // module opens its pools at load.
-  const db = executor ?? (await import('~/server/db/kyselyDb')).kyselyWrite;
-  try {
-    // primary: a refresh mints the token moments before the app first uses it, so a replica can
-    // still lack the row, which would read as "no origin" and skip the cap.
-    const row = await db
-      .selectFrom('ApiKey')
-      .select(sql<string | null>`"mintOrigin"`.as('mintOrigin'))
-      .where('id', '=', apiKeyId)
-      .where('type', '=', 'Access')
-      .executeTakeFirst();
-    return row?.mintOrigin ?? null;
-  } catch (err) {
-    if ((err as { code?: unknown } | null)?.code === UNDEFINED_COLUMN) return null;
-    throw err;
-  }
 }
