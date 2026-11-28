@@ -142,9 +142,10 @@ export const upsertBountyEntryHandler = async ({
         entries: { select: { userId: true } },
       },
     });
-    // A block either way reads as a missing bounty, as crucible entry does.
-    if (!bounty || (await getAllBlockedCreatorIds(ctx.user)).includes(bounty.userId))
-      throw throwNotFoundError('Bounty not found');
+    if (!bounty) throw throwNotFoundError('Bounty not found');
+    // A block either way reads as a missing bounty, with assertBountyVisible's message, as crucible entry does.
+    if ((await getAllBlockedCreatorIds(ctx.user)).includes(bounty.userId))
+      throw throwNotFoundError();
     if (bounty.complete) throw throwBadRequestError('Bounty is already complete');
     if (!input.id) assertBountyStarted(bounty);
     if (!input.id && bounty.userId === userId)

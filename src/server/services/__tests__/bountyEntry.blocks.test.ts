@@ -78,7 +78,7 @@ describe('bounty entry submit across a block', () => {
   it.each(directions)('reads as a missing bounty when %s', async (_, block) => {
     blocks = [[...block]];
     await expect(upsertBountyEntryHandler({ input, ctx: ctxFor(ENTRANT_ID) })).rejects.toThrow(
-      'Bounty not found'
+      'Could not find entity'
     );
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
   });
@@ -114,7 +114,7 @@ describe('bounty entry award across a block', () => {
   it.each(directions)('reads as a missing entry when %s', async (_, block) => {
     blocks = [[...block]];
     await expect(awardBountyEntryHandler({ input, ctx: ctxFor(HOST_ID) })).rejects.toThrow(
-      'Bounty entry not found'
+      'Could not find entity'
     );
     expect(dbMock.dbWrite.bountyBenefactor.update).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.bounty.update).not.toHaveBeenCalled();

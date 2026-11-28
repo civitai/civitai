@@ -275,7 +275,7 @@ export const awardBountyEntry = async ({
       logData.bountyId = entry.bountyId;
 
       if (entry.userId && blockedUserIds.includes(entry.userId)) {
-        throw throwNotFoundError('Bounty entry not found');
+        throw throwNotFoundError();
       }
 
       if (!entry.userId) {
