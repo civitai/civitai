@@ -138,11 +138,32 @@ describe('refereeWindow', () => {
     expect(recomputeFrom.toISOString()).toBe('2026-11-03T00:00:00.000Z');
   });
 
-  it('recomputes the whole season on the 03:00 UTC run, and only then', () => {
-    const at = (time: string) => refereeWindow(EVENT, 'live', new Date(time)).recomputeFrom;
-    expect(at('2026-11-05T03:07:00.000Z').toISOString()).toBe('2026-11-01T00:00:00.000Z');
-    expect(at('2026-11-05T02:59:00.000Z').toISOString()).toBe('2026-11-04T00:00:00.000Z');
-    expect(at('2026-11-05T04:00:00.000Z').toISOString()).toBe('2026-11-04T00:00:00.000Z');
+  it('recomputes the whole season on the 03:00 UTC run, and only then once it has landed', () => {
+    const landed = Date.parse('2026-11-05T03:20:00.000Z');
+    const at = (time: string) =>
+      refereeWindow(EVENT, 'live', new Date(time), landed).recomputeFrom.toISOString();
+    expect(at('2026-11-05T03:07:00.000Z')).toBe('2026-11-01T00:00:00.000Z');
+    expect(at('2026-11-05T02:59:00.000Z')).toBe('2026-11-04T00:00:00.000Z');
+    expect(at('2026-11-05T04:00:00.000Z')).toBe('2026-11-04T00:00:00.000Z');
+  });
+
+  it('recomputes the whole season the hour after, when none has landed since 03:00 UTC', () => {
+    const at = (time: string, lastFullAt?: string) =>
+      refereeWindow(
+        EVENT,
+        'live',
+        new Date(time),
+        lastFullAt ? Date.parse(lastFullAt) : undefined
+      ).recomputeFrom.toISOString();
+    // The last one landed the night before: 03:00 today failed.
+    expect(at('2026-11-05T04:07:00.000Z', '2026-11-04T03:20:00.000Z')).toBe(
+      '2026-11-01T00:00:00.000Z'
+    );
+    expect(at('2026-11-05T04:07:00.000Z')).toBe('2026-11-01T00:00:00.000Z');
+    // Once only: the hour after that is hourly again.
+    expect(at('2026-11-05T05:07:00.000Z', '2026-11-04T03:20:00.000Z')).toBe(
+      '2026-11-04T00:00:00.000Z'
+    );
   });
 
   it('never recomputes from before the season start', () => {

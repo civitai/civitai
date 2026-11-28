@@ -13,6 +13,13 @@ vi.mock('~/server/clickhouse/client', () => ({
   clickhouseLongQueries: { query },
 }));
 
+// A shard's retry waits minutes; the tests check how long, not wait it out.
+const sleep = vi.hoisted(() => vi.fn(async (_ms: number) => undefined));
+vi.mock('~/server/utils/errorHandling', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/server/utils/errorHandling')>()),
+  sleep,
+}));
+
 const { queryReferee, REFEREE_CLICKHOUSE_BUDGET_S, refereeWindow, runEventPointsReferee } =
   await import('~/server/events/points/referee');
 const { eventSeasonKeys, LIVE_BUCKET_MS } = await import('~/server/events/points/keys');
@@ -392,5 +399,98 @@ describe('referee actor shards', () => {
         hours: { 9: 1 },
       },
     ]);
+  });
+});
+
+// The server stops the query using the most memory when the whole server runs out, whatever else
+// filled it (2026-11-28 03Z: shard 1 of 4 stopped, and the whole-season settle was lost).
+describe('referee shard retry', () => {
+  type Arg = { query: string; query_id?: string; query_params?: Record<string, unknown> };
+  const memoryKill = () =>
+    Object.assign(
+      new Error(
+        '(total) memory limit exceeded: would use 28.20 GiB (attempt to allocate chunk of 4.01 MiB). OvercommitTracker decision: Query was selected to stop by OvercommitTracker'
+      ),
+      { code: '241', type: 'MEMORY_LIMIT_EXCEEDED' }
+    );
+  const row = (userId: number) => ({
+    day: '2026-11-05',
+    userId: String(userId),
+    cosmeticId: '7',
+    claimKey: 'claimed',
+    team: 'Yellow',
+    points: '1',
+    views: '0',
+    reactions: '1',
+    comments: '0',
+    stickers: '0',
+    remixes: '0',
+    modelLikes: '0',
+    hours: { '4': '1' },
+  });
+  // fails(shard, attempt) -> the error that attempt of that shard throws, if any.
+  const settle = async (
+    fails: (shard: number, attempt: number) => Error | undefined,
+    budgetMs?: number
+  ) => {
+    redisMock.sysRedis.hGetAll.mockResolvedValue({});
+    query.mockClear();
+    sleep.mockClear();
+    const attempts = new Map<number, number>();
+    query.mockImplementation(async (arg: Arg) => {
+      if (arg.query !== eventPointsRefereeSql) return { json: async () => [] };
+      const shard = arg.query_params?.actorShard as number;
+      const attempt = (attempts.get(shard) ?? 0) + 1;
+      attempts.set(shard, attempt);
+      const error = fails(shard, attempt);
+      if (error) throw error;
+      return { json: async () => [row(100 + shard)] };
+    });
+    try {
+      const window = refereeWindow(EVENT, 'live', new Date('2026-11-05T03:07:00.000Z'));
+      return await queryReferee(EVENT, window, budgetMs ? Date.now() + budgetMs : undefined).then(
+        (rows) => ({ rows, error: undefined }),
+        (error: unknown) => ({ rows: undefined, error })
+      );
+    } finally {
+      query.mockImplementation(async () => ({ json: async () => [] }));
+    }
+  };
+  const shardsRun = () =>
+    query.mock.calls
+      .map(([arg]) => arg as Arg)
+      .filter((arg) => arg.query === eventPointsRefereeSql)
+      .map((arg) => arg.query_params?.actorShard);
+
+  it('reruns only the shard the server stopped, and keeps the shards already done', async () => {
+    const { rows, error } = await settle((shard, attempt) =>
+      shard === 1 && attempt === 1 ? memoryKill() : undefined
+    );
+    expect(error).toBeUndefined();
+    expect(shardsRun()).toEqual([0, 1, 1, 2, 3]);
+    expect(rows?.map((r) => r.userId)).toEqual([100, 101, 102, 103]);
+    expect(sleep.mock.calls).toEqual([[60_000]]);
+  });
+
+  it('tries a shard three times, then fails the settle', async () => {
+    const { error } = await settle((shard) => (shard === 2 ? memoryKill() : undefined));
+    expect((error as Error).message).toMatch(/memory limit exceeded/);
+    expect(shardsRun()).toEqual([0, 1, 2, 2, 2]);
+    expect(sleep.mock.calls).toEqual([[60_000], [180_000]]);
+  });
+
+  it('does not rerun a shard that failed for any other reason', async () => {
+    const syntax = Object.assign(new Error('Syntax error: failed at position 9'), { code: '62' });
+    const { error } = await settle((shard) => (shard === 0 ? syntax : undefined));
+    expect(error).toBe(syntax);
+    expect(shardsRun()).toEqual([0]);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('does not rerun a shard when the budget left cannot fit the wait and another shard', async () => {
+    const { error } = await settle((shard) => (shard === 0 ? memoryKill() : undefined), 200_000);
+    expect((error as Error).message).toMatch(/memory limit exceeded/);
+    expect(shardsRun()).toEqual([0]);
+    expect(sleep).not.toHaveBeenCalled();
   });
 });

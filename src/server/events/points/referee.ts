@@ -35,6 +35,7 @@ import { sysRedis } from '~/server/redis/client';
 import { eventPointsExcludedFromSql } from '~/server/events/player-eligibility';
 import { logSysRedisFailOpen } from '~/server/redis/fail-open-log';
 import { logToAxiom } from '~/server/logging/client';
+import { isClickHouseConnectionError, sleep } from '~/server/utils/errorHandling';
 import { freezeEventAwards } from '~/server/events/scoring/freeze-event-awards';
 import {
   clientAbortAfter,
@@ -43,12 +44,14 @@ import {
 import { loadTeamAwards } from '~/server/events/scoring/team-awards';
 import type { TeamAward } from '~/server/events/base.event';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 // Settle only up to a bucket boundary this far back, so ledger rows still in ClickHouse's async
 // insert buffer land before their bucket is settled.
 const SETTLE_LAG_MS = 10 * 60 * 1000;
 // The hour (UTC) whose run recomputes the whole season, picking up late removals and bans on days
-// the hourly runs treat as final.
+// the hourly runs treat as final. If no whole-season settle has landed since it, the next hour's run
+// is a whole-season one too, so one failed night does not wait a day.
 const FULL_RECOMPUTE_HOUR = 3;
 // Both ClickHouse queries of one settle together, sized for a whole-season window (the nightly run,
 // and every run once the season has ended). It, the hat sync and the Postgres and Redis writes must
@@ -100,7 +103,13 @@ const startOfUtcDay = (time: Date) =>
 // on through the live season's finalize window), and the first day it recomputes: the day before the
 // cut's day, or the whole season on the nightly full run and on every run once the season has ended.
 // `final`: this run settles the live season's whole finalize window, so its totals are the final ones.
-export function refereeWindow(event: RefereeEvent, season: EventPointSeason, now: Date) {
+export function refereeWindow(
+  event: RefereeEvent,
+  season: EventPointSeason,
+  now: Date,
+  // When the last whole-season settle landed (ms); absent when none is recorded.
+  lastFullAt?: number
+) {
   const start = season === 'preview' ? event.previewFrom ?? event.startDate : event.startDate;
   const end = season === 'preview' ? event.startDate : event.endDate;
   const settled = Math.floor((now.getTime() - SETTLE_LAG_MS) / LIVE_BUCKET_MS) * LIVE_BUCKET_MS;
@@ -111,7 +120,11 @@ export function refereeWindow(event: RefereeEvent, season: EventPointSeason, now
   const removeCut = new Date(Math.min(settled, removeEnd));
   const final = season === 'live' && settled >= removeEnd;
   // Once the season has ended a late removal can reach any day, so no day is final.
-  const full = now.getUTCHours() === FULL_RECOMPUTE_HOUR || settled >= end.getTime();
+  const fullHour = startOfUtcDay(now).getTime() + FULL_RECOMPUTE_HOUR * HOUR_MS;
+  const full =
+    now.getUTCHours() === FULL_RECOMPUTE_HOUR ||
+    (now.getUTCHours() === FULL_RECOMPUTE_HOUR + 1 && (lastFullAt ?? 0) < fullHour) ||
+    settled >= end.getTime();
   const dayBefore = new Date(startOfUtcDay(cut).getTime() - DAY_MS);
   const recomputeFrom = full || dayBefore < start ? start : dayBefore;
   return {
@@ -120,6 +133,7 @@ export function refereeWindow(event: RefereeEvent, season: EventPointSeason, now
     removeCut,
     recomputeFrom,
     final,
+    full,
   };
 }
 
@@ -293,32 +307,83 @@ export async function queryReferee(
   const shards = REFEREE_ACTOR_SHARDS;
   // One after another: run together they would hold as much memory as the single query.
   const merge = refereeShardMerge();
+  let longestShardMs = 0;
   for (let shard = 0; shard < shards; shard++) {
-    const limit = queryLimit(deadline);
-    const queryId = refereeQueryId(event, 'settle', `:${shard + 1}of${shards}`);
-    const result = await withQueryId(queryId, () =>
-      clickhouse!.query({
-        query: eventPointsRefereeSql,
-        format: 'JSONEachRow',
-        query_id: queryId,
-        abort_signal: limit.signal,
-        clickhouse_settings: {
-          max_execution_time: limit.seconds,
-          ...LONG_QUERY_PROGRESS_SETTINGS,
-          // The server's memory is shared with other work: spill a shard's grouping and sorting to
-          // disk well before it could crowd the server.
-          max_bytes_before_external_group_by: '2000000000',
-          max_bytes_before_external_sort: '2000000000',
-        },
-        query_params: refereeQueryParams(event, window, weights, restricted, {
-          actorShards: shards,
-          actorShard: shard,
-        }),
-      })
-    );
-    merge.add(await withQueryId(queryId, () => result.json<Record<string, unknown>>()));
+    for (let attempt = 1; ; attempt++) {
+      const started = Date.now();
+      try {
+        merge.add(await settleShard(event, window, weights, restricted, shard, deadline));
+        longestShardMs = Math.max(longestShardMs, Date.now() - started);
+        break;
+      } catch (error) {
+        const backoffMs = SHARD_RETRY_BACKOFF_MS[attempt - 1];
+        // A retry must leave time for a whole shard: one cut short by the budget is lost anyway.
+        const needMs = Math.max(longestShardMs, Date.now() - started, SHARD_RETRY_MIN_MS);
+        if (
+          !isRetryableShardError(error) ||
+          backoffMs === undefined ||
+          deadline - Date.now() < backoffMs + needMs
+        )
+          throw error;
+        logToAxiom({
+          type: 'warning',
+          name: 'event-points-referee-retry',
+          event: event.name,
+          shard: `${shard + 1}of${shards}`,
+          attempt,
+          backoffMs,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        await sleep(backoffMs);
+      }
+    }
   }
   return merge.rows();
+}
+
+// The ClickHouse server stops the query using the most memory when the server as a whole runs out
+// (OvercommitTracker), whatever else caused it. A shard is independent of the others, so only it is
+// run again; the shards already merged stand.
+const SHARD_RETRY_BACKOFF_MS = [60_000, 180_000];
+const SHARD_RETRY_MIN_MS = 3 * 60_000;
+function isRetryableShardError(error: unknown) {
+  if (isClickHouseConnectionError(error)) return true;
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return code === '241' || (typeof message === 'string' && /memory limit exceeded/i.test(message));
+}
+
+async function settleShard(
+  event: RefereeEvent,
+  window: Window,
+  weights: Record<string, string>,
+  restricted: Awaited<ReturnType<typeof restrictedUsers>>,
+  shard: number,
+  deadline: number
+) {
+  const shards = REFEREE_ACTOR_SHARDS;
+  const limit = queryLimit(deadline);
+  const queryId = refereeQueryId(event, 'settle', `:${shard + 1}of${shards}`);
+  const result = await withQueryId(queryId, () =>
+    clickhouse!.query({
+      query: eventPointsRefereeSql,
+      format: 'JSONEachRow',
+      query_id: queryId,
+      abort_signal: limit.signal,
+      clickhouse_settings: {
+        max_execution_time: limit.seconds,
+        ...LONG_QUERY_PROGRESS_SETTINGS,
+        // The server's memory is shared with other work: spill a shard's grouping and sorting to
+        // disk well before it could crowd the server.
+        max_bytes_before_external_group_by: '2000000000',
+        max_bytes_before_external_sort: '2000000000',
+      },
+      query_params: refereeQueryParams(event, window, weights, restricted, {
+        actorShards: shards,
+        actorShard: shard,
+      }),
+    })
+  );
+  return withQueryId(queryId, () => result.json<Record<string, unknown>>());
 }
 
 // The durable record: one row per hat per day, which the standings, the winner and the per-hat
@@ -511,7 +576,13 @@ export async function runEventPointsReferee(
   // Shared by every settle under one hold of the lock, so a run settling several events stays in it.
   deadline = Date.now() + REFEREE_CLICKHOUSE_BUDGET_S * 1000
 ) {
-  const window = refereeWindow(event, season, now);
+  const keys = eventSeasonKeys(event.name, season);
+  // Unread, it counts as none recorded: the hour after FULL_RECOMPUTE_HOUR then runs whole-season.
+  let lastFullAt: number | undefined;
+  try {
+    lastFullAt = Number(await sysRedis.get(keys.fullAt)) || undefined;
+  } catch {}
+  const window = refereeWindow(event, season, now, lastFullAt);
   if (window.cut <= window.start) return { season, rows: 0, changed: 0, final: false };
   await alertOnStaleCut(sysRedis, event, season, window.removeCut);
   const rows = await queryReferee(event, window, deadline);
@@ -521,6 +592,13 @@ export async function runEventPointsReferee(
   // A preview's cut never passes the start, so no award reaches its base.
   const awards = await loadTeamAwards(event, window.cut);
   await writeDailySnapshot(event, window, rows);
+  // Only decides whether the next hour also runs whole-season: a failed write must not fail the settle.
+  if (window.full)
+    try {
+      await sysRedis.set(keys.fullAt, String(now.getTime()));
+    } catch (error) {
+      logSysRedisFailOpen('write-degraded', 'refereeFullAt', error, { event: event.name });
+    }
   const final = await finalDayTotals(event, window);
   const totals = refereeTotals([...final, ...rows]);
   for (const { team, points } of awards)

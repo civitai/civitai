@@ -864,6 +864,33 @@ describe('referee snapshot', () => {
     expect(hashes.get(keys.base('team'))).toEqual({ Yellow: '18' });
   });
 
+  // One failed night must not leave late removals and deletes unsettled for a day.
+  it('runs whole-season the hour after a nightly that did not land, and only until one lands', async () => {
+    redisMock.sysRedis.set.mockImplementation(async (k: string, v: string) => {
+      strings.set(k, v);
+      return 'OK';
+    });
+    const seasonStart = scored.startDate.toISOString();
+    const settle = ch.query.getMockImplementation()!;
+    ch.query.mockImplementation(async (arg: QueryArg) =>
+      arg.query === eventPointsRefereeUsersSql ? settle(arg) : Promise.reject(new Error('boom'))
+    );
+    await expect(
+      runEventPointsReferee(scored, 'live', new Date('2026-11-05T03:07:00.000Z'))
+    ).rejects.toThrow('boom');
+    ch.query.mockImplementation(settle);
+    const retried = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-11-05T04:07:00.000Z')
+    );
+    expect(retried.recomputeFrom).toBe(seasonStart);
+
+    // Landed now: a second run that hour is an hourly one.
+    const again = await runEventPointsReferee(scored, 'live', new Date('2026-11-05T04:37:00.000Z'));
+    expect(again.recomputeFrom).toBe('2026-11-04T00:00:00.000Z');
+  });
+
   // finalDayTotals reads the final days' counts from the snapshot, in Postgres, beside the points.
   it('bases the live counts on the final days and the recomputed ones, each type apart', async () => {
     await db.pg.query(
