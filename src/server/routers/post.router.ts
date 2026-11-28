@@ -23,7 +23,7 @@ import {
   updatePostHandler,
   updatePostImageHandler,
 } from './../controllers/post.controller';
-import { applyUserPreferences, rateLimit } from './../middleware.trpc';
+import { applyUserPreferences, inFlightLimit, rateLimit } from './../middleware.trpc';
 import { CacheTTL } from '~/server/common/constants';
 import { getByIdSchema } from './../schema/base.schema';
 import {
@@ -214,6 +214,17 @@ export const postRouter = router({
     .input(addGeneratedMediaSchema)
     .use(generatorPostServerCopyOn)
     .use(rateLimit({ limit: 600, period: CacheTTL.md }))
+    // A call can hold a request and a part buffer for up to its 80 s deadline: a few at a time per
+    // user (the editor sends three). A refusal sends the item down the browser path.
+    .use(
+      inFlightLimit({
+        bucket: 'post-generated-media',
+        limit: 4,
+        ttlMs: 100_000,
+        acquireTimeoutMs: 1_000,
+        errorMessage: 'Too many files are being added at once.',
+      })
+    )
     .mutation(({ ctx, input }) => addGeneratedMedia({ input, ctx })),
   generatedMediaStatus: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
