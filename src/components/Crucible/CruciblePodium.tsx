@@ -33,6 +33,8 @@ export function CruciblePodium({
             name: image.name,
             type: image.type,
             metadata: image.metadata as MixedObject | null | undefined,
+            nsfwLevel: image.nsfwLevel,
+            hash: image.hash,
           },
         ]
       : []

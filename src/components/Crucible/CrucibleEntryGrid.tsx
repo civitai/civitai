@@ -157,6 +157,8 @@ export function CrucibleEntryGrid({
     name: image.name,
     type: image.type,
     metadata: image.metadata,
+    nsfwLevel: image.nsfwLevel,
+    hash: image.hash,
   }));
   // Keyed by entry, not position, so a list that changes under the viewer can't swap what it shows.
   const [viewerEntryId, setViewerEntryId] = useState<number | null>(null);
