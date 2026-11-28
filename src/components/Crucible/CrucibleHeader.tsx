@@ -202,7 +202,7 @@ export function CrucibleHeader({
             name={backgroundImage.name}
             type="image"
             width={1600}
-            className="absolute inset-0 size-full object-contain opacity-70"
+            className="absolute inset-0 hidden size-full object-contain opacity-70 sm:block"
             style={{ maxWidth: 'none' }}
           />
         </div>
@@ -240,6 +240,24 @@ export function CrucibleHeader({
             />
           </div>
         </div>
+
+        {/* On a phone the card is full width and would hide the background cover, so the cover sits above it. */}
+        {backgroundImage && (
+          <EdgeMedia
+            src={backgroundImage.url}
+            name={backgroundImage.name}
+            type="image"
+            width={1600}
+            className="-mx-4 block w-[calc(100%+2rem)] object-cover sm:hidden"
+            style={{
+              maxWidth: 'none',
+              aspectRatio:
+                backgroundImage.width && backgroundImage.height
+                  ? `${backgroundImage.width} / ${backgroundImage.height}`
+                  : '16 / 9',
+            }}
+          />
+        )}
 
         <div
           className="mb-8 max-w-2xl self-start rounded-xl border border-white/10 p-5 sm:p-8"
