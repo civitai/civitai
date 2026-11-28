@@ -198,6 +198,42 @@ export async function assertNumericRetypeIsolated(store: DocStore, appId: string
   }
 }
 
+/**
+ * An index ADDED by a later approved version must cover the documents written before it, in both
+ * key spaces (shared, private). Documents are written under a declaration without the index, then
+ * listed under one that declares it, as the store reads the newly approved manifest. Values are
+ * pairwise distinct and the old documents sort around the new one, so a list that omits them
+ * cannot pass by order alone.
+ */
+export async function assertAddedIndexCoversExistingDocs(store: DocStore, appId: string) {
+  const who = ctx(appId, NS_PROD, VIEWER_1);
+  const keys = async (coll: DocCollection, q: Parameters<DocStore['list']>[2]) =>
+    (await store.list(who, coll, q)).items.map((d) => d.key);
+  for (const visibility of ['shared', 'private'] as const) {
+    const name = `added_${visibility}`;
+    const before: DocCollection = { name, config: decl({ visibility }) };
+    const after: DocCollection = {
+      name,
+      config: decl({ visibility, indexes: { phase: 'string', rank: 'number' } }),
+    };
+    await store.put(who, before, 'old-a', { phase: 'live', rank: 30 });
+    await store.put(who, before, 'old-b', { phase: 'gone', rank: 10 });
+    await store.put(who, after, 'new-c', { phase: 'live', rank: 20 });
+    expect({ visibility, where: await keys(after, { where: { phase: 'live' } }) }).toEqual({
+      visibility,
+      where: ['new-c', 'old-a'],
+    });
+    expect({ visibility, asc: await keys(after, { sort: 'rank' }) }).toEqual({
+      visibility,
+      asc: ['old-b', 'new-c', 'old-a'],
+    });
+    expect({
+      visibility,
+      both: await keys(after, { where: { phase: 'live' }, sort: '-rank' }),
+    }).toEqual({ visibility, both: ['old-a', 'new-c'] });
+  }
+}
+
 export function defineFunctionalSuite(makeHarness: () => Promise<Harness>) {
   let h: Harness;
   let store: DocStore;
@@ -702,6 +738,10 @@ export function defineFunctionalSuite(makeHarness: () => Promise<Harness>) {
   describe('index rows across declaration changes and viewers', () => {
     it('re-declaring number → boolean or number → time never mixes the old rows into filters or sorts', async () => {
       await assertNumericRetypeIsolated(store, freshApp('numretype'));
+    });
+
+    it('an index added by a later version lists the documents written before it (where and sort)', async () => {
+      await assertAddedIndexCoversExistingDocs(store, freshApp('addedidx'));
     });
 
     it('an index whose type changed sorts only rows of the declared type, paging both ways', async () => {
