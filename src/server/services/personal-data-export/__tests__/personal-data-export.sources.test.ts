@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { BLOCK_STEP_NAME } from '~/server/services/blocks/workflow.service';
 import type { ExportWriter } from '../output';
 import { PG_FETCH_SIZE, exportPostgres, planPostgresExport } from '../sources/postgres';
 import {
@@ -751,6 +752,24 @@ describe('exportWorkflows', () => {
         Output: { EnhancedPrompt: SITE },
       });
       expect(step).not.toHaveProperty('Output');
+    });
+
+    it('single-step App Block run: no chat reply, with no workflow record', () => {
+      const doc = {
+        _id: '777-8',
+        Metadata: { params: { prompt: 'my idea' } },
+        Steps: [
+          {
+            _t: 'chatCompletion',
+            Name: BLOCK_STEP_NAME,
+            Output: { Choices: [{ Message: { Content: AUTHOR } }] },
+          },
+        ],
+      };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps[0]).not.toHaveProperty('Output');
+      expect(JSON.stringify(out)).not.toContain(AUTHOR);
     });
 
     it('App Block run: no chat reply, and no result from a step it recorded as hidden', () => {

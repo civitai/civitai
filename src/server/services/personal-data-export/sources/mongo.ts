@@ -1,4 +1,5 @@
 import { foldStepTypeCase } from '~/server/services/blocks/steps/orchestrator-denylist';
+import { BLOCK_STEP_NAME } from '~/server/services/blocks/workflow.service';
 import { CREDENTIAL_NAME_RE, CLASSIFIER_NAME_RE } from '../column-policy';
 import { jsonLinesFile, type ExportWriter, type ManifestFile } from '../output';
 
@@ -267,15 +268,19 @@ const STEP: Shape = (step) => ownShape(step) ?? GENERATION_STEP;
 const CHAINED_STEP: Shape = (step) => ownShape(step) ?? CHAINED_GENERATION_STEP;
 
 /**
- * The step names an App Block run recorded as hidden, or `null` for any other run. Every App Block
- * workflow submit writes `Metadata.blockWorkflowSteps` (`WORKFLOW_METADATA_BLOCK_STEPS_KEY`), and
- * a step's `suppressOutput` lives only there, never on the step.
+ * The step names an App Block run recorded as hidden, or `null` for any other run. A multi-step
+ * App Block submit writes `Metadata.blockWorkflowSteps` (`WORKFLOW_METADATA_BLOCK_STEPS_KEY`), and
+ * a step's `suppressOutput` lives only there, never on the step. A single-step submit records
+ * nothing and names its one step `BLOCK_STEP_NAME`.
  */
 function appBlockHiddenSteps(doc: Record<string, unknown>): ReadonlySet<string> | null {
   const list = [doc.Metadata, doc.metadata].find(
     (m) => isObject(m) && Array.isArray(m.blockWorkflowSteps)
   ) as { blockWorkflowSteps: unknown[] } | undefined;
-  if (!list) return null;
+  if (!list) {
+    const steps = Array.isArray(doc.Steps) ? doc.Steps : [];
+    return steps.some((s) => isObject(s) && s.Name === BLOCK_STEP_NAME) ? new Set() : null;
+  }
   return new Set(
     list.blockWorkflowSteps.flatMap((e) =>
       isObject(e) && e.suppressOutput === true && typeof e.name === 'string' ? [e.name] : []
@@ -286,7 +291,9 @@ function appBlockHiddenSteps(doc: Record<string, unknown>): ReadonlySet<string> 
 /**
  * A step of an App Block run. No chat reply is written: each answers the App author's prompt, and
  * the site moderates its text only when it shows it, so the reply on the document is unchecked. A
- * hidden step (or a `repeat` child, `<name>.<n>`, of one) writes no result; the rest are chained.
+ * hidden language-model, captioning or App step (or a `repeat` child, `<name>.<n>`, of one) writes
+ * no result; a hidden generation step still lists its files, which are the user's own. The rest
+ * are written as chained steps.
  */
 const appBlockStep =
   (hidden: ReadonlySet<string>): Shape =>
