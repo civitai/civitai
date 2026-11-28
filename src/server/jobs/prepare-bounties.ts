@@ -270,6 +270,7 @@ async function settleExpiredBounty({
     if (fileStates?.unchecked) return { kind: 'postponed' as const };
     const blockedEntryIds = fileStates?.blockedEntryIds ?? [];
 
+    // An entrant with a block either way with the host is passed over, as a manual award refuses.
     const [winnerEntry] = await tx.$queryRaw<{ id: number; userId: number }[]>`SELECT
             be.id,
             be."userId",
@@ -288,6 +289,14 @@ async function settleExpiredBounty({
           )
           AND be."userId" IS DISTINCT FROM ${userId}
           AND NOT (be.id = ANY(${blockedEntryIds}::int[]))
+          AND NOT EXISTS (
+            SELECT 1 FROM "UserEngagement" ue
+            WHERE ue.type = 'Block'
+              AND (
+                (ue."userId" = be."userId" AND ue."targetUserId" = ${userId})
+                OR (ue."userId" = ${userId} AND ue."targetUserId" = be."userId")
+              )
+          )
         GROUP BY be.id, be."userId", bes."reactionCountAllTime"
         ORDER BY "awardedUnitAmount" DESC, "reactionCountAllTime" DESC, be.id ASC LIMIT 1
       `;
