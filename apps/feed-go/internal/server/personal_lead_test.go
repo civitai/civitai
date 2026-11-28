@@ -88,7 +88,7 @@ func TestPersonalHotLeadEveryPage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.personalHotLead(ctx, req, user); err != nil {
+		if err := s.personalHotLead(ctx, &req, user); err != nil {
 			t.Fatalf("unflagged, page %d: %v, want served", i+1, err)
 		}
 	}
@@ -160,7 +160,7 @@ func TestPersonalHotLeadNotEvaluated(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: prepare: %v", c.name, err)
 		}
-		if err := s.personalHotLead(ctx, req, user); err != nil {
+		if err := s.personalHotLead(ctx, &req, user); err != nil {
 			t.Errorf("%s: gate %v, want served", c.name, err)
 		}
 		if n := len(flag.asked()); n != 0 {
@@ -175,7 +175,7 @@ func TestPersonalHotLeadNotEvaluated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.personalHotLead(ctx, req, user); fallback.Reason(err) != ReasonPersonalHotLead || len(flag.asked()) != 1 {
+	if err := s.personalHotLead(ctx, &req, user); fallback.Reason(err) != ReasonPersonalHotLead || len(flag.asked()) != 1 {
 		t.Fatalf("control: gate %v, asked %d, want %q once", err, len(flag.asked()), ReasonPersonalHotLead)
 	}
 }
