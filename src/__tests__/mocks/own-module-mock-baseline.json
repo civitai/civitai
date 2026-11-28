@@ -3005,7 +3005,6 @@
   "src/server/services/text-scan/__tests__/model-rules-edit-check.test.ts": 6,
   "src/server/services/text-scan/__tests__/model-rules-hold-decision.test.ts": 5,
   "src/server/services/text-scan/__tests__/model-rules-hold.test.ts": 4,
-  "src/server/services/text-scan/__tests__/model-rules-literal.test.ts": 1,
   "src/server/services/text-scan/__tests__/model-rules-training.test.ts": 4,
   "src/server/services/text-scan/__tests__/model-rules.test.ts": 1,
   "src/server/services/text-scan/__tests__/model-version-literal-hold.test.ts": 7,

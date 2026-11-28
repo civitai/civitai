@@ -1,4 +1,4 @@
-import { foldConfusables } from '~/server/utils/confusable-fold';
+import { foldConfusables } from '@civitai/shared/confusable-fold';
 
 // Usernames are ASCII-only, so the confusables fold alone never sees `clvitai`.
 const ASCII_I_LOOKALIKES = /[1l|!]/g;

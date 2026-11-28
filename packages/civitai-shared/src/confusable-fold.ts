@@ -1,5 +1,5 @@
 import { resolveConfusablesTransformer } from 'obscenity';
-import { INVISIBLE } from '~/server/utils/invisible-chars';
+import { INVISIBLE } from './invisible-chars';
 
 const confusable = resolveConfusablesTransformer().transform;
 

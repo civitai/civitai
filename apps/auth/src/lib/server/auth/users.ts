@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from 'crypto';
-import { isSystemAccountMeta, type SessionUser } from '@civitai/auth';
+import { isSystemAccountMeta, MODERATION_ACCOUNT_USERNAME, type SessionUser } from '@civitai/auth';
+import { resemblesReservedUsername } from '@civitai/shared/username-lookalike';
 import { db } from '../db/db';
 import { toSessionUser } from './session';
 import { logNewAccountMethodSwitch } from './last-method';
@@ -31,6 +32,8 @@ async function assignUsername(
   for (const base of candidates) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const username = `${base}${randomInt(100, 1000)}`;
+      // Onboarding would force a rename, but until then the account would pass as the moderation one.
+      if (resemblesReservedUsername(username, MODERATION_ACCOUNT_USERNAME)) break;
       try {
         await db.updateTable('User').set({ username }).where('id', '=', userId).execute();
         return;

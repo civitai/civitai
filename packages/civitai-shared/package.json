@@ -73,7 +73,12 @@
     "./sensitive-block-scopes": "./src/sensitive-block-scopes.ts",
     "./platform-update-path": "./src/platform-update-path.ts",
     "./usage-limit-view": "./src/usage-limit-view.ts",
-    "./html-escape": "./src/html-escape.ts"
+    "./html-escape": "./src/html-escape.ts",
+    "./invisible-chars": "./src/invisible-chars.ts",
+    "./confusable-fold": "./src/confusable-fold.ts",
+    "./username-lookalike": "./src/username-lookalike.ts",
+    "./username-lookalike.fixtures": "./src/username-lookalike.fixtures.ts",
+    "./report-subjects.fixtures": "./src/report-subjects.fixtures.ts"
   },
   "scripts": {
     "test": "vitest run",
@@ -81,6 +86,7 @@
   },
   "dependencies": {
     "@civitai/db-schema": "workspace:*",
+    "obscenity": "^0.4.5",
     "semver": "^7.6.0",
     "zod": "^4.0.17"
   },
