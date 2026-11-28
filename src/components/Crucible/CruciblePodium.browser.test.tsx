@@ -61,4 +61,20 @@ describe('CruciblePodium — a winner across a block', () => {
     imageButtons()[0].click();
     await expect.poll(viewerOpen).toBe(true);
   });
+
+  test('leaves a gated thumbnail unlinked, as there is nothing to open in place', async () => {
+    // On green, a mature winner comes without its url but with its hash.
+    const gated = { ...winner(2), image: { ...winner(2).image, url: null, hash: 'hash' } };
+    renderWithProviders(
+      <CruciblePodium
+        entries={[winner(1), gated] as unknown as PodiumEntries}
+        prizeWinners={[]}
+        buzzType="yellow"
+        blockRelations={new Map([[gated.userId, true]])}
+      />
+    );
+    await expect.poll(() => imageLinks().length).toBeGreaterThan(0);
+
+    expect(new Set(imageLinks())).toEqual(new Set(['/images/10']));
+  });
 });

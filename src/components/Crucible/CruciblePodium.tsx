@@ -38,27 +38,23 @@ export function CruciblePodium({
       : []
   );
   const viewerIndex = viewerMedia.findIndex(({ entryId }) => entryId === viewerEntryId);
-  const entryIdByPlace = new Map(entries.map((entry) => [entry.prizePlace, entry.id]));
-  const imageClickFor = (place: number) => {
-    const entryId = entryIdByPlace.get(place);
-    return viewerMedia.some((media) => media.entryId === entryId)
-      ? () => setViewerEntryId(entryId ?? null)
-      : undefined;
-  };
 
   const prizeByEntryId = new Map(prizeWinners.map((w) => [w.entryId, w.prizeAmount]));
-  const winners: WinnerPodiumData[] = entries.map((entry) => ({
-    place: entry.prizePlace,
-    userId: entry.userId,
-    username: entry.user.username ?? '',
-    imageId: entry.image?.id ?? null,
-    imageUrl: entry.image?.url ?? null,
-    imageNsfwLevel: entry.image?.nsfwLevel,
-    imageHash: entry.image?.hash,
-    imageType: entry.image?.type,
-    imageMetadata: entry.image?.metadata as MixedObject | null | undefined,
-    buzzAwarded: prizeByEntryId.get(entry.id) ?? 0,
-    profilePicture: entry.user.profilePicture,
+  const winners = entries.map((entry) => ({
+    data: {
+      place: entry.prizePlace,
+      userId: entry.userId,
+      username: entry.user.username ?? '',
+      imageId: entry.image?.id ?? null,
+      imageUrl: entry.image?.url ?? null,
+      imageNsfwLevel: entry.image?.nsfwLevel,
+      imageHash: entry.image?.hash,
+      imageType: entry.image?.type,
+      imageMetadata: entry.image?.metadata as MixedObject | null | undefined,
+      buzzAwarded: prizeByEntryId.get(entry.id) ?? 0,
+      profilePicture: entry.user.profilePicture,
+    } satisfies WinnerPodiumData,
+    onImageClick: blockRelations?.has(entry.userId) ? () => setViewerEntryId(entry.id) : undefined,
   }));
 
   if (!winners.length) return null;
@@ -87,27 +83,27 @@ export function CruciblePodium({
           </Group>
 
           <div className="hidden items-end justify-center gap-4 md:flex">
-            {podiumOrder.map((winner) => (
+            {podiumOrder.map(({ data: winner, onImageClick }) => (
               <WinnerPodiumCard
                 key={winner.place}
                 winner={winner}
                 isFirst={winner.place === 1}
                 className={winner.place === 1 ? 'z-10' : ''}
                 buzzType={buzzType}
-                onImageClick={imageClickFor(winner.place)}
+                onImageClick={onImageClick}
               />
             ))}
           </div>
 
           <Stack gap="md" className="md:hidden">
-            {winners.map((winner) => (
+            {winners.map(({ data: winner, onImageClick }) => (
               <WinnerPodiumCard
                 key={winner.place}
                 winner={winner}
                 isFirst={winner.place === 1}
                 isMobile
                 buzzType={buzzType}
-                onImageClick={imageClickFor(winner.place)}
+                onImageClick={onImageClick}
               />
             ))}
           </Stack>

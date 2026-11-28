@@ -85,7 +85,10 @@ export function WinnerPodiumCard({
   // Required, not defaulted: a missing value would silently render yellow, which is the exact bug
   // this prop exists to fix.
   buzzType: 'green' | 'yellow';
-  /** Opens the image in place instead of linking to its page. */
+  /**
+   * Opens the image in place instead of linking to its page. A gated thumbnail has nothing to open
+   * here, so it renders unlinked.
+   */
   onImageClick?: () => void;
 }) {
   const [reasonExpanded, setReasonExpanded] = useState(false);
@@ -119,6 +122,20 @@ export function WinnerPodiumCard({
   const isGatedThumb = !!winner.imageId && !winner.imageUrl && !!winner.imageHash;
   // Cross-domain link to the image on the mature site, mirroring the Gated MatureContentRedirect CTA.
   const redImageUrl = useRedHref()(`/images/${winner.imageId}`);
+  const gatedThumb = (
+    <>
+      <MediaHash hash={winner.imageHash ?? null} width={450} height={450} />
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/40 p-2 text-center text-white transition-colors hover:bg-black/50">
+        <IconEyeOff size={compact ? 20 : 28} stroke={1.5} />
+        <Text size={compact ? 'xs' : 'sm'} fw={600}>
+          Mature content
+        </Text>
+        <Text size="xs" fw={600} className="text-red-4 underline">
+          View on civitai.red
+        </Text>
+      </div>
+    </>
+  );
 
   return (
     <div
@@ -214,22 +231,19 @@ export function WinnerPodiumCard({
           </ImageGuard2>
         </div>
       ) : isGatedThumb ? (
-        <a
-          href={redImageUrl}
-          rel="noreferrer nofollow"
-          className={`relative block w-full overflow-hidden ${mediaAspectClass}`}
-        >
-          <MediaHash hash={winner.imageHash ?? null} width={450} height={450} />
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/40 p-2 text-center text-white transition-colors hover:bg-black/50">
-            <IconEyeOff size={compact ? 20 : 28} stroke={1.5} />
-            <Text size={compact ? 'xs' : 'sm'} fw={600}>
-              Mature content
-            </Text>
-            <Text size="xs" fw={600} className="text-red-4 underline">
-              View on civitai.red
-            </Text>
+        onImageClick ? (
+          <div className={`relative block w-full overflow-hidden ${mediaAspectClass}`}>
+            {gatedThumb}
           </div>
-        </a>
+        ) : (
+          <a
+            href={redImageUrl}
+            rel="noreferrer nofollow"
+            className={`relative block w-full overflow-hidden ${mediaAspectClass}`}
+          >
+            {gatedThumb}
+          </a>
+        )
       ) : (
         <div
           className={`relative flex w-full items-center justify-center overflow-hidden bg-gray-100 dark:bg-dark-5 ${mediaAspectClass}`}
