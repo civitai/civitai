@@ -3,7 +3,8 @@ import { foldConfusables } from './confusable-fold';
 // Both sides go through the same classes, so `l` and `i` (or `0` and `o`) collapsing together cannot
 // make a name match that the reserved one does not also match.
 const O_STANDINS = /0/g;
-const I_STANDINS = /[1l|!]/g;
+/** The ASCII stand-ins for `i`; the username blocklist folds with the same class. */
+export const I_STANDINS = /[1l|!]/g;
 const SEPARATORS = /[\s._-]/g;
 
 function lookalikeForm(value: string) {
