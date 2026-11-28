@@ -891,6 +891,39 @@ describe('referee snapshot', () => {
     expect(again.recomputeFrom).toBe('2026-11-04T00:00:00.000Z');
   });
 
+  // After the end every run is whole-season; one that cannot fit must not stop the season settling.
+  it('falls back to the hourly window after the end once a whole-season settle fails', async () => {
+    redisMock.sysRedis.set.mockImplementation(async (k: string, v: string) => {
+      strings.set(k, v);
+      return 'OK';
+    });
+    const seasonStart = scored.startDate.toISOString();
+    const settle = ch.query.getMockImplementation()!;
+    ch.query.mockImplementation(async (arg: QueryArg) =>
+      arg.query === eventPointsRefereeUsersSql ? settle(arg) : Promise.reject(new Error('boom'))
+    );
+    await expect(
+      runEventPointsReferee(scored, 'live', new Date('2026-12-01T00:10:00.000Z'))
+    ).rejects.toThrow('boom');
+    ch.query.mockImplementation(settle);
+    const fallback = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-12-01T01:10:00.000Z')
+    );
+    expect(fallback.recomputeFrom).toBe('2026-11-30T00:00:00.000Z');
+
+    // The nightly hour still tries the whole season; once one lands, every run is whole-season again.
+    const nightly = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-12-01T03:10:00.000Z')
+    );
+    expect(nightly.recomputeFrom).toBe(seasonStart);
+    const after = await runEventPointsReferee(scored, 'live', new Date('2026-12-01T06:10:00.000Z'));
+    expect(after.recomputeFrom).toBe(seasonStart);
+  });
+
   // finalDayTotals reads the final days' counts from the snapshot, in Postgres, beside the points.
   it('bases the live counts on the final days and the recomputed ones, each type apart', async () => {
     await db.pg.query(

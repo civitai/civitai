@@ -55,7 +55,8 @@ describe('refereeWindow', () => {
       const { cut, removeCut, recomputeFrom } = refereeWindow(
         FINALIZING,
         'live',
-        new Date('2026-12-01T12:07:00.000Z')
+        new Date('2026-12-01T12:07:00.000Z'),
+        Date.parse('2026-12-01T11:07:00.000Z')
       );
       expect(cut.toISOString()).toBe('2026-12-01T00:00:00.000Z');
       expect(removeCut.toISOString()).toBe('2026-12-01T11:55:00.000Z');
@@ -164,6 +165,56 @@ describe('refereeWindow', () => {
     expect(at('2026-11-05T05:07:00.000Z', '2026-11-04T03:20:00.000Z')).toBe(
       '2026-11-04T00:00:00.000Z'
     );
+  });
+
+  // A whole-season settle that cannot fit must not leave the ended season unsettled: the runs fall
+  // back to the hourly window, and the nightly hour keeps trying the whole season.
+  describe('after the season ends, when a whole-season settle fails or does not land', () => {
+    const SEASON_START = '2026-11-01T00:00:00.000Z';
+    const HOURLY_FROM = '2026-11-30T00:00:00.000Z';
+    const at = (time: string, landed?: string, failed?: string) =>
+      refereeWindow(
+        EVENT,
+        'live',
+        new Date(time),
+        landed ? Date.parse(landed) : undefined,
+        failed ? Date.parse(failed) : undefined
+      ).recomputeFrom.toISOString();
+
+    it('recomputes the whole season until three hours past the end, if none has landed', () => {
+      expect(at('2026-12-01T00:10:00.000Z')).toBe(SEASON_START);
+      expect(at('2026-12-01T02:59:00.000Z')).toBe(SEASON_START);
+      expect(at('2026-12-01T05:07:00.000Z')).toBe(HOURLY_FROM);
+    });
+
+    it('keeps recomputing the whole season while the last one since the end has landed', () => {
+      expect(at('2026-12-01T05:07:00.000Z', '2026-12-01T01:07:00.000Z')).toBe(SEASON_START);
+      // One that landed before the end is not one since.
+      expect(at('2026-12-01T05:07:00.000Z', '2026-11-30T03:20:00.000Z')).toBe(HOURLY_FROM);
+    });
+
+    it('falls back to the hourly window from the run after one fails', () => {
+      expect(at('2026-12-01T01:07:00.000Z', undefined, '2026-12-01T00:07:00.000Z')).toBe(
+        HOURLY_FROM
+      );
+      expect(
+        at('2026-12-01T06:07:00.000Z', '2026-12-01T01:07:00.000Z', '2026-12-01T02:07:00.000Z')
+      ).toBe(HOURLY_FROM);
+      // A failure before the end, or older than the last that landed, does not count.
+      expect(at('2026-12-01T01:07:00.000Z', undefined, '2026-11-30T03:07:00.000Z')).toBe(
+        SEASON_START
+      );
+      expect(
+        at('2026-12-01T06:07:00.000Z', '2026-12-01T02:07:00.000Z', '2026-12-01T01:07:00.000Z')
+      ).toBe(SEASON_START);
+    });
+
+    it('still tries the whole season at 03:00 UTC, and the hour after, while falling back', () => {
+      const failed = '2026-12-01T00:07:00.000Z';
+      expect(at('2026-12-02T03:07:00.000Z', undefined, failed)).toBe(SEASON_START);
+      expect(at('2026-12-02T04:07:00.000Z', undefined, failed)).toBe(SEASON_START);
+      expect(at('2026-12-02T05:07:00.000Z', undefined, failed)).toBe(HOURLY_FROM);
+    });
   });
 
   it('never recomputes from before the season start', () => {

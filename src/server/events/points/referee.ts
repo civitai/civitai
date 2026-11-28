@@ -53,6 +53,10 @@ const SETTLE_LAG_MS = 10 * 60 * 1000;
 // the hourly runs treat as final. If no whole-season settle has landed since it, the next hour's run
 // is a whole-season one too, so one failed night does not wait a day.
 const FULL_RECOMPUTE_HOUR = 3;
+// Once the season has ended every run recomputes the whole season, until one of those fails or none
+// has landed this long after the end. From then on it runs as the live season does (the day before
+// the cut each hour, the whole season at FULL_RECOMPUTE_HOUR) until a whole-season one lands again.
+const POST_SEASON_FULL_GRACE_MS = 3 * HOUR_MS;
 // Both ClickHouse queries of one settle together, sized for a whole-season window (the nightly run,
 // and every run once the season has ended). It, the hat sync and the Postgres and Redis writes must
 // stay under SETTLE_LOCK_S.
@@ -108,7 +112,9 @@ export function refereeWindow(
   season: EventPointSeason,
   now: Date,
   // When the last whole-season settle landed (ms); absent when none is recorded.
-  lastFullAt?: number
+  lastFullAt?: number,
+  // When the last whole-season settle's ClickHouse query failed (ms); absent when none is recorded.
+  lastFullFailedAt?: number
 ) {
   const start = season === 'preview' ? event.previewFrom ?? event.startDate : event.startDate;
   const end = season === 'preview' ? event.startDate : event.endDate;
@@ -119,12 +125,18 @@ export function refereeWindow(
   const removeEnd = season === 'live' ? eventPointsWindow(event).to.getTime() : end.getTime();
   const removeCut = new Date(Math.min(settled, removeEnd));
   const final = season === 'live' && settled >= removeEnd;
-  // Once the season has ended a late removal can reach any day, so no day is final.
   const fullHour = startOfUtcDay(now).getTime() + FULL_RECOMPUTE_HOUR * HOUR_MS;
+  // Once the season has ended a late removal can reach any day, so no day is final.
+  const ended = settled >= end.getTime();
+  const landed = lastFullAt ?? 0;
+  const failedSinceEnd =
+    (lastFullFailedAt ?? 0) >= end.getTime() && (lastFullFailedAt ?? 0) > landed;
   const full =
     now.getUTCHours() === FULL_RECOMPUTE_HOUR ||
-    (now.getUTCHours() === FULL_RECOMPUTE_HOUR + 1 && (lastFullAt ?? 0) < fullHour) ||
-    settled >= end.getTime();
+    (now.getUTCHours() === FULL_RECOMPUTE_HOUR + 1 && landed < fullHour) ||
+    (ended &&
+      !failedSinceEnd &&
+      (landed >= end.getTime() || now.getTime() < end.getTime() + POST_SEASON_FULL_GRACE_MS));
   const dayBefore = new Date(startOfUtcDay(cut).getTime() - DAY_MS);
   const recomputeFrom = full || dayBefore < start ? start : dayBefore;
   return {
@@ -577,15 +589,36 @@ export async function runEventPointsReferee(
   deadline = Date.now() + REFEREE_CLICKHOUSE_BUDGET_S * 1000
 ) {
   const keys = eventSeasonKeys(event.name, season);
-  // Unread, it counts as none recorded: the hour after FULL_RECOMPUTE_HOUR then runs whole-season.
+  // Unread, they count as none recorded: the hour after FULL_RECOMPUTE_HOUR then runs whole-season,
+  // and once the season has ended, so does every run until POST_SEASON_FULL_GRACE_MS.
   let lastFullAt: number | undefined;
+  let lastFullFailedAt: number | undefined;
   try {
-    lastFullAt = Number(await sysRedis.get(keys.fullAt)) || undefined;
+    const [fullAt, fullFailedAt] = await Promise.all([
+      sysRedis.get(keys.fullAt),
+      sysRedis.get(keys.fullFailedAt),
+    ]);
+    lastFullAt = Number(fullAt) || undefined;
+    lastFullFailedAt = Number(fullFailedAt) || undefined;
   } catch {}
-  const window = refereeWindow(event, season, now, lastFullAt);
+  const window = refereeWindow(event, season, now, lastFullAt, lastFullFailedAt);
   if (window.cut <= window.start) return { season, rows: 0, changed: 0, final: false };
   await alertOnStaleCut(sysRedis, event, season, window.removeCut);
-  const rows = await queryReferee(event, window, deadline);
+  let rows: Awaited<ReturnType<typeof queryReferee>>;
+  try {
+    rows = await queryReferee(event, window, deadline);
+  } catch (error) {
+    // Only decides whether a run after the season's end falls back to the hourly window.
+    if (window.full)
+      try {
+        await sysRedis.set(keys.fullFailedAt, String(now.getTime()));
+      } catch (writeError) {
+        logSysRedisFailOpen('write-degraded', 'refereeFullFailedAt', writeError, {
+          event: event.name,
+        });
+      }
+    throw error;
+  }
   // Before the snapshot: if an award source can't be read, the settle stops here and the last good
   // base stands, rather than publishing totals that are missing awards.
   await freezeEventAwards(event, now);
