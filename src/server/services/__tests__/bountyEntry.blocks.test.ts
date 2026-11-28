@@ -21,6 +21,18 @@ let blocks: [number, number][];
 const sqlText = (strings: unknown) =>
   Array.isArray(strings) ? (strings as string[]).join('?') : String(strings);
 
+// The primary the write gate confirms on when the cache says "not blocked".
+function installPrimary(rows: [number, number][]) {
+  dbMock.dbWrite.userEngagement.findFirst.mockImplementation((async ({
+    where,
+  }: {
+    where: { userId: number; targetUserId: number };
+  }) =>
+    rows.some(([by, to]) => by === where.userId && to === where.targetUserId)
+      ? { userId: where.userId }
+      : null) as never);
+}
+
 function installQueryRaw() {
   dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: unknown, ...values: unknown[]) => {
     const sql = sqlText(strings);
@@ -67,6 +79,7 @@ describe('bounty entry submit across a block', () => {
     vi.clearAllMocks();
     blocks = [];
     installQueryRaw();
+    installPrimary([]);
     dbMock.dbRead.bounty.findUnique.mockResolvedValue({
       userId: HOST_ID,
       complete: false,
@@ -77,6 +90,14 @@ describe('bounty entry submit across a block', () => {
 
   it.each(directions)('reads as a missing bounty when %s', async (_, block) => {
     blocks = [[...block]];
+    await expect(upsertBountyEntryHandler({ input, ctx: ctxFor(ENTRANT_ID) })).rejects.toThrow(
+      'Could not find entity'
+    );
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses a block the cache has not caught up with', async () => {
+    installPrimary([[HOST_ID, ENTRANT_ID]]);
     await expect(upsertBountyEntryHandler({ input, ctx: ctxFor(ENTRANT_ID) })).rejects.toThrow(
       'Could not find entity'
     );
@@ -97,6 +118,8 @@ describe('bounty entry award across a block', () => {
     vi.clearAllMocks();
     blocks = [];
     installQueryRaw();
+    installPrimary([]);
+    dbMock.dbRead.bountyEntry.findUnique.mockResolvedValue({ userId: ENTRANT_ID });
     dbMock.dbWrite.bountyEntry.findUniqueOrThrow.mockResolvedValue({
       id: ENTRY_ID,
       bountyId: BOUNTY_ID,
@@ -118,6 +141,23 @@ describe('bounty entry award across a block', () => {
     );
     expect(dbMock.dbWrite.bountyBenefactor.update).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.bounty.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a block the cache has not caught up with', async () => {
+    installPrimary([[ENTRANT_ID, HOST_ID]]);
+    await expect(awardBountyEntryHandler({ input, ctx: ctxFor(HOST_ID) })).rejects.toThrow(
+      'Could not find entity'
+    );
+    expect(dbMock.dbWrite.bountyBenefactor.update).not.toHaveBeenCalled();
+  });
+
+  it('lets a moderator through a block', async () => {
+    blocks = [[ENTRANT_ID, HOST_ID]];
+    const ctx = ctxFor(HOST_ID);
+    (ctx.user as { isModerator?: boolean }).isModerator = true;
+    await expect(awardBountyEntryHandler({ input, ctx })).rejects.toThrow(
+      'Supporters have already awarded an entry.'
+    );
   });
 
   it('reaches the benefactor check with no block', async () => {

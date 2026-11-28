@@ -35,7 +35,20 @@ import { constants } from '~/server/common/constants';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import { assertBountyStarted } from '~/server/services/bounty-schedule';
 import { assertBountyVisible } from '~/server/services/bounty-visibility';
-import { getAllBlockedCreatorIds } from '~/server/services/crucible.service';
+
+/**
+ * A block either way between the viewer and `otherUserId`, confirmed on the primary as a write
+ * gate must be. Moderators are exempt, as on crucible entry.
+ */
+const hasBlockWith = async (user: ProtectedContext['user'], otherUserId: number | null) =>
+  !!otherUserId &&
+  !user.isModerator &&
+  (
+    await Promise.all([
+      amIBlockedByUser({ userId: user.id, targetUserId: otherUserId, confirmOnPrimary: true }),
+      amIBlockedByUser({ userId: otherUserId, targetUserId: user.id, confirmOnPrimary: true }),
+    ])
+  ).some(Boolean);
 
 export const getBountyEntryHandler = async ({
   input,
@@ -144,8 +157,7 @@ export const upsertBountyEntryHandler = async ({
     });
     if (!bounty) throw throwNotFoundError('Bounty not found');
     // A block either way reads as a missing bounty.
-    if (bounty.userId && (await getAllBlockedCreatorIds(ctx.user)).includes(bounty.userId))
-      throw throwNotFoundError();
+    if (await hasBlockWith(ctx.user, bounty.userId)) throw throwNotFoundError();
     if (bounty.complete) throw throwBadRequestError('Bounty is already complete');
     if (!input.id) assertBountyStarted(bounty);
     if (!input.id && bounty.userId === userId)
@@ -223,10 +235,13 @@ export const awardBountyEntryHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
+    // A block either way reads as a missing entry.
+    const entry = await getEntryById({ input, select: { userId: true } });
+    if (await hasBlockWith(ctx.user, entry?.userId ?? null)) throw throwNotFoundError();
+
     const benefactor = await awardBountyEntry({
       ...input,
       userId: ctx.user.id,
-      blockedUserIds: await getAllBlockedCreatorIds(ctx.user),
     });
 
     if (benefactor.awardedToId)
