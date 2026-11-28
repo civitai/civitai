@@ -693,9 +693,7 @@ describe('exportWorkflows', () => {
       expect(text).not.toContain(AUTHOR);
     });
 
-    // A generation step chained to a chat, captioning, enhancement or App Block step is built by
-    // the site or the App author (an album-cover prompt wrapped around the user's text, an App's
-    // own prompt), so its input is left out; the user's own prompt stays in `Metadata.params`.
+    // Pins CHAINED_GENERATION_STEP.
     it.each(['chatCompletion', 'promptEnhancement', 'mediaCaptioning', 'customComfy'])(
       'a generation step next to a %s step keeps its outputs but not its input',
       (sibling) => {
@@ -746,6 +744,60 @@ describe('exportWorkflows', () => {
         expect(step).not.toHaveProperty('Output');
         expect(text).not.toContain(SITE);
       }
+      const { step } = one({
+        _t: 'promptEnhancement',
+        Name: '0',
+        Metadata: { suppressOutput: true },
+        Output: { EnhancedPrompt: SITE },
+      });
+      expect(step).not.toHaveProperty('Output');
+    });
+
+    it('App Block run: no chat reply, and no result from a step it recorded as hidden', () => {
+      const doc = {
+        _id: '777-7',
+        Metadata: {
+          params: { prompt: 'my idea' },
+          blockWorkflowSteps: [
+            { name: 'shown' },
+            { name: 'hidden', suppressOutput: true },
+            { name: 'loop', suppressOutput: true },
+          ],
+        },
+        Steps: [
+          // Suppression is recorded only on the workflow, never on the step.
+          {
+            _t: 'chatCompletion',
+            Name: 'hidden',
+            Output: { Choices: [{ Message: { Content: AUTHOR } }] },
+          },
+          {
+            _t: 'chatCompletion',
+            Name: 'shown',
+            Output: { Choices: [{ Message: { Content: AUTHOR } }] },
+          },
+          { _t: 'promptEnhancement', Name: 'loop.0', Output: { EnhancedPrompt: AUTHOR } },
+          { _t: 'mediaCaptioning', Name: 'shown', Output: { Caption: 'a cat' } },
+          {
+            _t: 'imageGen',
+            Name: 'img',
+            Input: { Prompt: `${AUTHOR} my idea` },
+            Output: { Images: [{ _id: 'i', Url: 'https://blob/out.png' }] },
+          },
+        ],
+      };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps.slice(0, 3).map((s: object) => 'Output' in s)).toEqual([
+        false,
+        false,
+        false,
+      ]);
+      expect(out.Steps[3].Output).toEqual({ Caption: 'a cat' });
+      expect(out.Steps[4]).not.toHaveProperty('Input');
+      expect(out.Steps[4].Output.Images).toEqual([{ _id: 'i', Url: 'https://blob/out.png' }]);
+      expect(out.Metadata).not.toHaveProperty('blockWorkflowSteps');
+      expect(JSON.stringify(out)).not.toContain(AUTHOR);
     });
 
     it('matches step types case-blind, with or without the Step suffix', () => {

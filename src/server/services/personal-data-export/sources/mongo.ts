@@ -192,22 +192,16 @@ const STEP_BASE = {
   Jobs: { Status: 'leaf', StartedAt: 'leaf', CompletedAt: 'leaf', Cost: 'leaf' },
 } as const satisfies Shape;
 
+const CHAT_STEP: Shape = { ...STEP_BASE, Output: { Choices: { Message: { Content: 'text' } } } };
+
 /**
  * Steps whose input holds text the user did not write, by `stepType`. Each lists only the user's
  * own values and the results: never a chat message (system, user-role templates and App Block
  * prompts all sit in the messages; the user's own prompt is in the workflow's `Metadata.params`),
  * a site-built instruction, the prompt checker's issues, or an App Block author's graph.
  */
-const CHAT_STEP: Shape = { ...STEP_BASE, Output: { Choices: { Message: { Content: 'text' } } } };
-
-/** A step the site ran without showing its result (it fed the next step). */
-function isSuppressed(step: Record<string, unknown>): boolean {
-  return [step.Metadata, step.metadata].some((m) => isObject(m) && m.suppressOutput === true);
-}
-
 const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
-  // A reply the user was never shown is the model's answer to the site's or the author's prompt.
-  ['chatcompletion', (step) => (isSuppressed(step) ? STEP_BASE : CHAT_STEP)],
+  ['chatcompletion', CHAT_STEP],
   [
     'promptenhancement',
     {
@@ -258,9 +252,49 @@ const GENERATION_STEP: Shape = { ...STEP_BASE, Input: 'tree', Output: GENERATION
  */
 const CHAINED_GENERATION_STEP: Shape = { ...STEP_BASE, Output: GENERATION_OUTPUT };
 
+/** A step the site ran without showing its result. */
+function isSuppressed(step: Record<string, unknown>): boolean {
+  return [step.Metadata, step.metadata].some((m) => isObject(m) && m.suppressOutput === true);
+}
+
 const stepShape = (step: Record<string, unknown>) => STEP_SHAPES.get(stepType(step._t) ?? '');
-const STEP: Shape = (step) => stepShape(step) ?? GENERATION_STEP;
-const CHAINED_STEP: Shape = (step) => stepShape(step) ?? CHAINED_GENERATION_STEP;
+// A result the user was never shown is the model's answer to the site's or the author's prompt.
+const ownShape = (step: Record<string, unknown>) => {
+  const shape = stepShape(step);
+  return shape && isSuppressed(step) ? STEP_BASE : shape;
+};
+const STEP: Shape = (step) => ownShape(step) ?? GENERATION_STEP;
+const CHAINED_STEP: Shape = (step) => ownShape(step) ?? CHAINED_GENERATION_STEP;
+
+/**
+ * The step names an App Block run recorded as hidden, or `null` for any other run. Every App Block
+ * workflow submit writes `Metadata.blockWorkflowSteps` (`WORKFLOW_METADATA_BLOCK_STEPS_KEY`), and
+ * a step's `suppressOutput` lives only there, never on the step.
+ */
+function appBlockHiddenSteps(doc: Record<string, unknown>): ReadonlySet<string> | null {
+  const list = [doc.Metadata, doc.metadata].find(
+    (m) => isObject(m) && Array.isArray(m.blockWorkflowSteps)
+  ) as { blockWorkflowSteps: unknown[] } | undefined;
+  if (!list) return null;
+  return new Set(
+    list.blockWorkflowSteps.flatMap((e) =>
+      isObject(e) && e.suppressOutput === true && typeof e.name === 'string' ? [e.name] : []
+    )
+  );
+}
+
+/**
+ * A step of an App Block run. No chat reply is written: each answers the App author's prompt, and
+ * the site moderates its text only when it shows it, so the reply on the document is unchecked. A
+ * hidden step (or a `repeat` child, `<name>.<n>`, of one) writes no result; the rest are chained.
+ */
+const appBlockStep =
+  (hidden: ReadonlySet<string>): Shape =>
+  (step) => {
+    if (stepType(step._t) === 'chatcompletion') return STEP_BASE;
+    const name = typeof step.Name === 'string' ? step.Name.split('.')[0] : '';
+    return stepShape(step) && hidden.has(name) ? STEP_BASE : CHAINED_STEP(step);
+  };
 
 const WORKFLOW_FIELDS = {
   _id: 'leaf',
@@ -293,6 +327,8 @@ const WORKFLOW_FIELDS = {
 } as const satisfies Shape;
 
 export const WORKFLOW_SHAPE: Shape = (doc) => {
+  const hidden = appBlockHiddenSteps(doc);
+  if (hidden) return { ...WORKFLOW_FIELDS, Steps: appBlockStep(hidden) };
   const steps = Array.isArray(doc.Steps) ? doc.Steps : [];
   const chained = steps.some((s) => isObject(s) && stepShape(s));
   return { ...WORKFLOW_FIELDS, Steps: chained ? CHAINED_STEP : STEP };
@@ -365,7 +401,7 @@ export async function exportWorkflows({
     source: 'mongo',
     rows: 0,
     description:
-      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
+      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow, and not the replies of language-model steps inside the App. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
     status: 'complete',
   };
   // One past the cap, so reaching it is distinguishable from having exactly that many.
