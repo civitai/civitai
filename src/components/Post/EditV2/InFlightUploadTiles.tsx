@@ -65,7 +65,7 @@ function InFlightUploadTile({ tracked }: { tracked: TrackedFile }) {
 }
 
 function PreparingTile({ media }: { media: PreparingMedia }) {
-  // The post button hands over a url without its type: try it as an image, then as a video.
+  // A url from the orchestrator url store comes without its type: try it as an image, then as a video.
   const [video, setVideo] = useState(media.type === 'video');
   return (
     <div className={tileClass}>

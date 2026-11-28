@@ -323,7 +323,11 @@ export function PostImageDropzone({
         {images.length + reserved} / {maxItems} files
       </Text>
       {!!files.length && showProgress && <Progress value={progress} animated size="lg" />}
-      <InFlightUploadTiles files={files} preparing={preparing.flatMap((batch) => batch.items)} />
+      <InFlightUploadTiles
+        // The upload tiles carry upload progress, so they follow showProgress; preparing tiles do not.
+        files={showProgress ? files : []}
+        preparing={preparing.flatMap((batch) => batch.items)}
+      />
       {!files.length && <UploadNotice />}
     </div>
   );
