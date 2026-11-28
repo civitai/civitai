@@ -1,5 +1,5 @@
 /**
- * The eye-icon popover must open fully on screen and paint over the sticky header, sub-nav and
+ * The eye-icon popover must open fully on screen and paint over the sticky header and banner.
  * banner. It sits in a body portal, so those only cover it if its own z-index fails to apply.
  */
 import { beforeEach, describe, expect, test, vi } from 'vitest';
