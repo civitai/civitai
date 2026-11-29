@@ -199,7 +199,9 @@ describe('voidChallenge — entrant cancellation notification', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
     // The refund already happened, so money movement isn't blocked by the notification failure —
     // the status claim (Active/Scheduled -> Cancelled) must still have run.
-    expect(mockClaimChallengeVoidSettlement).toHaveBeenCalledWith(7, { retry: false });
+    expect(mockClaimChallengeVoidSettlement).toHaveBeenCalledWith(7, {
+      from: [ChallengeStatus.Active, ChallengeStatus.Scheduled],
+    });
   });
 });
 

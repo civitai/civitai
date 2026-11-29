@@ -845,6 +845,7 @@ describe('pickWinnersForChallenge — a challenge is settled once', () => {
     expect(mockCreatePrizes).not.toHaveBeenCalled();
     expect(mockRefundUserChallengeFunds).toHaveBeenCalledTimes(1);
     expect(completedChallengeIds).toEqual([1]);
+    expect(recordChallengeCompleted).toHaveBeenCalledTimes(1);
   });
 
   it('pays the winner rows a crashed run left, never refunding them', async () => {

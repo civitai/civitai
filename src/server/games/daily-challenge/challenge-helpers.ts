@@ -1106,24 +1106,21 @@ export async function claimChallengeSettlement({
 }
 
 /**
- * A void's settlement: records `refund` in the same update that cancels an Active or Scheduled
- * challenge, or on an already Cancelled one when `retry` re-runs a void whose refund failed.
- * Refused once a payout is recorded, so a void never refunds a challenge that paid its winners.
- * `paid-out` tells the moderator why; `lost` means another void or a completion moved the row.
+ * A void's or a delete's settlement: records `refund` in the same update that moves the challenge
+ * from one of `from` to Cancelled (`from` is Cancelled itself when a refund that failed is
+ * re-run). Refused once a payout is recorded, so neither ever refunds a challenge that paid its
+ * winners. `paid-out` tells the moderator why; `lost` means another process moved the row.
  */
 export async function claimChallengeVoidSettlement(
   challengeId: number,
-  { retry }: { retry: boolean }
+  { from }: { from: ChallengeStatus[] }
 ): Promise<'claimed' | 'paid-out' | 'lost'> {
-  const from = retry
-    ? Prisma.sql`status = ${ChallengeStatus.Cancelled}::"ChallengeStatus"`
-    : Prisma.sql`status IN (${ChallengeStatus.Active}::"ChallengeStatus", ${ChallengeStatus.Scheduled}::"ChallengeStatus")`;
   const rows = await dbWrite.$queryRaw<{ id: number }[]>`
     UPDATE "Challenge"
     SET status = ${ChallengeStatus.Cancelled}::"ChallengeStatus",
         metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{settlement}', to_jsonb('refund'::text))
     WHERE id = ${challengeId}
-      AND ${from}
+      AND status::text IN (${Prisma.join(from)})
       AND ${settlementKindAllowedSql('refund')}
     RETURNING id
   `;

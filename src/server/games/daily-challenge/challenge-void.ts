@@ -125,7 +125,10 @@ export async function voidChallenge(
   // stranded refund is recovered by re-running void, which lands on the Cancelled branch below.
   // The claim also records the refund settlement, refused once a completion recorded a payout.
   const claim = await claimChallengeVoidSettlement(challengeId, {
-    retry: challenge.status === ChallengeStatus.Cancelled,
+    from:
+      challenge.status === ChallengeStatus.Cancelled
+        ? [ChallengeStatus.Cancelled]
+        : [ChallengeStatus.Active, ChallengeStatus.Scheduled],
   });
   if (claim === 'paid-out') {
     throw new TRPCError({

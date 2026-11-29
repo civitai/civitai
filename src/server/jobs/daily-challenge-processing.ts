@@ -2140,22 +2140,30 @@ export async function pickWinnersForChallenge(
         kind: 'payout',
       }))
     ) {
-      logClaimLost(currentChallenge.challengeId, 'payout-settlement');
       // A refund already recorded is finished here rather than paid over; a lost claim settles
       // nothing.
-      if (
-        await claimChallengeSettlement({
-          challengeId: currentChallenge.challengeId,
-          claimedAt,
-          kind: 'refund',
-        })
-      ) {
-        await refundUserChallengeFunds(currentChallenge.challengeId);
-        await completeChallengeIfClaimHeld({
-          challengeId: currentChallenge.challengeId,
-          claimedAt,
-        });
+      const refundRecorded = await claimChallengeSettlement({
+        challengeId: currentChallenge.challengeId,
+        claimedAt,
+        kind: 'refund',
+      });
+      if (!refundRecorded) {
+        logClaimLost(currentChallenge.challengeId, 'payout-settlement');
+        return;
       }
+      await refundUserChallengeFunds(currentChallenge.challengeId);
+      if (
+        !(await completeChallengeIfClaimHeld({
+          challengeId: currentChallenge.challengeId,
+          claimedAt,
+        }))
+      ) {
+        logClaimLost(currentChallenge.challengeId, 'refund-settlement');
+        return;
+      }
+      const refunded = await getChallengeById(currentChallenge.challengeId);
+      recordChallengeCompleted({ source: refunded?.source });
+      if (refunded) await logChallengeSpendMetric(refunded);
       return;
     }
     const winnerPrizes = buildWinnerPrizes({

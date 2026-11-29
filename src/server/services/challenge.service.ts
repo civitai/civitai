@@ -18,6 +18,7 @@ import { logToAxiom } from '~/server/logging/client';
 import {
   claimChallengeForCompletion,
   claimChallengeSettlement,
+  claimChallengeVoidSettlement,
   completeChallengeIfClaimHeld,
   buildChallengeModerationText,
   closeChallengeCollection,
@@ -2365,17 +2366,20 @@ export async function deleteChallenge(id: number, { force = false }: { force?: b
     // we abort. An already-Cancelled challenge (voided, or a delete retried after its refund threw
     // mid-way) skips the claim and just re-refunds — so a failed refund is self-healing on retry
     // rather than stranding the funds.
-    if (challenge.status === ChallengeStatus.Scheduled) {
-      const claimed = await dbWrite.challenge.updateMany({
-        where: { id, status: ChallengeStatus.Scheduled },
-        data: { status: ChallengeStatus.Cancelled },
+    // The claim records the refund settlement, refused once a completion recorded a payout.
+    const claim = await claimChallengeVoidSettlement(id, { from: [challenge.status] });
+    if (claim === 'paid-out') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'This challenge already paid out its winners, so it cannot be deleted. Contact an admin.',
       });
-      if (claimed.count !== 1) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'This challenge is no longer in a deletable state.',
-        });
-      }
+    }
+    if (claim === 'lost') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'This challenge is no longer in a deletable state.',
+      });
     }
     await refundUserChallengeFunds(id, 'delete');
   }
