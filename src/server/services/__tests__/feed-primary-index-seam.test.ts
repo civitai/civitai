@@ -74,9 +74,11 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
   };
 });
 const resolveHubSources = vi.fn();
+const holdHubPage = vi.fn(async (rows: unknown[]) => rows);
 vi.mock('~/server/services/user-hub.service', async (importOriginal) => ({
   ...(await importOriginal<typeof UserHubService>()),
   resolveHubSources: (...args: unknown[]) => resolveHubSources(...args),
+  holdHubPage: (...args: [unknown[]]) => holdHubPage(...args),
 }));
 const hubSources = (over: Partial<ResolvedHubSources> = {}): ResolvedHubSources => ({
   userIds: [],
@@ -90,9 +92,18 @@ const hubSources = (over: Partial<ResolvedHubSources> = {}): ResolvedHubSources 
   ...over,
 });
 const fetchFeedPrimary = vi.fn();
+// The deps the image service hands the feed, so a test can run its hold on rows it chooses.
+const servedWith: { hold?: (rows: { id: number; nsfwLevel: number }[]) => Promise<unknown> }[] = [];
 vi.mock('~/server/services/feed-primary.service', async (importOriginal) => {
   const actual = await importOriginal<typeof FeedPrimary>();
-  return { ...actual, fetchFeedPrimary: (...args: unknown[]) => fetchFeedPrimary(...args) };
+  return {
+    ...actual,
+    fetchFeedPrimary: (...args: unknown[]) => fetchFeedPrimary(...args),
+    serveFromFeed: ((input, deps) => {
+      servedWith.push(deps);
+      return actual.serveFromFeed(input, deps);
+    }) as typeof actual.serveFromFeed,
+  };
 });
 
 import { getAllImagesIndex } from '../image.service';
@@ -250,6 +261,32 @@ describe('getAllImagesIndex on the feed service', () => {
       resolveHubSources.mockResolvedValue(hubSources({ userIds: [7], heldBrowsingLevel: 1 }));
       await getAllImagesIndex({ ...hub(), browsingLevel: 31 });
       expect(sentQuery().get('levels')).toBe('1');
+    });
+
+    // #317: a mixed hub is served at its own level and its held images dropped once loaded.
+    describe('with a held model beside other sources', () => {
+      const heldVersionLevels: [number, number][] = [[10, 1]];
+      beforeEach(() => {
+        servedWith.length = 0;
+      });
+
+      it('holds the loaded page to the held versions, not the whole feed', async () => {
+        resolveHubSources.mockResolvedValue(
+          hubSources({ userIds: [7], modelVersionIds: [10], heldVersionLevels })
+        );
+        await getAllImagesIndex({ ...hub(), browsingLevel: 31 });
+        expect(sentQuery().get('levels')).toBe('1,2,4,8,16');
+        const loaded = [{ id: 9, nsfwLevel: 4 }];
+        await servedWith.at(-1)?.hold?.(loaded);
+        expect(holdHubPage).toHaveBeenCalledWith(loaded, heldVersionLevels);
+      });
+
+      it('holds nothing on a hub with no held model', async () => {
+        resolveHubSources.mockResolvedValue(hubSources({ userIds: [7], modelVersionIds: [10] }));
+        await getAllImagesIndex({ ...hub(), browsingLevel: 31 });
+        expect(servedWith.at(-1)).toBeDefined();
+        expect(servedWith.at(-1)?.hold).toBeUndefined();
+      });
     });
 
     it('asks only for the levels the hub allows', async () => {

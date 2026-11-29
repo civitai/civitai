@@ -6856,10 +6856,7 @@ export async function getModelIdsOfVersions(
   return models;
 }
 
-/**
- * Of the named versions, those whose model is deleted. `modelOf` maps versions whose model the caller
- * already has; the rest are looked up. A version not found is not returned.
- */
+/** Of the named versions, those whose model is deleted (`modelOf` as in `getModelIdsOfVersions`). */
 export async function getDeletedModelVersionIds(
   modelVersionIds: number[],
   modelOf: ReadonlyMap<number, number> = new Map()
@@ -6998,7 +6995,9 @@ export function passesHold(level: number | undefined, nsfwLevel: number) {
 
 /** The images a held level allows; all of them when the level is undefined. */
 export function withinHeldLevel<T extends { nsfwLevel: number }>(images: T[], level?: number) {
-  return level === undefined ? images : images.filter((image) => passesHold(level, image.nsfwLevel));
+  return level === undefined
+    ? images
+    : images.filter((image) => passesHold(level, image.nsfwLevel));
 }
 
 /** The versions an image is attributed to: the version it was posted to, and its resources. */
@@ -7015,7 +7014,10 @@ export type ImageAttribution = {
  * of their held levels, or undefined when it carries none. Every attribution counts, whatever the
  * viewer's resource filters say: those choose what collects an image, not which hold applies to it.
  */
-export function heldLevelOf(attribution: ImageAttribution, heldLevels: ReadonlyMap<number, number>) {
+export function heldLevelOf(
+  attribution: ImageAttribution,
+  heldLevels: ReadonlyMap<number, number>
+) {
   let level: number | undefined;
   const versionIds = [attribution.postedTo, ...attribution.auto, ...attribution.manual];
   for (const versionId of versionIds) {
@@ -7066,10 +7068,9 @@ async function getImageAttributions(
  * cannot be read, every image is held to the intersection of all those levels instead, as if the
  * whole hub were held: the page is never served unheld.
  */
-export async function holdHubRows<T extends { id: number; postId?: number | null; nsfwLevel: number }>(
-  rows: T[],
-  heldVersionLevels: [number, number][]
-): Promise<T[]> {
+export async function holdHubRows<
+  T extends { id: number; postId?: number | null; nsfwLevel: number }
+>(rows: T[], heldVersionLevels: [number, number][]): Promise<T[]> {
   if (!rows.length || !heldVersionLevels.length) return rows;
   const heldLevels = new Map(heldVersionLevels);
   try {
@@ -7092,29 +7093,22 @@ export async function holdHubRows<T extends { id: number; postId?: number | null
 }
 
 /**
- * For each named version on a minor or SFW-only model, the level its images may be served at.
- * `modelOf` maps versions whose model the caller already has; the rest are looked up. A version
- * that cannot be found serves no images, so it is left out.
+ * For each named version on a minor or SFW-only model, the level its images may be served at
+ * (`modelOf` as in `getModelIdsOfVersions`). A version that cannot be found serves no images, so it
+ * is left out.
  */
 export async function getHeldLevelsByVersion(
   versionIds: number[],
   modelOf: ReadonlyMap<number, number> = new Map()
 ) {
   const held = new Map<number, number>();
-  const ids = uniq(versionIds);
-  if (!ids.length) return held;
-  const models = new Map(modelOf);
-  const unknown = ids.filter((id) => !models.has(id));
-  if (unknown.length) {
-    const versions = await versionModelCache().fetch(unknown);
-    for (const version of Object.values(versions)) models.set(version.id, version.modelId);
-  }
+  if (!versionIds.length) return held;
+  const models = await getModelIdsOfVersions(versionIds, modelOf);
   const levels = await getShowcaseHeldLevels(
-    uniq(ids.flatMap((id) => models.get(id) ?? [])).map((modelId) => ({ modelId }))
+    uniq([...models.values()]).map((modelId) => ({ modelId }))
   );
-  for (const id of ids) {
-    const modelId = models.get(id);
-    const level = modelId === undefined ? undefined : levels.get(modelId);
+  for (const [id, modelId] of models) {
+    const level = levels.get(modelId);
     if (level !== undefined) held.set(id, level);
   }
   return held;

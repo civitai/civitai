@@ -3993,11 +3993,7 @@ async function serveImagesFromFeedService(
             (outcome) => feedHydrateDatapacketRescueCounter.inc({ outcome })
           ),
         hold: heldVersionLevels?.length
-          ? async (rows) => {
-              // Loaded on demand: the model service imports this one.
-              const { holdHubRows } = await import('~/server/services/model.service');
-              return holdHubRows(rows, heldVersionLevels);
-            }
+          ? (rows) => holdHubPage(rows, heldVersionLevels)
           : undefined,
         route,
       }
@@ -4262,7 +4258,11 @@ export function redactSearchInputForLog<T extends Record<string, unknown>>(input
   return removeEmpty(rest);
 }
 
-import { hubBrowsingLevel, resolveHubSources } from '~/server/services/user-hub.service';
+import {
+  holdHubPage,
+  hubBrowsingLevel,
+  resolveHubSources,
+} from '~/server/services/user-hub.service';
 import {
   flagImagesOnRestrictedVersions,
   flagRestrictedImages,

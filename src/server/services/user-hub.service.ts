@@ -339,7 +339,7 @@ export async function getUserHubById({ id, userId, isModerator }: { id: number }
   };
 }
 
-/** Of a hub's Model and ModelVersion sources: the owner's own deleted models, and other users' unpublished ones. */
+/** Of a hub's Model and ModelVersion sources: the owner's own deleted models, and other users' models that are not published. */
 async function getSourceModelStates(
   sources: { type: UserHubSourceType; targetId: number }[],
   hubOwnerId: number
@@ -1642,6 +1642,16 @@ export function groupTagIds(sources: HubSourceRow[]) {
     groups.push(group);
   }
   return groups;
+}
+
+/** A loaded page of a hub's images without those its held versions do not allow (`holdHubRows`). */
+export async function holdHubPage<T extends { id: number; postId?: number | null; nsfwLevel: number }>(
+  rows: T[],
+  heldVersionLevels: [number, number][]
+) {
+  // Loaded on demand: the model service imports the image service, which imports this one.
+  const { holdHubRows } = await import('~/server/services/model.service');
+  return holdHubRows(rows, heldVersionLevels);
 }
 
 /**
