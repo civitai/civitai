@@ -41,6 +41,39 @@ export const liveCommentCreatedOrEditedSince = (lastSent: string) =>
 export const modelDescriptionPublishedOrEditedSince = (lastSent: string) =>
   `(m."publishedAt" > ${since(lastSent)} OR m."updatedAt" > ${since(lastSent)})`;
 
+/**
+ * The people a document names who may be told, each once: the first `cap` in document order.
+ * Recipient filters run before the cap, so names that can't be told don't use it up.
+ */
+const mentionRecipients = ({
+  text,
+  authorId,
+  nsfwLevel,
+  cap,
+  andWhere = '',
+}: {
+  text: string;
+  authorId: string;
+  nsfwLevel: string;
+  cap: number;
+  andWhere?: string;
+}) => `
+          SELECT x.id "ownerId"
+          FROM (
+            SELECT CAST(r.m[1] AS INT) id, MIN(r.ord) first_at
+            FROM regexp_matches(${text}, '"mention:(\\d+)"', 'g') WITH ORDINALITY r(m, ord)
+            GROUP BY 1
+          ) x
+          JOIN "User" ru ON ru.id = x.id
+          WHERE x.id <> ${authorId}
+            AND ru."bannedAt" IS NULL
+            AND ru."deletedAt" IS NULL
+            AND (${nsfwLevel} & ru."browsingLevel") <> 0
+            AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = ru.id AND type = 'new-mention')
+            AND ${notBlockedBetween('ru.id', authorId)}${andWhere}
+          ORDER BY x.first_at
+          LIMIT ${cap}`;
+
 export const ARTICLE_MENTION_CAP = 10;
 export const ARTICLE_MENTION_EDIT_WINDOW = '30 days';
 // GREATEST skips NULLs, so a never-scanned article still counts its publish and edit times.
@@ -48,9 +81,8 @@ const ARTICLE_TOUCHED_AT = `GREATEST(a."publishedAt", a."updatedAt", a."contentS
 
 /**
  * People named in a live article, each once: the first `ARTICLE_MENTION_CAP` who would be notified,
- * in document order. Recipient filters run before the cap, so names that can't be told don't use it
- * up. The cap is per run, not per article lifetime: nothing outside the notification rows records who
- * was told.
+ * in document order (`mentionRecipients`). The cap is per run, not per article lifetime: nothing
+ * outside the notification rows records who was told.
  *
  * Re-read when the article goes live or is edited since the last run. Like comment edits, it
  * re-emits the article's key and relies on UserNotification's unique (notificationId, userId) to
@@ -74,22 +106,12 @@ export const articleMentionsSql = (lastSent: string) => `
           ) "details"
         FROM "Article" a
         JOIN "User" u ON u.id = a."userId"
-        CROSS JOIN LATERAL (
-          SELECT x.id "ownerId"
-          FROM (
-            SELECT CAST(r.m[1] AS INT) id, MIN(r.ord) first_at
-            FROM regexp_matches(a.content, '"mention:(\\d+)"', 'g') WITH ORDINALITY r(m, ord)
-            GROUP BY 1
-          ) x
-          JOIN "User" ru ON ru.id = x.id
-          WHERE x.id <> a."userId"
-            AND ru."bannedAt" IS NULL
-            AND ru."deletedAt" IS NULL
-            AND (a."nsfwLevel" & ru."browsingLevel") <> 0
-            AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = ru.id AND type = 'new-mention')
-            AND ${notBlockedBetween('ru.id', 'a."userId"')}
-          ORDER BY x.first_at
-          LIMIT ${ARTICLE_MENTION_CAP}
+        CROSS JOIN LATERAL (${mentionRecipients({
+          text: 'a.content',
+          authorId: 'a."userId"',
+          nsfwLevel: 'a."nsfwLevel"',
+          cap: ARTICLE_MENTION_CAP,
+        })}
         ) am
         -- Matches "Article_mention_scan_idx" exactly (expression and partial predicate), or this is
         -- a seq scan of every article each run.
@@ -115,10 +137,11 @@ const POST_TOUCHED_AT = `GREATEST(p."publishedAt", p."updatedAt")`;
  *
  * Re-read only when `updatedAt` moves: the editor's save is a Prisma update that stamps it. A post
  * that goes live with its scheduled model version is stamped with the version's `publishedAt`, which
- * triggers it; a republished post keeps its first date and is not re-read.
+ * triggers it when the job runs within the lookback; a republished post keeps its first date and is
+ * not re-read.
  *
- * A post on a model only its owner may see (`poi`) is hidden from everyone else, so only the owner
- * is told.
+ * A post on a `poi` model is visible only to the model's owner and moderators. Moderator status is
+ * not looked up here, so only the owner is told.
  */
 export const postMentionsSql = (lastSent: string) => `
         SELECT
@@ -132,20 +155,12 @@ export const postMentionsSql = (lastSent: string) => `
           ) "details"
         FROM "Post" p
         JOIN "User" u ON u.id = p."userId"
-        CROSS JOIN LATERAL (
-          SELECT x.id "ownerId"
-          FROM (
-            SELECT CAST(r.m[1] AS INT) id, MIN(r.ord) first_at
-            FROM regexp_matches(p.detail, '"mention:(\\d+)"', 'g') WITH ORDINALITY r(m, ord)
-            GROUP BY 1
-          ) x
-          JOIN "User" ru ON ru.id = x.id
-          WHERE x.id <> p."userId"
-            AND ru."bannedAt" IS NULL
-            AND ru."deletedAt" IS NULL
-            AND (p."nsfwLevel" & ru."browsingLevel") <> 0
-            AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = ru.id AND type = 'new-mention')
-            AND ${notBlockedBetween('ru.id', 'p."userId"')}
+        CROSS JOIN LATERAL (${mentionRecipients({
+          text: 'p.detail',
+          authorId: 'p."userId"',
+          nsfwLevel: 'p."nsfwLevel"',
+          cap: POST_MENTION_CAP,
+          andWhere: `
             AND NOT EXISTS (
               SELECT 1 FROM "ModelVersion" pmv
               JOIN "Model" pmm ON pmm.id = pmv."modelId"
@@ -153,9 +168,8 @@ export const postMentionsSql = (lastSent: string) => `
                 'pmm',
                 'ru.id'
               )}
-            )
-          ORDER BY x.first_at
-          LIMIT ${POST_MENTION_CAP}
+            )`,
+        })}
         ) pm
         -- Matches "Post_mention_scan_idx" exactly (expression and partial predicate), or this is a
         -- seq scan of every post each run.

@@ -126,12 +126,21 @@ describe('post @mentions', () => {
     expect(await recipients()).toEqual([5]);
   });
 
+  it('skips a recipient who hid the author, but not one the author hid', async () => {
+    await db.exec(`
+      INSERT INTO "UserEngagement" VALUES (2, ${AUTHOR}, 'Hide'), (${AUTHOR}, 3, 'Hide');
+    `);
+    await post([2, 3]);
+    expect(await recipients()).toEqual([3]);
+  });
+
   it('only tells a recipient whose browsing level can open the post', async () => {
     await db.exec(`UPDATE "User" SET "browsingLevel" = 31 WHERE id = 3`);
     await post([2, 3], { '"nsfwLevel"': '16' });
     expect(await recipients()).toEqual([3]);
   });
 
+  // The post-feed rule from civitai/civitai#10850 (`poiModelVisibleSql`).
   it('on a model only its owner may see, tells the owner and no one else', async () => {
     await db.exec(`
       INSERT INTO "Model" VALUES (1, ${MODEL_OWNER}, true);
