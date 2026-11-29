@@ -350,8 +350,8 @@ export function OnrampGuidance() {
           <Text span fw={600} c="dimmed">
             Tip:
           </Text>{' '}
-          For the lowest fees, send USDC on Base. Sending Bitcoin or Ethereum may include
-          $0.50–$2.00 in network fees.
+          USDC on Base has the lowest fees, if your deposit address shows Base. Sending Bitcoin or
+          Ethereum may include $0.50–$2.00 in network fees.
         </Text>
       </Stack>
     </Paper>
