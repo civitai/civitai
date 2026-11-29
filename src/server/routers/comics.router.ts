@@ -62,6 +62,7 @@ import {
   imageNotRestrictedWhere,
   imageRestrictionSelect,
   isImageServable,
+  isImageShownToViewer,
   ownerMediaAllowedWhere,
   type RestrictableImage,
 } from '~/server/common/image-visibility';
@@ -123,7 +124,6 @@ import {
 import { signalClient } from '~/utils/signal-client';
 import { comicsSearchIndex } from '~/server/search-index';
 import {
-  hasSafeBrowsingLevel,
   nsfwBrowsingLevelsFlag,
   orchestratorNsfwLevelMap,
 } from '~/shared/constants/browsingLevel.constants';
@@ -855,16 +855,12 @@ const referenceImageSelect = {
 } as const;
 
 /** The reference images of every comics response go through here (the same guard as
- *  `panelsForViewer`): only the images the viewer may be served and a block leaves them, and on a
- *  `safeOnly` read only those with a safe level, without the fields that decide the block. */
+ *  `panelsForViewer`): only the images `isImageShownToViewer` shows the viewer and a block leaves
+ *  them, without the fields that decide the block. */
 function referenceForViewer<
   E extends { image: PanelImageRow & RestrictableImage & { id: number; url: string } },
   R extends { images: E[] }
->(
-  reference: R & { images: E[] },
-  ctx: ViewerCtx,
-  { safeOnly = false }: { safeOnly?: boolean } = {}
-) {
+>(reference: R & { images: E[] }, ctx: ViewerCtx, { isGreen = false }: { isGreen?: boolean } = {}) {
   const moderator = actsAsModerator(ctx);
   const { images, ...rest } = reference;
   return {
@@ -872,9 +868,8 @@ function referenceForViewer<
     images: images
       .filter(
         ({ image }) =>
-          isImageServable(image, ctx.user?.id) &&
-          blockLeavesMedia(image, ctx.user?.id, moderator) &&
-          (!safeOnly || !image.nsfwLevel || hasSafeBrowsingLevel(image.nsfwLevel))
+          isImageShownToViewer(image, ctx.user?.id, isGreen) &&
+          blockLeavesMedia(image, ctx.user?.id, moderator)
       )
       .map(({ image, ...entry }: E) => {
         const { ingestion: _ingestion, blockedFor: _blockedFor, ...shown } = image;
@@ -1279,14 +1274,10 @@ export const comicsRouter = router({
           ctx.user.id,
           moderator
         );
-        const coverImage =
-          ctx.features.isGreen && servableCover && !hasSafeBrowsingLevel(servableCover.nsfwLevel)
-            ? null
-            : servableCover;
-        const heroImage =
-          ctx.features.isGreen && servableHero && !hasSafeBrowsingLevel(servableHero.nsfwLevel)
-            ? null
-            : servableHero;
+        const shownOnDomain = <I extends RestrictableImage>(image: I | null) =>
+          image && isImageShownToViewer(image, ctx.user.id, !!ctx.features.isGreen) ? image : null;
+        const coverImage = shownOnDomain(servableCover);
+        const heroImage = shownOnDomain(servableHero);
         const safeThumbnailUrl =
           ctx.features.isGreen && Flags.intersects(p.nsfwLevel, nsfwBrowsingLevelsFlag)
             ? null
@@ -1444,7 +1435,7 @@ export const comicsRouter = router({
         ),
         chapters,
         references: references.map((ref) =>
-          referenceForViewer(ref, ctx, { safeOnly: ctx.features.isGreen })
+          referenceForViewer(ref, ctx, { isGreen: !!ctx.features.isGreen })
         ),
         hiddenReason: projectHiddenReason,
         metrics: {
@@ -1537,9 +1528,8 @@ export const comicsRouter = router({
           rows.length > 0 &&
           rows.every(
             (row) =>
-              isImageServable(row, ctx.user.id) &&
-              blockLeavesMedia(row, ctx.user.id, actsAsModerator(ctx)) &&
-              (!ctx.features.isGreen || hasSafeBrowsingLevel(row.nsfwLevel))
+              isImageShownToViewer(row, ctx.user.id, !!ctx.features.isGreen) &&
+              blockLeavesMedia(row, ctx.user.id, actsAsModerator(ctx))
           )
         );
       };

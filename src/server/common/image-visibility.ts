@@ -11,6 +11,7 @@ import {
   allBrowsingLevelsFlag,
   nsfwBrowsingLevelsArray,
   nsfwBrowsingLevelsFlag,
+  sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
@@ -423,6 +424,21 @@ export const isImageNotRestricted = (image: RestrictableImage, viewerId?: number
 export const isImageServable = (image: RestrictableImage, viewerId?: number | null) =>
   isImageNotRestricted(image, viewerId) &&
   (image.nsfwLevel !== NsfwLevel.Blocked || (isUploaderId(viewerId) && image.userId === viewerId));
+
+/**
+ * `isImageServable`, and on green a safe level. On green the uploader also sees their own unrated
+ * image; nobody sees one rated above the domain, the uploader included.
+ */
+export const isImageShownToViewer = (
+  image: RestrictableImage,
+  viewerId: number | null | undefined,
+  isGreen: boolean
+) =>
+  isImageServable(image, viewerId) &&
+  (!isGreen ||
+    (isUploaderId(viewerId)
+      ? isServableLevelOrOwnUnrated(image, sfwBrowsingLevelsFlag, viewerId)
+      : isServableLevel(image.nsfwLevel, sfwBrowsingLevelsFlag)));
 
 /** `row` with its image at `key` set to null when `viewerId` may not see it. */
 export function withServableImage<

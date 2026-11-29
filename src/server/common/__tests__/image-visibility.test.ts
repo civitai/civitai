@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   imageReviewedSql,
   isImageReviewed,
+  isImageShownToViewer,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
   minorMatureHidden,
   withServableImage,
@@ -186,5 +187,34 @@ describe('minorMatureHidden', () => {
   it("needs the uploader, so a select without it cannot count as the viewer's own", () => {
     // @ts-expect-error userId is required
     minorMatureHidden({ minor: true, nsfwLevel: NsfwLevel.R });
+  });
+});
+
+describe('isImageShownToViewer', () => {
+  const UPLOADER = 5;
+  const image = (nsfwLevel: number, modelRestricted = false) => ({
+    nsfwLevel,
+    modelRestricted,
+    userId: UPLOADER,
+  });
+
+  it('shows the uploader their own unrated image on green, and nobody else', () => {
+    expect(isImageShownToViewer(image(0), UPLOADER, true)).toBe(true);
+    for (const viewerId of [6, null, undefined]) {
+      expect(isImageShownToViewer(image(0), viewerId, true)).toBe(false);
+    }
+  });
+
+  it('withholds a level rated above green from everyone on green, the uploader included', () => {
+    for (const viewerId of [UPLOADER, 6, null]) {
+      expect(isImageShownToViewer(image(NsfwLevel.R), viewerId, true)).toBe(false);
+      expect(isImageShownToViewer(image(NsfwLevel.PG13), viewerId, true)).toBe(true);
+    }
+  });
+
+  it('shows any servable level off green, and never a restricted image to anyone but its uploader', () => {
+    expect(isImageShownToViewer(image(NsfwLevel.X), 6, false)).toBe(true);
+    expect(isImageShownToViewer(image(NsfwLevel.R, true), 6, false)).toBe(false);
+    expect(isImageShownToViewer(image(NsfwLevel.R, true), UPLOADER, false)).toBe(true);
   });
 });
