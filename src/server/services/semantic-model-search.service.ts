@@ -1,5 +1,7 @@
 import type { modelFeedQueryOptions } from '~/server/controllers/model.controller';
 import { ModelSort } from '~/server/common/enums';
+import { dbRead } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
 import { semanticSearchStage } from '~/server/metrics/semantic-search.metrics';
 import type { SemanticModelSearchInput } from '~/server/schema/semantic-model-search.schema';
 import { getModelsWithImagesAndModelVersions } from '~/server/services/model.service';
@@ -174,8 +176,22 @@ export async function searchSemanticModels({
       })
     ).items;
 
-  // Name or tag matches first (the `name` word index, the `tags` keyword index), then by meaning.
-  const ranked = withWordMatchesFirst(cachedSource, 'name', 'tags');
+  // Name or tag matches first (the `name` prefix index, the `tags` keyword index), ordered by
+  // byExactNameThenPopularity, then by meaning.
+  const ranked = withWordMatchesFirst(cachedSource, 'name', 'tags', {
+    window: NAME_MATCH_WINDOW,
+    // A failure falls back to similarity order, so it is logged or it would pass unseen.
+    order: (ids, text) =>
+      byExactNameThenPopularity(ids, text).catch((error) => {
+        logToAxiom({
+          type: 'error',
+          name: 'semantic-model-search',
+          message: 'name match order failed',
+          payload: { error: error instanceof Error ? error.message : String(error) },
+        });
+        throw error;
+      }),
+  });
   const search = auditedTextCandidates({
     source: (args) => timed('candidates', ranked(args)),
     viewer,
@@ -219,6 +235,56 @@ export async function searchSemanticModels({
     );
   return audit.done({ ...page, correctedQuery: search.state.correctedQuery }, browsingLevel);
 }
+
+/**
+ * How many name or tag matches are ordered ahead of the rest. A prefix match is broad ("wai" also
+ * holds every "waifu"), so the model people mean can sit past the 200 most similar.
+ */
+const NAME_MATCH_WINDOW = 500;
+
+const normalizeName = (value: string) =>
+  value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+
+/**
+ * The model named exactly the query first, then models whose name has a word starting with each
+ * query word (ahead of tag-only matches), each tier most liked, then most downloaded.
+ */
+async function byExactNameThenPopularity(ids: number[], text: string) {
+  const rows = await dbRead.$queryRaw<
+    { id: number; name: string; thumbsUpCount: number; downloadCount: number }[]
+  >`
+    SELECT m.id, m.name, COALESCE(mm."thumbsUpCount", 0) AS "thumbsUpCount",
+      COALESCE(mm."downloadCount", 0) AS "downloadCount"
+    FROM "Model" m LEFT JOIN "ModelMetric" mm ON mm."modelId" = m.id
+    WHERE m.id = ANY(${ids}::int[])`;
+  const query = normalizeName(text);
+  const queryWords = nameWords(text);
+  const tier = new Map(
+    rows.map((r) => {
+      if (normalizeName(r.name) === query) return [r.id, 2];
+      const words = nameWords(r.name);
+      // A tag match on one common word ("style") must not outrank the model named for the query.
+      return [r.id, queryWords.every((q) => words.some((w) => w.startsWith(q))) ? 1 : 0];
+    })
+  );
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const of = (id: number) => byId.get(id);
+  // Stable: ties keep the service's order.
+  return [...ids].sort(
+    (a, b) =>
+      (tier.get(b) ?? -1) - (tier.get(a) ?? -1) ||
+      (of(b)?.thumbsUpCount ?? -1) - (of(a)?.thumbsUpCount ?? -1) ||
+      (of(b)?.downloadCount ?? -1) - (of(a)?.downloadCount ?? -1)
+  );
+}
+
+/** Words as the `name` index splits them: lowercased, split at anything not a letter or digit. */
+const nameWords = (value: string) =>
+  value
+    .normalize('NFKC')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
 
 /**
  * How many of the best matches a sort reorders. A sort over the whole ranking would surface
