@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +47,91 @@ func TestParseInputRefusesBatchAndBadEnvelope(t *testing.T) {
 	}
 	if _, err := DecodeEnvelope([]byte(`{"json":{"a":1},"meta":{"values":{"a":["Map"]}}}`)); err == nil {
 		t.Fatal("an unsupported annotation must be refused")
+	}
+}
+
+// DecodeEnvelope's accept/refuse boundary is the app's: unionDeserialize reads an object as a superjson
+// envelope only when it has an own, case-sensitive `json` key, and every procedure served here has a
+// top-level z.object input. The app's answer to each envelope (sent to image.getInfinite as a batched
+// GET, which this service never serves) was read off the app itself: the refused ones answer 400 (500
+// for `{"json":5}` and `{"json":"x"}`), except the three marked as not modelled, which answer 200; the
+// accepted ones answer 200 with the limit below.
+func TestDecodeEnvelopeMatchesTheAppsBoundary(t *testing.T) {
+	two := json.Number("2")
+	for _, c := range []struct {
+		name string
+		raw  string
+		want map[string]any // nil: refused
+	}{
+		// Refused: the app answers 400.
+		{"no json key (devalue: Invalid input)", `{"limit":2}`, nil},
+		{"json key in another case", `{"JSON":{}}`, nil},
+		{"json key in another case, with a value", `{"JSON":{"limit":2}}`, nil},
+		{"empty object", `{}`, nil},
+		{"null (superjson cannot destructure it)", `null`, nil},
+		{"json null (z.object: received null)", `{"json":null}`, nil},
+		{"json null with meta", `{"json":null,"meta":{"v":1}}`, nil},
+		{"json array", `{"json":[1]}`, nil},
+		{"json number", `{"json":5}`, nil},
+		{"json string", `{"json":"x"}`, nil},
+		{"a string (devalue)", `"devalue"`, nil},
+		{"a number", `5`, nil},
+		{"an array", `[{"json":{}}]`, nil},
+		{"true", `true`, nil},
+		{"not JSON", `nope`, nil},
+		{"empty", ``, nil},
+		{"annotation as a string (the app overflows its stack)", `{"json":{"limit":2},"meta":{"values":{"limit":"undefined"}}}`, nil},
+		{"__proto__ path (validatePath)", `{"json":{"limit":2},"meta":{"values":{"__proto__":["undefined"]}}}`, nil},
+		{"constructor segment (validatePath)", `{"json":{"limit":2},"meta":{"values":{"a.constructor":["undefined"]}}}`, nil},
+		{"prototype segment (validatePath)", `{"json":{"limit":2},"meta":{"values":{"prototype":["Date"]}}}`, nil},
+		// Refused here though the app answers 200: shapes not modelled, handed to the app (parity-safe).
+		{"meta a number", `{"json":{"limit":2},"meta":5}`, nil},
+		{"annotation an empty array", `{"json":{"limit":2},"meta":{"values":{"limit":[]}}}`, nil},
+		{"annotation with children", `{"json":{"limit":2},"meta":{"values":{"limit":["undefined",{"x":["Date"]}]}}}`, nil},
+
+		// Accepted.
+		{"json with meta", `{"json":{"limit":2,"cursor":null},"meta":{"values":{"cursor":["undefined"]},"v":1}}`, map[string]any{"limit": two}},
+		{"json empty object", `{"json":{}}`, map[string]any{}},
+		{"an extra key next to json", `{"json":{"limit":2},"extra":1}`, map[string]any{"limit": two}},
+		{"JSON next to json: only json is read", `{"json":{"limit":2},"JSON":{"limit":3}}`, map[string]any{"limit": two}},
+		{"a repeated json key: the last wins", `{"json":{"limit":3},"json":{"limit":2}}`, map[string]any{"limit": two}},
+		{"meta null", `{"json":{"limit":2},"meta":null}`, map[string]any{"limit": two}},
+		{"meta without values", `{"json":{"limit":2},"meta":{"v":1}}`, map[string]any{"limit": two}},
+		{"values null", `{"json":{"limit":2},"meta":{"values":null}}`, map[string]any{"limit": two}},
+		{"an annotation null", `{"json":{"limit":2},"meta":{"values":{"cursor":null}}}`, map[string]any{"limit": two}},
+		{"Meta in another case is not read", `{"json":{"limit":2},"Meta":{"values":{"limit":["undefined"]}}}`, map[string]any{"limit": two}},
+		{"Values in another case is not read", `{"json":{"limit":2},"meta":{"Values":{"limit":["undefined"]}}}`, map[string]any{"limit": two}},
+		{"an undefined annotation removes its key", `{"json":{"limit":2},"meta":{"values":{"limit":["undefined"]}}}`, map[string]any{}},
+	} {
+		got, err := DecodeEnvelope([]byte(c.raw))
+		if c.want == nil {
+			if err == nil {
+				t.Errorf("%s: DecodeEnvelope(%s) = %v, want refused", c.name, c.raw, got)
+			}
+			continue
+		}
+		if err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: DecodeEnvelope(%s) = %#v, %v; want %#v", c.name, c.raw, got, err, c.want)
+		}
+	}
+}
+
+// An absent or empty `input` is an undefined input to the app, which a z.object rejects (400): refused.
+func TestParseInputRefusesAnAbsentInput(t *testing.T) {
+	for _, target := range []string{
+		"/api/trpc/image.getInfinite",
+		"/api/trpc/image.getInfinite?input=",
+		"/api/trpc/image.getInfinite?other=1",
+	} {
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+		if got, err := ParseInput(r); !errors.Is(err, ErrNoInput) {
+			t.Errorf("%s: ParseInput = %v, %v; want ErrNoInput", target, got, err)
+		}
+	}
+	// Positive control: the same request with an envelope is read.
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/image.getInfinite?input="+url.QueryEscape(`{"json":{}}`), nil)
+	if got, err := ParseInput(r); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("envelope: ParseInput = %v, %v; want an empty map", got, err)
 	}
 }
 
