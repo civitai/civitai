@@ -56,6 +56,9 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ImagesAnswerFeedRefused
 	case nodeanswer.TRPCOrigin:
 		return s.TRPCAnswerOrigin
+	case nodeanswer.GetAllInputPage:
+		// Marked only with the port on (modelfeed.Ports.Page, FEED_GO_GETALL_SERVE_INPUT_PAGE).
+		return s.Models != nil && s.Models.Config.Ports.Page
 	}
 	return false
 }
@@ -308,7 +311,7 @@ func batched(u *url.URL) bool {
 // outcome fixed_answer.
 func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start time.Time, w http.ResponseWriter, endpoint, procedure string, asDevalue bool, err error) bool {
 	a, ok := nodeanswer.From(err)
-	if !ok || a.Kind != nodeanswer.TRPCOrigin || !s.fixedAnswerOn(a.Kind) {
+	if !ok || (a.Kind != nodeanswer.TRPCOrigin && a.Kind != nodeanswer.GetAllInputPage) || !s.fixedAnswerOn(a.Kind) {
 		return false
 	}
 	h := w.Header()
@@ -317,6 +320,10 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 	}
 	h.Set(ServedByHeader, ServedByGo)
 	e := trpcOriginError
+	if a.Kind == nodeanswer.GetAllInputPage {
+		// The schema's BAD_REQUEST (a 4xx: errorFormatter leaves it as getErrorShape builds it).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	}
 	trpc.WriteAppError(w, procedure, &e, asDevalue)
 	s.countFixed(ctx, span, start, endpoint, a, err)
 	return true

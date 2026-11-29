@@ -31,6 +31,7 @@ var wantNowReads = map[string]int{
 	"hydrate/ordered.go":               1, // cache-entry staleness
 	"hydrate/showcase.go":              1, // the version showcase's staleness
 	"modelfeed/assoc.go":               1, // the promotions window
+	"modelfeed/featured.go":            1, // the featured-models entry's staleness
 	"modelfeed/personal_lead_page1.go": 1, // the personal-lead candidate list's staleness
 	"modelfeed/serve.go":               1, // model.getAll's time filters
 	"server/server.go":                 1, // regionMatches: every dated region rule

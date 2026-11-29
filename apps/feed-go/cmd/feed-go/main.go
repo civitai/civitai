@@ -658,7 +658,10 @@ func run(log *slog.Logger) error {
 			VisibleDecorationEvents: cfg.DecorationEvents,
 			Ports: modelfeed.Ports{IDs: cfg.GetAllServeInputIDs, Followed: cfg.GetAllServeInputFollowed, HidePaid: cfg.GetAllServeHidePaid,
 				NewCreators: cfg.GetAllServeInputNewCreators, PublishedRange: cfg.GetAllServeInputPublishedRange,
-				Query: cfg.GetAllServeInputQuery, Hidden: cfg.GetAllServeInputHidden, RecentlyAdded: cfg.GetAllServeSortRecentlyAdded},
+				Query: cfg.GetAllServeInputQuery, Hidden: cfg.GetAllServeInputHidden, RecentlyAdded: cfg.GetAllServeSortRecentlyAdded,
+				SupportsGeneration: cfg.GetAllServeInputSupportsGeneration, IsFeatured: cfg.GetAllServeInputIsFeatured,
+				Availability: cfg.GetAllServeInputAvailability, Page: cfg.GetAllServeInputPage,
+				UnknownKeys: cfg.GetAllServeInputUnknownKey},
 			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
@@ -668,6 +671,8 @@ func run(log *slog.Logger) error {
 		GalleryHolds: sources,
 		// `newCreators`: the "new & upcoming" boards' cached entries, read-only (the image feed's reader).
 		NewCreators: infinite.NewCreators,
+		// `isFeatured`: getFeaturedModels' cached entry, read-only (FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED).
+		Featured: &modelfeed.PackedFeaturedModels{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 		// A flagged viewer's cached personal Hot lead, read-only, for their later pages
 		// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR).
 		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
@@ -973,7 +978,12 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_QUERY", cfg.GetAllServeInputQuery,
 		"FEED_GO_GETALL_SERVE_INPUT_HIDDEN", cfg.GetAllServeInputHidden,
 		"FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", cfg.GetAllServeSortRecentlyAdded,
-		"FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", cfg.GetAllServeGallerySettingsMiss)
+		"FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", cfg.GetAllServeGallerySettingsMiss,
+		"FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION", cfg.GetAllServeInputSupportsGeneration,
+		"FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED", cfg.GetAllServeInputIsFeatured,
+		"FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", cfg.GetAllServeInputAvailability,
+		"FEED_GO_GETALL_SERVE_INPUT_PAGE", cfg.GetAllServeInputPage,
+		"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", cfg.GetAllServeInputUnknownKey)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,

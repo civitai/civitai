@@ -47,6 +47,9 @@ var knownPeriods = map[string]bool{"AllTime": true, "Day": true, "Week": true, "
 // commercialUses is the CommercialUse enum (packages/civitai-db-schema/src/enums.ts).
 var commercialUses = map[string]bool{"None": true, "Image": true, "RentCivit": true, "Rent": true, "Sell": true, "SellMerge": true}
 
+// availabilities is the Availability enum (packages/civitai-db-schema/src/enums.ts).
+var availabilities = map[string]bool{"Public": true, "Unsearchable": true, "Private": true, "EarlyAccess": true}
+
 // checkpointTypes is the CheckpointType enum.
 var checkpointTypes = map[string]bool{"Trained": true, "Merge": true}
 
@@ -121,6 +124,17 @@ type Input struct {
 	// Hidden is `hidden` (booleanString, default false; read only with Ports.Hidden, otherwise a truthy
 	// value falls back): for a signed-in viewer the page is held to the models they hid.
 	Hidden bool
+	// SupportsGeneration is `supportsGeneration` (booleanString; read only with
+	// Ports.SupportsGeneration, otherwise a truthy value falls back): the page is held to the models
+	// with a GenerationCoverage row the viewer's audience counts as covered.
+	SupportsGeneration bool
+	// IsFeatured is `isFeatured` (z.boolean(); read only with Ports.IsFeatured, otherwise true falls
+	// back): the page is held to the featured models (getFeaturedModels).
+	IsFeatured bool
+	// Availability is `availability` (z.enum(Availability); read only with Ports.Availability,
+	// otherwise a value falls back): "" = absent. Present, the page holds the models of exactly that
+	// availability, in place of the default "not Private" filter.
+	Availability string
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -150,6 +164,24 @@ type Ports struct {
 	// a collection (the CollectionItem join, ordered by the item id). Off, it is the
 	// `model-sort-recently-added` fallback, as it stays without a collection (Node's 400).
 	RecentlyAdded bool
+	// SupportsGeneration is FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION: compute a request with
+	// `supportsGeneration`. Off, a truthy one is the `input-supportsGeneration` fallback.
+	SupportsGeneration bool
+	// IsFeatured is FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED: compute a request with `isFeatured` (the
+	// featured list's cached entry, Deps.Featured). Off, `isFeatured: true` is the `input-isFeatured`
+	// fallback.
+	IsFeatured bool
+	// Availability is FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY: compute a request with `availability`.
+	// Off, a value is the `input-availability` fallback.
+	Availability bool
+	// Page is FEED_GO_GETALL_SERVE_INPUT_PAGE: answer a request naming `page` with the app's ZodError
+	// 400 (PageRefusal) where that is the schema's only issue. Off, it is the `input-page` fallback.
+	Page bool
+	// UnknownKeys is FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY: read a request carrying a key outside the
+	// schema as zod does, without it (the object schema strips it). A key named after an
+	// Object.prototype member (feed.JSObjectPrototypeKey) still falls back. Off, any such key is the
+	// `input-unknown-key` fallback.
+	UnknownKeys bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -211,23 +243,29 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if _, ok := m["ids"]; ok && !p.IDs {
 		return nil, fallback.New("input-ids")
 	}
+	if _, ok := m["page"]; ok && p.Page {
+		// Before every other key: the answer is the schema's, and it is decided on the whole input.
+		return nil, pageAnswer(m)
+	}
 	for _, k := range unsupportedKeys {
 		if (k == "ids" && p.IDs) || (k == "followed" && p.Followed) || (k == "newCreators" && p.NewCreators) ||
 			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
-			(k == "hidden" && p.Hidden) {
+			(k == "hidden" && p.Hidden) || (k == "supportsGeneration" && p.SupportsGeneration) ||
+			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) {
 			continue
 		}
 		if v, ok := m[k]; ok && !isEmpty(v) {
 			return nil, fallback.New("input-" + k)
 		}
 	}
-	// After unsupported keys so the reason names the parity gap.
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+	// `page: z.never().optional()` (getAllModelsInputSchema): any value present, a falsy one included,
+	// is Node's 400. A falsy one is not computed either.
+	if _, ok := m["page"]; ok {
+		return nil, fallback.New("input-page")
 	}
-	if k, ok := modelsSchema.Unknown(keys, trpcTransportKeys); ok {
-		return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k)
+	// After unsupported keys so the reason names the parity gap.
+	if err := unknownKeys(m, p.UnknownKeys); err != nil {
+		return nil, err
 	}
 	// The limit is the handler's (`limit = 100`): the schema's is optional, with no default.
 	in := &Input{
@@ -432,6 +470,33 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if in.Hidden, err = booleanString(m["hidden"]); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "hidden", "hidden: %v", err)
 		}
+	}
+	// `supportsGeneration: booleanString().optional()`: present, it must be a boolean, a z.stringbool
+	// string or a number (true only for 1); null is the schema's 400 (optional admits only an absent key).
+	if v, ok := m["supportsGeneration"]; ok && p.SupportsGeneration {
+		if v == nil {
+			return nil, fallback.NewfSafe("input-invalid", "supportsGeneration", "supportsGeneration: null")
+		}
+		if in.SupportsGeneration, err = booleanString(v); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "supportsGeneration", "supportsGeneration: %v", err)
+		}
+	}
+	// `isFeatured: z.boolean().optional()`: present, only a JSON boolean (null included is the 400).
+	if v, ok := m["isFeatured"]; ok && p.IsFeatured {
+		b, isBool := v.(bool)
+		if !isBool {
+			return nil, fallback.NewfSafe("input-invalid", "isFeatured", "isFeatured %T", v)
+		}
+		in.IsFeatured = b
+	}
+	// `availability: z.enum(Availability).optional()`: present, one of the enum's values (null and ""
+	// are the 400).
+	if v, ok := m["availability"]; ok && p.Availability {
+		s, _ := v.(string)
+		if !availabilities[s] {
+			return nil, fallback.NewfSafe("input-invalid", "availability", "availability %T", v)
+		}
+		in.Availability = s
 	}
 	// getModelsRaw's first throw, after every schema check: Recently Added without a collection is
 	// Node's 400 (`Recently Added sort requires a collectionId`), never answered here.

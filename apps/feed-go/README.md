@@ -216,7 +216,15 @@ beside a collection are computed only behind `FEED_GO_GETALL_SERVE_INPUT_QUERY`,
 `FEED_GO_GETALL_SERVE_INPUT_HIDDEN` and `FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED` (each default off:
 the `input-query`, `input-hidden`, `model-sort-recently-added` fallbacks; DESIGN.md §15.2.10–§15.2.12),
 and a gallery-settings miss on the showcase hold only with `FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS`
-(default off: the `gallery-settings-miss` fallback; DESIGN.md §15.2.13). `image.getInfinite`'s
+(default off: the `gallery-settings-miss` fallback; DESIGN.md §15.2.13). `supportsGeneration`,
+`isFeatured` and `availability` are computed only behind `FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION`,
+`FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED` and `FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY` (each default
+off: the `input-supportsGeneration`, `input-isFeatured`, `input-availability` fallbacks; DESIGN.md
+§15.2.14–§15.2.16); a request naming `page` is answered with the app's ZodError 400 only behind
+`FEED_GO_GETALL_SERVE_INPUT_PAGE` (default off: the `input-page` fallback; DESIGN.md §15.2.17), and an
+input key outside the schema is read as zod strips it only behind
+`FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY` (default off: the `input-unknown-key` fallback; DESIGN.md
+§15.2.18). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a

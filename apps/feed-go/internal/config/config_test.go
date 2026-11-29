@@ -264,6 +264,11 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		{"FEED_GO_GETALL_SERVE_INPUT_HIDDEN", func(c *Config) bool { return c.GetAllServeInputHidden }},
 		{"FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", func(c *Config) bool { return c.GetAllServeSortRecentlyAdded }},
 		{"FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", func(c *Config) bool { return c.GetAllServeGallerySettingsMiss }},
+		{"FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION", func(c *Config) bool { return c.GetAllServeInputSupportsGeneration }},
+		{"FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED", func(c *Config) bool { return c.GetAllServeInputIsFeatured }},
+		{"FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", func(c *Config) bool { return c.GetAllServeInputAvailability }},
+		{"FEED_GO_GETALL_SERVE_INPUT_PAGE", func(c *Config) bool { return c.GetAllServeInputPage }},
+		{"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", func(c *Config) bool { return c.GetAllServeInputUnknownKey }},
 	}
 	for _, sw := range switches {
 		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
