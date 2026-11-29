@@ -270,7 +270,6 @@ async function settleExpiredBounty({
     if (fileStates?.unchecked) return { kind: 'postponed' as const };
     const blockedEntryIds = fileStates?.blockedEntryIds ?? [];
 
-    // An entrant with a block either way with the host is passed over.
     const [winnerEntry] = await tx.$queryRaw<{ id: number; userId: number }[]>`SELECT
             be.id,
             be."userId",
