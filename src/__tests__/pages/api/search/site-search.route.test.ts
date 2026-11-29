@@ -469,11 +469,45 @@ describe('SEARCH_INTERNAL_HOST fallback to the public host', () => {
     expect(await calls()).toEqual({ 'internal/failed': 1 });
   });
 
-  it('both hosts unreachable is a 503 after exactly two calls', async () => {
+  it('both hosts unreachable is a 503 after exactly two calls, internal then public', async () => {
     fetchMock.mockRejectedValue(new TypeError('fetch failed'));
     const { status } = await post(['multi-search'], multi);
     expect(status).toBe(503);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+      `${INTERNAL}/multi-search`,
+      'http://search.test/multi-search',
+    ]);
+    expect(await calls()).toEqual({ 'internal/error': 1, 'public/error': 1 });
+  });
+
+  it('the public retry keeps the full bound: a 1.5 s answer from it is served', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockImplementationOnce(
+        (_url: string, init: RequestInit) =>
+          new Promise((resolve, reject) => {
+            const t = setTimeout(() => resolve(ok()), 1_500);
+            init.signal?.addEventListener('abort', () => {
+              clearTimeout(t);
+              reject(init.signal?.reason);
+            });
+          })
+      );
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(200);
+    expect(await calls()).toEqual({ 'internal/error': 1, 'public/ok': 1 });
+  });
+
+  it('the 1 s bound stops once headers arrive: the signal is not aborted later', async () => {
+    let signal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce(async (_url: string, init: RequestInit) => {
+      signal = init.signal ?? undefined;
+      return ok();
+    });
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(signal?.aborted).toBe(false);
   });
 
   it('with no public host there is nothing to fall back to: one call, then a 503', async () => {

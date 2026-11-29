@@ -11,6 +11,7 @@ import {
   USERS_SEARCH_INDEX,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
+import { fetchTimeoutsDisabled } from '~/server/utils/fetch-timeout';
 import type { SiteSearchBackend, SiteSearchOutcome } from '~/server/prom/site-search.metrics';
 import { siteSearchBackendCalls } from '~/server/prom/site-search.metrics';
 import type {
@@ -470,7 +471,10 @@ function parseJsonBytes(bytes: Buffer): unknown {
 /**
  * The bound on the internal address's time to response headers. Not a connect timeout (fetch has
  * none): it covers connecting plus the backend's own work up to its first byte, so a query that
- * slow is retried on the public host. Cleared once headers arrive, so it never cuts a body read.
+ * slow is retried on the public host, and the backend runs it twice. Cleared once headers arrive,
+ * so it never cuts a body read. Dropped, with the retry it triggers, by the
+ * `outbound-fetch-timeouts-off` switch (fetchTimeoutsDisabled), for a backend slow enough to make
+ * those retries costly.
  */
 const INTERNAL_HEADERS_TIMEOUT_MS = 1_000;
 
@@ -491,7 +495,7 @@ async function fetchSearchBackend(
 ): Promise<Response> {
   const headersDeadline = new AbortController();
   const timer =
-    headersTimeoutMs === undefined
+    headersTimeoutMs === undefined || fetchTimeoutsDisabled()
       ? undefined
       : setTimeout(
           () => headersDeadline.abort(new DOMException('No response headers', 'TimeoutError')),
