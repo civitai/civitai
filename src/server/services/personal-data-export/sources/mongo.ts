@@ -405,9 +405,28 @@ function keepTree(value: unknown): unknown {
   return out;
 }
 
+export const GRAPH_MEDIA_REMOVED = '[media reference removed]';
+export const GRAPH_CREDENTIAL_REMOVED = '[credential removed]';
+
+/**
+ * A graph value that points at media: a link, an inline file, or a stored file's id. It could be a
+ * file our checks withheld, so it is never written, whatever node holds it.
+ */
+const GRAPH_MEDIA_VALUE_RE = /(^[a-z][\w+.-]*:\/\/|^data:|^blob:|orchestrator:blob|^www\.)/i;
+/** A graph value shaped like a credential, whatever key holds it. */
+const GRAPH_CREDENTIAL_VALUE_RE =
+  /(^bearer\s|^basic\s|^eyJ[\w-]+\.[\w-]+|\b(sk|pk|rk|hf)[-_][A-Za-z0-9_-]{16,}|^[0-9a-f]{32}$)/i;
+
+function keepGraphValue(value: unknown): unknown {
+  if (typeof value !== 'string') return plain(value);
+  if (GRAPH_MEDIA_VALUE_RE.test(value.trim())) return GRAPH_MEDIA_REMOVED;
+  if (GRAPH_CREDENTIAL_VALUE_RE.test(value.trim())) return GRAPH_CREDENTIAL_REMOVED;
+  return value;
+}
+
 function keepGraph(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(keepGraph);
-  if (!isObject(value)) return plain(value);
+  if (!isObject(value)) return keepGraphValue(value);
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
     if (CREDENTIAL_NAME_RE.test(k)) continue;
@@ -465,7 +484,7 @@ export async function exportWorkflows({
     source: 'mongo',
     rows: 0,
     description:
-      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. Most App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow, and not the replies of language-model steps inside the App. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
+      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. ComfyUI workflows you submitted yourself include your graph; links and file references inside it show as \"[media reference removed]\", and credential-like values as \"[credential removed]\". The files a run produced are listed as outputs. Most App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow, and not the replies of language-model steps inside the App. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
     status: 'complete',
   };
   // One past the cap, so reaching it is distinguishable from having exactly that many.
