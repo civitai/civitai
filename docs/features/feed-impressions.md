@@ -128,80 +128,46 @@ counts.
 
 ## Sizing
 
-### ✅ MEASURED at 100% on live traffic, 2026-08-18 — use these numbers
+### Measured on live traffic: the estimate below was too high
 
-> Provenance: the figures in this section and the next two were read off production ClickHouse on
-> 2026-08-18 by the author of this change. Nothing in the repo reproduces them (the impression tables
-> and views are not defined here), so re-measure before relying on them for a new surface.
+The estimate in the next section was measured against live traffic and came out several times too
+high. It overstated the rows per day, the insert rate relative to `views`, and the steady-state
+storage. Entities per session was the one input that held up. Use the shape below, not the
+estimate's absolute numbers, and re-measure before sizing a new surface.
 
-The estimate below it was **5x too high**. These are from **full traffic**, measured
-directly rather than scaled from a sample: 401,787 rows in a 10-minute window at
-**669.6 rows/sec**.
+**Why the estimate was high.** It credited `/images` with card-rendering page-views that are
+mostly `/images/<id>` detail pages. A detail page renders a single image and no feed, so it
+contributes almost no impressions. Only the `/images` index renders a feed. The surface the whole
+estimate was built around was a small fraction of what was assumed.
 
-| | estimated | **measured** |
-| --- | --- | --- |
-| rows/day at 100% | ~320M | **~58M** |
-| vs the `views` insert rate | ~10x | **~2x** |
-| raw storage/day | ~2.3 GiB | **~0.35 GiB** (6.3 B/row) |
-| 30-day steady state | ~70 GB | **~10 GB** |
-| entities per session | 50–150 assumed | **~60 — the one part that was right** |
+The error was about *which pages render cards*, never about user behaviour. **Before sizing a feed
+feature, `GROUP BY path` — do not reason from the route prefix.**
 
-**Why the estimate was high, and it is the same mistake twice.** It credited
-`/images` with 2.77M page-views/day of card-rendering traffic. Split by path that
-is **2.63M `/images/<id>` detail** — which renders a single image, no feed, and
-contributes ~0 impressions — and only **168k `/images` index feed**. So the surface
-the whole estimate was built around is 2% of what was assumed.
+On live traffic `models` dominates the surface spread, and `home` shows up, which confirms the
+homepage is covered with no homepage-specific code. `images` is nearly absent, which is expected
+for the reason above, not a bug. The incremental `daily_impressions` view populated correctly.
 
-Both errors were about *which pages render cards*, never about user behaviour: the
-first inflated the page denominator, the second inflated entities-per-view, and
-they compounded. **Before sizing a feed feature, `GROUP BY path` — do not reason
-from the route prefix.**
+`content-visibility: auto` does **not** hide cards from the observer. `/models` is the top
+surface and `ModelsInfinite` renders through `MasonryColumnsVirtual`, the path that was feared
+would produce silent zeros.
 
-Observed surface spread at 1% (`models` dominates; `home` confirms the homepage is
-covered with no homepage-specific code):
+### Creator attribution: verified on live data
 
-```
-models 2076    home 1505    search 1161    user 715    other 249
-```
-
-`images` is absent from that list and that is expected, not a bug — at 168k/day it
-is ~2% of tracked traffic. Health at 1%: active parts fell 6 → 2 as merges kept
-ahead of ingest, and `daily_impressions` populated immediately, so the incremental
-MV works on live data.
-
-Also confirmed live, and it was the biggest pre-launch unknown: **`content-visibility: auto`
-does NOT hide cards from the observer.** `/models` is the top surface and
-`ModelsInfinite` renders through `MasonryColumnsVirtual`, the exact path that was
-feared would produce silent zeros.
-
-### Creator attribution: verified on live data, 2026-08-18
-
-The `impressions_daily_by_owner_mv` refresh ran at 04:00 against real rows for the
-first time — the model-ownership `argMinIf` aggregate and the id-restricted
-`images_created` dedupe had never been exercised before this.
-
-| | attributed |
-| --- | --- |
-| Image | **99.9%** (42,459 of 42,517) |
-| Model | **98.6%** (35,972 of 36,488) |
-
-Clean refresh, no exception, 6,031 image creators and 5,446 model creators. The
-1-2% shortfall is the designed behaviour, not loss: entities whose owner cannot be
-resolved are dropped by `HAVING ownerId != 0` rather than attributed to nobody.
-**Check this percentage, not just that the refresh succeeded** — a join that
-silently drops rows still reports success.
+The `impressions_daily_by_owner_mv` refresh ran against real rows for the first time: the
+model-ownership `argMinIf` aggregate and the id-restricted `images_created` dedupe had never been
+exercised before. The refresh was clean, with no exception, and the large majority of image and
+model impressions attributed. The shortfall is the designed behaviour, not loss: entities whose
+owner cannot be resolved are dropped by `HAVING ownerId != 0` rather than attributed to nobody.
+**Check the attributed share, not just that the refresh succeeded** — a join that silently drops
+rows still reports success.
 
 ### Cost on ClickHouse, measured
 
-Two replicas at 8 vCPU / 32 GiB each. At full traffic, impression inserts were
-**3.8 CPU-seconds out of 5,069** across a 15-minute window — under **0.1%** of
-ClickHouse's CPU work, with peak insert memory of ~1 MiB. Memory sat at 8.2 / 7.5
-GiB of 32.
-
-The reason it is that cheap is the batching, not the volume: **14,483 insert
-queries** carried ~400k rows. Without the client-side array batching and
-`async_insert` this would have been ~670 inserts/sec, and *that* is the version
-that would have hurt — part count, never row count, is the binding constraint.
+At full traffic impression inserts were a negligible share of ClickHouse's CPU work, with a tiny
+peak insert memory. It is that cheap because of the batching, not the volume: a small number of
+insert queries carry many rows each. Without the client-side array batching and `async_insert`
+it would be one insert per row, and *that* is the version that would have hurt — part count, never
+row count, is the binding constraint.
 
 ### The original estimate, kept for the reasoning
 
