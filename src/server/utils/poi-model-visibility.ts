@@ -39,3 +39,15 @@ export function poiModelVisibleSql(model: string, viewer?: Viewer): Prisma.Sql {
   if (!Number.isInteger(viewerId) || viewerId <= 0) return Prisma.sql`(${m}.poi IS NOT TRUE)`;
   return Prisma.sql`(${m}.poi IS NOT TRUE OR ${m}."userId" = ${viewerId})`;
 }
+
+/** `poiModelVisibleSql` on the model of the "Post" row aliased `post`; a post on no model passes. */
+export function postModelVisibleSql(post: string, viewer?: Viewer): Prisma.Sql {
+  return Prisma.sql`NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" pmv
+    JOIN "Model" pm ON pm.id = pmv."modelId"
+    WHERE pmv.id = ${Prisma.raw(`"${post}"`)}."modelVersionId" AND NOT ${poiModelVisibleSql(
+    'pm',
+    viewer
+  )}
+  )`;
+}

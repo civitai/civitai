@@ -23,7 +23,7 @@ import {
 } from '~/server/services/creator-service-review-image-sql';
 import { BlockedByUsers, getBlockedPairIds } from '~/server/services/user-preferences.service';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
-import { poiModelVisibleSql } from '~/server/utils/poi-model-visibility';
+import { postModelVisibleSql } from '~/server/utils/poi-model-visibility';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 
@@ -221,11 +221,7 @@ export function imageVisibilityConditions({
       }
     )`,
     Prisma.sql`(i."postId" IS NULL OR p."availability" != 'Private' OR p."userId" = ${userId})`,
-    Prisma.sql`NOT EXISTS (
-      SELECT 1 FROM "ModelVersion" pmv
-      JOIN "Model" pm ON pm.id = pmv."modelId"
-      WHERE pmv.id = p."modelVersionId" AND NOT ${poiModelVisibleSql('pm', { id: userId })}
-    )`,
+    postModelVisibleSql('p', { id: userId }),
     // A Blocked-level rating is a ToS removal (or a pending-Blocked verdict awaiting
     // mod review) — never serve it by direct id to anyone but the owner. Feeds already
     // drop it via the browsingLevel mask; single-image fetch had no equivalent gate.
