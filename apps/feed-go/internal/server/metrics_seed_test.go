@@ -203,7 +203,7 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// The sum, in order: each serve route x (bulkhead, error, deadline, canceled, panic); each
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded).
-	const want = 7*5 + 8*3 + 4*3 + 217
+	const want = 7*5 + 8*3 + 4*3 + 220
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -254,7 +254,7 @@ func TestPanicsDevalueSeededErrorsLazy(t *testing.T) {
 // decides, per public route, that the route's serve path can produce.
 var wantRequestFallbackReasons = map[string][]string{
 	EndpointAsPosts: {
-		"method", "region-blocked", "crawler-user-agent",
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key", "input-sort", "input-include",
 		"input-include-no-cosmetics", "input-cursor", "input-tools", "input-techniques",
@@ -266,7 +266,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"input-baseModels", "input-notPublished", "input-scheduled", "input-publishedOnly",
 	},
 	EndpointInfinite: {
-		"method", "region-blocked", "crawler-user-agent",
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token",
 		"input-envelope", "input-invalid", "input-unknown-key", "input-sort", "input-include",
 		"input-cursor", "input-tools", "input-techniques",
@@ -278,7 +278,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"input-scheduled", "input-publishedOnly",
 	},
 	EndpointModelGetAll: {
-		"method", "region-blocked", "crawler-user-agent",
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key", "input-ids",
 		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
@@ -340,8 +340,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 217 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 217", total)
+	if total != 220 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 220", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -388,7 +388,7 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 // It mirrors the reason set an external consumer of feed_go_fallback_total subtracts as
 // request-determined (plus `bearer-token`, seeded here on the REST model routes): a change to either
 // list must be made to both, and to unservedRequestReasons below.
-var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|ids|query|query-encoding|authed-only|sort|limit|page-limit|cursor|input-enum|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
+var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|ids|query|query-encoding|authed-only|sort|limit|page-limit|cursor|input-enum|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
 
 // unservedRequestReasons are the request-determined reasons no public route produces: `v1-path`
 // (feed.ServeV1's nextPage on a path other than the images route's, which a shadow sample can carry

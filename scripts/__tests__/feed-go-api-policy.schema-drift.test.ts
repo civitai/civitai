@@ -26,6 +26,22 @@ describe('apps/feed-go apipolicy.json', () => {
     expect(
       new RegExp(google?.source ?? '$^', 'i').test('Mozilla/5.0 (compatible; googlebot/2.1)')
     ).toBe(true);
+    // The crawlers in the order verifyBot tries them, each with ranges, and the app's own decision for
+    // a known in-range and a known out-of-range address (FEED_GO_SERVE_CRAWLERS decides from these).
+    expect(policy.verifiedBots.map((b) => b.name)).toEqual(['googlebot', 'bingbot']);
+    expect(policy.verifiedBots.find((b) => b.name === 'googlebot')?.cidrs).toContain(
+      '192.178.4.0/27'
+    );
+    expect(policy.verifiedBots.find((b) => b.name === 'bingbot')?.cidrs).toContain(
+      '157.55.39.0/24'
+    );
+    const botFor = (ip: string) =>
+      policy.verifiedBotCases.find(
+        (c) =>
+          c.headers['cf-connecting-ip'] === ip && c.headers['user-agent']?.includes('Googlebot/')
+      )?.bot;
+    expect(botFor('34.22.85.31')).toBe('googlebot');
+    expect(botFor('34.22.85.32')).toBe(null);
     // The 451 the Go route writes for a blocked region (FEED_GO_ANSWER_REGION_BLOCKED), pinned as
     // literals so a change to the app's 451 is a deliberate edit here too.
     expect(policy.regionBlockResponse).toEqual({
