@@ -10,6 +10,7 @@ import {
   BLOCK_MAJORITY,
   CSAM_HOLD_REASON,
   CSAM_HOLD_VOID_REASON,
+  BLOCKED_ELSEWHERE_VOID_REASON,
   dayBounds,
   effectiveQuota,
   LEASE_MS,
@@ -31,7 +32,7 @@ export type VoteResult =
       reachedBlockMajority: boolean;
       decided: boolean;
     }
-  | { ok: false; reason: 'not-open' | 'already-voted' | 'full' | 'released' };
+  | { ok: false; reason: 'not-open' | 'already-voted' | 'full' | 'released' | 'blocked-elsewhere' };
 
 type Db = Kysely<DB> | Transaction<DB>;
 
@@ -152,7 +153,7 @@ type VoteRefusal = Extract<VoteResult, { ok: false }>['reason'];
  */
 async function voteRefusal(
   db: Db,
-  item: { votes: number; status: string } | undefined,
+  item: { votes: number; status: string; voidReason: string | null } | undefined,
   itemId: number,
   userId: number,
   now: Date
@@ -160,7 +161,10 @@ async function voteRefusal(
   if (!item) return 'not-open';
   // Before the other refusals, so a repeat vote from a second tab is told it already landed.
   if (await hasVoted(db, itemId, userId)) return 'already-voted';
-  if (item.status !== 'open' || item.votes >= VOTES_PER_ITEM) return 'not-open';
+  const blockedElsewhere =
+    item.status === 'void' && item.voidReason === BLOCKED_ELSEWHERE_VOID_REASON;
+  if (!blockedElsewhere && (item.status !== 'open' || item.votes >= VOTES_PER_ITEM))
+    return 'not-open';
 
   const mine = await db
     .selectFrom('ScanLabelClaim')
@@ -170,6 +174,8 @@ async function voteRefusal(
     .executeTakeFirst();
   // Skipped or dropped: another tab still showing the card can neither vote nor load it.
   if (mine?.releasedAt) return 'released';
+  // After `released`: castVote lets a CSAM hold through this one refusal, and only this one.
+  if (blockedElsewhere) return 'blocked-elsewhere';
   const holdsLiveLease = !!mine && mine.expiresAt > now;
   if (!holdsLiveLease) {
     const leases = await otherLiveLeases(db, itemId, userId, now);
@@ -252,7 +258,7 @@ async function cardMedia(
   if (itemId === null) return { itemId, refused: 'not-yours' };
   const item = await dbWrite
     .selectFrom('ScanLabelItem')
-    .select(['votes', 'status'])
+    .select(['votes', 'status', 'voidReason'])
     .where('id', '=', itemId)
     .executeTakeFirst();
   const refusal = await voteRefusal(dbWrite, item, itemId, userId, now);
@@ -492,12 +498,16 @@ export async function castVote(
   return dbWrite.transaction().execute(async (trx): Promise<VoteResult> => {
     const item = await trx
       .selectFrom('ScanLabelItem')
-      .select(['votes', 'blockVotes', 'status'])
+      .select(['votes', 'blockVotes', 'status', 'voidReason'])
       .where('id', '=', itemId)
       .forUpdate()
       .executeTakeFirst();
+    const csamHold = choice.block && choice.reason === CSAM_HOLD_REASON;
     const refusal = await voteRefusal(trx, item, itemId, userId, now);
-    if (refusal || !item) return { ok: false, reason: refusal ?? 'not-open' };
+    // A CSAM call on an item the blocked-elsewhere void closed still reaches the hold sweep: an image
+    // blocked for another reason may still need its CSAM report.
+    const lateHold = csamHold && refusal === 'blocked-elsewhere';
+    if ((refusal && !lateHold) || !item) return { ok: false, reason: refusal ?? 'not-open' };
 
     const inserted = await trx
       .insertInto('ScanLabelVote')
@@ -518,7 +528,6 @@ export async function castVote(
 
     const votes = item.votes + 1;
     const blockVotes = item.blockVotes + (block ? 1 : 0);
-    const csamHold = choice.block && choice.reason === CSAM_HOLD_REASON;
     const decided = !csamHold && votes === VOTES_PER_ITEM;
     const updated = await trx
       .updateTable('ScanLabelItem')

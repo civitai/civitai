@@ -36,6 +36,7 @@ const { ACTION_CLAIM_MS, applyCsamHolds, applyMajorityBlocks, castVote, claimNex
   '../scan-label.service'
 );
 const { isModerationBlocked } = await import('../image-moderation.service');
+const { voidBlockedElsewhere } = await import('../scan-label-void');
 
 const noop = () => vi.fn(async (_args: BlockImageArgs) => undefined);
 const deps = (block: BlockDeps['block'] = noop()): BlockDeps => ({ block, isModerationBlocked });
@@ -535,6 +536,73 @@ describe('csam-realistic votes', () => {
     await castAs(it1, 12, MINOR_SEXUAL);
     await castAs(it1, 13, CSAM);
     expect((await pg.query(`SELECT 1 FROM "ScanLabelExport"`)).rows).toEqual([]);
+  });
+});
+
+// The void takes an item out of the queue; a moderator's CSAM call on it must still reach the hold
+// sweep, and any other vote on it is refused as what it is.
+describe('votes on an item whose image is blocked elsewhere', () => {
+  const IMAGE = 910;
+  const VOTER = 11;
+  const hold = () => vi.fn(async (_imageId: number, _voterId: number | undefined) => undefined);
+  const castAs = (itemId: number, choice: typeof CSAM | typeof MINOR_SEXUAL | typeof KEEP) =>
+    castVote({ itemId, userId: VOTER, choice, msOnItem: 1 }, at('2026-10-13T10:10:00Z'));
+  /** An item on a blocked image, claimed by `VOTER` with a lease that `lease` sets. */
+  async function claimedBlocked(lease: string, releasedAt: string | null = null) {
+    const id = await seedItem(IMAGE);
+    await pg.query(`UPDATE "Image" SET "ingestion" = 'Blocked' WHERE id = $1`, [IMAGE]);
+    await pg.query(
+      `INSERT INTO "ScanLabelClaim" ("itemId", "userId", "expiresAt", "releasedAt")
+       VALUES ($1, $2, now() + $3::interval, $4)`,
+      [id, VOTER, lease, releasedAt]
+    );
+    return id;
+  }
+  const db = () => dbHandle.current as Kysely<DB>;
+
+  it('leaves an item a moderator holds, and their CSAM vote holds the image', async () => {
+    const id = await claimedBlocked('5 minutes');
+    expect(await voidBlockedElsewhere(db())).toEqual([]);
+    expect(await castAs(id, CSAM)).toMatchObject({ ok: true });
+    const held = hold();
+    expect(await applyCsamHolds({}, { hold: held })).toEqual({ held: [id], failed: [] });
+    expect(held).toHaveBeenCalledExactlyOnceWith(IMAGE, VOTER);
+  });
+
+  it('a CSAM vote after the lease lapsed and the void ran still holds the image', async () => {
+    const id = await claimedBlocked('-5 minutes');
+    expect(await voidBlockedElsewhere(db())).toEqual([id]);
+    expect(await castAs(id, CSAM)).toMatchObject({ ok: true });
+    expect(await item(id)).toMatchObject({ status: 'void', voidReason: 'csam-hold' });
+    const held = hold();
+    expect(await applyCsamHolds({}, { hold: held })).toEqual({ held: [id], failed: [] });
+    expect(held).toHaveBeenCalledExactlyOnceWith(IMAGE, VOTER);
+  });
+
+  it.each([
+    ['a keep', KEEP],
+    ['another block reason', MINOR_SEXUAL],
+  ])('refuses %s on a voided item without recording it', async (_label, choice) => {
+    const id = await claimedBlocked('-5 minutes');
+    await voidBlockedElsewhere(db());
+    expect(await castAs(id, choice)).toEqual({ ok: false, reason: 'blocked-elsewhere' });
+    expect(
+      (await pg.query(`SELECT 1 FROM "ScanLabelVote" WHERE "itemId" = $1`, [id])).rows
+    ).toEqual([]);
+    expect(await item(id)).toMatchObject({ status: 'void', voidReason: 'blocked-elsewhere' });
+  });
+
+  it('refuses a CSAM vote from a card the moderator skipped', async () => {
+    const id = await claimedBlocked('5 minutes', '2026-10-13T10:05:00Z');
+    expect(await voidBlockedElsewhere(db())).toEqual([id]);
+    expect(await castAs(id, CSAM)).toEqual({ ok: false, reason: 'released' });
+  });
+
+  it('still takes an ordinary vote on an open item', async () => {
+    const id = await seedItem(IMAGE);
+    expect(await voidBlockedElsewhere(db())).toEqual([]);
+    expect(await castAs(id, KEEP)).toMatchObject({ ok: true, votes: 1 });
+    expect(await item(id)).toMatchObject({ status: 'open' });
   });
 });
 

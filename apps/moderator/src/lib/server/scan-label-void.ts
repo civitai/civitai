@@ -28,13 +28,25 @@ const openItems = (db: Db) => db.selectFrom('ScanLabelItem as i').where('i.statu
 
 /**
  * Open items whose image is blocked outside the queue, or deleted. An item the queue's own sweep
- * blocked (`actionResult` 'blocked', a half-finished retry included) is left for
- * `decideBlockedMajorities`, which closes it as a block.
+ * blocked (`actionResult` 'blocked') is left to `applyMajorityBlocks` and `decideBlockedMajorities`,
+ * which close it as a block. An item a moderator still holds is left until the lease ends, so a
+ * vote cast on it is not refused; a later run takes it.
  */
 const blockedElsewhere = (db: Db) =>
   openItems(db)
     .where('i.actionResult', 'is distinct from', 'blocked')
-    .where((eb) => eb.or([imageIsBlocked(eb), imageIsGone(eb)]));
+    .where((eb) => eb.or([imageIsBlocked(eb), imageIsGone(eb)]))
+    .where(({ exists, not, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('ScanLabelClaim as c')
+            .select(sql`1`.as('one'))
+            .whereRef('c.itemId', '=', 'i.id')
+            .where('c.expiresAt', '>', sql<Date>`now()`)
+            .where('c.releasedAt', 'is', null)
+        )
+      )
+    );
 
 const countOf = async (q: ReturnType<typeof openItems>) =>
   Number((await q.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirstOrThrow()).n);

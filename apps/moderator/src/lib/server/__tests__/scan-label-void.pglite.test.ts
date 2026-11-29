@@ -164,7 +164,19 @@ describe('voidBlockedElsewhere', () => {
         actioned: true,
       }),
       imageMissing: await seed(9, { blockVotes: 2, actionResult: 'image-missing', actioned: true }),
+      // Claimed before its image was blocked: a vote may still come in during the lease.
+      held_by_mod: await seed(10, { ingestion: 'Blocked' }),
+      // Its claim lapsed, or was released by a skip.
+      lapsed: await seed(11, { ingestion: 'Blocked' }),
+      released: await seed(12, { ingestion: 'Blocked' }),
     };
+    await pg.query(
+      `INSERT INTO "ScanLabelClaim" ("itemId", "userId", "expiresAt", "releasedAt") VALUES
+         ($1, 1, now() + interval '5 minutes', NULL),
+         ($2, 1, now() - interval '5 minutes', NULL),
+         ($3, 1, now() + interval '5 minutes', now())`,
+      [ids.held_by_mod, ids.lapsed, ids.released]
+    );
     // The image of 9 is deleted. The migration's cascade would take the item with it, so the FK is
     // dropped to stand for an item that outlived its image.
     await pg.exec(`
@@ -177,10 +189,17 @@ describe('voidBlockedElsewhere', () => {
     const before = await readVoidCounts(db);
     const voided = await voidBlockedElsewhere(db);
 
-    expect(voided).toEqual([ids.blocked, ids.alreadyBlocked, ids.failing, ids.imageMissing]);
-    expect(before).toEqual({ open: 7, inScope: 4, control: 2, voided: 0 });
-    expect(await readVoidCounts(db)).toEqual({ open: 3, inScope: 0, control: 2, voided: 4 });
-    for (const key of ['unblocked', 'needsReviewOnly', 'queueBlocked'])
+    expect(voided).toEqual([
+      ids.blocked,
+      ids.alreadyBlocked,
+      ids.failing,
+      ids.imageMissing,
+      ids.lapsed,
+      ids.released,
+    ]);
+    expect(before).toEqual({ open: 10, inScope: 6, control: 2, voided: 0 });
+    expect(await readVoidCounts(db)).toEqual({ open: 4, inScope: 0, control: 2, voided: 6 });
+    for (const key of ['unblocked', 'needsReviewOnly', 'queueBlocked', 'held_by_mod'])
       expect((await statusOf(ids[key])).status).toBe('open');
     expect(await statusOf(ids.held)).toMatchObject({ voidReason: CSAM_HOLD_VOID_REASON });
     expect((await statusOf(ids.decided)).status).toBe('decided');
