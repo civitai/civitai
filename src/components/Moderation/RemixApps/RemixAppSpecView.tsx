@@ -1,4 +1,4 @@
-import { Badge, Group, Stack, Text } from '@mantine/core';
+import { Badge, Code, Group, Stack, Text } from '@mantine/core';
 import type { RemixDeclarativeSpec } from '~/shared/remix-apps/row.schema';
 
 /**
@@ -26,7 +26,13 @@ export function RemixAppSpecView({ spec }: { spec: RemixDeclarativeSpec }) {
             <Badge size="xs" variant="light">
               {ask.kind}
             </Badge>
+            <Code>{ask.kind === 'text' ? `{{${ask.id}}}` : ask.id}</Code>
             <Text size="sm">{ask.prompt}</Text>
+            {ask.kind === 'text' && (
+              <Text size="xs" c="dimmed">
+                up to {ask.maxLength} characters
+              </Text>
+            )}
             {'optional' in ask && ask.optional && (
               <Text size="xs" c="dimmed">
                 optional
@@ -71,6 +77,11 @@ export function RemixAppSpecView({ spec }: { spec: RemixDeclarativeSpec }) {
               <Text size="sm" className="whitespace-pre-wrap">
                 {step.prompt}
               </Text>
+              {step.references && (
+                <Text size="xs" c="dimmed">
+                  Also sent to the engine: the images from {step.references.join(', ')}
+                </Text>
+              )}
             </>
           ) : (
             <Text size="xs" c="dimmed">
