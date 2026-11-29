@@ -6,8 +6,8 @@
  * no integration for, and their Discord block was orphaned in the graph so it never fired.
  *
  * It also alerts on ended challenges that completion keeps failing on or has never claimed, of any
- * source: those hold winners' and entrants' Buzz, and the per-failure Axiom error alone let one
- * challenge fail 398 times unnoticed (#3686).
+ * source: those hold winners' and entrants' Buzz, and the per-failure Axiom error alone went
+ * unnoticed (#3686).
  *
  * The gap this covers is specifically the SILENT one. `createJob` already reports a *thrown* failure to
  * Axiom and `jobErrorsCounter`, but the challenge jobs' common failure is a no-op — an early return, a

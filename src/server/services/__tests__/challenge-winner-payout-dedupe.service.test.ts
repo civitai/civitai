@@ -32,6 +32,7 @@ const {
   mockGenerateWinners,
   mockGetChallengeById,
   mockCreateChallengeWinner,
+  mockCreateChallengeWinners,
   mockCreatePrizes,
   mockCreateBuzzTransactionMany,
   mockGetExistingWinnersForRetry,
@@ -46,6 +47,7 @@ const {
   mockGenerateWinners: vi.fn(),
   mockGetChallengeById: vi.fn(),
   mockCreateChallengeWinner: vi.fn(),
+  mockCreateChallengeWinners: vi.fn(),
   mockCreatePrizes: vi.fn().mockResolvedValue([]),
   mockCreateBuzzTransactionMany: vi.fn().mockResolvedValue(undefined),
   mockGetExistingWinnersForRetry: vi.fn().mockResolvedValue([]),
@@ -96,7 +98,7 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', () => ({
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   claimChallengeForCompletion: vi.fn().mockResolvedValue(true),
   closeChallengeCollection: vi.fn().mockResolvedValue(undefined),
-  createChallengeWinners: (args: never) => winnersVia(mockCreateChallengeWinner)(args),
+  createChallengeWinners: mockCreateChallengeWinners,
   getChallengeById: mockGetChallengeById,
   getChallengeWinners: vi.fn().mockResolvedValue([]),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,
@@ -320,6 +322,7 @@ function paidAmountsById(): Record<string, number> {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetChallengeMetricsForTest();
+  mockCreateChallengeWinners.mockImplementation(winnersVia(mockCreateChallengeWinner));
   mockDbWrite.$queryRaw.mockResolvedValue([]);
   mockDbWrite.$executeRaw.mockResolvedValue(1);
   mockDbWrite.challenge.update.mockResolvedValue(undefined);
@@ -411,6 +414,25 @@ describe('endChallengeAndPickWinners — payout keys on the PERSISTED placement'
       [`challenge-winner-prize-${CHALLENGE_ID}-100-place-2`]: 250,
     });
   });
+});
+
+describe('endChallengeAndPickWinners — a podium another run already wrote (#3842)', () => {
+  it.each(['claim-lost', 'winners-exist'] as const)(
+    'refuses with CONFLICT and pays nothing when the write reports %s',
+    async (reason) => {
+      llmWinners([
+        { creatorId: 100, creator: 'alice' },
+        { creatorId: 200, creator: 'bob' },
+      ]);
+      mockCreateChallengeWinners.mockResolvedValueOnce({ written: false, reason });
+
+      await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+        code: 'CONFLICT',
+      });
+      expect(mockCreatePrizes).not.toHaveBeenCalled();
+      expect(mockCreateBuzzTransactionMany).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('endChallengeAndPickWinners — one creator named twice is paid once', () => {

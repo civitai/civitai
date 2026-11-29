@@ -40,7 +40,7 @@ export const LADDER_CONCURRENCY = 16;
 
 /**
  * Time budget, in minutes, for the pairwise close-time stage. Tighter than the completion claim's
- * liveness floor (`COMPLETION_LIVENESS_MS`, 40 min), so a stage that keeps to it is never revoked.
+ * liveness floor (`COMPLETION_LIVENESS_MS`), so a stage that keeps to it is never revoked.
  */
 export const CLAIM_WINDOW_MINUTES = 10;
 

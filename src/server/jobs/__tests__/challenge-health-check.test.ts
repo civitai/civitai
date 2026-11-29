@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   isFlipt: vi.fn(async () => true),
@@ -148,8 +148,13 @@ describe('challenge-health-check alerting', () => {
 
 describe('challenge-health-check stuck completions (#3841)', () => {
   // The two stuck-completion queries run against real SQL; the schedule query stays healthy.
+  let db: PGlite | undefined;
+  afterEach(async () => {
+    await db?.close();
+    db = undefined;
+  });
   async function withChallenges(rows: string) {
-    const db = new PGlite();
+    db = new PGlite();
     await db.exec(`
       CREATE TYPE "ChallengeStatus" AS ENUM ('Scheduled', 'Active', 'Completing', 'Completed', 'Cancelled');
       CREATE TABLE "Challenge" (id int, status "ChallengeStatus", "endsAt" timestamptz, metadata jsonb);

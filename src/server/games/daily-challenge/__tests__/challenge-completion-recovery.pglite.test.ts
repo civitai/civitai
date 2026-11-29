@@ -160,6 +160,8 @@ describe('resetStuckCompletingChallenges backs off', () => {
   });
 });
 
+// The schedule is the one civitai/civitai#3841's plan settled on (docs/features/challenge-platform.md,
+// "Retry and alert").
 describe('isCompletionRetryDue: the retry schedule on the hourly tick', () => {
   const H = 60 * 60 * 1000;
   // Simulates the job: on each tick the reset checks the claim, and a released challenge is claimed
@@ -257,6 +259,33 @@ describe('createChallengeWinners writes the podium whole or not at all', () => {
       [1, false],
     ]);
     expect(mockRecordDivergence).toHaveBeenCalledWith({ field: 'both' });
+  });
+
+  it.each([
+    ['place', { place: 2 }],
+    ['prize', { buzzAwarded: 250 }],
+  ] as const)('labels a %s-only divergence', async (field, change) => {
+    await holding(1);
+
+    await createChallengeWinners({
+      challengeId: 1,
+      claimedAt: STAMP,
+      winners: [podium[0], { ...podium[0], ...change }],
+    });
+
+    expect(mockRecordDivergence).toHaveBeenCalledWith({ field });
+  });
+
+  it('an identical repeat does not touch the divergence metric', async () => {
+    await holding(1);
+
+    await createChallengeWinners({
+      challengeId: 1,
+      claimedAt: STAMP,
+      winners: [podium[0], podium[0]],
+    });
+
+    expect(mockRecordDivergence).not.toHaveBeenCalled();
   });
 
   it('a unique key it cannot absorb writes no row at all and is counted', async () => {

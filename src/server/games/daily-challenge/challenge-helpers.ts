@@ -11,6 +11,7 @@ import {
   recordChallengeWinnerConflictUnresolved,
   recordChallengeWinnerPlaceDivergence,
 } from '~/server/prom/challenge.metrics';
+import { isPrismaRawUniqueViolation, isPrismaUniqueViolation } from '~/server/utils/errorHandling';
 import { backoffDelay } from '~/utils/backoff';
 import { removeTags } from '~/utils/string-helpers';
 import type { ChallengeBuzzType } from '~/server/games/daily-challenge/challenge-currency';
@@ -607,11 +608,6 @@ export type CreateWinnerInput = {
   reason?: string;
 };
 
-const isUniqueViolation = (error: unknown) =>
-  error instanceof Prisma.PrismaClientKnownRequestError &&
-  (error.code === 'P2002' ||
-    (error.code === 'P2010' && (error.meta as { code?: unknown } | undefined)?.code === '23505'));
-
 export type CreateWinnersResult =
   | { written: true; persisted: PersistedChallengeWinner[] }
   | { written: false; reason: 'claim-lost' | 'winners-exist' };
@@ -620,8 +616,8 @@ export type CreateWinnersResult =
  * Write a challenge's whole podium at once, or none of it, and return the placement that is
  * actually PERSISTED for each input (same order), which is not always the placement passed in.
  *
- * Inserting one row at a time let a run that died after place 1 leave a one-row podium, which the
- * retry's `getExistingWinnersForRetry` branch then paid as complete. Under one transaction:
+ * One transaction: a partial podium would be paid as complete by the retry's
+ * `getExistingWinnersForRetry` branch. Within it:
  *  - the Challenge row is locked on this run's claim stamp, so two runs serialise and a run whose
  *    claim was taken over writes nothing (`claim-lost`);
  *  - an existing winner row means another run already wrote the podium (`winners-exist`): the
@@ -702,7 +698,7 @@ export async function createChallengeWinners({
       };
     });
   } catch (error) {
-    if (isUniqueViolation(error)) {
+    if (isPrismaUniqueViolation(error) || isPrismaRawUniqueViolation(error)) {
       logToAxiom({
         type: 'warning',
         name: 'challenge-winner-conflict-unresolved',
@@ -719,7 +715,6 @@ export async function createChallengeWinners({
   const claimedBy = new Set<number>();
   const persisted = winners.map((input): PersistedChallengeWinner => {
     const row = byUser.get(input.userId);
-    // Unreachable once the insert returned: every input's user now has a row.
     if (!row) throw new Error(`Winner row missing after insert: challenge=${challengeId}`);
     const created = result.insertedIds.has(row.id) && !claimedBy.has(row.id);
     claimedBy.add(row.id);
@@ -1054,7 +1049,7 @@ export async function claimChallengeForCompletion(challengeId: number): Promise<
   return result > 0 ? claimedAt : null;
 }
 
-/** A claim younger than this may belong to a live run (pairwise runs take 6-11 min). */
+/** A claim younger than this may belong to a live run. */
 export const COMPLETION_LIVENESS_MS = 40 * 60 * 1000;
 /**
  * Below 24h so the hourly tick lands on the same hour each day even when the claim is stamped up
@@ -1170,7 +1165,7 @@ export async function completeChallengeIfClaimHeld({
  * every time is retried at most daily instead of hourly, and the health check alerts mods past
  * `COMPLETION_ALERT_AFTER_ATTEMPTS`.
  *
- * 🔴 There is still no liveness check: a run slower than its wait is assumed dead. Callers must
+ * 🔴 No liveness check: a run slower than its wait is assumed dead. Callers must
  * re-check the claim stamp (see `claimChallengeForCompletion`) before anything that must not happen
  * twice. Each row is released on its own, and a failing row never stops the rest.
  */
