@@ -238,11 +238,10 @@ type Config struct {
 	// while ServeInfinite is off.
 	InfiniteAnswerFeedUnavailable bool
 	// InfiniteAnswerFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
-	// off): with InfiniteAnswerFeedUnavailable on, a failed feed call the retry has no time for (the
-	// request's budget leaves less than one whole feed call) is answered with that same 503 here
-	// (server.Server.AnswerInfiniteFeedUnavailableNoTime) instead of handed back, so the client's retry
-	// makes the second call rather than the app. Off, or with InfiniteAnswerFeedUnavailable off, it is
-	// handed back as before.
+	// off): with InfiniteAnswerFeedUnavailable on, a failed feed call the whole-call retry has no time
+	// for gets a short second call with the time left (server.Server.AnswerInfiniteFeedUnavailableNoTime,
+	// feed.WithShortRetry), and is handed back as before if that fails too. Off, or with
+	// InfiniteAnswerFeedUnavailable off, it is handed back at once, as before.
 	InfiniteAnswerFeedUnavailableNoTime bool
 	// InfiniteServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (default
 	// off): on `image.getInfinite`, answer a collection page whose read is granted only by the viewer's

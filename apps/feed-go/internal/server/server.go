@@ -172,10 +172,12 @@ type Server struct {
 	AnswerInfiniteFeedUnavailable bool
 	// AnswerInfiniteFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
 	// off): with AnswerInfiniteFeedUnavailable on, a failed feed call whose retry the request's budget
-	// has no room for (less than one whole feed call left) is answered with the same 503 here
-	// (feed.WithNoTimeAnswer, feed_go_feed_retry_total outcome no_time_answered) instead of handed back
-	// (handed_back), so the client's retry, not the app, makes the second call. Off, or with
-	// AnswerInfiniteFeedUnavailable off, nothing changes.
+	// has no room for (less than one whole feed call left) gets a short second call here with the time
+	// left (feed.WithShortRetry, at least feed.ShortRetryMin; outcomes short_recovered /
+	// short_handed_back) instead of being handed back at once. A failed short call is handed back as
+	// before: the switch never answers a 503 the hand-back would not have. (The name is from its first
+	// version, which answered that failure with the 503.) Off, or with AnswerInfiniteFeedUnavailable
+	// off, nothing changes.
 	AnswerInfiniteFeedUnavailableNoTime bool
 	// AsPostsMetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT (default off): on the public
 	// image.getImagesAsPostsInfinite route, a metrics lookup whose wait on another process's populate
@@ -1048,9 +1050,9 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 		// is made here instead (feed.WithFeedRetry). Off, the hand-back makes it: no retry here.
 		ctx := feed.WithFeedRetry(r.Context(), s.countFeedRetry)
 		if s.AnswerInfiniteFeedUnavailableNoTime {
-			// No time left for the retry: the 503 is answered too, the client's retry being the
-			// second call (feed.WithNoTimeAnswer). Off, such a request is handed back.
-			ctx = feed.WithNoTimeAnswer(ctx)
+			// Less than one whole call left: a short second call with the time left, then the
+			// hand-back as before if it fails too (feed.WithShortRetry). Off, handed back at once.
+			ctx = feed.WithShortRetry(ctx)
 		}
 		r = r.WithContext(ctx)
 	}

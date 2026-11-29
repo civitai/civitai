@@ -2769,18 +2769,25 @@ nor a fallback.
   Outcomes on `feed_go_feed_retry_total{feed_endpoint, outcome}` (seeded on `infinite`): `recovered`
   (the second call answered 200), `failed` (it failed as the 503 again: the 503),
   `other` (any other answer, or the request ending: handled as that answer always is), `handed_back`
-  (too little budget for a whole call), `no_time_answered` (the same, answered under the no-time switch
-  below). A `failed` retry is also on `feed_go_feed_unavailable_total`, with the second call's cause.
-- **No time to retry (`FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME`, default off).** With the
-  budget at 6 s and a feed call at 5 s, a first call that timed out always leaves under one call, so it
-  is handed back and the app makes the second call (about 10 s in all). With this switch on as well,
-  that failure is answered with the same 503 here at once (`feed.WithNoTimeAnswer`: the first failure
-  is returned still marked; outcome `no_time_answered`, counted as `feed_unavailable` with its cause like
-  any other), and the second call is the client's own retry of the 503 rather than the app's. Only the
-  no-time case moves: with time left the retry runs as above, a failure that is not the 503 is handled
-  as before, and without `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE` it changes nothing. It is a
-  departure from the app's request-level answer (the app would have made a second call before its
-  503), chosen because that call almost never runs in time here.
+  (too little budget for a whole call), `short_recovered` / `short_handed_back` (the short call of the
+  switch below answered 200 / failed too and was handed back). A `failed` retry is also on
+  `feed_go_feed_unavailable_total`, with the second call's cause.
+- **Short retry when no whole call is left (`FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME`, default
+  off).** With the budget at 6 s and a feed call at 5 s, a first call that timed out always leaves under
+  one call, so it is handed back and the app makes the second call. With this switch on as well, a
+  second call is made here first with the time left (`feed.WithShortRetry`, `feed.shortRetryLimit`):
+  only when at least `ShortRetryMin` (500 ms) is left, with that time minus `ShortRetryPageReserve`
+  (250 ms) for the page and so that a hung call fails before the request's deadline. A page from it is
+  served (`short_recovered`); a failure of it is handed back unmarked exactly as without the switch
+  (`short_handed_back`), so the app's call still follows. The first call is never cut short, and the
+  switch answers no 503 the hand-back would not have. The cost of a failed short call is time: the
+  hand-back then leaves at about 5.75 s rather than 5 s, before the app's own call.
+  This does retry a timed-out call, which the breaker paragraph above chose not to: a feed that is
+  timing out gets up to one more short call per such request (at most the ~1 s left), on top of the
+  app's after the hand-back. Accepted by the operator for this switch (2026-11-29), measured by
+  `short_handed_back`. Its first version answered the failure with the 503 at once instead (the switch
+  name is from it); on its canary each feed timeout became a 503 the hand-back's app call would often
+  have answered, and it was rolled back.
 - **Shadow and Go-first probe.** Unchanged: they write to no client, count the fallback
   (`unsupported` with its reason) as before, and never retry (Node's shadow call is one call too).
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time
