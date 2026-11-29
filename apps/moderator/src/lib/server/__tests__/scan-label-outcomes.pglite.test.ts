@@ -592,9 +592,14 @@ describe('votes on an item whose image is blocked elsewhere', () => {
     expect(await item(id)).toMatchObject({ status: 'void', voidReason: 'blocked-elsewhere' });
   });
 
+  // Another moderator's claim on the item does not stand for the voter's own.
   it('refuses a CSAM vote from a moderator the item was never served to', async () => {
     const id = await seedItem(IMAGE);
     await pg.query(`UPDATE "Image" SET "ingestion" = 'Blocked' WHERE id = $1`, [IMAGE]);
+    await pg.query(
+      `INSERT INTO "ScanLabelClaim" ("itemId", "userId", "expiresAt") VALUES ($1, $2, now() - interval '5 minutes')`,
+      [id, VOTER + 1]
+    );
     expect(await voidBlockedElsewhere(db())).toEqual([id]);
     expect(await castAs(id, CSAM)).toEqual({ ok: false, reason: 'blocked-elsewhere' });
     expect(
