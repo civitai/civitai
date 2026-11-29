@@ -597,8 +597,9 @@ func TestServeGallerySettingsMiss(t *testing.T) {
 	lv := 31
 	in.BrowsingLevel = &lv
 	shown := func(a *Answer) []any {
-		var out []any
-		for _, img := range field(t, items(t, a)[0], "images").([]any) {
+		imgs := field(t, items(t, a)[0], "images").([]any)
+		out := make([]any, 0, len(imgs))
+		for _, img := range imgs {
 			id, _ := img.(superjson.Object).Get("id")
 			out = append(out, id)
 		}

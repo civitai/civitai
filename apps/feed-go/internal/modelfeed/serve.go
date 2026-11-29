@@ -433,7 +433,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	// The text search, on every page (getModelsRaw searches on each call), before the tag and creator
 	// lookups: no hit is an empty page with no other read.
 	var searchIDs []int
-	if in.Query != "" && !(in.HasIDs && len(in.IDs) > 0) {
+	if in.Query != "" && (!in.HasIDs || len(in.IDs) == 0) {
 		var err error
 		if searchIDs, err = d.searchModelIDs(ctx, in.Query, level, scope.take); err != nil {
 			return nil, err
