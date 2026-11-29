@@ -78,7 +78,7 @@ beforeEach(() => {
     peekIdempotencyKey: vi.fn(async () => ({ status: 'none' })),
     getPostEditImage: vi.fn(async () => undefined),
   } as unknown as GeneratedMediaDeps;
-  dbMock.dbRead.post.findFirst.mockResolvedValue({ userId: USER_ID });
+  dbMock.dbWrite.post.findFirst.mockResolvedValue({ userId: USER_ID });
   dbMock.dbWrite.image.count.mockResolvedValue(0);
   dbMock.dbWrite.image.findFirst.mockResolvedValue(null);
 });
@@ -99,7 +99,7 @@ describe('addGeneratedMedia', () => {
   });
 
   it("refuses another user's post before touching the orchestrator", async () => {
-    dbMock.dbRead.post.findFirst.mockResolvedValue({ userId: USER_ID + 1 });
+    dbMock.dbWrite.post.findFirst.mockResolvedValue({ userId: USER_ID + 1 });
     await expect(addGeneratedMedia({ input, ctx, deps })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
@@ -107,8 +107,16 @@ describe('addGeneratedMedia', () => {
     expect(deps.addPostImage).not.toHaveBeenCalled();
   });
 
-  it('refuses a missing post', async () => {
+  it('accepts a post the replica has not seen yet', async () => {
+    // The generator hand-off creates the post and adds outputs at once.
     dbMock.dbRead.post.findFirst.mockResolvedValue(null);
+    await expect(addGeneratedMedia({ input, ctx, deps })).resolves.toMatchObject({
+      status: 'added',
+    });
+  });
+
+  it('refuses a missing post', async () => {
+    dbMock.dbWrite.post.findFirst.mockResolvedValue(null);
     await expect(addGeneratedMedia({ input, ctx, deps })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });

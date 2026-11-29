@@ -38,7 +38,7 @@ describe('post server-copy procedures behind generatorPostServerCopy', () => {
     await expect(callerWith(false).addGeneratedMedia(input)).rejects.toMatchObject({
       code: 'PRECONDITION_FAILED',
     });
-    expect(dbMock.dbRead.post.findFirst).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.post.findFirst).not.toHaveBeenCalled();
   });
 
   it('refuses generatedMediaStatus with the flag off', async () => {
@@ -48,10 +48,10 @@ describe('post server-copy procedures behind generatorPostServerCopy', () => {
   });
 
   it('reaches the service with the flag on', async () => {
-    dbMock.dbRead.post.findFirst.mockResolvedValue(null as never);
+    dbMock.dbWrite.post.findFirst.mockResolvedValue(null as never);
     await expect(callerWith(true).addGeneratedMedia(input)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(dbMock.dbRead.post.findFirst).toHaveBeenCalled();
+    expect(dbMock.dbWrite.post.findFirst).toHaveBeenCalled();
   });
 });

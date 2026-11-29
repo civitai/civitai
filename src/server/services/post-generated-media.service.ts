@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { ProtectedContext } from '~/server/createContext';
-import { dbRead, dbWrite } from '~/server/db/client';
+import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { imageSchema } from '~/server/schema/image.schema';
@@ -33,7 +33,7 @@ import { getStepMeta } from '~/shared/generation/step-meta';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { auditPostImageMeta } from '~/utils/metadata/audit';
 
-/** Under the edge's 100 s origin timeout. The client gives up on an item at 90 s. */
+/** Under the edge's 100 s origin timeout. */
 export const GENERATED_MEDIA_DEADLINE_MS = 80_000;
 
 /**
@@ -101,7 +101,8 @@ export async function addGeneratedMedia({
   const { postId, workflowId, blobId } = input;
   const logBase = { postId, workflowId, blobId };
 
-  const post = await dbRead.post.findFirst({ where: { id: postId }, select: { userId: true } });
+  // primary: the generator hand-off adds outputs to a post created moments earlier
+  const post = await dbWrite.post.findFirst({ where: { id: postId }, select: { userId: true } });
   if (!post || post.userId !== user.id)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'You can only add to your own posts.' });
 

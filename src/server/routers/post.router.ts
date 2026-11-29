@@ -214,8 +214,8 @@ export const postRouter = router({
     .input(addGeneratedMediaSchema)
     .use(generatorPostServerCopyOn)
     .use(rateLimit({ limit: 600, period: CacheTTL.md }))
-    // A call can hold a request and a part buffer for up to its 80 s deadline: a few at a time per
-    // user (the editor sends three). A refusal sends the item down the browser path.
+    // A call can hold a request and a part buffer for up to its 80 s deadline, so only a few run at
+    // once per user. A refusal sends the item down the browser path.
     .use(
       inFlightLimit({
         bucket: 'post-generated-media',

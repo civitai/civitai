@@ -219,9 +219,9 @@ export function PostImageDropzone({
 
   /**
    * Copies the generator outputs it can on the server (`post.addGeneratedMedia`) and returns the
-   * rest, which take the browser path: everything while the flag is off, before a post exists or
-   * for a muted user, items without a workflow and blob id, and any item the server sends back (flag turned off since page load, a video it cannot check,
-   * a pod without the route). The page-load flag only saves a call; the server checks it per call.
+   * rest for the browser path. Everything takes that path while the flag is off, before a post
+   * exists or for a muted user; so do items without a workflow and blob id, and any item the server
+   * sends back. The page-load flag only saves a call; the server checks it per call.
    */
   async function copyOnServer<T extends { generationWorkflowId?: string; blobId?: string }>(
     items: T[]
