@@ -58,6 +58,11 @@ export function hiddenTagLabel(name: string) {
   return moderationLabel ? `${moderationLabel} · moderation` : name;
 }
 
+/** A hidden tag's chip: the picker label for a moderation tag, the display name for any other. */
+export function hiddenTagChipLabel(name: string) {
+  return moderationDisplayNames[name] ? hiddenTagLabel(name) : getTagDisplayName(name);
+}
+
 export const tagsNeedingReview = [
   'child',
   'teen',

@@ -13,7 +13,9 @@ beforeAll(async () => {
     INSERT INTO "Tag" VALUES
       (112481, 'graphic male nudity', 'Moderation'),
       (119744, 'explicit male nudity', 'UserGenerated'),
-      (5231, 'male', 'Label');
+      (5231, 'male', 'Label'),
+      -- Named like the moderation tag 'sexual activity' ("sexual acts"), but not one.
+      (900, 'sexual activity', 'UserGenerated');
   `);
 });
 afterAll(() => h?.stop());
@@ -39,6 +41,10 @@ describe('tagNameQuerySql', () => {
   it('still matches a tag by its own name', async () => {
     expect(await search('graphic male', { includeModerationAliases: true })).toEqual([112481]);
     expect(await search('male', { includeModerationAliases: true })).toEqual([5231]);
+  });
+
+  it('finds by label only a tag that is a moderation tag', async () => {
+    expect(await search('sexual acts', { includeModerationAliases: true })).toEqual([]);
   });
 
   it('adds no moderation alias for a caller that does not ask', async () => {

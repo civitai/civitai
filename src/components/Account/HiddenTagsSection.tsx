@@ -5,7 +5,7 @@ import { uniqBy } from 'lodash-es';
 import { useMemo, useRef, useState } from 'react';
 import { VirtualGrid } from '~/components/VirtualGrid/VirtualGrid';
 import { useHiddenPreferencesData, useToggleHiddenPreferences } from '~/hooks/hidden-preferences';
-import { getTagDisplayName, hiddenTagLabel } from '~/libs/tags';
+import { hiddenTagChipLabel, hiddenTagLabel } from '~/libs/tags';
 import { TagSort } from '~/server/common/enums';
 import { trpc } from '~/utils/trpc';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -165,11 +165,9 @@ function TagBadge({ data, width }: { data: { id: number; name: string }; width: 
         </LegacyActionIcon>
       }
     >
-      {data.name ? chipLabel(data.name) : '[deleted]'}
+      {data.name ? hiddenTagChipLabel(data.name) : '[deleted]'}
     </Badge>
   );
 }
 
 const getId = ({ id }: { id: number }) => id;
-const chipLabel = (name: string) =>
-  hiddenTagLabel(name) !== name ? hiddenTagLabel(name) : getTagDisplayName(name);

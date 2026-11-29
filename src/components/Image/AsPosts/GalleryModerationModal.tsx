@@ -26,7 +26,7 @@ import { Flags } from '~/shared/utils/flags';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { createDebouncer } from '~/utils/debouncer';
 import { TagSort } from '~/server/common/enums';
-import { hiddenTagLabel } from '~/libs/tags';
+import { hiddenTagChipLabel, hiddenTagLabel } from '~/libs/tags';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import classes from './GalleryModerationModal.module.scss';
 import clsx from 'clsx';
@@ -156,7 +156,7 @@ export function HiddenTagsSection({ modelId }: { modelId: number }) {
                     </LegacyActionIcon>
                   }
                 >
-                  {hiddenTagLabel(tag.name)}
+                  {hiddenTagChipLabel(tag.name)}
                 </Badge>
               ))}
             </Group>
