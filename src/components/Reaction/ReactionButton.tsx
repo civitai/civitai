@@ -141,7 +141,6 @@ export function ReactionButton({
     },
     onError(error, variables) {
       settle(variables);
-      // Without this a refusal (a rate limit, say) looks like the count spinning back for no reason.
       showErrorNotification({ title: "Your reaction wasn't saved", error });
     },
     onSettled() {
