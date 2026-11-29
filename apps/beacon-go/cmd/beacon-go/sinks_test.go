@@ -81,9 +81,9 @@ func TestFeedSampleRate(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if v, ok := f(); ok {
-			if v != 0.2 {
-				t.Fatalf("rate %v", v)
+		if lo, hi, ok := f(); ok {
+			if lo != 0.2 || hi != 0.2 {
+				t.Fatalf("rate %v..%v", lo, hi)
 			}
 			break
 		}
@@ -111,5 +111,23 @@ func TestWritersCloseMerges(t *testing.T) {
 	}
 	if a, err := (writers{}).Close(context.Background()); err != nil || a.Total() != 0 {
 		t.Fatalf("empty: %+v %v", a, err)
+	}
+}
+
+// The insert writer starts for the sinks that insert directly: impressions and the feed rows.
+func TestNeedsInserts(t *testing.T) {
+	for _, c := range []struct {
+		s    beacon.Sinks
+		want bool
+	}{
+		{beacon.Sinks{}, false},
+		{beacon.Sinks{Feed: true}, false},
+		{beacon.Sinks{Impressions: true}, true},
+		{beacon.Sinks{Feed: true, FeedRows: true}, true},
+		{beacon.AllSinks, true},
+	} {
+		if got := needsInserts(c.s); got != c.want {
+			t.Errorf("%+v: %v, want %v", c.s, got, c.want)
+		}
 	}
 }

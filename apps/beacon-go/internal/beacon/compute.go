@@ -61,9 +61,11 @@ type Outcome struct {
 }
 
 // SessionResolver resolves the viewer (auth.Resolver). A nil user is signed out; an error is always a
-// fallback.
+// fallback. HasSessionToken is readSessionToken's answer: whether the request carries a session token
+// in a slot it reads, whatever the token's validity (a signed-out request may carry one).
 type SessionResolver interface {
 	Resolve(ctx context.Context, req *http.Request) (*auth.SessionUser, error)
+	HasSessionToken(req *http.Request) bool
 }
 
 // Engine computes beacon outcomes.
@@ -81,12 +83,16 @@ type Engine struct {
 	ModeFor func(host string) (mode string, legacyRead bool)
 	Now     func() time.Time
 	// TrackBatchSinks are the optional /api/track/batch sinks Compute answers (serve mode:
-	// BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS / _FEED, both default off). A batch carrying an event
-	// of a sink that is off falls back whole. The shadow comparison uses AllSinks (ComputeShadow).
+	// BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS / _FEED / _FEED_ROWS, all default off). A batch
+	// carrying an event of a sink that is off falls back whole. The shadow comparison uses AllSinks
+	// (ComputeShadow).
 	TrackBatchSinks Sinks
-	// FeedSampleRate is the `feed-events-sample-rate` Flipt variant read as parseSampleRate does, and
-	// whether a current reading exists. Nil, or no reading: a batch with a feed event falls back.
-	FeedSampleRate func() (rate float64, ok bool)
+	// FeedSampleRate is the `feed-events-sample-rate` Flipt variant read as parseSampleRate does: the
+	// lowest and highest of its recent readings (flipt.Rate.Bounds; equal while the dial is still),
+	// and whether a current reading exists. Nil, or no reading: a batch with a feed event falls back.
+	// A session unsampled at hi records nothing on either side; one sampled at lo is recorded by Node
+	// whichever reading it holds; one in between is left to Node (ReasonTrackFeedRateChanging).
+	FeedSampleRate func() (lo, hi float64, ok bool)
 	// PingServeRollDue is BEACON_GO_PING_SERVE_ROLL_DUE (serve mode only, default off): answer a ping
 	// whose session token is due a rolling refresh (rollDue) with the token as it is, instead of the
 	// `session-roll-due` fallback. The answer is Node's without the roll's Set-Cookie: the refresh

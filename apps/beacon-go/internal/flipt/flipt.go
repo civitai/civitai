@@ -198,25 +198,36 @@ func NewRate(read func(ctx context.Context) (bool, string, error), parse func(st
 	return &Rate{read: read, parse: parse}
 }
 
-// Value is the current reading, and whether there is one.
+// Value is the current reading, and whether there is one: the highest of the readings Bounds weighs
+// (the latest counts whatever its age; MaxAge, not DecreaseHold, decides when it lapses).
 func (r *Rate) Value() (float64, bool) {
+	_, hi, ok := r.Bounds()
+	return hi, ok
+}
+
+// Bounds is the lowest and the highest of the readings Value weighs (the latest, whatever its age,
+// and every other of the last DecreaseHold), and whether there is a current reading. While the dial
+// is still the two are equal. Across a change they span it, for DecreaseHold after this service saw
+// it: Node, which sees it later, holds one of the two meanwhile, so a session hashing under lo is
+// recorded by Node either way and one at or above hi by neither. hi is Value.
+func (r *Rate) Bounds() (lo, hi float64, ok bool) {
 	if r == nil {
-		return 0, false
+		return 0, 0, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
 	if len(r.readings) == 0 || now.Sub(r.readings[len(r.readings)-1].at) > r.maxAge() {
-		return 0, false
+		return 0, 0, false
 	}
-	// The latest reading counts whatever its age (MaxAge, not DecreaseHold, decides when it lapses).
-	v := r.readings[len(r.readings)-1].value
+	lo = r.readings[len(r.readings)-1].value
+	hi = lo
 	for _, rd := range r.readings {
-		if now.Sub(rd.at) <= DecreaseHold && rd.value > v {
-			v = rd.value
+		if now.Sub(rd.at) <= DecreaseHold {
+			lo, hi = min(lo, rd.value), max(hi, rd.value)
 		}
 	}
-	return v, true
+	return lo, hi, true
 }
 
 // Refresh reads the flag once. A success adds a reading (and forgets the ones older than

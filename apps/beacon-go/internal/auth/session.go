@@ -86,20 +86,7 @@ func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser
 		// API keys and OAuth tokens carry scopes and a different moderator rule (moderatorView).
 		return nil, fallback.New("bearer-token")
 	}
-	// Several Cookie header lines are joined with "; ", as Node's http server joins them (and Next's
-	// cookie parser joins an array), so a cookie on a later line is seen.
-	cookie := strings.Join(req.Header.Values("Cookie"), "; ")
-	var token, tokenCookie string
-	var names []string
-	if r.CookieNames != nil {
-		names = r.CookieNames(req.Host)
-	}
-	for _, name := range names {
-		if t := TokenFromCookieHeader(cookie, name); t != "" {
-			token, tokenCookie = t, name
-			break
-		}
-	}
+	token, tokenCookie := r.sessionToken(req)
 	if token == "" {
 		return nil, nil
 	}
@@ -142,6 +129,39 @@ func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser
 	}
 	u.Claims, u.CookieName = claims, tokenCookie
 	return u, nil
+}
+
+// HasSessionToken is readSessionToken (packages/civitai-auth/src/cookies.ts) as a yes or no: whether
+// the request carries a non-empty session token in one of CookieNames(req.Host), the token Resolve
+// would verify. A request Resolve signs out can still carry one (it did not verify, was revoked, or
+// names the moderation account); the feed events recorder then drops the batch's feed events.
+func (r *Resolver) HasSessionToken(req *http.Request) bool {
+	token, _ := r.sessionToken(req)
+	return token != ""
+}
+
+// sessionToken is the value of the first name in CookieNames(req.Host) the request carries with a
+// non-empty value, and that name.
+func (r *Resolver) sessionToken(req *http.Request) (token, name string) {
+	var names []string
+	if r.CookieNames != nil {
+		names = r.CookieNames(req.Host)
+	}
+	return SessionTokenOf(req, names)
+}
+
+// SessionTokenOf is the value of the first of names the request's cookies carry with a non-empty
+// value, and that name ("", "" for none). Several Cookie header lines are joined with "; ", as Node's
+// http server joins them (and Next's cookie parser joins an array), so a cookie on a later line is
+// seen.
+func SessionTokenOf(req *http.Request, names []string) (token, name string) {
+	cookie := strings.Join(req.Header.Values("Cookie"), "; ")
+	for _, n := range names {
+		if t := TokenFromCookieHeader(cookie, n); t != "" {
+			return t, n
+		}
+	}
+	return "", ""
 }
 
 func (r *Resolver) user(ctx context.Context, claims *Claims, token string) (*SessionUser, error) {

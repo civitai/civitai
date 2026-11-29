@@ -16,9 +16,17 @@ const EndpointLabel = "beacon_endpoint"
 // Endpoints are the label values: one per beacon.
 var Endpoints = []string{beacon.EndpointPing, beacon.EndpointPulse, beacon.EndpointTrackBatch}
 
-// Tables are the tables the beacons write: the tracker tables, and `impressions`, inserted directly
-// (its beacon_go_tracker_writes_total counts inserts, one per impression event, not rows).
-var Tables = []string{beacon.TablePageViews, beacon.TableViews, beacon.TableSearch, beacon.TableActions, beacon.TableImpressions}
+// Tables are the tables the beacons write: the tracker tables, and `impressions` and `feedEvents`,
+// inserted directly (their beacon_go_tracker_writes_total counts inserts, not rows: one per
+// impression event, one per batch's feed rows; beacon_go_track_batch_rows_total counts rows).
+var Tables = []string{beacon.TablePageViews, beacon.TableViews, beacon.TableSearch, beacon.TableActions, beacon.TableImpressions, beacon.TableFeedEvents}
+
+// TrackBatchTables are the tables a /api/track/batch batch writes: the `table` label of
+// beacon_go_track_batch_rows_total.
+var TrackBatchTables = []string{beacon.TableSearch, beacon.TableActions, beacon.TableImpressions, beacon.TableFeedEvents}
+
+// TrackBatchRowPaths are the `path` label of beacon_go_track_batch_rows_total.
+var TrackBatchRowPaths = []string{"shadow", "serve"}
 
 // Metrics are the beacon_go_* series. Every label takes values from a fixed set.
 type Metrics struct {
@@ -49,6 +57,12 @@ type Metrics struct {
 	// served share a serve configuration would have: the batches whose sinks it switches on, over all
 	// compared batches. A match ratio alone cannot say how much traffic it covers.
 	TrackBatchAnswered *prometheus.CounterVec
+	// TrackBatchRows counts /api/track/batch rows, once per row, by path and table: `serve`, the rows
+	// of each batch served, counted when its writers took them (an impression or feed insert counts
+	// each of its rows); `shadow`, the rows this service computed for each compared batch it would
+	// answer (a match or a mismatch, never a fallback). Beside the Node app's own row counts it gives
+	// a balance per table: a served row is one Node did not write.
+	TrackBatchRows *prometheus.CounterVec
 }
 
 // TrackBatchAnsweredResults are TrackBatchAnswered's results per path.
@@ -105,11 +119,20 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{"slot"}),
 		TrackBatchAnswered: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "beacon_go_track_batch_answered_total",
-			Help: "/api/track/batch batches this service answers, by path (serve | shadow), the optional sinks the batch needs (core | impressions | feed | impressions-feed) and result (serve: served; shadow: match | mismatch).",
+			Help: "/api/track/batch batches this service answers, by path (serve | shadow), the optional sinks the batch needs (core | impressions | feed | impressions-feed | feed-rows | impressions-feed-rows) and result (serve: served; shadow: match | mismatch).",
 		}, []string{"path", "sinks", "result"}),
+		TrackBatchRows: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "beacon_go_track_batch_rows_total",
+			Help: "/api/track/batch rows, one count per row, by path (serve: rows of served batches its writers took; shadow: rows computed for compared batches this service would answer) and table (search | actions | impressions | feedEvents).",
+		}, []string{"path", "table"}),
 	}
 	reg.MustRegister(m.Requests, m.Fallbacks, m.ShadowCompare, m.ShadowDiffs, m.TrackerWrites, m.TrackerSendSeconds, m.Panics,
-		m.RevocationReadErrors, m.JWKSRefresh, m.JWKSStale, m.SessionCookieSlot, m.TrackBatchAnswered)
+		m.RevocationReadErrors, m.JWKSRefresh, m.JWKSStale, m.SessionCookieSlot, m.TrackBatchAnswered, m.TrackBatchRows)
+	for _, path := range TrackBatchRowPaths {
+		for _, table := range TrackBatchTables {
+			m.TrackBatchRows.WithLabelValues(path, table)
+		}
+	}
 	for path, results := range TrackBatchAnsweredResults {
 		for _, sinks := range beacon.SinkLabels {
 			for _, r := range results {
@@ -147,6 +170,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 // timeout (tracker.AttemptTimeout) plus the retry waits.
 var TrackerSendBuckets = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 35}
 
+// countRows adds each write of a /api/track/batch batch to TrackBatchRows under path and its table.
+// The tables are this service's own constants (TrackBatchTables), never a request's.
+func (m *Metrics) countRows(path string, writes []beacon.Write) {
+	for _, w := range writes {
+		m.TrackBatchRows.WithLabelValues(path, w.Table).Inc()
+	}
+}
+
 // TrackerQueueDepth is the beacon_go_tracker_queue_depth gauge (serve mode only): the rows waiting in
 // the tracker queue, read from depth at each scrape.
 func TrackerQueueDepth(depth func() int) prometheus.GaugeFunc {
@@ -168,8 +199,7 @@ var diffFields = func() map[string]bool {
 		beacon.TableSearch:      {"userId", "ip", "userAgent", "query", "index", "filters"},
 		beacon.TableActions:     {"userId", "ip", "userAgent", "type", "reason", "details"},
 		beacon.TableImpressions: {"userId", "entityType", "entityId", "sessionKey", "surface"},
-		// Only `table`: a feed row on the Node side is a session this service took for unsampled.
-		beacon.TableFeedEvents: {},
+		beacon.TableFeedEvents:  {"time", "event", "userId", "memberType", "sessionKey", "feed", "page", "sort", "pageIndex", "filters", "entityType", "entityId", "position", "seenIds", "personalHotLead"},
 	}
 	for table, keys := range rows {
 		for _, k := range append(keys, "table", "order", "unparsed") {

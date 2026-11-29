@@ -9,8 +9,9 @@
  * Re-generate from the repo root:
  *   pnpm exec tsx --tsconfig tsconfig.json apps/beacon-go/testdata/golden/gen.ts
  */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod';
 import { hashToUnit } from '~/server/clickhouse/sampled-row-buffer';
@@ -22,9 +23,16 @@ import {
 } from '~/server/services/feed-events.service';
 import {
   FEED_EVENT_FEEDS,
+  FEED_EVENT_FILTER_KEYS,
+  FEED_EVENT_FILTER_VALUE_MAX,
+  FEED_EVENT_FILTER_VALUE_PATTERN,
   FEED_EVENT_INDEX_MAX,
+  FEED_EVENT_SORT_PATTERN,
   FEED_EVENT_TYPES,
 } from '~/shared/constants/feed-events.constants';
+import { buildFeedEventRow } from '~/server/services/feed-events-row';
+import { PAGE_ROUTE_NONE, PAGE_ROUTE_OTHER, readPageRoutes } from '~/server/utils/page-routes';
+import { pagesManifestKeys } from '../../../../apps/beacon-go/testdata/golden/next-pages';
 import { ACTOR_META_FREE_ACTION_TYPES } from '~/server/clickhouse/tracker';
 import {
   IMPRESSION_ENTITIES_MAX,
@@ -79,6 +87,8 @@ const vectors = JSON.parse(
   trackBatchSinks: {
     hashToUnit: { in: string; out: number }[];
     parseSampleRate: { in: string; out: number }[];
+    pageRoutes: string[];
+    feedRows: { data: unknown; at: number; row: string }[];
     [k: string]: unknown;
   };
 };
@@ -149,7 +159,13 @@ describe('beacon-go track-batch vectors are the live Node values', () => {
   // side pins its parsers to (TestTrackBatchSchemas). POINT_ENTITY_TYPES is pinned by behaviour in
   // src/server/events/points/__tests__/hooks.test.ts.
   it('matches every constant and schema the Go impression and feed sinks copy', () => {
-    const { hashToUnit: hashes, parseSampleRate: rates, ...rest } = vectors.trackBatchSinks;
+    const {
+      hashToUnit: hashes,
+      parseSampleRate: rates,
+      pageRoutes: _routes,
+      feedRows: _rows,
+      ...rest
+    } = vectors.trackBatchSinks;
     const { pointEntityTypes: _, ...pinnedHere } = rest;
     expect(pinnedHere).toEqual({
       impressionEntityTypes: [...IMPRESSION_ENTITY_TYPES],
@@ -165,6 +181,12 @@ describe('beacon-go track-batch vectors are the live Node values', () => {
           return { name: e.name, from: w.from.getTime(), to: w.to.getTime() };
         }),
       feedEventsSampleRateFlag: FEED_EVENTS_SAMPLE_RATE_FLAG,
+      feedEventFilterKeys: FEED_EVENT_FILTER_KEYS,
+      feedEventFilterValueMax: FEED_EVENT_FILTER_VALUE_MAX,
+      feedEventFilterValuePattern: FEED_EVENT_FILTER_VALUE_PATTERN.source,
+      feedEventSortPattern: FEED_EVENT_SORT_PATTERN.source,
+      pageRouteNone: PAGE_ROUTE_NONE,
+      pageRouteOther: PAGE_ROUTE_OTHER,
       schemas: {
         search: jsonSchema(trackSearchSchema),
         action: jsonSchema(trackActionSchema),
@@ -179,5 +201,52 @@ describe('beacon-go track-batch vectors are the live Node values', () => {
     // Literal anchors.
     expect(hashToUnit('k1')).toBe(0.594688460463658);
     expect(vectors.trackBatchSinks.feedEventsSampleRateFlag).toBe('feed-events-sample-rate');
+    // The regexes are copied by source: a flag would change what they match.
+    expect(FEED_EVENT_FILTER_VALUE_PATTERN.flags).toBe('');
+    expect(FEED_EVENT_SORT_PATTERN.flags).toBe('');
+  });
+
+  // The feed row beacon-go writes for a signed-out viewer (internal/beacon/trackbatch_sinks.go row,
+  // pinned to these vectors by TestFeedRowVectors) is the live buildFeedEventRow's.
+  it('records the rows the live buildFeedEventRow builds', () => {
+    const { feedRows } = vectors.trackBatchSinks;
+    expect(feedRows.length).toBeGreaterThanOrEqual(6);
+    for (const v of feedRows) {
+      const row = buildFeedEventRow(
+        trackFeedSchema.parse(v.data),
+        { userId: 0, memberType: 'undefined', personalHotLead: null },
+        v.at
+      );
+      expect(JSON.stringify(row)).toBe(v.row);
+    }
+    // Literal anchor: the clock is truncated to the millisecond, UTC.
+    expect(feedRows[0].row.startsWith('{"time":"2026-05-28 07:07:03.987","event":"load",')).toBe(
+      true
+    );
+  });
+
+  // beacon-go labels a feed event's page from its copy of the build's page routes
+  // (internal/beacon/trackbatch_pages.go) and falls back on a page outside it. A page added since is
+  // only a fallback; a page REMOVED but still in the copy would be labelled by beacon-go where Node
+  // says 'other', so every recorded route must still be a page route of this tree. Read through
+  // Next's own route discovery and the real readPageRoutes, over a manifest written as a build would.
+  it('records only page routes this tree still has', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'beacon-go-pages-'));
+    try {
+      const manifest = join(dir, 'pages-manifest.json');
+      const keys = await pagesManifestKeys(resolve(__dirname, '../../../pages'));
+      writeFileSync(manifest, JSON.stringify(Object.fromEntries(keys.map((k) => [k, 'x.js']))));
+      const live = readPageRoutes(manifest);
+      // A positive control: the discovery found the pages and the filter kept only pages.
+      expect(live.has('/models')).toBe(true);
+      expect(live.has('/models/[id]/[[...slug]]')).toBe(true);
+      expect(live.has('/api/track/batch')).toBe(false);
+      expect(keys).toContain('/api/track/batch');
+      const recorded = vectors.trackBatchSinks.pageRoutes;
+      expect(recorded.length).toBeGreaterThan(200);
+      expect(recorded.filter((r) => !live.has(r))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

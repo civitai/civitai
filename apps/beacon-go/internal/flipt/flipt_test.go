@@ -291,3 +291,54 @@ func TestRateLatestOutlivesHold(t *testing.T) {
 		t.Fatalf("%v %v, want 0.2", v, ok)
 	}
 }
+
+// Bounds spans the readings Value weighs: equal while the dial is still, the old and the new value
+// for DecreaseHold after a change either way, and no reading before the first success or past MaxAge.
+func TestRateBounds(t *testing.T) {
+	key := "0.25"
+	r := NewRate(func(context.Context) (bool, string, error) { return true, key, nil },
+		func(k string) float64 { v, _ := strconv.ParseFloat(k, 64); return v })
+	t0 := time.Unix(30000, 0)
+	ck := &clock{t: t0}
+	r.Now, r.MaxAge = ck.now, 10*time.Minute
+	if lo, hi, ok := r.Bounds(); ok || lo != 0 || hi != 0 {
+		t.Fatalf("before any read: %v %v %v", lo, hi, ok)
+	}
+	refresh := func(at time.Duration, k string) {
+		key, ck.t = k, t0.Add(at)
+		r.Refresh(context.Background())
+	}
+	check := func(at time.Duration, wantLo, wantHi float64) {
+		t.Helper()
+		ck.t = t0.Add(at)
+		lo, hi, ok := r.Bounds()
+		if !ok || lo != wantLo || hi != wantHi {
+			t.Fatalf("at %v: %v %v %v, want %v %v", at, lo, hi, ok, wantLo, wantHi)
+		}
+		if v, _ := r.Value(); v != hi {
+			t.Fatalf("at %v: Value %v, Bounds hi %v", at, v, hi)
+		}
+	}
+	refresh(0, "0.25")
+	check(0, 0.25, 0.25)
+	// An increase: the old reading stays the floor for DecreaseHold.
+	refresh(15*time.Second, "0.75")
+	check(15*time.Second, 0.25, 0.75)
+	check(2*time.Minute, 0.25, 0.75)
+	check(2*time.Minute+time.Nanosecond, 0.75, 0.75)
+	// A decrease: the old reading stays the ceiling.
+	refresh(150*time.Second, "0.75")
+	refresh(165*time.Second, "0.5")
+	check(165*time.Second, 0.5, 0.75)
+	check(270*time.Second, 0.5, 0.75)
+	check(270*time.Second+time.Nanosecond, 0.5, 0.5)
+	// Past MaxAge of the latest reading: none.
+	ck.t = t0.Add(165*time.Second + 10*time.Minute + time.Nanosecond)
+	if lo, hi, ok := r.Bounds(); ok {
+		t.Fatalf("past MaxAge: %v %v", lo, hi)
+	}
+	var nilRate *Rate
+	if _, _, ok := nilRate.Bounds(); ok {
+		t.Fatal("nil rate has a reading")
+	}
+}

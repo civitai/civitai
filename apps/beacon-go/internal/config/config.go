@@ -36,6 +36,12 @@ type Config struct {
 	// answer batches whose `feed` events are all of unsampled sessions (they record nothing). Off, a
 	// batch with a feed event is proxied whole (`track-feed`).
 	TrackBatchServeFeed bool
+	// TrackBatchServeFeedRows is BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS (default false): with the route
+	// and TrackBatchServeFeed on, also answer batches with feed events of SAMPLED sessions whose viewer
+	// is signed out, inserting their feedEvents rows into ClickHouse directly, as the feed events
+	// recorder does. Off, such a batch is proxied whole (`track-feed-sampled`). A switch of its own,
+	// not a wider TrackBatchServeFeed: that one never writes, and turning it on must not start writes.
+	TrackBatchServeFeedRows bool
 	// PingServeRollDue is BEACON_GO_PING_SERVE_ROLL_DUE (default false; exactly `true` turns it on),
 	// read in serve mode only: answer a ping whose session token is due a rolling refresh without the
 	// refresh (no Set-Cookie; the viewer's next Node request rolls it). Off, such a ping is proxied to
@@ -44,11 +50,11 @@ type Config struct {
 
 	// ClickHouseHost, ClickHouseUsername, ClickHousePassword are CLICKHOUSE_HOST / _USERNAME /
 	// _PASSWORD, the Node app's direct ClickHouse client (required in serve mode with
-	// TrackBatchServeImpressions; never read otherwise).
+	// TrackBatchServeImpressions or TrackBatchServeFeedRows; never read otherwise).
 	ClickHouseHost     string
 	ClickHouseUsername string
 	ClickHousePassword string
-	// ClickHouseWorkers and ClickHouseQueue size the impression insert queue
+	// ClickHouseWorkers and ClickHouseQueue size the direct insert queue (impressions and feed rows)
 	// (BEACON_GO_CLICKHOUSE_WORKERS default 8, BEACON_GO_CLICKHOUSE_QUEUE default 2000 inserts).
 	ClickHouseWorkers int
 	ClickHouseQueue   int
@@ -120,6 +126,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		TrackBatchServe:            strings.TrimSpace(getenv("BEACON_GO_TRACK_BATCH_SERVE")) == "true",
 		TrackBatchServeImpressions: strings.TrimSpace(getenv("BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS")) == "true",
 		TrackBatchServeFeed:        strings.TrimSpace(getenv("BEACON_GO_TRACK_BATCH_SERVE_FEED")) == "true",
+		TrackBatchServeFeedRows:    strings.TrimSpace(getenv("BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS")) == "true",
 		PingServeRollDue:           strings.TrimSpace(getenv("BEACON_GO_PING_SERVE_ROLL_DUE")) == "true",
 		ClickHouseHost:             getenv("CLICKHOUSE_HOST"),
 		ClickHouseUsername:         getenv("CLICKHOUSE_USERNAME"),
@@ -189,9 +196,12 @@ func Load(getenv func(string) string) (*Config, error) {
 		urls := []string{c.FallbackURL, c.TrackerURL}
 		// A sink switch on with nothing to write through fails here, at start, rather than as a
 		// fallback on every batch.
-		if c.TrackBatchServe && c.TrackBatchServeImpressions {
+		if c.TrackBatchServe && c.TrackBatchServeFeedRows && !c.TrackBatchServeFeed {
+			return nil, errors.New("BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS requires BEACON_GO_TRACK_BATCH_SERVE_FEED")
+		}
+		if c.TrackBatchServe && (c.TrackBatchServeImpressions || c.TrackBatchServeFeedRows) {
 			if c.ClickHouseHost == "" || c.ClickHouseUsername == "" {
-				return nil, errors.New("BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS requires CLICKHOUSE_HOST and CLICKHOUSE_USERNAME")
+				return nil, errors.New("BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS and _FEED_ROWS require CLICKHOUSE_HOST and CLICKHOUSE_USERNAME")
 			}
 			urls = append(urls, c.ClickHouseHost)
 		}
@@ -210,9 +220,11 @@ func Load(getenv func(string) string) (*Config, error) {
 	return c, nil
 }
 
-// ServeSinks are the optional /api/track/batch sinks serve mode answers: each needs the route on too.
-func (c *Config) ServeSinks() (impressions, feed bool) {
-	return c.TrackBatchServe && c.TrackBatchServeImpressions, c.TrackBatchServe && c.TrackBatchServeFeed
+// ServeSinks are the optional /api/track/batch sinks serve mode answers: each needs the route on
+// too, and the feed rows the feed sink.
+func (c *Config) ServeSinks() (impressions, feed, feedRows bool) {
+	feed = c.TrackBatchServe && c.TrackBatchServeFeed
+	return c.TrackBatchServe && c.TrackBatchServeImpressions, feed, feed && c.TrackBatchServeFeedRows
 }
 
 // CookieNames are the session cookie names to read on a request to reqHost, in the order the main app

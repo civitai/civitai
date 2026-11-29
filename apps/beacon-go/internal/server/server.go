@@ -47,8 +47,8 @@ type Server struct {
 	Engine *beacon.Engine
 	Mode   string
 	Writer Writer // serve mode: where tracker rows go (nil in shadow mode: nothing is ever written)
-	// Inserts is where direct ClickHouse rows go (serve mode with the impressions sink on: the
-	// impression inserts; nil otherwise, and always nil in shadow mode).
+	// Inserts is where direct ClickHouse rows go (serve mode with the impressions or the feed rows
+	// sink on: the impression and feed events inserts; nil otherwise, and always nil in shadow mode).
 	Inserts Writer
 	Proxy   http.Handler // serve mode: the Node app, for every fallback
 	Metrics *Metrics
@@ -171,6 +171,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, endpoint string) 
 	s.Metrics.Requests.WithLabelValues(endpoint, "served").Inc()
 	if endpoint == beacon.EndpointTrackBatch {
 		s.Metrics.TrackBatchAnswered.WithLabelValues("serve", beacon.SinksLabel(out.Sinks), "served").Inc()
+		s.Metrics.countRows("serve", out.Writes)
 	}
 	WriteResponse(w, out.Response)
 }
@@ -194,9 +195,9 @@ func (s *Server) fallBack(w http.ResponseWriter, r *http.Request, endpoint, reas
 // (ReasonNoWriter), so Node writes it.
 //
 // A track batch is queued whole or not at all, across BOTH writers: its tracker rows (up to
-// beacon.TrackBatchMax) and its impression inserts (one JSONEachRow insert per impression event, as
-// Tracker.impressions inserts) are first reserved in their queues, and queued only when both
-// reservations hold. If either queue cannot take its share, nothing is queued, the other reservation
+// beacon.TrackBatchMax) and its direct inserts (one JSONEachRow insert per impression event, as
+// Tracker.impressions inserts, and one for the batch's feed events rows) are first reserved in their
+// queues, and queued only when both reservations hold. If either queue cannot take its share, nothing is queued, the other reservation
 // is released, and false hands the whole request to Node, so no 200 answers a partly written batch
 // and no row is written by both services.
 func (s *Server) enqueue(endpoint string, writes []beacon.Write) string {
@@ -371,6 +372,8 @@ func (s *Server) compare(ctx context.Context, endpoint string, sample *shadow.Sa
 			result = "mismatch"
 		}
 		s.Metrics.TrackBatchAnswered.WithLabelValues("shadow", beacon.SinksLabel(out.Sinks), result).Inc()
+		// Computed only: nothing is written in shadow mode.
+		s.Metrics.countRows("shadow", out.Writes)
 	}
 	switch v.Result {
 	case shadow.ResultFallback:

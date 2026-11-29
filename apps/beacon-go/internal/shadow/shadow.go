@@ -10,8 +10,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/civitai/civitai/apps/beacon-go/internal/beacon"
@@ -230,9 +232,9 @@ const DiffPointsViews = "points:views"
 // Writes are compared table by table, in order within each table: the Node handler dispatches every
 // sink without awaiting it, so rows of different tables (a search row, an impression insert, a feed
 // row) reach the sampler in whatever order their promises settle, while one table's rows keep the
-// order of the events. This service never writes a `feedEvents` row (it answers unsampled feed
-// sessions only), so any feed row Node recorded for an answered batch is a mismatch. So is an
-// answered batch for which Node awarded view points (HattedViews).
+// order of the events. A `feedEvents` row is compared byte for byte except its `time` (each side
+// stamps its own clock: sameFeedTime). An answered batch for which Node awarded view points
+// (HattedViews) is a mismatch.
 func Compare(out beacon.Outcome, err error, node *NodeSide) Verdict {
 	if err != nil {
 		if reason := fallback.Reason(err); reason != "" {
@@ -272,8 +274,15 @@ func Compare(out beacon.Outcome, err error, node *NodeSide) Verdict {
 				continue
 			}
 			for i := range g {
-				if !bytes.Equal(g[i], []byte(w[i])) {
-					for _, k := range rowDiff(g[i], w[i]) {
+				got, want, timeOK := g[i], w[i], true
+				if table == beacon.TableFeedEvents {
+					got, want, timeOK = sameFeedTime(got, want)
+				}
+				if !timeOK {
+					mark(ResultMismatchWrites, "write:"+table+":time")
+				}
+				if !bytes.Equal(got, []byte(want)) {
+					for _, k := range rowDiff(got, want) {
 						mark(ResultMismatchWrites, "write:"+table+":"+k)
 					}
 				}
@@ -287,6 +296,36 @@ func Compare(out beacon.Outcome, err error, node *NodeSide) Verdict {
 		v.Result = ResultMatch
 	}
 	return v
+}
+
+// FeedRowTimeTolerance is how far apart the two sides' `time` of one feedEvents row may be. Node
+// stamps the row with its buffer's clock as it records it; this service stamps it as it computes it,
+// in shadow mode after Node's response and the sampler's post (both bounded by seconds). A minute
+// passes any such delay and still fails a row stamped in another time zone or unit.
+const FeedRowTimeTolerance = time.Minute
+
+// feedRowTime is the start every feedEvents row has (buildFeedEventRow's first key, written by
+// formatClickhouseDateTime64), the time captured.
+var feedRowTime = regexp.MustCompile(`^\{"time":"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})",`)
+
+// sameFeedTime takes `time` out of a pair of feedEvents rows so the rest compares byte for byte: when
+// both start with a well-formed time, each comes back with it emptied, and timeOK says whether the
+// two are within FeedRowTimeTolerance. When either does not, both come back as they are (the byte
+// comparison then names `time` among the differing keys) and timeOK is true, so it is counted once.
+func sameFeedTime(got []byte, want string) (gotMasked []byte, wantMasked string, timeOK bool) {
+	gm, wm := feedRowTime.FindSubmatchIndex(got), feedRowTime.FindStringSubmatchIndex(want)
+	if gm == nil || wm == nil {
+		return got, want, true
+	}
+	gt, gerr := time.Parse(beacon.FeedRowTimeLayout, string(got[gm[2]:gm[3]]))
+	wt, werr := time.Parse(beacon.FeedRowTimeLayout, want[wm[2]:wm[3]])
+	if gerr != nil || werr != nil {
+		return got, want, true
+	}
+	d := gt.Sub(wt)
+	masked := make([]byte, 0, len(got))
+	masked = append(append(masked, got[:gm[2]]...), got[gm[3]:]...)
+	return masked, want[:wm[2]] + want[wm[3]:], d <= FeedRowTimeTolerance && d >= -FeedRowTimeTolerance
 }
 
 // byTable groups this service's rows by table, in order.
