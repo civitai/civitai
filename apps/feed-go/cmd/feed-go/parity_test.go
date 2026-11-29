@@ -80,3 +80,18 @@ func TestNewServeParity(t *testing.T) {
 		t.Fatalf("search target only: %+v, want SearchUpstream set, Upstream and V1Upstream nil", p)
 	}
 }
+
+// FEED_GO_SEARCH_PARITY_FACET_COUNTS sets the site-search classifier switch on a sampler that is on,
+// leaves it off when the variable is off, and with the sampler off (nil) turns nothing on.
+func TestWithSearchFacetCounts(t *testing.T) {
+	if p := withSearchFacetCounts(nil, true); p != nil {
+		t.Fatalf("sampler off: %+v, want nil", p)
+	}
+	searchTarget, _ := url.Parse("http://search.test")
+	if p := withSearchFacetCounts(newServeParity(0.005, nil, nil, searchTarget, nil), true); p == nil || !p.SearchFacetCounts || p.SearchUpstream == nil {
+		t.Fatalf("on: %+v, want the switch set on the search sampler", p)
+	}
+	if p := withSearchFacetCounts(newServeParity(0.005, nil, nil, searchTarget, nil), false); p == nil || p.SearchFacetCounts {
+		t.Fatalf("off: %+v, want the switch off", p)
+	}
+}

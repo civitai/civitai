@@ -2,6 +2,7 @@ package sitesearch
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -459,6 +460,21 @@ func (r *Request) CheckIndexes() error {
 		return fallback.New("search-index")
 	}
 	return nil
+}
+
+// IndexUIDs are the indexes the request's search call reads: the route's index, or each multi-search
+// query's `indexUid`, each once, in the order the request first names them.
+func (r *Request) IndexUIDs() []string {
+	if r.Route != RouteMulti {
+		return []string{r.Index}
+	}
+	var out []string
+	for _, q := range r.Queries {
+		if !slices.Contains(out, q.IndexUID) {
+			out = append(out, q.IndexUID)
+		}
+	}
+	return out
 }
 
 // QueryTexts is siteSearchQueries over the parsed request: each search's `q` when it is a string.

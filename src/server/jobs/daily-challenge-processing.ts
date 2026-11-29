@@ -16,7 +16,7 @@ import {
   computeDynamicPool,
   distributePrizes,
   createChallengeRecord,
-  createChallengeWinner,
+  createChallengeWinners,
   getChallengeById,
   getChallengeEntryCount,
   getExistingWinnersForRetry,
@@ -1868,19 +1868,28 @@ export async function pickWinnersForChallenge(
         process = 'Deterministic award: fewer than 2 distinct entrants';
         outcome = 'Sole entrant awarded place 1 without LLM judging';
 
-        const solePersisted = await createChallengeWinner({
+        const sole = await createChallengeWinners({
           challengeId: currentChallenge.challengeId,
-          userId: soleEntry.userId,
-          imageId: soleEntry.imageId,
-          place: 1,
-          buzzAwarded: prize,
-          pointsAwarded: currentChallenge.prizes[0]?.points ?? 0,
-          reason: soleWinnerReason,
+          claimedAt,
+          winners: [
+            {
+              userId: soleEntry.userId,
+              imageId: soleEntry.imageId,
+              place: 1,
+              buzzAwarded: prize,
+              pointsAwarded: currentChallenge.prizes[0]?.points ?? 0,
+              reason: soleWinnerReason,
+            },
+          ],
         });
+        if (!sole.written) {
+          logClaimLost(currentChallenge.challengeId, `sole-winner-${sole.reason}`);
+          return;
+        }
         // Pay the placement that is PERSISTED, not the one just picked — see the reconcile note on
         // the LLM path below.
-        winningEntries = winningEntries.map((entry) =>
-          reconcileWinnerToPersisted(entry, solePersisted)
+        winningEntries = winningEntries.map((entry, i) =>
+          reconcileWinnerToPersisted(entry, sole.persisted[i])
         );
         log('ChallengeWinner record created (deterministic sole-entrant award)');
       } else {
@@ -2022,20 +2031,27 @@ export async function pickWinnersForChallenge(
         // a second prize (this is the observed duplicate-payout mechanism, and re-picks tend to be
         // permutations of the same users because the winner cooldown only excludes Completed
         // challenges, leaving this challenge's own in-flight winners eligible).
-        const reconciledEntries: typeof winningEntries = [];
-        for (const entry of winningEntries) {
-          const persisted = await createChallengeWinner({
-            challengeId: currentChallenge.challengeId,
+        // All rows in one write: a run that dies part-way must not leave a partial podium that the
+        // retry's existing-winners branch would then pay as complete (#3842).
+        const created = await createChallengeWinners({
+          challengeId: currentChallenge.challengeId,
+          claimedAt,
+          winners: winningEntries.map((entry) => ({
             userId: entry.userId,
             imageId: entry.imageId!, // always non-null on fresh winner path
             place: entry.position,
             buzzAwarded: entry.prize,
             pointsAwarded: currentChallenge.prizes[entry.position - 1]?.points ?? 0,
             reason: entry.reason ?? undefined,
-          });
-          reconciledEntries.push(reconcileWinnerToPersisted(entry, persisted));
+          })),
+        });
+        if (!created.written) {
+          logClaimLost(currentChallenge.challengeId, `winners-${created.reason}`);
+          return;
         }
-        winningEntries = reconciledEntries;
+        winningEntries = winningEntries.map((entry, i) =>
+          reconcileWinnerToPersisted(entry, created.persisted[i])
+        );
         log('ChallengeWinner records created');
       }
     }

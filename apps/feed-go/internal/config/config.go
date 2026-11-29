@@ -139,6 +139,25 @@ type Config struct {
 	// GetAllServeInputHidden is FEED_GO_GETALL_SERVE_INPUT_HIDDEN (default off): compute a model.getAll
 	// request with `hidden` (the viewer's Hide engagements). Off, it is the `input-hidden` fallback.
 	GetAllServeInputHidden bool
+	// GetAllServeInputSupportsGeneration is FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION (default
+	// off): compute a model.getAll request with `supportsGeneration` (the GenerationCoverage EXISTS).
+	// Off, a truthy one is the `input-supportsGeneration` fallback.
+	GetAllServeInputSupportsGeneration bool
+	// GetAllServeInputIsFeatured is FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED (default off): compute a
+	// model.getAll request with `isFeatured` (the featured list's cached entry, read-only). Off,
+	// `isFeatured: true` is the `input-isFeatured` fallback.
+	GetAllServeInputIsFeatured bool
+	// GetAllServeInputAvailability is FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY (default off): compute a
+	// model.getAll request with `availability`. Off, a value is the `input-availability` fallback.
+	GetAllServeInputAvailability bool
+	// GetAllServeInputPage is FEED_GO_GETALL_SERVE_INPUT_PAGE (default off): answer a model.getAll
+	// request naming `page` with the app's ZodError 400 where that is the schema's only issue. Off, it
+	// is the `input-page` fallback.
+	GetAllServeInputPage bool
+	// GetAllServeInputUnknownKey is FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY (default off): read a
+	// model.getAll input carrying a key outside the schema as zod does, without it. Off, it is the
+	// `input-unknown-key` fallback.
+	GetAllServeInputUnknownKey bool
 	// GetAllServeSortRecentlyAdded is FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED (default off): compute a
 	// model.getAll request sorted Recently Added beside a collection (the CollectionItem join). Off, it
 	// is the `model-sort-recently-added` fallback, as it stays without a collection (Node's 400).
@@ -592,21 +611,26 @@ func Load() (*Config, error) {
 		WriteDevalue:              trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
 		ImageLocation:             os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
-		GetAllServeInputIDs:             boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
-		GetAllServeInputFollowed:        boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),
-		GetAllServeHidePaid:             boolEnv("FEED_GO_GETALL_SERVE_HIDE_PAID", false),
-		GetAllServeInputNewCreators:     boolEnv("FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", false),
-		GetAllServeInputPublishedRange:  boolEnv("FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", false),
-		GetAllServeUserCosmeticsMiss:    boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
-		GetAllServeMembershipMiss:       boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
-		GetAllServePersonalLeadCursor:   boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
-		GetAllServePersonalLeadPage1:    boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1", false),
-		GetAllServeInputQuery:           boolEnv("FEED_GO_GETALL_SERVE_INPUT_QUERY", false),
-		GetAllServeInputHidden:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_HIDDEN", false),
-		GetAllServeSortRecentlyAdded:    boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
-		GetAllServeGallerySettingsMiss:  boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
-		TierMetadataKey:                 tierMetadataKey(),
-		InfiniteServeInputPublishedOnly: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
+		GetAllServeInputIDs:                boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
+		GetAllServeInputFollowed:           boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),
+		GetAllServeHidePaid:                boolEnv("FEED_GO_GETALL_SERVE_HIDE_PAID", false),
+		GetAllServeInputNewCreators:        boolEnv("FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", false),
+		GetAllServeInputPublishedRange:     boolEnv("FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", false),
+		GetAllServeUserCosmeticsMiss:       boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
+		GetAllServeMembershipMiss:          boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
+		GetAllServePersonalLeadCursor:      boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
+		GetAllServePersonalLeadPage1:       boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1", false),
+		GetAllServeInputQuery:              boolEnv("FEED_GO_GETALL_SERVE_INPUT_QUERY", false),
+		GetAllServeInputHidden:             boolEnv("FEED_GO_GETALL_SERVE_INPUT_HIDDEN", false),
+		GetAllServeInputSupportsGeneration: boolEnv("FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION", false),
+		GetAllServeInputIsFeatured:         boolEnv("FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED", false),
+		GetAllServeInputAvailability:       boolEnv("FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", false),
+		GetAllServeInputPage:               boolEnv("FEED_GO_GETALL_SERVE_INPUT_PAGE", false),
+		GetAllServeInputUnknownKey:         boolEnv("FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", false),
+		GetAllServeSortRecentlyAdded:       boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
+		GetAllServeGallerySettingsMiss:     boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
+		TierMetadataKey:                    tierMetadataKey(),
+		InfiniteServeInputPublishedOnly:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
 
 		RedisSysSentinels:        os.Getenv("REDIS_SYS_SENTINELS"),
 		RedisSysSentinelName:     os.Getenv("REDIS_SYS_SENTINEL_NAME"),

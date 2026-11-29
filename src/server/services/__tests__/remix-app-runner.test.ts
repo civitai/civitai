@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { fakeRemixRunner } from '~/__tests__/mocks/remix-runner.fake';
 import {
   callRemixRunner,
@@ -13,6 +14,11 @@ import type { RemixApp } from '~/shared/remix-apps/define';
 import { checkRemixReplay, RemixReplayError, type RemixLogEntry } from '~/shared/remix-apps/replay';
 import { createHash } from 'crypto';
 import { firstAnswer } from '~/shared/remix-apps/mock-host';
+
+// The source and literal caches sit on the cache cluster.
+beforeEach(() => {
+  installFakeCacheRedis();
+});
 
 const SECRET = 's'.repeat(32);
 const config = { url: 'http://runner', secret: SECRET };
@@ -411,6 +417,9 @@ describe("condition D: the author's part of a prompt", () => {
   it("assembles it with a placeholder for the viewer's words, keeping the author's choices", async () => {
     expect(await authorPrompt()(image, log)).toEqual({
       prompt: `a portrait of ${REMIX_ANSWER_PLACEHOLDER} in ink`,
+      answers: ['bob'],
+      placeholders: [REMIX_ANSWER_PLACEHOLDER],
+      sha256: createHash('sha256').update(source).digest('hex'),
     });
   });
 
@@ -429,8 +438,10 @@ describe("condition D: the author's part of a prompt", () => {
         ).images;
       },
     };
-    expect(await authorPrompt(short)(image, [{ type: 'ask', answer: 'bo' }])).toEqual({
+    expect(await authorPrompt(short)(image, [{ type: 'ask', answer: 'bo' }])).toMatchObject({
       prompt: 'a portrait of __',
+      answers: ['bo'],
+      placeholders: ['__'],
     });
   });
 

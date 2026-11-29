@@ -56,11 +56,15 @@ export function trainingDataOnOpenReportSql(versionId: Prisma.Sql): Prisma.Sql {
   )`;
 }
 
-/** Whether the model version `versionId` (an int SQL expression) carries restricted content. */
+/**
+ * Whether the model version `versionId` (an int SQL expression) carries restricted content. A run
+ * held for review (Paused) or Denied counts, whoever set it.
+ */
 export function trainingDataContentRestrictedSql(versionId: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`(EXISTS (
     SELECT 1 FROM "ModelVersion" hv JOIN "Model" hm ON hm.id = hv."modelId"
-    WHERE hv.id = ${versionId} AND (hm.poi OR hm.minor OR hm."tosViolation")
+    WHERE hv.id = ${versionId}
+      AND (hm.poi OR hm.minor OR hm."tosViolation" OR hv."trainingStatus" IN ('Paused', 'Denied'))
   ) OR EXISTS (
     SELECT 1 FROM "Post" hp JOIN "Image" hi ON hi."postId" = hp.id
     WHERE hp."modelVersionId" = ${versionId}
