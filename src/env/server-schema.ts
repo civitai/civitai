@@ -651,6 +651,10 @@ export const serverSchema = z
     // search through /api/search).
     SEARCH_TOKEN_API_KEY: z.string().optional(),
     SEARCH_TOKEN_API_KEY_UID: z.string().optional(),
+    // Server-only address of the search backend for /api/search's own calls, for a deployment where
+    // the server can reach it more directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST. Same
+    // backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.
+    SEARCH_INTERNAL_HOST: z.url().optional(),
     // The search service in front of Qdrant, behind semantic image search. Unset = the search page errors.
     SEARCH_SERVICE_URL: z.url().optional(),
     SEARCH_SERVICE_TOKEN: z.string().optional(),

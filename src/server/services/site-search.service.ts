@@ -477,7 +477,8 @@ async function postToSearch(
   body: unknown,
   { passthrough = false, onUpstream }: SiteSearchOptions = {}
 ): Promise<SiteSearchResponse> {
-  const host = env.NEXT_PUBLIC_SEARCH_HOST;
+  // SEARCH_INTERNAL_HOST: the same backend by a server-only address (browsers keep the public one).
+  const host = env.SEARCH_INTERNAL_HOST ?? env.NEXT_PUBLIC_SEARCH_HOST;
   const apiKey = env.SEARCH_TOKEN_API_KEY ?? env.SEARCH_API_KEY;
   if (!host) throw new SiteSearchError(503, 'search_unavailable', 'Search is not configured');
 

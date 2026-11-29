@@ -355,6 +355,58 @@ describe('search backend unavailable', () => {
   });
 });
 
+describe('SEARCH_INTERNAL_HOST', () => {
+  it('set, every search call goes to it with the same key, not to the public host', async () => {
+    setEnv({ SEARCH_INTERNAL_HOST: 'http://search-internal.test:7700' });
+    const cases: [string[], string][] = [
+      [['multi-search'], 'http://search-internal.test:7700/multi-search'],
+      [
+        ['indexes', MODELS_SEARCH_INDEX, 'search'],
+        `http://search-internal.test:7700/indexes/${MODELS_SEARCH_INDEX}/search`,
+      ],
+      [
+        ['indexes', MODELS_SEARCH_INDEX, 'facet-search'],
+        `http://search-internal.test:7700/indexes/${MODELS_SEARCH_INDEX}/facet-search`,
+      ],
+    ];
+    for (const [path, url] of cases) {
+      fetchMock.mockClear();
+      const body =
+        path[0] === 'multi-search'
+          ? { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] }
+          : path[2] === 'facet-search'
+          ? { facetName: 'type' }
+          : { q: 'x' };
+      if (path[0] !== 'multi-search')
+        fetchMock.mockResolvedValueOnce(
+          new Response(JSON.stringify(path[2] === 'search' ? { hits: [] } : { facetHits: [] }))
+        );
+      const { status } = await post(path, body);
+      expect(status, path.join('/')).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][0]).toBe(url);
+      expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer server-key');
+    }
+  });
+
+  it('set with no public host, search still works (the server needs only its own)', async () => {
+    setEnv({
+      SEARCH_INTERNAL_HOST: 'http://search-internal.test:7700',
+      NEXT_PUBLIC_SEARCH_HOST: undefined,
+    });
+    const { status } = await post(['multi-search'], {
+      queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }],
+    });
+    expect(status).toBe(200);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://search-internal.test:7700/multi-search');
+  });
+
+  it('unset, calls go to NEXT_PUBLIC_SEARCH_HOST as before', async () => {
+    await post(['multi-search'], { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] });
+    expect(fetchMock.mock.calls[0][0]).toBe('http://search.test/multi-search');
+  });
+});
+
 describe('rate limit', () => {
   it('a viewer over the limit gets a 429 with Retry-After, and the backend is not called', async () => {
     mockGetServerAuthSession.mockResolvedValue({ user: { id: 42 } });
