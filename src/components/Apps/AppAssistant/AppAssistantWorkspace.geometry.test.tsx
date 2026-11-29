@@ -1,10 +1,14 @@
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { MantineThemeProvider } from '@mantine/core';
+import Router from 'next/router';
 import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import type { ChatTool } from '@civitai/components-chat/civitai-chat';
 import type * as TrpcMod from '~/utils/trpc';
 import type * as TokenMod from '~/components/Apps/AppAssistant/assistantToken';
+import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
+import { visibleAppsSections } from '~/components/Apps/apps-sections';
 import type { Sandbox } from '~/components/Apps/AppAssistant/sandboxClient';
 import {
   box,
@@ -39,7 +43,15 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', () => ({
       draft: 'my words',
       dictating: false,
     };
-    return <div data-testid="chat" className="h-full" />;
+    // The real chat keeps its composer at the bottom of the box it is given (the greeting and the
+    // thread scroll inside it), so a stand-in composer pinned there is what "the composer is on
+    // screen" is measured against.
+    return (
+      <div data-testid="chat" className="flex min-h-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1" />
+        <textarea data-testid="composer" aria-label="Message" className="h-14 shrink-0" />
+      </div>
+    );
   },
 }));
 vi.mock('~/components/Apps/AppAssistant/AppAssistantPreview', () => ({
@@ -97,7 +109,45 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   }),
 }));
 
+// The build page around the workspace (`/apps/build` below): the viewer, its flags, and the
+// sections the layout's switcher lists. The page's server half and its other views are not
+// what is measured here.
+vi.mock('~/hooks/useCurrentUser', () => ({
+  useCurrentUser: () => ({ id: 7, username: 'Zacx', isModerator: false }),
+}));
+vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof FeatureFlagsMod>()),
+  useFeatureFlags: () => ({ appBlocksAuthor: true }),
+}));
+vi.mock('~/components/Meta/Meta', () => ({ Meta: () => null }));
+vi.mock('~/server/utils/server-side-helpers', () => ({
+  createServerSideProps: () => async () => ({ props: {} }),
+}));
+vi.mock('~/components/AppLayout/AppLayout', () => ({
+  AppLayout: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock('~/components/Apps/AppsBuildBody', () => ({
+  AppsBuildBody: () => <div data-testid="build-body" />,
+  AppsBuildRequestView: () => <div data-testid="request-view" />,
+}));
+vi.mock('~/components/Apps/useAppsNavSections', () => ({
+  useAppsNavSections: () =>
+    visibleAppsSections(
+      {
+        hasInstalls: true,
+        hasActivity: true,
+        hasSubmissions: true,
+        hasApprovedApps: true,
+        isReviewer: false,
+        hasEditableApps: true,
+        hasPendingInvites: true,
+      },
+      { isAuthor: true, canBuild: true, canSeeStore: true, isSignedIn: true }
+    ),
+}));
+
 const { AppAssistantWorkspace } = await import('./AppAssistantWorkspace');
+const { default: AppsBuildPage } = await import('~/pages/apps/build');
 
 const ctx = { signal: new AbortController().signal, conversationId: 'c', files: [] };
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExample sandbox-dev-tunnel';
@@ -375,4 +425,173 @@ describe.each([
       expect(hits(items)).not.toEqual(['item', 'item', 'item']);
     }
   );
+});
+
+/**
+ * 🔴 `/apps/build` ON A PHONE: THE CHAT IS ON SCREEN WITHOUT SCROLLING (mobile app-assistant
+ * layout pass). The page used to stack an "App sections" button, the title, a subtitle beside a
+ * "My builds" button, then the app switcher above the chat, which held a 32rem floor — so on a
+ * phone the composer sat below the fold. Now the title is the section switcher, the app switcher
+ * shares its row, the subtitle is hidden, and the chat fills what is left.
+ *
+ * The real page under the site's shell: a `--header-height` header and the real `.scroll-area`
+ * scroller holding a sticky subnav. Stand-ins, named so the scope is plain: the header and the
+ * subnav are empty boxes of the live heights (60px; 48px + its 12px margin), and the chat is the
+ * mock above, whose composer sits at the bottom of the chat box as the real one does.
+ */
+const SUBNAV_HEIGHT = 48;
+
+function SiteShell({ children }: { children: ReactNode }) {
+  return (
+    <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column' }}>
+      <div data-testid="site-header" style={{ height: 'var(--header-height)', flexShrink: 0 }} />
+      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+        <div className="scroll-area flex-1">
+          <main className="min-w-0 flex-1">
+            <div data-subnav="" className="sticky top-0 mb-3" style={{ height: SUBNAV_HEIGHT }} />
+            {children}
+          </main>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const PAGE_PROPS = {
+  mode: 'assistant' as const,
+  canPreview: true,
+  sandboxUrl: BASE,
+  subagents: false,
+  remoteRunner: false,
+  hibernate: false,
+};
+
+async function mountPage(viewport: { width: number; height: number }) {
+  // One app of the viewer's, as in the reported screenshot, so the app switcher renders on any
+  // revision of the page (it used to show only once there was an app to switch to).
+  m.list = [
+    {
+      name: 'sbx-avatar-to-3d',
+      app: 'avatar-to-3d',
+      state: 'running',
+      mcpUrl: `${BASE}/s/avatar-to-3d/mcp`,
+      createdAt: null,
+      lastActivityAt: '2026-11-27T10:00:00Z',
+      expiresAt: null,
+    },
+  ];
+  (Router as unknown as { pathname: string; query: object }).pathname = '/apps/build';
+  (Router as unknown as { pathname: string; query: object }).query = {};
+  const { observed } = await renderAtViewport(
+    <>
+      <SiteShell>
+        <AppsBuildPage {...PAGE_PROPS} />
+      </SiteShell>
+      <DialogProvider />
+    </>,
+    viewport
+  );
+  expect(observed).toEqual(viewport);
+  // The workspace chunk loads through `next/dynamic`; the chat pane is the ready signal.
+  await vi.waitFor(() => expect(pane('chat')).not.toBeNull());
+  await vi.waitFor(() =>
+    expect(document.querySelector('[aria-label^="Switch app"]')).not.toBeNull()
+  );
+  await nextLayout();
+  await nextLayout();
+  expect(cascadeEvidence().tailwindFlexUtilityResolves, 'the real cascade did not load').toBe(true);
+}
+
+const scroller = () => document.querySelector<HTMLElement>('.scroll-area')!;
+const titleTrigger = () =>
+  document.querySelector<HTMLElement>('h2 [data-apps-chrome="sections-trigger"]');
+const appSwitcher = () => document.querySelector<HTMLElement>('[aria-label^="Switch app"]')!;
+
+describe.each([
+  { width: 360, height: 740 },
+  { width: 390, height: 844 },
+  // An iPhone's visible area with Safari's toolbars showing.
+  { width: 390, height: 664 },
+])('/apps/build at $width x $height (phone)', (viewport) => {
+  test('🔴 the composer is inside the first screen, and the page does not scroll', async () => {
+    await mountPage(viewport);
+    const composer = document.querySelector<HTMLElement>('[data-testid="composer"]')!;
+    // POSITIVE CONTROL: the composer laid out with a real height.
+    expect(box(composer).height).toBeGreaterThan(40);
+    expect(box(composer).top).toBeGreaterThanOrEqual(0);
+    expect(box(composer).bottom).toBeLessThanOrEqual(viewport.height);
+    const s = scroller();
+    expect(s.scrollHeight, 'the page scrolls on first load').toBeLessThanOrEqual(s.clientHeight);
+    // The chat takes the rest of the screen: its pane ends at the container's 16px bottom pad.
+    expect(viewport.height - box(pane('chat')!).bottom).toBeLessThanOrEqual(17);
+    expect(box(pane('chat')!).height).toBeGreaterThan(viewport.height / 2);
+  });
+
+  test('🔴 one header row: the title (the section switcher) left, the app switcher right; no subtitle', async () => {
+    await mountPage(viewport);
+    const title = titleTrigger();
+    expect(title, 'the title is not the section switcher').not.toBeNull();
+    const t = box(title!);
+    const a = box(appSwitcher());
+    expect(Math.abs((t.top + t.bottom) / 2 - (a.top + a.bottom) / 2)).toBeLessThanOrEqual(8);
+    expect(t.right).toBeLessThanOrEqual(a.left);
+    expect(a.right).toBeLessThanOrEqual(viewport.width);
+    // Both above the chat, on 44px targets.
+    expect(a.bottom).toBeLessThanOrEqual(box(pane('chat')!).top);
+    expect(t.height).toBeGreaterThanOrEqual(44);
+    expect(a.height).toBeGreaterThanOrEqual(44);
+    const subtitle = [...document.querySelectorAll('p')].find((p) =>
+      p.textContent?.startsWith('Describe an app')
+    );
+    // Positive control for the hidden reading: it is in the DOM (desktop shows it).
+    expect(subtitle).toBeDefined();
+    expect(getComputedStyle(subtitle!).display).toBe('none');
+  });
+});
+
+describe('/apps/build — the app list is reached through the app switcher', () => {
+  test('🔴 no standalone "My builds" button; the switcher lists "All builds", linking the list view', async () => {
+    await mountPage({ width: 390, height: 844 });
+    expect(
+      [...document.querySelectorAll('a, button')].filter((el) =>
+        /My builds/.test(el.textContent ?? '')
+      ),
+      'a standalone My builds control is still rendered'
+    ).toHaveLength(0);
+
+    appSwitcher().click();
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
+    await nextLayout();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const allBuilds = [...dialog.querySelectorAll<HTMLAnchorElement>('a')].find(
+      (a) => a.textContent?.trim() === 'All builds'
+    );
+    expect(allBuilds, 'the switcher has no All builds link').toBeDefined();
+    expect(allBuilds!.getAttribute('href')).toBe('/apps/build?view=apps');
+    // The New app item is still first, and the link is a 44px target inside the window.
+    expect(dialog.querySelector('button')?.textContent).toContain('New app');
+    expect(box(allBuilds!).height).toBeGreaterThanOrEqual(44);
+    await vi.waitFor(() => expect(box(dialog).right).toBeLessThanOrEqual(390));
+  });
+});
+
+describe('/apps/build at 1440 x 900 (desktop)', () => {
+  test('the rail, then the title switcher and the app switcher on one row, then the chat on screen', async () => {
+    await mountPage({ width: 1440, height: 900 });
+    const rail = document.querySelector<HTMLElement>('[data-apps-chrome="rail"]')!;
+    expect(getComputedStyle(rail).display).toBe('block');
+    const t = box(titleTrigger()!);
+    const a = box(appSwitcher());
+    // One row: the switcher is centred on the title + subtitle block, so it overlaps the title.
+    expect(a.top < t.bottom && t.top < a.bottom).toBe(true);
+    expect(t.right).toBeLessThanOrEqual(a.left);
+    expect(box(rail).right).toBeLessThan(t.left);
+    expect(box(pane('chat')!).bottom).toBeLessThanOrEqual(900);
+    expect(scroller().scrollHeight).toBeLessThanOrEqual(scroller().clientHeight);
+    // The subtitle shows at desktop widths.
+    const subtitle = [...document.querySelectorAll('p')].find((p) =>
+      p.textContent?.startsWith('Describe an app')
+    );
+    expect(getComputedStyle(subtitle!).display).not.toBe('none');
+  });
 });
