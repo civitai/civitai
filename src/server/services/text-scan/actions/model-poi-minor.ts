@@ -432,7 +432,7 @@ export async function flagModelPoi({
               m.status, m."gallerySettings", m."lockedProperties"
   `;
   if (!after) return NOT_FLAGGED;
-  await preventReplicationLag('model', modelId);
+  await preventReplicationLag('model', modelId).catch(() => null);
 
   const { applyModelFlagSideEffects } = await loadModelService();
   await applyModelFlagSideEffects({ before: prior, after });
@@ -836,7 +836,7 @@ export async function reassertModelPoiRestrictions(modelId: number) {
               m.status, m."gallerySettings", m."lockedProperties"
   `;
   if (!after) return false;
-  await preventReplicationLag('model', modelId);
+  await preventReplicationLag('model', modelId).catch(() => null);
 
   const { applyModelFlagSideEffects } = await loadModelService();
   await applyModelFlagSideEffects({ before, after });

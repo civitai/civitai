@@ -41,7 +41,7 @@ vi.mock('~/server/services/model.service', () => ({
 vi.mock('~/server/services/model-version.service', () => ({
   bustPublicModelResponseCache: vi.fn(),
 }));
-const { mockPreventLag } = vi.hoisted(() => ({ mockPreventLag: vi.fn() }));
+const { mockPreventLag } = vi.hoisted(() => ({ mockPreventLag: vi.fn(async () => undefined) }));
 vi.mock('~/server/db/db-lag-helpers', () => ({ preventReplicationLag: mockPreventLag }));
 vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: vi.fn() }));
 vi.mock('~/server/services/notification.service', () => ({
@@ -261,6 +261,14 @@ describe('applyModelPoiMinor — poi', () => {
         details: { modelId: MODEL_ID, modelName: 'My Model', label: 'poi' },
       })
     );
+  });
+
+  it('a failed lag-flag write still runs the side effects: the flag already committed', async () => {
+    mockPreventLag.mockRejectedValueOnce(new Error('redis down'));
+    await run(outcome({ poi: poi() }));
+
+    expect(mockSideEffects).toHaveBeenCalledTimes(1);
+    expect(bustPublicModelResponseCache).toHaveBeenCalledWith(MODEL_ID);
   });
 
   // Review Focus 1: the notifications worker reuses a Notification row by key, so a key without
@@ -711,6 +719,13 @@ describe('reassertModelPoiRestrictions', () => {
     expect(mockPreventLag.mock.invocationCallOrder[0]).toBeLessThan(
       mockSideEffects.mock.invocationCallOrder[0]
     );
+  });
+
+  it('a failed lag-flag write still runs the side effects', async () => {
+    mockPreventLag.mockRejectedValueOnce(new Error('redis down'));
+    expect(await reassertModelPoiRestrictions(MODEL_ID)).toBe(true);
+    expect(mockSideEffects).toHaveBeenCalledTimes(1);
+    expect(bustPublicModelResponseCache).toHaveBeenCalledWith(MODEL_ID);
   });
 
   it('does nothing for a model that is not poi, or already restricted', async () => {
