@@ -951,9 +951,16 @@ describe('toggleBanHandler: a participation ban, with the grant held', () => {
  */
 describe('toggleBan -> meta written while it waited for the row', () => {
   const CONTEST_BAN = { bannedAt: '2026-11-01T00:00:00.000Z', detailsInternal: 'reason' };
+  const touched = [
+    dbMock.dbWrite.$transaction,
+    dbMock.dbWrite.$queryRawUnsafe,
+    userFindUnique,
+    dbMock.dbWrite.user.updateMany,
+    dbMock.dbWrite.user.findUniqueOrThrow,
+  ];
+  const defaults = touched.map((fn) => fn.getMockImplementation());
+  afterEach(() => touched.forEach((fn, i) => fn.mockImplementation(defaults[i] as never)));
   const transaction = dbMock.dbWrite.$transaction;
-  const defaultTransaction = transaction.getMockImplementation()!;
-  afterEach(() => transaction.mockImplementation(defaultTransaction));
 
   function rowChangesUnderLock(bannedAt: Date | null, before: object, after: object) {
     let inTx = false;
@@ -967,11 +974,10 @@ describe('toggleBan -> meta written while it waited for the row', () => {
         locked = false;
       }
     }) as never);
-    dbMock.dbWrite.$queryRaw.mockImplementation((async (s: readonly string[], ...v: unknown[]) => {
-      const sql = s.join('?');
-      if (inTx && /FROM "User" WHERE id = \? FOR NO KEY UPDATE/.test(sql) && v[0] === USER_ID)
+    dbMock.dbWrite.$queryRawUnsafe.mockImplementation((async (sql: string, id: unknown) => {
+      if (inTx && /FROM "User" WHERE id = \$1 FOR NO KEY UPDATE/.test(sql) && id === USER_ID)
         locked = true;
-      return sql.includes('"CsamReport"') ? [{ named: false }] : [];
+      return [];
     }) as never);
     userFindUnique.mockImplementation((async () => ({
       bannedAt,

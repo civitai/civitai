@@ -140,6 +140,8 @@ function txClient(
   const userUpdate = vi.fn().mockResolvedValue(user);
   const tx = {
     $queryRaw: queryRaw,
+    // Through the same spy, so a test reads one call order across both.
+    $queryRawUnsafe: vi.fn(async (sql: string, ..._values: unknown[]) => queryRaw([sql])),
     $executeRaw: vi.fn().mockResolvedValue(1),
     user: { findUnique: vi.fn().mockResolvedValue(user), update: userUpdate },
     userRestriction: {
@@ -625,22 +627,27 @@ describe('strike.service', () => {
         });
       });
 
-      it('locks the account row before the strike rows', async () => {
-        // The restriction overturn and the unmute take User then UserStrike; the reverse deadlocks.
-        const { queryRaw } = rowChangesUnderLock({}, {});
-        await evaluateStrikeEscalation(1, { allowMute: true });
-        const order = queryRaw.mock.calls
-          .map((c) => sqlOf(c))
-          .filter((sql) => /FOR (NO KEY )?UPDATE/.test(sql))
-          .map((sql) => (sql.includes('"UserStrike"') ? 'UserStrike' : 'User'));
-        expect(order.slice(0, 2)).toEqual(['User', 'UserStrike']);
-      });
-
       it('does not bring back a participation ban lifted meanwhile', async () => {
         const { written } = rowChangesUnderLock({ contestBanDetails: CONTEST_BAN }, {});
         await evaluateStrikeEscalation(1, { allowMute: true });
         expect(written()).not.toHaveProperty('contestBanDetails');
       });
+    });
+
+    it('locks the account row before the strike rows', async () => {
+      // The restriction overturn and the unmute take User then UserStrike; the reverse deadlocks.
+      const { queryRaw } = mockTransactionForEscalation(MUTE_POINTS, {
+        muted: false,
+        mutedAt: null,
+        muteExpiresAt: null,
+        meta: {},
+      });
+      await evaluateStrikeEscalation(1, { allowMute: true });
+      const order = queryRaw.mock.calls
+        .map((c) => sqlOf(c))
+        .filter((sql) => /FOR (NO KEY )?UPDATE/.test(sql))
+        .map((sql) => (sql.includes('"UserStrike"') ? 'UserStrike' : 'User'));
+      expect(order.slice(0, 2)).toEqual(['User', 'UserStrike']);
     });
 
     it('3+ points: mutes, flags for review, invalidates session', async () => {
