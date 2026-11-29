@@ -408,7 +408,7 @@ func TestServeHidden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(j, map[string]any{"items": []any{}, "source": "db"}) || !ans.Trivial || len(f.sql) != 0 || !reflect.DeepEqual(src.asked, []int{5}) {
+	if !reflect.DeepEqual(j, map[string]any{"items": []any{}, "nextCursor": nil, "source": "db"}) || !ans.Trivial || len(f.sql) != 0 || !reflect.DeepEqual(src.asked, []int{5}) {
 		t.Fatalf("none hidden: %v trivial %v, %d queries, asked %v", j, ans.Trivial, len(f.sql), src.asked)
 	}
 	if k := ans.Value[0].Key; k != "items" {
@@ -477,7 +477,7 @@ func TestServeNotPublishedFeedPath(t *testing.T) {
 	// Without a creator: the mapper's refusal, the empty feed page, no feed call.
 	f = newInfFixture(t)
 	j, ans, err := serveInfWith(t, f, ports, map[string]any{"notPublished": true, "sort": "Newest"}, InfiniteRequest{Cap: 1})
-	if err != nil || len(f.feed.queries) != 0 || !ans.Trivial || !reflect.DeepEqual(j, map[string]any{"items": []any{}, "source": "feed"}) {
+	if err != nil || len(f.feed.queries) != 0 || !ans.Trivial || !reflect.DeepEqual(j, map[string]any{"items": []any{}, "nextCursor": nil, "source": "feed"}) {
 		t.Fatalf("no creator: %v %v, feed %v", j, err, f.feed.queries)
 	}
 }
