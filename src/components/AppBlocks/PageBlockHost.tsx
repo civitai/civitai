@@ -244,7 +244,7 @@ import { getBaseModelGroup, getBaseModelsByGroup } from '~/shared/constants/base
 import { deriveScopeFromInstanceId } from '~/server/schema/blocks/attribution.schema';
 import { COARSE_POINTER_QUERY } from '~/utils/phone-layout';
 import { trpc } from '~/utils/trpc';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { openRemixAppModal, openRemixDraftModal } from '~/components/Dialog/triggers/remix-app';
 import { userRemixSlugPrefix } from '~/shared/remix-apps/row.schema';
 import {
@@ -1034,7 +1034,8 @@ export function PageBlockHost({
   // gating on `reviewMode` directly, NOT this. Default (`reviewMode:false`) →
   // reviewNack is false → prod path is byte-identical.
   const reviewNack = reviewMode && !reviewRunForReal;
-  const features = useFeatureFlags();
+  // Optional: some mounters and tests have no flag provider, and then the creator stays off.
+  const features = useOptionalFeatureFlags();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [status, setStatus] = useState<Status>('loading');
   /**
@@ -2657,8 +2658,6 @@ export function PageBlockHost({
   // MUTATION for the same bearer-token reason as getMyBuzzBalance; requires the
   // `user:read:self` scope server-side.
   const getMyViewerMutation = trpc.blocks.getMyViewer.useMutation();
-  // Remix App Creator submit: on the viewer's session, after the host confirm (SUBMIT_REMIX_APP).
-  const submitRemixAppMutation = trpc.remixApp.submit.useMutation();
   const remixCreatorViewerRef = useRef<number | null>(viewer?.id ?? null);
   /** SUBMIT_REMIX_APP request ids with a card open. */
   const openRemixSubmits = useRef(new Set<string>());
@@ -5974,7 +5973,7 @@ export function PageBlockHost({
     const refusal = () =>
       remixCreatorRefusal({
         appId,
-        flagOn: !!features.remixAppCreator,
+        flagOn: !!features?.remixAppCreator,
         ready: readGateStatus() === 'ready',
         signedIn: viewer != null,
       });
@@ -6120,7 +6119,8 @@ export function PageBlockHost({
               settlement.markConsented();
               try {
                 // The module built from the spec the card showed, never one the block sent.
-                const result = await submitRemixAppMutation.mutateAsync({
+                // On the viewer's session, after the host confirm.
+                const result = await trpcUtils.client.remixApp.submit.mutate({
                   ...listing,
                   source: validation.source,
                 });
@@ -6153,13 +6153,12 @@ export function PageBlockHost({
     send,
     appId,
     appName,
-    features.remixAppCreator,
+    features?.remixAppCreator,
     readGateStatus,
     viewer,
     token,
     reviewMode,
     trpcUtils,
-    submitRemixAppMutation,
   ]);
 
   // ── RUN_TRAINING → TRAINING_RESULT ─────────────────────────────────────────
