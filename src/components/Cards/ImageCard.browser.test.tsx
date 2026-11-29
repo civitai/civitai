@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import type * as Trpc from '~/utils/trpc';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as BrowserSettingsModule from '~/providers/BrowserSettingsProvider';
+import type * as ImagesProviderModule from '~/components/Image/Providers/ImagesProvider';
 
 // The component project loads no global stylesheet, so Tailwind — including
 // preflight's `box-sizing: border-box` — is inert unless a test imports it.
@@ -35,16 +36,14 @@ vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
   useBrowsingSettings: <T,>(selector: (state: { autoplayGifs: boolean }) => T) =>
     selector({ autoplayGifs: false }),
 }));
-vi.mock('~/components/Image/Providers/ImagesProvider', () => ({
+vi.mock('~/components/Image/Providers/ImagesProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof ImagesProviderModule>()),
   useImagesContext: () => ({ getImages: () => [] }),
 }));
 vi.mock('~/components/Image/ContextMenu/ImageContextMenu', () => ({
   ImageContextMenu: () => null,
 }));
 vi.mock('~/components/Image/Remix/CardRemixButton', () => ({ CardRemixButton: () => null }));
-vi.mock('~/components/UserAvatar/UserAvatarSimple', () => ({
-  UserAvatarSimple: () => <span>user</span>,
-}));
 vi.mock('~/components/ImageGuard/ImageGuard2', () => {
   function ImageGuard2({ children }: { children: (safe: boolean) => ReactNode }) {
     return <>{children(true)}</>;
@@ -75,6 +74,10 @@ vi.mock('~/components/Buzz/InteractiveTipBuzzButton', () => ({
 }));
 
 import { ImageCard } from './ImageCard';
+import { EmbedRow } from '~/components/CivitaiEmbed/CivitaiEmbedBlock';
+import { TypographyStylesWrapper } from '~/components/TypographyStylesWrapper/TypographyStylesWrapper';
+import rteClasses from '~/components/RichTextEditor/RichTextEditorComponent.module.scss';
+import articleBodyClasses from '~/components/RichTextEditor/ArticleBody.module.scss';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { renderWithProviders, LOADABLE_IMAGE_DATA_URI } from '../../../test/component-setup';
 import { cleanup } from 'vitest-browser-react';
@@ -400,5 +403,93 @@ describe('ImageCard Buzz tip placement', () => {
     );
 
     expect(onCardClick).not.toHaveBeenCalled();
+  });
+});
+
+// Reported 2026-11-29 (hq:article_embeds_music_04q6): in an article, embedded video cards showed
+// their media pushed down inside the frame, with the name and reactions over it. The article body's
+// own img/video rules reached the media inside the cards.
+
+function canvasUrl(width: number, height: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d')!.fillRect(0, 0, width, height);
+  return canvas.toDataURL();
+}
+
+const cases = [
+  // A video with no source loaded is 300x150: landscape, the shape testers saw break.
+  { name: 'a landscape video', type: MediaType.video, width: 1920, height: 1080, url: 'clip.mp4' },
+  {
+    name: 'a portrait image',
+    type: MediaType.image,
+    width: 700,
+    height: 900,
+    url: canvasUrl(70, 90),
+  },
+];
+
+describe('ImageCard embedded in an article body', () => {
+  test.each(cases)('$name fills its card', async ({ type, width, height, url }) => {
+    const data = {
+      ...imageData(10),
+      id: 31,
+      type,
+      width,
+      height,
+      url,
+      user: {
+        id: 2,
+        username: 'someone',
+        cosmetics: [
+          {
+            cosmetic: {
+              id: 5,
+              type: 'Badge',
+              name: 'Gold badge',
+              data: { url: canvasUrl(32, 32) },
+            },
+          },
+        ],
+      },
+    };
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        {/* The same card at the same width, outside the article. */}
+        <EmbedRow count={3}>
+          <div data-testid="feed" className="w-full min-w-0">
+            <ImageCard data={data} />
+          </div>
+        </EmbedRow>
+        <TypographyStylesWrapper
+          className={`${rteClasses.htmlRenderer} ${articleBodyClasses.articleBody}`}
+        >
+          <div>
+            <EmbedRow count={3}>
+              <div data-testid="embed" className="w-full min-w-0">
+                <ImageCard data={data} />
+              </div>
+            </EmbedRow>
+          </div>
+        </TypographyStylesWrapper>
+      </IntersectionObserverProvider>
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="embed"] :is(video, img)')).not.toBeNull()
+    );
+    const embed = document.querySelector('[data-testid="embed"]')!;
+    const card = embed.firstElementChild!.getBoundingClientRect();
+    const media = embed.querySelector('video, img')!.getBoundingClientRect();
+
+    expect(Math.round(media.top - card.top)).toBe(0);
+    // The creator's badge is laid out as on a feed card: none of the article's image spacing.
+    const badgeBox = (root: string) => {
+      const style = getComputedStyle(
+        document.querySelector(`[data-testid="${root}"] img[alt="Gold badge"]`)!
+      );
+      return [style.marginTop, style.marginBottom, style.maxWidth];
+    };
+    expect(badgeBox('embed')).toEqual(badgeBox('feed'));
   });
 });

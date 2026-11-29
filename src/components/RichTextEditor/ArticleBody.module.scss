@@ -122,9 +122,10 @@ div.articleBody {
     border-radius: var(--mantine-radius-md);
   }
 
-  // Block only: margin-inline centres a sized image (RichTextEditorComponent.module.scss).
-  img,
-  video {
+  // Block only: margin-inline centres a sized image (RichTextEditorComponent.module.scss). Not inside
+  // a Civitai embed: its cards lay out their own media.
+  img:where(:not([data-type='civitaiEmbed'] *)),
+  video:where(:not([data-type='civitaiEmbed'] *)) {
     margin-block: 1.6em;
     border-radius: var(--mantine-radius-md);
   }
