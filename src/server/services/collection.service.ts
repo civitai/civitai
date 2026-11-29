@@ -2010,7 +2010,7 @@ export const upsertCollection = async ({
   if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
   let existingCover: { id: number; userId: number } | null = null;
   if (image?.id != null) {
-    // primary: a block or a new owner from moments ago must refuse it.
+    // primary: a block or ownership change from moments ago must refuse the cover.
     existingCover = await dbWrite.image.findUnique({
       where: { id: image.id },
       select: { id: true, userId: true },
