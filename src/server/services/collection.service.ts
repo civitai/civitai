@@ -1696,16 +1696,7 @@ export const upsertCollection = async ({
       );
     }
 
-    // nb - if we ever allow a cover image on create, copy this logic below
-    // TODO commenting this out - other users can manage collections
-    // const coverImgId = imageId ?? image?.id;
-    // if (isDefined(coverImgId)) {
-    //   const isImgOwner = await isImageOwner({ userId, isModerator, imageId: coverImgId });
-    //   if (!isImgOwner) {
-    //     throw throwAuthorizationError('Invalid cover image');
-    //   }
-    // }
-
+    // The create path below runs the same cover checks; change both together.
     const newCoverUrl = !imageId && image && image.id == null ? image.url : undefined;
     if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
 
@@ -2014,11 +2005,31 @@ export const upsertCollection = async ({
     imageId,
   ].some((id) => id != null);
 
-  // TODO allow cover image
+  // The cover, with the update path's checks. On create `imageId` is the first item, so the cover
+  // only ever comes as `image`.
+  const newCoverUrl = image && image.id == null ? image.url : undefined;
+  if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
+  let existingCover: { id: number; userId: number } | null = null;
+  if (image?.id != null) {
+    // primary: a block or a new owner from moments ago must refuse it.
+    existingCover = await dbWrite.image.findUnique({
+      where: { id: image.id },
+      select: { id: true, userId: true },
+    });
+  }
+  if (existingCover && existingCover.userId !== userId && !isModerator)
+    throw imageUrlUnavailableError();
+  if (existingCover) await assertCollectionCoverAllowed(existingCover.id, asModerator);
+  if (image && !existingCover) {
+    await assertClientImageUrlsUsable({ urls: [image.url], userId });
+    if (image.url !== newCoverUrl)
+      await assertClientKeysIssuedToCaller({ urls: [image.url], userId });
+  }
+
   const collection = await dbWrite.collection.create({
     select: {
       id: true,
-      image: { select: { id: true, url: true } },
+      image: { select: { id: true, url: true, ingestion: true, type: true } },
       name: true,
       description: true,
       read: true,
@@ -2037,6 +2048,23 @@ export const upsertCollection = async ({
       type,
       mode,
       metadata: pinnedMetadata(undefined) as Prisma.JsonObject,
+      image: !image
+        ? undefined
+        : existingCover
+        ? { connect: { id: existingCover.id } }
+        : {
+            create: {
+              ...pickClientImageColumns(image),
+              meta:
+                (sanitizeProvenance(image.meta as Record<string, unknown> | null | undefined) as
+                  | Prisma.JsonObject
+                  | undefined) ?? Prisma.JsonNull,
+              metadata: stripBlockProvenanceMetadata(image.metadata),
+              userId,
+              resources: undefined,
+              id: undefined,
+            },
+          },
       contributors: {
         create: {
           userId,
@@ -2071,6 +2099,14 @@ export const upsertCollection = async ({
 
   await userCollectionCountCache.refresh(userId);
   await bustContestCollectionItemsCache([imageId]);
+
+  if (collection.image && collection.image.ingestion === ImageIngestionStatus.Pending) {
+    enqueueImageIngestion({
+      images: [collection.image as IngestImageInput],
+      name: 'collection-image-ingest',
+      userId,
+    });
+  }
 
   if (shouldScanCollection(null, collection))
     scanEntityInBackground({ entityType: 'Collection', entityId: collection.id });

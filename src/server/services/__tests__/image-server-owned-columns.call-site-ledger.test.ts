@@ -148,11 +148,12 @@ const INSERT_SITE_LEDGER: Record<string, InsertSite> = {
         ' if (owned !== new Set(linkIds).size) throw throwAuthorizationError();',
     ],
   },
-  // An existing cover is connected by id; the `create` branch writes client columns only.
+  // An existing cover is connected by id; the `create` branches (update and create) write client
+  // columns only.
   'src/server/services/collection.service.ts#upsertCollection': {
-    sites: 1,
-    spreads: ['pickClientImageColumns(image)'],
-    serverColumns: ['id: undefined'],
+    sites: 2,
+    spreads: ['pickClientImageColumns(image)', 'pickClientImageColumns(image)'],
+    serverColumns: ['id: undefined', 'id: undefined'],
     guards: [COLLECTION_MANAGE_GUARD],
   },
   // Only reached when the client sent no `id`, so `where` is always `-1`.
@@ -378,9 +379,9 @@ const CONNECT_EXISTING_LEDGER: Record<
     dealCopy?: DealCopy;
   }
 > = {
-  // Covers `imageId` and `image.id` alike.
+  // Covers `imageId` and `image.id` alike, on update and on create.
   'src/server/services/collection.service.ts#upsertCollection': {
-    sites: 1,
+    sites: 2,
     guard: COLLECTION_MANAGE_GUARD,
     decides: 'collection-manager',
     dealCopy: 'assertCollectionCoverAllowed(existingCover.id,',

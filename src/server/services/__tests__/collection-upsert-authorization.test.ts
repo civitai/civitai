@@ -865,3 +865,86 @@ describe('upsertCollection cover image', () => {
     expect(image.create).not.toHaveProperty('index');
   });
 });
+
+describe('upsertCollection create with a cover image', () => {
+  const KEY = '7a1d5e02-4c3b-4f9e-8d61-0b2e9c7f4a18';
+  const OTHER_ID = 555;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDbWrite.collection.create.mockResolvedValue({
+      id: COLLECTION_ID,
+      read: 'Private',
+      write: 'Private',
+      userId: OWNER_ID,
+      mode: null,
+      image: null,
+    } as never);
+  });
+
+  // Answers from these rows and the bound values, so a wrong key set or userId is seen.
+  const withRows = (
+    rows: { id: number; url: string; userId: number }[],
+    issuedTo: number = OWNER_ID
+  ) => {
+    redisMock.redis.mGet.mockResolvedValue([String(issuedTo)] as never);
+    mockDbWrite.$queryRaw.mockImplementation(imageUrlOwnersFake(rows));
+    mockDbWrite.image.findUnique.mockImplementation(
+      (async ({ where }: { where: { id: number } }) =>
+        rows.find((r) => r.id === where.id) ?? null) as never
+    );
+  };
+  const create = (image?: Record<string, unknown>) =>
+    upsertCollection({
+      input: { name: 'New', type: 'Image', userId: OWNER_ID, isMember: true, image },
+    } as never);
+  const imageWrite = () => mockDbWrite.collection.create.mock.calls[0][0].data.image;
+
+  it('saves a newly uploaded cover with the collection', async () => {
+    withRows([]);
+
+    await create({ url: KEY, type: 'image' });
+
+    expect(imageWrite()).toEqual({
+      create: expect.objectContaining({ url: KEY, userId: OWNER_ID }),
+    });
+  });
+
+  it("connects the caller's own image by id", async () => {
+    withRows([{ id: 55, url: 'own-key', userId: OWNER_ID }]);
+
+    await create({ id: 55, url: 'own-key', type: 'image' });
+
+    expect(imageWrite()).toEqual({ connect: { id: 55 } });
+  });
+
+  it("refuses another user's image, before creating anything", async () => {
+    for (const image of [
+      { id: 1, url: KEY, type: 'image' },
+      { url: KEY, type: 'image' },
+    ]) {
+      vi.clearAllMocks();
+      withRows([{ id: 1, url: KEY, userId: OTHER_ID }]);
+
+      await expect(create(image)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockDbWrite.collection.create).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses a new upload whose key was issued to another user', async () => {
+    withRows([], OTHER_ID);
+
+    await expect(create({ url: KEY, type: 'image' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mockDbWrite.collection.create).not.toHaveBeenCalled();
+  });
+
+  it('writes no cover when none was picked', async () => {
+    withRows([]);
+
+    await create();
+
+    expect(imageWrite()).toBeUndefined();
+  });
+});
