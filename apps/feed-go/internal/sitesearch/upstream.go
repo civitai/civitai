@@ -3,12 +3,21 @@ package sitesearch
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/gzip"
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 )
 
 // Timeout is SITE_SEARCH_TIMEOUT_MS: the bound Node puts on each search call.
@@ -39,21 +48,89 @@ type Client struct {
 	host   string
 	apiKey string
 	http   *http.Client
+	// acceptEncoding is the Accept-Encoding this client asks and decodes itself ("": net/http asks
+	// `gzip` and decodes it).
+	acceptEncoding string
 }
 
+// ClientOptions are the call's transport switches (DESIGN.md §18.9), each off by default. All off, the
+// call is the one this client has always made: HTTP/2 where the backend offers it, `gzip` asked and
+// decoded by net/http. None changes the bytes a call reads: each decodes to the body the backend sent.
+type ClientOptions struct {
+	// FastDecode is FEED_GO_SEARCH_FAST_DECODE: `gzip` asked as before, decoded here by
+	// github.com/klauspost/compress/gzip instead of net/http's compress/gzip.
+	FastDecode bool
+	// AcceptBrotli is FEED_GO_SEARCH_ACCEPT_BR: `br, gzip` asked (the Node app's fetch asks
+	// `br, gzip, deflate`), either decoded here (gzip as with FastDecode).
+	AcceptBrotli bool
+	// HTTP1 is FEED_GO_SEARCH_HTTP1: HTTP/1.1 only, a connection per call in flight, as the Node app's
+	// fetch (undici) calls the backend. Off, the calls share one HTTP/2 connection where the backend
+	// offers it.
+	HTTP1 bool
+}
+
+// Accept-Encoding values the client asks when it decodes the body itself.
+const (
+	acceptGzip       = "gzip"
+	acceptBrotliGzip = "br, gzip"
+)
+
 // NewClient returns the client for host and apiKey ("" = no Authorization header, as Node sends none).
-func NewClient(host, apiKey string) (*Client, error) {
+func NewClient(host, apiKey string, opts ClientOptions) (*Client, error) {
+	return newClient(host, apiKey, opts, http.DefaultTransport.(*http.Transport).Clone())
+}
+
+// newClient is NewClient over tr, a transport of the client's own (a test's trusts its server).
+func newClient(host, apiKey string, opts ClientOptions, tr *http.Transport) (*Client, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return nil, errors.New("sitesearch: no search host")
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConnsPerHost = 16
-	return &Client{host: host, apiKey: apiKey, http: &http.Client{Transport: tr, Timeout: Timeout}}, nil
+	c := &Client{host: host, apiKey: apiKey}
+	switch {
+	case opts.AcceptBrotli:
+		c.acceptEncoding = acceptBrotliGzip
+	case opts.FastDecode:
+		c.acceptEncoding = acceptGzip
+	}
+	if c.acceptEncoding != "" {
+		// Asked by the request itself, so net/http neither adds `gzip` nor decodes the body.
+		tr.DisableCompression = true
+	}
+	if opts.HTTP1 {
+		var p http.Protocols
+		p.SetHTTP1(true)
+		tr.Protocols = &p
+		tr.ForceAttemptHTTP2 = false
+	}
+	c.http = &http.Client{Transport: tr, Timeout: Timeout}
+	return c, nil
 }
 
-// Post is postToSearch's call: `${host}${path}`, the JSON body, the bearer key.
+// Upstream span attributes (the `search upstream` phase).
+var (
+	attrStatus      = attribute.Key("http.response.status_code")
+	attrProtocol    = attribute.Key("feed_go.upstream.protocol")
+	attrEncoding    = attribute.Key("feed_go.upstream.encoding")
+	attrDecodedHere = attribute.Key("feed_go.upstream.decoded_here")
+	attrWireBytes   = attribute.Key("feed_go.upstream.wire_bytes")
+	attrConnReused  = attribute.Key("feed_go.upstream.conn_reused")
+	attrTTFB        = attribute.Key("feed_go.upstream.ttfb_ms")
+	attrTLS         = attribute.Key("feed_go.upstream.tls_handshake_ms")
+)
+
+// Post is postToSearch's call: `${host}${path}`, the JSON body, the bearer key. On a sampled request it
+// is the `search upstream` phase (the time to the first response byte, the connection's reuse, the
+// protocol and encoding on its span), with the body's transfer and decode its `search read body` child.
 func (c *Client) Post(ctx context.Context, path string, body []byte) (*Response, error) {
+	ctx, phase := tracing.StartPhase(ctx, tracing.PhaseSearchUpstream)
+	defer phase.End()
+	var ct *callTrace
+	if phase.Recording() {
+		ct = &callTrace{start: time.Now()}
+		ctx = httptrace.WithClientTrace(ctx, ct.clientTrace())
+	}
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, c.host+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -62,19 +139,166 @@ func (c *Client) Post(ctx context.Context, path string, body []byte) (*Response,
 	if c.apiKey != "" {
 		hr.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
+	if c.acceptEncoding != "" {
+		hr.Header.Set("Accept-Encoding", c.acceptEncoding)
+	}
 	res, err := c.http.Do(hr) //nolint:gosec // G704: the configured search host, not a request-derived URL
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = res.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, maxUpstreamBody+1))
+	if phase.Recording() {
+		phase.Set(attrStatus.Int(res.StatusCode), attrProtocol.String(res.Proto), attrDecodedHere.Bool(c.acceptEncoding != ""),
+			attrEncoding.String(responseEncoding(res)))
+		phase.Set(ct.attrs()...)
+	}
+	raw, err := c.readBody(ctx, res)
+	if err != nil {
+		return nil, err
+	}
+	phase.SetInt(tracing.AttrResponseBytes, len(raw))
+	return &Response{Status: res.StatusCode, Body: raw}, nil
+}
+
+// responseEncoding is the encoding the body came in: the Content-Encoding header, or `gzip` when
+// net/http decoded it (and removed the header); `identity` for none.
+func responseEncoding(res *http.Response) string {
+	if res.Uncompressed {
+		return "gzip"
+	}
+	if e := strings.Join(res.Header.Values("Content-Encoding"), ", "); e != "" {
+		return e
+	}
+	return "identity"
+}
+
+// errEncoding is a response in an encoding the client did not ask (or several): the call fails, and
+// the request falls back (`search-upstream-unavailable`).
+var errEncoding = errors.New("sitesearch: unexpected content-encoding")
+
+// readBody reads the response body (decoded, when the client asked the encoding itself), at most
+// maxUpstreamBody decoded bytes.
+func (c *Client) readBody(ctx context.Context, res *http.Response) ([]byte, error) {
+	_, phase := tracing.StartPhase(ctx, tracing.PhaseSearchReadBody)
+	defer phase.End()
+	var src io.Reader = res.Body
+	var wire *countingReader
+	if c.acceptEncoding != "" {
+		wire = &countingReader{r: res.Body}
+		dec, done, err := c.decoder(res.Header.Values("Content-Encoding"), wire)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		src = dec
+	}
+	raw, err := io.ReadAll(io.LimitReader(src, maxUpstreamBody+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) > maxUpstreamBody {
 		return nil, fmt.Errorf("sitesearch: response past %d bytes", maxUpstreamBody)
 	}
-	return &Response{Status: res.StatusCode, Body: raw}, nil
+	phase.SetInt(tracing.AttrResponseBytes, len(raw))
+	if wire != nil {
+		phase.Set(attrWireBytes.Int64(wire.n))
+	}
+	return raw, nil
+}
+
+// decoder is the reader of a body sent in encodings (the Content-Encoding header's values): the body as
+// it is for none or `identity`, a gzip reader for `gzip`, a brotli reader for `br` when it was asked.
+// Anything else, several encodings included, is errEncoding. done returns a pooled reader.
+func (c *Client) decoder(encodings []string, body io.Reader) (io.Reader, func(), error) {
+	if len(encodings) > 1 {
+		return nil, nil, errEncoding
+	}
+	enc := ""
+	if len(encodings) == 1 {
+		enc = strings.ToLower(strings.TrimSpace(encodings[0]))
+	}
+	switch {
+	case enc == "" || enc == "identity":
+		return body, func() {}, nil
+	case enc == "gzip":
+		zr, _ := gzipReaders.Get().(*gzip.Reader)
+		if zr == nil {
+			zr = new(gzip.Reader)
+		}
+		if err := zr.Reset(body); err != nil {
+			gzipReaders.Put(zr)
+			return nil, nil, err
+		}
+		return zr, func() { gzipReaders.Put(zr) }, nil
+	case enc == "br" && c.acceptEncoding == acceptBrotliGzip:
+		return brotli.NewReader(body), func() {}, nil
+	}
+	return nil, nil, errEncoding
+}
+
+// gzipReaders are the gzip decoders reused across calls (Reset rearms one for the next body).
+var gzipReaders sync.Pool
+
+// countingReader counts the bytes read through it: the body's size on the wire.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// callTrace is a sampled call's connection timings (net/http/httptrace), read once the headers are in.
+type callTrace struct {
+	mu        sync.Mutex
+	start     time.Time
+	reused    bool
+	firstByte time.Time
+	tlsStart  time.Time
+	tlsDone   time.Time
+}
+
+func (t *callTrace) clientTrace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			t.mu.Lock()
+			t.reused = info.Reused
+			t.mu.Unlock()
+		},
+		TLSHandshakeStart: func() {
+			t.mu.Lock()
+			t.tlsStart = time.Now()
+			t.mu.Unlock()
+		},
+		TLSHandshakeDone: func(tls.ConnectionState, error) {
+			t.mu.Lock()
+			t.tlsDone = time.Now()
+			t.mu.Unlock()
+		},
+		GotFirstResponseByte: func() {
+			t.mu.Lock()
+			t.firstByte = time.Now()
+			t.mu.Unlock()
+		},
+	}
+}
+
+func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+func (t *callTrace) attrs() []attribute.KeyValue {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	kv := []attribute.KeyValue{attrConnReused.Bool(t.reused)}
+	if !t.firstByte.IsZero() {
+		kv = append(kv, attrTTFB.Float64(ms(t.firstByte.Sub(t.start))))
+	}
+	if !t.tlsStart.IsZero() && !t.tlsDone.IsZero() {
+		kv = append(kv, attrTLS.Float64(ms(t.tlsDone.Sub(t.tlsStart))))
+	}
+	return kv
 }
 
 // Recorded is the search response Node recorded for a sampled request: the shadow reshapes it instead

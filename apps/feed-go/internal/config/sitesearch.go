@@ -21,6 +21,16 @@ type SiteSearch struct {
 	// uses. Only the public route calls the backend (the shadow reshapes the response Node recorded).
 	Host   string
 	APIKey string
+	// FastDecode (FEED_GO_SEARCH_FAST_DECODE), AcceptBrotli (FEED_GO_SEARCH_ACCEPT_BR) and HTTP1
+	// (FEED_GO_SEARCH_HTTP1) are the backend call's transport switches (sitesearch.ClientOptions), each
+	// default off.
+	FastDecode   bool
+	AcceptBrotli bool
+	HTTP1        bool
+	// LeanPassthrough is FEED_GO_SEARCH_LEAN_PASSTHROUGH (default off): read the Node app's
+	// `site-search-passthrough` flag, and while it is on answer a request Node passes through as Node
+	// does (sitesearch.Compute). Off, the flag is not read.
+	LeanPassthrough bool
 }
 
 // LoadSiteSearch reads the SiteSearch settings from the environment.
@@ -34,6 +44,11 @@ func LoadSiteSearch() SiteSearch {
 		FallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_FALLBACK_URL")),
 		Host:        strings.TrimSpace(os.Getenv("NEXT_PUBLIC_SEARCH_HOST")),
 		APIKey:      key,
+
+		FastDecode:      boolEnv("FEED_GO_SEARCH_FAST_DECODE", false),
+		AcceptBrotli:    boolEnv("FEED_GO_SEARCH_ACCEPT_BR", false),
+		HTTP1:           boolEnv("FEED_GO_SEARCH_HTTP1", false),
+		LeanPassthrough: boolEnv("FEED_GO_SEARCH_LEAN_PASSTHROUGH", false),
 	}
 }
 

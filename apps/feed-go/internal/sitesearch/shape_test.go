@@ -199,7 +199,7 @@ func TestComputeShapesEachRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	up := &fakeUpstream{res: &Response{Status: 200, Body: []byte(` {"hits":[{"id":1,"name":"R","sfwName":"S"}],"query":"cat"} `)}}
-	ans, err := Compute(context.Background(), up, req, signedOut)
+	ans, err := Compute(context.Background(), up, req, signedOut, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestComputeShapesEachRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	up.res = &Response{Status: 200, Body: []byte(`{"results":[{"indexUid":"tools_v2","hits":[{"id":1,"user":{"image":"t"}}]},{"hits":[{"id":2,"user":{"image":"a"}}]},{"indexUid":"models_v9","hits":[{"id":3,"sfwName":"S"}]}]}`)}
-	ans, err = Compute(context.Background(), up, req, signedOut)
+	ans, err = Compute(context.Background(), up, req, signedOut, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestComputeShapesEachRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	up.res = &Response{Status: 200, Body: []byte(`{"facetHits":[{"value":"LORA","count":3}]}`)}
-	if ans, err = Compute(context.Background(), up, req, signedOut); err != nil || string(ans.Body) != `{"facetHits":[{"value":"LORA","count":3}]}` {
+	if ans, err = Compute(context.Background(), up, req, signedOut, false); err != nil || string(ans.Body) != `{"facetHits":[{"value":"LORA","count":3}]}` {
 		t.Errorf("facet search: %s %v", ans.Body, err)
 	}
 	if up.path != "/indexes/models_v9/facet-search" {
@@ -254,7 +254,7 @@ func TestComputeUpstreamFailures(t *testing.T) {
 		{&fakeUpstream{res: &Response{Status: 200, Body: []byte("{\"q\":\"\xff\"}")}}, "search-upstream-shape"},
 		{&fakeUpstream{res: &Response{Status: 200, Body: []byte(`[1]`)}}, "search-upstream-shape"},
 	} {
-		if _, err := Compute(context.Background(), c.up, req, Viewer{}); fallback.Reason(err) != c.want {
+		if _, err := Compute(context.Background(), c.up, req, Viewer{}, false); fallback.Reason(err) != c.want {
 			t.Errorf("%+v: %v, want %s", c.up.res, err, c.want)
 		}
 	}
@@ -264,7 +264,7 @@ func TestComputeUpstreamFailures(t *testing.T) {
 	}
 	for _, body := range []string{`{"results":null}`, `{"results":{}}`, `{"results":[null]}`, `{"results":[{"indexUid":3}]}`} {
 		up := &fakeUpstream{res: &Response{Status: 200, Body: []byte(body)}}
-		if _, err := Compute(context.Background(), up, multi, Viewer{}); fallback.Reason(err) != "search-upstream-shape" {
+		if _, err := Compute(context.Background(), up, multi, Viewer{}, false); fallback.Reason(err) != "search-upstream-shape" {
 			t.Errorf("%s: %v, want search-upstream-shape", body, err)
 		}
 	}
@@ -274,11 +274,11 @@ func TestComputeUpstreamFailures(t *testing.T) {
 func TestComputeRefusesUnsearchableIndexes(t *testing.T) {
 	up := &fakeUpstream{res: &Response{Status: 200, Body: []byte(`{}`)}}
 	req, _ := ParseBody(RouteSearch, ImagesIndex, []byte(`{}`))
-	if _, err := Compute(context.Background(), up, req, Viewer{}); fallback.Reason(err) != "search-index" || up.path != "" {
+	if _, err := Compute(context.Background(), up, req, Viewer{}, false); fallback.Reason(err) != "search-index" || up.path != "" {
 		t.Errorf("images_v6: %v (called %q), want search-index without a call", err, up.path)
 	}
 	multi, _ := ParseBody(RouteMulti, "", []byte(`{"queries":[{"indexUid":"models_v9"},{"indexUid":"metrics_images_v1"}]}`))
-	if _, err := Compute(context.Background(), up, multi, Viewer{}); fallback.Reason(err) != "search-index" || up.path != "" {
+	if _, err := Compute(context.Background(), up, multi, Viewer{}, false); fallback.Reason(err) != "search-index" || up.path != "" {
 		t.Errorf("multi with a retired index: %v, want search-index without a call", err)
 	}
 }
