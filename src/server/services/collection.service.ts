@@ -2043,7 +2043,8 @@ export const upsertCollection = async ({
       nsfw,
       read,
       write,
-      userId,
+      // The relation form, not `userId`: Prisma takes the nested `image` write only on a checked create.
+      user: { connect: { id: userId } },
       type,
       mode,
       metadata: pinnedMetadata(undefined) as Prisma.JsonObject,

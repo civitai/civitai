@@ -911,7 +911,7 @@ describe('upsertCollection create with a cover image', () => {
 
     await create({ id: undefined, url: KEY, type: 'image', width: 10, postId: 9_001, index: 2 });
 
-    const { create: row } = imageWrite();
+    const { create: row } = imageWrite() as { create: Record<string, unknown> };
     expect(row).toMatchObject({ url: KEY, width: 10, userId: OWNER_ID });
     expect(row.id).toBeUndefined();
     expect(row).not.toHaveProperty('postId');
