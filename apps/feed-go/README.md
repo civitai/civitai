@@ -218,7 +218,11 @@ off: the `collection-judge-score` fallback; DESIGN.md §14.2.4), and the Hat Tur
 ignores them (no session user, or a scoped feed) only behind `FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED`
 (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5), and with it a signed-in viewer's
 main feed carrying them while no turf event can be running only behind
-`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). On the model page's carousel
+`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). Its
+`notPublished`, `scheduled`, `jumpTo`, `includeBaseModel`, `hidden` and `imageId` inputs, and a key
+outside its schema, are computed only behind `FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED`,
+`_SCHEDULED`, `_JUMP_TO`, `_INCLUDE_BASE_MODEL`, `_HIDDEN`, `_IMAGE_ID` and `_UNKNOWN_KEY` (each default
+off: the `input-<key>` / `input-unknown-key` fallback; DESIGN.md §14.2.7). On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
 or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)
 only behind `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` (default off: the `prioritized-showcase-miss`

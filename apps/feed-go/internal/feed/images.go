@@ -251,6 +251,14 @@ type Hydrated struct {
 	// `tags: undefined`.
 	Tags           map[int][]any
 	VisibleModel3D map[int]bool
+	// Resources is imageResourcesCache.fetch over the page (`includeBaseModel`, image.getInfinite
+	// only); nil when not asked for, and then no image carries resources (`imageResources` undefined).
+	Resources map[int][]hydrate.ImageResource
+}
+
+// ImageResourcer reads imageResourcesCache for a page (implemented by *hydrate.Sources).
+type ImageResourcer interface {
+	ImageResources(ctx context.Context, imageIDs []int) (map[int][]hydrate.ImageResource, error)
 }
 
 // Hydrate runs the hydration of getAllImagesUncaptured for include = [cosmetics, tagIds,
@@ -264,6 +272,8 @@ func Hydrate(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer, vi
 // creators' profile pictures, the cosmetics (user cosmetics and image frames) and the votable tags.
 type includes struct {
 	profilePictures, cosmetics, tags bool
+	// baseModel is the input's `includeBaseModel` (image.getInfinite only).
+	baseModel bool
 }
 
 // hydrateRows is Hydrate for the include list inc: without 'profilePictures' every creator's
@@ -304,6 +314,20 @@ func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer
 	}
 	if inc.tags {
 		out.Tags = p.Tags
+	}
+	if inc.baseModel {
+		// `includeBaseModel ? imageResourcesCache.fetch(imageIds) : undefined`, beside the page's other
+		// lookups in Node.
+		r, ok := h.(ImageResourcer)
+		if !ok {
+			return nil, fallback.New("include-base-model-unconfigured")
+		}
+		if out.Resources, err = r.ImageResources(ctx, req.ImageIDs); err != nil {
+			return nil, err
+		}
+		if out.Resources == nil {
+			out.Resources = map[int][]hydrate.ImageResource{}
+		}
 	}
 	if len(model3dIDs) > 0 {
 		vis, err := h.VisibleModel3DIDs(ctx, model3dIDs, viewer.ID, viewer.IsModerator)

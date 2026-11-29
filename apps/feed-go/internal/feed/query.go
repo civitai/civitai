@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 )
 
@@ -134,6 +135,29 @@ type ImagesQuery struct {
 	// getAllImages runs, without reading the model's whole gallery first. Read only for the image-id
 	// orders (none of IndexOrder, a collection, the prioritized branch).
 	PerVersionTopN bool
+	// HiddenImageIDs is image.getInfinite's `hidden` for a signed-in viewer: the ids of the images they
+	// hid (non-empty: the caller answers an empty list itself), `i."id" = ANY(<ids>)` (Node's `IN (…)`)
+	// as the first clause after the post's. Personalized: never cached.
+	HiddenImageIDs []int
+	// NotPublished is the input's `notPublished`: for a moderator, or a creator scope (TargetUserID)
+	// that is the viewer's own (canRequestUnpublished), `(p."publishedAt" IS NULL)` in place of the
+	// published-before-now clause; anyone else gets the ordinary publish clause.
+	NotPublished bool
+	// Scheduled is the input's `scheduled`: for a signed-in viewer, without PublishedOnly, the viewer's
+	// own scheduled posts beside the published ones (`p."publishedAt" < now() OR (p."userId" = <viewer>
+	// AND p."publishedAt" > now())`).
+	Scheduled     bool
+	PublishedOnly bool
+	// JumpTo is the input's `jumpTo` (a validated `YYYY-MM` month; "" = none): with a TargetUserID and
+	// a Newest / Oldest sort (feedsvc.ResolveJumpTo), the page starts at the creator's edge image of
+	// the month, after the period clause.
+	JumpTo string
+}
+
+// canRequestUnpublished is getAllImagesUncaptured's canRequestUnpublished: a moderator about anyone,
+// anyone else only about a creator scope that is their own.
+func (q *ImagesQuery) canRequestUnpublished() bool {
+	return q.IsModerator || (q.ViewerID != 0 && q.TargetUserID != 0 && q.TargetUserID == q.ViewerID)
 }
 
 // perVersionModelScope is whether Build reads the model scope per version (PerVersionTopN): only
@@ -201,6 +225,10 @@ func (q *ImagesQuery) Build() Built {
 		browsingLevel = browsing.PublicLevels
 	}
 
+	if len(q.HiddenImageIDs) > 0 {
+		// `hidden`, pushed before the ids clause (right after the prefetch).
+		and = append(and, `i."id" = ANY(`+a.add(q.HiddenImageIDs)+`::int[])`)
+	}
 	if len(q.IDs) > 0 {
 		and = append(and, `i."id" = ANY(`+a.add(q.IDs)+`::int[])`)
 	}
@@ -213,9 +241,17 @@ func (q *ImagesQuery) Build() Built {
 	if q.FromPlatform {
 		and = append(and, `(i.meta IS NOT NULL AND i.meta ? 'civitaiResources')`)
 	}
-	// Not pending: strict published-only (the scheduled carve-out is a fallback shape). Pending: no
-	// publish clause at all (the per-image transform still drops another creator's unpublished image).
-	if !q.Pending {
+	// `notPublished` the viewer may ask for: only unpublished posts. Otherwise, not pending: strict
+	// published-only, with the viewer's own scheduled posts when `scheduled` asks for them (not beside
+	// `publishedOnly`). Pending: no publish clause at all (the per-image transform still drops another
+	// creator's unpublished image).
+	switch {
+	case q.NotPublished && q.canRequestUnpublished():
+		and = append(and, `(p."publishedAt" IS NULL)`)
+	case q.Pending:
+	case q.ViewerID != 0 && !q.PublishedOnly && q.Scheduled:
+		and = append(and, `(p."publishedAt" < now() OR (p."userId" = `+a.add(q.ViewerID)+` AND p."publishedAt" > now()))`)
+	default:
 		and = append(and, `(p."publishedAt" < now())`)
 	}
 
@@ -329,8 +365,8 @@ func (q *ImagesQuery) Build() Built {
 	// ownerId)`).
 	pendingView := q.Pending && (q.IsModerator || q.ViewerID != 0)
 	reactions := len(q.Reactions) > 0 && q.ViewerID != 0
-	if q.TargetUserID != 0 || len(q.FollowedUserIDs) > 0 || len(q.TagIDs) > 0 || q.ImageID != 0 || prioritized || pendingView || reactions || q.random() {
-		// isPersonalized (the user-gallery path, a follow set, a tag combination, a single image,
+	if len(q.HiddenImageIDs) > 0 || q.TargetUserID != 0 || len(q.FollowedUserIDs) > 0 || len(q.TagIDs) > 0 || q.ImageID != 0 || prioritized || pendingView || reactions || q.random() {
+		// isPersonalized (the viewer's hidden images, the user-gallery path, a follow set, a tag combination, a single image,
 		// prioritizedUserIds, the pending view, the viewer's own reactions, a collection's Random
 		// order): never cached.
 		cacheTTL, tags = 0, nil
@@ -366,6 +402,23 @@ func (q *ImagesQuery) Build() Built {
 	if q.Period != "" && q.Period != "AllTime" && q.PeriodMode != "stats" {
 		// Period is one of a closed set (Parse), so inlining it is safe, as in Node.
 		and = append(and, `i."createdAt" >= date_trunc('day', now()) - interval '1 `+strings.ToLower(q.Period)+`'`)
+	}
+	// The month resolved to the creator's edge image id (resolveJumpTo, on the creator the page filters
+	// by), after the period clause as there. The bound is bound as a UTC instant (Node binds a Date).
+	if jump := feedsvc.ResolveJumpTo(q.JumpTo, q.Sort, q.TargetUserID); jump != nil {
+		if jump.Before {
+			and = append(and, `i."id" <= (
+      SELECT j.id FROM "Image" j
+      WHERE j."userId" = `+a.add(q.TargetUserID)+` AND j."createdAt" < `+a.add(time.UnixMilli(jump.EndMs).UTC())+`
+      ORDER BY j."createdAt" DESC LIMIT 1
+    )`)
+		} else {
+			and = append(and, `i."id" >= (
+      SELECT j.id FROM "Image" j
+      WHERE j."userId" = `+a.add(q.TargetUserID)+` AND j."createdAt" >= `+a.add(time.UnixMilli(jump.StartMs).UTC())+`
+      ORDER BY j."createdAt" ASC LIMIT 1
+    )`)
+		}
 	}
 	// getCursor: the last sort field is inclusive because the returned cursor is the look-ahead row.
 	// A falsy cursor (0) adds nothing.

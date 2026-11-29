@@ -71,6 +71,49 @@ func (s *Sources) imageResourcesFrom(ctx context.Context, imageIDs []int, got ma
 	return out, nil
 }
 
+// ImageResources is imageResourcesCache.fetch over a page's image ids, for image.getInfinite's
+// `includeBaseModel` (getAllImagesUncaptured reads it into each image's `modelVersionIds`,
+// `modelVersionIdsManual` and `baseModel`): one cache read, then imageResourcesFrom (an image the
+// lookup found none for is absent; a miss is computed as for the public images endpoint, else it falls
+// back as `image-resources-miss`).
+func (s *Sources) ImageResources(ctx context.Context, imageIDs []int) (map[int][]ImageResource, error) {
+	ids := Unique(imageIDs)
+	if len(ids) == 0 {
+		return map[int][]ImageResource{}, nil
+	}
+	b := NewBatch()
+	read := s.Packed.Queue(b, KeyImageResources, ids, 0)
+	b.Exec(ctx)
+	got, writable := read.read()
+	return s.imageResourcesFrom(ctx, ids, got, writable)
+}
+
+// HiddenImageIDs is getAllImagesUncaptured's `hidden` prefetch (dbRead.imageEngagement.findMany
+// where userId and type Hide, select imageId) on the replica: the ids of the images the viewer hid,
+// in no particular order (Node binds them into an IN list, so order does not change the page).
+func (s *Sources) HiddenImageIDs(ctx context.Context, userID int) ([]int, error) {
+	if s == nil || s.Replica == nil {
+		return nil, fallback.New("hidden-unconfigured")
+	}
+	rows, err := s.Replica.Query(ctx, `SELECT "imageId" FROM "ImageEngagement" WHERE "userId" = $1 AND type = 'Hide'`, userID)
+	if err != nil {
+		return nil, err
+	}
+	maps, err := rowsToMaps(rows)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]int, 0, len(maps))
+	for _, m := range maps {
+		id, ok := Int(m["imageId"])
+		if !ok {
+			return nil, fmt.Errorf("hidden images: imageId %v", m["imageId"])
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
 // imageResourcesComputed reports whether s answers an image-resources miss itself: with the miss
 // computation and a replica, and only while the Node app's lookup reads the replica too, i.e. while
 // ImageResourceUseWriteFlag is known to be off (MissCompute.ImageResourcesFromReplica). An unread
