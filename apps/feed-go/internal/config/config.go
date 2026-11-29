@@ -250,6 +250,10 @@ type Config struct {
 	// the one call the app makes, never retried here (InfiniteAnswerFeedUnavailableNoTime then changes
 	// nothing). Off, both routes run under RequestBudget, as before.
 	NodeTimeoutParity bool
+	// NodeParityLongInFlight is FEED_GO_NODE_PARITY_LONG_IN_FLIGHT (default 4): under NodeTimeoutParity,
+	// how many of those computations a pod runs past RequestBudget at once; one that reaches it with
+	// none free ends as the `deadline` fallback, as without the switch (server.Server.ParityLongInFlight).
+	NodeParityLongInFlight int
 	// InfiniteServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (default
 	// off): on `image.getInfinite`, answer a collection page whose read is granted only by the viewer's
 	// contributor row holding VIEW, with the page the owner's branch computes for that viewer (Node's
@@ -514,6 +518,7 @@ func Load() (*Config, error) {
 		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
 		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
 		NodeTimeoutParity:                   boolEnv("FEED_GO_NODE_TIMEOUT_PARITY", false),
+		NodeParityLongInFlight:              positiveIntEnv("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT", 4),
 		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 

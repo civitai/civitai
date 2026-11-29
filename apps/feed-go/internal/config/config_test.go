@@ -631,6 +631,18 @@ func TestLoadNodeTimeoutParityDefaultOff(t *testing.T) {
 		}
 	}
 	t.Setenv("FEED_GO_NODE_TIMEOUT_PARITY", "")
+	// FEED_GO_NODE_PARITY_LONG_IN_FLIGHT: 4 unless set to a positive number.
+	for in, want := range map[string]int{"": 4, "0": 4, "-2": 4, "junk": 4, "1": 1, "9": 9} {
+		t.Setenv("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.NodeParityLongInFlight != want {
+			t.Errorf("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT=%q -> %d, want %d", in, c.NodeParityLongInFlight, want)
+		}
+	}
+	t.Setenv("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT", "")
 	t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", "true")
 	t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", "true")
 	if c, err := Load(); err != nil || c.NodeTimeoutParity {

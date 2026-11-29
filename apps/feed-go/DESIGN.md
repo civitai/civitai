@@ -2804,8 +2804,12 @@ nor a fallback.
   but answered here, as the app answers it. 90 s is past anything those procedures take in a working
   cluster and short of the edge's own wait, so a request the app would still be answering is never cut
   here. The public listener's write deadline is sized for it (`server.ListenerBudget`). The shadow, the
-  Go-first probe and every other route keep the request budget. A serve slot can then be held for up
-  to that budget: a full pod is the `bulkhead` hand-back, as before. Rollback: switch off.
+  Go-first probe and every other route keep the request budget. A computation past the request
+  budget holds its serve slot for the rest of its run, so at most `FEED_GO_NODE_PARITY_LONG_IN_FLIGHT`
+  (default 4) of them run past it at once per pod (`Server.parityLongSlot`): one that reaches the
+  request budget with none free is cancelled and is the `deadline` hand-back, as without the switch
+  (`feed_go_parity_long_refused_total`). A burst of slow statements then holds at most that many of the
+  pod's serve slots past 6 s, and the other routes keep the rest. Rollback: switch off.
 - **Shadow and Go-first probe.** Unchanged: they write to no client, count the fallback
   (`unsupported` with its reason) as before, and never retry (Node's shadow call is one call too).
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time

@@ -208,6 +208,9 @@ type Server struct {
 	// model.getAll routes time out as the app's own procedures do (NodeParityBudget,
 	// ServeInfiniteHTTP). Off, both run under the request budget, as before.
 	NodeTimeoutParity bool
+	// ParityLongInFlight is FEED_GO_NODE_PARITY_LONG_IN_FLIGHT (0 = DefaultParityLongInFlight): how many
+	// NodeTimeoutParity computations a pod runs past the request budget at once (parityLongSlot).
+	ParityLongInFlight int
 	// AsPostsMetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT (default off): on the public
 	// image.getImagesAsPostsInfinite route, a metrics lookup whose wait on another process's populate
 	// lock ran out is continued to Node's budget and answered as Node does, an image whose stats never
@@ -353,6 +356,9 @@ type Server struct {
 
 	// inFlight counts the public requests holding a serve slot (feed_go_serve_in_flight).
 	inFlight atomic.Int64
+	// parityLongInFlight counts the NodeParityBudget computations past the request budget now
+	// (parityLongSlot).
+	parityLongInFlight atomic.Int64
 
 	// The shadow goroutines' lifetime: bg is cancelled by Close, which then waits on shadows.
 	bgOnce   sync.Once
@@ -937,7 +943,77 @@ func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.
 		g.Dec()
 		s.releaseServe()
 	}()
-	return s.computeWithinBudget(r.Context(), r, "serve", s.serveBudget(endpoint), fn)
+	budget := s.serveBudget(endpoint)
+	if budget > s.budget() {
+		fn = s.parityLongSlot(fn)
+	}
+	return s.computeWithinBudget(r.Context(), r, "serve", budget, fn)
+}
+
+// DefaultParityLongInFlight is Server.ParityLongInFlight's default (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT).
+const DefaultParityLongInFlight = 4
+
+func (s *Server) parityLongLimit() int64 {
+	if s.ParityLongInFlight > 0 {
+		return int64(s.ParityLongInFlight)
+	}
+	return DefaultParityLongInFlight
+}
+
+// parityLongSlot is fn for a computation under NodeParityBudget, bounded in how many such
+// computations a pod may run past the request budget at once: when one reaches the request budget
+// it takes a long slot (at most parityLongLimit per pod) for the rest of its run, and with none free
+// it is cancelled and ends as the `deadline` fallback, exactly as without NodeTimeoutParity. So the
+// serve slots (MaxInFlight) a slow-statement burst can hold past the request budget are bounded, and
+// the other routes keep the rest.
+func (s *Server) parityLongSlot(fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
+	return func(ctx context.Context, r *http.Request) (*computed, error) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var mu sync.Mutex
+		held, refused, done := false, false, false
+		t := time.AfterFunc(s.budget(), func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if done {
+				return
+			}
+			if s.acquireParityLong() {
+				held = true
+				return
+			}
+			refused = true
+			cancel()
+		})
+		c, err := fn(ctx, r)
+		t.Stop()
+		mu.Lock()
+		done = true
+		h, ref := held, refused
+		mu.Unlock()
+		if h {
+			s.parityLongInFlight.Add(-1)
+		}
+		if ref {
+			c.release()
+			s.Metrics.ParityLongRefused.Inc()
+			return nil, fallback.Safef("deadline", "budget %v, parity long slots full", s.budget())
+		}
+		return c, err
+	}
+}
+
+func (s *Server) acquireParityLong() bool {
+	limit := s.parityLongLimit()
+	for {
+		n := s.parityLongInFlight.Load()
+		if n >= limit {
+			return false
+		}
+		if s.parityLongInFlight.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
 }
 
 func (s *Server) budget() time.Duration {
