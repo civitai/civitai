@@ -416,9 +416,12 @@ func TestRateBounds(t *testing.T) {
 	// An increase: the old reading stays the floor for DecreaseHold.
 	refresh(15*time.Second, "0.75")
 	check(15*time.Second, 0.25, 0.75)
+	// Readings keep arriving (a gap longer than DecreaseHold would start a new warm-up run).
+	refresh(75*time.Second, "0.75")
 	check(2*time.Minute, 0.25, 0.75)
 	check(2*time.Minute+time.Nanosecond, 0.75, 0.75)
 	// A decrease: the old reading stays the ceiling.
+	refresh(135*time.Second, "0.75")
 	refresh(150*time.Second, "0.75")
 	refresh(165*time.Second, "0.5")
 	check(165*time.Second, 0.5, 0.75)
