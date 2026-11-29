@@ -51,6 +51,7 @@ import { trpc } from '~/utils/trpc';
 import { env } from '~/env/client';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useHiddenPreferencesContext } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { requiresEmailVerification } from '~/server/common/email-verification-gate';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { CrucibleHeader } from '~/components/Crucible/CrucibleHeader';
@@ -125,6 +126,7 @@ const CANCEL_CRUCIBLE_DIALOG_ID = 'cancel-crucible';
 function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   const router = useRouter();
   const currentUser = useCurrentUser();
+  const { blockRelations } = useHiddenPreferencesContext();
   const features = useFeatureFlags();
   const entryBuzzType = getCrucibleEntryBuzzType(!!features.isGreen);
   const queryUtils = trpc.useUtils();
@@ -487,6 +489,7 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
             entries={podiumEntries}
             prizeWinners={crucible.prizeWinners}
             buzzType={CRUCIBLE_PRIZE_BUZZ_TYPE}
+            blockRelations={blockRelations}
           />
         )}
 
@@ -536,6 +539,7 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
                 showUserEntries={!!currentUser}
                 currentUserId={currentUser?.id}
                 maxUserEntries={maxUserEntries}
+                blockRelations={blockRelations}
               />
             </div>
 
