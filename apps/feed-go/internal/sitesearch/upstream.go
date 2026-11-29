@@ -103,6 +103,15 @@ func newClient(host, apiKey string, opts ClientOptions, tr *http.Transport) (*Cl
 		p.SetHTTP1(true)
 		tr.Protocols = &p
 		tr.ForceAttemptHTTP2 = false
+		// A cloned transport's TLS config can already offer `h2` by ALPN (net/http adds it when it sets
+		// up HTTP/2, and Clone copies it): offered, a server that picks it answers HTTP/2 frames to an
+		// HTTP/1.1 request. Offer HTTP/1.1 alone.
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		} else {
+			tr.TLSClientConfig = tr.TLSClientConfig.Clone()
+		}
+		tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	}
 	c.http = &http.Client{Transport: tr, Timeout: Timeout}
 	return c, nil
