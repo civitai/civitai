@@ -11,6 +11,9 @@ import {
   USERS_SEARCH_INDEX,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
+import { fetchTimeoutsDisabled } from '~/server/utils/fetch-timeout';
+import type { SiteSearchBackend, SiteSearchOutcome } from '~/server/prom/site-search.metrics';
+import { siteSearchBackendCalls } from '~/server/prom/site-search.metrics';
 import type {
   SiteFacetSearchInput,
   SiteMultiSearchInput,
@@ -466,6 +469,63 @@ function parseJsonBytes(bytes: Buffer): unknown {
 }
 
 /**
+ * The bound on the internal address's time to response headers. Not a connect timeout (fetch has
+ * none): it covers connecting plus the backend's own work up to its first byte, so a query that
+ * slow is retried on the public host, and the backend runs it twice. Cleared once headers arrive,
+ * so it never cuts a body read. Dropped, with the retry it triggers, by the
+ * `outbound-fetch-timeouts-off` switch (fetchTimeoutsDisabled), for a backend slow enough to make
+ * those retries costly.
+ */
+const INTERNAL_HEADERS_TIMEOUT_MS = 1_000;
+
+function outcomeOf(status: number): SiteSearchOutcome {
+  if (status >= 200 && status < 300) return 'ok';
+  if (status === 401 || status === 403) return 'refused';
+  if (status >= 400 && status < 500) return 'rejected';
+  return 'failed';
+}
+
+/** One call to one backend, counted in siteSearchBackendCalls. Throws when no response came. */
+async function fetchSearchBackend(
+  url: string,
+  request: string,
+  apiKey: string | undefined,
+  backend: SiteSearchBackend,
+  headersTimeoutMs?: number
+): Promise<Response> {
+  const headersDeadline = new AbortController();
+  const timer =
+    headersTimeoutMs === undefined || fetchTimeoutsDisabled()
+      ? undefined
+      : setTimeout(
+          () => headersDeadline.abort(new DOMException('No response headers', 'TimeoutError')),
+          headersTimeoutMs
+        );
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
+      body: request,
+      signal: AbortSignal.any([
+        AbortSignal.timeout(SITE_SEARCH_TIMEOUT_MS),
+        headersDeadline.signal,
+      ]),
+    });
+    siteSearchBackendCalls.inc({ backend, outcome: outcomeOf(res.status) });
+    return res;
+  } catch (error) {
+    const timedOut = (error as Error)?.name === 'TimeoutError';
+    siteSearchBackendCalls.inc({ backend, outcome: timedOut ? 'timeout' : 'error' });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * POSTs to Meilisearch with the server's search key. A 4xx that rejects the query is returned
  * as-is so the client can tell a bad filter from an outage. An unreachable, timed-out or 5xx
  * backend is a retryable 503. A refused key (401/403) is a 502 with no Retry-After: retrying
@@ -477,23 +537,30 @@ async function postToSearch(
   body: unknown,
   { passthrough = false, onUpstream }: SiteSearchOptions = {}
 ): Promise<SiteSearchResponse> {
-  // SEARCH_INTERNAL_HOST: the same backend by a server-only address (browsers keep the public one).
-  const host = env.SEARCH_INTERNAL_HOST ?? env.NEXT_PUBLIC_SEARCH_HOST;
+  const internalHost = env.SEARCH_INTERNAL_HOST;
+  const publicHost = env.NEXT_PUBLIC_SEARCH_HOST;
   const apiKey = env.SEARCH_TOKEN_API_KEY ?? env.SEARCH_API_KEY;
-  if (!host) throw new SiteSearchError(503, 'search_unavailable', 'Search is not configured');
+  if (!internalHost && !publicHost)
+    throw new SiteSearchError(503, 'search_unavailable', 'Search is not configured');
 
   const request = JSON.stringify(body);
+  const call = (host: string, backend: SiteSearchBackend, headersTimeoutMs?: number) =>
+    fetchSearchBackend(`${host}${path}`, request, apiKey, backend, headersTimeoutMs);
   let res: Response;
   try {
-    res = await fetch(`${host}${path}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-      },
-      body: request,
-      signal: AbortSignal.timeout(SITE_SEARCH_TIMEOUT_MS),
-    });
+    if (!internalHost) res = await call(publicHost as string, 'public');
+    else if (!publicHost) res = await call(internalHost, 'internal');
+    else {
+      // SEARCH_INTERNAL_HOST is the same backend by a server-only address (browsers keep the public
+      // one). With no response from it inside INTERNAL_HEADERS_TIMEOUT_MS, or any error before one,
+      // the call is retried once on the public host. A response of any status is final: both
+      // addresses reach the same backend, so the public one would answer the same.
+      try {
+        res = await call(internalHost, 'internal', INTERNAL_HEADERS_TIMEOUT_MS);
+      } catch {
+        res = await call(publicHost, 'public');
+      }
+    }
   } catch (error) {
     // The cause can name the search host, so it is logged, never sent.
     logToAxiom({

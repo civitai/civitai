@@ -1,5 +1,8 @@
 import { EXTERNAL_CLASSIFIER_REWRITES } from '@civitai/mod-utils/prompt-audit/lists';
 import { env } from '~/env/server';
+import { backoffDelay } from '~/utils/backoff';
+import { abortableSleep } from '~/utils/errorHandling';
+import { logToAxiom } from '~/server/logging/client';
 import { probeModerationCacheRepeat } from '~/server/integrations/moderation-cache-probe';
 import { probeShadowModel } from '~/server/integrations/moderation-shadow-probe';
 import { deriveModerationVerdict } from '~/server/integrations/moderation-verdict-policy';
@@ -137,6 +140,7 @@ async function moderatePrompt(
     'moderation:external-prompt',
     { 'moderation.source': metricSource },
     async () => {
+      let retried = false;
       try {
         // Hard timeout via AbortSignal. Node's undici `fetch` has NO request timeout by
         // default (~300s headers/body), so a slow/hanging moderation gateway would park
@@ -146,18 +150,30 @@ async function moderatePrompt(
         // wave). Abort → throws → `auditPromptServer` refuses that one submit with a
         // retry-able 503 (it fails CLOSED on a classifier error), so a slow gateway costs a
         // bounded wait and a refusal, never an unmoderated submit.
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            input: preparedPrompt,
-            model: MODERATION_MODEL,
-          }),
-          signal: AbortSignal.timeout(env.EXTERNAL_MODERATION_TIMEOUT_MS),
-        });
+        // One deadline for both attempts, so a retry never extends the wait.
+        const deadline = AbortSignal.timeout(env.EXTERNAL_MODERATION_TIMEOUT_MS);
+        const send = () =>
+          fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              input: preparedPrompt,
+              model: MODERATION_MODEL,
+            }),
+            signal: deadline,
+          });
+        let res = await send();
+        // A provider 5xx is usually transient; 4xx, timeouts and fetch failures are not retried.
+        if (res.status >= 500) {
+          retried = true;
+          await res.body?.cancel().catch(() => undefined);
+          // Cut short by the deadline, after which the resend rejects on the aborted signal.
+          await abortableSleep(backoffDelay(0, { baseMs: 100, jitterMs: 200 }), deadline);
+          res = await send();
+        }
         if (!res.ok) {
           let message = `External moderation failed: ${res.status} ${res.statusText}`;
           try {
@@ -175,6 +191,7 @@ async function moderatePrompt(
         );
 
         recordOutcome(metricSource, 'ok', elapsedSeconds());
+        if (retried) logRetry(metricSource, 'retried-ok');
         // Store ONLY here, on the `ok` path. A failure must cost a retry every time — see the
         // module header on why caching one transient error would be TTL-long under-moderation.
         // Fire-and-forget: nothing waits on the write.
@@ -206,10 +223,15 @@ async function moderatePrompt(
           isAbortDeadlineError(e) ? 'timeout' : 'error',
           elapsedSeconds()
         );
+        if (retried) logRetry(metricSource, 'retried-failed');
         throw e;
       }
     }
   );
+}
+
+function logRetry(source: ExternalModerationSource, outcome: 'retried-ok' | 'retried-failed') {
+  void logToAxiom({ type: 'info', name: 'external-moderation-retry', source, outcome });
 }
 
 /**

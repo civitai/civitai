@@ -83,6 +83,8 @@ type goldenFixture struct {
 		TrainingDataSQL *goldenSQL `json:"trainingDataSql"`
 		// Search is the text search's call, when Node made one.
 		Search *goldenSearch `json:"search"`
+		// Refills are the searches and statements after the first, when Node refilled the page.
+		Refills *goldenRefills `json:"refills"`
 	} `json:"expect"`
 }
 
@@ -112,7 +114,16 @@ func (g *goldenSearch) same(req SearchRequest) error {
 	return nil
 }
 
-// goldenSearcher answers the fixture's text search from `world.search.hits` and records each call.
+// goldenRefills are the refill rounds' calls, in order: every search after the first, and every model
+// and training data statement after the first.
+type goldenRefills struct {
+	Search          []goldenSearch `json:"search"`
+	SQL             []goldenSQL    `json:"sql"`
+	TrainingDataSQL []goldenSQL    `json:"trainingDataSql"`
+}
+
+// goldenSearcher answers the fixture's text search from `world.search.hits`, the hits from the first
+// call's offset on (a call at offset gets the limit hits from there), and records each call.
 type goldenSearcher struct {
 	hits []int
 	reqs []SearchRequest
@@ -120,7 +131,30 @@ type goldenSearcher struct {
 
 func (g *goldenSearcher) SearchModelIDs(_ context.Context, req SearchRequest) ([]int, error) {
 	g.reqs = append(g.reqs, req)
-	return g.hits, nil
+	at := req.Offset - g.reqs[0].Offset
+	if at >= len(g.hits) {
+		return []int{}, nil
+	}
+	return g.hits[at:min(at+req.Limit, len(g.hits))], nil
+}
+
+// stmt is the fixture's n-th (0-based) statement of a kind: first the one it pins, then its refills'.
+func stmt(first *goldenSQL, refills []goldenSQL, n int) *goldenSQL {
+	if n == 0 {
+		return first
+	}
+	if n-1 < len(refills) {
+		return &refills[n-1]
+	}
+	return nil
+}
+
+// refills is the fixture's refill rounds; none when it pins none.
+func (fx *goldenFixture) refills() goldenRefills {
+	if fx.Expect.Refills == nil {
+		return goldenRefills{}
+	}
+	return *fx.Expect.Refills
 }
 
 type goldenSQL struct {
@@ -321,10 +355,11 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 				// A fallback fixture records no Node statement: only the reason is pinned.
 				return toRows(modelColumns, models), nil
 			}
-			if fx.Expect.SQL == nil {
+			want := stmt(fx.Expect.SQL, fx.refills().SQL, env.stmts-1)
+			if want == nil {
 				return nil, errors.New("a model statement was built; the fixture expects none")
 			}
-			if err := fx.Expect.SQL.sameStatement("model statement", sql, args, false); err != nil {
+			if err := want.sameStatement("model statement", sql, args, false); err != nil {
 				return nil, err
 			}
 			return toRows(modelColumns, models), nil
@@ -334,10 +369,11 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 		{Match: `AS restricted`, SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
 			env.tdStmts++
 			if fx.Expect.Fallback == "" {
-				if fx.Expect.TrainingDataSQL == nil {
+				want := stmt(fx.Expect.TrainingDataSQL, fx.refills().TrainingDataSQL, env.tdStmts-1)
+				if want == nil {
 					return nil, errors.New("a training data statement was sent; the fixture expects none")
 				}
-				if err := fx.Expect.TrainingDataSQL.sameStatement("training data statement", sql, args, true); err != nil {
+				if err := want.sameStatement("training data statement", sql, args, true); err != nil {
 					return nil, err
 				}
 			}
@@ -774,21 +810,26 @@ func goldenRun(t *testing.T, fx *goldenFixture) {
 	switch {
 	case fx.Expect.Search == nil && searched:
 		t.Errorf("a search call was made; the fixture expects none")
-	case fx.Expect.Search != nil && (env.search == nil || len(env.search.reqs) != 1):
-		t.Errorf("search calls: %v, want Node's one", env.search)
+	case fx.Expect.Search != nil && (env.search == nil || len(env.search.reqs) != 1+len(fx.refills().Search)):
+		t.Errorf("search calls: %v, want Node's %d", env.search, 1+len(fx.refills().Search))
 	case fx.Expect.Search != nil:
 		if err := fx.Expect.Search.same(env.search.reqs[0]); err != nil {
 			t.Error(err)
+		}
+		for i, want := range fx.refills().Search {
+			if err := want.same(env.search.reqs[i+1]); err != nil {
+				t.Errorf("refill %d: %v", i+1, err)
+			}
 		}
 	}
 	// With no hit Node still sends its statement (no id clause) and discards its rows: none is sent
 	// here.
 	noHits := searched && len(env.search.hits) == 0
-	if fx.Expect.SQL != nil && env.stmts != 1 && (!noHits || env.stmts != 0) {
-		t.Errorf("model statements: %d, want 1", env.stmts)
+	if want := 1 + len(fx.refills().SQL); fx.Expect.SQL != nil && env.stmts != want && (!noHits || env.stmts != 0) {
+		t.Errorf("model statements: %d, want %d", env.stmts, want)
 	}
-	if fx.Expect.TrainingDataSQL != nil && env.tdStmts != 1 {
-		t.Errorf("training data statements: %d, want 1", env.tdStmts)
+	if want := 1 + len(fx.refills().TrainingDataSQL); fx.Expect.TrainingDataSQL != nil && env.tdStmts != want {
+		t.Errorf("training data statements: %d, want %d", env.tdStmts, want)
 	}
 	if bytes.Equal(got, want) {
 		return

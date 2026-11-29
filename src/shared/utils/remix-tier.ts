@@ -136,3 +136,10 @@ export function getRemixSourceUrl(image: RemixSourceImage) {
       })
     : getEdgeUrl(image.url, { original: true });
 }
+
+/** The size of the still `getRemixSourceUrl` hands the engine; `null` when the row has none. */
+export function getRemixSourceSize({ type, width, height }: RemixSourceImage) {
+  if (!width || !height) return null;
+  if (type !== 'video' || width <= MAX_EDGE_WIDTH) return { width, height };
+  return { width: MAX_EDGE_WIDTH, height: Math.round((height * MAX_EDGE_WIDTH) / width) };
+}

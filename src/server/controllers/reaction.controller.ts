@@ -44,6 +44,7 @@ import type { EventPointGrant } from '~/server/events/points/award';
 import { loadEvents } from '~/server/events/load-events';
 import { hasEntityAccess } from '~/server/services/common.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
+import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
 import { assertCommentActionable } from '~/server/controllers/commentv3.controller';
 import { getJudgingCrucibleIdsForImage } from '~/server/services/crucible.service';
 /**
@@ -285,6 +286,18 @@ export const toggleReactionHandler = async ({
           'Cannot react to an image in a contest before the voting period starts.'
         );
       }
+    }
+
+    // A scheduled post is not live yet, so it takes no reactions before it publishes.
+    if (input.entityType === 'post') {
+      await assertPostVisibleToViewer({ id: input.entityId, user: ctx.user }).catch(
+        async (error: unknown) => {
+          const hidden = error instanceof TRPCError && error.code === 'NOT_FOUND';
+          if (!hidden) throw error;
+          if (await holdsReaction({ ...input, userId: ctx.user.id })) return;
+          throw error;
+        }
+      );
     }
 
     // I worry a bit this may increase DB load, but it's a necessary check now that we opened

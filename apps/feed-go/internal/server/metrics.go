@@ -154,6 +154,10 @@ type Metrics struct {
 	// 503 here (feed.WithFeedRetry), by outcome (feed_go_feed_retry_total: endpoint, outcome, one of
 	// feed.RetryOutcomes). Seeded on the infinite route.
 	FeedRetry *prometheus.CounterVec
+	// ParityLongRefused counts the FEED_GO_NODE_TIMEOUT_PARITY computations that reached the request
+	// budget with every long slot taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT) and so ended as the
+	// `deadline` fallback, as without the switch (Server.parityLongSlot).
+	ParityLongRefused *prometheus.CounterVec
 	// MetricsFullWait counts the image.getImagesAsPostsInfinite metrics lookups continued to Node's
 	// budget under FEED_GO_AS_POSTS_METRICS_FULL_WAIT (hydrate.MissCompute.MetricsFullWait), by outcome
 	// (feed_go_metrics_full_wait_total: feed_endpoint, outcome, one of hydrate.FullWaitOutcomes). Only
@@ -344,6 +348,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_feed_unavailable_total",
 			Help: "image.getInfinite 503s written here for a failed feed-service call (outcome feed_unavailable), by the fallback they replace: reason feed-unavailable (the call failed; detail is the error's class: deadline, timeout, conn_refused, conn_reset, dns, net_*, eof, json, other, ...) or feed-status (the feed answered a 5xx; detail is the status). A value outside those sets is other.",
 		}, []string{EndpointLabel, "reason", "detail"}),
+		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_parity_long_refused_total",
+			Help: "FEED_GO_NODE_TIMEOUT_PARITY computations (image.getInfinite, model.getAll) that reached the request budget with every long slot of the pod taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT), and so ended as the deadline fallback, as without the switch.",
+		}, []string{EndpointLabel}),
 		FeedRetry: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_feed_retry_total",
 			Help: "image.getInfinite feed-service calls that failed as the app's 503 with FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE on, by what became of the one retry: recovered (the second call answered 200), failed (it failed again: the 503), other (another answer, handled as before), handed_back (too little of the request budget left for a whole call: handed back, the app's call is the retry), short_recovered (less than a whole call left, so a short second call was made with the time left under FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME, and it answered 200), short_handed_back (that short call failed too: handed back as before).",
@@ -455,12 +463,15 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused)
 	for _, o := range hydrate.FullWaitOutcomes {
 		m.MetricsFullWait.WithLabelValues(EndpointAsPosts, o)
 	}
 	for _, o := range feed.RetryOutcomes {
 		m.FeedRetry.WithLabelValues(EndpointInfinite, o)
+	}
+	for _, e := range []string{EndpointInfinite, EndpointModelGetAll} {
+		m.ParityLongRefused.WithLabelValues(e)
 	}
 	for _, s := range []string{"host", "shared"} {
 		m.SessionCookieSlot.WithLabelValues(s)
@@ -511,6 +522,9 @@ var computeFallbackReasons = []string{"deadline", "canceled", "panic"}
 func RequestFallbackReasons() map[string][]string {
 	// Every public route: the API request policy (apiRequestPolicy) and a method other than GET.
 	policy := []string{"method", "region-blocked", "crawler-user-agent"}
+	// The tRPC feed routes' policy (trpcRequestPolicy): with ServeCrawlers on, a crawler request only
+	// the app reads exactly.
+	trpcPolicy := sortedUnion(policy, []string{"crawler-unreadable"})
 	// The tRPC routes resolve a bearer credential (auth.bearerToken, resolveBearer).
 	bearer := []string{"bearer-malformed", "bearer-multiple-headers", "bearer-query-token"}
 	// The images input (feed.parseInput), on both image procedures.
@@ -521,13 +535,13 @@ func RequestFallbackReasons() map[string][]string {
 	// Both REST model routes: preflight's credential check, the conditional request, the host.
 	v1 := []string{"bearer-token", "v1-models-conditional", "v1-models-host"}
 
-	asPosts := sortedUnion(policy, bearer, imagesInput, []string{"verified-bot", "input-include-no-cosmetics"},
+	asPosts := sortedUnion(trpcPolicy, bearer, imagesInput, []string{"verified-bot", "input-include-no-cosmetics"},
 		prefixed("input-", feed.UnsupportedInputKeys()))
-	infinite := sortedUnion(policy, bearer, imagesInput, []string{
+	infinite := sortedUnion(trpcPolicy, bearer, imagesInput, []string{
 		"input-collectionTagId", "ids-not-int4", "collection-id", "collection-tag-id",
 		"infinite-user-zero", "prioritized-cursor", "collection-random-cursor", "collection-random-post-id",
 	}, prefixed("input-", feed.InfiniteUnsupportedInputKeys()))
-	modelGetAll := sortedUnion(policy, bearer, []string{
+	modelGetAll := sortedUnion(trpcPolicy, bearer, []string{
 		"verified-bot", "input-envelope", "input-invalid", "input-unknown-key", "input-ids",
 		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
 		"input-published-range",
