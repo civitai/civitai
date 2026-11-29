@@ -250,8 +250,7 @@ describe('the My apps grid', () => {
     expect(tiles.map(tileName)).toEqual(['Pixel Forge', 'Prompt Lab']);
   });
 
-  // Store entry redesign (operator decision, "Get apps" tile in grid): the header button is gone
-  // and the store is the LAST tile of the grid.
+  // The store is the last tile of the grid; there is no header button.
   test('🔴 the store is a "Get apps" link at the END of the grid, and the header has no store button', async () => {
     renderWithProviders(<AppsHomeBody />);
     const getApps = page.getByRole('link', { name: 'Get apps', exact: true });
@@ -459,8 +458,7 @@ describe('recents on the home', () => {
 });
 
 describe('the launcher tile', () => {
-  // Titles-hidden redesign: names truncated on a phone, so tiles are icon-only and the name
-  // lives in the accessible name and a hover/focus tooltip.
+  // Tiles are icon-only: the name is the accessible name and a hover/focus tooltip.
   test('🔴 icon only, no visible name; the FULL name is the accessible name and the hover tooltip', async () => {
     const LONG = 'Pixel Forge Ultra Deluxe Background Remover And Upscaler Studio';
     mocks.myApps = {
@@ -513,8 +511,7 @@ describe('the launcher tile', () => {
   });
 });
 
-// Menu redesign (operator decision, "Long-press / right-click menu"): no always-visible ⋮; the
-// menu opens on right-click, long-press, the context-menu key or Shift+F10, headed by the name.
+// The menu opens on right-click, long-press, the context-menu key or Shift+F10, headed by the name.
 describe('the tile menu', () => {
   const EXPECTED_ITEMS = ['Manage permissions', 'View in store', 'Remove from My apps'];
 

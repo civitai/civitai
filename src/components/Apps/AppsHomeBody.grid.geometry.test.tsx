@@ -1,9 +1,9 @@
 /**
  * `/apps` "My apps" — the launcher grid's geometry and motion.
  *
- * What a viewer would notice: on a phone, names cut off under small icons three to a row (the
- * reason for the icon-only redesign), a sideways scroll, two apps stretched across a desktop
- * page; and motion that ignores `prefers-reduced-motion`. This renders the real `AppsHomeBody`
+ * What a viewer would notice: on a phone, too few or too small icons per row, or a sideways
+ * scroll; two apps stretched across a desktop page; and motion that ignores
+ * `prefers-reduced-motion`. This renders the real `AppsHomeBody`
  * and measures boxes in the `geometry` project, which loads the real app cascade (the harness
  * asserts the cascade arrived first, so a missing stylesheet fails the run instead of
  * reproducing the defect's numbers).
@@ -126,7 +126,7 @@ describe('My apps grid', () => {
     for (const vp of [NARROW_PHONE_VIEWPORT, PHONE_VIEWPORT]) {
       const { tiles, gridEl, doc } = await tilesAt(vp, 9);
       expect(firstRow(tiles)).toBe(4);
-      // Bigger than the old 60px icon, and the tile is the icon: no name row under it.
+      // The tile is the icon: no name row under it.
       expect(tiles[0].width).toBeGreaterThanOrEqual(64);
       expect(Math.abs(tiles[0].height - tiles[0].width)).toBeLessThanOrEqual(1);
       expect(tiles[1].left - tiles[0].right).toBeCloseTo(16, 0);

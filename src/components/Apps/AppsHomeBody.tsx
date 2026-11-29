@@ -22,7 +22,7 @@ import {
   IconShieldLock,
 } from '@tabler/icons-react';
 import Link from 'next/link';
-import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode } from 'react';
+import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { chromeRecentAppIconSrc } from '~/components/AppBlocks/chromeRecentAppIconSrc';
@@ -38,6 +38,7 @@ import {
   type RecentApp,
 } from '~/components/Apps/recentlyOpenedAppsStore';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useLongPress } from '~/hooks/useLongPress';
 import { activityTabQuery, isActivityTabVisible } from '~/components/Apps/appsActivityTabs';
 import { getListingDetailHref } from '~/components/Apps/appListingCardView';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -65,15 +66,6 @@ import styles from './AppsHomeBody.module.scss';
 
 const APPS_HOME_SKELETON_TILES = 8;
 const APPS_HOME_UNDO_MS = 8000;
-/** How long a touch must be held, without moving, to open a tile's menu instead of launching. */
-const APPS_HOME_LONG_PRESS_MS = 450;
-/** How far a held touch may drift (px) and still count as a press rather than a scroll. */
-const APPS_HOME_LONG_PRESS_SLOP_PX = 10;
-/**
- * How long after a fired long-press's release its click is still swallowed. Long enough for the
- * browser's synthetic click to arrive; after that a click or Enter on the tile launches again.
- */
-const APPS_HOME_LONG_PRESS_CLICK_WINDOW_MS = 600;
 
 /** The deep link to the viewer's permissions for their apps. */
 export const APPS_HOME_PERMISSIONS_HREF = {
@@ -134,80 +126,6 @@ function AppIcon({ app, src }: IconProps) {
  */
 function LiveAppIcon({ app }: { app: IconProps['app'] }) {
   return <AppIcon app={app} src={chromeRecentAppIconSrc(useChromeListingDetail(app.slug))} />;
-}
-
-/**
- * Long-press on touch (or pen): opens the tile's menu after `APPS_HOME_LONG_PRESS_MS` held
- * still, and swallows the click that the release would otherwise turn into a launch. Moving
- * further than the slop (a scroll) cancels it. A mouse never long-presses; it right-clicks.
- */
-function useLongPress(onLongPress: () => void) {
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const origin = useRef<{ x: number; y: number } | null>(null);
-  const fired = useRef(false);
-  const clearFired = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  function cancel() {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-    origin.current = null;
-  }
-  /** Stop swallowing clicks: the next click or Enter on the tile launches. */
-  function reset() {
-    if (clearFired.current) clearTimeout(clearFired.current);
-    clearFired.current = null;
-    fired.current = false;
-  }
-  /** The touch sequence of a fired press ended: swallow only the click it produces. */
-  function endSequence() {
-    cancel();
-    if (fired.current && !clearFired.current) {
-      clearFired.current = setTimeout(reset, APPS_HOME_LONG_PRESS_CLICK_WINDOW_MS);
-    }
-  }
-  useEffect(
-    () => () => {
-      cancel();
-      reset();
-    },
-    []
-  );
-
-  const handlers = {
-    onPointerDown(e: PointerEvent) {
-      reset();
-      if (e.pointerType === 'mouse' || e.button !== 0) return;
-      // React bubbles events from the portalled menu through this tile: a slow tap on a menu
-      // item is not a long-press on the tile.
-      if (!(e.currentTarget as Node).contains(e.target as Node)) return;
-      cancel();
-      origin.current = { x: e.clientX, y: e.clientY };
-      timer.current = setTimeout(() => {
-        timer.current = null;
-        fired.current = true;
-        onLongPress();
-      }, APPS_HOME_LONG_PRESS_MS);
-    },
-    onPointerMove(e: PointerEvent) {
-      const o = origin.current;
-      if (!o) return;
-      if (Math.hypot(e.clientX - o.x, e.clientY - o.y) > APPS_HOME_LONG_PRESS_SLOP_PX) cancel();
-    },
-    onPointerUp: endSequence,
-    onPointerCancel: endSequence,
-    /** A release after the press fired: no click, so no launch and no compat mouse events. */
-    onTouchEnd(e: { preventDefault: () => void }) {
-      if (fired.current) e.preventDefault();
-    },
-    /** Belt and braces for a browser that still delivers the click. */
-    onClickCapture(e: { preventDefault: () => void; stopPropagation: () => void }) {
-      if (!fired.current) return;
-      reset();
-      e.preventDefault();
-      e.stopPropagation();
-    },
-  };
-  return { handlers, reset };
 }
 
 export function AppsHomeTile({
@@ -633,15 +551,13 @@ export function AppsHomeBody() {
   const [barHovered, setBarHovered] = useState(false);
   const [barFocused, setBarFocused] = useState(false);
   const barPaused = barHovered || barFocused;
-  // Set when the bar closes with focus inside it, so focus goes back into the grid rather
-  // than falling to <body> with the unmounted button. (The page title belongs to the layout,
-  // `AppsPageLayout`'s `title`, so this body has no heading of its own to focus.)
+  // Set when the bar closes with focus inside it, so focus returns to the grid, not <body>.
   const refocusBody = useRef(false);
 
   /**
    * Close the bar (only if it is showing `onlyFor`, when given); if focus was inside it, hand
-   * focus back to the body once it is gone (`focusBody`). The ref write in the updater is idempotent, so a
-   * double-invoked updater is harmless.
+   * focus back to the body once it is gone (`focusBody`). The ref write in the updater is
+   * idempotent, so a double-invoked updater is harmless.
    */
   function closeRemovedBar(onlyFor?: string) {
     const active = typeof document === 'undefined' ? null : document.activeElement;

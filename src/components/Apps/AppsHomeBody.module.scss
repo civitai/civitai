@@ -1,10 +1,5 @@
 /* `/apps` "My apps" — the launcher grid, its icon tiles and their motion.
  *
- * An SCSS module rather than Tailwind utilities because the motion needs keyframes, a
- * `prefers-reduced-motion` arm and a `(hover: hover)` arm, and because both browser test tiers
- * load CSS modules (the `component` tier does not load Tailwind), so the layout the tests read is
- * the layout users get.
- *
  * Layout: a phone fills the row with fluid columns of at least 64px (four across at 360 and
  * 390px wide, more as the screen widens) and the icon fills its column. From `sm` (48em) the
  * columns are a fixed 80px packed from the left, so two apps on a desktop sit side by side
@@ -101,8 +96,8 @@ $icon-radius: 22%;
   height: 100%;
 }
 
-/* Badges sit INSIDE the icon's corner: one poking out of the last column widened the grid's
- * scrollable area at 360px wide (measured 334px in a 328px grid). */
+/* Badges sit inside the icon's corner: one poking out of the last column widened the grid's
+ * scrollable area on a phone. */
 .external {
   position: absolute;
   right: 2px;
