@@ -17,6 +17,8 @@ name: feed-go
 # half of the Node <-> Go Flipt parity check (packages/civitai-flipt/parity/README.md), here because
 # feed-go is the Go service that will adopt go.flipt.io/flipt-client. The Node half runs in lint.yml
 # (`Package unit tests`). The workflow also triggers on packages/civitai-flipt/parity/** for it.
+# It triggers on apps/beacon-go/internal/authhub/** too: that is the byte-identical copy of
+# internal/authhub here, and a test in each module compares the two.
 #
 # A draft PR skips this job, as in apps.yml, unless it carries the `full-ci` label; full-ci.yml
 # dispatches this workflow when the label is added to a draft PR (on a ready PR, the PR's own run
@@ -39,12 +41,14 @@ on:
     paths:
       - 'apps/feed-go/**'
       - 'packages/civitai-flipt/parity/**'
+      - 'apps/beacon-go/internal/authhub/**'
       - '.github/workflows/feed-go.yml'
   push:
     branches: [main]
     paths:
       - 'apps/feed-go/**'
       - 'packages/civitai-flipt/parity/**'
+      - 'apps/beacon-go/internal/authhub/**'
       - '.github/workflows/feed-go.yml'
   workflow_dispatch:
     inputs:

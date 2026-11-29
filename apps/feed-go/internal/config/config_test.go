@@ -187,6 +187,27 @@ func TestLoadPprofDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SESSION_HUB_FETCH defaults off; AUTH_HUB_INTERNAL_URL is the Node app's variable, read as given.
+func TestLoadSessionHubFetchDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("AUTH_HUB_INTERNAL_URL", "http://hub-internal.example.test:3000")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SESSION_HUB_FETCH", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.SessionHubFetch != want {
+			t.Errorf("FEED_GO_SESSION_HUB_FETCH=%q -> %v, want %v", in, c.SessionHubFetch, want)
+		}
+		if c.AuthHubInternalURL != "http://hub-internal.example.test:3000" {
+			t.Errorf("AuthHubInternalURL = %q", c.AuthHubInternalURL)
+		}
+	}
+}
+
 func TestLoadServeModelGetAllDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)

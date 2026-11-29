@@ -87,6 +87,12 @@ type Config struct {
 	AuthSiteModes       map[string]string // AUTH_SESSION_COOKIE_MODE_BY_SITE: registrable domain -> host | shared
 	UpdateAgeMs         float64
 	ModerationAccountID int // CIVITAI_MODERATION_USER_ID
+	// SessionHubFetch is BEACON_GO_SESSION_HUB_FETCH (default false): on a session-cache miss, fetch the
+	// session user from the auth hub as the Node app does (auth.Resolver.HubFetch) instead of falling back.
+	SessionHubFetch bool
+	// AuthHubInternalURL is AUTH_HUB_INTERNAL_URL (same var as the Node app): where that fetch goes when
+	// set; unset, it goes to the token's issuer (AUTH_JWT_ISSUER).
+	AuthHubInternalURL string
 
 	ShadowWorkers    int           // BEACON_GO_SHADOW_WORKERS (default 8)
 	ComputeBudget    time.Duration // BEACON_GO_COMPUTE_BUDGET_MS (default 2000)
@@ -143,6 +149,9 @@ func Load(getenv func(string) string) (*Config, error) {
 		AuthLegacyRead:  LegacyReadEnabled(getenv("AUTH_LEGACY_READ")),
 		AuthSiteModes:   SiteModes(getenv("AUTH_SESSION_COOKIE_MODE_BY_SITE")),
 		UpdateAgeMs:     UpdateAgeMs(getenv("AUTH_SESSION_UPDATE_AGE")),
+		// Exactly "true" turns it on, as the other BEACON_GO_* switches.
+		SessionHubFetch:    strings.TrimSpace(getenv("BEACON_GO_SESSION_HUB_FETCH")) == "true",
+		AuthHubInternalURL: getenv("AUTH_HUB_INTERNAL_URL"),
 
 		ShadowWorkers: positiveInt(getenv("BEACON_GO_SHADOW_WORKERS"), 8),
 		ComputeBudget: time.Duration(positiveInt(getenv("BEACON_GO_COMPUTE_BUDGET_MS"), 2000)) * time.Millisecond,

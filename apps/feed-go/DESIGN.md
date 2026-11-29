@@ -501,7 +501,18 @@ the authenticated viewer or for nobody.
   hub really retired stops verifying within ~30 min. An empty set never extends the window.
 - The rich session user (moderator flag, ban) is read from the shared session cache; the cached entry
   must carry the same id as the token, or the request falls back. A cleared entry falls back. A cache
-  miss falls back (Node would fetch the user from the auth hub).
+  miss falls back (Node would fetch the user from the auth hub), unless `FEED_GO_SESSION_HUB_FETCH` is
+  on (default off): then a session cookie's miss is fetched from the hub as `fetchIdentity` does
+  (`packages/civitai-auth/src/session-client.ts:356-369`: `GET <base>/api/auth/identity`, the session
+  token as a Bearer, 1500 ms, base `AUTH_HUB_INTERNAL_URL` else the token's issuer once its origin
+  matches `AUTH_JWT_ISSUER` / `AUTH_JWKS_URI`; concurrent misses for one user share one fetch), and the
+  answer is read as a cached entry (same id check). A failed fetch still falls back:
+  `session-hub-invalid` where Node resolves the session as invalid (a 401 or 404, a `null` body, an
+  untrusted issuer; Node signs the request out), `session-hub-unavailable` where it is unavailable (a
+  timeout, a transport error, another non-2xx status, a body that is not a JSON object). Nothing is
+  written back: the hub fills the cache itself. The code is `internal/authhub`, kept byte-identical
+  with beacon-go's copy (its `parity_test.go`). An API key's miss is not fetched (Node's by-id read
+  with the service secret is a different call): `session-cache-miss`.
 - The shared moderation account (`CIVITAI_MODERATION_USER_ID`, or the reserved username in any casing)
   is never a session, as in `refuseModerationAccountSession`: refused by the token's `sub` before any
   lookup, and again by the resolved user's id or username. Signed out.
