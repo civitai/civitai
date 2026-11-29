@@ -1051,10 +1051,7 @@ export async function claimChallengeForCompletion(challengeId: number): Promise<
 
 /** A claim younger than this may belong to a live run. */
 export const COMPLETION_LIVENESS_MS = 40 * 60 * 1000;
-/**
- * Below 24h so the hourly tick lands on the same hour each day even when the claim is stamped up
- * to 30 min after the tick that checks it.
- */
+/** Capped under 24h so a retry never slips a whole tick past its due hour. */
 const COMPLETION_BACKOFF_MAX_MS = 23.5 * 60 * 60 * 1000;
 /** Attempts after which the health check tells mods the challenge needs a human. */
 export const COMPLETION_ALERT_AFTER_ATTEMPTS = 3;

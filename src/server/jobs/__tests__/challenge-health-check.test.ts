@@ -199,7 +199,7 @@ describe('challenge-health-check stuck completions (#3841)', () => {
     expect(result).toMatchObject({ healthy: false, failures: 1 });
     const message = warnings()[0].message ?? '';
     expect(message).toContain('Not completed');
-    expect(message).toContain(': 5.');
+    expect(message).toMatch(/still Active: 5\. /);
   });
 
   it('says so when the alert could not be delivered', async () => {

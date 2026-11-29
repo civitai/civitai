@@ -260,6 +260,8 @@ describe('createChallengeWinners writes the podium whole or not at all', () => {
       [1, false],
     ]);
     expect(mockRecordDivergence).toHaveBeenCalledWith({ field: 'both' });
+    // A conflict the batch absorbed is resolved, not an unresolved money-path alert.
+    expect(mockRecordUnresolved).not.toHaveBeenCalled();
   });
 
   it.each([
