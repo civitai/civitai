@@ -5,6 +5,7 @@ import {
   readBlockWorkflowSteps,
   resolveBlockWorkflowStep,
 } from '~/server/services/blocks/block-workflow-steps';
+import { isAppBlockTag } from '~/shared/utils/app-block-tags';
 import { CREDENTIAL_NAME_RE, CLASSIFIER_NAME_RE } from '../column-policy';
 import { jsonLinesFile, type ExportWriter, type ManifestFile } from '../output';
 
@@ -147,6 +148,8 @@ export function isUserGeneration(doc: unknown): boolean {
  * Which keys of a stored workflow document are written. `leaf`: a plain value (or a list of them),
  * never an object. `text`: a string, or the `Text` of each part in a list of message parts. `tree`:
  * the user's own settings, kept whole except for credential-, classifier- and `NESTED_DENY_RE` keys.
+ * `graph`: a ComfyUI graph the user built, kept whole except for credential-named keys (its node
+ * inputs are free-form, so the settings deny list would cut the user's own values).
  * An object: only the keys it names. A function: the shape for that object, chosen from its value.
  * Every other key is left out, so a field the orchestrator adds later stays out of the archive
  * until it is listed here.
@@ -155,6 +158,7 @@ type Shape =
   | 'leaf'
   | 'text'
   | 'tree'
+  | 'graph'
   | ((value: Record<string, unknown>) => Shape)
   | { readonly [key: string]: Shape };
 
@@ -225,10 +229,23 @@ const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
       Output: { Results: eachValue({ Caption: 'leaf' }) },
     },
   ],
-  // The form values a user typed are baked into the author's graph and cannot be told apart from
-  // the author's own text there, so only the run's files and the models it used are written.
+  // In an App Block run the form values a user typed are baked into the author's graph and cannot be
+  // told apart from the author's own text there, so only the run's files and the models it used are
+  // written. A run that is not an App's writes `USER_COMFY_STEP` instead.
   ['customcomfy', { ...STEP_BASE, Input: { Resources: 'leaf' }, Output: { Blobs: MEDIA } }],
 ]);
+
+/**
+ * A custom workflow step the user submitted themselves (Comfy Cloud, or their own ComfyUI through
+ * the node pack): the graph is the one they built, so it is written as stored, apart from
+ * credential-named keys. Every other input field (the session owner's token, worker settings, the
+ * trace request, the session id) is the submitting host's and stays out.
+ */
+const USER_COMFY_STEP: Shape = {
+  ...STEP_BASE,
+  Input: { Resources: 'leaf', Workflow: 'graph' },
+  Output: { Blobs: MEDIA },
+};
 
 // Every output key the generator shows the user (`normalizeStepOutput`), plus training epochs.
 const GENERATION_OUTPUT: Shape = {
@@ -269,8 +286,22 @@ const ownShape = (step: Record<string, unknown>) => {
   const shape = stepShape(step);
   return shape && isSuppressed(step) ? STEP_BASE : shape;
 };
-const STEP: Shape = (step) => ownShape(step) ?? GENERATION_STEP;
-const CHAINED_STEP: Shape = (step) => ownShape(step) ?? CHAINED_GENERATION_STEP;
+// Outside an App Block run a custom workflow step's graph is the user's own.
+const userShape = (step: Record<string, unknown>) => {
+  const shape = ownShape(step);
+  return shape && shape !== STEP_BASE && stepType(step._t) === 'customcomfy'
+    ? USER_COMFY_STEP
+    : shape;
+};
+const STEP: Shape = (step) => userShape(step) ?? GENERATION_STEP;
+const CHAINED_STEP: Shape = (step) => userShape(step) ?? CHAINED_GENERATION_STEP;
+
+/** An App Blocks submit stamps `app-block:<appId>` on the server; callers cannot set it. */
+function hasAppBlockTag(doc: Record<string, unknown>): boolean {
+  return [doc.Tags, doc.tags].some(
+    (tags) => Array.isArray(tags) && tags.some((t) => typeof t === 'string' && isAppBlockTag(t))
+  );
+}
 
 /**
  * Whether a step of an App Block run was hidden, or `null` for any other run. A multi-step App
@@ -279,7 +310,8 @@ const CHAINED_STEP: Shape = (step) => ownShape(step) ?? CHAINED_GENERATION_STEP;
  * (`<name>.<n>`) is hidden with its parent. A record those readers reject (malformed or empty)
  * counts every step as hidden, since the export cannot tell which were. A `kind:'step'` submit
  * records nothing and names its one step `BLOCK_STEP_NAME`; a one-step `kind:'workflow'` run
- * still writes the record.
+ * still writes the record. A run with neither, but with the server-stamped App Block tag, is still
+ * an App's, with no step hidden.
  */
 function appBlockHidden(doc: Record<string, unknown>): ((name: unknown) => boolean) | null {
   const metadata = [doc.Metadata, doc.metadata].find(
@@ -287,7 +319,8 @@ function appBlockHidden(doc: Record<string, unknown>): ((name: unknown) => boole
   );
   if (!metadata) {
     const steps = Array.isArray(doc.Steps) ? doc.Steps : [];
-    return steps.some((s) => isObject(s) && s.Name === BLOCK_STEP_NAME) ? () => false : null;
+    const marked = steps.some((s) => isObject(s) && s.Name === BLOCK_STEP_NAME);
+    return marked || hasAppBlockTag(doc) ? () => false : null;
   }
   const recorded = readBlockWorkflowSteps(metadata);
   if (!recorded) return () => true;
@@ -372,8 +405,20 @@ function keepTree(value: unknown): unknown {
   return out;
 }
 
+function keepGraph(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(keepGraph);
+  if (!isObject(value)) return plain(value);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (CREDENTIAL_NAME_RE.test(k)) continue;
+    out[k] = keepGraph(v);
+  }
+  return out;
+}
+
 function reduceBy(value: unknown, shape: Shape): unknown {
   if (shape === 'tree') return keepTree(value);
+  if (shape === 'graph') return isObject(value) ? keepGraph(value) : undefined;
   if (shape === 'leaf') {
     if (Array.isArray(value)) return value.filter((v) => !isObject(v)).map(plain);
     return isObject(value) ? undefined : plain(value);

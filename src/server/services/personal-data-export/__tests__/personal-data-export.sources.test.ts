@@ -675,25 +675,72 @@ describe('exportWorkflows', () => {
       expect(text).not.toContain(SITE);
     });
 
-    it("custom workflow step: outputs and resources only, never the author's graph", () => {
-      const { step, text } = one({
-        _t: 'customComfy',
-        Name: '0',
-        Input: {
-          Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
-          Workflow: { '3': { inputs: { text: `${AUTHOR} with my words` } } },
-          Trace: 'full',
-          SessionId: 's',
+    // A Comfy Cloud submit: the graph is the one the user built; the rest of the input is the host's.
+    const userComfy = {
+      _t: 'customComfy',
+      Name: '$0',
+      Input: {
+        Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
+        Workflow: {
+          '3': {
+            class_type: 'ControlNetApply',
+            inputs: { text: 'my words', threshold: 0.4, label: 'mine', api_key: 'USER-KEY' },
+          },
         },
-        Output: {
-          Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1, JobId: 'j' }],
-          TempBlobs: [{ Url: `https://blob/${AUTHOR}` }],
-          TraceUrl: `https://trace/${AUTHOR}`,
+        SessionOwnerApiToken: 'HOST-SECRET',
+        ComfyImage: 'HOST-IMAGE',
+        Trace: 'binary',
+        SessionId: 'HOST-SESSION',
+        MinimumDurationSeconds: 5,
+      },
+      Output: {
+        Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1, JobId: 'j' }],
+        TraceUrl: 'https://trace/HOST',
+      },
+    };
+
+    it("custom workflow step the user submitted: their graph and models, never the host's fields", () => {
+      const doc = {
+        _id: '777-5',
+        Tags: ['civitai-comfy-nodes', 'civitai-comfy-nodes:session:s'],
+        Callbacks: [{ Url: 'https://internal/HOST-HOOK' }],
+        Steps: [userComfy],
+      };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      const step = out.Steps[0];
+      expect(step.Input).toEqual({
+        Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
+        // Node inputs are kept even where the settings deny list would cut them; a credential is not.
+        Workflow: {
+          '3': {
+            class_type: 'ControlNetApply',
+            inputs: { text: 'my words', threshold: 0.4, label: 'mine' },
+          },
         },
       });
-      expect(step.Input).toEqual({ Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'] });
       expect(step.Output).toEqual({ Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1 }] });
-      expect(text).not.toContain(AUTHOR);
+      expect(JSON.stringify(out)).not.toMatch(/HOST|USER-KEY/);
+    });
+
+    it("custom workflow step tagged as an App's: models and files only, never the author's graph", () => {
+      const doc = { _id: '777-9', Tags: ['gen', 'app-block:42'], Steps: [userComfy] };
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps[0].Input).toEqual({ Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'] });
+      expect(JSON.stringify(out)).not.toMatch(/my words|HOST/);
+    });
+
+    it('a run tagged as an App Block run writes no chat reply, even with no other marker', () => {
+      const chat = {
+        _t: 'chatCompletion',
+        Name: '0',
+        Output: { Choices: [{ Message: { Content: AUTHOR } }] },
+      };
+      const tagged = reduceWorkflow({ _id: '777-11', Tags: ['app-block:42'], Steps: [chat] });
+      expect(JSON.stringify(tagged)).not.toContain(AUTHOR);
+      // Control: the same run without the tag is the user's own chat, and its reply is written.
+      const own = reduceWorkflow({ _id: '777-12', Tags: ['gen'], Steps: [chat] });
+      expect(JSON.stringify(own)).toContain(AUTHOR);
     });
 
     // Pins CHAINED_GENERATION_STEP.
