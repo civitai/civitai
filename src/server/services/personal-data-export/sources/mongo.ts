@@ -1,3 +1,10 @@
+import { foldStepTypeCase } from '~/server/services/blocks/steps/orchestrator-denylist';
+import {
+  BLOCK_STEP_NAME,
+  WORKFLOW_METADATA_BLOCK_STEPS_KEY,
+  readBlockWorkflowSteps,
+  resolveBlockWorkflowStep,
+} from '~/server/services/blocks/block-workflow-steps';
 import { CREDENTIAL_NAME_RE, CLASSIFIER_NAME_RE } from '../column-policy';
 import { jsonLinesFile, type ExportWriter, type ManifestFile } from '../output';
 
@@ -61,11 +68,18 @@ const NESTED_DENY_RE =
 
 /**
  * Step types the generator submits for a user: every type `normalizeStepOutput`
- * (orchestration-new.service.ts) shows the user, which a test checks, plus training.
- * Language-model steps are not listed: their input carries the site's own instructions.
+ * (orchestration-new.service.ts) shows the user, which a test checks, plus training, plus the
+ * language-model, captioning and App Block types. A type with a `STEP_SHAPES` entry carries the
+ * site's or an App author's own text in its input, so it is written through that entry, never the
+ * generation step's whole-input shape.
  */
 export const USER_STEP_TYPES: ReadonlySet<string> = new Set(
   [
+    'chatCompletion',
+    'promptEnhancement',
+    'mediaCaptioning',
+    'audioCaptioning',
+    'customComfy',
     'textToImage',
     'imageGen',
     'comfy',
@@ -86,7 +100,7 @@ export const USER_STEP_TYPES: ReadonlySet<string> = new Set(
     'polyGen',
     'training',
     'imageResourceTraining',
-  ].map((t) => t.toLowerCase())
+  ].map(foldStepTypeCase)
 );
 
 /**
@@ -103,8 +117,9 @@ const isSystemPurpose = (purpose: string) =>
     .split(/[^a-z]+/)
     .some((w) => SYSTEM_PURPOSE_WORD_RE.test(w));
 
+/** The step type as the block denylist compares it, with any `Step` class-name suffix removed. */
 const stepType = (t: unknown) =>
-  typeof t === 'string' ? t.toLowerCase().replace(/step$/, '') : undefined;
+  typeof t === 'string' ? foldStepTypeCase(t).replace(/step$/, '') : undefined;
 
 /**
  * Only generations the user asked for are written: a workflow is kept when EVERY step's type is in
@@ -130,11 +145,24 @@ export function isUserGeneration(doc: unknown): boolean {
 
 /**
  * Which keys of a stored workflow document are written. `leaf`: a plain value (or a list of them),
- * never an object. `tree`: the user's own settings, kept whole except for credential-, classifier-
- * and `NESTED_DENY_RE` keys. An object: only the keys it names. Every other key is left out, so a
- * field the orchestrator adds later stays out of the archive until it is listed here.
+ * never an object. `text`: a string, or the `Text` of each part in a list of message parts. `tree`:
+ * the user's own settings, kept whole except for credential-, classifier- and `NESTED_DENY_RE` keys.
+ * An object: only the keys it names. A function: the shape for that object, chosen from its value.
+ * Every other key is left out, so a field the orchestrator adds later stays out of the archive
+ * until it is listed here.
  */
-type Shape = 'leaf' | 'tree' | { readonly [key: string]: Shape };
+type Shape =
+  | 'leaf'
+  | 'text'
+  | 'tree'
+  | ((value: Record<string, unknown>) => Shape)
+  | { readonly [key: string]: Shape };
+
+/** A map keyed by the user's own names (one entry per file), each entry reduced by `shape`. */
+const eachValue =
+  (shape: Shape): Shape =>
+  (value) =>
+    Object.fromEntries(Object.keys(value).map((k) => [k, shape]));
 
 const PAYMENT_TIPS: Shape = { Civitai: 'leaf', Creators: 'leaf' };
 
@@ -159,7 +187,7 @@ const ANIMATIONS: Shape = Object.fromEntries(
   )
 );
 
-const STEP: Shape = {
+const STEP_BASE = {
   _t: 'leaf',
   Name: 'leaf',
   Status: 'leaf',
@@ -167,29 +195,127 @@ const STEP: Shape = {
   StartedAt: 'leaf',
   CompletedAt: 'leaf',
   Cost: { Base: 'leaf', Factors: 'tree', Fixed: 'tree', Fees: 'tree', Tips: PAYMENT_TIPS },
-  Input: 'tree',
-  // Every output key the generator shows the user (`normalizeStepOutput`), plus training epochs.
-  Output: {
-    Images: MEDIA,
-    Image: MEDIA,
-    Video: MEDIA,
-    AdditionalVideos: MEDIA,
-    Blob: MEDIA,
-    Blobs: MEDIA,
-    Model: MEDIA,
-    FbxModel: MEDIA,
-    Thumbnail: MEDIA,
-    RiggedModel: MEDIA,
-    RiggedFbxModel: MEDIA,
-    AnimatedModel: MEDIA,
-    AnimatedFbxModel: MEDIA,
-    BasicAnimations: ANIMATIONS,
-    Epochs: { EpochNumber: 'leaf', Model: MEDIA, Samples: MEDIA },
-  },
   Jobs: { Status: 'leaf', StartedAt: 'leaf', CompletedAt: 'leaf', Cost: 'leaf' },
+} as const satisfies Shape;
+
+const CHAT_STEP: Shape = { ...STEP_BASE, Output: { Choices: { Message: { Content: 'text' } } } };
+
+/**
+ * Steps whose input holds text the user did not write, by `stepType`. Each lists only the user's
+ * own values and the results: never a chat message (system, user-role templates and App Block
+ * prompts all sit in the messages; the user's own prompt is in the workflow's `Metadata.params`),
+ * a site-built instruction, the prompt checker's issues, or an App Block author's graph.
+ */
+const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
+  ['chatcompletion', CHAT_STEP],
+  [
+    'promptenhancement',
+    {
+      ...STEP_BASE,
+      Input: { Ecosystem: 'leaf', Prompt: 'leaf', NegativePrompt: 'leaf' },
+      Output: { EnhancedPrompt: 'leaf', EnhancedNegativePrompt: 'leaf', Recommendations: 'leaf' },
+    },
+  ],
+  ['mediacaptioning', { ...STEP_BASE, Input: { MediaUrl: 'leaf' }, Output: { Caption: 'leaf' } }],
+  [
+    'audiocaptioning',
+    {
+      ...STEP_BASE,
+      Input: { MediaUrl: 'leaf' },
+      Output: { Results: eachValue({ Caption: 'leaf' }) },
+    },
+  ],
+  // The form values a user typed are baked into the author's graph and cannot be told apart from
+  // the author's own text there, so only the run's files and the models it used are written.
+  ['customcomfy', { ...STEP_BASE, Input: { Resources: 'leaf' }, Output: { Blobs: MEDIA } }],
+]);
+
+// Every output key the generator shows the user (`normalizeStepOutput`), plus training epochs.
+const GENERATION_OUTPUT: Shape = {
+  Images: MEDIA,
+  Image: MEDIA,
+  Video: MEDIA,
+  AdditionalVideos: MEDIA,
+  Blob: MEDIA,
+  Blobs: MEDIA,
+  Model: MEDIA,
+  FbxModel: MEDIA,
+  Thumbnail: MEDIA,
+  RiggedModel: MEDIA,
+  RiggedFbxModel: MEDIA,
+  AnimatedModel: MEDIA,
+  AnimatedFbxModel: MEDIA,
+  BasicAnimations: ANIMATIONS,
+  Epochs: { EpochNumber: 'leaf', Model: MEDIA, Samples: MEDIA },
 };
 
-export const WORKFLOW_SHAPE: Shape = {
+const GENERATION_STEP: Shape = { ...STEP_BASE, Input: 'tree', Output: GENERATION_OUTPUT };
+
+/**
+ * A generation step chained to a chat, captioning, enhancement or App Block step: the site or the
+ * App author built its input (an album-cover prompt wrapped around the user's text, an App's own
+ * prompt), so only its outputs are written. The user's own prompt is in `Metadata.params`.
+ */
+const CHAINED_GENERATION_STEP: Shape = { ...STEP_BASE, Output: GENERATION_OUTPUT };
+
+/** A step the site ran without showing its result. */
+function isSuppressed(step: Record<string, unknown>): boolean {
+  return [step.Metadata, step.metadata].some((m) => isObject(m) && m.suppressOutput === true);
+}
+
+const stepShape = (step: Record<string, unknown>) => STEP_SHAPES.get(stepType(step._t) ?? '');
+// A result the user was never shown is the model's answer to the site's or the author's prompt.
+const ownShape = (step: Record<string, unknown>) => {
+  const shape = stepShape(step);
+  return shape && isSuppressed(step) ? STEP_BASE : shape;
+};
+const STEP: Shape = (step) => ownShape(step) ?? GENERATION_STEP;
+const CHAINED_STEP: Shape = (step) => ownShape(step) ?? CHAINED_GENERATION_STEP;
+
+/**
+ * Whether a step of an App Block run was hidden, or `null` for any other run. A multi-step App
+ * Block submit writes `Metadata.blockWorkflowSteps`, and a step's `suppressOutput` lives only
+ * there, never on the step; it is read with the site's own readers, so a `repeat` child
+ * (`<name>.<n>`) is hidden with its parent. A record those readers reject (malformed or empty)
+ * counts every step as hidden, since the export cannot tell which were. A `kind:'step'` submit
+ * records nothing and names its one step `BLOCK_STEP_NAME`; a one-step `kind:'workflow'` run
+ * still writes the record.
+ */
+function appBlockHidden(doc: Record<string, unknown>): ((name: unknown) => boolean) | null {
+  const metadata = [doc.Metadata, doc.metadata].find(
+    (m) => isObject(m) && m[WORKFLOW_METADATA_BLOCK_STEPS_KEY] !== undefined
+  );
+  if (!metadata) {
+    const steps = Array.isArray(doc.Steps) ? doc.Steps : [];
+    return steps.some((s) => isObject(s) && s.Name === BLOCK_STEP_NAME) ? () => false : null;
+  }
+  const recorded = readBlockWorkflowSteps(metadata);
+  if (!recorded) return () => true;
+  return (name) => resolveBlockWorkflowStep(recorded, name)?.suppressOutput === true;
+}
+
+/**
+ * A step of an App Block run. No chat reply is written: each answers the App author's prompt, and
+ * the site moderates its text only when it shows it, so the reply on the document is unchecked. A
+ * hidden language-model, captioning or custom workflow step writes no result; a hidden generation
+ * step still lists its files, which are the user's own. The App author's graph builds every step's
+ * input, so none is written, except the models a custom workflow ran; the user's own values are in
+ * `Metadata.params`.
+ */
+const appBlockStep =
+  (hidden: (name: unknown) => boolean): Shape =>
+  (step) => {
+    const type = stepType(step._t);
+    if (type === 'chatcompletion') return STEP_BASE;
+    const own = ownShape(step);
+    if (!own) return CHAINED_GENERATION_STEP;
+    if (own === STEP_BASE || hidden(step.Name)) return STEP_BASE;
+    if (type === 'customcomfy') return own;
+    const { Input: _authorInput, ...outputsOnly } = own as Record<string, unknown>;
+    return outputsOnly as Shape;
+  };
+
+const WORKFLOW_FIELDS = {
   _id: 'leaf',
   Status: 'leaf',
   CreatedAt: 'leaf',
@@ -214,8 +340,17 @@ export const WORKFLOW_SHAPE: Shape = {
     cardType: 'leaf',
     trigger: 'leaf',
     isPrivateGeneration: 'leaf',
+    // A prompt enhancement's own instruction; the step's `Instruction` is the site's wrapping of it.
+    userInstruction: 'leaf',
   },
-  Steps: STEP,
+} as const satisfies Shape;
+
+export const WORKFLOW_SHAPE: Shape = (doc) => {
+  const hidden = appBlockHidden(doc);
+  if (hidden) return { ...WORKFLOW_FIELDS, Steps: appBlockStep(hidden) };
+  const steps = Array.isArray(doc.Steps) ? doc.Steps : [];
+  const chained = steps.some((s) => isObject(s) && stepShape(s));
+  return { ...WORKFLOW_FIELDS, Steps: chained ? CHAINED_STEP : STEP };
 };
 
 function plain(value: unknown): unknown {
@@ -243,10 +378,16 @@ function reduceBy(value: unknown, shape: Shape): unknown {
     if (Array.isArray(value)) return value.filter((v) => !isObject(v)).map(plain);
     return isObject(value) ? undefined : plain(value);
   }
+  if (shape === 'text') {
+    if (typeof value === 'string') return value;
+    if (!Array.isArray(value)) return undefined;
+    return value.flatMap((p) => (isObject(p) && typeof p.Text === 'string' ? [p.Text] : []));
+  }
   if (Array.isArray(value))
     return value.filter((v) => isObject(v) && !isBlockedOutput(v)).map((v) => reduceBy(v, shape));
   if (!isObject(value)) return undefined;
   if (isBlockedOutput(value)) return undefined;
+  if (typeof shape === 'function') return reduceBy(value, shape(value));
   const out: Record<string, unknown> = {};
   for (const [k, child] of Object.entries(shape)) {
     if (!(k in value)) continue;
@@ -279,7 +420,7 @@ export async function exportWorkflows({
     source: 'mongo',
     rows: 0,
     description:
-      'Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Not included: workflows the site runs itself, and generations that include chat (language-model), App Block custom-workflow or image format conversion steps.',
+      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. Most App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow, and not the replies of language-model steps inside the App. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
     status: 'complete',
   };
   // One past the cap, so reaching it is distinguishable from having exactly that many.
