@@ -65,7 +65,7 @@ import {
   takeDownCrucible,
   submitEntry,
   submitVote,
-  withoutEntryScores,
+  blindJudgingPair,
   withEntryCounts,
   getAllBlockedCreatorIds,
   getBlockLists,
@@ -291,7 +291,7 @@ export const getJudgingPairHandler = async ({
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
 
-  return withoutEntryScores(pair);
+  return blindJudgingPair(pair);
 };
 
 export const getJudgingProgressHandler = async ({
