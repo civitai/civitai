@@ -117,6 +117,7 @@ const feedHotLeadTimeout = 250 * time.Millisecond
 
 // feedHotLead is the per-viewer `personal-hot-lead` reader (BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD), or
 // nil with the switch off: every sampled feed batch of a signed-in viewer then falls back, as before.
+// The reader only evaluates; serve mode writes the rows only with the signed-in feed rows sink on too.
 func feedHotLead(cfg *config.Config) (beacon.HotLeadReader, error) {
 	if !cfg.TrackBatchFeedHotLead {
 		return nil, nil
@@ -205,7 +206,8 @@ func run(log *slog.Logger) error {
 		ModeFor:        cfg.ModeFor,
 	}
 	if cfg.Mode == server.ModeServe {
-		engine.TrackBatchSinks.Impressions, engine.TrackBatchSinks.Feed, engine.TrackBatchSinks.FeedRows = cfg.ServeSinks()
+		s := &engine.TrackBatchSinks
+		s.Impressions, s.Feed, s.FeedRows, s.FeedRowsSignedIn = cfg.ServeSinks()
 		engine.PingServeRollDue = cfg.PingServeRollDue
 	}
 	if engine.FeedSampleRate, err = feedSampleRate(ctx, cfg, log); err != nil {
@@ -246,7 +248,7 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("starting", "mode", cfg.Mode, "track_batch_serve", cfg.TrackBatchServe,
 		"track_batch_impressions", engine.TrackBatchSinks.Impressions, "track_batch_feed", engine.TrackBatchSinks.Feed,
-		"track_batch_feed_rows", engine.TrackBatchSinks.FeedRows,
+		"track_batch_feed_rows", engine.TrackBatchSinks.FeedRows, "track_batch_feed_rows_signed_in", engine.TrackBatchSinks.FeedRowsSignedIn,
 		"ping_serve_roll_due", engine.PingServeRollDue, "feed_sample_rate", engine.FeedSampleRate != nil,
 		"feed_hot_lead", engine.FeedHotLead != nil, "flipt_deployment_id_set", engine.FliptDeploymentID != "")
 

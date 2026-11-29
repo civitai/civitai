@@ -212,7 +212,8 @@ either), and, with `BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS` on as well, `feed` ev
 sessions whose viewer is signed out (the row above with `userId` 0, `memberType` `undefined`,
 `personalHotLead` null, stamped with this service's clock, all of a batch's feed rows in one
 insert; with a session token present but no session, none, as Node drops them), and, with
-`BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD` on too, those of a signed-in viewer (`userId` the user's id,
+`BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN` on too (which requires
+`BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD`), those of a signed-in viewer (`userId` the user's id,
 `memberType` `tier ?? 'undefined'`, `personalHotLead` the `personal-hot-lead` flag's answer for the
 viewer: §1.1). The page routes are
 a copy of the build's (`internal/beacon/trackbatch_pages.go`, written by gen.ts with Next's own route
@@ -236,7 +237,8 @@ still end `failed` or `dropped` at shutdown (§3), as a Node send can fail:
 | `track-feed-page` | the feed rows sink on, and a sampled feed event's `page` is neither empty nor in the copy of the build's page routes: Node's build may list it (a page added since the copy) or label it `other`; not decidable here |
 | `track-action-unported` | an `Experiment_Exposure` action (its schema reads the experiment registry) |
 | `track-event-invalid` | an element this service's copy of the schema does not accept: Node would drop it, but a value Node has started accepting since the copy was taken would be lost, so Node decides |
-| `track-feed-hot-lead` | the feed rows sink on, a sampled feed event's viewer is signed in, and `BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD` is off: the row's `personalHotLead` is a per-user `personal-hot-lead` Flipt evaluation (§1.1), not made with the switch off. Known only once the session is read, so it and the three below rank after every reason above and after the session's own |
+| `track-feed-signed-in` | serve mode: the feed rows sink on, a sampled feed event's viewer is signed in, and the signed-in feed rows sink (`BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN`) off; decided before the flag is read, so it is never read. The shadow comparison computes with every sink, so it never counts this one. Known only once the session is read |
+| `track-feed-hot-lead` | the feed rows sink (and, in serve mode, the signed-in one) on, a sampled feed event's viewer is signed in, and `BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD` is off (in serve mode the signed-in sink cannot be on without it, so this is the shadow comparison's): the row's `personalHotLead` is a per-user `personal-hot-lead` Flipt evaluation (§1.1), not made with the switch off. Known only once the session is read, so it and the three below rank after every reason above and after the session's own |
 | `track-feed-hot-lead-context` | the switch on, but the viewer's cached session holds a targeting property `buildFliptContext` reads with a type Node's session does not carry (a boolean property holding a string or a number): Node's `!!value` of it is not reproduced, so the context Node built is not known |
 | `track-feed-hot-lead-deployment-id` | the switch on, but `FLIPT_DEPLOYMENT_ID` is not set here: Node's context carries its own `deploymentId`, which this service cannot see |
 | `track-feed-hot-lead-unknown` | the switch on, and the Flipt server did not answer the evaluation (unreachable, a non-200, an unknown flag, the 250 ms per-read timeout, or the 5 s backoff after a failure). Node answers `false` for each of those or evaluates from its last stored snapshot, so which it holds is not known: Node decides, never a guessed `false` |
@@ -366,9 +368,16 @@ batch which switches it would need (§4).
 `BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD` (exactly `true`; default off; requires `FLIPT_URL`, and
 `FLIPT_DEPLOYMENT_ID` equal to the Node app's) is read in BOTH modes, because turning it on makes a
 Flipt request per uncached signed-in viewer: on, the shadow comparison computes a signed-in viewer's
-sampled feed rows and compares their `personalHotLead` with Node's (§1.1), and serve mode with
-`_FEED_ROWS` on also writes them. Off, every such batch falls back (`track-feed-hot-lead`) in both,
-exactly as before the switch existed.
+sampled feed rows and compares their `personalHotLead` with Node's (§1.1). It only EVALUATES: it
+never starts a write. Off, every such batch falls back in the shadow comparison
+(`track-feed-hot-lead`), exactly as before the switch existed.
+
+`BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN` (exactly `true`; default off; serve mode only)
+is the switch that WRITES those rows: with the route, `_FEED_ROWS` and `_FEED_HOT_LEAD` on (serve
+mode refuses to start with it on and either of the two off), a signed-in viewer's sampled feed rows
+are inserted with the evaluation's answer. Off, such a batch is proxied whole
+(`track-feed-signed-in`) and the flag is not read. A switch of its own for the same reason as
+`_FEED_ROWS`: turning on the evaluation to shadow it must never start writes.
 
 `BEACON_GO_PING_SERVE_ROLL_DUE` (exactly `true`; default off; serve mode only) answers a ping whose
 session token is due a rolling refresh instead of handing it back (`session-roll-due`, §2): the row

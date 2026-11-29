@@ -11,6 +11,10 @@
 // isPersonalHotLeadViewer (src/server/services/personal-hot-lead.service.ts) passes: String(user.id).
 // Never from Go.
 //
+// scripts/__tests__/fliptuser-go-vectors.schema-drift.test.ts renders the file again through the same
+// builder (renderFliptVectors) and fails when either committed copy differs, so a change to the Node
+// context cannot merge until both copies are regenerated here.
+//
 // Importing feature-flags.service also starts its background load of the Flipt client module, which
 // fails without the app's env and prints `[Flipt] Module load failed: Invalid environment variables`
 // on stderr; buildFliptContext does not use that module, and the script still writes both files.
@@ -216,36 +220,49 @@ const cases: Case[] = [
   },
 ];
 
-const saved = process.env.FLIPT_DEPLOYMENT_ID;
-const out = cases.map((c) => {
-  if (c.deploymentId === null) delete process.env.FLIPT_DEPLOYMENT_ID;
-  else process.env.FLIPT_DEPLOYMENT_ID = c.deploymentId;
-  const sessionUser = c.user === null ? undefined : (c.user as unknown as SessionUser);
-  const context = buildFliptContext(sessionUser);
-  return {
-    name: c.name,
-    user: c.user,
-    deploymentId: c.deploymentId,
-    canonical: c.canonical,
-    entityId: sessionUser ? String(sessionUser.id) : null,
-    // Keys sorted so the file does not depend on the builder's insertion order (Flipt reads a map).
-    context: Object.fromEntries(Object.entries(context).sort(([a], [b]) => (a < b ? -1 : 1))),
-  };
-});
-if (saved === undefined) delete process.env.FLIPT_DEPLOYMENT_ID;
-else process.env.FLIPT_DEPLOYMENT_ID = saved;
+/** The two committed copies of the vectors, one per Go module (same bytes). */
+export const FLIPT_VECTORS_PATHS = ['beacon-go', 'feed-go'].map((app) =>
+  join(__dirname, '..', '..', '..', app, 'internal', 'fliptuser', 'vectors.json')
+);
 
-const body =
-  JSON.stringify(
-    {
-      generatedBy: 'apps/beacon-go/testdata/golden/flipt-context-gen.ts',
-      source: 'buildFliptContext (src/server/services/feature-flags.service.ts)',
-      cases: out,
-    },
-    null,
-    2
-  ) + '\n';
-for (const app of ['beacon-go', 'feed-go']) {
-  writeFileSync(join('apps', app, 'internal', 'fliptuser', 'vectors.json'), body);
+/** vectors.json as this script writes it, from today's buildFliptContext. */
+export function renderFliptVectors(): string {
+  const saved = process.env.FLIPT_DEPLOYMENT_ID;
+  try {
+    const out = cases.map((c) => {
+      if (c.deploymentId === null) delete process.env.FLIPT_DEPLOYMENT_ID;
+      else process.env.FLIPT_DEPLOYMENT_ID = c.deploymentId;
+      const sessionUser = c.user === null ? undefined : (c.user as unknown as SessionUser);
+      const context = buildFliptContext(sessionUser);
+      return {
+        name: c.name,
+        user: c.user,
+        deploymentId: c.deploymentId,
+        canonical: c.canonical,
+        entityId: sessionUser ? String(sessionUser.id) : null,
+        // Keys sorted so the file does not depend on the builder's insertion order (Flipt reads a map).
+        context: Object.fromEntries(Object.entries(context).sort(([a], [b]) => (a < b ? -1 : 1))),
+      };
+    });
+    return (
+      JSON.stringify(
+        {
+          generatedBy: 'apps/beacon-go/testdata/golden/flipt-context-gen.ts',
+          source: 'buildFliptContext (src/server/services/feature-flags.service.ts)',
+          cases: out,
+        },
+        null,
+        2
+      ) + '\n'
+    );
+  } finally {
+    if (saved === undefined) delete process.env.FLIPT_DEPLOYMENT_ID;
+    else process.env.FLIPT_DEPLOYMENT_ID = saved;
+  }
 }
-console.log(`wrote ${out.length} cases`);
+
+if (process.argv[1]?.endsWith('flipt-context-gen.ts')) {
+  const body = renderFliptVectors();
+  for (const path of FLIPT_VECTORS_PATHS) writeFileSync(path, body);
+  console.log(`wrote ${(JSON.parse(body) as { cases: unknown[] }).cases.length} cases`);
+}

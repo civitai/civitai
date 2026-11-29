@@ -66,9 +66,15 @@ const (
 	// service's copy of the build's page routes (pageRoutes). Node labels it from its own build's
 	// manifest (pageRouteLabel): a page added since the copy was taken is a route there, `other` here.
 	ReasonTrackFeedPage = "track-feed-page"
-	// ReasonTrackFeedHotLead: the feed rows sink is on, a sampled feed event's viewer is signed in, and
-	// the personal-hot-lead evaluation is off (Engine.FeedHotLead nil: BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD
-	// unset). The row's `personalHotLead` is isPersonalHotLeadViewer(user), a per-user evaluation of
+	// ReasonTrackFeedSignedIn: the feed rows sink is on, a sampled feed event's viewer is signed in, and
+	// the signed-in feed rows sink (Sinks.FeedRowsSignedIn: BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN)
+	// is off. Serve mode only: the shadow comparison computes with AllSinks, so there the evaluation
+	// alone decides. Checked before the evaluation, so serve mode never reads the flag for such a batch.
+	ReasonTrackFeedSignedIn = "track-feed-signed-in"
+	// ReasonTrackFeedHotLead: the feed rows sink and the signed-in feed rows sink are on, a sampled
+	// feed event's viewer is signed in, and the personal-hot-lead evaluation is off (Engine.FeedHotLead
+	// nil: BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD unset; in serve mode the signed-in sink cannot be on
+	// without it, so this is the shadow comparison's). The row's `personalHotLead` is isPersonalHotLeadViewer(user), a per-user evaluation of
 	// the `personal-hot-lead` Flipt flag with the app's whole targeting context. Signed-out viewers
 	// carry null there and are answered.
 	ReasonTrackFeedHotLead = "track-feed-hot-lead"
@@ -99,20 +105,24 @@ type HotLeadReader interface {
 
 // Sinks are the /api/track/batch sinks beyond the tracker service (whose search and action rows are
 // always answered when the route is): Impressions (Tracker.impressions), Feed (the feed events
-// recorder, unsampled sessions only) and FeedRows (with Feed, the recorder's rows for sampled
-// sessions of signed-out viewers too, and of signed-in ones with Engine.FeedHotLead set).
+// recorder, unsampled sessions only), FeedRows (with Feed, the recorder's rows for sampled sessions
+// of signed-out viewers too) and FeedRowsSignedIn (with FeedRows, those of signed-in viewers too,
+// each carrying the personal-hot-lead evaluation, Engine.FeedHotLead; off, such a batch falls back as
+// ReasonTrackFeedSignedIn). An Outcome's Sinks are the ones the batch needed.
 type Sinks struct {
-	Impressions bool
-	Feed        bool
-	FeedRows    bool
+	Impressions      bool
+	Feed             bool
+	FeedRows         bool
+	FeedRowsSignedIn bool
 }
 
 // AllSinks is every ported sink (the shadow comparison computes with it).
-var AllSinks = Sinks{Impressions: true, Feed: true, FeedRows: true}
+var AllSinks = Sinks{Impressions: true, Feed: true, FeedRows: true, FeedRowsSignedIn: true}
 
 // SinksLabel is the bounded `sinks` label of a batch this service answers: which optional sinks it
 // used (one of SinkLabels). `feed-rows` is a batch with a sampled feed session (it needs FeedRows,
-// and Feed with it); `feed` one whose feed sessions are all unsampled.
+// and Feed with it; a signed-in viewer's needs FeedRowsSignedIn too, under the same label); `feed`
+// one whose feed sessions are all unsampled.
 func SinksLabel(s Sinks) string {
 	switch {
 	case s.Impressions && s.FeedRows:
@@ -135,7 +145,8 @@ var SinkLabels = []string{"core", "impressions", "feed", "impressions-feed", "fe
 // TrackBatch is src/pages/api/track/batch.ts for a batch of `search` and `action` events, plus, with
 // their sinks on, `impression` events (outside every event-points window), `feed` events of
 // unsampled sessions and (FeedRows) the feed rows of sampled sessions whose viewer is signed out, or
-// signed in with the personal-hot-lead evaluation on (Engine.FeedHotLead). Every other event, and any
+// (FeedRowsSignedIn) signed in with the personal-hot-lead evaluation on (Engine.FeedHotLead). Every
+// other event, and any
 // event this service would reject, falls back with the whole request (see
 // the reasons above), so no batch is ever split between the two writers.
 func (e *Engine) TrackBatch(ctx context.Context, r *Request, sinks Sinks) (Outcome, error) {
@@ -193,10 +204,16 @@ func (e *Engine) TrackBatch(ctx context.Context, r *Request, sinks Sinks) (Outco
 	if len(feedRows) > 0 {
 		switch {
 		case user != nil:
+			// A signed-in viewer's rows are a sink of their own (serve mode writes them only with
+			// BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN), decided before the flag is read.
+			if !sinks.FeedRowsSignedIn {
+				return Outcome{}, fallback.New(ReasonTrackFeedSignedIn)
+			}
 			// The row's personalHotLead is a per-user Flipt evaluation, once per batch as getViewer's is.
 			if viewer, err = e.signedInFeedViewer(ctx, user); err != nil {
 				return Outcome{}, err
 			}
+			out.Sinks.FeedRowsSignedIn = true
 		case e.Sessions.HasSessionToken(r.HTTP):
 			// batch.ts getViewer: no session while readSessionToken finds a token (it did not verify,
 			// was revoked, or names the moderation account) is a null viewer, and the recorder drops
@@ -264,8 +281,8 @@ type trackEvent struct {
 // with the feed rows sink off, a sampled session the rate change leaves undecided, a sampled event's
 // page outside the route copy, an unported action type, an invalid event. So with the sinks off the
 // impression and feed rates read as the share of batches carrying one, as they did before those
-// sinks existed. (A signed-in viewer of a sampled session, ReasonTrackFeedHotLead, is known only
-// once the session is read, after all of these.)
+// sinks existed. (A signed-in viewer of a sampled session, ReasonTrackFeedSignedIn and
+// ReasonTrackFeedHotLead, is known only once the session is read, after all of these.)
 func (e *Engine) parseTrackEvents(items []jsvalue.Value, sinks Sinks) (trackBatch, error) {
 	b := trackBatch{events: make([]trackEvent, 0, len(items))}
 	var impressionOff, feedOff, points, unported, invalid bool

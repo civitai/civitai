@@ -361,7 +361,8 @@ var signedOutViewer = feedViewer{userID: 0, memberType: "undefined"}
 // isPersonalHotLeadViewer is isFlipt('personal-hot-lead', String(user.id), buildFliptContext(user))
 // (src/server/services/personal-hot-lead.service.ts). The entity id and context are package
 // fliptuser's (shared with feed-go, pinned to the Node builder's vectors); the answer is the Flipt
-// server's (e.FeedHotLead). Every way that could differ from what Node built or read falls back
+// server's (e.FeedHotLead). Only reached with the signed-in feed rows sink on (Sinks.FeedRowsSignedIn;
+// always in the shadow comparison). Every way that could differ from what Node built or read falls back
 // instead: the evaluation off (ReasonTrackFeedHotLead), a session property of a type Node's session
 // does not carry (ReasonTrackFeedHotLeadContext), no FLIPT_DEPLOYMENT_ID here
 // (ReasonTrackFeedHotLeadDeployment), and a failed read (ReasonTrackFeedHotLeadUnknown), where Node

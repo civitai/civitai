@@ -269,8 +269,8 @@ func TestTrackBatchSinkSwitches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if imp, feed, rows := cfg.ServeSinks(); imp != c.wantImp || feed != c.wantFeed || rows != c.wantRows {
-			t.Errorf("route %q impressions %q feed %q rows %q: %v %v %v, want %v %v %v", c.route, c.imp, c.feed, c.rows, imp, feed, rows, c.wantImp, c.wantFeed, c.wantRows)
+		if imp, feed, rows, signedIn := cfg.ServeSinks(); imp != c.wantImp || feed != c.wantFeed || rows != c.wantRows || signedIn {
+			t.Errorf("route %q impressions %q feed %q rows %q: %v %v %v %v, want %v %v %v false", c.route, c.imp, c.feed, c.rows, imp, feed, rows, signedIn, c.wantImp, c.wantFeed, c.wantRows)
 		}
 	}
 	// Default off: unset is off.
@@ -384,6 +384,99 @@ func TestTrackBatchFeedHotLeadSwitch(t *testing.T) {
 			if err == nil && (cfg.TrackBatchFeedHotLead != c.want || cfg.FliptDeploymentID != "dep-example") {
 				t.Errorf("%s %q: on %v deployment %q, want %v", mode, c.value, cfg.TrackBatchFeedHotLead, cfg.FliptDeploymentID, c.want)
 			}
+		}
+	}
+}
+
+// BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN: exactly `true` is on (off by default). It is the
+// only switch that makes serve mode write a signed-in viewer's feed rows: BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD
+// alone evaluates (for the shadow comparison) and never adds the sink. Serve mode refuses it without
+// BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS or BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD; shadow mode never
+// writes, so it checks neither.
+func TestTrackBatchServeFeedRowsSignedInSwitch(t *testing.T) {
+	cfg, err := Load(env(base()))
+	if err != nil || cfg.TrackBatchServeFeedRowsSignedIn {
+		t.Fatalf("default: %v %v", err, cfg.TrackBatchServeFeedRowsSignedIn)
+	}
+	if _, _, _, signedIn := cfg.ServeSinks(); signedIn {
+		t.Fatal("default: signed-in feed rows served")
+	}
+	load := func(mode, rows, hotLead, signedIn string) (*Config, error) {
+		m := base()
+		m["BEACON_GO_MODE"] = mode
+		m["BEACON_GO_FALLBACK_URL"] = "http://node.example.test"
+		m["CLICKHOUSE_TRACKER_URL"] = "http://tracker.example.test"
+		m["BEACON_GO_TRACK_BATCH_SERVE"] = "true"
+		m["BEACON_GO_TRACK_BATCH_SERVE_FEED"] = "true"
+		m["FLIPT_URL"] = "http://flipt.example.test"
+		m["FLIPT_DEPLOYMENT_ID"] = "dep-example"
+		m["CLICKHOUSE_HOST"] = "http://ch.example.test:8123"
+		m["CLICKHOUSE_USERNAME"] = "u"
+		m["BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS"] = rows
+		m["BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD"] = hotLead
+		m["BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN"] = signedIn
+		return Load(env(m))
+	}
+	for _, c := range []struct {
+		mode, rows, hotLead, signedIn string
+		ok                            bool
+		wantRows, wantHotLead         bool
+		wantSignedIn                  bool // ServeSinks' fourth value
+	}{
+		// Every combination of the three in serve mode.
+		{"serve", "", "", "", true, false, false, false},
+		{"serve", "true", "", "", true, true, false, false},
+		{"serve", "", "true", "", true, false, true, false},
+		// The evaluation with the rows sink: still no signed-in rows served (the F1 split).
+		{"serve", "true", "true", "", true, true, true, false},
+		{"serve", "", "", "true", false, false, false, false},
+		{"serve", "true", "", "true", false, false, false, false},
+		{"serve", "", "true", "true", false, false, false, false},
+		{"serve", "true", "true", "true", true, true, true, true},
+		{"serve", "true", "true", " true ", true, true, true, true},
+		{"serve", "true", "true", "TRUE", true, true, true, false},
+		{"serve", "true", "true", "1", true, true, true, false},
+		// Shadow mode: never refused, never served (ServeSinks is only read in serve mode, and holds
+		// the same answer from the switches alone).
+		{"shadow", "", "", "true", true, false, false, false},
+		{"shadow", "true", "", "true", true, true, false, false},
+		{"shadow", "", "true", "true", true, false, true, false},
+	} {
+		cfg, err := load(c.mode, c.rows, c.hotLead, c.signedIn)
+		name := c.mode + " rows=" + c.rows + " hotLead=" + c.hotLead + " signedIn=" + c.signedIn
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err %v, want ok %v", name, err, c.ok)
+			continue
+		}
+		if err != nil {
+			if !strings.Contains(err.Error(), "BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN requires") {
+				t.Errorf("%s: refused for another reason: %v", name, err)
+			}
+			continue
+		}
+		_, _, rows, signedIn := cfg.ServeSinks()
+		if rows != c.wantRows || cfg.TrackBatchFeedHotLead != c.wantHotLead || signedIn != c.wantSignedIn {
+			t.Errorf("%s: rows %v hotLead %v signedIn %v, want %v %v %v", name, rows, cfg.TrackBatchFeedHotLead, signedIn, c.wantRows, c.wantHotLead, c.wantSignedIn)
+		}
+	}
+	// The route off: the signed-in switch, like the others, is not checked (nothing is served).
+	m := base()
+	m["BEACON_GO_MODE"] = "serve"
+	m["BEACON_GO_FALLBACK_URL"] = "http://node.example.test"
+	m["CLICKHOUSE_TRACKER_URL"] = "http://tracker.example.test"
+	m["BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN"] = "true"
+	if cfg, err := Load(env(m)); err != nil {
+		t.Fatalf("route off: %v", err)
+	} else if _, _, _, signedIn := cfg.ServeSinks(); signedIn {
+		t.Fatal("route off: signed-in feed rows served")
+	}
+	// Each refusal names its own missing switch.
+	for want, c := range map[string][2]string{
+		"requires BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS": {"", "true"},
+		"requires BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD":   {"true", ""},
+	} {
+		if _, err := load("serve", c[0], c[1], "true"); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("rows=%q hotLead=%q: err %v, want ...%s", c[0], c[1], err, want)
 		}
 	}
 }

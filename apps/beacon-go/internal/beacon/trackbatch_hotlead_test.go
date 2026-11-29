@@ -74,7 +74,7 @@ func TestTrackBatchFeedHotLeadRows(t *testing.T) {
 		if !reflect.DeepEqual(stub.calls, []hotLeadCall{wantCall}) {
 			t.Fatalf("on=%v: asked %+v, want once %+v", on, stub.calls, wantCall)
 		}
-		if out.Sinks != (Sinks{Feed: true, FeedRows: true}) {
+		if out.Sinks != (Sinks{Feed: true, FeedRows: true, FeedRowsSignedIn: true}) || SinksLabel(out.Sinks) != "feed-rows" {
 			t.Fatalf("sinks %+v", out.Sinks)
 		}
 	}
@@ -157,5 +157,84 @@ func TestTrackBatchFeedHotLeadNotAsked(t *testing.T) {
 	e.FeedSampleRate = rate(0)
 	if out, err := e.Compute(context.Background(), EndpointTrackBatch, batchReq(hotLeadBody, nil)); err != nil || len(out.Writes) != 0 || len(stub.calls) != 0 {
 		t.Fatalf("unsampled: %v, %d writes, asked %d", err, len(out.Writes), len(stub.calls))
+	}
+}
+
+// The two switches are split: BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD (Engine.FeedHotLead) only
+// evaluates, and serve mode writes a signed-in viewer's rows only with the signed-in feed rows sink
+// on (Sinks.FeedRowsSignedIn, BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN). Every combination,
+// in serve (Compute with the serve sinks) and in the shadow comparison (ComputeShadow, AllSinks):
+//   - serve, signed-in sink off: falls back (track-feed-signed-in) whatever the evaluation, and never
+//     reads the flag;
+//   - serve, signed-in sink on, evaluation on: writes the rows, flag read once;
+//   - shadow, evaluation on: computes the rows (for the comparison), flag read once, whatever the
+//     serve sinks;
+//   - shadow, evaluation off: falls back (track-feed-hot-lead), as before the switch existed.
+func TestTrackBatchFeedSignedInSwitchSplit(t *testing.T) {
+	const wantTrue = `{"time":"2026-05-28 07:07:03.987","event":"load","userId":4108,"memberType":"silver","sessionKey":"s","feed":"models","page":"/models","sort":"","pageIndex":0,"filters":{},"entityType":"","entityId":0,"position":0,"seenIds":[],"personalHotLead":true}`
+	const body = `[{"kind":"feed","data":{"event":"load","sessionKey":"s","feed":"models","page":"/models"}}]`
+	serveRows := Sinks{Feed: true, FeedRows: true}
+	serveSignedIn := Sinks{Feed: true, FeedRows: true, FeedRowsSignedIn: true}
+	cases := []struct {
+		name      string
+		shadow    bool
+		sinks     Sinks
+		evaluate  bool
+		reason    string
+		asked     int
+		rows      []string
+		wantSinks Sinks
+	}{
+		{"serve, rows sink only, evaluation off", false, serveRows, false, ReasonTrackFeedSignedIn, 0, nil, Sinks{}},
+		{"serve, rows sink only, evaluation on", false, serveRows, true, ReasonTrackFeedSignedIn, 0, nil, Sinks{}},
+		{"serve, signed-in sink on, evaluation on", false, serveSignedIn, true, "", 1, []string{wantTrue}, serveSignedIn},
+		{"shadow, serve sinks off, evaluation on", true, Sinks{}, true, "", 1, []string{wantTrue}, serveSignedIn},
+		{"shadow, rows sink only, evaluation on", true, serveRows, true, "", 1, []string{wantTrue}, serveSignedIn},
+		{"shadow, evaluation off", true, serveSignedIn, false, ReasonTrackFeedHotLead, 0, nil, Sinks{}},
+	}
+	for _, c := range cases {
+		calls := &atomic.Int32{}
+		e := feedRowsEngine(calls, sessionUser(t, 4108, map[string]any{"tier": "silver"}), true)
+		e.TrackBatchSinks, e.FliptDeploymentID = c.sinks, "dep-example"
+		stub := &hotLeadStub{on: true}
+		if c.evaluate {
+			e.FeedHotLead = stub
+		}
+		compute := e.Compute
+		if c.shadow {
+			compute = e.ComputeShadow
+		}
+		out, err := compute(context.Background(), EndpointTrackBatch, batchReq(body, nil))
+		if got := fallback.Reason(err); got != c.reason {
+			t.Errorf("%s: reason %q (%v), want %q", c.name, got, err, c.reason)
+			continue
+		}
+		if got := feedRowsWrites(t, out.Writes); !reflect.DeepEqual(got, c.rows) || len(out.Writes) != len(c.rows) {
+			t.Errorf("%s: rows %v, want %v", c.name, got, c.rows)
+		}
+		if len(stub.calls) != c.asked {
+			t.Errorf("%s: flag read %d times, want %d", c.name, len(stub.calls), c.asked)
+		}
+		if out.Sinks != c.wantSinks {
+			t.Errorf("%s: sinks %+v, want %+v", c.name, out.Sinks, c.wantSinks)
+		}
+	}
+}
+
+// The signed-in sink never changes a signed-out viewer's batch: with it off, the rows sink alone
+// still writes that viewer's rows (personalHotLead null) and never reads the flag.
+func TestTrackBatchFeedSignedInSinkSignedOut(t *testing.T) {
+	calls := &atomic.Int32{}
+	e := feedRowsEngine(calls, nil, false)
+	e.TrackBatchSinks = Sinks{Feed: true, FeedRows: true}
+	stub := &hotLeadStub{on: true}
+	e.FeedHotLead, e.FliptDeploymentID = stub, "dep-example"
+	out, err := e.Compute(context.Background(), EndpointTrackBatch, batchReq(`[{"kind":"feed","data":{"event":"load","sessionKey":"s","feed":"models","page":"/models"}}]`, nil))
+	want := `{"time":"2026-05-28 07:07:03.987","event":"load","userId":0,"memberType":"undefined","sessionKey":"s","feed":"models","page":"/models","sort":"","pageIndex":0,"filters":{},"entityType":"","entityId":0,"position":0,"seenIds":[],"personalHotLead":null}`
+	if got := feedRowsWrites(t, out.Writes); err != nil || len(got) != 1 || got[0] != want || len(stub.calls) != 0 {
+		t.Fatalf("%v rows %v asked %d", err, got, len(stub.calls))
+	}
+	if out.Sinks != (Sinks{Feed: true, FeedRows: true}) {
+		t.Fatalf("sinks %+v", out.Sinks)
 	}
 }
