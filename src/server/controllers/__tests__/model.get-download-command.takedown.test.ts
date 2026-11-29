@@ -231,6 +231,7 @@ describe('model.getDownloadCommand offers the files the download route offers', 
   });
 });
 
+// Matches the download route's gate (getFileForModelVersion, file.service.ts); see #10842.
 describe('model.getDownloadCommand on a POI model', () => {
   it('is not found for a signed-in non-owner', async () => {
     givenModel({ poi: true });
@@ -249,6 +250,7 @@ describe('model.getDownloadCommand on a POI model', () => {
   });
 });
 
+// Matches the download route's gate (getFileForModelVersion, file.service.ts); see #10842.
 describe('model.getDownloadCommand on an unpublished version of a published model', () => {
   it('is not found for a signed-in non-owner', async () => {
     givenModel({}, 'Download', [MODEL_FILE], 'Draft');

@@ -172,6 +172,21 @@ const CASES: Case[] = [
     restricted: true,
   },
   {
+    name: 'a run approved',
+    setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = 'Approved' WHERE id = ${k.version}`,
+    restricted: false,
+  },
+  {
+    name: 'a run in review',
+    setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = 'InReview' WHERE id = ${k.version}`,
+    restricted: false,
+  },
+  {
+    name: 'a run with no training status',
+    setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = NULL WHERE id = ${k.version}`,
+    restricted: false,
+  },
+  {
     name: 'a post image that needs review',
     setup: (k) => `UPDATE "Image" SET "needsReview" = 'other' WHERE id = ${k.image}`,
     restricted: true,
