@@ -53,7 +53,7 @@ import {
   type RegisteredRemixApp,
 } from '~/server/services/remix-app-registry.service';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
-import { fetchThroughCache } from '~/server/utils/cache-helpers';
+import { sha256Hex } from '~/server/services/apps/doc-store-hook';
 import { CacheTTL } from '~/server/common/constants';
 import type {
   RemixAnswer,
@@ -64,7 +64,7 @@ import type {
   RemixViewerAsk,
 } from '~/shared/remix-apps/define';
 import { remixOptionEffects } from '~/shared/remix-apps/mock-host';
-import type { RemixBranchReplayer } from '~/shared/remix-apps/validate';
+import { REMIX_MAX_BRANCHES, type RemixBranchReplayer } from '~/shared/remix-apps/validate';
 import { isDefined } from '~/utils/type-guards';
 import {
   remixAnswerRefusal,
@@ -325,18 +325,23 @@ async function optionPrices({
   return Object.fromEntries(priced.filter(isDefined));
 }
 
-/** Each option's next effect, from one call; an option whose replay the checks refuse is left out. */
+/** Each option's next effect, in as few calls as the branch cap allows; an option whose replay the checks refuse is left out. */
 async function branchedOptionEffects(
   branches: RemixBranchReplayer,
   source: RemixAppSource,
   log: RemixLogEntry[],
   spec: Extract<RemixAsk, { kind: 'choice' }>
 ) {
-  const [, ...outcomes] = await branches(
-    source,
-    log,
-    spec.options.map(({ value }): RemixLogEntry[] => [{ type: 'ask', answer: value }])
-  );
+  const outcomes: Awaited<ReturnType<RemixBranchReplayer>> = [];
+  for (let i = 0; i < spec.options.length; i += REMIX_MAX_BRANCHES) {
+    const chunk = spec.options.slice(i, i + REMIX_MAX_BRANCHES);
+    const [, ...answered] = await branches(
+      source,
+      log,
+      chunk.map(({ value }): RemixLogEntry[] => [{ type: 'ask', answer: value }])
+    );
+    outcomes.push(...answered);
+  }
   return spec.options.flatMap(({ value }, i) => {
     const outcome = outcomes[i];
     if (!outcome || outcome instanceof RemixReplayError) return [];
@@ -387,36 +392,27 @@ function remixAuthorText(part: NonNullable<AuthorPart>, prompt: string) {
     : { text: prompt, whole: true };
 }
 
-/** A cached entry is served up to twice its ttl (`fetchThroughCache`): a day at most. */
-const AUTHOR_VERDICT_TTL = CacheTTL.day / 2;
-
-class UncachedVerdict extends Error {
-  constructor(readonly verdict: PromptClassification | null) {
-    super('not a cacheable pass');
-  }
-}
+/** How long a vouched pass on an author part is reused. */
+const AUTHOR_VERDICT_TTL_SECONDS = CacheTTL.day;
 
 /**
- * The off-green verdict on an author part, by source and text. Only a vouched pass is cached;
- * `null` when there is no verdict (classifier or cache down), which refuses the run.
+ * The off-green verdict on an author part, by source and text. Only a vouched pass is cached, and
+ * an entry past its TTL is gone, never served stale. `null` when the classifier fails.
  */
 async function authorVerdict(sha256: string, text: string): Promise<PromptClassification | null> {
-  const textSha = createHash('sha256').update(text).digest('hex');
-  try {
-    return await fetchThroughCache(
-      `${REDIS_KEYS.CACHES.REMIX_APP_AUTHOR_VERDICT}:${sha256}:${textSha}`,
-      async () => {
-        const verdict = await classifyPromptServer({ prompt: text, isGreen: false }).catch(
-          () => null
-        );
-        if (verdict?.outcome === 'pass' && !verdict.externalError) return verdict;
-        throw new UncachedVerdict(verdict);
-      },
-      { ttl: AUTHOR_VERDICT_TTL }
+  const key = `${REDIS_KEYS.CACHES.REMIX_APP_AUTHOR_VERDICT}:${sha256}:${sha256Hex(text)}` as const;
+  const cached = await clusterCacheGuard.readOr(
+    'authorVerdict',
+    () => redis.packed.get<PromptClassification>(key),
+    null
+  );
+  if (cached?.outcome === 'pass' && !cached.externalError) return cached;
+  const verdict = await classifyPromptServer({ prompt: text, isGreen: false }).catch(() => null);
+  if (verdict?.outcome === 'pass' && !verdict.externalError)
+    await clusterCacheGuard.writeBestEffort('authorVerdict', () =>
+      redis.packed.set(key, verdict, { EX: AUTHOR_VERDICT_TTL_SECONDS })
     );
-  } catch (error) {
-    return error instanceof UncachedVerdict ? error.verdict : null;
-  }
+  return verdict;
 }
 
 export const REMIX_APP_PROMPT_REFUSED =
@@ -447,12 +443,11 @@ async function assertAppPromptPasses(
   }
   const isGreen = !!caller.features.isGreen;
   const { text, whole } = remixAuthorText(part, prompt);
-  // Off green, the whole prompt judged as the author's is the same call as the viewer's.
-  const shared = whole && !isGreen;
-  // Off green on every domain: a hold takes the app out everywhere, and green's own list strikes nobody.
-  const [author, viewer] = await Promise.all([
+  // The author's part off green on every domain: a hold takes the app out everywhere, and green's
+  // own list strikes nobody. The whole prompt is judged fresh: its verdict reaches the viewer's audit.
+  const [author, verdict] = await Promise.all([
     authorVerdict(part.sha256, text),
-    shared ? null : classifyPromptServer({ prompt, isGreen }).catch(() => null),
+    classifyPromptServer({ prompt, isGreen }).catch(() => null),
   ]);
   // Unjudged, it could still block in the viewer's audit a moment later.
   if (!author || (author.outcome === 'pass' && author.externalError))
@@ -479,12 +474,12 @@ async function assertAppPromptPasses(
     );
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: REMIX_APP_HELD });
   }
-  const verdict = shared ? author : viewer;
   if (verdict?.outcome === 'pass' && !verdict.externalError) return verdict;
   if (!verdict || verdict.outcome === 'pass')
     throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: REMIX_APP_UNCHECKED });
-  // Green's own list strikes nobody, and holds no app back from the other domains.
-  if (!isGreen) await recordCombinationBlock(slug, verdict, caller.user.id);
+  // Green's own list strikes nobody, and holds no app back from the other domains. Judged whole,
+  // the viewer's words are in it, so it counts against the app no more than against the viewer.
+  if (!isGreen && !whole) await recordCombinationBlock(slug, verdict, caller.user.id);
   // An event, not an audit row: a row would feed the viewer's blocked-prompt count.
   logToAxiom({
     name: 'remix-combination-refusal',

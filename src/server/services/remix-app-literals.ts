@@ -11,7 +11,7 @@ type Literals = { all: Set<string>; prompts: string[] };
  * literal and every literal piece of a template, and of those, the ones inside a `prompt` given to
  * `ctx.workflow` or `ctx.ask`. A computed part (a variable, an answer) is in neither. `null` when
  * the source doesn't parse: then nothing about it can be checked, so it is refused.
- * Cached by source sha256: a parse of a large source costs milliseconds, and every ask replay reads it.
+ * Cached by source sha256: every ask replay reads it.
  */
 export async function remixSourceLiterals(source: string): Promise<Literals | null> {
   const read = await fetchThroughCache(
