@@ -74,7 +74,7 @@ function ImageCardContent({ data, hideCreator, aspectRatio, mediaWidth }: Props)
           <div className="ml-auto flex flex-col gap-2">
             <ImageContextMenu image={data} />
             <CardRemixButton image={data} />
-            <MoreLikeThisButton image={data} />
+            <MoreLikeThisButton image={data} withPreview />
           </div>
         </div>
       }

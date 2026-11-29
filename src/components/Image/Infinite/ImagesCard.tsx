@@ -298,7 +298,7 @@ function ImagesCardContent({
                         </HoverActionButton>
                       </RemixMenu>
                     )}
-                    <MoreLikeThisButton image={image} />
+                    <MoreLikeThisButton image={image} withPreview />
                     {scheduled && (
                       <Tooltip label="Scheduled">
                         <ThemeIcon size={30} radius="xl" variant="filled" color="blue">
