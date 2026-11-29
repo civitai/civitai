@@ -894,9 +894,10 @@ func (s *Server) noteWriteFormat(ctx context.Context, endpoint string, c *comput
 //     AnswerRegionBlocked on, and which is otherwise the `region-blocked` fallback (the app answers it).
 //   - a user agent matching a crawler pattern is `crawler-user-agent`: verifyBot may then set the
 //     verified-crawler header (it also needs the IP in that crawler's published ranges), which changes
-//     the answer, and only the app holds those ranges. A request whose user agent matches none can
-//     never be verified, so its incoming header is the app's to strip; one that still carries it
-//     falls back in prepare (`verified-bot`).
+//     the answer. The REST routes leave that decision to the app; the tRPC feed routes make it here
+//     with ServeCrawlers on (trpcRequestPolicy). A request whose user agent matches none can never be
+//     verified, so its incoming header is the app's to strip; one that still carries it falls back in
+//     prepare (`verified-bot`) with ServeCrawlers off.
 //
 // The policy's default response headers need nothing here: Cache-Control is written with every
 // answer (trpc.WriteResult; the app's private default unless the answer is edge-cacheable).
