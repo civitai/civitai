@@ -1,7 +1,14 @@
-import { captureImageStateHeldSql } from '~/server/services/legal-hold.service';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
+import { childSafetyImageCase } from '@civitai/db-queries/child-safety-case';
+import { sql, type Kysely } from 'kysely';
+import type { DB } from '@civitai/db-schema/kysely';
+import { toPrismaSql } from '~/server/db/prisma-sql-kysely';
+import { finalCsamHeldSql } from '~/server/services/creator-service-deal-file-held-sql';
+import { constants } from '~/server/common/constants';
 import { Prisma } from '@prisma/client';
 import { NsfwLevel } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import {
   CopyObjectCommand,
   GetObjectCommand,
@@ -22,6 +29,8 @@ import { holdServiceDealForReview } from '~/server/services/creator-service-escr
 import { transitionDeal } from '~/server/services/creator-service-deal.service';
 import {
   dealReadyToDeliver,
+  entryImageGone,
+  fileImageGone,
   liveFile,
   SCANNED_FILE_KINDS,
 } from '~/server/services/creator-service-deal-file-sql';
@@ -42,12 +51,14 @@ import {
   SERVICE_ATTACHMENT_MAX_FILES,
   SERVICE_FILE_DOWNLOAD_EXPIRY_SECONDS,
   SERVICE_FINAL_EXTENSIONS,
+  SERVICE_FINAL_PDF_REFUSAL,
   SERVICE_FINAL_VIDEO_EXTENSIONS,
-  SERVICE_FINAL_VIDEO_MAX_BYTES,
+  SERVICE_FINAL_VIDEO_TOO_LARGE,
   SERVICE_FINAL_MAX_BYTES,
   SERVICE_FINAL_MAX_FILES,
   SERVICE_PREVIEW_ANIMATED_MAX_BYTES,
   SERVICE_PREVIEW_GIVE_UP_MS,
+  SERVICE_FINAL_OVER_LEVEL_REASON,
   SERVICE_PREVIEW_OVER_LEVEL_REASON,
   SERVICE_PREVIEW_MAX_BYTES,
   SERVICE_PREVIEW_MAX_FILES,
@@ -129,6 +140,7 @@ export const isFinalVideoName = (fileName: string) =>
 /** Refuses a Final we cannot inspect: an unknown type, or an archive other than a plain .zip. */
 export function assertFinalFileType(fileName: string, { video = true } = {}) {
   const extension = fileExtension(cleanFileName(fileName));
+  if (extension === 'pdf') throw throwBadRequestError(SERVICE_FINAL_PDF_REFUSAL);
   if (
     !(SERVICE_FINAL_EXTENSIONS as readonly string[]).includes(extension) ||
     (!video && isFinalVideoName(fileName))
@@ -144,10 +156,8 @@ export function assertFinalFileType(fileName: string, { video = true } = {}) {
 function assertScannableFile(fileName: string, size: number, { video = true } = {}) {
   assertFinalFileType(fileName, { video });
   if (size > SERVICE_FINAL_MAX_BYTES) throw throwBadRequestError('That file is too large.');
-  if (isFinalVideoName(fileName) && size > SERVICE_FINAL_VIDEO_MAX_BYTES)
-    throw throwBadRequestError(
-      `A video cannot be more than ${SERVICE_FINAL_VIDEO_MAX_BYTES / (1024 * 1024)} MB.`
-    );
+  if (isFinalVideoName(fileName) && size > constants.mediaUpload.maxVideoFileSize)
+    throw throwBadRequestError(SERVICE_FINAL_VIDEO_TOO_LARGE);
   // An image is scanned whole, so it has its own, lower, cap.
   if (
     (SERVICE_ZIP_IMAGE_EXTENSIONS as readonly string[]).includes(
@@ -530,13 +540,10 @@ async function deleteFile(fileId: number, scope: Prisma.Sql) {
     await tx.$queryRaw`
       SELECT 1 FROM "ServiceDealFileEntry" e WHERE e."fileId" = ${fileId}::int FOR UPDATE OF e`;
     // An image that passed has no more use for its copy.
-    const copies = await tx.$queryRaw<{ imageId: number }[]>`
-      SELECT e."imageId" FROM "ServiceDealFileEntry" e
+    const copies = await tx.$queryRaw<{ id: number; imageId: number }[]>`
+      SELECT e."id", e."imageId" FROM "ServiceDealFileEntry" e
       WHERE e."fileId" = ${fileId}::int AND e."imageId" IS NOT NULL
         AND e."scanStatus" = 'Passed'::"ServiceDealFileScanStatus"`;
-    await tx.$executeRaw`
-      UPDATE "ServiceDealFileEntry" SET "imageId" = NULL, "scanKey" = NULL
-      WHERE "fileId" = ${fileId}::int AND "scanStatus" = 'Passed'::"ServiceDealFileScanStatus"`;
     // Only hidden here; purgeRemovedFiles deletes what nothing keeps. The work below must depend
     // on the file alone, never on what keeps it.
     const [file] = await tx.$queryRaw<
@@ -548,8 +555,8 @@ async function deleteFile(fileId: number, scope: Prisma.Sql) {
     return { file, copies };
   });
 
-  await deleteImages(removed.copies.map(({ imageId }) => imageId));
   const { file } = removed;
+  await deleteEntryCopies(removed.copies);
   // An upload never completed still sits at the uploader's key, which they can write to: the
   // server keeps its own copy instead.
   if (isUploaderKey(file.s3Key)) await keepServerCopy(await getBucket(), file.id, file.s3Key);
@@ -566,13 +573,100 @@ type FileObjects = {
   imageId: number | null;
 };
 
-async function deleteImages(imageIds: number[]) {
-  if (!imageIds.length) return;
+/** Deletes scan copies one by one; returns the ids that went. A copy kept for its case stays. */
+async function deleteImages(imageIds: number[], onDeleted?: CopyDeleteRecord) {
+  const gone: number[] = [];
+  if (!imageIds.length) return gone;
   const service = await import('~/server/services/image.service');
-  for (const id of imageIds)
-    await service
-      .deleteImages([id], { updatePosts: false, actor: { system: 'creator-service-deal-file' } })
+  for (const id of imageIds) {
+    const deleted = await service
+      .deleteImages([id], {
+        updatePosts: false,
+        actor: { system: 'creator-service-deal-file' },
+        onDeleted,
+      })
       .catch(() => null);
+    if (deleted?.some((row) => row.id === id)) gone.push(id);
+  }
+  return gone;
+}
+
+/**
+ * Marks entries whose copies a delete is about to remove, so a retry can tell its own delete from one
+ * made elsewhere. Only a copy still there is marked: one already gone was not this delete's.
+ */
+export async function markCopyDeletes(entryIds: number[]) {
+  if (!entryIds.length) return;
+  await dbWrite.$executeRaw`
+    UPDATE "ServiceDealFileEntry" e SET "copyDeleteStartedAt" = now()
+    WHERE e."id" IN (${Prisma.join(entryIds)})
+      AND EXISTS (SELECT 1 FROM "Image" i WHERE i."id" = e."imageId")`;
+}
+
+/** Runs in an image delete's own transaction (`onDeleted`), with the rows it deleted. */
+export type CopyDeleteRecord = (db: Kysely<DB>, deleted: { id: number }[]) => Promise<void>;
+
+/**
+ * Lets go of these entries' copies that the delete running it removed, in that delete's own
+ * transaction, so a crash cannot leave a copy gone and its entry still pointed: either both commit
+ * or neither. An entry no file owns goes with its copy. Which entries went is read from what the
+ * delete returned once committed, never from here: this runs before the commit, which may fail.
+ */
+export function releaseEntryCopies(entryIds: number[]): CopyDeleteRecord {
+  return async (db, deleted) => {
+    await sql`
+      WITH released AS (
+        SELECT e."id", e."fileId" FROM "ServiceDealFileEntry" e
+        WHERE e."id" = ANY(${entryIds}::int[])
+          AND e."imageId" = ANY(${deleted.map(({ id }) => id)}::int[])
+      ), dropped AS (
+        DELETE FROM "ServiceDealFileEntry" e USING released r
+        WHERE e."id" = r."id" AND r."fileId" IS NULL RETURNING e."id"
+      ), cleared AS (
+        UPDATE "ServiceDealFileEntry" e
+        SET "imageId" = NULL, "scanKey" = NULL, "copyDeleteStartedAt" = NULL
+        FROM released r WHERE e."id" = r."id" AND r."fileId" IS NOT NULL RETURNING e."id"
+      )
+      SELECT "id" FROM dropped UNION ALL SELECT "id" FROM cleared`.execute(db);
+  };
+}
+
+/**
+ * After a delete that ran `releaseEntryCopies`: an entry whose copy still exists (kept for its case,
+ * or the delete failed) is unmarked and stays pointed. One still marked whose copy is gone was not
+ * let go by this delete, so its copy went some other way: it stays pointed and marked, its file
+ * refused (`fileImageGone`), and is logged as stranded.
+ */
+export async function settleCopyDeletes(entryIds: number[]) {
+  if (!entryIds.length) return;
+  const stranded = await dbWrite.$queryRaw<{ id: number; fileId: number | null }[]>`
+    SELECT e."id", e."fileId" FROM "ServiceDealFileEntry" e
+    WHERE e."id" IN (${Prisma.join(entryIds)}) AND e."copyDeleteStartedAt" IS NOT NULL
+      AND ${entryImageGone(Prisma.sql`e`)}`;
+  for (const { id, fileId } of stranded)
+    logToAxiom({
+      name: 'deal_copy_settle_stranded',
+      type: 'warning',
+      message: 'a marked scan copy is gone, but not by this delete; its file stays refused',
+      entryId: id,
+      fileId,
+    });
+  await dbWrite.$executeRaw`
+    UPDATE "ServiceDealFileEntry" e SET "copyDeleteStartedAt" = NULL
+    WHERE e."id" IN (${Prisma.join(entryIds)}) AND e."copyDeleteStartedAt" IS NOT NULL
+      AND EXISTS (SELECT 1 FROM "Image" i WHERE i."id" = e."imageId")`;
+}
+
+/** Marks, deletes and settles these entries' scan copies; returns the entry ids let go. */
+async function deleteEntryCopies(entries: { id: number; imageId: number }[]) {
+  const ids = entries.map(({ id }) => id);
+  await markCopyDeletes(ids);
+  const gone = await deleteImages(
+    entries.map(({ imageId }) => imageId),
+    releaseEntryCopies(ids)
+  );
+  await settleCopyDeletes(ids);
+  return entries.filter(({ imageId }) => gone.includes(imageId)).map(({ id }) => id);
 }
 
 /** Deletes every stored version of one object; false (and logged) when any may remain. */
@@ -668,20 +762,40 @@ async function deleteFileObjects(
 }
 
 /**
- * Whether a file must be kept when it is removed, judged from the row each time: its uploader is
- * named on a report, or a scan of it has not passed (an image in it, its own scan copy, or a
- * processing step still running). `f` names the file row.
+ * An image entry refused only for a rating above its deal's level, whose image nothing has flagged
+ * since: a rating mismatch, not a verdict on the content. It does not keep a removed file, and its
+ * copy is deleted by the purge, with the file. `e` names the entry row.
  */
-const mustKeep = (f: Prisma.Sql) => Prisma.sql`(${uploaderReported(f)} OR ${scanOpen(f)})`;
-
-const uploaderReported = (f: Prisma.Sql) => Prisma.sql`EXISTS (
-  SELECT 1 FROM "CsamReport" r JOIN "ServiceDeal" rd ON rd."id" = ${f}."dealId"
-  WHERE r."userId" = CASE WHEN ${f}."kind"::text = 'Attachment' THEN rd."buyerId" ELSE rd."sellerId" END
+export const entryOnlyOverLevel = (e: Prisma.Sql) => Prisma.sql`(
+  ${e}."scanStatus" = 'Failed'::"ServiceDealFileScanStatus"
+  AND ${e}."failReason" = ${SERVICE_FINAL_OVER_LEVEL_REASON}
+  AND (
+    -- An image row that is gone, or cannot be read, keeps it: only one seen unflagged lets it go.
+    (${e}."imageId" IS NOT NULL
+      AND EXISTS (SELECT 1 FROM "Image" oi WHERE oi."id" = ${e}."imageId"
+        AND oi."ingestion" = 'Scanned'::"ImageIngestionStatus" AND oi."needsReview" IS NULL
+        AND NOT oi."poi" AND NOT oi."minor" AND oi."blockedFor" IS NULL
+        AND ((oi."id")::text IN (${Prisma.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})) IS NOT TRUE
+        AND ${toPrismaSql(childSafetyImageCase('oi'))} IS NOT TRUE))
+    -- Or the purge already deleted its copy, so a run that stops part-way does not strand the file.
+    OR (${e}."imageId" IS NULL
+      AND EXISTS (SELECT 1 FROM "ServiceDealFilePurge" p WHERE p."fileId" = ${e}."fileId"))
+  )
 )`;
 
-const scanOpen = (f: Prisma.Sql) => Prisma.sql`(
+/** An image entry whose copy is still the moderators' evidence. `e` names the entry row. */
+const entryKept = (e: Prisma.Sql) => Prisma.sql`(
+  ${e}."scanStatus" <> 'Passed'::"ServiceDealFileScanStatus" AND NOT ${entryOnlyOverLevel(e)}
+)`;
+
+/**
+ * Whether a file must be kept when it is removed, judged from the row each time: an image in it is
+ * unchecked or refused for anything but its rating, its own scan copy has not passed, or a
+ * processing step still runs. `f` names the file row.
+ */
+const mustKeep = (f: Prisma.Sql) => Prisma.sql`(
   EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e
-    WHERE e."fileId" = ${f}."id" AND e."scanStatus" <> 'Passed'::"ServiceDealFileScanStatus")
+    WHERE e."fileId" = ${f}."id" AND ${entryKept(Prisma.sql`e`)})
   OR (${f}."imageId" IS NOT NULL AND ${f}."scanStatus" <> 'Passed'::"ServiceDealFileScanStatus")
   OR (${f}."processingAt" IS NOT NULL AND ${f}."scanStatus" = 'Pending'::"ServiceDealFileScanStatus")
 )`;
@@ -693,10 +807,11 @@ const dealHeld = (f: Prisma.Sql) => Prisma.sql`EXISTS (
 )`;
 
 /**
- * A removed file whose scans finished clean (or that can never be judged), with an uploader not on
- * a report and its scan copies gone. Deal holds are not checked here; `purgeable` adds them. A
- * removed file whose scan failed, or is still to come, stays for the moderators. `f` names the
- * file row.
+ * A removed file whose scans finished clean, or that can never be judged, or that failed only for a
+ * rating above its deal's level. Its scan copies are gone, except those of such over-level images,
+ * which the purge deletes with the file. Deal holds are not checked here; `purgeable` adds them. A
+ * file whose scan failed for any other reason, or is still to come, stays for the moderators. `f`
+ * names the file row.
  */
 const purgeableState = (f: Prisma.Sql) => Prisma.sql`(
   ${f}."removedAt" IS NOT NULL
@@ -711,13 +826,25 @@ const purgeableState = (f: Prisma.Sql) => Prisma.sql`(
       AND ${f}."kind" <> 'Preview'::"ServiceDealFileKind"
       AND ${f}."malwareScanStatus" <> 'Failed'::"ServiceDealFileScanStatus"
       AND NOT EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e
-        WHERE e."fileId" = ${f}."id" AND e."scanStatus" = 'Failed'::"ServiceDealFileScanStatus"))
+        WHERE e."fileId" = ${f}."id" AND e."scanStatus" = 'Failed'::"ServiceDealFileScanStatus"
+          AND NOT ${entryOnlyOverLevel(Prisma.sql`e`)}))
+    -- Failed only for a rating above the deal's level: every other image passed, and the malware scan did not fail.
+    OR (${f}."scanStatus" = 'Failed'::"ServiceDealFileScanStatus"
+      AND ${f}."kind" <> 'Preview'::"ServiceDealFileKind"
+      AND ${f}."malwareScanStatus" <> 'Failed'::"ServiceDealFileScanStatus"
+      AND EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e
+        WHERE e."fileId" = ${f}."id" AND ${entryOnlyOverLevel(Prisma.sql`e`)})
+      AND NOT EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e
+        WHERE e."fileId" = ${f}."id" AND e."scanStatus" <> 'Passed'::"ServiceDealFileScanStatus"
+          AND NOT ${entryOnlyOverLevel(Prisma.sql`e`)}))
     OR (${f}."kind" = 'Preview'::"ServiceDealFileKind"
       AND ${f}."scanStatus" = 'Pending'::"ServiceDealFileScanStatus"))
   AND NOT ${mustKeep(f)}
-  -- Scan copies of its images go first (deleteEntryScanCopies).
+  -- Scan copies of its images go first (deleteEntryScanCopies); one refused only for its rating
+  -- goes in the purge, behind the same holds as the file.
   AND NOT EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e
-    WHERE e."fileId" = ${f}."id" AND e."imageId" IS NOT NULL)
+    WHERE e."fileId" = ${f}."id" AND e."imageId" IS NOT NULL
+      AND NOT ${entryOnlyOverLevel(Prisma.sql`e`)})
 )`;
 
 const purgeable = (f: Prisma.Sql) => Prisma.sql`(${purgeableState(f)} AND NOT ${dealHeld(f)})`;
@@ -764,6 +891,16 @@ export async function purgeRemovedFiles({ limit = 50 } = {}) {
       ).length > 0;
     const deleted = await deleteFileObjects(file, stillDeletable);
     if (!deleted) continue;
+    // A copy of an image refused only for its rating goes with its file. One that stays (kept for
+    // its case) keeps the row, for the next run to judge again.
+    const copies = await dbWrite.$queryRaw<{ id: number; imageId: number }[]>`
+      SELECT e."id", e."imageId" FROM "ServiceDealFileEntry" e
+      WHERE e."fileId" = ${file.id}::int AND e."imageId" IS NOT NULL
+        AND ${entryOnlyOverLevel(Prisma.sql`e`)}`;
+    if (copies.length) {
+      if (!(await stillDeletable())) continue;
+      if ((await deleteEntryCopies(copies)).length !== copies.length) continue;
+    }
     const done = await dbWrite.$transaction(async (tx) => {
       await tx.$executeRaw`DELETE FROM "ServiceDealFileEntry" WHERE "fileId" = ${file.id}::int`;
       const gone = await tx.$executeRaw`DELETE FROM "ServiceDealFile" WHERE "id" = ${file.id}::int`;
@@ -930,6 +1067,8 @@ type ListedFile = {
   previewUrl: string | null;
   /** A ready preview this domain may not show; `previewUrl` is null. */
   previewOffDomain?: boolean;
+  /** A Final the viewer may have but this domain may not serve; `canDownload` is false. */
+  downloadOffDomain?: boolean;
   canDownload: boolean;
   /** Moderators only: when the uploader removed a file that was kept. */
   removedAt?: Date;
@@ -950,7 +1089,8 @@ type FileRow = {
   watermarkedKey: string | null;
   removedAt: Date | null;
   nsfwLevel: number | null;
-};
+  s3Key: string;
+} & FinalLevelFacts;
 
 /**
  * A Final's own scan verdicts let the buyer have it. Checked at the gate as well as by
@@ -988,6 +1128,7 @@ export async function listServiceDealFiles({
   isModerator,
   canReviewCsam = false,
   servableLevels,
+  moderatorFetch = false,
 }: {
   dealId: number;
   userId: number;
@@ -996,6 +1137,8 @@ export async function listServiceDealFiles({
   canReviewCsam?: boolean;
   /** What this domain may show; a preview rated outside it is listed without its URL. */
   servableLevels: number;
+  /** The moderator dispute tool: `canDownload` answers for its download, as `resolveServiceDealFileDownload` does. */
+  moderatorFetch?: boolean;
 }) {
   const [deal] = await dbWrite.$queryRaw<DealForFiles[]>`
     SELECT d."id", d."buyerId", d."sellerId", d."status"::text AS "status", d."revisionsUsed",
@@ -1013,12 +1156,13 @@ export async function listServiceDealFiles({
   const rows = await dbWrite.$queryRaw<FileRow[]>`
     SELECT f."id", f."round", f."kind", f."fileName", f."mimeType", f."size", f."deliverySize",
       f."status", f."failReason", f."scanStatus", f."malwareScanStatus", f."watermarkedKey",
-      f."removedAt", f."nsfwLevel"
+      f."removedAt", f."nsfwLevel", f."s3Key", ${finalLevelColumns}
     FROM "ServiceDealFile" f
     WHERE f."dealId" = ${dealId}::int
     ORDER BY f."round", f."id"`;
 
   const privileged = isSeller || isModerator;
+  const disputeReview = isModerator && moderatorFetch;
   // A removed file is for moderators who are not a party to the deal.
   const seesRemoved = isModerator && !isSeller && !isBuyer;
   return rows.flatMap((row): ListedFile[] => {
@@ -1036,7 +1180,10 @@ export async function listServiceDealFiles({
           failReason: row.failReason,
           scanStatus: row.scanStatus,
           previewUrl: null,
-          canDownload: canReviewCsam,
+          canDownload:
+            canReviewCsam &&
+            !isUploaderKey(row.s3Key) &&
+            finalLevelGate(row, servableLevels, disputeReview) === 'served',
           removedAt: row.removedAt,
         },
       ];
@@ -1061,7 +1208,10 @@ export async function listServiceDealFiles({
           failReason: owner ? row.failReason : null,
           scanStatus: row.scanStatus,
           previewUrl: null,
-          canDownload: row.status === 'Ready' && (owner || cleared),
+          canDownload:
+            row.status === 'Ready' &&
+            (owner || cleared) &&
+            finalLevelGate(row, servableLevels, disputeReview, isBuyer) === 'served',
         },
       ];
     }
@@ -1071,12 +1221,16 @@ export async function listServiceDealFiles({
     // A buyer sees a preview only once it is scanned, marked and published: never the original.
     if (buyerOnly && row.kind === 'Preview' && row.status !== 'Ready') return [];
 
-    const downloadable =
+    const allowed =
       row.kind === 'Final' &&
       row.status === 'Ready' &&
       (privileged ||
         (buyerOwnsFinals(deal) && row.round === deal.revisionsUsed && finalScansClear(row)));
-    const lockedFinal = buyerOnly && row.kind === 'Final' && !downloadable;
+    const levelGate = allowed
+      ? finalLevelGate(row, servableLevels, disputeReview, isSeller)
+      : 'refused';
+    const downloadable = levelGate === 'served';
+    const lockedFinal = buyerOnly && row.kind === 'Final' && !allowed;
     const offDomain =
       row.kind === 'Preview' && !!row.nsfwLevel && !Flags.intersects(row.nsfwLevel, servableLevels);
     const key = offDomain ? null : row.watermarkedKey;
@@ -1103,6 +1257,7 @@ export async function listServiceDealFiles({
               })
             : null,
         ...(offDomain && row.status === 'Ready' ? { previewOffDomain: true } : {}),
+        ...(levelGate === 'offDomain' ? { downloadOffDomain: true } : {}),
         canDownload: downloadable,
       },
     ];
@@ -1127,6 +1282,70 @@ export type ServiceDealFileDownload = {
   /** A removed file is signed only once its access is recorded. */
   removed: boolean;
 };
+
+/** The columns `finalLevelGate` reads, over the file row `f`. */
+const finalLevelColumns = Prisma.sql`f."scannedEtag",
+      (SELECT max(e."nsfwLevel") FROM "ServiceDealFileEntry" e WHERE e."fileId" = f."id") AS "contentLevel",
+      ${finalCsamHeldSql(Prisma.sql`f."id"`)} AS "csamHeld",
+      EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e JOIN "Image" i ON i."id" = e."imageId"
+        WHERE e."fileId" = f."id" AND i."blockedFor" IS NOT NULL) AS "imageBlocked",
+      -- Not entryImageGone: a rated entry whose copy was let go (imageId cleared) counts here too.
+      EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e
+        WHERE e."fileId" = f."id" AND e."nsfwLevel" IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM "Image" i WHERE i."id" = e."imageId")) AS "ratedImageGone",
+      ${fileImageGone(Prisma.sql`f`)} AS "imageGone",
+      EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e
+        WHERE e."fileId" = f."id" AND e."scanStatus" = 'Failed'::"ServiceDealFileScanStatus"
+          AND e."failReason" IS DISTINCT FROM ${SERVICE_FINAL_OVER_LEVEL_REASON}) AS "entryRefused"`;
+
+type FinalLevelFacts = {
+  scannedEtag: string | null;
+  /** The highest rating among the file's scanned images; null for a file with none. */
+  contentLevel: number | null;
+  csamHeld: boolean;
+  /** An image in it is blocked, for any reason. */
+  imageBlocked: boolean;
+  ratedImageGone: boolean;
+  /** An entry still points at an image that is gone, so nothing shows the image was not held. */
+  imageGone: boolean;
+  /** An entry failed its scan for a reason other than its rating. */
+  entryRefused: boolean;
+};
+
+/**
+ * Whether a Final's rating lets this domain serve it: a video, or a file whose images were rated (an
+ * image, or a zip of them), goes only where that rating may be shown. The list and the download
+ * share this gate; the dispute tool passes `disputeReview` to both. 'offDomain': rated, but outside
+ * this domain's levels.
+ */
+function finalLevelGate(
+  row: { kind: ServiceDealFileKind; fileName: string } & FinalLevelFacts,
+  servableLevels: number,
+  disputeReview: boolean,
+  /** The uploader taking back their own original, never the delivery copy. */
+  ownOriginal = false
+): 'served' | 'offDomain' | 'refused' {
+  // A file of any kind held for CSAM or a minor goes only through the CSAM path, never this route,
+  // rated or not. Its uploader still gets their own original back, unless an image in it is blocked.
+  if (row.csamHeld && !(ownOriginal && !row.imageBlocked)) return 'refused';
+  // Fails closed: the entry's verdict outlives its image, and a gone image may have been held. An
+  // entry refused for anything but its rating also refuses its uploader's own original.
+  if (row.imageGone || (ownOriginal && row.entryRefused)) return 'refused';
+  if (row.kind !== 'Final') return 'served';
+  const video = isFinalVideoName(row.fileName);
+  if (!video && row.contentLevel === null) return 'served';
+  // A video never stamped (refused, or not scanned yet) goes only to dispute review.
+  if (video && !row.scannedEtag && !disputeReview) return 'refused';
+  const levelInDomain = !!row.contentLevel && Flags.intersects(row.contentLevel, servableLevels);
+  // Dispute review sees it whatever its rating, Blocked included (no domain's levels hold it), but
+  // only while its scan image still exists to show it is not held.
+  if (!levelInDomain && !(disputeReview && !row.ratedImageGone))
+    // A rating no domain shows (Blocked) is refused, so no other domain is offered for it.
+    return row.contentLevel && Flags.intersects(row.contentLevel, allBrowsingLevelsFlag)
+      ? 'offDomain'
+      : 'refused';
+  return 'served';
+}
 
 /**
  * The object a user may download, or null (the route answers 404 for null, so a file id reveals
@@ -1161,7 +1380,7 @@ export async function resolveServiceDealFileDownload({
   moderatorFetch?: boolean;
 }): Promise<ServiceDealFileDownload | null> {
   const [row] = await dbWrite.$queryRaw<
-    {
+    ({
       dealId: number;
       s3Key: string;
       deliveryKey: string | null;
@@ -1177,21 +1396,12 @@ export async function resolveServiceDealFileDownload({
       revisionsUsed: number;
       completedAt: Date | null;
       removedAt: Date | null;
-      scannedEtag: string | null;
       scannedVersionId: string | null;
-      contentLevel: number | null;
-      csamHeld: boolean;
-      ratedImageGone: boolean;
-    }[]
+    } & FinalLevelFacts)[]
   >`
     SELECT f."dealId", f."s3Key", f."deliveryKey", f."fileName", f."kind", f."round", f."scanStatus",
-      f."malwareScanStatus", f."status", f."removedAt", f."scannedEtag", f."scannedVersionId",
-      (SELECT max(e."nsfwLevel") FROM "ServiceDealFileEntry" e WHERE e."fileId" = f."id") AS "contentLevel",
-      EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e JOIN "Image" i ON i."id" = e."imageId"
-        WHERE e."fileId" = f."id" AND ${captureImageStateHeldSql('i')}) AS "csamHeld",
-      EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e
-        WHERE e."fileId" = f."id" AND e."nsfwLevel" IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM "Image" i WHERE i."id" = e."imageId")) AS "ratedImageGone",
+      f."malwareScanStatus", f."status", f."removedAt", f."scannedVersionId",
+      ${finalLevelColumns},
       d."buyerId", d."sellerId", d."status"::text AS "dealStatus", d."revisionsUsed", d."completedAt"
     FROM "ServiceDealFile" f JOIN "ServiceDeal" d ON d."id" = f."dealId"
     WHERE f."id" = ${fileId}::int`;
@@ -1239,19 +1449,14 @@ export async function resolveServiceDealFileDownload({
   const role: ServiceDealAccessRole =
     row.sellerId === userId ? 'Seller' : row.buyerId === userId ? 'Buyer' : 'Moderator';
   const bucket = await getBucket();
-  if (row.kind === 'Final' && isFinalVideoName(row.fileName)) {
-    // A video is served only as the version its scan copy was made from, and only where its rating
-    // may be shown. One never stamped (refused, or not scanned yet) goes only to dispute review.
-    const disputeReview = isModerator && !!moderatorFetch;
-    // Held for CSAM or a minor, it goes only through the CSAM path, never this route.
-    if (row.csamHeld) return null;
-    const levelInDomain = !!row.contentLevel && Flags.intersects(row.contentLevel, servableLevels);
-    // Dispute review sees it whatever its rating, Blocked included, which no domain's levels hold,
-    // but only while the scan image that shows it is not held is still there to say so.
-    const levelShown = levelInDomain || (disputeReview && !row.ratedImageGone);
-    if (!levelShown || (!row.scannedEtag && !disputeReview)) return null;
-    if (row.scannedEtag && !(await stillScannedVersion(bucket, key, row))) return null;
-  }
+  const ownOriginal = userId === uploaderId && key === row.s3Key;
+  if (
+    finalLevelGate(row, servableLevels, isModerator && !!moderatorFetch, ownOriginal) !== 'served'
+  )
+    return null;
+  // A video is served only as the version its scan copy was made from.
+  if (row.kind === 'Final' && row.scannedEtag && isFinalVideoName(row.fileName))
+    if (!(await stillScannedVersion(bucket, key, row))) return null;
   return {
     bucket,
     key,
@@ -1406,6 +1611,17 @@ async function failOrRetry(preview: ClaimedPreview, error: unknown) {
 }
 
 /**
+ * The Image a crash left for a copy whose key was recorded, so the copy is never ingested twice. A
+ * copy is never posted, so a posted row with that url is not it.
+ */
+export async function findScanCopyImageId(scanKey: string) {
+  const [existing] = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT "id" FROM "Image" WHERE "url" = ${scanKey}::text AND "postId" IS NULL
+    ORDER BY "id" LIMIT 1`;
+  return existing?.id;
+}
+
+/**
  * A bare Image row, scanned like any upload: no post, no feed, ingestion NOT skipped. The caller
  * records its id on the file so the copy can be found and deleted.
  */
@@ -1448,13 +1664,8 @@ export async function startPreviewScans({ limit = 5 } = {}) {
     const began = Date.now();
     try {
       let frames = 0;
-      let imageId: number | undefined;
-      if (preview.scanKey) {
-        // A crash left the object, and maybe the Image row: find it so it is never ingested twice.
-        const [existing] = await dbWrite.$queryRaw<{ id: number }[]>`
-          SELECT "id" FROM "Image" WHERE "url" = ${preview.scanKey}::text LIMIT 1`;
-        imageId = existing?.id;
-      }
+      // A crash left the object, and maybe the Image row.
+      let imageId = preview.scanKey ? await findScanCopyImageId(preview.scanKey) : undefined;
       if (!imageId) {
         const original = await readObject(await getBucket(), preview.s3Key);
         // Scanned already marked: the transcode is the only place a video gets its mark, and publish reuses this clip.
@@ -1604,34 +1815,45 @@ export async function publishPreviews({ limit = 5 } = {}) {
  * moderation tooling reads, and deleting it would take the evidence with it.
  */
 export async function deleteScanCopies({ limit = 50 } = {}) {
-  const rows = await dbWrite.$queryRaw<{ id: number; imageId: number }[]>`
-    SELECT "id", "imageId" FROM "ServiceDealFile"
-    WHERE "imageId" IS NOT NULL
-      AND (("scanStatus" = 'Passed'::"ServiceDealFileScanStatus"
-          -- A video publishes by copying its scan copy, so the copy waits for that.
-          AND ("mimeType" NOT IN (${VIDEO_MIMES}) OR "watermarkedKey" IS NOT NULL
-            OR "status" = 'Failed'::"ServiceDealFileStatus"))
-        OR ("scanStatus" = 'Pending'::"ServiceDealFileScanStatus"
-          AND "status" = 'Failed'::"ServiceDealFileStatus"))
-    ORDER BY "id" LIMIT ${limit}::int`;
-  if (!rows.length) return 0;
   const service = await import('~/server/services/image.service');
   let deleted = 0;
-  for (const row of rows) {
-    try {
-      await service.deleteImages([row.imageId], {
-        updatePosts: false,
-        actor: { system: 'creator-service-deal-file' },
-      });
-      await dbWrite.$executeRaw`
-        UPDATE "ServiceDealFile" SET "imageId" = NULL, "scanKey" = NULL WHERE "id" = ${row.id}::int`;
-      deleted++;
-    } catch (error) {
-      logPreview(
-        'scan copy delete failed; it will be retried',
-        { fileId: row.id, imageId: row.imageId, error: (error as Error)?.message },
-        'error'
-      );
+  // A copy kept for its case stays selected, so the run pages past it rather than stopping there.
+  for (let afterId = 0; deleted < limit; ) {
+    const rows = await dbWrite.$queryRaw<{ id: number; imageId: number }[]>`
+      SELECT "id", "imageId" FROM "ServiceDealFile"
+      WHERE "imageId" IS NOT NULL AND "id" > ${afterId}::int
+        -- A copy gone some other way keeps its pointer, refused, but is not walked again.
+        AND EXISTS (SELECT 1 FROM "Image" i WHERE i."id" = "imageId")
+        AND (("scanStatus" = 'Passed'::"ServiceDealFileScanStatus"
+            -- A video publishes by copying its scan copy, so the copy waits for that.
+            AND ("mimeType" NOT IN (${VIDEO_MIMES}) OR "watermarkedKey" IS NOT NULL
+              OR "status" = 'Failed'::"ServiceDealFileStatus"))
+          OR ("scanStatus" = 'Pending'::"ServiceDealFileScanStatus"
+            AND "status" = 'Failed'::"ServiceDealFileStatus"))
+      ORDER BY "id" LIMIT ${limit - deleted}::int`;
+    if (!rows.length) break;
+    afterId = rows[rows.length - 1].id;
+    for (const row of rows) {
+      try {
+        // Let go in the delete's own transaction. A copy its case kept, or one gone some other
+        // way, keeps its pointer and key, so it stays refused everywhere.
+        const gone = await service.deleteImages([row.imageId], {
+          updatePosts: false,
+          actor: { system: 'creator-service-deal-file' },
+          onDeleted: (db, rows) =>
+            sql`UPDATE "ServiceDealFile" SET "imageId" = NULL, "scanKey" = NULL
+              WHERE "id" = ${row.id}::int AND "imageId" = ANY(${rows.map(({ id }) => id)}::int[])`
+              .execute(db)
+              .then(() => undefined),
+        });
+        if (gone.some((image) => image.id === row.imageId)) deleted++;
+      } catch (error) {
+        logPreview(
+          'scan copy delete failed; it will be retried',
+          { fileId: row.id, imageId: row.imageId, error: (error as Error)?.message },
+          'error'
+        );
+      }
     }
   }
   return deleted;

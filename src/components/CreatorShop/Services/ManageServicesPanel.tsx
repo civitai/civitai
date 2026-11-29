@@ -1,4 +1,5 @@
 import {
+  ActionIcon,
   Alert,
   Anchor,
   Badge,
@@ -28,8 +29,7 @@ import { ServiceOfferingFormModal } from '~/components/CreatorShop/Services/Serv
 import { ServiceDealsList } from '~/components/CreatorShop/Services/deals/ServiceDealsList';
 import { ServiceRatingBadge } from '~/components/CreatorShop/Services/ServiceRatingBadge';
 import { SellGate } from '~/components/CreatorShop/Services/SellGate';
-import { useSyncAccount } from '~/hooks/useSyncAccount';
-import { useServerDomains } from '~/providers/AppProvider';
+import { useRedHref } from '~/hooks/useRedHref';
 import { useRouter } from 'next/router';
 import { useDomainColor } from '~/hooks/useDomainColor';
 import { useEffect, useRef, useState } from 'react';
@@ -82,8 +82,7 @@ export function ManageServicesPanel({
     servicesEnabled
   );
   const router = useRouter();
-  const redDomain = useServerDomains().red;
-  const syncAccount = useSyncAccount();
+  const redHref = useRedHref();
   const [requestsTab, setRequestsTab] = useState<string | null>('open');
 
   // A service card's Manage links here with `?edit=<id>`: open that offering's form once, and drop
@@ -169,7 +168,7 @@ export function ManageServicesPanel({
       )}
       {hiddenOffDomain > 0 && (
         <Text size="sm" c="dimmed">
-          <Anchor href={syncAccount(`//${redDomain}${router.asPath}`)} inherit>
+          <Anchor href={redHref()} inherit>
             {pluralize(hiddenOffDomain, 'mature service')}: manage on civitai.red
           </Anchor>
         </Text>
@@ -209,7 +208,7 @@ function OfferingRow({
     <Paper withBorder radius="md" p="md">
       <Group justify="space-between" wrap="nowrap" gap="md">
         <Stack gap={2} className="min-w-0">
-          <Group gap="xs" wrap="nowrap">
+          <Group gap="xs">
             <Text fw={600} lineClamp={1}>
               {offering.title}
             </Text>
@@ -231,7 +230,7 @@ function OfferingRow({
             {offering.maxOpenDeals ? ` · ${pluralize(offering.maxOpenDeals, 'open slot')}` : ''}
           </Text>
         </Stack>
-        <Group gap="sm" wrap="nowrap">
+        <Group gap="sm" wrap="nowrap" className="shrink-0">
           <CurrencyBadge
             currency={Currency.BUZZ}
             type={domain === 'green' ? 'green' : 'yellow'}
@@ -240,9 +239,9 @@ function OfferingRow({
           />
           <Menu position="bottom-end" withinPortal>
             <Menu.Target>
-              <Button variant="subtle" color="gray" size="compact-sm" aria-label="Service actions">
+              <ActionIcon variant="subtle" color="gray" aria-label="Service actions">
                 <IconDots size={16} />
-              </Button>
+              </ActionIcon>
             </Menu.Target>
             <Menu.Dropdown>
               {canSell && <Menu.Item onClick={() => openForm(offering)}>Edit</Menu.Item>}

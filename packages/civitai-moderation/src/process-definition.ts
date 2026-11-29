@@ -34,6 +34,8 @@ export const NOTICE_SLOTS = [
   'continueLink',
   'receivedAt',
   'submission',
+  /** The definition's own public title, so one shared text can name the request it answers. */
+  'requestType',
 ] as const;
 
 const id = z
@@ -147,6 +149,8 @@ const definitionShape = z.strictObject({
         /** The case event this action records. */
         records: id,
         moveTo: id.optional(),
+        /** The states the action is open in. Unset: every state that is not terminal. */
+        from: z.array(id).optional(),
       })
     )
     .default([]),
@@ -237,6 +241,9 @@ export const processDefinitionSchema = definitionShape.superRefine((d, ctx) => {
     a.fields.forEach((f, j) => {
       if (!fieldIds.has(f)) issue(['publicActions', i, 'fields', j], `unknown field "${f}"`);
     });
+    a.from?.forEach((s, j) => {
+      if (!states.has(s)) issue(['publicActions', i, 'from', j], `unknown state "${s}"`);
+    });
     if (a.moveTo === undefined) return;
     const to = states.get(a.moveTo);
     if (!to) issue(['publicActions', i, 'moveTo'], `unknown state "${a.moveTo}"`);
@@ -249,4 +256,8 @@ export const processDefinitionSchema = definitionShape.superRefine((d, ctx) => {
 });
 
 export type ProcessDefinition = z.infer<typeof processDefinitionSchema>;
+
+/** Whether a state ends a case. The case tick checks the same thing in SQL (case-tick.ts). */
+export const isTerminalState = (def: Pick<ProcessDefinition, 'states'>, id: string) =>
+  !!def.states.find((s) => s.id === id)?.terminal;
 export type ProcessEffect = z.infer<typeof effectSchema>;

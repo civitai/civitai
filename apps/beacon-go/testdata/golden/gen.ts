@@ -1,4 +1,4 @@
-// Generates the golden fixtures (testdata/golden/{ping,pulse}/*.json) and the reference vectors
+// Generates the golden fixtures (testdata/golden/{ping,pulse,track-batch}/*.json) and the reference vectors
 // (testdata/golden/vectors.json) beacon-go's tests read. Run from the repo root:
 //
 //   pnpm exec tsx --tsconfig tsconfig.json apps/beacon-go/testdata/golden/gen.ts
@@ -7,7 +7,8 @@
 // RFC 3849), invented user ids (1001..). No production data.
 //
 // Where an expected value comes from: the REAL Node code wherever it imports cleanly —
-// pageViewBeaconSchema / addViewSchema (src/server/schema/track.schema.ts), getMatchingPathname
+// pageViewBeaconSchema / addViewSchema / parseTrackBatch (src/server/schema/track.schema.ts), the
+// constants the track-batch action arms import, getMatchingPathname
 // (src/shared/constants/pathname.constants.ts), resolveClientIp (src/server/utils/client-ip.ts),
 // Next 16's own parseBody, generateETag and `fresh`, the JS engine's URL / JSON / Number / String,
 // and the shadow sampler's own payload builder (src/server/beacon/beacon-go-shadow-payload.ts).
@@ -18,8 +19,59 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import * as z from 'zod';
 import { getMatchingPathname } from '~/shared/constants/pathname.constants';
-import { addViewSchema, pageViewBeaconSchema } from '~/server/schema/track.schema';
+import {
+  addViewSchema,
+  IMPRESSION_ENTITIES_MAX,
+  IMPRESSION_ENTITY_TYPES,
+  IMPRESSION_SURFACES,
+  pageViewBeaconSchema,
+  parseTrackBatch,
+  PUSH_PROMPT_ACTIONS,
+  PUSH_PROMPT_SURFACES,
+  PUSH_PROMPT_VARIANTS,
+  TRACK_BATCH_MAX,
+  TRACK_FREEFORM_MAX_CHARS,
+  trackActionSchema,
+  trackFeedSchema,
+  trackImpressionSchema,
+  trackSearchSchema,
+} from '~/server/schema/track.schema';
+import {
+  FEED_EVENT_FEEDS,
+  FEED_EVENT_INDEX_MAX,
+  FEED_EVENT_TYPES,
+} from '~/shared/constants/feed-events.constants';
+import { hashToUnit } from '~/server/clickhouse/sampled-row-buffer';
+import { trackedReasons } from '~/utils/login-helpers';
+import { USER_MENU_ITEM_IDS } from '~/shared/constants/user-menu.constants';
+import {
+  USER_MENU_GROUP_IDS,
+  USER_MENU_HEADER_GROUP,
+} from '~/shared/constants/user-menu-groups.constants';
+import {
+  EXPERIMENT_SURFACES,
+  HAT_TURF_CLIENT_ACTIONS,
+  HAT_TURF_EVENTS,
+} from '~/shared/constants/experiments.constants';
+import {
+  APP_STORE_ACTIONS,
+  APP_STORE_LISTING_ID_RE,
+  APP_STORE_POSITION_MAX,
+  APP_STORE_QUERY_LENGTH_BUCKETS,
+  APP_SURFACES,
+} from '~/shared/utils/app-store-telemetry';
+import { listingSortSchema } from '~/server/schema/blocks/app-listing-read.schema';
+import { MARKETPLACE_CATEGORIES } from '~/server/services/blocks/marketplace-categories.constants';
+import {
+  APP_ERROR_STAGES,
+  APP_SESSION_HOSTS,
+  APP_SESSION_MAX_COUNT,
+  APP_SESSION_MAX_DURATION_MS,
+  APP_SUBMIT_FAILURE_REASONS,
+  APP_TELEMETRY_APP_BLOCK_ID_RE,
+} from '~/shared/constants/app-telemetry.constants';
 import { resolveClientIp } from '~/server/utils/client-ip';
 import {
   buildBeaconGoShadowPayload,
@@ -32,9 +84,17 @@ const HERE = join(process.cwd(), 'apps/beacon-go/testdata/golden');
 
 type Headers = Record<string, string>;
 type Session = { id: number; tier?: string | null; cookie: string; iat: number } | null;
+type Endpoint = 'ping' | 'pulse' | 'track-batch';
+const ENDPOINTS: Endpoint[] = ['ping', 'pulse', 'track-batch'];
+// Each endpoint's route (beacon-go internal/server Routes).
+const ROUTES: Record<Endpoint, string> = {
+  ping: '/api/internal/ping',
+  pulse: '/api/internal/pulse',
+  'track-batch': '/api/track/batch',
+};
 type Fixture = {
   name: string;
-  endpoint: 'ping' | 'pulse';
+  endpoint: Endpoint;
   method?: string;
   target?: string;
   headers: Headers;
@@ -47,7 +107,19 @@ type Fixture = {
   trackerEnabled?: boolean;
   /** beacon-go must fall back with this reason (Node's answer is then not reproduced). */
   fallback?: string;
+  /** track-batch: the optional sinks beacon-go answers (default both on). */
+  sinks?: { impressions: boolean; feed: boolean };
+  /** track-batch: the feed events sample rate (default 0); null is no reading on the beacon-go side. */
+  feedSampleRate?: number | null;
+  /** The clock, epoch ms (default GOLDEN_NOW_MS). */
+  now?: number;
+  /** track-batch: the entities wearing a hat (`Type:id`), for the event-points window fixtures. */
+  hats?: string[];
 };
+
+// beacon-go's golden clock (internal/golden GoldenNow): an hour after SIGNED_IN.iat.
+const GOLDEN_NOW_MS = (1_780_000_000 + 3600) * 1000;
+const SINKS_OFF = { impressions: false, feed: false };
 
 // ---- Next 16 (the real modules) ------------------------------------------------------------
 async function nextModules() {
@@ -177,7 +249,89 @@ class MirrorTracker {
     this.writes.push({ table: 'views', body: JSON.stringify({ ...this.actor, ...values }) });
     return true;
   }
+  // track(): `{...actorMeta, ...custom}`, actorMeta `{ userId }` alone under skipActorMeta.
+  private track(table: string, custom: object, skipActorMeta = false) {
+    if (!this.enabled) return false;
+    this.resolve();
+    const actorMeta = skipActorMeta ? { userId: this.actor.userId } : { ...this.actor };
+    this.writes.push({ table, body: JSON.stringify({ ...actorMeta, ...custom }) });
+    return true;
+  }
+  // Tracker.search.
+  async search(values: { query: string; index: string; filters?: any }) {
+    const { filters, ...rest } = values;
+    return this.track('search', {
+      ...rest,
+      filters:
+        filters != null ? (typeof filters === 'string' ? filters : JSON.stringify(filters)) : '',
+    });
+  }
+  // Tracker.action.
+  async action(values: { type: string; details?: any }) {
+    const { details, ...rest } = values;
+    return this.track(
+      'actions',
+      {
+        ...rest,
+        details:
+          details != null ? (typeof details === 'string' ? details : JSON.stringify(details)) : '',
+      },
+      ACTOR_META_FREE_ACTION_TYPES.has(values.type)
+    );
+  }
+  // Tracker.impressions: trackMany with skipActorMeta, one row per entity (`{userId, ...custom}`),
+  // inserted into ClickHouse directly (sendMany, which the sampler sees through onSend too). Not gated
+  // on the tracker: sendMany only needs the ClickHouse client, which every fixture has.
+  async impressions(values: {
+    sessionKey: string;
+    surface: string;
+    entities: { entityType: string; entityId: number }[];
+  }) {
+    this.resolve();
+    const { sessionKey, surface, entities } = values;
+    for (const { entityType, entityId } of entities)
+      this.writes.push({
+        table: 'impressions',
+        body: JSON.stringify({
+          userId: this.actor.userId,
+          ...{ entityType, entityId, sessionKey, surface },
+        }),
+      });
+  }
 }
+
+// The scored events (src/server/events with `scoring`) and their eventPointsWindow, in epoch ms:
+// `previewFrom ?? startDate` to `endDate + scoring.finalizeAfterMs`. Transcribed (the registry does
+// not import outside the app); beacon-go-track-batch-vectors.test.ts pins it against the live events.
+const SCORED_EVENTS = [
+  {
+    name: 'birthday2026',
+    from: Date.parse('2026-10-09T00:00:00.000Z'),
+    to: Date.parse('2026-12-01T00:00:00.000Z') + 24 * 60 * 60 * 1000,
+  },
+];
+// hooks.ts POINT_ENTITY_TYPES (pinned in src/server/events/points/__tests__/hooks.test.ts).
+const POINT_ENTITY_TYPES = ['Image', 'Model', 'Article'];
+// feed-events.service.ts FEED_EVENTS_SAMPLE_RATE_FLAG and parseSampleRate (pinned in
+// beacon-go-track-batch-vectors.test.ts against the live module, which does not import here).
+const FEED_EVENTS_SAMPLE_RATE_FLAG = 'feed-events-sample-rate';
+function parseSampleRate(variantKey: string | undefined): number {
+  const rate = Number(variantKey);
+  return Number.isFinite(rate) && rate > 0 ? Math.min(rate, 1) : 0;
+}
+// The engine holds an event while its window is open (the engine's loaded events): only then can
+// hattedImpressionEntities return anything. The kill switch reads on here.
+const scoredWindowOpen = (now: number) => SCORED_EVENTS.some((e) => now >= e.from && now <= e.to);
+
+// tracker.ts ACTOR_META_FREE_ACTION_TYPES (pinned against the exported set by
+// src/server/beacon/__tests__/beacon-go-track-batch-vectors.test.ts through vectors.json).
+const ACTOR_META_FREE_ACTION_TYPES: ReadonlySet<string> = new Set([
+  'Experiment_Exposure',
+  'HatTurf_Action',
+  'AppStore_Action',
+  'App_Error',
+  'App_Session',
+]);
 
 // src/pages/api/internal/ping.ts (isDev false).
 async function ping(req: any, res: MiniRes, tracker: MirrorTracker) {
@@ -241,6 +395,67 @@ async function pulse(req: any, res: MiniRes, tracker: MirrorTracker) {
   return res.status(200).end();
 }
 
+// src/pages/api/track/batch.ts (isDev false) for the parts the fixtures reach: feed events go to the
+// feed events recorder and hatted impressions to the event points, neither of which is a tracker row
+// (beacon-go falls back on both kinds, so their fixtures pin only the fallback reason).
+// What the feed events recorder and the event-points hook did for a track-batch fixture.
+type BatchSide = { feedRecorded: number; hattedViews: number };
+
+async function trackBatch(
+  req: any,
+  res: MiniRes,
+  tracker: MirrorTracker,
+  fx: Fixture,
+  side: BatchSide
+) {
+  const source = req.headers.origin ?? req.headers.referer;
+  const sourceHost = source
+    ? (() => {
+        try {
+          return new URL(source).host;
+        } catch {
+          return undefined;
+        }
+      })()
+    : undefined;
+  if (!sourceHost || sourceHost !== req.headers.host)
+    return res.status(400).send('invalid request');
+  let parsed: unknown;
+  try {
+    parsed = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+  } catch {
+    return res.status(400).send('invalid body');
+  }
+  const events = parseTrackBatch(parsed);
+  if (!events) return res.status(400).send('invalid input');
+  const rate = fx.feedSampleRate ?? 0;
+  for (const event of events) {
+    if (event.kind === 'search') await tracker.search(event.data);
+    else if (event.kind === 'action') await tracker.action(event.data);
+    else if (event.kind === 'impression') await tracker.impressions(event.data);
+    // The recorder's keeps(sessionKey) (createSampledRowBuffer, the real hashToUnit): a kept session
+    // records a row, which beacon-go never writes, so such a fixture must declare its fallback. The
+    // row itself (viewer, page label, buffer time) is not reproduced here.
+    else if (rate > 0 && hashToUnit(event.data.sessionKey) < rate) side.feedRecorded++;
+  }
+  // hattedImpressionEntities: the distinct hatted Image / Model / Article entities, while an event is
+  // loaded (at most MAX_HATTED_VIEWS_PER_BATCH, which no fixture reaches).
+  if (scoredWindowOpen(fx.now ?? GOLDEN_NOW_MS)) {
+    const hats = new Set(fx.hats ?? []);
+    const seen = new Set<string>();
+    for (const event of events) {
+      if (event.kind !== 'impression') continue;
+      for (const { entityType, entityId } of event.data.entities) {
+        const key = `${entityType}:${entityId}`;
+        if (!POINT_ENTITY_TYPES.includes(entityType) || !hats.has(key) || seen.has(key)) continue;
+        seen.add(key);
+      }
+    }
+    side.hattedViews = seen.size;
+  }
+  return res.status(200).end();
+}
+
 function bodyBytes(fx: Fixture): Buffer {
   if (fx.bodyHex !== undefined) return Buffer.from(fx.bodyHex, 'hex');
   if (fx.bodyTemplate) {
@@ -255,7 +470,7 @@ async function outcome(fx: Fixture, next: Awaited<ReturnType<typeof nextModules>
   const req: any = Readable.from(bytes.length ? [bytes] : []);
   req.headers = { ...fx.headers };
   req.method = fx.method ?? 'POST';
-  req.url = fx.target ?? `/api/internal/${fx.endpoint}`;
+  req.url = fx.target ?? ROUTES[fx.endpoint];
   req.socket = { remoteAddress: undefined };
   try {
     req.body = await next.parseBody(req, '1mb');
@@ -286,7 +501,13 @@ async function outcome(fx: Fixture, next: Awaited<ReturnType<typeof nextModules>
     res.setHeader('Cache-Control', 'max-age=0, private, no-cache');
   else res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=150');
   const tracker = new MirrorTracker(req, fx.session ?? null, fx.trackerEnabled ?? true);
-  await (fx.endpoint === 'ping' ? ping : pulse)(req, res, tracker);
+  const side: BatchSide = { feedRecorded: 0, hattedViews: 0 };
+  if (fx.endpoint === 'track-batch') await trackBatch(req, res, tracker, fx, side);
+  else await { ping, pulse }[fx.endpoint](req, res, tracker);
+  if ((side.feedRecorded > 0 || side.hattedViews > 0) && !fx.fallback)
+    throw new Error(
+      `${fx.name}: Node records a feed row or awards view points; declare the fallback`
+    );
   const expect = {
     status: res.statusCode,
     headers: res.headers,
@@ -304,6 +525,7 @@ async function outcome(fx: Fixture, next: Awaited<ReturnType<typeof nextModules>
     responseHeaders: pickBeaconResponseHeaders(res),
     responseBody: res.body,
     writes: tracker.writes,
+    hattedViews: side.hattedViews,
   });
   return { expect, shadow };
 }
@@ -942,7 +1164,604 @@ const fixtures: Fixture[] = [
     },
     body: JSON.stringify(viewBody),
   },
+  // ---- track-batch ----
+  ...trackBatchFixtures(),
 ];
+
+// ---- track-batch fixtures ------------------------------------------------------------------------
+// The browser's trackEventBuffer flushes `[{kind, data}, ...]` with Content-Type application/json
+// (sendBeacon's Blob and the keepalive fetch both set it).
+function trackBatchFixtures(): Fixture[] {
+  const baseBatch = {
+    host: HOST,
+    origin: `https://${HOST}`,
+    'content-type': 'application/json',
+    'user-agent': UA,
+    'cf-connecting-ip': IP4,
+  };
+  const batch = (events: unknown[]) => JSON.stringify(events);
+  const search = (data: object) => ({ kind: 'search', data });
+  const action = (data: object) => ({ kind: 'action', data });
+  const impression = {
+    kind: 'impression',
+    data: { sessionKey: 'k1', surface: 'images', entities: [{ entityType: 'Image', entityId: 5 }] },
+  };
+  const feed = {
+    kind: 'feed',
+    data: { event: 'load', sessionKey: 'k1', feed: 'images', page: '/images' },
+  };
+  const fx = (name: string, body: string, extra: Partial<Fixture> = {}): Fixture => ({
+    name,
+    endpoint: 'track-batch',
+    headers: baseBatch,
+    body,
+    ...extra,
+  });
+  const one = (name: string, data: object, extra: Partial<Fixture> = {}) =>
+    fx(name, batch([action(data)]), extra);
+  return [
+    // -- search
+    fx(
+      'search-filters',
+      batch([
+        search({
+          query: '  cat  ',
+          index: 'models_v9',
+          filters: { '2': 'b', sort: 'Newest', nested: { z: [1, 2.5, 1e21] }, '1': true },
+          extra: 'stripped',
+        }),
+      ])
+    ),
+    fx('search-no-filters', batch([search({ query: 'dog', index: 'images_v6' })])),
+    fx(
+      'search-proto-key',
+      '[{"kind":"search","data":{"query":"q","index":"i","filters":{"__proto__":{"x":1},"k":2}}}]'
+    ),
+    fx('search-unicode', batch([search({ query: ' café 😀　', index: 'i' })])),
+    fx('search-signed-in', batch([search({ query: 'x', index: 'i' })]), {
+      headers: { ...baseBatch, cookie: '_ga=GA1.1; __Secure-civ-token=hdr.payload.sig' },
+      session: SIGNED_IN,
+    }),
+    // -- action, every arm
+    one('action-bare-strips-details', { type: 'AddToBounty_Click', details: { a: 1 } }),
+    one('action-add-to-bounty-confirm', { type: 'AddToBounty_Confirm' }),
+    one('action-award-bounty-click', { type: 'AwardBounty_Click' }),
+    one('action-award-bounty-confirm', { type: 'AwardBounty_Confirm' }),
+    one('action-tip-click-nullish', {
+      type: 'Tip_Click',
+      details: { entityType: null, toUserId: 3, extra: 1 },
+    }),
+    one('action-tip-click-no-details', { type: 'Tip_Click' }),
+    one('action-tip-confirm', {
+      type: 'Tip_Confirm',
+      details: { amount: 50, toUserId: 3, entityId: 7, entityType: 'Image' },
+    }),
+    one('action-tip-interactive-click', {
+      type: 'TipInteractive_Click',
+      details: { toUserId: 3, entityId: 7, entityType: 'Image', amount: 5 },
+    }),
+    one('action-tip-interactive-cancel', {
+      type: 'TipInteractive_Cancel',
+      details: { toUserId: 3, entityId: 7, entityType: 'Model', amount: 0 },
+    }),
+    one('action-not-enough-funds', { type: 'NotEnoughFunds', details: { amount: 1.5 } }),
+    one('action-purchase-cancel', { type: 'PurchaseFunds_Cancel', details: { step: 2 } }),
+    one('action-purchase-confirm', {
+      type: 'PurchaseFunds_Confirm',
+      details: { method: 'card', unitAmount: 999, buzzAmount: 10000 },
+    }),
+    one('action-login-redirect-reason', {
+      type: 'LoginRedirect',
+      reason: 'image-gen',
+      details: { a: 1 },
+    }),
+    one('action-membership-cancel-passthrough', {
+      type: 'Membership_Cancel',
+      details: { z: 1, from: 'gold', '5': 2, reason: 'price', extra: { deep: [true] } },
+    }),
+    fx(
+      'action-membership-cancel-proto',
+      '[{"kind":"action","data":{"type":"Membership_Cancel","details":{"__proto__":{"a":1},"reason":"r","from":"f"}}}]'
+    ),
+    one('action-membership-downgrade', {
+      type: 'Membership_Downgrade',
+      details: { reason: 'r', to: 'bronze', note: 'kept' },
+    }),
+    one('action-csam-help', { type: 'CSAM_Help_Triggered', details: { query: 'q', surface: 's' } }),
+    one('action-profanity-loose', {
+      type: 'ProfanitySearch',
+      details: { matches: ['a', 'b'], q: 1, query: 'x' },
+    }),
+    one('action-model-create-click', {
+      type: 'Model_Create_Click',
+      details: { source: 'create:navbar', modelId: 1 },
+    }),
+    one('action-image-remix', {
+      type: 'Image_Remix_Click',
+      details: {
+        remixKind: 'video',
+        imageId: 9,
+        sourceModelVersionId: null,
+        imageType: 'video',
+        source: 'remix:image',
+      },
+    }),
+    one('action-generator-submit', {
+      type: 'Generator_Submit',
+      details: {
+        externalId: 'abc_DEF-123',
+        fromAction: 'remix',
+        modelVersionId: 77,
+        formVersion: 'form-graph',
+        isValid: true,
+        isRateLimited: false,
+        hasRemixOfId: true,
+        prompt: 'stripped',
+      },
+    }),
+    one('action-feed-tagbar-trim', {
+      type: 'Feed_TagBar_Click',
+      details: { feed: 'images', tag: '  Anime  ', tagId: null, action: 'select' },
+    }),
+    one('action-feed-tagbar-all', {
+      type: 'Feed_TagBar_Click',
+      details: { feed: 'videos', tag: null, tagId: null, action: 'clear' },
+    }),
+    one('action-announcement-click', {
+      type: 'Announcement_Click',
+      details: { creatorId: 2, announcementId: 9007199254740991 },
+    }),
+    one('action-apps-build', {
+      type: 'AppsBuild_Action',
+      details: { state: 'pitch', action: 'agent_prompt_copy' },
+    }),
+    one('action-user-menu-null-group', {
+      type: 'UserMenu_Click',
+      details: { item: 'vault', group: null, pinned: false, surface: 'desktop' },
+    }),
+    one('action-user-menu-header', {
+      type: 'UserMenu_Click',
+      details: { item: 'profile', group: 'header', pinned: true, surface: 'mobile' },
+    }),
+    one('action-push-prompt', {
+      type: 'Push_Prompt',
+      details: { action: 'granted', surface: 'deal-flow', variant: 'finish', platform: 'mobile' },
+    }),
+    one('action-hat-turf-no-actor-meta', {
+      type: 'HatTurf_Action',
+      details: { action: 'invite_view', event: 'birthday2026', surface: 'feed-card' },
+    }),
+    one('action-app-store-no-actor-meta', {
+      type: 'AppStore_Action',
+      details: {
+        queryLength: '4-10',
+        hasQuery: true,
+        category: 'games',
+        sort: 'newest',
+        position: 10000,
+        surface: 'store_card',
+        listingId: 'lst_01-ABC',
+        action: 'impression',
+      },
+    }),
+    one('action-app-error', {
+      type: 'App_Error',
+      details: { stage: 'submit', reason: 'rate_limited', appBlockId: 'apb_01HXYZ' },
+    }),
+    one('action-app-session', {
+      type: 'App_Session',
+      details: {
+        appBlockId: 'apb_1',
+        host: 'iframe',
+        durationMs: 86400000,
+        submits: 0,
+        messagesToHost: 1000000,
+      },
+    }),
+    one(
+      'action-signed-in',
+      { type: 'Tip_Click' },
+      {
+        headers: { ...baseBatch, cookie: '__Secure-civ-token=hdr.payload.sig' },
+        session: SIGNED_IN,
+      }
+    ),
+    one(
+      'action-signed-in-no-actor-meta',
+      {
+        type: 'App_Error',
+        details: { appBlockId: 'a', reason: 'other', stage: 'training_submit' },
+      },
+      {
+        headers: { ...baseBatch, cookie: '__Secure-civ-token=hdr.payload.sig' },
+        session: SIGNED_IN,
+      }
+    ),
+    // -- batches
+    fx(
+      'mixed-order',
+      batch([
+        search({ query: 'a', index: 'i' }),
+        action({ type: 'AwardBounty_Click' }),
+        search({ query: 'b', index: 'j', filters: {} }),
+      ])
+    ),
+    fx(
+      'max-events',
+      batch(
+        Array.from({ length: 100 }, (_, i) =>
+          action({ type: 'NotEnoughFunds', details: { amount: i } })
+        )
+      )
+    ),
+    fx('text-body', batch([search({ query: 'q', index: 'i' })]), {
+      headers: { host: HOST, origin: `https://${HOST}`, 'user-agent': UA, 'cf-connecting-ip': IP4 },
+    }),
+    fx('json-string-body', JSON.stringify(batch([search({ query: 'q', index: 'i' })]))),
+    fx('referer-only', batch([search({ query: 'q', index: 'i' })]), {
+      headers: {
+        host: HOST,
+        referer: REF,
+        'content-type': 'application/json',
+        'cf-connecting-ip': IP4,
+      },
+    }),
+    fx('tracker-disabled', batch([search({ query: 'q', index: 'i' })]), { trackerEnabled: false }),
+    fx('no-user-agent', batch([search({ query: 'q', index: 'i' })]), {
+      headers: {
+        host: HOST,
+        origin: `https://${HOST}`,
+        'content-type': 'application/json',
+        'x-forwarded-for': IP4,
+      },
+    }),
+    // -- 400s
+    fx('no-origin', batch([search({ query: 'q', index: 'i' })]), {
+      headers: { host: HOST, 'content-type': 'application/json', 'cf-connecting-ip': IP4 },
+    }),
+    fx('cross-origin', batch([search({ query: 'q', index: 'i' })]), {
+      headers: { ...baseBatch, origin: 'https://evil.example.test' },
+    }),
+    fx('empty-origin-wins', batch([search({ query: 'q', index: 'i' })]), {
+      headers: { ...baseBatch, origin: '', referer: REF },
+    }),
+    fx('invalid-text-body', '[{"kind":', {
+      headers: { host: HOST, origin: `https://${HOST}`, 'cf-connecting-ip': IP4 },
+    }),
+    fx('invalid-json-body', '[{"kind":'),
+    fx('not-an-array', JSON.stringify(search({ query: 'q', index: 'i' }))),
+    fx('empty-array', '[]'),
+    fx('null-body', 'null'),
+    fx('empty-json-body', ''),
+    fx(
+      'over-max-events',
+      batch(Array.from({ length: 101 }, () => action({ type: 'AwardBounty_Click' })))
+    ),
+    // -- fallbacks (Node's answer is recorded; beacon-go hands the whole request back)
+    // The sinks switched off (step 1's answer, and serve mode's default).
+    fx('impression-only', batch([impression]), { fallback: 'track-impression', sinks: SINKS_OFF }),
+    fx('impression-with-search', batch([search({ query: 'q', index: 'i' }), impression]), {
+      fallback: 'track-impression',
+      sinks: SINKS_OFF,
+    }),
+    fx('feed-event', batch([feed, action({ type: 'AwardBounty_Click' })]), {
+      fallback: 'track-feed',
+      sinks: SINKS_OFF,
+    }),
+    fx('impression-beats-feed', batch([feed, impression]), {
+      fallback: 'track-impression',
+      sinks: SINKS_OFF,
+    }),
+    fx('feed-sink-off-impressions-on', batch([impression, feed]), {
+      fallback: 'track-feed',
+      sinks: { impressions: true, feed: false },
+    }),
+    fx('impression-sink-off-feed-on', batch([feed, impression]), {
+      fallback: 'track-impression',
+      sinks: { impressions: false, feed: true },
+    }),
+    ...impressionAndFeedFixtures(fx, { search, action, impression, feed, baseBatch }),
+    fx(
+      'experiment-exposure',
+      batch([
+        action({
+          type: 'Experiment_Exposure',
+          details: { exp: 'x', variant: 'a', assignment: 'rule', surface: 'feed-card' },
+        }),
+      ]),
+      { fallback: 'track-action-unported' }
+    ),
+    // Node drops the malformed event and writes the rest; beacon-go leaves the batch to Node.
+    fx(
+      'malformed-event-dropped',
+      batch([
+        search({ query: 'kept', index: 'i' }),
+        action({ type: 'Tip_Click', details: { toUserId: 'three' } }),
+        action({ type: 'AwardBounty_Click' }),
+      ]),
+      { fallback: 'track-event-invalid' }
+    ),
+    fx('unknown-kind', batch([{ kind: 'future', data: {} }, search({ query: 'q', index: 'i' })]), {
+      fallback: 'track-event-invalid',
+    }),
+    fx('unknown-action-type', batch([action({ type: 'App_Open' })]), {
+      fallback: 'track-event-invalid',
+    }),
+    fx('all-invalid', batch([1, 'x', null]), { fallback: 'track-event-invalid' }),
+    fx(
+      'unsafe-integer',
+      batch([
+        action({
+          type: 'Announcement_Click',
+          details: { announcementId: 9007199254740992, creatorId: 1 },
+        }),
+      ]),
+      { fallback: 'track-event-invalid' }
+    ),
+    fx('filters-null', batch([search({ query: 'q', index: 'i', filters: null })]), {
+      fallback: 'track-event-invalid',
+    }),
+    fx('bearer-token', batch([search({ query: 'q', index: 'i' })]), {
+      headers: { ...baseBatch, authorization: 'Bearer some-api-key' },
+      fallback: 'bearer-token',
+    }),
+    fx('query-string', batch([search({ query: 'q', index: 'i' })]), {
+      target: '/api/track/batch?x=1',
+      fallback: 'query-string',
+    }),
+  ];
+}
+
+// ---- impression and feed fixtures (both sinks on unless named) -------------------------------------
+// The session keys' hashToUnit values, for the sampling cases: `k1` 0.5947, `tab-0` 0.1103.
+function impressionAndFeedFixtures(
+  fx: (name: string, body: string, extra?: Partial<Fixture>) => Fixture,
+  k: {
+    search: (d: object) => object;
+    action: (d: object) => object;
+    impression: object;
+    feed: object;
+    baseBatch: Headers;
+  }
+): Fixture[] {
+  const batch = (events: unknown[]) => JSON.stringify(events);
+  const imp = (data: object) => ({ kind: 'impression', data });
+  const feedEv = (data: object) => ({
+    kind: 'feed',
+    data: { event: 'seen', sessionKey: 'k1', feed: 'images', page: '/images', ...data },
+  });
+  const ents = (...e: [string, number][]) =>
+    e.map(([entityType, entityId]) => ({ entityType, entityId }));
+  const signedIn = {
+    headers: { ...k.baseBatch, cookie: '__Secure-civ-token=hdr.payload.sig' },
+    session: SIGNED_IN,
+  };
+  // During birthday2026's points window, and just past it (its end plus a margin beacon-go keeps).
+  const IN_WINDOW = Date.parse('2026-11-28T12:00:00.000Z');
+  const WINDOW_END = Date.parse('2026-12-02T00:00:00.000Z');
+  return [
+    // -- impressions
+    fx('impression-served', batch([k.impression])),
+    fx(
+      'impression-entities-in-order',
+      batch([
+        imp({
+          surface: 'home',
+          sessionKey: 'abc',
+          entities: ents(['Post', 3], ['Image', 1], ['User', 9], ['Image', 1]),
+        }),
+      ])
+    ),
+    fx('impression-signed-in', batch([k.impression]), signedIn),
+    fx(
+      'impression-surface-caught',
+      batch([
+        imp({ sessionKey: 'k', surface: 'nope', entities: ents(['Model', 2]) }),
+        imp({ sessionKey: 'k', entities: ents(['Model', 3]) }),
+        imp({ sessionKey: 'k', surface: null, entities: ents(['Model', 4]) }),
+      ])
+    ),
+    fx(
+      'impression-strips-keys',
+      batch([
+        imp({
+          extra: 1,
+          sessionKey: 'k',
+          surface: 'tag',
+          entities: [{ entityId: 7, entityType: 'Collection', score: 0.5 }],
+        }),
+      ])
+    ),
+    fx(
+      'impression-mixed-batch',
+      batch([
+        k.search({ query: 'a', index: 'i' }),
+        imp({ sessionKey: 'k', surface: 'search', entities: ents(['Article', 4]) }),
+        k.action({ type: 'AwardBounty_Click' }),
+        imp({ sessionKey: 'k', surface: 'models', entities: ents(['Model', 5], ['Bounty', 6]) }),
+      ])
+    ),
+    fx('impression-tracker-disabled', batch([k.search({ query: 'q', index: 'i' }), k.impression]), {
+      trackerEnabled: false,
+    }),
+    fx(
+      'impression-max-entities',
+      batch([
+        imp({
+          sessionKey: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+          surface: 'images',
+          entities: Array.from({ length: 250 }, (_, i) => ({
+            entityType: 'Image',
+            entityId: i + 1,
+          })),
+        }),
+      ])
+    ),
+    fx(
+      'impression-unsafe-entity-id',
+      batch([
+        imp({ sessionKey: 'k', surface: 'images', entities: ents(['Image', 9007199254740991]) }),
+      ])
+    ),
+    fx(
+      'impression-over-max-entities',
+      batch([
+        imp({
+          sessionKey: 'k',
+          surface: 'images',
+          entities: Array.from({ length: 251 }, (_, i) => ({
+            entityType: 'Image',
+            entityId: i + 1,
+          })),
+        }),
+      ]),
+      { fallback: 'track-event-invalid' }
+    ),
+    fx(
+      'impression-entity-id-zero',
+      batch([imp({ sessionKey: 'k', entities: ents(['Image', 0]) })]),
+      {
+        fallback: 'track-event-invalid',
+      }
+    ),
+    fx(
+      'impression-entity-type-unknown',
+      batch([imp({ sessionKey: 'k', entities: ents(['Comic', 1]) })]),
+      {
+        fallback: 'track-event-invalid',
+      }
+    ),
+    fx(
+      'impression-session-key-empty',
+      batch([imp({ sessionKey: '', entities: ents(['Image', 1]) })]),
+      {
+        fallback: 'track-event-invalid',
+      }
+    ),
+    fx(
+      'impression-session-key-too-long',
+      batch([imp({ sessionKey: 'x'.repeat(33), entities: ents(['Image', 1]) })]),
+      { fallback: 'track-event-invalid' }
+    ),
+    fx('impression-no-entities', batch([imp({ sessionKey: 'k', entities: [] })]), {
+      fallback: 'track-event-invalid',
+    }),
+    // -- event points: an open window keeps any batch naming an Image, Model or Article on Node
+    fx('event-points-window-hatted', batch([k.impression]), {
+      now: IN_WINDOW,
+      hats: ['Image:5'],
+      fallback: 'track-impression-event-points',
+    }),
+    fx('event-points-window-unhatted', batch([k.impression]), {
+      now: IN_WINDOW,
+      fallback: 'track-impression-event-points',
+    }),
+    fx(
+      'event-points-window-no-point-types',
+      batch([imp({ sessionKey: 'k', surface: 'user', entities: ents(['Post', 1], ['User', 2]) })]),
+      { now: IN_WINDOW, hats: ['Post:1'] }
+    ),
+    fx('event-points-within-margin', batch([k.impression]), {
+      now: WINDOW_END + 30 * 60 * 1000,
+      fallback: 'track-impression-event-points',
+    }),
+    fx('event-points-past-margin', batch([k.impression]), { now: WINDOW_END + 2 * 60 * 60 * 1000 }),
+    fx('event-points-before-preview', batch([k.impression]), {
+      now: Date.parse('2026-10-08T22:00:00.000Z'),
+    }),
+    // -- feed: answered only for sessions the recorder does not keep (they record nothing)
+    fx('feed-rate-zero', batch([k.feed, k.action({ type: 'AwardBounty_Click' })])),
+    fx(
+      'feed-unsampled',
+      batch([feedEv({ seenIds: [1, 2] }), k.search({ query: 'q', index: 'i' })]),
+      {
+        feedSampleRate: 0.25,
+      }
+    ),
+    fx('feed-only-unsampled', batch([feedEv({}), feedEv({ event: 'load' })]), {
+      feedSampleRate: 0.25,
+      ...signedIn,
+    }),
+    fx(
+      'feed-with-impression',
+      batch([
+        k.impression,
+        feedEv({ event: 'click', entityType: 'Image', entityId: 5, position: 0 }),
+      ]),
+      {
+        feedSampleRate: 0.25,
+      }
+    ),
+    fx(
+      'feed-sampled',
+      batch([feedEv({ sessionKey: 'tab-0' }), k.search({ query: 'q', index: 'i' })]),
+      {
+        feedSampleRate: 0.25,
+        fallback: 'track-feed-sampled',
+      }
+    ),
+    fx('feed-rate-one', batch([feedEv({})]), { feedSampleRate: 1, fallback: 'track-feed-sampled' }),
+    fx('feed-no-rate-reading', batch([feedEv({})]), {
+      feedSampleRate: null,
+      fallback: 'track-feed-sample-rate',
+    }),
+    fx(
+      'feed-filters-proto',
+      '[{"kind":"feed","data":{"event":"load","sessionKey":"k1","feed":"models","page":"/models","filters":{"__proto__":5,"period":"Week"}}}]'
+    ),
+    fx(
+      'feed-every-field',
+      batch([
+        feedEv({
+          event: 'click',
+          feed: 'search',
+          page: '/search/models',
+          sort: 'Newest',
+          pageIndex: 10000,
+          filters: { index: 'models', junk: 'x' },
+          entityType: 'Model',
+          entityId: 2147483647,
+          position: 0,
+          seenIds: [],
+          extra: true,
+        }),
+      ])
+    ),
+    fx('feed-invalid-event', batch([feedEv({ event: 'scroll' })]), {
+      fallback: 'track-event-invalid',
+    }),
+    fx('feed-invalid-entity-id', batch([feedEv({ entityId: 2147483648 })]), {
+      fallback: 'track-event-invalid',
+    }),
+    fx('feed-invalid-filter-value', batch([feedEv({ filters: { period: 1 } })]), {
+      fallback: 'track-event-invalid',
+    }),
+    fx('feed-invalid-page-index', batch([feedEv({ pageIndex: 10001 })]), {
+      fallback: 'track-event-invalid',
+    }),
+    fx(
+      'feed-invalid-seen-ids',
+      batch([feedEv({ seenIds: Array.from({ length: 251 }, (_, i) => i + 1) })]),
+      {
+        fallback: 'track-event-invalid',
+      }
+    ),
+    // Ranking: no rate reading outranks an unported action; a sampled session outranks an invalid event.
+    fx(
+      'feed-sampled-beats-invalid',
+      batch([
+        feedEv({ sessionKey: 'tab-0' }),
+        k.action({ type: 'Tip_Click', details: { toUserId: 'x' } }),
+      ]),
+      { feedSampleRate: 0.25, fallback: 'track-feed-sampled' }
+    ),
+    fx('event-points-beat-feed-rate', batch([feedEv({}), k.impression]), {
+      now: IN_WINDOW,
+      feedSampleRate: null,
+      fallback: 'track-impression-event-points',
+    }),
+  ];
+}
 
 // ---- Reference vectors -------------------------------------------------------------------------
 function vectors() {
@@ -1218,12 +2037,102 @@ function vectors() {
       }
     }),
     trims: trims.map((s) => ({ in: s, units: toHexUnits(s.trim()) })),
+    trackBatch: trackBatchVectors(),
+    trackBatchSinks: trackBatchSinkVectors(),
+  };
+}
+
+// What beacon-go copies for the impression and feed sinks (internal/beacon/trackbatch_sinks.go,
+// pinned by TestTrackBatchSinkConstants), and the zod schemas of every event kind it parses as JSON
+// Schema (pinned field by field by TestTrackBatchSchemas), so a field added on the Node side fails a
+// Go test instead of being silently stripped or refused.
+function trackBatchSinkVectors() {
+  const schema = (s: z.ZodType) => {
+    const { $schema: _, ...rest } = z.toJSONSchema(s, {
+      io: 'input',
+      unrepresentable: 'any',
+    }) as Record<string, unknown>;
+    return rest;
+  };
+  const keys = [
+    '',
+    'a',
+    'k1',
+    'session-key-0123456789abcdef',
+    'é',
+    '😀',
+    '\ud800',
+    'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+  ];
+  const rates = ['', '0', '0.1', '1', '2', '-0.5', 'abc', '1e-3', ' 0.25 ', 'Infinity', '0x1'];
+  return {
+    impressionEntityTypes: [...IMPRESSION_ENTITY_TYPES],
+    impressionSurfaces: [...IMPRESSION_SURFACES],
+    impressionEntitiesMax: IMPRESSION_ENTITIES_MAX,
+    feedEventTypes: [...FEED_EVENT_TYPES],
+    feedEventFeeds: [...FEED_EVENT_FEEDS],
+    feedEventIndexMax: FEED_EVENT_INDEX_MAX,
+    pointEntityTypes: [...POINT_ENTITY_TYPES],
+    scoredEvents: SCORED_EVENTS,
+    feedEventsSampleRateFlag: FEED_EVENTS_SAMPLE_RATE_FLAG,
+    hashToUnit: keys.map((k) => ({ in: k, out: hashToUnit(k) })),
+    parseSampleRate: rates.map((r) => ({ in: r, out: parseSampleRate(r) })),
+    schemas: {
+      search: schema(trackSearchSchema),
+      action: schema(trackActionSchema),
+      impression: schema(trackImpressionSchema),
+      feed: schema(trackFeedSchema),
+    },
+  };
+}
+
+// The constants beacon-go's track-batch action arms copy (internal/beacon/trackbatch_arms.go,
+// pinned by TestTrackBatchConstants), the arm list, and the tracker's actor-meta-free types.
+function trackBatchVectors() {
+  const re = (r: RegExp) => {
+    if (r.flags) throw new Error(`regex ${r} has flags beacon-go does not reproduce`);
+    return r.source;
+  };
+  return {
+    trackBatchMax: TRACK_BATCH_MAX,
+    freeformMaxChars: TRACK_FREEFORM_MAX_CHARS,
+    actionTypes: trackActionSchema.options.map((o) => o.shape.type.value).sort(),
+    actorMetaFree: [...ACTOR_META_FREE_ACTION_TYPES].sort(),
+    enums: {
+      trackedReasons: [...trackedReasons],
+      userMenuItemIds: [...USER_MENU_ITEM_IDS],
+      userMenuGroupIds: [...USER_MENU_GROUP_IDS],
+      userMenuHeaderGroup: [USER_MENU_HEADER_GROUP],
+      pushPromptActions: [...PUSH_PROMPT_ACTIONS],
+      pushPromptSurfaces: [...PUSH_PROMPT_SURFACES],
+      pushPromptVariants: [...PUSH_PROMPT_VARIANTS],
+      experimentSurfaces: [...EXPERIMENT_SURFACES],
+      hatTurfClientActions: [...HAT_TURF_CLIENT_ACTIONS],
+      hatTurfEvents: [...HAT_TURF_EVENTS],
+      appStoreActions: [...APP_STORE_ACTIONS],
+      appStoreQueryLengthBuckets: [...APP_STORE_QUERY_LENGTH_BUCKETS],
+      appSurfaces: [...APP_SURFACES],
+      listingSorts: [...listingSortSchema.options],
+      marketplaceCategories: [...MARKETPLACE_CATEGORIES],
+      appSubmitFailureReasons: [...APP_SUBMIT_FAILURE_REASONS],
+      appErrorStages: [...APP_ERROR_STAGES],
+      appSessionHosts: [...APP_SESSION_HOSTS],
+    },
+    patterns: {
+      appStoreListingId: re(APP_STORE_LISTING_ID_RE),
+      appBlockId: re(APP_TELEMETRY_APP_BLOCK_ID_RE),
+    },
+    numbers: {
+      appStorePositionMax: APP_STORE_POSITION_MAX,
+      appSessionMaxDurationMs: APP_SESSION_MAX_DURATION_MS,
+      appSessionMaxCount: APP_SESSION_MAX_COUNT,
+    },
   };
 }
 
 async function main() {
   const next = await nextModules();
-  for (const dir of ['ping', 'pulse']) {
+  for (const dir of ENDPOINTS) {
     rmSync(join(HERE, dir), { recursive: true, force: true });
     mkdirSync(join(HERE, dir), { recursive: true });
   }
@@ -1238,7 +2147,7 @@ async function main() {
       endpoint: fx.endpoint,
       request: {
         method: fx.method ?? 'POST',
-        target: fx.target ?? `/api/internal/${fx.endpoint}`,
+        target: fx.target ?? ROUTES[fx.endpoint],
         headers: fx.headers,
         ...(fx.bodyTemplate
           ? { bodyTemplate: fx.bodyTemplate }
@@ -1249,6 +2158,13 @@ async function main() {
       session: fx.session ?? null,
       trackerEnabled: fx.trackerEnabled ?? true,
       fallback: fx.fallback ?? '',
+      ...(fx.endpoint === 'track-batch'
+        ? {
+            sinks: fx.sinks ?? { impressions: true, feed: true },
+            feedSampleRate: fx.feedSampleRate === undefined ? 0 : fx.feedSampleRate,
+            now: fx.now ?? GOLDEN_NOW_MS,
+          }
+        : {}),
       // A templated (long) body's rows are pinned by digest rather than spelled out.
       expect: fx.bodyTemplate
         ? {
@@ -1265,7 +2181,7 @@ async function main() {
     writeFileSync(join(HERE, fx.endpoint, `${fx.name}.json`), JSON.stringify(file, null, 2) + '\n');
   }
   writeFileSync(join(HERE, 'vectors.json'), JSON.stringify(vectors(), null, 2) + '\n');
-  const counts = ['ping', 'pulse'].map((d) => `${d}: ${readdirSync(join(HERE, d)).length}`);
+  const counts = ENDPOINTS.map((d) => `${d}: ${readdirSync(join(HERE, d)).length}`);
   console.log(`wrote ${counts.join(', ')} fixtures and vectors.json`);
 }
 

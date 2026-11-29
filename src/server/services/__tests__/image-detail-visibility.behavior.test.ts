@@ -1,3 +1,4 @@
+import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -60,6 +61,7 @@ beforeAll(async () => {
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
+    CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, minor boolean NOT NULL DEFAULT false, "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
       "needsReview" text, "blockedFor" text, ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
@@ -73,7 +75,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "Article" (
       id int PRIMARY KEY, "coverId" int, status text, "publishedAt" timestamp, ingestion text,
-      "bannerId" int
+      "bannerId" int, availability "Availability" DEFAULT 'Public', "userId" int
     );
     CREATE TABLE "CollectionContributor" (
       "collectionId" int, "userId" int, permissions "CollectionContributorPermission"[]
@@ -83,6 +85,8 @@ beforeAll(async () => {
     );
     CREATE TABLE "BountyEntry" (id int PRIMARY KEY, "bountyId" int NOT NULL, "userId" int);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
+    ${serverCopyTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
@@ -234,11 +238,21 @@ describe('image.getDetail visibility', () => {
   });
 
   it.each(['csam', 'minor'])(
-    'an image held for %s review is refused to its owner; a moderator still gets it',
+    'an image held for %s review answers to its owner and a moderator, and to nobody else',
     async (hold) => {
       await seed({ image: { '"needsReview"': `'${hold}'` } });
-      expect(await sees(SELF)).toBe(false);
+      expect(await sees(SELF)).toBe(true);
       expect(await sees(MOD)).toBe(true);
+      expect(await sees(STRANGER)).toBe(false);
+      expect(await sees(ANON)).toBe(false);
+      // The owner's view needs a session or a full-access key: a scoped key gets the hold.
+      expect(await sees(SELF, 1, keyOf(TokenScope.MediaRead))).toBe(false);
+      expect(await sees(SELF, 1, keyOf(TokenScope.Full))).toBe(true);
+      // The owner is the session user: naming the owner in the input opens nothing.
+      for (const user of [STRANGER, ANON]) {
+        const asOwner = callerFor(user).getDetail({ id: 1, userId: OWNER } as never);
+        await expect(asOwner).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
     }
   );
 
@@ -273,12 +287,11 @@ describe('image.getDetail for a moderator on an API key', () => {
 });
 
 describe('tag.getVotableTags on an image', () => {
-  function tagCallerFor(user: User) {
+  function tagCallerFor(user: User, credential: Credential = SESSION) {
     return tagRouter.createCaller({
-      user,
+      user: withModeratorRightsFor(user, credential),
       acceptableOrigin: true,
-      tokenScope: TokenScope.Full,
-      apiKeyId: null,
+      ...credential,
       req: { headers: {} },
       res: { setHeader: () => undefined },
       cache: { edgeTTL: 0 },
@@ -287,9 +300,9 @@ describe('tag.getVotableTags on an image', () => {
     } as never);
   }
 
-  async function seesTags(user: User, id = 1) {
+  async function seesTags(user: User, id = 1, credential?: Credential) {
     try {
-      const tags = await tagCallerFor(user).getVotableTags({ type: 'image', id });
+      const tags = await tagCallerFor(user, credential).getVotableTags({ type: 'image', id });
       expect(tags.map((t) => t.name)).toEqual(['tag']);
       return true;
     } catch (e) {
@@ -320,11 +333,16 @@ describe('tag.getVotableTags on an image', () => {
   );
 
   it.each(['csam', 'minor'])(
-    'an image held for %s review returns no tags to its owner; a moderator still gets them',
+    'an image held for %s review returns tags to its owner and a moderator, and to nobody else',
     async (hold) => {
       await seed({ image: { '"needsReview"': `'${hold}'` } });
-      expect(await seesTags(SELF)).toBe(false);
+      expect(await seesTags(SELF)).toBe(true);
       expect(await seesTags(MOD)).toBe(true);
+      expect(await seesTags(STRANGER)).toBe(false);
+      expect(await seesTags(ANON)).toBe(false);
+      // The owner's view needs a session or a full-access key: a scoped key gets the hold.
+      expect(await seesTags(SELF, 1, keyOf(TokenScope.MediaRead))).toBe(false);
+      expect(await seesTags(SELF, 1, keyOf(TokenScope.Full))).toBe(true);
     }
   );
 

@@ -80,6 +80,7 @@ import type {
 import { calculateCrucibleSetupCost } from '../schema/crucible.schema';
 import type { CrucibleJudgingStatus, GetJudgingStatusesSchema } from '../schema/crucible.schema';
 import {
+  clipDisplaySeconds,
   clipLengthAllowed,
   CRUCIBLE_ENTRIES_CLOSED_MESSAGE,
   crucibleHasEnded,
@@ -145,10 +146,12 @@ import {
 import { CacheTTL, constants } from '~/server/common/constants';
 import { revokeCrucibleEntry } from '~/server/services/crucible-entry-accepted';
 import { visibleEntryImageSql } from '~/server/services/crucible-entry-sql';
+import { BlockedByUsers, BlockedUsers } from '~/server/services/user-preferences.service';
 import {
   imageNotRestrictedSql,
   imageNotRestrictedWhere,
-  isImageNotRestricted,
+  noBlockMarkerWhere,
+  isImageServable,
   withServableImage,
 } from '~/server/common/image-visibility';
 import { isRestrictedImage, RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
@@ -176,14 +179,15 @@ import {
   afterPostsUnpublish,
 } from '~/server/services/post.service';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
-import { NotificationCategory } from '~/server/common/enums';
+import { NotificationCategory, NsfwLevel } from '~/server/common/enums';
 import { imageResourcesCache, refreshHasReceivedReviews } from '~/server/redis/caches';
 import {
   areCrucibleEntriesClosed,
   getCrucibleLiveMinVotes,
   getCrucibleMinVotes,
   getCrucibleTimeAdjustedMinVotes,
-  baseModelMakesMediaType,
+  baseModelFitsCrucible,
+  crucibleModelMediaNoun,
   getAverageFinishTopPercent,
   getCreatorFinish,
   getCruciblePrizeWinners,
@@ -207,7 +211,10 @@ import {
 } from '~/utils/crucible-helpers';
 import { getPrefixRefundState, refundAllLegsByPrefix } from '~/server/services/buzz-prefix-refund';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
-import { assertCanCreateCrucible } from '~/server/services/crucible-eligibility.service';
+import {
+  assertCanCreateCrucible,
+  getCrucibleJudgeEligibility,
+} from '~/server/services/crucible-eligibility.service';
 import { getEligibleModels } from '~/server/services/eligible-models.service';
 import {
   matureBrowsingLevelsFlag,
@@ -227,6 +234,7 @@ import {
   contestBannedSql,
   isContestBanned,
 } from '~/server/services/contest-ban';
+import { canAddManualResources } from '~/utils/manual-image-resources';
 import { removeTags } from '~/utils/string-helpers';
 
 const log = createLogger('crucible-service', 'cyan');
@@ -914,6 +922,7 @@ export const isCrucibleHiddenByScan = (
   (crucible.ingestion !== CrucibleIngestionStatus.Scanned ||
     crucible.image?.ingestion !== ImageIngestionStatus.Scanned ||
     crucible.image.nsfwLevel === 0 ||
+    crucible.image.nsfwLevel === NsfwLevel.Blocked ||
     crucible.image.needsReview != null ||
     crucible.image.tosViolation);
 
@@ -960,6 +969,71 @@ export const assertCrucibleVisible = async (crucibleId: number, viewer: Crucible
     throw throwNotFoundError('Crucible not found');
 };
 
+/** Creators who blocked the viewer and creators the viewer blocked; empty for moderators. */
+export const getBlockLists = async (user?: { id: number; isModerator?: boolean } | null) => {
+  if (!user || user.isModerator) return { blockedBy: [], blocked: [] };
+  const [blockedBy, blocked] = await Promise.all([
+    BlockedByUsers.getCached({ userId: user.id }),
+    BlockedUsers.getCached({ userId: user.id }),
+  ]);
+  return { blockedBy: blockedBy.map((u) => u.id), blocked: blocked.map((u) => u.id) };
+};
+
+/** `getBlockLists` as one unbounded set, for the crucible visibility checks. */
+export const getAllBlockedCreatorIds = async (
+  user?: { id: number; isModerator?: boolean } | null
+) => {
+  const { blockedBy, blocked } = await getBlockLists(user);
+  return [...new Set([...blockedBy, ...blocked])];
+};
+
+/**
+ * The crucibles this viewer may judge right now in which image `imageId` is someone else's entry
+ * that judging can serve, short of the viewer's browsing level: `getJudgingPair`'s rules.
+ */
+export async function getJudgingCrucibleIdsForImage({
+  imageId,
+  viewerId,
+  isModerator,
+  isGreen,
+}: {
+  imageId: number;
+  viewerId: number;
+  isModerator?: boolean;
+  isGreen?: boolean;
+}): Promise<number[]> {
+  // From the active crucibles: CrucibleEntry has no imageId index.
+  const entries = await dbRead.$queryRaw<{ crucibleId: number }[]>`
+    SELECT DISTINCT ce."crucibleId"
+    FROM "Crucible" c
+    JOIN "CrucibleEntry" ce ON ce."crucibleId" = c.id
+    JOIN "Image" i ON i.id = ce."imageId"
+    WHERE c.status = 'Active'::"CrucibleStatus"
+      AND (c."endAt" IS NULL OR c."endAt" > now())
+      AND ce."imageId" = ${imageId}
+      AND ce."userId" != ${viewerId}
+      AND ${visibleEntryImageSql(Prisma.sql`c."nsfwLevel"`, 0)}
+  `;
+  if (!entries.length) return [];
+  const { canJudge } = await getCrucibleJudgeEligibility({ userId: viewerId, isModerator });
+  if (!canJudge) return [];
+  const viewer = {
+    viewerId,
+    isModerator,
+    isGreen,
+    blockedCreatorIds: await getAllBlockedCreatorIds({ id: viewerId, isModerator }),
+  };
+  const visible = await Promise.all(
+    entries.map(({ crucibleId }) =>
+      assertCrucibleVisible(crucibleId, viewer).then(
+        () => crucibleId,
+        () => null
+      )
+    )
+  );
+  return visible.filter(isDefined);
+}
+
 const greenSiteSql = (isGreen: boolean) =>
   isGreen
     ? Prisma.sql`AND c."nsfwLevel" = ANY(${CRUCIBLE_SFW_LEVELS}::int[]) AND NOT c."textNsfw"`
@@ -1005,13 +1079,17 @@ async function assertRequiredModelsMakeContentType(versionIds: number[], content
     where: { id: { in: ids } },
     select: { baseModel: true },
   });
-  if (versions.some(({ baseModel }) => !baseModelMakesMediaType(baseModel, contentType)))
-    throw throwBadRequestError(`Every required model must make ${contentType}s.`);
+  if (versions.some(({ baseModel }) => !baseModelFitsCrucible(baseModel, contentType)))
+    throw throwBadRequestError(
+      `Every required model must make ${crucibleModelMediaNoun(contentType)}.`
+    );
 }
 
 function assertBaseModelsMakeContentType(baseModels: string[], contentType: MediaType) {
-  if (baseModels.some((baseModel) => !baseModelMakesMediaType(baseModel, contentType)))
-    throw throwBadRequestError(`Every allowed base model must make ${contentType}s.`);
+  if (baseModels.some((baseModel) => !baseModelFitsCrucible(baseModel, contentType)))
+    throw throwBadRequestError(
+      `Every allowed base model must make ${crucibleModelMediaNoun(contentType)}.`
+    );
 }
 
 const hasEntryRestriction = ({
@@ -2342,6 +2420,22 @@ const entryIneligibleMessages: Record<CrucibleEntryIneligibleReason, string> = {
   'not-found': 'Image not found',
 };
 
+const modelReasons = new Set<CrucibleEntryIneligibleReason>([
+  'no-resources',
+  'missing-required-resource',
+  'wrong-base-model',
+]);
+const ADD_MODEL_ON_POST_HINT =
+  ' If you used a required model, add it to your post with "+ Resource", then enter again.';
+
+/** Media made off-site loses its metadata, so the entrant declares the model on their post. */
+const getEntryIneligibleMessage = (
+  reason: CrucibleEntryIneligibleReason,
+  image: { type: MediaType; meta: unknown }
+) =>
+  entryIneligibleMessages[reason] +
+  (modelReasons.has(reason) && canAddManualResources(image) ? ADD_MODEL_ON_POST_HINT : '');
+
 type EntryEligibilityCrucible = {
   startAt: Date | null;
   createdAt: Date;
@@ -2677,6 +2771,7 @@ export const submitEntry = async ({
         type: true,
         nsfwLevel: true,
         modelRestricted: true,
+        meta: true,
         metadata: true,
         createdAt: true,
         ingestion: true,
@@ -2734,13 +2829,12 @@ export const submitEntry = async ({
 
     const clipSeconds = (image.metadata as VideoMetadata | null)?.duration ?? null;
     if (!clipLengthAllowed(clipSeconds, crucible.maxClipSeconds)) {
-      // Ceiling on the actual duration: durations are fractional and `formatDuration` rounds, so a
-      // 120.01s clip against a 120s limit rendered both halves as "2:00" — the entrant was told the
-      // entry was too long and shown two identical numbers.
       return throwBadRequestError(
         `Entries in this crucible can be at most ${formatDuration(
           crucible.maxClipSeconds as number
-        )}; this one is ${formatDuration(Math.ceil(clipSeconds as number))}.`
+        )}; this one is ${formatDuration(
+          clipDisplaySeconds(clipSeconds as number, crucible.maxClipSeconds)
+        )}.`
       );
     }
 
@@ -2767,7 +2861,7 @@ export const submitEntry = async ({
     const [ineligibleReason] =
       (await getEntryIneligibleReasons(crucible, [image], userId)).get(image.id) ?? [];
     if (ineligibleReason) {
-      return throwBadRequestError(entryIneligibleMessages[ineligibleReason]);
+      return throwBadRequestError(getEntryIneligibleMessage(ineligibleReason, image));
     }
 
     let buzzTransactionId: string | null = null;
@@ -4320,6 +4414,7 @@ const rankableEntryWhere = (
         nsfwLevel: { in: levelsIntersecting(nsfwLevel) },
       },
       imageNotRestrictedWhere(),
+      noBlockMarkerWhere(),
     ],
   },
 });
@@ -6305,7 +6400,7 @@ export const getUserActiveCrucibles = async ({
         // On green the ceiling holds for the host too, as on the crucible's own cards.
         imageUrl:
           !entry.crucible.image ||
-          !isImageNotRestricted(entry.crucible.image, userId) ||
+          !isImageServable(entry.crucible.image, userId) ||
           (site.isGreen && isImageHiddenFromGreenViewer(entry.crucible.image.nsfwLevel, userId))
             ? null
             : entry.crucible.image.url,

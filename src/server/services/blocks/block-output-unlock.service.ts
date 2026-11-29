@@ -91,7 +91,7 @@ export const OUTPUT_UNLOCK_READ_BACK_FAILED_MESSAGE =
   "The unlock went through, but we couldn't load the output. Check again in a few minutes.";
 
 /**
- * The write got no response (our timeout): it may still land. Not retryable from here: the
+ * The write got no response (our timeout) or a 5xx: it may still land. Not retryable from here: the
  * workflow's lock is KEPT until its TTL, so a retry is refused as in progress until then.
  */
 export const OUTPUT_UNLOCK_MAY_BE_PENDING_MESSAGE =
@@ -205,18 +205,16 @@ export function planBlockOutputUnlock(
     return { kind: 'unavailable', position, message: OUTPUT_UNLOCK_BLOCKED_MESSAGE };
   }
   if (output.reason === 'pool') {
-    // With serving on, the lifted output must itself be usable: a never-rated engine's video or
-    // an `na` output is restricted the moment it is released, so it is never offered for pay.
-    if (view.serving) {
-      const lifted = outputAt(
-        { ...workflow, allowMatureContent: true },
-        blockOutputCeilingFromClaims(claims),
-        position,
-        { serving: true, mint: null }
-      ).output;
-      if (!lifted || !isUnrestrictedOutput(lifted)) {
-        return { kind: 'unavailable', position, message: OUTPUT_UNLOCK_CANNOT_SHOW_MESSAGE };
-      }
+    // The lifted output must itself be usable: a never-rated engine's video or an `na` output
+    // is restricted the moment it is released, serving on or off, so it is never offered for pay.
+    const lifted = outputAt(
+      { ...workflow, allowMatureContent: true },
+      blockOutputCeilingFromClaims(claims),
+      position,
+      { serving: view.serving, mint: null }
+    ).output;
+    if (!lifted || !isUnrestrictedOutput(lifted)) {
+      return { kind: 'unavailable', position, message: OUTPUT_UNLOCK_CANNOT_SHOW_MESSAGE };
     }
     const list = (workflow.transactions as { list?: unknown } | null | undefined)?.list;
     const unlockBuzz = unlockPriceFromTransactions(Array.isArray(list) ? list : []);
@@ -255,14 +253,14 @@ export function planBlockOutputUnlock(
 export type OutputUnlockDeps = {
   /** The viewer's own orchestrator read of the workflow (their token, so another's 404s). */
   readWorkflow: () => Promise<Workflow>;
-  /** `assertUnlockAllowed`: the site-level refusal (green domain, mature content off). */
+  /** `assertUnlockAllowed`: the site-level refusal (green domain). */
   assertUnlockAllowed: () => void;
   /** `assertUnlockReleasesOutput`: the orchestrator would release something for the charge. */
   assertUnlockReleasesOutput: () => Promise<void>;
   /**
    * `allowMatureContent: true` at the orchestrator, bounded (`liftWorkflowMatureRestriction`).
    * The orchestrator's Yellow balance check (its 403) is `insufficient-funds`; no response at
-   * all (our timeout) is `no-response`, the write possibly still in flight; any other failure
+   * all (our timeout) or a 5xx is `no-response`, the write possibly still in flight; any other failure
    * throws.
    */
   liftRestriction: () => Promise<{ outcome: 'lifted' | 'insufficient-funds' | 'no-response' }>;
@@ -273,6 +271,22 @@ export type OutputUnlockDeps = {
    * path; the reply already reports the charge.
    */
   warnChargedNotReleased: (entry: ChargedNotReleased) => void;
+  /**
+   * A WARN for support: the write got no response or a 5xx, so whether the viewer was charged is
+   * unknown, and the reply says nothing was charged. Never an error path.
+   */
+  warnOutcomeUnknown: (entry: OutcomeUnknown) => void;
+};
+
+/** One unlock whose charge is unknown, as `warnOutcomeUnknown` records it. */
+export type OutcomeUnknown = {
+  userId: number;
+  workflowId: string;
+  position: number;
+  /** The price the orchestrator may have taken. */
+  unlockBuzz: number;
+  /** The output's browsing level when the unlock was planned. */
+  plannedLevel: number | null;
 };
 
 /** One charged-but-not-released unlock, as `warnChargedNotReleased` records it. */
@@ -332,7 +346,7 @@ export type OutputUnlockResult = {
    * success lands here), nothing was charged. `not-released`: the orchestrator accepted the
    * unlock (its swap stands) but the output is still restricted at this token's ceiling, or
    * reading it back after the charge failed; `message` says which. `refused`: the orchestrator refused the yellow charge (the viewer's
-   * Yellow balance is short); `message` says so. `unavailable`: the write got no response, so it
+   * Yellow balance is short); `message` says so. `unavailable`: the write got no response or a 5xx, so it
    * may still land; the lock is kept until its TTL and `message` says to check back.
    */
   outcome: 'unlocked' | 'not-restricted' | 'not-released' | 'refused' | 'unavailable';
@@ -395,6 +409,17 @@ export async function unlockBlockOutput(
     const lifted = await deps.liftRestriction();
     if (lifted.outcome === 'no-response') {
       keepLock = true;
+      try {
+        deps.warnOutcomeUnknown({
+          userId: request.viewerUserId,
+          workflowId: request.workflowId,
+          position: request.position,
+          unlockBuzz: total,
+          plannedLevel: levelAt(fresh, request.position),
+        });
+      } catch {
+        // A record for support; it must not change the viewer's reply.
+      }
       return {
         outcome: 'unavailable',
         snapshot: plan.snapshot,

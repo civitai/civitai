@@ -34,6 +34,12 @@ import {
 } from '~/server/games/daily-challenge/challenge-rewards';
 import { filterRecentWinners } from '~/server/games/daily-challenge/winner-cooldown';
 import {
+  getDailyPlanFlags,
+  resolveDailyPlan,
+  type DailyPlanFlags,
+} from '~/server/games/daily-challenge/daily-plan';
+import { getIncompatibleEntryImageIds } from '~/server/games/daily-challenge/challenge-resource-compat';
+import {
   buildJudgingEngineContext,
   resolveJudgingEngine,
 } from '~/server/games/daily-challenge/challenge-engine-registry';
@@ -79,10 +85,8 @@ import {
   FIXED_JUDGING_CATEGORIES,
   normalizeJudgeScore,
 } from '~/server/games/daily-challenge/daily-challenge-scoring';
-import {
-  getIsSafeBrowsingLevel,
-  sfwBrowsingLevelsFlag,
-} from '~/shared/constants/browsingLevel.constants';
+import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { usesNsfwRubrics } from '~/server/services/challenge-category.service';
 import {
   DEFAULT_REVIEW_MODEL,
   REVIEW_FALLBACK_MODEL,
@@ -94,7 +98,17 @@ import {
   generateWinners,
 } from '~/server/games/daily-challenge/generative-content';
 import { reviewWithFallback } from '~/server/games/daily-challenge/review-fallback';
-import { reviewWithShadow } from '~/server/games/daily-challenge/review-shadow';
+import {
+  reviewWithShadow,
+  shadowCreatorLabel,
+  shadowFor,
+} from '~/server/games/daily-challenge/review-shadow';
+import type { OpenRouterProvider } from '~/server/services/ai/openrouter';
+import {
+  getRecentWinnerIdeas,
+  hasFreshnessCategory,
+  SOLE_WINNER_REASON,
+} from '~/server/games/daily-challenge/recent-winners';
 import { logToAxiom } from '~/server/logging/client';
 import {
   recordChallengeCompleted,
@@ -160,6 +174,8 @@ async function getJudgingConfigForChallenge(
 // ----------------------------------------------
 type ChallengeCreationContext = {
   config: ChallengeConfig;
+  /** Read once per batch so one batch never mixes two flag states. */
+  planFlags: DailyPlanFlags;
   judgingConfig: JudgingConfig;
   sourceCollectionId: number;
   availableUsers: { userId: number }[];
@@ -236,6 +252,7 @@ async function preComputeContext(): Promise<ChallengeCreationContext> {
 
   return {
     config,
+    planFlags: await getDailyPlanFlags(),
     judgingConfig,
     sourceCollectionId,
     availableUsers,
@@ -246,6 +263,24 @@ async function preComputeContext(): Promise<ChallengeCreationContext> {
       entryPrizeRequirement: config.entryPrizeRequirement,
     },
   };
+}
+
+/** The featured model as the content steps describe it: name, creator, description. */
+export async function getChallengeResource(
+  modelId: number
+): Promise<SelectedResource | undefined> {
+  const [resource] = await dbRead.$queryRaw<SelectedResource[]>`
+    SELECT
+      m.id as "modelId",
+      u."username" as creator,
+      m.name as title,
+      m.description
+    FROM "Model" m
+    JOIN "User" u ON u.id = m."userId"
+    WHERE m.id = ${modelId}
+    LIMIT 1
+  `;
+  return resource;
 }
 
 // Select a resource for a specific date, respecting cooldowns + batch exclusions
@@ -294,17 +329,7 @@ async function selectResourceForDate(
     if (!resourceIds.length) continue;
 
     const randomResourceId = getRandom(resourceIds);
-    [resource] = await dbRead.$queryRaw<SelectedResource[]>`
-      SELECT
-        m.id as "modelId",
-        u."username" as creator,
-        m.name as title,
-        m.description
-      FROM "Model" m
-      JOIN "User" u ON u.id = m."userId"
-      WHERE m.id = ${randomResourceId.id}
-      LIMIT 1
-    `;
+    resource = await getChallengeResource(randomResourceId.id);
   }
   if (!randomUser || !resource) throw new Error('Failed to pick resource');
 
@@ -342,8 +367,13 @@ async function createChallengeFromSelection(
 ): Promise<number> {
   const { resource, image, showcaseImages, challengeDate, modelVersionIds, resourceUserId } =
     selection;
-  const { judgingConfig, config, prizeConfig } = ctx;
+  const { config, prizeConfig } = ctx;
   const endsAt = dayjs(challengeDate).add(1, 'day').toDate();
+  const plan = await resolveDailyPlan(challengeDate, {
+    defaultJudge: ctx.judgingConfig,
+    flags: ctx.planFlags,
+  });
+  const { judgingConfig } = plan;
 
   // Sequenced before the article on purpose: the article's theme and themeElements ARE the judge's
   // scoring anchor, and this is the only step that knows what the resource depicts.
@@ -361,6 +391,7 @@ async function createChallengeFromSelection(
     generateArticle({
       resource,
       resourceConcept,
+      occasion: plan.occasion,
       image,
       challengeDate: endsAt,
       allowedNsfwLevel: sfwBrowsingLevelsFlag,
@@ -427,13 +458,15 @@ async function createChallengeFromSelection(
     createdById: judgingConfig.userId,
     source: ChallengeSource.System,
     status: ChallengeStatus.Scheduled,
-    judgeId: config.defaultJudgeId,
+    judgeId: plan.judgeId,
+    judgingCategories: plan.judgingCategories,
     metadata: {
       challengeType: config.challengeType,
       resourceUserId,
       resourceModelId: resource.modelId,
       themeElements: challengeContent.themeElements,
       resourceConcept,
+      ...(plan.record ? { dailyPlan: plan.record } : {}),
     },
   });
 
@@ -741,6 +774,15 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
     challengeRecord?.judgingCategories
   );
   const userCategories = userJudgingCategories.success ? userJudgingCategories.data : undefined;
+  const recentWinnerIdeas =
+    challengeRecord?.source === ChallengeSource.System && hasFreshnessCategory(userCategories)
+      ? await getRecentWinnerIdeas(currentChallenge.challengeId, {
+          sfwOnly: !usesNsfwRubrics(allowedNsfwLevel),
+        }).catch((e) => {
+          log('Recent winner ideas unavailable:', (e as Error).message);
+          return undefined;
+        })
+      : undefined;
 
   const judgingEngine = await resolveJudgingEngine(challengeRecord?.judgingEngine);
   const engineContext = buildJudgingEngineContext({
@@ -967,7 +1009,10 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       i."userId",
       u."username",
       i."url",
-      i."nsfwLevel"
+      i."nsfwLevel",
+      i."ingestion",
+      i."blockedFor",
+      i."needsReview"
     FROM "CollectionItem" ci
     JOIN "Image" i ON i.id = ci."imageId"
     JOIN "User" u ON u.id = i."userId"
@@ -1016,7 +1061,10 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       i."userId",
       u."username",
       i."url",
-      i."nsfwLevel"
+      i."nsfwLevel",
+      i."ingestion",
+      i."blockedFor",
+      i."needsReview"
     FROM "CollectionItem" ci
     JOIN "Image" i ON i.id = ci."imageId"
     JOIN "User" u ON u.id = i."userId"
@@ -1037,7 +1085,10 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
           i."userId",
           u."username",
           i."url",
-          i."nsfwLevel"
+          i."nsfwLevel",
+          i."ingestion",
+          i."blockedFor",
+          i."needsReview"
         FROM "CollectionItem" ci
         JOIN "Image" i ON i.id = ci."imageId"
         JOIN "User" u ON u.id = i."userId"
@@ -1101,12 +1152,12 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         imageId: entry.imageId,
         nsfwLevel: entry.nsfwLevel,
       };
-      const runReview = (model?: string) =>
+      const runReview = (model?: string, provider?: OpenRouterProvider, forShadow = false) =>
         generateReview({
           theme: currentChallenge.theme,
           themeElements,
           resourceConcept,
-          creator: entry.username,
+          creator: forShadow ? shadowCreatorLabel(entry.imageId) : entry.username,
           imageUrl: getEdgeUrl(entry.url, { width: 1200, name: 'image' }),
           config: judgingConfig,
           categories: userCategories?.map((c) => ({
@@ -1114,15 +1165,22 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
             name: c.label,
             criteria: c.criteria,
           })),
-          nsfw: !getIsSafeBrowsingLevel(allowedNsfwLevel),
+          nsfw: usesNsfwRubrics(allowedNsfwLevel),
+          // Judge-written reasons can name other entrants; the shadow gets no usernames.
+          recentWinnerIdeas: forShadow ? undefined : recentWinnerIdeas,
           model,
+          provider,
         });
       const review = await reviewWithShadow({
-        shadow: config.reviewShadow,
+        shadow: shadowFor(config.reviewShadow, {
+          source: challengeRecord?.source,
+          allowedNsfwLevel,
+          entry,
+        }),
         context: reviewContext,
-        run: (model) =>
+        run: (model, provider) =>
           model
-            ? runReview(model)
+            ? runReview(model, provider, true)
             : reviewWithFallback({
                 run: runReview,
                 fallbackModel: REVIEW_FALLBACK_MODEL,
@@ -1792,7 +1850,7 @@ export async function pickWinnersForChallenge(
         });
 
         const prize = currentChallenge.prizes[0]?.buzz ?? 0;
-        const soleWinnerReason = 'Sole eligible entrant';
+        const soleWinnerReason = SOLE_WINNER_REASON;
         winningEntries = [
           {
             userId: soleEntry.userId,
@@ -2299,12 +2357,14 @@ export async function getJudgedEntries(
   // to drop disqualified entries, so a user whose top entry is gated falls through to their next.
   // A ban leaves the user's entries ACCEPTED in the collection, so banned entrants are dropped
   // here. Read at query time: a ban lifted before completion makes them eligible again.
-  const judgedRows = await dbRead.$queryRaw<JudgedEntry[]>`
+  const judgedRows = await dbRead.$queryRaw<(JudgedEntry & { featuredVersionIds?: number[] })[]>`
     SELECT
       ci."imageId",
       i."userId",
       u."username",
-      ci.note
+      ci.note,
+      (SELECT c."modelVersionIds" FROM "Challenge" c WHERE c."collectionId" = ${collectionId} LIMIT 1)
+        AS "featuredVersionIds"
     FROM "CollectionItem" ci
     JOIN "Image" i ON i.id = ci."imageId"
     JOIN "User" u ON u.id = i."userId"
@@ -2318,7 +2378,16 @@ export async function getJudgedEntries(
   // Re-checked on the primary: the refund and participation payout read it there, so a ban the
   // replica has not seen yet must not let the same user be refunded and still place.
   const bannedIds = await getBannedUserIds(judgedRows.map((e) => e.userId));
-  const userBestEntries = judgedRows.filter((e) => !bannedIds.has(e.userId));
+  // An entry accepted before the compatible-base-model rule existed must not place. Primary, like
+  // the ban re-check: the replica can lack image resource rows, and a missing row passes.
+  const incompatible = await getIncompatibleEntryImageIds(
+    judgedRows.map((e) => e.imageId),
+    judgedRows[0]?.featuredVersionIds ?? [],
+    dbWrite
+  );
+  const userBestEntries = judgedRows
+    .filter((e) => !bannedIds.has(e.userId) && !incompatible.has(e.imageId))
+    .map(({ featuredVersionIds: _, ...entry }) => entry);
   log('Users with judged entries:', userBestEntries.length);
   if (!userBestEntries.length) {
     return [];

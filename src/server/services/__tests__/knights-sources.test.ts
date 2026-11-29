@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 const { enqueue, openCount } = vi.hoisted(() => ({
@@ -7,16 +8,28 @@ const { enqueue, openCount } = vi.hoisted(() => ({
 }));
 vi.mock('~/server/db/kyselyDb', async () => ({
   kyselyWrite: { tag: 'write' },
-  kyselyRead: (await import('~/test-utils/kysely-raw-fake')).fakeKysely(openCount),
+  // `readWithoutJit` turns JIT and parallel workers off before the count; only the count reaches `openCount`.
+  kyselyRead: await (async () => {
+    const { JIT_OFF_STATEMENT } = await import('@civitai/db/knights');
+    return (await import('~/test-utils/kysely-raw-fake')).fakeKysely(
+      (strings: readonly string[], ...values: unknown[]) =>
+        strings.join('') === JIT_OFF_STATEMENT
+          ? Promise.resolve([])
+          : openCount(strings, ...values)
+    );
+  })(),
 }));
 vi.mock('~/server/services/knights/enqueue.service', () => ({ enqueueKnightsItems: enqueue }));
 
 const {
   clearKnightsSourcesConfigCache,
   parseKnightsSourcesConfig,
+  queueLeftPrivateForKnights,
   queueOwnerRatingForKnights,
   queueScanSampleForKnights,
+  readKnightsSourcesConfig,
 } = await import('~/server/services/knights/sources');
+const { knightsSampleDraw } = await import('~/server/services/knights/sampling');
 
 const configured = (value: unknown) =>
   redisMock.sysRedis.get.mockResolvedValue(value === null ? null : JSON.stringify(value));
@@ -65,7 +78,7 @@ describe('queueScanSampleForKnights', () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
-  it('queues a safe-looking scan at priority 1 and an NSFW one at priority 2, servable images only', async () => {
+  it('queues a safe-looking scan at priority 1 and an NSFW one at priority 2, only on a live post and only once per image', async () => {
     configured({ enabled: true });
     await queueScanSampleForKnights({ imageId: 1, nsfw: false }, () => 0.99);
     await queueScanSampleForKnights({ imageId: 2, nsfw: true }, () => 0.29);
@@ -79,7 +92,7 @@ describe('queueScanSampleForKnights', () => {
         items: [{ imageId: 1, priority: 1 }],
       },
       undefined,
-      { requirePost: true }
+      { requirePublished: true, oncePerImage: true }
     );
     expect(enqueue).toHaveBeenNthCalledWith(
       2,
@@ -90,7 +103,7 @@ describe('queueScanSampleForKnights', () => {
         items: [{ imageId: 2, priority: 2 }],
       },
       undefined,
-      { requirePost: true }
+      { requirePublished: true, oncePerImage: true }
     );
   });
 
@@ -103,6 +116,18 @@ describe('queueScanSampleForKnights', () => {
     await queueScanSampleForKnights({ imageId: 3, nsfw: false }, () => 0.4);
     await queueScanSampleForKnights({ imageId: 4, nsfw: true }, () => 0.05);
     expect(enqueue.mock.calls.map(([, input]) => input.items[0].imageId)).toEqual([3, 4]);
+  });
+
+  it('draws each image once from its id, so a repeated scan of the same image decides the same way', async () => {
+    configured({ enabled: true, sfwRate: 0, nsfwRate: 0.5 });
+    const ids = Array.from({ length: 40 }, (_, i) => 2000 + i);
+    for (const imageId of [...ids, ...ids])
+      await queueScanSampleForKnights({ imageId, nsfw: true });
+
+    const picked = ids.filter((id) => knightsSampleDraw(id) < 0.5);
+    expect(picked.length).toBeGreaterThan(5);
+    expect(picked.length).toBeLessThan(35);
+    expect(queuedIds()).toEqual([...picked, ...picked]);
   });
 
   it('never throws into the scan when the enqueue or the config read fails', async () => {
@@ -146,6 +171,17 @@ describe('the switch read', () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
+  it('tells a switch that is off from one that could not be read in time', async () => {
+    vi.useFakeTimers();
+    redisMock.sysRedis.get.mockReturnValueOnce(new Promise(() => undefined));
+    const unread = readKnightsSourcesConfig();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await unread).toBeNull();
+
+    configured({ enabled: false });
+    expect(await readKnightsSourcesConfig()).toMatchObject({ enabled: false });
+  });
+
   it('does not remember a timed-out read as off, so the next scan reads Redis again', async () => {
     vi.useFakeTimers();
     redisMock.sysRedis.get.mockReturnValueOnce(new Promise(() => undefined));
@@ -162,7 +198,7 @@ describe('the switch read', () => {
 });
 
 describe('queueOwnerRatingForKnights', () => {
-  it('queues an owner self-rating at priority 1 only when the switch is on', async () => {
+  it('queues an owner self-rating at priority 1, on a live post only, only when the switch is on', async () => {
     await queueOwnerRatingForKnights(7);
     expect(enqueue).not.toHaveBeenCalled();
 
@@ -177,7 +213,7 @@ describe('queueOwnerRatingForKnights', () => {
         items: [{ imageId: 7, priority: 1 }],
       },
       undefined,
-      { requirePost: true }
+      { requirePublished: true, stillImagesOnly: true }
     );
   });
 
@@ -291,5 +327,28 @@ describe('intake backpressure', () => {
     await queueScanSampleForKnights({ imageId: 3, nsfw: false }, () => 0);
     expect(openCount).toHaveBeenCalledTimes(1);
     expect(queuedIds()).toEqual([1, 2]);
+  });
+});
+
+describe('queueLeftPrivateForKnights', () => {
+  // The fake write client has no query builder, so any read through it fails.
+  const failures = () =>
+    loggingMock.logToAxiom.mock.calls.filter(
+      ([data]) => (data as { type?: string }).type === 'knights-v2-left-private-error'
+    );
+
+  it('reads nothing while the switch is off or unset', async () => {
+    await queueLeftPrivateForKnights({ postIds: [1] });
+    configured({ enabled: false });
+    await queueLeftPrivateForKnights({ postIds: [1] });
+
+    expect(failures()).toEqual([]);
+  });
+
+  it('logs a failure instead of throwing it into the caller', async () => {
+    configured({ enabled: true });
+
+    await expect(queueLeftPrivateForKnights({ imageIds: [7] })).resolves.toBeUndefined();
+    expect(failures()).toEqual([[expect.objectContaining({ ids: [7] }), 'knights-v2-sources']]);
   });
 });

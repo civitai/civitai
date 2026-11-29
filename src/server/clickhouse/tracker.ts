@@ -353,8 +353,9 @@ export const ActionType = [
 ] as const;
 
 // Written without ip and userAgent, whoever calls: `actions` has no TTL, and these feed per-user
-// experiment readouts that need only the user id.
-const ACTOR_META_FREE_ACTION_TYPES: ReadonlySet<ActionType> = new Set([
+// experiment readouts that need only the user id. Exported for the beacon-go copy's pin
+// (src/server/beacon/__tests__/beacon-go-track-batch-vectors.test.ts).
+export const ACTOR_META_FREE_ACTION_TYPES: ReadonlySet<ActionType> = new Set([
   'Experiment_Exposure',
   'HatTurf_Action',
   // Store funnel rows (impressions are high-volume) need only the user id. NOT `App_Open` /
@@ -476,6 +477,11 @@ export class Tracker {
     }
   }
 
+  /** True once the session is known (looked up or passed in), signed out included; false after a failed lookup. */
+  public get isSessionResolved() {
+    return this.sessionResolved;
+  }
+
   // The request's session, resolved once and shared with every track() call on this Tracker.
   public async getSession(scope?: SessionScope) {
     await this.resolveSession();
@@ -526,7 +532,8 @@ export class Tracker {
   }
 
   /**
-   * Called with every row `send` dispatches, as it is about to be POSTed. Set only by the beacon-go
+   * Called with every row `send` dispatches, as it is about to be POSTed, and every row `sendMany`
+   * inserts, as it is about to be inserted. Set only by the beacon-go
    * shadow sampler on a sampled beacon request (`~/server/beacon/beacon-go-shadow`), so the rows Node
    * wrote can be compared with beacon-go's. Must not throw; the sampler's capture never does.
    */
@@ -673,6 +680,8 @@ export class Tracker {
     await this.resolveSession();
     const values =
       typeof data === 'function' ? data({ session: this.session, actor: this.actor }) : data;
+    // The beacon-go shadow sampler compares these rows too (Tracker.impressions), one by one.
+    if (this.onSend) for (const row of values) this.onSend(table, row);
 
     try {
       await clickhouse.insert({

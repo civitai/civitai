@@ -23,6 +23,7 @@ import { maxNsfwLevel } from '~/shared/constants/orchestrator.constants';
 import { classifyBlockOutput, isUnrestrictedOutput } from './block-output-restriction';
 import type { BlockOutputWorkflowFacts } from './block-output-restriction';
 import {
+  applyServingOffRules,
   applyServingRules,
   restrictWhileServingUnknown,
   isPrivateGenerationWorkflow,
@@ -30,6 +31,7 @@ import {
   type BlockOutputView,
 } from './block-output-mint';
 import { hasRecasedTwin, isRepeatStepType } from './workflow-graph';
+import { APP_BLOCK_TAG_PREFIX } from '~/shared/utils/app-block-tags';
 import { safeQuoteReason } from './pass-through-quote-failure';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { dbRead } from '~/server/db/client';
@@ -346,7 +348,12 @@ function classifyOutputs(
     }
     return view.serving
       ? applyServingRules(output, m, { neverRatedVideoStep: neverRatedVideo })
-      : output;
+      : applyServingOffRules(
+          output,
+          m,
+          { neverRatedVideoStep: neverRatedVideo },
+          { neverRated: m.neverRated === true }
+        );
   });
 }
 
@@ -627,7 +634,7 @@ function labelsFor(
   });
 }
 
-const TERMINAL_SNAPSHOT_STATUSES: ReadonlySet<BlockWorkflowSnapshot['status']> = new Set<
+export const TERMINAL_SNAPSHOT_STATUSES: ReadonlySet<BlockWorkflowSnapshot['status']> = new Set<
   BlockWorkflowSnapshot['status']
 >(['succeeded', 'failed', 'expired', 'canceled']);
 
@@ -1101,7 +1108,7 @@ function readBlockPublishedModel(workflow: Workflow): BlockPublishedModel | unde
  * from the VERIFIED block token, never client input.
  */
 export function appBlockTag(appId: string): string {
-  return `app-block:${appId}`;
+  return `${APP_BLOCK_TAG_PREFIX}${appId}`;
 }
 
 /**
@@ -1111,7 +1118,7 @@ export function appBlockTag(appId: string): string {
  * this, so they cannot desync.
  */
 export function appBlockInstanceTag(blockInstanceId: string): string {
-  return `app-block:instance:${blockInstanceId}`;
+  return `${APP_BLOCK_TAG_PREFIX}instance:${blockInstanceId}`;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { asksBlockReason, blockReasonProblem } from '../../block-reasons';
@@ -12,6 +12,7 @@ import { isRank } from '../ranks';
 import { SMITES } from '../smites/config';
 import { activeSmiteCount } from '../smites/smites.service';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
+import { KNIGHTS_TAG_GROUPS } from '../knights-tag-groups';
 import { canVote } from './ranks';
 import { levelForExp, voteWeight } from './resolution';
 
@@ -49,6 +50,11 @@ export type VoteSubject = {
    * apart by their prompt, so (image, question key) is not the unit there.
    */
   ownJudgmentRule?: boolean;
+  /**
+   * A mod-confirmed skill check under `skillCheckServeJudged`: the player may already have judged its image in the queue.
+   * The same check (`itemId`) is still never answered twice.
+   */
+  judgedImageAllowed?: boolean;
 };
 
 export type InsertedVote = {
@@ -120,7 +126,7 @@ export async function insertVote(
     .executeTakeFirst();
   if (already) return rejected('already-voted');
 
-  if (!subject.ownJudgmentRule) {
+  if (!subject.ownJudgmentRule && !subject.judgedImageAllowed) {
     const judged = await trx
       .selectFrom('KnightsVote')
       .select('playerId')
@@ -227,6 +233,55 @@ export async function creditVote(
 }
 
 /** How recently an item must have settled for a judgment that arrives after it to count toward the Daily Watch. */
+/**
+ * Leaves out images whose creator the player has hidden or blocked. Who blocked the player is not read. Expects
+ * `Image as img`. With `perRow` (`OFFSET 0` keeps it a correlated subplan) it is one primary-key probe per row read: for
+ * a player with many such rows the plain anti-join can turn into a hash of all of them, which costs a short ordered read
+ * its early exit. A subplan also rules out a parallel plan, so a long scan takes the plain form.
+ */
+export const notHiddenCreator =
+  (userId: number, { perRow = true }: { perRow?: boolean } = {}) =>
+  (eb: ExpressionBuilder<DB & { img: DB['Image'] }, 'img'>) => {
+    const engaged = eb
+      .selectFrom('UserEngagement as ue')
+      .select(sql<number>`1`.as('one'))
+      .where('ue.userId', '=', userId)
+      .whereRef('ue.targetUserId', '=', 'img.userId')
+      .where('ue.type', 'in', ['Hide', 'Block']);
+    return eb.not(eb.exists(perRow ? engaged.offset(0) : engaged));
+  };
+
+type TagGroups = readonly { key: string; tags: readonly { id: number }[] }[];
+
+/**
+ * Leaves out images carrying an enabled tag of a preset group the player hides in Knights settings. Read inside the
+ * query, so it cannot fail open; a player who hides nothing matches no group, and no groups at all is no filter. The
+ * player's own hidden tags on the site never apply. Expects `Image as img`; `perRow` as in `notHiddenCreator`.
+ */
+export const notInHiddenTagGroups =
+  (
+    userId: number,
+    { perRow = true, groups = KNIGHTS_TAG_GROUPS }: { perRow?: boolean; groups?: TagGroups } = {}
+  ) =>
+  () => {
+    const rows = groups.flatMap((group) =>
+      group.tags.map((tag) => sql`(${sql.lit(group.key)}, ${sql.lit(tag.id)})`)
+    );
+    if (rows.length === 0) return sql<SqlBool>`true`;
+    return sql<SqlBool>`NOT EXISTS (
+      SELECT 1 FROM "KnightsPlayer" kp
+      JOIN (VALUES ${sql.join(rows)}) AS g(key, "tagId") ON g.key = ANY(kp."hiddenTagGroups")
+      JOIN "TagsOnImageDetails" td ON td."tagId" = g."tagId" AND td."imageId" = img.id AND NOT td.disabled
+      WHERE kp."playerId" = ${userId}${perRow ? sql` OFFSET 0` : sql``}
+    )`;
+  };
+
+/** What may be served to the player: not a hidden or blocked creator's image, nor one in a tag group they hide. */
+export const servedTo =
+  (userId: number, options: { perRow?: boolean } = {}) =>
+  (eb: ExpressionBuilder<DB & { img: DB['Image'] }, 'img'>) =>
+    eb.and([notHiddenCreator(userId, options)(eb), notInHiddenTagGroups(userId, options)()]);
+
 export const LATE_JUDGMENT_WINDOW_MS = 10 * 60_000;
 
 /**
@@ -260,6 +315,7 @@ export async function creditLateJudgment(
       ])
       .where('i.id', '=', itemId)
       .where('i.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
+      .where(servedTo(userId))
       .executeTakeFirst();
     if (!item || item.status === 'Open' || item.ownerId === userId) return false;
     // A settled rating still waiting on its write-back can be rerouted, and a reroute regrades every vote on the item

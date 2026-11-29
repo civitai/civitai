@@ -7,6 +7,8 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { isFliptPublic } from '~/server/flipt/tester-segment';
 import { dbReadFallbackCounter } from '~/server/prom/client';
+import { countHomeBlockGet } from '~/server/prom/home-block-get.metrics';
+import type { HomeBlockGetTier } from '~/server/prom/home-block-get.metrics';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import {
   homeBlockByIdSelect,
@@ -34,6 +36,8 @@ import { getCrucibles, withEntryCounts } from '~/server/services/crucible.servic
 import { crucibleListSelect } from '~/server/selectors/crucible.selector';
 import {
   bustSystemHomeBlockCaches,
+  forgetHomeBlockRows,
+  readHomeBlockRowThrough,
   getHomeBlockCached,
 } from '~/server/services/home-block-cache.service';
 import {
@@ -238,75 +242,110 @@ export const getHomeBlockById = async ({
   //    200 is kept off the edge by the controller (`isHomeBlockGated`).
   viewer: EventViewer;
 }) => {
-  const homeBlockFindArgs = {
-    select: homeBlockByIdSelect,
-    where: {
-      id,
-    },
-  } as const;
-  // A miss (a missing row, or any error) on the replica falls back to the primary, through Prisma.
-  // A row missing there too answers null, the same answer as a block this viewer may not see. A call
-  // with no `id` (the input allows it) stays on Prisma, which rejects it as before.
-  const fallback = () => {
-    dbReadFallbackCounter.inc({ entity: 'homeBlock', caller: 'getHomeBlockById' });
-    return dbWrite.homeBlock.findUnique(homeBlockFindArgs);
+  // Counted once per call in `home_block_get_total` (`~/server/prom/home-block-get.metrics`), under
+  // the tier each path sets as it returns, or `error` if it throws.
+  const answer: { tier: HomeBlockGetTier; type: string | undefined } = {
+    tier: 'error',
+    type: undefined,
   };
-  const homeBlock =
-    id !== undefined
-      ? await readHomeBlockViaKysely((await loadKyselyDb()).kyselyRead, id).then(
-          (row) => row ?? fallback(),
-          fallback
-        )
-      : await readHomeBlockViaPrisma(dbRead, id).catch(fallback);
+  try {
+    const homeBlockFindArgs = {
+      select: homeBlockByIdSelect,
+      where: {
+        id,
+      },
+    } as const;
+    // A miss (a missing row, or any error) on the replica falls back to the primary, through Prisma.
+    // A row missing there too answers null, the same answer as a block this viewer may not see. A call
+    // with no `id` (the input allows it) stays on Prisma, which rejects it as before.
+    const fallback = () => {
+      dbReadFallbackCounter.inc({ entity: 'homeBlock', caller: 'getHomeBlockById' });
+      return dbWrite.homeBlock.findUnique(homeBlockFindArgs);
+    };
+    // With `home-block-server-cache` on, through this process's copy of the row for up to 10s
+    // (`readHomeBlockRowThrough`: the staleness bound and why it cannot widen who sees a block).
+    const homeBlock =
+      id !== undefined
+        ? await readHomeBlockRowThrough(id, async (blockId) =>
+            readHomeBlockViaKysely((await loadKyselyDb()).kyselyRead, blockId).then(
+              (row) => row ?? fallback(),
+              fallback
+            )
+          )
+        : await readHomeBlockViaPrisma(dbRead, id).catch(fallback);
 
-  if (!homeBlock) {
-    return null;
-  }
-
-  const row = { ...homeBlock, metadata: homeBlock.metadata as HomeBlockMetaSchema };
-  const { metadata, fromSystem } = await resolveHomeBlockSource(row);
-  if (!(await canViewHomeBlock({ type: row.type, metadata }, viewer))) return null;
-
-  if (row.type === HomeBlockType.Collection) {
-    const audience = await getCollectionBlockAudience({
-      // A clone of a system block shows the collection the system block chose.
-      blockUserId: fromSystem ? -1 : row.userId,
-      collectionId: metadata.collection?.id,
-      viewer,
-    });
-    if (audience === 'none') return null;
-    if (audience === 'viewer') {
-      onViewerOnly?.();
-      // The same read as the shared path (`getHomeBlockCached`), with no user, kept out of it.
-      const block = await getHomeBlockData({
-        homeBlock: { ...row, metadata },
-        input: { limit: 14 * 4, domain },
-      });
-      return block ? { ...block, ...row, metadata } : null;
+    if (!homeBlock) {
+      answer.tier = 'not_found';
+      return null;
     }
+
+    answer.type = homeBlock.type;
+    const row = { ...homeBlock, metadata: homeBlock.metadata as HomeBlockMetaSchema };
+    const { metadata, fromSystem } = await resolveHomeBlockSource(row);
+    if (!(await canViewHomeBlock({ type: row.type, metadata }, viewer))) {
+      answer.tier = 'denied';
+      return null;
+    }
+
+    if (row.type === HomeBlockType.Collection) {
+      const audience = await getCollectionBlockAudience({
+        // A clone of a system block shows the collection the system block chose.
+        blockUserId: fromSystem ? -1 : row.userId,
+        collectionId: metadata.collection?.id,
+        viewer,
+      });
+      if (audience === 'none') {
+        answer.tier = 'denied';
+        return null;
+      }
+      if (audience === 'viewer') {
+        onViewerOnly?.();
+        // The same read as the shared path (`getHomeBlockCached`), with no user, kept out of it.
+        const block = await getHomeBlockData({
+          homeBlock: { ...row, metadata },
+          input: { limit: 14 * 4, domain },
+        });
+        answer.tier = 'uncached';
+        return block ? { ...block, ...row, metadata } : null;
+      }
+    }
+
+    const block = await getHomeBlockCached(
+      row,
+      domain,
+      metadata,
+      { resolveHomeBlockMetadata, getHomeBlockData },
+      (tier) => {
+        answer.tier = tier;
+      }
+    );
+    const rotation = metadata.cosmeticShopSection;
+    if (!block?.cosmeticShopSection || !rotation?.random) return block;
+
+    const visible = shopBlockMaxItems(rotation) ?? COSMETIC_SHOP_ROTATION_DEFAULTS.maxItems;
+    const rotated = rotateShopSectionItems(block.cosmeticShopSection.items, {
+      sectionId: rotation.id,
+      rotateHours: rotation.rotateHours,
+      now: Date.now(),
+      visible,
+      getId: (item) => item.shopItem.id,
+    });
+    return {
+      ...block,
+      cosmeticShopSection: {
+        ...block.cosmeticShopSection,
+        // A rotating block shows a handful of a section that can hold over a hundred. Three times
+        // that is room for the client to drop blocked sellers and still fill the row.
+        items: rotated.slice(0, 3 * visible),
+      },
+    };
+  } catch (error) {
+    // Even after a tier answered: a throw past it (the shop rotation) is still a failed call.
+    answer.tier = 'error';
+    throw error;
+  } finally {
+    countHomeBlockGet({ type: answer.type, tier: answer.tier, viewer });
   }
-
-  const block = await getHomeBlockCached(row, domain, metadata);
-  const rotation = metadata.cosmeticShopSection;
-  if (!block?.cosmeticShopSection || !rotation?.random) return block;
-
-  const visible = shopBlockMaxItems(rotation) ?? COSMETIC_SHOP_ROTATION_DEFAULTS.maxItems;
-  const rotated = rotateShopSectionItems(block.cosmeticShopSection.items, {
-    sectionId: rotation.id,
-    rotateHours: rotation.rotateHours,
-    now: Date.now(),
-    visible,
-    getId: (item) => item.shopItem.id,
-  });
-  return {
-    ...block,
-    cosmeticShopSection: {
-      ...block.cosmeticShopSection,
-      // A rotating block shows a handful of a section that can hold over a hundred. Three times
-      // that is room for the client to drop blocked sellers and still fill the row.
-      items: rotated.slice(0, 3 * visible),
-    },
-  };
 };
 
 // `moreHref` is carried from the block's own metadata, not from the board row, so
@@ -343,6 +382,8 @@ export type HomeBlockWithData = {
   userId?: number;
   index?: number | null;
   sourceId?: number | null;
+  /** The source row's owner, on `getHomeBlocks` rows read with `includeSource`. */
+  source?: { userId: number } | null;
   collection?: GetCollectionWithItems;
   leaderboards?: GetLeaderboardsWithResults;
   announcements?: GetAnnouncements;
@@ -962,6 +1003,7 @@ export const upsertHomeBlock = async ({
         throw e;
       });
 
+    forgetHomeBlockRows([updated.id]);
     if (updated.userId === SYSTEM_HOMEBLOCK_USER_ID) await bustSystemHomeBlockCaches(updated);
 
     return updated;
@@ -1018,10 +1060,12 @@ export const deleteHomeBlockById = async ({
   if (!homeBlock) return null;
 
   // The check above reads the replica; the owner filter holds on the row actually deleted.
-  return await dbWrite.homeBlock.delete({ where }).catch((e) => {
+  const deleted = await dbWrite.homeBlock.delete({ where }).catch((e) => {
     if (isPrismaRecordNotFound(e)) return null;
     throw e;
   });
+  if (deleted) forgetHomeBlockRows([deleted.id]);
+  return deleted;
 };
 
 type FeaturedCollectionsPool = NonNullable<HomeBlockMetaSchema['featuredCollections']>;
@@ -1148,6 +1192,7 @@ async function updateFeaturedPool(
     where: { id: block.id },
     data: { metadata: newMetadata },
   });
+  forgetHomeBlockRows([block.id]);
 
   // Bust the permanent-blocks list cache so if the FeaturedCollections row is flagged permanent,
   // the 1-day-TTL'd list doesn't serve stale metadata to cold-cache users. And the system map,
@@ -1431,5 +1476,8 @@ export const setHomeBlocksOrder = async ({
     );
   }
 
-  return dbWrite.$transaction(transactions);
+  const result = await dbWrite.$transaction(transactions);
+  // Only the removals change a column the row copy holds; the updates here move `index` alone.
+  forgetHomeBlockRows(homeBlocksToRemove.map((i) => i.id));
+  return result;
 };

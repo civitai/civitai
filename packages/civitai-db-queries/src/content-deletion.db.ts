@@ -1,7 +1,38 @@
+import { randomUUID } from 'node:crypto';
 import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
+import { GRACE_PRIOR_KEYS } from '@civitai/shared/account-deletion-grace';
+import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
+import {
+  IMAGE_REVIEW_PRECEDENCE,
+  REVIEWS_KEPT_WHEN_LIFTED,
+} from '@civitai/shared/image-review-types';
+import {
+  childSafetyImageCase,
+  childSafetyPostCase,
+  childSafetyPostFinding,
+} from './child-safety-case.db';
+import {
+  KEPT_HIDE_MARKER,
+  KEPT_HIDE_PRIOR,
+  keptHidePrior,
+  keptHideStands,
+  keptHideTriggerOn,
+  moderatorActedSince,
+  notModeratorAsk,
+  ownerInGoodStanding,
+  NSFW_LEVEL_BLOCKED,
+  PENDING_DELETE_UPSERT,
+  PENDING_DELETES_ACTOR,
+  ownerReportHold,
+  pendingRowData,
+  type DeleteReplay,
+  type KeptHidePrior,
+  type PendingDelete,
+} from './pending-deletes.db';
 
-// The only DELETEs on "Image" and "Post" (guarded by `no-direct-image-post-delete.test.ts`).
+// The only DELETEs on "Image" and "Post" (guarded by `no-direct-image-post-delete.test.ts`). A row
+// in an open child-safety case is kept and queued instead: docs/features/pending-deletes.md.
 
 /**
  * Who a delete is for: a session user (its `id` and `isModerator`, so one can be passed as is) or a
@@ -35,7 +66,13 @@ export type ImageFiles = {
   keepShopArtwork?: RawBuilder<boolean>;
 };
 
-/** Not under CSAM review or blocked for CSAM. Read against the image row, unqualified. */
+/** The image row, unqualified, holds a CSAM block anywhere in its comma list of block reasons. */
+const CSAM_BLOCKED = sql<boolean>`${sql.raw(csamInBlockedForSql('"blockedFor"'))}`;
+
+/**
+ * Not under CSAM review and `blockedFor` not exactly the CSAM reason, read against the image row, unqualified.
+ * Exact on purpose (a listed site in `no-exact-csam-blocked-for`): a purge hold is not widened.
+ */
 const notCsamFlagged = sql<boolean>`"needsReview" IS DISTINCT FROM 'csam' AND "blockedFor" IS DISTINCT FROM 'CSAM'`;
 
 /**
@@ -48,33 +85,295 @@ type DeleteOptions = {
   ids: number[];
   actor: DeleteActor;
   /**
-   * The caller's own condition, written against the unaliased table. With one, the rows are locked
-   * first and the DELETE re-checks it, but only on the row's own columns: a hold kept in another
-   * table is read from the statement's snapshot.
+   * The caller's own condition, written against the unaliased table. The DELETE re-checks it, but
+   * only on the row's own columns: a hold kept in another table is read from the statement's snapshot.
    */
   where?: RawBuilder<boolean>;
+  /** How the `pending-deletes` job carries out a row this delete leaves for its child-safety case. */
+  replay?: DeleteReplay;
+  /**
+   * False: a row its case keeps is left as it is, neither queued nor hidden: for a caller that retries it from a queue of
+   * its own (a takedown, whose retraction only its own run sends), or whose condition must still hold
+   * when the row goes, since a queued delete is carried out without it.
+   */
+  queueKept?: boolean;
 };
+
+/** A moderator's delete that queues what it keeps: a moderator decided the image goes. */
+export const moderatorDecides = (options: Pick<DeleteOptions, 'replay' | 'queueKept'>) =>
+  !!options.replay?.moderatorDelete && options.queueKept !== false;
 
 function conditions({ actor, where }: DeleteOptions) {
   const own = 'id' in actor && !actor.isModerator ? sql`AND "userId" = ${actor.id}` : sql``;
   return sql`${own} ${where ? sql`AND (${where})` : sql``}`;
 }
 
-/** The DELETE itself. With a caller's condition, the rows are locked first and it is re-checked. */
+/**
+ * The DELETE itself, and the CTEs it needs. It locks its rows first: one in an open child-safety case
+ * is left and, unless `queueKept` is false, queued as a `PendingDelete` in the same statement; a row the
+ * caller's condition excludes is neither deleted nor queued.
+ */
 function deleteStatement(table: 'Image' | 'Post', options: DeleteOptions, ids: number[]) {
   const t = sql.table(table);
   const on = conditions(options);
-  // One array parameter, not one per id: an account wipe can list more ids than a statement binds.
-  const listed = sql`id = ANY(${ids}::int[])`;
+  const { actor } = options;
+  const caseOpen = table === 'Image' ? childSafetyImageCase() : childSafetyPostCase();
+  const blocked =
+    'id' in actor ? sql<boolean>`(${caseOpen} OR ${ownerReportHold(table, actor.id)})` : caseOpen;
+  // queueKept: false keeps the row in the caller's own queue, so there is no pending delete to hide
+  // it for.
+  const queues = options.queueKept !== false;
+  const hides = table === 'Image' && queues;
+  // Only a moderator's delete that queues what it keeps rewrites an already-blocked image, so a
+  // takedown keeps its reason and a grace block stays restorable.
+  const skipBlocked = !moderatorDecides(options);
+  const ctes = [
+    // One array parameter, not one per id: an account wipe can list more ids than a statement binds.
+    sql`listed AS (SELECT unnest(${ids}::int[]) AS id)`,
+    sql`doomed AS (
+      SELECT id, ${blocked} AS blocked, ${pendingRowData(actor, options.replay)} AS pending
+        ${hides ? sql`, ingestion, "nsfwLevel", "blockedFor", "needsReview"` : sql``}
+      FROM ${t}
+      WHERE id IN (SELECT id FROM listed) ${on} ORDER BY id FOR UPDATE
+    )`,
+  ];
+  // The id this hide marks its images with, so a lift can tell its block from a later one.
+  const hideId = randomUUID();
+  // What the hide below is about to overwrite, recorded on the queued row so a release can put it
+  // back (`liftKeptHides`). Read from the locked row, before the hide in the same statement. Without
+  // the marker trigger there is no record and no marker: nothing would drop the marker from a later
+  // block, so the hide is never lifted.
+  const queued = hides
+    ? sql`pending || CASE WHEN ${
+        skipBlocked ? sql`ingestion IS DISTINCT FROM 'Blocked'` : sql`true`
+      } AND ${keptHideTriggerOn} THEN jsonb_build_object(${KEPT_HIDE_PRIOR}::text, jsonb_build_object(
+          'ingestion', ingestion, 'nsfwLevel', "nsfwLevel", 'blockedFor', "blockedFor",
+          'needsReview', "needsReview", 'at', now(), 'hide', ${hideId}::text))
+        ELSE '{}'::jsonb END`
+    : sql`pending`;
+  // The job's own delete leaves a row already in the queue as it is (the upsert would add a system ask
+  // to it), and queues one it reaches another way (an image still in a post it carries out).
+  const jobOwn = 'system' in actor && actor.system === PENDING_DELETES_ACTOR.system;
+  if (queues)
+    ctes.push(sql`pending AS (
+      INSERT INTO "JobQueue" ("entityId", "entityType", "type", "data")
+      SELECT id, ${table}::"EntityType", 'PendingDelete'::"JobQueueType", ${queued}
+      FROM doomed WHERE blocked ORDER BY id
+      ${
+        jobOwn
+          ? sql`ON CONFLICT ("entityType", "entityId", "type") DO NOTHING`
+          : PENDING_DELETE_UPSERT
+      }
+    )`);
+  // Grace markers are dropped so a restore cannot lift this block.
+  const withoutGrace = sql`metadata - ${sql.join(
+    GRACE_PRIOR_KEYS.map((key) => sql`${key}::text`),
+    sql` - `
+  )} - 'ruleId' - 'ruleReason'`;
+  // As the record above: no marker without the trigger.
+  const marker = sql`CASE WHEN ${keptHideTriggerOn}
+    THEN jsonb_build_object(${KEPT_HIDE_MARKER}::text, ${hideId}::text) END`;
+  if (hides)
+    ctes.push(sql`hidden AS (
+      UPDATE "Image" SET ingestion = 'Blocked', "nsfwLevel" = ${NSFW_LEVEL_BLOCKED},
+        "blockedFor" = CASE WHEN ${CSAM_BLOCKED} THEN "blockedFor" ELSE 'moderated' END,
+        -- Out of every review queue but the CSAM one, so no queue's accept lifts the block; a pending
+        -- appeal keeps its flag unless the image is CSAM-blocked (as keepPendingAppealFlags does).
+        "needsReview" = CASE WHEN "needsReview" = 'csam' THEN "needsReview"
+          WHEN NOT ${CSAM_BLOCKED} AND EXISTS (SELECT 1 FROM "Appeal" a WHERE a."entityType" = 'Image'
+            AND a."entityId" = "Image".id AND a.status = 'Pending') THEN 'appeal' END,
+        metadata = CASE WHEN jsonb_typeof(metadata) = 'object'
+            THEN ${withoutGrace} || COALESCE(${marker}, '{}'::jsonb)
+          WHEN metadata IS NULL THEN ${marker}
+          ELSE metadata END,
+        "updatedAt" = now()
+      WHERE id IN (SELECT id FROM doomed WHERE blocked)
+        ${skipBlocked ? sql`AND ingestion IS DISTINCT FROM 'Blocked'` : sql``}
+      RETURNING id, "userId", "postId"
+    )`);
+  // A post its delete keeps is unpublished with a copy of `unpublishPostAsModerator`'s stamp (this
+  // package can't import the service: change both together), with its own reason, so it stays visible
+  // to its owner and moderators.
+  const hidesPost = table === 'Post' && queues;
+  if (hidesPost)
+    ctes.push(sql`hidden AS (
+      UPDATE "Post" SET
+        metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+          'unpublishedAt', ${new Date().toISOString()}::text,
+          'unpublishedBy', ${'id' in actor ? actor.id : -1}::int,
+          'unpublishedReason', ${POST_PENDING_DELETE_REASON}::text,
+          'prevPublishedAt', COALESCE(metadata -> 'prevPublishedAt', to_jsonb("publishedAt"))
+        ),
+        "publishedAt" = NULL
+      -- A post a moderator already unpublished keeps its own reason.
+      WHERE id IN (SELECT id FROM doomed WHERE blocked)
+        AND ("publishedAt" IS NOT NULL OR metadata ->> 'unpublishedReason' IS NULL)
+      RETURNING id, "userId"
+    )`);
   return {
-    lock: options.where
-      ? sql`doomed AS (SELECT id FROM ${t} WHERE ${listed} ${on} ORDER BY id FOR UPDATE)`
-      : sql``,
-    remove: sql`DELETE FROM ${t} WHERE ${
-      options.where ? sql`id IN (SELECT id FROM doomed)` : listed
-    } ${on}`,
+    ctes,
+    remove: sql`DELETE FROM ${t} WHERE id IN (SELECT id FROM doomed WHERE NOT blocked) ${on}`,
+    // The rest of each listed id's outcome, as rows to append to the deleted ones: kept for its case,
+    // or gone before the statement (its snapshot still sees the rows it deletes).
+    others: (padding: RawBuilder<unknown>) => sql`
+      SELECT id, ${padding}, 'kept' AS outcome FROM doomed WHERE blocked
+      UNION ALL
+      SELECT id, ${padding}, 'gone' FROM listed
+      WHERE NOT EXISTS (SELECT 1 FROM ${t} WHERE ${t}.id = listed.id)`,
+    hides,
+    hidesPost,
   };
 }
+
+/** `unpublishedReason` of a post unpublished because an open case keeps its delete. */
+export const POST_PENDING_DELETE_REASON = 'pending-delete';
+
+/**
+ * Undoes the kept-delete hide of each item whose queued delete `released` (a CTE of dropped
+ * `PendingDelete` rows: "entityType", "entityId", data) let go without carrying it out. An image gets
+ * back what the hide recorded (`KEPT_HIDE_PRIOR`), a post loses the `pending-delete` stamp and stays
+ * unpublished. Only while the item is as the hide left it, with no moderator activity on it since: a
+ * later decision stands, and a CSAM block or review is never lifted. Adds `lifted_images` (id,
+ * "userId", "postId") and `lifted_posts` (id).
+ */
+export function liftKeptHides(released: string) {
+  const r = sql.table(released);
+  const prior = (key: keyof KeptHidePrior) => keptHidePrior(sql.ref('r.data'), key);
+  const rank = (review: RawBuilder<unknown>) =>
+    sql`COALESCE(array_position(${[...IMAGE_REVIEW_PRECEDENCE]}::text[], ${review}), 2147483647)`;
+  const keptReview = sql`CASE WHEN ${prior('needsReview')} = ANY(${[
+    ...REVIEWS_KEPT_WHEN_LIFTED,
+  ]}::text[]) THEN ${prior('needsReview')} END`;
+  return sql`lifted_images AS (
+      UPDATE "Image" i SET
+        ingestion = ${prior('ingestion')}::"ImageIngestionStatus",
+        "nsfwLevel" = ${prior('nsfwLevel')}::int,
+        "blockedFor" = ${prior('blockedFor')},
+        -- The hide's kept appeal flag, or the recorded review, whichever ranks higher.
+        "needsReview" = CASE WHEN i."needsReview" = 'appeal'
+            AND ${rank(sql`'appeal'`)} < ${rank(keptReview)} THEN 'appeal' ELSE ${keptReview} END,
+        metadata = i.metadata - ${KEPT_HIDE_MARKER}::text,
+        "updatedAt" = now()
+      FROM ${r} r
+      WHERE r."entityType" = 'Image' AND i.id = r."entityId" AND ${notModeratorAsk(
+        sql.ref('r.data')
+      )}
+        AND ${keptHideStands('i', sql.ref('r.data'))}
+      RETURNING i.id, i."userId", i."postId"
+    ),
+    lifted_posts AS (
+      UPDATE "Post" p SET metadata = p.metadata - 'unpublishedAt' - 'unpublishedBy' - 'unpublishedReason'
+      FROM ${r} r
+      WHERE r."entityType" = 'Post' AND p.id = r."entityId" AND ${notModeratorAsk(
+        sql.ref('r.data')
+      )}
+        AND p."publishedAt" IS NULL
+        AND p.metadata->>'unpublishedReason' = ${POST_PENDING_DELETE_REASON}
+        AND p.metadata->>'unpublishedAt' IS NOT NULL
+        AND NOT ${moderatorActedSince('post', sql.ref('p.id'), sql`p.metadata->>'unpublishedAt'`)}
+        AND NOT ${moderatorActedSince(
+          'user',
+          sql.ref('p.userId'),
+          sql`p.metadata->>'unpublishedAt'`
+        )}
+        AND NOT ${childSafetyPostCase('p')}
+        AND (${childSafetyPostFinding('p')}) IS FALSE
+        AND ${ownerInGoodStanding(sql.ref('p.userId'))}
+      RETURNING p.id
+    )`;
+}
+
+/** What `liftKeptHides` put back. */
+export type LiftedKeptHides = { images: HiddenImage[]; postIds: number[] };
+
+/** A row of `selectLifted`. */
+export type LiftedRow = { kind: string; id: number; userId: number | null; postId: number | null };
+
+/** Reads `lifted_images` and `lifted_posts` as one result set. */
+export const selectLifted = sql`
+  SELECT 'Image' AS kind, id, "userId", "postId" FROM lifted_images
+  UNION ALL SELECT 'Post', id, NULL, NULL FROM lifted_posts`;
+
+export function splitLifted(rows: LiftedRow[]): LiftedKeptHides {
+  const images: HiddenImage[] = [];
+  const postIds: number[] = [];
+  for (const { kind, id, userId, postId } of rows)
+    if (kind === 'Image') images.push({ id, userId: userId as number, postId });
+    else postIds.push(id);
+  return { images, postIds };
+}
+
+/**
+ * Locks the `entityType` rows (`ids`) a lift may write. `liftKeptHides` runs in a later statement of
+ * the same transaction: its snapshot is taken after the lock, so it reads every moderator action and
+ * case committed before it, where a lock inside its own statement would re-check only the locked row.
+ */
+export const lockForLift = (entityType: 'Image' | 'Post', ids: RawBuilder<unknown>) =>
+  sql`SELECT id FROM ${sql.table(entityType)} WHERE id IN (${ids}) ORDER BY id FOR UPDATE`;
+
+/**
+ * Drops these pending deletes of `entityType` without carrying them out, and undoes the kept-delete
+ * hide of what they kept (`liftKeptHides`), in one statement so the record and the row go together.
+ * Run it on a read committed transaction, so the lock it takes first holds until the lift commits and
+ * the lift's statement reads past it.
+ */
+export async function releasePendingDeletes(
+  tx: Kysely<DB>,
+  entityType: 'Image' | 'Post',
+  ids: number[]
+): Promise<LiftedKeptHides> {
+  if (!ids.length) return { images: [], postIds: [] };
+  await lockForLift(entityType, sql`SELECT unnest(${ids}::int[])`).execute(tx);
+  const { rows } = await releaseStatement(entityType, ids).execute(tx);
+  return splitLifted(rows);
+}
+
+const releaseStatement = (entityType: 'Image' | 'Post', ids: number[]) => sql<LiftedRow>`
+    WITH released AS (
+      DELETE FROM "JobQueue" WHERE type = 'PendingDelete' AND "entityType" = ${entityType}::"EntityType"
+        AND "entityId" = ANY(${ids}::int[])
+      RETURNING "entityType", "entityId", data
+    ),
+    ${liftKeptHides('released')}
+    ${selectLifted}
+  `;
+
+/** A kept image a moderator's delete blocked, and the post it is still in. */
+export type HiddenImage = { id: number; userId: number; postId: number | null };
+
+/**
+ * What a delete did with each listed id it did not delete: kept for its child-safety case, or already
+ * gone. A row the caller's condition or ownership skipped is in neither. `hidden` is the kept images
+ * a moderator's delete blocked.
+ */
+export type DeleteOutcome<Row> = {
+  deleted: Row[];
+  kept: number[];
+  hidden: HiddenImage[];
+  gone: number[];
+};
+
+/** A deleted row carries no `outcome`; a kept, hidden or gone one says which. */
+type OutcomeRow = { id: number; outcome?: 'kept' | 'hidden' | 'gone' };
+
+function splitOutcome<Row>(rows: (Row & OutcomeRow)[]): DeleteOutcome<Row> {
+  const deleted: Row[] = [];
+  const kept: number[] = [];
+  const hidden: HiddenImage[] = [];
+  const gone: number[] = [];
+  for (const { outcome, ...row } of rows) {
+    if (outcome === 'kept') kept.push(row.id);
+    else if (outcome === 'hidden') {
+      const { userId, postId } = row as unknown as HiddenImage;
+      hidden.push({ id: row.id, userId, postId });
+    } else if (outcome === 'gone') gone.push(row.id);
+    else deleted.push(row as unknown as Row);
+  }
+  return { deleted, kept, hidden, gone };
+}
+
+const withCtes = (ctes: RawBuilder<unknown>[], more: boolean) =>
+  ctes.length ? sql`WITH ${sql.join(ctes)}${more ? sql`,` : sql``}` : more ? sql`WITH` : sql``;
 
 // A queued all-versions purge of the same key stays one: a later key-only delete cannot downgrade it.
 const STORAGE_DELETE_UPSERT = sql`
@@ -92,21 +391,23 @@ const POST_RECOUNT_UPSERT = sql`
  * app's `image-storage-deletes` job (unless `files` is absent, when the files stay); with
  * `recountPosts`, each post's rating recount for `update-nsfw-levels`; and with `cdnTakedown`, a
  * moderator's takedown of each url for `cdn-access-sync`. So a deleted row always leaves its
- * follow-ups queued, with no transaction around it.
+ * follow-ups queued by the same statement. A delete that hides an image no moderator decided on runs a
+ * second statement, so run that one in a transaction. Returns what became of each listed id.
  */
 export async function deleteImageRows(
   db: Kysely<DB>,
   options: DeleteOptions & { files?: ImageFiles; recountPosts?: boolean; cdnTakedown?: boolean }
-): Promise<DeletedImage[]> {
+): Promise<DeleteOutcome<DeletedImage>> {
   const ids = [...new Set(options.ids)];
-  if (!ids.length) return [];
-  const { lock, remove } = deleteStatement('Image', options, ids);
+  if (!ids.length) return { deleted: [], kept: [], hidden: [], gone: [] };
+  const { ctes, remove, others, hides } = deleteStatement('Image', options, ids);
   const { files, recountPosts = false, cdnTakedown = false } = options;
-  const { rows } = await sql<DeletedImage>`
-    WITH ${options.where ? sql`${lock},` : sql``}
+  const { rows } = await sql<DeletedImage & OutcomeRow>`
+    ${withCtes(ctes, true)}
     gone AS (
       ${remove}
-      RETURNING id, url, "userId", "postId", "nsfwLevel", ingestion, "needsReview", "blockedFor",
+      RETURNING id, url, "userId", "postId", "nsfwLevel", ingestion, "needsReview", "blockedFor", "scannedAt",
+        metadata, "updatedAt",
         CASE WHEN metadata->>'parentId' ~ '^[0-9]{1,10}$' THEN
           CASE WHEN (metadata->>'parentId')::bigint <= 2147483647 THEN (metadata->>'parentId')::int END
         END AS "parentId"
@@ -149,19 +450,47 @@ export async function deleteImageRows(
         SET "data" = COALESCE("JobQueue"."data", '{}'::jsonb) || EXCLUDED."data"
     )
     SELECT id, url, "userId", "postId", "nsfwLevel", ingestion::text AS ingestion, "needsReview",
-      "blockedFor", "parentId", "allVersions"
-    FROM deleted`.execute(db);
-  return rows;
+      "blockedFor", "parentId", "allVersions", NULL AS outcome
+    FROM deleted
+    UNION ALL
+    ${others(sql.raw('NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL'))}
+    ${
+      hides
+        ? sql`UNION ALL
+      SELECT id, NULL, "userId", "postId", NULL, NULL, NULL, NULL, NULL, NULL, 'hidden' FROM hidden`
+        : sql``
+    }`.execute(db);
+  const outcome = splitOutcome(rows);
+  // Blocking an image queues it for `remove-blocked-images` (trg_blocked_image_delete_queue), which
+  // would delete it on a retention clock with no one having decided so. Unless a moderator did, the
+  // queued delete owns it. A second statement: the trigger's row is not visible inside the first.
+  if (outcome.hidden.length && !moderatorDecides(options))
+    await sql`
+      DELETE FROM "JobQueue"
+      WHERE type = 'BlockedImageDelete' AND "entityType" = 'Image'
+        AND "entityId" = ANY(${outcome.hidden.map(({ id }) => id)}::int[])
+    `.execute(db);
+  return outcome;
 }
 
-export async function deletePostRows(db: Kysely<DB>, options: DeleteOptions) {
+/** Deletes post rows; returns what became of each listed id. */
+export async function deletePostRows(
+  db: Kysely<DB>,
+  options: DeleteOptions
+): Promise<DeleteOutcome<DeletedPostRow>> {
   const ids = [...new Set(options.ids)];
-  if (!ids.length) return [];
-  const { lock, remove } = deleteStatement('Post', options, ids);
-  const { rows } = await sql<DeletedPostRow>`
-    ${options.where ? sql`WITH ${lock}` : sql``}
-    ${remove} RETURNING id, "userId", "nsfwLevel"`.execute(db);
-  return rows;
+  if (!ids.length) return { deleted: [], kept: [], hidden: [], gone: [] };
+  const { ctes, remove, others, hidesPost } = deleteStatement('Post', options, ids);
+  const { rows } = await sql<DeletedPostRow & OutcomeRow>`
+    ${withCtes(ctes, true)}
+    gone_rows AS (${remove} RETURNING id, "userId", "nsfwLevel")
+    SELECT id, "userId", "nsfwLevel", NULL AS outcome FROM gone_rows
+    UNION ALL
+    ${others(sql.raw('NULL, NULL'))}
+    ${hidesPost ? sql`UNION ALL SELECT id, "userId", NULL, 'hidden' FROM hidden` : sql``}`.execute(
+    db
+  );
+  return splitOutcome(rows);
 }
 
 /** Queues a deleted image's stored file again, as when a delete made outside the queue fails. */
@@ -189,6 +518,8 @@ export const IMAGE_USES = {
   collections: ['Collection', 'imageId'],
   UserProfile: ['UserProfile', 'coverImageId'],
   userProfileSfwCover: ['UserProfile', 'sfwCoverImageId'],
+  userProfileBackground: ['UserProfile', 'backgroundImageId'],
+  userProfileSfwBackground: ['UserProfile', 'sfwBackgroundImageId'],
   announcementCovers: ['Announcement', 'coverId'],
   clubCover: ['Club', 'coverImageId'],
   clubHeader: ['Club', 'headerImageId'],
@@ -217,11 +548,71 @@ export const IMAGE_USES = {
   crucibleHeroes: ['Crucible', 'heroImageId'],
   crucibleEntries: ['CrucibleEntry', 'imageId'],
   serviceOfferingCovers: ['ServiceOffering', 'coverImageId'],
+  serviceDealReviewImage: ['ServiceDealReviewImage', 'imageId'],
   storylineCovers: ['Storyline', 'coverImageId'],
   storylineHeroes: ['Storyline', 'heroImageId'],
   storylineSparks: ['Storyline', 'sparkImageId'],
   storylineCoverUploads: ['StorylineCoverUpload', 'imageId'],
 } as const satisfies Record<string, readonly [string, string]>;
+
+/**
+ * Where a deal file points at its scan copy: an entry of a Final or Attachment, and a preview (a
+ * rejected one's copy is kept as evidence). The copy is owned by its uploader, so no ownership check
+ * stops it; every deal-copy check is built from this list.
+ */
+export const DEAL_FILE_IMAGE_USES = {
+  serviceDealFileEntries: ['ServiceDealFileEntry', 'imageId'],
+  serviceDealFilePreviews: ['ServiceDealFile', 'imageId'],
+} as const satisfies Record<string, readonly [string, string]>;
+
+/**
+ * Uses of an image with no Prisma relation to `Image`, so the relation test cannot list them;
+ * `imageNotUsed` reads them beside `IMAGE_USES`.
+ */
+export const IMAGE_USES_WITHOUT_RELATION = { ...DEAL_FILE_IMAGE_USES };
+
+/**
+ * True in SQL when the image whose id is `id` is a service review's copy of a deal file: an object
+ * the server made for one review, never reused anywhere else.
+ */
+export const reviewCopyImageSql = (id: RawBuilder<unknown> | ReturnType<typeof sql.ref>) =>
+  sql<boolean>`EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = ${id})`;
+
+/** The tables of `DEAL_FILE_IMAGE_USES`, whose `scanKey` names the copy's object. */
+const DEAL_FILE_SCAN_KEY_TABLES = [
+  ...new Set(Object.values(DEAL_FILE_IMAGE_USES).map(([table]) => table)),
+];
+
+/**
+ * True in SQL when a deal file points at the image whose id is `id`, or names its object as a
+ * `scanKey`: the key is recorded before the copy's Image row and the pointer only after it.
+ * 🔴 The key leg reads the partial `scanKey` indexes of migration
+ * `20271206120000_deal_file_copy_indexes`.
+ */
+export const dealFileImageSql = (id: RawBuilder<unknown> | ReturnType<typeof sql.ref>) =>
+  sql<boolean>`(${sql.join(
+    [
+      ...Object.values(DEAL_FILE_IMAGE_USES).map(
+        ([table, column]) =>
+          sql`EXISTS (SELECT 1 FROM ${sql.table(table)} d WHERE d.${sql.id(column)} = ${id})`
+      ),
+      sql`EXISTS (SELECT 1 FROM "Image" si WHERE si.id = ${id} AND (${sql.join(
+        DEAL_FILE_SCAN_KEY_TABLES.map(
+          (table) => sql`EXISTS (SELECT 1 FROM ${sql.table(table)} d WHERE d."scanKey" = si.url)`
+        ),
+        sql` OR `
+      )}))`,
+    ],
+    sql` OR `
+  )})`;
+
+/**
+ * True in SQL when the image whose id is `id` is a copy the server made of a deal file, for its
+ * scan (`dealFileImageSql`) or a service review (`reviewCopyImageSql`). No client names its key or
+ * attaches it anywhere.
+ */
+export const serverCopyImageSql = (id: RawBuilder<unknown> | ReturnType<typeof sql.ref>) =>
+  sql<boolean>`(${dealFileImageSql(id)} OR ${reviewCopyImageSql(id)})`;
 
 /**
  * The key a stored url names, lowercased; shop artwork columns hold whatever the client sent.
@@ -233,55 +624,16 @@ export const storedKeySql = (column: string) =>
 
 const key = (column: string) => sql.raw(storedKeySql(column));
 
-/** `NsfwLevel.Blocked`. */
-const NSFW_LEVEL_BLOCKED = 32;
-
-/** Not reported, awaiting review or blocked: moderation decides what happens to those. */
-const notUnderModeration = sql`"Image"."needsReview" IS NULL
-    AND "Image"."blockedFor" IS NULL
-    AND "Image".ingestion <> 'Blocked'
-    AND "Image"."nsfwLevel" <> ${NSFW_LEVEL_BLOCKED}
-    AND NOT EXISTS (SELECT 1 FROM "ImageReport" r WHERE r."imageId" = "Image".id)`;
-
-/**
- * Not under CSAM review, blocked for CSAM, reported for CSAM or listed in a `CsamReport`, which
- * lists an image as `{"id": n}`, `n` or `"n"`.
- */
-const notCsamReported = sql`${notCsamFlagged}
-    AND NOT EXISTS (
-      SELECT 1 FROM "ImageReport" ir JOIN "Report" r ON r.id = ir."reportId"
-      WHERE ir."imageId" = "Image".id AND r.reason = 'CSAM'
-    )
-    AND "Image".id::text NOT IN (
-      SELECT CASE jsonb_typeof(e) WHEN 'object' THEN e->>'id' ELSE e#>>'{}' END
-      FROM "CsamReport" c,
-        jsonb_array_elements(CASE jsonb_typeof(c.images) WHEN 'array' THEN c.images ELSE '[]' END) e
-      WHERE CASE jsonb_typeof(e) WHEN 'object' THEN e->>'id' ELSE e#>>'{}' END IS NOT NULL
-    )`;
-
-/**
- * An image a parent's delete may take with it, read against the unaliased "Image": `ownerId`'s own
- * (when given), in no post, used nowhere in `IMAGE_USES` and its stored object not shop artwork. An
- * owner's delete also leaves any image under moderation; a moderator's leaves only those reported for
- * CSAM. Checked when the delete is queued, and again by the delete itself.
- */
-export function unusedImage({
-  ownerId,
-  moderatorDelete,
-}: {
-  ownerId?: number;
-  moderatorDelete: boolean;
-}) {
+/** In no post, used nowhere in `IMAGE_USES` (or without a relation) and its stored object not shop artwork. */
+export function imageNotUsed() {
   const id = sql.ref('Image.id');
-  const uses = Object.values(IMAGE_USES).map(
+  const uses = [...Object.values(IMAGE_USES), ...Object.values(IMAGE_USES_WITHOUT_RELATION)].map(
     ([table, column]) =>
       sql`NOT EXISTS (SELECT 1 FROM ${sql.table(table)} u WHERE u.${sql.id(column)} = ${id})`
   );
   // A stored "Image".url is the bare key, so its first key is the one.
   const imageKey = key('"Image".url');
-  const owner = ownerId === undefined ? sql`` : sql`"Image"."userId" = ${ownerId} AND`;
-  return sql<boolean>`${owner} "Image"."postId" IS NULL
-    AND ${moderatorDelete ? notCsamReported : notUnderModeration}
+  return sql<boolean>`"Image"."postId" IS NULL
     AND ${sql.join(uses, sql` AND `)}
     AND NOT EXISTS (
       SELECT 1 FROM "Cosmetic" c WHERE ${key(`c."data"->>'url'`)} = ${imageKey}
@@ -296,8 +648,8 @@ export function unusedImage({
 }
 
 /**
- * Of `imageIds`, records the ones `ownerId`'s parent no longer needs (`unusedImage`) for deletion, in
- * the transaction that unlinks them: the main app's `image-deletes` job deletes those still unused.
+ * Of `imageIds`, records `ownerId`'s own that the parent no longer needs (`imageNotUsed`) as
+ * pending cleanups.
  */
 export async function queueImageDeletes(
   db: Kysely<DB>,
@@ -306,27 +658,17 @@ export async function queueImageDeletes(
 ) {
   const ids = [...new Set(imageIds)];
   if (!ids.length) return;
+  const data: PendingDelete = { cleanup: true, ...(moderatorDelete && { moderatorDelete: true }) };
   await sql`
     INSERT INTO "JobQueue" ("entityId", "entityType", "type", "data")
-    SELECT id, 'Image'::"EntityType", 'ImageDelete'::"JobQueueType",
-      ${JSON.stringify(moderatorDelete ? { moderatorDelete: true } : {})}::jsonb
+    SELECT id, 'Image'::"EntityType", 'PendingDelete'::"JobQueueType", ${JSON.stringify(
+      data
+    )}::jsonb
     FROM "Image"
-    WHERE id = ANY(${ids}::int[]) AND ${unusedImage({ ownerId, moderatorDelete })}
+    WHERE id = ANY(${ids}::int[]) AND "userId" = ${ownerId} AND ${imageNotUsed()}
     -- In id order, so two deletes upserting the same rows cannot lock them in opposite orders.
     ORDER BY id
-    -- A moderator's flag is added to a row already queued, never taken off it.
-    ON CONFLICT ("entityType", "entityId", "type") DO UPDATE SET "data" = EXCLUDED."data"
-      WHERE EXCLUDED."data"->>'moderatorDelete' IS NOT NULL
-        AND "JobQueue"."data"->>'moderatorDelete' IS NULL
-  `.execute(db);
-}
-
-export async function dequeueImageDeletes(db: Kysely<DB>, imageIds: number[]) {
-  const ids = [...new Set(imageIds)];
-  if (!ids.length) return;
-  await sql`
-    DELETE FROM "JobQueue"
-    WHERE type = 'ImageDelete' AND "entityType" = 'Image' AND "entityId" = ANY(${ids}::int[])
+    ${PENDING_DELETE_UPSERT}
   `.execute(db);
 }
 

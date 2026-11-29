@@ -8,6 +8,10 @@ import { dbWrite } from '~/server/db/client';
 import { observeTokenIdentityMismatch } from '~/server/orchestrator/orchestrator-identity-metrics';
 import { getOrMintCachedToken } from '~/server/orchestrator/orchestrator-token-cache';
 import {
+  offlineCapLeftForRunningWork,
+  ownKeyOrchestratorToken,
+} from '~/server/orchestrator/offline-spend-cap';
+import {
   decodeOwnedToken,
   encodeOwnedToken,
 } from '~/server/orchestrator/orchestrator-token-identity';
@@ -75,6 +79,13 @@ export async function getOrchestratorToken(
     throw new TRPCError({ code: 'FORBIDDEN', message: 'This account has been banned' });
   if (!standing || !standing.exists || (standing.muted && !options.allowRestricted))
     throw new TRPCError({ code: 'FORBIDDEN', message: RESTRICTED_ACCOUNT_MESSAGE });
+
+  // Before both caches and never written to them: a cached limited key would be served to the
+  // user's later requests made with other credentials.
+  if (ctx?.req) {
+    const own = await callerOwnOrchestratorToken(userId, ctx.req);
+    if (own) return own;
+  }
 
   const redisKey = userId.toString();
   // Fail open on sysRedis: fall through to the getTemporaryUserApiKey
@@ -177,6 +188,36 @@ export async function getOrchestratorToken(
     });
   }
   return token;
+}
+
+/**
+ * The caller's own key when getOrchestratorToken sends it instead of the user's System token (a
+ * limited personal key or a capped OAuth token, each behind its flag; offline-spend-cap.ts),
+ * else null. Work queued for a job to submit later would run on the System token, so a path that
+ * queues refuses a request this returns a token for.
+ */
+export function callerOwnOrchestratorToken(
+  userId: number,
+  req: NextApiRequest
+): Promise<string | null> {
+  if (env.ORCHESTRATOR_MODE === 'dev') return Promise.resolve(null);
+  return ownKeyOrchestratorToken(userId, req);
+}
+
+/**
+ * Call before a boost or unlock of a workflow already running, with the request whose token pays
+ * for it: refuses when that token is a capped OAuth token whose cap is spent
+ * (offline-spend-cap.ts). Passes for every other caller, for a call with no request, and in
+ * ORCHESTRATOR_MODE=dev, where no caller's own key is sent.
+ */
+export async function assertCallerCanSpendOnRunningWork(
+  userId: number,
+  req: NextApiRequest | undefined,
+  /** The spend's price when known (a boost's expected cost). */
+  cost?: number
+) {
+  if (!req || env.ORCHESTRATOR_MODE === 'dev') return;
+  await offlineCapLeftForRunningWork(userId, req, cost);
 }
 
 type RequestSessionUser = { id?: number; meta?: unknown };

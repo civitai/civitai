@@ -145,3 +145,165 @@ func TestCookieNamesPerSite(t *testing.T) {
 		}
 	}
 }
+
+// The session cookie names a request to civitai.com reads, in order, for each mode the main app's
+// readSessionToken knows (packages/civitai-auth/src/cookies.ts): the mode's own slot first, the shared
+// slot only while the legacy read is on, a site listed in AUTH_SESSION_COOKIE_MODE_BY_SITE in its own
+// mode whatever the global env says, and the bare name on http. auth.Resolve reads the first present.
+func TestCookieNamesPerMode(t *testing.T) {
+	cases := []struct {
+		name, issuer, mode, legacy, bySite, want string
+	}{
+		{"defaults", "https://auth.civitai.com", "", "", "", "__Secure-civ-token,__Host-civ-token"},
+		{"shared", "https://auth.civitai.com", "shared", "", "", "__Secure-civ-token,__Host-civ-token"},
+		{"host", "https://auth.civitai.com", "host", "", "", "__Host-civ-token,__Secure-civ-token"},
+		{"host, legacy read garbage", "https://auth.civitai.com", "host", "garbage", "", "__Host-civ-token,__Secure-civ-token"},
+		{"host, legacy read false", "https://auth.civitai.com", "host", "false", "", "__Host-civ-token"},
+		{"host, legacy read off", "https://auth.civitai.com", "host", "off", "", "__Host-civ-token"},
+		{"shared, legacy read no", "https://auth.civitai.com", "shared", "no", "", "__Host-civ-token"},
+		{"mistyped mode is shared", "https://auth.civitai.com", "Host", "", "", "__Secure-civ-token,__Host-civ-token"},
+		{"site listed shared beats host and legacy off", "https://auth.civitai.com", "host", "false", "civitai.com:shared", "__Secure-civ-token,__Host-civ-token"},
+		{"site listed host beats shared", "https://auth.civitai.com", "shared", "", "civitai.com:host", "__Host-civ-token"},
+		{"another site listed", "https://auth.civitai.com", "host", "", "civitai.red:shared", "__Host-civ-token,__Secure-civ-token"},
+		{"http issuer", "http://localhost:3000", "host", "", "", "civ-token"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := base()
+			m["AUTH_JWT_ISSUER"] = c.issuer
+			m["AUTH_SESSION_COOKIE_MODE"] = c.mode
+			m["AUTH_LEGACY_READ"] = c.legacy
+			m["AUTH_SESSION_COOKIE_MODE_BY_SITE"] = c.bySite
+			cfg, err := Load(env(m))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(cfg.CookieNames("civitai.com"), ","); got != c.want {
+				t.Errorf("CookieNames(civitai.com) = %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+// BEACON_GO_TRACK_BATCH_SERVE is off unless it is exactly `true` (after trimming): a typo or any other
+// truthy spelling leaves /api/track/batch on the Node app.
+func TestTrackBatchServeSwitch(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{"", false}, {"false", false}, {"1", false}, {"yes", false}, {"TRUE", false}, {"ture", false},
+		{"true", true}, {" true ", true},
+	}
+	for _, c := range cases {
+		m := base()
+		if c.value != "" {
+			m["BEACON_GO_TRACK_BATCH_SERVE"] = c.value
+		}
+		cfg, err := Load(env(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.TrackBatchServe != c.want {
+			t.Errorf("BEACON_GO_TRACK_BATCH_SERVE=%q: %v, want %v", c.value, cfg.TrackBatchServe, c.want)
+		}
+	}
+}
+
+// The two sink switches read like the route's (exactly `true`), default off, and serve only with the
+// route on; each requires what it writes through in serve mode, and is not checked in shadow mode.
+func TestTrackBatchSinkSwitches(t *testing.T) {
+	for _, c := range []struct {
+		route, imp, feed  string
+		wantImp, wantFeed bool
+	}{
+		{"", "", "", false, false},
+		{"true", "", "", false, false},
+		{"true", "true", "", true, false},
+		{"true", "", "true", false, true},
+		{"true", "TRUE", "1", false, false},
+		{"", "true", "true", false, false},
+		{"true", " true ", " true ", true, true},
+	} {
+		m := base()
+		m["BEACON_GO_TRACK_BATCH_SERVE"] = c.route
+		m["BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS"] = c.imp
+		m["BEACON_GO_TRACK_BATCH_SERVE_FEED"] = c.feed
+		cfg, err := Load(env(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if imp, feed := cfg.ServeSinks(); imp != c.wantImp || feed != c.wantFeed {
+			t.Errorf("route %q impressions %q feed %q: %v %v, want %v %v", c.route, c.imp, c.feed, imp, feed, c.wantImp, c.wantFeed)
+		}
+	}
+	serve := func(extra map[string]string) error {
+		m := base()
+		m["BEACON_GO_MODE"] = "serve"
+		m["BEACON_GO_FALLBACK_URL"] = "http://node.example.test"
+		m["CLICKHOUSE_TRACKER_URL"] = "http://tracker.example.test"
+		m["BEACON_GO_TRACK_BATCH_SERVE"] = "true"
+		for k, v := range extra {
+			m[k] = v
+		}
+		_, err := Load(env(m))
+		return err
+	}
+	if err := serve(nil); err != nil {
+		t.Fatalf("route alone: %v", err)
+	}
+	for name, c := range map[string]struct {
+		extra map[string]string
+		ok    bool
+	}{
+		"impressions without ClickHouse": {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true"}, false},
+		"impressions without a username": {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "CLICKHOUSE_HOST": "http://ch.example.test:8123"}, false},
+		"impressions, host not a URL":    {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "CLICKHOUSE_HOST": "ch:8123", "CLICKHOUSE_USERNAME": "u"}, false},
+		"impressions configured":         {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "CLICKHOUSE_HOST": "http://ch.example.test:8123", "CLICKHOUSE_USERNAME": "u"}, true},
+		"feed without Flipt":             {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true"}, false},
+		"feed, Flipt not a URL":          {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true", "FLIPT_URL": "flipt"}, false},
+		"feed configured":                {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true", "FLIPT_URL": "http://flipt.example.test"}, true},
+		"sinks on, route off":            {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE": "", "BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "BEACON_GO_TRACK_BATCH_SERVE_FEED": "true"}, true},
+	} {
+		if err := serve(c.extra); (err == nil) != c.ok {
+			t.Errorf("%s: err %v", name, err)
+		}
+	}
+	// Shadow mode checks none of it.
+	m := base()
+	m["BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS"] = "true"
+	m["BEACON_GO_TRACK_BATCH_SERVE_FEED"] = "true"
+	cfg, err := Load(env(m))
+	if err != nil || cfg.ClickHouseWorkers != 8 || cfg.ClickHouseQueue != 2000 {
+		t.Fatalf("shadow: %v %+v", err, cfg)
+	}
+}
+
+// BEACON_GO_PING_SERVE_ROLL_DUE reads like the other serve switches: exactly `true` (surrounding
+// whitespace ignored) is on, anything else, unset included, is off.
+func TestPingServeRollDueSwitch(t *testing.T) {
+	for _, c := range []struct {
+		value string
+		want  bool
+	}{
+		{"", false},
+		{"true", true},
+		{" true ", true},
+		{"TRUE", false},
+		{"1", false},
+		{"yes", false},
+		{"false", false},
+	} {
+		m := base()
+		if c.value != "" {
+			m["BEACON_GO_PING_SERVE_ROLL_DUE"] = c.value
+		}
+		cfg, err := Load(env(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.PingServeRollDue != c.want {
+			t.Errorf("BEACON_GO_PING_SERVE_ROLL_DUE=%q: %v, want %v", c.value, cfg.PingServeRollDue, c.want)
+		}
+	}
+}

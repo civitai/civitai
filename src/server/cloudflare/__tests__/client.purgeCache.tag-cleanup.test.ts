@@ -3,17 +3,23 @@ import { envMock } from '~/__tests__/mocks/env.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { createLuaRedis } from '~/server/utils/__tests__/redis-lua-harness';
 
-const cf = vi.hoisted(() => ({ onPurge: (() => undefined) as (files: string[]) => void }));
+const cf = vi.hoisted(() => ({
+  onPurge: (() => undefined) as (zone: string, files: string[]) => void,
+}));
 vi.mock('cloudflare', () => ({
   default: class {
     zones = {
-      purgeCache: vi.fn(async (_zone: string, { files }: { files: string[] }) => cf.onPurge(files)),
+      purgeCache: vi.fn(async (zone: string, { files }: { files: string[] }) =>
+        cf.onPurge(zone, files)
+      ),
     };
   },
 }));
 
-// The client is built when the module loads, from these.
-envMock.set({ CF_ZONE_ID: 'zone', CF_API_TOKEN: 'token' });
+// The client and the served hosts are read when the modules load, from these.
+process.env.SERVER_DOMAIN_RED = 'civitai.red';
+process.env.SERVER_DOMAIN_RED_ALIASES = 'red-alias.example';
+envMock.set({ CF_ZONE_ID: 'zone', CF_ZONE_IDS: 'civitai.red=zone-red', CF_API_TOKEN: 'token' });
 const { purgeCache } = await import('~/server/cloudflare/client');
 const { REDIS_KEYS } = await import('~/server/redis/client');
 
@@ -46,8 +52,8 @@ describe('purgeCache', () => {
   it('keeps every recorded URL, so one cached again during the purge is still found next time', async () => {
     lua.setSet(SET, ['/api/trpc/a', '/api/trpc/b']);
     const purged: string[] = [];
-    cf.onPurge = (files) => {
-      purged.push(...files);
+    cf.onPurge = (zone, files) => {
+      if (zone === 'zone') purged.push(...files);
       lua.setSet(SET, [...(lua.set(SET) ?? []), '/api/trpc/late']);
     };
 
@@ -58,5 +64,22 @@ describe('purgeCache', () => {
       'https://civitai.com/api/trpc/b',
     ]);
     expect(lua.set(SET)?.sort()).toEqual(['/api/trpc/a', '/api/trpc/b', '/api/trpc/late']);
+  });
+
+  it('purges a tagged path on every served host in its own zone, and skips a host with no zone', async () => {
+    lua.setSet(SET, ['/api/trpc/a']);
+    const purged: Record<string, string[]> = {};
+    cf.onPurge = (zone, files) => {
+      (purged[zone] ??= []).push(...files);
+    };
+
+    await purgeCache({ tags: [TAG] });
+
+    await vi.waitFor(() =>
+      expect(purged).toEqual({
+        zone: ['https://civitai.com/api/trpc/a'],
+        'zone-red': ['https://civitai.red/api/trpc/a'],
+      })
+    );
   });
 });

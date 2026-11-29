@@ -10,7 +10,6 @@ import {
   Title,
 } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
-import { openConfirmModal, closeAllModals } from '@mantine/modals';
 import type { InferGetServerSidePropsType } from 'next';
 import { useRouter } from 'next/router';
 import { useEffect, useRef, useState } from 'react';
@@ -43,6 +42,7 @@ import {
   CRUCIBLE_PRIZE_BUZZ_TYPE,
   areCrucibleEntriesClosed,
   getCrucibleEntriesCloseAt,
+  isCrucibleTrackModel,
 } from '~/utils/crucible-helpers';
 import { Flags } from '~/shared/utils/flags';
 import type { CrucibleBuzzType } from '~/components/Crucible/crucible-create-form';
@@ -86,7 +86,7 @@ import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { Gated } from '~/components/Gated/Gated';
 import { formatDate } from '~/utils/date-helpers';
 import type { RouterOutput } from '~/types/router';
-import { openCrucibleSubmitEntryModal } from '~/components/Dialog/triggers/crucible-submit-entry';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { triggerRoutedDialog } from '~/components/Dialog/RoutedDialogLink';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { ImageSort } from '~/server/common/enums';
@@ -96,6 +96,8 @@ import { showSuccessNotification, showErrorNotification } from '~/utils/notifica
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { generationFormStore } from '~/store/generation-form.store';
 import { RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
+import { dialogStore } from '~/components/Dialog/dialogStore';
 
 const querySchema = z.object({
   id: z.coerce.number(),
@@ -117,6 +119,8 @@ export const getServerSideProps = createServerSideProps({
     return { props: removeEmpty(result.data) };
   },
 });
+
+const CANCEL_CRUCIBLE_DIALOG_ID = 'cancel-crucible';
 
 function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   const router = useRouter();
@@ -175,7 +179,11 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
       currentUser.id !== crucible.userId &&
       !areCrucibleEntriesClosed(crucible) &&
       crucible.viewerEntryCount < getMaxUserEntries(crucible);
-    if (canSubmit) openCrucibleSubmitEntryModal(getSubmitEntryProps(crucible, entryBuzzType));
+    if (canSubmit)
+      openDialog(
+        () => import('~/components/Crucible/CrucibleSubmitEntryModal'),
+        getSubmitEntryProps(crucible, entryBuzzType)
+      );
   }, [crucible, router, currentUser, entryBuzzType]);
 
   const cancelMutation = trpc.crucible.cancel.useMutation({
@@ -361,16 +369,15 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
       });
       return;
     }
-    openConfirmModal({
+    openConfirm({
       title: 'Remove entry',
-      children: (
+      message: (
         <Text size="sm">
           Remove {entry.user.username ? `${entry.user.username}'s` : 'this'} entry? Any entry fee
           they paid is refunded, and they&apos;re told a moderator removed it. This can&apos;t be
           undone.
         </Text>
       ),
-      centered: true,
       labels: { cancel: 'Keep it', confirm: 'Remove entry' },
       confirmProps: { color: 'red' },
       onConfirm: () => removeEntryMutation.mutate({ entryId: entry.id }),
@@ -378,9 +385,9 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
   };
 
   const handleWithdrawEntry = (entry: CrucibleEntryData) => {
-    openConfirmModal({
+    openConfirm({
       title: 'Remove your entry',
-      children: (
+      message: (
         <Stack gap="sm">
           <Text size="sm">
             Remove this entry from the crucible? It leaves judging and its slot opens up again.
@@ -392,7 +399,6 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
           </Text>
         </Stack>
       ),
-      centered: true,
       labels: { cancel: 'Keep it', confirm: 'Remove entry' },
       confirmProps: { color: 'red' },
       onConfirm: () => withdrawEntryMutation.mutate({ entryId: entry.id }),
@@ -401,9 +407,10 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
 
   // Handle cancel action with confirmation dialog
   const handleCancelCrucible = () => {
-    openConfirmModal({
+    openConfirm({
+      id: CANCEL_CRUCIBLE_DIALOG_ID,
       title: 'Cancel Crucible',
-      children: (
+      message: (
         <Stack gap="sm">
           <Text size="sm">
             Are you sure you want to cancel this crucible? This action cannot be undone.
@@ -421,14 +428,13 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
           )}
         </Stack>
       ),
-      centered: true,
       closeOnConfirm: false,
       labels: { cancel: 'Keep it', confirm: 'Cancel Crucible' },
       confirmProps: { color: 'red', loading: cancelMutation.isPending },
       onConfirm: async () => {
         try {
           await cancelMutation.mutateAsync({ id });
-          closeAllModals();
+          dialogStore.closeById(CANCEL_CRUCIBLE_DIALOG_ID);
         } catch {
           // Error handled by mutation onError callback
         }
@@ -571,7 +577,10 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
                         fullWidth
                         leftSection={<IconUpload size={16} />}
                         onClick={() =>
-                          openCrucibleSubmitEntryModal(getSubmitEntryProps(crucible, entryBuzzType))
+                          openDialog(
+                            () => import('~/components/Crucible/CrucibleSubmitEntryModal'),
+                            getSubmitEntryProps(crucible, entryBuzzType)
+                          )
                         }
                         disabled={!currentUser}
                       >
@@ -691,6 +700,12 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
                     label: 'Base Model',
                     value: `Made with a ${crucible.allowedBaseModels.join(' or ')} checkpoint`,
                     visible: crucible.allowedBaseModels.length > 0,
+                  },
+                  {
+                    label: 'Model Not Detected?',
+                    value:
+                      'Made it off-site? Add the model you used to your post with + Resource, then enter',
+                    visible: allowedResources.length > 0 || crucible.allowedBaseModels.length > 0,
                   },
                   {
                     label: 'Total Entry Cap',
@@ -842,8 +857,8 @@ function CrucibleReviewNotice({
   if (crucible.coverRestricted && canManage)
     return (
       <Alert color="yellow" radius="md" className="mb-6">
-        The cover isn&apos;t shown to visitors because {RESTRICTED_IMAGE_REASON}, and this crucible is
-        left out of feeds. Change the cover to list it.
+        The cover isn&apos;t shown to visitors because {RESTRICTED_IMAGE_REASON}, and this crucible
+        is left out of feeds. Change the cover to list it.
       </Alert>
     );
   if (crucible.ingestion === CrucibleIngestionStatus.Scanned && !crucible.image) {
@@ -879,15 +894,15 @@ function CrucibleReviewNotice({
   );
 }
 
-function useGeneratableVersionIds(versionIds: number[]) {
+function useGeneratableVersions(versionIds: number[]) {
   const { data: resources } = trpc.generation.getResourceDataByIds.useQuery(
     { ids: versionIds },
     { enabled: versionIds.length > 0 }
   );
-  return new Set(
+  return new Map(
     resources
       ?.filter((resource) => resource.canGenerate || resource.substitute?.canGenerate)
-      .map((resource) => resource.id)
+      .map((resource) => [resource.id, resource.baseModel])
   );
 }
 
@@ -899,19 +914,30 @@ function GenerateEntryButton({
   contentType: MediaType;
   requiredVersionIds: number[];
 }) {
-  const generatable = useGeneratableVersionIds(requiredVersionIds);
+  const generatable = useGeneratableVersions(requiredVersionIds);
   const generatableIds = requiredVersionIds.filter((id) => generatable.has(id));
   if (requiredVersionIds.length > 0 && !generatableIds.length) return null;
 
-  return (
+  // The generator takes its mode from the preselected (first) model, so that model picks the label.
+  const isTrack = isCrucibleTrackModel(contentType, generatable.get(generatableIds[0]));
+  const button = (
     <Button
       variant="filled"
       fullWidth
       leftSection={<IconBrush size={16} />}
       onClick={() => openCrucibleGenerator(contentType, generatableIds)}
     >
-      Generate an entry
+      {isTrack ? 'Make your track' : 'Generate an entry'}
     </Button>
+  );
+  if (!isTrack) return button;
+  return (
+    <div>
+      {button}
+      <Text size="xs" c="dimmed" ta="center" mt={4}>
+        Then post a video of it and add the model with + Resource.
+      </Text>
+    </div>
   );
 }
 
@@ -1016,7 +1042,7 @@ function EligibleModelsPanel({
     id: crucibleId,
     browsingLevel,
   });
-  const generatable = useGeneratableVersionIds(versionIds);
+  const generatable = useGeneratableVersions(versionIds);
   const missing = isLoading ? 0 : versionIds.length - models.length;
 
   return (

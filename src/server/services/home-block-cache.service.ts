@@ -1,4 +1,9 @@
+import { Prisma } from '@prisma/client';
+import { chunk } from 'lodash-es';
 import { LRUCache } from 'lru-cache';
+import { env } from '~/env/server';
+import { dbRead } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
 import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
@@ -9,17 +14,20 @@ import {
   countHomeBlockL1Eviction,
   countHomeBlockL1Hit,
   countHomeBlockL1Miss,
+  countHomeBlockRowHit,
+  countHomeBlockRowMiss,
 } from '~/server/prom/home-block-l1.metrics';
+import type { HomeBlockCacheTier } from '~/server/prom/home-block-get.metrics';
+import { roughSizeOf } from '@civitai/redis';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
+import type * as HomeBlockService from '~/server/services/home-block.service';
 import type { HomeBlockWithData } from '~/server/services/home-block.service';
 import { isCollectionReadShared } from '~/server/services/collection-item-access';
+import { coverIndexExists } from '~/server/services/collection-cover-index';
 import { HomeBlockType } from '~/shared/utils/prisma/enums';
 import type { DomainColor } from '~/shared/utils/prisma/enums';
 import { colorDomainNames } from '~/shared/constants/domain.constants';
 import { createLogger } from '~/utils/logging';
-
-// Lazy: a static import here closes the image.service import cycle (no-image-service-import-cycle).
-const homeBlockService = () => import('~/server/services/home-block.service');
 
 const CACHE_EXPIRY = {
   [HomeBlockType.Collection]: 60 * 3, // 3 min
@@ -110,6 +118,15 @@ export const HOME_BLOCK_L1_TTL_MS = 10_000;
 // segments (`getRequestBoardDomainColor` answers green, blue, red or none); a user's own
 // collection blocks add one key per public collection that is on someone's page. Sized to hold
 // the hot part with room for users' blocks; `home_block_l1_evictions_total` shows whether it does.
+//
+// EXPIRED ENTRIES LEAVE ON TIME (`ttlAutopurge`). Without it lru-cache drops an expired entry only
+// when that key is read again or the entry is pushed out for room, so the budget filled with
+// entries whose 10s had run out, and every fill of a new key then "evicted" one of them. In
+// production the first eviction came after about 50 fills of a fresh process, when no more than
+// the last 10s of them were live, and evictions then ran at about a quarter of all misses
+// however old the process was: the budget was full of dead entries, not short for live ones.
+// Purged on time, the budget holds only the last 10s of fills, so an eviction now means live
+// entries really did not fit. One timer per fill, a few per second per process at most.
 const HOME_BLOCK_L1_MAX = 256;
 // The byte cap is measured with an estimate, not a serialisation: `packed.get` hands back the
 // decoded value only (the wire size is not exposed to the caller), and a JSON.stringify of a
@@ -119,6 +136,11 @@ const HOME_BLOCK_L1_MAX = 256;
 // cache hold more than its budget, an over-estimate only evicts sooner (which the counter shows).
 const HOME_BLOCK_L1_ENTRY_BYTES = 4 * 1024;
 const HOME_BLOCK_L1_ITEM_BYTES = 4 * 1024;
+
+// Both per-process caches here age entries by `Date.now()` rather than lru-cache's default
+// `performance.now()`: millisecond resolution is all a 10s TTL needs, and it is the clock a test's
+// fake timers move.
+const wallClock = { now: () => Date.now() };
 
 const readHomeBlockL1Flag = () => isFliptSync(FLIPT_FEATURE_FLAGS.HOME_BLOCK_SERVER_CACHE);
 let isHomeBlockL1On = createCachedFlagGate(readHomeBlockL1Flag);
@@ -149,6 +171,8 @@ const homeBlockL1 = new LRUCache<string, HomeBlockWithData>({
   maxSize: L1_CACHE_BYTE_BUDGETS.homeBlocks,
   sizeCalculation: (value) => Math.max(1, estimateHomeBlockBytes(value)),
   ttl: HOME_BLOCK_L1_TTL_MS,
+  ttlAutopurge: true,
+  perf: wallClock,
   // 'evict' is a removal to make room; expiry, a bust ('delete') and replacement ('set') are not.
   dispose: (_value, _key, reason) => {
     if (reason === 'evict') countHomeBlockL1Eviction();
@@ -172,22 +196,100 @@ export function homeBlockCacheKey(
   return `${REDIS_KEYS.HOMEBLOCKS.BASE}:${type}:${identifier}:${domainSegment(domain)}` as const;
 }
 
+// ---------------------------------------------------------------------------------------------
+// The HomeBlock ROW `getHomeBlockById` reads (id, type, metadata, userId, sourceId), per process,
+// keyed by block id, behind the same `home-block-server-cache` flag. Off, every call reads the
+// replica as before.
+//
+// The row decides who may see the block: its metadata's feature flag and event gate, and for a
+// Collection block the collection and the owner the audience check runs against. The gates still
+// run on every request, for that request's viewer; only the row they read can be old. A copy is
+// served for at most HOME_BLOCK_ROW_TTL_MS after the read that filled it. That read is a replica
+// read, so a write that NARROWS who may see a block (a flag or event added, the collection
+// changed, the block deleted) is seen by a process within the replica's lag plus 10s (it was the
+// lag alone). It stacks with the edge exactly as the L1's TTL does: up to 10s more for a request
+// that misses the edge, up to 10s + the edge's 60s for one served from it. Each writer of those
+// columns also forgets the row in its own process (`forgetHomeBlockRows`), so that process's next
+// read goes back to the replica (which may still lag); every other process waits out the TTL.
+// A read already in flight when a write lands can put the old row back here, bounded the same way.
+//
+// A missing row is never kept: a block created a moment ago is read on its first request.
+export const HOME_BLOCK_ROW_TTL_MS = 10_000;
+// Bounded by bytes too (`L1_CACHE_BYTE_BUDGETS.homeBlockRows`, sized by `roughSizeOf`). A row is
+// four scalars and the block's metadata, and a process is asked for a few hundred distinct ids in
+// 10s at most, so neither cap is expected to bind; the shared miss counter shows if one does.
+const HOME_BLOCK_ROW_MAX = 2_000;
+
+const homeBlockRows = new LRUCache<number, object>({
+  max: HOME_BLOCK_ROW_MAX,
+  maxSize: L1_CACHE_BYTE_BUDGETS.homeBlockRows,
+  sizeCalculation: (value) => roughSizeOf(value),
+  ttl: HOME_BLOCK_ROW_TTL_MS,
+  ttlAutopurge: true,
+  perf: wallClock,
+});
+
+/**
+ * The row for `id`: this process's copy while the flag is on and the copy is under
+ * HOME_BLOCK_ROW_TTL_MS old, else `read(id)` (kept for the next caller when it found a row). Each
+ * caller gets its own top-level object; the metadata inside is shared, as the L1's content is,
+ * which is safe because nothing on the read path mutates it.
+ */
+export async function readHomeBlockRowThrough<T extends object>(
+  id: number,
+  read: (id: number) => Promise<T | null>
+): Promise<T | null> {
+  if (!isHomeBlockL1On()) return read(id);
+  const held = homeBlockRows.get(id) as T | undefined;
+  if (held) {
+    countHomeBlockRowHit();
+    return { ...held };
+  }
+  countHomeBlockRowMiss();
+  const row = await read(id);
+  if (row) homeBlockRows.set(id, row);
+  return row && { ...row };
+}
+
+/** Drops these rows from this process's copy, whatever the flag says now (see the L1's bust). */
+export function forgetHomeBlockRows(ids: Iterable<number>) {
+  for (const id of ids) homeBlockRows.delete(id);
+}
+
 /** Tests only: forget every L1 entry and the cached flag read, optionally reading `read` instead. */
 export function resetHomeBlockL1ForTests(read: () => boolean | null = readHomeBlockL1Flag) {
   homeBlockL1.clear();
+  homeBlockRows.clear();
   isHomeBlockL1On = createCachedFlagGate(read);
 }
 
+/**
+ * Passed in by the caller: the cache is imported by every writer that busts it, and a value import
+ * of `home-block.service` here would pull that service's imports into all of them.
+ */
+export type HomeBlockSource = Pick<
+  typeof HomeBlockService,
+  'resolveHomeBlockMetadata' | 'getHomeBlockData'
+>;
+
+/**
+ * `onTier` is told where the answer came from, once per call that returns (never on a throw):
+ * the L1, the shared Redis entry, a build from source, or nothing for a row with no identifier.
+ */
 export async function getHomeBlockCached(
   homeBlock: HomeBlockForCache,
-  domain?: DomainColor,
-  resolvedMetadata?: HomeBlockMetaSchema
+  domain: DomainColor | undefined,
+  resolvedMetadata: HomeBlockMetaSchema | undefined,
+  source: HomeBlockSource,
+  onTier?: (tier: HomeBlockCacheTier) => void
 ) {
-  const metadata =
-    resolvedMetadata ?? (await (await homeBlockService()).resolveHomeBlockMetadata(homeBlock));
+  const metadata = resolvedMetadata ?? (await source.resolveHomeBlockMetadata(homeBlock));
   const identifier = getHomeBlockIdentifier(homeBlock, metadata);
 
-  if (!identifier) return null;
+  if (!identifier) {
+    onTier?.('no_identifier');
+    return null;
+  }
 
   const cacheKey = homeBlockCacheKey(homeBlock.type, identifier, domain);
   const useL1 = isHomeBlockL1On();
@@ -206,15 +308,14 @@ export async function getHomeBlockCached(
   // row and uses its id to place the block on the page.
   if (cachedHomeBlock) {
     if (useL1 && !local) homeBlockL1.set(cacheKey, cachedHomeBlock);
+    onTier?.(local ? 'l1' : 'redis');
     // A new top-level object per caller over shared nested content; see the note on the miss path.
     return { ...cachedHomeBlock, ...homeBlock, metadata };
   }
 
   log(`getHomeBlockCached :: getting home block with identifier ${identifier}`);
 
-  const homeBlockWithData = await (
-    await homeBlockService()
-  ).getHomeBlockData({
+  const homeBlockWithData = await source.getHomeBlockData({
     homeBlock,
     input: { limit: 14 * 4, domain },
   });
@@ -243,6 +344,7 @@ export async function getHomeBlockCached(
 
     log('getHomeBlockCached :: done getting system home blocks');
   }
+  onTier?.('miss');
 
   // A copy: with the L1 on, `parsedHomeBlock` is the object later hits are served from. SHALLOW:
   // it protects the top-level fields only. The nested content (items, boards) is shared with the
@@ -271,6 +373,7 @@ export async function bustSystemHomeBlockCaches(row?: {
   ]);
 
   if (!row) return;
+  forgetHomeBlockRows([row.id]);
   const identifier = getHomeBlockIdentifier(
     { id: row.id, type: row.type, metadata: {} as HomeBlockMetaSchema },
     (row.metadata || {}) as HomeBlockMetaSchema
@@ -291,6 +394,131 @@ export async function homeBlockCacheBust(type: HomeBlockType, entityId: number |
   // outlive a bust if it is turned on again within the TTL.
   for (const key of keys) homeBlockL1.delete(key);
   await Promise.all(keys.map((key) => redis.del(key as typeof base)));
+}
+
+const EVICT_IMAGE_BATCH = 1000;
+const EVICT_BUST_BATCH = 100;
+// The refill reads a replica, so the entry is refreshed again once replicas have caught up.
+export const evictRetryDelayMs = () => Math.max(5, env.REPLICATION_LAG_DELAY) * 1000;
+
+const logEvictFailure = (error: unknown) =>
+  logToAxiom({
+    type: 'error',
+    name: 'home-block-evict-images',
+    message: error instanceof Error ? error.message : String(error),
+    error,
+  });
+
+type EvictTarget = { imageIds: number[] } | { userId: number } | { collectionIds: number[] };
+
+// Only a collection anyone may read has a shared entry (see `isCollectionReadShared`); the others
+// have nothing to refresh.
+async function collectionsHolding(target: EvictTarget) {
+  if ('collectionIds' in target)
+    return readCollectionIds(
+      chunk(target.collectionIds, EVICT_IMAGE_BATCH).map(
+        (ids) => Prisma.sql`SELECT c.id AS "collectionId" FROM "Collection" c
+          WHERE c.id = ANY(${ids}::int[]) AND c.read IN ('Public', 'Unlisted')`
+      )
+    );
+  if ('imageIds' in target && !target.imageIds.length) return [];
+  // Without that index the cover lookup would scan every collection; the items are still found.
+  const withCovers = await coverIndexExists().catch((error: unknown) => {
+    logEvictFailure(error);
+    return false;
+  });
+  if ('userId' in target)
+    return readCollectionIds([
+      Prisma.sql`SELECT DISTINCT ci."collectionId" FROM "CollectionItem" ci
+        JOIN "Image" i ON i.id = ci."imageId"
+        JOIN "Collection" c ON c.id = ci."collectionId"
+        WHERE i."userId" = ${target.userId} AND c.read IN ('Public', 'Unlisted')`,
+      ...(withCovers
+        ? [
+            Prisma.sql`SELECT c.id AS "collectionId" FROM "Collection" c
+              JOIN "Image" i ON i.id = c."imageId"
+              WHERE i."userId" = ${target.userId} AND c.read IN ('Public', 'Unlisted')`,
+          ]
+        : []),
+    ]);
+  return readCollectionIds(
+    chunk(target.imageIds, EVICT_IMAGE_BATCH).map(
+      (ids) => Prisma.sql`SELECT ci."collectionId" FROM "CollectionItem" ci
+        JOIN "Collection" c ON c.id = ci."collectionId"
+        WHERE ci."imageId" = ANY(${ids}::int[]) AND c.read IN ('Public', 'Unlisted')${
+        withCovers
+          ? Prisma.sql`
+        UNION
+        SELECT c.id FROM "Collection" c
+        WHERE c."imageId" = ANY(${ids}::int[]) AND c.read IN ('Public', 'Unlisted')`
+          : Prisma.empty
+      }`
+    )
+  );
+}
+
+async function readCollectionIds(queries: Prisma.Sql[]) {
+  const collectionIds = new Set<number>();
+  for (const query of queries) {
+    const rows = await dbRead.$queryRaw<{ collectionId: number }[]>(query);
+    for (const { collectionId } of rows) collectionIds.add(collectionId);
+  }
+  return [...collectionIds];
+}
+
+/** The system FeaturedCollections blocks whose pool includes one of these collections. */
+async function featuredBlocksShowing(collectionIds: number[]) {
+  const ids = new Set(collectionIds);
+  const blocks = await dbRead.homeBlock.findMany({
+    where: { userId: -1, type: HomeBlockType.FeaturedCollections },
+    select: { id: true, metadata: true },
+  });
+  return blocks
+    .filter((block) =>
+      (
+        (block.metadata as HomeBlockMetaSchema | null)?.featuredCollections?.collectionIds ?? []
+      ).some((id) => ids.has(id))
+    )
+    .map((block) => block.id);
+}
+
+async function bustHomeBlocksShowing(collectionIds: number[], featuredBlockIds: number[]) {
+  const busts = [
+    ...collectionIds.map((id) => () => homeBlockCacheBust(HomeBlockType.Collection, id)),
+    ...featuredBlockIds.map(
+      (id) => () => homeBlockCacheBust(HomeBlockType.FeaturedCollections, id)
+    ),
+  ];
+  // Settled, so one failed bust does not leave the rest of the list in place.
+  for (const batch of chunk(busts, EVICT_BUST_BATCH))
+    for (const result of await Promise.allSettled(batch.map((bust) => bust())))
+      if (result.status === 'rejected') logEvictFailure(result.reason);
+}
+
+/**
+ * Refreshes every Collection and FeaturedCollections home block holding one of these images (as an
+ * item, or as the collection's cover), now and again once replicas catch up. Call it after any
+ * write that sets an image Blocked, once that write has committed. A delete passes the
+ * `collectionIds` it resolved before the delete, since the delete takes the items with it.
+ * Never throws: the write stands either way.
+ * shortcut: the second refresh is an in-process timer, so it needs the process to keep running;
+ * every caller today runs in the app's server process.
+ */
+export async function evictHomeBlocksForImages(target: EvictTarget) {
+  let collectionIds: number[];
+  let featuredBlockIds: number[];
+  try {
+    collectionIds = await collectionsHolding(target);
+    if (!collectionIds.length) return;
+    featuredBlockIds = await featuredBlocksShowing(collectionIds);
+  } catch (error) {
+    logEvictFailure(error);
+    return;
+  }
+  await bustHomeBlocksShowing(collectionIds, featuredBlockIds);
+  setTimeout(() => {
+    bustHomeBlocksShowing(collectionIds, featuredBlockIds).catch(logEvictFailure);
+  }, evictRetryDelayMs()).unref?.();
 }
 
 export async function bustFeaturedModelsHomeBlockCache() {

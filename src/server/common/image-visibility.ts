@@ -1,8 +1,12 @@
 import type { DB } from '@civitai/db-schema/kysely';
 import type { Selectable } from 'kysely';
 import { Prisma } from '@prisma/client';
-import { NsfwLevel } from '~/server/common/enums';
-import { ImageScanFailureClass } from '~/server/services/image-scan-failure';
+import { BlockedReason, NsfwLevel } from '~/server/common/enums';
+import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
+import {
+  IMAGE_RESCAN_RETRY_LIMIT,
+  ImageScanFailureClass,
+} from '~/server/services/image-scan-failure';
 import {
   allBrowsingLevelsFlag,
   nsfwBrowsingLevelsArray,
@@ -12,20 +16,35 @@ import { Flags } from '~/shared/utils/flags';
 import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
+import {
+  IMAGE_REVIEW_PRECEDENCE,
+  CSAM_REVIEW_FLAG,
+  REVIEWS_KEPT_WHEN_LIFTED,
+} from '@civitai/shared/image-review-types';
+import { LIFT_WHILE_OWNER_DELETED } from '@civitai/shared/account-deletion-grace';
 import { isMinorContentRestricted } from '@civitai/shared/minor-content-gate';
+import { blockedForNamesCsam, csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
 import {
   minorContentNotRestrictedWhere,
   minorContentRestrictedSql,
 } from '~/server/utils/minor-content-gate.sql';
 import { OWNER_HIDDEN_REVIEWS, isHeldForReview } from '~/server/common/owner-hidden-reviews';
-import { hasBlockMarker } from '~/server/common/image-block-marker';
+import {
+  OWNER_MEDIA_EXEMPT_BLOCKS,
+  OWNER_MEDIA_REVIEWED_BLOCKS,
+  hasBlockMarker,
+} from '~/server/common/image-block-marker';
+import { ownerCsamMarkedSql } from '@civitai/shared/retracted-media-tier';
 import {
   PRIOR_BLOCKED_FOR_KEY,
   PRIOR_INGESTION_KEY,
   PRIOR_NEEDS_REVIEW_KEY,
+  PRIOR_NSFW_LEVEL_KEY,
+  PRIOR_NSFW_LOCKED_KEY,
+  minusPriorKeysSql,
 } from '~/server/utils/image-removal-mode';
 
-export { KNIGHTS_VOTE_NSFW_LEVEL_REASON, isHeldForReview, hasBlockMarker };
+export { CSAM_REVIEW_FLAG, KNIGHTS_VOTE_NSFW_LEVEL_REASON, isHeldForReview, hasBlockMarker };
 const PERMANENT_SCAN_FAILURE = ImageScanFailureClass.Permanent;
 
 /**
@@ -78,6 +97,100 @@ export const hasBlockMarkerSql = (alias = 'i') => {
   )`;
 };
 
+/** SQL twin of `ownerMediaAllowed`, never NULL. */
+export const ownerMediaAllowedSql = (
+  alias = 'i',
+  { reviewedBlocks = false }: { reviewedBlocks?: boolean } = {}
+) => {
+  const t = Prisma.raw(`"${alias}"`);
+  if (reviewedBlocks)
+    return Prisma.sql`(CASE
+    WHEN ${t}."blockedFor" IS NOT NULL
+      THEN ${t}."blockedFor" IN (${Prisma.join(OWNER_MEDIA_EXEMPT_BLOCKS)}) OR (
+        NOT EXISTS (
+          SELECT 1 FROM unnest(string_to_array(${t}."blockedFor", ',')) AS ob_reason(value)
+          WHERE btrim(ob_reason.value) NOT IN (${Prisma.join(OWNER_MEDIA_REVIEWED_BLOCKS)})
+        )
+        AND cardinality(string_to_array(${t}."blockedFor", ',')) > 0
+        AND ${t}."ingestion" = ${ImageIngestionStatus.Blocked}::"ImageIngestionStatus"
+        AND NOT ${Prisma.raw(ownerCsamMarkedSql(alias))}
+      )
+    ELSE ${t}."ingestion" <> ${ImageIngestionStatus.Blocked}::"ImageIngestionStatus"
+  END)`;
+  return Prisma.sql`(CASE
+    WHEN ${t}."blockedFor" IS NOT NULL
+      THEN ${t}."blockedFor" IN (${Prisma.join(OWNER_MEDIA_EXEMPT_BLOCKS)})
+    ELSE ${t}."ingestion" <> ${ImageIngestionStatus.Blocked}::"ImageIngestionStatus"
+  END)`;
+};
+
+/**
+ * `ownerCsamMarkedSql` as a select column for `ownerMediaAllowed`'s `ownerCsamMarked`: read only for
+ * `viewerId`'s own Blocked image under a block that is not exempt, NULL (withheld) for every other row.
+ */
+export const ownerCsamMarkedColumnSql = (viewerId: number, alias = 'i') => {
+  const t = Prisma.raw(`"${alias}"`);
+  return Prisma.sql`(CASE WHEN ${t}."userId" = ${viewerId}
+      AND ${t}."ingestion" = ${ImageIngestionStatus.Blocked}::"ImageIngestionStatus"
+      AND ${t}."blockedFor" IS NOT NULL
+      AND ${t}."blockedFor" NOT IN (${Prisma.join(OWNER_MEDIA_EXEMPT_BLOCKS)})
+    THEN ${Prisma.raw(ownerCsamMarkedSql(alias))} END)`;
+};
+
+/**
+ * For a read that serves media: the viewer's own images only where `ownerMediaAllowed`. Other
+ * images are left to the caller's rules. `TRUE` with no viewer.
+ */
+export const ownerMediaSql = (ownerId?: number | null, alias = 'i') =>
+  ownerId
+    ? Prisma.sql`(${Prisma.raw(`"${alias}"`)}."userId" <> ${ownerId} OR ${ownerMediaAllowedSql(
+        alias
+      )})`
+    : Prisma.sql`TRUE`;
+
+/** `ownerMediaAllowed` as a Prisma `Image` filter. */
+export const ownerMediaAllowedWhere = (): Prisma.ImageWhereInput => ({
+  OR: [
+    { blockedFor: { in: [...OWNER_MEDIA_EXEMPT_BLOCKS] } },
+    { blockedFor: null, ingestion: { not: ImageIngestionStatus.Blocked } },
+  ],
+});
+
+/** `NOT hasBlockMarkerSql` as a Prisma `Image` filter. */
+export const noBlockMarkerWhere = (): Prisma.ImageWhereInput => ({
+  ingestion: { not: ImageIngestionStatus.Blocked },
+  nsfwLevel: { not: NsfwLevel.Blocked },
+  blockedFor: null,
+});
+
+/** The second arm of `scanKeepsRowSql`, never NULL. */
+export const scanKeepsByMarkerSql = (alias = 'i') => {
+  const t = Prisma.raw(`"${alias}"`);
+  return Prisma.sql`COALESCE(
+    ${hasBlockMarkerSql(alias)} AND (
+      ${t}."needsReview" IN ('csam', 'minor', 'appeal')
+      OR ${t}."minor"
+      OR (${t}."nsfwLevelLocked" AND ${t}."nsfwLevel" = ${NsfwLevel.Blocked})
+      OR EXISTS (
+        SELECT 1 FROM "ModActivity" ma
+        WHERE ma."entityType" = 'image' AND ma."entityId" = ${t}.id
+          AND ma.activity = ANY(${[...MODERATOR_TAKEDOWN_ACTIVITIES]}::text[])
+      )
+    ),
+    false
+  )`;
+};
+
+/** Decides scan writes, CDN access and requeue of unverified images: change them together. */
+export const scanKeepsRowSql = (alias = 'i') => {
+  const t = Prisma.raw(`"${alias}"`);
+  return Prisma.sql`COALESCE(
+    (${t}."blockedFor" IS NOT NULL AND ${t}."blockedFor" <> ${BlockedReason.AiNotVerified})
+    OR ${scanKeepsByMarkerSql(alias)},
+    false
+  )`;
+};
+
 // Blocked is a ToS removal; NotFound has no media behind the row.
 const ingestionStatesModRatingCannotOverride: ImageIngestionStatus[] = [
   ImageIngestionStatus.Blocked,
@@ -113,16 +226,23 @@ export const imageReviewedSql = (alias = 'i') => {
   )`;
 };
 
-/** Not under an owner-hidden review hold. `needsReview` is nullable: `notIn` alone would drop every unflagged image. */
-export const notHeldForReviewWhere = (): Prisma.ImageWhereInput => ({
-  OR: [{ needsReview: null }, { needsReview: { notIn: OWNER_HIDDEN_REVIEWS } }],
+/**
+ * Not under an owner-hidden review hold, or uploaded by `ownerId` (the session user: never an id
+ * from input). `needsReview` is nullable: `notIn` alone would drop every unflagged image.
+ */
+export const notHeldForReviewWhere = (ownerId?: number | null): Prisma.ImageWhereInput => ({
+  OR: [
+    { needsReview: null },
+    { needsReview: { notIn: OWNER_HIDDEN_REVIEWS } },
+    ...(isUploaderId(ownerId) ? [{ userId: ownerId }] : []),
+  ],
 });
 
 /** `notHeldForReviewWhere` as SQL over `Image` aliased `i`. */
-export const notHeldForReviewSql = () =>
+export const notHeldForReviewSql = (ownerId?: number | null) =>
   Prisma.sql`(i."needsReview" IS NULL OR i."needsReview" NOT IN (${Prisma.join(
     OWNER_HIDDEN_REVIEWS
-  )}))`;
+  )})${isUploaderId(ownerId) ? Prisma.sql` OR i."userId" = ${ownerId}` : Prisma.empty})`;
 
 /** `servableLevelWhere` as SQL over `Image` aliased `i`. */
 export const servableLevelSql = (levels: number) =>
@@ -173,7 +293,8 @@ export const imageNotRestrictedSql = ({ alias = 'i', viewerId }: RestrictedImage
 };
 
 // Non-positive ids are placeholders (system accounts), never a real uploader.
-const isUploaderId = (viewerId?: number | null): viewerId is number => !!viewerId && viewerId > 0;
+export const isUploaderId = (viewerId?: number | null): viewerId is number =>
+  !!viewerId && viewerId > 0;
 
 /**
  * `imageNotRestrictedSql` as a Prisma `Image` filter. `nsfwLevel` holds a single level, so
@@ -189,17 +310,77 @@ export const imageNotRestrictedWhere = ({
   ],
 });
 
-// Ratings a challenge cover may never carry.
+/**
+ * Neither acceptable-minor nor held back by the minor content rule, as a Prisma filter: what a
+ * signed-out viewer may be shown on those two counts. `isImageNotFlagged` is its TS twin.
+ */
+export const imageNotFlaggedWhere = () =>
+  ({
+    acceptableMinor: false,
+    AND: [minorContentNotRestrictedWhere()],
+  } satisfies Prisma.ImageWhereInput);
+
+// Ratings a cover may never carry.
 const COVER_EXCLUDED_LEVELS = [0, NsfwLevel.Blocked];
+
+/**
+ * How a cover treats a minor-flagged image. `strict` refuses every one (public collection covers);
+ * `minorContent` refuses one only where the minor content rule restricts it (challenge covers).
+ */
+export type CoverMinorRule = 'strict' | 'minorContent';
+
+type CoverCoreImage = {
+  needsReview: string | null;
+  tosViolation: boolean;
+  acceptableMinor: boolean;
+  minor: boolean | null;
+  nsfwLevel: number | null;
+};
+
+/**
+ * The checks every cover passes, whoever is shown it. `coverCoreSql` and `isCoverCore` are its
+ * twins: change all three together.
+ */
+export const coverCoreWhere = (minor: CoverMinorRule): Prisma.ImageWhereInput[] => [
+  { needsReview: null },
+  { tosViolation: false },
+  { acceptableMinor: false },
+  { nsfwLevel: { notIn: COVER_EXCLUDED_LEVELS } },
+  minor === 'strict' ? { minor: false } : minorContentNotRestrictedWhere(),
+];
+
+/** `coverCoreWhere` as SQL over `"Image" i`. */
+export const coverCoreSql = (minor: CoverMinorRule) => Prisma.sql`(
+  i."needsReview" IS NULL
+  AND i."tosViolation" = FALSE
+  AND i."acceptableMinor" = FALSE
+  AND i."nsfwLevel" NOT IN (${Prisma.join(COVER_EXCLUDED_LEVELS)})
+  AND ${
+    minor === 'strict'
+      ? Prisma.sql`i."minor" = FALSE`
+      : Prisma.sql`NOT ${minorContentRestrictedSql({
+          minor: Prisma.sql`COALESCE(i."minor", FALSE)`,
+          nsfwLevel: Prisma.sql`i."nsfwLevel"`,
+        })}`
+  }
+)`;
+
+/** `coverCoreWhere` over an image already read. */
+export const isCoverCore = (image: CoverCoreImage, minor: CoverMinorRule) =>
+  image.needsReview === null &&
+  image.tosViolation === false &&
+  image.acceptableMinor === false &&
+  // An unrated (NULL) level fails, as NOT IN does in SQL.
+  image.nsfwLevel != null &&
+  !COVER_EXCLUDED_LEVELS.includes(image.nsfwLevel) &&
+  (minor === 'strict'
+    ? image.minor === false
+    : !isMinorMatureImage({ minor: image.minor, nsfwLevel: image.nsfwLevel }));
 
 /** A challenge cover any viewer may be shown. `challengeCoverSql` is its SQL twin: change both together. */
 export const challengeCoverWhere = (): Prisma.ImageWhereInput => ({
   AND: [
-    { needsReview: null },
-    { tosViolation: false },
-    { acceptableMinor: false },
-    { nsfwLevel: { notIn: COVER_EXCLUDED_LEVELS } },
-    minorContentNotRestrictedWhere(),
+    ...coverCoreWhere('minorContent'),
     {
       OR: [
         { postId: null },
@@ -216,14 +397,7 @@ export const challengeCoverWhere = (): Prisma.ImageWhereInput => ({
 
 /** `challengeCoverWhere` as SQL over `"Image" i`. */
 export const challengeCoverSql = () => Prisma.sql`(
-  i."needsReview" IS NULL
-  AND i."tosViolation" = FALSE
-  AND i."acceptableMinor" = FALSE
-  AND i."nsfwLevel" NOT IN (${Prisma.join(COVER_EXCLUDED_LEVELS)})
-  AND NOT ${minorContentRestrictedSql({
-    minor: Prisma.sql`COALESCE(i."minor", FALSE)`,
-    nsfwLevel: Prisma.sql`i."nsfwLevel"`,
-  })}
+  ${coverCoreSql('minorContent')}
   AND (i."postId" IS NULL OR EXISTS (
     SELECT 1 FROM "Post" cp
     WHERE cp.id = i."postId"
@@ -245,13 +419,18 @@ export type RestrictableImage = Pick<Selectable<DB['Image']>, keyof typeof image
 export const isImageNotRestricted = (image: RestrictableImage, viewerId?: number | null) =>
   !isRestrictedImage(image) || (isUploaderId(viewerId) && image.userId === viewerId);
 
+/** Whether `viewerId` may see `image`: not restricted, and not rated Blocked, unless they uploaded it. */
+export const isImageServable = (image: RestrictableImage, viewerId?: number | null) =>
+  isImageNotRestricted(image, viewerId) &&
+  (image.nsfwLevel !== NsfwLevel.Blocked || (isUploaderId(viewerId) && image.userId === viewerId));
+
 /** `row` with its image at `key` set to null when `viewerId` may not see it. */
 export function withServableImage<
   K extends PropertyKey,
   T extends { [P in K]: RestrictableImage | null | undefined }
 >(row: T, key: K, viewerId?: number | null): T & { [P in K]: T[P] | null } {
   const image = row[key];
-  return { ...row, [key]: image && isImageNotRestricted(image, viewerId) ? image : null };
+  return { ...row, [key]: image && isImageServable(image, viewerId) ? image : null };
 }
 
 /** The exact complement of `imageNotRestrictedSql`: a NULL flag on a mature image counts as restricted. */
@@ -261,20 +440,27 @@ export const imageRestrictedSql = (options: RestrictedImageOptions = {}) =>
 /**
  * What a signed-in non-moderator's `pending` read requires of another user's image, over `Image`
  * aliased `i`: not awaiting moderator review, not `acceptableMinor`, and reviewed if rated. The
- * viewer's own images are exempt, but for owner-hidden review holds (`notHeldForReviewSql`).
+ * viewer's own images are exempt; those under an owner-hidden review hold only with `ownerSeesHeld`.
  * Unrated images still need the read's own level check to show.
  * `acceptableMinorAlso` admits further images past the `acceptableMinor` check only.
  */
 export const pendingOthersImageConditions = (
   userId: number,
-  { acceptableMinorAlso }: { acceptableMinorAlso?: Prisma.Sql } = {}
+  {
+    acceptableMinorAlso,
+    ownerSeesHeld = false,
+  }: {
+    acceptableMinorAlso?: Prisma.Sql;
+    /** Lift the hold for `userId` too: only when the request carries the owner's view (`credentialViews`). */
+    ownerSeesHeld?: boolean;
+  } = {}
 ) => [
   Prisma.sql`(i."needsReview" IS NULL OR i."userId" = ${userId})`,
   Prisma.sql`(i."acceptableMinor" = FALSE OR i."userId" = ${userId}${
     acceptableMinorAlso ? Prisma.sql` OR ${acceptableMinorAlso}` : Prisma.empty
   })`,
   Prisma.sql`(i."userId" = ${userId} OR i."nsfwLevel" = 0 OR ${imageReviewedSql()})`,
-  notHeldForReviewSql(),
+  notHeldForReviewSql(ownerSeesHeld ? userId : undefined),
 ];
 
 /**
@@ -328,14 +514,144 @@ END)`;
 export const graceBlockedSql = Prisma.sql`("ingestion" = 'Blocked'::"ImageIngestionStatus"
   AND ("metadata" -> ${PRIOR_INGESTION_KEY}::text) IS NOT NULL)`;
 
+/**
+ * `needsReview` for a row a moderator lifts (an unblock or an approved appeal): the review an
+ * account-deletion grace block recorded, when lifting does not settle it, else none.
+ */
+export const reviewKeptWhenLiftedSql = Prisma.sql`(CASE
+  WHEN "metadata"->>${PRIOR_NEEDS_REVIEW_KEY}::text = ANY(${REVIEWS_KEPT_WHEN_LIFTED}::text[])
+  THEN "metadata"->>${PRIOR_NEEDS_REVIEW_KEY}::text
+END)`;
+
+/** The row holds a CSAM block, anywhere in its comma list of block reasons. */
+export const csamBlockedSql = (alias?: 'i' | 'o') =>
+  csamInBlockedFor(Prisma.raw(`${alias ? `"${alias}".` : ''}"blockedFor"`));
+
+const [CSAM_IN_BEFORE, CSAM_IN_AFTER] = csamInBlockedForSql('\u0000').split('\u0000');
+/** `csamBlockedSql` over a `blockedFor` value given as SQL, such as a recorded prior one. */
+export const csamInBlockedFor = (blockedFor: Prisma.Sql) =>
+  Prisma.sql([CSAM_IN_BEFORE, CSAM_IN_AFTER], blockedFor);
+
+/** An unblock may lift the image: it has no CSAM block and no CSAM review flag. */
+export const liftableByUnblock = (image: {
+  blockedFor: string | null;
+  needsReview: string | null;
+}) => !blockedForNamesCsam(image.blockedFor) && image.needsReview !== CSAM_REVIEW_FLAG;
+/** `liftableByUnblock` as the unblock statement's own gate. */
+export const liftableByUnblockSql = Prisma.sql`(NOT ${csamBlockedSql()} AND "needsReview" IS DISTINCT FROM ${CSAM_REVIEW_FLAG})`;
+
+/** An appeal on the image whose id is `imageId` is still Pending. */
+export const pendingImageAppealSql = (imageId: Prisma.Sql) => Prisma.sql`EXISTS (
+  SELECT 1 FROM "Appeal" a
+  WHERE a."entityType" = 'Image'::"EntityType"
+    AND a."entityId" = ${imageId}
+    AND a.status = 'Pending'::"AppealStatus")`;
+
+/**
+ * Reviews only a moderator clears, so a scan never replaces one whatever it ranks. Known gaps, both
+ * leaving a review a moderator then clears: an appeal approved while a scan is in flight gets
+ * 'appeal' back from that scan, and a 'csam' review cleared while a scan is in flight gets 'csam'
+ * back from it.
+ */
+const REVIEWS_ONLY_A_MODERATOR_CLEARS = ['csam', 'appeal'] as const;
+
+/**
+ * `needsReview` after a write that sets `key`, by who writes it: 'human' (an unblock, an approved
+ * appeal) writes `key`; 'block' (a scan that leaves the row blocked) settles every review but
+ * 'csam', keeping 'appeal' when it is stored, being set, or an appeal is pending, unless the row
+ * holds a CSAM block; 'verdict' (any other scan) never clears or lowers a review, and replaces a
+ * stored key only by one ranked higher, except that a pending appeal's 'appeal' takes any key but
+ * 'csam'. Its SQL reads
+ * "Image".id, so it is only for an UPDATE of "Image". `csamBlock` is whether the row holds a CSAM
+ * block once the write lands; it defaults to the stored one.
+ */
+export function reviewKeyAfterSql(
+  actor: 'verdict' | 'block' | 'human',
+  key: string | null | Prisma.Sql,
+  csamBlock: Prisma.Sql = csamBlockedSql()
+) {
+  const next =
+    typeof key === 'string' || key === null ? Prisma.sql`${key}::text` : Prisma.sql`(${key})::text`;
+  if (actor === 'human') return next;
+  if (actor === 'block')
+    // A stored 'appeal' and a Pending appeal are read at write time, so an appeal filed while the
+    // scan ran keeps its flag.
+    return Prisma.sql`(CASE WHEN "needsReview" = 'csam' THEN "needsReview"
+      WHEN ${csamBlock} THEN NULL
+      WHEN ${next} = 'appeal' OR "needsReview" = 'appeal' OR ${pendingImageAppealSql(
+      Prisma.sql`"Image".id`
+    )} THEN 'appeal' END)`;
+  return Prisma.sql`(CASE
+    WHEN "needsReview" = 'csam' THEN "needsReview"
+    WHEN ${next} = 'appeal' THEN ${next}
+    WHEN "needsReview" IS NULL THEN ${next}
+    WHEN "needsReview" = ANY(${REVIEWS_ONLY_A_MODERATOR_CLEARS}::text[]) THEN "needsReview"
+    WHEN array_position(${IMAGE_REVIEW_PRECEDENCE}::text[], ${next})
+      < array_position(${IMAGE_REVIEW_PRECEDENCE}::text[], "needsReview") THEN ${next}
+    ELSE "needsReview"
+  END)`;
+}
+
 /** `metadata` without the grace-block breadcrumbs. A non-object value is left as it is. */
 export const withoutGraceMarkersSql = (metadata: Prisma.Sql = Prisma.sql`"metadata"`) =>
   Prisma.sql`(CASE WHEN jsonb_typeof(${metadata}) = 'object'
-    THEN (${metadata}) - ${PRIOR_INGESTION_KEY}::text - ${PRIOR_BLOCKED_FOR_KEY}::text - ${PRIOR_NEEDS_REVIEW_KEY}::text
+    THEN (${metadata})${minusPriorKeysSql}
     ELSE ${metadata} END)`;
 
+/** The image's owner has deleted their account (in its grace period, or not yet purged). */
+export const ownerDeletedSql = Prisma.sql`EXISTS (SELECT 1 FROM "User" u WHERE u.id = "Image"."userId" AND u."deletedAt" IS NOT NULL)`;
+
+// A lift (approved appeal, unblock) while the owner is deleted keeps the row blocked and records the
+// lifted state for an account restore: LIFT_WHILE_OWNER_DELETED. Twin: OWNER_DELETED and the LIFTED_*
+// fragments in apps/moderator/src/lib/server/image-moderation.service.ts.
+const { keeps: KEPT, records: RECORDED } = LIFT_WHILE_OWNER_DELETED;
+
+/** `needsReview` for a lifted row: none while it stays blocked, else the review a lift keeps. */
+export const liftedNeedsReviewSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${reviewKeptWhenLiftedSql} END)`;
+/** `blockedFor` for a lifted row. */
+export const liftedBlockedForSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.blockedFor}::text END)`;
+/** `ingestion` for a lifted row. */
+export const liftedIngestionSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.ingestion} ELSE ${RECORDED.ingestion} END)::"ImageIngestionStatus"`;
+/** `nsfwLevel` for a lifted row: Blocked while it stays blocked, as the grace block sets it; a
+ *  restored row comes off Blocked here, in the lift itself, for the recompute after it to rate. */
+export const liftedNsfwLevelSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.nsfwLevel}::int WHEN "nsfwLevel" = ${NsfwLevel.Blocked} THEN 0 ELSE "nsfwLevel" END)`;
+/** `nsfwLevelLocked` for a lifted row: a block can leave the lock on, which the recompute skips. */
+export const liftedNsfwLevelLockedSql = Prisma.sql`(CASE WHEN NOT ${ownerDeletedSql} AND "nsfwLevel" = ${NsfwLevel.Blocked} THEN FALSE ELSE "nsfwLevelLocked" END)`;
+/** For RETURNING: the lifted row stayed blocked because its owner is deleted. */
+export const liftKeptBlockedSql = Prisma.sql`(ingestion = ${KEPT.ingestion}::"ImageIngestionStatus")`;
+
+/** A recorded rating other than Blocked outlives a lift, so a restore still puts back a moderator's lock. */
+const ratingKeptWhenLiftedSql = Prisma.sql`(CASE
+  WHEN jsonb_typeof("metadata"->${PRIOR_NSFW_LEVEL_KEY}::text) = 'number'
+    AND "metadata"->>${PRIOR_NSFW_LEVEL_KEY}::text <> ${String(KEPT.nsfwLevel)}
+  THEN jsonb_build_object(${PRIOR_NSFW_LEVEL_KEY}::text, "metadata"->${PRIOR_NSFW_LEVEL_KEY}::text,
+    ${PRIOR_NSFW_LOCKED_KEY}::text, "metadata"->${PRIOR_NSFW_LOCKED_KEY}::text)
+  ELSE '{}'::jsonb END)`;
+
+/** `metadata` for a lifted row: the breadcrumbs off, or while the owner is deleted, recording the lift. */
+export function liftedUnderGraceSql(stripped: Prisma.Sql) {
+  return Prisma.sql`(CASE WHEN ${ownerDeletedSql}
+  THEN COALESCE(${stripped}, '{}'::jsonb) || jsonb_build_object(
+    ${PRIOR_INGESTION_KEY}::text, ${RECORDED.ingestion}::text, ${PRIOR_BLOCKED_FOR_KEY}::text, ${RECORDED.blockedFor}::text,
+    ${PRIOR_NEEDS_REVIEW_KEY}::text, ${reviewKeptWhenLiftedSql}) || ${ratingKeptWhenLiftedSql}
+  ELSE ${stripped} END)`;
+}
+
+/** `metadata` for an approved appeal. */
+export const liftedMetadataSql = liftedUnderGraceSql(withoutGraceMarkersSql());
+
+/** `metadata` for an unblock: also drops the rule keys; while the owner is deleted, `liftedUnderGraceSql` records the lift for the account restore. */
+export const unblockedMetadataSql = liftedUnderGraceSql(
+  Prisma.sql`"metadata" - 'ruleId' - 'ruleReason'${minusPriorKeysSql}`
+);
+
+/** The `ingestion` a scan error writes. Reads the row before the error's retry count is added. */
 export const ingestionAfterScanErrorSql = () => Prisma.sql`(CASE
-  WHEN "ingestion" = 'NotFound'::"ImageIngestionStatus" OR ${graceBlockedSql} THEN "ingestion"
+  WHEN "ingestion" = 'NotFound'::"ImageIngestionStatus" OR "ingestion" = 'Blocked'::"ImageIngestionStatus" THEN "ingestion"
+  WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus"
+    AND "blockedFor" IS NOT NULL AND "blockedFor" <> ${BlockedReason.AiNotVerified}
+    AND COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1 < ${IMAGE_RESCAN_RETRY_LIMIT}
+    THEN "ingestion"
   ELSE ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
 END)`;
 
@@ -357,6 +673,13 @@ export const withoutMinorFlag = <T extends { minor?: boolean | null }>({
 export const isMinorMatureImage = (image: { minor?: boolean | null; nsfwLevel: number }) =>
   isMinorContentRestricted({ minor: image.minor === true, nsfwLevel: image.nsfwLevel });
 
+/** A minor-flagged image the minor content rule restricts, as this viewer sees it: hidden unless they uploaded it or moderate. */
+export const minorMatureHidden = (
+  image: { userId: number; minor?: boolean | null; nsfwLevel: number } | null | undefined,
+  viewerId?: number,
+  isModerator?: boolean
+) => !!image && !isModerator && image.userId !== viewerId && isMinorMatureImage(image);
+
 /**
  * A minor-flagged image the minor content rule restricts is shown only to its owner and
  * moderators, whatever the viewer's browsing settings, as SQL over `"Image" i`. With no viewer it
@@ -374,3 +697,47 @@ export const minorMatureImageVisibleSql = (
   });
   return Prisma.sql`(NOT ${restricted}${ownImage})`;
 };
+
+/** `imageNotFlaggedWhere` over an image already read. */
+export const isImageNotFlagged = (image: {
+  acceptableMinor: boolean;
+  minor: boolean | null;
+  nsfwLevel: number;
+}) => !image.acceptableMinor && !isMinorMatureImage(image);
+
+/**
+ * An image with any `blockedFor` reason is hidden from everyone but moderators, as SQL over
+ * `"Image" i`; its owner keeps it only where `ownerMediaAllowed` does. `ownerKeepsBlockedRow` is for
+ * a read that serves the owner the row without its media (the image page). Empty for a
+ * moderator.
+ */
+export function imageBlockedForConditions({
+  userId,
+  isModerator,
+  ownerKeepsBlockedRow = false,
+}: {
+  userId?: number;
+  isModerator?: boolean;
+  ownerKeepsBlockedRow?: boolean;
+}): Prisma.Sql[] {
+  if (isModerator) return [];
+  if (!userId) return [Prisma.sql`(i."blockedFor" IS NULL)`];
+  return [
+    ownerKeepsBlockedRow
+      ? Prisma.sql`(i."blockedFor" IS NULL OR i."userId" = ${userId})`
+      : Prisma.sql`(i."blockedFor" IS NULL OR (i."userId" = ${userId} AND ${ownerMediaAllowedSql()}))`,
+  ];
+}
+
+/**
+ * The block terms of a list that serves media: a blocked image is moderators' alone, plus its
+ * owner's where `ownerMediaAllowed` allows. Empty for a moderator.
+ */
+export const blockedMediaListConditions = ({
+  userId,
+  isModerator,
+}: {
+  userId?: number;
+  isModerator?: boolean;
+}): Prisma.Sql[] =>
+  isModerator ? [] : [...imageBlockedForConditions({ userId }), ownerMediaSql(userId)];

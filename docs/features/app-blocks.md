@@ -211,12 +211,12 @@ match. It is opt-in; a collection without one is not checked.
   backtrack catastrophically (`validateSubmission`). recheck analyses it with the
   `u` flag the store compiles it with (`APP_STORAGE_SCHEMA_PATTERN_FLAGS`; a setting's
   pattern has no flags), and each distinct pattern once. Not allowed on a
-  `write: "none"` collection, which has no document bodies.
+  `write: "none"` collection (read-only, see "removed tallies and publish" below).
 - **Enforcement:** the store checks every create and put (`writeDoc` in
   `doc-store.ts`), and the REST layer checks again before the ownership check, the
   trust gate, the write budget and moderation, so a refused write spends none of
   them. A put replaces the whole body, so the check always sees the resulting
-  document. Counters and marks are not checked. A refusal is 400
+  document. A refusal is 400
   `schema_violation`, and its message and `details.pointer` name the first failing
   JSON pointer into `data`.
 - **Semantics** (any other evaluator, the CLI's included, must match them):
@@ -234,6 +234,69 @@ Code: `src/shared/constants/block-storage.constants.ts` (`parseCollectionSchema`
 collection and schema text). The published shape is the `storage.collections.*.schema`
 property of `public/schemas/app-block/v1.json` (`$defs.storageCollectionSchema`).
 
+### Document store: viewer-keyed documents
+
+Plan: `docs/app-storage-generic-core.md` (#10203). A shared `write: "own"` collection may declare
+`keyedBy: "viewer"` or `"parent+viewer"`: the server derives each document's key from the
+verified viewer (and a client-named parent), so each viewer has at most one document per
+(parent) key. Served at `GET|PUT|DELETE /storage/:c/@me[/:parent]`, each run as the ordinary get,
+put or delete at the derived key; a create or a write by key to such a collection is `400`
+`viewer_keyed`, and every `@me` op by an anonymous viewer is `401 sign_in_required`.
+
+- **Three gates:** submit accepts `keyedBy` because `viewerKeyedDocs` is on in
+  `APP_STORAGE_ENABLED_FEATURES` (off, it is refused as not available yet); every `@me` op is
+  `503` while `APP_STORAGE_VIEWER_KEY_SECRET`
+  is unset (no fallback key; the secret must be byte-identical in every deployment writing the same
+  database and namespace); and in production writes need the Flipt flag
+  `app-blocks-storage-viewer-keyed-open` (per app, context `{ collection }`): created default on,
+  with a closed segment listing migration targets until each is verified. An absent flag or an
+  unreachable Flipt reads as closed. Closed, `@me` writes are `403 write_policy`; reads still work.
+  `open` in `GET /storage` reports both the switch and the secret.
+- **Immutable once approved:** submit and approve refuse adding, removing or changing `keyedBy` on
+  a collection any approved version declared (`keyedByChangeErrors`).
+- **Policies:** as any shared write (publish scope, trust gate, shared-write budget, schema,
+  hook, levels, moderation), except the content scan sees the parent, never the derived key, and
+  a hook is also given `parent`.
+
+Code: `src/server/services/apps/doc-store-viewer-keyed.ts` (derivation; golden vectors in its
+test), `viewerKeyedRoute` in `doc-store-api.ts`.
+
+### Document store: removed tallies and publish
+
+Rollout step 5 of `docs/app-storage-generic-core.md`. Marks, counters, their tallies, counter
+documents (`write: "none"`) and server-side publish are removed. Votes and per-viewer entries are
+viewer-keyed documents (above); reports go through the report API
+(`POST /api/v1/blocks/moderation/reports`).
+
+- **Routes:** the removed ones answer exactly as an unknown route: `PATCH /:c/:key` is `405
+  method_not_allowed` (`Allow: GET, PUT, DELETE`), `/:c/:key/counters/:name`,
+  `/:c/:key/marks/:name`, `/_publish/:to` and `/_unpublish/:to` are `404 not_found`, except the
+  `report` mark (below). A list refuses
+  `markedBy` and `mark` as unknown parameters and `sort=counter:` / `sort=mark:` as an undeclared
+  sort field. No `Deprecation` header is sent any more; the preflight no longer allows PATCH.
+- **SDK compatibility:** every presented document still carries `counters: {}`, `marks: {}` and
+  `viewer` (`{marks: []}` signed in, `null` anonymous), because `@civitai/sdk` 0.14 through 0.32
+  refuses a document without them (`PresentedDoc` in `doc-store-api.ts`); they stay while any
+  approved app runs 0.32 or older. Info's collections carry no `counters` or `marks` (no SDK
+  release reads them there), and info keeps `rate.marksAndCountersPerMinute` at `0` (SDKs 0.14 to
+  0.32 type it as a required number).
+- **The `report` mark alias:** `PUT /:c/:key/marks/report`, which SDKs older than 0.30 send for
+  `mark(key, 'report')`, stays. It files the report through the report API's own code
+  (`fileReport`: same gates, budget, row, dedupe and moderator queue) and answers `{marked: true}`;
+  `DELETE` on it answers `400 invalid_request` "a report cannot be withdrawn", as before. Every
+  other mark name is `404`. The report API is always on (its flag is no longer read).
+- **Approved manifests that still declare them** keep parsing (the parser is unchanged, so schema
+  majors replay as before) and serving: `marks` and `counters` are inert, and a `write: "none"`
+  collection is READ-ONLY (every viewer create, put and delete is `403 write_policy`), never
+  `own`. Submit and approve still refuse one the collection did not declare in the previous
+  approved version (`deprecatedPrimitiveErrors`), and still let a collection keep what it declares,
+  so such an app can ship an unrelated version or roll back.
+- **Data:** nothing reads or writes `appdata.doc_tally` or `appdata.mark_head`; `appdata.doc_mark`
+  holds only reports. The tables are dropped by a later hand-applied migration, not by code.
+- **Schema:** `public/schemas/app-block/v1.json` marks `counters` and `marks` `deprecated` and
+  describes them, and `write: "none"`, as removed (annotations only; what validates is unchanged,
+  pinned in `manifest-storage.schema-drift.test.ts`).
+
 ## Feature flag
 
 `appBlocks` (Flipt key: `app-blocks-enabled`) gates the BlockSlot mount
@@ -249,10 +312,105 @@ off for everyone): `app-blocks-post-creation` (`posts:write:self`),
 `app-blocks-app-reactions` (`social:react:self`; off refuses both reaction
 procedures at once). See `src/server/services/app-blocks-flag.ts`.
 
+## Frame origin and storage
+
+An app frame runs either at an OPAQUE origin (`'null'`: no localStorage,
+IndexedDB, SharedWorker or cookies; every attempt throws `SecurityError`) or at
+its REAL origin, `https://<slug>.<APPS_DOMAIN>` for a published app,
+`dev-<16 hex>.<APPS_DOMAIN>` for a dev tunnel, or its session host under
+`APP_ASSISTANT_PREVIEW_DOMAIN` for an App Assistant preview.
+
+- **Who gets a real origin:** see the sandbox bullet under "Threat model
+  highlights". For an unverified app it is the `appBlocksSameOriginFrames` flag
+  (Flipt `app-blocks-same-origin-frames`, created off), so a preview and the
+  published app behave alike for the same viewer. While the flag is off for a
+  viewer the frame stays opaque, so an app must tolerate storage being
+  unavailable. Use `app.storage` for anything that must persist.
+- **Shared storage:** an unverified app that declares an `apps:storage:shared:*`
+  scope stays opaque even with the flag on. An app that declares shared
+  COLLECTIONS (`storage`: a collection with `visibility: shared`, or an import)
+  does not: under the flag it runs at its real origin like any other app.
+  Documents in a shared collection are written by other users and get no HTML
+  filtering, so the app must render them as text. App review holds it to that:
+  the shared-content HTML sink check
+  (`src/server/services/blocks/shared-html-sink-check.ts`) places a review hold
+  on a version whose own source passes a value into an HTML sink (`innerHTML` /
+  `outerHTML`, `insertAdjacentHTML`, `document.write` / `writeln`, a computed
+  `dangerouslySetInnerHTML`, `v-html`, Alpine's `x-html`, `{@html}`,
+  `createContextualFragment`, an
+  HTML `parseFromString`, `srcdoc`, `setHTMLUnsafe` / `parseHTMLUnsafe`, Lit's
+  `unsafeHTML`), and Approve is refused until a moderator overrides the hold
+  with a written reason. For a bundle the platform builds (a root
+  `package.json`) it reads the submitted source, not the build output or
+  dependencies, so a framework's own HTML handling is never a finding. A bundle
+  without one is served as shipped, so every script and markup file it serves
+  is read, `dist/`, `build/`, `node_modules/` and tests included (only `.git/`
+  is not; a root `node_modules/`, which the build pipeline removes before
+  serving, is read anyway rather than resting on that step): library code
+  such a bundle vendors can be a finding, which the moderator reads and
+  overrides with a reason when no shared value reaches it. That
+  check plus text rendering is what keeps injected shared content from
+  executing (GATE-2, `shared-content-safety.ts`). It is a pattern check, not a
+  proof: script that runs without an HTML sink (a `javascript:` URL in an
+  `href`, an event-handler attribute set from data) is not found, so check the
+  scheme of any URL taken from a shared document before rendering it.
+- **Partitioned:** browser storage (and any service worker) in the frame is
+  keyed by the app's origin AND the top-level site, so it is the app's own under
+  civitai.com and separate from the same app opened directly or under another
+  Civitai site.
+- **Not durable:** Safari may evict script-written storage after a period
+  without a visit; third-party cookies are unreliable in every browser (the
+  frame is cross-site to civitai.com).
+- **Previews lose it:** a dev tunnel or App Assistant preview host is minted per
+  session, so its storage is gone when the session ends.
+- **Service workers:** allowed, scoped to ONE VERSION of the app. The app host
+  serves a published app's current version both at `/` and at its version path,
+  `https://<slug>.<APPS_DOMAIN>/v/<sha>/`, and serves a service worker script ONLY
+  under the current version's path (a worker script requested at `/`, under
+  `/assets/` or under another version's path is a 404). It never sends
+  `Service-Worker-Allowed`, so a worker's scope is at most `/v/<sha>/`. With the
+  `appBlocksVersionedFramePath` flag (Flipt `app-blocks-versioned-frame-path`,
+  created off) the run page frames the app at `/v/<sha>/` (sha:
+  `AppBlock.currentVersionSha`); off, it frames `/`, where no worker can register.
+  - **Register with a RELATIVE URL**: `navigator.serviceWorker.register('./sw.js')`.
+    An absolute `'/sw.js'` resolves to the root and gets a 404 (the app keeps
+    working, without a worker). Asset URLs need no change: absolute `/assets/…`
+    keeps resolving at `/`, which serves the current version.
+  - **A stale worker cannot follow a new version.** The new version is framed at
+    its own `/v/<new sha>/`, outside the old worker's scope. The old worker is not
+    removed (a browser keeps a worker whose update check fails); it lingers,
+    controlling only its old path, which the run page no longer frames and which
+    the app host redirects to the current version for any request that reaches it.
+  - **Takedown stops framing.** Civitai does not frame a taken-down app publicly,
+    and the app host answers every path of it with a 404 and
+    `Clear-Site-Data: "storage"`. That clears the origin only when a request from
+    the page reaches the app host: a worker that serves fully from its cache keeps
+    running at its own origin if something still loads it.
+  - **Not versioned (yet):** a model-slot frame and the dev tunnel, App Assistant
+    preview and moderator review hosts keep their own URLs. The published root
+    serves no worker script, so a model-slot frame has no worker.
+- **Fixed per mount:** the host decides once when it mounts (a sandbox change
+  applies only when the frame navigates), and reads the version-path flag once too, so a flag change takes effect on the
+  next mount, not in a frame already loaded.
+
 ## Threat model highlights
 
 - **Iframe sandbox** is the primary isolation. Sandbox token allowlist is
-  trust-tier gated; `allow-same-origin` is internal-only.
+  trust-tier gated; a manifest can declare `allow-same-origin` only at the
+  `internal` tier. The HOST adds it (`mayGrantSameOrigin` in
+  `src/components/AppBlocks/sandbox.ts`, the one rule every host uses) for
+  `verified`/`internal`, and for `unverified` only with the viewer's
+  `appBlocksSameOriginFrames` flag on — and in every case only when
+  `iframe.src` is `https:`, has no port, and its host is the app's OWN frame
+  host: `<blockId>.<APPS_DOMAIN>`, a dev tunnel `dev-<16 hex>.<APPS_DOMAIN>`,
+  or an App Assistant preview session host under `APP_ASSISTANT_PREVIEW_DOMAIN`
+  (so an app is never framed at another app's origin). Never for a review host
+  (`review-<sha16>`, and every review mount is refused by `reviewMode` whatever
+  its host), never under a root on the embedding site. An unverified app that
+  declares an `apps:storage:shared:*` scope stays opaque even with the flag on.
+  One that declares shared collections does not, and is held to the review's
+  shared-content HTML sink check instead (GATE-2, `shared-content-safety.ts`).
+  See "Frame origin and storage" below.
 - **CORS** on `/api/v1/block-tokens` is same-origin only (exact-host
   match). Block iframes never call this endpoint; the host page fetches
   and passes the token via `BLOCK_INIT`.
@@ -301,6 +459,10 @@ the token endpoint has resolved. Matches `@civitai/app-sdk/blocks` v1:
     username: string | null;
     signedIn?: true;                   // v2. Literally `true`; ABSENT when anon,
                                        // because an anon viewer has no object at all.
+    image?:                            // the viewer's avatar — ONLY when the token
+      | { url: string; nsfwLevel: 'pg' | 'pg13' | 'r' | 'x' | 'xxx' }
+      | { restricted: true }
+      | null;                          // carries `user:read:self`; see "Viewer avatar"
     // NOTE: moderation `status` (ban/mute) is intentionally NOT sent to the
     // iframe in this render-time payload — it's a viewer-privacy leak. A block
     // that needs a fresh, authoritative viewer (incl. `status: 'active'|'muted'`)
@@ -316,6 +478,32 @@ the token endpoint has resolved. Matches `@civitai/app-sdk/blocks` v1:
                                        // src/components/AppBlocks/blockInitFragmentGate.ts.
 }
 ```
+
+#### Viewer avatar (`viewer.image`, `/blocks/me` `image`)
+
+`GET /api/v1/blocks/me`, its twin `blocks.getMyViewer` (`useViewer()`), and
+`BLOCK_INIT.viewer.image` all carry the viewer's avatar, under the same
+`user:read:self` scope. One rule decides it, `projectBlockViewerImage`
+(`src/server/services/blocks/block-viewer-image.ts`), judged against the token's
+OUTPUT ceiling (`blockOutputCeilingFromClaims` — the ceiling a workflow output is
+restricted against) and the site's `avatarAtLevel` (`src/server/utils/public-avatar.ts`):
+
+- `{ url, nsfwLevel }` — a scanned profile picture with one known rating inside the
+  ceiling. `url` is a CDN url (320 px, single-frame WebP); `nsfwLevel` uses the
+  workflow-output vocabulary.
+- `{ restricted: true }` — rated above the ceiling (an X avatar in an SFW app), a level
+  that is not exactly one rating, not scanned yet, a scan error, or only a legacy
+  `User.image` url (never rated). No url, no rating, and deliberately no reason: telling
+  the two apart would tell an SFW app that the viewer's avatar is mature.
+- `null` — no avatar, or a picture blocked by moderation.
+
+For BLOCK_INIT the token mint computes it (`mintViewerImage` in
+`src/pages/api/v1/block-tokens/index.ts`) and both hosts forward it after a shape
+check (`projectBlockInitViewerImage`). The key is ABSENT when the token lacks
+`user:read:self` (it is not re-sent after a later consent grant — call
+`/blocks/me`), for an anonymous viewer, on the review preview, and when the read
+fails. The mint reads the avatar from the replica, so just after a viewer changes it
+BLOCK_INIT can briefly lag `/blocks/me` (which reads the primary).
 
 #### `viewer.signedIn`, and what "deprecated" means here (v2)
 
@@ -811,6 +999,12 @@ cost up to 150, your limit for this app is 500`. Unlike the platform per-app cap
   as on the platform one — so a job that reserves 5,000 and bills 200 gives back 4,800
   when it reaches a terminal state.
 
+### Private and unpublished resources
+
+An app-built step or workflow that names a Private or unpublished (not Published) version has its
+output capped at PG-13 with mature content refused, as `kind: 'textToImage'` is for any private
+generation; `checkAppStepResources` returns that cap as `capOutput`.
+
 ### Generation input images (`kind: 'textToImage'`, `kind: 'step'` and `kind: 'workflow'`)
 
 An image a generation input names must be an image stored on Civitai that has finished its
@@ -896,14 +1090,18 @@ the same writer as `PERSIST_GENERATION_SOURCE`, and replies with that row instea
   through or ignores them; its source still works, and a submit before the scan finishes is
   refused with `'source-scan-pending'`.
 - **Which path.** The host asks `blockImageUpload.generationSourceUsesScannedRows`, which reads
-  the gate's own flag, after the upload. If that query fails it replies with the blob: the gate
-  stays the only authority, so this never admits an unscanned source while the flag is on.
+  the gate's own flag, after the upload. If that query fails (a pod without it, mid-rollout),
+  the host asks for the copy anyway: the copy is refused while the flag is off, so a copy that
+  succeeds is the reply, and a refused one leaves the blob. The gate stays the authority, so
+  this never admits an unscanned source while the flag is on.
 - **Gates.** The app needs `ai:write:budgeted`, the signed-in viewer must be the token's subject
-  and Apps must be on for them, as for `PERSIST_GENERATION_SOURCE`. With the flag on, an app
-  without the scope gets an upload error (never the blob). The url must be a consumer blob on the orchestrator host, as the upload returns it. The row
+  and Apps must be on for them, as for `PERSIST_GENERATION_SOURCE`. With the flag read as on, an
+  app without the scope gets an upload error (never the blob). When the query failed, any
+  refused copy (the scope, a limit) leaves the blob, which the gate refuses at submit if the
+  flag is on. The url must be a consumer blob on the orchestrator host, as the upload returns it. The row
   is the viewer's own, at a fresh key, not on the shared grid and not postable.
-- **Limits.** Shared with `PERSIST_GENERATION_SOURCE`: 60 per hour per viewer across both, at
-  most 2 in flight, plus the per-user 60/h request limit.
+- **Limits.** The same sizes as `PERSIST_GENERATION_SOURCE`'s, in buckets of its own: 60 per
+  hour per viewer and at most 2 in flight, plus the per-user 60/h request limit.
 - **Not covered.** `OPEN_MEDIA_UPLOAD_BATCH` images and `trainingData` uploads are still blobs.
   Training data is not a generation input. Batch images are refused by the gate while the flag
   is on.

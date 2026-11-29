@@ -1,7 +1,7 @@
-// Command beacon-go answers the browser beacons POST /api/internal/ping and POST /api/internal/pulse
-// exactly as the Node app does, and either shadow-compares them against Node (BEACON_GO_MODE=shadow,
-// the default: nothing is written) or serves them and writes their tracker rows (serve). See
-// apps/beacon-go/DESIGN.md.
+// Command beacon-go answers the browser beacons POST /api/internal/ping, POST /api/internal/pulse and
+// (with BEACON_GO_TRACK_BATCH_SERVE=true) POST /api/track/batch exactly as the Node app does, and
+// either shadow-compares them against Node (BEACON_GO_MODE=shadow, the default: nothing is written)
+// or serves them and writes their tracker rows (serve). See apps/beacon-go/DESIGN.md.
 package main
 
 import (
@@ -23,6 +23,7 @@ import (
 	"github.com/civitai/civitai/apps/beacon-go/internal/auth"
 	"github.com/civitai/civitai/apps/beacon-go/internal/beacon"
 	"github.com/civitai/civitai/apps/beacon-go/internal/config"
+	"github.com/civitai/civitai/apps/beacon-go/internal/flipt"
 	"github.com/civitai/civitai/apps/beacon-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/beacon-go/internal/server"
 	"github.com/civitai/civitai/apps/beacon-go/internal/sysredis"
@@ -50,6 +51,57 @@ func redisClient(rawURL string, cluster bool) (redis.UniversalClient, error) {
 		return nil, err
 	}
 	return redis.NewClient(opts), nil
+}
+
+// trackerWriter builds and starts the serve-mode tracker client, wired to the metrics: each row's
+// result (beacon_go_tracker_writes_total), each sent row's duration (beacon_go_tracker_send_seconds),
+// and the queue-depth gauge, registered on reg.
+func trackerWriter(cfg *config.Config, metrics *server.Metrics, reg prometheus.Registerer) *tracker.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = cfg.TrackerWorkers
+	w := &tracker.Client{
+		BaseURL: cfg.TrackerURL,
+		HTTP:    &http.Client{Transport: tr},
+		Record:  func(table, result string) { metrics.TrackerWrites.WithLabelValues(table, result).Inc() },
+		Observe: func(table string, d time.Duration) {
+			metrics.TrackerSendSeconds.WithLabelValues(table).Observe(d.Seconds())
+		},
+	}
+	w.Start(cfg.TrackerWorkers, cfg.TrackerQueue)
+	reg.MustRegister(server.TrackerQueueDepth(w.Depth))
+	return w
+}
+
+// insertWriter builds and starts the serve-mode direct ClickHouse writer (the impression inserts),
+// counted under the same series as the tracker rows (table `impressions`, one count per insert).
+func insertWriter(cfg *config.Config, metrics *server.Metrics) *tracker.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = cfg.ClickHouseWorkers
+	w := tracker.NewClickHouse(cfg.ClickHouseHost, cfg.ClickHouseUsername, cfg.ClickHousePassword, &http.Client{Transport: tr})
+	w.Record = func(table, result string) { metrics.TrackerWrites.WithLabelValues(table, result).Inc() }
+	w.Observe = func(table string, d time.Duration) {
+		metrics.TrackerSendSeconds.WithLabelValues(table).Observe(d.Seconds())
+	}
+	w.Start(cfg.ClickHouseWorkers, cfg.ClickHouseQueue)
+	return w
+}
+
+// feedSampleRate starts the background read of the feed events sample rate, or returns nil when
+// FLIPT_URL is unset (every batch with a feed event then falls back).
+func feedSampleRate(ctx context.Context, cfg *config.Config, log *slog.Logger) (func() (float64, bool), error) {
+	if cfg.FliptURL == "" {
+		return nil, nil
+	}
+	c, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	rate := flipt.NewRate(func(ctx context.Context) (bool, string, error) {
+		return c.Variant(ctx, beacon.FeedEventsSampleRateFlag)
+	}, beacon.ParseSampleRate)
+	rate.OnError = func(err error) { log.Warn("feed events sample rate read failed", "err", err) }
+	rate.Start(ctx)
+	return rate.Value, nil
 }
 
 func run(log *slog.Logger) error {
@@ -117,6 +169,13 @@ func run(log *slog.Logger) error {
 		UpdateAgeMs:    cfg.UpdateAgeMs,
 		ModeFor:        cfg.ModeFor,
 	}
+	if cfg.Mode == server.ModeServe {
+		engine.TrackBatchSinks.Impressions, engine.TrackBatchSinks.Feed = cfg.ServeSinks()
+		engine.PingServeRollDue = cfg.PingServeRollDue
+	}
+	if engine.FeedSampleRate, err = feedSampleRate(ctx, cfg, log); err != nil {
+		return err
+	}
 	srv := &server.Server{
 		Engine:        engine,
 		Mode:          cfg.Mode,
@@ -124,28 +183,33 @@ func run(log *slog.Logger) error {
 		Log:           log,
 		ShadowQueue:   make(chan struct{}, cfg.ShadowWorkers),
 		ComputeBudget: cfg.ComputeBudget,
+		// Read only by the public listener, which runs in serve mode only.
+		TrackBatchServe: cfg.TrackBatchServe,
 	}
-	var writer *tracker.Client
-	servers := []*http.Server{server.InternalHTTPServer(cfg.InternalAddr, server.InternalMux(srv, promhttp.HandlerFor(reg, promhttp.HandlerOpts{})))}
+	var writer rowWriter
+	internal := server.InternalHTTPServer(cfg.InternalAddr, server.InternalMux(srv, promhttp.HandlerFor(reg, promhttp.HandlerOpts{})))
+	var public []*http.Server
 	if cfg.Mode == server.ModeServe {
 		target, err := url.Parse(cfg.FallbackURL)
 		if err != nil {
 			return err
 		}
 		srv.Proxy = fallbackProxy(target)
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.MaxIdleConnsPerHost = cfg.TrackerWorkers
-		writer = &tracker.Client{
-			BaseURL: cfg.TrackerURL,
-			HTTP:    &http.Client{Transport: tr},
-			Record:  func(table, result string) { metrics.TrackerWrites.WithLabelValues(table, result).Inc() },
+		w := trackerWriter(cfg, metrics, reg)
+		srv.Writer = w
+		writer = w
+		if engine.TrackBatchSinks.Impressions {
+			ins := insertWriter(cfg, metrics)
+			srv.Inserts = ins
+			writer = writers{w, ins}
 		}
-		writer.Start(cfg.TrackerWorkers, cfg.TrackerQueue)
-		srv.Writer = writer
-		servers = append(servers, server.PublicHTTPServer(cfg.Addr, server.PublicMux(srv)))
+		public = append(public, server.PublicHTTPServer(cfg.Addr, server.PublicMux(srv)))
 	}
-	log.Info("starting", "mode", cfg.Mode)
+	log.Info("starting", "mode", cfg.Mode, "track_batch_serve", cfg.TrackBatchServe,
+		"track_batch_impressions", engine.TrackBatchSinks.Impressions, "track_batch_feed", engine.TrackBatchSinks.Feed,
+		"ping_serve_roll_due", engine.PingServeRollDue, "feed_sample_rate", engine.FeedSampleRate != nil)
 
+	servers := append([]*http.Server{internal}, public...)
 	errs := make(chan error, len(servers))
 	for _, s := range servers {
 		go func(s *http.Server) {
@@ -160,20 +224,69 @@ func run(log *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 	}
-	// One grace period: drain the listeners (no new beacon can queue a row after this), end the
-	// running shadow samples, then send the rows still queued; the redis clients close last.
-	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	for _, s := range servers {
-		_ = s.Shutdown(shutdown)
+	shutdown(log, gracePeriod, public, internal, srv, writer)
+	return nil
+}
+
+// gracePeriod bounds the drain; internalGrace is the extra time the internal listener gets after it
+// to finish a scrape already in progress.
+const (
+	gracePeriod   = 20 * time.Second
+	internalGrace = 2 * time.Second
+)
+
+// drainer is the shadow-sample side of the drain (server.Server).
+type drainer interface {
+	Close(ctx context.Context) error
+}
+
+// rowWriter is the tracker side of the drain (tracker.Client); nil in shadow mode.
+type rowWriter interface {
+	Close(ctx context.Context) (tracker.Abandoned, error)
+}
+
+// writers drains several row writers in turn within one grace period, merging what they give up on.
+type writers []rowWriter
+
+func (ws writers) Close(ctx context.Context) (tracker.Abandoned, error) {
+	all := tracker.Abandoned{Dropped: map[string]int{}}
+	var first error
+	for _, w := range ws {
+		a, err := w.Close(ctx)
+		for t, n := range a.Dropped {
+			all.Dropped[t] += n
+		}
+		all.InFlight += a.InFlight
+		if err != nil && first == nil {
+			first = err
+		}
 	}
-	if err := srv.Close(shutdown); err != nil {
+	return all, first
+}
+
+// shutdown is the one grace period, in order: the public listener drains (no new beacon can queue a
+// row after it), the running shadow samples end, the queued tracker rows are sent. The internal
+// listener (/metrics, /healthz, the shadow endpoints, whose late samples are counted as dropped once
+// the samples are closing) shuts down LAST: every result the drain counts, including the rows it
+// gives up on, is still scrapeable until then. The redis clients close after this returns.
+func shutdown(log *slog.Logger, grace time.Duration, public []*http.Server, internal *http.Server, samples drainer, writer rowWriter) {
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	for _, s := range public {
+		_ = s.Shutdown(ctx)
+	}
+	if err := samples.Close(ctx); err != nil {
 		log.Warn("shadow samples still running at the end of the grace period", "err", err)
 	}
 	if writer != nil {
-		if err := writer.Close(shutdown); err != nil {
-			log.Warn("tracker rows still queued at the end of the grace period", "err", err)
+		// A scrape can miss the last counts (the process exits right after), so the rows given up on
+		// are also logged, per table.
+		if a, err := writer.Close(ctx); err != nil {
+			log.Warn("tracker rows still queued or in flight at the end of the grace period; counted as dropped",
+				"err", err, "dropped", a.Dropped, "dropped_total", a.Total(), "in_flight", a.InFlight)
 		}
 	}
-	return nil
+	last, cancelLast := context.WithTimeout(context.Background(), internalGrace)
+	defer cancelLast()
+	_ = internal.Shutdown(last)
 }

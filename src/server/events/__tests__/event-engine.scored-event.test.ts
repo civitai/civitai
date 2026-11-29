@@ -74,6 +74,7 @@ vi.mock('~/server/flipt/tester-segment', async () => {
 
 const { events, eventEngine, getActiveEvents } = await import('~/server/events/index');
 const { birthday2026 } = await import('~/server/events/birthday2026.event');
+const { flagRaceConfigKey } = await import('~/server/events/scoring/award-results');
 
 const HOUR = 60 * 60 * 1000;
 let redisStore: Record<string, string> = {};
@@ -173,19 +174,19 @@ describe('event registration', () => {
   it('names the uploaded prize badge art for every team, animated and still', () => {
     expect(birthday2026.page?.prizeBadge).toEqual({
       Yellow: {
-        animated: '5cf4f411-bb05-4afc-86b9-0ce9fbd8c683',
+        animated: '3304b431-f9c2-4d9c-beac-6ca6671ce172',
         static: 'c447b59d-bc02-4e7f-a83b-ad1efe3a70cf',
       },
       Blue: {
-        animated: 'd0aedf96-8bb4-4837-9e22-f13662391e98',
+        animated: '02e9c821-e76d-403f-85bf-5c1ed81d6c12',
         static: 'aa5ee01e-dfee-458a-9431-16c5e8656754',
       },
       Pink: {
-        animated: '54cec518-332c-49cb-8584-359df0ff2ff8',
+        animated: '7b8240c0-eb61-4aff-8eeb-ea25ac6f1070',
         static: '271a8ed5-46ae-47bc-8e63-7f913859bd3b',
       },
       Green: {
-        animated: '3d5d9dea-c84a-4801-bf95-78dae8731010',
+        animated: 'b9049441-eff3-4765-95ac-a121a2475f83',
         static: '0c6d2d0a-ab63-45ee-925f-4019ee78db20',
       },
     });
@@ -292,6 +293,7 @@ describe('end-of-event cleanup', () => {
   it('does nothing for holiday2024 on any day after its grace window, including birthday cleanup day', async () => {
     const birthdayCleanup = new Date(BIRTHDAY_2026_ENDS_AT.getTime() + 40 * HOUR);
     sysStore[`event:${BIRTHDAY_2026_EVENT}:winner`] = 'Pink';
+    sysStore[flagRaceConfigKey(BIRTHDAY_2026_EVENT)] = JSON.stringify({ prizes: {} });
     await eventEngine.dailyReset(birthdayCleanup);
 
     expect(dbMock.dbWrite.userCosmetic.updateMany).not.toHaveBeenCalled();
@@ -518,6 +520,7 @@ describe('end-of-event cleanup', () => {
 
       // Blue is not first in the standings: the record, not the standings, decides.
       sysStore[winnerMarker] = 'Blue';
+      sysStore[flagRaceConfigKey(BIRTHDAY_2026_EVENT)] = JSON.stringify({ prizes: {} });
       await eventEngine.dailyReset(secondReset);
       expect(onCleanup).toHaveBeenCalledWith(
         expect.objectContaining({ winner: 'Blue', winnerCosmeticId: 22 })
@@ -529,6 +532,24 @@ describe('end-of-event cleanup', () => {
     } finally {
       delete def.onCleanup;
     }
+  });
+
+  it('keeps the cleanup open, to retry the next day, while the end-of-event prizes cannot be awarded', async () => {
+    sysStore[winnerMarker] = 'Blue';
+    // Not configured yet.
+    await eventEngine.dailyReset(secondReset);
+    expect(setKeys()).toEqual([]);
+
+    // Configured, but invalid.
+    sysStore[flagRaceConfigKey(BIRTHDAY_2026_EVENT)] = JSON.stringify({
+      prizes: { comeback: { mode: 'live' } },
+    });
+    await eventEngine.dailyReset(secondReset);
+    expect(setKeys()).toEqual([]);
+
+    sysStore[flagRaceConfigKey(BIRTHDAY_2026_EVENT)] = JSON.stringify({ prizes: {} });
+    await eventEngine.dailyReset(secondReset);
+    expect(setKeys()).toEqual([`eventCleanup:${BIRTHDAY_2026_EVENT}`]);
   });
 
   it('waits to clean up while the engine is switched off', async () => {

@@ -37,8 +37,18 @@ import {
   getTrpcUnifiedBatchWindowEnabled,
   registerBatchingApplies,
 } from '~/utils/trpc-batch-window';
-import { GO_TRANSPORT_URL, isGoTransportEnabledFor } from '~/utils/trpc-go-transport';
+import {
+  GO_TRANSPORT_URL,
+  isGoTransportEnabledFor,
+  isSignedOutGoTransportEnabledFor,
+} from '~/utils/trpc-go-transport';
 import { feedTransportTimingLink } from '~/utils/faro/feedTransport';
+import { createShadowCompareFetch, goTransportCandidate } from '~/utils/faro/shadowCompare';
+import {
+  isShadowCompareEnabledFor,
+  isSignedOutShadowCompareEnabledFor,
+} from '~/utils/trpc-shadow-compare';
+import { setFeedEventsCache } from '~/utils/feed-events';
 
 const url = '/api/trpc';
 
@@ -205,6 +215,15 @@ export function isAuthedBrowser() {
 }
 
 /**
+ * True ONLY when the browser has rendered as signed out (`window.isAuthed === false`, set by
+ * `CivitaiSessionProvider`). On the server, and before the session provider has rendered, this is
+ * `false`, so neither cohort's flag applies there: only `isAuthedBrowser` or this can move a query.
+ */
+export function isSignedOutBrowser() {
+  return typeof window !== 'undefined' && window.isAuthed === false;
+}
+
+/**
  * tRPC procedure paths (`<routerKey>.<procedure>`) that are EDGE-CACHEABLE for
  * AUTHENTICATED sessions and therefore must NEVER be batched — batching appends
  * `?batch=1`, which `edgeCacheIt` (`src/server/middleware.trpc.ts`) refuses to cache, so
@@ -258,6 +277,8 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
   'event.getTeamScores',
   'event.getWornHat',
   'generation.checkResourcesCoverage',
+  'hatTurf.getComebackPace',
+  'hatTurf.getEventMedia',
   'hatTurf.getFlagRaceForCollection',
   'hatTurf.getFlagRaceTotals',
   'hatTurf.getFlags',
@@ -372,20 +393,76 @@ export function shouldBatch(op: {
 /**
  * Send this operation over the Go transport only when ALL hold:
  *  - it's a `query` for a procedure in `GO_TRANSPORT_PROCEDURES`,
- *  - THAT procedure's own flag is on for this user (`feedGoTransport` for
- *    `image.getImagesAsPostsInfinite`, `feedGoTransportModelGetAll` for `model.getAll`,
- *    `feedGoTransportInfinite` for `image.getInfinite`),
- *  - we're in an authenticated browser — signed-out responses are edge-cached under the
- *    `/api/trpc` path, and moving them to another path would trade those hits for origin load,
+ *  - in an authenticated browser, THAT procedure's own flag is on for this user (`feedGoTransport`
+ *    for `image.getImagesAsPostsInfinite`, `feedGoTransportModelGetAll` for `model.getAll`,
+ *    `feedGoTransportInfinite` for `image.getInfinite`); in a browser rendered as signed out
+ *    (`isSignedOutBrowser`), THAT procedure's signed-out flag instead (`feedGoTransportSignedOut`,
+ *    `feedGoTransportSignedOutModelGetAll`, `feedGoTransportSignedOutInfinite`). Each cohort reads
+ *    only its own flags, so the two ramp independently. A signed-out answer is stored at the
+ *    edge on both paths (both send the same public Cache-Control; measured: apps/feed-go/DESIGN.md,
+ *    "Edge caching of"). Each path is
+ *    its own cache entry, so while the signed-out cohort is split the hits for one query are split
+ *    between two entries,
  *  - it would leave as a GET (`shouldSendQueryAsPost` false): the Go service answers GETs only.
  */
 export function shouldUseGoTransport(op: { type: string; path: string; input: unknown }) {
+  return op.type === 'query' && isGoTransportCohortFor(op.path) && !shouldSendQueryAsPost(op);
+}
+
+/** This browser's cohort flag for `path`: the signed-in flag when signed in, else the signed-out one. */
+function isGoTransportCohortFor(path: string): boolean {
+  if (isAuthedBrowser()) return isGoTransportEnabledFor(path);
+  return isSignedOutBrowser() && isSignedOutGoTransportEnabledFor(path);
+}
+
+/**
+ * Shadow-compare this operation (`clientShadowCompare`, `~/utils/faro/shadowCompare`) only when
+ * ALL hold: it's a `query` for a procedure in `SHADOW_COMPARE_PROCEDURES` with the flag on and the
+ * page load's compare cap not spent, AND that procedure's own Go-transport flag is on for this user
+ * (`isGoTransportEnabledFor`), in an authenticated browser, as a GET (`shouldSendQueryAsPost` false).
+ * Requiring the transport flag ties every compare to a procedure the Go service is already ramped to
+ * serve: at 0% transport nobody is shadowed, and killing the transport flag kills its shadow too.
+ * Evaluated only on the Go branch of `terminatingLink`. A shadowed request's control leg is the old
+ * `/api/trpc` route, so for those requests the app uses the old route's answer and the Go answer is
+ * only compared. A browser rendered as signed out reads the signed-out twins instead
+ * (`clientShadowCompareSignedOut` with that procedure's signed-out transport flag); its compares
+ * are beaconed as `viewer=signed_out`.
+ */
+export function shouldShadowCompare(op: { type: string; path: string; input: unknown }) {
+  if (op.type !== 'query' || shouldSendQueryAsPost(op)) return false;
+  if (isAuthedBrowser())
+    return isShadowCompareEnabledFor(op.path) && isGoTransportEnabledFor(op.path);
   return (
-    op.type === 'query' &&
-    isGoTransportEnabledFor(op.path) &&
-    isAuthedBrowser() &&
-    !shouldSendQueryAsPost(op)
+    isSignedOutBrowser() &&
+    isSignedOutShadowCompareEnabledFor(op.path) &&
+    isSignedOutGoTransportEnabledFor(op.path)
   );
+}
+
+/**
+ * The control leg for a shadowed query: the same unbatched GET `httpLinkWithLargeQuerySupport`
+ * would send for a never-batched procedure, over a `fetch` that also sends the candidate leg and
+ * compares the raw texts. Built per operation so the fetch knows its procedure.
+ */
+function shadowCompareLink({
+  url,
+  headers,
+}: {
+  url: string;
+  headers: ReturnType<typeof getHeaders>;
+}): TRPCLink<AppRouter> {
+  return (runtime) => (opts) =>
+    httpLink({
+      transformer: clientTransformer,
+      url,
+      headers,
+      fetch: createShadowCompareFetch({
+        procedure: opts.op.path,
+        candidate: goTransportCandidate,
+        // Signed-in compares keep the beacon they always had (no `viewer`).
+        viewer: isAuthedBrowser() ? undefined : 'signed_out',
+      }),
+    })(runtime)(opts);
 }
 
 /**
@@ -416,10 +493,17 @@ function terminatingLink({
   });
   return splitLink({
     condition: shouldUseGoTransport,
-    true: [
-      feedTransportTimingLink({ transport: 'go', isAuthed: isAuthedBrowser }),
-      httpLink({ transformer: clientTransformer, url: GO_TRANSPORT_URL, headers }),
-    ],
+    // A shadowed request is in neither `feed_transport` arm: it is two requests, one per route. Its
+    // absence skews the shadow cohort's Go arm (most compares are spent early on a page, so their
+    // later, deeper pages are left), so read the Go arm with `exp_client_shadow_compare` filtered out.
+    true: splitLink({
+      condition: shouldShadowCompare,
+      true: shadowCompareLink({ url, headers }),
+      false: [
+        feedTransportTimingLink({ transport: 'go', isAuthed: isAuthedBrowser }),
+        httpLink({ transformer: clientTransformer, url: GO_TRANSPORT_URL, headers }),
+      ],
+    }),
     false: [
       feedTransportTimingLink({
         transport: 'node',
@@ -604,7 +688,10 @@ function getBrowserQueryClient(): QueryClient {
         'QueryClient (see `ServerQueryClient`).'
     );
   }
-  if (!browserQueryClient) browserQueryClient = new QueryClient(queryClientConfig);
+  if (!browserQueryClient) {
+    browserQueryClient = new QueryClient(queryClientConfig);
+    setFeedEventsCache(browserQueryClient.getQueryCache());
+  }
   return browserQueryClient;
 }
 

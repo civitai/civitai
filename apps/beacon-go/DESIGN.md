@@ -1,10 +1,10 @@
 # beacon-go design
 
-beacon-go answers the two browser beacons — `POST /api/internal/ping` (page views) and
-`POST /api/internal/pulse` (entity views) — exactly as the Node handlers do, and writes the same
-tracker rows. It exists to move these high-volume, framework-overhead-dominated requests off the Node
+beacon-go answers the browser beacons — `POST /api/internal/ping` (page views),
+`POST /api/internal/pulse` (entity views) and, behind its own switch, `POST /api/track/batch` (search
+and action telemetry, §1.4) — exactly as the Node handlers do, and writes the same tracker rows. It exists to move these high-volume, framework-overhead-dominated requests off the Node
 API pool. It is its own small service (not part of `apps/feed-go`) so that the writes stay isolated
-from the read-only feed service. `/api/track/batch` is out of scope here.
+from the read-only feed service.
 
 The rule, borrowed from feed-go: **answer only what can be answered exactly as Node would, and hand
 everything else back** (a *fallback*). In serve mode a fallback is proxied to the Node app unchanged;
@@ -28,6 +28,18 @@ resolved only when a row is written (the Tracker's `send`), through `getServerAu
 token (`Authorization` header or `?token=`) is looked up as an API key; otherwise the hub session
 cookie (`civ-token`, either slot) is verified, checked against the revocation registry and resolved
 through the shared `session:data2:<userId>` cache. The row's `userId` is `session.user.id ?? 0`.
+
+The session cookie is chosen as `readSessionToken` (`packages/civitai-auth/src/cookies.ts`) chooses it,
+and this service reads it the same way (`internal/auth` `Resolve`). The order is the request site's
+mode's own slot, then the other: `__Host-civ-token` then `__Secure-civ-token` in host mode,
+`__Secure-civ-token` then `__Host-civ-token` in shared mode (the mode is the site's
+`AUTH_SESSION_COOKIE_MODE_BY_SITE` entry, else `AUTH_SESSION_COOKIE_MODE`; the shared slot is skipped
+when the legacy read is off; http dev has only the bare `civ-token`). The first slot the request carries
+with a non-empty value is the token, on presence alone; when it does not verify, is revoked or is the
+moderation account the request is signed out, and the other slot is not tried. The `Cookie` header is
+read as Next's `req.cookies` reads it: several lines joined with `; `, the first occurrence of a name
+wins even when empty, a value starting with `"` loses its first and last character, and a value that
+does not URL-decode is kept raw.
 
 **Rate limits.** None: neither handler nor `PublicEndpoint` applies one.
 
@@ -122,6 +134,99 @@ Row: `{...actor, ...values}`:
 
 `userAgent` is `req.headers['user-agent'] ?? 'unknown'`.
 
+### 1.4 `/api/track/batch` → tables `search`, `actions`, `impressions` (and `feedEvents`, never here)
+
+Sources: `src/pages/api/track/batch.ts`, `parseTrackBatch` / `trackBatchEventSchema` /
+`trackSearchSchema` / `trackActionSchema` (`track.schema.ts`), `Tracker.search` / `Tracker.action` /
+`ACTOR_META_FREE_ACTION_TYPES` (`tracker.ts`).
+
+1. The same-origin guard and the body step of pulse (§1.3 steps 1 and 2): `400 invalid request`,
+   `400 invalid body`.
+2. The envelope: an array of 1..`TRACK_BATCH_MAX` (100) elements, else `400 invalid input`.
+3. Each element is parsed on its own (`trackBatchEventSchema`, on `kind`). Node DROPS an element
+   that does not parse and keeps the rest (`400 invalid input` when none survives).
+4. Node dispatches each event in order through one Tracker, not awaited; `200`, empty, is sent at
+   once (so, as on pulse, no rolling refresh can reach the response):
+   - `search` → `Tracker.search` → one row in `search`: `{...actor, query (trimmed), index,
+     filters}`, `filters` the `JSON.stringify` of the passthrough object (at most
+     `TRACK_FREEFORM_MAX_CHARS`), or `''` when absent;
+   - `action` → `Tracker.action` → one row in `actions`: `{...actor, type, [reason], details}`,
+     `details` the `JSON.stringify` of the arm's parsed object (zod key order: the shape's keys,
+     then a passthrough object's other keys; unknown keys of a strict object stripped), or `''`;
+     for the five `ACTOR_META_FREE_ACTION_TYPES` the actor is `{userId}` alone;
+   - `impression` → `Tracker.impressions`: a DIRECT ClickHouse insert into `impressions` (not the
+     tracker service), plus event points for hatted entities (`awardViewPoints`, a `UserWrite`
+     session);
+   - `feed` → the feed events recorder (its own buffer; the viewer's tier and hot-lead state).
+
+`actor` is pulse's (`userId`, `ip`, `userAgent`), resolved once per batch.
+
+What the two non-tracker sinks do and write (sources: `Tracker.impressions` / `trackMany` /
+`sendMany` in `tracker.ts`; `hattedImpressionEntities` / `awardViewPoints` in
+`src/server/events/points/hooks.ts` and `awardEventPoints` in `award.ts`; `feedEventsRecorder` in
+`src/server/services/feed-events.service.ts` and `createSampledRowBuffer` in
+`src/server/clickhouse/sampled-row-buffer.ts`):
+
+- **impressions**: one ClickHouse insert per event (`clickhouse.insert`, `JSONEachRow`, the shared
+  client's `async_insert=1, wait_for_async_insert=0`), one row per entity,
+  `{userId, entityType, entityId, sessionKey, surface}` (`skipActorMeta`: no ip, no user agent).
+  Gated on the ClickHouse client existing, not on the tracker. Not retried.
+- **event points for hatted content**: `hattedImpressionEntities` picks the distinct Image / Model /
+  Article entities wearing a hat of a scored event (an in-memory hat map loaded from Redis and
+  followed through a stream), behind the `event-points-engine` Flipt switch; when any, it resolves a
+  `UserWrite`-scoped session and `awardEventPoints` writes Redis dedupe sets, per-owner caps and live
+  totals, a ClickHouse ledger row (`event_point_events`) and a live push.
+- **feed events**: sampled per browser session, `hashToUnit(sessionKey) < rate` with the rate the
+  `feed-events-sample-rate` Flipt variant (`parseSampleRate`, read for 15 s). An unsampled session
+  records nothing and reads nothing. A sampled one resolves the viewer from the session (its
+  `userId`, `memberType` = tier, and `personalHotLead`, a per-user Flipt evaluation), labels the page
+  from the build's page manifest (`pageRouteLabel`), and buffers the row, stamped with the buffer
+  time, for a batched insert into `feedEvents`.
+
+**What beacon-go answers**: a batch whose every element it parses and can write exactly: `search`
+and `action` events (always, when the route is on), `impression` events with
+`BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS` on and no scored event's points window open (± 1 h), and
+`feed` events of unsampled sessions with `BEACON_GO_TRACK_BATCH_SERVE_FEED` on and a current reading
+of the sample rate (an unsampled feed event writes nothing, so this service writes nothing for it
+either). It answers every 400 of steps 1-2 itself. Everything else falls back WITH THE WHOLE
+REQUEST, so a batch is written by one writer only and is never split or written twice. A batch it
+answers is queued whole, across both of its writers: its tracker rows and its impression inserts
+are reserved in their queues first (`Reserve`, under each queue's lock), and queued only when both
+reservations hold; when either queue cannot take its share the other is released and the request
+falls back to Node rather than answering 200 for a partly queued batch. Once queued, a row can
+still end `failed` or `dropped` at shutdown (§3), as a Node send can fail:
+
+| reason | when |
+|---|---|
+| `track-impression` | the batch has an `impression` event and the impressions sink is off |
+| `track-feed` | the batch has a `feed` event and the feed sink is off |
+| `track-impression-event-points` | an impression names an Image, Model or Article while a scored event's points window (`previewFrom ?? startDate` to `endDate + finalizeAfterMs`, widened by an hour each side) is open: Node may award view points for it, which depends on the hat map in Redis and writes Redis and the ledger; not reproduced |
+| `track-feed-sample-rate` | a feed event, and no current reading of the `feed-events-sample-rate` variant (Flipt not configured, or no successful read in the last minute; any 404 is a failed read, never a rate of 0). The rate used is the highest reading of the last 2 min, so a decrease takes effect only after Node has seen it |
+| `track-feed-sampled` | a feed event of a sampled session: its row needs the viewer's personal-hot-lead cohort (a per-user Flipt evaluation), the build's page manifest and the recorder's buffer clock; not reproduced |
+| `track-action-unported` | an `Experiment_Exposure` action (its schema reads the experiment registry) |
+| `track-event-invalid` | an element this service's copy of the schema does not accept: Node would drop it, but a value Node has started accepting since the copy was taken would be lost, so Node decides |
+| `disabled` | serve mode with `BEACON_GO_TRACK_BATCH_SERVE` off (§3): every request |
+| `track-queue-full` | serve mode: the batch was computed, but the tracker or the insert queue has room for fewer than its rows (or a client is closing); nothing is queued |
+| `no-writer` | serve mode: the request has rows for a writer the process was not given (a wiring mistake; ping and pulse too); nothing is queued |
+
+When several apply, the first in that order is counted. With the two sinks off, the `track-impression`
+and `track-feed` rates are the share of batches carrying one, as before they were ported.
+
+The impression and feed sinks copy their constants too (`internal/beacon/trackbatch_sinks.go`: the
+impression entity types and surfaces, the feed enums and bounds, the point entity types, the scored
+events' windows, the sample-rate flag), pinned by `TestTrackBatchSinkConstants`; `hashToUnit` and
+`parseSampleRate` are pinned by recorded vectors. `gen.ts` also records the zod schemas of every
+event kind as JSON Schema (`z.toJSONSchema`, `io: 'input'`), and `TestTrackBatchSchemas` pins each
+action arm and the search, impression and feed parsers to them key by key (order, required, type,
+enum, bounds, pattern, passthrough), so a field added on the Node side fails a Go test instead of
+being stripped or refused in production. What JSON Schema cannot show (`.trim()`) is not pinned
+there.
+
+The action arms import constants (`USER_MENU_ITEM_IDS`, the app-store and app-telemetry enums, ...);
+`internal/beacon/trackbatch_arms.go` holds copies, pinned by `TestTrackBatchConstants` against
+`vectors.json`, which `src/server/beacon/__tests__/beacon-go-track-batch-vectors.test.ts` pins
+against the live Node values.
+
 ## 2. What beacon-go reproduces, and what it hands back
 
 Exact, byte for byte: the body parse (UTF-8, BOM strip, text and JSON bodies, Next's empty-JSON and
@@ -141,10 +246,10 @@ Fallback reasons (`beacon_go_fallback_total{reason}`):
 |---|---|
 | `query-string` | the request target has a query (getServerAuthSession and the credential check read `?token=`; beacons send none) |
 | `bearer-token` | a row would be written and the request carries an `Authorization` header (an API-key session) |
-| `multiple-session-cookies`, `session-cache-miss`, `session-cache-cleared`, `session-id-mismatch`, `session-no-id`, `session-tier-type` | the session cannot be resolved exactly from the cache (the Node path would ask the hub, or the cached user is unusual) |
+| `session-cache-miss`, `session-cache-cleared`, `session-id-mismatch`, `session-no-id`, `session-tier-type` | the session cannot be resolved exactly from the cache (the Node path would ask the hub, or the cached user is unusual) |
 | `jwks-unavailable` | a session cookie is present but no key set is held (the first fetch has not landed, or the set was dropped as stale): the token may be valid, so it is not written as signed out |
 | `revocation-unavailable` | the revocation registry read failed: Node would still deny the revocations its marker cache has seen, which this service does not hold, so it does not guess |
-| `session-roll-due` | ping only: the session's token is due a rolling refresh, which only Node can mint; Node answers with the `Set-Cookie` |
+| `session-roll-due` | ping only: the session's token is due a rolling refresh. Node asks the hub to mint the fresh token and answers with its `Set-Cookie`; this service never sets cookies. With `BEACON_GO_PING_SERVE_ROLL_DUE` on (serve mode, default off) the ping is answered instead, without the roll, as feed-go leaves it: the refresh changes only the cookie, never the session the row is written from, so the answer is Node's less the `Set-Cookie`, and the viewer's next Node request rolls the token. The shadow comparison counts such a ping as this fallback either way |
 | `url` | the Referer/Origin is outside the reproduced URL subset: a scheme other than http(s), userinfo, an IPv6 or IPv4-number host, punycode or non-ASCII, percent-encoding, backslashes, controls or spaces, or other than exactly two slashes |
 | `client-ip` | an ip candidate holding `:` reaches request-ip's IPv6 regex (lookaheads and backreferences, not reproduced) |
 | `client-ip-socket` | no header resolves an ip, so request-ip would read the socket peer |
@@ -164,18 +269,59 @@ JSON` (Go writes the standard one).
 
 ## 3. Modes
 
+`/api/track/batch` has its own switch, `BEACON_GO_TRACK_BATCH_SERVE` (exactly `true` turns it on;
+default off), read in serve mode only: off, the public listener proxies every `/api/track/batch`
+request to the Node app unchanged (fallback `disabled`), whatever share of that route the ingress
+sends here. Its shadow compare endpoint runs in either mode and either way, and writes nothing.
+
+Two more switches, each default off and read in serve mode only, and only with the route on, add
+the ported sinks one at a time: `BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS` (requires
+`CLICKHOUSE_HOST` and `CLICKHOUSE_USERNAME`, plus `CLICKHOUSE_PASSWORD`: the inserts go straight to
+ClickHouse, as Node's do) and `BEACON_GO_TRACK_BATCH_SERVE_FEED` (requires `FLIPT_URL`, plus
+`FLIPT_FETCHER_SECRET` and `FLIPT_ENVIRONMENT` as Node's client reads them: the sample rate). With
+the route on and both off, the route serves exactly what step 1 served. The shadow comparison
+ignores both switches: it computes every batch with every ported sink, so it measures the whole
+port and says per batch which switches it would need (§4).
+
+`BEACON_GO_PING_SERVE_ROLL_DUE` (exactly `true`; default off; serve mode only) answers a ping whose
+session token is due a rolling refresh instead of handing it back (`session-roll-due`, §2): the row
+and the answer are Node's, without the roll's `Set-Cookie`, and the viewer's next Node request rolls
+the token.
+
 `BEACON_GO_MODE=shadow` (default): only the internal listener runs. Nothing is written. The Node
 sampler (below) posts samples; each one is computed and compared.
 
 `BEACON_GO_MODE=serve`: the public listener answers both routes. A computed row is queued and sent
-by a bounded worker pool with the Node retry policy (a full queue drops the row and counts it). A
+by a bounded worker pool with the Node retry policy (a full queue drops a ping or pulse row and
+counts it; a track batch that does not fit falls back whole, `track-queue-full`, §1). A
 fallback is proxied to `BEACON_GO_FALLBACK_URL` with the original Host and the whole body.
+
+Every queued row ends in exactly one `beacon_go_tracker_writes_total{table, result}` count: `ok`,
+`rejected` (a 4xx), `failed` (attempts spent) or `dropped` (the queue was full, the client was
+closed, or the row was still waiting, or inside a POST still running, when the shutdown grace period
+ended; that POST is then cancelled and no row starts another attempt, its own outcome is never
+recorded, so the row is not counted twice, and an in-flight row counted as dropped may in fact have
+landed). The
+shutdown order keeps those counts scrapeable: the public listener drains first, then the shadow
+samples, then the tracker queue, and the internal listener (`/metrics`) closes last. A scrape can
+still miss the final counts (the process exits right after), so the shutdown warning logs the rows
+given up on per table (`dropped`), their total and how many were in flight. Beside it,
+`beacon_go_tracker_send_seconds{table}` times each sent row (every attempt and retry wait) and
+`beacon_go_tracker_queue_depth` is the queue's backlog.
 
 ## 4. Shadow comparison
 
 The sampler is `src/server/beacon/beacon-go-shadow.ts` (payload code in
 `beacon-go-shadow-payload.ts`), behind the Flipt flag **`beacon-go-shadow`** (default off) and
-`BEACON_GO_SHADOW_URL` + `BEACON_GO_SHADOW_SAMPLE_RATE > 0`, and only where the Tracker would send.
+`BEACON_GO_SHADOW_URL` + `BEACON_GO_SHADOW_SAMPLE_RATE > 0` (ping, pulse) or
+`BEACON_GO_SHADOW_TRACK_BATCH_SAMPLE_RATE > 0` (track-batch, default 0), and only where the Tracker
+would send. A track-batch sample carries every row Node wrote: the `search` and `actions` tracker
+rows, the `impressions` rows (`Tracker.sendMany` reports them through the same `onSend`), the
+`feedEvents` rows the recorder buffered (`capture`), and `hattedViews`, how many entities the handler
+passed to `awardViewPoints` (sent only when above 0). Rows are compared table by table (the sinks
+settle in any order; one table's rows keep the event order). A batch this service answers while Node
+wrote a feed row or awarded view points is a writes mismatch (`writes:count` /
+`write:feedEvents:table`, `points:views`).
 For a sampled request it captures, after the response has finished (and, for pulse, after the
 un-awaited view has settled):
 
@@ -186,6 +332,16 @@ un-awaited view has settled):
   `req.body` as Next left it (a string as is, else its JSON, with `bodyIsString`);
 - Node's response: status, the endpoint-decided headers (`Set-Cookie` redacted), the body;
 - Node's writes: every row `Tracker.send` dispatched, as `JSON.stringify(row)` (`Tracker.onSend`).
+
+**Coverage.** A match ratio over the batches this service answers says nothing about how many it
+answers. Each compared track batch it would answer is also counted in
+`beacon_go_track_batch_answered_total{path="shadow", sinks, result="match"|"mismatch"}`, `sinks`
+naming the optional sinks it needs (`core` = search and action only, `impressions`, `feed`,
+`impressions-feed`); the batches it would not answer are `beacon_go_fallback_total{path="shadow",
+reason}`. The served share a serve configuration would have is the answered batches whose sinks it
+switches on, over every compared batch (`beacon_go_shadow_compare_total{beacon_endpoint="track-batch",
+result!~"dropped|invalid"}`). Serve mode counts the same series with `path="serve",
+result="served"`.
 
 beacon-go rebuilds the request, computes its own response and rows, and compares status, each compared
 header, the body, and the rows byte for byte (count, table, bytes; a differing row is diffed by
@@ -209,7 +365,8 @@ would move ours to `exported_endpoint` (the reason feed-go uses `feed_endpoint`)
 | `internal/beacon` | the two handlers (`Engine.Ping`, `Engine.Pulse`) and everything they reproduce |
 | `internal/jsvalue` | JSON.parse / JSON.stringify / Number / trim / UTF-8 decode, with JS semantics |
 | `internal/shadow` | sample decoding and the comparison |
-| `internal/tracker` | the bounded fire-and-forget tracker client |
+| `internal/tracker` | the bounded fire-and-forget tracker client, and the same client as the direct ClickHouse insert (`NewClickHouse`, the impressions) |
+| `internal/flipt` | the feed events sample rate, read from Flipt in the background (`Rate`) |
 | `internal/server` | listeners, routes, metrics, the shadow intake |
 | `internal/auth`, `internal/hydrate`, `internal/sysredis`, `internal/safe`, `internal/fallback`, `internal/testkit` | copied from feed-go (session JWT verification, revocation, the session cache read, the system-redis client, panic recovery, fallback errors, the Redis fake), cut down to what the beacons need; not imported across apps |
 | `internal/golden` | the golden-fixture loader (tests only) |
@@ -229,8 +386,11 @@ All fixture data is synthetic.
 
 ## 7. Deployment needs
 
+Outbound, beyond step 1: ClickHouse's HTTP interface (serve mode with the impressions sink only)
+and the Flipt server (whenever `FLIPT_URL` is set, shadow mode included, to read the sample rate).
+
 Ports: 8080 (public, serve mode only), 9090 (internal: `/metrics`, `/healthz`,
-`/internal/shadow/api/internal/{ping,pulse}`). Env vars: see `.env.example`. Resource guess: CPU
+`/internal/shadow/api/internal/{ping,pulse}`, `/internal/shadow/api/track/batch`). Env vars: see `.env.example`. Resource guess: CPU
 request 100m, limit 1 core; memory request 64 MiB, limit 256 MiB, per replica, to be replaced by
 measurements from the shadow phase.
 
@@ -241,10 +401,13 @@ pods (the sampler) and the monitoring stack (`/metrics`), and nothing else.
 ### Before serve mode
 
 The tracker writer is a fixed pool of synchronous workers (`BEACON_GO_TRACKER_WORKERS`, default 16)
-in front of a bounded queue (`BEACON_GO_TRACKER_QUEUE`); a full queue drops the row. Before switching
+in front of a bounded queue (`BEACON_GO_TRACKER_QUEUE`); a full queue drops a ping or pulse row and
+sends a track batch back to Node (`track-queue-full`). Before switching
 any replica to `BEACON_GO_MODE=serve`:
 
 1. size the workers from measurement: per-pod beacon rate (from the shadow phase) × the tracker's
-   p99 POST latency, with headroom, and set `BEACON_GO_TRACKER_WORKERS` to at least that;
+   p99 POST latency, with headroom, and set `BEACON_GO_TRACKER_WORKERS` to at least that; once
+   serving, `beacon_go_tracker_send_seconds` and `beacon_go_tracker_queue_depth` show whether the
+   pool keeps up;
 2. alert on `beacon_go_tracker_writes_total{result="dropped"}` increasing (any dropped row is a lost
    page view or view), and watch `result="failed"` beside it.

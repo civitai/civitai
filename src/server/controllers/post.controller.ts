@@ -1,4 +1,5 @@
 import { getPostTextsForViewer } from '~/server/services/post-text.service';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
 import { storylineReaderLevel } from '~/server/utils/storyline-reader-level';
 import { TRPCError } from '@trpc/server';
@@ -51,6 +52,7 @@ import {
 } from '~/server/services/oauth/enforce-token-scope';
 import { updateVimeoVideo } from '~/server/vimeo/client';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
 import { CollectionMode, CollectionType, EntityType } from '~/shared/utils/prisma/enums';
 import { closeAppealsDeletedByOwner } from '~/server/services/report.service';
 import { isDefined } from '~/utils/type-guards';
@@ -519,6 +521,7 @@ export const updatePostHandler = async ({
               userId: ctx.user.id,
               tagId: collectionTagId,
               isModerator: ctx.user.isModerator,
+              csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
             },
             permissions,
@@ -732,7 +735,7 @@ export const deletePostHandler = async ({
       actor: ctx.user,
       viewerIsModerator: ctx.user.isModerator,
     });
-    if (result) {
+    if (result && 'id' in result) {
       // The deleter, not the content's owner: a moderator delete must not close the owner's appeal.
       await closeAppealsDeletedByOwner({
         entityType: EntityType.Image,
@@ -747,6 +750,9 @@ export const deletePostHandler = async ({
       });
     }
 
+    // A member's own delete answers the same whether it went or any hold kept it, a review they can
+    // see included: that one lasts until the report is sent, so telling it apart would say when.
+    if (!ctx.user.isModerator) return { deleteNotice: DELETE_PROCESSING_MESSAGE };
     return result;
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -757,12 +763,13 @@ export const deletePostHandler = async ({
 // #region [post images]
 export const updatePostImageHandler = async ({
   input,
+  ctx,
 }: {
   input: UpdatePostImageInput;
   ctx: ProtectedContext;
 }) => {
   try {
-    return await updatePostImage({ ...input });
+    return await updatePostImage({ ...input }, { asModerator: actsAsModerator(ctx) });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -813,6 +820,7 @@ export const reorderPostImagesHandler = async ({
       ...input,
       user: ctx.user,
       servableLevels: requestServableLevels(ctx),
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;

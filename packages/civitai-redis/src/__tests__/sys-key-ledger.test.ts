@@ -22,7 +22,6 @@ const SYS_KEY_LEDGER = [
   'collection:random-seed',
   'counters:chat-messages',
   'counters:email-verifications',
-  'counters:history-downloads',
   'creator-program:bankable-snapshot',
   'creator-program:bankable-spent',
   'creator-program:counterparty-review-indirect',
@@ -77,7 +76,6 @@ const SYS_KEY_LEDGER = [
   'job',
   'limits:chat-messages',
   'limits:email-verifications',
-  'limits:history-downloads',
   'linked-account-review:config',
   'linked-account-review:filed',
   'message-as-civitai:idempotency',
@@ -201,11 +199,17 @@ const SYS_KEY_LEDGER = [
   'system:upload-prompt-scan-retry',
   'system:user-score-multipliers',
   'training:status',
-  'training:studio-dataset-rating-sent',
   'urllists',
   'webhooks:image-scan:job-reason',
   'webhooks:model-file-scan:processed',
   'webhooks:stripe:air-notified',
+  // Tipalti event dedupe, through claimIdempotencyKey. The webhook processes an event unguarded
+  // when this store is down, which is safe because the payout writes refuse a repeat themselves:
+  // creator-program.service.ts updateCashWithdrawal skips a refunded burn (isWithdrawalBurnRefunded),
+  // claims the refund (claimWithdrawalRefund) and refunds with an externalTransactionId Buzz
+  // deduplicates; buzz-withdrawal-request.service.ts refunds with the withdrawal's
+  // buzzWithdrawalTransactionId as externalTransactionId.
+  'webhooks:tipalti:event',
   'wordlists',
 ];
 
@@ -251,7 +255,7 @@ describe('REDIS_SYS_KEYS ledger', () => {
   });
 
   // The ledger's size, written out: a change to it is a change to this number too.
-  it('holds 195 keys', () => {
-    expect(SYS_KEY_LEDGER.length).toBe(195);
+  it('holds 193 keys', () => {
+    expect(SYS_KEY_LEDGER.length).toBe(193);
   });
 });

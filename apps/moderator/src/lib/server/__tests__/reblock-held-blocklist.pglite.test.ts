@@ -26,6 +26,8 @@ const spies = vi.hoisted(() => ({
   logAxiomError: vi.fn(async (_error: unknown, _extra?: Record<string, unknown>) => undefined),
   applyBlockSideEffects: vi.fn(async (..._args: unknown[]) => undefined),
   recordModActivity: vi.fn(async () => undefined),
+  recordLikenessRequest: vi.fn(async () => true),
+  insertModActivity: vi.fn(async () => 1),
   syncSearchIndex: vi.fn(),
   invalidateThumbnails: vi.fn(async () => undefined),
   bustProfilePictures: vi.fn(async () => undefined),
@@ -69,6 +71,8 @@ vi.mock('../removal-hold', () => ({
 vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
 vi.mock('../mod-activity', () => ({
   recordModActivity: spies.recordModActivity,
+  recordLikenessRequest: spies.recordLikenessRequest,
+  insertModActivity: spies.insertModActivity,
   insertModActivityBatch: vi.fn(),
 }));
 vi.mock('../profile-picture-cache', () => ({ bustProfilePictures: spies.bustProfilePictures }));
@@ -95,6 +99,8 @@ const FLAGGED = 1; // under the review flag, not yet removed: removed for CSAM b
 const REMOVED = 2; // removed for CSAM, the review flag kept
 const REMOVED_TOS = 3; // removed by a moderator, the review flag kept
 const DISMISSED = 4; // removed with the flag kept, then dismissed from its queue: not held
+const REMOVED_LISTED = 105; // as REMOVED, with CSAM inside a comma list of block reasons
+const REMOVED_TOS_LISTED = 106; // as REMOVED_TOS, a comma list with no CSAM in it
 
 const SCHEMA = `
 CREATE TABLE "Image" (
@@ -184,8 +190,10 @@ beforeEach(async () => {
       ($1, 7, 'csam', 'CSAM', 'Scanned', 4, $5),
       ($2, 7, 'csam', 'CSAM', 'Blocked', 32, $5),
       ($3, 7, 'csam', 'moderated', 'Blocked', 32, $5),
-      ($4, 7, 'csam', 'moderated', 'Blocked', 32, $5)`,
-    [FLAGGED, REMOVED, REMOVED_TOS, DISMISSED, HASH]
+      ($4, 7, 'csam', 'moderated', 'Blocked', 32, $5),
+      ($6, 7, 'csam', 'TOS,csam', 'Blocked', 32, $5),
+      ($7, 7, 'csam', 'TOS,Moderated', 'Blocked', 32, $5)`,
+    [FLAGGED, REMOVED, REMOVED_TOS, DISMISSED, HASH, REMOVED_LISTED, REMOVED_TOS_LISTED]
   );
   await pg.query(
     `INSERT INTO "CsamQueueSetAside" ("imageId", "userId", outcome, "moderatorId") VALUES ($1, 7, 'Dismissed', 2)`,
@@ -345,6 +353,17 @@ describe('a re-block of a removed, held image', () => {
     expect(await pgRows()).toEqual([]);
   });
 
+  it('reads a CSAM block inside a comma list as removed for CSAM, and a list without one as not', async () => {
+    expect(await reblock(REMOVED_LISTED)).toEqual({ skipped: true });
+    expect(await reblock(REMOVED_TOS_LISTED)).toEqual({ skipped: true });
+
+    expect(blocklistEntries()).toEqual([[{ hash: HASH, reason: 'CSAM' }]]);
+    const deferred = await pg.query<{ imageId: number }>(
+      'SELECT "imageId" FROM "ImageDeferredBlockEffect" ORDER BY "imageId"'
+    );
+    expect(deferred.rows).toEqual([{ imageId: REMOVED_TOS_LISTED }]);
+  });
+
   it('writes nothing for one dismissed from its queue, which is not held (control)', async () => {
     expect(await reblock(DISMISSED)).toEqual({});
 
@@ -357,7 +376,7 @@ describe('a re-block of a removed, held image', () => {
     await reblock(REMOVED_TOS);
 
     expect(spies.applyBlockSideEffects).not.toHaveBeenCalled();
-    expect(spies.recordModActivity).not.toHaveBeenCalled();
+    expect(spies.insertModActivity).not.toHaveBeenCalled();
     expect(spies.syncSearchIndex).not.toHaveBeenCalled();
     expect(spies.invalidateThumbnails).not.toHaveBeenCalled();
     expect(spies.bustProfilePictures).not.toHaveBeenCalled();
@@ -369,9 +388,69 @@ describe('a re-block of a removed, held image', () => {
     await reblock(FLAGGED);
 
     expect(spies.applyBlockSideEffects).toHaveBeenCalledTimes(1);
-    expect(spies.recordModActivity).toHaveBeenCalledTimes(1);
+    expect(spies.insertModActivity).toHaveBeenCalledTimes(1);
     expect(spies.syncSearchIndex).toHaveBeenCalledTimes(1);
     expect(spies.invalidateThumbnails).toHaveBeenCalledTimes(1);
     expect(spies.bustProfilePictures).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The main app's appeal-decision-records sweep deletes an image's appeal training copies by this mark.
+describe('blockImage for a likeness request', () => {
+  const FRESH = 5;
+
+  it('marks an image already removed, whose re-block updates nothing', async () => {
+    await blockImage({
+      imageId: REMOVED_TOS,
+      userId: 2,
+      skipAppealCheck: true,
+      violationType: 'likenessRequest',
+    });
+
+    expect(spies.applyBlockSideEffects).not.toHaveBeenCalled();
+    expect(spies.recordLikenessRequest.mock.calls).toEqual([[2, REMOVED_TOS]]);
+  });
+
+  it('marks an already-removed image actioned from the reports queue', async () => {
+    const REMOVED_PLAIN = 6;
+    // The reports-queue read checks the owner's ban and rule blocks.
+    await pg.exec(`
+      CREATE TABLE IF NOT EXISTS "User" ("id" INTEGER PRIMARY KEY, "bannedAt" TIMESTAMP(3));
+      CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" ("ruleId" INTEGER NOT NULL, "action" TEXT NOT NULL);
+    `);
+    await pg.query(
+      `INSERT INTO "Image" ("id", "userId", "blockedFor", "ingestion", "nsfwLevel") VALUES ($1, 7, 'moderated', 'Blocked', 4)`,
+      [REMOVED_PLAIN]
+    );
+
+    const result = await blockImage({
+      imageId: REMOVED_PLAIN,
+      userId: 2,
+      skipAppealCheck: true,
+      skipModeratorRemoved: true,
+      violationType: 'likenessRequest',
+    });
+
+    expect(result).toMatchObject({ alreadyRemoved: true });
+    expect(spies.applyBlockSideEffects).not.toHaveBeenCalled();
+    expect(spies.recordLikenessRequest.mock.calls).toEqual([[2, REMOVED_PLAIN]]);
+  });
+
+  it('marks a fresh block exactly once (control)', async () => {
+    await pg.query(
+      `INSERT INTO "Image" ("id", "userId", "ingestion", "nsfwLevel") VALUES ($1, 7, 'Scanned', 4)`,
+      [FRESH]
+    );
+
+    await blockImage({
+      imageId: FRESH,
+      userId: 2,
+      skipAppealCheck: true,
+      violationType: 'likenessRequest',
+    });
+
+    expect(spies.applyBlockSideEffects).toHaveBeenCalledTimes(1);
+    expect(spies.recordLikenessRequest.mock.calls).toEqual([[2, FRESH]]);
   });
 });

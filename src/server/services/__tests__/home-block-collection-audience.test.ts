@@ -420,6 +420,41 @@ describe('a clone of a system block', () => {
     expect(state.sharedCalls).toEqual([BLOCK_ID]);
   });
 
+  // The home page reads a clone by its system block's id (homeBlockContentId): that read must
+  // answer the same collection, as shared, as the clone's own. An invariant guard: it held before.
+  it("read by its system block's id, answers what its own id does, from the shared entry", async () => {
+    seed({ read: 'Private', userId: COLLECTION_OWNER, type: 'Model' }, BLOCK_OWNER);
+    getHomeBlockRow.mockImplementation(async (_db: unknown, id: number) =>
+      id === BLOCK_ID
+        ? cloneRow({})
+        : id === SYSTEM_BLOCK_ID
+        ? {
+            id,
+            type: HomeBlockType.Collection,
+            userId: -1,
+            sourceId: null,
+            metadata: { collection: { id: COLLECTION_ID } },
+          }
+        : undefined
+    );
+    dbMock.dbRead.homeBlock.findMany.mockResolvedValue([] as never);
+    dbMock.dbRead.homeBlock.findFirst.mockResolvedValue({
+      metadata: { collection: { id: COLLECTION_ID } },
+    } as never);
+    const byClone = ctxFor(STRANGER);
+    const bySource = ctxFor(STRANGER);
+    const own = await getHomeBlocksByIdHandler({ ctx: byClone, input: { id: BLOCK_ID } });
+    const shared = await getHomeBlocksByIdHandler({
+      ctx: bySource,
+      input: { id: SYSTEM_BLOCK_ID },
+    });
+    expect(shared.metadata).toEqual(own.metadata);
+    expect(itemsOf(shared)).toEqual(itemsOf(own));
+    expect(itemsOf(shared)).toEqual(['shared']);
+    expect(state.sharedCalls).toEqual([BLOCK_ID, SYSTEM_BLOCK_ID]);
+    expect([byClone.cache.skip, bySource.cache.skip]).toEqual([false, false]);
+  });
+
   it("is judged as its owner's block when its system block is gone", async () => {
     seed({ read: 'Private', userId: COLLECTION_OWNER, type: 'Model' }, BLOCK_OWNER);
     getHomeBlockRow.mockImplementation(async (_db: unknown, id: number) =>
@@ -477,5 +512,44 @@ describe('other audiences', () => {
         : undefined
     );
     expect(await errorOf(loadAs({ id: BLOCK_OWNER }))).toEqual(notFound);
+  });
+});
+
+// The two `home_block_get_total` tiers only a Collection row reaches (the rest are pinned in
+// home-block-get-counter.test.ts).
+describe('home_block_get_total for a collection block', () => {
+  type Readable = {
+    get(): Promise<{ values: { labels: Record<string, string>; value: number }[] }>;
+  };
+  async function series() {
+    const { homeBlockGetCounter } = await import('~/server/prom/home-block-get.metrics');
+    const { values } = await (homeBlockGetCounter as unknown as Readable).get();
+    return Object.fromEntries(
+      values.map((v) => [`${v.labels.type}/${v.labels.tier}/${v.labels.viewer}`, v.value])
+    );
+  }
+  async function countedBy(call: () => Promise<unknown>) {
+    const before = await series();
+    await call().catch(() => undefined);
+    const after = await series();
+    return Object.fromEntries(
+      Object.entries(after)
+        .map(([k, v]) => [k, v - (before[k] ?? 0)] as const)
+        .filter(([, d]) => d !== 0)
+    );
+  }
+
+  it('a collection the viewer may not read counts as denied', async () => {
+    seed({ read: 'Private', userId: COLLECTION_OWNER, type: 'Image' });
+    expect(await countedBy(() => loadAs(STRANGER))).toEqual({ 'Collection/denied/authed': 1 });
+    expect(await countedBy(() => loadAs())).toEqual({ 'Collection/denied/anon': 1 });
+  });
+
+  it('a collection shown to this viewer only counts as uncached', async () => {
+    seed({ read: 'Private', userId: COLLECTION_OWNER, type: 'Image' });
+    expect(await countedBy(() => loadAs({ id: COLLECTION_OWNER }))).toEqual({
+      'Collection/uncached/authed': 1,
+    });
+    expect(getHomeBlockCached).not.toHaveBeenCalled();
   });
 });

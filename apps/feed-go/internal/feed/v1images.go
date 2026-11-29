@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
@@ -49,16 +50,23 @@ type V1Deps struct {
 	// http://localhost:3000.
 	NodeProduction bool
 	Now            func() time.Time
+	// Ports are the switches of the shapes ported behind one (ParseV1With).
+	Ports V1Ports
 }
 
 // V1Request is one call.
 type V1Request struct {
 	Input *V1Input
-	// Viewer is nil when signed out or banned (getApiAuthSession whenBanned 'anonymous').
+	// Viewer is the viewer content is read for, runImageSearch's credentialViews applied (feedViewer):
+	// nil when signed out or banned (getApiAuthSession whenBanned 'anonymous'), and for a scoped API
+	// key, which reads with neither the owner's nor the moderator's view.
 	Viewer *Viewer
 	// ViewerUsername is the session user's name ("" with no Viewer): the legacy path's own-feed check
 	// reads it (the feed path's viewer carries none).
-	ViewerUsername   string
+	ViewerUsername string
+	// SessionUserID is the session user's id whatever the views (`currentUserId`, getAllImages'
+	// `userId`): the feed query's viewer, and whose own page is a personalized one. 0 = Viewer's id.
+	SessionUserID    int
 	RegionRestricted bool
 	// Host and Path are the request's Host header and path (nextPage is built from them).
 	Host string
@@ -81,6 +89,27 @@ type V1Answer struct {
 	Trivial bool
 }
 
+// RequestedLevel is handleImagesRequest's `browsingLevel ?? nsfw ?? publicBrowsingLevelsFlag`: the
+// level the request asks for, before a restricted region clamps it or a gallery hold narrows it.
+func (in *V1Input) RequestedLevel() int {
+	switch {
+	case in.BrowsingLevel != nil:
+		return *in.BrowsingLevel
+	case in.Nsfw != nil:
+		return *in.Nsfw
+	}
+	return browsing.PublicLevels
+}
+
+// WithinSFW is handleImagesRequest's `withinSfw` over RequestedLevel: an integer from 0 to
+// sfwBrowsingLevelsFlag whose every bit is an SFW level. Outside it the handler answers
+// `Cache-Control: private, no-store` (the body depends on the caller's region, which a shared cache
+// does not key on).
+func (in *V1Input) WithinSFW() bool {
+	l := in.RequestedLevel()
+	return l >= 0 && l <= browsing.SFWLevels && l&browsing.SFWLevels == l
+}
+
 // ServeV1 is the `/api/v1/images` handler (handleImagesRequest) on the feed-service path
 // (runImageSearch → getImagesFromFeedServiceForRest), for the supported subset.
 func ServeV1(ctx context.Context, d *V1Deps, req V1Request) (*V1Answer, error) {
@@ -100,20 +129,19 @@ func ServeV1(ctx context.Context, d *V1Deps, req V1Request) (*V1Answer, error) {
 	if req.Viewer != nil {
 		viewer = *req.Viewer
 	}
-
-	level := browsing.PublicLevels
-	if in.BrowsingLevel != nil {
-		level = *in.BrowsingLevel
-	} else if in.Nsfw != nil {
-		level = *in.Nsfw
+	sessionUser := req.SessionUserID
+	if sessionUser == 0 {
+		sessionUser = viewer.ID
 	}
+
+	level := in.RequestedLevel()
 	if req.RegionRestricted {
 		level = browsing.SFWLevels
 	}
 	// A minor or SFW-only model's images are served only at its gallery's held level, and a taken-down
 	// model's not at all (its owner and moderators included, on this route).
 	if in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 {
-		modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID)
+		modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -145,14 +173,14 @@ func ServeV1(ctx context.Context, d *V1Deps, req V1Request) (*V1Answer, error) {
 
 	var page *v1Result
 	var err error
-	if len(in.IDs) > 0 {
+	if in.Legacy() {
 		viewerUsername := ""
 		if req.Viewer != nil {
 			viewerUsername = req.ViewerUsername
 		}
-		page, err = v1LegacyPage(ctx, d, in, viewer, viewerUsername, level, usingPaging)
+		page, err = v1LegacyPage(ctx, d, in, viewer, viewerUsername, sessionUser, level, usingPaging)
 	} else {
-		page, err = v1Page(ctx, d, in, viewer, level)
+		page, err = v1Page(ctx, d, in, viewer, sessionUser, level)
 	}
 	if err != nil {
 		return nil, err
@@ -228,7 +256,8 @@ func nextCursorText(r *v1Result) (string, bool) {
 }
 
 // v1Page is runImageSearch's feed-service arm: getImagesFromFeedServiceForRest, then the shaping.
-func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, level int) (*v1Result, error) {
+// viewer is the views' viewer (feedViewer), sessionUser the session user's id (`currentUserId`).
+func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionUser, level int) (*v1Result, error) {
 	if err := AssertFeedOffsetCursor(in.Cursor); err != nil {
 		return nil, err
 	}
@@ -268,12 +297,13 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, level in
 		Types:          types,
 		DisableMinor:   true,
 		DisablePoi:     true,
-		ViewerID:       viewer.ID,
-		Sort:           in.Sort,
-		Period:         in.Period,
-		Limit:          in.Limit,
-		CursorText:     in.Cursor,
-		RequiringMeta:  in.RequiringMeta,
+		// searchQuery's `currentUserId: user?.id`, not the owner view.
+		ViewerID:      sessionUser,
+		Sort:          in.Sort,
+		Period:        in.Period,
+		Limit:         in.Limit,
+		CursorText:    in.Cursor,
+		RequiringMeta: in.RequiringMeta,
 	}
 	feedCursor := feedsvc.ParseCursor(in.Cursor) != ""
 	query, refusal := feedsvc.Map(q)
@@ -319,6 +349,7 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, level in
 		ExcludedTagIDs:          excluded,
 		ViewerID:                viewer.ID,
 		IsModerator:             viewer.IsModerator,
+		SessionUserID:           sessionUser,
 		PostID:                  in.PostID,
 		TargetUserID:            userID,
 		ThrowOnStatementTimeout: true,
@@ -333,7 +364,7 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, level in
 	if len(rows) > hq.Limit {
 		rows = rows[:hq.Limit]
 	}
-	now := time.Now()
+	now := clock.Now()
 	if d.Now != nil {
 		now = d.Now()
 	}
@@ -362,12 +393,13 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, level in
 	return res, nil
 }
 
-// v1LegacyPage is runImageSearch's legacy arm for an `ids` batch: getAllImages itself. One Postgres
-// page in getAllImages' own order (the id, descending, ascending for Oldest; a post's own media by
-// its index), paged by `skip` or by a keyset cursor on that order, then the same shaping as the feed
-// path. Unlike the feed's hydrate, an empty page is an answer here (getAllImages does no read rescue),
-// and a statement timeout is an empty page, as Node answers it on this path.
-func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, viewerUsername string, level int, usingPaging bool) (*v1Result, error) {
+// v1LegacyPage is runImageSearch's legacy arm (V1Input.Legacy: an `ids` batch, an `imageId`, a model
+// without a version): getAllImages itself. One Postgres page in getAllImages' own order (the id,
+// descending, ascending for Oldest; the resource join's image id under a model scope; a post's own
+// media by its index), paged by `skip` or by a keyset cursor on that order, then the same shaping as
+// the feed path. Unlike the feed's hydrate, an empty page is an answer here (getAllImages does no read
+// rescue), and a statement timeout is an empty page, as Node answers it on this path.
+func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, viewerUsername string, sessionUser, level int, usingPaging bool) (*v1Result, error) {
 	cursor := 0
 	if in.Cursor != "" {
 		// getCursor binds a single-field sort's cursor as one integer (parseCursor); a cursor that is
@@ -424,10 +456,17 @@ func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, vi
 		ExcludedTagIDs: excluded,
 		ViewerID:       viewer.ID,
 		IsModerator:    viewer.IsModerator,
+		SessionUserID:  sessionUser,
 		PostID:         in.PostID,
+		ImageID:        in.ImageID,
 		TargetUserID:   userID,
 		// `postId && !modelId`: a post's own media, in its order.
 		IndexOrder: in.PostID != 0 && in.ModelID == 0,
+		// The handler leaves `requiringMeta` in the `data` it spreads into getAllImages' input.
+		RequiringMeta: in.RequiringMeta,
+		// A model without a version: the same page read per version, so its cost is the page's, not
+		// the model's whole gallery's (DESIGN.md §13.2.1, Cost).
+		PerVersionTopN: true,
 	}
 	rows, err := d.Rows(ctx, q)
 	if err != nil {
@@ -446,7 +485,7 @@ func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, vi
 			res.next = int64(look.CursorID)
 		}
 	}
-	now := time.Now()
+	now := clock.Now()
 	if d.Now != nil {
 		now = d.Now()
 	}
@@ -771,7 +810,8 @@ func publicVideoThumbnail(r RawImage, h V1Hydrated, level int, location string) 
 		return nil, nil
 	}
 	allowed := level & browsing.AllLevels
-	if h.HasThumb && h.Thumb.NsfwLevel != 0 && h.Thumb.NsfwLevel&allowed != 0 {
+	// servableThumbnails: only a servable custom thumbnail is used.
+	if h.HasThumb && h.Thumb.Servable && h.Thumb.NsfwLevel != 0 && h.Thumb.NsfwLevel&allowed != 0 {
 		src, ok := h.Thumb.URL.(string)
 		if !ok {
 			return nil, fallback.New("v1-thumbnail-url") // Node throws on a non-string url
@@ -864,22 +904,29 @@ func SkipValue(metadata json.RawMessage) *float64 {
 	return &frame
 }
 
-// resolveImageModelIDs is resolveImageModelIds for a model, a version and a post: the named model, the
-// version's model and the post's version's model. ok is false when the named version or post cannot be
-// found (Node: null — withheld, and held at nothing).
-func resolveImageModelIDs(ctx context.Context, s modelResolver, modelID, versionID, postID int) ([]int, bool, error) {
+// resolveImageModelIDs is resolveImageModelIds for a model, a version and posts: the named model, the
+// version's model and each listed post's version's model (postId and postIds). ok is false when the named
+// version or the postId cannot be found (Node: null — withheld, and held at nothing); a postIds entry the
+// cache lacks is skipped.
+func resolveImageModelIDs(ctx context.Context, s modelResolver, modelID, versionID, postID int, postIDs []int) ([]int, bool, error) {
 	var listed []int
-	if postID != 0 {
-		posts, err := s.PostVersions(ctx, []int{postID})
+	if postID != 0 || len(postIDs) > 0 {
+		// `new Set(postIds)` then the `postId`: every listed post's version counts; only a `postId` the
+		// cache does not hold makes the selector unresolvable. (Unique drops a 0, which no post has.)
+		ids := hydrate.Unique(append(append([]int(nil), postIDs...), postID))
+		posts, err := s.PostVersions(ctx, ids)
 		if err != nil {
 			return nil, false, err
 		}
-		v, found := posts[postID]
-		if !found {
-			return nil, false, nil
+		if postID != 0 {
+			if _, found := posts[postID]; !found {
+				return nil, false, nil
+			}
 		}
-		if v != 0 {
-			listed = append(listed, v)
+		for _, id := range ids {
+			if v := posts[id]; v != 0 {
+				listed = append(listed, v)
+			}
 		}
 	}
 	var required []int
@@ -942,18 +989,20 @@ func heldLevels(ctx context.Context, g V1Gallery, modelIDs []int, unsetReason st
 	return out, nil
 }
 
-// withoutHeldImages leaves out the images above the held gallery level of their post's minor or
-// SFW-only model (getHeldLevelsByPost without owners: no one is exempt on this route).
-func withoutHeldImages(ctx context.Context, d *V1Deps, items []v1Item) ([]v1Item, error) {
-	if len(items) == 0 {
-		return items, nil
-	}
-	postIDs := make([]int, 0, len(items))
-	for _, it := range items {
-		postIDs = append(postIDs, it.postID)
-	}
+// postHold is a post's hold: the minor or SFW-only model its version belongs to, and that model's
+// held gallery level.
+type postHold struct{ modelID, level int }
+
+// heldByPost is getHeldLevelsByPost (src/server/services/model.service.ts) without its owner read: each
+// post (of postIDs) whose version's model is held, with that model's level. The post→version and
+// version→model caches are read only for what the step before found; no version, no hold.
+func heldByPost(ctx context.Context, s modelResolver, g V1Gallery, postIDs []int, unsetReason string) (map[int]postHold, error) {
+	out := map[int]postHold{}
 	postIDs = hydrate.Unique(postIDs)
-	posts, err := d.Sources.PostVersions(ctx, postIDs)
+	if len(postIDs) == 0 {
+		return out, nil
+	}
+	posts, err := s.PostVersions(ctx, postIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -965,9 +1014,9 @@ func withoutHeldImages(ctx context.Context, d *V1Deps, items []v1Item) ([]v1Item
 	}
 	versionIDs = hydrate.Unique(versionIDs)
 	if len(versionIDs) == 0 {
-		return items, nil
+		return out, nil
 	}
-	versions, err := d.Sources.VersionModels(ctx, versionIDs)
+	versions, err := s.VersionModels(ctx, versionIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -977,21 +1026,43 @@ func withoutHeldImages(ctx context.Context, d *V1Deps, items []v1Item) ([]v1Item
 			modelIDs = append(modelIDs, m)
 		}
 	}
-	levels, err := heldLevels(ctx, d.Gallery, modelIDs, "v1-held-level-unset")
+	levels, err := heldLevels(ctx, g, modelIDs, unsetReason)
 	if err != nil {
 		return nil, err
 	}
-	if len(levels) == 0 {
+	for _, id := range postIDs {
+		if v := posts[id]; v != 0 {
+			if m, ok := versions[v]; ok {
+				if l, held := levels[m]; held {
+					out[id] = postHold{modelID: m, level: l}
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// withoutHeldImages leaves out the images above the held gallery level of their post's minor or
+// SFW-only model (getHeldLevelsByPost without owners: no one is exempt on this route).
+func withoutHeldImages(ctx context.Context, d *V1Deps, items []v1Item) ([]v1Item, error) {
+	if len(items) == 0 {
+		return items, nil
+	}
+	postIDs := make([]int, 0, len(items))
+	for _, it := range items {
+		postIDs = append(postIDs, it.postID)
+	}
+	holds, err := heldByPost(ctx, d.Sources, d.Gallery, postIDs, "v1-held-level-unset")
+	if err != nil {
+		return nil, err
+	}
+	if len(holds) == 0 {
 		return items, nil
 	}
 	out := items[:0:0]
 	for _, it := range items {
-		if v := posts[it.postID]; v != 0 {
-			if m, ok := versions[v]; ok {
-				if l, held := levels[m]; held && l&it.browsingLevel == 0 {
-					continue
-				}
-			}
+		if h, held := holds[it.postID]; held && h.level&it.browsingLevel == 0 {
+			continue
 		}
 		out = append(out, it)
 	}

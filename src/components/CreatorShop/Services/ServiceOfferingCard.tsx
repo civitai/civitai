@@ -1,14 +1,15 @@
 import { Button, Paper, Text } from '@mantine/core';
 import { IconPhoto } from '@tabler/icons-react';
-import dynamic from 'next/dynamic';
 import type { ComponentProps, ReactNode } from 'react';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { BrowsingLevelBadge } from '~/components/BrowsingLevel/BrowsingLevelBadge';
 import cardStyles from '~/components/CardTemplates/AspectRatioCard.module.scss';
 import { AspectRatioImageCard } from '~/components/CardTemplates/AspectRatioImageCard';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import type { ServiceOffering } from '~/components/CreatorShop/Services/creator-service.util';
 import { serviceTermsLine } from '~/components/CreatorShop/Services/creator-service.util';
+import { ServiceHappyLine } from '~/components/CreatorShop/Services/ServiceHappyLine';
 import { ServiceRatingBadge } from '~/components/CreatorShop/Services/ServiceRatingBadge';
 import { ServiceOfferingMenu } from '~/components/CreatorShop/Services/ServiceOfferingMenu';
 import { ServiceRequestModal } from '~/components/CreatorShop/Services/deals/ServiceRequestModal';
@@ -30,11 +31,7 @@ type ServiceCoverImage = Pick<
 
 type ServiceCardSeller = ComponentProps<typeof UserAvatar>['user'];
 
-const COVER_ASPECT_RATIO = 4 / 3;
-
-const ServiceBuyerPreviewModal = dynamic(
-  () => import('~/components/CreatorShop/Services/ServiceBuyerPreviewModal')
-);
+export const COVER_ASPECT_RATIO = 4 / 3;
 
 /**
  * Whether ImageGuard draws its own level chip on the cover: always while blurred, and on a
@@ -55,7 +52,7 @@ export function coverShowsLevelChip({
 }
 
 /** Cover tile for an offering with no cover image. Filled in by the same overlays as a cover. */
-function NoCover() {
+export function NoCover() {
   return (
     <div className="flex size-full flex-col items-center justify-center gap-1 bg-gray-2 text-gray-6 dark:bg-dark-6 dark:text-dark-2">
       <IconPhoto size={32} stroke={1.5} />
@@ -70,7 +67,7 @@ function NoCover() {
  * The blur caption, sized to the cover: a narrow cover has no room for the sentence, so it
  * keeps only "Rated <level>" and the Show button.
  */
-function BlurCaption({ level }: { level: number }) {
+export function BlurCaption({ level }: { level: number }) {
   return (
     <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center @container">
       <ImageGuard2.BlurToggle>
@@ -118,8 +115,23 @@ export function ServiceOfferingCard({
 }: {
   offering: Pick<
     ServiceOffering,
-    'id' | 'title' | 'description' | 'price' | 'deliveryDays' | 'revisionsIncluded' | 'maxNsfwLevel'
-  > & { coverImage?: ServiceCoverImage | null };
+    | 'id'
+    | 'title'
+    | 'description'
+    | 'price'
+    | 'deliveryDays'
+    | 'revisionsIncluded'
+    | 'maxNsfwLevel'
+    | 'licensePreset'
+    | 'licenseCustomText'
+    | 'licenseAllowResale'
+    | 'requestForm'
+    | 'requestFormVersion'
+    | 'fromPrice'
+  > &
+    Partial<Pick<ServiceOffering, 'happyCount' | 'reviewCount'>> & {
+      coverImage?: ServiceCoverImage | null;
+    };
   /** The /services feed shows whose offering this is; a seller's own shop and profile do not. */
   seller?: ServiceCardSeller;
   sellerId: number;
@@ -154,11 +166,16 @@ export function ServiceOfferingCard({
   );
   const price = (
     <div className="flex w-full items-end justify-between gap-2">
-      <div className="rounded-full bg-black/60 backdrop-blur-sm">
+      <div className="flex items-center rounded-full bg-black/60 backdrop-blur-sm">
+        {!!offering.requestForm && (
+          <Text size="xs" c="white" pl={10}>
+            from
+          </Text>
+        )}
         <CurrencyBadge
           currency={Currency.BUZZ}
           type={domain === 'green' ? 'green' : 'yellow'}
-          unitAmount={offering.price}
+          unitAmount={offering.fromPrice ?? offering.price}
         />
       </div>
       <div className="rounded-sm bg-black/60 backdrop-blur-sm">
@@ -216,6 +233,7 @@ export function ServiceOfferingCard({
         <Text size="sm" c="dimmed">
           {serviceTermsLine(offering)}
         </Text>
+        <ServiceHappyLine counts={[offering]} />
         <div className="mt-auto flex flex-col gap-2 pt-1">
           {isOwner ? (
             <>
@@ -232,10 +250,10 @@ export function ServiceOfferingCard({
                 color="gray"
                 fullWidth
                 onClick={() =>
-                  dialogStore.trigger({
-                    component: ServiceBuyerPreviewModal,
-                    props: { offering, seller, sellerId, sellerUsername, slotsOpen, canRequest },
-                  })
+                  openDialog(
+                    () => import('~/components/CreatorShop/Services/ServiceBuyerPreviewModal'),
+                    { offering, seller, sellerId, sellerUsername, slotsOpen, canRequest }
+                  )
                 }
               >
                 Preview as buyer
@@ -257,7 +275,7 @@ export function ServiceOfferingCard({
                   onClick={() =>
                     dialogStore.trigger({
                       component: ServiceRequestModal,
-                      props: { offering, sellerUsername },
+                      props: { offering, sellerUsername, seller, sellerId },
                     })
                   }
                 >

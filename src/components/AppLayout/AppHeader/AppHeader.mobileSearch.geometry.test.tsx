@@ -110,6 +110,19 @@ describe.each([
     );
   });
 
+  // The real search shows its category select before the search box at this width.
+  test('opening the search focuses the search box, not the category select before it', async () => {
+    const withCategory = ({ isMobile }: RenderSearchComponentProps) => (
+      <div style={{ display: 'flex' }}>
+        <input aria-label={`Search category${isMobile ? ' (mobile)' : ''}`} readOnly />
+        <input type="search" data-testid={isMobile ? 'search-mobile' : 'search-desktop'} />
+      </div>
+    );
+    await renderAtViewport(<AppHeader renderSearchComponent={withCategory} />, viewport);
+    await searchButton().click();
+    await expect.element(page.getByTestId('search-mobile')).toHaveFocus();
+  });
+
   test('opening the search focuses the visible input (best effort; not what closes it)', async () => {
     await renderAtViewport(<AppHeader renderSearchComponent={renderSearch} />, viewport);
     await searchButton().click();

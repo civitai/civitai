@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
+import { sql } from 'kysely';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { kyselyRead } from '~/server/db/kyselyDb';
 import { logToAxiom } from '~/server/logging/client';
 import type { ServiceDealNotice } from '~/server/notifications/creator-service.notifications';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -30,11 +32,19 @@ import {
   throwInsufficientFundsError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
-import { SERVICES_TERMS_VERSION } from '~/shared/constants/creator-service-terms.constants';
+import {
+  BUYER_DISCLOSURE_VERSION,
+  buyerDisclosureItems,
+  buyerDisclosureLines,
+} from '~/shared/constants/creator-service-terms.constants';
+import type { ServiceLicense } from '~/shared/constants/creator-service-license.constants';
+import { NO_SERVICE_LICENSE } from '~/shared/constants/creator-service-license.constants';
 import {
   SERVICE_DEAL_ACCEPT_WINDOW_MS,
   SERVICE_DEAL_AUTO_COMPLETE_MS,
   SERVICE_DEAL_AUTO_COMPLETE_NOTICE_MS,
+  SERVICE_DEAL_REVIEW_FIRST_NOTICE_MS,
+  SERVICE_DEAL_REVIEW_LAST_NOTICE_MS,
   SERVICE_DEAL_CANCELLATION_RESPONSE_MS,
   SERVICE_DEAL_DUE_SOON_NOTICE_MS,
   SERVICE_DEAL_DISPUTE_WINDOW_MS,
@@ -53,9 +63,20 @@ import { Flags } from '~/shared/utils/flags';
 import {
   ServiceOfferingIngestionStatus,
   type ServiceDealEventType,
+  type ServiceLicensePreset,
   type ServiceDealStatus,
 } from '~/shared/utils/prisma/enums';
 import { NsfwLevel } from '~/server/common/enums';
+import type {
+  ServiceFormAnswerLine,
+  ServiceFormAnswers,
+  ServicePriceLine,
+} from '~/shared/utils/service-request-form';
+import {
+  priceServiceRequest,
+  serviceFormTextAnswers,
+  serviceRequestFormSchema,
+} from '~/shared/utils/service-request-form';
 import {
   dealActions,
   dealActorRole,
@@ -111,6 +132,8 @@ type Transition = {
   reason?: PreparedReason;
   /** The deal column that also keeps the reason's text. */
   reasonColumn?: 'cancellationReason' | 'disputeReason';
+  /** Writes that must exist exactly when the move does: run in its transaction, after the event. */
+  then?: (tx: Prisma.TransactionClient) => Promise<unknown>;
 };
 
 /** A party's reason, after `prepareReason`. */
@@ -201,6 +224,7 @@ export async function transitionDeal(t: Transition) {
 
     // A deal still confirming payment claims nothing here; reconcile claims it if the hold lands.
     if (t.refund) await claimRefund(tx, t.dealId);
+    if (t.then) await t.then(tx);
     return event.id;
   });
   const moved = eventId !== null;
@@ -297,6 +321,11 @@ type OfferingRow = {
   price: number;
   revisionsIncluded: number;
   deliveryDays: number;
+  licensePreset: ServiceLicensePreset | null;
+  licenseCustomText: string | null;
+  licenseAllowResale: boolean;
+  requestForm: Prisma.JsonValue;
+  requestFormVersion: number;
   blocked: boolean;
   sellerOk: boolean;
   showable: boolean;
@@ -319,38 +348,67 @@ export async function requestServiceDeal({
   expectedPrice,
   expectedRevisionsIncluded,
   expectedDeliveryDays,
+  expectedLicense = NO_SERVICE_LICENSE,
+  licenseAgreed = false,
   buyerId,
   requestText,
+  formVersion,
+  formAnswers,
   disclosureVersion,
+  disclosureReviewEnabled,
   buzzType,
   servableLevels,
   consentLevels,
+  reviewEnabled = false,
 }: {
   offeringId: number;
   /** The terms the buyer was shown. The deal never takes different ones. */
   expectedPrice: number;
   expectedRevisionsIncluded: number;
   expectedDeliveryDays: number;
+  /** Left out, it means no license: a request on an offering that has one gets termsChanged. */
+  expectedLicense?: ServiceLicense;
+  /** The buyer ticked the license checkbox. */
+  licenseAgreed?: boolean;
   buyerId: number;
   requestText: string;
+  /** The form version the buyer answered; left out for a service without a form. */
+  formVersion?: number;
+  /** The buyer's answers. The price is worked out from them again here, never taken. */
+  formAnswers?: ServiceFormAnswers;
   /** The buyer-disclosure version shown before the hold. */
   disclosureVersion: string;
+  /** Whether the buyer was shown the with-reviews disclosure. Undefined from an old page. */
+  disclosureReviewEnabled?: boolean;
   buzzType: string;
   /** What the request's domain may be served (`domainServableLevels`). */
   servableLevels: number;
   /** The buyer's own browsing level (`getRequestBrowsingLevel`): their consent to mature levels. */
   consentLevels: number;
+  /** The buyer has the review flag: the deal ends in a review card instead of the dispute box. */
+  reviewEnabled?: boolean;
 }) {
   if (!isServiceDealBuzzType(buzzType))
     throw throwBadRequestError(`Services cannot be paid in ${buzzType} Buzz`);
-  if (disclosureVersion !== SERVICES_TERMS_VERSION)
+  // The buyer must have been shown this disclosure, in the variant this deal will run under.
+  if (disclosureVersion !== BUYER_DISCLOSURE_VERSION || disclosureReviewEnabled !== reviewEnabled)
     throw throwBadRequestError('Review the request terms before sending. Nothing was charged.');
+  // The pins below hold the offering to these terms, so these are the lines the buyer read.
+  const disclosureLines = buyerDisclosureLines(
+    buyerDisclosureItems({
+      price: expectedPrice,
+      revisionsIncluded: expectedRevisionsIncluded,
+      deliveryDays: expectedDeliveryDays,
+      reviewEnabled,
+    })
+  );
 
   await throwOnBlockedUserContent(requestText, { surface: 'creator-service-request' });
 
   const [offering] = await dbWrite.$queryRaw<OfferingRow[]>`
     SELECT o."id", o."sellerId", o."status"::text AS "status", o."maxOpenDeals", o."price",
-      o."revisionsIncluded", o."deliveryDays",
+      o."revisionsIncluded", o."deliveryDays", o."licensePreset"::text AS "licensePreset",
+      o."licenseCustomText", o."licenseAllowResale", o."requestForm", o."requestFormVersion",
       (SELECT count(*)::int FROM "ServiceDeal" d
         WHERE d."offeringId" = o."id" AND d."status" IN (${OPEN})) AS "open",
       NOT ${notBlockedBetween(Prisma.sql`${buyerId}::int`, Prisma.sql`o."sellerId"`)} AS "blocked",
@@ -379,12 +437,28 @@ export async function requestServiceDeal({
     });
   if (offering.maxOpenDeals !== null && offering.open >= offering.maxOpenDeals)
     throw throwBadRequestError('This service is not taking new requests right now');
+  // A form the buyer did not answer, or answered in another version, is a change of terms.
+  const form = offering.requestForm ? serviceRequestFormSchema.parse(offering.requestForm) : null;
+  if (form ? formVersion !== offering.requestFormVersion : formAnswers !== undefined)
+    throw termsChanged();
+  const priced = form ? priceServiceRequest(form, offering, formAnswers ?? {}) : null;
+  if (priced && !priced.ok) throw throwBadRequestError(priced.error);
+  const textAnswers = form && formAnswers ? serviceFormTextAnswers(form, formAnswers) : [];
+  if (textAnswers.length)
+    await throwOnBlockedUserContent(textAnswers, { surface: 'creator-service-request' });
+  const price = priced?.ok ? priced.price : offering.price;
+  const deliveryDays = priced?.ok ? priced.deliveryDays : offering.deliveryDays;
   if (
-    offering.price !== expectedPrice ||
+    price !== expectedPrice ||
     offering.revisionsIncluded !== expectedRevisionsIncluded ||
-    offering.deliveryDays !== expectedDeliveryDays
+    deliveryDays !== expectedDeliveryDays ||
+    offering.licensePreset !== expectedLicense.licensePreset ||
+    offering.licenseCustomText !== expectedLicense.licenseCustomText ||
+    offering.licenseAllowResale !== expectedLicense.licenseAllowResale
   )
     throw termsChanged();
+  if (offering.licensePreset && !licenseAgreed)
+    throw throwBadRequestError("Agree to the seller's license terms to send this request.");
   const [waiting] = await dbWrite.$queryRaw<{ id: number }[]>`
     SELECT "id" FROM "ServiceDeal"
     WHERE "offeringId" = ${offeringId}::int AND "buyerId" = ${buyerId}::int
@@ -399,16 +473,29 @@ export async function requestServiceDeal({
     const [created] = await tx.$queryRaw<{ id: number }[]>`
       INSERT INTO "ServiceDeal" ("offeringId", "buyerId", "sellerId", "price", "buzzType",
         "feeAmount", "revisionsIncluded", "deliveryDays", "previewKind", "status", "requestText",
-        "updatedAt", "maxNsfwLevel")
-      SELECT o."id", ${buyerId}::int, o."sellerId", o."price", ${buzzType}::"ServiceBuzzType",
-        0, o."revisionsIncluded", o."deliveryDays", o."previewKind", 'Requested'::"ServiceDealStatus",
-        ${requestText}::text, now(), ${offeringLevel}
+        "updatedAt", "maxNsfwLevel", "reviewEnabledAt", "licensePreset", "licenseCustomText",
+        "licenseAllowResale", "licenseAgreedAt", "buyerDisclosureVersion", "buyerDisclosureLines",
+        "formVersion", "formAnswers", "priceBreakdown")
+      SELECT o."id", ${buyerId}::int, o."sellerId", ${price}::int, ${buzzType}::"ServiceBuzzType",
+        0, o."revisionsIncluded", ${deliveryDays}::int, o."previewKind", 'Requested'::"ServiceDealStatus",
+        ${requestText}::text, now(), ${offeringLevel},
+        CASE WHEN ${reviewEnabled}::boolean THEN now() END, o."licensePreset", o."licenseCustomText",
+        o."licenseAllowResale", CASE WHEN o."licensePreset" IS NULL THEN NULL ELSE now() END,
+        ${BUYER_DISCLOSURE_VERSION}::text, ${disclosureLines}::text[],
+        ${form ? offering.requestFormVersion : null}::int,
+        ${priced?.ok ? JSON.stringify(priced.answers) : null}::jsonb,
+        ${priced?.ok ? JSON.stringify(priced.breakdown) : null}::jsonb
       FROM "ServiceOffering" o
       WHERE o."id" = ${offeringId}::int
         AND o."status" = 'Active'::"ServiceOfferingStatus"
-        AND o."price" = ${expectedPrice}::int
+        -- The base and the form the price was worked out from.
+        AND o."price" = ${offering.price}::int
         AND o."revisionsIncluded" = ${expectedRevisionsIncluded}::int
-        AND o."deliveryDays" = ${expectedDeliveryDays}::int
+        AND o."deliveryDays" = ${offering.deliveryDays}::int
+        AND o."requestFormVersion" = ${offering.requestFormVersion}::int
+        AND o."licensePreset"::text IS NOT DISTINCT FROM ${expectedLicense.licensePreset}::text
+        AND o."licenseCustomText" IS NOT DISTINCT FROM ${expectedLicense.licenseCustomText}::text
+        AND o."licenseAllowResale" = ${expectedLicense.licenseAllowResale}::boolean
         AND o."sellerId" <> ${buyerId}::int
         -- serviceRequestAllowed: SFW always; mature only where served, to a buyer who opted in.
         AND ${offeringShowable}
@@ -973,7 +1060,17 @@ type Reminder = {
   at: Prisma.Sql;
   /** What must still be ahead for the reminder to make sense, if a late run reaches it. */
   until?: Prisma.Sql;
+  /** What else must hold for the deal, checked when the reminder is due. */
+  where?: Prisma.Sql;
 };
+
+/** A deal its buyer may still review, read against an unaliased "ServiceDeal". */
+export const dealOpenForReview = Prisma.sql`"reviewEnabledAt" IS NOT NULL AND "settledAt" IS NULL
+  AND "releaseAt" > now()
+  AND NOT EXISTS (SELECT 1 FROM "ServiceDealReview" r WHERE r."dealId" = "ServiceDeal"."id")`;
+
+// Never disputed, as a Happy review requires: a reminder must lead to the card that releases early.
+const awaitingReview = Prisma.sql`${dealOpenForReview} AND "disputeOpenedAt" IS NULL`;
 
 const reminders: Reminder[] = [
   {
@@ -999,6 +1096,25 @@ const reminders: Reminder[] = [
     // The due date, not `overdueClock`: a revision asked for after it starts a new round, not a late one.
     at: Prisma.sql`"dueAt"`,
   },
+  {
+    notice: 'reviewDue',
+    to: 'buyer',
+    statuses: ['Completed'],
+    at: Prisma.sql`"completedAt" + ${ms(SERVICE_DEAL_REVIEW_FIRST_NOTICE_MS)}`,
+    until: Prisma.sql`"releaseAt"`,
+    // Its buyer already ignored the auto-complete notice, so they get only the 12-hour one.
+    where: Prisma.sql`${awaitingReview} AND NOT EXISTS (
+      SELECT 1 FROM "ServiceDealEvent" e
+      WHERE e."dealId" = "ServiceDeal"."id" AND e."type" = 'Completed' AND e."comment" = 'auto')`,
+  },
+  {
+    notice: 'reviewDue',
+    to: 'buyer',
+    statuses: ['Completed'],
+    at: Prisma.sql`"releaseAt" - ${ms(SERVICE_DEAL_REVIEW_LAST_NOTICE_MS)}`,
+    until: Prisma.sql`"releaseAt"`,
+    where: awaitingReview,
+  },
 ];
 
 /**
@@ -1007,12 +1123,13 @@ const reminders: Reminder[] = [
  */
 export async function remindServiceDeals({ since, upTo }: { since: Date; upTo: Date }) {
   let sent = 0;
-  for (const { notice, to, statuses, at, until } of reminders) {
+  for (const { notice, to, statuses, at, until, where } of reminders) {
     const due = await dbWrite.$queryRaw<{ id: number; at: Date }[]>`
       SELECT "id", ${at} AS "at" FROM "ServiceDeal"
       WHERE "status" IN (${statusList(statuses)})
         AND ${at} > ${since}::timestamptz AND ${at} <= ${upTo}::timestamptz
-        ${until ? Prisma.sql`AND ${until} > ${upTo}::timestamptz` : Prisma.empty}`;
+        ${until ? Prisma.sql`AND ${until} > ${upTo}::timestamptz` : Prisma.empty}
+        ${where ? Prisma.sql`AND ${where}` : Prisma.empty}`;
     for (const deal of due) {
       await notifyServiceDeal({ dealId: deal.id, notice, to, key: deal.at.getTime() });
       sent++;
@@ -1034,6 +1151,34 @@ export async function countOpenDealsByOffering(offeringIds: number[]) {
       AND "status" IN (${OPEN})
     GROUP BY "offeringId"`;
   return new Map(rows.map((row) => [row.offeringId, row.open]));
+}
+
+/**
+ * A seller's Completed deals, how many of those were for one offering, and how many were first
+ * delivered by their due date (a later redelivery after a revision request does not make one late).
+ */
+export async function getServiceDealRecord({
+  sellerId,
+  offeringId,
+}: {
+  sellerId: number;
+  offeringId: number;
+}) {
+  return kyselyRead
+    .selectFrom('ServiceDeal as d')
+    .where('d.sellerId', '=', sellerId)
+    .where('d.status', '=', 'Completed')
+    .select([
+      sql<number>`count(*)::int`.as('completed'),
+      sql<number>`(count(*) FILTER (WHERE d."offeringId" = ${offeringId}))::int`.as(
+        'offeringCompleted'
+      ),
+      sql<number>`(count(*) FILTER (WHERE d."dueAt" >= (
+        SELECT min(e."createdAt") FROM "ServiceDealEvent" e
+        WHERE e."dealId" = d.id AND e."type" = 'Delivered'
+      )))::int`.as('onTime'),
+    ])
+    .executeTakeFirstOrThrow();
 }
 
 /** A held offering's text and cover stay with its seller and moderators. */
@@ -1117,7 +1262,18 @@ export async function getServiceDealView({
     revisionsUsed: deal.revisionsUsed,
     deliveryDays: deal.deliveryDays,
     previewKind: deal.previewKind,
+    license: deal.licensePreset
+      ? {
+          licensePreset: deal.licensePreset,
+          licenseCustomText: deal.licenseCustomText,
+          licenseAllowResale: deal.licenseAllowResale,
+          agreedAt: deal.licenseAgreedAt,
+        }
+      : null,
     requestText: deal.requestText,
+    /** What the buyer answered on the service's form, and the price those answers gave. */
+    formAnswers: deal.formAnswers as ServiceFormAnswerLine[] | null,
+    priceBreakdown: deal.priceBreakdown as ServicePriceLine[] | null,
     chatId: deal.chatId,
     requestedAt: deal.requestedAt,
     acceptedAt: deal.acceptedAt,

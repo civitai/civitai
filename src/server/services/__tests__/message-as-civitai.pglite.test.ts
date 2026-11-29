@@ -469,12 +469,32 @@ describe('sendAsCivitaiOnce', () => {
     expect(h.createMessage).toHaveBeenCalledTimes(3);
   });
 
-  it('sends a keyless double submit once', async () => {
-    const input = { actorId: MOD_A, userId: USER, message: 'hi' };
-    const first = await sendAsCivitaiOnce(input);
-    const repeat = await sendAsCivitaiOnce(input);
-    expect(repeat).toEqual({ ...first, deduped: true });
-    expect(h.createMessage).toHaveBeenCalledTimes(1);
+  describe('without a key', () => {
+    // The window is the current minute, so the real clock could put the two sends either side of it.
+    const MID_MINUTE = new Date('2026-07-01T12:00:30Z');
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(MID_MINUTE);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('sends a double submit within the minute once', async () => {
+      const input = { actorId: MOD_A, userId: USER, message: 'hi' };
+      const first = await sendAsCivitaiOnce(input);
+      vi.setSystemTime(MID_MINUTE.getTime() + 20_000);
+      const repeat = await sendAsCivitaiOnce(input);
+      expect(repeat).toEqual({ ...first, deduped: true });
+      expect(h.createMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends the same message again in the next minute', async () => {
+      const input = { actorId: MOD_A, userId: USER, message: 'hi' };
+      await sendAsCivitaiOnce(input);
+      vi.setSystemTime(MID_MINUTE.getTime() + 40_000);
+      const later = await sendAsCivitaiOnce(input);
+      expect(later.deduped).toBe(false);
+      expect(h.createMessage).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('refuses a repeat while the first send is still in progress', async () => {

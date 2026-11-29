@@ -37,6 +37,7 @@ import { comicsRouter } from '../comics.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { OnboardingSteps } from '~/server/common/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
 
 const USER_ID = 7;
 const OTHER_USER_ID = 8;
@@ -79,7 +80,7 @@ function writtenData() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  dbMock.dbRead.comicProject.findUnique.mockResolvedValue({
+  dbMock.dbWrite.comicProject.findUnique.mockResolvedValue({
     userId: USER_ID,
     coverImageId: CURRENT_COVER,
     heroImageId: CURRENT_HERO,
@@ -102,6 +103,12 @@ describe.each(['coverImageId', 'heroImageId'] as const)(
       expect(dbMock.dbRead.image.findUnique).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: OWN_IMAGE } })
       );
+    });
+
+    it("refuses the caller's own image when it is a deal file's scan copy", async () => {
+      dbMock.dbWrite.$queryRaw.mockImplementationOnce(dealCopyCheckFor(OWN_IMAGE));
+      await expect(update({ [column]: OWN_IMAGE })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(dbMock.dbWrite.comicProject.update).not.toHaveBeenCalled();
     });
 
     it("refuses another user's image and writes nothing", async () => {
@@ -133,7 +140,7 @@ describe.each(['coverImageId', 'heroImageId'] as const)(
 
 describe('comics.updateProject - project ownership still comes first', () => {
   it("refuses another user's project before any image lookup", async () => {
-    dbMock.dbRead.comicProject.findUnique.mockResolvedValue({
+    dbMock.dbWrite.comicProject.findUnique.mockResolvedValue({
       userId: OTHER_USER_ID,
       coverImageId: null,
       heroImageId: null,

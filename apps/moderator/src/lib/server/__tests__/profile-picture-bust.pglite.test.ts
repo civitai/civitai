@@ -1,3 +1,4 @@
+import { imageUseTablesSql } from '@civitai/db-queries/test/image-uses';
 import type { PGlite } from '@electric-sql/pglite';
 import { freshPglite } from '../../../test/pglite';
 import {
@@ -16,10 +17,9 @@ import { pgliteDialect } from './abuse-detection-pglite.harness';
  */
 
 const MODERATOR = { id: 1, isModerator: true };
-const { dbHandle, del, hSet, syncSearchIndexBulk } = vi.hoisted(() => ({
+const { dbHandle, del, syncSearchIndexBulk } = vi.hoisted(() => ({
   dbHandle: { current: null as unknown },
   del: vi.fn(async (_keys: string[]) => 0),
-  hSet: vi.fn(async (_key: string, _value: Record<string, string>) => 1),
   syncSearchIndexBulk: vi.fn(async (_batch: { entityIds: number[]; action?: string }) => undefined),
 }));
 
@@ -41,7 +41,7 @@ vi.mock('../db', () => ({
   },
 }));
 vi.mock('../redis', () => ({
-  getRedis: () => ({ del, hSet, expire: async () => true }),
+  getRedis: () => ({ del }),
   getSysRedis: () => ({ packed: { set: vi.fn(async () => undefined) } }),
 }));
 vi.mock('../image-moderation-effects', () => ({
@@ -52,12 +52,15 @@ vi.mock('../image-moderation-effects', () => ({
   notifyAppealResolved: vi.fn(async () => undefined),
   emailAppealResolution: vi.fn(async () => undefined),
   bustPostGalleryCaches: vi.fn(async () => undefined),
+  queueComicsForImages: vi.fn(async () => undefined),
   trackImageRestore: vi.fn(async () => undefined),
 }));
 vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
-vi.mock('../mod-activity', () => ({ recordModActivity: vi.fn(async () => undefined) }));
+vi.mock('../mod-activity', () => ({
+  insertModActivity: vi.fn(async () => 1),
+  recordModActivity: vi.fn(async () => undefined),
+}));
 vi.mock('../search-index', () => ({ syncSearchIndex: vi.fn(), syncSearchIndexBulk }));
-vi.mock('../kono', () => ({ syncKonoFinalize: vi.fn(async () => undefined) }));
 
 const { blockImage, acceptImage } = await import('../image-moderation.service');
 const { updateImageNsfwLevel } = await import('../image-nsfw-level');
@@ -66,13 +69,14 @@ const { bustProfilePictures } = await import('../profile-picture-cache');
 const deleteImages = (ids: number[]) => deleteModeratorImages(ids, MODERATOR);
 
 const SCHEMA = `
+CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
   "url" TEXT,
   "type" TEXT,
   "needsReview" TEXT,
   "blockedFor" TEXT,
-  "ingestion" TEXT,
+  "ingestion" TEXT NOT NULL DEFAULT 'Pending',
   "metadata" JSONB,
   "pHash" BIGINT,
   "postId" INTEGER,
@@ -91,12 +95,11 @@ CREATE TABLE "CsamReport" (
   "id" SERIAL PRIMARY KEY, "userId" INTEGER, "details" JSONB NOT NULL DEFAULT '{}',
   "images" JSONB NOT NULL DEFAULT '[]', "reportSentAt" TIMESTAMP(3), "archivedAt" TIMESTAMP(3)
 );
-CREATE TABLE "EvidenceHeldUser" ("userId" INTEGER);
 CREATE TABLE "Appeal" ("id" SERIAL, "entityType" TEXT, "entityId" INTEGER, "status" TEXT);
 CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
 CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
 CREATE TYPE "JobQueueType" AS ENUM (
-  'BlockedImageDelete', 'ImageScan', 'ImageStorageDelete', 'UpdateNsfwLevel', 'CdnAccessSync', 'ImageDelete'
+  'PendingDelete', 'BlockedImageDelete', 'ImageScan', 'ImageStorageDelete', 'UpdateNsfwLevel', 'CdnAccessSync', 'ImageDelete'
 );
 CREATE TABLE "JobQueue" ("type" "JobQueueType", "entityType" "EntityType", "entityId" INTEGER,
   "data" JSONB, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
@@ -109,7 +112,7 @@ CREATE TABLE "Model3D" (
 );
 CREATE TABLE "Model3DMetric" ("model3dId" INTEGER, "nsfwLevel" INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE "User" (
-  "id" INTEGER PRIMARY KEY,
+  "id" INTEGER PRIMARY KEY, "deletedAt" TIMESTAMP(3),
   "profilePictureId" INTEGER REFERENCES "Image"(id) ON DELETE SET NULL,
   "image" TEXT,
   "meta" JSONB
@@ -120,6 +123,10 @@ CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL 
   WHERE id = ANY(ids) AND "ingestion" IS DISTINCT FROM 'Blocked' AND "blockedFor" IS NULL
 $$;
 CREATE TABLE "TagsOnImageDetails" ("imageId" INTEGER, "tagId" INTEGER, "disabled" BOOLEAN);
+CREATE TABLE "ImageRatingRequest" (
+  "imageId" INTEGER NOT NULL, "userId" INTEGER NOT NULL, "nsfwLevel" INTEGER NOT NULL,
+  "status" TEXT NOT NULL DEFAULT 'Pending', PRIMARY KEY ("imageId", "userId")
+);
 CREATE FUNCTION queue_cdn_access_sync(entity_id INTEGER, entity_type TEXT, payload JSONB)
   RETURNS VOID LANGUAGE SQL AS $$ SELECT $$;
 `;
@@ -143,10 +150,10 @@ const ownerRow = async () =>
 beforeEach(async () => {
   del.mockReset();
   del.mockImplementation(async () => 0);
-  hSet.mockClear();
   syncSearchIndexBulk.mockClear();
   db = await freshPglite();
   await db.exec(SCHEMA);
+  await db.exec(imageUseTablesSql);
   await db.query(
     `INSERT INTO "Image" ("id", "url", "type", "userId", "nsfwLevel") VALUES
       ($1, 'avatar-key', 'image', $3, 1), ($2, 'other-key', 'image', $3, 1)`,
@@ -169,11 +176,6 @@ describe('moderator writes to an image that is a profile picture', () => {
     await blockImage({ imageId: AVATAR_ID, userId: 1 });
 
     expect(bustedKeys()).toContain(avatarKey);
-    // The event engine's copy too.
-    expect(hSet).toHaveBeenCalledWith(`user:profilePicture:v3:${AVATAR_OWNER}`, {
-      debounce: '1',
-      cachedAt: expect.any(String),
-    });
   });
 
   it('blockImage clears a User.image naming the blocked picture and evicts the basic user', async () => {
@@ -201,7 +203,7 @@ describe('moderator writes to an image that is a profile picture', () => {
   it('🔴 acceptImage after a block leaves User.image empty: the picture serves the avatar', async () => {
     await blockImage({ imageId: AVATAR_ID, userId: 1 });
     del.mockClear();
-    await acceptImage({ imageId: AVATAR_ID, userId: 1 });
+    await acceptImage({ csamReview: true, imageId: AVATAR_ID, userId: 1 });
 
     expect(await ownerRow()).toEqual({ image: null, meta: {} });
     // The accept itself evicts the picture's cache entry, so the accepted picture is read afresh.
@@ -209,9 +211,22 @@ describe('moderator writes to an image that is a profile picture', () => {
   });
 
   it('updateImageNsfwLevel evicts it', async () => {
-    await updateImageNsfwLevel({ id: AVATAR_ID, nsfwLevel: 16, userId: 1 });
+    await updateImageNsfwLevel({ csamReview: true, id: AVATAR_ID, nsfwLevel: 16, userId: 1 });
 
     expect(bustedKeys()).toContain(avatarKey);
+  });
+
+  it("a re-rate that leaves User.image alone still evicts the owner's session", async () => {
+    await updateImageNsfwLevel({ csamReview: true, id: AVATAR_ID, nsfwLevel: 16, userId: 1 });
+
+    expect((await ownerRow()).image).toBe('https://cdn.example/avatar-key/width=96');
+    expect(bustedKeys()).toContain(`${REDIS_KEYS.USER.SESSION}:${AVATAR_OWNER}`);
+  });
+
+  it('a re-rate of an image that is nobody’s picture evicts no session', async () => {
+    await updateImageNsfwLevel({ csamReview: true, id: OTHER_IMAGE_ID, nsfwLevel: 16, userId: 1 });
+
+    expect(bustedKeys().filter((key) => key.startsWith(`${REDIS_KEYS.USER.SESSION}:`))).toEqual([]);
   });
 
   it('an image delete evicts it, though the row naming the avatar is gone', async () => {
@@ -221,13 +236,35 @@ describe('moderator writes to an image that is a profile picture', () => {
   });
 
   it('acceptImage evicts it: the accept recomputes the rating from tags', async () => {
-    await acceptImage({ imageId: AVATAR_ID, userId: 1 });
+    await acceptImage({ csamReview: true, imageId: AVATAR_ID, userId: 1 });
 
     expect(bustedKeys()).toContain(avatarKey);
   });
 
+  it('records the new rating on an image under an account-deletion grace block', async () => {
+    await db.query(
+      `UPDATE "Image" SET "metadata" = '{"accountDeletionPriorIngestion": "Scanned", "accountDeletionPriorNsfwLevel": 1, "accountDeletionPriorNsfwLevelLocked": false}' WHERE "id" = $1`,
+      [OTHER_IMAGE_ID]
+    );
+
+    await updateImageNsfwLevel({ csamReview: true, id: OTHER_IMAGE_ID, nsfwLevel: 32, userId: 1 });
+    await updateImageNsfwLevel({ csamReview: true, id: AVATAR_ID, nsfwLevel: 16, userId: 1 });
+
+    const { rows } = await db.query<{ id: number; metadata: Record<string, unknown> | null }>(
+      `SELECT "id", "metadata" FROM "Image" WHERE "id" IN ($1, $2)`,
+      [OTHER_IMAGE_ID, AVATAR_ID]
+    );
+    const byId = new Map(rows.map((row) => [row.id, row.metadata ?? {}]));
+    expect(byId.get(OTHER_IMAGE_ID)).toMatchObject({
+      accountDeletionPriorNsfwLevel: 32,
+      accountDeletionPriorNsfwLevelLocked: true,
+    });
+    // Control: an image with no grace block gets no recorded rating.
+    expect(byId.get(AVATAR_ID)).not.toHaveProperty('accountDeletionPriorNsfwLevel');
+  });
+
   it("evicts nothing for an image that is nobody's avatar", async () => {
-    await updateImageNsfwLevel({ id: OTHER_IMAGE_ID, nsfwLevel: 16, userId: 1 });
+    await updateImageNsfwLevel({ csamReview: true, id: OTHER_IMAGE_ID, nsfwLevel: 16, userId: 1 });
 
     expect(bustedKeys()).not.toContain(avatarKey);
   });
@@ -237,7 +274,7 @@ describe('moderator writes to an image that is a profile picture', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     await expect(
-      updateImageNsfwLevel({ id: AVATAR_ID, nsfwLevel: 16, userId: 1 })
+      updateImageNsfwLevel({ csamReview: true, id: AVATAR_ID, nsfwLevel: 16, userId: 1 })
     ).resolves.toBeUndefined();
     const { rows } = await db.query<{ nsfwLevel: number }>(
       `SELECT "nsfwLevel" FROM "Image" WHERE "id" = $1`,
@@ -260,5 +297,45 @@ describe('a moderator block of an image a stale User.image names', () => {
 
     expect(await ownerRow()).toEqual({ image: null, meta: {} });
     expect(bustedKeys()).toContain(`${REDIS_KEYS.USER.SESSION}:${AVATAR_OWNER}`);
+  });
+});
+
+describe('updateImageNsfwLevel rating requests', () => {
+  const requests = async () =>
+    (
+      await db.query<{ imageId: number; userId: number; status: string }>(
+        `SELECT "imageId", "userId", "status" FROM "ImageRatingRequest" ORDER BY "imageId", "userId"`
+      )
+    ).rows;
+
+  beforeEach(async () => {
+    await db.query(
+      `INSERT INTO "ImageRatingRequest" ("imageId", "userId", "nsfwLevel", "status") VALUES
+        ($1, 7, 4, 'Pending'), ($1, 8, 4, 'Unactioned'), ($2, 7, 4, 'Pending')`,
+      [AVATAR_ID, OTHER_IMAGE_ID]
+    );
+  });
+
+  // An Inquisitor ruling passes a status: left Pending, the requests return to the rating queue on unlock.
+  it("settles only the image's Pending requests with the status given", async () => {
+    await updateImageNsfwLevel({
+      csamReview: true,
+      id: AVATAR_ID,
+      nsfwLevel: 4,
+      status: 'Actioned',
+      userId: 1,
+    });
+
+    expect(await requests()).toEqual([
+      { imageId: AVATAR_ID, userId: 7, status: 'Actioned' },
+      { imageId: AVATAR_ID, userId: 8, status: 'Unactioned' },
+      { imageId: OTHER_IMAGE_ID, userId: 7, status: 'Pending' },
+    ]);
+  });
+
+  it('leaves every request alone without a status', async () => {
+    await updateImageNsfwLevel({ csamReview: true, id: AVATAR_ID, nsfwLevel: 4, userId: 1 });
+
+    expect((await requests()).map((r) => r.status)).toEqual(['Pending', 'Unactioned', 'Pending']);
   });
 });

@@ -1,7 +1,7 @@
-// Package beacon computes the Node app's answer to the two browser beacons — POST /api/internal/ping
-// (page views) and POST /api/internal/pulse (entity views) — and the tracker write each one makes,
-// byte for byte. DESIGN.md is the contract this package implements; every function names the Node
-// code it reproduces.
+// Package beacon computes the Node app's answer to the browser beacons — POST /api/internal/ping
+// (page views), POST /api/internal/pulse (entity views) and POST /api/track/batch (search and action
+// telemetry, trackbatch.go) — and the tracker writes each one makes, byte for byte. DESIGN.md is the
+// contract this package implements; every function names the Node code it reproduces.
 //
 // The rule, as in feed-go: answer only what can be answered exactly as the Node handler would, and
 // hand everything else back as a fallback (internal/fallback). A fallback is not an error: in serve
@@ -30,17 +30,34 @@ const (
 	TableViews     = "views"
 )
 
-// Write is one tracker insert: the Node Tracker POSTs Body (JSON.stringify of the row) to
-// `${CLICKHOUSE_TRACKER_URL}/track/${Table}`.
+// Write is one row. Through the tracker service (SinkTracker, the zero value) the Node Tracker POSTs
+// Body (JSON.stringify of the row) to `${CLICKHOUSE_TRACKER_URL}/track/${Table}`. A SinkClickHouse
+// row is inserted into Table directly (JSONEachRow), and the rows sharing an Insert number go in one
+// insert, as the Node code makes one insert per event.
 type Write struct {
-	Table string
-	Body  []byte
+	Table  string
+	Body   []byte
+	Sink   WriteSink
+	Insert int
 }
+
+// WriteSink is where a row goes.
+type WriteSink uint8
+
+const (
+	// SinkTracker is the ClickHouse tracker service (internal/tracker).
+	SinkTracker WriteSink = iota
+	// SinkClickHouse is a direct ClickHouse insert (the Node `clickhouse` client's insert).
+	SinkClickHouse
+)
 
 // Outcome is the response and the writes for one request.
 type Outcome struct {
 	Response Response
 	Writes   []Write
+	// Sinks are the optional /api/track/batch sinks an answered batch used (an impression or a feed
+	// event in it): what it needs switched on to be served. Zero for every other answer.
+	Sinks Sinks
 }
 
 // SessionResolver resolves the viewer (auth.Resolver). A nil user is signed out; an error is always a
@@ -63,6 +80,20 @@ type Engine struct {
 	// AUTH_SESSION_COOKIE_MODE_BY_SITE, else AUTH_SESSION_COOKIE_MODE and AUTH_LEGACY_READ.
 	ModeFor func(host string) (mode string, legacyRead bool)
 	Now     func() time.Time
+	// TrackBatchSinks are the optional /api/track/batch sinks Compute answers (serve mode:
+	// BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS / _FEED, both default off). A batch carrying an event
+	// of a sink that is off falls back whole. The shadow comparison uses AllSinks (ComputeShadow).
+	TrackBatchSinks Sinks
+	// FeedSampleRate is the `feed-events-sample-rate` Flipt variant read as parseSampleRate does, and
+	// whether a current reading exists. Nil, or no reading: a batch with a feed event falls back.
+	FeedSampleRate func() (rate float64, ok bool)
+	// PingServeRollDue is BEACON_GO_PING_SERVE_ROLL_DUE (serve mode only, default off): answer a ping
+	// whose session token is due a rolling refresh (rollDue) with the token as it is, instead of the
+	// `session-roll-due` fallback. The answer is Node's without the roll's Set-Cookie: the refresh
+	// changes only the cookie, never the session the row is written from, and this service never sets
+	// cookies, so the viewer's next Node request rolls it (as feed-go leaves it). Off, and always in
+	// the shadow comparison, the request falls back as before.
+	PingServeRollDue bool
 }
 
 func (e *Engine) now() time.Time {
@@ -79,8 +110,28 @@ func (e *Engine) Compute(ctx context.Context, endpoint string, r *Request) (Outc
 		return e.Ping(ctx, r)
 	case EndpointPulse:
 		return e.Pulse(ctx, r)
+	case EndpointTrackBatch:
+		return e.TrackBatch(ctx, r, e.TrackBatchSinks)
 	}
 	return Outcome{}, fallback.New("unknown-endpoint")
+}
+
+// ComputeShadow is Compute for the shadow comparison: /api/track/batch is computed with every sink
+// this service has ported (AllSinks), whatever the serve switches say, so the comparison measures the
+// whole port and Outcome.Sinks says which switches a batch would need; a ping is computed with
+// PingServeRollDue off. It never writes either way.
+func (e *Engine) ComputeShadow(ctx context.Context, endpoint string, r *Request) (Outcome, error) {
+	if endpoint == EndpointTrackBatch {
+		return e.TrackBatch(ctx, r, AllSinks)
+	}
+	if endpoint == EndpointPing && e.PingServeRollDue {
+		// Node's sampled answer to a roll-due ping carries the roll's Set-Cookie, which a served answer
+		// never has: the comparison keeps counting such a ping as the fallback.
+		shadow := *e
+		shadow.PingServeRollDue = false
+		return shadow.Ping(ctx, r)
+	}
+	return e.Compute(ctx, endpoint, r)
 }
 
 // prologue is what runs before either handler body: the rare request shapes left to the Node app (a
@@ -185,9 +236,11 @@ func (e *Engine) Ping(ctx context.Context, r *Request) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	// The session is resolved (awaited) before the response here, so a rolling refresh would add a
-	// Set-Cookie to this response: left to the Node app, which can mint it.
-	if user != nil && e.rollDue(user, r.HTTP.Host) {
+	// The session is resolved (awaited) before the response here, so Node's rolling refresh adds its
+	// Set-Cookie to this response. This service never sets cookies: without PingServeRollDue the
+	// request is left to the Node app, which asks the hub to mint the fresh token; with it, the ping is
+	// answered without the roll, which the viewer's next Node request makes.
+	if user != nil && !e.PingServeRollDue && e.rollDue(user, r.HTTP.Host) {
 		return Outcome{}, fallback.New("session-roll-due")
 	}
 	row := jsvalue.NewObject()
@@ -221,50 +274,12 @@ func (e *Engine) Pulse(ctx context.Context, r *Request) (Outcome, error) {
 	if done {
 		return out, err
 	}
-	// `req.headers.origin ?? req.headers.referer`: an Origin that was sent, even empty, wins.
-	source, ok := r.Header("origin")
-	if !ok {
-		source, _ = r.Header("referer")
+	if res, err := checkSameOrigin(r, resp); err != nil || res != nil {
+		return outcomeOf(res), err
 	}
-	sourceHost := ""
-	if source != "" {
-		h, res := urlHostOf(source)
-		switch res {
-		case urlUncertain:
-			return Outcome{}, fallback.New("url")
-		case urlHost:
-			sourceHost = h
-		}
-	}
-	host, hostOK := r.Header("host")
-	if sourceHost == "" || !hostOK || sourceHost != host {
-		return Outcome{Response: send400(resp, "invalid request")}, nil
-	}
-
-	invalidBody := func() Outcome { return Outcome{Response: send400(resp, "invalid body")} }
-	var parsed jsvalue.Value
-	switch pb.kind {
-	case bodyText:
-		v, err := jsvalue.Parse(pb.text)
-		if errors.Is(err, jsvalue.ErrTooDeep) {
-			return Outcome{}, fallback.New("json-depth")
-		}
-		if err != nil {
-			return invalidBody(), nil
-		}
-		parsed = v
-	case bodyJSON:
-		parsed = pb.json
-		if parsed.Kind == jsvalue.String {
-			v, err := jsvalue.Parse(parsed.S)
-			if errors.Is(err, jsvalue.ErrTooDeep) {
-				return Outcome{}, fallback.New("json-depth")
-			}
-			if err != nil {
-				return invalidBody(), nil
-			}
-			parsed = v
-		}
+	parsed, res, err := beaconBody(pb, resp)
+	if err != nil || res != nil {
+		return outcomeOf(res), err
 	}
 	values, ok := parseAddView(parsed)
 	if !ok {
@@ -304,6 +319,62 @@ func (e *Engine) Pulse(ctx context.Context, r *Request) (Outcome, error) {
 		Response: end200(resp),
 		Writes:   []Write{{Table: TableViews, Body: jsvalue.Stringify(jsvalue.ObjectValue(row))}},
 	}, nil
+}
+
+// checkSameOrigin is the Origin / Referer guard /api/internal/pulse and /api/track/batch share:
+// `source = req.headers.origin ?? req.headers.referer` (an Origin that was sent, even empty, wins);
+// no source, a `new URL` throw, or a host other than `req.headers.host` is `400 invalid request`.
+// It returns that response, or nil when the request passes.
+func checkSameOrigin(r *Request, resp Response) (*Response, error) {
+	source, ok := r.Header("origin")
+	if !ok {
+		source, _ = r.Header("referer")
+	}
+	sourceHost := ""
+	if source != "" {
+		h, res := urlHostOf(source)
+		switch res {
+		case urlUncertain:
+			return nil, fallback.New("url")
+		case urlHost:
+			sourceHost = h
+		}
+	}
+	host, hostOK := r.Header("host")
+	if sourceHost == "" || !hostOK || sourceHost != host {
+		out := send400(resp, "invalid request")
+		return &out, nil
+	}
+	return nil, nil
+}
+
+// beaconBody is the body step /api/internal/pulse and /api/track/batch share:
+// `typeof req.body === 'string' ? JSON.parse(req.body) : req.body`, a throw answered with
+// `400 invalid body`. It returns the parsed value, or that response.
+func beaconBody(pb parsedBody, resp Response) (jsvalue.Value, *Response, error) {
+	text := pb.text
+	if pb.kind == bodyJSON {
+		if pb.json.Kind != jsvalue.String {
+			return pb.json, nil, nil
+		}
+		text = pb.json.S
+	}
+	v, err := jsvalue.Parse(text)
+	if errors.Is(err, jsvalue.ErrTooDeep) {
+		return jsvalue.Value{}, nil, fallback.New("json-depth")
+	}
+	if err != nil {
+		out := send400(resp, "invalid body")
+		return jsvalue.Value{}, &out, nil
+	}
+	return v, nil, nil
+}
+
+func outcomeOf(r *Response) Outcome {
+	if r == nil {
+		return Outcome{}
+	}
+	return Outcome{Response: *r}
 }
 
 // The pageViews column bounds (tracker.ts UINT32_MAX / INT16_MAX).

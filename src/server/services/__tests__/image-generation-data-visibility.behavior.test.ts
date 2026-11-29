@@ -1,3 +1,4 @@
+import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -66,6 +67,7 @@ beforeAll(async () => {
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
+    CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "Image" (
       minor boolean DEFAULT false,
       id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
@@ -80,7 +82,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "Article" (
       id int PRIMARY KEY, "coverId" int, status text, "publishedAt" timestamp, ingestion text,
-      "bannerId" int
+      "bannerId" int, availability "Availability" DEFAULT 'Public', "userId" int
     );
     CREATE TABLE "CollectionContributor" (
       "collectionId" int, "userId" int, permissions "CollectionContributorPermission"[]
@@ -95,6 +97,8 @@ beforeAll(async () => {
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
       status text NOT NULL
     );
+    ${serverCopyTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   // Tagged-template calls, and `managesPostCollection`'s single prebuilt `Prisma.sql` argument.
@@ -179,9 +183,9 @@ function ctxFor(viewer: Viewer, { canViewNsfw = true, crawler = false, scopedTok
   } as unknown as MediaViewer & { cache: { edgeTTL: number } };
 }
 
-async function sees(viewer: Viewer) {
+async function sees(viewer: Viewer, { scopedToken = false } = {}) {
   try {
-    const data = await getImageGenerationData({ id: 1, viewer: ctxFor(viewer) });
+    const data = await getImageGenerationData({ id: 1, viewer: ctxFor(viewer, { scopedToken }) });
     // The payload itself, so a stubbed early return can't pass as "visible".
     expect(data.meta?.prompt).toBe('a prompt');
     return true;
@@ -375,9 +379,14 @@ describe('getImageGenerationData visibility', () => {
       );
     });
 
-    it('is not found for its owner or a manager of the collection', async () => {
-      expect(await sees(SELF)).toBe(false);
+    it('is found for its owner, and not for a manager of the collection or a stranger', async () => {
+      expect(await sees(SELF)).toBe(true);
       expect(await sees({ userId: MANAGER })).toBe(false);
+      expect(await sees(OTHER)).toBe(false);
+    });
+
+    it("is not found for its owner on a scoped key: the owner's view needs a session or full-access key", async () => {
+      expect(await sees(SELF, { scopedToken: true })).toBe(false);
     });
 
     it('is served to a moderator', async () => {
@@ -873,10 +882,10 @@ describe('imageVisibilityConditions for image.get', () => {
 });
 
 describe('blockedFor on a single-image read', () => {
-  async function visibleTo(viewer: Viewer) {
+  async function visibleTo(viewer: Viewer, ownerKeepsBlockedRow = false) {
     const raw = pgliteRaw(db);
     const where = Prisma.join(
-      [Prisma.sql`i.id = 1`, ...imageVisibilityConditions(viewer)],
+      [Prisma.sql`i.id = 1`, ...imageVisibilityConditions({ ...viewer, ownerKeepsBlockedRow })],
       ' AND '
     );
     const rows =
@@ -893,13 +902,21 @@ describe('blockedFor on a single-image read', () => {
     }
   }
 
-  it.each(['moderated', 'AiNotVerified', 'a prompt audit reason'])(
-    'shows an image blocked for %s only to its owner and moderators',
-    async (reason) => {
+  // civitai/civitai#10505: by default a read serves media, so a block refuses the owner too,
+  // except the metadata hold; a read that strips the media itself keeps the owner the row.
+  it.each([
+    ['moderated', false],
+    ['AiNotVerified', true],
+    ['a prompt audit reason', false],
+  ] as const)(
+    'shows an image blocked for %s to moderators, and to its owner where the rule allows',
+    async (reason, ownerServed) => {
       await seed({ image: { '"blockedFor"': `'${reason}'` } });
       expect(await visibleTo(ANON)).toBe(false);
       expect(await visibleTo(OTHER)).toBe(false);
-      expect(await visibleTo(SELF)).toBe(true);
+      expect(await visibleTo(SELF)).toBe(ownerServed);
+      expect(await visibleTo(SELF, true)).toBe(true);
+      expect(await visibleTo(OTHER, true)).toBe(false);
       expect(await visibleTo(MOD)).toBe(true);
     }
   );

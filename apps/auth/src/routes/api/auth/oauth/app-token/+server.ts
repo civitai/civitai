@@ -1,14 +1,21 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { parseTokenScope, TokenScope } from '@civitai/auth/token-scope';
+import { isAppAssistantClientAllowedFor } from '@civitai/auth/app-assistant-client';
 import { db } from '$lib/server/db/db';
 import { isInternalRequest } from '$lib/server/auth/internal';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
 import { getClientIp } from '$lib/server/auth/request';
 import { parseBody } from '$lib/server/oauth/http';
 import { hasScope, isScopeGrantable, scopeFromColumn } from '$lib/server/oauth/scope';
-import { checkOAuthRateLimit } from '$lib/server/oauth/rate-limit';
+import {
+  checkOAuthRateLimit,
+  oauthRetryAfter,
+  rateLimitedResponse,
+} from '$lib/server/oauth/rate-limit';
 import { logOAuthEvent } from '$lib/server/oauth/audit-log';
 import { AppBlockSuspendedError, createAppAccessToken } from '$lib/server/oauth/token-helpers';
+import { MemorializedAccountError } from '$lib/server/auth/account-refusal';
+import { isOfflineGrantOn } from '$lib/server/oauth/offline-grant';
 import {
   APP_TOKEN_DEFAULT_TTL,
   APP_TOKEN_MAX_TTL,
@@ -25,6 +32,8 @@ export const POST: RequestHandler = async ({ request }) => {
   if (!isInternalRequest(request)) return bad('unauthorized', undefined, 401);
 
   const body = (await parseBody(request)) as Record<string, unknown>;
+  if (body.impersonatedBy != null)
+    return bad('impersonation_refused', 'Apps are paused while impersonating', 403);
   const userId = Number(body.userId);
   const clientId = typeof body.clientId === 'string' ? body.clientId : '';
   // A JSON number (or a decimal string), bounded against ALL_SCOPES (incl. the opt-in bits).
@@ -35,6 +44,10 @@ export const POST: RequestHandler = async ({ request }) => {
   if (!Number.isInteger(userId) || userId <= 0 || !clientId) {
     return bad('invalid_request', 'userId and clientId are required');
   }
+  // An App Assistant client mints only for the user its id names, whatever consents exist.
+  if (!isAppAssistantClientAllowedFor(clientId, userId)) {
+    return bad('invalid_client', 'Unknown client');
+  }
   if (requestedScope === null) {
     return bad('invalid_scope', 'Invalid scope value');
   }
@@ -43,7 +56,11 @@ export const POST: RequestHandler = async ({ request }) => {
   }
 
   if (!(await checkOAuthRateLimit('app-token', `${userId}:${clientId}`))) {
-    return bad('rate_limited', 'Too many app token requests', 429);
+    return rateLimitedResponse(
+      oauthRetryAfter('app-token'),
+      undefined,
+      'Too many app token requests'
+    );
   }
 
   const client = await db
@@ -81,10 +98,15 @@ export const POST: RequestHandler = async ({ request }) => {
   try {
     minted = await createAppAccessToken(userId, clientId, scope, ttlSeconds, {
       refuseSuspendedAppBlock: true,
+      // Offline-grant flag on: the token records that it was minted for a user on the site.
+      ...((await isOfflineGrantOn()) && { mintOrigin: 'app_token' as const }),
     });
   } catch (err) {
     if (err instanceof AppBlockSuspendedError) {
       return bad('access_denied', 'This application is not currently available.', 403);
+    }
+    if (err instanceof MemorializedAccountError) {
+      return bad('access_denied', 'Account unavailable', 403);
     }
     throw err;
   }

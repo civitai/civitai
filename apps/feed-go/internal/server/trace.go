@@ -104,6 +104,14 @@ func (s *Server) NoteProxyError(r *http.Request, reason string, err error) {
 
 // PublicEndpoint is the feed_endpoint of a public path ("" for any other).
 func PublicEndpoint(path string) string {
+	switch {
+	case path == V1ModelsPath:
+		return EndpointV1Models
+	case strings.HasPrefix(path, V1ModelsPath+"/"):
+		return EndpointV1ModelsID
+	case path == V1ImagesPath:
+		return EndpointV1Images
+	}
 	switch strings.TrimPrefix(path, "/api/trpc/") {
 	case Procedure:
 		return EndpointAsPosts
@@ -115,14 +123,15 @@ func PublicEndpoint(path string) string {
 	return ""
 }
 
-// proxy hands r to the fallback proxy, inside a client span `fallback-proxy <endpoint>` when tracing
-// is on, so the proxy's injected traceparent makes the Node app's span its child.
-func (s *Server) proxy(w http.ResponseWriter, r *http.Request, endpoint string) {
+// proxyVia hands r to upstream (a route's fallback proxy), inside a client span
+// `fallback-proxy <endpoint>` when tracing is on, so the proxy's injected traceparent makes the Node
+// app's span its child. Only handBack calls it (eval mode's stub is decided there).
+func (s *Server) proxyVia(upstream http.Handler, w http.ResponseWriter, r *http.Request, endpoint string) {
 	if s.Tracer == nil {
-		s.Fallback.ServeHTTP(w, r)
+		upstream.ServeHTTP(w, r)
 		return
 	}
 	ctx, span := s.Tracer.Start(r.Context(), "fallback-proxy "+endpoint, trace.WithSpanKind(trace.SpanKindClient))
 	defer span.End()
-	s.Fallback.ServeHTTP(w, r.WithContext(ctx))
+	upstream.ServeHTTP(w, r.WithContext(ctx))
 }

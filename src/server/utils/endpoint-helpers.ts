@@ -25,13 +25,28 @@ import { generateSecretHash } from '~/server/utils/key-generator';
 import { getAllServerHosts } from '~/server/utils/server-domain';
 import type { Partner } from '~/shared/utils/prisma/models';
 import { instrumentApiResponse, reconstructApiRoute } from '~/server/prom/http-errors';
-import { isClientAbortError, isDriverAuthoredMessage } from '~/server/utils/errorHandling';
+import { apiProfileRoute, pyroscopeArmed, withProfileRoute } from '~/server/pyroscope-labels';
+import {
+  isClientAbortError,
+  isDriverAuthoredMessage,
+  toDbUnavailableError,
+} from '~/server/utils/errorHandling';
 import { isDefined } from '~/utils/type-guards';
 import { PRIVATE_CACHE_CONTROL } from '~/server/middleware/middleware-utils';
 import { isConfiguredSecret } from '~/server/utils/configured-secret';
 import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
-import { matchProbeToken, matchWebhookToken } from '~/server/utils/webhook-token';
+import {
+  matchProbeToken,
+  matchWebhookToken,
+  type TokenMatchSlot,
+} from '~/server/utils/webhook-token';
+import {
+  recordAdminEndpointAudit,
+  type AdminAuditCredential,
+  type AdminAuditOutcome,
+} from '~/server/utils/admin-endpoint-audit';
 import { recordWebhookTokenMatch } from '~/server/prom/webhook-token.metrics';
+import { distinctAdminToken, type AdminEndpointTokenName } from '~/server/utils/admin-token';
 import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 import { requireFullScopeSession } from '~/server/utils/require-full-scope-session';
 import { logToAxiom, buildCentralErrorLog, wasServerFaultLogged } from '~/server/logging/client';
@@ -289,7 +304,8 @@ type AxiomAPIRequest = NextApiRequest & { log: Logger };
 // `withAxiom`). Records a `civitai_app_http_errors_total` sample for any 5xx
 // response — however it's produced — by attaching one `finish` listener. Steady-
 // state cost is one listener registration + an int compare; the route
-// normalization runs only on 5xx. See src/server/prom/http-errors.ts.
+// normalization runs only on 5xx (and per request on a Pyroscope-armed pool, for the
+// profile `route` label). See src/server/prom/http-errors.ts.
 function withApiMetrics(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void | NextApiResponse>
 ) {
@@ -298,6 +314,13 @@ function withApiMetrics(
     // `await` without returning so this closure is Promise<void> — withAxiom's
     // AxiomApiHandler overload requires that, and withAxiom already discards a
     // handler's return value (same shape the 6 wrappers below rely on).
+    if (pyroscopeArmed) {
+      await withProfileRoute(
+        () => apiProfileRoute(reconstructApiRoute(req)),
+        () => handler(req, res)
+      );
+      return;
+    }
     await handler(req, res);
   });
 }
@@ -362,17 +385,19 @@ function presentedTokens(req: NextApiRequest) {
 
 const MIN_HEADER_TOKEN_LENGTH = 32;
 
+function isUsableHeaderToken(token: string | undefined): token is string {
+  return (
+    isConfiguredSecret(token) && token === token.trim() && token.length >= MIN_HEADER_TOKEN_LENGTH
+  );
+}
+
 export function HeaderTokenSecuredEndpoint(
   getToken: () => string | undefined,
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>
 ) {
   return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const token = getToken();
-    if (
-      !isConfiguredSecret(token) ||
-      token !== token.trim() ||
-      token.length < MIN_HEADER_TOKEN_LENGTH
-    ) {
+    if (!isUsableHeaderToken(token)) {
       res.status(503).json({ error: 'Endpoint not configured' });
       return;
     }
@@ -392,6 +417,61 @@ export function HeaderTokenSecuredEndpoint(
   });
 }
 
+/**
+ * An admin endpoint with its own `x-admin-token` (`distinctAdminToken`): no webhook, probe or job
+ * token is accepted, in any position. 404 while the token is unset, too short, or equal to another
+ * token, so an unprovisioned route looks absent. Every call writes an `admin-endpoint-audit` record.
+ */
+export function AdminTokenEndpoint(
+  tokenName: AdminEndpointTokenName,
+  handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
+  options: { audit: string }
+) {
+  return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
+    const startedAt = Date.now();
+    const adminHeader = req.headers['x-admin-token'];
+    const { bearer, queryToken, header } = presentedTokens(req);
+    const presented: AdminAuditCredential[] = [
+      ...(header !== undefined ? ['header' as const] : []),
+      ...(typeof adminHeader === 'string' && adminHeader !== '' ? ['admin-header' as const] : []),
+      ...(bearer !== undefined ? ['bearer' as const] : []),
+      ...(queryToken !== undefined ? ['query' as const] : []),
+    ];
+    let matched = false;
+    let outcome: AdminAuditOutcome = 'rejected';
+    try {
+      const token = distinctAdminToken(tokenName);
+      if (!isUsableHeaderToken(token)) {
+        res.status(404).json({ error: 'Not found' });
+        return;
+      }
+      if (req.url?.includes('?') || Object.keys(req.query ?? {}).length) {
+        res.status(400).json({ error: 'This endpoint takes no query string' });
+        return;
+      }
+      if (typeof adminHeader !== 'string' || !timingSafeEqualStrings(token, adminHeader)) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      matched = true;
+      outcome = 'error';
+      await handler(req, res);
+      outcome = 'accepted';
+    } finally {
+      recordAdminEndpointAudit(req, {
+        action: options.audit,
+        slot: matched ? 'admin' : 'none',
+        presented,
+        outcome,
+        // A throw before responding escapes to Next, which answers 500.
+        status: outcome === 'error' && !res.headersSent ? 500 : res.statusCode,
+        durationMs: Date.now() - startedAt,
+      });
+    }
+  });
+}
+
 export function JobEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>
 ) {
@@ -403,14 +483,15 @@ export function JobEndpoint(
  * is set. Only `WEBHOOK_TOKEN` decides whether the endpoint is configured.
  */
 export function WebhookEndpoint(
-  handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>
+  handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
+  options: { audit?: string } = {}
 ) {
-  return webhookTokenEndpoint(handler, false);
+  return webhookTokenEndpoint(handler, false, options.audit);
 }
 
 /**
- * `WebhookEndpoint` that also accepts `PROBE_TOKEN`, for /api/live, /api/ready and /api/health
- * only (pinned by webhook-endpoint-probe-token.test.ts).
+ * `WebhookEndpoint` that also accepts `PROBE_TOKEN`, for /api/live, /api/ready, /api/health and
+ * /api/metrics only (pinned by webhook-endpoint-probe-token.test.ts).
  */
 export function ProbeEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>
@@ -418,31 +499,57 @@ export function ProbeEndpoint(
   return webhookTokenEndpoint(handler, true);
 }
 
+/** `audit` names the action in an `admin-endpoint-audit` record written for every call, 401s included. */
 function webhookTokenEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
-  acceptProbeToken: boolean
+  acceptProbeToken: boolean,
+  audit?: string
 ) {
   return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
-    if (!isConfiguredSecret(env.WEBHOOK_TOKEN)) {
-      res.status(503).json({ error: 'Endpoint not configured' });
-      return;
-    }
+    const startedAt = Date.now();
+    let slot: TokenMatchSlot | undefined;
+    let presented: AdminAuditCredential[] = [];
+    let outcome: AdminAuditOutcome = 'rejected';
+    try {
+      if (!isConfiguredSecret(env.WEBHOOK_TOKEN)) {
+        res.status(503).json({ error: 'Endpoint not configured' });
+        return;
+      }
 
-    const { bearer, queryToken, header } = presentedTokens(req);
-    // Same rule as `TokenSecuredEndpoint`: a present `x-webhook-token` is the only credential read.
-    const slot =
-      header !== undefined
-        ? matchWebhookToken(header)
-        : matchWebhookToken(bearer) ??
-          matchWebhookToken(queryToken) ??
-          (acceptProbeToken ? matchProbeToken(bearer) ?? matchProbeToken(queryToken) : undefined);
-    if (!slot) {
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
-    recordWebhookTokenMatch(req, slot);
+      const { bearer, queryToken, header } = presentedTokens(req);
+      presented = [
+        ...(header !== undefined ? ['header' as const] : []),
+        ...(bearer !== undefined ? ['bearer' as const] : []),
+        ...(queryToken !== undefined ? ['query' as const] : []),
+      ];
+      // Same rule as `TokenSecuredEndpoint`: a present `x-webhook-token` is the only credential read.
+      slot =
+        header !== undefined
+          ? matchWebhookToken(header)
+          : matchWebhookToken(bearer) ??
+            matchWebhookToken(queryToken) ??
+            (acceptProbeToken ? matchProbeToken(bearer) ?? matchProbeToken(queryToken) : undefined);
+      if (!slot) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      recordWebhookTokenMatch(req, slot);
 
-    await handler(req, res);
+      outcome = 'error';
+      await handler(req, res);
+      outcome = 'accepted';
+    } finally {
+      if (audit)
+        recordAdminEndpointAudit(req, {
+          action: audit,
+          slot: slot ?? 'none',
+          presented,
+          outcome,
+          // A throw before responding escapes to Next, which answers 500.
+          status: outcome === 'error' && !res.headersSent ? 500 : res.statusCode,
+          durationMs: Date.now() - startedAt,
+        });
+    }
   });
 }
 
@@ -675,7 +782,8 @@ export function AuthedEndpoint(
   handler: (
     req: AxiomAPIRequest,
     res: NextApiResponse,
-    user: SessionUser
+    user: SessionUser,
+    session: Session
   ) => Promise<void | NextApiResponse>,
   allowedMethods: string[] = ['GET'],
   { allowBanned = false, scope }: EndpointAuthOptions = {}
@@ -701,7 +809,7 @@ export function AuthedEndpoint(
         );
     if (session === false) return;
     if (!session?.user) return res.status(401).json({ error: 'Unauthorized' });
-    await handler(req, res, session.user);
+    await handler(req, res, session.user, session);
   });
 }
 
@@ -844,6 +952,13 @@ export function handleEndpointError(res: NextApiResponse, e: unknown) {
     if (!res.headersSent) noStore(res).status(499).end();
     return;
   }
+  // An unreachable database answers the same retryable 503 (generic message, re-map logged) as the
+  // tRPC path's `mapDbUnavailable`, whether or not the handler wrapped the driver error.
+  const dbUnavailable = toDbUnavailableError(
+    e instanceof TRPCError ? e : new TRPCError({ code: 'INTERNAL_SERVER_ERROR', cause: e }),
+    restRouteFor(res)
+  );
+  if (dbUnavailable) e = dbUnavailable;
   if (e instanceof TRPCError) {
     const apiError = e as TRPCError;
     const status = getHTTPStatusCodeFromError(apiError);
