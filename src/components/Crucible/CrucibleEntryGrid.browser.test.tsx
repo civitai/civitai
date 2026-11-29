@@ -84,3 +84,45 @@ describe('CrucibleEntryGrid — removing an entry', () => {
     expect(onEntryClick).not.toHaveBeenCalled();
   });
 });
+
+describe('CrucibleEntryGrid — an entry across a block', () => {
+  const cards = () => Array.from(document.querySelectorAll<HTMLElement>('.group.cursor-pointer'));
+  const viewerOpen = () => !!document.querySelector('[role="dialog"]');
+
+  test('opens in the media viewer, not the image detail', async () => {
+    renderWithProviders(
+      <CrucibleEntryGrid
+        entries={[entry(1), entry(2)]}
+        onEntryClick={onEntryClick}
+        status={CrucibleStatus.Completed}
+        blockRelations={new Map([[entry(2).userId, true]])}
+      />,
+      { user: { id: 1 } }
+    );
+    await expect.poll(() => cards()).toHaveLength(2);
+
+    cards()[1].click();
+    await expect.poll(viewerOpen).toBe(true);
+    expect(onEntryClick).not.toHaveBeenCalled();
+  });
+
+  test('leaves every other entry opening the image detail', async () => {
+    renderWithProviders(
+      <CrucibleEntryGrid
+        entries={[entry(1), entry(2)]}
+        onEntryClick={onEntryClick}
+        status={CrucibleStatus.Completed}
+        blockRelations={new Map([[entry(2).userId, true]])}
+      />,
+      { user: { id: 1 } }
+    );
+    await expect.poll(() => cards()).toHaveLength(2);
+
+    cards()[0].click();
+    expect(onEntryClick).toHaveBeenCalledTimes(1);
+    expect(onEntryClick.mock.calls[0][0]).toMatchObject({ id: 1 });
+    // Paging from the image detail skips the blocked entry.
+    expect(onEntryClick.mock.calls[0][1]).toEqual([entry(1).imageId]);
+    expect(viewerOpen()).toBe(false);
+  });
+});

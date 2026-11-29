@@ -128,7 +128,7 @@ func TestPersonalHotLeadSkipsPortedShapes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", input, err)
 		}
-		if err := s.personalHotLead(ctx, req, user); err != nil {
+		if err := s.personalHotLead(ctx, &req, user); err != nil {
 			t.Fatalf("%s: %v", input, err)
 		}
 		if got := len(flag.asked()) == 1; got != asked {

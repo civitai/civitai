@@ -120,6 +120,11 @@ type Config struct {
 	// FEED_GO_CACHE_WRITEBACK lists `creator-memberships`. It needs the miss computation
 	// (FEED_GO_COMPUTE_MISSES, default on).
 	GetAllServeMembershipMiss bool
+	// GetAllServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): compute
+	// a later page (a cursor) of the Hot feed of a viewer the `personal-hot-lead` flag is on for, with
+	// the viewer's cached lead excluded as Node's later page excludes it (DESIGN.md §15.2.3). Off, it is
+	// the `model-getall-personal-hot-lead` fallback, as before; page 1 always is.
+	GetAllServePersonalLeadCursor bool
 	// TierMetadataKey is TIER_METADATA_KEY, the Node app's own variable read as its
 	// `z.string().default('tier')` reads it: unset is `tier`, and any value set, the empty string
 	// included, is the key as given (set empty, Node reads `productMeta[""]`, so every tier is free).
@@ -172,6 +177,14 @@ type Config struct {
 	// request is the `infinite-hat-turf` fallback, as before the port; on, a signed-in viewer's main
 	// feed still is.
 	InfiniteServeHatTurfIgnored bool
+	// InfiniteServeShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS (default off): on an
+	// `image.getInfinite` carousel (prioritizedUserIds with a modelVersionId), a version-showcase miss
+	// that is a bust's debounce marker or a lag-flagged version is decided as Node's lookup decides it
+	// (the flagged version on the primary; feed.InfinitePorts.ShowcaseMiss) instead of the
+	// `prioritized-showcase-miss` fallback. Nothing is written. Needs FEED_GO_COMPUTE_MISSES (otherwise
+	// the miss falls back); a flagged version also needs the primary, which is opened only for a
+	// written-back cache that reads it (without it the flagged miss still falls back).
+	InfiniteServeShowcaseMiss bool
 	// V1ImagesServeImageID is FEED_GO_V1_IMAGES_SERVE_IMAGE_ID (default off): compute a `GET
 	// /api/v1/images` request with `imageId` on the legacy Postgres path (feed.V1Ports.ImageID). Off,
 	// such a request is the `v1-image-id` fallback, as before the port.
@@ -182,6 +195,19 @@ type Config struct {
 	// The page is read per version of the model (feed.ImagesQuery.PerVersionTopN), the same rows as
 	// Node's join without reading the model's whole gallery first (DESIGN.md §13.2.1, Cost).
 	V1ImagesServeModelOnly bool
+	// V1ImagesServeTags is FEED_GO_V1_IMAGES_SERVE_TAGS (default off): compute a `GET /api/v1/images`
+	// request with `tags` (feed.V1Ports.Tags), the blocked browsing tags stripped as Node strips them.
+	// Off, such a request is the `v1-tags` fallback, as before the port.
+	V1ImagesServeTags bool
+	// V1ImagesServeBaseModels is FEED_GO_V1_IMAGES_SERVE_BASE_MODELS (default off): compute a `GET
+	// /api/v1/images` request with `baseModels` (feed.V1Ports.BaseModels). Off, such a request is the
+	// `v1-base-models` fallback, as before the port.
+	V1ImagesServeBaseModels bool
+	// V1ImagesServeWithTags is FEED_GO_V1_IMAGES_SERVE_WITH_TAGS (default off): compute a `GET
+	// /api/v1/images` request with `withTags=true` (feed.V1Ports.WithTags: each image's tags as `{ id,
+	// name }`, from the image-tags cache). Off, such a request is the `v1-with-tags` fallback, as before
+	// the port.
+	V1ImagesServeWithTags bool
 	// AnswerRegionBlocked is FEED_GO_ANSWER_REGION_BLOCKED (default off): answer a public request from a
 	// region on REGION_BLOCK_CONFIG with the app's own 451 here (server.Server.AnswerRegionBlocked).
 	// Off, it is the `region-blocked` fallback, proxied to the Node app, which answers the 451.
@@ -194,6 +220,24 @@ type Config struct {
 	// `feed-status` fallback, proxied to the Node app, which calls the feed again. It changes nothing
 	// while ServeInfinite is off.
 	InfiniteAnswerFeedUnavailable bool
+	// InfiniteAnswerFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
+	// off): with InfiniteAnswerFeedUnavailable on, a failed feed call the retry has no time for (the
+	// request's budget leaves less than one whole feed call) is answered with that same 503 here
+	// (server.Server.AnswerInfiniteFeedUnavailableNoTime) instead of handed back, so the client's retry
+	// makes the second call rather than the app. Off, or with InfiniteAnswerFeedUnavailable off, it is
+	// handed back as before.
+	InfiniteAnswerFeedUnavailableNoTime bool
+	// InfiniteServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (default
+	// off): on `image.getInfinite`, answer a collection page whose read is granted only by the viewer's
+	// contributor row holding VIEW, with the page the owner's branch computes for that viewer (Node's
+	// page depends only on `read`; feed.InfinitePorts.CollectionContributor). Off, it is the
+	// `collection-contributor` fallback, as before.
+	InfiniteServeCollectionContributor bool
+	// V1ImagesIgnoreUnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS (default off): on `GET
+	// /api/v1/images`, a query key outside imagesEndpointSchema is ignored, as zod strips it, and kept
+	// in `nextPage` (req.query), v1-models' policy (feed.V1Ports.UnknownKeys). Off, it is the
+	// `input-unknown-key` fallback, as before.
+	V1ImagesIgnoreUnknownKeys bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -389,11 +433,18 @@ func Load() (*Config, error) {
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
+		InfiniteServeShowcaseMiss:   boolEnv("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", false),
 
-		V1ImagesServeImageID:   boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),
-		V1ImagesServeModelOnly: boolEnv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", false),
+		V1ImagesServeImageID:    boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),
+		V1ImagesServeModelOnly:  boolEnv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", false),
+		V1ImagesServeTags:       boolEnv("FEED_GO_V1_IMAGES_SERVE_TAGS", false),
+		V1ImagesServeBaseModels: boolEnv("FEED_GO_V1_IMAGES_SERVE_BASE_MODELS", false),
+		V1ImagesServeWithTags:   boolEnv("FEED_GO_V1_IMAGES_SERVE_WITH_TAGS", false),
 
-		InfiniteAnswerFeedUnavailable: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
+		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
+		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
+		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
+		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
 		AnswerRegionBlocked: boolEnv("FEED_GO_ANSWER_REGION_BLOCKED", false),
 		WriteDevalue:        trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
@@ -406,6 +457,7 @@ func Load() (*Config, error) {
 		GetAllServeInputPublishedRange:  boolEnv("FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", false),
 		GetAllServeUserCosmeticsMiss:    boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
 		GetAllServeMembershipMiss:       boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
+		GetAllServePersonalLeadCursor:   boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
 		TierMetadataKey:                 tierMetadataKey(),
 		InfiniteServeInputPublishedOnly: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
 

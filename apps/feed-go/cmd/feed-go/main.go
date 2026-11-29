@@ -539,11 +539,15 @@ func run(log *slog.Logger) error {
 			return feed.FetchRows(ctx, pool, deps.Cache, q.Build())
 		},
 		Addons:        deps.Addons.Addons,
+		Blocked:       blocked,
 		ImageLocation: cfg.ImageLocation,
 		// The Node app this service shadows is the production build (isProd): nextPage on https://<host>.
 		NodeProduction: true,
-		// The legacy-path shapes behind their own switches: computed in the shadow and served alike.
-		Ports: feed.V1Ports{ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly},
+		// The shapes behind their own switches: computed in the shadow and served alike.
+		Ports: feed.V1Ports{
+			ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly, UnknownKeys: cfg.V1ImagesIgnoreUnknownKeys,
+			Tags: cfg.V1ImagesServeTags, BaseModels: cfg.V1ImagesServeBaseModels, WithTags: cfg.V1ImagesServeWithTags,
+		},
 	}
 	if cfg.V1ImagesServeGallerySettingsMiss {
 		// An absent gallery-settings key's hold, as image.getInfinite's switch computes it (lag-aware;
@@ -566,6 +570,9 @@ func run(log *slog.Logger) error {
 			HubID:               cfg.InfiniteServeInputHubID,
 			JudgeScore:          cfg.InfiniteServeJudgeScore,
 			HatTurfIgnored:      cfg.InfiniteServeHatTurfIgnored,
+			ShowcaseMiss:        cfg.InfiniteServeShowcaseMiss,
+			// FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR: a VIEW contributor's collection page.
+			CollectionContributor: cfg.InfiniteServeCollectionContributor,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
@@ -594,6 +601,9 @@ func run(log *slog.Logger) error {
 		},
 		// `newCreators`: the "new & upcoming" boards' cached entries, read-only (the image feed's reader).
 		NewCreators: infinite.NewCreators,
+		// A flagged viewer's cached personal Hot lead, read-only, for their later pages
+		// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR).
+		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 	}
 	// The model.getAssociatedResourcesCardData shadow shares model.getAll's deps, plus the viewer's
 	// hidden-user caches, the generation gate rules (system redis) and the creator-promotions mirror.
@@ -694,7 +704,9 @@ func run(log *slog.Logger) error {
 		Models:           models,
 		ServeModelGetAll: cfg.ServeModelGetAll,
 		PersonalHotLead:  personalHotLead,
-		UserHubs:         userHubs,
+		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
+		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
+		UserHubs:                userHubs,
 		// FLIPT_DEPLOYMENT_ID, the targeting property Node's buildFliptContext adds.
 		FliptDeploymentID: cfg.FliptDeploymentID,
 		ServeInfinite:     cfg.ServeInfinite,
@@ -712,6 +724,8 @@ func run(log *slog.Logger) error {
 
 		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE: the app's 503 for a failed feed call written here.
 		AnswerInfiniteFeedUnavailable: cfg.InfiniteAnswerFeedUnavailable,
+		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: that 503 also when no time is left to retry.
+		AnswerInfiniteFeedUnavailableNoTime: cfg.InfiniteAnswerFeedUnavailableNoTime,
 
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
@@ -826,7 +840,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", cfg.GetAllServeInputNewCreators,
 		"FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", cfg.GetAllServeInputPublishedRange,
 		"FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", cfg.GetAllServeUserCosmeticsMiss,
-		"FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", cfg.GetAllServeMembershipMiss)
+		"FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", cfg.GetAllServeMembershipMiss,
+		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", cfg.GetAllServePersonalLeadCursor)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,
@@ -834,7 +849,10 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,
 		"FEED_GO_INFINITE_SERVE_JUDGE_SCORE", cfg.InfiniteServeJudgeScore,
 		"FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", cfg.InfiniteServeHatTurfIgnored,
+		"FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", cfg.InfiniteServeShowcaseMiss,
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", cfg.InfiniteAnswerFeedUnavailable,
+		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", cfg.InfiniteAnswerFeedUnavailableNoTime,
+		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", cfg.InfiniteServeCollectionContributor,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound)
@@ -843,7 +861,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,
 		"FEED_GO_V1_IMAGES_BEARER_AUTH", mc.ImagesBearerAuth, "FEED_GO_V1_IMAGES_SERVE_BEARER", mc.ImagesServeBearer)
 	log.Info("GET /api/v1/images legacy-path shapes", "FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", cfg.V1ImagesServeImageID,
-		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly)
+		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly,
+		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", cfg.V1ImagesIgnoreUnknownKeys)
 	log.Info("public /api/search", "FEED_GO_SERVE_SEARCH", sc.Serve, "mounted", srv.SearchFallback != nil,
 		"search_backend_configured", searchDeps.Upstream != nil)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)

@@ -141,6 +141,13 @@ type Server struct {
 	// is made here instead, once, before the 503 (feed.WithFeedRetry, feed_go_feed_retry_total). Off,
 	// the request is handed back as before, with no retry here.
 	AnswerInfiniteFeedUnavailable bool
+	// AnswerInfiniteFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
+	// off): with AnswerInfiniteFeedUnavailable on, a failed feed call whose retry the request's budget
+	// has no room for (less than one whole feed call left) is answered with the same 503 here
+	// (feed.WithNoTimeAnswer, feed_go_feed_retry_total outcome no_time_answered) instead of handed back
+	// (handed_back), so the client's retry, not the app, makes the second call. Off, or with
+	// AnswerInfiniteFeedUnavailable off, nothing changes.
+	AnswerInfiniteFeedUnavailableNoTime bool
 	// Fallback serves what this service does not (a reverse proxy to the Node app). Required to serve
 	// public traffic; nil only in shadow-only deployments, where the public route is not exposed.
 	Fallback http.Handler
@@ -184,6 +191,11 @@ type Server struct {
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
+	// ServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): serve a later
+	// page (a cursor) of a flagged viewer's Hot feed with their cached lead excluded (personal_lead.go,
+	// modelfeed.Request.PersonalLeadCursor). Off, every page the flag leads falls back, as before; page
+	// 1 always does.
+	ServePersonalLeadCursor bool
 	// UserHubs reads the `user-hubs` flag per viewer (hubs.go) for an image.getInfinite `hubId`; nil =
 	// every such request is the infinite-hub-flag-unknown fallback.
 	UserHubs UserFlagReader
@@ -527,14 +539,15 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 // of ctx.cache): public TTL signed out, none for a session.
 //
 // A viewer the `personal-hot-lead` flag is on for falls back on every page of a feed Node leads
-// (personalHotLead), here and so in the shadow too (an `unsupported` sample, never a diff). The
+// (personalHotLead), here and so in the shadow too (an `unsupported` sample, never a diff), except a
+// later page with ServePersonalLeadCursor on, which is computed with the cached lead excluded. The
 // Go-first probe does not run that gate: it measures cache presence, which the gate does not read.
 func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*computed, error) {
 	req, user, err := s.prepareModelGetAllViewer(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.personalHotLead(ctx, req, user); err != nil {
+	if err := s.personalHotLead(ctx, &req, user); err != nil {
 		return nil, err
 	}
 	signedOut := user == nil
@@ -991,7 +1004,13 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.AnswerInfiniteFeedUnavailable {
 		// The 503 answered here takes away the app's own feed call after a hand-back, so the second call
 		// is made here instead (feed.WithFeedRetry). Off, the hand-back makes it: no retry here.
-		r = r.WithContext(feed.WithFeedRetry(r.Context(), s.countFeedRetry))
+		ctx := feed.WithFeedRetry(r.Context(), s.countFeedRetry)
+		if s.AnswerInfiniteFeedUnavailableNoTime {
+			// No time left for the retry: the 503 is answered too, the client's retry being the
+			// second call (feed.WithNoTimeAnswer). Off, such a request is handed back.
+			ctx = feed.WithNoTimeAnswer(ctx)
+		}
+		r = r.WithContext(ctx)
 	}
 	s.serve(w, r, EndpointInfinite, ProcedureInfinite, off, fn)
 }

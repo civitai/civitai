@@ -199,7 +199,8 @@ func (s *Sources) ShowcaseState(ctx context.Context, r *ShowcaseRead, ids []int)
 }
 
 // ShowcaseStateReadThrough is ShowcaseState read the way Node's fetch reads the missed versions
-// (the v1 models routes with FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS): a bust's debounce marker is a
+// (the v1 models routes with FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS, image.getInfinite's carousel with
+// FEED_GO_INFINITE_SERVE_SHOWCASE_MISS): a bust's debounce marker is a
 // miss like any other, which Node's fetch looks up (without writing it back), and a version a recent
 // write flagged is looked up on the primary (Compute.Primary), as getDbWithoutLagBatch reads it.
 // Without a primary a flagged version still leaves the answer ShowcaseUnknown. Everything else is
@@ -265,6 +266,17 @@ func showcaseRowExists(ctx context.Context, db Querier, ids []int) (bool, error)
 // VersionShowcase reads the version-showcase cache for ids in one pipeline of its own and answers
 // ShowcaseState over them. With no cache reader every id is a miss.
 func (s *Sources) VersionShowcase(ctx context.Context, ids []int) (Showcase, error) {
+	return s.versionShowcase(ctx, ids, false)
+}
+
+// VersionShowcaseReadThrough is VersionShowcase answered by ShowcaseStateReadThrough: a bust's
+// debounce marker is looked up like any other miss, and a lag-flagged version on the primary, as
+// Node's fetch reads them (image.getInfinite's carousel with FEED_GO_INFINITE_SERVE_SHOWCASE_MISS).
+func (s *Sources) VersionShowcaseReadThrough(ctx context.Context, ids []int) (Showcase, error) {
+	return s.versionShowcase(ctx, ids, true)
+}
+
+func (s *Sources) versionShowcase(ctx context.Context, ids []int, readThrough bool) (Showcase, error) {
 	if len(ids) == 0 {
 		return ShowcaseUncurated, nil
 	}
@@ -277,5 +289,5 @@ func (s *Sources) VersionShowcase(ctx context.Context, ids []int) (Showcase, err
 		r = s.Packed.QueueShowcases(b, ids)
 		b.Exec(ctx)
 	}
-	return s.ShowcaseState(ctx, r, ids)
+	return s.showcaseState(ctx, r, ids, readThrough)
 }

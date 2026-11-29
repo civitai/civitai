@@ -50,7 +50,7 @@ const (
 	// renamed extension cannot pass as zero fixtures.
 	goldenMinAsPosts  = 37
 	goldenMinV1       = 55
-	goldenMinInfinite = 164
+	goldenMinInfinite = 166
 	goldenMinModels   = 70
 	goldenIssuer      = "https://auth.example.test"
 	goldenCookieName  = "__Secure-civ-token"
@@ -144,6 +144,12 @@ type goldenFixture struct {
 		// _HAT_TURF_IGNORED (infinite/ fixtures; absent: off, a judged item / a hat key falls back).
 		ServeJudgeScore     bool `json:"serveJudgeScore"`
 		ServeHatTurfIgnored bool `json:"serveHatTurfIgnored"`
+		// ServeShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS (infinite/ fixtures; absent: off, a
+		// carousel version's debounced or lag-flagged showcase entry falls back).
+		ServeShowcaseMiss bool `json:"serveShowcaseMiss"`
+		// ServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (infinite/
+		// fixtures; absent: off, a VIEW contributor's private collection page falls back).
+		ServeCollectionContributor bool `json:"serveCollectionContributor"`
 		// ServeV1ImageID / ServeV1ModelOnly are FEED_GO_V1_IMAGES_SERVE_IMAGE_ID / _MODEL_ONLY
 		// (v1-images/ fixtures; absent: off, the fixture's `imageId` / model without a version falls back).
 		ServeV1ImageID   bool `json:"serveV1ImageId"`
@@ -1592,6 +1598,12 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 			}
 			return testkit.NewRows([]string{"id"}), nil
 		}},
+		// The carousel's version-showcase miss lookup (hydrate.Sources.ShowcaseState, the first query
+		// of getVersionShowcaseCache's lookupFn): no fixture's world curates a showcase
+		// (seedUncuratedShowcase), so no version has a row.
+		{Match: `FROM "ModelVersionShowcaseItem" WHERE "modelVersionId" = ANY($1::int[])`, Rows: func(_ []any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"?column?"}), nil
+		}},
 		{Match: `SELECT "userId", mode::text FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any
 			for _, m := range db.Models {
@@ -2036,7 +2048,8 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 		NewCreators: &feed.NewCreatorBoards{Cache: cache, Now: nowFn},
 		Ports: feed.InfinitePorts{PublishedOnly: fx.Config.ServePublishedOnly, PostIDs: fx.Config.ServePostIDs,
 			SortRandom: fx.Config.ServeSortRandom, GallerySettingsMiss: fx.Config.ServeGallerySettingsMiss,
-			HubID: fx.Config.ServeHubID, JudgeScore: fx.Config.ServeJudgeScore, HatTurfIgnored: fx.Config.ServeHatTurfIgnored},
+			HubID: fx.Config.ServeHubID, JudgeScore: fx.Config.ServeJudgeScore, HatTurfIgnored: fx.Config.ServeHatTurfIgnored,
+			ShowcaseMiss: fx.Config.ServeShowcaseMiss, CollectionContributor: fx.Config.ServeCollectionContributor},
 		RandomSeed:   &feed.RandomSeed{Sys: sys},
 		GalleryHolds: sources}
 	s := &Server{Resolver: resolver, Deps: deps, Hosts: goldenHosts, HostPrimaries: goldenPrimaries, V1: v1, Infinite: infinite}

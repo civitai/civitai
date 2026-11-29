@@ -44,6 +44,9 @@ type V1Deps struct {
 	Rows func(ctx context.Context, q ImagesQuery) ([]RawImage, error)
 	// Addons returns the browsing-settings addons.
 	Addons func(ctx context.Context) []browsing.Addon
+	// Blocked is the blocked browsing tags `tags` is stripped of (Ports.Tags); nil = not configured (a
+	// request with `tags` falls back).
+	Blocked *BlockedTags
 	// ImageLocation is NEXT_PUBLIC_IMAGE_LOCATION, the edge URL prefix; "" = not configured (fall back).
 	ImageLocation string
 	// NodeProduction mirrors the Node app's isProd: nextPage is https://<host> there, else
@@ -264,6 +267,15 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 	if in.Limit < 1 {
 		return &v1Result{}, nil
 	}
+	// prepareImageFeedRequest's enforceBlockedBrowsingTags: a tag scope made only of blocked tags is
+	// an empty page, before the username is looked up, a feed cursor included.
+	tags, allBlocked, err := stripBlockedTags(ctx, d.Blocked, in.Tags)
+	if err != nil {
+		return nil, err
+	}
+	if allBlocked {
+		return &v1Result{}, nil
+	}
 
 	// prepareImageFeedRequest: the addons are resolved at the request's level for this viewer. The
 	// viewer there carries no username, so only a `userId` naming the viewer is their own feed (which
@@ -299,6 +311,8 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 		DisablePoi:     true,
 		// searchQuery's `currentUserId: user?.id`, not the owner view.
 		ViewerID:      sessionUser,
+		Tags:          tags,
+		BaseModels:    in.BaseModels,
 		Sort:          in.Sort,
 		Period:        in.Period,
 		Limit:         in.Limit,
@@ -335,7 +349,8 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 		return feedNext(next), nil
 	}
 
-	// feedHydrateQuery: the request's filters without its paging, period or model scope.
+	// feedHydrateQuery: the request's filters without its paging, period or model scope; the stripped
+	// tags (getImagesFromFeedServiceForRest's `tags: input.tags`) and baseModels included.
 	hq := ImagesQuery{
 		IDs:                     ans.IDs,
 		Limit:                   len(ans.IDs),
@@ -352,6 +367,8 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 		SessionUserID:           sessionUser,
 		PostID:                  in.PostID,
 		TargetUserID:            userID,
+		TagIDs:                  tags,
+		BaseModels:              in.BaseModels,
 		ThrowOnStatementTimeout: true,
 	}
 	rows, err := d.Rows(ctx, hq)
@@ -384,7 +401,7 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 			ordered = append(ordered, r)
 		}
 	}
-	items, err := shapeV1Page(ctx, d, ordered, level, v1Shaping{withMeta: in.WithMeta, flatMeta: in.FlatMeta})
+	items, err := shapeV1Page(ctx, d, ordered, level, v1Shaping{withMeta: in.WithMeta, flatMeta: in.FlatMeta, withTags: in.WithTags})
 	if err != nil {
 		return nil, err
 	}
@@ -413,6 +430,15 @@ func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, vi
 	}
 	// getAllImagesUncaptured: a level made only of unselectable bits is an empty page (none is PG).
 	if level != 0 && browsing.OnlySelectable(level) == 0 {
+		return &v1Result{}, nil
+	}
+	// enforceBlockedBrowsingTags: a tag scope made only of blocked tags is getAllImagesUncaptured's own
+	// empty page, before its query.
+	tags, allBlocked, err := stripBlockedTags(ctx, d.Blocked, in.Tags)
+	if err != nil {
+		return nil, err
+	}
+	if allBlocked {
 		return &v1Result{}, nil
 	}
 
@@ -460,6 +486,8 @@ func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, vi
 		PostID:         in.PostID,
 		ImageID:        in.ImageID,
 		TargetUserID:   userID,
+		TagIDs:         tags,
+		BaseModels:     in.BaseModels,
 		// `postId && !modelId`: a post's own media, in its order.
 		IndexOrder: in.PostID != 0 && in.ModelID == 0,
 		// The handler leaves `requiringMeta` in the `data` it spreads into getAllImages' input.
@@ -493,7 +521,7 @@ func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, vi
 	if len(rows) == 0 {
 		return res, nil
 	}
-	items, err := shapeV1Page(ctx, d, rows, level, v1Shaping{legacy: true, withMeta: in.WithMeta, flatMeta: in.FlatMeta})
+	items, err := shapeV1Page(ctx, d, rows, level, v1Shaping{legacy: true, withMeta: in.WithMeta, flatMeta: in.FlatMeta, withTags: in.WithTags})
 	if err != nil {
 		return nil, err
 	}
@@ -537,6 +565,9 @@ type v1Shaping struct {
 	legacy   bool
 	withMeta bool
 	flatMeta *bool
+	// withTags: the include list holds 'tags', so each image's votable tags are read and published as
+	// `{ id, name }`.
+	withTags bool
 }
 
 // v1Meta is the shaped `meta` member: null without withMeta; else the cached meta (null when the
@@ -570,6 +601,8 @@ func shapeV1Page(ctx context.Context, d *V1Deps, rows []RawImage, level int, s v
 	if s.withMeta {
 		req.MetaIDs = req.ImageIDs // imageMetaCache.fetch(items' ids)
 	}
+	req.Tags = s.withTags // getAllImagesUncaptured's include of 'tags'
+
 	page, err := d.Sources.V1Page(ctx, req)
 	if err != nil {
 		return nil, err
@@ -585,6 +618,7 @@ func shapeV1Page(ctx context.Context, d *V1Deps, rows []RawImage, level int, s v
 			Thumb: thumb, HasThumb: hasThumb, Metrics: m, HasMetrics: hasMetrics,
 			Resources: res, HasResources: hasRes, User: basic, HasUser: hasBasic,
 			Meta: v1Meta(r.ID, page.Meta, s), OwnCreatedAt: s.legacy,
+			WithTags: s.withTags, Tags: page.Tags[r.ID],
 		}, level, d.ImageLocation)
 		if err != nil {
 			return nil, err
@@ -609,6 +643,10 @@ type V1Hydrated struct {
 	// OwnCreatedAt: the row is the legacy path's, whose createdAt is the image's own; the feed path
 	// publishes the row's sortAt as createdAt.
 	OwnCreatedAt bool
+	// WithTags publishes `tags`: Tags (the image's votable tags, as hydrate builds them; nil = none)
+	// projected to `{ id, name }`.
+	WithTags bool
+	Tags     []any
 }
 
 // nsfwLevelReverseMapDeprecated / getNsfwLevelDeprecatedReverseMapping.
@@ -706,9 +744,30 @@ func ShapeV1Image(r RawImage, h V1Hydrated, level int, location string) (v1Item,
 		{Key: "username", Val: username},
 		{Key: "baseModel", Val: baseModel},
 		{Key: "modelVersionIds", Val: modelVersionIDs},
-		// `tags` is undefined without withTags (a fallback shape), so JSON.stringify omits it.
+	}
+	// `tags: withTags ? image.tags?.map((t) => ({ id: t.id, name: t.name })) ?? [] : undefined`: absent
+	// without withTags (JSON.stringify omits undefined), [] for an image without tags.
+	if h.WithTags {
+		wire = append(wire, superjson.Field{Key: "tags", Val: v1TagRefs(h.Tags)})
 	}
 	return v1Item{wire: wire, postID: r.PostID, browsingLevel: nsfwLevel}, nil
+}
+
+// v1TagRefs is `tags.map((t) => ({ id: t.id, name: t.name }))` over an image's votable tags: a member
+// the tag lacks is undefined (omitted by JSON.stringify), as reading it in JS is.
+func v1TagRefs(tags []any) []any {
+	out := make([]any, 0, len(tags))
+	for _, t := range tags {
+		obj, _ := t.(superjson.Object)
+		member := func(k string) any {
+			if v, ok := obj.Get(k); ok {
+				return v
+			}
+			return superjson.Undefined{}
+		}
+		out = append(out, superjson.Object{{Key: "id", Val: member("id")}, {Key: "name", Val: member("name")}})
+	}
+	return out
 }
 
 func boolPtr(b bool) *bool { return &b }
