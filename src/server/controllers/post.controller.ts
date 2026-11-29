@@ -660,7 +660,11 @@ export const updatePostHandler = async ({
 
 export const getPostHandler = async ({ input, ctx }: { input: GetByIdInput; ctx: Context }) => {
   try {
-    const post = await assertPostVisibleToViewer({ ...input, user: ctx.user });
+    const post = await assertPostVisibleToViewer({
+      ...input,
+      user: ctx.user,
+      views: credentialViews(ctx),
+    });
 
     // "Published with <app>" chip. Resolved HERE rather than inside
     // `getPostDetail` for two reasons: this is the single tRPC read the post

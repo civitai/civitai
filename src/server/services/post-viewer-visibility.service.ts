@@ -2,6 +2,7 @@ import type { Context } from '~/server/createContext';
 import { dbWrite } from '~/server/db/client';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import { getPostDetail } from '~/server/services/post.service';
+import { postDetailReader, type CredentialViews } from '~/server/services/post-detail-visibility';
 import { postTextGateRowSql } from '~/server/services/post-text-hold';
 import { isPostTextShownToViewer } from '~/server/services/post-text.service';
 import { amIBlockedByUser } from '~/server/services/user.service';
@@ -16,8 +17,9 @@ import type { SessionUser } from '~/types/session';
 export async function assertPostVisibleToViewer({
   id,
   user,
-}: GetByIdInput & { user?: SessionUser }) {
-  const post = await getPostDetail({ id, user });
+  views,
+}: GetByIdInput & { user?: SessionUser; views?: CredentialViews }) {
+  const post = await getPostDetail({ id, user: postDetailReader(user, views) });
   if (!post) throw throwNotFoundError();
   if (user && !user.isModerator) {
     const blocked = await amIBlockedByUser({ userId: user.id, targetUserId: post.user.id });

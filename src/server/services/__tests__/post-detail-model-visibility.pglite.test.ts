@@ -2,7 +2,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getPostDetailRow } from '@civitai/db-queries/hot-reads-6';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
-import { getPostDetailVisibility } from '~/server/services/post-detail-visibility';
+import {
+  getPostDetailVisibility,
+  postDetailReader,
+} from '~/server/services/post-detail-visibility';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -85,6 +88,16 @@ describe.each(Object.entries(readers))('a post read by id (%s)', (_name, read) =
   it("is not found for a collection's manager, who sees the collection's other drafts", async () => {
     expect(await read(DRAFT_ON_RESTRICTED, { id: MANAGER })).toBe(false);
     expect(await read(DRAFT_ON_PLAIN, { id: MANAGER })).toBe(true);
+  });
+
+  it.each([
+    ['its author', AUTHOR],
+    ["the model's owner", MODEL_OWNER],
+  ])('is not found for %s on a narrow-scope key, and found on their session', async (_l, id) => {
+    const narrow = { asOwner: false, asModerator: false };
+    const session = { asOwner: true, asModerator: false };
+    expect(await read(POST_ON_RESTRICTED, postDetailReader({ id }, narrow))).toBe(false);
+    expect(await read(POST_ON_RESTRICTED, postDetailReader({ id }, session))).toBe(true);
   });
 
   it.each([
