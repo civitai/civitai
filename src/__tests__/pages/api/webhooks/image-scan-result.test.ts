@@ -470,6 +470,26 @@ describe('image-scan-result webhook - pipeline tests', () => {
     expect(written.some((tag: any) => tag.imageId === 9 && tag.tagId === 999)).toBe(true);
   });
 
+  it('logs a legacy video scan that hit the frame limit', async () => {
+    await processImageScanWorkflow({
+      workflowId: 'legacy-video-at-the-limit',
+      status: 'succeeded',
+      imageId: 47,
+      steps: [
+        {
+          $type: 'videoFrameExtraction',
+          output: { frames: Array.from({ length: 500 }, (_, i) => ({ url: `frame-${i}` })) },
+        },
+        { $type: 'wdTagging', output: { tags: { 'some-tag': 0.9 }, rating: { general: 0.9 } } },
+        { $type: 'mediaRating', output: { nsfwLevel: 'pg', isBlocked: false } },
+      ] as any,
+    }).catch(() => undefined);
+
+    expect(
+      mockLogToAxiom.mock.calls.filter(([entry]: any) => entry?.name === 'video-scan-frame-limit')
+    ).toEqual([[expect.objectContaining({ imageId: 47, frames: 500 }), 'webhooks']]);
+  });
+
   describe('a throw while the image is still Pending', () => {
     const scanSteps = (tag: string) =>
       [

@@ -157,7 +157,7 @@ describe('stickerTrackRefusal on keys', () => {
     ['times out of order', [key(500), key(0)], /times must increase/],
     ['a repeated time', [key(500), key(500)], /times must increase/],
     ['a fractional time', [key(0.5)], /time out of range/],
-    ['a time past the longest video', [key(300_001)], /time out of range/],
+    ['a time past the longest video', [key(600_001)], /time out of range/],
     ['opacity above 1', [key(0, { o: 1.2 })], /o out of bounds/],
     ['a shown key fainter than a still sticker may be', [key(0, { o: 0.1 })], /o too faint/],
     ['a position off the media', [key(0, { x: -0.1 })], /x out of bounds/],
