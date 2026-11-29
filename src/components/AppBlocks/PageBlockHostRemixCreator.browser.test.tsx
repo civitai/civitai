@@ -270,7 +270,7 @@ describe('SUBMIT_REMIX_APP', () => {
       timeout: 20_000,
     },
     async () => {
-      const reply = await mountReady();
+      await mountReady();
       postFromBlock('SUBMIT_REMIX_APP', { requestId: 'rq_dup', spec: SPEC, listing: LISTING });
       await expect.element(page.getByRole('button', { name: 'Submit for review' })).toBeVisible();
       // Past the bridge's 5 s window, which drops a repeated request id silently.
