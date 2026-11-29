@@ -22,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/authhub"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/chread"
 	"github.com/civitai/civitai/apps/feed-go/internal/chwrite"
@@ -142,6 +143,19 @@ func attachMetricsReader(cfg *config.Config, c *hydrate.MissCompute, tp *tracing
 		c.MetricsClickHouse = dedicated
 	}
 	return err
+}
+
+// attachMetricsFullWait hands c (the miss computation, nil when off) the full wait's gate
+// (FEED_GO_METRICS_FULL_WAIT_MAX slots, each outcome counted by observe) when
+// FEED_GO_AS_POSTS_METRICS_FULL_WAIT is on and c computes the metric-hash misses (a ClickHouse reader
+// is attached); otherwise it leaves c without one, and the switch changes nothing.
+func attachMetricsFullWait(cfg *config.Config, c *hydrate.MissCompute, observe func(outcome string)) {
+	if !cfg.AsPostsMetricsFullWait || c == nil || c.ClickHouse == nil {
+		return
+	}
+	g := hydrate.NewMetricsFullWait(cfg.MetricsFullWaitMax)
+	g.Observe = observe
+	c.MetricsFullWait = g
 }
 
 // errDedicatedReader is an attachMetricsReader error about the dedicated reader only: the shared
@@ -444,6 +458,16 @@ func run(log *slog.Logger) error {
 			log.Error("clickhouse reader not configured; metric-hash misses fall back", "err", err)
 		}
 	}
+	attachMetricsFullWait(cfg, sources.Compute, metrics.ObserveMetricsFullWait)
+	if cfg.AsPostsMetricsFullWait {
+		on := sources.Compute != nil && sources.Compute.MetricsFullWait != nil
+		slots := 0
+		if on {
+			slots = sources.Compute.MetricsFullWait.Max()
+		}
+		log.Info("as-posts metrics full wait", "FEED_GO_AS_POSTS_METRICS_FULL_WAIT", true, "active", on,
+			"FEED_GO_METRICS_FULL_WAIT_MAX", slots)
+	}
 	metricsSwitch, err := attachMetricsSwitch(ctx, cfg, sources.Compute, log)
 	if err != nil {
 		log.Error("flag not read; metric-hash populates keep the shared clickhouse", "flag", metricsClickHouseFlag, "err", err)
@@ -497,7 +521,12 @@ func run(log *slog.Logger) error {
 		CookieNames:         cfg.CookieNames,
 		OnSlot:              func(slot string) { metrics.SessionCookieSlot.WithLabelValues(slot).Inc() },
 		ModerationAccountID: cfg.ModerationAccountID,
+		HubFetch:            cfg.SessionHubFetch,
 	}
+	if cfg.SessionHubFetch {
+		resolver.Hub = &authhub.Client{Issuer: cfg.AuthIssuer, JWKSURI: cfg.AuthJWKSURI, InternalURL: cfg.AuthHubInternalURL}
+	}
+	log.Info("session hub fetch", "FEED_GO_SESSION_HUB_FETCH", cfg.SessionHubFetch, "AUTH_HUB_INTERNAL_URL_set", cfg.AuthHubInternalURL != "")
 	if cfg.BearerAuth {
 		// API keys resolved from the app's principal cache (DESIGN.md §4.2); off, every one falls back.
 		resolver.APIKeys = &auth.APIKeys{Cache: packed, Secret: cfg.APIKeySecret, OrchestratorToken: cfg.OrchestratorServiceToken}
@@ -539,11 +568,15 @@ func run(log *slog.Logger) error {
 			return feed.FetchRows(ctx, pool, deps.Cache, q.Build())
 		},
 		Addons:        deps.Addons.Addons,
+		Blocked:       blocked,
 		ImageLocation: cfg.ImageLocation,
 		// The Node app this service shadows is the production build (isProd): nextPage on https://<host>.
 		NodeProduction: true,
-		// The legacy-path shapes behind their own switches: computed in the shadow and served alike.
-		Ports: feed.V1Ports{ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly},
+		// The shapes behind their own switches: computed in the shadow and served alike.
+		Ports: feed.V1Ports{
+			ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly, UnknownKeys: cfg.V1ImagesIgnoreUnknownKeys,
+			Tags: cfg.V1ImagesServeTags, BaseModels: cfg.V1ImagesServeBaseModels, WithTags: cfg.V1ImagesServeWithTags,
+		},
 	}
 	if cfg.V1ImagesServeGallerySettingsMiss {
 		// An absent gallery-settings key's hold, as image.getInfinite's switch computes it (lag-aware;
@@ -567,6 +600,8 @@ func run(log *slog.Logger) error {
 			JudgeScore:          cfg.InfiniteServeJudgeScore,
 			HatTurfIgnored:      cfg.InfiniteServeHatTurfIgnored,
 			ShowcaseMiss:        cfg.InfiniteServeShowcaseMiss,
+			// FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR: a VIEW contributor's collection page.
+			CollectionContributor: cfg.InfiniteServeCollectionContributor,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
@@ -589,12 +624,20 @@ func run(log *slog.Logger) error {
 			LoadingOpenToAll:        cfg.LoadingOpenToAll,
 			VisibleDecorationEvents: cfg.DecorationEvents,
 			Ports: modelfeed.Ports{IDs: cfg.GetAllServeInputIDs, Followed: cfg.GetAllServeInputFollowed, HidePaid: cfg.GetAllServeHidePaid,
-				NewCreators: cfg.GetAllServeInputNewCreators, PublishedRange: cfg.GetAllServeInputPublishedRange},
-			ServeUserCosmeticsMiss: cfg.GetAllServeUserCosmeticsMiss,
-			ServeMembershipMiss:    cfg.GetAllServeMembershipMiss,
+				NewCreators: cfg.GetAllServeInputNewCreators, PublishedRange: cfg.GetAllServeInputPublishedRange,
+				Query: cfg.GetAllServeInputQuery, Hidden: cfg.GetAllServeInputHidden, RecentlyAdded: cfg.GetAllServeSortRecentlyAdded},
+			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
+			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
+			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
 		},
+		// A gallery-settings miss's hold, as image.getInfinite's switch computes it (lag-aware;
+		// FEED_GO_COMPUTE_MISSES off: nil Compute, so it falls back).
+		GalleryHolds: sources,
 		// `newCreators`: the "new & upcoming" boards' cached entries, read-only (the image feed's reader).
 		NewCreators: infinite.NewCreators,
+		// A flagged viewer's cached personal Hot lead, read-only, for their later pages
+		// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR).
+		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 	}
 	// The model.getAssociatedResourcesCardData shadow shares model.getAll's deps, plus the viewer's
 	// hidden-user caches, the generation gate rules (system redis) and the creator-promotions mirror.
@@ -624,6 +667,11 @@ func run(log *slog.Logger) error {
 		search = mcl
 	}
 	log.Info("GET /api/v1/models text search", "configured", search != nil, "serve", mc.ServeQuery)
+	// model.getAll's text search reads the same index through the same guarded client (one limiter and
+	// circuit per process, as the Node app's search backend); nil: `query` falls back.
+	if search != nil {
+		models.Search = search
+	}
 	if err := mc.ValidateMisses(cfg.ComputeMisses); err != nil {
 		return err
 	}
@@ -650,9 +698,17 @@ func run(log *slog.Logger) error {
 				ServeFilesMiss:       mc.ServeFilesMiss,
 				ServeFilename:        mc.ServeFilename,
 				AnswerNotFound:       mc.AnswerNotFound,
-				ResponseCacheTTL:     mc.ResponseCacheTTL,
-				Production:           true,
-				RedHosts:             v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
+				// The list filters and misses served behind their own switches (off: the old fallback).
+				ServeAllowCommercialUse:  mc.ServeAllowCommercialUse,
+				ServePaidAccess:          mc.ServePaidAccess,
+				ServeSupportsGeneration:  mc.ServeSupportsGeneration,
+				ServeGallerySettingsMiss: mc.ServeGallerySettingsMiss,
+				ServeMembershipMiss:      mc.ServeMembershipMiss,
+				ResponseCacheTTL:         mc.ResponseCacheTTL,
+				Production:               true,
+				RedHosts:                 v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
+
+				PrototypeKeysFallBack: mc.PrototypeKeysFallBack,
 			},
 		},
 		Users: sources,
@@ -695,7 +751,9 @@ func run(log *slog.Logger) error {
 		Models:           models,
 		ServeModelGetAll: cfg.ServeModelGetAll,
 		PersonalHotLead:  personalHotLead,
-		UserHubs:         userHubs,
+		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
+		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
+		UserHubs:                userHubs,
 		// FLIPT_DEPLOYMENT_ID, the targeting property Node's buildFliptContext adds.
 		FliptDeploymentID: cfg.FliptDeploymentID,
 		ServeInfinite:     cfg.ServeInfinite,
@@ -713,6 +771,20 @@ func run(log *slog.Logger) error {
 
 		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE: the app's 503 for a failed feed call written here.
 		AnswerInfiniteFeedUnavailable: cfg.InfiniteAnswerFeedUnavailable,
+		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: that 503 also when no time is left to retry.
+		AnswerInfiniteFeedUnavailableNoTime: cfg.InfiniteAnswerFeedUnavailableNoTime,
+		// FEED_GO_AS_POSTS_METRICS_FULL_WAIT: an exhausted metrics lock wait continued to Node's budget.
+		AsPostsMetricsFullWait: cfg.AsPostsMetricsFullWait && sources.Compute != nil && sources.Compute.MetricsFullWait != nil,
+
+		// The fixed answers (each default off): a request-decided Node answer written here.
+		V1ModelsAnswerMethod:      cfg.V1ModelsAnswerMethod,
+		V1ModelsIDServeMethods:    cfg.V1ModelsIDServeMethods,
+		V1ImagesServeMethods:      cfg.V1ImagesServeMethods,
+		V1ModelsAnswerAuthOnly:    cfg.V1ModelsAnswerAuthOnly,
+		V1ModelsAnswerPageLimit:   cfg.V1ModelsAnswerPageLimit,
+		V1ImagesAnswerPageLimit:   cfg.V1ImagesAnswerPageLimit,
+		V1ImagesAnswerFeedRefused: cfg.V1ImagesAnswerFeedRefused,
+		TRPCAnswerOrigin:          cfg.TRPCAnswerOrigin,
 
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
@@ -827,7 +899,12 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", cfg.GetAllServeInputNewCreators,
 		"FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", cfg.GetAllServeInputPublishedRange,
 		"FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", cfg.GetAllServeUserCosmeticsMiss,
-		"FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", cfg.GetAllServeMembershipMiss)
+		"FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", cfg.GetAllServeMembershipMiss,
+		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", cfg.GetAllServePersonalLeadCursor,
+		"FEED_GO_GETALL_SERVE_INPUT_QUERY", cfg.GetAllServeInputQuery,
+		"FEED_GO_GETALL_SERVE_INPUT_HIDDEN", cfg.GetAllServeInputHidden,
+		"FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", cfg.GetAllServeSortRecentlyAdded,
+		"FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", cfg.GetAllServeGallerySettingsMiss)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,
@@ -837,7 +914,17 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", cfg.InfiniteServeHatTurfIgnored,
 		"FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", cfg.InfiniteServeShowcaseMiss,
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", cfg.InfiniteAnswerFeedUnavailable,
+		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", cfg.InfiniteAnswerFeedUnavailableNoTime,
+		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", cfg.InfiniteServeCollectionContributor,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
+	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,
+		"FEED_GO_V1_MODELS_ID_SERVE_METHODS", cfg.V1ModelsIDServeMethods,
+		"FEED_GO_V1_IMAGES_SERVE_METHODS", cfg.V1ImagesServeMethods,
+		"FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", cfg.V1ModelsAnswerAuthOnly,
+		"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", cfg.V1ModelsAnswerPageLimit,
+		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
+		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
+		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
@@ -845,7 +932,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,
 		"FEED_GO_V1_IMAGES_BEARER_AUTH", mc.ImagesBearerAuth, "FEED_GO_V1_IMAGES_SERVE_BEARER", mc.ImagesServeBearer)
 	log.Info("GET /api/v1/images legacy-path shapes", "FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", cfg.V1ImagesServeImageID,
-		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly)
+		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly,
+		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", cfg.V1ImagesIgnoreUnknownKeys)
 	log.Info("public /api/search", "FEED_GO_SERVE_SEARCH", sc.Serve, "mounted", srv.SearchFallback != nil,
 		"search_backend_configured", searchDeps.Upstream != nil)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)

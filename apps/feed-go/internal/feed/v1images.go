@@ -3,6 +3,7 @@ package feed
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -44,6 +46,9 @@ type V1Deps struct {
 	Rows func(ctx context.Context, q ImagesQuery) ([]RawImage, error)
 	// Addons returns the browsing-settings addons.
 	Addons func(ctx context.Context) []browsing.Addon
+	// Blocked is the blocked browsing tags `tags` is stripped of (Ports.Tags); nil = not configured (a
+	// request with `tags` falls back).
+	Blocked *BlockedTags
 	// ImageLocation is NEXT_PUBLIC_IMAGE_LOCATION, the edge URL prefix; "" = not configured (fall back).
 	ImageLocation string
 	// NodeProduction mirrors the Node app's isProd: nextPage is https://<host> there, else
@@ -123,7 +128,10 @@ func ServeV1(ctx context.Context, d *V1Deps, req V1Request) (*V1Answer, error) {
 	}
 	usingPaging := in.Page != 0 && in.Cursor == ""
 	if usingPaging && in.Page*in.Limit > 1000 {
-		return nil, fallback.New("v1-page-limit") // Node answers a 429
+		// Node answers its 429 (before the handler's own Cache-Control, so with the wrapper's).
+		return nil, nodeanswer.Wrap(fallback.New("v1-page-limit"), nodeanswer.Answer{
+			Kind: nodeanswer.V1ImagesPageLimit, Status: 429, Body: []byte(nodeanswer.PageLimitBody),
+		})
 	}
 	viewer := Viewer{}
 	if req.Viewer != nil {
@@ -264,6 +272,15 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 	if in.Limit < 1 {
 		return &v1Result{}, nil
 	}
+	// prepareImageFeedRequest's enforceBlockedBrowsingTags: a tag scope made only of blocked tags is
+	// an empty page, before the username is looked up, a feed cursor included.
+	tags, allBlocked, err := stripBlockedTags(ctx, d.Blocked, in.Tags)
+	if err != nil {
+		return nil, err
+	}
+	if allBlocked {
+		return &v1Result{}, nil
+	}
 
 	// prepareImageFeedRequest: the addons are resolved at the request's level for this viewer. The
 	// viewer there carries no username, so only a `userId` naming the viewer is their own feed (which
@@ -299,6 +316,8 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 		DisablePoi:     true,
 		// searchQuery's `currentUserId: user?.id`, not the owner view.
 		ViewerID:      sessionUser,
+		Tags:          tags,
+		BaseModels:    in.BaseModels,
 		Sort:          in.Sort,
 		Period:        in.Period,
 		Limit:         in.Limit,
@@ -311,7 +330,11 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 		// A refused feed cursor is a 400 ("cannot be continued with these filters"), and so is a
 		// rejected shape; every other refusal is an empty page (answerWithoutFeed).
 		if refusal.Rejected || feedCursor {
-			return nil, fallback.New("feed-refused")
+			fb := fallback.New("feed-refused")
+			if a, ok := feedRefusedAnswer(refusal.Reason, feedCursor); ok {
+				return nil, nodeanswer.Wrap(fb, a)
+			}
+			return nil, fb
 		}
 		return &v1Result{}, nil
 	}
@@ -335,7 +358,8 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 		return feedNext(next), nil
 	}
 
-	// feedHydrateQuery: the request's filters without its paging, period or model scope.
+	// feedHydrateQuery: the request's filters without its paging, period or model scope; the stripped
+	// tags (getImagesFromFeedServiceForRest's `tags: input.tags`) and baseModels included.
 	hq := ImagesQuery{
 		IDs:                     ans.IDs,
 		Limit:                   len(ans.IDs),
@@ -352,6 +376,8 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 		SessionUserID:           sessionUser,
 		PostID:                  in.PostID,
 		TargetUserID:            userID,
+		TagIDs:                  tags,
+		BaseModels:              in.BaseModels,
 		ThrowOnStatementTimeout: true,
 	}
 	rows, err := d.Rows(ctx, hq)
@@ -384,7 +410,7 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 			ordered = append(ordered, r)
 		}
 	}
-	items, err := shapeV1Page(ctx, d, ordered, level, v1Shaping{withMeta: in.WithMeta, flatMeta: in.FlatMeta})
+	items, err := shapeV1Page(ctx, d, ordered, level, v1Shaping{withMeta: in.WithMeta, flatMeta: in.FlatMeta, withTags: in.WithTags})
 	if err != nil {
 		return nil, err
 	}
@@ -413,6 +439,15 @@ func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, vi
 	}
 	// getAllImagesUncaptured: a level made only of unselectable bits is an empty page (none is PG).
 	if level != 0 && browsing.OnlySelectable(level) == 0 {
+		return &v1Result{}, nil
+	}
+	// enforceBlockedBrowsingTags: a tag scope made only of blocked tags is getAllImagesUncaptured's own
+	// empty page, before its query.
+	tags, allBlocked, err := stripBlockedTags(ctx, d.Blocked, in.Tags)
+	if err != nil {
+		return nil, err
+	}
+	if allBlocked {
 		return &v1Result{}, nil
 	}
 
@@ -460,6 +495,8 @@ func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, vi
 		PostID:         in.PostID,
 		ImageID:        in.ImageID,
 		TargetUserID:   userID,
+		TagIDs:         tags,
+		BaseModels:     in.BaseModels,
 		// `postId && !modelId`: a post's own media, in its order.
 		IndexOrder: in.PostID != 0 && in.ModelID == 0,
 		// The handler leaves `requiringMeta` in the `data` it spreads into getAllImages' input.
@@ -493,7 +530,7 @@ func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, vi
 	if len(rows) == 0 {
 		return res, nil
 	}
-	items, err := shapeV1Page(ctx, d, rows, level, v1Shaping{legacy: true, withMeta: in.WithMeta, flatMeta: in.FlatMeta})
+	items, err := shapeV1Page(ctx, d, rows, level, v1Shaping{legacy: true, withMeta: in.WithMeta, flatMeta: in.FlatMeta, withTags: in.WithTags})
 	if err != nil {
 		return nil, err
 	}
@@ -537,6 +574,9 @@ type v1Shaping struct {
 	legacy   bool
 	withMeta bool
 	flatMeta *bool
+	// withTags: the include list holds 'tags', so each image's votable tags are read and published as
+	// `{ id, name }`.
+	withTags bool
 }
 
 // v1Meta is the shaped `meta` member: null without withMeta; else the cached meta (null when the
@@ -570,6 +610,8 @@ func shapeV1Page(ctx context.Context, d *V1Deps, rows []RawImage, level int, s v
 	if s.withMeta {
 		req.MetaIDs = req.ImageIDs // imageMetaCache.fetch(items' ids)
 	}
+	req.Tags = s.withTags // getAllImagesUncaptured's include of 'tags'
+
 	page, err := d.Sources.V1Page(ctx, req)
 	if err != nil {
 		return nil, err
@@ -585,6 +627,7 @@ func shapeV1Page(ctx context.Context, d *V1Deps, rows []RawImage, level int, s v
 			Thumb: thumb, HasThumb: hasThumb, Metrics: m, HasMetrics: hasMetrics,
 			Resources: res, HasResources: hasRes, User: basic, HasUser: hasBasic,
 			Meta: v1Meta(r.ID, page.Meta, s), OwnCreatedAt: s.legacy,
+			WithTags: s.withTags, Tags: page.Tags[r.ID],
 		}, level, d.ImageLocation)
 		if err != nil {
 			return nil, err
@@ -609,6 +652,10 @@ type V1Hydrated struct {
 	// OwnCreatedAt: the row is the legacy path's, whose createdAt is the image's own; the feed path
 	// publishes the row's sortAt as createdAt.
 	OwnCreatedAt bool
+	// WithTags publishes `tags`: Tags (the image's votable tags, as hydrate builds them; nil = none)
+	// projected to `{ id, name }`.
+	WithTags bool
+	Tags     []any
 }
 
 // nsfwLevelReverseMapDeprecated / getNsfwLevelDeprecatedReverseMapping.
@@ -706,9 +753,30 @@ func ShapeV1Image(r RawImage, h V1Hydrated, level int, location string) (v1Item,
 		{Key: "username", Val: username},
 		{Key: "baseModel", Val: baseModel},
 		{Key: "modelVersionIds", Val: modelVersionIDs},
-		// `tags` is undefined without withTags (a fallback shape), so JSON.stringify omits it.
+	}
+	// `tags: withTags ? image.tags?.map((t) => ({ id: t.id, name: t.name })) ?? [] : undefined`: absent
+	// without withTags (JSON.stringify omits undefined), [] for an image without tags.
+	if h.WithTags {
+		wire = append(wire, superjson.Field{Key: "tags", Val: v1TagRefs(h.Tags)})
 	}
 	return v1Item{wire: wire, postID: r.PostID, browsingLevel: nsfwLevel}, nil
+}
+
+// v1TagRefs is `tags.map((t) => ({ id: t.id, name: t.name }))` over an image's votable tags: a member
+// the tag lacks is undefined (omitted by JSON.stringify), as reading it in JS is.
+func v1TagRefs(tags []any) []any {
+	out := make([]any, 0, len(tags))
+	for _, t := range tags {
+		obj, _ := t.(superjson.Object)
+		member := func(k string) any {
+			if v, ok := obj.Get(k); ok {
+				return v
+			}
+			return superjson.Undefined{}
+		}
+		out = append(out, superjson.Object{{Key: "id", Val: member("id")}, {Key: "name", Val: member("name")}})
+	}
+	return out
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -1098,3 +1166,54 @@ func nextPageURL(in *V1Input, host, path string, production, usingPaging bool, n
 }
 
 var hostRE = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]{1,5})?$`)
+
+// feedRefusedAnswer is the 400 the handler answers a request the feed mapper refused
+// (getImagesFromFeedServiceForRest, src/server/services/image.service.ts): a `feed:` cursor is
+// refused whatever the reason (the reason is a mapper refusal, never `hydrate:empty` nor transient),
+// else answerWithoutFeed's BAD_REQUEST for the rejected reasons: `sort:`, DEEP_OFFSET and
+// CURSOR_UNPARSED. handleEndpointError passes a 4xx TRPCError's message through as `{"message":…}`
+// (JSON.parse of a plain string fails) under noStore's `no-store, max-age=0`. ok is false for a reason
+// it has no text for, or a sort name whose JSON text is not plain ASCII (the request then falls back
+// as before).
+func feedRefusedAnswer(reason string, feedCursor bool) (nodeanswer.Answer, bool) {
+	var msg string
+	switch {
+	case feedCursor:
+		msg = "This cursor cannot be continued with these filters"
+	case strings.HasPrefix(reason, "sort:"):
+		msg = `Sort "` + strings.TrimPrefix(reason, "sort:") + `" is not supported`
+	case reason == fmt.Sprintf("offset>%d", feedsvc.MaxOffset):
+		msg = "This feed cannot be paged this far; narrow the filters"
+	case reason == "cursor:unparsed":
+		msg = "Malformed cursor; pass the nextCursor from the previous page"
+	default:
+		return nodeanswer.Answer{}, false
+	}
+	body, ok := plainJSONMessage(msg)
+	if !ok {
+		return nodeanswer.Answer{}, false
+	}
+	return nodeanswer.Answer{
+		Kind: nodeanswer.V1ImagesFeedRefused, Status: 400, Body: body, CacheControl: "no-store, max-age=0",
+	}, true
+}
+
+// plainJSONMessage is JSON.stringify({message: msg}) for a message of printable ASCII: a `"` or `\`
+// escaped with a backslash, nothing else escaped. Any other byte (a control character, non-ASCII,
+// which JSON.stringify and Go's encoder escape differently) is refused.
+func plainJSONMessage(msg string) ([]byte, bool) {
+	out := make([]byte, 0, len(msg)+16)
+	out = append(out, `{"message":"`...)
+	for i := 0; i < len(msg); i++ {
+		c := msg[i]
+		switch {
+		case c == '"' || c == '\\':
+			out = append(out, '\\', c)
+		case c >= 0x20 && c < 0x7f:
+			out = append(out, c)
+		default:
+			return nil, false
+		}
+	}
+	return append(out, `"}`...), true
+}

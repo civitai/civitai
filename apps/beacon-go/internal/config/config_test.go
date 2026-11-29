@@ -210,32 +210,72 @@ func TestTrackBatchServeSwitch(t *testing.T) {
 	}
 }
 
+// BEACON_GO_SESSION_HUB_FETCH reads like the other BEACON_GO_* switches (exactly `true` after trimming,
+// default off); AUTH_HUB_INTERNAL_URL is the Node app's variable, read as given.
+func TestSessionHubFetchSwitch(t *testing.T) {
+	for _, c := range []struct {
+		value string
+		want  bool
+	}{{"", false}, {"false", false}, {"1", false}, {"TRUE", false}, {"true", true}, {" true ", true}} {
+		value, want := c.value, c.want
+		m := base()
+		m["BEACON_GO_SESSION_HUB_FETCH"] = value
+		cfg, err := Load(env(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SessionHubFetch != want {
+			t.Errorf("BEACON_GO_SESSION_HUB_FETCH=%q: %v, want %v", value, cfg.SessionHubFetch, want)
+		}
+	}
+	m := base()
+	m["AUTH_HUB_INTERNAL_URL"] = "http://hub-internal.example.test:3000"
+	cfg, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuthHubInternalURL != "http://hub-internal.example.test:3000" {
+		t.Fatalf("AuthHubInternalURL = %q", cfg.AuthHubInternalURL)
+	}
+}
+
 // The two sink switches read like the route's (exactly `true`), default off, and serve only with the
 // route on; each requires what it writes through in serve mode, and is not checked in shadow mode.
 func TestTrackBatchSinkSwitches(t *testing.T) {
 	for _, c := range []struct {
-		route, imp, feed  string
-		wantImp, wantFeed bool
+		route, imp, feed, rows      string
+		wantImp, wantFeed, wantRows bool
 	}{
-		{"", "", "", false, false},
-		{"true", "", "", false, false},
-		{"true", "true", "", true, false},
-		{"true", "", "true", false, true},
-		{"true", "TRUE", "1", false, false},
-		{"", "true", "true", false, false},
-		{"true", " true ", " true ", true, true},
+		{"", "", "", "", false, false, false},
+		{"true", "", "", "", false, false, false},
+		{"true", "true", "", "", true, false, false},
+		{"true", "", "true", "", false, true, false},
+		{"true", "TRUE", "1", "", false, false, false},
+		{"", "true", "true", "true", false, false, false},
+		{"true", " true ", " true ", "", true, true, false},
+		{"true", "", "true", "true", false, true, true},
+		{"true", "", "true", " true ", false, true, true},
+		{"true", "", "true", "TRUE", false, true, false},
+		// Rows need the feed sink: on without it they stay off (serve mode refuses to start).
+		{"true", "", "", "true", false, false, false},
+		{"", "", "true", "true", false, false, false},
 	} {
 		m := base()
 		m["BEACON_GO_TRACK_BATCH_SERVE"] = c.route
 		m["BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS"] = c.imp
 		m["BEACON_GO_TRACK_BATCH_SERVE_FEED"] = c.feed
+		m["BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS"] = c.rows
 		cfg, err := Load(env(m))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if imp, feed := cfg.ServeSinks(); imp != c.wantImp || feed != c.wantFeed {
-			t.Errorf("route %q impressions %q feed %q: %v %v, want %v %v", c.route, c.imp, c.feed, imp, feed, c.wantImp, c.wantFeed)
+		if imp, feed, rows := cfg.ServeSinks(); imp != c.wantImp || feed != c.wantFeed || rows != c.wantRows {
+			t.Errorf("route %q impressions %q feed %q rows %q: %v %v %v, want %v %v %v", c.route, c.imp, c.feed, c.rows, imp, feed, rows, c.wantImp, c.wantFeed, c.wantRows)
 		}
+	}
+	// Default off: unset is off.
+	if cfg, err := Load(env(base())); err != nil || cfg.TrackBatchServeFeedRows {
+		t.Fatalf("default: %v %v", err, cfg.TrackBatchServeFeedRows)
 	}
 	serve := func(extra map[string]string) error {
 		m := base()
@@ -256,14 +296,17 @@ func TestTrackBatchSinkSwitches(t *testing.T) {
 		extra map[string]string
 		ok    bool
 	}{
-		"impressions without ClickHouse": {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true"}, false},
-		"impressions without a username": {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "CLICKHOUSE_HOST": "http://ch.example.test:8123"}, false},
-		"impressions, host not a URL":    {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "CLICKHOUSE_HOST": "ch:8123", "CLICKHOUSE_USERNAME": "u"}, false},
-		"impressions configured":         {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "CLICKHOUSE_HOST": "http://ch.example.test:8123", "CLICKHOUSE_USERNAME": "u"}, true},
-		"feed without Flipt":             {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true"}, false},
-		"feed, Flipt not a URL":          {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true", "FLIPT_URL": "flipt"}, false},
-		"feed configured":                {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true", "FLIPT_URL": "http://flipt.example.test"}, true},
-		"sinks on, route off":            {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE": "", "BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "BEACON_GO_TRACK_BATCH_SERVE_FEED": "true"}, true},
+		"impressions without ClickHouse":  {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true"}, false},
+		"impressions without a username":  {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "CLICKHOUSE_HOST": "http://ch.example.test:8123"}, false},
+		"impressions, host not a URL":     {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "CLICKHOUSE_HOST": "ch:8123", "CLICKHOUSE_USERNAME": "u"}, false},
+		"impressions configured":          {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "CLICKHOUSE_HOST": "http://ch.example.test:8123", "CLICKHOUSE_USERNAME": "u"}, true},
+		"feed without Flipt":              {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true"}, false},
+		"feed, Flipt not a URL":           {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true", "FLIPT_URL": "flipt"}, false},
+		"feed configured":                 {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true", "FLIPT_URL": "http://flipt.example.test"}, true},
+		"sinks on, route off":             {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE": "", "BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS": "true", "BEACON_GO_TRACK_BATCH_SERVE_FEED": "true", "BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS": "true"}, true},
+		"feed rows without the feed sink": {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS": "true", "CLICKHOUSE_HOST": "http://ch.example.test:8123", "CLICKHOUSE_USERNAME": "u"}, false},
+		"feed rows without ClickHouse":    {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true", "FLIPT_URL": "http://flipt.example.test", "BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS": "true"}, false},
+		"feed rows configured":            {map[string]string{"BEACON_GO_TRACK_BATCH_SERVE_FEED": "true", "FLIPT_URL": "http://flipt.example.test", "BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS": "true", "CLICKHOUSE_HOST": "http://ch.example.test:8123", "CLICKHOUSE_USERNAME": "u"}, true},
 	} {
 		if err := serve(c.extra); (err == nil) != c.ok {
 			t.Errorf("%s: err %v", name, err)

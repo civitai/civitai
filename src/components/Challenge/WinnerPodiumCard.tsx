@@ -73,6 +73,7 @@ export function WinnerPodiumCard({
   judgeInfo,
   judgingCategories,
   buzzType,
+  onImageClick,
 }: {
   winner: WinnerPodiumData;
   isFirst: boolean;
@@ -84,6 +85,11 @@ export function WinnerPodiumCard({
   // Required, not defaulted: a missing value would silently render yellow, which is the exact bug
   // this prop exists to fix.
   buzzType: 'green' | 'yellow';
+  /**
+   * Opens the image in place instead of linking to its page. A gated thumbnail has nothing to open
+   * here, so it renders unlinked.
+   */
+  onImageClick?: () => void;
 }) {
   const [reasonExpanded, setReasonExpanded] = useState(false);
   const colorScheme = useComputedColorScheme('dark');
@@ -116,6 +122,20 @@ export function WinnerPodiumCard({
   const isGatedThumb = !!winner.imageId && !winner.imageUrl && !!winner.imageHash;
   // Cross-domain link to the image on the mature site, mirroring the Gated MatureContentRedirect CTA.
   const redImageUrl = useRedHref()(`/images/${winner.imageId}`);
+  const gatedThumb = (
+    <>
+      <MediaHash hash={winner.imageHash ?? null} width={450} height={450} />
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/40 p-2 text-center text-white transition-colors hover:bg-black/50">
+        <IconEyeOff size={compact ? 20 : 28} stroke={1.5} />
+        <Text size={compact ? 'xs' : 'sm'} fw={600}>
+          Mature content
+        </Text>
+        <Text size="xs" fw={600} className="text-red-4 underline">
+          View on civitai.red
+        </Text>
+      </div>
+    </>
+  );
 
   return (
     <div
@@ -164,60 +184,66 @@ export function WinnerPodiumCard({
               url: winner.imageUrl,
             }}
           >
-            {(safe) => (
-              <>
-                <Link href={`/images/${winner.imageId}`} className="block size-full">
-                  {safe ? (
-                    <EdgeMedia2
-                      src={winner.imageUrl!}
-                      type={winner.imageType ?? MediaType.image}
-                      metadata={winner.imageMetadata}
-                      skip={getSkipValue({
-                        type: winner.imageType ?? MediaType.image,
-                        metadata: winner.imageMetadata,
-                      })}
-                      imageId={winner.imageId!}
-                      width={450}
-                      className="size-full object-cover transition-transform duration-300 hover:scale-105"
-                      wrapperProps={{ className: 'size-full' }}
-                    />
+            {(safe) => {
+              const media = safe ? (
+                <EdgeMedia2
+                  src={winner.imageUrl!}
+                  type={winner.imageType ?? MediaType.image}
+                  metadata={winner.imageMetadata}
+                  skip={getSkipValue({
+                    type: winner.imageType ?? MediaType.image,
+                    metadata: winner.imageMetadata,
+                  })}
+                  imageId={winner.imageId!}
+                  width={450}
+                  className="size-full object-cover transition-transform duration-300 hover:scale-105"
+                  wrapperProps={{ className: 'size-full' }}
+                />
+              ) : (
+                <MediaHash hash={winner.imageHash ?? null} width={450} height={450} />
+              );
+              return (
+                <>
+                  {onImageClick ? (
+                    <button type="button" onClick={onImageClick} className="block size-full">
+                      {media}
+                    </button>
                   ) : (
-                    <MediaHash hash={winner.imageHash ?? null} width={450} height={450} />
+                    <Link href={`/images/${winner.imageId}`} className="block size-full">
+                      {media}
+                    </Link>
                   )}
-                </Link>
-                <div className="absolute left-2 top-2 z-10 flex items-center gap-1">
-                  <ImageGuard2.BlurToggle radius="xl" h={26} style={{ pointerEvents: 'auto' }} />
-                  {safe && winner.judgeScore && (
-                    <JudgeScoreBadge
-                      score={winner.judgeScore}
-                      imageId={winner.imageId!}
-                      judgeInfo={judgeInfo}
-                      judgingCategories={judgingCategories}
-                      size={compact ? 'xs' : 'sm'}
-                    />
-                  )}
-                </div>
-              </>
-            )}
+                  <div className="absolute left-2 top-2 z-10 flex items-center gap-1">
+                    <ImageGuard2.BlurToggle radius="xl" h={26} style={{ pointerEvents: 'auto' }} />
+                    {safe && winner.judgeScore && (
+                      <JudgeScoreBadge
+                        score={winner.judgeScore}
+                        imageId={winner.imageId!}
+                        judgeInfo={judgeInfo}
+                        judgingCategories={judgingCategories}
+                        size={compact ? 'xs' : 'sm'}
+                      />
+                    )}
+                  </div>
+                </>
+              );
+            }}
           </ImageGuard2>
         </div>
       ) : isGatedThumb ? (
-        <a
-          href={redImageUrl}
-          rel="noreferrer nofollow"
-          className={`relative block w-full overflow-hidden ${mediaAspectClass}`}
-        >
-          <MediaHash hash={winner.imageHash ?? null} width={450} height={450} />
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/40 p-2 text-center text-white transition-colors hover:bg-black/50">
-            <IconEyeOff size={compact ? 20 : 28} stroke={1.5} />
-            <Text size={compact ? 'xs' : 'sm'} fw={600}>
-              Mature content
-            </Text>
-            <Text size="xs" fw={600} className="text-red-4 underline">
-              View on civitai.red
-            </Text>
+        onImageClick ? (
+          <div className={`relative block w-full overflow-hidden ${mediaAspectClass}`}>
+            {gatedThumb}
           </div>
-        </a>
+        ) : (
+          <a
+            href={redImageUrl}
+            rel="noreferrer nofollow"
+            className={`relative block w-full overflow-hidden ${mediaAspectClass}`}
+          >
+            {gatedThumb}
+          </a>
+        )
       ) : (
         <div
           className={`relative flex w-full items-center justify-center overflow-hidden bg-gray-100 dark:bg-dark-5 ${mediaAspectClass}`}

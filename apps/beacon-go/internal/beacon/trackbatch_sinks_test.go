@@ -29,7 +29,12 @@ var (
 	openWindow   = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 )
 
-func rate(r float64) func() (float64, bool) { return func() (float64, bool) { return r, true } }
+func rate(r float64) func() (float64, float64, bool) {
+	return func() (float64, float64, bool) { return r, r, true }
+}
+
+// feedRowsOff is every sink but the feed rows: a sampled feed session falls back.
+var feedRowsOff = Sinks{Impressions: true, Feed: true}
 
 // sinkEngine answers every sink at a closed-window clock, the feed rate 0.25.
 func sinkEngine(calls *atomic.Int32, user *auth.SessionUser) *Engine {
@@ -142,7 +147,7 @@ func TestTrackBatchFeedUnsampled(t *testing.T) {
 	calls := &atomic.Int32{}
 	reads := 0
 	e := sinkEngine(calls, &auth.SessionUser{ID: 3})
-	e.FeedSampleRate = func() (float64, bool) { reads++; return 0.25, true }
+	e.FeedSampleRate = func() (float64, float64, bool) { reads++; return 0.25, 0.25, true }
 	out, err := e.Compute(context.Background(), EndpointTrackBatch, batchReq("["+feed+","+feed+"]", nil))
 	if err != nil || out.Response.Status != 200 || len(out.Writes) != 0 || calls.Load() != 0 {
 		t.Fatalf("err %v status %d writes %d session reads %d", err, out.Response.Status, len(out.Writes), calls.Load())
@@ -182,7 +187,8 @@ func TestTrackBatchFeedSampling(t *testing.T) {
 	for _, c := range cases {
 		calls := &atomic.Int32{}
 		e := sinkEngine(calls, nil)
-		e.FeedSampleRate = func() (float64, bool) { return c.rate, c.ok }
+		e.TrackBatchSinks = feedRowsOff
+		e.FeedSampleRate = func() (float64, float64, bool) { return c.rate, c.rate, c.ok }
 		_, err := e.Compute(context.Background(), EndpointTrackBatch, batchReq(feed(c.key), nil))
 		if got := fallback.Reason(err); got != c.reason {
 			t.Errorf("%s at %v (%v): %q, want %q", c.key, c.rate, c.ok, got, c.reason)
@@ -258,7 +264,7 @@ func TestTrackBatchSinkReasonRanking(t *testing.T) {
 		{"feed sink off beats event points", Sinks{Impressions: true}, true, openWindow, []string{imgImp, sampled}, ReasonTrackFeed},
 		{"event points beat no rate", AllSinks, false, openWindow, []string{sampled, imgImp}, ReasonTrackImpressionEventPoints},
 		{"no rate beats unported", AllSinks, false, closedWindow, []string{unported, unsampled}, ReasonTrackFeedSampleRate},
-		{"sampled beats invalid", AllSinks, true, closedWindow, []string{invalid, sampled}, ReasonTrackFeedSampled},
+		{"sampled beats invalid", feedRowsOff, true, closedWindow, []string{invalid, sampled}, ReasonTrackFeedSampled},
 		{"unported beats invalid", AllSinks, true, closedWindow, []string{invalid, unported, unsampled}, ReasonTrackActionUnported},
 		{"an invalid impression", AllSinks, true, closedWindow, []string{badImp}, ReasonTrackEventInvalid},
 		{"an invalid feed event", AllSinks, true, closedWindow, []string{badFeed}, ReasonTrackEventInvalid},
@@ -268,7 +274,7 @@ func TestTrackBatchSinkReasonRanking(t *testing.T) {
 		calls := &atomic.Int32{}
 		e := sinkEngine(calls, nil)
 		e.TrackBatchSinks = c.sinks
-		e.FeedSampleRate = func() (float64, bool) { return 0.25, c.rateOK }
+		e.FeedSampleRate = func() (float64, float64, bool) { return 0.25, 0.25, c.rateOK }
 		e.Now = func() time.Time { return c.now }
 		out, err := e.Compute(context.Background(), EndpointTrackBatch, batchReq("["+strings.Join(c.events, ",")+"]", nil))
 		if got := fallback.Reason(err); got != c.reason {
@@ -289,14 +295,26 @@ func TestComputeShadowUsesAllSinks(t *testing.T) {
 		t.Fatalf("serve sinks off: %v", err)
 	}
 	out, err := e.ComputeShadow(context.Background(), EndpointTrackBatch, batchReq(body, nil))
-	if err != nil || out.Sinks != AllSinks || SinksLabel(out.Sinks) != "impressions-feed" || len(out.Writes) != 1 {
+	if err != nil || out.Sinks != (Sinks{Impressions: true, Feed: true}) || SinksLabel(out.Sinks) != "impressions-feed" || len(out.Writes) != 1 {
 		t.Fatalf("shadow: %v %+v", err, out)
+	}
+	// The feed rows too: a sampled session (`tab-0`, 0.1103 < 0.25) of a signed-out viewer, whose
+	// serve sinks are all off, is computed with its row in shadow.
+	sampled := `[{"kind":"feed","data":{"event":"load","sessionKey":"tab-0","feed":"images","page":"/"}}]`
+	if _, err := e.Compute(context.Background(), EndpointTrackBatch, batchReq(sampled, nil)); fallback.Reason(err) != ReasonTrackFeed {
+		t.Fatalf("serve sinks off, sampled: %v", err)
+	}
+	out, err = e.ComputeShadow(context.Background(), EndpointTrackBatch, batchReq(sampled, nil))
+	if err != nil || out.Sinks != (Sinks{Feed: true, FeedRows: true}) || len(out.Writes) != 1 || out.Writes[0].Table != TableFeedEvents {
+		t.Fatalf("shadow, sampled: %v %+v", err, out)
 	}
 }
 
 func TestSinksLabel(t *testing.T) {
-	got := []string{SinksLabel(Sinks{}), SinksLabel(Sinks{Impressions: true}), SinksLabel(Sinks{Feed: true}), SinksLabel(AllSinks)}
-	if !reflect.DeepEqual(got, SinkLabels) || !reflect.DeepEqual(got, []string{"core", "impressions", "feed", "impressions-feed"}) {
+	got := []string{SinksLabel(Sinks{}), SinksLabel(Sinks{Impressions: true}), SinksLabel(Sinks{Feed: true}),
+		SinksLabel(Sinks{Impressions: true, Feed: true}), SinksLabel(Sinks{Feed: true, FeedRows: true}), SinksLabel(AllSinks)}
+	want := []string{"core", "impressions", "feed", "impressions-feed", "feed-rows", "impressions-feed-rows"}
+	if !reflect.DeepEqual(got, SinkLabels) || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v / %v", got, SinkLabels)
 	}
 }
@@ -860,7 +878,7 @@ func TestTrackBatchFeedFlipt404FallsBack(t *testing.T) {
 	r := flipt.NewRate(func(ctx context.Context) (bool, string, error) { return c.Variant(ctx, FeedEventsSampleRateFlag) }, ParseSampleRate)
 	r.Refresh(context.Background())
 	e := sinkEngine(&atomic.Int32{}, nil)
-	e.FeedSampleRate = r.Value
+	e.FeedSampleRate = r.Bounds
 	body := `[{"kind":"feed","data":{"event":"load","sessionKey":"k1","feed":"models","page":"/models"}}]`
 	if _, err := e.Compute(context.Background(), EndpointTrackBatch, batchReq(body, nil)); fallback.Reason(err) != ReasonTrackFeedSampleRate {
 		t.Fatalf("a 404 from Flipt: %v, want %s", err, ReasonTrackFeedSampleRate)

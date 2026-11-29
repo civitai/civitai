@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { BLOCK_STEP_NAME } from '~/server/services/blocks/block-workflow-steps';
 import type { ExportWriter } from '../output';
 import { PG_FETCH_SIZE, exportPostgres, planPostgresExport } from '../sources/postgres';
 import {
@@ -524,6 +525,401 @@ describe('exportWorkflows', () => {
       expect(entry.rows).toBe(1);
       for (const s of ['777-9', 'OTHER', 'https://other', 'SYSTEM-TEXT'])
         expect(text, s).not.toContain(s);
+    });
+  });
+
+  // Pins the export policy of #10782: a user's archive carries their own values and the
+  // results they were shown, never text the site or an App Block author wrote.
+  describe('language-model, captioning and App Block steps', () => {
+    // Template text the site or an App Block author wrote. It must never reach the export.
+    const SITE = 'SITE-TEMPLATE-TEXT';
+    const AUTHOR = 'AUTHOR-GRAPH-TEXT';
+    const one = (stepDoc: object, Metadata: object = {}) => {
+      const doc = { _id: '777-5', Status: 3, Metadata, Steps: [stepDoc] };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      return { out, step: out.Steps[0], text: JSON.stringify(out) };
+    };
+
+    it('chat: writes the assistant reply and the params prompt, never any input message', () => {
+      const { out, step, text } = one(
+        {
+          _t: 'ChatCompletionStep',
+          Name: '0',
+          Input: {
+            Model: 'm',
+            Messages: [
+              { Role: 'system', Content: `${SITE} system` },
+              { Role: 'developer', Content: `${SITE} developer` },
+              { Role: 'user', Content: `Write a song. ${SITE} Output JSON.` },
+              { Role: 'tool', Content: `${SITE} tool` },
+            ],
+            Tools: [{ Function: { Name: SITE } }],
+          },
+          Output: {
+            Id: 'chatcmpl-1',
+            Choices: [
+              {
+                Index: 0,
+                Message: {
+                  Role: 'assistant',
+                  Content: 'the reply',
+                  ToolCalls: [{ Function: { Arguments: SITE } }],
+                },
+                FinishReason: 'stop',
+              },
+            ],
+            Usage: { TotalTokens: 5 },
+            Parsed: { lyrics: SITE },
+          },
+        },
+        { params: { prompt: 'my own song idea' } }
+      );
+      expect(step).not.toHaveProperty('Input');
+      expect(step.Output).toEqual({ Choices: [{ Message: { Content: 'the reply' } }] });
+      expect(out.Metadata.params).toEqual({ prompt: 'my own song idea' });
+      expect(text).not.toContain(SITE);
+    });
+
+    it('chat: a reply made of parts keeps only their text', () => {
+      const { step, text } = one({
+        _t: 'chatCompletion',
+        Name: '0',
+        Output: {
+          Choices: [
+            {
+              Message: {
+                Content: [
+                  { Type: 'text', Text: 'part one' },
+                  { Type: 'imageUrl', ImageUrl: { Url: `https://x/${SITE}` } },
+                ],
+              },
+            },
+          ],
+        },
+      });
+      expect(step.Output.Choices[0].Message.Content).toEqual(['part one']);
+      expect(text).not.toContain(SITE);
+    });
+
+    it('chat: with no params prompt, only the reply is written', () => {
+      const { out, step } = one({
+        _t: 'chatCompletion',
+        Name: '0',
+        Input: { Messages: [{ Role: 'user', Content: SITE }] },
+        Output: { Choices: [{ Message: { Content: 'only this' } }] },
+      });
+      expect(out.Metadata ?? {}).toEqual({});
+      expect(step).toEqual({
+        _t: 'chatCompletion',
+        Name: '0',
+        Output: { Choices: [{ Message: { Content: 'only this' } }] },
+      });
+    });
+
+    it('prompt enhancement: prompt in, enhanced prompt out, no site instruction or issues', () => {
+      const { out, step, text } = one(
+        {
+          _t: 'PromptEnhancementStep',
+          Name: '0',
+          Input: {
+            Ecosystem: 'flux',
+            Prompt: 'a cat',
+            NegativePrompt: 'blurry',
+            Instruction: `${SITE} expand`,
+            Temperature: 0.7,
+          },
+          Output: {
+            EnhancedPrompt: 'a fluffy cat',
+            EnhancedNegativePrompt: 'blurry, lowres',
+            Recommendations: ['add lighting'],
+            Issues: [{ Kind: SITE }],
+          },
+        },
+        { userInstruction: 'make it cozy', instruction: SITE }
+      );
+      expect(step.Input).toEqual({ Ecosystem: 'flux', Prompt: 'a cat', NegativePrompt: 'blurry' });
+      expect(step.Output).toEqual({
+        EnhancedPrompt: 'a fluffy cat',
+        EnhancedNegativePrompt: 'blurry, lowres',
+        Recommendations: ['add lighting'],
+      });
+      expect(out.Metadata).toEqual({ userInstruction: 'make it cozy' });
+      expect(text).not.toContain(SITE);
+    });
+
+    it('media captioning: the media link and the caption, no custom instructions', () => {
+      const { step, text } = one({
+        _t: 'mediaCaptioning',
+        Name: '0',
+        Input: { MediaUrl: 'https://u/img.png', CustomInstructions: SITE, Model: 'joy-caption' },
+        Output: { Caption: 'a cat on a mat' },
+      });
+      expect(step.Input).toEqual({ MediaUrl: 'https://u/img.png' });
+      expect(step.Output).toEqual({ Caption: 'a cat on a mat' });
+      expect(text).not.toContain(SITE);
+    });
+
+    it('audio captioning: the media link and each caption', () => {
+      const { step, text } = one({
+        _t: 'AudioCaptioningStep',
+        Name: '0',
+        Input: { MediaUrl: 'https://u/a.mp3', PrepareForModeration: true },
+        Output: {
+          Results: { 'a.mp3': { Caption: 'calm piano', Text: SITE, FinishReason: 'stop' } },
+          HasAudio: true,
+        },
+      });
+      expect(step.Input).toEqual({ MediaUrl: 'https://u/a.mp3' });
+      expect(step.Output).toEqual({ Results: { 'a.mp3': { Caption: 'calm piano' } } });
+      expect(text).not.toContain(SITE);
+    });
+
+    it("custom workflow step: outputs and resources only, never the author's graph", () => {
+      const { step, text } = one({
+        _t: 'customComfy',
+        Name: '0',
+        Input: {
+          Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
+          Workflow: { '3': { inputs: { text: `${AUTHOR} with my words` } } },
+          Trace: 'full',
+          SessionId: 's',
+        },
+        Output: {
+          Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1, JobId: 'j' }],
+          TempBlobs: [{ Url: `https://blob/${AUTHOR}` }],
+          TraceUrl: `https://trace/${AUTHOR}`,
+        },
+      });
+      expect(step.Input).toEqual({ Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'] });
+      expect(step.Output).toEqual({ Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1 }] });
+      expect(text).not.toContain(AUTHOR);
+    });
+
+    // Pins CHAINED_GENERATION_STEP.
+    it.each(['chatCompletion', 'promptEnhancement', 'mediaCaptioning', 'customComfy'])(
+      'a generation step next to a %s step keeps its outputs but not its input',
+      (sibling) => {
+        const doc = {
+          _id: '777-6',
+          Metadata: { params: { prompt: 'my song idea' } },
+          Steps: [
+            {
+              _t: 'imageGen',
+              Name: '0',
+              Input: { Prompt: `${SITE} album cover for: my song idea`, Seed: 3 },
+              Output: { Images: [{ _id: 'i', Url: 'https://blob/cover.png' }] },
+            },
+            { _t: sibling, Name: '1', Input: { Messages: [{ Content: SITE }] } },
+          ],
+        };
+        expect(isUserGeneration(doc)).toBe(true);
+        const out = reduceWorkflow(doc) as Record<string, any>;
+        expect(out.Steps[0]).not.toHaveProperty('Input');
+        expect(out.Steps[0].Output.Images).toEqual([{ _id: 'i', Url: 'https://blob/cover.png' }]);
+        expect(out.Metadata.params).toEqual({ prompt: 'my song idea' });
+        expect(JSON.stringify(out)).not.toContain(SITE);
+      }
+    );
+
+    it('generation steps chained only to each other keep their whole input', () => {
+      const out = reduceWorkflow({
+        Steps: [
+          { _t: 'videoGen', Name: '0', Input: { Prompt: 'a wave', Seed: 1 } },
+          { _t: 'videoInterpolation', Name: '1', Input: { InterpolationFactor: 2 } },
+        ],
+      }) as Record<string, any>;
+      expect(out.Steps[0].Input).toEqual({ Prompt: 'a wave', Seed: 1 });
+      expect(out.Steps[1].Input).toEqual({ InterpolationFactor: 2 });
+    });
+
+    it('chat: a reply the user was never shown (suppressOutput) is left out', () => {
+      for (const meta of [
+        { Metadata: { suppressOutput: true } },
+        { metadata: { suppressOutput: true } },
+      ]) {
+        const { step, text } = one({
+          _t: 'chatCompletion',
+          Name: '0',
+          ...meta,
+          Output: { Choices: [{ Message: { Content: `${SITE} lyrics` } }] },
+        });
+        expect(step).not.toHaveProperty('Output');
+        expect(text).not.toContain(SITE);
+      }
+      const { step } = one({
+        _t: 'promptEnhancement',
+        Name: '0',
+        Metadata: { suppressOutput: true },
+        Output: { EnhancedPrompt: SITE },
+      });
+      expect(step).not.toHaveProperty('Output');
+    });
+
+    it('App Block run: a custom workflow step keeps its models, a hidden one writes no result', () => {
+      const comfy = (Name: string) => ({
+        _t: 'customComfy',
+        Name,
+        Input: {
+          Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
+          Workflow: { '3': { inputs: { text: AUTHOR } } },
+        },
+        Output: { Blobs: [{ _id: Name, Url: `https://blob/${Name}.png` }] },
+      });
+      const doc = {
+        _id: '777-10',
+        Metadata: {
+          params: { prompt: 'my idea' },
+          blockWorkflowSteps: [{ name: 'graph' }, { name: 'quiet', suppressOutput: true }],
+        },
+        Steps: [comfy('graph'), comfy('quiet')],
+      };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps[0].Input).toEqual({ Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'] });
+      expect(out.Steps[0].Output).toEqual({
+        Blobs: [{ _id: 'graph', Url: 'https://blob/graph.png' }],
+      });
+      expect(out.Steps[1]).not.toHaveProperty('Input');
+      expect(out.Steps[1]).not.toHaveProperty('Output');
+      expect(JSON.stringify(out)).not.toContain(AUTHOR);
+    });
+
+    it('single-step App Block run: no chat reply, with no workflow record', () => {
+      const doc = {
+        _id: '777-8',
+        Metadata: { params: { prompt: 'my idea' } },
+        Steps: [
+          {
+            _t: 'chatCompletion',
+            Name: BLOCK_STEP_NAME,
+            Output: { Choices: [{ Message: { Content: AUTHOR } }] },
+          },
+        ],
+      };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps[0]).not.toHaveProperty('Output');
+      expect(JSON.stringify(out)).not.toContain(AUTHOR);
+    });
+
+    it('App Block run: no chat reply, and no result from a step it recorded as hidden', () => {
+      const doc = {
+        _id: '777-7',
+        Metadata: {
+          params: { prompt: 'my idea' },
+          blockWorkflowSteps: [
+            { name: 'shown' },
+            { name: 'hidden', suppressOutput: true },
+            { name: 'loop', suppressOutput: true },
+            { name: 'pic', suppressOutput: true },
+          ],
+        },
+        Steps: [
+          // Suppression is recorded only on the workflow, never on the step.
+          {
+            _t: 'chatCompletion',
+            Name: 'hidden',
+            Output: { Choices: [{ Message: { Content: AUTHOR } }] },
+          },
+          {
+            _t: 'chatCompletion',
+            Name: 'shown',
+            Output: { Choices: [{ Message: { Content: AUTHOR } }] },
+          },
+          { _t: 'promptEnhancement', Name: 'loop.0', Output: { EnhancedPrompt: AUTHOR } },
+          { _t: 'mediaCaptioning', Name: 'shown', Output: { Caption: 'a cat' } },
+          {
+            _t: 'imageGen',
+            Name: 'img',
+            Input: { Prompt: `${AUTHOR} my idea` },
+            Output: { Images: [{ _id: 'i', Url: 'https://blob/out.png' }] },
+          },
+          // A hidden generation step still lists the user's own files.
+          {
+            _t: 'imageGen',
+            Name: 'pic',
+            Input: { Prompt: `${AUTHOR} my idea` },
+            Output: { Images: [{ _id: 'p', Url: 'https://blob/pic.png' }] },
+          },
+        ],
+      };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps[5]).not.toHaveProperty('Input');
+      expect(out.Steps[5].Output.Images).toEqual([{ _id: 'p', Url: 'https://blob/pic.png' }]);
+      expect(out.Steps.slice(0, 3).map((s: object) => 'Output' in s)).toEqual([
+        false,
+        false,
+        false,
+      ]);
+      expect(out.Steps[3].Output).toEqual({ Caption: 'a cat' });
+      expect(out.Steps[4]).not.toHaveProperty('Input');
+      expect(out.Steps[4].Output.Images).toEqual([{ _id: 'i', Url: 'https://blob/out.png' }]);
+      expect(out.Metadata).not.toHaveProperty('blockWorkflowSteps');
+      expect(JSON.stringify(out)).not.toContain(AUTHOR);
+    });
+
+    it("App Block run: a shown enhancement or captioning step writes its result, never the author's input", () => {
+      const doc = {
+        _id: '777-10',
+        Metadata: {
+          params: { prompt: 'my idea' },
+          blockWorkflowSteps: [{ name: 'enhance' }, { name: 'caption' }, { name: 'audio' }],
+        },
+        Steps: [
+          {
+            _t: 'promptEnhancement',
+            Name: 'enhance',
+            Input: { Ecosystem: 'sdxl', Prompt: `${AUTHOR} my idea`, NegativePrompt: AUTHOR },
+            Output: { EnhancedPrompt: 'a better idea' },
+          },
+          {
+            _t: 'mediaCaptioning',
+            Name: 'caption',
+            Input: { MediaUrl: `https://blob/${AUTHOR}.png` },
+            Output: { Caption: 'a cat' },
+          },
+          {
+            _t: 'audioCaptioning',
+            Name: 'audio',
+            Input: { MediaUrl: `https://blob/${AUTHOR}.mp3` },
+            Output: { Results: { a: { Caption: 'a song' } } },
+          },
+        ],
+      };
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps.map((s: object) => 'Input' in s)).toEqual([false, false, false]);
+      expect(out.Steps[0].Output).toEqual({ EnhancedPrompt: 'a better idea' });
+      expect(out.Steps[1].Output).toEqual({ Caption: 'a cat' });
+      expect(out.Steps[2].Output).toEqual({ Results: { a: { Caption: 'a song' } } });
+      expect(JSON.stringify(out)).not.toContain(AUTHOR);
+    });
+
+    it('App Block run with a record the site cannot read: no result from any language-model step', () => {
+      for (const record of [[], [{ name: 'shown' }, 'junk'], [{ name: '' }]]) {
+        const doc = {
+          _id: '777-9',
+          Metadata: { params: { prompt: 'my idea' }, blockWorkflowSteps: record },
+          Steps: [
+            { _t: 'promptEnhancement', Name: 'shown', Output: { EnhancedPrompt: AUTHOR } },
+            {
+              _t: 'imageGen',
+              Name: 'img',
+              Output: { Images: [{ _id: 'i', Url: 'https://blob/out.png' }] },
+            },
+          ],
+        };
+        const out = reduceWorkflow(doc) as Record<string, any>;
+        expect(out.Steps[0], JSON.stringify(record)).not.toHaveProperty('Output');
+        expect(out.Steps[1].Output.Images).toEqual([{ _id: 'i', Url: 'https://blob/out.png' }]);
+        expect(JSON.stringify(out)).not.toContain(AUTHOR);
+      }
+    });
+
+    it('matches step types case-blind, with or without the Step suffix', () => {
+      for (const t of ['CHATCOMPLETION', 'ChatCompletionStep', 'customcomfystep', 'ImageGenStep'])
+        expect(isUserGeneration({ Steps: [{ _t: t, Name: '0' }] }), t).toBe(true);
     });
   });
 

@@ -133,6 +133,35 @@ type Server struct {
 	// request from a blocked region here (writeRegionBlocked, outcome `region_blocked`) instead of
 	// proxying it as the `region-blocked` fallback. Off, the request is handed back as before.
 	AnswerRegionBlocked bool
+	// The fixed answers (fixed_answer.go, DESIGN.md §6.3), each FEED_GO_* switch default off: a
+	// request the Node app answers with a response the request alone decides is written here (outcome
+	// `fixed_answer`) instead of handed back. Off, it is the same fallback as before.
+	//
+	// V1ModelsAnswerMethod is FEED_GO_V1_MODELS_ANSWER_METHOD: `/api/v1/models` to a method other than
+	// GET, MixedAuthEndpoint's CORS preflight 200 (OPTIONS) or 405 (anything else).
+	V1ModelsAnswerMethod bool
+	// V1ModelsIDServeMethods is FEED_GO_V1_MODELS_ID_SERVE_METHODS: on `/api/v1/models/{id}`, HEAD and
+	// a POST with no body computed as a GET (PublicEndpoint has no method gate), and OPTIONS without
+	// an Origin or an Authorization answered with the CORS preflight's 200.
+	V1ModelsIDServeMethods bool
+	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no
+	// block-scope middleware, so every OPTIONS is the preflight's 200).
+	V1ImagesServeMethods bool
+	// V1ModelsAnswerAuthOnly is FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY: `/api/v1/models`' 401 to a
+	// signed-out caller naming `favorites` or `hidden`.
+	V1ModelsAnswerAuthOnly bool
+	// V1ModelsAnswerPageLimit is FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT: `/api/v1/models`' paging 429.
+	V1ModelsAnswerPageLimit bool
+	// V1ImagesAnswerPageLimit is FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT: `/api/v1/images`' paging 429.
+	V1ImagesAnswerPageLimit bool
+	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
+	// query the feed mapper refuses (`feed-refused`).
+	V1ImagesAnswerFeedRefused bool
+	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: on the public tRPC routes, the app's 401 to a
+	// request from an origin it does not accept that carries no credential (errOriginFor). Only for a
+	// deployment in front of a production build of the app (a non-production build accepts every
+	// origin).
+	TRPCAnswerOrigin bool
 	// AnswerInfiniteFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, write the app's 503 here (writeFeedUnavailable, outcome
 	// `feed_unavailable`) for a feed-service failure the app answers with it whatever
@@ -141,6 +170,20 @@ type Server struct {
 	// is made here instead, once, before the 503 (feed.WithFeedRetry, feed_go_feed_retry_total). Off,
 	// the request is handed back as before, with no retry here.
 	AnswerInfiniteFeedUnavailable bool
+	// AnswerInfiniteFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
+	// off): with AnswerInfiniteFeedUnavailable on, a failed feed call whose retry the request's budget
+	// has no room for (less than one whole feed call left) is answered with the same 503 here
+	// (feed.WithNoTimeAnswer, feed_go_feed_retry_total outcome no_time_answered) instead of handed back
+	// (handed_back), so the client's retry, not the app, makes the second call. Off, or with
+	// AnswerInfiniteFeedUnavailable off, nothing changes.
+	AnswerInfiniteFeedUnavailableNoTime bool
+	// AsPostsMetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT (default off): on the public
+	// image.getImagesAsPostsInfinite route, a metrics lookup whose wait on another process's populate
+	// lock ran out is continued to Node's budget and answered as Node does, an image whose stats never
+	// landed statsUnknown (hydrate.WithMetricsFullWait; the waits a process holds at once are bounded
+	// by hydrate.MissCompute.MetricsFullWait). Off, it is the `metrics-miss-failed` fallback, as
+	// before. Never in the shadow or the Go-first probe.
+	AsPostsMetricsFullWait bool
 	// Fallback serves what this service does not (a reverse proxy to the Node app). Required to serve
 	// public traffic; nil only in shadow-only deployments, where the public route is not exposed.
 	Fallback http.Handler
@@ -184,6 +227,11 @@ type Server struct {
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
+	// ServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): serve a later
+	// page (a cursor) of a flagged viewer's Hot feed with their cached lead excluded (personal_lead.go,
+	// modelfeed.Request.PersonalLeadCursor). Off, every page the flag leads falls back, as before; page
+	// 1 always does.
+	ServePersonalLeadCursor bool
 	// UserHubs reads the `user-hubs` flag per viewer (hubs.go) for an image.getInfinite `hubId`; nil =
 	// every such request is the infinite-hub-flag-unknown fallback.
 	UserHubs UserFlagReader
@@ -527,14 +575,15 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 // of ctx.cache): public TTL signed out, none for a session.
 //
 // A viewer the `personal-hot-lead` flag is on for falls back on every page of a feed Node leads
-// (personalHotLead), here and so in the shadow too (an `unsupported` sample, never a diff). The
+// (personalHotLead), here and so in the shadow too (an `unsupported` sample, never a diff), except a
+// later page with ServePersonalLeadCursor on, which is computed with the cached lead excluded. The
 // Go-first probe does not run that gate: it measures cache presence, which the gate does not read.
 func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*computed, error) {
 	req, user, err := s.prepareModelGetAllViewer(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.personalHotLead(ctx, req, user); err != nil {
+	if err := s.personalHotLead(ctx, &req, user); err != nil {
 		return nil, err
 	}
 	signedOut := user == nil
@@ -950,6 +999,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.computeFn != nil {
 		fn = s.computeFn
 	}
+	if s.AsPostsMetricsFullWait {
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(hydrate.WithMetricsFullWait(ctx), r)
+		}
+	}
 	s.serve(w, r, EndpointAsPosts, Procedure, nil, fn)
 }
 
@@ -991,7 +1046,13 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.AnswerInfiniteFeedUnavailable {
 		// The 503 answered here takes away the app's own feed call after a hand-back, so the second call
 		// is made here instead (feed.WithFeedRetry). Off, the hand-back makes it: no retry here.
-		r = r.WithContext(feed.WithFeedRetry(r.Context(), s.countFeedRetry))
+		ctx := feed.WithFeedRetry(r.Context(), s.countFeedRetry)
+		if s.AnswerInfiniteFeedUnavailableNoTime {
+			// No time left for the retry: the 503 is answered too, the client's retry being the
+			// second call (feed.WithNoTimeAnswer). Off, such a request is handed back.
+			ctx = feed.WithNoTimeAnswer(ctx)
+		}
+		r = r.WithContext(ctx)
 	}
 	s.serve(w, r, EndpointInfinite, ProcedureInfinite, off, fn)
 }
@@ -1069,8 +1130,10 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 			c, err = s.computeServe(r, endpoint, s.bearerOrigin(fn))
 		default:
 			// The app's answer differs by environment and credential (non-production and bearer callers
-			// are accepted, a cookie caller in production is refused): never decided here.
-			err = fallback.New("origin")
+			// are accepted, a cookie caller in production is refused): decided here only for a request
+			// carrying no credential, whose answer in production is the app's 401 (errOriginFor), written
+			// with TRPCAnswerOrigin on.
+			err = s.errOriginFor(r)
 		}
 	}
 	if err == nil {
@@ -1099,6 +1162,9 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 	}
 	// r, not ctx, carries the devalue mark (set above, after the span).
 	if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+		return
+	}
+	if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
 		return
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {

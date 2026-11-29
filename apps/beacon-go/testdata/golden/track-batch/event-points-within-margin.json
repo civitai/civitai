@@ -18,7 +18,8 @@
   "fallback": "track-impression-event-points",
   "sinks": {
     "impressions": true,
-    "feed": true
+    "feed": true,
+    "feedRows": true
   },
   "feedSampleRate": 0,
   "now": 1796171400000,

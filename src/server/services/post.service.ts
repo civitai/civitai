@@ -83,7 +83,10 @@ import {
   getAvailableCollectionItemsFilterForUser,
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
-import { CONTEST_BANNED_MESSAGE, isContestBanned } from '~/server/services/contest-ban';
+import {
+  PARTICIPATION_BANNED_MESSAGE,
+  isParticipationBanned,
+} from '~/server/services/participation-ban';
 import type { CollectionMetadataSchema } from '~/server/schema/collection.schema';
 import { canReadCollectionItems } from '~/server/services/collection-item-access';
 import {
@@ -2741,7 +2744,8 @@ export const updatePostCollectionTagId = async ({
     const { submissionEndDate } = (collection.metadata ?? {}) as CollectionMetadataSchema;
     if (submissionEndDate && new Date(submissionEndDate) < new Date())
       throw throwBadRequestError('Submissions for this contest are closed');
-    if (await isContestBanned(userId)) throw throwBadRequestError(CONTEST_BANNED_MESSAGE);
+    if (await isParticipationBanned(userId))
+      throw throwBadRequestError(PARTICIPATION_BANNED_MESSAGE);
   }
 
   const isImageCollection = collection.type === CollectionType.Image;

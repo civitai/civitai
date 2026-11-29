@@ -126,18 +126,22 @@ func FuzzTrackBatch(f *testing.F) {
 			HTTP:    httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", nil),
 		}
 		e := &Engine{Sessions: fixedUser{u: &auth.SessionUser{ID: 3}}, TrackerEnabled: true}
-		checkTrackBatchAnswer(t, e, r, false)
-		// Every sink on, outside any event-points window, half the feed sessions sampled.
+		checkTrackBatchAnswer(t, e, r, false, 3)
+		// Every sink on, outside any event-points window, half the feed sessions sampled: signed in (a
+		// sampled feed session falls back), and signed out (its feed rows are written).
 		all := &Engine{Sessions: fixedUser{u: &auth.SessionUser{ID: 3}}, TrackerEnabled: true, TrackBatchSinks: AllSinks,
-			FeedSampleRate: func() (float64, bool) { return 0.5, true }, Now: func() time.Time { return closedWindow }}
-		checkTrackBatchAnswer(t, all, r, true)
+			FeedSampleRate: func() (float64, float64, bool) { return 0.5, 0.5, true }, Now: func() time.Time { return closedWindow }}
+		checkTrackBatchAnswer(t, all, r, true, 3)
+		anon := *all
+		anon.Sessions = fixedUser{}
+		checkTrackBatchAnswer(t, &anon, r, true, 0)
 	})
 }
 
 // checkTrackBatchAnswer is FuzzTrackBatch's invariant for one engine (sinks: its impression and feed
-// sinks are on, so a row may also be an `impressions` insert row, and a 200 may write nothing when
-// the batch is unsampled feed events only).
-func checkTrackBatchAnswer(t *testing.T, e *Engine, r *Request, sinks bool) {
+// sinks are on, so a row may also be an `impressions` or `feedEvents` insert row, and a 200 may write
+// nothing when the batch is unsampled feed events only); every row carries userID.
+func checkTrackBatchAnswer(t *testing.T, e *Engine, r *Request, sinks bool, userID float64) {
 	t.Helper()
 	out, err := e.Compute(context.Background(), EndpointTrackBatch, r)
 	if err != nil {
@@ -163,11 +167,12 @@ func checkTrackBatchAnswer(t *testing.T, e *Engine, r *Request, sinks bool) {
 		}
 		for _, w := range out.Writes {
 			v, err := jsvalue.Parse(string(w.Body))
-			tableOK := w.Table == TableSearch || w.Table == TableActions || (sinks && w.Table == TableImpressions && w.Sink == SinkClickHouse)
+			direct := w.Table == TableImpressions || w.Table == TableFeedEvents
+			tableOK := w.Table == TableSearch || w.Table == TableActions || (sinks && direct && w.Sink == SinkClickHouse)
 			if !tableOK || err != nil || !v.IsPlainObject() {
 				t.Fatalf("row %s %q: %v", w.Table, w.Body, err)
 			}
-			if id, ok := v.O.Get("userId"); !ok || id.N != 3 {
+			if id, ok := v.O.Get("userId"); !ok || id.N != userID {
 				t.Fatalf("row %s without the session's userId", w.Body)
 			}
 		}

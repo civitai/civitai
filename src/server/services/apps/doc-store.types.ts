@@ -42,6 +42,13 @@ export type DocCollection = {
   name: string;
   config: DocCollectionConfig;
   schemaMajor?: number | null;
+  /**
+   * Declared indexes whose rows are still being built over the collection's existing documents
+   * (an index added by a later approved version: `storage-migration-run.service.ts`, the reindex
+   * run). A list filtering or sorting on one answers `index_building`, never a partial list.
+   * Absent: every declared index is ready (what the store assumed before reindex runs existed).
+   */
+  buildingIndexes?: ReadonlySet<string>;
 };
 
 /**

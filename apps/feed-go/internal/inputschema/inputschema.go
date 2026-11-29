@@ -34,19 +34,21 @@ const (
 	SiteFacetSearch      = "siteFacetSearchSchema"
 )
 
-// Schema is one schema's keys and defaults.
+// Schema is one schema's keys, defaults and array-of-enum values.
 type Schema struct {
-	name     string
-	keys     map[string]bool
-	defaults map[string]json.RawMessage
+	name      string
+	keys      map[string]bool
+	defaults  map[string]json.RawMessage
+	itemEnums map[string]map[string]bool
 }
 
 var schemas = map[string]*Schema{}
 
 func init() {
 	var raw map[string]struct {
-		Keys     []string                   `json:"keys"`
-		Defaults map[string]json.RawMessage `json:"defaults"`
+		Keys      []string                   `json:"keys"`
+		Defaults  map[string]json.RawMessage `json:"defaults"`
+		ItemEnums map[string][]string        `json:"itemEnums"`
 	}
 	if err := json.Unmarshal(schemasJSON, &raw); err != nil {
 		panic("inputschema: schemas.json: " + err.Error())
@@ -60,7 +62,15 @@ func init() {
 		for _, k := range s.Keys {
 			keys[k] = true
 		}
-		schemas[name] = &Schema{name: name, keys: keys, defaults: s.Defaults}
+		itemEnums := make(map[string]map[string]bool, len(s.ItemEnums))
+		for k, values := range s.ItemEnums {
+			set := make(map[string]bool, len(values))
+			for _, v := range values {
+				set[v] = true
+			}
+			itemEnums[k] = set
+		}
+		schemas[name] = &Schema{name: name, keys: keys, defaults: s.Defaults, itemEnums: itemEnums}
 	}
 }
 
@@ -96,6 +106,18 @@ func (s *Schema) Unknown(keys []string, extra map[string]bool) (string, bool) {
 		}
 	}
 	return first, found
+}
+
+// ItemEnum is the set of values an element of key's array may hold, when key parses to an array of an
+// enum (commaDelimitedEnumArray included); it panics when the schema lists none for key, so a
+// regenerated file that dropped the enum fails at startup (the parsers call it from a package-level
+// var). The returned set is shared: callers must not modify it.
+func (s *Schema) ItemEnum(key string) map[string]bool {
+	set, ok := s.itemEnums[key]
+	if !ok || len(set) == 0 {
+		panic(fmt.Sprintf("inputschema: %s has no enum values for %q", s.name, key))
+	}
+	return set
 }
 
 // DefaultString is the schema's default for key; it panics when the schema has no string default

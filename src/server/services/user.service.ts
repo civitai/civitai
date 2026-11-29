@@ -76,7 +76,10 @@ import { kyselyOver } from '~/server/db/prisma-kysely';
 import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
-import { contestBannedAtSql, contestBannedSql } from '~/server/services/contest-ban';
+import {
+  participationBannedAtSql,
+  participationBannedSql,
+} from '~/server/services/participation-ban';
 import {
   onModelReviewsChanged,
   onStorySparkPostsHidden,
@@ -425,7 +428,7 @@ export const getUsers = async ({
   // `bannedAt` is an ISO-8601 UTC string, so the text sort is chronological; every row carries one
   // (checked against production).
   const orderBy = contestBanned
-    ? Prisma.sql`ORDER BY ${contestBannedAtSql} DESC`
+    ? Prisma.sql`ORDER BY ${participationBannedAtSql} DESC`
     : query
     ? Prisma.sql`ORDER BY LENGTH(username) ASC`
     : Prisma.empty;
@@ -452,7 +455,7 @@ export const getUsers = async ({
       }
       AND u."deletedAt" IS NULL
       AND u."id" != -1
-      AND ${contestBanned ? contestBannedSql : Prisma.sql`TRUE`}
+      AND ${contestBanned ? participationBannedSql() : Prisma.sql`TRUE`}
       ${orderBy}
       ${Prisma.raw(limit ? 'LIMIT ' + limit : '')}
   `;
@@ -3529,43 +3532,6 @@ export const getBanContentPreview = async ({ userId }: { userId: number }) => {
     }),
   ]);
   return { imageCount, modelCount };
-};
-
-export const toggleContestBan = async ({
-  id,
-  detailsInternal,
-  setTo,
-}: ToggleBanUser & { userId: number; isModerator?: boolean; force?: boolean }) => {
-  // From the primary: the direction, and the whole meta written back, must not come from a stale read.
-  const user = await getUserById({ id, select: { meta: true }, db: dbWrite });
-  if (!user) throw throwNotFoundError(`No user with id ${id}`);
-
-  const userMeta = (user.meta ?? {}) as UserMeta;
-  const bannedAt = userMeta.contestBanDetails?.bannedAt;
-  if (setTo === !!bannedAt) return unchangedUser(id);
-
-  const updatedMeta = bannedAt
-    ? {
-        ...(userMeta ?? {}),
-        contestBanDetails: undefined,
-      }
-    : {
-        ...(userMeta ?? {}),
-        contestBanDetails: {
-          bannedAt: new Date(),
-          detailsInternal,
-        },
-      };
-
-  const updatedUser = await updateUserById({
-    id,
-    data: { meta: updatedMeta },
-    updateSource: 'toggleContestBan',
-  });
-
-  await refreshSession(id, { caller: 'ban' });
-
-  return { ...updatedUser, changed: true };
 };
 
 export const toggleUserArticleEngagement = async ({

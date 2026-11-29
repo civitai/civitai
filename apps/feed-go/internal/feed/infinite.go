@@ -134,6 +134,10 @@ type InfinitePorts struct {
 	// decided as Node decides it (hydrate.Sources.VersionShowcaseReadThrough). Off, it is the
 	// `prioritized-showcase-miss` fallback, as before the port.
 	ShowcaseMiss bool
+	// CollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR: a collection page whose
+	// read is granted only by the viewer's contributor row holding VIEW is answered with the page any
+	// reader gets (collectionReadable). Off, it is the `collection-contributor` fallback.
+	CollectionContributor bool
 }
 
 // maxInputIDs is the `ids` schema's `.max(200)`: a longer list is Node's BAD_REQUEST.
@@ -1383,7 +1387,7 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 		if err != nil {
 			return nil, err
 		}
-		readable, err := collectionReadable(perm, viewer)
+		readable, err := collectionReadable(perm, viewer, d.Ports.CollectionContributor)
 		if err != nil {
 			return nil, err
 		}

@@ -19,17 +19,31 @@ export function BrowsingModeIcon({ iconProps = {} }: BrowsingModeIconProps) {
   const { isRestricted } = useIsRegionRestricted();
 
   return (
-    <Popover zIndex={301 + 1} withArrow withinPortal>
-      <Popover.Target>
+    <BrowsingModePopover
+      target={
         <Indicator className="flex items-center" color="red" disabled={!isRestricted}>
           <LegacyActionIcon variant="subtle" color="gray" aria-label="Browsing mode">
             <IconEye {...iconProps} />
           </LegacyActionIcon>
         </Indicator>
-      </Popover.Target>
-      <Popover.Dropdown p="md" style={{ zIndex: 'calc(var(--dialog-z-index) + 2)' }}>
-        <BrowsingModeMenu />
-      </Popover.Dropdown>
+      }
+    >
+      <BrowsingModeMenu />
+    </BrowsingModePopover>
+  );
+}
+
+export function BrowsingModePopover({
+  target,
+  children,
+}: {
+  target: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <Popover zIndex={301 + 1} withArrow withinPortal>
+      <Popover.Target>{target}</Popover.Target>
+      <Popover.Dropdown p="md">{children}</Popover.Dropdown>
     </Popover>
   );
 }

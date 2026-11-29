@@ -28,7 +28,7 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
-    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp);
+    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, meta jsonb);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, "nsfwLevel" int NOT NULL DEFAULT 1,
       "modelRestricted" boolean NOT NULL DEFAULT false
@@ -73,4 +73,15 @@ it('does not count an entry restricted by its base model after it was accepted',
   await db.query(`UPDATE "Image" SET "nsfwLevel" = 4, "modelRestricted" = true WHERE id = 1`);
   // Image 2 stays an unrestricted PG entry, so its entrant still earns.
   expect(await pay()).toEqual([20]);
+});
+
+it('pays no participation Buzz to a participation-banned earner', async () => {
+  await db.query(`UPDATE "User" SET "bannedAt" = NULL, meta = NULL`);
+  await db.query(`UPDATE "Image" SET "nsfwLevel" = 1, "modelRestricted" = false`);
+  expect((await pay()).sort()).toEqual([10, 20]);
+
+  await db.query(
+    `UPDATE "User" SET meta = '{"contestBanDetails":{"bannedAt":"2026-11-28T00:00:00.000Z"}}' WHERE id = 20`
+  );
+  expect(await pay()).toEqual([10]);
 });

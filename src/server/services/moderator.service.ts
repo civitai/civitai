@@ -158,6 +158,9 @@ type UserModActivity = {
     // A moderator set or cleared the Creator Program ban
     // (`creatorProgramBan:<set|clear>:<before>:<after>:<{reason,gateRef} JSON>`).
     | `creatorProgramBan:${string}`
+    // A moderator set or cleared the participation ban
+    // (`participationBan:<set|clear>:<before>:<after>:<{reason,gateRef} JSON>`).
+    | `participationBan:${string}`
     // A lost payment dispute on a payment this account made
     // (`chargeback:<disputeId>:<banned|already-banned|skipped-moderator>`), written as the system user.
     | `chargeback:${string}`

@@ -2405,7 +2405,7 @@
   "src/server/services/__tests__/poi-hash.behavior.test.ts": 4,
   "src/server/services/__tests__/post-article-removal-collection-reindex.test.ts": 4,
   "src/server/services/__tests__/post-batch.service.test.ts": 6,
-  "src/server/services/__tests__/post-collection-tag.service.test.ts": 3,
+  "src/server/services/__tests__/post-collection-tag.service.test.ts": 2,
   "src/server/services/__tests__/post-create-parent-model.test.ts": 2,
   "src/server/services/__tests__/post-edit-detail-model.test.ts": 1,
   "src/server/services/__tests__/post-edit-image-reactions.test.ts": 2,

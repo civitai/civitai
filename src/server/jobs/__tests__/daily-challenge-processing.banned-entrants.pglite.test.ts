@@ -106,7 +106,7 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
-    CREATE TABLE "User" (id int PRIMARY KEY, username text, "bannedAt" timestamp);
+    CREATE TABLE "User" (id int PRIMARY KEY, username text, "bannedAt" timestamp, meta jsonb);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, url text, "nsfwLevel" int,
       "modelRestricted" boolean NOT NULL DEFAULT false,
@@ -189,7 +189,8 @@ function routeQueries() {
       sql.includes('JOIN "User" u') ||
       sql.includes('HAVING COUNT(*) >=') ||
       sql.includes('"ImageResourceNew"') ||
-      sql.includes("status = 'REVIEW'")
+      sql.includes("status = 'REVIEW'") ||
+      sql.includes('contestBanDetails')
     )
       return runOnPglite(strings, ...values);
     if (sql.includes('AS "exists"')) return [{ exists: false }];
@@ -281,6 +282,29 @@ describe('banned entrants', () => {
 
     await setBanned(null);
     expect(await reviewedImageIds()).toContain(4);
+  });
+});
+
+describe('participation-banned entrants', () => {
+  const setParticipationBanned = (banned: boolean) =>
+    db.query(`UPDATE "User" SET meta = $1 WHERE id = ${BANNED}`, [
+      banned ? { contestBanDetails: { bannedAt: new Date().toISOString() } } : null,
+    ]);
+  afterEach(() => setParticipationBanned(false));
+
+  it('are left out of the judged field, and are back in once the ban is lifted', async () => {
+    await setBanned(null);
+    await setParticipationBanned(true);
+    expect(await judgedUserIds()).toEqual([CLEAN]);
+
+    await setParticipationBanned(false);
+    expect(await judgedUserIds()).toEqual([CLEAN, BANNED]);
+  });
+
+  it('are not reviewed while banned: requested, sampled or owed', async () => {
+    await setBanned(null);
+    await setParticipationBanned(true);
+    expect(await reviewedImageIds()).toEqual([3, 5, 7]);
   });
 });
 

@@ -20,6 +20,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
+	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
 // imagesPerModelSlim is GET_ALL_IMAGES_PER_MODEL_SLIM (src/server/utils/model-getall-images.ts):
@@ -86,6 +87,11 @@ type Config struct {
 	// creator-membership miss (Sources.CreatorMembershipsComputed) instead of the `membership-miss`
 	// fallback.
 	ServeMembershipMiss bool
+	// ServeGallerySettingsMiss is FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS (default off): answer a
+	// gallery-settings key absent from the cache on the showcase hold from the model's row
+	// (Deps.GalleryHolds, feed.HoldComputingGallery), as getShowcaseHeldLevels' rebuild decides the
+	// hold, instead of the `gallery-settings-miss` fallback.
+	ServeGallerySettingsMiss bool
 }
 
 // Deps are model.getAll's collaborators.
@@ -100,8 +106,32 @@ type Deps struct {
 	// NewCreators reads the "new & upcoming" boards `newCreators` filters by (nil: such a request
 	// falls back, `new-creators-unconfigured`).
 	NewCreators NewCreatorBoards
-	Config      Config
-	Now         func() time.Time
+	// PersonalLeads reads a viewer's cached personal Hot lead, which a later page of a flagged viewer's
+	// Hot feed excludes (Request.PersonalLeadCursor; nil: such a page falls back,
+	// ReasonPersonalLeadReadFailed).
+	PersonalLeads PersonalLeads
+	// Search answers the text search (`query`, Ports.Query): the search index the Node app's
+	// searchClient reads. nil = not configured (such a request falls back, `input-query`).
+	Search v1models.ModelSearcher
+	// GalleryHolds computes a gallery-settings miss's hold (Config.ServeGallerySettingsMiss); nil = not
+	// configured (the miss falls back).
+	GalleryHolds feed.GalleryHoldSource
+	Config       Config
+	Now          func() time.Time
+}
+
+// holdGallery is the gallery the showcase hold reads: Gallery, computing an absent gallery-settings
+// key's hold when Config.ServeGallerySettingsMiss is on, GalleryHolds is set and Gallery is the
+// settings store (feed.HoldComputingGallery). Otherwise the miss falls back as it always has.
+func (d *Deps) holdGallery() Gallery {
+	if !d.Config.ServeGallerySettingsMiss || d.GalleryHolds == nil {
+		return d.Gallery
+	}
+	store, ok := d.Gallery.(*feed.GalleryStore)
+	if !ok {
+		return d.Gallery
+	}
+	return feed.HoldComputingGallery(store, d.GalleryHolds)
 }
 
 // Viewer is the session user; nil in a Request when signed out or banned.
@@ -120,6 +150,12 @@ type Request struct {
 	// BoardColor is the request's board color (getRequestBoardDomainColor): which "new & upcoming"
 	// board `newCreators` reads.
 	BoardColor string
+	// PersonalLeadCursor: the viewer is one the `personal-hot-lead` flag is on for, on a page of a feed
+	// Node leads (Input.PersonalHotLeadEligible), and FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR is on.
+	// Serve then answers a later page (a cursor) with the viewer's cached lead excluded, as
+	// getPersonalLeadModelIds answers `firstPage: false`; page 1 (no cursor) falls back
+	// (ReasonPersonalHotLead), since the lead it carries is not computed here.
+	PersonalLeadCursor bool
 }
 
 // Answer is one computed answer.
@@ -133,6 +169,7 @@ type Answer struct {
 // Serve is getModelsInfiniteHandler for the supported subset, then getModelsFeed. The
 // official-checkpoint pin (Hot with a base-model filter) leads the first page only; pinned items do
 // not count towards `limit` and are excluded from every loop page, so a cursor never re-emits them.
+// A flagged viewer's later page (Request.PersonalLeadCursor) also excludes their cached lead.
 func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	in := req.Input
 	level, err := resolveLevel(in, req)
@@ -148,7 +185,8 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 		now = d.Now()
 	}
 	var pinnedIDs []int
-	if in.Sort == SortHot && len(in.BaseModels) > 0 {
+	// `input.sort === ModelSort.Hot && input.baseModels?.length && !input.query`.
+	if in.Sort == SortHot && len(in.BaseModels) > 0 && in.Query == "" {
 		official, err := d.Sources.OfficialModels(ctx)
 		if err != nil {
 			return nil, err
@@ -158,6 +196,13 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 				pinnedIDs = append(pinnedIDs, m.ID)
 			}
 		}
+	}
+	if req.PersonalLeadCursor {
+		lead, err := personalLeadExclusion(ctx, d, req, level)
+		if err != nil {
+			return nil, err
+		}
+		pinnedIDs = leadFirst(lead, pinnedIDs)
 	}
 	var pinned []any
 	loaded := false
@@ -185,7 +230,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 			break
 		}
 		cursor = page.next
-		nextCursor = page.next
+		if nextCursor, err = cursorWire(in.Sort, page.next); err != nil {
+			return nil, err
+		}
 		loop++
 	}
 	items = append(append(items, pinned...), results...)
@@ -193,6 +240,38 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 		Value:   superjson.Object{{Key: "items", Val: items}, {Key: "nextCursor", Val: nextCursor}},
 		Trivial: !loaded,
 	}, nil
+}
+
+// personalLeadExclusion is getPersonalLeadIdsForFeed's answer for a flagged viewer's later page: the
+// lead ids cached for the viewer at the request's resolved level (getModelsInfiniteHandler's
+// input.browsingLevel), which getModelsFeed then excludes from every loop page beside the official
+// pin. A level of 0 is Node's `!browsingLevel`: no lead, nothing read. Page 1 never reaches the read:
+// it carries the lead itself, which is not computed here.
+func personalLeadExclusion(ctx context.Context, d *Deps, req Request, level int) ([]int, error) {
+	if req.Input.Cursor == "" || req.Viewer == nil {
+		return nil, fallback.New(ReasonPersonalHotLead)
+	}
+	if level == 0 {
+		return nil, nil
+	}
+	if d.PersonalLeads == nil {
+		return nil, fallback.New(ReasonPersonalLeadReadFailed)
+	}
+	return d.PersonalLeads.LeadIDs(ctx, req.Viewer.ID, level)
+}
+
+// cursorWire is a page's nextCursor as Node hands it on: the row's cursorId, a CONCAT string for every
+// multi-field sort and, for Recently Added, the bare `ci."id"` column, an int4 node-postgres reads as
+// a JS number (the query selects it as text).
+func cursorWire(sort, next string) (any, error) {
+	if sort != SortRecentlyAdded {
+		return next, nil
+	}
+	n, err := strconv.ParseInt(next, 10, 32)
+	if err != nil {
+		return nil, fallback.Safef("model-cursor", "an item id that is not an int4")
+	}
+	return n, nil
 }
 
 // pageScope is what one getModelsWithImagesAndModelVersions call of getModelsFeed varies: its take
@@ -351,6 +430,19 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	}
 	raw := resolveAddons(in, level, d.Addons(ctx), viewer)
 
+	// The text search, on every page (getModelsRaw searches on each call), before the tag and creator
+	// lookups: no hit is an empty page with no other read.
+	var searchIDs []int
+	if in.Query != "" && (!in.HasIDs || len(in.IDs) == 0) {
+		var err error
+		if searchIDs, err = d.searchModelIDs(ctx, in.Query, level, scope.take); err != nil {
+			return nil, err
+		}
+		if len(searchIDs) == 0 {
+			return &page{items: []any{}}, nil
+		}
+	}
+
 	tagID := 0
 	if in.Tag != "" {
 		// A name no tag has is 0: no filter.
@@ -423,6 +515,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		OnlyModelIDs: scope.only, ExcludeModelIDs: scope.exclude,
 		IDs: in.IDs, Followed: followed, FollowedUserIDs: follows,
 		NewCreators: in.NewCreators, NewCreatorUserIDs: board,
+		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
 	}
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
@@ -817,7 +910,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 			return nil, err
 		}
 		if !isMod {
-			if levels, err = showcaseHeldLevels(ctx, d.Gallery, items); err != nil {
+			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
 			}
 			images = holdForViewer(images, items, levels, viewerID)
@@ -830,7 +923,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	}
 	if !isMod && len(covers) > 0 {
 		if levels == nil {
-			if levels, err = showcaseHeldLevels(ctx, d.Gallery, items); err != nil {
+			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
 			}
 		}

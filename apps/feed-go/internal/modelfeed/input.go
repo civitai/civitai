@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/inputschema"
@@ -34,7 +35,8 @@ const (
 )
 
 // knownSorts are the ported sorts. Recently Added (getModelsRaw throws without a collection, and with
-// one it joins CollectionItem to order by the item id, which is not ported) falls back.
+// one it joins CollectionItem to order by the item id) is read only with Ports.RecentlyAdded and a
+// collection (ParseWith); otherwise it falls back.
 var knownSorts = map[string]bool{
 	SortHot: true, SortHighestRated: true, SortMostDownloaded: true, SortMostLiked: true,
 	SortMostDiscussed: true, SortMostCollected: true, SortImageCount: true, SortNewest: true, SortOldest: true,
@@ -113,6 +115,12 @@ type Input struct {
 	// both set or neither (zero).
 	PublishedFrom time.Time
 	PublishedTo   time.Time
+	// Query is `query` (z.string().optional(); read only with Ports.Query, otherwise a non-empty one
+	// falls back): getModelsRaw's text search, which holds the page to the search index's hits.
+	Query string
+	// Hidden is `hidden` (booleanString, default false; read only with Ports.Hidden, otherwise a truthy
+	// value falls back): for a signed-in viewer the page is held to the models they hid.
+	Hidden bool
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -132,6 +140,16 @@ type Ports struct {
 	// PublishedRange is FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE: compute a request with
 	// `publishedFrom` / `publishedTo`.
 	PublishedRange bool
+	// Query is FEED_GO_GETALL_SERVE_INPUT_QUERY: compute a request with a text `query` (the search
+	// index's ids, Deps.Search). Off, it is the `input-query` fallback.
+	Query bool
+	// Hidden is FEED_GO_GETALL_SERVE_INPUT_HIDDEN: compute a request with `hidden`. Off, it is the
+	// `input-hidden` fallback.
+	Hidden bool
+	// RecentlyAdded is FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED: compute the Recently Added sort beside
+	// a collection (the CollectionItem join, ordered by the item id). Off, it is the
+	// `model-sort-recently-added` fallback, as it stays without a collection (Node's 400).
+	RecentlyAdded bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -170,7 +188,8 @@ var (
 // value (isEmpty: not null, false, 0, "" or []), they make the request fall back with reason
 // `input-<key>`; `ids` falls back whenever it is present unless its port is on (ParseWith).
 var unsupportedKeys = []string{
-	// Meilisearch (`query`), the viewer's engagements and follows, the new-creators board, id lists,
+	// Meilisearch (`query`, ported behind Ports.Query), the viewer's engagements (`hidden`, behind
+	// Ports.Hidden) and follows, the new-creators board, id lists,
 	// moderator filters, drafts and pending images, the coverage filter, the featured list, a
 	// published-date range, an availability filter, page-based paging.
 	"query", "hidden", "followed", "newCreators", "ids", "modelVersionIds", "status",
@@ -194,7 +213,8 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	}
 	for _, k := range unsupportedKeys {
 		if (k == "ids" && p.IDs) || (k == "followed" && p.Followed) || (k == "newCreators" && p.NewCreators) ||
-			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) {
+			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
+			(k == "hidden" && p.Hidden) {
 			continue
 		}
 		if v, ok := m[k]; ok && !isEmpty(v) {
@@ -220,26 +240,47 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			return nil, fallback.NewfSafe("input-invalid", "limit", "limit: %v", err)
 		}
 	}
+	// numericCursor is a cursor sent as a JSON number, read only for Recently Added (below).
+	var numericCursor any
 	if v, ok := m["cursor"]; ok && v != nil {
 		s, isStr := v.(string)
-		if !isStr {
+		switch {
+		case isStr:
+			in.Cursor = s
+		case p.RecentlyAdded:
+			numericCursor = v
+		default:
 			// A number (or a bigint/Date) is one value for a sort of two or three fields: Node's
 			// parseCursor answers it with a 400.
 			return nil, fallback.New("model-cursor")
 		}
-		in.Cursor = s
 	}
 	if v, ok := m["sort"]; ok && v != nil {
 		s, _ := v.(string)
-		if s == SortRecentlyAdded {
+		switch {
+		case s == SortRecentlyAdded && p.RecentlyAdded:
+			// Read beside a collection only: checked after every schema check, below.
+		case s == SortRecentlyAdded:
 			// With or without a collection: without one Node throws a 400, with one it orders by the
-			// collection item, which is not ported.
+			// collection item, ported only behind p.RecentlyAdded.
 			return nil, fallback.New("model-sort-recently-added")
-		}
-		if !knownSorts[s] {
+		case !knownSorts[s]:
 			return nil, fallback.NewfSafe("input-invalid", "sort", "sort %v", v)
 		}
 		in.Sort = s
+	}
+	if numericCursor != nil {
+		// keysetCursorSchema's number member (an int4 integer from CURSOR_MIN), and parseCursor's scalar
+		// branch: one value, so only a single-field sort (Recently Added's `ci."id" DESC`) reads it.
+		// `if (!cursor)`: 0 is no cursor (the string "0" is one). Kept as its decimal string, which
+		// parseCursor reads as the same integer.
+		n, err := intIn(numericCursor, cursorMin, int4Max)
+		if err != nil || in.Sort != SortRecentlyAdded {
+			return nil, fallback.New("model-cursor")
+		}
+		if n != 0 {
+			in.Cursor = strconv.Itoa(n)
+		}
 	}
 	if v, ok := m["period"]; ok && v != nil {
 		s, _ := v.(string)
@@ -373,6 +414,29 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if in.NewCreators, err = booleanString(v); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "newCreators", "newCreators: %v", err)
 		}
+	}
+	// `query: z.string().optional()`: present, it must be a string (null is the schema's 400). A U+FFFD
+	// may stand for a lone surrogate the JSON decoder replaced, which Node would send as it came: not
+	// the same search, so it falls back.
+	if v, ok := m["query"]; ok && p.Query {
+		s, isStr := v.(string)
+		if !isStr {
+			return nil, fallback.NewfSafe("input-invalid", "query", "query %T", v)
+		}
+		if strings.ContainsRune(s, utf8.RuneError) {
+			return nil, fallback.New("input-query")
+		}
+		in.Query = s
+	}
+	if p.Hidden {
+		if in.Hidden, err = booleanString(m["hidden"]); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "hidden", "hidden: %v", err)
+		}
+	}
+	// getModelsRaw's first throw, after every schema check: Recently Added without a collection is
+	// Node's 400 (`Recently Added sort requires a collectionId`), never answered here.
+	if in.Sort == SortRecentlyAdded && in.CollectionID == 0 {
+		return nil, fallback.New("model-sort-recently-added")
 	}
 	var hasFrom, hasTo bool
 	if p.PublishedRange {

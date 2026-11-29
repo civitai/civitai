@@ -74,6 +74,21 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
         };
       },
     },
+    // The `/apps/store` test at the end of this file mounts the real layout, whose own
+    // `useAppsNavSections` reads the viewer's nav summary from here.
+    'blocks.getNavSummary': {
+      useQuery: () => ({
+        data: {
+          hasInstalls: true,
+          hasActivity: true,
+          hasSubmissions: false,
+          hasApprovedApps: false,
+          isReviewer: false,
+          hasEditableApps: false,
+          hasPendingInvites: false,
+        },
+      }),
+    },
   }),
 }));
 
@@ -489,5 +504,60 @@ describe('AppListingsMarketplaceBody', () => {
     expect(page.getByTestId('apps-recent-rail').elements()).toHaveLength(0);
     expect(page.getByText('Recently opened').elements()).toHaveLength(0);
     expect(page.getByText('Gen Matrix').elements()).toHaveLength(0);
+  });
+});
+
+/**
+ * 🔴 `/apps/store` NAMES ITSELF ONCE ON A PHONE. The page passes "App Marketplace" as the layout's
+ * title, which is the section switcher ("App Marketplace ▾"), and the body carries no heading of
+ * its own, so no second label sits under it. Rendered as the page composes them (the layout with
+ * that title and the store's rail footer, around this body), under a signed-in session; the page
+ * module itself is not mounted (its server half does not load in a browser). Counted by what a
+ * viewer SEES: visible headings and visible switcher triggers that name the
+ * marketplace.
+ */
+describe('/apps/store at 390px', () => {
+  test('🔴 the marketplace label appears once, and it is the section switcher', async () => {
+    const { AppsPageLayout } = await import('~/components/Apps/AppsPageLayout');
+    const { AppsFeedbackNotice } = await import('~/components/Apps/AppsFeedbackNotice');
+    const { FixedSessionProvider } = await import(
+      '~/components/CivitaiWrapped/CivitaiSessionProvider'
+    );
+    const { IsClientProvider } = await import('~/providers/IsClientProvider');
+    await page.viewport(390, 844);
+    (useRouter() as unknown as { pathname: string }).pathname = '/apps/store';
+    renderWithProviders(
+      <FixedSessionProvider user={{ id: 7, username: 'viewer' }}>
+        <IsClientProvider>
+          <FiltersProvider>
+            <AppsPageLayout
+              title="App Marketplace"
+              railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}
+            >
+              <AppListingsMarketplaceBody />
+            </AppsPageLayout>
+          </FiltersProvider>
+        </IsClientProvider>
+      </FixedSessionProvider>
+    );
+    // The layout's real section hook gave this viewer a rail (so the title IS a switcher).
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-apps-chrome="rail"]')).not.toBeNull()
+    );
+    // Positive control: the store body rendered its cards.
+    await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
+    const visible = (el: Element) =>
+      (el as HTMLElement).offsetParent !== null && getComputedStyle(el).display !== 'none';
+    const labels = [
+      ...document.querySelectorAll('h1, h2, h3, [data-apps-chrome="sections-trigger"]'),
+    ].filter((el) => /Marketplace/.test(el.textContent ?? '') && visible(el));
+    // A heading wrapping its own trigger is one label, not two.
+    const distinct = labels.filter((el) => !labels.some((o) => o !== el && o.contains(el)));
+    expect(distinct.map((el) => el.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'App Marketplace – App sections',
+    ]);
+    await expect
+      .element(page.getByRole('button', { name: 'App Marketplace – App sections' }))
+      .toBeInTheDocument();
   });
 });

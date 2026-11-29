@@ -227,3 +227,56 @@ func TestImageTagsLookupFailure(t *testing.T) {
 		t.Fatalf("image-tags queries %v, want one for 13", asked)
 	}
 }
+
+// The public images endpoint's `withTags` (V1PageRequest.Tags): imageTagsCache is read in V1Page's one
+// pipeline, the tags built as for Page signed out (no vote query: the endpoint publishes only each
+// tag's id and name), a notFound entry (12) and an empty list (14) absent; without Tags the cache is
+// not read and Tags is nil. A miss falls back as on Page.
+func TestV1PageImageTags(t *testing.T) {
+	ctx := context.Background()
+	for _, tags := range []bool{false, true} {
+		s, r, db := v1Fixture(t).load()
+		keys := recordKeys(r)
+		req := v1Request()
+		req.Tags = tags
+		got, err := s.V1Page(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Calls != 1 {
+			t.Fatalf("tags %v: %d pipelines, want 1", tags, r.Calls)
+		}
+		if read := slices.Contains(keys(), pageNS+KeyImageTags+":11"); read != tags {
+			t.Fatalf("tags %v: image-tags read %v", tags, read)
+		}
+		for _, q := range db.Calls {
+			if strings.Contains(q, "TagsOnImageVote") {
+				t.Fatalf("tags %v: V1Page queried the votes: %s", tags, q)
+			}
+		}
+		if !tags {
+			if got.Tags != nil {
+				t.Fatalf("without Tags: %v", got.Tags)
+			}
+			continue
+		}
+		if k := sortedKeys(got.Tags); !reflect.DeepEqual(k, []int{11, 13}) {
+			t.Fatalf("tags for %v, want [11 13]", k)
+		}
+		want11 := strings.NewReplacer(`,"vote":1`, "", `,"vote":-1`, "").Replace(wantImageTags11)
+		if s := pagePlain(t, got.Tags[11]); s != want11 {
+			t.Fatalf("image 11 tags\n got %s\nwant %s", s, want11)
+		}
+		if s := pagePlain(t, got.Tags[13]); s != wantImageTags13 {
+			t.Fatalf("image 13 tags\n got %s\nwant %s", s, wantImageTags13)
+		}
+	}
+	f := v1Fixture(t)
+	f.del(KeyImageTags, 13)
+	s, _, _ := f.load()
+	req := v1Request()
+	req.Tags = true
+	if _, err := s.V1Page(ctx, req); fallback.Reason(err) != "image-tags-miss" {
+		t.Fatalf("absent entry: err %v, want image-tags-miss", err)
+	}
+}

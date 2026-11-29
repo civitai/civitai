@@ -3720,6 +3720,14 @@ const INFINITE = [
     input: { collectionId: 9102, sort: 'Newest', browsingLevel: 31, limit: 10 },
   },
   {
+    name: 'collection-contributor-served',
+    description: 'FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR on: a private collection (9102) read by 1002, whose contributor row holds VIEW: Node grants read, and the page is the one any signed-in reader gets, bound to 1002 (its own non-rejected items kept, its acceptableMinor exemption, not the owner’s).',
+    goConfig: { serveCollectionContributor: true },
+    viewer: 1002,
+    host: HOST.blue,
+    input: { collectionId: 9102, sort: 'Newest', browsingLevel: 31, limit: 10 },
+  },
+  {
     name: 'collection-private-other-viewer',
     description: 'A private collection (9102) read by 1003, whose contributor row holds no VIEW: no read, Node’s empty page; no page query.',
     viewer: 1003,
