@@ -353,7 +353,7 @@ describe('pickWinnersForChallenge degenerate guard', () => {
       });
     };
 
-    it('rewrites the recap about the final placements when a judge pick is withheld', async () => {
+    it('publishes a recap about the final placements, from sendable entries only, when a judge pick is withheld', async () => {
       threeEntrants();
       mockGenerateWinners.mockResolvedValueOnce({
         process: 'judged',
@@ -370,6 +370,10 @@ describe('pickWinnersForChallenge degenerate guard', () => {
         creatorId: number;
       }[];
       expect(decided.map((winner) => winner.creatorId)).not.toContain(100);
+      // The writer never sees the withheld entry, not even as a runner-up.
+      const pool = mockGenerateWinners.mock.calls[1][0].entries as { creator: string }[];
+      expect(pool.map((entry) => entry.creator)).not.toContain('alice');
+      expect(pool.map((entry) => entry.creator)).toEqual(expect.arrayContaining(['bob', 'carol']));
     });
 
     it('stores no recap when the rewrite fails, never the one naming the withheld creator', async () => {
@@ -403,7 +407,8 @@ describe('pickWinnersForChallenge degenerate guard', () => {
 
     await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
 
-    expect(mockGenerateWinners).toHaveBeenCalledTimes(1);
+    // The judge's pick, then the published recap about the final placements.
+    expect(mockGenerateWinners).toHaveBeenCalledTimes(2);
     expect(mockCreateChallengeWinner).toHaveBeenCalledTimes(2);
   });
 

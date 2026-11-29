@@ -123,11 +123,11 @@ type Placement = {
 };
 
 /**
- * The final placements with every entry withheld since ranking dropped, read fresh on the primary.
- * The rest move up to places 1..n, and each dropped place is refilled by the next
- * sendable entrant in rank order (with no reason, so the recent-winner ideas skip it). A withheld
- * entry is never placed or paid. A failed read throws, so nothing is paid; when no placement may
- * be sent the close is refused.
+ * The final placements, read fresh on the primary. A placement is dropped when its image is
+ * withheld, missing, or its entrant already placed. Once any is dropped the rest are renumbered
+ * 1..n (otherwise places, gaps included, stay as they were), and each dropped place is refilled by
+ * the next sendable entrant in rank order, with no reason, so the recent-winner ideas skip it. A
+ * failed read throws, so nothing is paid; when no placement may be sent the close is refused.
  */
 export async function keepSendablePlacements({
   engine,

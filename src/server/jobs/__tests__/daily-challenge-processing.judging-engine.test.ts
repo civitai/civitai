@@ -480,6 +480,8 @@ describe('pickWinnersForChallenge — who picks the places', () => {
         creatorId: number;
       }[];
       expect(decided.map((winner) => winner.creatorId)).toEqual([100, 300, 400]);
+      const pool = mockGenerateWinners.mock.calls[0][0].entries as { creatorId: number }[];
+      expect(pool.map((entry) => entry.creatorId)).not.toContain(200);
     });
 
     it('is not paid when the judge picks it on an engine with no podium (swiss)', async () => {

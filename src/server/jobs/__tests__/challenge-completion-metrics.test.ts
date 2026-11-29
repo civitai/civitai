@@ -643,7 +643,8 @@ describe('pickWinnersForChallenge — claim REVOKED mid-flight', () => {
     // visible yet, so neither guard may fire on it — the run judges, completes and emits as normal.
     await runTwoWinnerCompletion(ChallengeSource.System, undefined);
 
-    expect(mockGenerateWinners).toHaveBeenCalledTimes(1);
+    // The judge's pick, then the published recap about the final placements.
+    expect(mockGenerateWinners).toHaveBeenCalledTimes(2);
     expect(recordChallengeCompleted).toHaveBeenCalledTimes(1);
     const series = await seriesFor(COMPLETED_METRIC, { source: 'System' });
     expect(series).toBeDefined();

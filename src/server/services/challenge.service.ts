@@ -34,7 +34,7 @@ import {
   countCloseRefusal,
   keepSendablePlacements,
 } from '~/server/games/daily-challenge/challenge-sendable-field';
-import { recapForFinalPlacements } from '~/server/games/daily-challenge/challenge-final-recap';
+import { writeFinalRecap } from '~/server/games/daily-challenge/challenge-final-recap';
 import { REVIEW_JOB_NAME } from '~/server/games/daily-challenge/challenge-ladder';
 import { acquireJobLock } from '~/server/jobs/job-lock';
 import { sysRedis } from '~/server/redis/client';
@@ -2918,29 +2918,24 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         challenge.prizes.length
       );
 
-      // Run LLM winner picking
-      log('Sending entries for final judgment');
-      const generated = await generateWinners({
-        theme: challenge.theme || 'Creative Challenge',
-        // Same contract as the job path: when an engine decided the places, the recap writer is
-        // told who won rather than left to pick its own names for the prose.
-        decidedWinners: engineWinners?.map((winner, i) => ({
-          creatorId: winner.userId,
-          creator:
-            rankedField.find((entry) => entry.userId === winner.userId)?.username ?? 'unknown',
-          place: i + 1,
-          reason: winner.reason,
-        })),
-        entries: recapField(rankedField, config.finalReviewAmount, judgingEngine).map((entry) => ({
-          creator: entry.username,
-          creatorId: entry.userId,
-          summary: entry.summary,
-          score: entry.score,
-        })),
-        config: judgingConfig,
-      });
-      process = generated.process;
-      outcome = generated.outcome;
+      const recapEntries = recapField(rankedField, config.finalReviewAmount, judgingEngine);
+      // The judge picks only when the engine did not. Its own prose is never published: the
+      // recap is written after the final sendable filter, below.
+      let picks: Awaited<ReturnType<typeof generateWinners>>['winners'] = [];
+      if (!engineWinners) {
+        log('Sending entries for final judgment');
+        const generated = await generateWinners({
+          theme: challenge.theme || 'Creative Challenge',
+          entries: recapEntries.map((entry) => ({
+            creator: entry.username,
+            creatorId: entry.userId,
+            summary: entry.summary,
+            score: entry.score,
+          })),
+          config: judgingConfig,
+        });
+        picks = generated.winners;
+      }
 
       if (engineWinners) {
         // The engine picked from the ranked field, so every place already resolves to a real
@@ -2957,7 +2952,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         // 1..n — see `resolveWinnerPicks`. Prize is keyed to the RESOLVED position, not to the
         // pick's index in the judge's array. (Parity with the cron path.)
         const { winners: resolvedWinners, unmatched: unmatchedPicks } = resolveWinnerPicks(
-          generated.winners,
+          picks,
           rankedEntries
         );
         winningEntries = resolvedWinners.map((winner) => ({
@@ -2976,7 +2971,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
             // Resolved, not awarded — the dedupe below can still drop one. (Parity with the cron
             // path.)
             resolvedPlaces: winningEntries.length,
-            pickedPlaces: generated.winners.length,
+            pickedPlaces: picks.length,
           });
           recordChallengeWinnerUnmatchedPick({
             source: challenge.source,
@@ -3016,7 +3011,6 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
       // The same fresh read as the completion job: an entry withheld since review is never placed
       // or paid, and its place goes to the next sendable entrant. A refusal is counted toward the
       // cap the completion job settles; any other error, a failed read included, pays nothing.
-      const recapped = winningEntries;
       let sendablePlacements;
       try {
         sendablePlacements = await keepSendablePlacements({
@@ -3028,6 +3022,13 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
       } catch (error) {
         if (!(error instanceof CloseRefusedError)) throw error;
         await countCloseRefusal(challengeId);
+        // Ended now, so the completion job takes it once recovery returns it to Active, rather
+        // than at its scheduled end with submissions already closed.
+        if (challenge.endsAt > new Date())
+          await dbWrite.challenge.update({
+            where: { id: challengeId },
+            data: { endsAt: new Date() },
+          });
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
           message:
@@ -3038,14 +3039,11 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         ...entry,
         prize: challenge.prizes[entry.position - 1]?.buzz ?? 0,
       }));
-      // The published recap names exactly these placements, never a withheld creator.
-      const recapEntries = recapField(rankedField, config.finalReviewAmount, judgingEngine);
-      ({ process, outcome } = await recapForFinalPlacements({
+      // The published recap, about exactly these placements, from sendable entries only.
+      ({ process, outcome } = await writeFinalRecap({
         challengeId,
         theme: challenge.theme || 'Creative Challenge',
         config: judgingConfig,
-        written: { process, outcome },
-        recapped,
         final: winningEntries,
         entries: [
           ...recapEntries,

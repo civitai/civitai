@@ -112,7 +112,7 @@ import {
   generateReview,
   generateWinners,
 } from '~/server/games/daily-challenge/generative-content';
-import { recapForFinalPlacements } from '~/server/games/daily-challenge/challenge-final-recap';
+import { writeFinalRecap } from '~/server/games/daily-challenge/challenge-final-recap';
 import { reviewWithFallback } from '~/server/games/daily-challenge/review-fallback';
 import {
   reviewWithShadow,
@@ -2006,62 +2006,37 @@ export async function pickWinnersForChallenge(
       } else {
         // An engine that ranks the field also picks the places from it; `generateWinners` is still
         // called for the recap it writes, and its own picks are discarded in that case.
-        const enginePlaces = await judgingEngine.selectWinners(
+        const engineWinners = await judgingEngine.selectWinners(
           engineContext,
           rankedField,
           currentChallenge.prizes.length
         );
-        // Filtered before the recap is written, so it names who is placed.
-        const engineWinners = enginePlaces
-          ? await placeSendable(
-              enginePlaces.map((winner, i) => ({ ...winner, position: i + 1 })),
-              rankedField
-            )
-          : null;
-        if (enginePlaces && !engineWinners) return;
 
-        log('Sending entries for final judgment');
         // The recap must cover the podium shortlist, not just the top N: an entry ranked
         // 11-15 winning the round-robin is the stated reason the podium exists, and a recap
         // that never saw it would describe a challenge somebody else won.
         const recapEntries = recapField(rankedField, config.finalReviewAmount, judgingEngine);
-        // The podium draws from that same shortlist, so this union is empty today. It is here so
-        // that an engine returning a winner from outside it produces a recap that still has that
-        // entry's summary to write from, instead of prose about a creator it knows nothing about.
-        const recapPool = [
-          ...recapEntries,
-          ...rankedField.filter(
-            (entry) =>
-              engineWinners?.some((winner) => winner.userId === entry.userId) &&
-              !recapEntries.includes(entry)
-          ),
-        ];
-        const generated = await generateWinners({
-          theme: currentChallenge.theme,
-          entries: recapPool.map((entry) => ({
-            creator: entry.username,
-            creatorId: entry.userId,
-            summary: entry.summary,
-            score: entry.score,
-          })),
-          // Hand the engine's places to the recap writer so the prose and the podium describe the
-          // same people. Without this the model picked its own three from the shortlist and the
-          // published recap congratulated entrants who had not placed.
-          decidedWinners: engineWinners?.map((winner, i) => ({
-            creatorId: winner.userId,
-            creator:
-              rankedField.find((entry) => entry.userId === winner.userId)?.username ?? 'unknown',
-            place: i + 1,
-            reason: winner.reason ?? 'Next sendable entrant in rank order',
-          })),
-          config: judgingConfig,
-        });
-        process = generated.process;
-        outcome = generated.outcome;
 
-        const winnersBuzzCost = Math.ceil(estimateBuzzCost(generated.model, generated.usage));
-        if (winnersBuzzCost > 0) {
-          await incrementOperationSpent(currentChallenge.challengeId, winnersBuzzCost);
+        // The judge picks only when the engine did not. Its own prose is never published: the
+        // recap is written after the final sendable filter, below.
+        let picks: Awaited<ReturnType<typeof generateWinners>>['winners'] = [];
+        if (!engineWinners) {
+          log('Sending entries for final judgment');
+          const generated = await generateWinners({
+            theme: currentChallenge.theme,
+            entries: recapEntries.map((entry) => ({
+              creator: entry.username,
+              creatorId: entry.userId,
+              summary: entry.summary,
+              score: entry.score,
+            })),
+            config: judgingConfig,
+          });
+          picks = generated.winners;
+          const winnersBuzzCost = Math.ceil(estimateBuzzCost(generated.model, generated.usage));
+          if (winnersBuzzCost > 0) {
+            await incrementOperationSpent(currentChallenge.challengeId, winnersBuzzCost);
+          }
         }
 
         if (engineWinners) {
@@ -2082,7 +2057,7 @@ export async function pickWinnersForChallenge(
           // `rankedEntries` is the set handed to the model on this path: the legacy engine's
           // shortlistSize is 0, so recapField collapses to exactly these entries.
           const { winners: resolvedWinners, unmatched: unmatchedPicks } = resolveWinnerPicks(
-            generated.winners,
+            picks,
             rankedEntries
           );
           winningEntries = resolvedWinners.map((winner) => ({
@@ -2102,7 +2077,7 @@ export async function pickWinnersForChallenge(
               // these, so reading this as "placements paid" would overstate on a pick that both
               // named an unknown id and repeated a creator.
               resolvedPlaces: winningEntries.length,
-              pickedPlaces: generated.winners.length,
+              pickedPlaces: picks.length,
             });
             recordChallengeWinnerUnmatchedPick({
               source: challengeJudgeRow?.source ?? ChallengeSource.System,
@@ -2144,27 +2119,25 @@ export async function pickWinnersForChallenge(
 
         // Last, so the judge's picks pass the same fresh read as the engine's places: an entry
         // withheld since ranking is dropped, and its place goes to the next sendable entrant.
-        const recapped = winningEntries;
         const sendablePlacements = await placeSendable(winningEntries, rankedField);
         if (!sendablePlacements) return;
         winningEntries = sendablePlacements.map((entry) => ({
           ...entry,
           prize: currentChallenge.prizes[entry.position - 1]?.buzz ?? 0,
         }));
-        // The published recap names exactly these placements, never a withheld creator.
-        ({ process, outcome } = await recapForFinalPlacements({
+        // The published recap, about exactly these placements. The pool also holds any placed
+        // entrant from outside the shortlist (a backfill), so the writer has their summary.
+        ({ process, outcome } = await writeFinalRecap({
           challengeId: currentChallenge.challengeId,
           theme: currentChallenge.theme,
           config: judgingConfig,
-          written: { process, outcome },
-          recapped,
           final: winningEntries,
           entries: [
-            ...recapPool,
+            ...recapEntries,
             ...rankedField.filter(
               (entry) =>
                 winningEntries.some((winner) => winner.userId === entry.userId) &&
-                !recapPool.includes(entry)
+                !recapEntries.includes(entry)
             ),
           ],
         }));

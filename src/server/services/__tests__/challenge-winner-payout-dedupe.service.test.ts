@@ -782,6 +782,23 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     expect(counted).toBe(true);
   });
 
+  it('ends a refused early End now, so the completion job takes it', async () => {
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [1, 2, 3] });
+    mockGetChallengeById.mockResolvedValue({
+      ...challengeRow,
+      endsAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    twoWinners();
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(mockDbWrite.challenge.update).toHaveBeenCalledWith({
+      where: { id: CHALLENGE_ID },
+      data: { endsAt: expect.any(Date) },
+    });
+  });
+
   it('publishes a recap naming only the final placements when a pick is withheld', async () => {
     answerSendableImages(mockDbWrite.$queryRaw, { withheld: [2] });
     mockGenerateWinners.mockResolvedValueOnce({
@@ -810,6 +827,8 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     expect(completion.metadata.completionSummary.outcome).toBe('alice wins');
     const decided = mockGenerateWinners.mock.calls[1][0].decidedWinners as { creatorId: number }[];
     expect(decided.map((winner) => winner.creatorId)).toEqual([100, 300]);
+    const pool = mockGenerateWinners.mock.calls[1][0].entries as { creator: string }[];
+    expect(pool.map((entry) => entry.creator)).not.toContain('bob');
   });
 
   it('writes Completed only under its own claim', async () => {
