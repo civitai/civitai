@@ -17,7 +17,11 @@ export function RemixAppSpecView({ spec }: { spec: RemixDeclarativeSpec }) {
         </Text>
       )}
       {spec.asks.map((ask) => (
-        <Stack key={ask.id} gap={2} className="rounded border border-solid border-gray-3 p-2 dark:border-dark-4">
+        <Stack
+          key={ask.id}
+          gap={2}
+          className="rounded border border-solid border-gray-3 p-2 dark:border-dark-4"
+        >
           <Group gap="xs">
             <Badge size="xs" variant="light">
               {ask.kind}
@@ -54,7 +58,11 @@ export function RemixAppSpecView({ spec }: { spec: RemixDeclarativeSpec }) {
         Steps
       </Text>
       {spec.steps.map((step, i) => (
-        <Stack key={i} gap={2} className="rounded border border-solid border-gray-3 p-2 dark:border-dark-4">
+        <Stack
+          key={i}
+          gap={2}
+          className="rounded border border-solid border-gray-3 p-2 dark:border-dark-4"
+        >
           {step.kind === 'image' ? (
             <>
               <Text size="xs" c="dimmed">
