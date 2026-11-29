@@ -211,7 +211,7 @@ func TestModelGetAllVerifiedCrawlerOn(t *testing.T) {
 // app's answer for it is a signed-out visitor's body; only the cache policy differs (createContext:
 // never edge-cached). Every signed-out served golden fixture on the SFW host of both routes, sent as a
 // Node sample carrying the app's verified-crawler header, must give Node's recorded body, no cache
-// TTL and the crawler class with FEED_GO_SERVE_CRAWLERS on, and `verified-bot` with it off.
+// TTL and the crawler class with FEED_GO_SERVE_CRAWLERS on.
 func TestGoldenVerifiedCrawlerOnSFWHost(t *testing.T) {
 	type golden struct {
 		dir, procedure string
@@ -231,42 +231,37 @@ func TestGoldenVerifiedCrawlerOnSFWHost(t *testing.T) {
 			}
 			ran++
 			t.Run(g.dir+"/"+fx.Name, func(t *testing.T) {
-				for _, on := range []bool{true, false} {
-					env := g.setup(t, fx)
-					env.server.ServeCrawlers = on
-					headers := map[string]string{verifiedBotHeader: "googlebot"}
-					for k, v := range env.headers {
-						headers[k] = v
-					}
-					ctx := context.Background()
-					var r *http.Request
-					var err error
-					if g.procedure == ProcedureModelGetAll {
-						r, err = SyntheticModelGetAllRequest(ctx, ShadowRequest{Input: fx.Request.Input, Headers: headers})
-					} else {
-						r, err = SyntheticRequest(ctx, ShadowRequest{Input: fx.Request.Input, Headers: headers})
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
-					c, err := g.compute(env.server, ctx, r)
-					if !on {
-						if fallback.Reason(err) != "verified-bot" {
-							t.Errorf("off: %v (%q), want verified-bot", err, fallback.Reason(err))
-						}
-						continue
-					}
-					if err != nil {
-						t.Fatalf("on: %v (%q)", err, fallback.Reason(err))
-					}
-					rep, err := shadow.Compare(c.payload, fx.Expect.Envelope)
-					if err != nil {
-						t.Fatalf("compare: %v", err)
-					}
-					goldenReport(t, rep, c.payload)
-					if c.ttl != nil || c.viewerClass != FeedViewerCrawler {
-						t.Errorf("on: ttl %v class %q, want none and %q", c.ttl, c.viewerClass, FeedViewerCrawler)
-					}
+				// On only: the harness holds a served fixture to every read Node made, which a hand-back
+				// never makes; the off hand-back is TestModelGetAllVerifiedBotFallsBack's and
+				// TestComputeAsPostsVerifiedCrawler's.
+				env := g.setup(t, fx)
+				env.server.ServeCrawlers = true
+				headers := map[string]string{verifiedBotHeader: "googlebot"}
+				for k, v := range env.headers {
+					headers[k] = v
+				}
+				ctx := context.Background()
+				var r *http.Request
+				var err error
+				if g.procedure == ProcedureModelGetAll {
+					r, err = SyntheticModelGetAllRequest(ctx, ShadowRequest{Input: fx.Request.Input, Headers: headers})
+				} else {
+					r, err = SyntheticRequest(ctx, ShadowRequest{Input: fx.Request.Input, Headers: headers})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				c, err := g.compute(env.server, ctx, r)
+				if err != nil {
+					t.Fatalf("%v (%q)", err, fallback.Reason(err))
+				}
+				rep, err := shadow.Compare(c.payload, fx.Expect.Envelope)
+				if err != nil {
+					t.Fatalf("compare: %v", err)
+				}
+				goldenReport(t, rep, c.payload)
+				if c.ttl != nil || c.viewerClass != FeedViewerCrawler {
+					t.Errorf("ttl %v class %q, want none and %q", c.ttl, c.viewerClass, FeedViewerCrawler)
 				}
 			})
 		}

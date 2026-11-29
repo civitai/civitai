@@ -300,8 +300,9 @@ func parseCidr(s string) (cidr, error) {
 	if prefix > uint64(total) {
 		return cidr{}, errInvalid
 	}
-	mh, ml := mask(int(prefix), a.v6)
-	return cidr{network: addr{hi: a.hi & mh, lo: a.lo & ml, v6: a.v6}, prefix: int(prefix)}, nil
+	p := int(prefix) //nolint:gosec // G115: prefix is at most 128 (checked above)
+	mh, ml := mask(p, a.v6)
+	return cidr{network: addr{hi: a.hi & mh, lo: a.lo & ml, v6: a.v6}, prefix: p}, nil
 }
 
 // parseIP is ipToBigInt with verifyBot's family test (an address with a colon is IPv6).
