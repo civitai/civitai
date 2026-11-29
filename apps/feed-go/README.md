@@ -45,7 +45,11 @@ the second call the app would have made after a hand-back (`feed_go_feed_retry_t
 request budget leaves no time for that retry, the request is still handed back (`handed_back`) unless
 `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then a short second call
 is made first with the time left, when at least 500 ms is (`short_recovered`), and a failure of it is
-handed back as before (`short_handed_back`; DESIGN.md §14.11). An
+handed back as before (`short_handed_back`; DESIGN.md §14.11). With
+`FEED_GO_NODE_TIMEOUT_PARITY=true` (default off) the two routes time out as the app's procedures do:
+`image.getInfinite` makes the app's one 5 s feed call and answers its failure with the 503, never
+retried or handed back for time, and `image.getInfinite` and `model.getAll` compute under a 90 s
+budget instead of the request budget (DESIGN.md §14.11). An
 `image.getImagesAsPostsInfinite` page whose stats another process is still computing falls back
 (`metrics-miss-failed`) after the 500 ms lock wait, unless `FEED_GO_AS_POSTS_METRICS_FULL_WAIT=true`
 (default off): then it waits to the app's own 3 s budget and answers as the app does, an image whose

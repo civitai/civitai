@@ -75,6 +75,31 @@ const V1ImagesPath = "/api/v1/images"
 // (reason `deadline`) and nothing computed so far is sent.
 const DefaultRequestBudget = 6 * time.Second
 
+// NodeParityBudget bounds a public image.getInfinite or model.getAll computation under
+// NodeTimeoutParity, in place of the request budget (never below it: Server.serveBudget).
+//
+// Why: the app's procedures have no request deadline of their own. getInfinite makes one feed call
+// under its own 5 s FEED_PRIMARY_TIMEOUT_MS and then loads the page's rows, and getAll runs its
+// statements to their end; neither gives up on the request itself. Under the request budget (6 s) a
+// computation that outlives it is the `deadline` fallback, and the app then starts the request again
+// from the beginning. This budget is past anything those procedures take in a working cluster, and
+// short of the time the edge in front of the service waits for an answer, so it is the app's
+// behaviour, bounded only where the edge would end the request anyway.
+const NodeParityBudget = 90 * time.Second
+
+// ListenerBudget is the budget the public listener's write deadline is sized for
+// (PublicHTTPServer): requestBudget (0 = DefaultRequestBudget), or NodeParityBudget when
+// nodeTimeoutParity is on and that is the longer.
+func ListenerBudget(requestBudget time.Duration, nodeTimeoutParity bool) time.Duration {
+	if requestBudget <= 0 {
+		requestBudget = DefaultRequestBudget
+	}
+	if nodeTimeoutParity {
+		return max(requestBudget, NodeParityBudget)
+	}
+	return requestBudget
+}
+
 // shadowSampleTimeout bounds a whole shadow sample (compute under the request budget, then compare).
 const shadowSampleTimeout = 30 * time.Second
 
@@ -179,6 +204,10 @@ type Server struct {
 	// version, which answered that failure with the 503.) Off, or with AnswerInfiniteFeedUnavailable
 	// off, nothing changes.
 	AnswerInfiniteFeedUnavailableNoTime bool
+	// NodeTimeoutParity is FEED_GO_NODE_TIMEOUT_PARITY (default off): the public image.getInfinite and
+	// model.getAll routes time out as the app's own procedures do (NodeParityBudget,
+	// ServeInfiniteHTTP). Off, both run under the request budget, as before.
+	NodeTimeoutParity bool
 	// AsPostsMetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT (default off): on the public
 	// image.getImagesAsPostsInfinite route, a metrics lookup whose wait on another process's populate
 	// lock ran out is continued to Node's budget and answered as Node does, an image whose stats never
@@ -908,7 +937,7 @@ func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.
 		g.Dec()
 		s.releaseServe()
 	}()
-	return s.computeWithin(r.Context(), r, "serve", fn)
+	return s.computeWithinBudget(r.Context(), r, "serve", s.serveBudget(endpoint), fn)
 }
 
 func (s *Server) budget() time.Duration {
@@ -916,6 +945,16 @@ func (s *Server) budget() time.Duration {
 		return s.RequestBudget
 	}
 	return DefaultRequestBudget
+}
+
+// serveBudget is the budget of a public computation on endpoint: NodeParityBudget for
+// image.getInfinite and model.getAll under NodeTimeoutParity (never below the request budget), the
+// request budget otherwise. The shadow and the Go-first probe always run under the request budget.
+func (s *Server) serveBudget(endpoint string) time.Duration {
+	if s.NodeTimeoutParity && (endpoint == EndpointInfinite || endpoint == EndpointModelGetAll) {
+		return max(s.budget(), NodeParityBudget)
+	}
+	return s.budget()
 }
 
 // background is the parent context of every shadow sample; Close cancels it.
@@ -959,8 +998,13 @@ func (s *Server) panicked(where string, value any, stack []byte) {
 // `canceled` fallback; a panic anywhere in the computation, its errgroup workers included, is counted
 // under where and is the `panic` fallback.
 func (s *Server) computeWithin(parent context.Context, r *http.Request, where string, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
+	return s.computeWithinBudget(parent, r, where, s.budget(), fn)
+}
+
+// computeWithinBudget is computeWithin under budget instead of the request budget.
+func (s *Server) computeWithinBudget(parent context.Context, r *http.Request, where string, budget time.Duration, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
 	var c *computed
-	err := s.within(parent, where, func(ctx context.Context) (err error) {
+	err := s.withinBudget(parent, where, budget, func(ctx context.Context) (err error) {
 		c, err = fn(ctx, r)
 		return err
 	})
@@ -975,7 +1019,11 @@ func (s *Server) computeWithin(parent context.Context, r *http.Request, where st
 // budget, its panic, cancellation and deadline turned into the same fallbacks. An error from within
 // means whatever fn produced must be discarded.
 func (s *Server) within(parent context.Context, where string, fn func(context.Context) error) error {
-	budget := s.budget()
+	return s.withinBudget(parent, where, s.budget(), fn)
+}
+
+// withinBudget is within under budget instead of the request budget.
+func (s *Server) withinBudget(parent context.Context, where string, budget time.Duration, fn func(context.Context) error) error {
 	// One write-back budget for the whole computation: its cache writes, however many caches it
 	// fills in sequence, wait at most one hydrate write bound in total (hydrate.WithWriteBudget).
 	ctx, cancel := context.WithTimeout(hydrate.WithWriteBudget(parent), budget)
@@ -1045,7 +1093,11 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.computeInfiniteFn != nil {
 		fn = s.computeInfiniteFn
 	}
-	if s.AnswerInfiniteFeedUnavailable {
+	// NodeTimeoutParity: one feed call with the client's whole timeout (the computation runs under
+	// NodeParityBudget, so the request's budget never cuts it short), and a failed call the app answers
+	// with its 503 is that 503 here, as serveFromFeed answers it: the app's procedure never calls the
+	// feed a second time, so no retry is made here either, whole or short.
+	if s.AnswerInfiniteFeedUnavailable && !s.NodeTimeoutParity {
 		// The 503 answered here takes away the app's own feed call after a hand-back, so the second call
 		// is made here instead (feed.WithFeedRetry). Off, the hand-back makes it: no retry here.
 		ctx := feed.WithFeedRetry(r.Context(), s.countFeedRetry)

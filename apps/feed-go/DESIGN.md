@@ -2788,6 +2788,24 @@ nor a fallback.
   `short_handed_back`. Its first version answered the failure with the 503 at once instead (the switch
   name is from it); on its canary each feed timeout became a 503 the hand-back's app call would often
   have answered, and it was rolled back.
+- **The app's timeouts (`FEED_GO_NODE_TIMEOUT_PARITY`, default off).** Everything above makes up
+  for the hand-back's second call. Measured on hand-backs over 12 h (traces of `feed-unavailable`
+  hand-backs, 202 sampled): the app's own call after the hand-back is one call with the same 5 s
+  timeout; it timed out in 127 and answered in 75, in a median 2.5 s, the same query this service had
+  just given up on at 5 s. It answers because it is the second run of the query, not because it waits
+  longer. The app on its own makes that call once and answers a failure with its 503
+  (`serveFromFeed`, `answerWithoutFeed`); the 503's client retries it as any query. With this switch
+  on (and `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE` on), the route does exactly that: one call,
+  never retried here, whole or short (`feed_go_feed_retry_total` stays at 0; the no-time switch
+  changes nothing), and the 503 at 5 s for a timed-out call instead of the hand-back. And the app's
+  procedure has no request deadline, so with the switch on the `image.getInfinite` and `model.getAll`
+  public computations run under `server.NodeParityBudget` (90 s) instead of the request budget: a
+  computation past 6 s is not the `deadline` fallback (which the app then runs again from the start)
+  but answered here, as the app answers it. 90 s is past anything those procedures take in a working
+  cluster and short of the edge's own wait, so a request the app would still be answering is never cut
+  here. The public listener's write deadline is sized for it (`server.ListenerBudget`). The shadow, the
+  Go-first probe and every other route keep the request budget. A serve slot can then be held for up
+  to that budget: a full pod is the `bulkhead` hand-back, as before. Rollback: switch off.
 - **Shadow and Go-first probe.** Unchanged: they write to no client, count the fallback
   (`unsupported` with its reason) as before, and never retry (Node's shadow call is one call too).
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time
