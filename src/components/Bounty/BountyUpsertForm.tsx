@@ -72,7 +72,7 @@ import {
   TagTarget,
 } from '~/shared/utils/prisma/enums';
 import type { BountyGetById } from '~/types/router';
-import { dateWithoutTimezone, stripTime } from '~/utils/date-helpers';
+import { calendarDay, dateWithoutTimezone } from '~/utils/date-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { getDisplayName } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
@@ -280,8 +280,8 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
           ...bounty,
           ...rest,
           buzzType: mainBuzzType as 'green' | 'yellow',
-          startsAt: stripTime(startsAt),
-          expiresAt: stripTime(expiresAt),
+          startsAt: calendarDay(startsAt),
+          expiresAt: calendarDay(expiresAt),
           images: filteredImages,
           shownImageIds: bounty?.images.map((image) => image.id),
         };
@@ -606,7 +606,7 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
                       <Text fw={590}>
                         With the selected dates, your bounty will expire{' '}
                         <Text fw="bold" c="red.5" span>
-                          <DaysFromNow date={stripTime(expiresAt)} inUtc />
+                          <DaysFromNow date={calendarDay(expiresAt)} inUtc />
                         </Text>
                         . All times are in{' '}
                         <Text fw="bold" c="red.5" span>
