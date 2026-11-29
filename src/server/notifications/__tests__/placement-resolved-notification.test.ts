@@ -608,8 +608,6 @@ describe('both resolved types honour their own setting', () => {
     );
 
   it.each(['sticker-placement-resolved', 'remix-gallery-resolved'])('%s', async (type) => {
-    // Whitespace-tolerant, because a literal pins the clause's LAYOUT: the same correct SQL passed
-    // on one line and failed split across two, so both verdicts said nothing about the gate.
     expect(await query(type)).toMatch(gate(type));
   });
 });

@@ -27,12 +27,7 @@ const queryFor = async (type: string) => {
   return typeof q === 'string' ? q.replace(/\s+/g, ' ') : undefined;
 };
 
-/**
- * A pattern rather than a literal substring. Matched literally it was an assertion about SQL
- * FORMATTING: the same correct clause passed on one line and failed split across two, while a wrong
- * clause written on one line passed. Both verdicts were then silent about polarity, which is the
- * only thing this file checks.
- */
+/** Whitespace-tolerant: a literal substring would assert SQL layout, not polarity. */
 const OPT_OUT_CLAUSE = /NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+"UserNotificationSettings"/;
 
 /** Types that render a toggle and ignore it. Pinned empty — see the guard below. */
