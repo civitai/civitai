@@ -151,6 +151,8 @@ export function isUserGeneration(doc: unknown): boolean {
  * `graph`: a ComfyUI graph the user built (see `keepGraph`): entries whose key is credential-named
  * or shaped like a link or key are dropped, and links, file ids and credential-shaped text in its
  * values are replaced. The settings deny list is not applied, since node inputs are free-form.
+ * `airs`: a list of resource AIRs, as `leaf`, except that a stored file's id is replaced, as it is
+ * in a graph. Model AIRs are kept.
  * An object: only the keys it names. A function: the shape for that object, chosen from its value.
  * Every other key is left out, so a field the orchestrator adds later stays out of the archive
  * until it is listed here.
@@ -160,6 +162,7 @@ type Shape =
   | 'text'
   | 'tree'
   | 'graph'
+  | 'airs'
   | ((value: Record<string, unknown>) => Shape)
   | { readonly [key: string]: Shape };
 
@@ -233,7 +236,7 @@ const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
   // In an App Block run the form values a user typed are baked into the author's graph and cannot be
   // told apart from the author's own text there, so only the run's files and the models it used are
   // written. A run that is not an App's writes `USER_COMFY_STEP` unless the step was suppressed.
-  ['customcomfy', { ...STEP_BASE, Input: { Resources: 'leaf' }, Output: { Blobs: MEDIA } }],
+  ['customcomfy', { ...STEP_BASE, Input: { Resources: 'airs' }, Output: { Blobs: MEDIA } }],
 ]);
 
 /**
@@ -244,7 +247,7 @@ const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
  */
 const USER_COMFY_STEP: Shape = {
   ...STEP_BASE,
-  Input: { Resources: 'leaf', Workflow: 'graph' },
+  Input: { Resources: 'airs', Workflow: 'graph' },
   Output: { Blobs: MEDIA },
 };
 
@@ -420,6 +423,7 @@ export const GRAPH_MEDIA_REMOVED = '[media reference removed]';
 export const GRAPH_CREDENTIAL_REMOVED = '[credential removed]';
 
 const COMFY_GRAPH_KEY_RE = /^comfyworkflow$/i;
+const STORED_FILE_RE = /orchestrator:blob/i;
 
 /**
  * Anything in a graph value that points at media, wherever it sits in the string. It could be a file
@@ -505,6 +509,13 @@ function isMaskedKey(k: string): boolean {
   );
 }
 
+/** A stored file's id, the same reference the graph masker replaces, written as the placeholder. */
+function maskStoredFile(value: unknown): unknown {
+  return typeof value === 'string' && STORED_FILE_RE.test(value.replace(INVISIBLE_RE, ''))
+    ? GRAPH_MEDIA_REMOVED
+    : value;
+}
+
 function keepGraphValue(value: unknown): unknown {
   if (typeof value !== 'string') return plain(value);
   const masked = value
@@ -546,6 +557,10 @@ function reduceGraph(value: unknown, reduce: (graph: unknown) => unknown = keepG
 function reduceBy(value: unknown, shape: Shape): unknown {
   if (shape === 'tree') return keepTree(value);
   if (shape === 'graph') return reduceGraph(value);
+  if (shape === 'airs') {
+    const airs = reduceBy(value, 'leaf');
+    return Array.isArray(airs) ? airs.map(maskStoredFile) : maskStoredFile(airs);
+  }
   if (shape === 'leaf') {
     if (Array.isArray(value)) return value.filter((v) => !isObject(v)).map(plain);
     return isObject(value) ? undefined : plain(value);

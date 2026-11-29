@@ -824,7 +824,11 @@ describe('exportWorkflows', () => {
       _t: 'customComfy',
       Name: '$0',
       Input: {
-        Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
+        Resources: [
+          'urn:air:sdxl:checkpoint:civitai:1@2',
+          'urn:air:other:other:orchestrator:blob@WITHHELD-RES',
+          'urn:air:flux1:lora:huggingface:org/repo',
+        ],
         Workflow: JSON.stringify(USER_GRAPH),
         SessionOwnerApiToken: 'HOST-SECRET',
         ComfyImage: 'HOST-IMAGE',
@@ -849,7 +853,11 @@ describe('exportWorkflows', () => {
       const out = reduceWorkflow(doc) as Record<string, any>;
       const step = out.Steps[0];
       expect(step.Input).toEqual({
-        Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
+        Resources: [
+          'urn:air:sdxl:checkpoint:civitai:1@2',
+          GRAPH_MEDIA_REMOVED,
+          'urn:air:flux1:lora:huggingface:org/repo',
+        ],
         // Node inputs are kept even where the settings deny list would cut them; a credential is not.
         Workflow: JSON.stringify(USER_GRAPH_WRITTEN),
       });
@@ -913,8 +921,14 @@ describe('exportWorkflows', () => {
     it("custom workflow step tagged as an App's: models and files only, never the author's graph", () => {
       const doc = { _id: '777-9', Tags: ['gen', 'app-block:42'], Steps: [userComfy] };
       const out = reduceWorkflow(doc) as Record<string, any>;
-      expect(out.Steps[0].Input).toEqual({ Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'] });
-      expect(JSON.stringify(out)).not.toMatch(/my words|HOST/);
+      expect(out.Steps[0].Input).toEqual({
+        Resources: [
+          'urn:air:sdxl:checkpoint:civitai:1@2',
+          GRAPH_MEDIA_REMOVED,
+          'urn:air:flux1:lora:huggingface:org/repo',
+        ],
+      });
+      expect(JSON.stringify(out)).not.toMatch(/my words|HOST|WITHHELD/);
     });
 
     it('a run tagged as an App Block run writes no chat reply, even with no other marker', () => {
@@ -997,7 +1011,11 @@ describe('exportWorkflows', () => {
         _t: 'customComfy',
         Name,
         Input: {
-          Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
+          Resources: [
+            'urn:air:sdxl:checkpoint:civitai:1@2',
+            'urn:air:other:other:orchestrator:blob@WITHHELD-RES',
+            'urn:air:flux1:lora:huggingface:org/repo',
+          ],
           Workflow: { '3': { inputs: { text: AUTHOR } } },
         },
         Output: { Blobs: [{ _id: Name, Url: `https://blob/${Name}.png` }] },
@@ -1012,7 +1030,13 @@ describe('exportWorkflows', () => {
       };
       expect(isUserGeneration(doc)).toBe(true);
       const out = reduceWorkflow(doc) as Record<string, any>;
-      expect(out.Steps[0].Input).toEqual({ Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'] });
+      expect(out.Steps[0].Input).toEqual({
+        Resources: [
+          'urn:air:sdxl:checkpoint:civitai:1@2',
+          GRAPH_MEDIA_REMOVED,
+          'urn:air:flux1:lora:huggingface:org/repo',
+        ],
+      });
       expect(out.Steps[0].Output).toEqual({
         Blobs: [{ _id: 'graph', Url: 'https://blob/graph.png' }],
       });
