@@ -50,6 +50,7 @@ import {
 import {
   challengeJudgingCategoryInputSchema,
   challengeJudgingCategoriesInputSchema,
+  formAllowedNsfwLevel,
   upsertChallengeBaseSchema,
   type ChallengeJudgingCategoryInput,
   type Prize,
@@ -309,7 +310,11 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
       coverImage: challenge?.coverImage ?? undefined,
       modelVersionIds: challenge?.modelVersionIds ?? [],
       nsfwLevel: challenge?.nsfwLevel ?? 1,
-      allowedNsfwLevel: challenge?.allowedNsfwLevel ?? sfwBrowsingLevelsFlag,
+      // A challenge saved before the level cap can hold Blocked; the picker is locked once Active.
+      allowedNsfwLevel:
+        challenge?.allowedNsfwLevel != null
+          ? formAllowedNsfwLevel(challenge.allowedNsfwLevel)
+          : sfwBrowsingLevelsFlag,
       buzzType: challenge?.buzzType ?? (domainBuzzType === 'green' ? 'green' : 'yellow'),
       judgeId: challenge?.judgeId ? String(challenge.judgeId) : isUser ? '' : '1',
       eventId: challenge?.eventId ? String(challenge.eventId) : null,
