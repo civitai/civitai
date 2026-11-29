@@ -253,7 +253,9 @@ const BankableBuzzInfo = ({
         Each month you can bank the lower of your Cap and your bankable Buzz. Generation
         compensation is still paid to you but is not bankable. What you pay other users (tips, Early
         Access, shop items, bounties and donations) is subtracted from what you earn, then from your
-        unbanked Buzz from {cutover}.
+        unbanked Buzz from {cutover}, whichever Buzz you paid with. Spending on generation or
+        training is not subtracted: it lowers your balance, and comes out of your Buzz that is not
+        bankable first.
       </p>
 
       <Table className="table-auto">

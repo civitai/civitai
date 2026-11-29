@@ -20,20 +20,21 @@ import (
 // the queries that still read the database's clock): it is an invariant guard on the known sites, not
 // proof that the seam is complete.
 var wantNowReads = map[string]int{
-	"auth/bearer.go":      1, // API-key expiry
-	"auth/jwt.go":         1, // session-token exp / nbf / signedAt (tokenNow; the key set's pacing stays on the wall clock)
-	"feed/infinite.go":    1, // image.getInfinite publish and schedule filters
-	"feed/newcreators.go": 1, // the new-creators board's staleness
-	"feed/posts.go":       1, // the gallery's publish filters
-	"feed/v1images.go":    2, // /api/v1/images publish filter (both paths)
-	"hydrate/batch.go":    1, // cache-entry staleness
-	"hydrate/official.go": 1, // the official-models entry's TTL
-	"hydrate/ordered.go":  1, // cache-entry staleness
-	"hydrate/showcase.go": 1, // the version showcase's staleness
-	"modelfeed/assoc.go":  1, // the promotions window
-	"modelfeed/serve.go":  1, // model.getAll's time filters
-	"server/server.go":    1, // regionMatches: every dated region rule
-	"v1models/build.go":   1, // /api/v1/models time filters
+	"auth/bearer.go":                   1, // API-key expiry
+	"auth/jwt.go":                      1, // session-token exp / nbf / signedAt (tokenNow; the key set's pacing stays on the wall clock)
+	"feed/infinite.go":                 1, // image.getInfinite publish and schedule filters
+	"feed/newcreators.go":              1, // the new-creators board's staleness
+	"feed/posts.go":                    1, // the gallery's publish filters
+	"feed/v1images.go":                 2, // /api/v1/images publish filter (both paths)
+	"hydrate/batch.go":                 1, // cache-entry staleness
+	"hydrate/official.go":              1, // the official-models entry's TTL
+	"hydrate/ordered.go":               1, // cache-entry staleness
+	"hydrate/showcase.go":              1, // the version showcase's staleness
+	"modelfeed/assoc.go":               1, // the promotions window
+	"modelfeed/personal_lead_page1.go": 1, // the personal-lead candidate list's staleness
+	"modelfeed/serve.go":               1, // model.getAll's time filters
+	"server/server.go":                 1, // regionMatches: every dated region rule
+	"v1models/build.go":                1, // /api/v1/models time filters
 }
 
 func TestClockNowReadsLedger(t *testing.T) {
