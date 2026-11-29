@@ -44,6 +44,8 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', () => ({
 }));
 
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
+  claimChallengeSettlement: vi.fn().mockResolvedValue(true),
+  completeChallengeIfClaimHeld: vi.fn().mockResolvedValue(true),
   claimChallengeForCompletion: vi.fn().mockResolvedValue(true),
   closeChallengeCollection: vi.fn().mockResolvedValue(undefined),
   createChallengeWinner: vi.fn().mockResolvedValue(undefined),

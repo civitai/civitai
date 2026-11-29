@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 import { challengeNotifications } from '~/server/notifications/challenge.notifications';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockDbRead = dbMock.dbRead;
@@ -42,7 +43,13 @@ const {
   mockGenerateWinners,
   mockGetJudgingConfig,
   mockGetChallengeConfig,
+  mockClaimChallengeVoidSettlement,
+  mockCompleteChallengeIfClaimHeld,
+  mockClaimChallengeSettlement,
 } = vi.hoisted(() => ({
+  mockClaimChallengeSettlement: vi.fn().mockResolvedValue(true),
+  mockClaimChallengeVoidSettlement: vi.fn().mockResolvedValue('claimed'),
+  mockCompleteChallengeIfClaimHeld: vi.fn().mockResolvedValue(true),
   mockGetChallengeById: vi.fn(),
   mockCloseChallengeCollection: vi.fn().mockResolvedValue(undefined),
   mockRefundUserChallengeFunds: vi.fn(),
@@ -70,9 +77,12 @@ const {
 }));
 
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
+  claimChallengeSettlement: mockClaimChallengeSettlement,
+  completeChallengeIfClaimHeld: mockCompleteChallengeIfClaimHeld,
   getChallengeById: mockGetChallengeById,
   closeChallengeCollection: mockCloseChallengeCollection,
   claimChallengeForCompletion: vi.fn().mockResolvedValue(true),
+  claimChallengeVoidSettlement: mockClaimChallengeVoidSettlement,
   buildChallengeModerationText: vi.fn(),
   createChallengeWinner: vi.fn(),
   distributePrizes: vi.fn(),
@@ -94,7 +104,7 @@ vi.mock('~/utils/logging', () => ({ createLogger: vi.fn(() => vi.fn()) }));
 // than voidChallenge — mirrors the working setup in
 // src/server/services/__tests__/challenge-judging-categories-gate.service.test.ts.
 vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/server/flipt/client')>();
+  const actual = await importOriginal<typeof FliptClient>();
   return { ...actual, isFlipt: mockIsFlipt };
 });
 vi.mock('~/server/games/daily-challenge/daily-challenge.utils', () => ({
@@ -189,13 +199,7 @@ describe('voidChallenge — entrant cancellation notification', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
     // The refund already happened, so money movement isn't blocked by the notification failure —
     // the status claim (Active/Scheduled -> Cancelled) must still have run.
-    expect(mockDbWrite.challenge.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: 7,
-        status: { in: [ChallengeStatus.Active, ChallengeStatus.Scheduled] },
-      },
-      data: { status: ChallengeStatus.Cancelled },
-    });
+    expect(mockClaimChallengeVoidSettlement).toHaveBeenCalledWith(7, { retry: false });
   });
 });
 
@@ -248,10 +252,18 @@ describe('endChallengeAndPickWinners — zero-winner entrant cancellation notifi
     const call = mockCreateNotification.mock.calls[0][0];
     expect(call.type).toBe('challenge-cancelled');
     expect([...call.userIds].sort()).toEqual([1, 2]);
-    expect(mockDbWrite.challenge.update).toHaveBeenCalledWith({
-      where: { id: 7 },
-      data: expect.objectContaining({ status: ChallengeStatus.Completed }),
-    });
+    expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledWith(
+      expect.objectContaining({ challengeId: 7 })
+    );
+  });
+
+  it('refunds nothing when the completion job settled the challenge first', async () => {
+    mockRefundUserChallengeFunds.mockResolvedValue({ refundedEntries: 2 });
+    mockClaimChallengeSettlement.mockResolvedValueOnce(false);
+
+    await expect(endChallengeAndPickWinners(7)).rejects.toThrow(/already being completed/);
+    expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
+    expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
   });
 
   it('skips notification when nothing was refunded', async () => {

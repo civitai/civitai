@@ -400,7 +400,7 @@ describe('mod -> job completion boundary — prize Buzz is counted exactly once'
     // The winner payout DID happen...
     expect(mockCreatePrizes).toHaveBeenCalled();
     // ...the Completed write did NOT (challenge is left in Completing for recovery)...
-    expect(mockDbWriteChallengeUpdate).not.toHaveBeenCalled();
+    expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
     // ...so nothing may have been counted yet. This is the assertion the old emit placement broke.
     expect(recordChallengePrizePaidBuzz).not.toHaveBeenCalled();
     expect(recordChallengeCompleted).not.toHaveBeenCalled();
@@ -454,7 +454,7 @@ describe('mod -> job completion boundary — prize Buzz is counted exactly once'
 
     await expect(endChallengeAndPickWinners(1)).resolves.toMatchObject({ success: true });
 
-    expect(mockDbWriteChallengeUpdate).toHaveBeenCalledTimes(1);
+    expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledTimes(1);
     expect(recordChallengeCompleted).toHaveBeenCalledTimes(1);
     expect(recordChallengePrizePaidBuzz).toHaveBeenCalledTimes(1);
 
@@ -473,7 +473,7 @@ describe('mod -> job completion boundary — prize Buzz is counted exactly once'
 
     await expect(endChallengeAndPickWinners(1)).rejects.toThrow('winner notification failed');
 
-    expect(mockDbWriteChallengeUpdate).toHaveBeenCalledTimes(1);
+    expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledTimes(1);
     expect(recordChallengeCompleted).toHaveBeenCalledTimes(1);
     expect(recordChallengePrizePaidBuzz).toHaveBeenCalledTimes(1);
 

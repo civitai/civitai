@@ -2210,6 +2210,7 @@ export async function pickWinnersForChallenge(
       claimedAt,
       metadata: {
         ...existingMetadata,
+        settlement: 'payout',
         completionSummary: {
           judgingProcess: process,
           outcome: outcome,

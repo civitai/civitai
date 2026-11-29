@@ -1066,6 +1066,10 @@ export async function completeChallengeIfClaimHeld({
 /** How a completion settles a challenge's money: winners are paid, or the pool is refunded. */
 export type ChallengeSettlement = 'payout' | 'refund';
 
+// Every settlement write carries this: once either kind is recorded, the other never lands.
+const settlementKindAllowedSql = (kind: ChallengeSettlement) =>
+  Prisma.sql`COALESCE(metadata->>'settlement', ${kind}) = ${kind}`;
+
 /**
  * Records `kind` as the challenge's settlement before any money moves, and says whether this run
  * may settle that way. It lands only while the run's claim is held on a Completing challenge, and
@@ -1090,7 +1094,7 @@ export async function claimChallengeSettlement({
     WHERE id = ${challengeId}
       AND status = ${ChallengeStatus.Completing}::"ChallengeStatus"
       AND COALESCE(metadata->>'completingClaimedAt', '') IN ('', ${claimedAt})
-      AND COALESCE(metadata->>'settlement', ${kind}) = ${kind}
+      AND ${settlementKindAllowedSql(kind)}
       AND (
         ${kind} = 'payout'
         OR metadata->>'settlement' = 'refund'
@@ -1099,6 +1103,35 @@ export async function claimChallengeSettlement({
     RETURNING id
   `;
   return rows.length > 0;
+}
+
+/**
+ * A void's settlement: records `refund` in the same update that cancels an Active or Scheduled
+ * challenge, or on an already Cancelled one when `retry` re-runs a void whose refund failed.
+ * Refused once a payout is recorded, so a void never refunds a challenge that paid its winners.
+ * `paid-out` tells the moderator why; `lost` means another void or a completion moved the row.
+ */
+export async function claimChallengeVoidSettlement(
+  challengeId: number,
+  { retry }: { retry: boolean }
+): Promise<'claimed' | 'paid-out' | 'lost'> {
+  const from = retry
+    ? Prisma.sql`status = ${ChallengeStatus.Cancelled}::"ChallengeStatus"`
+    : Prisma.sql`status IN (${ChallengeStatus.Active}::"ChallengeStatus", ${ChallengeStatus.Scheduled}::"ChallengeStatus")`;
+  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+    UPDATE "Challenge"
+    SET status = ${ChallengeStatus.Cancelled}::"ChallengeStatus",
+        metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{settlement}', to_jsonb('refund'::text))
+    WHERE id = ${challengeId}
+      AND ${from}
+      AND ${settlementKindAllowedSql('refund')}
+    RETURNING id
+  `;
+  if (rows.length > 0) return 'claimed';
+  const [row] = await dbWrite.$queryRaw<{ settlement: string | null }[]>`
+    SELECT metadata->>'settlement' AS settlement FROM "Challenge" WHERE id = ${challengeId}
+  `;
+  return row?.settlement === 'payout' ? 'paid-out' : 'lost';
 }
 
 /**

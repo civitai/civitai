@@ -17,6 +17,8 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   claimChallengeForCompletion,
+  claimChallengeSettlement,
+  completeChallengeIfClaimHeld,
   buildChallengeModerationText,
   closeChallengeCollection,
   createChallengeWinner,
@@ -2679,6 +2681,14 @@ const log = createLogger('challenge-service', 'blue');
  */
 type EndChallengeResult = { success: true; winnersCount: number; queued: boolean };
 
+// A settlement this run cannot record belongs to another process (the completion job took the
+// challenge over, or already settled it).
+const settlementConflict = () =>
+  new TRPCError({
+    code: 'CONFLICT',
+    message: 'This challenge is already being completed by another process.',
+  });
+
 export async function endChallengeAndPickWinners(challengeId: number): Promise<EndChallengeResult> {
   // Get the challenge
   const challenge = await getChallengeById(challengeId);
@@ -2844,6 +2854,8 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
           : undefined
       );
       if (!judgedEntries.length) {
+        if (!(await claimChallengeSettlement({ challengeId, claimedAt: claimed, kind: 'refund' })))
+          throw settlementConflict();
         // Zero-winner completion of a paid user challenge strands its entry fees + initial prize in
         // account 0 (no payout runs below). Reverse the actual charges (mint-safe + idempotent —
         // keyed off real charges) BEFORE marking Completed. No-op for daily/mod/system.
@@ -2854,10 +2866,8 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
             await notifyEntrantsOfCancellation(challenge);
           }
         }
-        await dbWrite.challenge.update({
-          where: { id: challengeId },
-          data: { status: ChallengeStatus.Completed },
-        });
+        if (!(await completeChallengeIfClaimHeld({ challengeId, claimedAt: claimed })))
+          throw settlementConflict();
         log('No judged entries, challenge marked as completed without winners');
         recordChallengeCompleted({ source: challenge.source });
         return { success: true, winnersCount: 0, queued: false };
@@ -3009,6 +3019,8 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
     // (challenge-winner-prize-{cid}-{uid}-place-{n}) keeps retries idempotent.
     // Built OUTSIDE the retry closure — see the matching note on the cron path. The builder emits
     // the duplicate-pick counter on its drop branch, and `withRetries` re-invokes up to 4 times.
+    if (!(await claimChallengeSettlement({ challengeId, claimedAt: claimed, kind: 'payout' })))
+      throw settlementConflict();
     const winnerPrizes = buildWinnerPrizes({
       challengeId,
       title: challenge.title,
@@ -3057,20 +3069,20 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
 
     // Set Completed status + store summary (AFTER all prizes distributed)
     const existingMetadata = parseChallengeMetadata(challenge.metadata);
-    await dbWrite.challenge.update({
-      where: { id: challengeId },
-      data: {
-        metadata: {
-          ...existingMetadata,
-          completionSummary: {
-            judgingProcess: process,
-            outcome: outcome,
-            completedAt: new Date().toISOString(),
-          },
+    const completed = await completeChallengeIfClaimHeld({
+      challengeId,
+      claimedAt: claimed,
+      metadata: {
+        ...existingMetadata,
+        settlement: 'payout',
+        completionSummary: {
+          judgingProcess: process,
+          outcome: outcome,
+          completedAt: new Date().toISOString(),
         },
-        status: ChallengeStatus.Completed,
-      },
+      } as unknown as Prisma.InputJsonValue,
     });
+    if (!completed) throw settlementConflict();
     log('Challenge status updated to Completed');
 
     // Economy + funnel telemetry, emitted TOGETHER immediately after the Completed write.

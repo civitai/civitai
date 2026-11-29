@@ -1,7 +1,8 @@
 import { TRPCError } from '@trpc/server';
 import { NotificationCategory } from '~/server/common/enums';
-import { dbRead, dbWrite } from '~/server/db/client';
+import { dbRead } from '~/server/db/client';
 import {
+  claimChallengeVoidSettlement,
   closeChallengeCollection,
   getChallengeById,
 } from '~/server/games/daily-challenge/challenge-helpers';
@@ -122,22 +123,24 @@ export async function voidChallenge(
   // mint (the cron's own Active->Completing claim can no longer win once we've flipped to Cancelled).
   // If the claim is lost, another void or completion advanced the row; do not refund here — a
   // stranded refund is recovered by re-running void, which lands on the Cancelled branch below.
-  if (challenge.status !== ChallengeStatus.Cancelled) {
-    const claimed = await dbWrite.challenge.updateMany({
-      where: {
-        id: challengeId,
-        status: { in: [ChallengeStatus.Active, ChallengeStatus.Scheduled] },
-      },
-      data: { status: ChallengeStatus.Cancelled },
+  // The claim also records the refund settlement, refused once a completion recorded a payout.
+  const claim = await claimChallengeVoidSettlement(challengeId, {
+    retry: challenge.status === ChallengeStatus.Cancelled,
+  });
+  if (claim === 'paid-out') {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message:
+        'This challenge already paid out its winners, so it cannot be voided. Contact an admin.',
     });
-    if (claimed.count !== 1) {
-      log('Void claim lost (completion or a concurrent void won); skipping refund');
-      // `voided: false` so callers can tell "nothing was refunded" from a real void — reporting a
-      // refund that never happened would tell entrants they got their Buzz back.
-      return { success: true, voided: false };
-    }
-    log('Challenge status updated to Cancelled');
   }
+  if (claim === 'lost') {
+    log('Void claim lost (completion or a concurrent void won); skipping refund');
+    // `voided: false` so callers can tell "nothing was refunded" from a real void — reporting a
+    // refund that never happened would tell entrants they got their Buzz back.
+    return { success: true, voided: false };
+  }
+  log('Challenge status updated to Cancelled');
 
   // A completion that awarded prizes and then failed is reset to Active, so it can still be voided
   // here; the pool is refunded below, so what it awarded must not also be claimable.
