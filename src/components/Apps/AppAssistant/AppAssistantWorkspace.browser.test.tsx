@@ -400,17 +400,20 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantPreview', () => ({
     restart,
     devServerUp,
     onDirectFrame,
+    toolbarExtra,
   }: {
     session: unknown;
     restart?: { onRestart: () => void; pending: boolean; error: string | null };
     devServerUp?: number;
     onDirectFrame?: (session: unknown) => void;
+    toolbarExtra?: ReactNode;
   }) => {
     m.previewSession = session;
     r.pane = restart;
     r.devServerUp = devServerUp;
     r.onDirectFrame = onDirectFrame;
-    return <div data-testid="preview" />;
+    // The real pane renders the workspace's `toolbarExtra` in the frame's toolbar.
+    return <div data-testid="preview">{toolbarExtra}</div>;
   },
 }));
 // The preview's App activity strip reads this instead of the network.
@@ -2889,14 +2892,17 @@ describe('AppAssistantWorkspace preview on the server runner', () => {
     expect(m.stop).not.toHaveBeenCalled();
   });
 
-  test('the shown preview’s App activity strip puts its activity in the message box, never sends it', async () => {
+  test('the shown preview’s App activity badge puts its activity in the message box, never sends it', async () => {
     await mountRunner();
     await openFirst();
     reported('start_preview', { shown: true, blockId: 'app-aaaa', host: HOST });
+    const badge = page.getByRole('button', { name: `App activity: ${act.activity.summary}` });
+    await expect.element(badge).toBeInTheDocument();
+    expect(act.asked).toContain('app-aaaa');
+    await badge.click();
     await expect
       .element(page.getByTestId('app-activity-summary'))
       .toHaveTextContent(act.activity.summary);
-    expect(act.asked).toContain('app-aaaa');
     m.compose.mockClear();
     m.send.mockClear();
     await page.getByRole('button', { name: 'Tell the assistant' }).click();

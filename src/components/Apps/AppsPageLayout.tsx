@@ -382,8 +382,13 @@ export function AppsPageLayout({
                         align={workspace ? 'center' : 'flex-end'}
                         wrap="nowrap"
                         gap="md"
+                        className={workspace ? classes.workspaceHeaderRow : undefined}
                       >
-                        <Stack gap={4} style={{ minWidth: 0 }}>
+                        <Stack
+                          gap={4}
+                          style={{ minWidth: 0 }}
+                          className={workspace ? classes.workspaceTitle : undefined}
+                        >
                           {title &&
                             (hasRail ? (
                               <AppsSectionsMenu
@@ -408,8 +413,9 @@ export function AppsPageLayout({
                         </Stack>
                         {actions && <div style={{ flexShrink: 0 }}>{actions}</div>}
                         {/* The workspace's header controls are portalled in here (see
-                          `useAppsHeaderSlot`). It may shrink, so a long app name truncates
-                          instead of pushing the title off the row. */}
+                          `useAppsHeaderSlot`): on a phone, Chat | Preview and the app switcher.
+                          It may shrink, so a long app name truncates instead of pushing the
+                          title off the row. */}
                         {workspace && (
                           <div
                             ref={setHeaderSlot}
