@@ -31,7 +31,7 @@ vi.mock('~/server/services/placement.service', async (importOriginal) => ({
   placementPriceRanges: vi.fn().mockResolvedValue(new Map()),
 }));
 
-const { assertStorylineVisible, getStorylinesInfinite } = await import(
+const { assertStorylineVisible, getFirstChapterDraftPostId, getStorylinesInfinite } = await import(
   '~/server/services/storyline.service'
 );
 
@@ -100,7 +100,9 @@ beforeAll(async () => {
   // The feed's own statement and the participants read run in Postgres; image reads find nothing.
   r.$queryRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) => {
     const sql = strings.join('?');
-    return sql.includes('FROM "Storyline" st') || sql.includes('FROM unnest(')
+    return sql.includes('FROM "Storyline" st') ||
+      sql.includes('FROM unnest(') ||
+      sql.includes('FROM "StorylinePendingChapter" d')
       ? raw.queryRaw(strings, ...values)
       : Promise.resolve([]);
   }) as never);
@@ -144,6 +146,30 @@ describe('the pending-chapter migration', () => {
     await db.pg.exec(`DELETE FROM "Post" WHERE id = 203`);
     const rows = await db.pg.query(`SELECT 1 FROM "StorylinePendingChapter" WHERE "postId" = 203`);
     expect(rows.rows).toEqual([]);
+  });
+});
+
+describe("the owner's way back to a chapter-1 draft", () => {
+  beforeAll(async () => {
+    await db.pg.exec(`DELETE FROM "StorylinePendingChapter"`);
+    await insertPending(200, EMPTY, null);
+  });
+  afterAll(async () => {
+    await db.pg.exec(`DELETE FROM "StorylinePendingChapter"`);
+  });
+
+  it('is the draft post for the owner', async () => {
+    await expect(
+      getFirstChapterDraftPostId({ storylineId: EMPTY, viewer: { id: OWNER } })
+    ).resolves.toBe(200);
+  });
+
+  it.each([
+    ['a stranger', { id: STRANGER }],
+    ['a moderator', { id: MODERATOR, isModerator: true }],
+    ['a signed-out reader', undefined],
+  ])('is nothing for %s', async (_who, viewer) => {
+    await expect(getFirstChapterDraftPostId({ storylineId: EMPTY, viewer })).resolves.toBeNull();
   });
 });
 
