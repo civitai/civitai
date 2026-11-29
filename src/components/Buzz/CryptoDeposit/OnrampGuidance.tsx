@@ -301,7 +301,7 @@ export function OnrampGuidance() {
                         <Text size="xs" c="dimmed">
                           {service.description}
                         </Text>
-                        <Text size="xs" fw={500} data-testid="onramp-network-reminder">
+                        <Text size="xs" fw={500}>
                           {NETWORK_REMINDER}
                         </Text>
                         {service.tip && (

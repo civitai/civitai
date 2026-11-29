@@ -1,31 +1,27 @@
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type * as TrpcUtils from '~/utils/trpc';
+// `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
+import { installTrpcWire, renderWithTrpcWire } from '../../../../test/trpcWireHarness';
+
+const { OnrampGuidance } = await import('~/components/Buzz/CryptoDeposit/OnrampGuidance');
 
 // A buyer followed this guide, sent on a network the deposit address does not take and was never
 // credited. Every service row has to say which network to use.
 
-vi.mock('~/utils/trpc', async (importOriginal) => {
-  const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
-  return {
-    ...(await importOriginal<typeof TrpcUtils>()),
-    trpc: makeTrpcProxy({
-      'user.getSettings': {
-        useQuery: () => ({ data: { dismissedAlerts: [] }, isLoading: false, isError: false }),
-      },
-    }),
-  };
+let wire: ReturnType<typeof installTrpcWire>;
+beforeEach(() => {
+  wire = installTrpcWire({ 'user.getSettings': () => ({ dismissedAlerts: [] }) });
 });
-
-import { renderWithProviders } from '../../../../test/component-setup';
-import { OnrampGuidance } from '~/components/Buzz/CryptoDeposit/OnrampGuidance';
+afterEach(() => wire.restore());
+const render = () =>
+  renderWithTrpcWire(<OnrampGuidance />, { viewer: { id: 1, username: 'buyer' }, flags: {} });
 
 const REMINDER =
   'Send on the network shown with your deposit address. Other networks aren’t credited.';
 
 describe('OnrampGuidance network reminder', () => {
   test('the header says other networks are not credited', async () => {
-    renderWithProviders(<OnrampGuidance />);
+    render();
 
     await expect
       .element(page.getByText(/crypto sent on any other network isn.t credited/))
@@ -33,7 +29,7 @@ describe('OnrampGuidance network reminder', () => {
   });
 
   test('every service on every tab says which network to send on', async () => {
-    renderWithProviders(<OnrampGuidance />);
+    render();
     await expect.element(page.getByRole('tab').first()).toBeVisible();
     const tabs = page.getByRole('tab').elements();
     expect(tabs.length).toBeGreaterThan(1);
