@@ -45,7 +45,10 @@ const turfClockSkew = 5 * time.Minute
 // event's [startDate, endDate + turfPlayerTTL) widened by turfClockSkew. False is exact: no Node
 // server answers a Hat Turf key with anything but the feed without it.
 func turfEventMayRun(now time.Time) bool {
-	// RED STUB: always may run, so every signed-in main feed keeps its hand-back (the pre-port answer).
-	_ = now
-	return true
+	for _, e := range turfEvents {
+		if !now.Before(e.start.Add(-turfClockSkew)) && now.Before(e.end.Add(turfPlayerTTL+turfClockSkew)) {
+			return true
+		}
+	}
+	return false
 }
