@@ -55,8 +55,15 @@ export function getTagDisplayName(name: string) {
  */
 export function hiddenTagLabel(name: string) {
   const moderationLabel = moderationDisplayNames[name];
-  return moderationLabel ? `${moderationLabel} · moderation` : name;
+  if (!moderationLabel) return name;
+  // A label two moderation tags share ("offensive gestures") also names the tag.
+  return sharedModerationLabels.has(moderationLabel)
+    ? `${moderationLabel} (${name}) · moderation`
+    : `${moderationLabel} · moderation`;
 }
+const sharedModerationLabels = new Set(
+  Object.values(moderationDisplayNames).filter((label, i, labels) => labels.indexOf(label) !== i)
+);
 
 /** A hidden tag's chip: the picker label for a moderation tag, the display name for any other. */
 export function hiddenTagChipLabel(name: string) {
