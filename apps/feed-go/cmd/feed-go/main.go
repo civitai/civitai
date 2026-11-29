@@ -229,6 +229,38 @@ func searchProfanityChecker(ctx context.Context, cfg *config.Config, cache redis
 	return c, nil
 }
 
+// searchPassthroughFlag is the Flipt flag the Node app's `/api/search/*` passes a response through
+// unparsed under (FLIPT_FEATURE_FLAGS.SITE_SEARCH_PASSTHROUGH, isSiteSearchPassthroughOn).
+const searchPassthroughFlag = "site-search-passthrough"
+
+// searchPassthroughSwitch reads searchPassthroughFlag in the background with
+// FEED_GO_SEARCH_LEAN_PASSTHROUGH on (nil otherwise, or without FLIPT_URL: every answer is checked in
+// full). A failed read keeps the last good value for flipt.DefaultMaxStale, then reads off: the full
+// checks, which hand a body Node would pass through back to Node rather than send it.
+func searchPassthroughSwitch(ctx context.Context, cfg *config.Config, sc config.SiteSearch, log *slog.Logger) (*flipt.Switch, error) {
+	if !sc.LeanPassthrough {
+		return nil, nil
+	}
+	if cfg.FliptURL == "" {
+		log.Info("site-search lean passthrough: no FLIPT_URL, every answer is checked in full")
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, searchPassthroughFlag) })
+	var lastLog time.Time
+	sw.OnError = func(err error) {
+		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+			lastLog = now
+			log.Warn("flag read failed; the last good value holds", "flag", searchPassthroughFlag, "err", err)
+		}
+	}
+	sw.Start(ctx)
+	return sw, nil
+}
+
 // metricsClickHouseFlag is the Flipt flag that moves the image metric-hash populate onto the dedicated
 // ClickHouse: the Node app's FLIPT_FEATURE_FLAGS.IMAGE_METRICS_DEDICATED_CLICKHOUSE, so one switch
 // moves both runtimes.
@@ -727,11 +759,19 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if sc.Host != "" {
-		cl, err := sitesearch.NewClient(sc.Host, sc.APIKey)
+		cl, err := sitesearch.NewClient(sc.Host, sc.APIKey, sitesearch.ClientOptions{
+			FastDecode: sc.FastDecode, AcceptBrotli: sc.AcceptBrotli, HTTP1: sc.HTTP1,
+		})
 		if err != nil {
 			return err
 		}
 		searchDeps.Upstream = cl
+	}
+	log.Info("site-search backend call", "fast_decode", sc.FastDecode, "accept_br", sc.AcceptBrotli, "http1", sc.HTTP1)
+	if passthrough, err := searchPassthroughSwitch(ctx, cfg, sc, log); err != nil {
+		return err
+	} else if passthrough != nil {
+		searchDeps.Passthrough = passthrough
 	}
 	// nil (no FLIPT_URL, or a bad one): every page the flag could lead falls back.
 	personalHotLead, err := personalHotLeadReader(cfg)

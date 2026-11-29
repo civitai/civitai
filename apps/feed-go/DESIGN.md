@@ -4377,6 +4377,8 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `CACHE_KEY_NAMESPACE` | the rate-limit and blocklist keys' prefix (already read, §3) |
 | `FLIPT_URL`, `FLIPT_FETCHER_SECRET`, `FLIPT_ENVIRONMENT` | the profanity check's flag (already read, §3); without `FLIPT_URL` every SFW-site query with text is handed back |
 | Node: `FEED_GO_SHADOW_URL`, `FEED_GO_SHADOW_SAMPLE_RATE`, flag `feed-go-shadow-site-search` | the sampler (default off); shares the rate, in-flight cap and per-second bucket size with the other routes |
+| `FEED_GO_SEARCH_FAST_DECODE`, `FEED_GO_SEARCH_ACCEPT_BR`, `FEED_GO_SEARCH_HTTP1` | the backend call's transport (18.9; each default off) |
+| `FEED_GO_SEARCH_LEAN_PASSTHROUGH` | follow the Node app's `site-search-passthrough` flag (18.9; default off) |
 
 ### 18.8 Parity evidence
 
@@ -4384,6 +4386,44 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 backend's answer, with Node's call and bytes or the fallback Go must take (and the status Node answers
 it with). `src/server/__tests__/feed-go-site-search.golden.test.ts` runs the real Node handler over them;
 `internal/server/sitesearch_golden_test.go` runs this service's compute over the same files.
+
+### 18.9 Latency: the phases, and the switches on the per-byte work
+
+A sampled request (§10.3) records the route's work as child spans of its server span, each also the
+pprof label `phase` while it runs (`tracing.StartPhase`):
+
+| Span | What it times | Attributes |
+|---|---|---|
+| `search profanity` | the SFW site's profanity check (its cache reads included) | |
+| `search upstream` | the backend call, from the request to the body's last byte | `http.response.status_code`, `feed_go.upstream.protocol`, `feed_go.upstream.encoding`, `feed_go.upstream.decoded_here`, `feed_go.upstream.conn_reused`, `feed_go.upstream.ttfb_ms` (to the first response byte), `feed_go.upstream.tls_handshake_ms` (a new connection), `feed_go.response.bytes` |
+| `search read body` (child of `search upstream`) | the body's transfer and decode, from the headers on | `feed_go.response.bytes`, `feed_go.upstream.wire_bytes` (when decoded here) |
+| `search validate` | the body's check: UTF-8 and JSON, or Node's passthrough check | `feed_go.response.bytes`, `feed_go.search.passthrough` |
+| `search shape` | the reshaping (`shapeSearch`, `shapeMulti`) | `feed_go.response.bytes` (the answer's) |
+| `search write` | the answer's write to the client | `feed_go.response.bytes` |
+
+The switches below are each off by default; off, the route behaves as before them. None changes an
+answer's bytes.
+
+- `FEED_GO_SEARCH_FAST_DECODE`: the client asks `gzip` itself and decodes it with
+  `github.com/klauspost/compress/gzip` (already in the module graph through the Prometheus client)
+  instead of net/http's `compress/gzip`. Either decodes to the bytes the backend sent.
+- `FEED_GO_SEARCH_ACCEPT_BR`: the client asks `br, gzip` (the Node app's fetch asks
+  `br, gzip, deflate`) and decodes either itself. A response in any other encoding, or in several,
+  fails the call (`search-upstream-unavailable`).
+- `FEED_GO_SEARCH_HTTP1`: HTTP/1.1 only, a connection per call in flight, as the Node app's fetch
+  calls the backend; off, the calls share one HTTP/2 connection where the backend offers it.
+- `FEED_GO_SEARCH_LEAN_PASSTHROUGH`: the route reads the Node app's `site-search-passthrough` flag
+  (Flipt, in the background, as the other switches); while it reads on, a request Node passes through
+  (`Request.Passthrough`: a multi-search none of whose indexes needs shaping for the viewer, an index
+  search whose index does not, every facet search) is answered with the backend's bytes as they came,
+  after Node's own check only (`jsonObjectBytes`, readJsonObjectBytes: `{` … `}` past the JSON
+  whitespace). Node sends exactly those bytes whatever they hold, so the full check and the scans could
+  only hand the body back to Node for Node to send the same bytes. With the flag off, unread or stale
+  past `flipt.DefaultMaxStale`, every answer is checked and scanned in full, as before: a body that is
+  not valid JSON in valid UTF-8 is then handed back, and Node, parsing it, answers its own way (an
+  error for invalid JSON, U+FFFD for an invalid byte). The two processes read the flag on their own
+  5 s refresh, so for a few seconds after a flip one may pass through while the other does not; their
+  answers can then differ only for such a body.
 
 ## 19. Production-derived evals
 

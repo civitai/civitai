@@ -76,6 +76,16 @@ type SearchDeps struct {
 	Rate RateCounter
 	// KeyPrefix is prefixCacheKey's namespace (CACHE_KEY_NAMESPACE + ":", empty in production).
 	KeyPrefix string
+	// Passthrough is the Node app's `site-search-passthrough` switch, read only with
+	// FEED_GO_SEARCH_LEAN_PASSTHROUGH (nil without it, or without FLIPT_URL). On, a request Node passes
+	// through gets Node's passthrough answer (sitesearch.Compute), on the public route and in the
+	// shadow alike; nil or off, every answer is checked and scanned in full.
+	Passthrough interface{ On() bool }
+}
+
+// searchPassthrough is whether this request follows the Node app's passthrough (SearchDeps.Passthrough).
+func (s *Server) searchPassthrough() bool {
+	return s.Search != nil && s.Search.Passthrough != nil && s.Search.Passthrough.On()
 }
 
 var errSearchOff = fallback.New("search-off")
@@ -408,7 +418,7 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 				return nil, fallback.New("search-rate-limited")
 			}
 		}
-		ans, err := sitesearch.Compute(ctx, up, req, viewer)
+		ans, err := sitesearch.Compute(ctx, up, req, viewer, s.searchPassthrough())
 		if err != nil {
 			return nil, err
 		}
@@ -432,6 +442,8 @@ func (s *Server) searchProfane(ctx context.Context, serving bool, color string, 
 	if color != "green" {
 		return false
 	}
+	ctx, phase := tracing.StartPhase(ctx, tracing.PhaseSearchProfanity)
+	defer phase.End()
 	res := s.SearchProfanity.Check(ctx, req.QueryTexts())
 	mode := "shadow"
 	if serving {
@@ -585,7 +597,10 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 		s.refundSearch(ctx, charge)
 	}
 	if err == nil {
+		_, phase := tracing.StartPhase(ctx, tracing.PhaseSearchWrite)
+		phase.SetInt(tracing.AttrResponseBytes, len(c.payload))
 		writeSearch(w, c)
+		phase.End()
 		// The serve-side parity sample (off by default) copies what it compares before the release; its
 		// replay starts only after the answer is written and never touches w.
 		replay := s.sampleSearchParity(r, c, charge)
