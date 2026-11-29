@@ -144,6 +144,8 @@ async function getBaseModelAggregationTasks(ctx: BaseModelMetricContext) {
     ]);
     const queryDuration = Date.now() - queryStart;
 
+    await deleteStaleBaseModelRows(ctx, ids);
+
     // Merge results - version stats are the primary source (defines which baseModels exist)
     for (const vs of versionStats) {
       const key = `${vs.modelId}:${vs.baseModel}`;
@@ -238,6 +240,30 @@ async function addUniqueGeneratorCounts(ctx: BaseModelMetricContext) {
       ctx.baseModelUpdates[pair].uniqueGeneratorCount = Number(row.uniqueGenerators);
     }
   }
+}
+
+/**
+ * Drops the rows of these models for a base model they no longer have a Published version of.
+ * The upsert only writes bases that still have one, so a relabel or unpublish would otherwise
+ * leave a frozen row that keeps the model listed, and ranked, under that base. Keyed on the
+ * versions themselves rather than this run's stats, which skip a version with no metric row yet.
+ */
+export async function deleteStaleBaseModelRows(
+  ctx: Pick<BaseModelMetricContext, 'pg' | 'jobContext'>,
+  ids: number[]
+) {
+  if (!ids.length) return;
+  await executeRefresh(ctx)`
+    -- delete base model metrics for bases a model no longer has
+    DELETE FROM "ModelBaseModelMetric" mbm
+    WHERE mbm."modelId" = ANY(${ids}::int[])
+      AND NOT EXISTS (
+        SELECT 1 FROM "ModelVersion" mv
+        WHERE mv."modelId" = mbm."modelId"
+          AND mv."baseModel" = mbm."baseModel"
+          AND mv."status" = 'Published'
+      )
+  `;
 }
 
 async function getVersionStatsForBatch(

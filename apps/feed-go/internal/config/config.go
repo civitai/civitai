@@ -123,8 +123,15 @@ type Config struct {
 	// GetAllServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): compute
 	// a later page (a cursor) of the Hot feed of a viewer the `personal-hot-lead` flag is on for, with
 	// the viewer's cached lead excluded as Node's later page excludes it (DESIGN.md §15.2.3). Off, it is
-	// the `model-getall-personal-hot-lead` fallback, as before; page 1 always is.
+	// the `model-getall-personal-hot-lead` fallback, as before; page 1 is
+	// GetAllServePersonalLeadPage1's.
 	GetAllServePersonalLeadCursor bool
+	// GetAllServePersonalLeadPage1 is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 (default off): compute
+	// page 1 of the Hot feed of a viewer the `personal-hot-lead` flag is on for, leading with the
+	// viewer's lead as Node's getPersonalLeadModelIds does (the cached entry, else computed under Node's
+	// 150 ms budget and cached for the later pages; DESIGN.md §15.2.3). Off, page 1 is the
+	// `model-getall-personal-hot-lead` fallback, as before.
+	GetAllServePersonalLeadPage1 bool
 	// GetAllServeInputQuery is FEED_GO_GETALL_SERVE_INPUT_QUERY (default off): compute a model.getAll
 	// request with a text `query` (getModelsRaw's search, over the search index GET /api/v1/models reads:
 	// SEARCH_HOST). Off, or with no search host, it is the `input-query` fallback.
@@ -194,6 +201,12 @@ type Config struct {
 	// request is the `infinite-hat-turf` fallback, as before the port; on, a signed-in viewer's main
 	// feed still is.
 	InfiniteServeHatTurfIgnored bool
+	// InfiniteServeHatTurf is FEED_GO_INFINITE_SERVE_HAT_TURF (default off): with
+	// FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED on, also compute a signed-in viewer's main feed carrying a
+	// Hat Turf sort or Show filter while no turf event can be running (feed.InfinitePorts.HatTurf), as
+	// the feed without them, as the app answers it then. While one can, and off, it is the
+	// `infinite-hat-turf` fallback. Alone (HAT_TURF_IGNORED off) it changes nothing.
+	InfiniteServeHatTurf bool
 	// InfiniteServeShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS (default off): on an
 	// `image.getInfinite` carousel (prioritizedUserIds with a modelVersionId), a version-showcase miss
 	// that is a bust's debounce marker or a lag-flagged version is decided as Node's lookup decides it
@@ -250,6 +263,17 @@ type Config struct {
 	// the one call the app makes, never retried here (InfiniteAnswerFeedUnavailableNoTime then changes
 	// nothing). Off, both routes run under RequestBudget, as before.
 	NodeTimeoutParity bool
+	// NodeParityLongInFlight is FEED_GO_NODE_PARITY_LONG_IN_FLIGHT (default 4): under NodeTimeoutParity,
+	// how many of those computations a pod runs past RequestBudget at once; one that reaches it with
+	// none free ends as the `deadline` fallback, as without the switch (server.Server.ParityLongInFlight).
+	NodeParityLongInFlight int
+	// ServeCrawlers is FEED_GO_SERVE_CRAWLERS (default off): the tRPC feed routes
+	// (image.getInfinite, image.getImagesAsPostsInfinite, model.getAll) decide the verified-crawler
+	// header as the app's API request policy does and compute a verified crawler's answer
+	// (server.Server.ServeCrawlers) instead of handing every crawler user agent to the app
+	// (`crawler-user-agent`); a crawler request only the app reads exactly is `crawler-unreadable`.
+	// Off, as before.
+	ServeCrawlers bool
 	// InfiniteServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (default
 	// off): on `image.getInfinite`, answer a collection page whose read is granted only by the viewer's
 	// contributor row holding VIEW, with the page the owner's branch computes for that viewer (Node's
@@ -503,6 +527,7 @@ func Load() (*Config, error) {
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
+		InfiniteServeHatTurf:        boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF", false),
 		InfiniteServeShowcaseMiss:   boolEnv("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", false),
 
 		V1ImagesServeImageID:    boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),
@@ -514,6 +539,8 @@ func Load() (*Config, error) {
 		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
 		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
 		NodeTimeoutParity:                   boolEnv("FEED_GO_NODE_TIMEOUT_PARITY", false),
+		NodeParityLongInFlight:              positiveIntEnv("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT", 4),
+		ServeCrawlers:                       boolEnv("FEED_GO_SERVE_CRAWLERS", false),
 		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
@@ -538,6 +565,7 @@ func Load() (*Config, error) {
 		GetAllServeUserCosmeticsMiss:    boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
 		GetAllServeMembershipMiss:       boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
 		GetAllServePersonalLeadCursor:   boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
+		GetAllServePersonalLeadPage1:    boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1", false),
 		GetAllServeInputQuery:           boolEnv("FEED_GO_GETALL_SERVE_INPUT_QUERY", false),
 		GetAllServeInputHidden:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_HIDDEN", false),
 		GetAllServeSortRecentlyAdded:    boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
