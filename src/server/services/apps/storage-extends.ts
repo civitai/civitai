@@ -266,6 +266,8 @@ export async function assertStorageExtends(args: {
   loadSources?: (froms: string[]) => Promise<ReadonlyMap<string, unknown>>;
   /** Overridable for tests; defaults to the `app-blocks-storage-extensions` cohort. */
   inCohort?: (userId: number | null | undefined) => Promise<boolean>;
+  /** The `extensions` storage feature; defaults to the compile-time switch. */
+  extensionsEnabled?: boolean;
 }): Promise<void> {
   const immutable = extendsImmutableProblems(args.manifest, [args.prev, ...args.approved]);
   if (immutable.problems.length > 0) {
@@ -274,7 +276,7 @@ export async function assertStorageExtends(args: {
   const declared = declaredStorageExtendsCollections(args.manifest);
   if (declared.length === 0) return;
 
-  if (!APP_STORAGE_ENABLED_FEATURES.extensions) {
+  if (!(args.extensionsEnabled ?? APP_STORAGE_ENABLED_FEATURES.extensions)) {
     throw new StorageExtendsRefusal(
       declared.map((collection) => ({ collection, reason: 'extends_not_available' })),
       declared.map(NOT_AVAILABLE)
@@ -319,18 +321,22 @@ export async function assertStorageExtends(args: {
  * down or throwing, the flag absent — answers false. The `extensions` switch is checked first.
  */
 export async function isInStorageExtensionsCohort(
-  userId: number | null | undefined
+  userId: number | null | undefined,
+  /** The session lookup; defaults to the session client. Overridable for tests. */
+  getSessionUserById?: (id: number) => Promise<unknown>
 ): Promise<boolean> {
   if (typeof userId !== 'number') return false;
-  const [{ sessionClient }, { FLIPT_FEATURE_FLAGS, isFlipt }, { buildFliptContext }] =
-    await Promise.all([
-      import('~/server/auth/session-client'),
-      import('~/server/flipt/client'),
-      import('~/server/services/feature-flags.service'),
-    ]);
+  const [{ FLIPT_FEATURE_FLAGS, isFlipt }, { buildFliptContext }] = await Promise.all([
+    import('~/server/flipt/client'),
+    import('~/server/services/feature-flags.service'),
+  ]);
+  const lookup =
+    getSessionUserById ??
+    (async (id: number) =>
+      (await import('~/server/auth/session-client')).sessionClient.getSessionUserById(id));
   let user: SessionUser | null;
   try {
-    user = (await sessionClient.getSessionUserById(userId)) as SessionUser | null;
+    user = (await lookup(userId)) as SessionUser | null;
   } catch {
     return false;
   }

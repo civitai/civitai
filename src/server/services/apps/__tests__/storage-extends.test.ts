@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as StorageConstants from '~/shared/constants/block-storage.constants';
 import type * as FliptClient from '~/server/flipt/client';
 
 /**
@@ -7,29 +6,21 @@ import type * as FliptClient from '~/server/flipt/client';
  * cohort, the source app's current approved manifest, and immutability across approved versions.
  * The parser-level reasons are pinned in `block-storage.constants.test.ts`.
  *
- * The `extensions` feature ships OFF; it is switched on HERE by replacing the exported switch
- * (the object `storage-extends.ts` reads), and each test that needs it off sets it off.
+ * The `extensions` feature ships OFF. These tests pass it in ON (`extensionsEnabled`); a test
+ * that wants it off passes nothing, so it also reads the real compile-time switch. Only Flipt (a
+ * process boundary) is mocked; the source manifests, the cohort and the session lookup are inputs.
  */
 
 const h = vi.hoisted(() => ({
-  features: {} as Record<string, boolean>,
   isFlipt: vi.fn(),
   getSessionUserById: vi.fn(),
+  /** `undefined`: use the production switch. */
+  extensionsEnabled: true as boolean | undefined,
 }));
 
-vi.mock('~/shared/constants/block-storage.constants', async (importOriginal) => {
-  const actual = await importOriginal<typeof StorageConstants>();
-  Object.assign(h.features, actual.APP_STORAGE_ENABLED_FEATURES);
-  return { ...actual, APP_STORAGE_ENABLED_FEATURES: h.features };
-});
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt: h.isFlipt,
-}));
-vi.mock('~/server/auth/session-client', () => ({
-  getHubSession: vi.fn(async () => null),
-  maybeRollHubCookie: vi.fn(async () => undefined),
-  sessionClient: { getSessionUserById: h.getSessionUserById },
 }));
 
 const { assertStorageExtends, isInStorageExtensionsCohort, storageExtendsErrorsOf } = await import(
@@ -82,6 +73,7 @@ const run = (
     approved: opts.approved ?? [],
     loadSources,
     inCohort,
+    extensionsEnabled: h.extensionsEnabled,
   });
 };
 
@@ -93,7 +85,7 @@ const refusal = (p: Promise<unknown>) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  h.features.extensions = true;
+  h.extensionsEnabled = true;
   inCohort.mockResolvedValue(true);
 });
 
@@ -111,7 +103,7 @@ describe('assertStorageExtends', () => {
   });
 
   it('extends_not_available: refused while the feature is off, before anyone is looked up', async () => {
-    h.features.extensions = false;
+    h.extensionsEnabled = undefined; // the production switch: off
     const err = await refusal(run(extender(NOTES)));
     expect(err?.name).toBe('StorageExtendsRefusal');
     expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_available' }]);
@@ -303,7 +295,7 @@ describe('assertStorageExtends', () => {
   });
 
   it('extends_immutable: a REMOVAL is refused even while the feature is off', async () => {
-    h.features.extensions = false;
+    h.extensionsEnabled = undefined; // the production switch: off
     const approved = extender(NOTES);
     const err = await refusal(
       run(extender({ visibility: 'private' }), { prev: approved, approved: [approved] })
@@ -339,7 +331,7 @@ describe('assertStorageExtends', () => {
 
 describe('storageExtendsErrorsOf (what the submit routes return)', () => {
   it('reads a StorageExtendsRefusal, and the list a manifest refusal carries', async () => {
-    h.features.extensions = false;
+    h.extensionsEnabled = undefined; // the production switch: off
     const err = await refusal(run(extender(NOTES)));
     expect(storageExtendsErrorsOf(err)).toEqual([
       { collection: 'notes', reason: 'extends_not_available' },
@@ -375,7 +367,7 @@ describe('isInStorageExtensionsCohort', () => {
 
   it('evaluates app-blocks-storage-extensions per author', async () => {
     h.isFlipt.mockResolvedValue(true);
-    await expect(isInStorageExtensionsCohort(AUTHOR)).resolves.toBe(true);
+    await expect(isInStorageExtensionsCohort(AUTHOR, h.getSessionUserById)).resolves.toBe(true);
     expect(h.isFlipt).toHaveBeenCalledWith(
       'app-blocks-storage-extensions',
       String(AUTHOR),
@@ -390,6 +382,6 @@ describe('isInStorageExtensionsCohort', () => {
     ['there is no actor', () => h.isFlipt.mockResolvedValue(true), null],
   ])('fails closed when %s', async (_label, arrange, userId) => {
     arrange();
-    await expect(isInStorageExtensionsCohort(userId)).resolves.toBe(false);
+    await expect(isInStorageExtensionsCohort(userId, h.getSessionUserById)).resolves.toBe(false);
   });
 });
