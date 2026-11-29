@@ -184,7 +184,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m := &Metrics{
 		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_requests_total",
-			Help: "Requests by mode (serve|shadow) and outcome (served|served_empty|served_cached|fallback|error|region_blocked|feed_unavailable|not_found).",
+			Help: "Requests by mode (serve|shadow) and outcome (served|served_empty|served_cached|fallback|error|region_blocked|feed_unavailable|not_found|fixed_answer).",
 		}, []string{EndpointLabel, "mode", "outcome"}),
 		Fallbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_fallback_total",
@@ -449,8 +449,10 @@ var ShadowResultValues = []string{"match", "match_empty", "match_cached", "field
 // nor a fallback, so the served-traffic and fallback-rate figures keep their meaning. feed_unavailable
 // (OutcomeFeedUnavailable) is, the same way, the app's 503 written here on image.getInfinite for a
 // failed feed-service call. not_found (OutcomeNotFound) is, the same way, Node's 404 written here on
-// GET /api/v1/models/{id} for a model the statement finds no row for.
-var RequestOutcomes = []string{"served", "served_empty", "served_cached", "fallback", "error", OutcomeRegionBlocked, OutcomeFeedUnavailable, OutcomeNotFound}
+// GET /api/v1/models/{id} for a model the statement finds no row for. fixed_answer
+// (OutcomeFixedAnswer) is, the same way, a response the Node app gives on the request alone written
+// here (a 405, a CORS preflight, a 401, a paging 429, a refused feed cursor's 400; fixed_answer.go).
+var RequestOutcomes = []string{"served", "served_empty", "served_cached", "fallback", "error", OutcomeRegionBlocked, OutcomeFeedUnavailable, OutcomeNotFound, OutcomeFixedAnswer}
 
 // computeFallbackReasons are the fallback reasons every compute can end in, whatever its endpoint
 // (Server.within: a panic, a gone client, the budget), so feed_go_fallback_total is seeded with them
@@ -573,6 +575,9 @@ func outcomeReachable(endpoint, mode, outcome string) bool {
 		return mode == "serve" && endpoint == EndpointInfinite
 	case OutcomeNotFound:
 		return mode == "serve" && endpoint == EndpointV1ModelsID
+	case OutcomeFixedAnswer:
+		// Every public route but site search, which writes none.
+		return mode == "serve" && endpoint != EndpointSearch
 	}
 	return true
 }

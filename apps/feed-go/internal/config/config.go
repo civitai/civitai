@@ -238,6 +238,33 @@ type Config struct {
 	// in `nextPage` (req.query), v1-models' policy (feed.V1Ports.UnknownKeys). Off, it is the
 	// `input-unknown-key` fallback, as before.
 	V1ImagesIgnoreUnknownKeys bool
+	// The fixed answers (server.Server's fields of the same names; DESIGN.md §6.3), each default off:
+	// a request the Node app answers with a response the request alone decides is written here instead
+	// of handed back. Off, it is the same fallback as before.
+	//
+	// V1ModelsAnswerMethod is FEED_GO_V1_MODELS_ANSWER_METHOD: `/api/v1/models`' CORS preflight 200
+	// (OPTIONS) and 405 (any other method but GET).
+	V1ModelsAnswerMethod bool
+	// V1ModelsIDServeMethods is FEED_GO_V1_MODELS_ID_SERVE_METHODS: on `/api/v1/models/{id}`, HEAD and
+	// an empty POST computed as a GET, and OPTIONS without an Origin or Authorization answered with the
+	// CORS preflight's 200.
+	V1ModelsIDServeMethods bool
+	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images`, every
+	// OPTIONS included.
+	V1ImagesServeMethods bool
+	// V1ModelsAnswerAuthOnly is FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY: `/api/v1/models`' 401 to a
+	// signed-out `favorites` / `hidden`.
+	V1ModelsAnswerAuthOnly bool
+	// V1ModelsAnswerPageLimit is FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT: `/api/v1/models`' paging 429.
+	V1ModelsAnswerPageLimit bool
+	// V1ImagesAnswerPageLimit is FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT: `/api/v1/images`' paging 429.
+	V1ImagesAnswerPageLimit bool
+	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
+	// query the feed mapper refuses.
+	V1ImagesAnswerFeedRefused bool
+	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: the public tRPC routes' 401 to a request with no
+	// credential from an origin the allow-list does not hold. Only in front of a production build.
+	TRPCAnswerOrigin bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -455,8 +482,17 @@ func Load() (*Config, error) {
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
 		AnswerRegionBlocked: boolEnv("FEED_GO_ANSWER_REGION_BLOCKED", false),
-		WriteDevalue:        trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
-		ImageLocation:       os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
+
+		V1ModelsAnswerMethod:      boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
+		V1ModelsIDServeMethods:    boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
+		V1ImagesServeMethods:      boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
+		V1ModelsAnswerAuthOnly:    boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
+		V1ModelsAnswerPageLimit:   boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerPageLimit:   boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerFeedRefused: boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
+		TRPCAnswerOrigin:          boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
+		WriteDevalue:              trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
+		ImageLocation:             os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
 		GetAllServeInputIDs:             boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
 		GetAllServeInputFollowed:        boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),

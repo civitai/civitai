@@ -65,7 +65,11 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 		writeV1Models(w, c, notModified(r, c))
 		// The serve-side parity sample (off unless ServeParity.V1ImagesUpstream is set) copies what it
 		// compares before the release; its replay starts only after the answer is written.
-		replay := s.sampleParity(r, endpoint, c, nil)
+		// Not for a HEAD or POST computed as a GET (v1Method): the replay would repeat its method.
+		var replay *parityReplay
+		if r.Method == http.MethodGet {
+			replay = s.sampleParity(r, endpoint, c, nil)
+		}
 		c.release()
 		setOutcome(span, served)
 		s.Metrics.Requests.WithLabelValues(endpoint, "serve", served).Inc()
@@ -74,6 +78,9 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
+		return
+	}
+	if s.answerV1Fixed(ctx, span, start, w, r, endpoint, err) {
 		return
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
@@ -96,6 +103,13 @@ func (s *Server) v1ImagesCompute(serving bool) func(context.Context, *http.Reque
 		inner = s.computeV1Fn
 	}
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
+		if serving {
+			// The method first (v1Method): an answer, a fallback, or r as a GET for what follows.
+			var err error
+			if r, err = s.v1Method(r, EndpointV1Images); err != nil {
+				return nil, err
+			}
+		}
 		if !s.v1ImagesBearer(serving) {
 			if err := v1ModelsPreflight(r); err != nil {
 				return nil, err
