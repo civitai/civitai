@@ -75,10 +75,9 @@ type GetJsonCompletionInput = {
 };
 
 /**
- * `costUsd` is the vendor's OWN reported spend for the call, present only where
- * the transport reports one — see `extractUsage` below, which is the single
- * place that decides. Optional rather than defaulted because absent and `0` are
- * different facts.
+ * `costUsd` is the vendor's own reported spend, present only where the transport
+ * reports one (see `extractUsage` and, for chat, `sendWithCost`). Optional rather
+ * than defaulted because absent and `0` are different facts.
  */
 export type TokenUsage = { promptTokens: number; completionTokens: number; costUsd?: number };
 
