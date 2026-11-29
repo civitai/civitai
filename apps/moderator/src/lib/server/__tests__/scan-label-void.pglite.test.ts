@@ -20,8 +20,6 @@ import {
 vi.mock('../db', () => ({ dbRead: null, dbWrite: null }));
 import { readVoidCounts, voidBlockedElsewhere } from '../scan-label-void';
 
-/** The blocked-elsewhere void against the real migrations, and the metrics it must leave alone. */
-
 const HERE = dirname(fileURLToPath(import.meta.url));
 const migration = (name: string) =>
   readFileSync(

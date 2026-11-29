@@ -11,7 +11,7 @@
  * the in-scope count it finds, from a clean checkout, and when the control count (open items on an
  * unblocked image) is the same after the void as before it.
  *
- * Scope is read at run time by `voidBlockedElsewhere`; the script names no ids.
+ * The void is not undone if an image is later restored: that item leaves labelling for good.
  * The report is JSON on stdout.
  */
 import { execSync } from 'node:child_process';
