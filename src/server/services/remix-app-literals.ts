@@ -1,4 +1,8 @@
 import { parse, type Node } from 'acorn';
+import { CacheTTL } from '~/server/common/constants';
+import { REDIS_KEYS } from '~/server/redis/client';
+import { sha256Hex } from '~/server/services/apps/doc-store-hook';
+import { fetchThroughCache } from '~/server/utils/cache-helpers';
 
 type Literals = { all: Set<string>; prompts: string[] };
 
@@ -7,28 +11,31 @@ type Literals = { all: Set<string>; prompts: string[] };
  * literal and every literal piece of a template, and of those, the ones inside a `prompt` given to
  * `ctx.workflow` or `ctx.ask`. A computed part (a variable, an answer) is in neither. `null` when
  * the source doesn't parse: then nothing about it can be checked, so it is refused.
+ * Cached by source sha256: a parse of a large source costs milliseconds, and every ask replay reads it.
  */
-export function remixSourceLiterals(source: string): Literals | null {
-  if (cache.has(source)) return cache.get(source)!;
-  const read = readLiterals(source);
-  if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
-  cache.set(source, read);
-  return read;
+export async function remixSourceLiterals(source: string): Promise<Literals | null> {
+  const read = await fetchThroughCache(
+    `${REDIS_KEYS.CACHES.REMIX_APP_LITERALS}:${sha256Hex(source)}`,
+    async () => {
+      const literals = readLiterals(source);
+      return literals
+        ? { all: [...literals.all], prompts: literals.prompts }
+        : { unreadable: true };
+    },
+    { ttl: CacheTTL.day }
+  );
+  return 'unreadable' in read ? null : { all: new Set(read.all), prompts: read.prompts };
 }
-
-/** By source text: a stored version never changes, and few are live at once. */
-const cache = new Map<string, Literals | null>();
-const CACHE_MAX = 64;
 
 /**
  * Why an ask can't be shown: text in its prompt or an option label that isn't fixed in the
  * reviewed source. A script could otherwise show the reviewer one text and viewers another.
  */
-export function remixAskTextRefusal(
+export async function remixAskTextRefusal(
   source: string,
   spec: { prompt: string; options?: readonly { label: string }[] }
 ) {
-  const literals = remixSourceLiterals(source);
+  const literals = await remixSourceLiterals(source);
   if (!literals) return 'code that cannot be read';
   const shown = [spec.prompt, ...(spec.options ?? []).map((o) => o.label)];
   return shown.every((text) => literals.all.has(text))

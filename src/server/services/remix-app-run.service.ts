@@ -49,9 +49,12 @@ import {
   noteRunnerQuarantine,
   REMIX_APP_HELD,
   REMIX_APP_UNAVAILABLE,
+  remixBlockId,
   type RegisteredRemixApp,
 } from '~/server/services/remix-app-registry.service';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
+import { fetchThroughCache } from '~/server/utils/cache-helpers';
+import { CacheTTL } from '~/server/common/constants';
 import type {
   RemixAnswer,
   RemixApp,
@@ -61,6 +64,7 @@ import type {
   RemixViewerAsk,
 } from '~/shared/remix-apps/define';
 import { remixOptionEffects } from '~/shared/remix-apps/mock-host';
+import type { RemixBranchReplayer } from '~/shared/remix-apps/validate';
 import { isDefined } from '~/utils/type-guards';
 import {
   remixAnswerRefusal,
@@ -264,6 +268,7 @@ async function optionPrices({
   app,
   author,
   replay,
+  branches,
   image,
   source,
   log,
@@ -275,6 +280,8 @@ async function optionPrices({
   app: RemixApp;
   author: RegisteredRemixApp['author'] | undefined;
   replay: RemixReplayer;
+  /** A user app's: every option in one runner call. */
+  branches?: RemixBranchReplayer;
   image: RemixSourceImage;
   references: readonly RemixSourceImage[];
   source: RemixAppSource;
@@ -284,7 +291,10 @@ async function optionPrices({
   currencies: ReturnType<typeof getAllowedAccountTypes>;
 }) {
   // An option whose next step the checks refuse is left unpriced; tapping it refuses the run.
-  const effects = await remixOptionEffects(replay, source, log, spec).catch((error) => {
+  const effects = await (branches
+    ? branchedOptionEffects(branches, source, log, spec)
+    : remixOptionEffects(replay, source, log, spec)
+  ).catch((error) => {
     if (error instanceof RemixReplayError) return [];
     throw error;
   });
@@ -315,6 +325,25 @@ async function optionPrices({
   return Object.fromEntries(priced.filter(isDefined));
 }
 
+/** Each option's next effect, from one call; an option whose replay the checks refuse is left out. */
+async function branchedOptionEffects(
+  branches: RemixBranchReplayer,
+  source: RemixAppSource,
+  log: RemixLogEntry[],
+  spec: Extract<RemixAsk, { kind: 'choice' }>
+) {
+  const [, ...outcomes] = await branches(
+    source,
+    log,
+    spec.options.map(({ value }): RemixLogEntry[] => [{ type: 'ask', answer: value }])
+  );
+  return spec.options.flatMap(({ value }, i) => {
+    const outcome = outcomes[i];
+    if (!outcome || outcome instanceof RemixReplayError) return [];
+    return [{ value, next: outcome.status === 'done' ? null : outcome.effect }];
+  });
+}
+
 const NONE_SHOWN = 'None of the results can be shown here.';
 const OPTION_PRICES_TTL_SECONDS = 5 * 60;
 
@@ -339,12 +368,72 @@ export const REMIX_APP_UNJUDGED = 'This app cannot be checked with these answers
 
 type AuthorPart = Awaited<ReturnType<NonNullable<RegisteredRemixApp['authorPrompt']>>>;
 
+/** `prompt` with each of `words` taken out, case and spacing folded: the text around them. */
+function residue(prompt: string, words: readonly string[]) {
+  let rest = prompt.toLowerCase();
+  for (const word of words.map((w) => w.toLowerCase()).sort((a, b) => b.length - a.length))
+    if (word) rest = rest.split(word).join(' ');
+  return rest.replace(/\s+/g, ' ').trim();
+}
+
 /**
- * The author-part check: a user app's own part of its prompt, judged alone and recorded against nobody.
- * A block sends the app back to review and refuses the run before the viewer's audit, which would
- * count the author's words against the viewer.
+ * The text judged as the author's: the masked prompt, unless the real prompt holds text beyond
+ * the answers that the masked one does not. Then the app wrote text the masked run never showed,
+ * and the whole real prompt is judged as the author's.
  */
-async function assertAuthorPartPasses(slug: string, part: AuthorPart) {
+function remixAuthorText(part: NonNullable<AuthorPart>, prompt: string) {
+  return residue(prompt, part.answers) === residue(part.prompt, part.placeholders)
+    ? { text: part.prompt, whole: false }
+    : { text: prompt, whole: true };
+}
+
+/** A cached entry is served up to twice its ttl (`fetchThroughCache`): a day at most. */
+const AUTHOR_VERDICT_TTL = CacheTTL.day / 2;
+
+class UncachedVerdict extends Error {
+  constructor(readonly verdict: PromptClassification | null) {
+    super('not a cacheable pass');
+  }
+}
+
+/**
+ * The off-green verdict on an author part, by source and text. Only a vouched pass is cached;
+ * `null` when there is no verdict (classifier or cache down), which refuses the run.
+ */
+async function authorVerdict(sha256: string, text: string): Promise<PromptClassification | null> {
+  const textSha = createHash('sha256').update(text).digest('hex');
+  try {
+    return await fetchThroughCache(
+      `${REDIS_KEYS.CACHES.REMIX_APP_AUTHOR_VERDICT}:${sha256}:${textSha}`,
+      async () => {
+        const verdict = await classifyPromptServer({ prompt: text, isGreen: false }).catch(
+          () => null
+        );
+        if (verdict?.outcome === 'pass' && !verdict.externalError) return verdict;
+        throw new UncachedVerdict(verdict);
+      },
+      { ttl: AUTHOR_VERDICT_TTL }
+    );
+  } catch (error) {
+    return error instanceof UncachedVerdict ? error.verdict : null;
+  }
+}
+
+export const REMIX_APP_PROMPT_REFUSED =
+  "This app's prompt was refused with these answers. Try other ones.";
+
+/**
+ * Another's user app's prompt, judged before the viewer's audit, which records what it refuses
+ * against the viewer: the author's part alone (recorded against nobody, a block sends the app back
+ * to review), and the whole prompt (a refusal counts against the app). Returns the whole prompt's
+ * verdict, for the viewer's audit to reuse.
+ */
+async function assertAppPromptPasses(
+  slug: string,
+  part: AuthorPart,
+  prompt: string,
+  caller: RemixAppCaller
+): Promise<PromptClassification> {
   // The masked run went elsewhere, so the viewer's audit would judge words of the author's unseen.
   // Refused, never held: the viewer's own answers can steer the app there.
   if (!part) {
@@ -356,42 +445,46 @@ async function assertAuthorPartPasses(slug: string, part: AuthorPart) {
     });
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: REMIX_APP_UNJUDGED });
   }
-  // Off green on every domain: a hold takes the app out everywhere, and green's own list strikes nobody.
-  const verdict = await classifyPromptServer({ prompt: part.prompt, isGreen: false }).catch(() => {
-    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: REMIX_APP_UNCHECKED });
-  });
-  if (verdict.outcome === 'pass') {
-    // Unjudged, it could still block in the viewer's audit a moment later.
-    if (verdict.externalError)
-      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: REMIX_APP_UNCHECKED });
-    return;
-  }
-  await holdUserRemixApp(slug, { action: 'held-author-prompt' }).catch((error: unknown) =>
-    logToAxiom({
-      name: 'remix-app-run',
-      type: 'error',
-      message: "Could not send a user remix app back to review on its author's prompt",
-      payload: { slug, error: error instanceof Error ? error.message : String(error) },
-    })
-  );
-  throw new TRPCError({ code: 'PRECONDITION_FAILED', message: REMIX_APP_HELD });
-}
-
-export const REMIX_APP_PROMPT_REFUSED =
-  "This app's prompt was refused with these answers. Try other ones.";
-
-/**
- * Another's user app's whole prompt, judged before the viewer's audit, which records what it
- * refuses against the viewer: any refusal stops the run here, recorded against nobody but the app.
- */
-async function assertWholePromptPasses(slug: string, prompt: string, caller: RemixAppCaller) {
   const isGreen = !!caller.features.isGreen;
-  const whole = await classifyPromptServer({ prompt, isGreen }).catch(() => null);
-  if (whole?.outcome === 'pass' && !whole.externalError) return;
-  if (!whole || whole.outcome === 'pass')
+  const { text, whole } = remixAuthorText(part, prompt);
+  // Off green, the whole prompt judged as the author's is the same call as the viewer's.
+  const shared = whole && !isGreen;
+  // Off green on every domain: a hold takes the app out everywhere, and green's own list strikes nobody.
+  const [author, viewer] = await Promise.all([
+    authorVerdict(part.sha256, text),
+    shared ? null : classifyPromptServer({ prompt, isGreen }).catch(() => null),
+  ]);
+  // Unjudged, it could still block in the viewer's audit a moment later.
+  if (!author || (author.outcome === 'pass' && author.externalError))
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: REMIX_APP_UNCHECKED });
+  if (author.outcome !== 'pass') {
+    // The viewer's words are in what was judged, so a hold would let any viewer pull the app.
+    if (whole) {
+      logToAxiom({
+        name: 'remix-app-run',
+        type: 'warning',
+        message:
+          "Refused a user remix app's run: its prompt, judged whole as its author's, blocked",
+        payload: { slug, appBlockId: remixBlockId(slug) },
+      });
+      throw new TRPCError({ code: 'BAD_REQUEST', message: REMIX_APP_PROMPT_REFUSED });
+    }
+    await holdUserRemixApp(slug, { action: 'held-author-prompt' }).catch((error: unknown) =>
+      logToAxiom({
+        name: 'remix-app-run',
+        type: 'error',
+        message: "Could not send a user remix app back to review on its author's prompt",
+        payload: { slug, error: error instanceof Error ? error.message : String(error) },
+      })
+    );
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: REMIX_APP_HELD });
+  }
+  const verdict = shared ? author : viewer;
+  if (verdict?.outcome === 'pass' && !verdict.externalError) return verdict;
+  if (!verdict || verdict.outcome === 'pass')
     throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: REMIX_APP_UNCHECKED });
   // Green's own list strikes nobody, and holds no app back from the other domains.
-  if (!isGreen) await recordCombinationBlock(slug, whole, caller.user.id);
+  if (!isGreen) await recordCombinationBlock(slug, verdict, caller.user.id);
   // An event, not an audit row: a row would feed the viewer's blocked-prompt count.
   logToAxiom({
     name: 'remix-combination-refusal',
@@ -400,8 +493,8 @@ async function assertWholePromptPasses(slug: string, prompt: string, caller: Rem
     payload: {
       slug,
       viewerId: caller.user.id,
-      outcome: whole.outcome,
-      categories: [...new Set(whole.triggers.map(({ category }) => category))],
+      outcome: verdict.outcome,
+      categories: [...new Set(verdict.triggers.map(({ category }) => category))],
     },
   });
   throw new TRPCError({ code: 'BAD_REQUEST', message: REMIX_APP_PROMPT_REFUSED });
@@ -444,7 +537,7 @@ function recordTail(workflowId: string, tail: RemixAnswer[], caller: RemixAppCal
  */
 async function advance({
   runId,
-  entry: { app, replay: replayer, shape, author, authorPrompt },
+  entry: { app, replay: replayer, branches, shape, author, authorPrompt },
   image,
   segments,
   answers: given,
@@ -453,7 +546,10 @@ async function advance({
   priceOptions = true,
 }: {
   runId: string;
-  entry: Pick<RegisteredRemixApp, 'app' | 'replay' | 'shape' | 'author' | 'authorPrompt'>;
+  entry: Pick<
+    RegisteredRemixApp,
+    'app' | 'replay' | 'branches' | 'shape' | 'author' | 'authorPrompt'
+  >;
   image: RemixSourceImage;
   segments: Segment[];
   answers: RemixAnswer[];
@@ -604,6 +700,12 @@ async function advance({
           replayer(from, optionLog, references).catch(async (error) => {
             throw error instanceof RemixReplayError ? error : await quarantined(error);
           }),
+        branches:
+          branches &&
+          ((from, base, logs) =>
+            branches(from, base, logs).catch(async (error) => {
+              throw await quarantined(error);
+            })),
         image,
         source,
         log,
@@ -652,11 +754,16 @@ async function advance({
           throw await quarantined(error);
         })
       : null;
-  if (othersApp) {
-    await assertAuthorPartPasses(app.slug, part);
-    // Trimmed, as the graph hands it to the viewer's audit.
-    await assertWholePromptPasses(app.slug, request.prompt.trim(), caller);
-  }
+  // Trimmed, as the graph hands it to the viewer's audit.
+  const prompt = othersApp && request.kind === 'image' ? request.prompt.trim() : undefined;
+  const classified =
+    prompt === undefined
+      ? undefined
+      : {
+          prompt,
+          isGreen: !!caller.features.isGreen,
+          verdict: await assertAppPromptPasses(app.slug, part, prompt, caller),
+        };
 
   const tags = remixRunTags({ slug: app.slug, runId, segment: index, runtime: true });
   const remixRun: RemixRunMetadata = { app: app.slug, version: app.version, shape, answers };
@@ -674,6 +781,7 @@ async function advance({
     externalId: segmentExternalId(caller.user.id, runId, index),
     sourceProvenance: mint ? [mint] : undefined,
     remixRun,
+    classified,
   });
   bustQueriedWorkflowsCache(caller.user.id).catch(() => null);
   return { status: 'running', runId, workflowId: result.id as string };
