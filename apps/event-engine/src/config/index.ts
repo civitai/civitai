@@ -254,6 +254,11 @@ export const config = {
     embedEnabled: process.env.VECTOR_SYNC_EMBED_ENABLED === 'true',
     // Events for one image arriving within this window collapse into one re-read.
     debounceMs: vectorInt('VECTOR_SYNC_DEBOUNCE_MS', 5000, 0, 600_000),
+    // The image consumer's embed step timeout. A workflow the orchestrator has not finished by then
+    // expires, and its images are re-queued for a later flush instead of re-submitted inside this
+    // one. 0 restores the 30-minute timeout with outage re-submits. Backfill, reconcile and the
+    // other domains always use the 30-minute timeout.
+    embedStepTimeoutSeconds: vectorInt('VECTOR_SYNC_EMBED_STEP_TIMEOUT_SECONDS', 300, 0, 1800),
     qdrantUrl: process.env.QDRANT_URL ?? 'http://localhost:6333',
     qdrantApiKey: process.env.QDRANT_API_KEY || undefined,
     // Writes go to the collection, reads to the alias, so a model migration can fill a new
