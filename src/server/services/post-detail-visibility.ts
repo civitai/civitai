@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import type { CredentialViews } from '~/server/auth/full-user-credential';
 import { CollectionContributorPermission } from '~/shared/utils/prisma/enums';
 
 /**
@@ -47,11 +48,12 @@ export function getPostDetailVisibility(
   };
 }
 
-export type CredentialViews = { asOwner: boolean; asModerator: boolean };
-
 /**
  * Who `getPostDetail` reads as: a credential without owner rights (a narrow-scope key) reads as no
  * one, so it gets no author, model-owner or moderator view. Without `views`, the user as given.
+ *
+ * Stricter than `ownerOrModeratorViewer`, which keeps a moderator on a narrow key: a post read by id
+ * also opens the poi-restricted and unpublished posts, so a narrow key gets neither view here.
  */
 export function postDetailReader<T extends { isModerator?: boolean | null }>(
   user: T | undefined,

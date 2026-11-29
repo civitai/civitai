@@ -3,7 +3,8 @@ import { credentialViews, type BearerCredential } from '~/server/auth/full-user-
 import { dbWrite } from '~/server/db/client';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import { getPostDetail } from '~/server/services/post.service';
-import { postDetailReader, type CredentialViews } from '~/server/services/post-detail-visibility';
+import type { CredentialViews } from '~/server/auth/full-user-credential';
+import { postDetailReader } from '~/server/services/post-detail-visibility';
 import { postTextGateRowSql } from '~/server/services/post-text-hold';
 import { isPostTextShownToViewer } from '~/server/services/post-text.service';
 import { amIBlockedByUser } from '~/server/services/user.service';

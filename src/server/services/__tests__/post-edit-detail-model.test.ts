@@ -161,7 +161,24 @@ describe('getPostEditDetail model', () => {
         ownerSeesHeld,
       });
 
-    await expect(edit(false)).rejects.toThrow();
+    await expect(edit(false)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(edit(true)).resolves.toMatchObject({ modelVersionId: 5 });
+  });
+
+  it("refuses a moderator's narrow-scope key, and lets the moderator's session edit", async () => {
+    givenPost({ publishedAt: null, modelVersionId: 5 });
+    givenVersionOf({ id: 3, userId: MODEL_OWNER });
+    // As the router passes them: `isSessionOrFullUserKey(ctx)` and `actsAsModerator(ctx)`.
+    const edit = (fullCredential: boolean) =>
+      getPostEditDetail({
+        id: 1,
+        user: viewer(99, true),
+        servableLevels: allBrowsingLevelsFlag,
+        ownerSeesHeld: fullCredential,
+        asModerator: fullCredential,
+      });
+
+    await expect(edit(false)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     await expect(edit(true)).resolves.toMatchObject({ modelVersionId: 5 });
   });
 
@@ -171,7 +188,7 @@ describe('getPostEditDetail model', () => {
 
     await expect(
       getPostEditDetail({ id: 1, user: viewer(MODEL_OWNER), servableLevels: allBrowsingLevelsFlag })
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(dbMock.dbRead.modelVersion.findUnique).not.toHaveBeenCalled();
   });
 });

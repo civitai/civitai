@@ -852,12 +852,12 @@ export const getPostEditDetail = async ({
   asModerator,
 }: PostEditInput) => {
   const ownerView = ownerSeesHeld ?? true;
+  const moderatorView = asModerator ?? !!user.isModerator;
   const post = await getPostDetail({
     id,
-    user: postDetailReader(user, { asOwner: ownerView, asModerator: !!user.isModerator }),
+    user: postDetailReader(user, { asOwner: ownerView, asModerator: moderatorView }),
   });
-  if (!user.isModerator && !(ownerView && post.user.id === user.id))
-    throw throwAuthorizationError();
+  if (!moderatorView && !(ownerView && post.user.id === user.id)) throw throwAuthorizationError();
   const [editImages, texts] = await Promise.all([
     getPostEditImages({ id, user, servableLevels, ownerSeesHeld, asModerator }),
     getPostEditTexts(id),

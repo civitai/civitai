@@ -1,6 +1,7 @@
 import { getPostTextsForViewer } from '~/server/services/post-text.service';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
+import { postDetailReader } from '~/server/services/post-detail-visibility';
 import { storylineReaderLevel } from '~/server/utils/storyline-reader-level';
 import { TRPCError } from '@trpc/server';
 import dayjs from '~/shared/utils/dayjs';
@@ -908,11 +909,14 @@ export const getPostResourcesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertPostVisibleToViewer({ ...input, user: ctx.user, views: credentialViews(ctx) });
+    const views = credentialViews(ctx);
+    await assertPostVisibleToViewer({ ...input, user: ctx.user, views });
+    // The same reader the assert used: a narrow-scope key gets no owner or moderator rows.
+    const reader = postDetailReader(ctx.user, views);
     const resources = await getPostResources({
       ...input,
-      userId: ctx.user?.id,
-      isModerator: ctx.user?.isModerator,
+      userId: reader?.id,
+      isModerator: reader?.isModerator,
     });
 
     const rows = resources.filter((x) => x.name !== 'vae');
