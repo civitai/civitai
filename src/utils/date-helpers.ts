@@ -69,7 +69,7 @@ export function stripTime(value: Date | string | number) {
  * The calendar day a date picker shows, `YYYY-MM-DD`. A picker hands back local midnight, so
  * `stripTime` (the UTC day) of it is the day before for anyone east of UTC.
  */
-export function calendarDay(value: Date) {
+export function calendarDay(value: Date | string | number) {
   return formatDate(value, 'YYYY-MM-DD');
 }
 
