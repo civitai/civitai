@@ -9,8 +9,10 @@
  *
  * Two outputs, neither naming a user, a client, an app, a collection or a token:
  *   - `registry_adapter_private_feed_step_seconds{step}`: every timed step, observed each time it
- *     runs (a snapshot runs `advance` twice, so `resolve` … `documents` are observed twice), and
- *     `total`, once per subscription;
+ *     runs (a snapshot runs `advance` twice, so `resolve` … `versions` are observed twice). Steps
+ *     nest (`first_poll` holds the `store_save` it makes), so a sum across steps is not a total;
+ *   - `registry_adapter_private_feed_time_to_live_seconds`: the whole time to live, once per
+ *     subscription;
  *   - one log line per subscription whose total exceeds {@link SLOW_TO_LIVE_MS}, every step's summed
  *     milliseconds on it ({@link slowPrivateStreamLine}).
  */
@@ -30,8 +32,7 @@ import { Histogram } from 'prom-client';
  *   - `live_send`: between `changes` returning and its iterable's first read, the subscriber
  *     sending `live`, its flow control included;
  *   - `first_poll`: the first poll's changes and its `progress`, sent after `live` (a `store_save`
- *     it makes is in it, and observed on its own as well);
- *   - `total`: the whole time to live.
+ *     it makes is in it, and observed on its own as well).
  */
 export const PRIVATE_FEED_STEPS = [
   'route',
@@ -48,7 +49,6 @@ export const PRIVATE_FEED_STEPS = [
   'entities_send',
   'live_send',
   'first_poll',
-  'total',
 ] as const;
 export type PrivateFeedStep = (typeof PRIVATE_FEED_STEPS)[number];
 
@@ -63,6 +63,8 @@ export const PRIVATE_FEED_STEP_BUCKETS = [
 /** What the private feed reports its timings to (`PrivateFeedOptions.timing`). */
 export type PrivateFeedTiming = {
   observe(step: PrivateFeedStep, seconds: number): void;
+  /** The whole time to live, once per subscription. */
+  observeTotal(seconds: number): void;
   /** Called with one line per subscription slower than {@link slowMs} to go live. */
   slow(line: string): void;
   /** {@link SLOW_TO_LIVE_MS} unless given. */
@@ -71,25 +73,36 @@ export type PrivateFeedTiming = {
   clock?: () => number;
 };
 
-/** The step histogram on `registry` (the adapter's one `/metrics`). */
+/** The step and time-to-live histograms on `registry` (the adapter's one `/metrics`). */
 export function createPrivateFeedTimingMetrics(registry: Registry) {
-  return new Histogram({
+  const steps = new Histogram({
     name: 'registry_adapter_private_feed_step_seconds',
-    help: 'Authorized private streams: seconds each step took before the stream went live (its first poll done), by step; total is the whole time to live, once per subscription.',
+    help: 'Authorized private streams: seconds each step took before the stream went live (its first poll done), by step. Steps nest; their sum is not the time to live.',
     labelNames: ['step'],
     buckets: PRIVATE_FEED_STEP_BUCKETS,
     registers: [registry],
   });
+  const total = new Histogram({
+    name: 'registry_adapter_private_feed_time_to_live_seconds',
+    help: 'Authorized private streams: seconds from routing (a snapshot) or changes (a resume) until the stream went live (its first poll done), once per subscription.',
+    buckets: PRIVATE_FEED_STEP_BUCKETS,
+    registers: [registry],
+  });
+  return { steps, total };
 }
 
-/** {@link PrivateFeedTiming} over the histogram, logging slow subscriptions with `log`. */
+/** {@link PrivateFeedTiming} over the histograms, logging slow subscriptions with `log`. */
 export function privateFeedTiming(
-  histogram: Pick<Histogram<'step'>, 'observe'>,
+  metrics: {
+    steps: Pick<Histogram<'step'>, 'observe'>;
+    total: Pick<Histogram, 'observe'>;
+  },
   log: (line: string) => void,
   slowMs: number = SLOW_TO_LIVE_MS
 ): PrivateFeedTiming {
   return {
-    observe: (step, seconds) => histogram.observe({ step }, seconds),
+    observe: (step, seconds) => metrics.steps.observe({ step }, seconds),
+    observeTotal: (seconds) => metrics.total.observe(seconds),
     slow: log,
     slowMs,
   };
@@ -105,7 +118,7 @@ export function slowPrivateStreamLine(
   entities: number,
   steps: ReadonlyMap<PrivateFeedStep, number>
 ): string {
-  const parts = PRIVATE_FEED_STEPS.filter((s) => s !== 'total' && steps.has(s)).map(
+  const parts = PRIVATE_FEED_STEPS.filter((s) => steps.has(s)).map(
     (s) => `${s}=${Math.round(steps.get(s) ?? 0)}`
   );
   return `registry-adapter: slow private stream: mode=${mode} live_ms=${Math.round(
@@ -135,7 +148,7 @@ export function createLiveTimer(timing: PrivateFeedTiming, mode: 'snapshot' | 'r
   const finish = () => {
     if (finished) return;
     const total = clock() - startedAt;
-    timing.observe('total', total / 1000);
+    timing.observeTotal(total / 1000);
     finished = true;
     if (total > (timing.slowMs ?? SLOW_TO_LIVE_MS)) {
       timing.slow(slowPrivateStreamLine(mode, total, entities, steps));

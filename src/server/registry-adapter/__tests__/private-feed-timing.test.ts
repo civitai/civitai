@@ -64,7 +64,7 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
   const histogram = createPrivateFeedTimingMetrics(registry);
   const rows = docs(opts.docCount);
   const mem = createMemorySnapshotStore();
-  const abort = new AbortController();
+  let abort = new AbortController();
   let sleeps = 0;
   const pollsBeforeAbort = opts.polls ?? 1;
 
@@ -165,17 +165,39 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
     audience: ANONYMOUS_AUDIENCE,
   };
   const events: StreamEvent[] = [];
-  const sink = {
-    signal: abort.signal,
-    async send(event: StreamEvent) {
-      events.push(event);
-      if (event.type === 'upsert') t += COST.upsertSend;
-      if (event.type === 'live') t += COST.liveSend;
-      if (event.type === 'progress') t += COST.progressSend;
-    },
+  /** One subscription, from `cursor` when given; it ends at its `pollsBeforeAbort`th sleep. */
+  const run = (meta?: Record<string, unknown>, cursor?: string) => {
+    abort = new AbortController();
+    sleeps = 0;
+    const sink = {
+      signal: abort.signal,
+      async send(event: StreamEvent) {
+        events.push(event);
+        if (event.type === 'upsert') t += COST.upsertSend;
+        if (event.type === 'live') t += COST.liveSend;
+        if (event.type === 'progress') t += COST.progressSend;
+      },
+    };
+    return subscribe(
+      { schema: SCHEMA, urns: [], ...(meta ? { meta } : {}), ...(cursor ? { cursor } : {}) },
+      sink,
+      principal
+    );
   };
-  const run = (meta?: Record<string, unknown>) =>
-    subscribe({ schema: SCHEMA, urns: [], ...(meta ? { meta } : {}) }, sink, principal);
+  /** The cursor the last `live` carried. */
+  const liveCursor = () => {
+    const live = events.filter((e) => e.type === 'live').pop();
+    if (!live || !('cursor' in live)) throw new Error('no live event');
+    return live.cursor;
+  };
+  /** A document written since: the next poll's read digest moves. */
+  const addDoc = () => rows.push(...docs(rows.length + 1).slice(rows.length));
+  /** Forget what was observed so far, as a fresh process would. */
+  const reset = () => {
+    registry.resetMetrics();
+    lines.length = 0;
+    events.length = 0;
+  };
 
   /** Per step: [observations, summed ms], from the registry's own exposition. */
   const observed = async () => {
@@ -191,7 +213,16 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
     }
     return out;
   };
-  return { run, lines, events, observed };
+  /** The time-to-live histogram: [observations, summed ms]. */
+  const total = async () => {
+    const metric = await registry
+      .getSingleMetric('registry_adapter_private_feed_time_to_live_seconds')!
+      .get();
+    const count = metric.values.find((v) => v.metricName?.endsWith('_count'))?.value ?? 0;
+    const sum = metric.values.find((v) => v.metricName?.endsWith('_sum'))?.value ?? 0;
+    return [count, Math.round(sum * 1000)];
+  };
+  return { run, lines, events, observed, total, liveCursor, addDoc, reset };
 }
 
 // A snapshot of three documents, asking for the sync, so its first poll sends one `progress`.
@@ -212,7 +243,6 @@ const SNAPSHOT_STEPS: Array<[PrivateFeedStep, number, number]> = [
   ['entities_send', 1, 15],
   ['live_send', 1, 7],
   ['first_poll', 1, 13],
-  ['total', 1, SNAPSHOT_TOTAL],
 ];
 
 describe('private stream time to live', () => {
@@ -229,6 +259,8 @@ describe('private stream time to live', () => {
     expect(seen.has('revoked')).toBe(false);
     expect(seen.has('run_gate')).toBe(false);
     expect(PRIVATE_FEED_STEPS).toEqual(expect.arrayContaining(SNAPSHOT_STEPS.map(([s]) => s)));
+    // The whole time to live is its own histogram, observed once.
+    expect(await h.total()).toEqual([1, SNAPSHOT_TOTAL]);
   });
 
   it('logs one line of step durations when the time to live is above the threshold', async () => {
@@ -244,7 +276,7 @@ describe('private stream time to live', () => {
     await h.run({ sync: 1 });
     expect(h.lines).toEqual([]);
     // It was timed all the same.
-    expect((await h.observed()).get('total')).toEqual([1, SNAPSHOT_TOTAL]);
+    expect(await h.total()).toEqual([1, SNAPSHOT_TOTAL]);
   });
 
   it('times only until live: a later poll observes nothing', async () => {
@@ -254,10 +286,10 @@ describe('private stream time to live', () => {
     // Two more polls ran (each a resolve, decide, head and versions), none of them observed.
     expect(seen.get('resolve')).toEqual([2, 6]);
     expect(seen.get('versions')).toEqual([2, 58]);
-    expect(seen.get('total')).toEqual([1, SNAPSHOT_TOTAL]);
+    expect(await h.total()).toEqual([1, SNAPSHOT_TOTAL]);
   });
 
-  it('times an empty stream too, with no documents read and no entities sent', async () => {
+  it('times an empty stream too, with no entities sent', async () => {
     const h = harness({ slowMs: 0, docCount: 0 });
     await h.run();
     // route 3 · resolve 6 · decide 22 · head 34 · versions 58 · documents 41 · store_save 53 ·
@@ -265,5 +297,27 @@ describe('private stream time to live', () => {
     expect(h.lines).toEqual([
       'registry-adapter: slow private stream: mode=snapshot live_ms=362 entities=0 route=3 resolve=6 decide=22 head=34 versions=58 documents=41 build=0 store_save=53 store_load=138 entities_send=0 live_send=7 first_poll=0',
     ]);
+  });
+
+  it('times a resume from its changes, with no route and no snapshot send', async () => {
+    const h = harness({ slowMs: 0, docCount: 3 });
+    await h.run({ sync: 1 });
+    const cursor = h.liveCursor();
+    h.reset();
+    h.addDoc();
+    await h.run({ sync: 1 }, cursor);
+    // The first poll's change, then its sync.
+    expect(h.events.map((e) => e.type)).toEqual(['live', 'upsert', 'progress']);
+    // store_load 67+71 · resolve 3 · decide 11 · head 17 · versions 29 · documents 41 (the read
+    // digest moved) · build 0 · live_send 7 · first_poll: store_save 53 + one upsert 5 + the
+    // progress 13 = 71 · total 317.
+    expect(h.lines).toEqual([
+      'registry-adapter: slow private stream: mode=resume live_ms=317 entities=4 resolve=3 decide=11 head=17 versions=29 documents=41 build=0 store_save=53 store_load=138 live_send=7 first_poll=71',
+    ]);
+    const seen = await h.observed();
+    expect(seen.has('route')).toBe(false);
+    expect(seen.has('entities_send')).toBe(false);
+    expect(seen.get('store_save')).toEqual([1, 53]);
+    expect(await h.total()).toEqual([1, 317]);
   });
 });
