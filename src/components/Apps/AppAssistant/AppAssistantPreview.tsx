@@ -337,10 +337,9 @@ export function AppAssistantPreview({
     >
       {!hostShown && actionsRow}
       {restart && failed && <RestartPreview restart={restart} reason={PREVIEW_NOT_LOADING} />}
-      {/* 🔴 `overflow-y-auto` CONTAINS THE FRAME. The page host never shrinks below its floor
-          (`FILL_MIN_HEIGHT_PX`); in a shorter pane it overflowed this box, and its frame wrapper is
-          positioned, so it painted OVER the row below it and the pane clipped the rest. Here the
-          overflow scrolls inside this box instead. */}
+      {/* 🔴 `overflow-y-auto` contains the frame: the page host never shrinks below
+          `FILL_MIN_HEIGHT_PX`, and its positioned frame wrapper would otherwise paint over the row
+          below. */}
       <div
         className="flex min-h-0 flex-1 flex-col overflow-y-auto"
         data-testid="preview-frame-region"

@@ -413,7 +413,7 @@ export function AppsPageLayout({
                         </Stack>
                         {actions && <div style={{ flexShrink: 0 }}>{actions}</div>}
                         {/* The workspace's header controls are portalled in here (see
-                          `useAppsHeaderSlot`): on a phone, Chat | Preview and the app switcher.
+                          `useAppsHeaderSlot`): the app switcher, plus Chat | Preview on a phone.
                           It may shrink, so a long app name truncates instead of pushing the
                           title off the row. */}
                         {workspace && (
