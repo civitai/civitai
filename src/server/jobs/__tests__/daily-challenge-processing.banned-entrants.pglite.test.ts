@@ -290,6 +290,22 @@ describe('banned entrants', () => {
   });
 });
 
+describe('a paid review refunded at a completion attempt', () => {
+  afterEach(() => db.query(`UPDATE "CollectionItem" SET note = NULL WHERE "imageId" = 7`));
+
+  it('is not judged afterwards, though it was still owed', async () => {
+    await setBanned(null);
+    // What refundBannedEntrantReviews leaves on the item it refunded.
+    await db.query(
+      `UPDATE "CollectionItem" SET note = 'refunded-challenge-review-1-7' WHERE "imageId" = 7`
+    );
+
+    expect(await reviewedImageIds()).toEqual([3, 4, 5, 6, 8]);
+    // Settled rather than kept, so it does not hold completion back.
+    expect(mockSaveReviewState.mock.calls[0][0].resolved).toContain('7');
+  });
+});
+
 describe('participation-banned entrants', () => {
   const setParticipationBanned = (banned: boolean) =>
     db.query(`UPDATE "User" SET meta = $1 WHERE id = ${BANNED}`, [

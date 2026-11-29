@@ -1112,6 +1112,8 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         WHERE ci."collectionId" = ${currentChallenge.collectionId}
         AND ci.status = 'ACCEPTED'
         AND ci."imageId" = ANY(${pendingIds}::int[])
+        -- A paid review refunded at a completion attempt (refundBannedEntrantReviews) is settled.
+        AND COALESCE(ci.note, '') NOT LIKE 'refunded-%'
         AND u."bannedAt" IS NULL
         AND NOT ${participationBannedSql()}
         AND ${notYetReviewedByJudge}
@@ -1889,8 +1891,12 @@ export async function pickWinnersForChallenge(
         resourceConcept: parseChallengeMetadata(challengeJudgeRow?.metadata).resourceConcept,
         categories: userCategories,
       });
-      // A close that hit the refusal cap stays refunded: it is never ranked or paid afterwards.
-      if (closeRefusalCapped(challengeJudgeRow?.metadata)) {
+      // A close that hit the refusal cap, or a refund an earlier run recorded, stays refunded: it is
+      // never ranked or paid afterwards.
+      if (
+        closeRefusalCapped(challengeJudgeRow?.metadata) ||
+        parseChallengeMetadata(challengeJudgeRow?.metadata).settlement === 'refund'
+      ) {
         await completeWithNoWinners();
         return;
       }
@@ -1909,11 +1915,6 @@ export async function pickWinnersForChallenge(
           challengeId: currentChallenge.challengeId,
           payload: { refusals, withheld: error.withheld },
         });
-        await completeWithNoWinners();
-        return;
-      }
-      // A refund an earlier run recorded is finished, not judged and paid over.
-      if (parseChallengeMetadata(challengeJudgeRow?.metadata).settlement === 'refund') {
         await completeWithNoWinners();
         return;
       }
