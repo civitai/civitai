@@ -177,6 +177,13 @@ export const challengeMetadataSchema = z.object({
   // still reachable via a stale full-column metadata replace that was never carrying the stamp to
   // begin with. See the note on the completing-stuck gauge in challenge.metrics.ts.
   completingClaimedAt: z.string().optional(),
+  // Written by claimChallengeForCompletion on every claim; read by the backoff reset and the
+  // health check. `.catch` so a malformed value drops this key instead of failing the whole parse,
+  // which would make the Completed write replace the column with `{}`.
+  completion: z
+    .object({ attempts: z.number(), lastAttemptAt: z.string() })
+    .optional()
+    .catch(undefined),
   // Written once by the admin/temp challenge migration endpoint. No reader today, so losing it is
   // cosmetic — declared because the rule above is only worth anything if it is applied uniformly.
   migratedAt: z.string().optional(),

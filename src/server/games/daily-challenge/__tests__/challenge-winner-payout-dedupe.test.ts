@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { winnersVia } from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
 import type * as PrizeService from '~/server/services/prize.service';
 import client from 'prom-client';
 // Namespace type-imports (erased at compile time, so they are safe above the hoisted vi.mock calls)
@@ -112,7 +113,7 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   computeDynamicPool: vi.fn(),
   distributePrizes: vi.fn(),
   createChallengeRecord: vi.fn(),
-  createChallengeWinner: mockCreateChallengeWinner,
+  createChallengeWinners: (args: never) => winnersVia(mockCreateChallengeWinner)(args),
   getChallengeById: mockGetChallengeById,
   getChallengeEntryCount: vi.fn().mockResolvedValue(0),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,
