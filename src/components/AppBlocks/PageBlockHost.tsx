@@ -244,7 +244,6 @@ import { getBaseModelGroup, getBaseModelsByGroup } from '~/shared/constants/base
 import { deriveScopeFromInstanceId } from '~/server/schema/blocks/attribution.schema';
 import { COARSE_POINTER_QUERY } from '~/utils/phone-layout';
 import { trpc } from '~/utils/trpc';
-import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { openRemixAppModal, openRemixDraftModal } from '~/components/Dialog/triggers/remix-app';
 import { userRemixSlugPrefix } from '~/shared/remix-apps/row.schema';
 import {
