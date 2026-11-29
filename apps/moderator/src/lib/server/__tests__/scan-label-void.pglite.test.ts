@@ -141,7 +141,8 @@ describe('voidBlockedElsewhere', () => {
         actionResult: 'already-blocked',
         actioned: true,
       }),
-      // Pending and failing: a block majority whose action keeps erroring.
+      // Pending and failing: a block majority whose action keeps erroring. The block sweep still owes
+      // it a block, an owner notice and a violation record, so the void leaves it.
       failing: await seed(5, { ingestion: 'Blocked', blockVotes: 2, actionError: 'timeout' }),
       // The queue's own block, waiting for `decideBlockedMajorities`.
       queueBlocked: await seed(6, {
@@ -192,20 +193,27 @@ describe('voidBlockedElsewhere', () => {
     expect(voided).toEqual([
       ids.blocked,
       ids.alreadyBlocked,
-      ids.failing,
       ids.imageMissing,
       ids.lapsed,
       ids.released,
     ]);
-    expect(before).toEqual({ open: 10, inScope: 6, held: 1, control: 2, voided: 0 });
+    expect(before).toEqual({
+      open: 10,
+      inScope: 5,
+      held: 1,
+      pendingBlock: 1,
+      control: 2,
+      voided: 0,
+    });
     expect(await readVoidCounts(db)).toEqual({
-      open: 4,
+      open: 5,
       inScope: 0,
       held: 1,
+      pendingBlock: 1,
       control: 2,
-      voided: 6,
+      voided: 5,
     });
-    for (const key of ['unblocked', 'needsReviewOnly', 'queueBlocked', 'held_by_mod'])
+    for (const key of ['unblocked', 'needsReviewOnly', 'queueBlocked', 'held_by_mod', 'failing'])
       expect((await statusOf(ids[key])).status).toBe('open');
     expect(await statusOf(ids.held)).toMatchObject({ voidReason: CSAM_HOLD_VOID_REASON });
     expect((await statusOf(ids.decided)).status).toBe('decided');
@@ -237,17 +245,14 @@ describe('voidBlockedElsewhere', () => {
   });
 
   // The void must not move a number the metrics page has already shown: not the skipped count, not a
-  // moderator's agreement, not a quota hit or miss. Only the open-work counters lose what it closed.
-  it('leaves every metric unchanged except pending and failing', async () => {
+  // moderator's agreement, not a quota hit or miss, and not the pending block it leaves for the sweep.
+  it('leaves every metric unchanged', async () => {
     const before = await metrics();
     expect(before.actions).toMatchObject({ skipped: 2, pending: 1, failing: 1 });
 
     await voidBlockedElsewhere(db);
 
-    expect(await metrics()).toEqual({
-      ...before,
-      actions: { ...before.actions, pending: 0, failing: 0 },
-    });
+    expect(await metrics()).toEqual(before);
   });
 
   it('is a no-op the second time', async () => {
