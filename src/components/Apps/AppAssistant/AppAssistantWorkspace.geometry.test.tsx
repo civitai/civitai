@@ -768,7 +768,6 @@ describe.each([
     const column = box(appColumn()!);
     // POSITIVE CONTROL: the app's column laid out, with a real height, inside the window.
     expect(column.height).toBeGreaterThan(200);
-    console.log(`[rows] ${viewport.width}x${viewport.height}`, JSON.stringify(pageRows()));
 
     expect(
       column.bottom,
@@ -857,7 +856,6 @@ describe('/apps/build at 1440 x 900 (desktop), with a preview', () => {
     expect(shown(pane('preview'))).toBe(true);
     const card = box(pane('preview')!);
     const column = box(appColumn()!);
-    console.log('[rows] 1440x900', JSON.stringify(pageRows()));
     expect(column.bottom).toBeLessThanOrEqual(card.bottom);
     expect(rowsOverFrame()).toEqual([]);
     expect(pageRows().below).toBeLessThanOrEqual(2);
@@ -876,7 +874,7 @@ describe('/apps/build at 1440 x 900 (desktop), with a preview', () => {
  * 🔴 WHERE THE PAGE HOST'S FLOOR STILL BINDS: a phone in landscape. The host never shrinks below
  * `FILL_MIN_HEIGHT_PX`, which is taller than the card a 360px-high window leaves it, so the app is
  * taller than its card. It must scroll inside the card's frame region (its end reachable, nothing
- * painted outside the card), not overflow it as it did over the App activity strip.
+ * painted outside the card).
  */
 describe('/apps/build at 640 x 360 (a phone in landscape), on the Preview tab', () => {
   test('the app, taller than its card, scrolls to its end inside the card', async () => {
