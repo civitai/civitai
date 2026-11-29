@@ -26,6 +26,7 @@ import { getPagination, getPagingData } from '~/server/utils/pagination-helpers'
 import { STRIKE_MUTE_REASON, tosReacceptanceOffer } from '~/server/common/tos-reacceptance';
 import { getStaticContent, resolveTosHash } from '~/server/services/content.service';
 import { setUserSetting } from '~/server/services/user.service';
+import { lockUserRow } from '~/server/services/user-row-lock';
 import type { Context } from '~/server/createContext';
 import { REVIEW_MUTE_POINTS, MUTE_POINTS } from '~/shared/constants/strike.constants';
 
@@ -392,6 +393,8 @@ export async function evaluateStrikeEscalation(
       `;
       const totalPoints = Number(pointsResult?.sum ?? 0);
 
+      // Every branch writes `meta` back whole: read it under the row lock.
+      await lockUserRow(tx, userId);
       const user = await tx.user.findUnique({
         where: { id: userId },
         select: { muted: true, mutedAt: true, muteExpiresAt: true, meta: true },

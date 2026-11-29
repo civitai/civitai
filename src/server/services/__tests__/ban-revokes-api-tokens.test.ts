@@ -99,9 +99,11 @@ describe('banning revokes the account’s API tokens', () => {
       (args: { data: { meta: Record<string, unknown> } }) => Promise<{ count: number }>
     >(async () => ({ count: 1 }));
     dbMock.dbWrite.user.findUnique.mockResolvedValue(account(null) as never);
-    dbMock.dbWrite.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) =>
+    dbMock.dbWrite.$transaction.mockImplementationOnce((async (fn: (tx: unknown) => unknown) =>
       fn({
+        $queryRaw: async () => [],
         user: {
+          findUnique: async () => account(null),
           updateMany,
           findUniqueOrThrow: async () => account(new Date()),
         },
