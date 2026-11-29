@@ -601,10 +601,15 @@ func run(log *slog.Logger) error {
 			LoadingOpenToAll:        cfg.LoadingOpenToAll,
 			VisibleDecorationEvents: cfg.DecorationEvents,
 			Ports: modelfeed.Ports{IDs: cfg.GetAllServeInputIDs, Followed: cfg.GetAllServeInputFollowed, HidePaid: cfg.GetAllServeHidePaid,
-				NewCreators: cfg.GetAllServeInputNewCreators, PublishedRange: cfg.GetAllServeInputPublishedRange},
-			ServeUserCosmeticsMiss: cfg.GetAllServeUserCosmeticsMiss,
-			ServeMembershipMiss:    cfg.GetAllServeMembershipMiss,
+				NewCreators: cfg.GetAllServeInputNewCreators, PublishedRange: cfg.GetAllServeInputPublishedRange,
+				Query: cfg.GetAllServeInputQuery, Hidden: cfg.GetAllServeInputHidden, RecentlyAdded: cfg.GetAllServeSortRecentlyAdded},
+			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
+			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
+			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
 		},
+		// A gallery-settings miss's hold, as image.getInfinite's switch computes it (lag-aware;
+		// FEED_GO_COMPUTE_MISSES off: nil Compute, so it falls back).
+		GalleryHolds: sources,
 		// `newCreators`: the "new & upcoming" boards' cached entries, read-only (the image feed's reader).
 		NewCreators: infinite.NewCreators,
 		// A flagged viewer's cached personal Hot lead, read-only, for their later pages
@@ -639,6 +644,11 @@ func run(log *slog.Logger) error {
 		search = mcl
 	}
 	log.Info("GET /api/v1/models text search", "configured", search != nil, "serve", mc.ServeQuery)
+	// model.getAll's text search reads the same index through the same guarded client (one limiter and
+	// circuit per process, as the Node app's search backend); nil: `query` falls back.
+	if search != nil {
+		models.Search = search
+	}
 	if err := mc.ValidateMisses(cfg.ComputeMisses); err != nil {
 		return err
 	}
@@ -857,7 +867,11 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", cfg.GetAllServeInputPublishedRange,
 		"FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", cfg.GetAllServeUserCosmeticsMiss,
 		"FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", cfg.GetAllServeMembershipMiss,
-		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", cfg.GetAllServePersonalLeadCursor)
+		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", cfg.GetAllServePersonalLeadCursor,
+		"FEED_GO_GETALL_SERVE_INPUT_QUERY", cfg.GetAllServeInputQuery,
+		"FEED_GO_GETALL_SERVE_INPUT_HIDDEN", cfg.GetAllServeInputHidden,
+		"FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", cfg.GetAllServeSortRecentlyAdded,
+		"FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", cfg.GetAllServeGallerySettingsMiss)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,

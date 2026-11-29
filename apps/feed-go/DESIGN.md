@@ -2820,7 +2820,7 @@ read would see. Serving needs a Go-first miss measurement and Go-side miss filli
 
 | Area | Ported | Falls back (reason) |
 |---|---|---|
-| Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch | `query` (Meilisearch), `hidden`, `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending`, `supportsGeneration`, `isFeatured`, `availability`, `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (`input-<key>`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added, with or without a collection (`model-sort-recently-added`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
+| Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch; a text `query`, `hidden` and Recently Added beside a collection, each only behind its own switch (§15.2.10–§15.2.12) | `query` (Meilisearch) and `hidden` with their switches off (§15.2.10, §15.2.11), `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending`, `supportsGeneration`, `isFeatured`, `availability`, `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (`input-<key>`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added without a collection, or beside one with its switch off (`model-sort-recently-added`, §15.2.12); with the text-search switch on, no search host or a refused call (`input-query`) or a failed one (`model-query-search-failed`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
 | Viewer | as §4 | as §4; a signed-in request with no level (`model-level-absent`: the saved level is not read); a viewer the `personal-hot-lead` flag is on for on page 1 of a Hot feed Node leads (on any page with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` off), or one it could not be read for (`model-getall-personal-hot-lead`, `model-getall-personal-hot-lead-unknown`; a later page's lead read, `model-getall-personal-hot-lead-read-failed` / `-undecodable`; temporary, §15.2.3) |
 | Flags | the state production runs (§15.3) | any model flag mirror off (`flag-off-state`) |
 | Lookups | the tag by name and the creator by name on the replica; the blocked tag list; the collection read permission on the replica | a creator the replica does not hold (`model-username-miss`: Node reads the primary, then 404s); the blocked list absent or unreadable (`blocked-tags-miss`, `blocked-tags-stale`) |
@@ -3076,6 +3076,62 @@ the `input-newCreators` fallback, as before. On:
   index scan; it estimated about 20k rows for a 31-day range on 2026-11-28). The text is pinned by
   `TestBuildPublishedRange*` and run against Postgres by
   `TestIntegrationModelPagePublishedRangeAndNewCreators`.
+
+### 15.2.10 Text `query` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_QUERY` (default off; `Ports.Query`). Off, a non-empty `query` is
+`input-query`, as before. On:
+
+- **Input.** `query: z.string().optional()`: a string is the query (`""` is no search); null or any
+  other type is the schema's 400 (`input-invalid`). A query holding U+FFFD falls back (`input-query`):
+  the JSON decoder writes it for a lone surrogate Node would send as it came.
+- **Search.** `getModelsRaw`, for a truthy query and no non-empty `ids`, calls
+  `searchClient.index(MODELS_SEARCH_INDEX).search(query, { limit: take ?? 100, filter })` with one
+  filter, `nsfwLevel IN [<the level's bits>]`, only for a truthy level; no offset, no sort. The same
+  index and guarded client as GET /api/v1/models' text search (`v1models.MeiliClient`, SEARCH_HOST),
+  with this route's own request (`modelfeed.searchRequest`). It runs on every page of the loop, after
+  the blocked-tag check and before the tag and creator lookups; no hit is the empty page (no page
+  query, no 404 for an unknown creator). No search host is `input-query`; a call the guard refused,
+  `input-query`; any other failure, `model-query-search-failed` (Node makes its own call).
+- **SQL.** The hits as the first clause, `mm."modelId" = ANY($n::int4[])`. The page keeps the sort's
+  ORDER BY, not the index's order.
+- **Pins.** A text search has no official-checkpoint pin (`!input.query`) and no personal lead.
+
+### 15.2.11 `hidden` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_HIDDEN` (default off; `Ports.Hidden`). Off, a truthy `hidden` is
+`input-hidden`, as before. On, it is `booleanString` (a value it refuses is `input-invalid`); with a
+signed-in viewer the page is held to the models they hid, after the type filter:
+`EXISTS (SELECT 1 FROM "ModelEngagement" e WHERE e."modelId" = mm."modelId" AND e."userId" = $n AND
+e."type" = 'Hide'::"ModelEngagementType")`. Signed out it reads nothing (`hidden && sessionUser?.id`).
+A truthy `hidden` gives no personal lead.
+
+### 15.2.12 Recently Added beside a collection (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED` (default off; `Ports.RecentlyAdded`). Off, Recently Added is
+`model-sort-recently-added`, as before. On, beside a collection it is computed; without one it stays
+`model-sort-recently-added` (Node's BAD_REQUEST, whose bytes this route does not write).
+
+- **SQL.** The semi-join becomes `getModelsRaw`'s `collectionJoin`, after the FROM: `JOIN
+  "CollectionItem" ci ON ci."modelId" = mm."modelId" AND ci."collectionId" = $n AND <the item filter>
+  [AND ci."tagId" = $n]`; ORDER BY `ci."id" DESC`, the cursor column the bare `ci."id"`, and the
+  single-field cursor's inclusive predicate `((ci."id" <= $n))`.
+- **Cursor.** node-postgres reads `ci."id"` (an int4) as a JS number, so `nextCursor` is a number on
+  the wire, and the next request sends it back as one: a JSON number cursor (an int4 integer from 0)
+  is read for this sort only (any other sort's is still `model-cursor`); `0` is no cursor. A date-like
+  string token is `model-cursor` (Node binds a Date against the integer id and fails).
+
+### 15.2.13 Gallery-settings misses (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS` (default off; `Config.ServeGallerySettingsMiss`). Off, a
+gallery-settings key absent from the cache on the showcase hold is `gallery-settings-miss`, as
+before. On, its hold is computed from the model's row (`feed.HoldComputingGallery` over
+`hydrate.Sources.GalleryHolds`, as image.getInfinite's switch does), as `getShowcaseHeldLevels`'
+rebuild decides it; a model with no row is no settings. It needs `FEED_GO_COMPUTE_MISSES`.
+
+`pending` stays `input-pending`: a pending request's images come from an uncached
+`getImagesForModelVersion` call (with the level in SQL, `tags` only beside excluded tags), not the
+version-images cache this route reads, and that read is not ported.
 
 ### 15.3 Flags
 

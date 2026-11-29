@@ -260,6 +260,10 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 	}{
 		{"FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", func(c *Config) bool { return c.GetAllServeInputNewCreators }},
 		{"FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", func(c *Config) bool { return c.GetAllServeInputPublishedRange }},
+		{"FEED_GO_GETALL_SERVE_INPUT_QUERY", func(c *Config) bool { return c.GetAllServeInputQuery }},
+		{"FEED_GO_GETALL_SERVE_INPUT_HIDDEN", func(c *Config) bool { return c.GetAllServeInputHidden }},
+		{"FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", func(c *Config) bool { return c.GetAllServeSortRecentlyAdded }},
+		{"FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", func(c *Config) bool { return c.GetAllServeGallerySettingsMiss }},
 	}
 	for _, sw := range switches {
 		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {

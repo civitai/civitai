@@ -125,6 +125,23 @@ type Config struct {
 	// the viewer's cached lead excluded as Node's later page excludes it (DESIGN.md §15.2.3). Off, it is
 	// the `model-getall-personal-hot-lead` fallback, as before; page 1 always is.
 	GetAllServePersonalLeadCursor bool
+	// GetAllServeInputQuery is FEED_GO_GETALL_SERVE_INPUT_QUERY (default off): compute a model.getAll
+	// request with a text `query` (getModelsRaw's search, over the search index GET /api/v1/models reads:
+	// SEARCH_HOST). Off, or with no search host, it is the `input-query` fallback.
+	GetAllServeInputQuery bool
+	// GetAllServeInputHidden is FEED_GO_GETALL_SERVE_INPUT_HIDDEN (default off): compute a model.getAll
+	// request with `hidden` (the viewer's Hide engagements). Off, it is the `input-hidden` fallback.
+	GetAllServeInputHidden bool
+	// GetAllServeSortRecentlyAdded is FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED (default off): compute a
+	// model.getAll request sorted Recently Added beside a collection (the CollectionItem join). Off, it
+	// is the `model-sort-recently-added` fallback, as it stays without a collection (Node's 400).
+	GetAllServeSortRecentlyAdded bool
+	// GetAllServeGallerySettingsMiss is FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS (default off): on a
+	// model.getAll page, answer a model gallery-settings key absent from the cache from the model's row
+	// (feed.HoldComputingGallery over hydrate.Sources.GalleryHolds), as Node's rebuild decides the hold,
+	// instead of the `gallery-settings-miss` fallback. Needs FEED_GO_COMPUTE_MISSES (otherwise the miss
+	// falls back).
+	GetAllServeGallerySettingsMiss bool
 	// TierMetadataKey is TIER_METADATA_KEY, the Node app's own variable read as its
 	// `z.string().default('tier')` reads it: unset is `tier`, and any value set, the empty string
 	// included, is the key as given (set empty, Node reads `productMeta[""]`, so every tier is free).
@@ -502,6 +519,10 @@ func Load() (*Config, error) {
 		GetAllServeUserCosmeticsMiss:    boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
 		GetAllServeMembershipMiss:       boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
 		GetAllServePersonalLeadCursor:   boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
+		GetAllServeInputQuery:           boolEnv("FEED_GO_GETALL_SERVE_INPUT_QUERY", false),
+		GetAllServeInputHidden:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_HIDDEN", false),
+		GetAllServeSortRecentlyAdded:    boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
+		GetAllServeGallerySettingsMiss:  boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
 		TierMetadataKey:                 tierMetadataKey(),
 		InfiniteServeInputPublishedOnly: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
 
