@@ -1166,8 +1166,8 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         return;
       }
 
-      // The image may have been blocked since it was selected: check again before the model
-      // sees it and before the review is posted. A failed check counts as no.
+      // The image may have been blocked since it was selected: check again before the first
+      // model call and before the review is posted. A failed check counts as no.
       const mayLeaveSite = () =>
         getImageIdsThatMayLeaveSite(dbWrite, [entry.imageId]).then(
           (ids) => ids.has(entry.imageId),
