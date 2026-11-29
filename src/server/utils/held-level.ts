@@ -1,4 +1,16 @@
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
+
+/** Whether an image's rating is one a held level allows; any rating when nothing holds it. */
+export const passesHold = (level: number | undefined, nsfwLevel: number) =>
+  level === undefined || Flags.intersects(level, nsfwLevel);
+
+/** The level every one of the held levels allows. */
+export const intersectLevels = (levels: Iterable<number>) => {
+  let level = allBrowsingLevelsFlag;
+  for (const held of levels) level = Flags.intersection(level, held);
+  return level;
+};
 
 /**
  * Whether a model's hold on a post (`getHeldLevelsByPost`) leaves one of its images at `nsfwLevel`
@@ -9,7 +21,4 @@ export const holdLeavesImage = (
   hold: { level: number; ownerId?: number } | undefined,
   viewerId: number | undefined,
   nsfwLevel: number
-) =>
-  !hold ||
-  (viewerId != null && hold.ownerId === viewerId) ||
-  Flags.intersects(hold.level, nsfwLevel);
+) => !hold || (viewerId != null && hold.ownerId === viewerId) || passesHold(hold.level, nsfwLevel);
