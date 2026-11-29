@@ -123,6 +123,8 @@ import {
   APP_LISTING_RECOMMEND_MEAN_TAG,
 } from '~/server/services/blocks/app-listing-cache.constants';
 import { reviewUserChipSelect } from '~/server/selectors/review-user-chip.selector';
+import { mayOrderNearPrivateMediaUrl } from '~/server/services/apps/shared-private-media-urls';
+import { openToken, sealToken } from '~/server/utils/sealed-token';
 import type { ReviewSubmitterChip } from '~/components/Apps/unifiedReviewRow';
 
 /**
@@ -203,11 +205,22 @@ export const LISTING_CURSOR_VERSION = 'v2';
  * paging session reuses page 1's mean — otherwise the 1h-cached mean could shift
  * mid-pagination and the keyset boundary would silently skip/duplicate a row.
  */
-export function encodeListingCursor(sortKey: string, id: string, pinnedMean?: number): string {
+export function encodeListingCursor(
+  sortKey: string,
+  id: string,
+  pinnedMean?: number
+): string | undefined {
   const fields = [LISTING_CURSOR_VERSION, sortKey, id];
   if (pinnedMean != null) fields.push(String(pinnedMean));
-  return Buffer.from(fields.join(CURSOR_SEPARATOR), 'utf8').toString('base64url');
+  const raw = fields.join(CURSOR_SEPARATOR);
+  // A sort key that could name orchestrator media (a sub-listing title, by name) is sealed, so
+  // the cursor does not carry it. No sealing secret ends the listing there.
+  if (mayOrderNearPrivateMediaUrl(sortKey)) return sealToken(raw, LISTING_CURSOR_SEAL);
+  return Buffer.from(raw, 'utf8').toString('base64url');
 }
+
+/** The sealed form of a listing cursor (`sealToken`): `lsc.`, which base64url never holds. */
+const LISTING_CURSOR_SEAL = { domain: 'app-listing-cursor', prefix: 'lsc' } as const;
 
 export function decodeListingCursor(cursor: string | undefined): {
   cursorSortKey: string | null;
@@ -216,11 +229,18 @@ export function decodeListingCursor(cursor: string | undefined): {
 } {
   const empty = { cursorSortKey: null, cursorId: null, cursorMean: null };
   if (!cursor) return empty;
+  const sealed = cursor.startsWith(`${LISTING_CURSOR_SEAL.prefix}.`);
   let raw: string;
-  try {
-    raw = Buffer.from(cursor, 'base64url').toString('utf8');
-  } catch {
-    return empty; // malformed → treat as first page (fail-open to a safe default)
+  if (sealed) {
+    const opened = openToken(cursor, LISTING_CURSOR_SEAL);
+    if (typeof opened !== 'string') return empty;
+    raw = opened;
+  } else {
+    try {
+      raw = Buffer.from(cursor, 'base64url').toString('utf8');
+    } catch {
+      return empty; // malformed → treat as first page (fail-open to a safe default)
+    }
   }
   // Another encoding version (or none) → first page, never a comparison against a key of
   // a different shape. See `LISTING_CURSOR_VERSION`.
@@ -240,8 +260,12 @@ export function decodeListingCursor(cursor: string | undefined): {
   // (dropped → the caller falls back to the freshly-computed global mean /
   // first-page behavior, matching the malformed-cursor fail-open).
   const cursorMean = Number.isFinite(meanNum) && meanNum >= 0 && meanNum <= 1 ? meanNum : null;
+  const cursorSortKey = decoded.slice(0, sep1);
+  // Such a key is only ever issued sealed (`encodeListingCursor`); in the clear it pages from
+  // the start, like any other cursor the store would not issue.
+  if (!sealed && mayOrderNearPrivateMediaUrl(cursorSortKey)) return empty;
   return {
-    cursorSortKey: decoded.slice(0, sep1),
+    cursorSortKey,
     cursorId,
     cursorMean,
   };

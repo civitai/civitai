@@ -1,4 +1,6 @@
 import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
+import { noteSharedMediaRedaction } from '~/server/prom/shared-media-redaction.metrics';
+import { redactPrivateMediaText } from '~/server/services/apps/shared-private-media-urls';
 import { Prisma } from '@prisma/client';
 
 import type { PrismaClient } from '@prisma/client';
@@ -39,6 +41,8 @@ type SubListingHydrateRow = {
   author_username: string | null;
   author_image: string | null;
   parent_id: string;
+  /** The parent's App Block, for an on-site parent; the redaction counter's app label. */
+  parent_app_block_id?: string | null;
   parent_slug: string;
   parent_name: string;
   parent_kind: string;
@@ -235,7 +239,7 @@ export function projectSubListingCard(
 const subListingHydrateColumns = () => Prisma.sql`
     s.id, s.title, s.tagline, s.sub_path, s.content_rating, s.author_user_id,
            u.username AS author_username, ${Prisma.raw(fallbackUserImageColumn)} AS author_image,
-           al.id AS parent_id, al.slug AS parent_slug, al.name AS parent_name,
+           al.id AS parent_id, al.app_block_id AS parent_app_block_id, al.slug AS parent_slug, al.name AS parent_name,
            al.kind AS parent_kind, al.category AS parent_category,
            al.content_rating AS parent_content_rating,
            pc.url AS parent_cover_url, pc."nsfwLevel" AS parent_cover_nsfw_level,
@@ -298,11 +302,25 @@ export async function hydrateSubListingCards(
       AND ${subListingLiveWhere()}
   `);
   const cards = new Map<string, SubListingCard>();
-  for (const row of rows) {
+  for (const row of rows.map(subListingRowForReaders)) {
     const card = projectSubListingCard(row, viewer);
     if (card) cards.set(row.id, card);
   }
   return cards;
+}
+
+/**
+ * A row as the store's readers get it: a title or tagline naming orchestrator media reads as
+ * `""` (`redactPrivateMediaText`), counted by the parent's app. Its author reads their own items
+ * through `listMySubListings`, which this does not touch.
+ */
+export function subListingRowForReaders<T extends SubListingHydrateRow>(row: T): T {
+  const title = redactPrivateMediaText(row.title);
+  const tagline = redactPrivateMediaText(row.tagline);
+  if (title === row.title && tagline === row.tagline) return row;
+  // An off-site parent has no App Block: its listing id stands in.
+  noteSharedMediaRedaction(row.parent_app_block_id ?? row.parent_id);
+  return { ...row, title, tagline };
 }
 
 /**
@@ -351,7 +369,7 @@ export async function readStoreSubListingsOfParents(
   parentIds: string[]
 ): Promise<StoreSubListingRow[]> {
   if (parentIds.length === 0) return [];
-  return db.$queryRaw<StoreSubListingRow[]>(Prisma.sql`
+  const rows = await db.$queryRaw<StoreSubListingRow[]>(Prisma.sql`
     SELECT ${subListingHydrateColumns()},
            s.parent_listing_id,
            to_char(COALESCE(s.approved_at, s.created_at) AT TIME ZONE 'UTC',
@@ -363,4 +381,5 @@ export async function readStoreSubListingsOfParents(
       AND ${subListingStoreArmWhere(Prisma.sql`u."bannedAt" IS NULL AND u."deletedAt" IS NULL`)}
     ORDER BY s.id
   `);
+  return rows.map(subListingRowForReaders);
 }
