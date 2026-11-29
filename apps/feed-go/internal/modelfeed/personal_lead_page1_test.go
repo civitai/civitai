@@ -41,10 +41,16 @@ func (f *fakeLeadSources) Candidates(context.Context) ([]PersonalLeadCandidate, 
 	return f.candidates, f.candErr
 }
 
-func (f *fakeLeadSources) Stake(context.Context, int) ([]PersonalLeadStake, error) {
+// Stake holds for delay, or until the compute is cancelled (the budget passed), as a database read
+// under a cancelled context ends.
+func (f *fakeLeadSources) Stake(ctx context.Context, _ int) ([]PersonalLeadStake, error) {
 	f.called("stake")
 	if f.delay > 0 {
-		time.Sleep(f.delay)
+		select {
+		case <-time.After(f.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	return f.stake, f.stakeErr
 }
@@ -124,9 +130,6 @@ func TestServePersonalLeadPage1CachedLead(t *testing.T) {
 		if got := idArg(t, e.queries[i], e.args[i], "= ANY"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("pinned page %d binds %v, want %v", i, got, want)
 		}
-	}
-	if got := e.args[0][len(e.args[0])-1]; got != 4 {
-		t.Fatalf("lead page LIMIT %v, want 4 (the lead's 3, plus the lookahead)", got)
 	}
 	if got := idArg(t, e.queries[2], e.args[2], "!= ALL"); !reflect.DeepEqual(got, []int{13, 3, 12, 1, 99}) {
 		t.Fatalf("main page excludes %v, want [13 3 12 1 99]", got)

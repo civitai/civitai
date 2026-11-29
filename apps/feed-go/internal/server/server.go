@@ -623,7 +623,7 @@ func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*comp
 	if err := s.personalHotLead(ctx, &req, user); err != nil {
 		return nil, err
 	}
-	req.PersonalLeadNoCompute = isSampled(r.Context())
+	req.PersonalLeadNoCompute = sampledRequest(r)
 	signedOut := user == nil
 	ans, err := modelfeed.Serve(ctx, s.Models, req)
 	if err != nil {
