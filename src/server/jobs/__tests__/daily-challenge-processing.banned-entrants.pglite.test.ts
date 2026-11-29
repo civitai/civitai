@@ -188,8 +188,7 @@ function routeQueries() {
     ...values: unknown[]
   ) => {
     // The pre-send image check passes a built query rather than a template.
-    if (!Array.isArray(strings))
-      return (await db.query(strings.text, strings.values as unknown[])).rows;
+    if ('text' in strings) return (await db.query(strings.text, strings.values)).rows;
     const sql = strings.join('?');
     if (
       sql.includes('JOIN "User" u') ||

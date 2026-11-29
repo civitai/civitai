@@ -279,7 +279,9 @@ describe('reviewEntries — images that may not leave Civitai', () => {
 
   it('sends nothing when the image check itself fails', async () => {
     tick({ pendingReview: { '7': 0 }, pending: [entry(7)] });
-    const answer = vi.mocked(dbMock.dbWrite.$queryRaw).getMockImplementation()!;
+    const answer = vi.mocked(dbMock.dbWrite.$queryRaw).getMockImplementation() as (
+      ...args: unknown[]
+    ) => unknown;
     vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation(((query: unknown, ...rest: unknown[]) =>
       !Array.isArray(query) && String((query as { strings: string[] }).strings).includes('i.id')
         ? Promise.reject(new Error('primary unavailable'))
@@ -317,12 +319,11 @@ describe('reviewEntries — images that may not leave Civitai', () => {
     await reviewEntries();
 
     const rule = imageMayLeaveSiteSql().text;
-    const reads = vi
-      .mocked(dbMock.dbWrite.$queryRaw)
-      .mock.calls.filter(
-        ([strings, ...values]) =>
-          Array.isArray(strings) && isRead((strings as string[]).join('?'), values)
-      );
+    const calls = vi.mocked(dbMock.dbWrite.$queryRaw).mock.calls as unknown as unknown[][];
+    const reads = calls.filter(
+      ([strings, ...values]) =>
+        Array.isArray(strings) && isRead((strings as string[]).join('?'), values)
+    );
     expect(reads).toHaveLength(1);
     const [, ...values] = reads[0] as unknown as [string[], ...unknown[]];
     expect(values.some((value) => (value as { text?: string })?.text === rule)).toBe(true);
