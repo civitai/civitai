@@ -957,6 +957,9 @@ describe('exportWorkflows', () => {
       };
       for (const [name, value] of Object.entries(credentials))
         expect([name, graphValue(value).v]).toEqual([name, GRAPH_CREDENTIAL_REMOVED]);
+      // The same forms in a key leave the whole entry out.
+      for (const [name, key] of Object.entries({ ...media, ...credentials }))
+        expect([name, graphValue(1, key)]).toEqual([name, { kept: 1 }]);
       // A link straight after punctuation is masked with the word it is glued to.
       expect(graphValue('see foo,https://x/WITHHELD ok').v).toBe(`see ${GRAPH_MEDIA_REMOVED} ok`);
       // Controls: prose with a line separator, a JS escape of a plain letter, and a full-width dot
