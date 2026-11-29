@@ -8,8 +8,8 @@
  */
 
 import { CIVITAI_MEDIA_ID_MIME, getMediaDragData } from '~/components/EdgeMedia/media-drag-data';
-import { useEffect, useMemo, useState, useCallback } from 'react';
-import { blobExtension } from '~/utils/file-utils';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { blobExtension, getBase64 } from '~/utils/file-utils';
 import {
   ActionIcon,
   Button,
@@ -50,6 +50,9 @@ import { generationGraphStore, generationGraphPanel } from '~/store/generation-g
 import { ResourceItemContent } from './ResourceItemContent';
 import { ResidencyBatchProvider } from '~/components/ResourceLoad/ResourceResidency';
 
+const MAX_MEDIA_MB = 50;
+const MAX_MEDIA_BYTES = MAX_MEDIA_MB * 1024 ** 2;
+
 /** Try to extract a media URL from a drop event (e.g. dragging on-site media). */
 function getDroppedMediaUrl(event: React.DragEvent): string | undefined {
   // Prefer uri-list, fall back to plain text
@@ -66,22 +69,57 @@ function getDroppedMediaUrl(event: React.DragEvent): string | undefined {
   }
 }
 
-/** Fetch remote media and return it as a File. */
-async function fetchMediaAsFile(url: string): Promise<File> {
-  const res = await fetch(url);
+async function fetchDroppedMedia(url: string, signal: AbortSignal): Promise<Blob> {
+  const res = await fetch(url, { signal });
   if (!res.ok) throw new Error(`Failed to fetch media: ${res.status}`);
-  const blob = await res.blob();
-  return new File([blob], `media.${blobExtension(blob, 'png')}`, { type: blob.type });
+
+  const sizeError = `Media must be ${MAX_MEDIA_MB} MB or smaller.`;
+  if (Number(res.headers.get('content-length')) > MAX_MEDIA_BYTES) {
+    await res.body?.cancel();
+    throw new Error(sizeError);
+  }
+
+  // Content-Length can be missing or describe the compressed transfer.
+  let received = 0;
+  const chunks: BlobPart[] = [];
+  const reader = res.body?.getReader();
+  if (reader) {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += value.byteLength;
+        if (received > MAX_MEDIA_BYTES) {
+          await reader.cancel();
+          throw new Error(sizeError);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  return new Blob(chunks, { type: res.headers.get('content-type') ?? '' });
 }
 
-async function isVideoFile(file: Blob): Promise<boolean> {
-  return file.type.startsWith('video/') || !!(await detectVideoContainer(file));
+async function identifyLocalMedia(blob: Blob) {
+  const hasVideoType = blob.type.startsWith('video/');
+  const container = hasVideoType ? undefined : await detectVideoContainer(blob);
+  const file =
+    blob instanceof File
+      ? blob
+      : new File([blob], `media.${container ?? blobExtension(blob, 'png')}`, {
+          type: container ? `video/${container}` : blob.type,
+        });
+  return { file, isVideo: hasVideoType || !!container };
 }
 
 export function MetadataExtractionPanel() {
   const theme = useMantineTheme();
   const [localMedia, setLocalMedia] = useState<{ file: File; isVideo: boolean }>();
   const [isFetchingUrl, setIsFetchingUrl] = useState(false);
+  const [dropError, setDropError] = useState<string>();
+  const activeDrop = useRef<AbortController | null>(null);
   // When an on-site media is dropped, we extract its DB id and type to fetch metadata server-side
   const [droppedMedia, setDroppedMedia] = useState<{ id: number; type: 'image' | 'video' }>();
   // Selected resource IDs for multi-resource "Use selected" flow
@@ -91,82 +129,59 @@ export function MetadataExtractionPanel() {
   const file = localMedia?.file;
   const isLocalVideo = localMedia?.isVideo ?? false;
 
-  // Handle file drop — read locally only, no upload
-  const handleDrop = useCallback(
-    async (files: File[]) => {
-      setDroppedMedia(undefined);
-      store.clear();
-      const nextFile = files[0];
-      if (!nextFile) {
-        setLocalMedia(undefined);
-        return;
-      }
-      const isVideo = await isVideoFile(nextFile);
-      setLocalMedia({ file: nextFile, isVideo });
-      store.setIsVideo(isVideo);
-    },
-    [store]
-  );
-
-  // Handle drops that contain a URL instead of a file (e.g. dragging an on-site image)
-  const handleUrlDrop = useCallback(
-    async (event: React.DragEvent) => {
-      // If the drop contains files, let the Dropzone handle it normally
-      if (event.dataTransfer.files.length > 0) return;
-
-      const url = getDroppedMediaUrl(event);
-      if (!url) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-
-      // Check if this is an on-site media with a known DB id
-      const mediaInfo = getMediaDragData(event.dataTransfer);
-
-      store.clear();
-      setLocalMedia(undefined);
-      setDroppedMedia(undefined);
-      setIsFetchingUrl(true);
-      try {
-        if (mediaInfo) {
-          // On-site media: metadata comes from the server
-          setDroppedMedia(mediaInfo);
-          store.setIsVideo(mediaInfo.type === 'video');
-          if (mediaInfo.type === 'video') {
-            // Videos: use CDN URL directly for EdgeVideo preview
-            store.setFileUrl(url);
-          } else {
-            // Images: fetch blob and convert to data URL for preview
-            const res = await fetch(url);
-            if (res.ok) {
-              const blob = await res.blob();
-              const reader = new FileReader();
-              reader.onload = () => store.setFileUrl(reader.result as string);
-              reader.readAsDataURL(blob);
-            }
-          }
-        } else {
-          // External media: fetch as a local file for metadata extraction
-          const mediaFile = await fetchMediaAsFile(url);
-          const isVideo = await isVideoFile(mediaFile);
-          setLocalMedia({ file: mediaFile, isVideo });
-          store.setIsVideo(isVideo);
-        }
-      } catch (e) {
-        console.error('Failed to load dropped media URL:', e);
-      } finally {
-        setIsFetchingUrl(false);
-      }
-    },
-    [store]
-  );
+  useEffect(() => () => activeDrop.current?.abort(), []);
 
   const handleClear = useCallback(() => {
+    activeDrop.current?.abort();
+    setDropError(undefined);
+    setIsFetchingUrl(false);
     setLocalMedia(undefined);
     setDroppedMedia(undefined);
     setSelectedResourceIds(new Set());
     store.clear();
   }, [store]);
+
+  async function handleDrop(
+    source: File | string,
+    mediaInfo?: ReturnType<typeof getMediaDragData>
+  ) {
+    handleClear();
+    const controller = new AbortController();
+    activeDrop.current = controller;
+    const { signal } = controller;
+    setIsFetchingUrl(typeof source === 'string');
+    try {
+      if (typeof source === 'string' && mediaInfo) {
+        setDroppedMedia(mediaInfo);
+        store.setIsVideo(mediaInfo.type === 'video');
+        const preview =
+          mediaInfo.type === 'video'
+            ? source
+            : await getBase64(await fetchDroppedMedia(source, signal));
+        if (!signal.aborted) store.setFileUrl(preview);
+      } else {
+        const blob = typeof source === 'string' ? await fetchDroppedMedia(source, signal) : source;
+        const media = await identifyLocalMedia(blob);
+        if (signal.aborted) return;
+        setLocalMedia(media);
+        store.setIsVideo(media.isVideo);
+      }
+    } catch (error) {
+      if (!signal.aborted)
+        setDropError(error instanceof Error ? error.message : 'Failed to load media.');
+    } finally {
+      if (!signal.aborted) setIsFetchingUrl(false);
+    }
+  }
+
+  function handleUrlDrop(event: React.DragEvent) {
+    if (event.dataTransfer.files.length > 0) return;
+    const url = getDroppedMediaUrl(event);
+    if (!url) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void handleDrop(url, getMediaDragData(event.dataTransfer));
+  }
 
   /** Add one or more resources to the generation form */
   const handleAddResources = useCallback((resources: typeof store.resolvedResources) => {
@@ -318,10 +333,10 @@ export function MetadataExtractionPanel() {
         }}
       >
         <Dropzone
-          onDrop={handleDrop}
+          onDrop={([file]) => file && handleDrop(file)}
           accept={[...IMAGE_MIME_TYPE, ...VIDEO_MIME_TYPE]}
           maxFiles={1}
-          maxSize={50 * 1024 ** 2}
+          maxSize={MAX_MEDIA_BYTES}
           useFsAccessApi={!isAndroidDevice()}
         >
           {store.fileUrl ? (
@@ -386,6 +401,12 @@ export function MetadataExtractionPanel() {
           )}
         </Dropzone>
       </div>
+
+      {dropError && (
+        <Text role="alert" size="sm" c="red">
+          {dropError}
+        </Text>
+      )}
 
       {/* Loading state */}
       {(store.isExtracting || (droppedMedia && isFetchingServerData)) && (

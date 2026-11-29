@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { describe, expect, test, vi, beforeEach } from 'vitest';
+import { act, type ReactNode } from 'react';
+import { describe, expect, test, vi, beforeEach, onTestFinished } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
 import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
@@ -24,11 +24,6 @@ vi.mock('~/store/metadata-extraction.store', () => ({
   useMetadataExtractionStore: vi.fn(),
 }));
 
-vi.mock('~/utils/metadata', () => ({
-  ExifParser: vi.fn(),
-  VideoMetadataParser: vi.fn(),
-}));
-
 vi.mock('~/components/EdgeMedia/EdgeVideo', () => ({
   EdgeVideo: ({ src }: { src: string }) => <div data-testid="edge-video" data-src={src} />,
 }));
@@ -50,13 +45,10 @@ vi.mock('./ResourceItemContent', () => ({
 import { MetadataExtractionPanel } from '~/components/generation_v2/inputs/MetadataExtractionPanel';
 import { trpc } from '~/utils/trpc';
 import { useMetadataExtractionStore } from '~/store/metadata-extraction.store';
-import { ExifParser, VideoMetadataParser } from '~/utils/metadata';
 
 const getGenerationDataMock = vi.mocked(trpc.generation.getGenerationData.useQuery);
 const resolveImageMetaMock = vi.mocked(trpc.generation.resolveImageMeta.useQuery);
 const storeMock = vi.mocked(useMetadataExtractionStore);
-const exifParserMock = vi.mocked(ExifParser);
-const videoMetadataParserMock = vi.mocked(VideoMetadataParser);
 
 // tRPC UseQueryResult is large; the component reads only data + isFetching.
 const queryResult = (over: Partial<{ data: unknown; isFetching: boolean }> = {}) =>
@@ -86,6 +78,13 @@ function makePreviewStore() {
   return makeStore({ fileUrl: 'blob:video-preview' });
 }
 
+async function videoFixture(name: string) {
+  const url = new URL(`../../../utils/metadata/__tests__/fixtures/video/${name}`, import.meta.url);
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not load video fixture ${name}`);
+  return response.arrayBuffer();
+}
+
 async function selectFile(file: File) {
   let input: HTMLInputElement | null = null;
   await vi.waitFor(() => {
@@ -109,19 +108,9 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
     getGenerationDataMock.mockReset();
     resolveImageMetaMock.mockReset();
     storeMock.mockReset();
-    exifParserMock.mockReset();
-    videoMetadataParserMock.mockReset();
     getGenerationDataMock.mockReturnValue(queryResult());
     resolveImageMetaMock.mockReturnValue(queryResult());
     storeMock.mockReturnValue(makeStore());
-    exifParserMock.mockResolvedValue({
-      parse: vi.fn(() => undefined),
-      getMetadata: vi.fn(async () => ({})),
-    } as any);
-    videoMetadataParserMock.mockResolvedValue({
-      parse: vi.fn(() => undefined),
-      getMetadata: vi.fn(async () => ({})),
-    } as any);
     Object.defineProperty(URL, 'createObjectURL', {
       configurable: true,
       value: vi.fn(() => 'blob:video-preview'),
@@ -154,38 +143,31 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
   });
 
   test.each([
-    ['MP4', 'video/mp4', 'clip.mp4'],
-    ['WebM', 'video/webm', 'clip.webm'],
+    ['MP4', 'video/mp4', 'core-faststart.mp4'],
+    ['WebM', 'video/webm', 'core.webm'],
   ])(
     'accepts a local %s, previews it with an object URL, and stores parsed metadata',
     async (_label, type, name) => {
       const store = makePreviewStore();
-      const parsed = { prompt: `${type} prompt`, extra: { workflow: 'txt2vid' } };
-      const getMetadata = vi.fn(async () => ({ prompt: `${type} prompt` }));
-      videoMetadataParserMock.mockResolvedValue({
-        parse: vi.fn(() => parsed),
-        getMetadata,
-      } as any);
       storeMock.mockReturnValue(store);
 
       renderWithProviders(<MetadataExtractionPanel />);
-      const file = new File([new Uint8Array([1, 2, 3])], name, { type });
+      const file = new File([await videoFixture(name)], name, { type });
       await selectFile(file);
 
-      await vi.waitFor(() => expect(videoMetadataParserMock).toHaveBeenCalledWith(file));
-      expect(store.setIsVideo).toHaveBeenCalledTimes(1);
-      expect(store.setIsVideo).toHaveBeenCalledWith(true);
       await vi.waitFor(() =>
-        expect(store.setMetadata).toHaveBeenCalledWith({
-          prompt: `${type} prompt`,
-          workflow: 'txt2vid',
-        })
+        expect(store.setMetadata).toHaveBeenCalledWith(
+          expect.objectContaining({
+            prompt: expect.stringContaining('a red fox running through snow'),
+            seed: 424242,
+          })
+        )
       );
+      expect(store.setIsVideo).toHaveBeenCalledWith(true);
       await vi.waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(file));
       await vi.waitFor(() =>
         expect(document.querySelector('video')).toHaveAttribute('src', 'blob:video-preview')
       );
-      expect(exifParserMock).not.toHaveBeenCalled();
       const closeButton = document.querySelector<HTMLButtonElement>('button');
       expect(closeButton).not.toBeNull();
       closeButton!.click();
@@ -203,12 +185,29 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
     const file = new File([new Uint8Array([1])], 'empty.webm', { type: 'video/webm' });
     await selectFile(file);
 
-    await vi.waitFor(() => expect(videoMetadataParserMock).toHaveBeenCalledWith(file));
     await vi.waitFor(() => expect(store.setMetadata).toHaveBeenCalledWith({}));
     expect(store.setIsExtracting).toHaveBeenCalledWith(false);
     await expect
       .element(page.getByText('No generation metadata found in this image or video.'))
       .toBeInTheDocument();
+  });
+
+  test('keeps the latest file when the first file finishes being identified last', async () => {
+    storeMock.mockReturnValue(makePreviewStore());
+    await renderWithProviders(<MetadataExtractionPanel />);
+    const first = new File(['12345678'], 'first.png', { type: 'image/png' });
+    const header = first.slice(0, 8);
+    const read = Promise.withResolvers<ArrayBuffer>();
+    const readHeader = vi.spyOn(header, 'arrayBuffer').mockReturnValue(read.promise);
+    vi.spyOn(first, 'slice').mockReturnValue(header);
+    await selectFile(first);
+    await vi.waitFor(() => expect(readHeader).toHaveBeenCalled());
+
+    const latest = new File(['video'], 'latest.mp4', { type: 'video/mp4' });
+    await selectFile(latest);
+    await vi.waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(latest));
+    await act(async () => read.resolve(new ArrayBuffer(8)));
+    expect(document.querySelector('video')).toBeInTheDocument();
   });
 
   test('uses the stored metadata and preview URL when a site video is dropped', async () => {
@@ -227,31 +226,86 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
     );
     expect(store.setIsVideo).toHaveBeenCalledWith(true);
     expect(store.setFileUrl).toHaveBeenCalledWith(url);
-    expect(videoMetadataParserMock).not.toHaveBeenCalled();
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 
-  test('parses a dropped external video using its MIME-based extension', async ({
-    onTestFinished,
-  }) => {
-    const url = 'https://example.test/media';
-    const fetchSpy = vi
-      .spyOn(window, 'fetch')
-      .mockResolvedValueOnce(
-        new Response('video bytes', { headers: { 'Content-Type': 'video/mp4; codecs=avc1' } })
+  test.each([
+    {
+      source: 'MIME type',
+      type: 'video/mp4; codecs=avc1',
+      fixture: 'core-faststart.mp4',
+      extension: 'mp4',
+    },
+    { source: 'MP4 header', type: '', fixture: 'core-faststart.mp4', extension: 'mp4' },
+    {
+      source: 'WebM header',
+      type: 'application/octet-stream',
+      fixture: 'core.webm',
+      extension: 'webm',
+    },
+  ])(
+    'parses and names a dropped external video using its $source',
+    async ({ type, fixture, extension }) => {
+      const url = 'https://example.test/media';
+      const store = makeStore();
+      storeMock.mockReturnValue(store);
+      const bytes = await videoFixture(fixture);
+      const fetchSpy = vi
+        .spyOn(window, 'fetch')
+        .mockResolvedValueOnce(
+          new Response(bytes, { headers: type ? { 'Content-Type': type } : {} })
+        );
+      onTestFinished(() => fetchSpy.mockRestore());
+      const transfer = new DataTransfer();
+      transfer.setData('text/uri-list', url);
+      await dropLink(transfer);
+
+      expect(fetchSpy.mock.calls[0]?.[0]).toBe(url);
+      await vi.waitFor(() =>
+        expect(URL.createObjectURL).toHaveBeenCalledWith(
+          expect.objectContaining({ name: `media.${extension}` })
+        )
       );
-    onTestFinished(() => fetchSpy.mockRestore());
-    const transfer = new DataTransfer();
-    transfer.setData('text/uri-list', url);
-    await dropLink(transfer);
+      await vi.waitFor(() =>
+        expect(store.setMetadata).toHaveBeenCalledWith(expect.objectContaining({ seed: 424242 }))
+      );
+    }
+  );
 
-    expect(fetchSpy).toHaveBeenCalledWith(url);
-    await vi.waitFor(() =>
-      expect(videoMetadataParserMock).toHaveBeenCalledWith(
-        expect.objectContaining({ name: 'media.mp4' })
-      )
-    );
-    expect(exifParserMock).not.toHaveBeenCalled();
-  });
+  test.each(['declared', 'streamed'] as const)(
+    'rejects a URL over the 50 MB limit by its %s size',
+    async (size) => {
+      const chunk = new Uint8Array(1024 ** 2);
+      let chunksSent = 0;
+      const cancel = vi.fn();
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (chunksSent === 52) return controller.close();
+            chunksSent++;
+            controller.enqueue(chunk);
+          },
+          cancel,
+        },
+        { highWaterMark: 0 }
+      );
+      const headers = new Headers({ 'Content-Type': 'video/mp4' });
+      if (size === 'declared') headers.set('Content-Length', String(50 * chunk.byteLength + 1));
+      const fetchSpy = vi
+        .spyOn(window, 'fetch')
+        .mockResolvedValueOnce(new Response(body, { headers }));
+      onTestFinished(() => fetchSpy.mockRestore());
+
+      const transfer = new DataTransfer();
+      transfer.setData('text/uri-list', 'https://example.test/large-video');
+      await dropLink(transfer);
+
+      await expect.element(page.getByRole('alert')).toHaveTextContent('50 MB');
+      expect(cancel).toHaveBeenCalled();
+      expect(chunksSent).toBe(size === 'declared' ? 0 : 51);
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+    }
+  );
 
   test('store.metadata present ENABLES resolveImageMeta and passes the metadata as query arg', async () => {
     const metadata = { prompt: 'a cat', steps: 20 };
