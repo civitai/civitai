@@ -80,6 +80,7 @@ import {
   ArticleIngestionStatus,
   ArticleStatus,
   Availability,
+  EntityModerationStatus,
 } from '~/shared/utils/prisma/enums';
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
@@ -612,7 +613,12 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
             {article.ingestion === ArticleIngestionStatus.Blocked
               ? ingestionBlockedNotice({
                   blockedImages: scanStatus?.blocked,
-                  textBlocked: scanStatus ? scanStatus.textModeration.blocked === true : undefined,
+                  // The scan panel's rule (ArticleScanStatus): only a finished required check counts.
+                  textBlocked: scanStatus
+                    ? scanStatus.textModeration.required &&
+                      scanStatus.textModeration.status === EntityModerationStatus.Succeeded &&
+                      scanStatus.textModeration.blocked === true
+                    : undefined,
                 })
               : ingestionErrorNotice({
                   reason: scanStatus ? scanStatus.errorReason : undefined,
