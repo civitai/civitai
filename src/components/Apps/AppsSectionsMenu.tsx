@@ -1,9 +1,10 @@
 import { Title, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
 import { IconChevronDown } from '@tabler/icons-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { AppsSection } from '~/components/Apps/apps-sections';
 import { AppsRailNavView } from '~/components/Apps/AppsRailNav';
+import { APPS_RAIL_MIN_VIEWPORT } from '~/components/Apps/appsRailGeometry';
 
 /** The trigger's accessible-name suffix; the menu's `<nav>` carries the same name. */
 export const APPS_SECTIONS_LABEL = 'App sections';
@@ -38,6 +39,28 @@ export function AppsSectionsMenu({
   footer?: ReactNode;
 }) {
   const [opened, setOpened] = useState(false);
+
+  /**
+   * The compact trigger is hidden by CSS once the rail takes over, so an OPEN compact popover
+   * would outlive its own trigger when the window widens (a rotated tablet, a dragged window) and
+   * sit over a usable rail. Close it at the crossing. Effect-only and only while open: `matchMedia`
+   * has no server answer, so it never decides what renders. The title variant shows at every
+   * width and stays open.
+   */
+  useEffect(() => {
+    if (!opened || variant !== 'compact' || typeof window === 'undefined' || !window.matchMedia)
+      return;
+    const mql = window.matchMedia(`(min-width: ${APPS_RAIL_MIN_VIEWPORT}px)`);
+    if (mql.matches) {
+      setOpened(false);
+      return;
+    }
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setOpened(false);
+    };
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, [opened, variant]);
 
   const trigger = (
     <UnstyledButton

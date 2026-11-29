@@ -117,6 +117,32 @@ vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
   isMobileDevice: () => false,
 }));
 
+// The `/apps/store` PAGE test at the end of this file mounts the real page around this body: its
+// layout's sections (a store viewer's rail), and the page's head and server half, which it does
+// not measure.
+vi.mock('~/components/Apps/useAppsNavSections', async () => {
+  const { visibleAppsSections } = await import('~/components/Apps/apps-sections');
+  return {
+    useAppsNavSections: () =>
+      visibleAppsSections(
+        {
+          hasInstalls: true,
+          hasActivity: true,
+          hasSubmissions: false,
+          hasApprovedApps: false,
+          isReviewer: false,
+          hasEditableApps: false,
+          hasPendingInvites: false,
+        },
+        { isAuthor: false, canBuild: false, canSeeStore: true, isSignedIn: true }
+      ),
+  };
+});
+vi.mock('~/components/Meta/Meta', () => ({ Meta: () => null }));
+vi.mock('~/server/utils/server-side-helpers', () => ({
+  createServerSideProps: () => async () => ({ props: {} }),
+}));
+
 // Import AFTER mocks (vi.mock is hoisted, static imports are not).
 const { AppListingsMarketplaceBody } = await import('./AppListingsMarketplaceBody');
 const { AppsStoreFeedFilters } = await import('./AppsStoreFeedFilters');
@@ -489,5 +515,40 @@ describe('AppListingsMarketplaceBody', () => {
     expect(page.getByTestId('apps-recent-rail').elements()).toHaveLength(0);
     expect(page.getByText('Recently opened').elements()).toHaveLength(0);
     expect(page.getByText('Gen Matrix').elements()).toHaveLength(0);
+  });
+});
+
+/**
+ * 🔴 `/apps/store` NAMES ITSELF ONCE ON A PHONE. The page title is the section switcher
+ * ("App Marketplace ▾"); the body used to carry its own "App Marketplace" heading, so on a
+ * title-less page the compact switcher ("Marketplace ▾") sat right over a second label.
+ * Counted by what a viewer SEES: visible headings and visible switcher triggers that name the
+ * marketplace.
+ */
+describe('/apps/store at 390px', () => {
+  test('🔴 the marketplace label appears once, and it is the section switcher', async () => {
+    const { default: AppsStorePage } = await import('~/pages/apps/store');
+    await page.viewport(390, 844);
+    (useRouter() as unknown as { pathname: string }).pathname = '/apps/store';
+    renderWithProviders(
+      <FiltersProvider>
+        <AppsStorePage />
+      </FiltersProvider>
+    );
+    // Positive control: the store body rendered its cards.
+    await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
+    const visible = (el: Element) =>
+      (el as HTMLElement).offsetParent !== null && getComputedStyle(el).display !== 'none';
+    const labels = [
+      ...document.querySelectorAll('h1, h2, h3, [data-apps-chrome="sections-trigger"]'),
+    ].filter((el) => /Marketplace/.test(el.textContent ?? '') && visible(el));
+    // A heading wrapping its own trigger is one label, not two.
+    const distinct = labels.filter((el) => !labels.some((o) => o !== el && o.contains(el)));
+    expect(distinct.map((el) => el.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'App Marketplace – App sections',
+    ]);
+    await expect
+      .element(page.getByRole('button', { name: 'App Marketplace – App sections' }))
+      .toBeInTheDocument();
   });
 });

@@ -978,6 +978,22 @@ describe('the narrow-viewport section switcher', () => {
     ]);
   });
 
+  test('🔴 an open title-less switcher closes when the window widens past the rail breakpoint', async () => {
+    await renderAt(1024);
+    await page.getByRole('button', { name: 'My apps – App sections' }).click();
+    // Positive control: the popover's nav is open beside the (hidden) rail's.
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll('nav[aria-label="App sections"]')).toHaveLength(2)
+    );
+    expect(document.querySelector('.mantine-Popover-dropdown')).not.toBeNull();
+
+    // A rotated tablet / a dragged window: the rail takes over and the trigger is hidden.
+    await page.viewport(1440, 900);
+    await vi.waitFor(() => expect(document.querySelector('.mantine-Popover-dropdown')).toBeNull());
+    expect(document.querySelectorAll('nav[aria-label="App sections"]')).toHaveLength(1);
+    expect(shown('[data-apps-chrome="rail"]')).toBe('block');
+  });
+
   /**
    * 🔴 THE TITLE IS THE SWITCHER (operator decision, mobile app-assistant layout pass): no row of
    * its own above the title any more. At a phone width the title opens a menu whose items are real
