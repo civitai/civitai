@@ -277,8 +277,9 @@ const CHAINED_STEP: Shape = (step) => ownShape(step) ?? CHAINED_GENERATION_STEP;
  * Block submit writes `Metadata.blockWorkflowSteps`, and a step's `suppressOutput` lives only
  * there, never on the step; it is read with the site's own readers, so a `repeat` child
  * (`<name>.<n>`) is hidden with its parent. A record those readers reject (malformed or empty)
- * counts every step as hidden, since the export cannot tell which were. A single-step submit
- * records nothing and names its one step `BLOCK_STEP_NAME`.
+ * counts every step as hidden, since the export cannot tell which were. A `kind:'step'` submit
+ * records nothing and names its one step `BLOCK_STEP_NAME`; a one-step `kind:'workflow'` run
+ * still writes the record.
  */
 function appBlockHidden(doc: Record<string, unknown>): ((name: unknown) => boolean) | null {
   const metadata = [doc.Metadata, doc.metadata].find(
@@ -296,9 +297,9 @@ function appBlockHidden(doc: Record<string, unknown>): ((name: unknown) => boole
 /**
  * A step of an App Block run. No chat reply is written: each answers the App author's prompt, and
  * the site moderates its text only when it shows it, so the reply on the document is unchecked. A
- * hidden language-model, captioning or App step writes no result; a hidden generation step still
- * lists its files, which are the user's own. The App author's graph builds every step's input, so
- * none is written, except the models a custom workflow ran; the user's own values are in
+ * hidden language-model, captioning or custom workflow step writes no result; a hidden generation
+ * step still lists its files, which are the user's own. The App author's graph builds every step's
+ * input, so none is written, except the models a custom workflow ran; the user's own values are in
  * `Metadata.params`.
  */
 const appBlockStep =
