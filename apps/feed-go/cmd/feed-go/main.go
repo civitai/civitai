@@ -923,9 +923,13 @@ func run(log *slog.Logger) error {
 	// FEED_GO_SEARCH_FALLBACK_URL) through the same proxy code, but their own instances: a replay's
 	// failure is counted as its outcome (feed_go_serve_parity_total), never as a fallback proxy error.
 	srv.Parity = newServeParity(cfg.ServeParityRate, parityTarget, parityV1Target, paritySearchTarget, prop)
+	// FEED_GO_SEARCH_PARITY_FACET_COUNTS: a site-search replay that differs only in counts over the
+	// same hits is `facet_counts`, not `membership`.
+	srv.Parity = withSearchFacetCounts(srv.Parity, sc.ParityFacetCounts)
 	log.Info("serve-side parity", "FEED_GO_SERVE_PARITY_SAMPLE_RATE", cfg.ServeParityRate, "on", srv.Parity != nil,
 		"trpc_routes", srv.Parity != nil && srv.Parity.Upstream != nil, "v1_model_routes", srv.Parity != nil && srv.Parity.V1Upstream != nil,
-		"search_route", srv.Parity != nil && srv.Parity.SearchUpstream != nil)
+		"search_route", srv.Parity != nil && srv.Parity.SearchUpstream != nil,
+		"FEED_GO_SEARCH_PARITY_FACET_COUNTS", srv.Parity != nil && srv.Parity.SearchFacetCounts)
 	// The images route's replays only with FEED_GO_SERVE_PARITY_V1_IMAGES, added to the sampler built
 	// above (built after every route's target is known, so nothing set here is overwritten).
 	if mc.ParityImages && parityImagesTarget != nil {

@@ -460,6 +460,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 
 // ShadowResultValues are the `result` values of feed_go_shadow_compare_total: the classifiers' match,
 // fields, order and membership, the trivial and cached matches, and the compare path's own outcomes.
+// A site-search serve-parity replay can also count `facet_counts` (SearchFacetCountsResult, with
+// FEED_GO_SEARCH_PARITY_FACET_COUNTS on): no shadow sample can, so it is seeded under
+// source="serve-parity" only (parityResults).
 var ShadowResultValues = []string{"match", "match_empty", "match_cached", "fields", "order", "membership", "unsupported", "deadline", "go_error", "bad_request"}
 
 // RequestOutcomes are the `outcome` values of feed_go_requests_total. region_blocked

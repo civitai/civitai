@@ -167,22 +167,48 @@ func searchSetCategory(category string) bool {
 	return false
 }
 
-// classifySearchBodies is ClassifySearch for two answer bodies (a serve-side parity replay). The
-// answers come from two backend calls, so a document indexed, removed or re-ranked between them is a
-// real difference of the two answers that neither port caused; the classification keeps that apart
-// from the shaping as far as the bodies allow:
+// SearchFacetCountsResult is the result a site-search replay counts, with
+// FEED_GO_SEARCH_PARITY_FACET_COUNTS on (ServeParity.SearchFacetCounts), for the same hits in the same
+// order whose every difference is in a count over the matched set (searchSetCategories): what index
+// churn between the two backend calls moves while the page of hits stays the same. Off, that replay is
+// `membership`, as before.
+const SearchFacetCountsResult = "facet_counts"
+
+// classifySearchBodies is ClassifySearch for two answer bodies (a serve-side parity replay), with
+// FEED_GO_SEARCH_PARITY_FACET_COUNTS off: classifySearchReplay with facetCounts false.
+func classifySearchBodies(r *shadow.Report, goBody, nodeBody []byte) string {
+	return classifySearchReplay(r, goBody, nodeBody, false)
+}
+
+// ClassifySearchFacetCounts is ClassifySearch with FEED_GO_SEARCH_PARITY_FACET_COUNTS on: two answer
+// bodies are classifySearchReplay's with facetCounts true; two shadow documents are ClassifySearch's
+// (a shadow sample's two documents come from one backend response: no churn between them).
+func ClassifySearchFacetCounts(r *shadow.Report, goBody, nodeBody []byte) string {
+	if !isSearchDocument(goBody) {
+		return classifySearchReplay(r, goBody, nodeBody, true)
+	}
+	return ClassifySearch(r, goBody, nodeBody)
+}
+
+// classifySearchReplay classifies two answer bodies (a serve-side parity replay). The answers come
+// from two backend calls, so a document indexed, removed or re-ranked between them is a real
+// difference of the two answers that neither port caused; the classification keeps that apart from
+// the shaping as far as the bodies allow:
 //
 //   - `match`: no difference (CompareSearch).
 //   - `membership`: the hits differ as a set (keyed by `id`; a facet search's `facetHits` by `value`;
-//     a multi-search's per result), or the hits are the same and every difference is in a count over
-//     the matched set (searchSetCategories). Index churn between the two calls lands here (as does a
-//     call that differs enough to change the hits).
+//     a multi-search's per result), or, with facetCounts false, the hits are the same and every
+//     difference is in a count over the matched set (searchSetCategories). Index churn between the
+//     two calls lands here (as does a call that differs enough to change the hits).
+//   - `facet_counts` (SearchFacetCountsResult; facetCounts true only): the same hits in the same
+//     order, and every difference is in a count over the matched set. A hit-set difference is still
+//     `membership`, whatever else differs.
 //   - `order`: the same hits in another order (a re-rank between the calls, or a different sort).
 //   - `fields`: the same hits in the same order, and a hit or another member differs: the shaping, a
 //     member the backend echoes from the call (`query`, `limit`, …: the calls differ), or a hit document
 //     updated between the two calls (its stats, say), which the bodies cannot tell apart.
 //     feed_go_shadow_field_diffs_total's category names which.
-func classifySearchBodies(r *shadow.Report, goBody, nodeBody []byte) string {
+func classifySearchReplay(r *shadow.Report, goBody, nodeBody []byte, facetCounts bool) string {
 	if r.Match {
 		return "match"
 	}
@@ -204,6 +230,9 @@ func classifySearchBodies(r *shadow.Report, goBody, nodeBody []byte) string {
 		if !searchSetCategory(d.Category) {
 			return "fields"
 		}
+	}
+	if facetCounts {
+		return SearchFacetCountsResult
 	}
 	return "membership"
 }

@@ -71,15 +71,18 @@ var ServeParityOutcomes = []string{ParityCompared, ParityDroppedQueue, ParitySki
 
 // parityResults are the comparison results a replay can count (a served answer is never a fallback,
 // so never unsupported, deadline or go_error); the seeded series, where parityResultReachable.
-var parityResults = []string{"match", "match_empty", "match_cached", "fields", "order", "membership", "bad_request"}
+var parityResults = []string{"match", "match_empty", "match_cached", "fields", "order", "membership", SearchFacetCountsResult, "bad_request"}
 
 // parityResultReachable reports whether a replay of endpoint can count result: match_cached only on
 // the single-model route (the one with a cached answer, served_cached); order not there (one model:
 // ClassifyV1ModelID has none); match_empty where a served answer can be trivial (emptyReachable), and
 // on the single-model route, whose trivial answer is the not-found body it serves as Node's 404
-// (not_found) and replays like any other answer.
+// (not_found) and replays like any other answer; facet_counts on site search only (seeded whatever
+// FEED_GO_SEARCH_PARITY_FACET_COUNTS reads, so the series is there at 0 before the switch is turned on).
 func parityResultReachable(endpoint, result string) bool {
 	switch result {
+	case SearchFacetCountsResult:
+		return endpoint == EndpointSearch
 	case "match_cached":
 		return cachedEndpoint(endpoint)
 	case "order":
@@ -120,6 +123,11 @@ type ServeParity struct {
 	// SearchUpstream answers the replay of `POST /api/search/*`: its own proxy to the Node app the
 	// route hands back to (FEED_GO_SEARCH_FALLBACK_URL). nil: the route is not replayed.
 	SearchUpstream http.Handler
+	// SearchFacetCounts is FEED_GO_SEARCH_PARITY_FACET_COUNTS (default off): a site-search replay whose
+	// hits are the same, in the same order, and whose every difference is in a count over the matched
+	// set is result `facet_counts` (SearchFacetCountsResult, ClassifySearchFacetCounts) instead of
+	// `membership`. Every other result is unchanged.
+	SearchFacetCounts bool
 	// Queue holds one slot per replay in flight (DefaultServeParityWorkers); a full queue drops the
 	// replay (dropped_queue). Never waited on.
 	Queue chan struct{}
@@ -127,6 +135,16 @@ type ServeParity struct {
 	Timeout time.Duration
 	// Random picks the sample (nil = math/rand/v2's Float64).
 	Random func() float64
+}
+
+// selection is the comparison a replay of endpoint runs: CompareSelection's, with site search's
+// classifier ClassifySearchFacetCounts while SearchFacetCounts is on.
+func (p *ServeParity) selection(endpoint string) Selection {
+	sel := CompareSelection(endpoint)
+	if endpoint == EndpointSearch && p.SearchFacetCounts {
+		sel.Classify = ClassifySearchFacetCounts
+	}
+	return sel
 }
 
 // upstream is the Node app a replay of endpoint goes to: the one the route hands its fallbacks to
@@ -377,7 +395,7 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 	for _, h := range replayStrippedTraceHeaders {
 		req.Header.Del(h)
 	}
-	sel := CompareSelection(rep.endpoint)
+	sel := s.Parity.selection(rep.endpoint)
 	if sel.REST {
 		// Node answers a conditional request its ETag satisfies with a bodiless 304: the replay asks
 		// for the body, which is what Go computed whether it wrote a 200 or a 304.

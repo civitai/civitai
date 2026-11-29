@@ -31,6 +31,10 @@ type SiteSearch struct {
 	// `site-search-passthrough` flag, and while it is on answer a request Node passes through as Node
 	// does (sitesearch.Compute). Off, the flag is not read.
 	LeanPassthrough bool
+	// ParityFacetCounts is FEED_GO_SEARCH_PARITY_FACET_COUNTS (default off): a serve-side parity
+	// replay whose hits are the same, in the same order, and whose every difference is in a count over
+	// the matched set is result `facet_counts` instead of `membership` (server.ServeParity.SearchFacetCounts).
+	ParityFacetCounts bool
 }
 
 // LoadSiteSearch reads the SiteSearch settings from the environment.
@@ -49,6 +53,8 @@ func LoadSiteSearch() SiteSearch {
 		AcceptBrotli:    boolEnv("FEED_GO_SEARCH_ACCEPT_BR", false),
 		HTTP1:           boolEnv("FEED_GO_SEARCH_HTTP1", false),
 		LeanPassthrough: boolEnv("FEED_GO_SEARCH_LEAN_PASSTHROUGH", false),
+
+		ParityFacetCounts: boolEnv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", false),
 	}
 }
 

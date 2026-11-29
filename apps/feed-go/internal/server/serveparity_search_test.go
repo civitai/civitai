@@ -257,7 +257,8 @@ func TestServeParitySearchCountsTheRequestOnce(t *testing.T) {
 
 // Each replay is classified by site-search's selection over the two answer BODIES (CompareSearch,
 // ClassifySearch → classifySearchBodies): the backend's own timing is not compared; a different hit
-// set, or a different count over the same hits, is membership; the same hits re-ranked is order; a
+// set, or (FEED_GO_SEARCH_PARITY_FACET_COUNTS off) a different count over the same hits, is
+// membership; the same hits re-ranked is order; a
 // hit that differs is fields; a facet distribution's difference is counted under the cut category
 // `facetDistribution`. Each differing path is counted under source="serve-parity" only.
 func TestServeParitySearchClassification(t *testing.T) {
@@ -293,7 +294,7 @@ func TestServeParitySearchClassification(t *testing.T) {
 			if v := v1ParityOutcome(t, reg, EndpointSearch, ParityCompared); v != 1 {
 				t.Fatalf("serve_parity{compared} = %v, want 1 (total %v)", v, searchParityTotal(t, reg))
 			}
-			for _, r := range []string{"match", "fields", "order", "membership", "bad_request"} {
+			for _, r := range []string{"match", "fields", "order", "membership", SearchFacetCountsResult, "bad_request"} {
 				want := 0.0
 				if r == tc.result {
 					want = 1
@@ -478,8 +479,9 @@ func TestServeParitySearchNeedsItsOwnUpstreamAndAServedAnswer(t *testing.T) {
 }
 
 // The site-search replay series read 0 from the start: every outcome, the comparison results a replay
-// can count (match, fields, order, membership, bad_request: no match_empty, the compute marks no
-// trivial answer; no match_cached), and the header results.
+// can count (match, fields, order, membership, facet_counts, bad_request: no match_empty, the compute
+// marks no trivial answer; no match_cached), and the header results. facet_counts is seeded whatever
+// FEED_GO_SEARCH_PARITY_FACET_COUNTS reads (the registry here has no switch at all).
 func TestServeParitySearchSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	NewMetrics(reg)
@@ -494,7 +496,7 @@ func TestServeParitySearchSeeded(t *testing.T) {
 			t.Errorf("response{site-search,%s,serve-parity} = %v found=%v, want a 0 series", r, v, found)
 		}
 	}
-	for _, r := range []string{"match", "fields", "order", "membership", "bad_request"} {
+	for _, r := range []string{"match", "fields", "order", "membership", "facet_counts", "bad_request"} {
 		if v, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": "site-search", "result": r, SourceLabel: SourceServeParity}); !found || v != 0 {
 			t.Errorf("compare{site-search,%s,serve-parity} = %v found=%v, want a 0 series", r, v, found)
 		}
@@ -504,8 +506,140 @@ func TestServeParitySearchSeeded(t *testing.T) {
 			t.Errorf("compare{site-search,%s,serve-parity} exists, but a replay cannot count it", r)
 		}
 	}
+	// facet_counts is a site-search replay's only: no shadow series, and no other endpoint's replay.
+	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": "site-search", "result": "facet_counts", SourceLabel: SourceShadow}); found {
+		t.Error("compare{site-search,facet_counts,shadow} exists")
+	}
+	for _, e := range []string{EndpointAsPosts, EndpointV1Models, EndpointV1Images} {
+		if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": e, "result": "facet_counts", SourceLabel: SourceServeParity}); found {
+			t.Errorf("compare{%s,facet_counts,serve-parity} exists", e)
+		}
+	}
 	// The shadow still cannot count order on site-search (a document's classifier has none).
 	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": "site-search", "result": "order", SourceLabel: SourceShadow}); found {
 		t.Error("compare{site-search,order,shadow} exists")
+	}
+}
+
+// FEED_GO_SEARCH_PARITY_FACET_COUNTS over two answer bodies: off (ClassifySearch), the same hits in the
+// same order differing only in counts over the matched set are membership, as before; on
+// (ClassifySearchFacetCounts) they are facet_counts, at the top level, in a multi-search result and in
+// a facet search. Every other result is the same either way: a hit-set difference is membership
+// whatever else differs, a re-rank is order, a hit's field or an echoed member is fields.
+func TestClassifySearchFacetCounts(t *testing.T) {
+	cases := []struct {
+		name, goBody, nodeBody, off, on string
+	}{
+		{"top level, facetDistribution only",
+			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":3,"b":4}}}`,
+			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":5,"b":6}}}`, "membership", "facet_counts"},
+		{"top level, estimatedTotalHits and facetStats",
+			`{"hits":[{"id":111}],"estimatedTotalHits":17,"facetStats":{"size":{"min":2,"max":9}}}`,
+			`{"hits":[{"id":111}],"estimatedTotalHits":19,"facetStats":{"size":{"min":2,"max":13}}}`, "membership", "facet_counts"},
+		{"top level, totalHits and totalPages",
+			`{"hits":[{"id":121}],"totalHits":41,"totalPages":7}`,
+			`{"hits":[{"id":121}],"totalHits":43,"totalPages":8}`, "membership", "facet_counts"},
+		{"multi-search, a result's facetDistribution",
+			`{"results":[{"indexUid":"m","hits":[{"id":131}],"facetDistribution":{"tags":{"x":21}}},{"indexUid":"n","hits":[{"id":132}]}]}`,
+			`{"results":[{"indexUid":"m","hits":[{"id":131}],"facetDistribution":{"tags":{"x":23}}},{"indexUid":"n","hits":[{"id":132}]}]}`, "membership", "facet_counts"},
+		{"multi-search, a result's estimatedTotalHits",
+			`{"results":[{"indexUid":"m","hits":[{"id":141}],"estimatedTotalHits":31}]}`,
+			`{"results":[{"indexUid":"m","hits":[{"id":141}],"estimatedTotalHits":37}]}`, "membership", "facet_counts"},
+		{"facet search, a count",
+			`{"facetHits":[{"value":"p","count":51},{"value":"q","count":52}],"facetQuery":"p"}`,
+			`{"facetHits":[{"value":"p","count":53},{"value":"q","count":52}],"facetQuery":"p"}`, "membership", "facet_counts"},
+		{"another hit and a facet count",
+			`{"hits":[{"id":151},{"id":152}],"facetDistribution":{"type":{"a":61}}}`,
+			`{"hits":[{"id":151},{"id":153}],"facetDistribution":{"type":{"a":62}}}`, "membership", "membership"},
+		{"multi-search, another hit and a count",
+			`{"results":[{"indexUid":"m","hits":[{"id":161}],"estimatedTotalHits":71}]}`,
+			`{"results":[{"indexUid":"m","hits":[{"id":162}],"estimatedTotalHits":72}]}`, "membership", "membership"},
+		{"re-ranked with a facet count",
+			`{"hits":[{"id":171},{"id":172}],"facetDistribution":{"type":{"a":81}}}`,
+			`{"hits":[{"id":172},{"id":171}],"facetDistribution":{"type":{"a":82}}}`, "order", "order"},
+		{"a hit's field with a facet count",
+			`{"hits":[{"id":181,"name":"Brush"}],"facetDistribution":{"type":{"a":91}}}`,
+			`{"hits":[{"id":181,"name":"Pencil"}],"facetDistribution":{"type":{"a":92}}}`, "fields", "fields"},
+		{"the echoed limit with a count",
+			`{"hits":[{"id":191}],"limit":24,"estimatedTotalHits":93}`,
+			`{"hits":[{"id":191}],"limit":25,"estimatedTotalHits":94}`, "fields", "fields"},
+		{"timing only",
+			`{"hits":[{"id":195}],"processingTimeMs":3}`,
+			`{"hits":[{"id":195}],"processingTimeMs":8}`, "match", "match"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := CompareSearch([]byte(tc.goBody), []byte(tc.nodeBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ClassifySearch(r, []byte(tc.goBody), []byte(tc.nodeBody)); got != tc.off {
+				t.Errorf("switch off: ClassifySearch = %q, want %q", got, tc.off)
+			}
+			if got := ClassifySearchFacetCounts(r, []byte(tc.goBody), []byte(tc.nodeBody)); got != tc.on {
+				t.Errorf("switch on: ClassifySearchFacetCounts = %q, want %q", got, tc.on)
+			}
+		})
+	}
+	// Two shadow documents (one backend response, no churn) classify as ClassifySearch's either way.
+	const call = `{"path":"/indexes/tools_v2/search","body":{"q":"t"}}`
+	g := `{"upstream":` + call + `,"body":{"hits":[{"id":197}],"estimatedTotalHits":11}}`
+	n := `{"upstream":` + call + `,"body":{"hits":[{"id":197}],"estimatedTotalHits":12}}`
+	r, err := CompareSearch([]byte(g), []byte(n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ClassifySearchFacetCounts(r, []byte(g), []byte(n)); got != "fields" {
+		t.Errorf("shadow documents: ClassifySearchFacetCounts = %q, want fields", got)
+	}
+}
+
+// The switch reaches the replay (ServeParity.SearchFacetCounts → the replay's selection): a served
+// search whose replay differs only in facetDistribution is counted facet_counts with it on and
+// membership with it off, under source="serve-parity"; a replay with another hit is membership
+// either way.
+func TestServeParitySearchFacetCountsSwitch(t *testing.T) {
+	const goFacets = `{"hits":[{"id":201,"name":"Tool"}],"facetDistribution":{"type":{"brush":7,"pen":8}},"estimatedTotalHits":15}`
+	const nodeFacets = `{"hits":[{"id":201,"name":"Tool"}],"facetDistribution":{"type":{"brush":9,"pen":8}},"estimatedTotalHits":15}`
+	const nodeOtherHit = `{"hits":[{"id":202,"name":"Tool"}],"facetDistribution":{"type":{"brush":9,"pen":8}},"estimatedTotalHits":15}`
+	cases := []struct {
+		name     string
+		on       bool
+		nodeBody string
+		want     string
+	}{
+		{"off, facets only", false, nodeFacets, "membership"},
+		{"on, facets only", true, nodeFacets, "facet_counts"},
+		{"on, another hit and facets", true, nodeOtherHit, "membership"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			node := searchNodeAnswering(tc.nodeBody)
+			s, up, _, _, _ := searchParitySrv(t, reg, node)
+			s.Parity.SearchFacetCounts = tc.on
+			up.res = &sitesearch.Response{Status: 200, Body: []byte(goFacets)}
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, searchRequest(searchToolsPath, searchToolsBody, nil))
+			s.shadows.Wait()
+			if w.Body.String() != goFacets {
+				t.Fatalf("served %q, want the backend's body", w.Body.String())
+			}
+			if v := v1ParityOutcome(t, reg, EndpointSearch, ParityCompared); v != 1 {
+				t.Fatalf("serve_parity{compared} = %v, want 1 (total %v)", v, searchParityTotal(t, reg))
+			}
+			for _, r := range []string{"match", "fields", "order", "membership", "facet_counts", "bad_request"} {
+				want := 0.0
+				if r == tc.want {
+					want = 1
+				}
+				if v := compareCount(t, reg, EndpointSearch, r, SourceServeParity); v != want {
+					t.Errorf("compare{%s,serve-parity} = %v, want %v", r, v, want)
+				}
+			}
+			if v, _ := metricValue(t, reg, "feed_go_shadow_field_diffs_total", map[string]string{"feed_endpoint": EndpointSearch, "category": "facetDistribution", "kind": "value", SourceLabel: SourceServeParity}); v < 1 {
+				t.Fatalf("field_diffs{facetDistribution,value,serve-parity} = %v, want >= 1", v)
+			}
+		})
 	}
 }
