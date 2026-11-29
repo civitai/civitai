@@ -75,7 +75,7 @@ const BASE_URL = 'https://site.example.test';
 
 type World = Record<string, any>;
 type GoldenSearchCall = { index: string; q: string; params: Record<string, unknown> };
-type GoldenStatement = { text: string; values: unknown[] };
+type GoldenStatement = { text: string; values: unknown };
 /** The searches after the first, and the model and training data statements after the first. */
 type Refills = {
   search: GoldenSearchCall[];
