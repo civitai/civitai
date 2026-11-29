@@ -706,6 +706,12 @@ function presentDeclaration(decl: DeclaredStorageCollection, open: boolean) {
     indexes: Object.fromEntries(decl.indexes),
     showAuthor: decl.showAuthor,
     ...(decl.keyedBy ? { keyedBy: decl.keyedBy, open } : {}),
+    // An EXTENSION collection names its base (`@civitai/sdk`'s `extended()` reads it here): the
+    // source app's blockId and its collection. Copied field by field, so a later key on the
+    // parsed declaration never reaches the reply unreviewed.
+    ...(decl.extends
+      ? { extends: { from: decl.extends.from, collection: decl.extends.collection } }
+      : {}),
   };
 }
 

@@ -6121,3 +6121,63 @@ describe('an index a reindex run is building (app-blocks-storage-index-backfill)
     expect(Object.hasOwn(await info(), 'indexStates')).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// EXTENSIONS in info: a collection declared with `extends` names its base, so `@civitai/sdk`'s
+// `extended()` can refuse a collection that is not one. The base's blockId and collection name
+// are distinct from every other string in the fixture (and from this app's own names).
+// ---------------------------------------------------------------------------
+
+describe('info: an extension collection names its base', () => {
+  const EXT_SCOPES = ['apps:storage'];
+  const EXT_MANIFEST = {
+    scopes: EXT_SCOPES,
+    storage: {
+      imports: [{ from: 'ext-base-app-41', collections: ['ledger_rows'], access: 'read' }],
+      collections: {
+        annotations: {
+          visibility: 'private',
+          extends: { from: 'ext-base-app-41', collection: 'ledger_rows' },
+          indexes: { stars: 'number' },
+        },
+        scratch: { visibility: 'private' },
+      },
+    },
+  };
+
+  it('carries extends { from, collection } on the extension, and no extends key elsewhere', async () => {
+    // The serving path reads the approved manifest with every feature on, so it is declared.
+    expect(parseManifestStorage(EXT_MANIFEST, APP_STORAGE_ALL_FEATURES_ON).errors).toEqual([]);
+    const app = freshApps('approved', EXT_MANIFEST).A;
+    const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
+    const r = await call({ token: t, method: 'GET', path: '' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const collections = (r.body as { collections: Record<string, Record<string, unknown>> })
+      .collections;
+    expect(collections.annotations).toEqual({
+      kind: 'docs',
+      visibility: 'private',
+      indexes: { stars: 'number' },
+      showAuthor: false,
+      extends: { from: 'ext-base-app-41', collection: 'ledger_rows' },
+    });
+    // `toEqual` passes a key present as `undefined`, so the key sets are pinned too.
+    expect(Object.keys(collections.annotations).sort()).toEqual([
+      'extends',
+      'indexes',
+      'kind',
+      'showAuthor',
+      'visibility',
+    ]);
+    expect(Object.keys(collections.annotations.extends as object).sort()).toEqual([
+      'collection',
+      'from',
+    ]);
+    expect(Object.keys(collections.scratch).sort()).toEqual([
+      'indexes',
+      'kind',
+      'showAuthor',
+      'visibility',
+    ]);
+  });
+});
