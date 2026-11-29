@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type * as PrizeService from '~/server/services/prize.service';
+import type * as FliptClient from '~/server/flipt/client';
+import type * as ChallengeMetrics from '~/server/prom/challenge.metrics';
 import client from 'prom-client';
 import { freshPersistedWinner } from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -74,13 +76,13 @@ vi.mock('~/server/events', () => ({
 }));
 
 vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/server/flipt/client')>();
+  const actual = await importOriginal<typeof FliptClient>();
   return { ...actual, isFlipt: vi.fn().mockResolvedValue(false) };
 });
 
 // Spy THROUGH to the real record helpers so the assertions can read the real registry series.
 vi.mock('~/server/prom/challenge.metrics', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/server/prom/challenge.metrics')>();
+  const actual = await importOriginal<typeof ChallengeMetrics>();
   return {
     ...actual,
     recordChallengeCompleted: vi.fn(actual.recordChallengeCompleted),
@@ -653,5 +655,63 @@ describe('pickWinnersForChallenge — labels stay enum-bound', () => {
       expect(values).toHaveLength(1);
       expect(values[0].labels.source).toBe('unknown');
     }
+  });
+});
+
+const { CloseRefusedError } = await import(
+  '~/server/games/daily-challenge/challenge-sendable-field'
+);
+const { legacyAbsoluteEngine } = await import(
+  '~/server/games/daily-challenge/challenge-engine-legacy'
+);
+
+describe('pickWinnersForChallenge — a close that keeps refusing', () => {
+  const HOUR = 60 * 60 * 1000;
+  /** One completion attempt whose close is refused; the counter write answers `refusals`. */
+  async function refusedClose(refusals: number, endedAgoMs: number) {
+    vi.spyOn(legacyAbsoluteEngine, 'rankField').mockRejectedValueOnce(
+      new CloseRefusedError('pairwise close refused', 2)
+    );
+    mockGetChallengeById.mockResolvedValue(challengeRecordWith('User'));
+    mockChallengeJudgeRow('User');
+    mockJudgedEntryRows([
+      { imageId: 1, userId: 100, username: 'alice' },
+      { imageId: 2, userId: 200, username: 'bob' },
+    ]);
+    mockDbWriteQueryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
+      (strings as unknown as string[]).join('').includes('closeRefusals')
+        ? [{ refusals, endsAt: new Date(Date.now() - endedAgoMs) }]
+        : []) as never);
+    return pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+  }
+
+  it('still refuses, refunding and completing nothing, before the cap', async () => {
+    await expect(refusedClose(23, HOUR)).rejects.toThrow(/close refused/);
+    expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
+    expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
+    expect(mockGenerateWinners).not.toHaveBeenCalled();
+  });
+
+  it('refunds and completes with no winners at the cap', async () => {
+    await refusedClose(24, HOUR);
+    expect(mockRefundUserChallengeFunds).toHaveBeenCalledExactlyOnceWith(
+      currentChallenge.challengeId
+    );
+    expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledTimes(1);
+    expect(mockGenerateWinners).not.toHaveBeenCalled();
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+  });
+
+  it('refunds and completes a day past its end, whatever the count', async () => {
+    await refusedClose(1, 25 * HOUR);
+    expect(mockRefundUserChallengeFunds).toHaveBeenCalledTimes(1);
+    expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it('does nothing on a rerun once another run holds or finished the close', async () => {
+    mockClaimChallengeForCompletion.mockResolvedValue(null);
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+    expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
+    expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
   });
 });

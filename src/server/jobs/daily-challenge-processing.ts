@@ -7,6 +7,10 @@ import dayjs from '~/shared/utils/dayjs';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { NotificationCategory } from '~/server/common/enums';
 import {
+  CloseRefusedError,
+  countCloseRefusal,
+} from '~/server/games/daily-challenge/challenge-sendable-field';
+import {
   getImageIdsThatMayLeaveSite,
   imageMayLeaveSiteSql,
   imageNotRestrictedSql,
@@ -1818,8 +1822,7 @@ export async function pickWinnersForChallenge(
           ? { limit: Infinity, perUserBest: !judgingEngine.dedupesAfterRanking }
           : undefined
       );
-      if (!judgedEntries.length) {
-        log('No judged entries for challenge:', currentChallenge.challengeId);
+      const completeWithNoWinners = async () => {
         // Zero-winner completion of a paid user challenge strands its entry fees + initial prize in
         // account 0 (no payout runs below). Reverse the actual charges (mint-safe + idempotent —
         // keyed off real charges) BEFORE marking Completed. No-op for daily/mod/system.
@@ -1841,6 +1844,11 @@ export async function pickWinnersForChallenge(
         recordChallengeCompleted({ source: challengeJudgeRow?.source });
         const freshChallenge = await getChallengeById(currentChallenge.challengeId);
         if (freshChallenge) await logChallengeSpendMetric(freshChallenge);
+      };
+
+      if (!judgedEntries.length) {
+        log('No judged entries for challenge:', currentChallenge.challengeId);
+        await completeWithNoWinners();
         return;
       }
 
@@ -1869,7 +1877,24 @@ export async function pickWinnersForChallenge(
         resourceConcept: parseChallengeMetadata(challengeJudgeRow?.metadata).resourceConcept,
         categories: userCategories,
       });
-      const ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      let ranked: typeof judgedEntries;
+      try {
+        ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      } catch (error) {
+        if (!(error instanceof CloseRefusedError)) throw error;
+        // Withheld entries would decide it. A partial field is never ranked or paid; once the
+        // refusals reach the cap, the challenge completes with no winners and is refunded.
+        const { refusals, capped } = await countCloseRefusal(currentChallenge.challengeId);
+        if (!capped) throw error;
+        logToAxiom({
+          type: 'warning',
+          name: 'challenge-close-refusal-cap',
+          challengeId: currentChallenge.challengeId,
+          payload: { refusals, withheld: error.withheld },
+        });
+        await completeWithNoWinners();
+        return;
+      }
       // One entry per user, chosen by the RANKING rather than by the absolute score that the
       // ranking exists to replace. Applied after rankField so the engine's coverage assertion still
       // compares against the field it was given. A no-op for legacy, which was handed one entry per
