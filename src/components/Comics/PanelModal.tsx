@@ -46,7 +46,7 @@ import {
 } from '~/components/Comics/comic-project-constants';
 import { EnhancePromptInPlace } from '~/components/Comics/EnhancePromptInPlace';
 import { ImageSelectionSection } from '~/components/Comics/ImageSelectionSection';
-import { isImageSelectionEmpty } from '~/components/Comics/panel-selection';
+import { isGenerateBlockedBySelection } from '~/components/Comics/panel-selection';
 import { LayoutPicker, LAYOUT_OPTIONS } from '~/components/Comics/LayoutPicker';
 import type { LayoutOption } from '~/components/Comics/LayoutPicker';
 import { MentionTextarea } from '~/components/Comics/MentionTextarea';
@@ -839,7 +839,7 @@ export function PanelModal({
                   queueFull ||
                   generationDisabled ||
                   isEnhancing ||
-                  (needsImageSelection && isImageSelectionEmpty(selectedImageIds))
+                  isGenerateBlockedBySelection(needsImageSelection, selectedImageIds)
                 }
                 onPerformTransaction={onGeneratePanel}
                 showPurchaseModal
@@ -1066,7 +1066,7 @@ export function PanelModal({
                 disabled={
                   !enhanceSourceImage ||
                   enhanceGenCost == null ||
-                  (needsImageSelection && isImageSelectionEmpty(selectedImageIds)) ||
+                  isGenerateBlockedBySelection(needsImageSelection, selectedImageIds) ||
                   (!!prompt.trim() && (queueFull || generationDisabled)) ||
                   isEnhancing
                 }

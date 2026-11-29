@@ -58,7 +58,11 @@ import {
 } from '~/components/Comics/comic-project-constants';
 import { PanelCard, SortablePanel, getNsfwLabel } from '~/components/Comics/PanelCard';
 import { PanelDetailDrawer } from '~/components/Comics/PanelDetailDrawer';
-import { isImageSelectionEmpty, storedImageSelection } from '~/components/Comics/panel-selection';
+import {
+  isImageSelectionEmpty,
+  selectionAfterMentionChange,
+  storedImageSelection,
+} from '~/components/Comics/panel-selection';
 
 import { PanelModal } from '~/components/Comics/PanelModal';
 import { ProjectSettingsModal } from '~/components/Comics/ProjectSettingsModal';
@@ -411,12 +415,9 @@ function ProjectWorkspace() {
       }
     }
 
-    // Filter out removed images, add new ones
-    const next = selectedImageIds.filter((id) => !removedImageIds.has(id)).concat(addedImageIds);
-
-    // If result is empty (shouldn't happen normally), reset to null, unless nothing was picked yet:
-    // that selection must stay empty until the user picks.
-    setSelectedImageIds(next.length > 0 || selectedImageIds.length === 0 ? next : null);
+    setSelectedImageIds(
+      selectionAfterMentionChange(selectedImageIds, removedImageIds, addedImageIds)
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mentionedIdKey]);
 

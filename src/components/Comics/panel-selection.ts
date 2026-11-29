@@ -14,3 +14,23 @@ export function storedImageSelection(
 /** Whether the user still has to pick the reference images to generate with. */
 export const isImageSelectionEmpty = (selectedImageIds: number[] | null) =>
   selectedImageIds !== null && selectedImageIds.length === 0;
+
+/** Whether Generate waits on the user to pick, when the picker is shown and nothing is picked. */
+export const isGenerateBlockedBySelection = (
+  needsImageSelection: boolean,
+  selectedImageIds: number[] | null
+) => needsImageSelection && isImageSelectionEmpty(selectedImageIds);
+
+/**
+ * The selection after the mentioned references change: the images of removed references drop out
+ * and those of added ones come in. One left empty falls back to every image (null), unless nothing
+ * was picked to begin with: that selection stays empty until the user picks.
+ */
+export function selectionAfterMentionChange(
+  selectedImageIds: number[],
+  removedImageIds: Set<number>,
+  addedImageIds: number[]
+): number[] | null {
+  const next = selectedImageIds.filter((id) => !removedImageIds.has(id)).concat(addedImageIds);
+  return next.length > 0 || selectedImageIds.length === 0 ? next : null;
+}
