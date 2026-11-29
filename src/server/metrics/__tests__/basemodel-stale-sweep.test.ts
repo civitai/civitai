@@ -78,10 +78,10 @@ describe('stale base-model sweep', () => {
     expect(cursor).toBe(0);
   });
 
-  it('starts from the first model when there is no cursor', async () => {
-    cursor = undefined;
-    await expect(sweepStaleBaseModelRows(ctx(), 10)).resolves.toBeUndefined();
+  it('a slice larger than what is left sweeps to the end and wraps', async () => {
+    await sweepStaleBaseModelRows(ctx(), 10);
 
     expect(await rows()).toEqual(['10:SDXL 1.0', '20:Flux.1 D']);
+    expect(cursor).toBe(0);
   });
 });
