@@ -158,6 +158,10 @@ type Config struct {
 	// model.getAll input carrying a key outside the schema as zod does, without it. Off, it is the
 	// `input-unknown-key` fallback.
 	GetAllServeInputUnknownKey bool
+	// GetAllServeInputPending is FEED_GO_GETALL_SERVE_INPUT_PENDING (default off): compute a
+	// model.getAll request with `pending` (the unrated level clause, and the uncached pending image
+	// read from the replica). Off, `pending: true` is the `input-pending` fallback.
+	GetAllServeInputPending bool
 	// GetAllServeSortRecentlyAdded is FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED (default off): compute a
 	// model.getAll request sorted Recently Added beside a collection (the CollectionItem join). Off, it
 	// is the `model-sort-recently-added` fallback, as it stays without a collection (Node's 400).
@@ -592,6 +596,7 @@ func Load() (*Config, error) {
 		GetAllServeInputAvailability:       boolEnv("FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", false),
 		GetAllServeInputPage:               boolEnv("FEED_GO_GETALL_SERVE_INPUT_PAGE", false),
 		GetAllServeInputUnknownKey:         boolEnv("FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", false),
+		GetAllServeInputPending:            boolEnv("FEED_GO_GETALL_SERVE_INPUT_PENDING", false),
 		GetAllServeSortRecentlyAdded:       boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
 		GetAllServeGallerySettingsMiss:     boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
 		TierMetadataKey:                    tierMetadataKey(),

@@ -661,7 +661,7 @@ func run(log *slog.Logger) error {
 				Query: cfg.GetAllServeInputQuery, Hidden: cfg.GetAllServeInputHidden, RecentlyAdded: cfg.GetAllServeSortRecentlyAdded,
 				SupportsGeneration: cfg.GetAllServeInputSupportsGeneration, IsFeatured: cfg.GetAllServeInputIsFeatured,
 				Availability: cfg.GetAllServeInputAvailability, Page: cfg.GetAllServeInputPage,
-				UnknownKeys: cfg.GetAllServeInputUnknownKey},
+				UnknownKeys: cfg.GetAllServeInputUnknownKey, Pending: cfg.GetAllServeInputPending},
 			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
@@ -673,6 +673,9 @@ func run(log *slog.Logger) error {
 		NewCreators: infinite.NewCreators,
 		// `isFeatured`: getFeaturedModels' cached entry, read-only (FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED).
 		Featured: &modelfeed.PackedFeaturedModels{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+		// `pending`: the pending image read's tag ids (tagIdsForImagesCache, misses computed as the
+		// version-images read computes them; FEED_GO_GETALL_SERVE_INPUT_PENDING).
+		PendingTags: sources,
 		// A flagged viewer's cached personal Hot lead, read-only, for their later pages
 		// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR).
 		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
@@ -983,7 +986,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED", cfg.GetAllServeInputIsFeatured,
 		"FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", cfg.GetAllServeInputAvailability,
 		"FEED_GO_GETALL_SERVE_INPUT_PAGE", cfg.GetAllServeInputPage,
-		"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", cfg.GetAllServeInputUnknownKey)
+		"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", cfg.GetAllServeInputUnknownKey,
+		"FEED_GO_GETALL_SERVE_INPUT_PENDING", cfg.GetAllServeInputPending)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,
