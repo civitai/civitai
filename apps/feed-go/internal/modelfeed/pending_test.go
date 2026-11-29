@@ -2,6 +2,7 @@ package modelfeed
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -148,13 +149,13 @@ func (f *fakePendingTags) ImageTagIDs(_ context.Context, ids []int) (map[int]any
 	return f.tags, nil
 }
 
-// pendingRow is one row of the pending image read, in its SELECT order.
-func pendingRow(id, owner, level, version int, metadata string) []any {
+// pendingRow is one row of the pending image read, in its SELECT order, uploaded by user 9 to version 10.
+func pendingRow(id, level int, metadata string) []any {
 	var meta any
 	if metadata != "" {
 		meta = metadata
 	}
-	return []any{id, owner, nil, "u" + strconv.Itoa(id), level, 512, 768, nil, "image", meta, false, false, version, "Public",
+	return []any{id, 9, nil, "u" + strconv.Itoa(id), level, 512, 768, nil, "image", meta, false, false, 10, "Public",
 		false, false, false, nil}
 }
 
@@ -179,8 +180,8 @@ func pendingEnv(rows [][]any, page []testRow) (*env, *[]string) {
 // tags, without `tags` (no include). The cache's own images for the version are not read.
 func TestServePendingImages(t *testing.T) {
 	e, stmts := pendingEnv([][]any{
-		pendingRow(801, 9, 0, 10, `{"width": 512}`),
-		pendingRow(802, 9, 1, 10, ""),
+		pendingRow(801, 0, `{"width": 512}`),
+		pendingRow(802, 1, ""),
 	}, []testRow{{id: 1, owner: 9, cursor: "a"}})
 	e.sources.images[10] = []superjson.Object{image(999, 9, 1, nil)} // the cache: must not be read
 	in, err := parseWith(t, `{"json":{"pending":true,"limit":2,"browsingLevel":1}}`, Ports{Pending: true})
@@ -207,7 +208,7 @@ func TestServePendingImages(t *testing.T) {
 		t.Fatalf("images %v, want 801 and 802", imgs)
 	}
 	first := list[0].(superjson.Object)
-	var keys []string
+	keys := make([]string, 0, len(first))
 	for _, f := range first {
 		keys = append(keys, f.Key)
 	}
@@ -215,8 +216,8 @@ func TestServePendingImages(t *testing.T) {
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("image keys %v, want %v", keys, wantKeys)
 	}
-	if id, _ := first.Get("id"); id != int64(801) {
-		t.Fatalf("first image %v, want 801", id)
+	if id, _ := first.Get("id"); fmt.Sprint(id) != "801" {
+		t.Fatalf("first image %v (%T), want 801", id, id)
 	}
 	if md, _ := first.Get("metadata"); md == nil {
 		t.Fatalf("metadata not decoded: %#v", md)
@@ -227,7 +228,7 @@ func TestServePendingImages(t *testing.T) {
 // from tagIdsForImagesCache, undefined for an image the cache holds none for
 // (`image.tags = tagIdsVar?.[image.id]?.tags`); the owner's own images are not filtered by them.
 func TestServePendingImagesTags(t *testing.T) {
-	e, _ := pendingEnv([][]any{pendingRow(801, 9, 1, 10, ""), pendingRow(802, 9, 1, 10, "")},
+	e, _ := pendingEnv([][]any{pendingRow(801, 1, ""), pendingRow(802, 1, "")},
 		[]testRow{{id: 1, owner: 9, cursor: "a"}})
 	tags := &fakePendingTags{tags: map[int]any{801: []any{int64(5)}}}
 	e.deps.PendingTags = tags
@@ -254,7 +255,7 @@ func TestServePendingImagesTags(t *testing.T) {
 		t.Fatalf("tags not last: %v", last)
 	}
 	// No tag reader configured: a page that needs tags falls back.
-	e, _ = pendingEnv([][]any{pendingRow(801, 9, 1, 10, "")}, []testRow{{id: 1, owner: 9, cursor: "a"}})
+	e, _ = pendingEnv([][]any{pendingRow(801, 1, "")}, []testRow{{id: 1, owner: 9, cursor: "a"}})
 	if _, err := serve(t, e, in, &Viewer{ID: 9}); fallback.Reason(err) != "pending-tags-unconfigured" {
 		t.Fatalf("no reader: %v", err)
 	}
