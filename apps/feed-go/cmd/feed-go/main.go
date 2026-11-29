@@ -733,6 +733,16 @@ func run(log *slog.Logger) error {
 		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: that 503 also when no time is left to retry.
 		AnswerInfiniteFeedUnavailableNoTime: cfg.InfiniteAnswerFeedUnavailableNoTime,
 
+		// The fixed answers (each default off): a request-decided Node answer written here.
+		V1ModelsAnswerMethod:      cfg.V1ModelsAnswerMethod,
+		V1ModelsIDServeMethods:    cfg.V1ModelsIDServeMethods,
+		V1ImagesServeMethods:      cfg.V1ImagesServeMethods,
+		V1ModelsAnswerAuthOnly:    cfg.V1ModelsAnswerAuthOnly,
+		V1ModelsAnswerPageLimit:   cfg.V1ModelsAnswerPageLimit,
+		V1ImagesAnswerPageLimit:   cfg.V1ImagesAnswerPageLimit,
+		V1ImagesAnswerFeedRefused: cfg.V1ImagesAnswerFeedRefused,
+		TRPCAnswerOrigin:          cfg.TRPCAnswerOrigin,
+
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
 		AllowedOrigins: cfg.AllowedOriginHosts,
@@ -860,6 +870,14 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", cfg.InfiniteAnswerFeedUnavailableNoTime,
 		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", cfg.InfiniteServeCollectionContributor,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
+	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,
+		"FEED_GO_V1_MODELS_ID_SERVE_METHODS", cfg.V1ModelsIDServeMethods,
+		"FEED_GO_V1_IMAGES_SERVE_METHODS", cfg.V1ImagesServeMethods,
+		"FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", cfg.V1ModelsAnswerAuthOnly,
+		"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", cfg.V1ModelsAnswerPageLimit,
+		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
+		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
+		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,

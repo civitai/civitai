@@ -133,6 +133,35 @@ type Server struct {
 	// request from a blocked region here (writeRegionBlocked, outcome `region_blocked`) instead of
 	// proxying it as the `region-blocked` fallback. Off, the request is handed back as before.
 	AnswerRegionBlocked bool
+	// The fixed answers (fixed_answer.go, DESIGN.md §6.3), each FEED_GO_* switch default off: a
+	// request the Node app answers with a response the request alone decides is written here (outcome
+	// `fixed_answer`) instead of handed back. Off, it is the same fallback as before.
+	//
+	// V1ModelsAnswerMethod is FEED_GO_V1_MODELS_ANSWER_METHOD: `/api/v1/models` to a method other than
+	// GET, MixedAuthEndpoint's CORS preflight 200 (OPTIONS) or 405 (anything else).
+	V1ModelsAnswerMethod bool
+	// V1ModelsIDServeMethods is FEED_GO_V1_MODELS_ID_SERVE_METHODS: on `/api/v1/models/{id}`, HEAD and
+	// a POST with no body computed as a GET (PublicEndpoint has no method gate), and OPTIONS without
+	// an Origin or an Authorization answered with the CORS preflight's 200.
+	V1ModelsIDServeMethods bool
+	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no
+	// block-scope middleware, so every OPTIONS is the preflight's 200).
+	V1ImagesServeMethods bool
+	// V1ModelsAnswerAuthOnly is FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY: `/api/v1/models`' 401 to a
+	// signed-out caller naming `favorites` or `hidden`.
+	V1ModelsAnswerAuthOnly bool
+	// V1ModelsAnswerPageLimit is FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT: `/api/v1/models`' paging 429.
+	V1ModelsAnswerPageLimit bool
+	// V1ImagesAnswerPageLimit is FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT: `/api/v1/images`' paging 429.
+	V1ImagesAnswerPageLimit bool
+	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
+	// query the feed mapper refuses (`feed-refused`).
+	V1ImagesAnswerFeedRefused bool
+	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: on the public tRPC routes, the app's 401 to a
+	// request from an origin it does not accept that carries no credential (errOriginFor). Only for a
+	// deployment in front of a production build of the app (a non-production build accepts every
+	// origin).
+	TRPCAnswerOrigin bool
 	// AnswerInfiniteFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, write the app's 503 here (writeFeedUnavailable, outcome
 	// `feed_unavailable`) for a feed-service failure the app answers with it whatever
@@ -1088,8 +1117,10 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 			c, err = s.computeServe(r, endpoint, s.bearerOrigin(fn))
 		default:
 			// The app's answer differs by environment and credential (non-production and bearer callers
-			// are accepted, a cookie caller in production is refused): never decided here.
-			err = fallback.New("origin")
+			// are accepted, a cookie caller in production is refused): decided here only for a request
+			// carrying no credential, whose answer in production is the app's 401 (errOriginFor), written
+			// with TRPCAnswerOrigin on.
+			err = s.errOriginFor(r)
 		}
 	}
 	if err == nil {
@@ -1118,6 +1149,9 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 	}
 	// r, not ctx, carries the devalue mark (set above, after the span).
 	if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+		return
+	}
+	if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
 		return
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {

@@ -44,7 +44,14 @@ or a paged query (outcome `feed_unavailable`; DESIGN.md §14.11), after one retr
 the second call the app would have made after a hand-back (`feed_go_feed_retry_total`). When the
 request budget leaves no time for that retry, the request is still handed back (`handed_back`) unless
 `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then it gets the same 503
-(`no_time_answered`), and the client's own retry is the second call.
+(`no_time_answered`), and the client's own retry is the second call. Likewise,
+a response the app gives on the request alone (a 405 or CORS preflight on the REST routes, their 401
+and paging 429s, the images route's refused-feed 400, the tRPC routes' origin 401) can be written here,
+each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
+`FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
+`FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
+`FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
+`FEED_GO_TRPC_ANSWER_ORIGIN`; outcome `fixed_answer`; DESIGN.md §6.3).
 
 Every answer on the public routes carries `X-Feed-Go-Served`: `go` when this service computed it
 (or answered the error itself), `node` when it was proxied to the Node app, including the proxy's own 502. The browser's shadow compare (`src/utils/faro/shadowCompare.ts`) reads it, so a proxied answer,

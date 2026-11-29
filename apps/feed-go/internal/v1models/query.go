@@ -9,6 +9,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
 // ListInput is modelsEndpointSchema.safeParse(req.query) (src/server/schema/model.schema.ts) for
@@ -161,8 +162,11 @@ func ParseList(raw string) (*ListInput, error) {
 	for _, p := range params {
 		switch {
 		case authedOnly[p.Key]:
-			// authedOnlyOptions: a signed-out caller naming either is a 401.
-			return nil, fallback.New("v1-models-authed-only")
+			// authedOnlyOptions: a signed-out caller naming either is a 401, the handler's first check
+			// (before the schema, so whatever else the query holds), with the wrapper's headers.
+			return nil, nodeanswer.Wrap(fallback.New("v1-models-authed-only"), nodeanswer.Answer{
+				Kind: nodeanswer.V1ModelsAuthedOnly, Status: 401, Body: []byte(nodeanswer.UnauthorizedBody),
+			})
 		case p.Key == "query" && !textQueryAbsent(p.Values):
 			if len(p.Values) != 1 {
 				// A repeated `query` is an array: the schema answers a 400.
@@ -304,7 +308,13 @@ func ParseList(raw string) (*ListInput, error) {
 	}
 	usingPaging := in.Page > 0 && in.Cursor == ""
 	if usingPaging && in.Page*in.Limit > 1000 {
-		return nil, fallback.New("v1-models-page-limit")
+		// The handler's 429, after the schema accepted the query (every key read above as it reads
+		// it) and after it set its own `private, no-store` for a truthy nsfw.
+		a := nodeanswer.Answer{Kind: nodeanswer.V1ModelsPageLimit, Status: 429, Body: []byte(nodeanswer.PageLimitBody)}
+		if in.Nsfw {
+			a.CacheControl = noStoreCacheControl
+		}
+		return nil, nodeanswer.Wrap(fallback.New("v1-models-page-limit"), a)
 	}
 	if in.Text != "" {
 		if err := parseTextSearch(in); err != nil {

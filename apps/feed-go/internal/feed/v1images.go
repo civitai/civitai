@@ -3,6 +3,7 @@ package feed
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -126,7 +128,10 @@ func ServeV1(ctx context.Context, d *V1Deps, req V1Request) (*V1Answer, error) {
 	}
 	usingPaging := in.Page != 0 && in.Cursor == ""
 	if usingPaging && in.Page*in.Limit > 1000 {
-		return nil, fallback.New("v1-page-limit") // Node answers a 429
+		// Node answers its 429 (before the handler's own Cache-Control, so with the wrapper's).
+		return nil, nodeanswer.Wrap(fallback.New("v1-page-limit"), nodeanswer.Answer{
+			Kind: nodeanswer.V1ImagesPageLimit, Status: 429, Body: []byte(nodeanswer.PageLimitBody),
+		})
 	}
 	viewer := Viewer{}
 	if req.Viewer != nil {
@@ -325,7 +330,11 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 		// A refused feed cursor is a 400 ("cannot be continued with these filters"), and so is a
 		// rejected shape; every other refusal is an empty page (answerWithoutFeed).
 		if refusal.Rejected || feedCursor {
-			return nil, fallback.New("feed-refused")
+			fb := fallback.New("feed-refused")
+			if a, ok := feedRefusedAnswer(refusal.Reason, feedCursor); ok {
+				return nil, nodeanswer.Wrap(fb, a)
+			}
+			return nil, fb
 		}
 		return &v1Result{}, nil
 	}
@@ -1157,3 +1166,54 @@ func nextPageURL(in *V1Input, host, path string, production, usingPaging bool, n
 }
 
 var hostRE = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]{1,5})?$`)
+
+// feedRefusedAnswer is the 400 the handler answers a request the feed mapper refused
+// (getImagesFromFeedServiceForRest, src/server/services/image.service.ts): a `feed:` cursor is
+// refused whatever the reason (the reason is a mapper refusal, never `hydrate:empty` nor transient),
+// else answerWithoutFeed's BAD_REQUEST for the rejected reasons: `sort:`, DEEP_OFFSET and
+// CURSOR_UNPARSED. handleEndpointError passes a 4xx TRPCError's message through as `{"message":…}`
+// (JSON.parse of a plain string fails) under noStore's `no-store, max-age=0`. ok is false for a reason
+// it has no text for, or a sort name whose JSON text is not plain ASCII (the request then falls back
+// as before).
+func feedRefusedAnswer(reason string, feedCursor bool) (nodeanswer.Answer, bool) {
+	var msg string
+	switch {
+	case feedCursor:
+		msg = "This cursor cannot be continued with these filters"
+	case strings.HasPrefix(reason, "sort:"):
+		msg = `Sort "` + strings.TrimPrefix(reason, "sort:") + `" is not supported`
+	case reason == fmt.Sprintf("offset>%d", feedsvc.MaxOffset):
+		msg = "This feed cannot be paged this far; narrow the filters"
+	case reason == "cursor:unparsed":
+		msg = "Malformed cursor; pass the nextCursor from the previous page"
+	default:
+		return nodeanswer.Answer{}, false
+	}
+	body, ok := plainJSONMessage(msg)
+	if !ok {
+		return nodeanswer.Answer{}, false
+	}
+	return nodeanswer.Answer{
+		Kind: nodeanswer.V1ImagesFeedRefused, Status: 400, Body: body, CacheControl: "no-store, max-age=0",
+	}, true
+}
+
+// plainJSONMessage is JSON.stringify({message: msg}) for a message of printable ASCII: a `"` or `\`
+// escaped with a backslash, nothing else escaped. Any other byte (a control character, non-ASCII,
+// which JSON.stringify and Go's encoder escape differently) is refused.
+func plainJSONMessage(msg string) ([]byte, bool) {
+	out := make([]byte, 0, len(msg)+16)
+	out = append(out, `{"message":"`...)
+	for i := 0; i < len(msg); i++ {
+		c := msg[i]
+		switch {
+		case c == '"' || c == '\\':
+			out = append(out, '\\', c)
+		case c >= 0x20 && c < 0x7f:
+			out = append(out, c)
+		default:
+			return nil, false
+		}
+	}
+	return append(out, `"}`...), true
+}

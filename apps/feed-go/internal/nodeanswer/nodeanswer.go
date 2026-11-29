@@ -1,0 +1,96 @@
+// Package nodeanswer marks a fallback whose Node answer is known from the request alone.
+//
+// Some requests this service does not compute are answered by the Node app with a fixed response the
+// request alone decides: a 405 to a method the route does not take, a CORS preflight, a 401 to a
+// signed-out caller naming a signed-in-only filter, the 429 of the paging guard, the 400 a feed cursor
+// that cannot be continued gets. Handing such a request back costs the app a whole request to write a
+// few constant bytes. An Error carries that answer beside the fallback it would otherwise be: with the
+// answer's own switch on (Kind) the public route writes the answer here; off, the request is the same
+// fallback as before (Unwrap, so fallback.Reason and fallback.SafeDetail read through it), and the
+// shadow, which never writes to a client, counts it as it always did.
+package nodeanswer
+
+import "errors"
+
+// Kind names which behaviour an answer belongs to; each is behind its own default-off switch, which
+// the public route reads before writing it (server.Server.fixedAnswerOn).
+type Kind string
+
+// The kinds, one per switch.
+const (
+	// V1ModelsMethod: `/api/v1/models` to a method other than GET (MixedAuthEndpoint: the CORS
+	// preflight's 200 to OPTIONS, a 405 to anything else). FEED_GO_V1_MODELS_ANSWER_METHOD.
+	V1ModelsMethod Kind = "v1-models-method"
+	// V1ModelsIDMethod: the CORS preflight's 200 to OPTIONS on `/api/v1/models/{id}` (PublicEndpoint).
+	// FEED_GO_V1_MODELS_ID_SERVE_METHODS, which also computes HEAD and an empty POST as a GET.
+	V1ModelsIDMethod Kind = "v1-models-id-method"
+	// V1ImagesMethod: the CORS preflight's 200 to OPTIONS on `/api/v1/images` (PublicEndpoint).
+	// FEED_GO_V1_IMAGES_SERVE_METHODS, which also computes HEAD and an empty POST as a GET.
+	V1ImagesMethod Kind = "v1-images-method"
+	// V1ModelsAuthedOnly: the 401 `/api/v1/models` answers a signed-out caller naming `favorites` or
+	// `hidden`. FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY.
+	V1ModelsAuthedOnly Kind = "v1-models-authed-only"
+	// V1ModelsPageLimit: the 429 of `/api/v1/models`' paging guard. FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT.
+	V1ModelsPageLimit Kind = "v1-models-page-limit"
+	// V1ImagesPageLimit: the 429 of `/api/v1/images`' paging guard. FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT.
+	V1ImagesPageLimit Kind = "v1-images-page-limit"
+	// V1ImagesFeedRefused: the 400 `/api/v1/images` answers a query the feed service refuses (a feed
+	// cursor it cannot continue, a sort it does not serve, an offset past its bound, a cursor it cannot
+	// read). FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED.
+	V1ImagesFeedRefused Kind = "v1-images-feed-refused"
+	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
+	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
+	TRPCOrigin Kind = "trpc-origin"
+)
+
+// The JSON bodies the REST handlers write with these answers (res.json over the literal object).
+const (
+	// PageLimitBody is both REST paging guards' 429 (src/pages/api/v1/models/index.ts and
+	// src/pages/api/v1/images/index.ts: "Enforce new paging limit").
+	PageLimitBody = `{"error":"You've requested too many pages, please use cursors instead"}`
+	// UnauthorizedBody is `/api/v1/models`' authedOnlyOptions 401.
+	UnauthorizedBody = `{"error":"Unauthorized"}`
+	// MethodNotAllowedBody is MixedAuthEndpoint's 405 (src/server/utils/endpoint-helpers.ts).
+	MethodNotAllowedBody = `{"error":"Method not allowed"}`
+)
+
+// Answer is the response, as the Node route writes it, less the headers every answer of that route
+// carries (the writer adds those: server.writeFixedAnswer).
+type Answer struct {
+	Kind Kind
+	// Status is the HTTP status.
+	Status int
+	// Body is the JSON text res.json writes (JSON.stringify's bytes); nil for a body-less answer (the
+	// CORS preflight's `res.status(200).end()`).
+	Body []byte
+	// CacheControl is the Cache-Control the route ends with when it is not the endpoint wrapper's own
+	// (a handler's, or the API policy's default an answer written before the wrapper's own write
+	// keeps); "" = the wrapper's.
+	CacheControl string
+	// Preflight: the CORS preflight answer (addCorsHeaders' OPTIONS arm): Access-Control-Max-Age, and
+	// no ETag (`end()` is not res.send, so Next computes none).
+	Preflight bool
+}
+
+// Error is a fallback (Fallback) whose Node answer is Answer.
+type Error struct {
+	Answer   Answer
+	Fallback error
+}
+
+func (e *Error) Error() string { return e.Fallback.Error() }
+
+// Unwrap is Fallback, so errors.As finds the *fallback.Error (its reason and safe detail) through it.
+func (e *Error) Unwrap() error { return e.Fallback }
+
+// Wrap marks fb with its Node answer a.
+func Wrap(fb error, a Answer) error { return &Error{Answer: a, Fallback: fb} }
+
+// From returns the answer err carries, if any.
+func From(err error) (Answer, bool) {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Answer, true
+	}
+	return Answer{}, false
+}

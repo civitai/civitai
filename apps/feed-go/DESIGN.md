@@ -886,6 +886,44 @@ request header. The public route applies it as follows, before the origin check 
   for `image.getInfinite` an input that is not viewer-scoped).
   `X-Handled-By` (the Node pod name) is not set. It does not affect caching and names a Node pod.
 
+### 6.3 Fixed answers (each behind its own switch, default off)
+
+Some requests are answered by the app with a response the request alone decides. Handing one back
+costs the app a whole request to write a few constant bytes, so each of these can be written here
+instead, behind its own switch (`internal/server/fixed_answer.go`). The fallback carries the answer
+(`internal/nodeanswer`) without changing its reason, so with a switch off the request is handed back
+exactly as before, and the shadow counts it as it always did. An answer written here is request
+outcome `fixed_answer` (serve mode, every public route but site search; the span names the kind and
+the reason it stood in for), neither `served` nor a fallback. Each answer is the route's status,
+headers and body bytes, read from the Node source:
+
+| Switch | Route | Answer |
+|---|---|---|
+| `FEED_GO_V1_MODELS_ANSWER_METHOD` | `/api/v1/models` | MixedAuthEndpoint (`['GET']`): OPTIONS is `addCorsHeaders`' preflight, 200 with no body, `Access-Control-Max-Age: 7200` and no ETag; any other method but GET is the wrapper's 405 `{"error":"Method not allowed"}`. Both come before the wrapper's Cache-Control write, so they carry the API policy's default (`PRIVATE_CACHE_CONTROL`); neither reads a credential, whose form only picks the Vary. |
+| `FEED_GO_V1_MODELS_ID_SERVE_METHODS` | `/api/v1/models/{id}` | PublicEndpoint has no method gate: HEAD, and a POST with no body, run the handler as a GET does, so both are computed as a GET (net/http writes no body for HEAD). OPTIONS with neither an Origin (an allowed origin's preflight is withBlockScope's 204, decided from the database) nor an Authorization (a block token the middleware verifies first) is the preflight. |
+| `FEED_GO_V1_IMAGES_SERVE_METHODS` | `/api/v1/images` | The same, with every OPTIONS the preflight (no block-scope middleware). |
+| `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY` | `/api/v1/models` | The handler's first check, before the schema: a signed-out caller naming `favorites` or `hidden` gets 401 `{"error":"Unauthorized"}` with the wrapper's headers. |
+| `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT` | `/api/v1/models` | The paging guard's 429 `{"error":"You've requested too many pages, please use cursors instead"}`, after the schema accepted the query and after the handler set its `private, no-store` for a truthy `nsfw`. |
+| `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT` | `/api/v1/images` | The same 429, before the handler's own Cache-Control, so with the wrapper's. |
+| `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED` | `/api/v1/images` | The 400 for a query the feed mapper refuses (`feed-refused`): a `feed:` cursor is `{"message":"This cursor cannot be continued with these filters"}` whatever the reason; otherwise answerWithoutFeed's text for `sort:` (`Sort "<sort>" is not supported`), the offset bound and an unreadable cursor. handleEndpointError writes a 4xx message as `{"message":…}` under noStore's `no-store, max-age=0`. |
+| `FEED_GO_TRPC_ANSWER_ORIGIN` | the tRPC routes | isAcceptableOrigin's 401, the tRPC error envelope (`UNAUTHORIZED`, "Please use the public API instead: https://developer.civitai.com/") in the request's write format, with the headers of the feed-unavailable 503 (§14.11). Only a GET, unbatched, carrying no credential at all (no Authorization, no `?token=`, no session cookie), and never with an empty allow-list, nor when an Origin or Referer is one this service may read differently from WHATWG `new URL()` (several lines, a backslash, a byte outside printable ASCII, or a value Go's `url.Parse` refuses, such as a stray `%`): the app may read an allowed host there. The app accepts every origin outside production (`acceptableOrigin = !isProd || …`), so this switch is only for a deployment in front of a production build. |
+
+The three method switches decide only a request Next's body parser cannot refuse: the API resolver parses the body before any route code, whatever the method, and answers a 400 (JSON it cannot parse, a charset it cannot decode, even for an empty body) or a 413 first. So a request with a body (a Content-Length above 0, or a Transfer-Encoding), or one whose Content-Type names a charset other than UTF-8, stays `method`.
+
+Every REST answer with a body carries the wrapper's Vary and CORS headers, its Cache-Control (unless
+the table names another), next.config's `X-Frame-Options` and Next's ETag over the body, under res.json's
+Content-Type (`v1models.FixedHeaders`); a conditional request that ETag satisfies gets Next's 304, and
+one whose headers Next's fresh reads differently is handed back (as on a served answer, §16.8). A HEAD
+or POST computed as a GET is not replayed for serve-side parity (the replay would repeat its method).
+
+Left handed back on purpose: the schema's 400s (`v1-models-sort`, `-ids`, `-limit`, `-cursor`, `v1-sort`,
+…), whose body is the serialised ZodError (`{"error":{"name":"ZodError","message":"<the issues,
+pretty-printed>"}}`): its text depends on every issue in the query, in zod's order, and this service
+stops at the first; and the metrics lock wait (`metrics-miss-failed` on `exhausted`), which is not
+request-decided: Node's waiter re-reads the hash every 200 ms for up to 15 reads and answers the counts
+of a hash that lands in that time, so after this service's shorter wait Node's answer is either
+`statsUnknown` or the counts.
+
 ## 7. Parity first: shadow mode
 
 Nothing is served from Go until the comparator says it matches. In shadow mode Node keeps serving
