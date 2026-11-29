@@ -555,6 +555,7 @@ describe('serialized downloadUrl → getFileForModelVersion (the pair actually r
   /** The linked version's own fields, over a published, public, downloadable version. */
   let linkedVersion: Record<string, unknown> = {};
   let linkedModelExtra: Record<string, unknown> = {};
+  let hostLinks: { sourceId: number; resourceId: number; settings: object }[] = [];
 
   const matches = (f: (typeof UNIVERSE)[number], where: Record<string, unknown>) =>
     (where.id === undefined || f.id === where.id) &&
@@ -621,15 +622,28 @@ describe('serialized downloadUrl → getFileForModelVersion (the pair actually r
           })
         )
     );
-    // The host version links the VAE version as a component.
-    recommendedResourceFindFirst.mockImplementation(async ({ where }: any) =>
-      where.sourceId === HOST_VERSION_ID
-        ? {
-            resourceId: LINKED_VAE_VERSION_ID,
-            settings: { isLinkedComponent: true, componentType: 'VAE' },
-          }
-        : null
-    );
+    // The host version links the VAE version as a component. The stub applies the JSON-path
+    // filters it is given, as Postgres does.
+    hostLinks = [
+      {
+        sourceId: HOST_VERSION_ID,
+        resourceId: LINKED_VAE_VERSION_ID,
+        settings: { isLinkedComponent: true, componentType: 'VAE' },
+      },
+    ];
+    recommendedResourceFindFirst.mockImplementation(async ({ where }: any) => {
+      const paths: { path: string[]; equals: unknown }[] = [
+        where.settings,
+        ...(where.AND ?? []).map((c: any) => c.settings),
+      ].filter(Boolean);
+      return (
+        hostLinks.find(
+          (r) =>
+            r.sourceId === where.sourceId &&
+            paths.every((p) => (r.settings as Record<string, unknown>)[p.path[0]] === p.equals)
+        ) ?? null
+      );
+    });
   });
 
   /** Parse an emitted URL into the route's handler input (schema at
@@ -725,6 +739,35 @@ describe('serialized downloadUrl → getFileForModelVersion (the pair actually r
 
     expect(result.status).toBe('success');
     expect(result.fileId).toBe(LINKED_VAE.id);
+  });
+
+  it('picks the linked component of the requested type when the version links several', async () => {
+    hostLinks.unshift({
+      sourceId: HOST_VERSION_ID,
+      resourceId: 7777,
+      settings: { isLinkedComponent: true, componentType: 'TextEncoder' },
+    });
+
+    const result = (await getFileForModelVersion({
+      modelVersionId: HOST_VERSION_ID,
+      type: 'VAE',
+      user: PUBLIC_REQUESTER,
+    } as never)) as { status: string; fileId?: number };
+
+    expect(result.status).toBe('success');
+    expect(result.fileId).toBe(LINKED_VAE.id);
+  });
+
+  it('answers resolve-failed, not not-found, when the linked file cannot be resolved', async () => {
+    resolveDownloadUrlMock.mockRejectedValue(new Error('storage down'));
+
+    expect(
+      await getFileForModelVersion({
+        modelVersionId: HOST_VERSION_ID,
+        type: 'VAE',
+        user: PUBLIC_REQUESTER,
+      } as never)
+    ).toEqual({ status: 'resolve-failed' });
   });
 
   it.each([

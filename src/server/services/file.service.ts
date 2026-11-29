@@ -5,7 +5,6 @@ import { componentFileTypes } from '~/server/common/constants';
 import { EntityAccessPermission } from '~/server/common/enums';
 import type { BaseFileSchema, GetFilesByEntitySchema } from '~/server/schema/file.schema';
 import { getBountyEntryFilteredFiles } from '~/server/services/bountyEntry.service';
-import type { LinkedComponentSettings } from '~/server/schema/model-version.schema';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { ModelUsageControl } from '~/shared/utils/prisma/enums';
@@ -344,27 +343,32 @@ export const getFileForModelVersion = async ({
     // fall back to linked components (external files on other model versions)
     if (!file && type && isComponentFileType(type)) {
       const componentType = fileTypeToComponentType(type);
-      const linked = await dbRead.recommendedResource.findFirst({
-        where: {
-          sourceId: modelVersionId,
-          settings: { path: ['isLinkedComponent'], equals: true },
-        },
-        select: { resourceId: true, settings: true },
-      });
-      const settings = linked?.settings as LinkedComponentSettings | null;
+      const linked = componentType
+        ? await dbRead.recommendedResource.findFirst({
+            where: {
+              sourceId: modelVersionId,
+              AND: [
+                { settings: { path: ['isLinkedComponent'], equals: true } },
+                { settings: { path: ['componentType'], equals: componentType } },
+              ],
+            },
+            select: { resourceId: true },
+          })
+        : null;
       // The linked version is downloaded under its own gates, as a direct download of it would be;
       // anything but a served file serves nothing here.
-      const linkedDownload =
-        linked && settings?.componentType === componentType
-          ? await getFileForModelVersion({
-              modelVersionId: linked.resourceId,
-              type: 'Model',
-              user,
-              noAuth,
-              attribution,
-              redCapable,
-            })
-          : undefined;
+      const linkedDownload = linked
+        ? await getFileForModelVersion({
+            modelVersionId: linked.resourceId,
+            type: 'Model',
+            user,
+            noAuth,
+            attribution,
+            redCapable,
+          })
+        : undefined;
+      // A storage failure stays uncacheable rather than reading as a missing file.
+      if (linkedDownload?.status === 'resolve-failed') return linkedDownload;
       if (linked && linkedDownload?.status === 'success') {
         const linkedFile = await dbRead.modelFile.findFirst({
           where: { id: linkedDownload.fileId, modelVersionId: linked.resourceId },
