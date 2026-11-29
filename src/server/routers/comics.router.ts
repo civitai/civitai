@@ -816,6 +816,13 @@ async function panelForViewer<P extends PanelMediaRow>(
   return shown;
 }
 
+type LockedSlot = {
+  requiresUnlock: true;
+  blockedReason: string;
+  blurredPreviewUrl: null;
+  nsfwLevel: number | null;
+};
+
 /** A poll's media as `panelForViewer` gives it: its image only when the block leaves it the viewer,
  *  and only the candidate keys it leaves them. A refused candidate is dropped, not sent keyless; one
  *  whose level the domain does not show is sent as a locked slot. */
@@ -851,7 +858,7 @@ async function polledMediaForViewer<
   return {
     imageUrl: shown.imageUrl,
     ...(polled.candidates && {
-      candidates: polled.candidates.flatMap((c) =>
+      candidates: polled.candidates.flatMap<C | LockedSlot>((c) =>
         c.requiresUnlock || (c.key && kept.has(c.key))
           ? [c]
           : c.key && locked.has(c.key)

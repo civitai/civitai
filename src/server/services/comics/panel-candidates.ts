@@ -60,15 +60,18 @@ export function stricterLevel(stored: number | null | undefined, fresh: number |
   return Math.max(stored, fresh);
 }
 
+type NewSlot = {
+  outputId?: string;
+  nsfwLevel?: number;
+  /** What the slot held before, kept when there is nothing new to store for it. */
+  previous?: CandidateEntry;
+};
+
 export type CandidateSlotPlan =
-  | { kind: 'locked' | 'reuse'; entry: CandidateEntry }
-  | {
-      kind: 'missing' | 'download';
-      outputId?: string;
-      nsfwLevel?: number;
-      /** What the slot held before, kept when there is nothing new to store for it. */
-      previous?: CandidateEntry;
-    };
+  | { kind: 'locked'; entry: CandidateEntry }
+  | { kind: 'reuse'; entry: CandidateEntry }
+  | ({ kind: 'missing' } & NewSlot)
+  | ({ kind: 'download' } & NewSlot);
 
 /**
  * What to store for each output of a multi-image generation, given what is stored now. An output
@@ -130,6 +133,7 @@ export function planCandidateSlots(
             ...id,
           }
         : undefined;
-    return { kind: out?.url ? 'download' : 'missing', outputId, nsfwLevel, previous: kept };
+    const slot: NewSlot = { outputId, nsfwLevel, previous: kept };
+    return out?.url ? { kind: 'download', ...slot } : { kind: 'missing', ...slot };
   });
 }
