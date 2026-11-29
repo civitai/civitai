@@ -2,14 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /**
- * The currency a comic-chapter early-access purchase moves comes from the
- * REQUEST'S DOMAIN, on BOTH legs.
- *
- * `toAccountType` is optional in the buzz schema and the service silently
- * defaults it to `'yellow'`, so omitting it compiles, type-checks and passes
- * every other test in the repo while paying green buyers' creators in yellow.
- * Only an assertion on what is sent to the Buzz service can tell an omitted
- * destination from a domain-derived one. Everything above the network is real
+ * The destination currency is the payout colour, so it must come from the
+ * request's domain on both legs. Assert on the body sent to the Buzz service,
+ * since a wrong-but-valid colour (e.g. hard-coded yellow) passes every other
+ * test in the repo. Everything above the network is real
  * (router, buzz service, buzz client); only `fetch` and the database are faked.
  */
 
