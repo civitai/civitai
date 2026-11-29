@@ -810,9 +810,58 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND a.content LIKE '%"mention:%'
       AND u."bannedAt" IS NULL
       AND NOT u.muted
+      UNION
+      SELECT
+      pm."ownerId",
+      p."userId" "actorId",
+      JSONB_BUILD_OBJECT(
+      'mentionedIn', 'post',
+      'postId', p.id,
+      'postTitle', p.title,
+      'username', u.username
+      ) "details"
+      FROM "Post" p
+      JOIN "User" u ON u.id = p."userId"
+      CROSS JOIN LATERAL (
+      SELECT x.id "ownerId"
+      FROM (
+      SELECT CAST(r.m[1] AS INT) id, MIN(r.ord) first_at
+      FROM regexp_matches(p.detail, '"mention:(\\d+)"', 'g') WITH ORDINALITY r(m, ord)
+      GROUP BY 1
+      ) x
+      JOIN "User" ru ON ru.id = x.id
+      WHERE x.id <> p."userId"
+      AND ru."bannedAt" IS NULL
+      AND ru."deletedAt" IS NULL
+      AND (p."nsfwLevel" & ru."browsingLevel") <> 0
+      AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = ru.id AND type = 'new-mention')
+      AND NOT EXISTS (
+      SELECT 1 FROM "UserEngagement" blk
+      WHERE (blk."userId" = ru.id AND blk."targetUserId" = p."userId" AND blk.type IN ('Block', 'Hide'))
+      OR (blk."userId" = p."userId" AND blk."targetUserId" = ru.id AND blk.type = 'Block')
+      )
+      AND NOT EXISTS (
+      SELECT 1 FROM "ModelVersion" pmv
+      JOIN "Model" pmm ON pmm.id = pmv."modelId"
+      WHERE pmv.id = p."modelVersionId" AND NOT ("pmm".poi IS NOT TRUE OR "pmm"."userId" = ru.id)
+      )
+      ORDER BY x.first_at
+      LIMIT 10
+      ) pm
+      WHERE GREATEST(p."publishedAt", p."updatedAt") > '2026-01-01T00:00:00.000Z'::timestamp - interval '5 minutes'
+      AND p."publishedAt" IS NOT NULL
+      AND p.detail LIKE '%"mention:%'
+      AND p."publishedAt" <= now()
+      AND p."publishedAt" > now() - interval '30 days'
+      AND p."nsfwLevel" <> 0
+      AND NOT p."tosViolation"
+      AND NOT p.unlisted
+      AND p.availability <> 'Private'
+      AND u."bannedAt" IS NULL
+      AND NOT u.muted
       )
       SELECT
-      concat('new-mention:user:', case when details->>'mentionedIn' = 'model' then 'model:' when details->>'mentionedIn' = 'article' then 'article:' when details->>'threadType' is not null then 'v2:' else 'v1:' end, coalesce(details->>'commentId', details->>'modelId', details->>'articleId')) "key",
+      concat('new-mention:user:', case when details->>'mentionedIn' = 'model' then 'model:' when details->>'mentionedIn' = 'article' then 'article:' when details->>'mentionedIn' = 'post' then 'post:' when details->>'threadType' is not null then 'v2:' else 'v1:' end, coalesce(details->>'commentId', details->>'modelId', details->>'articleId', details->>'postId')) "key",
       case
       when details->>'mentionedIn' <> 'comment' then null
       when details->>'threadType' is not null then

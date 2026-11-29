@@ -18,6 +18,7 @@ import {
   v3ThreadDetails,
   withIndefiniteArticle,
 } from '~/server/notifications/comment.notifications';
+import { poiModelVisibleToColumnSql } from '~/server/utils/poi-model-visibility';
 
 /**
  * How far behind its cursor each mention read looks, as for new articles from followed creators: a
@@ -104,6 +105,72 @@ export const articleMentionsSql = (lastSent: string) => `
           AND u."bannedAt" IS NULL
           AND NOT u.muted`;
 
+export const POST_MENTION_CAP = 10;
+export const POST_MENTION_EDIT_WINDOW = '30 days';
+const POST_TOUCHED_AT = `GREATEST(p."publishedAt", p."updatedAt")`;
+
+/**
+ * People named in a live post's description, as `articleMentionsSql` does for articles: each once,
+ * the first `POST_MENTION_CAP` who would be notified, in document order, re-read on publish or edit.
+ *
+ * Re-read only when `updatedAt` moves: the editor's save is a Prisma update that stamps it. A post
+ * that goes live with its scheduled model version is stamped with the version's `publishedAt`, which
+ * triggers it; a republished post keeps its first date and is not re-read.
+ *
+ * A post on a model only its owner may see (`poi`) is hidden from everyone else, so only the owner
+ * is told.
+ */
+export const postMentionsSql = (lastSent: string) => `
+        SELECT
+          pm."ownerId",
+          p."userId" "actorId",
+          JSONB_BUILD_OBJECT(
+            'mentionedIn', 'post',
+            'postId', p.id,
+            'postTitle', p.title,
+            'username', u.username
+          ) "details"
+        FROM "Post" p
+        JOIN "User" u ON u.id = p."userId"
+        CROSS JOIN LATERAL (
+          SELECT x.id "ownerId"
+          FROM (
+            SELECT CAST(r.m[1] AS INT) id, MIN(r.ord) first_at
+            FROM regexp_matches(p.detail, '"mention:(\\d+)"', 'g') WITH ORDINALITY r(m, ord)
+            GROUP BY 1
+          ) x
+          JOIN "User" ru ON ru.id = x.id
+          WHERE x.id <> p."userId"
+            AND ru."bannedAt" IS NULL
+            AND ru."deletedAt" IS NULL
+            AND (p."nsfwLevel" & ru."browsingLevel") <> 0
+            AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = ru.id AND type = 'new-mention')
+            AND ${notBlockedBetween('ru.id', 'p."userId"')}
+            AND NOT EXISTS (
+              SELECT 1 FROM "ModelVersion" pmv
+              JOIN "Model" pmm ON pmm.id = pmv."modelId"
+              WHERE pmv.id = p."modelVersionId" AND NOT ${poiModelVisibleToColumnSql(
+                'pmm',
+                'ru.id'
+              )}
+            )
+          ORDER BY x.first_at
+          LIMIT ${POST_MENTION_CAP}
+        ) pm
+        -- Matches "Post_mention_scan_idx" exactly (expression and partial predicate), or this is a
+        -- seq scan of every post each run.
+        WHERE ${POST_TOUCHED_AT} > ${since(lastSent)}
+          AND p."publishedAt" IS NOT NULL
+          AND p.detail LIKE '%"mention:%'
+          AND p."publishedAt" <= now()
+          AND p."publishedAt" > now() - interval '${POST_MENTION_EDIT_WINDOW}'
+          AND p."nsfwLevel" <> 0
+          AND NOT p."tosViolation"
+          AND NOT p.unlisted
+          AND p.availability <> 'Private'
+          AND u."bannedAt" IS NULL
+          AND NOT u.muted`;
+
 // Moveable (possibly)
 
 export const mentionNotifications = createNotificationProcessor({
@@ -143,6 +210,13 @@ export const mentionNotifications = createNotificationProcessor({
         return {
           message: `${details.username} mentioned you in the article "${details.articleTitle}"`,
           url: `/articles/${details.articleId}`,
+        };
+      } else if (details.mentionedIn === 'post') {
+        return {
+          message: details.postTitle
+            ? `${details.username} mentioned you in the post "${details.postTitle}"`
+            : `${details.username} mentioned you in a post`,
+          url: `/posts/${details.postId}`,
         };
       }
       return {
@@ -205,9 +279,12 @@ export const mentionNotifications = createNotificationProcessor({
 
         UNION
 ${articleMentionsSql(lastSent)}
+
+        UNION
+${postMentionsSql(lastSent)}
       )
       SELECT
-        concat('new-mention:user:', case when details->>'mentionedIn' = 'model' then 'model:' when details->>'mentionedIn' = 'article' then 'article:' when details->>'threadType' is not null then 'v2:' else 'v1:' end, coalesce(details->>'commentId', details->>'modelId', details->>'articleId')) "key",
+        concat('new-mention:user:', case when details->>'mentionedIn' = 'model' then 'model:' when details->>'mentionedIn' = 'article' then 'article:' when details->>'mentionedIn' = 'post' then 'post:' when details->>'threadType' is not null then 'v2:' else 'v1:' end, coalesce(details->>'commentId', details->>'modelId', details->>'articleId', details->>'postId')) "key",
         -- Claiming the dedupe key SUPPRESSES every other notification for this comment, so only claim it
         -- when this mention is a worthy replacement — i.e. prepareMessage above yields a message AND a
         -- working URL. Three ways it doesn't:

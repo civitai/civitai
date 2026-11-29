@@ -39,3 +39,11 @@ export function poiModelVisibleSql(model: string, viewer?: Viewer): Prisma.Sql {
   if (!Number.isInteger(viewerId) || viewerId <= 0) return Prisma.sql`(${m}.poi IS NOT TRUE)`;
   return Prisma.sql`(${m}.poi IS NOT TRUE OR ${m}."userId" = ${viewerId})`;
 }
+
+/**
+ * `poiModelVisibleSql` for a query where the viewer is a row (`viewerIdColumn`), not a parameter.
+ * Moderator status is not looked up, so a moderator is treated as a stranger.
+ */
+export function poiModelVisibleToColumnSql(model: string, viewerIdColumn: string): string {
+  return `("${model}".poi IS NOT TRUE OR "${model}"."userId" = ${viewerIdColumn})`;
+}
