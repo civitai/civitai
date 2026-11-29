@@ -105,6 +105,15 @@ describe('bounty entry submit across a block', () => {
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
   });
 
+  it('lets a moderator through a block', async () => {
+    blocks = [[HOST_ID, ENTRANT_ID]];
+    const ctx = ctxFor(ENTRANT_ID);
+    (ctx.user as { isModerator?: boolean }).isModerator = true;
+    await expect(upsertBountyEntryHandler({ input, ctx })).rejects.toThrow(
+      'You have reached the maximum number of entries for this bounty'
+    );
+  });
+
   it('reaches the later checks with no block', async () => {
     await expect(upsertBountyEntryHandler({ input, ctx: ctxFor(ENTRANT_ID) })).rejects.toThrow(
       'You have reached the maximum number of entries for this bounty'
