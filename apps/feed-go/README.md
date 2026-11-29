@@ -46,6 +46,11 @@ request budget leaves no time for that retry, the request is still handed back (
 `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then a short second call
 is made first with the time left, when at least 500 ms is (`short_recovered`), and a failure of it is
 handed back as before (`short_handed_back`; DESIGN.md §14.11). With
+`FEED_GO_SERVE_CRAWLERS=true` (default off) the three tRPC feed routes decide a crawler user agent's
+verified-crawler header as the app does (the user agent, the client address, the crawlers' published
+ranges) and compute a verified crawler's answer, instead of handing it to the app
+(`crawler-user-agent`); a crawler request only the app reads exactly falls back as
+`crawler-unreadable` (DESIGN.md §6.2). With
 `FEED_GO_NODE_TIMEOUT_PARITY=true` (default off) the two routes time out as the app's procedures do:
 `image.getInfinite` makes the app's one 5 s feed call and answers its failure with the 503, never
 retried or handed back for time, and `image.getInfinite` and `model.getAll` compute under a 90 s
@@ -177,6 +182,15 @@ REST endpoint's shadow also needs
 `NEXT_PUBLIC_IMAGE_LOCATION` (the same edge URL prefix the Node app publishes); it builds
 `metadata.nextPage` as the production Node app does (`https://<host>`).
 
+The site search's serve-side parity replay (`POST /api/search/*`, under
+`FEED_GO_SERVE_PARITY_SAMPLE_RATE`) counts a replay whose only difference is a count over the same
+hits as `membership`. With `FEED_GO_SEARCH_PARITY_FACET_COUNTS=true` (default off) such a replay is
+`facet_counts` instead only when every index the request read moved between a read of its
+`updatedAt` just before the served backend call and one after Node's answer (the search backend's own
+host and key; `feed_go_search_parity_index_reads_total`, `feed_go_search_parity_churn_total`); a
+failed read, an index that did not move, a zero-hit query, a facet search, and a facet value or count
+on one side only stay `membership` (DESIGN.md §18.6).
+
 Every `feed_go_*` series carries `feed_endpoint` (`as-posts` | `v1-images` | `infinite` |
 `model-getall` | `v1-models` | `v1-models-id` | `model-associated`), so parity and CPU per call read per endpoint (DESIGN.md §10, §13, §14, §15). The Node
 samplers for `image.getInfinite` and `model.getAll` are their own Flipt flags,
@@ -195,12 +209,22 @@ DESIGN.md §15.2.8), and `publishedFrom` / `publishedTo` only behind
 reading the tier under the app's own `TIER_METADATA_KEY`. A later page (a cursor) of the Hot feed of a
 viewer the `personal-hot-lead` flag is on for is computed only with
 `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` (default off: the `model-getall-personal-hot-lead` fallback;
-DESIGN.md §15.2.3), with the viewer's cached lead excluded; page 1 always falls back. A text `query`, `hidden` and Recently Added
+DESIGN.md §15.2.3), with the viewer's cached lead excluded; their page 1 only with
+`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` (default off: the same fallback), led by the viewer's lead
+(the cached entry, else computed under Node's 150 ms budget and cached for the later pages). A text `query`, `hidden` and Recently Added
 beside a collection are computed only behind `FEED_GO_GETALL_SERVE_INPUT_QUERY`,
 `FEED_GO_GETALL_SERVE_INPUT_HIDDEN` and `FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED` (each default off:
 the `input-query`, `input-hidden`, `model-sort-recently-added` fallbacks; DESIGN.md §15.2.10–§15.2.12),
 and a gallery-settings miss on the showcase hold only with `FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS`
-(default off: the `gallery-settings-miss` fallback; DESIGN.md §15.2.13). `image.getInfinite`'s
+(default off: the `gallery-settings-miss` fallback; DESIGN.md §15.2.13). `supportsGeneration`,
+`isFeatured` and `availability` are computed only behind `FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION`,
+`FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED` and `FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY` (each default
+off: the `input-supportsGeneration`, `input-isFeatured`, `input-availability` fallbacks; DESIGN.md
+§15.2.14–§15.2.16); a request naming `page` is answered with the app's ZodError 400 only behind
+`FEED_GO_GETALL_SERVE_INPUT_PAGE` (default off: the `input-page` fallback; DESIGN.md §15.2.17), and an
+input key outside the schema is read as zod strips it only behind
+`FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY` (default off: the `input-unknown-key` fallback; DESIGN.md
+§15.2.18). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a
@@ -209,7 +233,9 @@ user-composed hub, read with the `user-hubs` flag per viewer from `FLIPT_URL`) o
 collection item's judge score is answered only behind `FEED_GO_INFINITE_SERVE_JUDGE_SCORE` (default
 off: the `collection-judge-score` fallback; DESIGN.md §14.2.4), and the Hat Turf keys where the app
 ignores them (no session user, or a scoped feed) only behind `FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED`
-(default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5). On the model page's carousel
+(default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5), and with it a signed-in viewer's
+main feed carrying them while no turf event can be running only behind
+`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
 or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)
 only behind `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` (default off: the `prioritized-showcase-miss`

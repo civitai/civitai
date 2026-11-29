@@ -336,7 +336,7 @@ environment, and they must never switch the reader on. Without a reader the miss
   by `CLICKHOUSE_METRICS_REQUEST_TIMEOUT_MS` (default 10000); it shares the read cap's value but has
   its own slots. A populate reads it instead of the reader above only while the Flipt flag
   `image-metrics-dedicated-clickhouse` is on: the Node app's key, so one switch moves both runtimes.
-  Besides the per-viewer `personal-hot-lead` read on model.getAll (§15.2.3, a fallback decision only),
+  Besides the per-viewer `personal-hot-lead` read on model.getAll (§15.2.3),
   feed-go evaluates no other Flipt flag (§8): this one is read by `internal/flipt` (stdlib, the
   server's `POST /evaluate/v1/boolean` with `FLIPT_URL`, `FLIPT_FETCHER_SECRET`, `FLIPT_ENVIRONMENT`,
   entity `global`, no context: the arguments Node's global gate passes; the flag's plain on/off only, the server's evaluator is not the engine Node runs) every 5 s in the background, so a
@@ -907,6 +907,31 @@ request header. The public route applies it as follows, before the origin check 
   holds the ranges and the header changes the answer. One that matches none can never be verified, so a
   header it carries is one the app would strip: `image.getInfinite` reads it as absent (§14.2), the
   other procedures still fall back (`verified-bot`).
+- **Verified crawler on the tRPC feeds (`FEED_GO_SERVE_CRAWLERS`, default off).** On, the three tRPC
+  feed routes decide the header themselves, as `resolveVerifiedBotHeader`
+  (`src/server/middleware/api-request-policy.ts`) decides it on a tRPC path, which is always
+  bot-aware: `verifyBot` (`src/server/utils/bot-detection/verify-bot.ts`) over the user agent and
+  `getClientIp`'s address (`cf-connecting-ip` when sent at all, else the first `x-forwarded-for`
+  entry), the first crawler whose pattern matches deciding, its published ranges
+  (`googlebot-ips.json` + `google-special-ips.json`, `bingbot-ips.json`) generated into the same file
+  (`verifiedBots`) in `verifyBot`'s order. The address parser is the app's, ported: Number's `""` as
+  0 and leading zeros included. A request the app's parser might read more leniently than this one
+  (a sign, a space, a hex prefix in an address part; a non-ASCII user agent, which JavaScript's
+  case-insensitive patterns fold differently from RE2's) falls back as `crawler-unreadable`. The
+  production app's decision is followed: `BOT_TEST_IPS` and the 127.0.0.1 default are off there. The
+  file also holds `verifiedBotCases`, requests and the crawler the app's own
+  `resolveVerifiedBotHeader` named for each when the file was generated; `apipolicy.TestVerifiedBotCases`
+  holds the Go decision to every one, so a change to the app's decision (another header it requires,
+  new ranges) fails the drift test until the file is regenerated, then this test until it is ported.
+  A verified crawler is then computed as the app computes it on all three procedures
+  (`requestDomainBrowsingLevelCap`, `src/server/utils/browsing-level.ts:139`: signed in for the cap
+  where NSFW is viewable, signed out elsewhere; never a viewer; `createContext`,
+  `src/server/createContext.ts:60`: never edge-cached, so the private Cache-Control), a header sent
+  with any other request is ignored as the app strips it, and `image.getImagesAsPostsInfinite` and
+  `model.getAll` compute a Node sample carrying the app's header (off: `verified-bot`), so the shadow
+  compares crawler answers before and while they are served. `model.getAll`'s `edgeCacheIt` zeroes
+  a crawler's TTL on the copy `skipEdgeCache` hands it, which no response reads
+  (`src/server/routers/model.router.ts:232`). The REST routes keep `crawler-user-agent`.
 - **Default response headers.** Every answer written here carries its Cache-Control: the app's
   `PRIVATE_CACHE_CONTROL` (from the same file) unless the answer is edge-cacheable (signed out, §4, and
   for `image.getInfinite` an input that is not viewer-scoped).
@@ -932,6 +957,7 @@ headers and body bytes, read from the Node source:
 | `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT` | `/api/v1/models` | The paging guard's 429 `{"error":"You've requested too many pages, please use cursors instead"}`, after the schema accepted the query and after the handler set its `private, no-store` for a truthy `nsfw`. |
 | `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT` | `/api/v1/images` | The same 429, before the handler's own Cache-Control, so with the wrapper's. |
 | `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED` | `/api/v1/images` | The 400 for a query the feed mapper refuses (`feed-refused`): a `feed:` cursor is `{"message":"This cursor cannot be continued with these filters"}` whatever the reason; otherwise answerWithoutFeed's text for `sort:` (`Sort "<sort>" is not supported`), the offset bound and an unreadable cursor. handleEndpointError writes a 4xx message as `{"message":…}` under noStore's `no-store, max-age=0`. |
+| `FEED_GO_GETALL_SERVE_INPUT_PAGE` | `model.getAll` | The schema's BAD_REQUEST for an input naming `page` (`page: z.never()`), when that is its only issue and the viewer resolved: the tRPC error envelope whose message is the ZodError's (§15.2.17). |
 | `FEED_GO_TRPC_ANSWER_ORIGIN` | the tRPC routes | isAcceptableOrigin's 401, the tRPC error envelope (`UNAUTHORIZED`, "Please use the public API instead: https://developer.civitai.com/") in the request's write format, with the headers of the feed-unavailable 503 (§14.11). Only a GET, unbatched, carrying no credential at all (no Authorization, no `?token=`, no session cookie), and never with an empty allow-list, nor when an Origin or Referer is one this service may read differently from WHATWG `new URL()` (several lines, a backslash, a byte outside printable ASCII, or a value Go's `url.Parse` refuses, such as a stray `%`): the app may read an allowed host there. The app accepts every origin outside production (`acceptableOrigin = !isProd || …`), so this switch is only for a deployment in front of a production build. |
 
 The three method switches decide only a request Next's body parser cannot refuse: the API resolver parses the body before any route code, whatever the method, and answers a 400 (JSON it cannot parse, a charset it cannot decode, even for an empty body) or a 413 first. So a request with a body (a Content-Length above 0, or a Transfer-Encoding), or one whose Content-Type names a charset other than UTF-8, stays `method`.
@@ -943,7 +969,7 @@ one whose headers Next's fresh reads differently is handed back (as on a served 
 or POST computed as a GET is not replayed for serve-side parity (the replay would repeat its method).
 
 Left handed back on purpose: the schema's 400s (`v1-models-sort`, `-ids`, `-limit`, `-cursor`, `v1-sort`,
-…), whose body is the serialised ZodError (`{"error":{"name":"ZodError","message":"<the issues,
+…; model.getAll's `page` is the exception, §15.2.17), whose body is the serialised ZodError (`{"error":{"name":"ZodError","message":"<the issues,
 pretty-printed>"}}`): its text depends on every issue in the query, in zod's order, and this service
 stops at the first; and the metrics lock wait (`metrics-miss-failed` on `exhausted`), which is not
 request-decided: Node's waiter re-reads the hash every 200 ms for up to 15 reads and answers the counts
@@ -1378,7 +1404,8 @@ with what Go served (site search: §18.6 "Serve-side parity").
   `serve-parity` for a replay. A query that sums by `feed_endpoint` (the recorded parity ratios)
   reads both; `source` splits them. The replay results are seeded at 0 per endpoint (`match`,
   `fields`, `membership`, `bad_request`; `order` except on `v1-models-id`; `match_empty` where an
-  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`).
+  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`;
+  `facet_counts` on `site-search`, whatever `FEED_GO_SEARCH_PARITY_FACET_COUNTS` reads, §18.6).
   The REST routes' replays (the model routes, site search) are compared, not written to the eval
   capture (T2 is the tRPC routes' only, §19.6).
 
@@ -2321,7 +2348,7 @@ domain cap.
 
 | Area | Ported | Falls back (reason) |
 |---|---|---|
-| Input | the global feed; `modelVersionId` (with or without `modelId`), `model3dId`; a `modelId` alone (Postgres); the creator scope (`userId`, `username`); the post scope (`postId`, Postgres); the tag scope (`tags`); `baseModels` (below); `prioritizedUserIds`, `pending` and an `include` without `cosmetics` (below); `include` values Node never reads (`count`, `report`: answered as the list without them); `include` holding `tags` (below); `followed` (below); `collectionId` with `collectionTagId` and the Recently Added sort (below); `ids`, `reactions` and `newCreators` (below); `publishedOnly` and `postIds`, each only behind its own switch (§14.2.1, §14.2.2); `hubId` with `hubExcludedSources`, only behind its own switch (§14.2.3); the stripped keys of §5.1 (`view`, `section`, `query`, `similarTo`, `useIndex`, `search`); every sort, period, browsing level, filter and cursor §2 ports, with the same cursor refusals | Hat Turf keys (`infinite-hat-turf`; where Node ignores them, only behind its own switch, §14.2.5); a Hat Turf value the schema rejects (`input-invalid`); every key in §2's right-hand column but `baseModels`, `followed`, `collectionId`, `collectionTagId`, `ids`, `reactions` and `newCreators` (`input-<key>`), `publishedOnly`, `postIds`, `hubId` and `hubExcludedSources` included while their switch is off (§14.2.1, §14.2.2, §14.2.3); `include` holding `metaSelect` or any other value not listed here (`input-include`, the entry in the safe detail; the gallery still falls back on `tags` too); `userId: 0` (`infinite-user-zero`: the feed and the hydrate read it differently) |
+| Input | the global feed; `modelVersionId` (with or without `modelId`), `model3dId`; a `modelId` alone (Postgres); the creator scope (`userId`, `username`); the post scope (`postId`, Postgres); the tag scope (`tags`); `baseModels` (below); `prioritizedUserIds`, `pending` and an `include` without `cosmetics` (below); `include` values Node never reads (`count`, `report`: answered as the list without them); `include` holding `tags` (below); `followed` (below); `collectionId` with `collectionTagId` and the Recently Added sort (below); `ids`, `reactions` and `newCreators` (below); `publishedOnly` and `postIds`, each only behind its own switch (§14.2.1, §14.2.2); `hubId` with `hubExcludedSources`, only behind its own switch (§14.2.3); the stripped keys of §5.1 (`view`, `section`, `query`, `similarTo`, `useIndex`, `search`); every sort, period, browsing level, filter and cursor §2 ports, with the same cursor refusals | Hat Turf keys (`infinite-hat-turf`; where Node ignores them, and on a signed-in main feed while no turf event can be running, each only behind its own switch, §14.2.5, §14.2.6); a Hat Turf value the schema rejects (`input-invalid`); every key in §2's right-hand column but `baseModels`, `followed`, `collectionId`, `collectionTagId`, `ids`, `reactions` and `newCreators` (`input-<key>`), `publishedOnly`, `postIds`, `hubId` and `hubExcludedSources` included while their switch is off (§14.2.1, §14.2.2, §14.2.3); `include` holding `metaSelect` or any other value not listed here (`input-include`, the entry in the safe detail; the gallery still falls back on `tags` too); `userId: 0` (`infinite-user-zero`: the feed and the hydrate read it differently) |
 | `baseModels` | `z.string().array()`, read as sent (no list of names is consulted: the schema has no enum, and the match is on `ModelVersion."baseModel"` text). Feed path: the non-empty names, in order with repeats, as the feed query's `baseModels` after the POI exclusion (`.map(String).filter(Boolean)`, written as URLSearchParams writes it); the hydrate, and every Postgres read, binds the whole list into getAllImages' `EXISTS (… "ModelVersion" mv RIGHT JOIN "ImageResourceNew" ir … WHERE mv."baseModel" = ANY(…))`; the cache policy is unchanged (Node does not mark it personalized). `image-resource-use-write` would send these reads to the primary in Node; it is not mirrored (§8) | not a list, or an entry that is not a string (`input-invalid`: Node's BAD_REQUEST) |
 | `prioritizedUserIds` (the model page's showcase carousel: `modelVersionId`, the owner's id, `pending`, `include: []`) | with a `modelId` or `modelVersionId`, the Postgres page of `getAllImages`' prioritizeUser branch with the version cache off: no `ImageResourceNew` join (`p."modelVersionId" = <version>` when there is one, no model scope at all for a model alone), `i."userId" = ANY(<ids>)`, ordered `(i."postId"::bigint * 100) + COALESCE(i."index", 0), i."id"`, the cursor column still the sort's (`nextCursor` is the look-ahead row's id), never cached; without a model, the feed path's empty page (the mapper refuses `input:prioritizedUserIds`); `[-1]` alone (the system user) with a version: Node's `hasSystemPosts` read on the replica (`SELECT id FROM "Post" WHERE "userId" = -1 AND "modelVersionId" = <version> LIMIT 1`); with a post, the branch above; without one, no creator clause and `IIF(i."userId" IN (-1), i.index, 1000),  ` ahead of the sort's own order | a truthy cursor (`prioritized-cursor`: Node's BAD_REQUEST); `[-1]` alone on a model without a version (`prioritized-system-user-no-version`: Node reads no post and sorts every visible image on the site by the `IIF`, with no model or creator clause; that unbounded sort is left to Node); `FEED_GO_PRIORITIZED_VERSION_CACHE` on (`prioritized-version-cache`); with a `modelVersionId`, a curated version (`prioritized-curated-showcase`) or no showcase entry without the miss computation (`prioritized-showcase-miss`; with it, a replica lookup: a row is `prioritized-curated-showcase`, a failed read `prioritized-showcase-miss-failed`; a bust's debounce marker or a lag-flagged version is `prioritized-showcase-miss` unless `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` decides it as Node's fetch does, §16.9) or a failed showcase cache GET or lag-flag read (`prioritized-showcase-miss-failed`) or an uncurated one past the cache's hour (`prioritized-showcase-stale`): the curated carousel is not ported (§16.9) |
 | `ids` | `z.array(z.number()).max(200)`, as sent; non-empty, always the Postgres path (`requiresImageDbPath`): `i."id" = ANY(<ids>::int[])` first in the WHERE clause, the sort's own order and cursor, the scope's cache policy. The answered images are then held by their own post's model (the handler's `withoutHeldFromViewer`, not for a moderator): `getHeldLevelsByPost` over the post→version and version→model caches and the gallery settings, and for a held model its owner (`SELECT id, "userId" FROM "Model"` on the replica); an image on a held model's post is kept only at a level intersecting the hold, or for the model's owner. An empty list is no filter and no routing (`?.length`) | not a list, a null, an entry that is not a number, or more than 200 (`input-invalid`); an entry that is not an int4 integer (`ids-not-int4`: Postgres refuses the bind); a held model without a level (`held-level-unset`); the gallery still falls back (`input-ids`) |
@@ -2332,7 +2359,7 @@ domain cap.
 | `include` holding `tags` | the votable tags (`getImageTagsForImages`): `imageTagsCache` (`packed:caches:image-tags:<imageId>`) read in the page's first pipeline, each tag `{...rest, imageId, id: tagId, type: tagType, nsfwLevel: tagNsfwLevel, name: tagName}` in cached order; for a signed-in viewer their `TagsOnImageVote` rows on the page's images (replica, as Node's `dbRead`) merged as `vote` (`1` for a vote > 0, else `-1`) on the tags they voted; an image whose entry is a `notFound` marker or holds no tag has `tags: undefined`. A miss is computed (§3.1, `image-tags-miss`), never written back; the probe checks the same keys | a miss without the miss computation (`image-tags-miss`), a failed lookup (`image-tags-miss-failed`), an entry Node's `.tags.map` would throw on (`image-tags-shape`); the gallery still falls back (`input-include`) |
 | `followed` | `z.boolean()`, not coerced. Signed out: dropped on both paths (no follow read). Signed in: the viewer's follow list (`getUserFollows`: `userFollowsCache`, `packed:caches:user-follows:<userId>`, `userFollows[userId]?.follows ?? []`, a `notFound` marker as none), read once per request where Node reads it twice (the feed call and the hydrate). Feed path: no follows is `serveFromFeed`'s empty page before the mapping (an unreadable cursor included); more than 10,000 (`followed>10000`) or beside a creator scope, `userId` or a resolved `username` (`flag:followed:userId`), the mapper's empty page, refused after the post ids and before the sort and cursor; otherwise the positive ids, in cached order, as `userIds`, and the hydrate binds the list as `i."userId" = ANY(…)` after the creator clause (Node inlines `IN (…)`). Postgres path: the same clause for a non-empty list, none for an empty one (the unfiltered page, as `prefetchedUserFollows?.length` reads it). Personalized: never cached. A miss is computed (§3.1, `user-follows-miss`), never written back | not a boolean (`input-invalid`); a miss without the miss computation (`user-follows-miss`), a failed lookup (`user-follows-miss-failed`), an entry Node would read differently: another user's record under the key, a `follows` that is not a list of integers (`user-follows-shape`); on the Postgres path a list longer than 10,000 (`followed-db-many`: Node binds one parameter per id); beside `newCreators` or a Hat Turf key, those keys' own fallbacks (beside `hubId`, §14.2.3's `hub:driver` with its switch on, `input-hubId` off); the gallery still falls back (`input-followed`) |
 | `collectionId` | `z.number()`, a positive int4; always the Postgres path (`requiresImageDbPath`). After this service's own refusals (the cursor, `prioritizedUserIds`), the permission read on the replica: the `Collection` row's `read` and owner, and for a signed-in viewer their `CollectionContributor` permissions (Node's accepted-invite join only feeds `isCollaborator`, so it is not read). Answered: a Public or Unlisted collection (to anyone, a moderator included), a collection the viewer owns, and no read at all (a collection that does not exist, a private one signed out, to a contributor without VIEW, or to anyone else): Node's `{ nextCursor: undefined, items: [] }`, stamped `source: 'db'`, with no page query. The page: the `ct` CTE over `CollectionItem` (`ci."collectionId"`, `ci."imageId" IS NOT NULL`, the status filter `ci."status" = 'ACCEPTED'`, for a signed-in viewer `OR (ci."status" <> 'REJECTED' AND ci."addedById" = <viewer>)`, the empty-seed `sortKey` hash Node computes outside Random), `JOIN ct ON ct."imageId" = i.id` after the Post join, `ct.note`, `ct.status` and `ct."addedById"` selected after the cursor column; outside the pending view the acceptableMinor clause is `= FALSE` signed out, `(= FALSE OR i."userId" = <viewer>)` signed in, none for a moderator. Not personalized: the cache policy is the scope's (a version, model or Model3D gallery in a collection is cached as without it). The collection, tag and viewer are bound where Node inlines the tag and the viewer. `collectionTagId` (truthy only: `0` is none) adds `AND ci."tagId" = <tag>`. Recently Added (only beside a collection) orders `ct."collectionItemId" DESC`, the cursor on it (inclusive), so `nextCursor` is the look-ahead item's id. Random (only beside a collection, and only with `FEED_GO_INFINITE_SERVE_SORT_RANDOM`, §14.9) hashes each item with the seed instead, orders `ct."sortKey" DESC, i."id" DESC` and pages on its own `seed:sortKey:id` cursor (§14.9). Each item's `collectionItemStatus` and `collectionItemAddedById` on the wire; `judgeScore` is `parseJudgeScore(note)`, answered only when it is null, or behind its own switch (§14.2.4) | not a number (`input-invalid`); `0`, a negative, a fraction or past int4 (`collection-id`); read granted only by the moderator branch (`collection-moderator`) or only by a contributor row holding VIEW (`collection-contributor`; answered behind `FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR`, default off, with the page any signed-in reader gets: `getAllImagesUncaptured` reads only `read` of the permissions, so the contributor's page is the owner's query bound to the contributor); a failed permission read (the request's error); an item whose note holds a score that is not null (`collection-judge-score`; with §14.2.4's switch on, only a score it does not rebuild); the Random sort with `FEED_GO_INFINITE_SERVE_SORT_RANDOM` off (`input-sort`), and with it on the fallbacks of §14.9; `collectionTagId` that is not an int4 integer (`collection-tag-id`: Node inlines it) or without a collection (`input-collectionTagId`: Node's BAD_REQUEST); Recently Added without one (`input-sort`); `pendingReviewOnly` (`input-pendingReviewOnly`); the gallery still falls back (`input-collectionId`) |
-| Viewer | as §4 (signed out, cookie sessions, a banned session as signed out); the session's username for the own-feed rule. A verified crawler: on a Node sample (shadow, probe) the app has already decided `x-civitai-verified-bot`, read as `parseVerifiedBotHeader` reads it (`googlebot` or `bingbot`); it counts as signed in for the cap where NSFW is viewable and as signed out elsewhere, is no viewer, and is never edge-cached (createContext): the private Cache-Control. On the public route the app's policy strips the header from any user agent that is not a crawler's, so such a request is a signed-out visitor whatever it carries | as §4; on the public route a crawler's user agent (`crawler-user-agent`: only the app holds the address ranges that verify it) |
+| Viewer | as §4 (signed out, cookie sessions, a banned session as signed out); the session's username for the own-feed rule. A verified crawler: on a Node sample (shadow, probe) the app has already decided `x-civitai-verified-bot`, read as `parseVerifiedBotHeader` reads it (`googlebot` or `bingbot`); it counts as signed in for the cap where NSFW is viewable and as signed out elsewhere, is no viewer, and is never edge-cached (createContext): the private Cache-Control. On the public route the app's policy strips the header from any user agent that is not a crawler's, so such a request is a signed-out visitor whatever it carries | as §4; on the public route a crawler's user agent (`crawler-user-agent`), unless `FEED_GO_SERVE_CRAWLERS` is on: then the header is decided here as the app decides it (§6.2), and only `crawler-unreadable` falls back |
 | Gates | withheld, held level, a version or post that cannot be found; moderators exempt; with `FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS` (default off) an absent settings key's hold, from the model's row (§14.9) | a held model whose settings carry no level (`held-level-unset`), a settings key Node would rebuild (`gallery-settings-miss`; with the switch on only a lag-flagged model or a failed flag read, and an entry from before the SFW hold, `gallery-settings-stale`), a failed hold read (`gallery-settings-miss-failed`) |
 | Tag scope | `system:blocked-browsing-tags` read from the cache cluster | that key absent (`blocked-tags-miss`) or not a `[{id}]` list (`blocked-tags-stale`): Node rebuilds it from the database |
 | Pages | the feed's page and cursor, the empty-page answers; the Postgres page for a post, a collection or a model alone | a feed failure or non-200 (`feed-unavailable`, `feed-status`), a refusal Node answers with a 400 (`feed-cursor:unparsed`, `feed-offset>20000`), a feed cursor on the Postgres path (`input-cursor`), a hydrate that errors or empties the page (`feed-hydrate-error`, `feed-hydrate-empty`), a username the replica does not hold (`username-miss`) |
@@ -2489,9 +2516,34 @@ fallback with the switch on: deciding it needs the two flags (`hat-turf-feed-car
 `hat-turf-feed-sorts`, per viewer) and the event engine (the turf config, the shadow testers, the
 viewer's `inTurf`), and a live event pages from the turf rank. Serving that viewer the plain feed on a
 flag read that disagrees with Node's engine would be a different page, not a hand-back, so it is not
-ported. Whatever the switch, the hat keys are validated as getInfiniteImagesSchema does (`hatSort` one
+ported (§14.2.6 answers it while no turf event can be running, when no flag is needed). Whatever the switch, the hat keys are validated as getInfiniteImagesSchema does (`hatSort` one
 of `most`/`fewest`, the four filters booleans, `hatTeams` at most 8 strings of at most 32 UTF-16
 units; null is refused): a rejected value is the BAD_REQUEST (`input-invalid`).
+
+### 14.2.6 Hat Turf keys on a signed-in main feed while no turf event runs (behind its own switch, default off)
+
+`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off; it needs `FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED` on,
+without which a hat key falls back at parse) answers the case §14.2.5 keeps: a Hat Turf sort or Show
+filter on a signed-in viewer's main feed, but only while no turf event can be running. The handler's
+`turfEvent` (`image.controller.ts`) is set only when both hat-turf flags are on for the viewer and
+`getHatTurfFeedEvent` (`events/turf/turf-feed.ts`) finds an event with a `turf` config that
+`isRunning` (`turf.service.ts`: mode not `off`, `startDate <= now < endDate`) and that the viewer plays.
+Outside every such event's window no viewer plays, whatever the flags, the live override or the
+viewer's settings say, so Node strips the hat keys and serves the feed without them, and so does this
+port, with no read: the answer is the HatTurfIgnored one.
+
+The window is the Node registry's turf events (`events` in `src/server/events/index.ts`; today only
+`birthday2026`, 2026-11-01T00:00Z to 2026-12-01T00:00Z), mirrored in `internal/feed/hat_turf.go` and
+read back from the TypeScript source by `TestTurfEventsMirrorNode`, which fails when an event gains or
+loses a `turf` config, a date moves, `PLAYER_TTL_MS` changes or `isRunning` is rewritten. It is
+widened on both sides: after the end by `PLAYER_TTL_MS` (60 s; each Node server reuses a viewer's
+event that long, so it can still act on one found just before the end), and by 5 minutes each way for
+clock differences between hosts. Inside it, the request stays the `infinite-hat-turf` fallback: who
+plays reads two per-viewer Flipt flags (and, in shadow mode, the event's tester flag) that this
+service's Flipt evaluation is not parity-checked against, then `User.settings`; and a player's page
+is paged from the turf rank (Redis), the viewer's own stickers (Postgres) or filtered by the hatted
+set (Redis) and the worn hats (system Redis), up to three reads per page. None of that is ported: a
+request whose answer cannot be reproduced exactly keeps its hand-back.
 
 ### 14.3 Flags
 
@@ -2804,8 +2856,12 @@ nor a fallback.
   but answered here, as the app answers it. 90 s is past anything those procedures take in a working
   cluster and short of the edge's own wait, so a request the app would still be answering is never cut
   here. The public listener's write deadline is sized for it (`server.ListenerBudget`). The shadow, the
-  Go-first probe and every other route keep the request budget. A serve slot can then be held for up
-  to that budget: a full pod is the `bulkhead` hand-back, as before. Rollback: switch off.
+  Go-first probe and every other route keep the request budget. A computation past the request
+  budget holds its serve slot for the rest of its run, so at most `FEED_GO_NODE_PARITY_LONG_IN_FLIGHT`
+  (default 4) of them run past it at once per pod (`Server.parityLongSlot`): one that reaches the
+  request budget with none free is cancelled and is the `deadline` hand-back, as without the switch
+  (`feed_go_parity_long_refused_total`). A burst of slow statements then holds at most that many of the
+  pod's serve slots past 6 s, and the other routes keep the rest. Rollback: switch off.
 - **Shadow and Go-first probe.** Unchanged: they write to no client, count the fallback
   (`unsupported` with its reason) as before, and never retry (Node's shadow call is one call too).
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time
@@ -2872,8 +2928,8 @@ read would see. Serving needs a Go-first miss measurement and Go-side miss filli
 
 | Area | Ported | Falls back (reason) |
 |---|---|---|
-| Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch; a text `query`, `hidden` and Recently Added beside a collection, each only behind its own switch (§15.2.10–§15.2.12) | `query` (Meilisearch) and `hidden` with their switches off (§15.2.10, §15.2.11), `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending`, `supportsGeneration`, `isFeatured`, `availability`, `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (`input-<key>`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added without a collection, or beside one with its switch off (`model-sort-recently-added`, §15.2.12); with the text-search switch on, no search host or a refused call (`input-query`) or a failed one (`model-query-search-failed`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
-| Viewer | as §4 | as §4; a signed-in request with no level (`model-level-absent`: the saved level is not read); a viewer the `personal-hot-lead` flag is on for on page 1 of a Hot feed Node leads (on any page with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` off), or one it could not be read for (`model-getall-personal-hot-lead`, `model-getall-personal-hot-lead-unknown`; a later page's lead read, `model-getall-personal-hot-lead-read-failed` / `-undecodable`; temporary, §15.2.3) |
+| Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch; a text `query`, `hidden` and Recently Added beside a collection, each only behind its own switch (§15.2.10–§15.2.12); `supportsGeneration`, `isFeatured`, `availability` and keys outside the schema, each only behind its own switch (§15.2.14–§15.2.16, §15.2.18); `page`'s 400 behind its switch (§15.2.17) | `query` (Meilisearch) and `hidden` with their switches off (§15.2.10, §15.2.11), `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending`, `supportsGeneration`, `isFeatured`, `availability` with their switches off (§15.2.14–§15.2.16), `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (any value; answered with its switch on where it is the only issue, §15.2.17) (`input-<key>`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added without a collection, or beside one with its switch off (`model-sort-recently-added`, §15.2.12); with the text-search switch on, no search host or a refused call (`input-query`) or a failed one (`model-query-search-failed`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
+| Viewer | as §4 | as §4; a signed-in request with no level (`model-level-absent`: the saved level is not read); a viewer the `personal-hot-lead` flag is on for on page 1 of a Hot feed Node leads with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` off (on a later page with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` off), or one it could not be read for (`model-getall-personal-hot-lead`, `model-getall-personal-hot-lead-unknown`; the lead entry's read, `model-getall-personal-hot-lead-read-failed` / `-undecodable`; page 1's compute, `model-getall-personal-hot-lead-candidates` / `-hidden` / `-failed`; §15.2.3) |
 | Flags | the state production runs (§15.3) | any model flag mirror off (`flag-off-state`) |
 | Lookups | the tag by name and the creator by name on the replica; the blocked tag list; the collection read permission on the replica | a creator the replica does not hold (`model-username-miss`: Node reads the primary, then 404s); the blocked list absent or unreadable (`blocked-tags-miss`, `blocked-tags-stale`) |
 | Covers | the owner's image on the shown version, or located on another of the model's versions (§15.1 step 4); a chosen cover neither finds and that has no featured community showcase row for the model (Node's `withCommunityCovers` finds nothing either) | a chosen cover neither finds that has a Community, not-removed `ModelVersionShowcaseItem` row on a version of the model (`model-community-cover`: Node may serve that community image as the cover, §16.9) |
@@ -2932,17 +2988,50 @@ this) leads the first page with the official checkpoints and drops them from eve
   Node's `NOT IN (…)`), so a cursor never re-emits them; a later page (a cursor) runs no pinned page.
   Neither filter relaxes the private-model filter. The answer's `nextCursor` is the main loop's.
 
-### 15.2.3 The personal Hot lead (temporary)
+### 15.2.3 The personal Hot lead
 
 An experiment in the Node app: for a viewer the Flipt flag `personal-hot-lead` is on for, page 1 of
 the default Hot feed leads with models picked for them (`getPersonalLeadIdsForFeed` in
 `src/server/controllers/model.controller.ts`, `getPersonalLeadModelIds` in
 `src/server/services/model.service.ts`), and every later page of that feed drops the ids of the
 viewer's cached lead from the stream, so no model shown in the lead comes back further down. Page 1
-is not ported: it falls back (`internal/server/personal_lead.go`) until the experiment is decided;
-then the lead is ported, or the fallback and this section are removed. A later page is ported behind
-`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` (default off: it falls back too, as before the port), so a
-flagged viewer's whole Hot feed matches Node's either way.
+is ported behind `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` and a later page behind
+`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` (each default off: that page falls back,
+`internal/server/personal_lead.go`, as before its port), so a flagged viewer's whole Hot feed matches
+Node's whichever are on.
+
+- **Page 1** (no cursor; `modelfeed.Request.PersonalLeadFirstPage`, `internal/modelfeed/personal_lead_page1.go`).
+  Node's `getPersonalLeadModelIds` with `firstPage: true` (`model.service.ts`, the `PERSONAL_LEAD_*`
+  constants and `pickPersonalLead` / `computePersonalLead`). The entry above is read first: a list is
+  the lead, served as it is (a cached `[]` included); a missing entry, or any value that is not a list,
+  is computed. The compute races a 150 ms budget (`PERSONAL_LEAD_BUDGET_MS`): it reads the global
+  candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`: every model with a
+  version new in 14 days, hottest first, at most 5000; kept in process for 60 s as Node's
+  `candidatesL1`), then together the viewer's stake (`listModelStake` on the replica: recommended
+  reviews and the Favorite and Notify engagements, each capped at 500, Notify newest first, and every
+  Mute), their follows (`getUserFollows`, as the image feed reads it) and their hidden preferences
+  (`getAllHiddenForUser`'s hidden models and hidden / blocked / blocked-by users, from
+  `packed:user:<id>:hidden-prefs`). The pick: a stake arm of the models they hold a non-muted stake
+  in whose new version came after their latest touch, then a creator arm of one model per creator
+  they follow or hold a stake with (models they have no stake in), each arm in Hot order (a stable
+  sort on `hotScore ?? 0`); the viewer's own, muted, hidden and blocked-owner models and versions
+  outside the browsing level are dropped; the first 6 (`PERSONAL_LEAD_K`). The lead is cached at the
+  entry for an hour (`PERSONAL_LEAD_TTL_S`), msgpackr's bytes for the list (so the later-page read,
+  Go's or Node's, sees it). Past the budget the page has no lead and `[]` is cached for 60 s
+  (`PERSONAL_LEAD_TIMEOUT_TTL_S`), as Node does. The page then fetches the lead alone (take its
+  length) and puts the items back in the lead's order, then the official ids the lead does not hold
+  (Hot order), then the main pages with lead and official ids excluded
+  (`[...leadItems, ...pinned.items, ...results]`). Hand-backs, each with nothing written: a candidate
+  list that is missing, stale (`cachedAt` older than 5 min), unreadable or misshapen
+  (`model-getall-personal-hot-lead-candidates`: Node serves a stale list while it refreshes it in the
+  background, and gives no lead on a missing one; this service never refreshes the list, so handing
+  those pages back is what keeps it refreshed); a hidden-preferences hash lacking a field
+  `getAllHiddenForUser` would fill from the database, or holding one this side cannot read
+  (`model-getall-personal-hot-lead-hidden`); a follows miss this side cannot compute (`user-follows-miss`);
+  a failed compute (`model-getall-personal-hot-lead-failed`: Node answers its own failure with no lead,
+  which a page computed here could not tell from one Node would not have failed); and the entry's
+  `-read-failed` / `-undecodable` as on a later page. Timing is the one input not shared: a compute
+  near the budget can land on opposite sides of it here and in Node.
 
 - **Later pages** (a cursor; `modelfeed.Request.PersonalLeadCursor`, `modelfeed.PackedPersonalLeads`).
   Node's `getPersonalLeadModelIds` with `firstPage: false` only reads `<key>:<userId>:<browsingLevel>`
@@ -2980,15 +3069,17 @@ flagged viewer's whole Hot feed matches Node's either way.
 - **`FLIPT_DEPLOYMENT_ID`.** Node adds `deploymentId` to the context when it is set, so a segment
   on it answers by pool: the feed-go Deployment must set it to the value the Node pool serving
   model.getAll sets (an infra-repo change, outside this tree).
-- **Fail closed.** On, page 1 is `model-getall-personal-hot-lead` (a later page too, with the switch
-  off). Unknown (no `FLIPT_URL`, an
+- **Fail closed.** On, page 1 is `model-getall-personal-hot-lead` with its switch off (a later page
+  too, with its switch off). Unknown (no `FLIPT_URL`, an
   unreachable server, a non-200, a key Flipt does not know, the backoff) is
   `model-getall-personal-hot-lead-unknown`: either is proxied to the Node app, which answers it
   correctly. Off, the page is served. The server's evaluator is not the engine Node runs; for a
   boolean flag both hash the threshold rollout the same way, but that is not parity-checked here.
 - **Where.** `computeModelGetAll`, so on the public route and in the shadow alike: a flagged
-  viewer's sample of page 1 (of any page, with the switch off) is `unsupported`, never a diff against
-  Node's led page; with the switch on, a later page is computed and compared like any other. The Go-first probe (§7.1) does not run the gate: it measures cache
+  viewer's sample of a page whose switch is off is `unsupported`, never a diff against Node's led page;
+  with the switch on, a later page is computed and compared like any other, and page 1 is computed
+  from the entry Node cached when it answered (a shadow sample never computes or writes a lead,
+  `modelfeed.Request.PersonalLeadNoCompute`: an uncached one is `unsupported`). The Go-first probe (§7.1) does not run the gate: it measures cache
   presence, which the gate does not read.
 
 ### 15.2.4 `ids` and `followed` (each behind its own switch, default off)
@@ -3183,6 +3274,67 @@ gallery-settings key absent from the cache on the showcase hold is `gallery-sett
 before. On, its hold is computed from the model's row (`feed.HoldComputingGallery` over
 `hydrate.Sources.GalleryHolds`, as image.getInfinite's switch does), as `getShowcaseHeldLevels`'
 rebuild decides it; a model with no row is no settings. It needs `FEED_GO_COMPUTE_MISSES`.
+
+### 15.2.14 `supportsGeneration` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION` (default off; `Ports.SupportsGeneration`). Off, a
+truthy `supportsGeneration` is `input-supportsGeneration`, as before. On, it is `booleanString()
+.optional()` (null, or a value it refuses, is `input-invalid`); true holds the page to the models with a
+covered `GenerationCoverage` row, after the availability clause: `EXISTS (SELECT 1 FROM
+"GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."coveredNext")`, which is
+`coveredForUserSql` for the audience model.getAll passes (`coverageAudience(ctx.user)`) in the state
+production runs: `generation-coverage-next` and `generation-loading-open-to-all` on (§15.3), so every
+viewer is a member and the one `coveredNext` column decides.
+
+### 15.2.15 `isFeatured` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED` (default off; `Ports.IsFeatured`). Off, `isFeatured: true`
+is `input-isFeatured`, as before. On, it is `z.boolean().optional()` (null or a non-boolean is
+`input-invalid`); true holds the page to `getFeaturedModels()`' model ids, after
+`supportsGeneration`: `mm."modelId" = ANY($n::int8[])`, the ids in the entry's order, duplicates kept
+(Node's `IN (…)`). The list is the fetchThroughCache entry `packed:featured-models-2` (ttl
+`CacheTTL.sm`, 3 min), read once per request (`modelfeed.PackedFeaturedModels`, read-only). Only a
+fresh entry is answered: absent or undecodable is `featured-models-miss`, expired or a record without
+an int4 `modelId` is `featured-models-stale`, a failed read `featured-models-read-failed` (Node
+refetches from the database in each case). An empty list is `featured-models-empty`: Node's
+`Prisma.join([])` throws, so it answers a 500.
+
+### 15.2.16 `availability` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY` (default off; `Ports.Availability`). Off, a non-empty
+`availability` is `input-availability`, as before. On, it is `z.enum(Availability).optional()`
+(`Public`, `Unsearchable`, `Private`, `EarlyAccess`; null, `""` or another value is `input-invalid`).
+Present, it replaces the non-moderator's `"availability" != 'Private'` clause with
+`<p>."availability" = $n::text::"Availability"` for every viewer, moderators included. `Private` lists
+only to the listed creator themself (`username || user` resolving to the viewer) and moderators; any
+other viewer gets `throwAuthorizationError()` (a 401) after the creator lookup, which is handed back
+(`model-availability-private`).
+
+### 15.2.17 `page` (Node's ZodError 400, behind a switch, default off)
+
+model.getAll's router parses `getAllModelsInputSchema`, `getAllModelsSchema.extend({ page:
+z.never().optional() })`, so a present `page`, any value (null and falsy ones included), is a schema
+issue. With every switch off it is `input-page`; a falsy `page` (`0`, `false`, `""`, null), which this
+route used to read as absent, is `input-page` too. `FEED_GO_GETALL_SERVE_INPUT_PAGE` (default off;
+`Ports.Page`) answers it here, as a fixed answer (§6.3, `getall-input-page`), when `page` is certainly
+the input's only issue: every other key is one `ParseWith` reads and validates, the tRPC client's own
+keys, or a key outside the schema (not an Object.prototype name), none is null, and the rest parses with
+every port off. The answer is the tRPC BAD_REQUEST (`-32600`, `httpStatus` 400, `path` `model.getAll`)
+whose message is the ZodError's: `JSON.stringify(issues, null, 2)` of the one `invalid_type` issue,
+`Invalid input: expected never, received <number|string|boolean|null|array|object>`, in the request's
+write format (`trpc.WriteAppError`). It is written only after the viewer resolved as for a served
+answer (publicProcedure's origin, session and token-scope middlewares run before the input parser);
+otherwise, and for any input with a second issue, it is `input-page`. The bytes are pinned by
+`testdata/golden/model-getall-zod/responses.json`, the app's own answers (`gen-getall-zod.mjs`).
+
+### 15.2.18 Keys outside the schema (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY` (default off; `Ports.UnknownKeys`). Off, a key outside the
+schema (and the tRPC client's `authed` / `direction`) is `input-unknown-key`, as before. On, zod's
+object schema strips it, so it is read as absent; the schema itself is held to the app by
+`scripts/__tests__/feed-go-input-schemas.schema-drift.test.ts` (inputschema), so a key the app adds
+cannot reach this as unknown. A key named after an Object.prototype member (`feed.JSObjectPrototypeKey`)
+still falls back.
 
 `pending` stays `input-pending`: a pending request's images come from an uncached
 `getImagesForModelVersion` call (with the level in SQL, `tags` only beside excluded tags), not the
@@ -4349,12 +4501,38 @@ handed back, `bearer-token`), so `skipped_credential` does not occur in practice
   `membership` when the hits differ as a set (by `id`; a facet search's `facetHits` by `value`; per
   multi-search result) or the hits are the same and every difference is in a count over the matched
   set (`estimatedTotalHits`, `totalHits`, `totalPages`, `facetDistribution`, `facetStats`,
-  `facetHits.*.count`); `order` when the same hits come in another order; `fields` when the same hits
-  in the same order differ in a hit or another member. The members the backend echoes from the call
+  `facetHits.*.count`: `searchSetCategories`); `order` when the same hits come in another order;
+  `fields` when the same hits in the same order differ in a hit or another member.
+- **The churn check** (`FEED_GO_SEARCH_PARITY_FACET_COUNTS`, default off; `ServeParity.SearchFacetCounts`,
+  `SearchDeps.IndexStamps`, `searchChurnClassifier`). The second `membership` case, the same hits in
+  the same order with every difference in a count over the matched set, is `facet_counts` only when
+  the index itself shows churn between the two calls: every index the request read
+  (`Request.IndexUIDs`) has another `updatedAt` (the backend's `GET /indexes/<uid>`, with the search
+  calls' own client, host and key) in a read taken once Node has answered than in a read taken just
+  before Go's backend call. Everything else stays `membership` and keeps gating: a read not taken, a
+  failed one (each phase bounded at 100 ms), an index that did not move, and a request over two indexes
+  of which one moved (a count over the other has no churn to explain it, and the difference is not
+  pinned to a result's index); so do the counts churn cannot explain with the same page of hits
+  (`searchChurnable`): a zero-hit query's (top level, or a multi-search result with no hits, such as a
+  facet-only `limit: 0` query), a facet search's, and a facet value, count or stat present on one side
+  only (any difference that is not a `value` one). A hit-set difference is still `membership` whatever
+  else differs, and `order` and `fields` are unchanged.
+  - **Reads.** The first read must come before the served call, before the replay's result is known,
+    so a served search is drawn for the sample before its compute while the check is on
+    (`withSearchParityDraw`; `sampleSearchParity` does not draw again), and only a drawn request is
+    read: one read per index (at most the route's `sitesearch.Indexes`), on the served request's
+    path, at the sample rate. The second read is taken only for a replay whose only difference is a
+    churnable count, after the comparison (so the window it closes ends the comparison's time after
+    Node's answer). `feed_go_search_parity_index_reads_total{feed_endpoint="site-search",phase=before|after,result=ok|error}`
+    counts each read, and `feed_go_search_parity_churn_total{feed_endpoint="site-search",verdict=moved|unmoved|unread}` each
+    churnable counts-only replay (`moved` is the `facet_counts` count); both are seeded. A read the
+    key may not make (the backend refuses `GET /indexes/<uid>` to a key without that action) is an
+    `error` read: the switch then counts nothing as `facet_counts`.
+- **Index churn lands in the results.** The members the backend echoes from the call
   (`query`, `limit`, `offset`, `page`, `hitsPerPage`, `indexUid`, `facetQuery`) are `fields`, never
   `membership`: no churn moves them, so a difference there is the two ports sending different calls. **Index churn is expected and
   lands in these results**: a document indexed or removed between the two calls is `membership`, a
-  re-rank `order`, a document updated between them (its stats) `fields` under that hit field's
+  count over the same hits `membership` (`facet_counts` with the switch on, when the indexes moved), a re-rank `order`, a document updated between them (its stats) `fields` under that hit field's
   category. Read the replay's `membership` / `order` and its `hits.*.stats.*`-style categories as the
   churn floor; a `fields` diff on a field that does not change with time (`hits.*.nsfwLevel`, a field
   present on one side only) is a shaping difference to explain. The shadow (on what Node still
@@ -4401,6 +4579,7 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | Node: `FEED_GO_SHADOW_URL`, `FEED_GO_SHADOW_SAMPLE_RATE`, flag `feed-go-shadow-site-search` | the sampler (default off); shares the rate, in-flight cap and per-second bucket size with the other routes |
 | `FEED_GO_SEARCH_FAST_DECODE`, `FEED_GO_SEARCH_ACCEPT_BR`, `FEED_GO_SEARCH_HTTP1` | the backend call's transport (18.9; each default off) |
 | `FEED_GO_SEARCH_LEAN_PASSTHROUGH` | follow the Node app's `site-search-passthrough` flag (18.9; default off) |
+| `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
 
 ### 18.8 Parity evidence
 

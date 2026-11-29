@@ -131,6 +131,9 @@ const {
       appBlockBuildAttempt: { findMany: vi.fn<DelegateMock>(async () => []) },
     },
     mockDbWrite: {
+      // The push ledger (app-block-push-ledger.service): a row written, no pusher problem found.
+      $executeRaw: vi.fn<(...args: unknown[]) => Promise<number>>(async () => 1),
+      $queryRaw: vi.fn(async () => []),
       // approveRequest records the run its trigger started (the stale-run guard's key).
       appBlockBuildAttempt: { create: vi.fn<DelegateMock>(async () => ({ id: 1 })) },
       // `updateMany` added (no-trust-on-push fix): approveRequest now supersedes
@@ -2338,6 +2341,14 @@ describe('approveRequest', () => {
     expect(mockTriggerBuild).toHaveBeenCalledWith(
       expect.objectContaining({ slug: 'hello', sha: 'commit_sha_abc' })
     );
+    // The approve commit is on the push ledger as a platform push, so the next request's pusher
+    // check starts its window here.
+    const ledgerRows = mockDbWrite.$executeRaw.mock.calls.filter(([strings]) =>
+      String((strings as TemplateStringsArray).join('?')).includes('app_block_pushes')
+    );
+    expect(ledgerRows.map(([, ...values]) => values)).toEqual([
+      ['hello', null, 'commit_sha_abc', null],
+    ]);
     // Any stray pending review request the webhook may have parked for the slug
     // while racing this approve is superseded (withdrawn).
     expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(

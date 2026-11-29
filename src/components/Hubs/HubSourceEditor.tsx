@@ -36,7 +36,7 @@ export type HubSourceValue = {
    * match; null is a group of one, which is every source that predates the column.
    */
   groupKey?: number | null;
-  /** The owner's own deleted model, or another user's unpublished one. Sent to the hub owner only. */
+  /** The owner's own deleted model, or another user's model that is not published. Sent to the hub owner only. */
   modelState?: SourceModelState;
 };
 
