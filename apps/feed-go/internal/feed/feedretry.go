@@ -23,33 +23,34 @@ const (
 	// RetryHandedBack: the request's deadline left less than one full feed call, so there was no
 	// second call here: the request is handed back unmarked and the app's own call is the retry.
 	RetryHandedBack = "handed_back"
-	// RetryNoTimeAnswered: with WithNoTimeAnswer, the request's deadline left less than NoTimeRetryMin
-	// after the first failure, so there was no second call here, and the first failure is answered as
-	// the app's 503 (UnavailableError, still marked) instead of handed back: the client's own retry is
-	// the second call.
-	RetryNoTimeAnswered = "no_time_answered"
+	// RetryShortRecovered: with WithShortRetry, the deadline left less than one full feed call but at
+	// least ShortRetryMin, so the second call was made here with the time left, and it answered 200.
+	RetryShortRecovered = "short_recovered"
+	// RetryShortHandedBack: the same short second call failed as the first did (a failed call or a
+	// 5xx): the request is handed back unmarked, as without WithShortRetry, and the app's own call is
+	// the third.
+	RetryShortHandedBack = "short_handed_back"
 )
 
 // RetryOutcomes is every outcome of the retry, in a fixed order (the series are seeded).
-var RetryOutcomes = []string{RetryRecovered, RetryFailed, RetryOther, RetryHandedBack, RetryNoTimeAnswered}
+var RetryOutcomes = []string{RetryRecovered, RetryFailed, RetryOther, RetryHandedBack, RetryShortRecovered, RetryShortHandedBack}
 
 type feedRetryKey struct{}
 
-type noTimeAnswerKey struct{}
+type shortRetryKey struct{}
 
-// WithNoTimeAnswer marks computes under ctx to answer, rather than hand back, a feed failure the retry
-// has no time for (FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME). The retry's time is split so
-// that it has some (noTimeFirstLimit, noTimeRetryLimit), and only when the request's deadline leaves
-// less than NoTimeRetryMin after the first failure does fetchInfiniteFeed return that failure still
-// marked as the app's 503 (outcome no_time_answered) instead of unmarked (handed_back). It changes
-// nothing without WithFeedRetry on the same ctx (no retry, no deadline check: the failure is returned
-// marked as always).
-func WithNoTimeAnswer(ctx context.Context) context.Context {
-	return context.WithValue(ctx, noTimeAnswerKey{}, true)
+// WithShortRetry (FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME) gives the retry a second call
+// when the request's deadline leaves less than one whole feed call: fetchInfiniteFeed then makes it
+// with the time left (shortRetryLimit) instead of handing back at once, and still hands back if that
+// call fails too. Nothing here answers the app's 503 that the hand-back would not have: the request
+// either gets a page from the short call or is handed back exactly as before. It changes nothing
+// without WithFeedRetry on the same ctx.
+func WithShortRetry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, shortRetryKey{}, true)
 }
 
-func noTimeAnswerFrom(ctx context.Context) bool {
-	on, _ := ctx.Value(noTimeAnswerKey{}).(bool)
+func shortRetryFrom(ctx context.Context) bool {
+	on, _ := ctx.Value(shortRetryKey{}).(bool)
 	return on
 }
 
@@ -84,48 +85,30 @@ func attemptTimeout(f FeedFetcher) time.Duration {
 	return feedsvc.Timeout
 }
 
-// The time split of the retry under WithNoTimeAnswer (noTimeFirstLimit, noTimeRetryLimit).
+// The short second call under WithShortRetry (shortRetryLimit).
 //
-// Why: with the 6 s request budget (FEED_GO_REQUEST_BUDGET_MS) and the 5 s feed call, a call that
-// fails by timing out leaves under 1 s, never a whole call, so the retry never ran: the feed failures
-// that happen are timeouts, and each one was the no-time case. With WithNoTimeAnswer each one was then
-// the app's 503 at once, where the hand-back had given the query a second call (the app's). So under
-// WithNoTimeAnswer the first call is cut short enough to leave the second call time of its own, and the
-// second call needs only a realistic call's time, not a whole 5 s one.
+// Why: with the 6 s request budget (FEED_GO_REQUEST_BUDGET_MS) and the 5 s feed call, the feed
+// failures that happen are timeouts, and a timed-out call leaves under 1 s: never a whole call, so
+// that failure is always handed back. Most feed calls answer in well under a second, so the time
+// left is still worth one call. The first call is never cut short for it: a call that would have
+// answered in time still does.
 const (
-	// NoTimeRetryReserve is the part of the request's remaining time kept back from the first call for
-	// the second call and the page computed from its answer.
-	NoTimeRetryReserve = 2 * time.Second
-	// NoTimePageReserve is the part kept back from the second call for the page computed from its
-	// answer (the reads after the feed call).
-	NoTimePageReserve = 250 * time.Millisecond
-	// NoTimeRetryMin is the least time left after the first failure for which the second call is made:
-	// a realistic feed call (most answer in well under a second), plus NoTimePageReserve.
-	NoTimeRetryMin = 500 * time.Millisecond
+	// ShortRetryMin is the least time left after the first failure for which the short call is made.
+	ShortRetryMin = 500 * time.Millisecond
+	// ShortRetryPageReserve is the part of the time left kept back from the short call for the page
+	// computed from its answer (the reads after the feed call), and so that a short call that hangs
+	// fails as a feed call before the request's own deadline ends.
+	ShortRetryPageReserve = 250 * time.Millisecond
 )
 
-// noTimeFirstLimit is the timeout of the first call under WithNoTimeAnswer, for a request with left
-// remaining: left minus NoTimeRetryReserve when that is under the fetcher's own per-call timeout
-// (attempt), so the retry has its reserve; 0 (no limit of its own: attempt and the request's deadline
-// bound it, as without WithNoTimeAnswer) when attempt already leaves the reserve, or when left is not
-// over the reserve (no room for both calls: the first call keeps all of it).
-func noTimeFirstLimit(left, attempt time.Duration) time.Duration {
-	limit := left - NoTimeRetryReserve
-	if limit <= 0 || limit >= attempt {
-		return 0
-	}
-	return limit
-}
-
-// noTimeRetryLimit is the timeout of the second call under WithNoTimeAnswer, with left remaining after
-// the first failure, and whether it is made at all: not under NoTimeRetryMin (the no-time case,
-// RetryNoTimeAnswered); else left minus NoTimePageReserve, so a second call that hangs fails as a
-// feed call (the app's 503), not as the request's deadline (a hand-back).
-func noTimeRetryLimit(left time.Duration) (time.Duration, bool) {
-	if left < NoTimeRetryMin {
+// shortRetryLimit is the timeout of the short second call with left remaining after the first
+// failure, and whether it is made at all: not under ShortRetryMin; else left minus
+// ShortRetryPageReserve.
+func shortRetryLimit(left time.Duration) (time.Duration, bool) {
+	if left < ShortRetryMin {
 		return 0, false
 	}
-	return left - NoTimePageReserve, true
+	return left - ShortRetryPageReserve, true
 }
 
 // fetchInfiniteFeed is image.getInfinite's feed call (fetchInfiniteFeedOnce), retried once when ctx
@@ -133,45 +116,41 @@ func noTimeRetryLimit(left time.Duration) (time.Duration, bool) {
 // or a 5xx, on a page no last-good copy can answer). The second call is the one the app would make
 // after a hand-back: the same query at once (a GET, no delay), with a whole call's time. If the
 // request's deadline leaves less than that, nothing is retried here and the first failure is
-// returned unmarked, so the request is handed back and the app's call is the retry.
-//
-// With WithNoTimeAnswer the time is split instead (noTimeFirstLimit, noTimeRetryLimit): the first
-// call is cut short to leave NoTimeRetryReserve, and the second call is made whenever NoTimeRetryMin
-// is left; only under that is the first failure returned still marked, so the route answers the app's
-// 503 and the client's retry is the second call. The set of requests this can answer with the 503 is
-// the set the hand-back took (a first result marked UnavailableError); every other first result (an
-// answer, a refusal status, an unmarked failure, the request ending) is returned as it was, without a
-// second call.
+// returned unmarked, so the request is handed back and the app's call is the retry. With
+// WithShortRetry that second call is made anyway when at least ShortRetryMin is left, with the time
+// left (shortRetryLimit): a page from it is served, and any failure of it is handed back unmarked as
+// before. Every other first result (an answer, a refusal status, an unmarked failure, the request
+// ending) is returned as it was, without a second call.
 func fetchInfiniteFeed(ctx context.Context, f FeedFetcher, query string, viewer Viewer) (feedsvc.Answer, error) {
-	observe, on := feedRetryFrom(ctx)
-	noTime := on && noTimeAnswerFrom(ctx)
-	var first time.Duration
-	if deadline, ok := ctx.Deadline(); ok && noTime && lastGoodUncacheable(viewer, query) {
-		// Only a page whose failure is the app's 503 (and so retried) is cut short: an anonymous first
-		// page's call keeps its whole time, as without WithNoTimeAnswer.
-		first = noTimeFirstLimit(time.Until(deadline), attemptTimeout(f))
-	}
-	ans, err := fetchInfiniteFeedOnce(ctx, f, query, viewer, first)
+	ans, err := fetchInfiniteFeedOnce(ctx, f, query, viewer, 0)
 	var unavailable *UnavailableError
 	if err == nil || !errors.As(err, &unavailable) {
 		return ans, err
 	}
+	observe, on := feedRetryFrom(ctx)
 	if !on {
 		return ans, err
 	}
-	var second time.Duration
-	if deadline, ok := ctx.Deadline(); ok && noTime {
-		limit, retry := noTimeRetryLimit(time.Until(deadline))
-		if !retry {
-			observe(RetryNoTimeAnswered)
-			return ans, err
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < attemptTimeout(f) {
+		limit, short := shortRetryLimit(time.Until(deadline))
+		if !shortRetryFrom(ctx) || !short {
+			observe(RetryHandedBack)
+			return ans, unavailable.Fallback
 		}
-		second = limit
-	} else if ok && time.Until(deadline) < attemptTimeout(f) {
-		observe(RetryHandedBack)
-		return ans, unavailable.Fallback
+		ans, err = fetchInfiniteFeedOnce(ctx, f, query, viewer, limit)
+		var again *UnavailableError
+		switch {
+		case err == nil:
+			observe(RetryShortRecovered)
+		case errors.As(err, &again):
+			observe(RetryShortHandedBack)
+			return ans, again.Fallback
+		default:
+			observe(RetryOther)
+		}
+		return ans, err
 	}
-	ans, err = fetchInfiniteFeedOnce(ctx, f, query, viewer, second)
+	ans, err = fetchInfiniteFeedOnce(ctx, f, query, viewer, 0)
 	switch {
 	case err == nil:
 		observe(RetryRecovered)
