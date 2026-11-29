@@ -42,6 +42,15 @@ type Config struct {
 	// recorder does. Off, such a batch is proxied whole (`track-feed-sampled`). A switch of its own,
 	// not a wider TrackBatchServeFeed: that one never writes, and turning it on must not start writes.
 	TrackBatchServeFeedRows bool
+	// TrackBatchFeedHotLead is BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD (default false; exactly `true` turns
+	// it on), read in both modes: evaluate the `personal-hot-lead` Flipt flag per signed-in viewer of a
+	// sampled feed batch (beacon.Engine.FeedHotLead), as isPersonalHotLeadViewer does. Off, every such
+	// batch falls back (`track-feed-hot-lead`), in the shadow comparison and in serve mode, exactly as
+	// before. On, the shadow comparison computes those rows and compares their `personalHotLead` with
+	// Node's; in serve mode it also WRITES them wherever TrackBatchServeFeedRows is on (that switch
+	// alone writes signed-out rows only). Requires FLIPT_URL; without FLIPT_DEPLOYMENT_ID every such
+	// batch falls back (`track-feed-hot-lead-deployment-id`).
+	TrackBatchFeedHotLead bool
 	// PingServeRollDue is BEACON_GO_PING_SERVE_ROLL_DUE (default false; exactly `true` turns it on),
 	// read in serve mode only: answer a ping whose session token is due a rolling refresh without the
 	// refresh (no Set-Cookie; the viewer's next Node request rolls it). Off, such a ping is proxied to
@@ -66,6 +75,9 @@ type Config struct {
 	FliptURL         string
 	FliptToken       string
 	FliptEnvironment string
+	// FliptDeploymentID is FLIPT_DEPLOYMENT_ID, the `deploymentId` targeting property Node's
+	// buildFliptContext adds (read only with TrackBatchFeedHotLead). It must equal the Node app's.
+	FliptDeploymentID string
 
 	// TrackerURL is CLICKHOUSE_TRACKER_URL (required in serve mode).
 	TrackerURL string
@@ -128,6 +140,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		TrackBatchServeFeed:        strings.TrimSpace(getenv("BEACON_GO_TRACK_BATCH_SERVE_FEED")) == "true",
 		TrackBatchServeFeedRows:    strings.TrimSpace(getenv("BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS")) == "true",
 		PingServeRollDue:           strings.TrimSpace(getenv("BEACON_GO_PING_SERVE_ROLL_DUE")) == "true",
+		TrackBatchFeedHotLead:      strings.TrimSpace(getenv("BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD")) == "true",
 		ClickHouseHost:             getenv("CLICKHOUSE_HOST"),
 		ClickHouseUsername:         getenv("CLICKHOUSE_USERNAME"),
 		ClickHousePassword:         getenv("CLICKHOUSE_PASSWORD"),
@@ -136,6 +149,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		FliptURL:                   getenv("FLIPT_URL"),
 		FliptToken:                 getenv("FLIPT_FETCHER_SECRET"),
 		FliptEnvironment:           getenv("FLIPT_ENVIRONMENT"),
+		FliptDeploymentID:          getenv("FLIPT_DEPLOYMENT_ID"),
 		TrackerURL:                 getenv("CLICKHOUSE_TRACKER_URL"),
 		OutwardTraffic:             OutwardTrafficAllowed(getenv("NEXT_PUBLIC_CIVITAI_LINK"), getenv("NEXT_PUBLIC_LOCAL_TRACKER_ENABLED")),
 		TrackerWorkers:             positiveInt(getenv("BEACON_GO_TRACKER_WORKERS"), 16),
@@ -185,6 +199,13 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 	if c.AuthJWKSURI == "" || c.AuthIssuer == "" {
 		return nil, errors.New("AUTH_JWKS_URI and AUTH_JWT_ISSUER are required")
+	}
+	if c.TrackBatchFeedHotLead {
+		// Both modes: the switch is read in the shadow comparison too. A URL that does not parse fails
+		// at start through flipt.New.
+		if c.FliptURL == "" {
+			return nil, errors.New("BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD requires FLIPT_URL")
+		}
 	}
 	if c.Mode == "serve" {
 		if c.FallbackURL == "" {

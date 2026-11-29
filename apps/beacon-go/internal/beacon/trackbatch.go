@@ -66,18 +66,41 @@ const (
 	// service's copy of the build's page routes (pageRoutes). Node labels it from its own build's
 	// manifest (pageRouteLabel): a page added since the copy was taken is a route there, `other` here.
 	ReasonTrackFeedPage = "track-feed-page"
-	// ReasonTrackFeedHotLead: the feed rows sink is on and a sampled feed event's viewer is signed in.
-	// The row's `personalHotLead` is isPersonalHotLeadViewer(user), a per-user evaluation of the
-	// `personal-hot-lead` Flipt flag with the app's whole targeting context (its deployment id and
-	// the user's onboarding bits among it), which this service does not reproduce. Signed-out
-	// viewers carry null there and are answered.
+	// ReasonTrackFeedHotLead: the feed rows sink is on, a sampled feed event's viewer is signed in, and
+	// the personal-hot-lead evaluation is off (Engine.FeedHotLead nil: BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD
+	// unset). The row's `personalHotLead` is isPersonalHotLeadViewer(user), a per-user evaluation of
+	// the `personal-hot-lead` Flipt flag with the app's whole targeting context. Signed-out viewers
+	// carry null there and are answered.
 	ReasonTrackFeedHotLead = "track-feed-hot-lead"
+	// ReasonTrackFeedHotLeadContext: the evaluation is on, but the signed-in viewer's cached session
+	// holds a targeting property buildFliptContext reads with a type Node's session does not carry (a
+	// boolean property holding a string or a number: fliptuser.TargetFromSession's doubt), so the
+	// context Node built is not known. Node decides.
+	ReasonTrackFeedHotLeadContext = "track-feed-hot-lead-context"
+	// ReasonTrackFeedHotLeadDeployment: the evaluation is on but FLIPT_DEPLOYMENT_ID is not set here.
+	// Node's context carries its own (`deploymentId`, from the app's env), which this service cannot
+	// see, so it never evaluates without one.
+	ReasonTrackFeedHotLeadDeployment = "track-feed-hot-lead-deployment-id"
+	// ReasonTrackFeedHotLeadUnknown: the evaluation is on and the Flipt server did not answer it (an
+	// unreachable server, a non-200, a flag it does not know, the per-read timeout, the backoff after a
+	// failure). Node answers `false` for every one of those, or evaluates from its last stored
+	// snapshot, so which it holds is not known here: Node decides, never a guessed false.
+	ReasonTrackFeedHotLeadUnknown = "track-feed-hot-lead-unknown"
 )
+
+// PersonalHotLeadFlag is FLIPT_FEATURE_FLAGS.PERSONAL_HOT_LEAD (src/server/flipt/client.ts), the flag
+// isPersonalHotLeadViewer evaluates per signed-in viewer (src/server/services/personal-hot-lead.service.ts).
+const PersonalHotLeadFlag = "personal-hot-lead"
+
+// HotLeadReader answers a per-viewer boolean flag (fliptuser.UserFlag over flipt.Client.Boolean).
+type HotLeadReader interface {
+	Enabled(ctx context.Context, entityID string, evalCtx map[string]string) (bool, error)
+}
 
 // Sinks are the /api/track/batch sinks beyond the tracker service (whose search and action rows are
 // always answered when the route is): Impressions (Tracker.impressions), Feed (the feed events
 // recorder, unsampled sessions only) and FeedRows (with Feed, the recorder's rows for sampled
-// sessions of signed-out viewers too).
+// sessions of signed-out viewers too, and of signed-in ones with Engine.FeedHotLead set).
 type Sinks struct {
 	Impressions bool
 	Feed        bool
@@ -111,8 +134,9 @@ var SinkLabels = []string{"core", "impressions", "feed", "impressions-feed", "fe
 
 // TrackBatch is src/pages/api/track/batch.ts for a batch of `search` and `action` events, plus, with
 // their sinks on, `impression` events (outside every event-points window), `feed` events of
-// unsampled sessions and (FeedRows) the feed rows of sampled sessions whose viewer is signed out.
-// Every other event, and any event this service would reject, falls back with the whole request (see
+// unsampled sessions and (FeedRows) the feed rows of sampled sessions whose viewer is signed out, or
+// signed in with the personal-hot-lead evaluation on (Engine.FeedHotLead). Every other event, and any
+// event this service would reject, falls back with the whole request (see
 // the reasons above), so no batch is ever split between the two writers.
 func (e *Engine) TrackBatch(ctx context.Context, r *Request, sinks Sinks) (Outcome, error) {
 	pb, resp, out, done, err := prologue(r)
@@ -164,12 +188,15 @@ func (e *Engine) TrackBatch(ctx context.Context, r *Request, sinks Sinks) (Outco
 	if user != nil {
 		userID = float64(user.ID)
 	}
+	viewer := signedOutViewer
 	feedRows := b.feedRows
 	if len(feedRows) > 0 {
 		switch {
 		case user != nil:
-			// The row's personalHotLead is a per-user Flipt evaluation (ReasonTrackFeedHotLead).
-			return Outcome{}, fallback.New(ReasonTrackFeedHotLead)
+			// The row's personalHotLead is a per-user Flipt evaluation, once per batch as getViewer's is.
+			if viewer, err = e.signedInFeedViewer(ctx, user); err != nil {
+				return Outcome{}, err
+			}
 		case e.Sessions.HasSessionToken(r.HTTP):
 			// batch.ts getViewer: no session while readSessionToken finds a token (it did not verify,
 			// was revoked, or names the moderation account) is a null viewer, and the recorder drops
@@ -201,12 +228,12 @@ func (e *Engine) TrackBatch(ctx context.Context, r *Request, sinks Sinks) (Outco
 			writes = append(writes, Write{Table: TableImpressions, Body: row, Sink: SinkClickHouse, Insert: i})
 		}
 	}
-	// The feed events recorder: a signed-out viewer's rows, stamped with this service's clock as the
+	// The feed events recorder: the viewer's rows, stamped with this service's clock as the
 	// recorder stamps them with its buffer's, in event order, as one insert (the recorder batches
 	// rows across requests; the rows are the same).
 	at := e.now()
 	for _, ev := range feedRows {
-		writes = append(writes, Write{Table: TableFeedEvents, Body: ev.row(at, signedOutViewer), Sink: SinkClickHouse})
+		writes = append(writes, Write{Table: TableFeedEvents, Body: ev.row(at, viewer), Sink: SinkClickHouse})
 	}
 	out.Writes = writes
 	return out, nil

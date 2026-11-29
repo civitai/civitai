@@ -226,6 +226,49 @@ type Verdict struct {
 // DiffPointsViews is the diff of an answered batch for which Node awarded hatted view points.
 const DiffPointsViews = "points:views"
 
+// HotLeadDiffs are the diffs naming which way a feedEvents row's `personalHotLead` differs, Go's value
+// first, then Node's (`true`, `false` or `null`; `other` for anything else): a row with the
+// personal-hot-lead evaluation on where this service's cohort is not Node's. Counted besides
+// `write:feedEvents:personalHotLead`, so the disagreement's direction is readable off the counter.
+var HotLeadDiffs = func() []string {
+	vals := []string{"true", "false", "null", "other"}
+	var out []string
+	for _, g := range vals {
+		for _, w := range vals {
+			if g != w {
+				out = append(out, "hot-lead:go-"+g+":node-"+w)
+			}
+		}
+	}
+	return out
+}()
+
+// hotLeadDiff is the HotLeadDiffs entry for a pair of feedEvents rows whose `personalHotLead` differs.
+func hotLeadDiff(got []byte, want string) string {
+	return "hot-lead:go-" + hotLeadValue(string(got)) + ":node-" + hotLeadValue(want)
+}
+
+// hotLeadValue is a feedEvents row's `personalHotLead`: `true`, `false`, `null`, or `other` (absent,
+// another kind, or a row that does not parse).
+func hotLeadValue(row string) string {
+	v, err := jsvalue.Parse(row)
+	if err != nil || !v.IsPlainObject() {
+		return "other"
+	}
+	h, ok := v.O.Get("personalHotLead")
+	switch {
+	case !ok:
+		return "other"
+	case h.Kind == jsvalue.Null:
+		return "null"
+	case h.Kind == jsvalue.Bool && h.B:
+		return "true"
+	case h.Kind == jsvalue.Bool:
+		return "false"
+	}
+	return "other"
+}
+
 // Compare compares this service's outcome (or its error) with Node's. The first category that
 // differs is the result, in order: status, headers, body, writes. Diffs lists every difference.
 //
@@ -284,6 +327,9 @@ func Compare(out beacon.Outcome, err error, node *NodeSide) Verdict {
 				if !bytes.Equal(got, []byte(want)) {
 					for _, k := range rowDiff(got, want) {
 						mark(ResultMismatchWrites, "write:"+table+":"+k)
+						if table == beacon.TableFeedEvents && k == "personalHotLead" {
+							mark(ResultMismatchWrites, hotLeadDiff(got, want))
+						}
 					}
 				}
 			}

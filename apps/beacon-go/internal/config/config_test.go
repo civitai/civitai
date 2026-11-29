@@ -350,3 +350,40 @@ func TestPingServeRollDueSwitch(t *testing.T) {
 		}
 	}
 }
+
+// BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD: exactly `true` is on (off by default), in either mode, and on
+// it needs FLIPT_URL in either mode; FLIPT_DEPLOYMENT_ID is read as given.
+func TestTrackBatchFeedHotLeadSwitch(t *testing.T) {
+	cfg, err := Load(env(base()))
+	if err != nil || cfg.TrackBatchFeedHotLead || cfg.FliptDeploymentID != "" {
+		t.Fatalf("default: %v %v %q", err, cfg.TrackBatchFeedHotLead, cfg.FliptDeploymentID)
+	}
+	for _, mode := range []string{"shadow", "serve"} {
+		for _, c := range []struct {
+			value, flipt string
+			want, ok     bool
+		}{
+			{"true", "http://flipt.example.test", true, true},
+			{" true ", "http://flipt.example.test", true, true},
+			{"TRUE", "http://flipt.example.test", false, true},
+			{"1", "", false, true},
+			{"true", "", false, false},
+		} {
+			m := base()
+			m["BEACON_GO_MODE"] = mode
+			m["BEACON_GO_FALLBACK_URL"] = "http://node.example.test"
+			m["CLICKHOUSE_TRACKER_URL"] = "http://tracker.example.test"
+			m["BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD"] = c.value
+			m["FLIPT_URL"] = c.flipt
+			m["FLIPT_DEPLOYMENT_ID"] = "dep-example"
+			cfg, err := Load(env(m))
+			if (err == nil) != c.ok {
+				t.Errorf("%s %q flipt %q: err %v", mode, c.value, c.flipt, err)
+				continue
+			}
+			if err == nil && (cfg.TrackBatchFeedHotLead != c.want || cfg.FliptDeploymentID != "dep-example") {
+				t.Errorf("%s %q: on %v deployment %q, want %v", mode, c.value, cfg.TrackBatchFeedHotLead, cfg.FliptDeploymentID, c.want)
+			}
+		}
+	}
+}

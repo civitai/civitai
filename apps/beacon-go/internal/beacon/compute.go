@@ -104,6 +104,17 @@ type Engine struct {
 	// cookies, so the viewer's next Node request rolls it (as feed-go leaves it). Off, and always in
 	// the shadow comparison, the request falls back as before.
 	PingServeRollDue bool
+	// FeedHotLead is BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD (default off): the `personal-hot-lead` flag
+	// read per signed-in viewer (fliptuser.UserFlag over the Flipt server's boolean evaluation), so a
+	// sampled feed row of a signed-in viewer carries its cohort as isPersonalHotLeadViewer would. Nil:
+	// every such batch falls back (ReasonTrackFeedHotLead), in serve mode and in the shadow comparison
+	// alike, exactly as before the switch existed. On, the shadow comparison evaluates too (its row's
+	// `personalHotLead` is compared with Node's), and serve mode with the feed rows sink on writes
+	// those rows.
+	FeedHotLead HotLeadReader
+	// FliptDeploymentID is FLIPT_DEPLOYMENT_ID, the `deploymentId` property Node's buildFliptContext
+	// adds from its own env. Empty: a signed-in feed row falls back (ReasonTrackFeedHotLeadDeployment).
+	FliptDeploymentID string
 }
 
 func (e *Engine) now() time.Time {

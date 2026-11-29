@@ -9,8 +9,9 @@ name: beacon-go
 #
 # The golden tests read testdata/golden (written by testdata/golden/gen.ts from the Node code) and
 # pin the copied pathname list against src/shared/constants/pathname.constants.ts, so a change there
-# runs this workflow too. So does a change to apps/feed-go/internal/authhub: internal/authhub here is
-# its byte-identical copy, and a test in each module compares the two.
+# runs this workflow too. So does a change to apps/feed-go/internal/authhub or
+# apps/feed-go/internal/fliptuser: internal/authhub and internal/fliptuser here are their
+# byte-identical copies, and a test in each module compares each pair.
 #
 # A draft PR skips this job, as in apps.yml, unless it carries the `full-ci` label; full-ci.yml
 # dispatches this workflow when the label is added to a draft PR (on a ready PR, the PR's own run
@@ -34,6 +35,7 @@ on:
       - 'apps/beacon-go/**'
       - 'src/shared/constants/pathname.constants.ts'
       - 'apps/feed-go/internal/authhub/**'
+      - 'apps/feed-go/internal/fliptuser/**'
       - '.github/workflows/beacon-go.yml'
   push:
     branches: [main]
@@ -41,6 +43,7 @@ on:
       - 'apps/beacon-go/**'
       - 'src/shared/constants/pathname.constants.ts'
       - 'apps/feed-go/internal/authhub/**'
+      - 'apps/feed-go/internal/fliptuser/**'
       - '.github/workflows/beacon-go.yml'
   workflow_dispatch:
     inputs:

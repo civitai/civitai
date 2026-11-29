@@ -322,7 +322,7 @@ func attachImageResourcesSwitch(ctx context.Context, cfg *config.Config, c *hydr
 const personalHotLeadTimeout = 250 * time.Millisecond
 
 // personalHotLeadReader reads server.PersonalHotLeadFlag per viewer from FLIPT_URL (nil without it:
-// every page that flag could lead falls back). Answers are cached per viewer (flipt.UserFlag).
+// every page that flag could lead falls back). Answers are cached per viewer (fliptuser.UserFlag).
 func personalHotLeadReader(cfg *config.Config) (server.UserFlagReader, error) {
 	if cfg.FliptURL == "" {
 		return nil, nil
@@ -337,7 +337,7 @@ func personalHotLeadReader(cfg *config.Config) (server.UserFlagReader, error) {
 
 // userHubsReader reads server.UserHubsFlag per viewer from FLIPT_URL for image.getInfinite's `hubId`
 // (nil without it, or with FEED_GO_INFINITE_SERVE_INPUT_HUB_ID off: every `hubId` request falls back).
-// Answers are cached per viewer (flipt.UserFlag); a read is bounded as the personal hot lead's is.
+// Answers are cached per viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
 func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 	if cfg.FliptURL == "" || !cfg.InfiniteServeInputHubID {
 		return nil, nil

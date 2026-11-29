@@ -242,6 +242,45 @@ func TestCompareFeedRowTime(t *testing.T) {
 	}
 }
 
+// A feedEvents row whose `personalHotLead` differs names the key and which way it differs (Go's value,
+// then Node's); a matching cohort adds nothing, and no other key or table gets the direction diff.
+func TestCompareFeedRowHotLead(t *testing.T) {
+	row := func(userID, lead string) string {
+		return `{"time":"2026-05-28 12:00:30.000","event":"load","userId":` + userID + `,"memberType":"gold","sessionKey":"s","feed":"models","page":"/models","sort":"","pageIndex":0,"filters":{},"entityType":"","entityId":0,"position":0,"seenIds":[],"personalHotLead":` + lead + `}`
+	}
+	cases := []struct {
+		name, table, goRow, nodeRow, diffs string
+	}{
+		{"same cohort", "feedEvents", row("4101", "true"), row("4101", "true"), ""},
+		{"Go in, Node out", "feedEvents", row("4101", "true"), row("4101", "false"), "write:feedEvents:personalHotLead,hot-lead:go-true:node-false"},
+		{"Go out, Node in", "feedEvents", row("4101", "false"), row("4101", "true"), "write:feedEvents:personalHotLead,hot-lead:go-false:node-true"},
+		{"Go null, Node in", "feedEvents", row("4101", "null"), row("4101", "true"), "write:feedEvents:personalHotLead,hot-lead:go-null:node-true"},
+		{"Node a string", "feedEvents", row("4101", "false"), row("4101", `"true"`), "write:feedEvents:personalHotLead,hot-lead:go-false:node-other"},
+		{"another key only", "feedEvents", row("4101", "true"), row("4102", "true"), "write:feedEvents:userId"},
+		{"another table", "search", `{"personalHotLead":true}`, `{"personalHotLead":false}`, "write:search:personalHotLead"},
+	}
+	for _, c := range cases {
+		out := beacon.Outcome{Response: beacon.Response{Status: 200}, Writes: []beacon.Write{{Table: c.table, Body: []byte(c.goRow), Sink: beacon.SinkClickHouse}}}
+		node := &NodeSide{Status: 200, Headers: map[string]string{}, Writes: []NodeWrite{{Table: c.table, Body: c.nodeRow}}}
+		v := Compare(out, nil, node)
+		want := ResultMatch
+		if c.diffs != "" {
+			want = ResultMismatchWrites
+		}
+		if v.Result != want || strings.Join(v.Diffs, ",") != c.diffs {
+			t.Errorf("%s: %s %v, want %s %q", c.name, v.Result, v.Diffs, want, c.diffs)
+		}
+	}
+	if len(HotLeadDiffs) != 12 || HotLeadDiffs[0] != "hot-lead:go-true:node-false" || HotLeadDiffs[11] != "hot-lead:go-other:node-null" {
+		t.Fatalf("HotLeadDiffs %v", HotLeadDiffs)
+	}
+	for _, in := range []string{"not json", `[]`, `{}`, `{"personalHotLead":1}`} {
+		if got := hotLeadValue(in); got != "other" {
+			t.Errorf("hotLeadValue(%q) = %q, want other", in, got)
+		}
+	}
+}
+
 // The query marker rebuilds what the engine needs: HasQuery, and a token for the session resolver,
 // without the key itself.
 func TestQueryMarker(t *testing.T) {

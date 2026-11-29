@@ -2414,7 +2414,7 @@ computes. Each step below names the Node function it follows.
   an UNAUTHORIZED while `features.userHubs` is off. The flag (`user-hubs`, `availability: []`) is read
   per viewer from Flipt as createContext's feature flags read it (`hasFeature`): the session user's id
   and `buildFliptContext(user)` (a banned session included), or `anonymous` with the signed-out
-  context (`isLoggedIn: false`, the deployment id when set), cached per viewer (`flipt.UserFlag`). Off
+  context (`isLoggedIn: false`, the deployment id when set), cached per viewer (`fliptuser.UserFlag`). Off
   is `infinite-hub-flag-off`; no reader (no `FLIPT_URL`), a failed read or an unknown key is
   `infinite-hub-flag-unknown` (Node's static fallback for an `availability: []` flag is off). Both are
   Flipt-determined, so neither is seeded. Residual risk: the evaluation is the Flipt server's, not
@@ -2939,10 +2939,13 @@ flagged viewer's whole Hot feed matches Node's either way.
   signed-in viewer (a banned one has none). Node also skips a request with
   no browsing level; that is not checked here, so this side can only ask more often than Node.
 - **The read.** The flag is evaluated per viewer as Node's `isFlipt` is called: entity id the user
-  id, context `buildFliptContext(user)` (`flipt.UserContext`: `userId`, `isModerator`, `tier`,
+  id, context `buildFliptContext(user)` (`fliptuser.UserContext`: `userId`, `isModerator`, `tier`,
   `isLoggedIn`, `isMember`, `isEarlyAdopter`, `appBuilderApproved`, `isInCreatorProgram`, and
   `deploymentId` when `FLIPT_DEPLOYMENT_ID` is set), against `FLIPT_URL` / `FLIPT_FETCHER_SECRET` /
-  `FLIPT_ENVIRONMENT`. `flipt.UserFlag` asks the Flipt server (`POST /evaluate/v1/boolean`; it holds
+  `FLIPT_ENVIRONMENT`. `internal/fliptuser` is byte-identical with beacon-go's copy, which evaluates
+  the same flag for a signed-in viewer's sampled feed rows (`personalHotLead`); `vectors.json` there,
+  written from the real `buildFliptContext`, pins this side's context through its own session reader
+  (`TestPersonalHotLeadTargetNodeVectors`). `fliptuser.UserFlag` asks the Flipt server (`POST /evaluate/v1/boolean`; it holds
   no rules locally) on a miss, at most 250 ms, and caches each answer per viewer and context for 30 s
   (at most 10 000 entries); a failed read is not cached, and for 5 s after one every uncached viewer
   is answered unknown without a request, except after a read that failed because the caller's own

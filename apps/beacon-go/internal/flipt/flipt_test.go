@@ -98,6 +98,64 @@ func TestVariantTransportError(t *testing.T) {
 	}
 }
 
+// Boolean sends the entity id and the context as given (Node's isFlipt(flag, entityId, context)) to
+// /evaluate/v1/boolean; a nil context is `{}`. Anything but a 200 with a boolean `enabled` is an
+// error, Flipt's not-found error for this flag ErrFlagNotFound.
+func TestBooleanRequestAndAnswers(t *testing.T) {
+	var got struct {
+		path, env, auth string
+		body            map[string]any
+	}
+	status, answer := 200, `{"enabled":true,"flagKey":"personal-hot-lead","reason":"MATCH_EVALUATION_REASON"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.path, got.env, got.auth = r.URL.Path, r.Header.Get("X-Flipt-Environment"), r.Header.Get("Authorization")
+		b, _ := io.ReadAll(r.Body)
+		got.body = nil
+		_ = json.Unmarshal(b, &got.body)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer srv.Close()
+	c, err := New(Config{URL: srv.URL, ClientToken: "tok-2", Environment: "env-y"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := c.Boolean(context.Background(), "personal-hot-lead", "4101", map[string]string{"userId": "4101", "isModerator": "true"})
+	if err != nil || !on {
+		t.Fatalf("Boolean = %v, %v; want true", on, err)
+	}
+	want := map[string]any{"namespaceKey": "default", "flagKey": "personal-hot-lead", "entityId": "4101",
+		"context": map[string]any{"userId": "4101", "isModerator": "true"}}
+	if got.path != "/evaluate/v1/boolean" || got.env != "env-y" || got.auth != "Bearer tok-2" || mustJSON(got.body) != mustJSON(want) {
+		t.Fatalf("request %+v, want body %s", got, mustJSON(want))
+	}
+	answer = `{"enabled":false}`
+	if on, err := c.Boolean(context.Background(), "personal-hot-lead", "4102", nil); err != nil || on {
+		t.Fatalf("off: %v, %v", on, err)
+	}
+	if mustJSON(got.body["context"]) != `{}` {
+		t.Fatalf("nil context sent as %s, want {}", mustJSON(got.body["context"]))
+	}
+	for _, c2 := range []struct {
+		status int
+		body   string
+		notFnd bool
+	}{
+		{404, `{"code":5,"message":"flag \"default/personal-hot-lead\" not found","details":[]}`, true},
+		{404, `404 page not found`, false},
+		{500, `{}`, false},
+		{200, `{"flagKey":"personal-hot-lead"}`, false},
+		{200, `{"enabled":"true"}`, false},
+		{200, `not json`, false},
+	} {
+		status, answer = c2.status, c2.body
+		on, err := c.Boolean(context.Background(), "personal-hot-lead", "4101", nil)
+		if err == nil || on || errors.Is(err, ErrFlagNotFound) != c2.notFnd {
+			t.Fatalf("status %d body %q: %v, %v", c2.status, c2.body, on, err)
+		}
+	}
+}
+
 type clock struct{ t time.Time }
 
 func (c *clock) now() time.Time { return c.t }

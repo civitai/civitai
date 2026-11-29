@@ -12,6 +12,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
+	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 )
 
@@ -77,7 +78,7 @@ func TestPersonalHotLeadEveryPage(t *testing.T) {
 	}
 
 	reads := 0
-	uf := flipt.NewUserFlagFunc(func(context.Context, string, map[string]string) (bool, error) {
+	uf := fliptuser.NewUserFlag(func(context.Context, string, map[string]string) (bool, error) {
 		reads++
 		return false, nil
 	})
@@ -122,7 +123,7 @@ func TestPersonalHotLeadFlaggedFallsBack(t *testing.T) {
 func TestPersonalHotLeadUnknownFallsBack(t *testing.T) {
 	for name, s := range map[string]*Server{
 		"flipt error":   {Models: &modelfeed.Deps{}, PersonalHotLead: &stubUserFlag{err: errors.New("flipt: personal-hot-lead: http 503")}},
-		"backing off":   {Models: &modelfeed.Deps{}, PersonalHotLead: &stubUserFlag{err: flipt.ErrBackoff}},
+		"backing off":   {Models: &modelfeed.Deps{}, PersonalHotLead: &stubUserFlag{err: fliptuser.ErrBackoff}},
 		"not found":     {Models: &modelfeed.Deps{}, PersonalHotLead: &stubUserFlag{err: flipt.ErrFlagNotFound}},
 		"no flipt read": {Models: &modelfeed.Deps{}},
 	} {

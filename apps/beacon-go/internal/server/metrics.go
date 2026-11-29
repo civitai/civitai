@@ -226,6 +226,9 @@ func TrackerQueueDepth(depth func() int) prometheus.GaugeFunc {
 // diffFields is the fixed set a diff is counted under; anything else is `other`.
 var diffFields = func() map[string]bool {
 	m := map[string]bool{"status": true, "body": true, "writes:count": true, shadow.DiffPointsViews: true}
+	for _, d := range shadow.HotLeadDiffs {
+		m[d] = true
+	}
 	for _, h := range beacon.ComparedHeaders {
 		m["header:"+h] = true
 	}

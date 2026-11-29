@@ -99,6 +99,39 @@ func TestFeedSampleRate(t *testing.T) {
 	}
 }
 
+// The switch off: no reader (every signed-in sampled feed batch falls back). A bad FLIPT_URL is a
+// start-up error. On: one read per viewer evaluates `personal-hot-lead` with the viewer's entity id
+// and context, and a repeat is the cached answer.
+func TestFeedHotLead(t *testing.T) {
+	if r, err := feedHotLead(&config.Config{FliptURL: "http://flipt.example.test"}); r != nil || err != nil {
+		t.Fatalf("off: %v %v", r != nil, err)
+	}
+	if _, err := feedHotLead(&config.Config{TrackBatchFeedHotLead: true, FliptURL: "flipt"}); err == nil {
+		t.Fatal("a bad FLIPT_URL accepted")
+	}
+	var bodies []string
+	flipt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, r.URL.Path+" "+string(b))
+		_, _ = io.WriteString(w, `{"enabled":true}`)
+	}))
+	defer flipt.Close()
+	r, err := feedHotLead(&config.Config{TrackBatchFeedHotLead: true, FliptURL: flipt.URL})
+	if err != nil || r == nil {
+		t.Fatalf("on: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		on, err := r.Enabled(context.Background(), "4101", map[string]string{"userId": "4101", "isModerator": "true"})
+		if err != nil || !on {
+			t.Fatalf("read %d: %v %v", i, on, err)
+		}
+	}
+	want := `/evaluate/v1/boolean {"namespaceKey":"default","flagKey":"personal-hot-lead","entityId":"4101","context":{"isModerator":"true","userId":"4101"}}`
+	if len(bodies) != 1 || bodies[0] != want {
+		t.Fatalf("requests %q, want one %q", bodies, want)
+	}
+}
+
 // writers drains each writer in turn and merges what they gave up on; the first error is returned.
 func TestWritersCloseMerges(t *testing.T) {
 	var order []string
