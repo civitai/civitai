@@ -441,15 +441,15 @@ func v1IDs(v string) ([]int, error) {
 // v1Tags is commaDelimitedNumberArray() (z.number().array(), no bounds) for the spellings that read
 // the same in Go: split on `,`, each part trimmed, every part a plain decimal integer from 1 to
 // 2^31-1, order and repeats kept. Number() reads more (an empty part as 0, fractions, negatives, hex,
-// exponents) and the schema takes those, so they fall back rather than being refused; so do ids past
-// int4.
+// exponents) and the schema takes those (NaN is its 400), so they stay the shape's own `v1-tags`
+// fallback, as do ids past int4.
 func v1Tags(v string) ([]int, error) {
 	parts := strings.Split(v, ",")
 	tags := make([]int, 0, len(parts))
 	for _, p := range parts {
 		n, err := v1Int(strings.Trim(p, " \t\n\v\f\r"))
 		if err != nil || n < 1 {
-			return nil, fallback.New("v1-input-tags")
+			return nil, fallback.New("v1-tags")
 		}
 		tags = append(tags, n)
 	}
@@ -459,14 +459,14 @@ func v1Tags(v string) ([]int, error) {
 // v1BaseModels is commaDelimitedEnumArray([...baseModels]): split on `,`, each part trimmed, every
 // part one of the base model names (case-sensitive; an empty part is none), order and repeats kept.
 // Any other part is the schema's 400, and so is a part String.prototype.trim would trim to a name
-// this ASCII trim does not (a Unicode space): both fall back.
+// this ASCII trim does not (a Unicode space): both stay the shape's own `v1-base-models` fallback.
 func v1BaseModels(v string) ([]string, error) {
 	parts := strings.Split(v, ",")
 	names := make([]string, 0, len(parts))
 	for _, p := range parts {
 		name := strings.Trim(p, " \t\n\v\f\r")
 		if !v1BaseModelNames[name] {
-			return nil, fallback.New("v1-input-base-models")
+			return nil, fallback.New("v1-base-models")
 		}
 		names = append(names, name)
 	}

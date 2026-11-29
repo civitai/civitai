@@ -294,7 +294,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-host", "v1-query-encoding", "v1-input-duplicate", "v1-input-number", "v1-input-username",
 		"v1-input-period", "v1-input-type", "v1-input-ids", "v1-input-bool", "v1-image-id", "v1-tags",
 		"v1-base-models", "v1-user-zero", "v1-model-only", "v1-sort", "v1-with-tags", "v1-cursor",
-		"v1-legacy-cursor", "v1-page-limit", "v1-input-tags", "v1-input-base-models",
+		"v1-legacy-cursor", "v1-page-limit",
 	},
 	EndpointSearch: {
 		"method", "region-blocked", "bearer-token", "search-path", "search-etag", "search-content-type",
@@ -319,8 +319,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 219 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 219", total)
+	if total != 217 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 217", total)
 	}
 
 	reg := prometheus.NewRegistry()

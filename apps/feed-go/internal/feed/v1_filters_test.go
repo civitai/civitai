@@ -37,21 +37,22 @@ func TestParseV1FilterPorts(t *testing.T) {
 		{"withTags=true", V1Ports{WithTags: true}, ""},
 		// withTags=false is no shape at all, switch or not.
 		{"withTags=0", V1Ports{}, ""},
-		// Node reads `tags=` as [0] and `1.5` as 1.5, both taken by z.number(): not read alike here.
-		{"tags=", all, "v1-input-tags"},
-		{"tags=1.5", all, "v1-input-tags"},
-		{"tags=0", all, "v1-input-tags"},
-		{"tags=-3", all, "v1-input-tags"},
-		{"tags=0x10", all, "v1-input-tags"},
-		{"tags=1,,2", all, "v1-input-tags"},
-		{"tags=2147483648", all, "v1-input-tags"},
-		{"tags=x", all, "v1-input-tags"}, // NaN: Node's 400
+		// Node reads `tags=` as [0] and `1.5` as 1.5, both taken by z.number(): not read alike here, so
+		// they stay the shape's own fallback with the switch on.
+		{"tags=", all, "v1-tags"},
+		{"tags=1.5", all, "v1-tags"},
+		{"tags=0", all, "v1-tags"},
+		{"tags=-3", all, "v1-tags"},
+		{"tags=0x10", all, "v1-tags"},
+		{"tags=1,,2", all, "v1-tags"},
+		{"tags=2147483648", all, "v1-tags"},
+		{"tags=x", all, "v1-tags"}, // NaN: Node's 400
 		{"tags=1&tags=2", all, "v1-input-duplicate"},
-		// Not a base model name (an ecosystem key, another case, empty): the enum's 400.
-		{"baseModels=SDXL", all, "v1-input-base-models"},
-		{"baseModels=sdxl%201.0", all, "v1-input-base-models"},
-		{"baseModels=", all, "v1-input-base-models"},
-		{"baseModels=Pony,", all, "v1-input-base-models"},
+		// Not a base model name (an ecosystem key, another case, empty): the enum's 400, left to Node.
+		{"baseModels=SDXL", all, "v1-base-models"},
+		{"baseModels=sdxl%201.0", all, "v1-base-models"},
+		{"baseModels=", all, "v1-base-models"},
+		{"baseModels=Pony,", all, "v1-base-models"},
 		{"baseModels=Pony&baseModels=SD%201.5", all, "v1-input-duplicate"},
 		{"withTags=maybe", all, "v1-input-bool"},
 		// A legacy-path request takes the filters too.
