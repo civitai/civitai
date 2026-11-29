@@ -437,9 +437,25 @@ function keepGraph(value: unknown): unknown {
   return out;
 }
 
+/**
+ * The orchestrator stores a submitted graph as a JSON string, so it is parsed, reduced and written
+ * back as a string, as held. A string that is not a JSON object is left out: it cannot be checked.
+ */
+function reduceGraph(value: unknown): unknown {
+  if (isObject(value)) return keepGraph(value);
+  if (typeof value !== 'string') return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+  return isObject(parsed) ? JSON.stringify(keepGraph(parsed)) : undefined;
+}
+
 function reduceBy(value: unknown, shape: Shape): unknown {
   if (shape === 'tree') return keepTree(value);
-  if (shape === 'graph') return isObject(value) ? keepGraph(value) : undefined;
+  if (shape === 'graph') return reduceGraph(value);
   if (shape === 'leaf') {
     if (Array.isArray(value)) return value.filter((v) => !isObject(v)).map(plain);
     return isObject(value) ? undefined : plain(value);

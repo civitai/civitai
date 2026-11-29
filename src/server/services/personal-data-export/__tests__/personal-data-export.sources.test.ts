@@ -677,35 +677,59 @@ describe('exportWorkflows', () => {
       expect(text).not.toContain(SITE);
     });
 
+    const USER_GRAPH = {
+      '3': {
+        class_type: 'ControlNetApply',
+        inputs: { text: 'my words', threshold: 0.4, label: 'mine', api_key: 'USER-KEY' },
+      },
+      '4': {
+        class_type: 'LoadImage',
+        inputs: {
+          image: 'urn:air:other:other:orchestrator:blob@WITHHELD-BLOB',
+          url: 'https://image.example/WITHHELD-URL.png',
+          inline: 'data:image/png;base64,WITHHELD-DATA',
+          header: 'Bearer HOST-BEARER-0123456789',
+          ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
+        },
+      },
+      // Mid-string, any case, with padding: still caught.
+      '5': {
+        class_type: 'Note',
+        inputs: {
+          text: '  see HTTPS://Image.Example/WITHHELD-MID.png and Authorization: BEARER WITHHELD-TOKEN ok',
+        },
+      },
+    };
+    const USER_GRAPH_WRITTEN = {
+      '3': {
+        class_type: 'ControlNetApply',
+        inputs: { text: 'my words', threshold: 0.4, label: 'mine' },
+      },
+      // A link or stored-file id could point at media our checks withheld: never written.
+      '4': {
+        class_type: 'LoadImage',
+        inputs: {
+          image: GRAPH_MEDIA_REMOVED,
+          url: GRAPH_MEDIA_REMOVED,
+          inline: GRAPH_MEDIA_REMOVED,
+          header: GRAPH_CREDENTIAL_REMOVED,
+          ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
+        },
+      },
+      '5': {
+        class_type: 'Note',
+        inputs: {
+          text: `  see ${GRAPH_MEDIA_REMOVED} and Authorization: ${GRAPH_CREDENTIAL_REMOVED} ok`,
+        },
+      },
+    };
     // A Comfy Cloud submit: the graph is the one the user built; the rest of the input is the host's.
     const userComfy = {
       _t: 'customComfy',
       Name: '$0',
       Input: {
         Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
-        Workflow: {
-          '3': {
-            class_type: 'ControlNetApply',
-            inputs: { text: 'my words', threshold: 0.4, label: 'mine', api_key: 'USER-KEY' },
-          },
-          '4': {
-            class_type: 'LoadImage',
-            inputs: {
-              image: 'urn:air:other:other:orchestrator:blob@WITHHELD-BLOB',
-              url: 'https://image.example/WITHHELD-URL.png',
-              inline: 'data:image/png;base64,WITHHELD-DATA',
-              header: 'Bearer HOST-BEARER-0123456789',
-              ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
-            },
-          },
-          // Mid-string, any case, with padding: still caught.
-          '5': {
-            class_type: 'Note',
-            inputs: {
-              text: '  see HTTPS://Image.Example/WITHHELD-MID.png and Authorization: BEARER WITHHELD-TOKEN ok',
-            },
-          },
-        },
+        Workflow: JSON.stringify(USER_GRAPH),
         SessionOwnerApiToken: 'HOST-SECRET',
         ComfyImage: 'HOST-IMAGE',
         Trace: 'binary',
@@ -731,32 +755,25 @@ describe('exportWorkflows', () => {
       expect(step.Input).toEqual({
         Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
         // Node inputs are kept even where the settings deny list would cut them; a credential is not.
-        Workflow: {
-          '3': {
-            class_type: 'ControlNetApply',
-            inputs: { text: 'my words', threshold: 0.4, label: 'mine' },
-          },
-          // A link or stored-file id could point at media our checks withheld: never written.
-          '4': {
-            class_type: 'LoadImage',
-            inputs: {
-              image: GRAPH_MEDIA_REMOVED,
-              url: GRAPH_MEDIA_REMOVED,
-              inline: GRAPH_MEDIA_REMOVED,
-              header: GRAPH_CREDENTIAL_REMOVED,
-              ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
-            },
-          },
-          '5': {
-            class_type: 'Note',
-            inputs: {
-              text: `  see ${GRAPH_MEDIA_REMOVED} and Authorization: ${GRAPH_CREDENTIAL_REMOVED} ok`,
-            },
-          },
-        },
+        Workflow: JSON.stringify(USER_GRAPH_WRITTEN),
       });
       expect(step.Output).toEqual({ Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1 }] });
       expect(JSON.stringify(out)).not.toMatch(/HOST|USER-KEY|WITHHELD/);
+    });
+
+    it('a graph held as a document is reduced the same way; one that is not JSON is left out', () => {
+      const withGraph = (Workflow: unknown) => {
+        const doc = {
+          _id: '777-13',
+          Steps: [{ ...userComfy, Input: { ...userComfy.Input, Workflow } }],
+        };
+        return (reduceWorkflow(doc) as Record<string, any>).Steps[0].Input;
+      };
+      expect(withGraph(USER_GRAPH).Workflow).toEqual(USER_GRAPH_WRITTEN);
+      expect(withGraph('{"3": https://image.example/WITHHELD-BROKEN')).not.toHaveProperty(
+        'Workflow'
+      );
+      expect(withGraph('"https://image.example/WITHHELD-SCALAR"')).not.toHaveProperty('Workflow');
     });
 
     it("custom workflow step tagged as an App's: models and files only, never the author's graph", () => {
