@@ -42,6 +42,16 @@ beforeEach(() => {
 });
 
 describe('withCandidateCache', () => {
+  it('keeps unrestricted and thresholded image searches in separate cache blocks', async () => {
+    const { source, calls } = rankedSource();
+    const args = { filter: filter(), offset: 0, limit: 6, viewer };
+    const search = () => withCandidateCache('images', source, 'user');
+    await search()({ ...args, query: { similarTo: 10 } });
+    await search()({ ...args, query: { similarTo: 10, minSimilarity: 0.85 } });
+    await search()({ ...args, query: { similarTo: 10, minSimilarity: 0.85 } });
+    expect(calls).toHaveLength(2);
+  });
+
   it('answers a repeated search from the cache', async () => {
     const { source, calls } = rankedSource();
     const search = withCandidateCache('images', source, 'user');

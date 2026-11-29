@@ -109,6 +109,18 @@ share `FeedSearchSummary` and `SearchSortLock`. Articles read `?query=` only on 
 index to the viewer's follows, and bookmarks, hidden and collection to their article ids (each up to
 1,000; a longer list applies at hydration only).
 
+## Similar-image hover preview
+
+On supported gallery cards, the separate `similar-images-hover-preview` flag adds a preview to
+the existing **More like this** button when the primary input supports hover. Hovering over the
+button can show up to six matches. Hovering elsewhere on the card does not start a search.
+Clicking or tapping the button still opens the full search.
+
+The preview uses the existing image search procedure, visibility checks, and rate limits. It
+sends a provisional minimum score to the search backend, but does not display scores. The cutoff is part
+of the candidate cache key only when the request supplies it. Text searches and unfiltered
+**More like this** searches keep their existing cache keys.
+
 ## Search by uploaded image
 
 `/search/by-image` (and a file dropped on the Images search bar) finds images like one the viewer

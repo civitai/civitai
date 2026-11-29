@@ -58,7 +58,7 @@ export type SearchCollection = keyof typeof GATE_KIND;
 /** `spellcheck: false`: the service searches the text as typed, without its spelling correction. */
 export type SearchQuery =
   | { text: string; spellcheck?: false }
-  | { similarTo: number }
+  | { similarTo: number; minSimilarity?: number }
   | { imageUrl: string };
 
 export type QdrantCondition = Record<string, unknown>;
@@ -269,6 +269,7 @@ export function searchServiceSource(
         `/qdrant/collections/${collection}/points/query`,
         {
           query: query.similarTo,
+          ...(query.minSimilarity === undefined ? {} : { score_threshold: query.minSimilarity }),
           filter: qdrantFilter,
           offset,
           limit,

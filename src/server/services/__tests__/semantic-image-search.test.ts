@@ -164,6 +164,23 @@ beforeEach(() => {
   dbMock.dbRead.$queryRaw.mockReset().mockResolvedValue([] as never);
 });
 
+it('carries the cutoff through preferred-tag steering and hydrates only visible matches', async () => {
+  const { source, calls } = rankedSource([ANCHOR, 101, 102]);
+  h.fakeGetAllImages = visibleOnly(new Set([101]));
+  const result = await searchSemanticImages({
+    ...SESSION_VIEWS,
+    input: input({ minSimilarity: 0.85, preferTagIds: [23] }),
+    user: VIEWER,
+    candidateSource: source,
+  });
+
+  expect(calls.some(({ filter }) => filter.tagIds?.includes(23))).toBe(true);
+  expect(calls.map(({ query }) => query)).toEqual(
+    Array.from({ length: calls.length }, () => ({ similarTo: ANCHOR, minSimilarity: 0.85 }))
+  );
+  expect(result.items.map(({ id }) => id)).toEqual([101]);
+});
+
 describe('a stale index cannot surface a hidden image', () => {
   // The index still holds all of these; Postgres says only the first, third and last are visible.
   const BLOCKED = 102;

@@ -3,6 +3,7 @@ import Router from 'next/router';
 import HoverActionButton from '~/components/Cards/components/HoverActionButton';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { SimilarImagesHoverCard } from '~/components/Image/SimilarImagesHoverCard';
 import { offersImageSearch } from '~/components/Search/search-target';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import type { MoreLikeThisAnchor } from '~/shared/utils/more-like-this';
@@ -37,7 +38,13 @@ export const wantsNewTab = (event: {
 }) => event.ctrlKey || event.metaKey || event.shiftKey || event.button === 1;
 
 /** Opens the images that look like this one. */
-export function MoreLikeThisButton({ image }: { image: MoreLikeThisImage }) {
+export function MoreLikeThisButton({
+  image,
+  withPreview,
+}: {
+  image: MoreLikeThisImage;
+  withPreview?: boolean;
+}) {
   const features = useFeatureFlags();
   if (!isMoreLikeThisVisible(features, image)) return null;
 
@@ -51,7 +58,7 @@ export function MoreLikeThisButton({ image }: { image: MoreLikeThisImage }) {
     else void Router.push(href);
   };
 
-  return (
+  const button = (
     <HoverActionButton
       label="More like this"
       size={30}
@@ -63,5 +70,10 @@ export function MoreLikeThisButton({ image }: { image: MoreLikeThisImage }) {
     >
       <IconPhotoSearch stroke={2.5} size={16} />
     </HoverActionButton>
+  );
+  return withPreview && features.similarImagesHoverPreview ? (
+    <SimilarImagesHoverCard imageId={image.id}>{button}</SimilarImagesHoverCard>
+  ) : (
+    button
   );
 }

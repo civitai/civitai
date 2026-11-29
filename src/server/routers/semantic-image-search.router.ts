@@ -111,6 +111,14 @@ export const semanticImageSearchRouter = router({
         guardFlagEnabled(ctx, 'moreLikeThis') && guardFlagEnabled(ctx, 'moreLikeThisSteer');
       const searched = steer ? asked : { ...asked, preferTagIds: undefined };
       refuseUnflaggedFilters(ctx, searched);
+      if (
+        searched.minSimilarity !== undefined &&
+        !guardFlagEnabled(ctx, 'similarImagesHoverPreview')
+      )
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Similar images preview is not available',
+        });
       const result = await searchSemanticImages({
         input: searched,
         user: ctx.user,
@@ -169,6 +177,11 @@ export const semanticImageSearchRouter = router({
     .query(async ({ input, ctx }) => {
       const started = Date.now();
       refuseUnflaggedFilters(ctx, input);
+      if (input.minSimilarity !== undefined)
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'A similarity cutoff covers images only',
+        });
       const result = await searchSemanticImages({
         input,
         user: ctx.user,
