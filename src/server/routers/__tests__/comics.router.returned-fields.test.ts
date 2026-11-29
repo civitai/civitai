@@ -216,6 +216,20 @@ describe('getChapter returned fields', () => {
     expect(byId).toEqual(many.slice(0, 100));
   });
 
+  it('gives no key on the green site for a candidate whose image row is rated above it', async () => {
+    const metadata = await panelMetadataFor(owner, {
+      isGreen: true,
+      metadata: { candidateImages: [{ key: 'cand-key', nsfwLevel: 1 }] },
+      rows: [imageRow('cand-key', NsfwLevel.R)],
+    });
+    expect(metadata.candidateImages).toEqual([{ nsfwLevel: 1 }]);
+    const red = await panelMetadataFor(owner, {
+      metadata: { candidateImages: [{ key: 'cand-key', nsfwLevel: 1 }] },
+      rows: [imageRow('cand-key', NsfwLevel.R)],
+    });
+    expect(red.candidateImages).toEqual([{ key: 'cand-key', nsfwLevel: 1 }]);
+  });
+
   it('says no source exists when none was stored', async () => {
     expect((await panelMetadataFor(owner, { source: '' })).hasSourceImage).toBe(false);
   });

@@ -430,19 +430,25 @@ export const isLevelShownOnDomain = (level: number | null | undefined, isGreen: 
   !isGreen || (!!level && isServableLevel(level, sfwBrowsingLevelsFlag));
 
 /**
- * `isImageServable`, and on green a safe level. On green the uploader also sees their own unrated
- * image; nobody sees one rated above the domain, the uploader included.
+ * `isImageServable`, held to `levels`, what the request's domain may be sent. The uploader also
+ * sees their own unrated image; nobody sees one rated outside `levels`, the uploader included.
  */
+export const isImageShownAtLevels = (
+  image: RestrictableImage,
+  viewerId: number | null | undefined,
+  levels: number
+) =>
+  isImageServable(image, viewerId) &&
+  (isUploaderId(viewerId)
+    ? isServableLevelOrOwnUnrated(image, levels, viewerId)
+    : isServableLevel(image.nsfwLevel, levels));
+
+/** `isImageShownAtLevels` for a comics read: on green its safe levels, elsewhere every level. */
 export const isImageShownToViewer = (
   image: RestrictableImage,
   viewerId: number | null | undefined,
   isGreen: boolean
-) =>
-  isImageServable(image, viewerId) &&
-  (!isGreen ||
-    (isUploaderId(viewerId)
-      ? isServableLevelOrOwnUnrated(image, sfwBrowsingLevelsFlag, viewerId)
-      : isServableLevel(image.nsfwLevel, sfwBrowsingLevelsFlag)));
+) => isImageShownAtLevels(image, viewerId, isGreen ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag);
 
 /** `row` with its image at `key` set to null when `viewerId` may not see it. */
 export function withServableImage<

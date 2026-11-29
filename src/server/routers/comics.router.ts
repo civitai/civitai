@@ -778,13 +778,14 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
   }: PanelDisplay<P> = {}
 ): Promise<(Omit<P, 'metadata'> & { metadata: Record<string, unknown> | null })[]> {
   const moderator = actsAsModerator(ctx);
+  const isGreen = !!ctx.features.isGreen;
   const mediaRefused = (panel: P) =>
     !!panel.image && !blockLeavesMedia(panel.image, ctx.user?.id, moderator);
   const keys = panels.filter((p) => !mediaRefused(p)).flatMap((p) => storedImageKeys(p.metadata));
   const selectedIds = [...new Set(panels.flatMap((p) => selectedImageIdsOf(p.metadata)))];
   const [refused, shownSelectedIds] = await Promise.all([
-    refusedImageKeys([...new Set(keys)], ctx),
-    viewerRules ? shownImageIds(selectedIds, ctx) : new Set(selectedIds),
+    refusedImageKeys([...new Set(keys)], ctx, viewerRules && isGreen),
+    viewerRules ? shownImageIds(selectedIds, ctx, isGreen) : new Set(selectedIds),
   ]);
   const keepSelectedImageId = (id: number) => shownSelectedIds.has(id);
   return panels.map((panel) => {
@@ -806,8 +807,7 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
         keepSourceImage: (value) => !refused.has(value) && keepSourceImage(value),
         withheld: withheld(panel),
         keepCandidateKey: (key) => !refused.has(key),
-        keepCandidateLevel: (level) =>
-          !viewerRules || isLevelShownOnDomain(level, !!ctx.features.isGreen),
+        keepCandidateLevel: (level) => !viewerRules || isLevelShownOnDomain(level, isGreen),
         keepSelectedImageId,
       }),
     };
@@ -889,19 +889,26 @@ async function polledMediaForViewer<
   };
 }
 
-/** The stored keys in `values` whose Image rows the viewer may not be served: each row must pass
- *  `isImageServable` and `blockLeavesMedia`. A key with no Image row is not refused. */
-async function refusedImageKeys(values: string[], ctx: ViewerCtx) {
+/** The one decision whether a comics response may show the viewer an image: `isImageShownToViewer`
+ *  for the domain, and the media a block leaves them. */
+function isRowShownToViewer(
+  row: PanelImageRow & RestrictableImage,
+  ctx: ViewerCtx,
+  isGreen: boolean
+) {
+  return (
+    isImageShownToViewer(row, ctx.user?.id, isGreen) &&
+    blockLeavesMedia(row, ctx.user?.id, actsAsModerator(ctx))
+  );
+}
+
+/** The stored keys in `values` whose Image rows `isRowShownToViewer` refuses. A key with no Image
+ *  row is not refused. */
+async function refusedImageKeys(values: string[], ctx: ViewerCtx, isGreen: boolean) {
   if (!values.length) return new Set<string>();
   const rows = await primarySourceRows(values);
-  const moderator = actsAsModerator(ctx);
   return new Set(
-    rows
-      .filter(
-        (row) =>
-          !isImageServable(row, ctx.user?.id) || !blockLeavesMedia(row, ctx.user?.id, moderator)
-      )
-      .map((row) => row.url)
+    rows.filter((row) => !isRowShownToViewer(row, ctx, isGreen)).map((row) => row.url)
   );
 }
 
@@ -928,16 +935,11 @@ function referenceForViewer<
   E extends { image: PanelImageRow & RestrictableImage & { id: number; url: string } },
   R extends { images: E[] }
 >(reference: R & { images: E[] }, ctx: ViewerCtx, { isGreen = false }: { isGreen?: boolean } = {}) {
-  const moderator = actsAsModerator(ctx);
   const { images, ...rest } = reference;
   return {
     ...rest,
     images: images
-      .filter(
-        ({ image }) =>
-          isImageShownToViewer(image, ctx.user?.id, isGreen) &&
-          blockLeavesMedia(image, ctx.user?.id, moderator)
-      )
+      .filter(({ image }) => isRowShownToViewer(image, ctx, isGreen))
       .map(({ image, ...entry }: E) => {
         const { ingestion: _ingestion, blockedFor: _blockedFor, ...shown } = image;
         return { ...entry, image: shown };
@@ -945,24 +947,15 @@ function referenceForViewer<
   };
 }
 
-/** The ids in `ids` whose Image rows the viewer is shown and a block leaves them. */
-async function shownImageIds(ids: number[], ctx: ViewerCtx) {
+/** The ids in `ids` whose Image rows `isRowShownToViewer` shows. */
+async function shownImageIds(ids: number[], ctx: ViewerCtx, isGreen: boolean) {
   if (!ids.length) return new Set<number>();
   // primary: a block or re-rating must show up on the next read, not after replica lag.
   const rows = await dbWrite.image.findMany({
     where: { id: { in: ids } },
     select: { id: true, ...imageRestrictionSelect, ...coverBlockSelect },
   });
-  const moderator = actsAsModerator(ctx);
-  return new Set(
-    rows
-      .filter(
-        (row) =>
-          isImageShownToViewer(row, ctx.user?.id, !!ctx.features.isGreen) &&
-          blockLeavesMedia(row, ctx.user?.id, moderator)
-      )
-      .map((row) => row.id)
-  );
+  return new Set(rows.filter((row) => isRowShownToViewer(row, ctx, isGreen)).map((row) => row.id));
 }
 
 async function primarySourceRows(urls: string[]) {
@@ -1348,23 +1341,10 @@ export const comicsRouter = router({
         // On green, strip NSFW cover/hero/thumbnail images so the card is still
         // visible and navigable but doesn't display mature imagery. This route is
         // protected so the viewer is always logged in — allow PG + PG13.
-        const moderator = actsAsModerator(ctx);
-        const { coverImage: servableCover } = withServableCover(
-          p,
-          'coverImage',
-          ctx.user.id,
-          moderator
-        );
-        const { heroImage: servableHero } = withServableCover(
-          p,
-          'heroImage',
-          ctx.user.id,
-          moderator
-        );
-        const shownOnDomain = <I extends RestrictableImage>(image: I | null) =>
-          image && isImageShownToViewer(image, ctx.user.id, !!ctx.features.isGreen) ? image : null;
-        const coverImage = shownOnDomain(servableCover);
-        const heroImage = shownOnDomain(servableHero);
+        const shown = <I extends PanelImageRow & RestrictableImage>(image: I | null) =>
+          image && isRowShownToViewer(image, ctx, !!ctx.features.isGreen) ? image : null;
+        const coverImage = shown(p.coverImage);
+        const heroImage = shown(p.heroImage);
         const safeThumbnailUrl =
           ctx.features.isGreen && Flags.intersects(p.nsfwLevel, nsfwBrowsingLevelsFlag)
             ? null
@@ -1613,11 +1593,7 @@ export const comicsRouter = router({
         const rows = sourceRows.filter((row) => row.url === value);
         return (
           rows.length > 0 &&
-          rows.every(
-            (row) =>
-              isImageShownToViewer(row, ctx.user.id, !!ctx.features.isGreen) &&
-              blockLeavesMedia(row, ctx.user.id, actsAsModerator(ctx))
-          )
+          rows.every((row) => isRowShownToViewer(row, ctx, !!ctx.features.isGreen))
         );
       };
       return {
