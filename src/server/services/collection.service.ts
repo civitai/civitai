@@ -1696,7 +1696,7 @@ export const upsertCollection = async ({
       );
     }
 
-    // The create path below runs the same cover checks; change both together.
+    // Mirrored by the cover checks in the create path below; edit both.
     const newCoverUrl = !imageId && image && image.id == null ? image.url : undefined;
     if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
 

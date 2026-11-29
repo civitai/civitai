@@ -4,6 +4,8 @@ import type * as TextScanSubmit from '~/server/services/text-scan/submit';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { imageUrlOwnersFake } from '~/server/services/__tests__/image-url-ownership.fake';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+// Axiom: the only outside sign that a new cover was queued for ingestion.
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
 
@@ -978,6 +980,30 @@ describe('upsertCollection create with a cover image', () => {
       code: 'BAD_REQUEST',
     });
     expect(mockDbWrite.collection.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['queues a new Pending cover for ingestion', 'Pending', [[99]]],
+    ['control: leaves an already-scanned cover alone', 'Scanned', []],
+  ])('%s', async (_, ingestion, queued) => {
+    withRows([]);
+    mockDbWrite.collection.create.mockResolvedValue({
+      id: COLLECTION_ID,
+      read: 'Private',
+      write: 'Private',
+      userId: OWNER_ID,
+      mode: null,
+      image: { id: 99, url: KEY, ingestion, type: 'image' },
+    } as never);
+
+    await create({ url: KEY, type: 'image' });
+
+    expect(
+      loggingMock.logToAxiom.mock.calls
+        .map(([entry]) => entry as { name?: string; imageIds?: number[]; userId?: number })
+        .filter((entry) => entry.name === 'collection-image-ingest:enqueue')
+        .map((entry) => [entry.imageIds?.[0]])
+    ).toEqual(queued);
   });
 
   it('writes no cover when none was picked', async () => {
