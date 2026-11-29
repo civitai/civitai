@@ -130,6 +130,10 @@ counts.
 
 ### ✅ MEASURED at 100% on live traffic, 2026-08-18 — use these numbers
 
+> Provenance: the figures in this section and the next two were read off production ClickHouse on
+> 2026-08-18 by the author of this change. Nothing in the repo reproduces them (the impression tables
+> and views are not defined here), so re-measure before relying on them for a new surface.
+
 The estimate below it was **5x too high**. These are from **full traffic**, measured
 directly rather than scaled from a sample: 401,787 rows in a 10-minute window at
 **669.6 rows/sec**.
