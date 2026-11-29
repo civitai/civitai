@@ -2362,6 +2362,7 @@ export async function getShowcaseImagesOfModel(modelId: number, limit = 1) {
     WHERE m.id = ${modelId}
     AND p."userId" = m."userId"
     AND i."nsfwLevel" = 1
+    AND ${imageMayLeaveSiteSql()}
     ORDER BY mv.index, p.id, i.index
     LIMIT ${limit};
   `;
