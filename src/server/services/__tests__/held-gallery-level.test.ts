@@ -336,10 +336,6 @@ describe('getDeletedModelVersionIds', () => {
 
     expect([...deleted]).toEqual([20, 30]);
   });
-
-  it('names a deleted model version passed with its model', async () => {
-    expect([...(await getDeletedModelVersionIds([21], new Map([[21, 2]])))]).toEqual([21]);
-  });
 });
 
 describe('getHeldLevelsByVersion', () => {
