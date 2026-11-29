@@ -7051,7 +7051,9 @@ async function getImageAttributions(
       WHERE "imageId" IN (${Prisma.join(images.map((image) => image.id))})
         AND "modelVersionId" IN (${Prisma.join(versionIds)})
     `,
-    postIds.length ? postVersionCache().fetch(postIds) : {},
+    postIds.length
+      ? postVersionCache().fetch(postIds)
+      : ({} as Record<string, { modelVersionId: number | null }>),
   ]);
   for (const { imageId, modelVersionId, detected } of resources)
     (detected ? of(imageId).auto : of(imageId).manual).push(modelVersionId);
