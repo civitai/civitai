@@ -196,7 +196,11 @@ func (fx *Fixture) Engine() *beacon.Engine {
 	}
 	sinks := beacon.AllSinks
 	if fx.Sinks != nil {
-		sinks = beacon.Sinks{Impressions: fx.Sinks.Impressions, Feed: fx.Sinks.Feed, FeedRows: fx.Sinks.FeedRows}
+		// The signed-in feed rows sink follows the feed rows one: the harness never sets
+		// Engine.FeedHotLead, so a signed-in sampled batch falls back either way, and the fixtures pin
+		// that fallback as the evaluation's (track-feed-hot-lead). The switch's own fallback
+		// (track-feed-signed-in) is pinned by the beacon package's unit tests.
+		sinks = beacon.Sinks{Impressions: fx.Sinks.Impressions, Feed: fx.Sinks.Feed, FeedRows: fx.Sinks.FeedRows, FeedRowsSignedIn: fx.Sinks.FeedRows}
 	}
 	rate, rateOK := 0.0, true
 	if s := strings.TrimSpace(string(fx.FeedSampleRate)); s == "null" {

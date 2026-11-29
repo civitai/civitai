@@ -2,12 +2,11 @@ package server
 
 import (
 	"context"
-	"math"
 	"strconv"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
-	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
+	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 )
 
@@ -27,7 +26,7 @@ const (
 	ReasonPersonalHotLeadUnknown = "model-getall-personal-hot-lead-unknown"
 )
 
-// UserFlagReader answers a per-viewer boolean flag (flipt.UserFlag).
+// UserFlagReader answers a per-viewer boolean flag (fliptuser.UserFlag).
 type UserFlagReader interface {
 	Enabled(ctx context.Context, entityID string, evalCtx map[string]string) (bool, error)
 }
@@ -48,7 +47,7 @@ func (s *Server) personalHotLead(ctx context.Context, req *modelfeed.Request, us
 	if s.PersonalHotLead == nil {
 		return fallback.New(ReasonPersonalHotLeadUnknown)
 	}
-	on, err := s.PersonalHotLead.Enabled(ctx, strconv.Itoa(user.ID), flipt.UserContext(personalHotLeadTarget(user), s.FliptDeploymentID))
+	on, err := s.PersonalHotLead.Enabled(ctx, strconv.Itoa(user.ID), fliptuser.UserContext(personalHotLeadTarget(user), s.FliptDeploymentID))
 	if err != nil {
 		return fallback.Wrap(ReasonPersonalHotLeadUnknown, err)
 	}
@@ -62,18 +61,14 @@ func (s *Server) personalHotLead(ctx context.Context, req *modelfeed.Request, us
 	return fallback.New(ReasonPersonalHotLead)
 }
 
-// onboardingCreatorProgram is OnboardingSteps.CreatorProgram (src/server/common/enums.ts).
-const onboardingCreatorProgram = 16
-
-// personalHotLeadTarget is the session user as buildFliptContext reads it. isInCreatorProgram is
-// Flags.hasFlag(onboarding, CreatorProgram): `(onboarding | flag) === onboarding`, on JS's int32
-// bitwise result, so a value outside int32 is never a member.
-func personalHotLeadTarget(u *auth.SessionUser) flipt.TargetUser {
-	ob := u.Onboarding
-	inInt32 := ob >= math.MinInt32 && ob <= math.MaxInt32
-	return flipt.TargetUser{
+// personalHotLeadTarget is the session user as buildFliptContext reads it (package fliptuser, shared
+// with beacon-go). isInCreatorProgram is Flags.hasFlag(onboarding, CreatorProgram)
+// (fliptuser.InCreatorProgram: JS's int32 bitwise result, so a value outside int32 is never a member).
+// Pinned against the Node builder's vectors (fliptuser/vectors.json) by TestPersonalHotLeadTargetNodeVectors.
+func personalHotLeadTarget(u *auth.SessionUser) fliptuser.Target {
+	return fliptuser.Target{
 		ID: u.ID, IsModerator: u.IsModerator, Tier: u.Tier, IsEarlyAdopter: u.IsEarlyAdopter,
 		AppBuilderApproved: u.AppBuilderApproved,
-		InCreatorProgram:   inInt32 && ob&onboardingCreatorProgram != 0,
+		InCreatorProgram:   fliptuser.InCreatorProgram(u.Onboarding),
 	}
 }

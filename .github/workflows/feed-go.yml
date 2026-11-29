@@ -17,8 +17,14 @@ name: feed-go
 # half of the Node <-> Go Flipt parity check (packages/civitai-flipt/parity/README.md), here because
 # feed-go is the Go service that will adopt go.flipt.io/flipt-client. The Node half runs in lint.yml
 # (`Package unit tests`). The workflow also triggers on packages/civitai-flipt/parity/** for it.
-# It triggers on apps/beacon-go/internal/authhub/** too: that is the byte-identical copy of
-# internal/authhub here, and a test in each module compares the two.
+# It triggers on apps/beacon-go/internal/authhub/** and apps/beacon-go/internal/fliptuser/** too:
+# those are the byte-identical copies of internal/authhub and internal/fliptuser here, and a test in
+# each module compares each pair. And on the Node Flipt context builder internal/fliptuser is pinned
+# to (src/server/services/feature-flags.service.ts, packages/civitai-flipt/src/context.ts) and the
+# script that writes its vectors.json from it (apps/beacon-go/testdata/golden/flipt-context-gen.ts).
+# Those vectors are kept in sync with the builder by
+# scripts/__tests__/fliptuser-go-vectors.schema-drift.test.ts (lint.yml, every PR); this run checks
+# the Go side against them.
 #
 # A draft PR skips this job, as in apps.yml, unless it carries the `full-ci` label; full-ci.yml
 # dispatches this workflow when the label is added to a draft PR (on a ready PR, the PR's own run
@@ -42,6 +48,10 @@ on:
       - 'apps/feed-go/**'
       - 'packages/civitai-flipt/parity/**'
       - 'apps/beacon-go/internal/authhub/**'
+      - 'apps/beacon-go/internal/fliptuser/**'
+      - 'apps/beacon-go/testdata/golden/flipt-context-gen.ts'
+      - 'src/server/services/feature-flags.service.ts'
+      - 'packages/civitai-flipt/src/context.ts'
       - '.github/workflows/feed-go.yml'
   push:
     branches: [main]
@@ -49,6 +59,10 @@ on:
       - 'apps/feed-go/**'
       - 'packages/civitai-flipt/parity/**'
       - 'apps/beacon-go/internal/authhub/**'
+      - 'apps/beacon-go/internal/fliptuser/**'
+      - 'apps/beacon-go/testdata/golden/flipt-context-gen.ts'
+      - 'src/server/services/feature-flags.service.ts'
+      - 'packages/civitai-flipt/src/context.ts'
       - '.github/workflows/feed-go.yml'
   workflow_dispatch:
     inputs:

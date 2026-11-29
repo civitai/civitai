@@ -23,7 +23,7 @@ type SessionUser struct {
 	// APIKey is set when the viewer came from an API key rather than a session cookie: the app then
 	// accepts the request whatever its Origin (createContext's isBearerAuth).
 	APIKey bool
-	// The Flipt targeting properties buildFliptContext reads off the session user (flipt.TargetUser):
+	// The Flipt targeting properties buildFliptContext reads off the session user (fliptuser.Target):
 	// Tier is `tier` (nil when absent or not a string), IsEarlyAdopter and AppBuilderApproved are
 	// `isEarlyAdopter` / `appBuilderApproved` (true only when the boolean true), Onboarding is
 	// `onboarding` (0 when absent, a string, or not an integer).

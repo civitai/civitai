@@ -29,6 +29,8 @@ internal/evalharness 90
 internal/feed 76
 internal/fallback 91
 internal/flipt 88
+# fliptuser: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/fliptuser 90
 internal/feedsvc 92
 internal/hydrate 86
 internal/inputschema 80

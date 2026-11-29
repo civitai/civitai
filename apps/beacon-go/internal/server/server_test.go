@@ -348,6 +348,8 @@ func TestDiffFieldIsBounded(t *testing.T) {
 		"write:pageViews:order": "write:pageViews:order", "write:views:surprise": "other", "header:x-new": "other",
 		"write:feedEvents:time": "write:feedEvents:time", "write:feedEvents:personalHotLead": "write:feedEvents:personalHotLead",
 		"write:feedEvents:table": "write:feedEvents:table", "write:feedEvents:surprise": "other",
+		"hot-lead:go-true:node-false": "hot-lead:go-true:node-false", "hot-lead:go-null:node-other": "hot-lead:go-null:node-other",
+		"hot-lead:go-true:node-true": "other", "hot-lead:go-yes:node-no": "other",
 	} {
 		if got := DiffField(in); got != want {
 			t.Errorf("DiffField(%q) = %q, want %q", in, got, want)
