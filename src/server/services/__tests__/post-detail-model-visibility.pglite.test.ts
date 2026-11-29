@@ -11,9 +11,12 @@ let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 const MODEL_OWNER = 10;
 const AUTHOR = 11; // posts on MODEL_OWNER's restricted model
 const STRANGER = 12;
+const MANAGER = 13; // manages the collection the drafts below are in
 const POST_ON_RESTRICTED = 1;
 const POST_ON_PLAIN = 2;
 const POST_WITHOUT_MODEL = 3;
+const DRAFT_ON_RESTRICTED = 4; // unpublished, in a managed collection
+const DRAFT_ON_PLAIN = 5;
 
 beforeAll(async () => {
   h = await startPglitePrisma(`
@@ -29,12 +32,17 @@ beforeAll(async () => {
       "publishedAt" timestamp(3), availability text NOT NULL DEFAULT 'Public',
       "collectionId" int REFERENCES "Collection"(id)
     );
+    INSERT INTO "Collection" VALUES (1);
+    INSERT INTO "CollectionContributor" VALUES (1, ${MANAGER}, ARRAY['MANAGE']);
     INSERT INTO "Model" VALUES (1, ${MODEL_OWNER}, true), (2, ${MODEL_OWNER}, false);
     INSERT INTO "ModelVersion" VALUES (101, 1, now()), (201, 2, now());
     INSERT INTO "Post" (id, "modelVersionId", "userId", "publishedAt") VALUES
       (${POST_ON_RESTRICTED}, 101, ${AUTHOR}, now() - interval '1 day'),
       (${POST_ON_PLAIN}, 201, ${AUTHOR}, now() - interval '1 day'),
       (${POST_WITHOUT_MODEL}, null, ${AUTHOR}, now() - interval '1 day');
+    INSERT INTO "Post" (id, "modelVersionId", "userId", "publishedAt", "collectionId") VALUES
+      (${DRAFT_ON_RESTRICTED}, 101, ${AUTHOR}, null, 1),
+      (${DRAFT_ON_PLAIN}, 201, ${AUTHOR}, null, 1);
   `);
 });
 
@@ -72,6 +80,11 @@ describe.each(Object.entries(readers))('a post read by id (%s)', (_name, read) =
     ['a moderator', { id: STRANGER, isModerator: true }],
   ])('is still found for %s', async (_l, viewer) => {
     expect(await read(POST_ON_RESTRICTED, viewer)).toBe(true);
+  });
+
+  it("is not found for a collection's manager, who sees the collection's other drafts", async () => {
+    expect(await read(DRAFT_ON_RESTRICTED, { id: MANAGER })).toBe(false);
+    expect(await read(DRAFT_ON_PLAIN, { id: MANAGER })).toBe(true);
   });
 
   it.each([
