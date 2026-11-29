@@ -195,6 +195,19 @@ type Config struct {
 	// The page is read per version of the model (feed.ImagesQuery.PerVersionTopN), the same rows as
 	// Node's join without reading the model's whole gallery first (DESIGN.md §13.2.1, Cost).
 	V1ImagesServeModelOnly bool
+	// V1ImagesServeTags is FEED_GO_V1_IMAGES_SERVE_TAGS (default off): compute a `GET /api/v1/images`
+	// request with `tags` (feed.V1Ports.Tags), the blocked browsing tags stripped as Node strips them.
+	// Off, such a request is the `v1-tags` fallback, as before the port.
+	V1ImagesServeTags bool
+	// V1ImagesServeBaseModels is FEED_GO_V1_IMAGES_SERVE_BASE_MODELS (default off): compute a `GET
+	// /api/v1/images` request with `baseModels` (feed.V1Ports.BaseModels). Off, such a request is the
+	// `v1-base-models` fallback, as before the port.
+	V1ImagesServeBaseModels bool
+	// V1ImagesServeWithTags is FEED_GO_V1_IMAGES_SERVE_WITH_TAGS (default off): compute a `GET
+	// /api/v1/images` request with `withTags=true` (feed.V1Ports.WithTags: each image's tags as `{ id,
+	// name }`, from the image-tags cache). Off, such a request is the `v1-with-tags` fallback, as before
+	// the port.
+	V1ImagesServeWithTags bool
 	// AnswerRegionBlocked is FEED_GO_ANSWER_REGION_BLOCKED (default off): answer a public request from a
 	// region on REGION_BLOCK_CONFIG with the app's own 451 here (server.Server.AnswerRegionBlocked).
 	// Off, it is the `region-blocked` fallback, proxied to the Node app, which answers the 451.
@@ -422,8 +435,11 @@ func Load() (*Config, error) {
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
 		InfiniteServeShowcaseMiss:   boolEnv("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", false),
 
-		V1ImagesServeImageID:   boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),
-		V1ImagesServeModelOnly: boolEnv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", false),
+		V1ImagesServeImageID:    boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),
+		V1ImagesServeModelOnly:  boolEnv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", false),
+		V1ImagesServeTags:       boolEnv("FEED_GO_V1_IMAGES_SERVE_TAGS", false),
+		V1ImagesServeBaseModels: boolEnv("FEED_GO_V1_IMAGES_SERVE_BASE_MODELS", false),
+		V1ImagesServeWithTags:   boolEnv("FEED_GO_V1_IMAGES_SERVE_WITH_TAGS", false),
 
 		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
 		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),

@@ -539,11 +539,15 @@ func run(log *slog.Logger) error {
 			return feed.FetchRows(ctx, pool, deps.Cache, q.Build())
 		},
 		Addons:        deps.Addons.Addons,
+		Blocked:       blocked,
 		ImageLocation: cfg.ImageLocation,
 		// The Node app this service shadows is the production build (isProd): nextPage on https://<host>.
 		NodeProduction: true,
-		// The legacy-path shapes behind their own switches: computed in the shadow and served alike.
-		Ports: feed.V1Ports{ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly, UnknownKeys: cfg.V1ImagesIgnoreUnknownKeys},
+		// The shapes behind their own switches: computed in the shadow and served alike.
+		Ports: feed.V1Ports{
+			ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly, UnknownKeys: cfg.V1ImagesIgnoreUnknownKeys,
+			Tags: cfg.V1ImagesServeTags, BaseModels: cfg.V1ImagesServeBaseModels, WithTags: cfg.V1ImagesServeWithTags,
+		},
 	}
 	if cfg.V1ImagesServeGallerySettingsMiss {
 		// An absent gallery-settings key's hold, as image.getInfinite's switch computes it (lag-aware;
