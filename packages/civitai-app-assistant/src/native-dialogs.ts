@@ -24,7 +24,9 @@ import { EXCLUDED_PATH } from './theme-evidence';
  *     `import { confirm } from …`): one that does, its own `confirm` is called, not the global's.
  * KNOWN LIMITS (pattern matching, not a proof): a computed name (`window['confirm']`), an alias
  * (`const ask = window.confirm`), a parameter named `confirm` shadowing the global (a finding), a
- * bare call spelled with a space before its `(` (JSX text reads that way), a regex literal holding
+ * bare call spelled with a space before its `(` (JSX text reads that way), an apostrophe in JSX text
+ * (`<p>Don't</p>`: read as a string opening, it can unblank a real string later on that line, so
+ * `'alert(1)'` there is a finding), a `self` that is a local alias of `this`, a regex literal holding
  * a quote (can blank code after it on that line), and a Vue/Svelte template
  * expression outside `<script>` are not decided.
  */
@@ -142,16 +144,25 @@ function declaresLocally(code: string, name: string): boolean {
     new RegExp(`\\b(?:const|let|var|class)\\s+${name}(?![\\w$])`),
     // A destructuring declaration: `const { confirm } = useConfirm()`, `const [a, confirm] = …`.
     new RegExp(`\\b(?:const|let|var)\\s*[{[][^=;()]*${id}[^=;()]*[}\\]]\\s*=`),
+    // A destructured parameter or binding, defaults included: `function Modal({ confirm, onClose })`,
+    // `const { confirm = noop } = props`. A binding is followed by `,`, `}` or a default's `=`, so a key (`{ confirm: x }`) or a call
+    // inside an object (`({ label: confirm(x) })`) is not one. An object literal
+    // passed as an argument (`f({ confirm })`) reads as one too: a call in that file is then missed.
+    new RegExp(`(?:[({,]|\\b(?:const|let|var))\\s*\\{[^{}]*${id}(?=\\s*[,}=])[^{}]*\\}`),
     // An import: `import confirm from '…'`, `import { confirm }`, `import { a as confirm }`. The
     // clause holds no quote or paren, so it never runs on into code (`Array.from(`).
     new RegExp(`\\bimport\\s+(?:type\\s+)?[^'"\`;()]*${id}[^'"\`;()]*\\bfrom\\s*['"]`),
   ].some((re) => re.test(code));
 }
 
-/** The index just past the `)` that closes the `(` at `open`, or -1. */
+/** How far `closingParen` looks: an unclosed `(` must not make every match scan to the end. */
+const CLOSING_PAREN_MAX = 2_000;
+
+/** The index just past the `)` that closes the `(` at `open`, or -1 (none within the bound). */
 function closingParen(code: string, open: number): number {
   let depth = 0;
-  for (let i = open; i < code.length; i++) {
+  const end = Math.min(code.length, open + CLOSING_PAREN_MAX);
+  for (let i = open; i < end; i++) {
     if (code[i] === '(') depth++;
     else if (code[i] === ')' && --depth === 0) return i + 1;
   }
@@ -171,16 +182,29 @@ const nextChar = (code: string, at: number) => {
 const previousWord = (code: string, at: number) =>
   /([\w$]+)\s*\*?\s*$/.exec(code.slice(Math.max(0, at - 40), at))?.[1] ?? '';
 
+/**
+ * The most findings one file reports: the first ones of each kind, in line order. Past it the scan
+ * stops, so a file of thousands of calls costs no more than one of a few.
+ */
+export const NATIVE_DIALOG_FILE_MAX = 20;
+
 /** The native dialog calls in `code` (script, blanked by `blankCommentsAndStrings`), as `index`. */
 function callsInBlanked(code: string): { index: number; call: string }[] {
-  const found: { index: number; call: string }[] = [];
-  for (const match of code.matchAll(QUALIFIED))
-    found.push({ index: match.index, call: `${match[1]}.${match[2]}` });
+  const qualified: { index: number; call: string }[] = [];
+  for (const match of code.matchAll(QUALIFIED)) {
+    qualified.push({ index: match.index, call: `${match[1]}.${match[2]}` });
+    if (qualified.length >= NATIVE_DIALOG_FILE_MAX) break;
+  }
+  const bare: { index: number; call: string }[] = [];
   const local = new Map<string, boolean>();
   for (const match of code.matchAll(BARE)) {
+    if (bare.length >= NATIVE_DIALOG_FILE_MAX) break;
     const name = match[1]!;
     const at = match.index;
-    if (at > 0 && /[\w$]/.test(code[at - 1]!)) continue;
+    // A longer name (`myconfirm(`, `$alert(`) or a private member (`this.#confirm(`).
+    if (at > 0 && /[\w$#]/.test(code[at - 1]!)) continue;
+    // Text that only reads as a call: "your prompt(s)" in JSX.
+    if (code.startsWith('s)', at + match[0].length)) continue;
     const before = previousChar(code, at);
     // A member call (`foo.confirm(`, `foo?.confirm(`) or a qualified one, already found.
     if (before === '.') continue;
@@ -191,16 +215,26 @@ function callsInBlanked(code: string): { index: number; call: string }[] {
     if (after === '{' || (after === ':' && before !== '?')) continue;
     if (!local.has(name)) local.set(name, declaresLocally(code, name));
     if (local.get(name)) continue;
-    found.push({ index: at, call: name });
+    bare.push({ index: at, call: name });
   }
-  return found.sort((a, b) => a.index - b.index);
+  return [...qualified, ...bare].sort((a, b) => a.index - b.index).slice(0, NATIVE_DIALOG_FILE_MAX);
 }
 
-const lineAt = (text: string, index: number) => {
-  let line = 1;
-  for (let i = 0; i < index; i++) if (text.charCodeAt(i) === 10) line++;
-  return line;
-};
+/** The 1-based line of each index, from one pass over `text` and a binary search per index. */
+function lineOf(text: string): (index: number) => number {
+  const starts = [0];
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+  return (index) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid]! <= index) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+}
 
 /** `text` with everything but a markup file's `<script>` contents and `on…=` handler values blanked. */
 function markupCode(text: string): string {
@@ -208,12 +242,22 @@ function markupCode(text: string): string {
   const keep = (from: number, to: number) => {
     for (let k = from; k < to; k++) out[k] = text[k]!;
   };
-  for (const m of text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
-    const start = m.index + m[0].indexOf('>') + 1;
-    keep(start, start + m[1]!.length);
+  // LINEAR TIME, as `styleBlocksIn` in theme-evidence.ts: with no `>` or `</script>` left, no later
+  // block can close either, so it stops (a lazy regex rescans to the end from every `<script`).
+  const scriptOpen = /<script\b/gi;
+  const scriptClose = /<\/script>/gi;
+  for (let open = scriptOpen.exec(text); open; open = scriptOpen.exec(text)) {
+    const tagEnd = text.indexOf('>', open.index + open[0].length);
+    if (tagEnd < 0) break;
+    scriptClose.lastIndex = tagEnd + 1;
+    const close = scriptClose.exec(text);
+    if (!close) break;
+    keep(tagEnd + 1, close.index);
+    scriptOpen.lastIndex = close.index + close[0].length;
   }
-  // A handler's value is code: `onclick="return confirm('Sure?')"`. Its quotes stay blanked.
-  for (const m of text.matchAll(/\son[a-z]+\s*=\s*(["'])([\s\S]*?)\1/gi)) {
+  // A handler's value is code: `onclick="return confirm('Sure?')"`. Its quotes stay blanked. Bounded,
+  // so an unclosed quote never scans on to the end of the file.
+  for (const m of text.matchAll(/\son[a-z]+\s*=\s*(["'])((?:(?!\1)[^\n]){0,2000})\1/gi)) {
     const start = m.index + m[0].length - 1 - m[2]!.length;
     keep(start, start + m[2]!.length);
   }
@@ -228,11 +272,8 @@ export function nativeDialogCallsIn(path: string, text: string): NativeDialogFin
     : MARKUP_FILE.test(path)
     ? blankCommentsAndStrings(markupCode(text))
     : '';
-  return callsInBlanked(code).map(({ index, call }) => ({
-    path,
-    line: lineAt(text, index),
-    call,
-  }));
+  const line = lineOf(text);
+  return callsInBlanked(code).map(({ index, call }) => ({ path, line: line(index), call }));
 }
 
 /** The native dialog calls in the app's files (path → text), in path then line order. */
@@ -259,5 +300,5 @@ export function nativeDialogRefusal(
       : '';
   return `Not ready yet. The app calls a native browser dialog at ${named.join(
     ', '
-  )}${more}. Native dialogs (confirm, alert, prompt, print) are blocked in an App Block frame and return immediately (confirm returns false, prompt null), so the app would act as if the user said no. Replace each with in-app UI: for a Buzz spend, an inline confirm button beside the action that shows the quoted price; for a notice, a status message near the action. If one is a function of the app's own, rename it. Then run the preview check, the tests and the typecheck again, and call ${tool} again.`;
+  )}${more}. Native dialogs (confirm, alert, prompt, print) are blocked in an App Block frame and return immediately (confirm returns false, prompt null), so the app would act as if the user said no. Replace each with in-app UI: for a Buzz spend, an inline confirm button beside the action that shows the quoted price; for a notice, a status message near the action. If one is a function of the app's own, rename it; if it is text that only reads as a call, reword it. Then run the preview check, the tests and the typecheck again, and call ${tool} again.`;
 }

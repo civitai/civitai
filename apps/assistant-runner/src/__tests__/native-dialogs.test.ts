@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 
 import {
   blankCommentsAndStrings,
+  NATIVE_DIALOG_FILE_MAX,
   nativeDialogCallsIn,
   nativeDialogFindings,
   nativeDialogRefusal,
@@ -108,6 +109,28 @@ describe('nativeDialogCallsIn: what it does not find', () => {
       expect(found('src/a.tsx', text), text).toEqual([]);
   });
 
+  it('a destructured parameter or binding named confirm, defaults included', () => {
+    for (const text of [
+      'function Modal({ confirm, onClose }: Props) {\n  return <b onClick={() => confirm()} />;\n}',
+      'const { confirm = noop } = props\nconfirm("x")',
+      'export const Row = ({ a: confirm }) => confirm(1)',
+    ])
+      expect(found('src/a.tsx', text), text).toEqual([]);
+    // A call inside an object literal is not a binding: still the global.
+    expect(found('src/a.tsx', "items.map(() => ({ ok: confirm('x') }))")).toEqual([
+      'src/a.tsx:1 confirm',
+    ]);
+  });
+
+  it('JSX text that only reads as a call, and a private member', () => {
+    const text = [
+      '<p>Your prompt(s) are saved</p>',
+      '<Text>Manage alert(s)</Text>',
+      'class A { #confirm() { return 1 } run() { return this.#confirm() } }',
+    ].join('\n');
+    expect(found('src/a.tsx', text)).toEqual([]);
+  });
+
   it('a definition or a signature named like a dialog', () => {
     const text = [
       'class Ui {',
@@ -152,6 +175,23 @@ describe('nativeDialogCallsIn: what it does not find', () => {
   });
 });
 
+describe('a file of thousands of calls', () => {
+  it('reports its first NATIVE_DIALOG_FILE_MAX, in line order', () => {
+    const lines = Array.from({ length: 5_000 }, (_, i) =>
+      i % 2 ? "window.alert('x');" : 'alert(unclosed'
+    );
+    const findings = nativeDialogCallsIn('src/big.ts', lines.join('\n'));
+    expect(NATIVE_DIALOG_FILE_MAX).toBe(20);
+    expect(findings).toHaveLength(20);
+    expect(findings.slice(0, 3).map(({ line, call }) => `${line} ${call}`)).toEqual([
+      '1 alert',
+      '2 window.alert',
+      '3 alert',
+    ]);
+    expect(findings.at(-1)?.line).toBe(20);
+  });
+});
+
 describe('blankCommentsAndStrings', () => {
   it('keeps every index and newline, and blanks only comment and string text', () => {
     const code = 'a("x") // c\n/* d\n*/ `t${b}u`';
@@ -170,7 +210,7 @@ describe('nativeDialogRefusal', () => {
       ])
     );
     expect(nativeDialogRefusal(findings, 'report_ready')).toBe(
-      "Not ready yet. The app calls a native browser dialog at src/a.tsx:1 (window.confirm), src/b.ts:2 (alert). Native dialogs (confirm, alert, prompt, print) are blocked in an App Block frame and return immediately (confirm returns false, prompt null), so the app would act as if the user said no. Replace each with in-app UI: for a Buzz spend, an inline confirm button beside the action that shows the quoted price; for a notice, a status message near the action. If one is a function of the app's own, rename it. Then run the preview check, the tests and the typecheck again, and call report_ready again."
+      "Not ready yet. The app calls a native browser dialog at src/a.tsx:1 (window.confirm), src/b.ts:2 (alert). Native dialogs (confirm, alert, prompt, print) are blocked in an App Block frame and return immediately (confirm returns false, prompt null), so the app would act as if the user said no. Replace each with in-app UI: for a Buzz spend, an inline confirm button beside the action that shows the quoted price; for a notice, a status message near the action. If one is a function of the app's own, rename it; if it is text that only reads as a call, reword it. Then run the preview check, the tests and the typecheck again, and call report_ready again."
     );
   });
 
