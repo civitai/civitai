@@ -1031,6 +1031,8 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
     WHERE ci."collectionId" = ${currentChallenge.collectionId}
     AND ci.status = 'ACCEPTED'
     AND ci."tagId" IS NULL
+    -- A refunded paid review has its tag cleared too; it is settled, not a fresh entry.
+    AND COALESCE(ci.note, '') NOT LIKE 'refunded-%'
     AND u."bannedAt" IS NULL
     AND NOT ${participationBannedSql()}
     ${reviewedSince}

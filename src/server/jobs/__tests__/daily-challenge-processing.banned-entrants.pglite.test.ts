@@ -291,7 +291,7 @@ describe('banned entrants', () => {
 });
 
 describe('a paid review refunded at a completion attempt', () => {
-  afterEach(() => db.query(`UPDATE "CollectionItem" SET note = NULL WHERE "imageId" = 7`));
+  afterEach(() => db.query(`UPDATE "CollectionItem" SET note = NULL WHERE "imageId" IN (5, 7)`));
 
   it('is not judged afterwards, though it was still owed', async () => {
     await setBanned(null);
@@ -303,6 +303,16 @@ describe('a paid review refunded at a completion attempt', () => {
     expect(await reviewedImageIds()).toEqual([3, 4, 5, 6, 8]);
     // Settled rather than kept, so it does not hold completion back.
     expect(mockSaveReviewState.mock.calls[0][0].resolved).toContain('7');
+  });
+
+  it('is not sampled as a fresh entry once its tag was cleared', async () => {
+    await setBanned(null);
+    // Refunded while it was not owed: untagged, like the random sample.
+    await db.query(
+      `UPDATE "CollectionItem" SET note = 'refunded-challenge-review-1-5' WHERE "imageId" = 5`
+    );
+
+    expect(await reviewedImageIds()).toEqual([3, 4, 6, 7, 8]);
   });
 });
 
