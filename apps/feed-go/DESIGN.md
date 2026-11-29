@@ -283,7 +283,31 @@ environment, and they must never switch the reader on. Without a reader the miss
   `exhausted`). Node's fetch waits longer (every 200 ms, up to 15 times) and answers it zeros only
   after 15 × 200 ms of sleeps, all of its caller's 3 s budget, so the caller always times out first
   and Node answers it `statsUnknown`: feed-go gives up sooner rather than hold the page for up to its
-  whole lookup bound on another process's populate. The 100 ms cadence (half Node's) puts five reads
+  whole lookup bound on another process's populate. **Full wait (`FEED_GO_AS_POSTS_METRICS_FULL_WAIT`,
+  default off; `image.getImagesAsPostsInfinite`'s public route only, never the shadow or the probe).**
+  With it on, an exhausted wait is not handed back: the pending ids are re-read every 100 ms on to
+  Node's own budget, `CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS` (3000, `src/env/server-schema.ts`),
+  measured from the start of this page's lookup, each delay cut to the time left to it on the clock
+  (so the reads' own latency never pushes the last read past it), with the last read at it (a budget
+  already spent gets one read at once). An id this lookup queried itself and got no rows for is known
+  (zero counts), as on a completed lookup and as Node's populate marks it `notFound`. At its budget Node's `getImageMetricsObjectDirect` ends the read
+  (`withTimeoutFallback`) and answers `getCachedImageMetricsObject(ids)`
+  (`src/server/services/image.service.ts`): an id whose hash exists is known, one with none is absent,
+  which `toImageV2Stats` renders `statsUnknown: true`. So the page answers the ids this lookup
+  computed or found landed with their counts, and an id still absent at the budget with no entry
+  (`statsUnknown: true`, every count 0); a hash that lands earlier ends the wait with its counts, as
+  Node's fetch resolves then. A failed re-read or the request ending first still falls back
+  (`metrics-miss-failed`). Cost: such a wait holds its request's bulkhead slot (`FEED_GO_MAX_IN_FLIGHT`)
+  for up to 3 s of the request budget (`FEED_GO_REQUEST_BUDGET_MS`, default 6000; past it the request
+  falls back `deadline`, as before), and no database or ClickHouse slot: it only re-reads Redis. A pod
+  holds at most `FEED_GO_METRICS_FULL_WAIT_MAX` of them at once (default 4; unset, zero, negative or
+  junk is the default); one past it falls back `metrics-full-wait-busy`. The browser's tRPC fetch sets
+  no timeout of its own (`src/utils/trpc.ts`), so the 3 s fits; the shadow-compare candidate leg aborts
+  at 10 s (`SHADOW_CANDIDATE_TIMEOUT_MS`, `src/utils/faro/shadowCompare.ts`). Counted by
+  `feed_go_metrics_full_wait_total{feed_endpoint, outcome}`: `filled`, `unknown`, `busy`, `failed`
+  (seeded on `as-posts`, the only route that runs it); the
+  miss counter counts an id answered with counts `computed` and one answered `statsUnknown` `error`.
+  The 100 ms cadence (half Node's) puts five reads
   inside the default bound where 200 ms would put two, and one wait still reads fewer times than
   Node's 15. The bound covers only that wait, which starts after this lookup's own populate of the
   ids it was free to query; that read keeps the lookup bound below. With write-back on the lock is taken (`SET NX`, 10 s), re-armed every
@@ -924,7 +948,8 @@ pretty-printed>"}}`): its text depends on every issue in the query, in zod's ord
 stops at the first; and the metrics lock wait (`metrics-miss-failed` on `exhausted`), which is not
 request-decided: Node's waiter re-reads the hash every 200 ms for up to 15 reads and answers the counts
 of a hash that lands in that time, so after this service's shorter wait Node's answer is either
-`statsUnknown` or the counts.
+`statsUnknown` or the counts. It is not a fixed answer: the full wait (`FEED_GO_AS_POSTS_METRICS_FULL_WAIT`,
+§3.1) answers it on `image.getImagesAsPostsInfinite` by waiting out Node's own budget instead.
 
 ## 7. Parity first: shadow mode
 

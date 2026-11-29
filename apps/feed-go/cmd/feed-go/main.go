@@ -145,6 +145,19 @@ func attachMetricsReader(cfg *config.Config, c *hydrate.MissCompute, tp *tracing
 	return err
 }
 
+// attachMetricsFullWait hands c (the miss computation, nil when off) the full wait's gate
+// (FEED_GO_METRICS_FULL_WAIT_MAX slots, each outcome counted by observe) when
+// FEED_GO_AS_POSTS_METRICS_FULL_WAIT is on and c computes the metric-hash misses (a ClickHouse reader
+// is attached); otherwise it leaves c without one, and the switch changes nothing.
+func attachMetricsFullWait(cfg *config.Config, c *hydrate.MissCompute, observe func(outcome string)) {
+	if !cfg.AsPostsMetricsFullWait || c == nil || c.ClickHouse == nil {
+		return
+	}
+	g := hydrate.NewMetricsFullWait(cfg.MetricsFullWaitMax)
+	g.Observe = observe
+	c.MetricsFullWait = g
+}
+
 // errDedicatedReader is an attachMetricsReader error about the dedicated reader only: the shared
 // reader, when configured, is attached and still serves every populate.
 type errDedicatedReader struct{ err error }
@@ -444,6 +457,16 @@ func run(log *slog.Logger) error {
 		} else {
 			log.Error("clickhouse reader not configured; metric-hash misses fall back", "err", err)
 		}
+	}
+	attachMetricsFullWait(cfg, sources.Compute, metrics.ObserveMetricsFullWait)
+	if cfg.AsPostsMetricsFullWait {
+		on := sources.Compute != nil && sources.Compute.MetricsFullWait != nil
+		slots := 0
+		if on {
+			slots = sources.Compute.MetricsFullWait.Max()
+		}
+		log.Info("as-posts metrics full wait", "FEED_GO_AS_POSTS_METRICS_FULL_WAIT", true, "active", on,
+			"FEED_GO_METRICS_FULL_WAIT_MAX", slots)
 	}
 	metricsSwitch, err := attachMetricsSwitch(ctx, cfg, sources.Compute, log)
 	if err != nil {
@@ -750,6 +773,8 @@ func run(log *slog.Logger) error {
 		AnswerInfiniteFeedUnavailable: cfg.InfiniteAnswerFeedUnavailable,
 		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: that 503 also when no time is left to retry.
 		AnswerInfiniteFeedUnavailableNoTime: cfg.InfiniteAnswerFeedUnavailableNoTime,
+		// FEED_GO_AS_POSTS_METRICS_FULL_WAIT: an exhausted metrics lock wait continued to Node's budget.
+		AsPostsMetricsFullWait: cfg.AsPostsMetricsFullWait && sources.Compute != nil && sources.Compute.MetricsFullWait != nil,
 
 		// The fixed answers (each default off): a request-decided Node answer written here.
 		V1ModelsAnswerMethod:      cfg.V1ModelsAnswerMethod,

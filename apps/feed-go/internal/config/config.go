@@ -392,6 +392,18 @@ type Config struct {
 	// bounds only that wait, not this service's own ClickHouse read (ClickHouseTimeout). Unset, zero,
 	// negative or not an integer is the default, as for every FEED_GO_*_MS variable.
 	MetricsLockWait time.Duration
+	// AsPostsMetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT (default off): on the public
+	// image.getImagesAsPostsInfinite route, a metrics lookup whose wait on another process's populate
+	// lock ran out (MetricsLockWait) keeps re-reading to Node's own budget (3 s from the lookup's
+	// start) and answers as Node does then: the counts of each image whose hash landed, statsUnknown
+	// for the rest (server.Server.AsPostsMetricsFullWait). Off, it is the `metrics-miss-failed`
+	// fallback, as before. Needs the miss computation and its ClickHouse reader.
+	AsPostsMetricsFullWait bool
+	// MetricsFullWaitMax is FEED_GO_METRICS_FULL_WAIT_MAX (default hydrate.DefaultMetricsFullWaitMax, 4;
+	// unset, zero, negative or junk is the default): the full waits one process holds at once, each
+	// holding its request's bulkhead slot for up to 3 s. A wait past it falls back
+	// (`metrics-full-wait-busy`). Read only with AsPostsMetricsFullWait.
+	MetricsFullWaitMax int
 	// ClickHouseMaxInFlight is FEED_GO_CLICKHOUSE_MAX_IN_FLIGHT (default 4): the ClickHouse reads one
 	// pod sends at once; a read past it falls back at once (`metrics-miss-failed`).
 	ClickHouseMaxInFlight int
@@ -586,6 +598,9 @@ func Load() (*Config, error) {
 	}
 	c.ClickHouseTimeout = min(time.Duration(positiveIntEnv("FEED_GO_CLICKHOUSE_TIMEOUT_MS", 2000))*time.Millisecond, c.RequestBudget/2)
 	c.MetricsLockWait = time.Duration(positiveIntEnv("FEED_GO_METRICS_LOCK_WAIT_MS", 500)) * time.Millisecond
+	if c.AsPostsMetricsFullWait = boolEnv("FEED_GO_AS_POSTS_METRICS_FULL_WAIT", false); c.AsPostsMetricsFullWait {
+		c.MetricsFullWaitMax = positiveIntEnv("FEED_GO_METRICS_FULL_WAIT_MAX", hydrate.DefaultMetricsFullWaitMax)
+	}
 	c.ClickHouseMaxInFlight = positiveIntEnv("FEED_GO_CLICKHOUSE_MAX_IN_FLIGHT", 4)
 	if c.ComputeMisses && os.Getenv("CLICKHOUSE_METRICS_HOST") != "" && os.Getenv("CLICKHOUSE_METRICS_USERNAME") != "" {
 		c.MetricsClickHouseURL = os.Getenv("CLICKHOUSE_METRICS_HOST")
