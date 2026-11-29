@@ -6,6 +6,7 @@ import { immer } from 'zustand/middleware/immer';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { ToggleReactionInput } from '~/server/schema/reaction.schema';
 import { trpc } from '~/utils/trpc';
+import { showErrorNotification } from '~/utils/notifications';
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import { useTeamColor } from '~/components/Events/events.utils';
 import { popAnchor, showPointPop } from '~/components/HatTurf/PointPop';
@@ -138,8 +139,10 @@ export function ReactionButton({
       for (const { team, points } of eventPoints)
         showPointPop({ points, team, color: teamColor(team) }, at);
     },
-    onError(_error, variables) {
+    onError(error, variables) {
       settle(variables);
+      // Without this a refusal (a rate limit, say) looks like the count spinning back for no reason.
+      showErrorNotification({ title: "Your reaction wasn't saved", error });
     },
     onSettled() {
       inFlight.current = false;
