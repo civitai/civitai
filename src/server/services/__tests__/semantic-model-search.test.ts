@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { ModelSort, NsfwLevel } from '~/server/common/enums';
 import type { SemanticModelSearchInput } from '~/server/schema/semantic-model-search.schema';
@@ -333,6 +334,10 @@ describe('name and keyword matches', () => {
       candidateSource: ranking([3, 1, 2], undefined, [3, 1, 2]),
     });
     expect(result.items.map((m) => m.id)).toEqual([3, 1, 2]);
+    // Logged: a broken lookup would otherwise turn the ordering off unseen.
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', name: 'semantic-model-search' })
+    );
   });
 });
 

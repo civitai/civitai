@@ -1,6 +1,7 @@
 import type { modelFeedQueryOptions } from '~/server/controllers/model.controller';
 import { ModelSort } from '~/server/common/enums';
 import { dbRead } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
 import { semanticSearchStage } from '~/server/metrics/semantic-search.metrics';
 import type { SemanticModelSearchInput } from '~/server/schema/semantic-model-search.schema';
 import { getModelsWithImagesAndModelVersions } from '~/server/services/model.service';
@@ -175,11 +176,21 @@ export async function searchSemanticModels({
       })
     ).items;
 
-  // Name or tag matches first (the `name` prefix index, the `tags` keyword index), most liked
-  // first, then by meaning.
+  // Name or tag matches first (the `name` prefix index, the `tags` keyword index), ordered by
+  // byExactNameThenPopularity, then by meaning.
   const ranked = withWordMatchesFirst(cachedSource, 'name', 'tags', {
     window: NAME_MATCH_WINDOW,
-    order: byExactNameThenPopularity,
+    // A failure falls back to similarity order, so it is logged or it would pass unseen.
+    order: (ids, text) =>
+      byExactNameThenPopularity(ids, text).catch((error) => {
+        logToAxiom({
+          type: 'error',
+          name: 'semantic-model-search',
+          message: 'name match order failed',
+          payload: { error: error instanceof Error ? error.message : String(error) },
+        });
+        throw error;
+      }),
   });
   const search = auditedTextCandidates({
     source: (args) => timed('candidates', ranked(args)),
