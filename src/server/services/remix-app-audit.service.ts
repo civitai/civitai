@@ -24,7 +24,7 @@ export async function auditRemixAppSource({
   blockId: string;
   isGreen: boolean;
 }) {
-  const literals = remixSourceLiterals(source);
+  const literals = await remixSourceLiterals(source);
   if (!literals) throw new TRPCError({ code: 'BAD_REQUEST', message: REMIX_SOURCE_UNREADABLE });
   const prompt = literals.prompts.join('\n');
   if (prompt.length > PASS_THROUGH_AUDIT_TEXT_MAX)

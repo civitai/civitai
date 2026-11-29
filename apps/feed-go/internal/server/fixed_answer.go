@@ -57,6 +57,9 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ImagesAnswerFeedRefused
 	case nodeanswer.TRPCOrigin:
 		return s.TRPCAnswerOrigin
+	case nodeanswer.GetAllInputPage:
+		// Marked only with the port on (modelfeed.Ports.Page, FEED_GO_GETALL_SERVE_INPUT_PAGE).
+		return s.Models != nil && s.Models.Config.Ports.Page
 	case nodeanswer.InfiniteNoInput:
 		return s.InfiniteServeInputEnvelope
 	}
@@ -373,6 +376,9 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 	switch {
 	case a.Kind == nodeanswer.TRPCOrigin:
 		e = trpcOriginError
+	case a.Kind == nodeanswer.GetAllInputPage:
+		// The schema's BAD_REQUEST (a 4xx: errorFormatter leaves it as getErrorShape builds it).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.InfiniteNoInput && endpoint == EndpointInfinite:
 		e = infiniteNoInputError
 	default:

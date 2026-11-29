@@ -9,6 +9,7 @@ import {
   BlockManifestValidator,
   type AppContext,
 } from '~/server/services/block-manifest-validator.service';
+import { recordAppBlockPush } from '~/server/services/blocks/app-block-push-ledger.service';
 import { userIdForForgejoUsername } from '~/server/services/blocks/dev-git-access.service';
 import { approveCommitRequestId } from '~/server/services/blocks/approve-provenance';
 import {
@@ -295,6 +296,26 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   });
   if (!appBlock) {
     res.status(404).json({ error: 'app_blocks row not found — re-run submitApp' });
+    return;
+  }
+
+  // Every push is recorded before any refusal below: a refused commit stays on main, and the next
+  // request filed for this app is checked against everyone who pushed (app-block-push-ledger).
+  try {
+    await recordAppBlockPush({
+      slug,
+      beforeSha: payload.before ?? null,
+      afterSha: sha,
+      pusherUserId: userIdForForgejoUsername(payload.pusher?.login ?? payload.pusher?.username),
+    });
+  } catch (e) {
+    notifyModsOfWebhookFailure({
+      slug,
+      sha,
+      stage: 'record-push',
+      details: `could not record the push: ${String(e).slice(0, 200)}`,
+    });
+    res.status(500).json({ error: 'Could not record the push' });
     return;
   }
 

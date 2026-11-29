@@ -211,6 +211,23 @@ production build, and fails when the app's answer differs from the file. `intern
 requires feed-go's answer with `FEED_GO_ANSWER_REGION_BLOCKED` on to equal it on every route
 (DESIGN.md §6.2). When the Node test fails, correct the file from the app's answer; never from feed-go's.
 
+## model-getall-zod
+
+`model-getall-zod/responses.json` is the Node app's own answer to `model.getAll` inputs naming `page`
+(the input schema's `page: z.never().optional()`), plus controls: per case the raw `?input=` envelope,
+the status, the superjson body and the devalue body. It is generated, not written:
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-getall-zod.mjs
+```
+
+The script builds a tRPC router from the app's real `getAllModelsInputSchema` and `errorFormatter` in a
+production build (`isDev: false`) and calls it through `@trpc/server`'s own fetch adapter, recording
+what it answers; the devalue body is `devalue.stringify` of the same shape. `internal/modelfeed`'s
+`TestPortPageAnswersTheAppsZodError` and `internal/server`'s `TestModelGetAllPageAnswer` require
+feed-go's answer (FEED_GO_GETALL_SERVE_INPUT_PAGE) to equal it. Regenerate after a zod or tRPC
+upgrade; when a test then fails, the file is right and feed-go is fixed.
+
 ## `site-search/`
 
 One file per `POST /api/search/*` case: `request` (`path`, the JSON `body` as text, `host`:

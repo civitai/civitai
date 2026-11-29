@@ -119,8 +119,11 @@ type Deps struct {
 	// GalleryHolds computes a gallery-settings miss's hold (Config.ServeGallerySettingsMiss); nil = not
 	// configured (the miss falls back).
 	GalleryHolds feed.GalleryHoldSource
-	Config       Config
-	Now          func() time.Time
+	// Featured reads the featured list `isFeatured` filters by (Ports.IsFeatured); nil = not
+	// configured (such a request falls back, `featured-models-unconfigured`).
+	Featured FeaturedModels
+	Config   Config
+	Now      func() time.Time
 }
 
 // holdGallery is the gallery the showcase hold reads: Gallery, computing an absent gallery-settings
@@ -228,18 +231,20 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	loaded := false
 	// One board read for the whole request, made where the first page reaches it.
 	board := &newCreatorsRead{color: req.BoardColor}
+	// And one read of the featured list (`isFeatured`).
+	featured := &featuredRead{}
 	if in.Cursor == "" {
 		// Page 1: `fetchPinned(leadIds)`, its items in the lead's own order, then
 		// `fetchPinned(officialIds.filter((id) => !leadIds.includes(id)))` in the query's Hot order.
 		if len(leadIDs) > 0 {
-			page, err := servePage(ctx, d, in, level, "", req.Viewer, now, pageScope{take: len(leadIDs), only: leadIDs, board: board})
+			page, err := servePage(ctx, d, in, level, "", req.Viewer, now, pageScope{take: len(leadIDs), only: leadIDs, board: board, featured: featured})
 			if err != nil {
 				return nil, err
 			}
 			pinned, loaded = inLeadOrder(page.items, leadIDs), page.loaded
 		}
 		if rest := without(officialIDs, leadIDs); len(rest) > 0 {
-			page, err := servePage(ctx, d, in, level, "", req.Viewer, now, pageScope{take: len(rest), only: rest, board: board})
+			page, err := servePage(ctx, d, in, level, "", req.Viewer, now, pageScope{take: len(rest), only: rest, board: board, featured: featured})
 			if err != nil {
 				return nil, err
 			}
@@ -251,7 +256,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	cursor := in.Cursor
 	var results []any
 	for loop := 0; len(results) < in.Limit && loop < maxLoops; {
-		page, err := servePage(ctx, d, in, level, cursor, req.Viewer, now, pageScope{take: in.Limit, exclude: pinnedIDs, board: board})
+		page, err := servePage(ctx, d, in, level, cursor, req.Viewer, now, pageScope{take: in.Limit, exclude: pinnedIDs, board: board, featured: featured})
 		if err != nil {
 			return nil, err
 		}
@@ -312,6 +317,8 @@ type pageScope struct {
 	take          int
 	only, exclude []int
 	board         *newCreatorsRead
+	// featured is the request's read of the featured list (`isFeatured`), shared by every call.
+	featured *featuredRead
 }
 
 // newCreatorsRead is a request's read of its "new & upcoming" board (`newCreators`): getModelsRaw
@@ -518,6 +525,22 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 			return nil, err
 		}
 	}
+	// `availability`, after the creator lookup and the boards, before the featured read and the
+	// collection check (getModelsRaw's order): `Private` lists only to the listed creator themself
+	// (`listedUserId === sessionUser.id`) and moderators; anyone else gets Node's
+	// throwAuthorizationError (a 401), handed back.
+	if in.Availability == "Private" && !isMod && (viewerID == 0 || targetUserID != viewerID) {
+		return nil, fallback.New("model-availability-private")
+	}
+	// `isFeatured`: getFeaturedModels, after supportsGeneration (whose coverage audience is the
+	// request's, read nothing here) and before the collection check.
+	var featuredIDs []int
+	if in.IsFeatured {
+		var err error
+		if featuredIDs, err = scope.featured.modelIDs(ctx, d); err != nil {
+			return nil, err
+		}
+	}
 	if in.CollectionID != 0 {
 		// Node checks the collection after the tag/creator lookups (an unknown creator stays a 404)
 		// and before parsing the cursor, on every page of its loop.
@@ -547,6 +570,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		IDs: in.IDs, Followed: followed, FollowedUserIDs: follows,
 		NewCreators: in.NewCreators, NewCreatorUserIDs: board,
 		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
+		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
 	}
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
