@@ -49,7 +49,10 @@ const {
 const { refereeStageEvents, runEventPointsReferee } = await import(
   '~/server/events/points/referee'
 );
-const { eventPointsRefereeUsersSql } = await import('~/server/events/points/referee.sql');
+const { eventPointsRefereeSql, eventPointsRefereeUsersSql } = await import(
+  '~/server/events/points/referee.sql'
+);
+const { REFEREE_FULL_PLAN } = await import('~/server/events/points/referee-shards');
 const { logToAxiom } = await import('~/server/logging/client');
 const { isCrucibleTeamAwardRowsSql } = await import('~/server/events/scoring/crucible-team-awards');
 const { eventSeasonKeys, hatTopicId, LIVE_BUCKET_MS, previewTopicId } = await import(
@@ -867,6 +870,9 @@ describe('referee snapshot', () => {
     expect(hashes.get(keys.base('team'))).toEqual({ Yellow: '18' });
   });
 
+  // The whole season in one run: the path a plan with perRun >= shards takes.
+  const ONE_RUN = { shards: 4, perRun: 4 };
+
   // One failed night must not leave late removals and deletes unsettled for a day.
   it('runs whole-season the hour after a nightly that did not land, and only until one lands', async () => {
     redisMock.sysRedis.set.mockImplementation(async (k: string, v: string) => {
@@ -879,18 +885,32 @@ describe('referee snapshot', () => {
       arg.query === eventPointsRefereeUsersSql ? settle(arg) : Promise.reject(new Error('boom'))
     );
     await expect(
-      runEventPointsReferee(scored, 'live', new Date('2026-11-05T03:07:00.000Z'))
+      runEventPointsReferee(
+        scored,
+        'live',
+        new Date('2026-11-05T03:07:00.000Z'),
+        undefined,
+        ONE_RUN
+      )
     ).rejects.toThrow('boom');
     ch.query.mockImplementation(settle);
     const retried = await runEventPointsReferee(
       scored,
       'live',
-      new Date('2026-11-05T04:07:00.000Z')
+      new Date('2026-11-05T04:07:00.000Z'),
+      undefined,
+      ONE_RUN
     );
     expect(retried.recomputeFrom).toBe(seasonStart);
 
     // Landed now: a second run that hour is an hourly one.
-    const again = await runEventPointsReferee(scored, 'live', new Date('2026-11-05T04:37:00.000Z'));
+    const again = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-11-05T04:37:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
     expect(again.recomputeFrom).toBe('2026-11-04T00:00:00.000Z');
   });
 
@@ -906,13 +926,21 @@ describe('referee snapshot', () => {
       arg.query === eventPointsRefereeUsersSql ? settle(arg) : Promise.reject(new Error('boom'))
     );
     await expect(
-      runEventPointsReferee(scored, 'live', new Date('2026-12-01T00:10:00.000Z'))
+      runEventPointsReferee(
+        scored,
+        'live',
+        new Date('2026-12-01T00:10:00.000Z'),
+        undefined,
+        ONE_RUN
+      )
     ).rejects.toThrow('boom');
     ch.query.mockImplementation(settle);
     const fallback = await runEventPointsReferee(
       scored,
       'live',
-      new Date('2026-12-01T01:10:00.000Z')
+      new Date('2026-12-01T01:10:00.000Z'),
+      undefined,
+      ONE_RUN
     );
     expect(fallback.recomputeFrom).toBe('2026-11-30T00:00:00.000Z');
 
@@ -920,10 +948,18 @@ describe('referee snapshot', () => {
     const nightly = await runEventPointsReferee(
       scored,
       'live',
-      new Date('2026-12-01T03:10:00.000Z')
+      new Date('2026-12-01T03:10:00.000Z'),
+      undefined,
+      ONE_RUN
     );
     expect(nightly.recomputeFrom).toBe(seasonStart);
-    const after = await runEventPointsReferee(scored, 'live', new Date('2026-12-01T06:10:00.000Z'));
+    const after = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-12-01T06:10:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
     expect(after.recomputeFrom).toBe(seasonStart);
   });
 
@@ -938,7 +974,13 @@ describe('referee snapshot', () => {
       arg.query === eventPointsRefereeUsersSql ? settle(arg) : Promise.reject(new Error('boom'))
     );
     await expect(
-      runEventPointsReferee(scored, 'live', new Date('2026-12-01T00:10:00.000Z'))
+      runEventPointsReferee(
+        scored,
+        'live',
+        new Date('2026-12-01T00:10:00.000Z'),
+        undefined,
+        ONE_RUN
+      )
     ).rejects.toThrow('boom');
     // The hourly window after the end recomputes from 2026-11-30, so the rows are on it.
     ch.query.mockImplementation(async (arg: QueryArg) => ({
@@ -953,11 +995,23 @@ describe('referee snapshot', () => {
         .mock.calls.filter(([entry]) => entry.name === 'event-points-referee-final-on-fallback');
     vi.mocked(logToAxiom).mockClear();
 
-    const held = await runEventPointsReferee(scored, 'live', new Date('2026-12-01T01:10:00.000Z'));
+    const held = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-12-01T01:10:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
     expect(held).toMatchObject({ recomputeFrom: '2026-11-30T00:00:00.000Z', final: false });
     expect(alerts()).toHaveLength(0);
 
-    const given = await runEventPointsReferee(scored, 'live', new Date('2026-12-01T05:10:00.000Z'));
+    const given = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-12-01T05:10:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
     expect(given).toMatchObject({ recomputeFrom: '2026-11-30T00:00:00.000Z', final: true });
     expect(alerts()).toHaveLength(1);
     expect(alerts()[0][0]).toMatchObject({ type: 'error', event: scored.name });
@@ -1013,8 +1067,8 @@ describe('referee snapshot', () => {
     // The snapshot one whole-season run leaves, from the same start.
     const whole = async () => {
       await insertDays([OLD]);
-      await runEventPointsReferee(scored, 'live', NIGHTLY);
-      await runEventPointsReferee(scored, 'live', NEXT_HOUR);
+      await runEventPointsReferee(scored, 'live', NIGHTLY, undefined, ONE_RUN);
+      await runEventPointsReferee(scored, 'live', NEXT_HOUR, undefined, ONE_RUN);
       const rows = await snapshot();
       await db.pg.exec(`TRUNCATE "EventCosmeticScoreDaily"`);
       strings.clear();
@@ -1063,6 +1117,73 @@ describe('referee snapshot', () => {
         final: true,
         queueLanded: true,
       });
+      expect(alerts()).toHaveLength(0);
+    });
+
+    // The plan's quiet window, without the pause between shards a unit test cannot wait out.
+    const NIGHT = { ...REFEREE_FULL_PLAN, gapMs: undefined };
+    type SettleArg = ShardArg & { query_params?: { actorShards?: number } };
+    // Each settle query a run sent, as shards:shard:recomputeFrom day.
+    const settles = async (time: string, plan: typeof NIGHT) => {
+      ch.query.mockClear();
+      const result = await runEventPointsReferee(scored, 'live', new Date(time), undefined, plan);
+      const sent = (ch.query.mock.calls as [SettleArg][])
+        .map(([arg]) => arg)
+        .filter((arg) => arg.query === eventPointsRefereeSql)
+        .map(
+          ({ query_params: p }) =>
+            `${p?.actorShards}:${p?.actorShard}:${String(p?.recomputeFrom).slice(0, 10)}`
+        );
+      return { result, sent };
+    };
+    const shardsOf = (shards: number, from: number, count: number, day: string) =>
+      Array.from({ length: count }, (_, i) => `${shards}:${from + i}:${day}`);
+
+    // A queue step outside the window, or the one-run season beside a step, would put a whole
+    // season's query on the servers at the hours they are busiest, or two at once.
+    it('steps a queue only in quiet hours, each beside the hourly settle and nothing else', async () => {
+      const hourly = (day: string) => shardsOf(4, 0, 4, day);
+      const night1 = await settles('2026-11-05T03:07:00.000Z', NIGHT);
+      expect(night1.sent).toEqual([...shardsOf(16, 0, 4, '2026-11-01'), ...hourly('2026-11-04')]);
+      const step2 = await settles('2026-11-05T04:07:00.000Z', NIGHT);
+      expect(step2.sent).toEqual([...shardsOf(16, 4, 4, '2026-11-01'), ...hourly('2026-11-04')]);
+
+      for (const time of ['2026-11-05T07:07:00.000Z', '2026-11-06T02:07:00.000Z']) {
+        const { sent } = await settles(time, NIGHT);
+        expect(sent, time).toEqual(
+          hourly(time.startsWith('2026-11-05') ? '2026-11-04' : '2026-11-05')
+        );
+      }
+      expect(strings.has(keys.fullQueue)).toBe(true);
+
+      // The next window carries the same queue on, where it left off.
+      const night2 = await settles('2026-11-06T03:07:00.000Z', NIGHT);
+      expect(night2.sent).toEqual([...shardsOf(16, 8, 4, '2026-11-01'), ...hourly('2026-11-05')]);
+    });
+
+    // A queue cut before the finalize window closed misses the window's last removals: the winner
+    // must wait for one opened after the close, not be named on the old one's numbers.
+    it('replaces a queue cut before the close with one that nets the whole window', async () => {
+      const plan = { shards: 8, perRun: 2, quietHours: { from: 3, to: 6 } };
+      const alerts = () =>
+        vi
+          .mocked(logToAxiom)
+          .mock.calls.filter(([entry]) => entry.name === 'event-points-referee-final-on-fallback');
+      vi.mocked(logToAxiom).mockClear();
+      // Six of the eight shards before the close.
+      for (const time of [
+        '2026-11-30T03:07:00.000Z',
+        '2026-11-30T04:07:00.000Z',
+        '2026-11-30T05:07:00.000Z',
+      ])
+        await settles(time, plan);
+      const reopened = await settles('2026-12-01T03:10:00.000Z', plan);
+      expect(reopened.sent.slice(0, 2)).toEqual(shardsOf(8, 0, 2, '2026-11-01'));
+      for (const time of ['2026-12-01T04:10:00.000Z', '2026-12-01T05:10:00.000Z'])
+        expect((await settles(time, plan)).result, time).toMatchObject({ final: false });
+      const landed = await settles('2026-12-02T03:10:00.000Z', plan);
+      expect(landed.result).toMatchObject({ final: true, queueLanded: true });
+      expect(strings.get(keys.fullAt)).toBe(String(Date.parse('2026-12-01T03:10:00.000Z')));
       expect(alerts()).toHaveLength(0);
     });
 
@@ -1161,9 +1282,13 @@ describe('referee snapshot', () => {
 
   // The engine names the winner on the first final run, so final must reach the result.
   it('reports a run final only once it settles the whole finalize window', async () => {
-    expect((await runEventPointsReferee(scored, 'live', HOURLY)).final).toBe(false);
+    expect((await runEventPointsReferee(scored, 'live', HOURLY, undefined, ONE_RUN)).final).toBe(
+      false
+    );
     const settlesEnd = new Date(scored.endDate.getTime() + 10 * 60 * 1000);
-    expect((await runEventPointsReferee(scored, 'live', settlesEnd)).final).toBe(true);
+    expect(
+      (await runEventPointsReferee(scored, 'live', settlesEnd, undefined, ONE_RUN)).final
+    ).toBe(true);
   });
 
   describe('points per hour', () => {

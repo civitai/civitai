@@ -431,7 +431,8 @@ describe('referee shard retry', () => {
   // fails(shard, attempt) -> the error that attempt of that shard throws, if any.
   const settle = async (
     fails: (shard: number, attempt: number) => Error | undefined,
-    budgetMs?: number
+    budgetMs?: number,
+    part?: Parameters<typeof queryReferee>[3]
   ) => {
     redisMock.sysRedis.hGetAll.mockResolvedValue({});
     query.mockClear();
@@ -448,7 +449,12 @@ describe('referee shard retry', () => {
     });
     try {
       const window = refereeWindow(EVENT, 'live', new Date('2026-11-05T03:07:00.000Z'));
-      return await queryReferee(EVENT, window, budgetMs ? Date.now() + budgetMs : undefined).then(
+      return await queryReferee(
+        EVENT,
+        window,
+        budgetMs ? Date.now() + budgetMs : undefined,
+        part
+      ).then(
         (rows) => ({ rows, error: undefined }),
         (error: unknown) => ({ rows: undefined, error })
       );
@@ -470,6 +476,20 @@ describe('referee shard retry', () => {
     expect(shardsRun()).toEqual([0, 1, 1, 2, 3]);
     expect(rows?.map((r) => r.userId)).toEqual([100, 101, 102, 103]);
     expect(sleep.mock.calls).toEqual([[60_000]]);
+  });
+
+  // A shard's memory takes minutes to be released, so a queue's next shard, and the hourly
+  // settle after its last, wait it out; the hourly settle's own shards do not.
+  it('pauses after each of a queue step’s shards, retries included', async () => {
+    const inputs = { weights: {}, restricted: { hidden: [], newAccountMinId: 2 ** 31 - 1 } };
+    const { error } = await settle(
+      (shard, attempt) => (shard === 5 && attempt === 1 ? memoryKill() : undefined),
+      undefined,
+      { shards: 16, only: [4, 5, 6], inputs, gapMs: 150_000 }
+    );
+    expect(error).toBeUndefined();
+    expect(shardsRun()).toEqual([4, 5, 5, 6]);
+    expect(sleep.mock.calls).toEqual([[150_000], [60_000], [150_000], [150_000]]);
   });
 
   it('tries a shard three times, then fails the settle', async () => {

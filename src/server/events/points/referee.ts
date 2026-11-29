@@ -27,6 +27,7 @@ import {
 import {
   REFEREE_ACTOR_SHARDS,
   REFEREE_FULL_PLAN,
+  inQuietHours,
   refereeShardMerge,
   type RefereeFullPlan,
   type RefereeRow,
@@ -61,10 +62,20 @@ const FULL_RECOMPUTE_HOUR = 3;
 const POST_SEASON_FULL_GRACE_MS = 3 * HOUR_MS;
 // The winner is named on the first final run, so a final run must have every removal netted: one
 // whole-season settle up to the finalize window's close. While none has, final is held past the close
-// for as many runs as a whole-season queue opened at the close takes, plus two, then given on the
-// hourly window's numbers with an alert, so a person can check the days it did not recompute before
-// the result is used.
-const finalHoldMs = (plan: RefereeFullPlan) => (Math.ceil(plan.shards / plan.perRun) + 2) * HOUR_MS;
+// until a whole-season queue opened at the close could have landed (its runs counted in quiet hours
+// only), plus three hours, then given on the hourly window's numbers with an alert, so a person can
+// check the days it did not recompute before the result is used.
+export function finalHoldEnd(removeEnd: number, plan: RefereeFullPlan) {
+  const runs = Math.ceil(plan.shards / plan.perRun);
+  const first = Math.ceil(removeEnd / HOUR_MS) * HOUR_MS;
+  let counted = 0;
+  // Bounded, so quiet hours that never come cannot hang the settle: the hold then ends a day later.
+  for (let hour = first; hour < first + (runs + 1) * DAY_MS; hour += HOUR_MS) {
+    if (inQuietHours(plan, new Date(hour))) counted++;
+    if (counted === runs) return hour + 3 * HOUR_MS;
+  }
+  return first + (runs + 1) * DAY_MS;
+}
 // Both ClickHouse queries of one settle together, sized for a whole-season window (the nightly run,
 // and every run once the season has ended). It, the hat sync and the Postgres and Redis writes must
 // stay under SETTLE_LOCK_S.
@@ -115,7 +126,7 @@ const startOfUtcDay = (time: Date) =>
 // on through the live season's finalize window), and the first day it recomputes: the day before the
 // cut's day, or the whole season on the nightly full run and on every run once the season has ended.
 // `final`: this run settles the live season's whole finalize window, so its totals are the final ones;
-// `finalOnFallback`: final only because the hold (finalHoldMs) ran out, with days it did not recompute.
+// `finalOnFallback`: final only because the hold (finalHoldEnd) ran out, with days it did not recompute.
 export function refereeWindow(
   event: RefereeEvent,
   season: EventPointSeason,
@@ -155,7 +166,7 @@ export function refereeWindow(
   const landedSettled = Math.floor((landed - SETTLE_LAG_MS) / LIVE_BUCKET_MS) * LIVE_BUCKET_MS;
   const netted = full || (landed > 0 && landedSettled >= removeEnd);
   const closed = season === 'live' && settled >= removeEnd;
-  const final = closed && (netted || now.getTime() >= removeEnd + finalHoldMs(plan));
+  const final = closed && (netted || now.getTime() >= finalHoldEnd(removeEnd, plan));
   return {
     start,
     cut,
@@ -346,7 +357,7 @@ export async function queryReferee(
   window: Window,
   deadline = Date.now() + REFEREE_CLICKHOUSE_BUDGET_S * 1000,
   // Settle only some of the shards, with inputs fixed earlier (a whole-season queue's).
-  part?: { shards: number; only: number[]; inputs: RefereeInputs }
+  part?: { shards: number; only: number[]; inputs: RefereeInputs; gapMs?: number }
 ) {
   if (!clickhouse) throw new Error('ClickHouse is not configured');
   const { weights, restricted } = part?.inputs ?? (await refereeInputs(event, window, deadline));
@@ -361,6 +372,7 @@ export async function queryReferee(
       try {
         merge.add(await settleShard(event, window, weights, restricted, shard, shards, deadline));
         longestShardMs = Math.max(longestShardMs, Date.now() - started);
+        if (part?.gapMs) await sleep(part.gapMs);
         break;
       } catch (error) {
         const backoffMs = SHARD_RETRY_BACKOFF_MS[attempt - 1];
@@ -624,12 +636,22 @@ async function runFullQueue(
   plan: RefereeFullPlan,
   deadline: number
 ) {
+  // Whole-season shards run only while the servers are quiet; a queue waits for the next window.
+  if (!inQuietHours(plan, now)) return undefined;
   const keys = eventSeasonKeys(event.name, season);
   let queue = await readFullQueue(keys.fullQueue);
+  // Once the finalize window has closed, a queue cut before the close can never net its last
+  // removals, so it gives way to one that can.
+  const removeEnd = eventPointsWindow(event).to.getTime();
+  const preClose =
+    season === 'live' &&
+    window.removeCut.getTime() >= removeEnd &&
+    Date.parse(queue?.removeCut ?? '') < removeEnd;
   if (
     queue &&
     (queue.start !== window.start.toISOString() ||
       queue.shards !== plan.shards ||
+      preClose ||
       startOfUtcDay(new Date(queue.cut)).getTime() < startOfUtcDay(window.cut).getTime() - DAY_MS)
   ) {
     logToAxiom({
@@ -663,6 +685,7 @@ async function runFullQueue(
       shards: queue.shards,
       only: next,
       inputs: queue.inputs,
+      gapMs: plan.gapMs,
     });
     await stageShards(event, season, queue, next, rows);
   }

@@ -16,11 +16,27 @@ export const REFEREE_ACTOR_SHARDS = 4;
 // one restricted list for the whole queue, its shards staged apart from the snapshot, which is
 // replaced only when the last has landed. Each run also settles the hourly window, so the live totals
 // keep moving while a queue is open.
-export type RefereeFullPlan = { shards: number; perRun: number };
-export const REFEREE_FULL_PLAN: RefereeFullPlan = {
-  shards: REFEREE_ACTOR_SHARDS,
-  perRun: REFEREE_ACTOR_SHARDS,
+// quietHours: the UTC hours [from, to) a queue may open or settle a step in; outside them it waits for
+// the next window. Absent, any hour. gapMs: a pause after each of a queue's shards, so the memory one
+// shard held is released before the next shard, or the hourly settle's, starts.
+export type RefereeFullPlan = {
+  shards: number;
+  perRun: number;
+  quietHours?: { from: number; to: number };
+  gapMs?: number;
 };
+// One shard in 16 fits the ClickHouse servers with margin at quiet-hour load (measured on prod); 4 in
+// a quiet window of 4 runs finish a queue in one night.
+export const REFEREE_FULL_PLAN: RefereeFullPlan = {
+  shards: 16,
+  perRun: 4,
+  quietHours: { from: 3, to: 7 },
+  gapMs: 150_000,
+};
+
+export const inQuietHours = (plan: RefereeFullPlan, time: Date) =>
+  !plan.quietHours ||
+  (time.getUTCHours() >= plan.quietHours.from && time.getUTCHours() < plan.quietHours.to);
 
 export type RefereeRow = {
   day: string;
