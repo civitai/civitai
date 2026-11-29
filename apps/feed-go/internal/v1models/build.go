@@ -94,6 +94,46 @@ type Config struct {
 	// 404 (Answer.Absent) instead of falling back (`v1-models-not-found`). Any other not-found answer
 	// still falls back.
 	AnswerNotFound bool
+	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a list
+	// request with `allowCommercialUse` is computed (getModelsRaw's `m."allowCommercialUse" && ARRAY[…]`
+	// clause) instead of falling back (`v1-models-allowCommercialUse`) on a
+	// public request; a shadow sample always computes it (Deps.ParseList).
+	ServeAllowCommercialUse bool
+	// ServePaidAccess is FEED_GO_V1_MODELS_SERVE_PAID_ACCESS (default off): a list request with
+	// `paidAccess` is computed (getModelsRaw's permanent paid-access EXISTS) instead of falling back
+	// (`v1-models-paidAccess`) on a public request;
+	// a shadow sample always computes it (Deps.ParseList).
+	ServePaidAccess bool
+	// ServeSupportsGeneration is FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION (default off): a list
+	// request with `supportsGeneration` is computed (getModelsRaw's GenerationCoverage EXISTS over
+	// CoverageNext's column, runModelSearch's covered-version filter, and on a text query the search's
+	// canGenerate filter) instead of falling back (`v1-models-supportsGeneration`) on a public
+	// request; a shadow sample always computes it (Deps.ParseList).
+	ServeSupportsGeneration bool
+	// ServeGallerySettingsMiss is FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS (default off): on both
+	// model routes, a minor or SFW-only model whose gallery-settings key is absent from the cache is held
+	// as getGallerySettingsByModelId's rebuild decides it (hydrate.Sources.GalleryHolds: the model's row
+	// on the replica, the whole entry written back where FEED_GO_CACHE_WRITEBACK lists gallery-settings)
+	// instead of falling back (`gallery-settings-miss`), in the shadow and served alike. Needs
+	// ComputeMisses (otherwise the miss falls back).
+	ServeGallerySettingsMiss bool
+	// ServeMembershipMiss is FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS (default off): on both model
+	// routes, an owner's creator-membership miss is computed as getValidCreatorMembershipMap computes it
+	// (hydrate.Sources.CreatorMembershipsComputed, model.getAll's: on the replica, written back where
+	// FEED_GO_CACHE_WRITEBACK lists creator-memberships) instead of falling back
+	// (`v1-models-membership-miss`, `v1-models-membership-read-failed`), in the shadow too except while
+	// creator-memberships is written back (missServe.membership: a shadow sample writes nothing).
+	// Needs ComputeMisses (otherwise the miss falls back).
+	ServeMembershipMiss bool
+}
+
+// listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample
+// reads all three).
+func (c Config) listPorts() ListPorts {
+	return ListPorts{
+		AllowCommercialUse: c.ServeAllowCommercialUse, PaidAccess: c.ServePaidAccess,
+		SupportsGeneration: c.ServeSupportsGeneration,
+	}
 }
 
 // missServe is which cache misses one computation answers instead of falling back (Deps.misses).
@@ -105,6 +145,13 @@ type missServe struct {
 	// files: a version-files miss or stale entry (hydrate.Sources.ComputeVersionFiles); filename: a
 	// file name over non-ASCII text (nameModel.unicode), which reads nothing.
 	files, filename bool
+	// gallery: a minor or SFW-only model's absent gallery-settings key, held as the rebuild decides
+	// (hydrate.Sources.GalleryHolds); membership: an owner's creator-membership miss
+	// (hydrate.Sources.CreatorMembershipsComputed). Each needs the miss computation and its own switch.
+	// Those computations write back by FEED_GO_CACHE_WRITEBACK alone, not by write below, so a shadow
+	// sample computes the membership miss only while creator-memberships is not written back (it then
+	// writes nothing); with it written back the sample keeps the fallback.
+	gallery, membership bool
 	// write: a computed entry Node would write back is written, for each cache FEED_GO_CACHE_WRITEBACK
 	// lists. A shadow sample writes nothing: Node answered it, and wrote its own entries.
 	write bool
@@ -121,10 +168,19 @@ func (d *Deps) misses(serving bool) missServe {
 			data: c && d.Config.ServeDataMiss, tags: c && d.Config.ServeTagsMiss,
 			tagNameStale: c && d.Config.ServeTagNameStale, showcase: c && d.Config.ServeShowcaseMiss,
 			files: c && d.Config.ServeFilesMiss, filename: d.Config.ServeFilename,
+			gallery: c && d.Config.ServeGallerySettingsMiss, membership: c && d.Config.ServeMembershipMiss,
 			write: true,
 		}
 	}
-	return missServe{data: c, tags: c, tagNameStale: c, showcase: c, files: c, filename: true}
+	return missServe{data: c, tags: c, tagNameStale: c, showcase: c, files: c, filename: true,
+		gallery:    c && d.Config.ServeGallerySettingsMiss,
+		membership: c && d.Config.ServeMembershipMiss && !d.writesBack(hydrate.MissCreatorMemberships)}
+}
+
+// writesBack reports whether the miss computation writes cache's computed entries back
+// (FEED_GO_CACHE_WRITEBACK).
+func (d *Deps) writesBack(cache string) bool {
+	return d.Sources != nil && d.Sources.Compute != nil && d.Sources.Compute.WriteBack[cache]
 }
 
 // Deps are what the port reads.
@@ -252,6 +308,7 @@ func (d *Deps) getModelsWithVersions(ctx context.Context, in withVersionsInput) 
 	}
 	now := d.now()
 	in.raw.Now = now
+	in.raw.CoverageNext = coverageNext
 
 	// enforceBlockedBrowsingTagsForModels: the addons at the request's level. No tag filter reaches
 	// here, so the blocked-tag short-circuit cannot fire.

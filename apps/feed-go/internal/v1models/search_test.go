@@ -63,7 +63,7 @@ func TestSearchRequestIsNodesCall(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v (%s)", c.query, err, reason(err))
 		}
-		req := searchRequest(in, c.level)
+		req := searchRequest(in, c.level, false)
 		if req.Index != "models_v9" {
 			t.Errorf("%s: index %q", c.query, req.Index)
 		}

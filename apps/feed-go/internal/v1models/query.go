@@ -39,7 +39,37 @@ type ListInput struct {
 	SortNamed bool
 	// Query is req.query in Object.keys order, for nextPage.
 	Query []feed.QueryParam
+	// AllowCommercialUse, PaidAccess and SupportsGeneration are read only with their ListPorts switch
+	// (otherwise the key falls back with its `v1-models-<key>` reason). AllowCommercialUse is nil when
+	// absent or a lone empty value (licensingSchema's preprocess: a falsy value is undefined).
+	AllowCommercialUse []string
+	PaidAccess         bool
+	SupportsGeneration bool
 }
+
+// ListPorts are the list filters served behind their own switch (Config.ServeAllowCommercialUse,
+// ServePaidAccess, ServeSupportsGeneration) on a public request, all off by default; a shadow sample
+// reads all three (Deps.ParseList). Off, a request naming the key falls back with its `v1-models-<key>` reason, as before the
+// port.
+type ListPorts struct {
+	AllowCommercialUse, PaidAccess, SupportsGeneration bool
+}
+
+// lifts reports whether the unported key key is read under p.
+func (p ListPorts) lifts(key string) bool {
+	switch key {
+	case "allowCommercialUse":
+		return p.AllowCommercialUse
+	case "paidAccess":
+		return p.PaidAccess
+	case "supportsGeneration":
+		return p.SupportsGeneration
+	}
+	return false
+}
+
+// commercialUses is the CommercialUse enum (packages/civitai-db-schema/src/enums.ts).
+var commercialUses = map[string]bool{"None": true, "Image": true, "RentCivit": true, "Rent": true, "Sell": true, "SellMerge": true}
 
 // ported are the schema keys this port reads. Every other schema key falls back with its own reason;
 // a key outside the schema is ignored, as zod ignores it, and kept for nextPage.
@@ -152,8 +182,29 @@ func textQueryAbsent(vals []string) bool {
 
 // ParseList parses a `/api/v1/models` query string for a signed-out caller. Every input Node answers
 // with a 400, 401 or 429, and every schema key not ported, falls back. A truthy `query` is parsed
-// into Text; whether it is answered is the caller's decision (ServeList).
+// into Text; whether it is answered is the caller's decision (ServeList). It is ParseListWith with
+// every ListPorts switch off.
 func ParseList(raw string) (*ListInput, error) {
+	return ParseListWith(raw, ListPorts{})
+}
+
+// ParseList is ParseListWith for one request: a public one (serving) under the deps' ListPorts switches
+// (a nil d: every switch off), a shadow sample with every list filter read, whatever the switches say:
+// the filters read no cache and write nothing, so the shadow compares them before a switch serves them.
+// The server's own reads of a list query (its early 400 check, the headers' `nsfw`) parse it this way,
+// as ServeList does.
+func (d *Deps) ParseList(raw string, serving bool) (*ListInput, error) {
+	if !serving {
+		return ParseListWith(raw, ListPorts{AllowCommercialUse: true, PaidAccess: true, SupportsGeneration: true})
+	}
+	if d == nil {
+		return ParseList(raw)
+	}
+	return ParseListWith(raw, d.Config.listPorts())
+}
+
+// ParseListWith is ParseList with the keys ports lifts read instead of falling back.
+func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
 	params, err := feed.ParseSearch(raw)
 	if err != nil {
 		return nil, fallback.New("v1-models-query-encoding")
@@ -173,12 +224,12 @@ func ParseList(raw string) (*ListInput, error) {
 				return nil, fallback.New("v1-models-query")
 			}
 			in.Text = p.Values[0]
-		case unported[p.Key]:
+		case unported[p.Key] && !ports.lifts(p.Key):
 			return nil, fallback.New("v1-models-" + p.Key)
 		}
 	}
 	for _, p := range params {
-		if !ported[p.Key] {
+		if !ported[p.Key] && !ports.lifts(p.Key) {
 			continue
 		}
 		v := p.Values
@@ -304,6 +355,27 @@ func ParseList(raw string) (*ListInput, error) {
 				return nil, fallback.New("v1-models-tag")
 			}
 			in.Tag = s
+		case "allowCommercialUse":
+			// licensingSchema: `z.preprocess((val) => !val ? undefined : Array.isArray(val) ? val : [val],
+			// z.enum(CommercialUse).array())`. A lone empty value is falsy (no filter); a repeated key is an
+			// array taken as it is, so an empty value in it is outside the enum (a 400).
+			if len(v) == 1 && v[0] == "" {
+				continue
+			}
+			for _, c := range v {
+				if !commercialUses[c] {
+					return nil, fallback.New("v1-models-input-enum")
+				}
+			}
+			in.AllowCommercialUse = append([]string{}, v...)
+		case "paidAccess":
+			if in.PaidAccess, err = boolParam(p.Key, v); err != nil {
+				return nil, err
+			}
+		case "supportsGeneration":
+			if in.SupportsGeneration, err = boolParam(p.Key, v); err != nil {
+				return nil, err
+			}
 		}
 	}
 	usingPaging := in.Page > 0 && in.Cursor == ""
