@@ -6,6 +6,7 @@ import {
   MediaType,
 } from '~/shared/utils/prisma/enums';
 import { dbMock, redisMock } from '~/__tests__/mocks';
+import { getJudgeEntryVotesKey } from '~/server/services/crucible-redis-keys';
 import type * as ClickhouseClient from '~/server/clickhouse/client';
 import type * as CrucibleEloRedis from '~/server/redis/crucible-elo.redis';
 import type * as CrucibleEloService from '~/server/services/crucible-elo.service';
@@ -273,6 +274,17 @@ describe('getJudgingPair — tells the client the same requirement the vote enfo
 
     expect(watchByEntry(await fetchPair())).toEqual({
       10: CRUCIBLE_JUDGING_DEFAULTS.repeatViewSeconds,
+      30: MIN_VIEW_SECONDS,
+    });
+  });
+
+  it('treats a clip whose vote was rolled back as not voted on', async () => {
+    await vote(10, 20, FULL, FULL);
+    await redisMock.sysRedis.hIncrBy(getJudgeEntryVotesKey(1, 42), '10', -1);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([rawEntry(10), rawEntry(30)]);
+
+    expect(watchByEntry(await fetchPair())).toEqual({
+      10: MIN_VIEW_SECONDS,
       30: MIN_VIEW_SECONDS,
     });
   });

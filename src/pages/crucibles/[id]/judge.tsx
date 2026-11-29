@@ -219,7 +219,8 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
         setVoteError(null);
         refetchPair();
       } else if (error.message.includes('Watch at least')) {
-        // The repeat watch changed while this pair was open (e.g. the config moved); refetch it.
+        // The repeat watch changed while this pair was open (the config moved, or the clip was voted
+        // from another tab or device); refetch it.
         showErrorNotification({ error: new Error(error.message) });
         refetchPair();
       } else {

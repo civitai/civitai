@@ -225,7 +225,6 @@ export function CrucibleJudgingUI({
     paused || !sequencing ? null : !playbackDone('left') ? 'left' : 'right';
   const voteLocked = isDisabled || !mediaReady || !watchGateOpen;
 
-  // A clip's playback this visit counts on top of what was remembered from earlier visits.
   const handleWatched = useCallback(
     (side: Side, ms: number, durationSeconds: number) => {
       setWatchedState((prev) => {
