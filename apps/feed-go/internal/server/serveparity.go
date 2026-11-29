@@ -195,6 +195,11 @@ type parityReplay struct {
 	host     string
 	remote   string
 	header   http.Header
+	// crawler and crawlerDecided are the verified-crawler decision trpcRequestPolicy made
+	// (crawlerDecision): the capture records the request as the app's policy leaves it (policyHeader).
+	// The replay itself sends header as it came, so Node decides it again.
+	crawler        string
+	crawlerDecided bool
 	// goBody is the served answer's superjson envelope; nil when it was written as devalue, and then
 	// value is encoded as superjson in the background (the comparison reads superjson, as the shadow
 	// compute writes it).
@@ -264,8 +269,9 @@ func (s *Server) sampleParity(r *http.Request, endpoint string, c *computed, vie
 		u := *r.URL.User
 		rep.url.User = &u
 	}
+	rep.crawler, rep.crawlerDecided = crawlerDecision(r.Context())
 	if u, seen, err := viewer.get(); seen {
-		rep.viewer, rep.viewerKnown, rep.viewerErr = evalViewer(u, false), err == nil, err
+		rep.viewer, rep.viewerKnown, rep.viewerErr = evalViewer(u, rep.crawler != ""), err == nil, err
 	}
 	if c.devalue {
 		rep.value = c.value
