@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -52,7 +53,8 @@ const (
 // The wait on a populate lock another process holds is feed-go's own, not Node's. Node's fetch
 // re-reads the hash every LOCK_RETRY_DELAY (200 ms), up to LOCK_MAX_RETRIES (15) times: ~3 s, all of
 // its caller's budget (nodeMetricsBudget). feed-go waits at most metricsLockWait (default
-// defaultMetricsLockWait, FEED_GO_METRICS_LOCK_WAIT_MS) and then falls back (`metrics-miss-failed`),
+// defaultMetricsLockWait, FEED_GO_METRICS_LOCK_WAIT_MS) and then falls back (`metrics-miss-failed`;
+// with the full wait on, answerAtNodeBudget continues it to Node's budget instead),
 // rather than hold the page for up to the whole lookup bound (metricsTimeout) on another process's
 // populate. It re-reads every metricLockPollInterval (100 ms), half Node's delay, so the default
 // bound gets five reads (100 … 500 ms) where Node's cadence would get two (200, 400 ms), a hash that
@@ -177,14 +179,199 @@ func (c *MissCompute) metricsTimeout() time.Duration {
 // not fill within the lock-wait bound (metricsLockWait). Node's fetch answers those ids zeros only
 // after 15 × 200 ms of sleeps, which is all of its caller's 3 s budget (nodeMetricsBudget) spent after
 // the budget started, so the caller always times out first and Node answers statsUnknown. The page
-// falls back (`metrics-miss-failed`) instead of answering zeros.
+// falls back (`metrics-miss-failed`) instead of answering zeros, unless the full wait continues it to
+// that budget (answerAtNodeBudget).
 var errMetricsWaitExhausted = errors.New("metrics wait: the populate lock's holder did not fill the hash within the lock-wait bound")
+
+// metricsWaitExhaustedError is errMetricsWaitExhausted (errors.Is) with what the lookup held when the
+// wait ran out: got, every id it answered (its own populate, the hashes that landed, an answer kept
+// in recent), and pending, the ids still unfilled. The full wait (answerAtNodeBudget) continues from
+// it. A flight shares it with every caller that joined: read only, never mutated.
+type metricsWaitExhaustedError struct {
+	got     map[int]jspack.Obj
+	pending []int
+}
+
+func (e *metricsWaitExhaustedError) Error() string        { return errMetricsWaitExhausted.Error() }
+func (e *metricsWaitExhaustedError) Is(target error) bool { return target == errMetricsWaitExhausted }
+
+// withKept adds kept (answers a lookupShared caller took from recent before the lookup) to an
+// exhausted wait's got, so the full wait answers them as the lookup would have; any other err, or
+// nothing kept, is returned as it is.
+func withKept(err error, kept map[int]jspack.Obj) error {
+	var we *metricsWaitExhaustedError
+	if len(kept) == 0 || !errors.As(err, &we) {
+		return err
+	}
+	got := make(map[int]jspack.Obj, len(we.got)+len(kept))
+	for id, rec := range kept {
+		got[id] = rec
+	}
+	for id, rec := range we.got {
+		got[id] = rec
+	}
+	return &metricsWaitExhaustedError{got: got, pending: we.pending}
+}
+
+// Node answers the ids its MetricService read did not resolve within CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS
+// (nodeMetricsBudget, default 3000, src/env/server-schema.ts) from the cache alone:
+// getImageMetricsObjectDirect's withTimeoutFallback ends the read at the budget and answers
+// getCachedImageMetricsObject(ids) (src/server/services/image.service.ts), where an id whose hash
+// exists is known (shapeCachedMetricHash) and one with none is absent, which toImageV2Stats reports
+// as statsUnknown. A wait on another process's populate always reaches that budget unless the hash
+// lands (fetch's 15 re-reads × 200 ms start after the budget did). With the full wait on
+// (FEED_GO_AS_POSTS_METRICS_FULL_WAIT: MissCompute.MetricsFullWait and WithMetricsFullWait on the
+// request), an exhausted lock wait is continued here to that budget instead of falling back, and the
+// page answers what Node's would: the counts of every id whose hash landed by then, statsUnknown
+// (no entry) for the rest.
+
+// The outcomes of a full wait (feed_go_metrics_full_wait_total{outcome}).
+const (
+	FullWaitFilled  = "filled"  // every pending hash landed before Node's budget: the page has counts
+	FullWaitUnknown = "unknown" // the budget ran out with a hash still absent: those ids statsUnknown
+	FullWaitBusy    = "busy"    // MetricsFullWait's slots were all taken: the page fell back
+	FullWaitFailed  = "failed"  // a re-read failed or the request ended first: the page fell back
+)
+
+// FullWaitOutcomes is every full-wait outcome, in a fixed order (the series are seeded).
+var FullWaitOutcomes = []string{FullWaitFilled, FullWaitUnknown, FullWaitBusy, FullWaitFailed}
+
+// DefaultMetricsFullWaitMax is the full waits one process holds at once when
+// FEED_GO_METRICS_FULL_WAIT_MAX is not positive.
+const DefaultMetricsFullWaitMax = 4
+
+// MetricsFullWait bounds the full waits one process holds at once (NewMetricsFullWait): each holds
+// its request's bulkhead slot (FEED_GO_MAX_IN_FLIGHT) for up to nodeMetricsBudget, and no database or
+// ClickHouse slot (it only re-reads Redis). A wait past the bound falls back as before
+// (`metrics-full-wait-busy`), so a burst of cold stats cannot hold the bulkhead.
+type MetricsFullWait struct {
+	slots chan struct{}
+	// Observe counts each full wait's outcome (one of FullWaitOutcomes); nil counts nothing.
+	Observe func(outcome string)
+}
+
+// NewMetricsFullWait is a gate of n slots (DefaultMetricsFullWaitMax when n is not positive).
+func NewMetricsFullWait(n int) *MetricsFullWait {
+	if n <= 0 {
+		n = DefaultMetricsFullWaitMax
+	}
+	return &MetricsFullWait{slots: make(chan struct{}, n)}
+}
+
+// Max is the gate's slot count.
+func (g *MetricsFullWait) Max() int { return cap(g.slots) }
+
+func (g *MetricsFullWait) acquire() (release func(), ok bool) {
+	select {
+	case g.slots <- struct{}{}:
+		return func() { <-g.slots }, true
+	default:
+		return nil, false
+	}
+}
+
+func (g *MetricsFullWait) observe(outcome string) {
+	if g.Observe != nil {
+		g.Observe(outcome)
+	}
+}
+
+type metricsFullWaitKey struct{}
+
+// WithMetricsFullWait marks the computation under ctx as one whose exhausted metrics lock wait is
+// continued to Node's budget (answerAtNodeBudget). The public image.getImagesAsPostsInfinite route
+// sets it with FEED_GO_AS_POSTS_METRICS_FULL_WAIT on; it changes nothing without
+// MissCompute.MetricsFullWait.
+func WithMetricsFullWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, metricsFullWaitKey{}, true)
+}
+
+// MetricsFullWaitOn is whether ctx carries WithMetricsFullWait.
+func MetricsFullWaitOn(ctx context.Context) bool {
+	on, _ := ctx.Value(metricsFullWaitKey{}).(bool)
+	return on
+}
+
+// waitNow is the clock the full wait measures Node's budget on: time.Now (never MissCompute.Now,
+// which eval mode freezes), or waitClock in tests.
+func (c *MissCompute) waitNow() time.Time {
+	if c.waitClock != nil {
+		return c.waitClock()
+	}
+	return time.Now()
+}
+
+// answerAtNodeBudget continues an exhausted lock wait (we) to Node's budget, nodeMetricsBudget after
+// start (when this page's metrics lookup began): the pending ids are re-read every
+// metricLockPollInterval, the last read at the budget, and the page is answered from what the lookup
+// and the reads hold, an id still absent left without an entry (statsUnknown). A budget already spent
+// gets one read now, as Node's cache read at its deadline. A failed read, the request ending, or no
+// free MetricsFullWait slot falls back as before.
+func (s *Sources) answerAtNodeBudget(ctx context.Context, miss []int, we *metricsWaitExhaustedError, start time.Time,
+	out map[int]Metrics) error {
+	c := s.Compute
+	gate := c.MetricsFullWait
+	release, ok := gate.acquire()
+	if !ok {
+		gate.observe(FullWaitBusy)
+		c.observe(MissMetrics, "error", len(miss))
+		return fallback.Wrap("metrics-full-wait-busy", we)
+	}
+	defer release()
+	got := make(map[int]jspack.Obj, len(miss))
+	for id, rec := range we.got {
+		got[id] = rec
+	}
+	pending := slices.Clone(we.pending)
+	for _, id := range miss {
+		if _, ok := got[id]; !ok && !slices.Contains(pending, id) {
+			pending = append(pending, id)
+		}
+	}
+	var unknown []int
+	var err error
+	if bound := nodeMetricsBudget - c.waitNow().Sub(start); bound > 0 {
+		_, unknown, err = s.pollMetricHashesWithin(ctx, pending, got, bound)
+	} else {
+		unknown, err = s.readMetricHashes(ctx, pending, got)
+	}
+	if err != nil {
+		gate.observe(FullWaitFailed)
+		c.observe(MissMetrics, "error", len(miss))
+		return fallback.Wrap("metrics-miss-failed", err)
+	}
+	for _, id := range miss {
+		if rec, ok := got[id]; ok {
+			out[id] = metricsOf(rec)
+		}
+	}
+	if len(unknown) > 0 {
+		gate.observe(FullWaitUnknown)
+	} else {
+		gate.observe(FullWaitFilled)
+	}
+	c.observe(MissMetrics, "computed", len(miss)-len(unknown))
+	c.observe(MissMetrics, "error", len(unknown))
+	return nil
+}
+
+// metricsOf is one looked-up record as Metrics: its integer counts.
+func metricsOf(rec jspack.Obj) Metrics {
+	m := Metrics{}
+	for _, kv := range rec {
+		if n, ok := kv.V.(int); ok {
+			m[kv.K] = n
+		}
+	}
+	return m
+}
 
 // fillMetrics answers the image ids whose metric hash is absent, into out, as
 // getImageMetricsObject answers them when its MetricService read resolves: every id gets an entry
 // (a known image: statsUnknown false), its counts those ClickHouse summed, every other count 0.
 // A failed or late read is `metrics-miss-failed`: Node's answer there (the cached hashes, so these
-// ids statsUnknown) is left to Node.
+// ids statsUnknown) is left to Node, except an exhausted lock wait under the full wait, which is
+// answered as Node's (answerAtNodeBudget).
 func (s *Sources) fillMetrics(ctx context.Context, miss []int, out map[int]Metrics) error {
 	if p := presenceOf(ctx); p != nil {
 		// As fill: a Go-first probe records the miss and its one lookup and answers "no entry" (here:
@@ -196,21 +383,20 @@ func (s *Sources) fillMetrics(ctx context.Context, miss []int, out map[int]Metri
 		return nil
 	}
 	c := s.Compute
+	start := c.waitNow()
 	lctx, cancel := context.WithTimeout(ctx, c.metricsTimeout())
 	defer cancel()
 	records, err := c.lookupShared(lctx, MissMetrics, miss, s.lookupImageMetrics)
 	if err != nil {
+		var we *metricsWaitExhaustedError
+		if c.MetricsFullWait != nil && MetricsFullWaitOn(ctx) && errors.As(err, &we) {
+			return s.answerAtNodeBudget(ctx, miss, we, start, out)
+		}
 		c.observe(MissMetrics, "error", len(miss))
 		return fallback.Wrap("metrics-miss-failed", err)
 	}
 	for _, id := range miss {
-		m := Metrics{}
-		for _, kv := range records[id] {
-			if n, ok := kv.V.(int); ok {
-				m[kv.K] = n
-			}
-		}
-		out[id] = m
+		out[id] = metricsOf(records[id])
 	}
 	c.observe(MissMetrics, "computed", len(miss))
 	return nil
@@ -247,6 +433,11 @@ func (s *Sources) lookupImageMetrics(ctx context.Context, ids []int) (map[int]js
 		}
 	}
 	if err := s.awaitMetricHashes(ctx, others, out); err != nil {
+		var we *metricsWaitExhaustedError
+		if errors.As(err, &we) {
+			// What this lookup holds goes with the error, for the full wait (answerAtNodeBudget).
+			return nil, &metricsWaitExhaustedError{got: maps.Clone(out), pending: we.pending}
+		}
 		return nil, err
 	}
 	for _, id := range ids {
@@ -572,52 +763,71 @@ func (s *Sources) awaitMetricHashes(ctx context.Context, ids []int, out map[int]
 	return err
 }
 
-// pollMetricHashes is awaitMetricHashes' loop; polls is how many Redis reads it made. The delays
-// before the reads add up to the bound (the last one cut short to land on it); each read's own
-// latency comes on top.
+// pollMetricHashes is awaitMetricHashes' loop over the lock-wait bound (metricsLockWait); polls is
+// how many Redis reads it made. An id still unfilled after the last read ends it exhausted
+// (metricsWaitExhaustedError, carrying the pending ids).
 func (s *Sources) pollMetricHashes(ctx context.Context, ids []int, out map[int]jspack.Obj) (int, error) {
+	polls, pending, err := s.pollMetricHashesWithin(ctx, ids, out, s.Compute.metricsLockWait())
+	if err != nil {
+		return polls, err
+	}
+	if len(pending) > 0 {
+		return polls, &metricsWaitExhaustedError{pending: pending}
+	}
+	return polls, nil
+}
+
+// pollMetricHashesWithin reads the hashes of ids every metricLockPollInterval until all landed or
+// bound is spent, taking each that landed into out; pending is what is still unfilled after the last
+// read. The delays before the reads add up to bound (the last one cut short to land on it); each
+// read's own latency comes on top. A failed read or ctx ending stops it with that error.
+func (s *Sources) pollMetricHashesWithin(ctx context.Context, ids []int, out map[int]jspack.Obj,
+	bound time.Duration) (polls int, pending []int, err error) {
 	c := s.Compute
-	bound := c.metricsLockWait()
-	polls := 0
-	pending := slices.Clone(ids)
+	pending = slices.Clone(ids)
 	for waited := time.Duration(0); len(pending) > 0 && waited < bound; {
 		d := min(metricLockPollInterval, bound-waited)
 		if err := c.sleepLockWait(ctx, d); err != nil {
-			return polls, err
+			return polls, pending, err
 		}
 		waited += d
 		polls++
-		cmds := make([]*redis.MapStringStringCmd, len(pending))
-		_, _ = s.Cache.Pipelined(ctx, func(p redis.Pipeliner) error {
-			for i, id := range pending {
-				cmds[i] = p.HGetAll(ctx, metricHashKey(id))
-			}
-			return nil
-		})
-		var still []int
-		for i, id := range pending {
-			hash, err := cmds[i].Result()
-			if err != nil {
-				return polls, fmt.Errorf("metrics wait: %w", err)
-			}
-			if len(hash) == 0 {
-				still = append(still, id)
-				continue
-			}
-			rec := jspack.Obj{}
-			if m, ok := ParseMetricHash(hash); ok {
-				for _, k := range metricNames(m) {
-					rec = append(rec, jspack.KV{K: k, V: m[k]})
-				}
-			}
-			out[id] = rec
+		if pending, err = s.readMetricHashes(ctx, pending, out); err != nil {
+			return polls, pending, err
 		}
-		pending = still
 	}
-	if len(pending) > 0 {
-		return polls, errMetricsWaitExhausted
+	return polls, pending, nil
+}
+
+// readMetricHashes is one read of the hashes of ids, each that landed taken into out as fetch
+// shapes a hash (ParseMetricHash; a notFound marker is a record with no counts); still is the ids
+// whose hash is absent. A failed read is an error.
+func (s *Sources) readMetricHashes(ctx context.Context, ids []int, out map[int]jspack.Obj) (still []int, err error) {
+	cmds := make([]*redis.MapStringStringCmd, len(ids))
+	_, _ = s.Cache.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for i, id := range ids {
+			cmds[i] = p.HGetAll(ctx, metricHashKey(id))
+		}
+		return nil
+	})
+	for i, id := range ids {
+		hash, err := cmds[i].Result()
+		if err != nil {
+			return nil, fmt.Errorf("metrics wait: %w", err)
+		}
+		if len(hash) == 0 {
+			still = append(still, id)
+			continue
+		}
+		rec := jspack.Obj{}
+		if m, ok := ParseMetricHash(hash); ok {
+			for _, k := range metricNames(m) {
+				rec = append(rec, jspack.KV{K: k, V: m[k]})
+			}
+		}
+		out[id] = rec
 	}
-	return polls, nil
+	return still, nil
 }
 
 func metricNames(m Metrics) []string {

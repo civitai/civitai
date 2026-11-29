@@ -44,7 +44,12 @@ or a paged query (outcome `feed_unavailable`; DESIGN.md §14.11), after one retr
 the second call the app would have made after a hand-back (`feed_go_feed_retry_total`). When the
 request budget leaves no time for that retry, the request is still handed back (`handed_back`) unless
 `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then it gets the same 503
-(`no_time_answered`), and the client's own retry is the second call. Likewise,
+(`no_time_answered`), and the client's own retry is the second call. An
+`image.getImagesAsPostsInfinite` page whose stats another process is still computing falls back
+(`metrics-miss-failed`) after the 500 ms lock wait, unless `FEED_GO_AS_POSTS_METRICS_FULL_WAIT=true`
+(default off): then it waits to the app's own 3 s budget and answers as the app does, an image whose
+stats never landed `statsUnknown` (`feed_go_metrics_full_wait_total`; at most
+`FEED_GO_METRICS_FULL_WAIT_MAX` such waits per pod, default 4; DESIGN.md §3.1). Likewise,
 a response the app gives on the request alone (a 405 or CORS preflight on the REST routes, their 401
 and paging 429s, the images route's refused-feed 400, the tRPC routes' origin 401) can be written here,
 each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,

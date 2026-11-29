@@ -177,6 +177,13 @@ type Server struct {
 	// (handed_back), so the client's retry, not the app, makes the second call. Off, or with
 	// AnswerInfiniteFeedUnavailable off, nothing changes.
 	AnswerInfiniteFeedUnavailableNoTime bool
+	// AsPostsMetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT (default off): on the public
+	// image.getImagesAsPostsInfinite route, a metrics lookup whose wait on another process's populate
+	// lock ran out is continued to Node's budget and answered as Node does, an image whose stats never
+	// landed statsUnknown (hydrate.WithMetricsFullWait; the waits a process holds at once are bounded
+	// by hydrate.MissCompute.MetricsFullWait). Off, it is the `metrics-miss-failed` fallback, as
+	// before. Never in the shadow or the Go-first probe.
+	AsPostsMetricsFullWait bool
 	// Fallback serves what this service does not (a reverse proxy to the Node app). Required to serve
 	// public traffic; nil only in shadow-only deployments, where the public route is not exposed.
 	Fallback http.Handler
@@ -991,6 +998,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fn := s.compute
 	if s.computeFn != nil {
 		fn = s.computeFn
+	}
+	if s.AsPostsMetricsFullWait {
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(hydrate.WithMetricsFullWait(ctx), r)
+		}
 	}
 	s.serve(w, r, EndpointAsPosts, Procedure, nil, fn)
 }

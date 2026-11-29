@@ -146,6 +146,15 @@ type Metrics struct {
 	// 503 here (feed.WithFeedRetry), by outcome (feed_go_feed_retry_total: endpoint, outcome, one of
 	// feed.RetryOutcomes). Seeded on the infinite route.
 	FeedRetry *prometheus.CounterVec
+	// MetricsFullWait counts the image.getImagesAsPostsInfinite metrics lookups continued to Node's
+	// budget under FEED_GO_AS_POSTS_METRICS_FULL_WAIT (hydrate.MissCompute.MetricsFullWait), by outcome
+	// (feed_go_metrics_full_wait_total: one of hydrate.FullWaitOutcomes). Seeded.
+	MetricsFullWait *prometheus.CounterVec
+}
+
+// ObserveMetricsFullWait is hydrate.MetricsFullWait's Observe.
+func (m *Metrics) ObserveMetricsFullWait(outcome string) {
+	m.MetricsFullWait.WithLabelValues(outcome).Inc()
 }
 
 // MetricsHandler is the /metrics handler over g. With openMetrics (on with tracing) it answers a scrape
@@ -321,6 +330,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_feed_retry_total",
 			Help: "image.getInfinite feed-service calls that failed as the app's 503 with FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE on, by what became of the one retry: recovered (the second call answered 200), failed (it failed again: the 503), other (another answer, handled as before), handed_back (too little of the request budget left for a whole call: handed back, the app's call is the retry), no_time_answered (the same, answered with the 503 instead under FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: the client's retry is the second call).",
 		}, []string{EndpointLabel, "outcome"}),
+		MetricsFullWait: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_metrics_full_wait_total",
+			Help: "image.getImagesAsPostsInfinite metrics lookups whose wait on another process's populate lock ran out and was continued to Node's 3 s budget (FEED_GO_AS_POSTS_METRICS_FULL_WAIT), by outcome: filled (every hash landed in time: counts), unknown (one still absent at the budget: those images statsUnknown, as Node answers), busy (FEED_GO_METRICS_FULL_WAIT_MAX waits already held: fell back metrics-full-wait-busy), failed (a re-read failed or the request ended: fell back).",
+		}, []string{"outcome"}),
 		FallbackProxyErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_fallback_proxy_errors_total",
 			Help: "Fallback requests the proxy answered 502 because the Node app failed before a response started, by reason (upstream: unreachable or connection broken; canceled: the client left first). A failure mid-body aborts the response (http.ErrAbortHandler) and is not counted.",
@@ -424,7 +437,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait)
+	for _, o := range hydrate.FullWaitOutcomes {
+		m.MetricsFullWait.WithLabelValues(o)
+	}
 	for _, o := range feed.RetryOutcomes {
 		m.FeedRetry.WithLabelValues(EndpointInfinite, o)
 	}
