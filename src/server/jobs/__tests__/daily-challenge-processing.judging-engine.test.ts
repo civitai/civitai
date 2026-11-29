@@ -287,6 +287,8 @@ function mockReviewSequence(score: Record<string, number>) {
     ]) // recentEntries
     .mockResolvedValueOnce([]) // requestReview
     .mockResolvedValueOnce([{ exists: false }]) // alreadyReviewed guard
+    .mockResolvedValueOnce([{ id: 1 }]) // may leave the site, before the model call
+    .mockResolvedValueOnce([{ id: 1 }]) // and again before the review is written
     .mockResolvedValueOnce([]); // earnedPrizes
   mockGenerateReview.mockResolvedValue({
     score,
@@ -782,6 +784,9 @@ describe('reviewEntries — entries in one tick are placed against each other, n
     // Keyed off the SQL rather than call order: five entries at concurrency 5 interleave their
     // per-entry guard query, so a mockResolvedValueOnce chain would hand back the wrong rows.
     mockDbWriteQueryRaw.mockImplementation(async (strings: unknown) => {
+      // The pre-send image check is a built query: every entry here may leave the site.
+      if (!Array.isArray(strings))
+        return (strings as { values: [number[]] }).values[0].map((id) => ({ id }));
       const sql = (strings as string[]).join(' ');
       if (sql.includes('SELECT EXISTS')) return [{ exists: false }];
       // `tagId IS NULL` is the recent-entry query; the request-review query filters on
@@ -983,6 +988,9 @@ describe('reviewEntries — the placement drain is bounded per tick', () => {
     ]);
     mockDbReadChallengeFindUnique.mockResolvedValue({ reviewCostType: 'None', reviewCost: 0 });
     mockDbWriteQueryRaw.mockImplementation(async (strings: unknown) => {
+      // The pre-send image check is a built query: every entry here may leave the site.
+      if (!Array.isArray(strings))
+        return (strings as { values: [number[]] }).values[0].map((id) => ({ id }));
       const sql = (strings as string[]).join(' ');
       if (sql.includes('SELECT EXISTS')) return [{ exists: false }];
       if (sql.includes('ci."tagId" IS NULL')) return entries;

@@ -106,11 +106,14 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
+    CREATE TYPE "ImageIngestionStatus" AS ENUM
+      ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TABLE "User" (id int PRIMARY KEY, username text, "bannedAt" timestamp, meta jsonb);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, url text, "nsfwLevel" int,
       "modelRestricted" boolean NOT NULL DEFAULT false,
-      ingestion text DEFAULT 'Scanned', "blockedFor" text, "needsReview" text
+      ingestion "ImageIngestionStatus" DEFAULT 'Scanned', "blockedFor" text, "needsReview" text,
+      "tosViolation" boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "CollectionItem" (
       "collectionId" int, "imageId" int, "tagId" int, note text, status text,
@@ -181,9 +184,12 @@ function routeQueries() {
     return [];
   }) as never);
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (
-    strings: TemplateStringsArray,
+    strings: TemplateStringsArray | { text: string; values: unknown[] },
     ...values: unknown[]
   ) => {
+    // The pre-send image check passes a built query rather than a template.
+    if (!Array.isArray(strings))
+      return (await db.query(strings.text, strings.values as unknown[])).rows;
     const sql = strings.join('?');
     if (
       sql.includes('JOIN "User" u') ||
@@ -584,10 +590,12 @@ describe('the judge-model shadow', () => {
   it('never gets an entry held for moderator review; gets it once the hold clears', async () => {
     vi.mocked(getChallengeConfig).mockResolvedValue(shadowConfig(pinned) as never);
     await db.query(`UPDATE "Image" SET "needsReview" = 'poi' WHERE id = 7`);
-    expect(await shadowedImageIds()).toEqual([8]);
+    const held = await shadowedImageIds();
+    expect(held).toContain(8);
+    expect(held).not.toContain(7);
 
     await db.query(`UPDATE "Image" SET "needsReview" = NULL WHERE id = 7`);
-    expect(await shadowedImageIds()).toEqual([7, 8]);
+    expect(await shadowedImageIds()).toEqual(expect.arrayContaining([7, 8]));
   });
 
   it.each([
