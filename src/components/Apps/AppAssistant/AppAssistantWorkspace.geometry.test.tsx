@@ -7,8 +7,7 @@ import { dialogStore } from '~/components/Dialog/dialogStore';
 import type { ChatTool } from '@civitai/components-chat/civitai-chat';
 import type * as TrpcMod from '~/utils/trpc';
 import type * as TokenMod from '~/components/Apps/AppAssistant/assistantToken';
-import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
-import { visibleAppsSections } from '~/components/Apps/apps-sections';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { Sandbox } from '~/components/Apps/AppAssistant/sandboxClient';
 import {
   box,
@@ -106,48 +105,29 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       }),
     },
     'blocks.stopDevTunnel': { useMutation: () => ({ mutateAsync: async () => ({ ok: true }) }) },
+    // The layout's real `useAppsNavSections` reads the viewer's nav summary from here.
+    'blocks.getNavSummary': {
+      useQuery: () => ({
+        data: {
+          hasInstalls: true,
+          hasActivity: true,
+          hasSubmissions: true,
+          hasApprovedApps: true,
+          isReviewer: false,
+          hasEditableApps: true,
+          hasPendingInvites: true,
+        },
+      }),
+    },
   }),
 }));
 
-// The build page around the workspace (`/apps/build` below): the viewer, its flags, and the
-// sections the layout's switcher lists. The page's server half and its other views are not
-// what is measured here.
-vi.mock('~/hooks/useCurrentUser', () => ({
-  useCurrentUser: () => ({ id: 7, username: 'Zacx', isModerator: false }),
-}));
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsMod>()),
-  useFeatureFlags: () => ({ appBlocksAuthor: true }),
-}));
-vi.mock('~/components/Meta/Meta', () => ({ Meta: () => null }));
-vi.mock('~/server/utils/server-side-helpers', () => ({
-  createServerSideProps: () => async () => ({ props: {} }),
-}));
-vi.mock('~/components/AppLayout/AppLayout', () => ({
-  AppLayout: ({ children }: { children: ReactNode }) => children,
-}));
-vi.mock('~/components/Apps/AppsBuildBody', () => ({
-  AppsBuildBody: () => <div data-testid="build-body" />,
-  AppsBuildRequestView: () => <div data-testid="request-view" />,
-}));
-vi.mock('~/components/Apps/useAppsNavSections', () => ({
-  useAppsNavSections: () =>
-    visibleAppsSections(
-      {
-        hasInstalls: true,
-        hasActivity: true,
-        hasSubmissions: true,
-        hasApprovedApps: true,
-        isReviewer: false,
-        hasEditableApps: true,
-        hasPendingInvites: true,
-      },
-      { isAuthor: true, canBuild: true, canSeeStore: true, isSignedIn: true }
-    ),
-}));
-
 const { AppAssistantWorkspace } = await import('./AppAssistantWorkspace');
-const { default: AppsBuildPage } = await import('~/pages/apps/build');
+// After the mocks, like the workspace: these reach `~/utils/trpc`, whose factory above must run first.
+const { AppsPageLayout } = await import('~/components/Apps/AppsPageLayout');
+const { FeatureFlagsProvider } = await import('~/providers/FeatureFlagsProvider');
+const { FixedSessionProvider } = await import('~/components/CivitaiWrapped/CivitaiSessionProvider');
+const { IsClientProvider } = await import('~/providers/IsClientProvider');
 
 const ctx = { signal: new AbortController().signal, conversationId: 'c', files: [] };
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExample sandbox-dev-tunnel';
@@ -432,10 +412,13 @@ describe.each([
  * switcher, the app switcher shares its row, the subtitle is hidden, and the chat fills what is
  * left.
  *
- * The real page under the site's shell: a `--header-height` header and the real `.scroll-area`
- * scroller holding a sticky subnav. Stand-ins, named so the scope is plain: the header and the
- * subnav are empty boxes of the live heights (60px; 48px + its 12px margin), and the chat is the
- * mock above, whose composer sits at the bottom of the chat box as the real one does.
+ * The page's layout and workspace, with the props `/apps/build`'s assistant view passes them
+ * (which props it passes is pinned in `src/tests/pages/apps/build-page-views.browser.test.tsx`),
+ * under the site's shell: a `--header-height` header and the real `.scroll-area` scroller holding
+ * a sticky subnav. The viewer, its flags and its nav summary come in through the real providers
+ * and the trpc stub, so the layout's own `useAppsNavSections` decides the sections. Stand-ins,
+ * named so the scope is plain: the header and the subnav are empty boxes of the live heights
+ * (60px; 48px + its 12px margin), and the chat is the mock above.
  */
 const SUBNAV_HEIGHT = 48;
 
@@ -455,14 +438,33 @@ function SiteShell({ children }: { children: ReactNode }) {
   );
 }
 
-const PAGE_PROPS = {
-  mode: 'assistant' as const,
-  canPreview: true,
-  sandboxUrl: BASE,
-  subagents: false,
-  remoteRunner: false,
-  hibernate: false,
-};
+/** An author holding the App Assistant, on a store-visible deployment. */
+const FLAGS = { appBlocks: true, appBlocksAuthor: true } as unknown as FeatureAccess;
+const ALL_BUILDS_HREF = '/apps/build?view=apps';
+
+/** `/apps/build`'s assistant view: the layout and the workspace as the page composes them. */
+function BuildAssistantView() {
+  return (
+    <FixedSessionProvider user={{ id: 7, username: 'Zacx', isModerator: false }}>
+      <FeatureFlagsProvider flags={FLAGS}>
+        <IsClientProvider>
+          <AppsPageLayout
+            title="Build"
+            subtitle="Describe an app and the App Assistant builds it with you."
+            workspace
+          >
+            <AppAssistantWorkspace
+              canPreview
+              sandboxUrl={BASE}
+              userId={7}
+              allBuildsHref={ALL_BUILDS_HREF}
+            />
+          </AppsPageLayout>
+        </IsClientProvider>
+      </FeatureFlagsProvider>
+    </FixedSessionProvider>
+  );
+}
 
 async function mountPage(viewport: { width: number; height: number }) {
   // One app of the viewer's, as in the reported screenshot, so the app switcher renders.
@@ -482,14 +484,14 @@ async function mountPage(viewport: { width: number; height: number }) {
   const { observed } = await renderAtViewport(
     <>
       <SiteShell>
-        <AppsBuildPage {...PAGE_PROPS} />
+        <BuildAssistantView />
       </SiteShell>
       <DialogProvider />
     </>,
     viewport
   );
   expect(observed).toEqual(viewport);
-  // The workspace chunk loads through `next/dynamic`; the chat pane is the ready signal.
+  // The chat pane is the ready signal.
   await vi.waitFor(() => expect(pane('chat')).not.toBeNull());
   await vi.waitFor(() =>
     expect(document.querySelector('[aria-label^="Switch app"]')).not.toBeNull()
@@ -547,14 +549,10 @@ describe.each([
 });
 
 describe('/apps/build — the app list is reached through the app switcher', () => {
-  test('🔴 no standalone "My builds" button; the switcher lists "All builds", linking the list view', async () => {
+  // The page's half (no "My builds" header button; the href handed to the workspace) is pinned in
+  // `build-page-views.browser.test.tsx`.
+  test('🔴 the switcher lists "All builds", linking the list view', async () => {
     await mountPage({ width: 390, height: 844 });
-    expect(
-      [...document.querySelectorAll('a, button')].filter((el) =>
-        /My builds/.test(el.textContent ?? '')
-      ),
-      'a standalone My builds control is still rendered'
-    ).toHaveLength(0);
 
     appSwitcher().click();
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());

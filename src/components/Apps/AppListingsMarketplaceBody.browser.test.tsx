@@ -74,6 +74,21 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
         };
       },
     },
+    // The `/apps/store` test at the end of this file mounts the real layout, whose own
+    // `useAppsNavSections` reads the viewer's nav summary from here.
+    'blocks.getNavSummary': {
+      useQuery: () => ({
+        data: {
+          hasInstalls: true,
+          hasActivity: true,
+          hasSubmissions: false,
+          hasApprovedApps: false,
+          isReviewer: false,
+          hasEditableApps: false,
+          hasPendingInvites: false,
+        },
+      }),
+    },
   }),
 }));
 
@@ -115,32 +130,6 @@ vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useIsMobile: () => false,
   isMobileDevice: () => false,
-}));
-
-// The `/apps/store` PAGE test at the end of this file mounts the real page around this body: its
-// layout's sections (a store viewer's rail), and the page's head and server half, which it does
-// not measure.
-vi.mock('~/components/Apps/useAppsNavSections', async () => {
-  const { visibleAppsSections } = await import('~/components/Apps/apps-sections');
-  return {
-    useAppsNavSections: () =>
-      visibleAppsSections(
-        {
-          hasInstalls: true,
-          hasActivity: true,
-          hasSubmissions: false,
-          hasApprovedApps: false,
-          isReviewer: false,
-          hasEditableApps: false,
-          hasPendingInvites: false,
-        },
-        { isAuthor: false, canBuild: false, canSeeStore: true, isSignedIn: true }
-      ),
-  };
-});
-vi.mock('~/components/Meta/Meta', () => ({ Meta: () => null }));
-vi.mock('~/server/utils/server-side-helpers', () => ({
-  createServerSideProps: () => async () => ({ props: {} }),
 }));
 
 // Import AFTER mocks (vi.mock is hoisted, static imports are not).
@@ -519,20 +508,41 @@ describe('AppListingsMarketplaceBody', () => {
 });
 
 /**
- * 🔴 `/apps/store` NAMES ITSELF ONCE ON A PHONE. The page title is the section switcher
- * ("App Marketplace ▾") and the body carries no heading of its own, so no second label sits
- * under it. Counted by what a viewer SEES: visible headings and visible switcher triggers that name the
+ * 🔴 `/apps/store` NAMES ITSELF ONCE ON A PHONE. The page passes "App Marketplace" as the layout's
+ * title, which is the section switcher ("App Marketplace ▾"), and the body carries no heading of
+ * its own, so no second label sits under it. Rendered as the page composes them (the layout with
+ * that title and the store's rail footer, around this body), under a signed-in session; the page
+ * module itself is not mounted (its server half does not load in a browser). Counted by what a
+ * viewer SEES: visible headings and visible switcher triggers that name the
  * marketplace.
  */
 describe('/apps/store at 390px', () => {
   test('🔴 the marketplace label appears once, and it is the section switcher', async () => {
-    const { default: AppsStorePage } = await import('~/pages/apps/store');
+    const { AppsPageLayout } = await import('~/components/Apps/AppsPageLayout');
+    const { AppsFeedbackNotice } = await import('~/components/Apps/AppsFeedbackNotice');
+    const { FixedSessionProvider } = await import(
+      '~/components/CivitaiWrapped/CivitaiSessionProvider'
+    );
+    const { IsClientProvider } = await import('~/providers/IsClientProvider');
     await page.viewport(390, 844);
     (useRouter() as unknown as { pathname: string }).pathname = '/apps/store';
     renderWithProviders(
-      <FiltersProvider>
-        <AppsStorePage />
-      </FiltersProvider>
+      <FixedSessionProvider user={{ id: 7, username: 'viewer' }}>
+        <IsClientProvider>
+          <FiltersProvider>
+            <AppsPageLayout
+              title="App Marketplace"
+              railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}
+            >
+              <AppListingsMarketplaceBody />
+            </AppsPageLayout>
+          </FiltersProvider>
+        </IsClientProvider>
+      </FixedSessionProvider>
+    );
+    // The layout's real section hook gave this viewer a rail (so the title IS a switcher).
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-apps-chrome="rail"]')).not.toBeNull()
     );
     // Positive control: the store body rendered its cards.
     await expect.element(page.getByText('Alpha App')).toBeInTheDocument();

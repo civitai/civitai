@@ -67,8 +67,18 @@ vi.mock('~/components/Apps/AppsBuildBody', () => ({
   AppsBuildRequestView: () => <div data-testid="request-view" />,
 }));
 vi.mock('~/components/Apps/AppsPageLayout', () => ({
-  AppsPageLayout: ({ actions, children }: { actions?: ReactNode; children: ReactNode }) => (
-    <div>
+  AppsPageLayout: ({
+    title,
+    actions,
+    workspace,
+    children,
+  }: {
+    title?: ReactNode;
+    actions?: ReactNode;
+    workspace?: boolean;
+    children: ReactNode;
+  }) => (
+    <div data-testid="layout" data-title={String(title ?? '')} data-workspace={String(!!workspace)}>
       <div data-testid="actions">{actions}</div>
       {children}
     </div>
@@ -179,6 +189,24 @@ describe('/apps/build — which view the page mounts', () => {
     expect(page.getByTestId('actions').element().childElementCount).toBe(0);
     expect(page.getByRole('link', { name: 'My builds' }).elements()).toHaveLength(0);
     expect(page.getByRole('button', { name: 'My builds' }).elements()).toHaveLength(0);
+  });
+
+  /**
+   * 🔴 The assistant view asks the layout for its `workspace` form (the title row's slot for the
+   * app switcher; on a phone, no subtitle and a tight gap), and the list view does not. What that
+   * form looks like on a phone is measured in `AppAssistantWorkspace.geometry.test.tsx`.
+   */
+  test('🔴 the assistant view uses the workspace layout titled Build; the list view does not', async () => {
+    mocks.flags = { appBlocksAuthor: true };
+    await renderPage(ASSISTANT);
+    await expect.element(page.getByTestId('layout')).toHaveAttribute('data-workspace', 'true');
+    await expect.element(page.getByTestId('layout')).toHaveAttribute('data-title', 'Build');
+
+    (Router as unknown as { query: Record<string, string> }).query = { view: 'apps' };
+    await renderPage(ASSISTANT);
+    await expect.element(page.getByTestId('build-body')).toBeInTheDocument();
+    const layouts = page.getByTestId('layout').elements();
+    expect(layouts.at(-1)!.getAttribute('data-workspace')).toBe('false');
   });
 
   /**
