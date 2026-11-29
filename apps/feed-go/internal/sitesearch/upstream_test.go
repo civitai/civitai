@@ -216,10 +216,10 @@ func TestClientSpans(t *testing.T) {
 			t.Errorf("call %d: upstream attributes %v", i, a)
 		}
 		if got := a["feed_go.upstream.conn_reused"]; got.Type() != attribute.BOOL || got.AsBool() != wantReused {
-			t.Errorf("call %d: conn_reused %v, want %v", i, got.Emit(), wantReused)
+			t.Errorf("call %d: conn_reused %v, want %v", i, got.String(), wantReused)
 		}
 		if ttfb, ok := a["feed_go.upstream.ttfb_ms"]; !ok || ttfb.AsFloat64() <= 0 {
-			t.Errorf("call %d: ttfb_ms %v (set %v), want > 0", i, ttfb.Emit(), ok)
+			t.Errorf("call %d: ttfb_ms %v (set %v), want > 0", i, ttfb.String(), ok)
 		}
 		if _, ok := a["feed_go.upstream.tls_handshake_ms"]; ok == wantReused {
 			t.Errorf("call %d: tls_handshake_ms set %v on a connection reused %v", i, ok, wantReused)
@@ -247,7 +247,7 @@ func TestClientSpans(t *testing.T) {
 			}
 		case "search read body":
 			if _, ok := a["feed_go.upstream.wire_bytes"]; ok {
-				t.Errorf("net/http decode: a wire size %v it cannot know", a["feed_go.upstream.wire_bytes"].Emit())
+				t.Errorf("net/http decode: a wire size %v it cannot know", a["feed_go.upstream.wire_bytes"].String())
 			}
 		}
 	}
