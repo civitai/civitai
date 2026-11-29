@@ -45,6 +45,9 @@ const (
 	// schema's `page: z.never()`), whose message is the ZodError's (Answer.TRPCMessage).
 	// FEED_GO_GETALL_SERVE_INPUT_PAGE.
 	GetAllInputPage Kind = "getall-input-page"
+	// GetAllInputNull: the tRPC BAD_REQUEST model.getAll answers an input whose only schema issue is a
+	// JSON null on a key that refuses it (Answer.TRPCMessage, the ZodError's). FEED_GO_GETALL_NULL_PARITY.
+	GetAllInputNull Kind = "getall-input-null"
 	// InfiniteNoInput: the 400 image.getInfinite answers a GET with no `input` (tRPC passes `undefined`
 	// to getInfiniteImagesSchema, whose ZodError is the message). FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE.
 	InfiniteNoInput Kind = "infinite-no-input"

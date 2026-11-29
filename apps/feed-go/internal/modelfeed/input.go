@@ -190,6 +190,11 @@ type Ports struct {
 	// level clause and the uncached pending image read). Off, `pending: true` is the `input-pending`
 	// fallback.
 	Pending bool
+	// NullParity is FEED_GO_GETALL_NULL_PARITY: read a JSON null as the schema does. On a key the
+	// schema refuses null on, it is the app's ZodError 400 where that is the input's only issue
+	// (nodeanswer.GetAllInputNull), else the hand-back; `limit: null` is limit 0 (the schema's
+	// `Number(null)`). Off, a null reads as an absent key, as before.
+	NullParity bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
