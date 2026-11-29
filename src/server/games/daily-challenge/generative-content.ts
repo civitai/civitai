@@ -90,9 +90,9 @@ function pickClient(model: string) {
   return openrouter;
 }
 
-// $/M-token rates for models used in the daily-challenge pipeline (verified 2026-07-13).
-// estimateBuzzCost returns 0 for any model absent here — notably the Civitai-hosted urn:air:*
-// models. The orchestrator does return `usage` for those; it is civitai-llm's
+// $/M-token rates (verified 2026-07-13), used only when the call reported no cost of its own. With
+// no reported cost, estimateBuzzCost returns 0 for a model absent here — notably the Civitai-hosted
+// urn:air:* models. The orchestrator does return `usage` for those; it is civitai-llm's
 // ChatCompletionResponse type that omits the field, so it never reaches this file.
 export const MODEL_BUZZ_RATES: Record<string, { input: number; output: number }> = {
   [AI_MODELS.GPT_6_LUNA]: { input: 0.1, output: 0.5 },
@@ -102,17 +102,18 @@ export const MODEL_BUZZ_RATES: Record<string, { input: number; output: number }>
   // exposes a separate pricing.image component — per-image cost is already inside the
   // prompt-token rate.
   //
-  // These UNDER-COUNT the permissive route by ~17%: luna bills reasoning tokens that never
-  // appear in the reported usage. Measured over 4,228 comparisons on challenge 424 — $2.77
-  // actually billed against the $2.36 these rates predict from the reported counts. qwen-flash
-  // reconciles to 0.9% over the same run. Treat recorded spend on the permissive route as a
-  // floor, never as the number to size a budget guard against. Fix in #3815.
+  // luna bills reasoning tokens that never appear in the reported usage, so these rates
+  // under-count it; the vendor-reported costUsd has no such gap.
   [AI_MODELS.QWEN_FLASH]: { input: 0.03, output: 0.13 },
   [AI_MODELS.GPT_5_6_LUNA]: { input: 0.1, output: 0.6 },
 };
 
-/** Pure: token usage -> Buzz (1 Buzz = $0.001), priced via MODEL_BUZZ_RATES. 0 for unrated models. */
+/**
+ * Pure: usage -> Buzz (1 Buzz = $0.001). The vendor-reported `costUsd` when present, else priced
+ * via MODEL_BUZZ_RATES; 0 for an unrated model with no reported cost.
+ */
 export function estimateBuzzCost(model: string, usage: TokenUsage): number {
+  if (usage.costUsd !== undefined) return usage.costUsd * 1000;
   const rates = MODEL_BUZZ_RATES[model];
   if (!rates) return 0;
   const usd =
@@ -476,12 +477,7 @@ export async function generateReview(
     content: result,
     usage,
     generationId,
-  } = await getCompletionWithUsage<GeneratedReview>(
-    model,
-    messages,
-    3,
-    input.provider
-  );
+  } = await getCompletionWithUsage<GeneratedReview>(model, messages, 3, input.provider);
 
   return {
     score: result.score,
