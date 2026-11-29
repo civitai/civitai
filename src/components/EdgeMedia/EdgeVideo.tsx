@@ -455,12 +455,12 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     // The in-view observer above only runs for anim videos; a kept-playing video still has to
     // stop when it leaves the screen.
     useEffect(() => {
-      const videoElem = ref.current;
-      if (!keepPlaying || !videoElem) return;
+      const media = ref.current;
+      if (!keepPlaying || !media) return;
       const observer = new IntersectionObserver(([entry]) => {
-        if (!entry.isIntersecting && !videoElem.paused) videoElem.pause();
+        if (!entry.isIntersecting && !media.paused) media.pause();
       });
-      observer.observe(videoElem);
+      observer.observe(media instanceof HTMLElement ? media : media.element);
       return () => observer.disconnect();
     }, [keepPlaying, loaded]);
 

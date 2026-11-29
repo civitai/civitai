@@ -405,6 +405,7 @@ function ImageContent({
     !features.nativeVideoControls &&
     !isPlacing &&
     !timelineOpen &&
+    !!image.url &&
     !isEdgeUrlPassthrough(image.url) &&
     !videoMetadata?.youtubeVideoId &&
     !videoMetadata?.vimeoVideoId &&
