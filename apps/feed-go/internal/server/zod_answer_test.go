@@ -79,6 +79,7 @@ func TestInfiniteNoInputAnswer(t *testing.T) {
 		)
 	}
 	cases = append(cases,
+		tc{"a JSON content type", base, map[string]string{"Origin": "https://site.example", "Content-Type": "application/json"}, false, false, 400, g.Answers[0].Superjson.Body},
 		tc{"off", base, map[string]string{"Origin": "https://site.example"}, false, true, 0, ""},
 		tc{"a session cookie", base, map[string]string{"Origin": "https://site.example", "Cookie": "__Secure-civ-token=x"}, false, false, 0, ""},
 		// A `?token=` is the request policy's own concern first; handed back either way.
@@ -87,6 +88,12 @@ func TestInfiniteNoInputAnswer(t *testing.T) {
 		tc{"a batch", base + "?batch=1", map[string]string{"Origin": "https://site.example"}, false, false, 0, ""},
 		tc{"an object without json", base + "?input=%7B%7D", map[string]string{"Origin": "https://site.example"}, false, false, 0, ""},
 		tc{"not JSON", base + "?input=x", map[string]string{"Origin": "https://site.example"}, false, false, 0, ""},
+		// Go's query parser drops these `input` pairs; the app reads them (and answers 200): handed back.
+		tc{"an input with a raw semicolon", base + "?input=%7B%22json%22%3A%7B%22baseModels%22%3A%5B%22a;b%22%5D%7D%7D", map[string]string{"Origin": "https://site.example"}, false, false, 0, ""},
+		tc{"a malformed escape", base + "?input=%7B%22json%22%3A%7B%22a%22%3A%22100%%22%7D%7D", map[string]string{"Origin": "https://site.example"}, false, false, 0, ""},
+		// tRPC refuses these content types before the procedure (405); Next refuses a GET body first.
+		tc{"an octet-stream GET", base, map[string]string{"Origin": "https://site.example", "Content-Type": "application/octet-stream"}, false, false, 0, ""},
+		tc{"a form-data GET", base, map[string]string{"Origin": "https://site.example", "Content-Type": "multipart/form-data; boundary=x"}, false, false, 0, ""},
 	)
 	for _, c := range cases {
 		reg := prometheus.NewRegistry()

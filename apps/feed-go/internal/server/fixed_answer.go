@@ -321,10 +321,34 @@ var infiniteNoInputError = trpc.Error{
 func errNoInputFor(r *http.Request, err error) error {
 	fb := fallback.Wrap("input-envelope", err)
 	if !errors.Is(err, trpc.ErrNoInput) || r.Method != http.MethodGet || batched(r.URL) ||
-		v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery) {
+		v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery) || !queryReadAsNode(r.URL.RawQuery) ||
+		!bodyless(r) || !jsonHandlerRequest(r.Header) {
 		return fb
 	}
 	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteNoInput, Status: http.StatusBadRequest})
+}
+
+// queryReadAsNode reports whether Go's query parsing reads every pair WHATWG URLSearchParams reads:
+// url.ParseQuery drops a pair holding a `;` or a malformed `%` escape (and says so), where the app
+// keeps it, so an `input` Go never saw may be one the app parses and serves.
+func queryReadAsNode(raw string) bool {
+	_, err := url.ParseQuery(raw)
+	return err == nil && !strings.Contains(raw, ";")
+}
+
+// jsonHandlerRequest reports whether tRPC's resolveResponse reads r with its JSON content-type handler
+// (the one whose `input` this answer is about): a Content-Type starting with application/json, or none
+// (a GET no handler matches falls to it). A form-data or octet-stream Content-Type is that handler's
+// own refusal (405 METHOD_NOT_SUPPORTED) before any procedure runs; anything else is not decided here.
+func jsonHandlerRequest(h http.Header) bool {
+	vals := h.Values("Content-Type")
+	switch {
+	case len(vals) == 0:
+		return true
+	case len(vals) > 1:
+		return false
+	}
+	return strings.HasPrefix(vals[0], "application/json")
 }
 
 // batched reports whether a tRPC request names `batch` in its query. The app's adapter batches only
