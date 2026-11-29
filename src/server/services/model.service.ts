@@ -2846,6 +2846,14 @@ export async function applyModelFlagSideEffects({
   const poiChanged = after.poi !== before.poi;
   const minorChanged = after.minor !== before.minor || after.sfwOnly !== before.sfwOnly;
 
+  const prevGallerySettings = before.gallerySettings as ModelGallerySettingsSchema;
+  const newGallerySettings = after.gallerySettings as ModelGallerySettingsSchema;
+  const galleryBrowsingLevelChanged = prevGallerySettings?.level !== newGallerySettings?.level;
+
+  // The served level is held by the flags too (see heldGalleryLevel), not only by the stored one.
+  // First, so a failing tag refresh or search enqueue below cannot leave a new hold unserved.
+  if (galleryBrowsingLevelChanged || minorChanged) await bustModelGallerySettings([id]);
+
   // Update search index if listing changes
   const listingChanged = tagsChanged || poiChanged || minorChanged;
   if (listingChanged) {
@@ -2853,13 +2861,6 @@ export async function applyModelFlagSideEffects({
     if (tagsChanged) await modelVotableTagsCache.bust(id);
     await modelsSearchIndex.queueUpdate([{ id, action: SearchIndexUpdateQueueAction.Update }]);
   }
-
-  const prevGallerySettings = before.gallerySettings as ModelGallerySettingsSchema;
-  const newGallerySettings = after.gallerySettings as ModelGallerySettingsSchema;
-  const galleryBrowsingLevelChanged = prevGallerySettings?.level !== newGallerySettings?.level;
-
-  // The served level is held by the flags too (see heldGalleryLevel), not only by the stored one.
-  if (galleryBrowsingLevelChanged || minorChanged) await bustModelGallerySettings([id]);
 
   let modelVersionIds: number[] | undefined;
 

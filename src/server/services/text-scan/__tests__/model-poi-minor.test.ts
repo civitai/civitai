@@ -41,6 +41,8 @@ vi.mock('~/server/services/model.service', () => ({
 vi.mock('~/server/services/model-version.service', () => ({
   bustPublicModelResponseCache: vi.fn(),
 }));
+const { mockPreventLag } = vi.hoisted(() => ({ mockPreventLag: vi.fn() }));
+vi.mock('~/server/db/db-lag-helpers', () => ({ preventReplicationLag: mockPreventLag }));
 vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: vi.fn() }));
 vi.mock('~/server/services/notification.service', () => ({
   createNotification: mockCreateNotification,
@@ -245,6 +247,11 @@ describe('applyModelPoiMinor — poi', () => {
     );
     expect(updateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
     expect(bustPublicModelResponseCache).toHaveBeenCalledWith(MODEL_ID);
+    // The next request reads the hold from the primary, not a replica that has not seen the write.
+    expect(mockPreventLag).toHaveBeenCalledWith('model', MODEL_ID);
+    expect(mockPreventLag.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSideEffects.mock.invocationCallOrder[0]
+    );
     expect(mockCreateNotification).toHaveBeenCalledTimes(1);
     expect(mockCreateNotification).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -700,6 +707,10 @@ describe('reassertModelPoiRestrictions', () => {
     expect(call.slice(1)).toContain(sfwBrowsingLevelsFlag);
     expect(mockSideEffects).toHaveBeenCalledTimes(1);
     expect(updateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
+    expect(mockPreventLag).toHaveBeenCalledWith('model', MODEL_ID);
+    expect(mockPreventLag.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSideEffects.mock.invocationCallOrder[0]
+    );
   });
 
   it('does nothing for a model that is not poi, or already restricted', async () => {
@@ -711,5 +722,6 @@ describe('reassertModelPoiRestrictions', () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
     expect(await reassertModelPoiRestrictions(MODEL_ID)).toBe(false);
     expect(mockSideEffects).not.toHaveBeenCalled();
+    expect(mockPreventLag).not.toHaveBeenCalled();
   });
 });

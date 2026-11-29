@@ -3,6 +3,7 @@ import { Tracker } from '~/server/clickhouse/tracker';
 import { constants } from '~/server/common/constants';
 import { NotificationCategory } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
+import { preventReplicationLag } from '~/server/db/db-lag-helpers';
 import { logToAxiom } from '~/server/logging/client';
 import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { createNotification } from '~/server/services/notification.service';
@@ -431,6 +432,7 @@ export async function flagModelPoi({
               m.status, m."gallerySettings", m."lockedProperties"
   `;
   if (!after) return NOT_FLAGGED;
+  await preventReplicationLag('model', modelId);
 
   const { applyModelFlagSideEffects } = await loadModelService();
   await applyModelFlagSideEffects({ before: prior, after });
@@ -834,6 +836,7 @@ export async function reassertModelPoiRestrictions(modelId: number) {
               m.status, m."gallerySettings", m."lockedProperties"
   `;
   if (!after) return false;
+  await preventReplicationLag('model', modelId);
 
   const { applyModelFlagSideEffects } = await loadModelService();
   await applyModelFlagSideEffects({ before, after });
