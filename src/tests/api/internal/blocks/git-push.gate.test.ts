@@ -674,6 +674,15 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     expect(mockPubReqCreate).toHaveBeenCalledTimes(1);
   });
 
+  it('a push the ledger cannot record is a 500 and parks nothing', async () => {
+    ledger.executeRaw.mockRejectedValueOnce(new Error('connection terminated'));
+    const res = makeRes();
+    await invoke(signedReq(pushBody({ after: NEW_SHA })), res);
+    expect(res._status).toBe(500);
+    expect(ledger.queryRaw).not.toHaveBeenCalled();
+    expect(mockPubReqCreate).not.toHaveBeenCalled();
+  });
+
   it('rejects an invalid manifest (400) — no pending row, no build (manifest validation preserved)', async () => {
     state.validation = { valid: false, errors: ['scopes: forbidden'] };
     const res = makeRes();

@@ -114,7 +114,6 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   // Batches of private files apps uploaded for the user (OPEN_MEDIA_UPLOAD_BATCH): counts, keys, expiry.
   AppBlockUploadBatch: { subject: ['userId'] },
   AppDeveloperTermsAcceptance: { subject: ['userId'] },
-  // The user's pushes to an app's main: slug, before and after sha.
   AppBlockPush: { subject: ['pusherUserId'] },
   AppDevForgejoIdentity: { subject: ['userId'] },
   OauthConsent: { subject: ['userId'] },

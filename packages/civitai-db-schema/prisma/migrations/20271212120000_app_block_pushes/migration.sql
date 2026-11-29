@@ -1,10 +1,4 @@
--- ============================================================
--- app_block_pushes — who moved civitai-apps/<slug>:main
--- ============================================================
--- One NEW table; no existing table changes. The git-push webhook writes a row for every verified
--- push to main, and approveRequest one per approve commit. recordPendingFromPush reads it to refuse
--- a review request while a push since the approved commit came from someone who has not accepted
--- the App Developer Terms, or was never recorded.
+-- app_block_pushes: one new table, no existing table changes (app-block-push-ledger.service.ts).
 --
 -- ⚠️ MANUAL APPLY, per environment (psql / retool). Apply BEFORE deploying the code that reads it.
 -- The code tolerates a missing table (writes log and skip, the check is skipped), but the gate is

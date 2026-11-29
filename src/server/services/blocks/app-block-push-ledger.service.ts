@@ -13,8 +13,6 @@ import {
  * whose tree includes it under the owner's acceptance. {@link assertPushersSinceApprovalAccepted}
  * closes that: every pusher since the approved commit must have accepted the App Developer Terms.
  *
- * Postgres, not ClickHouse: the rows are read synchronously as a gate input, on the primary.
- *
  * The migration is applied by hand. Until it runs, a write logs and returns, and the check is
  * skipped, so nothing changes before the table exists.
  */
@@ -77,8 +75,7 @@ type Problem = { problem: 'nostart' | 'gap' | 'unaccepted'; approvedSha: string 
  * Window: every push recorded from the approved commit on (the first row whose before- or after-sha
  * is the approved commit), on the walk or off it. Not just the walk: a push's before-sha is where
  * main was, not what it brings, so main reset to the approved commit and then fast-forwarded can
- * carry a refused commit that the walk never passes. It errs toward refusing. Rows are ordered by
- * id, which never ties.
+ * carry a refused commit that the walk never passes. It errs toward refusing.
  */
 export async function assertPushersSinceApprovalAccepted(
   args: {
