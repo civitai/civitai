@@ -217,9 +217,18 @@ describe('prepare-bounties auto-award', () => {
         'WHERE own."bountyId" = ? AND own."userId" = be."userId" ' +
         'AND own.currency = ?::"Currency" AND own."awardedToId" IS NULL ) ' +
         'AND be."userId" IS DISTINCT FROM ? ' +
-        'AND NOT (be.id = ANY(?::int[])) GROUP BY'
+        'AND NOT (be.id = ANY(?::int[])) AND NOT EXISTS ('
     );
-    expect(values).toEqual(['BUZZ', BOUNTY_ID, BOUNTY_ID, 'BUZZ', OWNER_ID, []]);
+    expect(values).toEqual([
+      'BUZZ',
+      BOUNTY_ID,
+      BOUNTY_ID,
+      'BUZZ',
+      OWNER_ID,
+      [],
+      OWNER_ID,
+      OWNER_ID,
+    ]);
   });
 
   it('refunds supporters when the winner query returns no entry', async () => {
