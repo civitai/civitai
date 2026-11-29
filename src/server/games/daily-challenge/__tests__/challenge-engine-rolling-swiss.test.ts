@@ -493,8 +493,9 @@ describe('advance and rankField', () => {
    * Not taken. Exempting it means finalizing on a field with no comparison rows, which is the payout
    * on `imageId` order this whole branch exists to prevent — and the entries' authors are still paid
    * even though their images are gone. A challenge that never finalizes pays nobody and warns on
-   * every cycle; a challenge that finalizes wrongly pays the wrong creators, irreversibly. The
-   * throw message names `unloadable`, so the two are distinguishable in Axiom.
+   * every cycle; a challenge that finalizes wrongly pays the wrong creators, irreversibly. An
+   * image with no row now sits out before any group is planned, like one that may not be sent, so
+   * this refusal comes from the close's sendable check and names `withheld`.
    *
    * If this ever needs revisiting, the fix is an attempt cap on the hourly recovery, NOT an
    * exemption here.
@@ -512,9 +513,7 @@ describe('advance and rankField', () => {
       return Promise.resolve([]);
     });
 
-    // Matches the ARM, not just the refusal: every arm of that throw says "field unmeasured", so a
-    // future edit routing the unloadable case through a different counter would still satisfy it.
-    // Entries with no row sit out of planning, so the refusal names them rather than groups.
+    // Matches the ARM, not just the refusal: every arm of that throw says "field unmeasured".
     await expect(rollingSwissEngine.rankField(ctx, closeField(field))).rejects.toThrow(
       /withheld 16 of 16/
     );
