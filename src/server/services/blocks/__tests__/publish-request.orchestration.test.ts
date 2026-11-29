@@ -131,6 +131,9 @@ const {
       appBlockBuildAttempt: { findMany: vi.fn<DelegateMock>(async () => []) },
     },
     mockDbWrite: {
+      // The push ledger (app-block-push-ledger.service): a row written, no pusher problem found.
+      $executeRaw: vi.fn(async () => 1),
+      $queryRaw: vi.fn(async () => []),
       // approveRequest records the run its trigger started (the stale-run guard's key).
       appBlockBuildAttempt: { create: vi.fn<DelegateMock>(async () => ({ id: 1 })) },
       // `updateMany` added (no-trust-on-push fix): approveRequest now supersedes
