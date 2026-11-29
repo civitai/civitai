@@ -301,8 +301,12 @@ async function main() {
     sessionTimeout: 30000,
     retry: { restartOnFailure: async () => true },
   });
-  // Fails startup without Redis: committed offsets would otherwise strand re-queued images.
-  const retries = await redisRetryStore();
+  // With embedding on, fails startup without Redis: committed offsets would otherwise strand
+  // re-queued images. With it off nothing is ever re-queued, so deletes and payload updates
+  // must not wait on Redis.
+  const retries = embedder
+    ? await redisRetryStore()
+    : { ...retryStore(memoryRetryKv(), vs.collection), close: async () => undefined };
   const queue = new VectorSyncQueue(
     { pg, store, embedder },
     (offsets) => consumer.commitOffsets(offsets),
