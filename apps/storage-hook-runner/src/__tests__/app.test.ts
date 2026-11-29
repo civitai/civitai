@@ -13,6 +13,7 @@ import { createMetrics } from '../metrics.ts';
 import type { Metrics } from '../metrics.ts';
 import { HookPool } from '../pool.ts';
 import { loadConfig } from '../config.ts';
+import { createSelfTestRunner } from '../selftest-runner.ts';
 import { SECRET, checkBody, hmac, sha256, waitFor } from '../test-support/fixtures.ts';
 
 /** `POST /v1/check` through the real Fastify app and the real worker pool. */
@@ -405,6 +406,28 @@ describe('health', () => {
     } finally {
       await a.close();
       await p.close();
+    }
+  });
+
+  // Off the request thread: the self-test has a worker of its own, bounded by a deadline.
+  it('a self-test that does not answer by its deadline reports not ready, and the next run starts a new worker', async () => {
+    const idle = new URL('../test-support/idle-worker.mjs', import.meta.url);
+    const hung = createSelfTestRunner('check', { deadlineMs: 100, workerUrl: idle });
+    try {
+      const started = performance.now();
+      expect(await hung.run()).toEqual({ ok: false, checks: { selftest: false } });
+      expect(performance.now() - started).toBeLessThan(5_000);
+      // The hung worker was dropped: this run starts another, which hangs again.
+      expect(await hung.run()).toMatchObject({ ok: false });
+    } finally {
+      await hung.close();
+    }
+    // POSITIVE CONTROL: the real self-test worker answers.
+    const real = createSelfTestRunner('remix');
+    try {
+      expect(await real.run()).toEqual({ ok: true, checks: { finish: true, interrupt: true } });
+    } finally {
+      await real.close();
     }
   });
 
