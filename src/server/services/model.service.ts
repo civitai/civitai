@@ -7038,20 +7038,23 @@ async function getImageAttributions(
     return attribution;
   };
   const postIds = uniq(images.map((image) => image.postId)).filter(isDefined);
-  // The primary: a resource or post row the replica has not caught up on would serve its image unheld.
+  const readPosts = async () => {
+    if (!postIds.length) return [];
+    // primary: a post the replica has not caught up on would serve its image unheld
+    return dbWrite.post.findMany({
+      where: { id: { in: postIds }, modelVersionId: { in: versionIds } },
+      select: { id: true, modelVersionId: true },
+    });
+  };
   const [resources, posts] = await Promise.all([
+    // primary: a resource row the replica has not caught up on would serve its image unheld
     dbWrite.$queryRaw<{ imageId: number; modelVersionId: number; detected: boolean }[]>`
       SELECT "imageId", "modelVersionId", detected
       FROM "ImageResourceNew"
       WHERE "imageId" IN (${Prisma.join(images.map((image) => image.id))})
         AND "modelVersionId" IN (${Prisma.join(versionIds)})
     `,
-    postIds.length
-      ? dbWrite.post.findMany({
-          where: { id: { in: postIds }, modelVersionId: { in: versionIds } },
-          select: { id: true, modelVersionId: true },
-        })
-      : [],
+    readPosts(),
   ]);
   for (const { imageId, modelVersionId, detected } of resources)
     (detected ? of(imageId).auto : of(imageId).manual).push(modelVersionId);
@@ -7071,12 +7074,12 @@ async function getImageAttributions(
  * would drop still passes for its owner (`ownerId`, as `feedViewer` gives it).
  */
 export async function holdHubRows<
-  T extends { id: number; userId: number; postId?: number | null; nsfwLevel: number }
+  T extends { id: number; user: { id: number }; postId?: number | null; nsfwLevel: number }
 >(rows: T[], heldVersionLevels: [number, number][], ownerId?: number): Promise<T[]> {
   if (!rows.length || !heldVersionLevels.length) return rows;
   const heldLevels = new Map(heldVersionLevels);
   const passes = (row: T, level: number | undefined) =>
-    passesHold(level, row.nsfwLevel) || (row.nsfwLevel === 0 && ownsFeedRow(row.userId, ownerId));
+    passesHold(level, row.nsfwLevel) || (row.nsfwLevel === 0 && ownsFeedRow(row.user.id, ownerId));
   try {
     const attributions = await getImageAttributions(rows, [...heldLevels.keys()]);
     return rows.filter((row) => {
@@ -7107,7 +7110,7 @@ export async function getHeldVersionLevelsOfModels(modelIds: number[], versionId
   if (!candidates.length) return held;
   const levels = await getShowcaseHeldLevels(candidates.map((modelId) => ({ modelId })));
   if (!levels.size) return held;
-  // The primary: a version the replica has not caught up on would serve its images unheld.
+  // primary: a version the replica has not caught up on would serve its images unheld
   const versions = await dbWrite.modelVersion.findMany({
     where: { modelId: { in: [...levels.keys()] } },
     select: { id: true, modelId: true },

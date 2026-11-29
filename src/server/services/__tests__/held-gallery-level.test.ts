@@ -405,8 +405,8 @@ describe('getHeldVersionLevelsOfModels', () => {
     ] as never);
     const levels = [...(await getHeldVersionLevelsOfModels([1], []))];
     const rows = [
-      { id: 5, userId: 8, postId: 300, nsfwLevel: 4 },
-      { id: 6, userId: 8, postId: 300, nsfwLevel: 4 },
+      { id: 5, user: { id: 8 }, postId: 300, nsfwLevel: 4 },
+      { id: 6, user: { id: 8 }, postId: 300, nsfwLevel: 4 },
     ];
 
     expect((await holdHubRows(rows, levels)).map((row) => row.id)).toEqual([6]);
@@ -429,8 +429,8 @@ describe('getHeldVersionLevelsOfModels', () => {
     ] as never);
     const levels = [...(await getHeldVersionLevelsOfModels([2, 3], []))];
     const rows = [
-      { id: 7, userId: 8, postId: 300, nsfwLevel: 4 },
-      { id: 8, userId: 8, postId: 300, nsfwLevel: 4 },
+      { id: 7, user: { id: 8 }, postId: 300, nsfwLevel: 4 },
+      { id: 8, user: { id: 8 }, postId: 300, nsfwLevel: 4 },
     ];
 
     expect((await holdHubRows(rows, levels)).map((row) => row.id)).toEqual([8]);
@@ -464,11 +464,11 @@ describe('holdHubRows', () => {
       { imageId: 4, modelVersionId: 10, detected: false },
     ]);
     const rows = [
-      { id: 1, postId: 300, nsfwLevel: R }, // carries no held version
-      { id: 2, postId: 100, nsfwLevel: R }, // posted to the held version
-      { id: 3, postId: 300, nsfwLevel: R }, // held version detected in its resources
-      { id: 4, postId: 300, nsfwLevel: R }, // held version added by hand
-      { id: 5, postId: 100, nsfwLevel: PG }, // posted to the held version, within its level
+      { id: 1, user: { id: 9 }, postId: 300, nsfwLevel: R }, // carries no held version
+      { id: 2, user: { id: 9 }, postId: 100, nsfwLevel: R }, // posted to the held version
+      { id: 3, user: { id: 9 }, postId: 300, nsfwLevel: R }, // held version detected in its resources
+      { id: 4, user: { id: 9 }, postId: 300, nsfwLevel: R }, // held version added by hand
+      { id: 5, user: { id: 9 }, postId: 100, nsfwLevel: PG }, // posted to the held version, within its level
     ];
 
     expect(ids(await holdHubRows(rows, [[10, PG]]))).toEqual([1, 5]);
@@ -480,10 +480,10 @@ describe('holdHubRows', () => {
       { imageId: 4, modelVersionId: 20, detected: true },
     ]);
     const rows = [
-      { id: 1, postId: 200, nsfwLevel: PG13 }, // version 20, held at PG13
-      { id: 2, postId: 100, nsfwLevel: PG13 }, // version 10, held at PG
-      { id: 3, postId: 200, nsfwLevel: PG13 }, // both: the narrower wins
-      { id: 4, postId: 100, nsfwLevel: PG13 }, // both, the wider one read last: still the narrower
+      { id: 1, user: { id: 9 }, postId: 200, nsfwLevel: PG13 }, // version 20, held at PG13
+      { id: 2, user: { id: 9 }, postId: 100, nsfwLevel: PG13 }, // version 10, held at PG
+      { id: 3, user: { id: 9 }, postId: 200, nsfwLevel: PG13 }, // both: the narrower wins
+      { id: 4, user: { id: 9 }, postId: 100, nsfwLevel: PG13 }, // both, the wider one read last: still the narrower
     ];
 
     expect(
@@ -499,9 +499,9 @@ describe('holdHubRows', () => {
   it('holds every image to every held level when the attributions cannot be read', async () => {
     dbMock.dbWrite.$queryRaw.mockRejectedValue(new Error('statement timeout'));
     const rows = [
-      { id: 1, postId: 300, nsfwLevel: R },
-      { id: 2, postId: 300, nsfwLevel: PG13 },
-      { id: 3, postId: 100, nsfwLevel: R },
+      { id: 1, user: { id: 9 }, postId: 300, nsfwLevel: R },
+      { id: 2, user: { id: 9 }, postId: 300, nsfwLevel: PG13 },
+      { id: 3, user: { id: 9 }, postId: 100, nsfwLevel: R },
     ];
 
     expect(ids(await holdHubRows(rows, [[10, PG | PG13]]))).toEqual([2]);
@@ -510,9 +510,9 @@ describe('holdHubRows', () => {
   it('holds every image to the intersection of several held levels when unreadable', async () => {
     dbMock.dbWrite.$queryRaw.mockRejectedValue(new Error('statement timeout'));
     const rows = [
-      { id: 1, postId: 300, nsfwLevel: PG },
-      { id: 2, postId: 300, nsfwLevel: PG13 },
-      { id: 3, postId: 300, nsfwLevel: R },
+      { id: 1, user: { id: 9 }, postId: 300, nsfwLevel: PG },
+      { id: 2, user: { id: 9 }, postId: 300, nsfwLevel: PG13 },
+      { id: 3, user: { id: 9 }, postId: 300, nsfwLevel: R },
     ];
 
     expect(
@@ -529,8 +529,8 @@ describe('holdHubRows', () => {
   describe('an unrated image on a held version', () => {
     const OWNER = 7;
     const rows = [
-      { id: 1, userId: OWNER, postId: 100, nsfwLevel: 0 },
-      { id: 2, userId: 8, postId: 100, nsfwLevel: 0 },
+      { id: 1, user: { id: OWNER }, postId: 100, nsfwLevel: 0 },
+      { id: 2, user: { id: 8 }, postId: 100, nsfwLevel: 0 },
     ];
     beforeEach(() => {
       stubResources([]);
@@ -541,7 +541,7 @@ describe('holdHubRows', () => {
     });
 
     it("still drops the owner's own rated image above the held level", async () => {
-      const own = [{ id: 3, userId: OWNER, postId: 100, nsfwLevel: R }];
+      const own = [{ id: 3, user: { id: OWNER }, postId: 100, nsfwLevel: R }];
       expect(ids(await holdHubRows(own, [[10, PG]], OWNER))).toEqual([]);
     });
 

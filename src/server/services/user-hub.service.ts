@@ -1652,7 +1652,7 @@ export function groupTagIds(sources: HubSourceRow[]) {
 
 /** A loaded page of a hub's images without those its held versions do not allow (`holdHubRows`). */
 export async function holdHubPage<
-  T extends { id: number; userId: number; postId?: number | null; nsfwLevel: number }
+  T extends { id: number; user: { id: number }; postId?: number | null; nsfwLevel: number }
 >(rows: T[], heldVersionLevels: [number, number][], ownerId: number | undefined) {
   // Loaded on demand: the model service imports the image service, which imports this one.
   const { holdHubRows } = await import('~/server/services/model.service');

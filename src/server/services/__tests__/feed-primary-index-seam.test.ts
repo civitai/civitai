@@ -93,7 +93,7 @@ const hubSources = (over: Partial<ResolvedHubSources> = {}): ResolvedHubSources 
 });
 const fetchFeedPrimary = vi.fn();
 // The deps the image service hands the feed, so a test can run its hold on rows it chooses.
-const servedWith: { hold?: (rows: { id: number; nsfwLevel: number }[]) => Promise<unknown> }[] = [];
+const servedWith: { hold?: (rows: never[]) => Promise<unknown> }[] = [];
 vi.mock('~/server/services/feed-primary.service', async (importOriginal) => {
   const actual = await importOriginal<typeof FeedPrimary>();
   return {
@@ -279,7 +279,7 @@ describe('getAllImagesIndex on the feed service', () => {
         >[0]);
         expect(sentQuery().get('levels')).toBe('1,2,4,8,16');
         const loaded = [{ id: 9, nsfwLevel: 4 }];
-        await servedWith.at(-1)?.hold?.(loaded);
+        await servedWith.at(-1)?.hold?.(loaded as never[]);
         // The owner view's viewer, as the hydrate's own filter takes it.
         expect(holdHubPage).toHaveBeenCalledTimes(1);
         expect(holdHubPage).toHaveBeenCalledWith(loaded, heldVersionLevels, 42);
@@ -287,7 +287,9 @@ describe('getAllImagesIndex on the feed service', () => {
 
       it('holds nothing on a hub with no held model', async () => {
         resolveHubSources.mockResolvedValue(hubSources({ userIds: [7], modelVersionIds: [10] }));
-        await getAllImagesIndex({ ...hub(), browsingLevel: 31 });
+        await getAllImagesIndex({ ...hub(), browsingLevel: 31 } as Parameters<
+          typeof getAllImagesIndex
+        >[0]);
         expect(servedWith.at(-1)).toBeDefined();
         expect(servedWith.at(-1)?.hold).toBeUndefined();
       });
