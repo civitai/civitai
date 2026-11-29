@@ -1,5 +1,6 @@
 import { EXTERNAL_CLASSIFIER_REWRITES } from '@civitai/mod-utils/prompt-audit/lists';
 import { env } from '~/env/server';
+import { logToAxiom } from '~/server/logging/client';
 import { probeModerationCacheRepeat } from '~/server/integrations/moderation-cache-probe';
 import { probeShadowModel } from '~/server/integrations/moderation-shadow-probe';
 import { deriveModerationVerdict } from '~/server/integrations/moderation-verdict-policy';
@@ -137,6 +138,7 @@ async function moderatePrompt(
     'moderation:external-prompt',
     { 'moderation.source': metricSource },
     async () => {
+      let retried = false;
       try {
         // Hard timeout via AbortSignal. Node's undici `fetch` has NO request timeout by
         // default (~300s headers/body), so a slow/hanging moderation gateway would park
@@ -146,18 +148,30 @@ async function moderatePrompt(
         // wave). Abort → throws → `auditPromptServer` refuses that one submit with a
         // retry-able 503 (it fails CLOSED on a classifier error), so a slow gateway costs a
         // bounded wait and a refusal, never an unmoderated submit.
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            input: preparedPrompt,
-            model: MODERATION_MODEL,
-          }),
-          signal: AbortSignal.timeout(env.EXTERNAL_MODERATION_TIMEOUT_MS),
-        });
+        // One deadline for both attempts, so a retry never extends the wait.
+        const deadline = AbortSignal.timeout(env.EXTERNAL_MODERATION_TIMEOUT_MS);
+        const send = () =>
+          fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              input: preparedPrompt,
+              model: MODERATION_MODEL,
+            }),
+            signal: deadline,
+          });
+        let res = await send();
+        // A provider 5xx is usually transient, so the same request is sent once more. A 4xx, a
+        // timeout or a fetch failure is not retried, and a second failure throws as the first would.
+        if (res.status >= 500) {
+          retried = true;
+          await res.body?.cancel().catch(() => undefined);
+          await jitteredDelay(deadline);
+          res = await send();
+        }
         if (!res.ok) {
           let message = `External moderation failed: ${res.status} ${res.statusText}`;
           try {
@@ -175,6 +189,7 @@ async function moderatePrompt(
         );
 
         recordOutcome(metricSource, 'ok', elapsedSeconds());
+        if (retried) logRetry(metricSource, 'retried-ok');
         // Store ONLY here, on the `ok` path. A failure must cost a retry every time — see the
         // module header on why caching one transient error would be TTL-long under-moderation.
         // Fire-and-forget: nothing waits on the write.
@@ -206,10 +221,31 @@ async function moderatePrompt(
           isAbortDeadlineError(e) ? 'timeout' : 'error',
           elapsedSeconds()
         );
+        if (retried) logRetry(metricSource, 'retried-failed');
         throw e;
       }
     }
   );
+}
+
+/** 100-300 ms before the retry; rejects as the fetch would if the deadline fires first. */
+function jitteredDelay(deadline: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (deadline.aborted) return reject(deadline.reason);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(deadline.reason);
+    };
+    const timer = setTimeout(() => {
+      deadline.removeEventListener('abort', onAbort);
+      resolve();
+    }, 100 + Math.random() * 200);
+    deadline.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function logRetry(source: ExternalModerationSource, outcome: 'retried-ok' | 'retried-failed') {
+  void logToAxiom({ type: 'info', name: 'external-moderation-retry', source, outcome });
 }
 
 /**

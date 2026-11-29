@@ -1,0 +1,130 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+
+/**
+ * The external prompt check sends the same request once more when the provider answers 5xx, inside
+ * the one timeout budget, and fails closed (throws) when that fails too. Nothing else is retried.
+ */
+
+const env = vi.hoisted(() => ({
+  EXTERNAL_MODERATION_ENDPOINT: 'https://moderation.example/v1/moderations' as string,
+  EXTERNAL_MODERATION_TOKEN: 'tok' as string,
+  EXTERNAL_MODERATION_THRESHOLD: 0.5,
+  EXTERNAL_MODERATION_TIMEOUT_MS: 5000,
+  EXTERNAL_MODERATION_CATEGORIES: undefined as Record<string, string> | undefined,
+}));
+vi.mock('~/env/server', () => ({ env }));
+
+import { extModeration } from '~/server/integrations/moderation';
+
+const ok = (flagged: boolean) => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ results: [{ flagged, category_scores: {}, categories: {} }] }),
+});
+const failed = (status: number) => ({
+  ok: false,
+  status,
+  statusText: 'Error',
+  text: async () => 'upstream error',
+});
+const hang = (_url: string, opts: RequestInit) =>
+  new Promise((_resolve, reject) => {
+    opts.signal?.addEventListener('abort', () => reject((opts.signal as AbortSignal).reason));
+  });
+
+function stubFetch(...answers: Array<unknown | ((url: string, opts: RequestInit) => unknown)>) {
+  const fetchMock = vi.fn(async (url: string, opts: RequestInit) => {
+    const next = answers[fetchMock.mock.calls.length - 1];
+    if (typeof next === 'function') return next(url, opts);
+    if (next instanceof Error) throw next;
+    return next;
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+const retryLogs = () =>
+  loggingMock.logToAxiom.mock.calls
+    .map(([data]) => data as { name?: string; outcome?: string })
+    .filter((d) => d.name === 'external-moderation-retry')
+    .map((d) => d.outcome);
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  loggingMock.logToAxiom.mockClear();
+  env.EXTERNAL_MODERATION_TIMEOUT_MS = 5000;
+});
+
+describe('external prompt check on a provider 5xx', () => {
+  it('sends the same request once more and returns its verdict', async () => {
+    const fetchMock = stubFetch(failed(500), ok(true));
+
+    await expect(extModeration.moderatePrompt('a cat')).resolves.toMatchObject({ flagged: true });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [first, second] = fetchMock.mock.calls.map(([url, opts]) => ({
+      url,
+      body: opts.body,
+      signal: opts.signal,
+    }));
+    // The same signal: both attempts share one timeout budget.
+    expect(second).toEqual(first);
+    expect(retryLogs()).toEqual(['retried-ok']);
+  });
+
+  it('fails closed when the second attempt is a 5xx too', async () => {
+    const fetchMock = stubFetch(failed(500), failed(502));
+
+    await expect(extModeration.moderatePrompt('a cat')).rejects.toThrow(/502/);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(retryLogs()).toEqual(['retried-failed']);
+  });
+
+  it('fails closed when the second attempt runs past the timeout budget', async () => {
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 150;
+    stubFetch(failed(503), hang);
+
+    await expect(extModeration.moderatePrompt('a cat')).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+
+    expect(retryLogs()).toEqual(['retried-failed']);
+  });
+});
+
+describe('external prompt check, not retried', () => {
+  it('on a 4xx', async () => {
+    const fetchMock = stubFetch(failed(429), ok(false));
+
+    await expect(extModeration.moderatePrompt('a cat')).rejects.toThrow(/429/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retryLogs()).toEqual([]);
+  });
+
+  it('on a timeout', async () => {
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 25;
+    const fetchMock = stubFetch(hang, ok(false));
+
+    await expect(extModeration.moderatePrompt('a cat')).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('on a fetch failure', async () => {
+    const fetchMock = stubFetch(new TypeError('fetch failed'), ok(false));
+
+    await expect(extModeration.moderatePrompt('a cat')).rejects.toThrow('fetch failed');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('on a clean first answer (control)', async () => {
+    const fetchMock = stubFetch(ok(false), ok(true));
+
+    await expect(extModeration.moderatePrompt('a cat')).resolves.toMatchObject({ flagged: false });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retryLogs()).toEqual([]);
+  });
+});
