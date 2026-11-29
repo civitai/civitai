@@ -11,6 +11,7 @@ import { logger } from '@/utils/logger';
 import { MixedStampError, Embedder } from './embedder';
 import { recordFlush, serveMetrics, timeEmbeds, vectorSyncMetrics } from './metrics';
 import { ModelMismatchError, VectorStore } from './qdrant';
+import { memoryRetryKv, redisRetryStore, retryStore, type RetryStore } from './retries';
 import { connectorBlock, staticEmbedBlock, syncImageIds, type SyncDeps } from './sync';
 
 /** Image ids a CDC message touches. Deletes carry the key columns in `before`. */
@@ -32,19 +33,11 @@ const IMAGE_TOPIC = 'postgres.Image';
 /** Above this many pending ids, consumption waits for a flush. */
 const MAX_PENDING = 5_000;
 const WEDGED_AFTER_MS = 45 * 60_000;
-/** Deferred ids beyond this are dropped (logged); the reconciler finds them. */
-const MAX_DEFERRED = 100_000;
 /**
- * Deferred ids taken into one flush. Flushes are serial, so one huge catch-up flush would hold
+ * Retry-set ids taken into one flush. Flushes are serial, so one huge catch-up flush would hold
  * back every block's delete behind it, and a pause would not take effect until it ended.
  */
 const DEFERRED_PER_FLUSH = 512;
-/**
- * Flushes in a row an id may outlast the embed wait (VECTOR_SYNC_EMBED_WAIT_SECONDS) and go again.
- * Past it the id is dropped (logged) for the reconciler, so one that never embeds is not retried
- * every flush.
- */
-const MAX_WAIT_RETRIES = 3;
 
 type Offset = { topic: string; partition: number; offset: string };
 
@@ -70,16 +63,19 @@ export class VectorSyncQueue {
   /** Why embedding is paused right now, if it is; cleared when the check passes again. */
   gateBlocked: string | null = null;
   /**
-   * Images that needed embedding while it was paused, retried once it resumes, and images whose
-   * embed outlasted the flush's wait, retried by later flushes. In memory only.
+   * Ids in the retry set as of the last read or write; null until known, so a new process drains
+   * what an earlier one left there without waiting for an event.
    */
-  readonly deferred = new Set<number>();
-  /** Flushes in a row each deferred id outlasted the embed wait. */
-  private readonly waitRetries = new Map<number, number>();
+  retryCount: number | null = null;
 
+  /**
+   * `retries`: images that needed embedding while it was paused, and images whose workflow
+   * expired, retried by later flushes. Redis in production (see main); in memory by default.
+   */
   constructor(
     private readonly deps: SyncDeps,
-    private readonly commit: (offsets: Offset[]) => Promise<void>
+    private readonly commit: (offsets: Offset[]) => Promise<void>,
+    private readonly retries: RetryStore = retryStore(memoryRetryKv(), 'memory')
   ) {}
 
   add(id: number | null, offset: Offset) {
@@ -107,15 +103,15 @@ export class VectorSyncQueue {
   }
 
   private async doFlush() {
-    // Deferred ids go again without waiting for an event to arrive, unless embedding is off.
-    const deferredDue = this.deferred.size > 0 && !!this.deps.embedder && !this.gateBlocked;
-    if (!this.pending.size && !this.offsets.size && !deferredDue) {
+    // Retry-set ids go again without waiting for an event to arrive, unless embedding is off.
+    const retryDue = this.retryCount !== 0 && !!this.deps.embedder && !this.gateBlocked;
+    if (!this.pending.size && !this.offsets.size && !retryDue) {
       this.lastFlushOk = Date.now();
       return;
     }
     const progressAtStart = this.progressCount;
     const ids = [...this.pending];
-    const pendingCount = ids.length;
+    const pendingIds = [...ids];
     const offsets = [...this.offsets.values()];
     this.pending = new Set();
     this.offsets = new Map();
@@ -128,12 +124,19 @@ export class VectorSyncQueue {
       if (this.deps.embedder && !this.gateBlocked && !stamped) {
         logger.warn('vector-sync: collection has no recorded model yet; deferring embeds');
       }
+      // Taken, not removed: they leave the set only in the settle below, so a failed flush or a
+      // crash before it leaves them queued.
+      let drained: number[] = [];
       if (stamped) {
-        for (const id of this.deferred) {
-          if (ids.length >= pendingCount + DEFERRED_PER_FLUSH) break;
-          ids.push(id);
-          this.deferred.delete(id);
+        try {
+          drained = await this.retries.take(DEFERRED_PER_FLUSH);
+          if (!drained.length) this.retryCount = 0;
+        } catch (err) {
+          // Still queued; the next flush tries again. Nothing new needs Redis to commit.
+          logger.warn({ err }, 'vector-sync: retry set unreadable; draining it next flush');
         }
+        const have = new Set(ids);
+        for (const id of drained) if (!have.has(id)) ids.push(id);
       }
       const { embedder } = this.deps;
       const stats = await syncImageIds(ids, {
@@ -142,17 +145,31 @@ export class VectorSyncQueue {
       });
       const { deferredIds = [], unfinishedIds = [], ...counts } = stats;
       recordFlush('image', counts);
-      // Paused, not stopped: keep them for when it resumes. Stopped for good, they wait for a
-      // reconcile like everything else that is missing.
-      if (this.deps.embedder) this.defer(deferredIds);
-      // Committed below like the rest; their embeds start again in a later flush.
-      const requeued = this.retryUnfinished(ids, unfinishedIds);
+      // Durable before the commit below: an id the settle could not write fails the flush, so its
+      // offset is not committed and it comes back. Paused, not stopped: parked for when embedding
+      // resumes. Stopped for good, they wait for a reconcile like everything else that is missing.
+      const settled = await this.retries.settle({
+        done: drained,
+        parked: this.deps.embedder ? deferredIds : [],
+        expired: unfinishedIds,
+      });
+      if (settled.size !== undefined) this.retryCount = settled.size;
+      const dropped = settled.dropped.length;
+      if (dropped) {
+        const reasons: Record<string, number> = {};
+        for (const [, reason] of settled.dropped) reasons[reason] = (reasons[reason] ?? 0) + 1;
+        logger.warn(
+          { dropped, reasons, ids: settled.dropped.slice(0, 20).map(([id]) => id) },
+          'vector-sync: ids moved to the dropped retry set; reconcile will find them'
+        );
+      }
       logger.info(
         {
           ids: ids.length,
           ms: Date.now() - started,
-          deferred: this.deferred.size,
-          requeued,
+          retrying: this.retryCount,
+          requeued: unfinishedIds.length,
+          dropped,
           ...counts,
         },
         'vector-sync: flushed'
@@ -160,7 +177,8 @@ export class VectorSyncQueue {
     } catch (err) {
       vectorSyncMetrics.flushErrors.inc({ domain: 'image' });
       // Put the work back; newer offsets taken meanwhile stay, older ones are re-covered by them.
-      for (const id of ids) this.pending.add(id);
+      // Retry-set ids are still in the set.
+      for (const id of pendingIds) this.pending.add(id);
       for (const o of offsets) {
         const key = `${o.topic}:${o.partition}`;
         if (!this.offsets.has(key)) this.offsets.set(key, o);
@@ -186,50 +204,6 @@ export class VectorSyncQueue {
     this.lastFlushOk = Date.now();
     this.lastProgress = this.lastFlushOk;
     this.consecutiveFailures = 0;
-  }
-
-  /**
-   * Defers the ids a flush left unfinished at its embed wait, up to MAX_WAIT_RETRIES flushes in a
-   * row each, and forgets the count of every other id in the flush. Returns how many it deferred.
-   */
-  private retryUnfinished(ids: number[], unfinished: number[]) {
-    const left = new Set(unfinished);
-    for (const id of ids) if (!left.has(id)) this.waitRetries.delete(id);
-    const again: number[] = [];
-    let dropped = 0;
-    for (const id of left) {
-      const tries = (this.waitRetries.get(id) ?? 0) + 1;
-      if (tries > MAX_WAIT_RETRIES) {
-        this.waitRetries.delete(id);
-        dropped++;
-      } else {
-        this.waitRetries.set(id, tries);
-        again.push(id);
-      }
-    }
-    if (dropped) {
-      logger.warn(
-        { dropped, retries: MAX_WAIT_RETRIES },
-        'vector-sync: embeds kept outlasting the flush wait; reconcile will find them'
-      );
-    }
-    this.defer(again);
-    // A full deferred set drops some; their counts go with them.
-    for (const id of again) if (!this.deferred.has(id)) this.waitRetries.delete(id);
-    return again.filter((id) => this.deferred.has(id)).length;
-  }
-
-  private defer(ids: number[]) {
-    for (const [i, id] of ids.entries()) {
-      if (this.deferred.size >= MAX_DEFERRED) {
-        logger.warn(
-          { dropped: ids.length - i },
-          'vector-sync: deferred set full; reconcile will find the rest'
-        );
-        return;
-      }
-      this.deferred.add(id);
-    }
   }
 
   /** Pauses embedding while `reason` is set, resumes when it is cleared. */
@@ -300,7 +274,13 @@ export function consumerEmbedder(): Embedder | null {
     );
     return null;
   }
-  return Embedder.fromConfig('normal');
+  // A short step timeout and no outage re-submit: a workflow the orchestrator never picks up
+  // expires, its images are re-queued, and the flush commits instead of waiting 30 minutes.
+  const timeout = config.vectorSync.embedStepTimeoutSeconds;
+  return Embedder.fromConfig(
+    'normal',
+    timeout ? { stepTimeoutSeconds: timeout, requeueOutages: true } : {}
+  );
 }
 
 async function main() {
@@ -321,9 +301,12 @@ async function main() {
     sessionTimeout: 30000,
     retry: { restartOnFailure: async () => true },
   });
+  // Fails startup without Redis: committed offsets would otherwise strand re-queued images.
+  const retries = await redisRetryStore();
   const queue = new VectorSyncQueue(
-    { pg, store, embedder, embedWaitMs: vs.embedWaitSeconds * 1000 },
-    (offsets) => consumer.commitOffsets(offsets)
+    { pg, store, embedder },
+    (offsets) => consumer.commitOffsets(offsets),
+    retries
   );
   if (embedder) embedder.onProgress = () => queue.noteProgress();
   // Embedding is paused while the connector does not stream Image (blocks would not arrive),
@@ -362,7 +345,7 @@ async function main() {
           embedding: !!embedder && !queue.embedStopped && !queue.gateBlocked,
           embedStopped: queue.embedStopped,
           embedPaused: queue.gateBlocked,
-          deferred: queue.deferred.size,
+          retrying: queue.retryCount,
         })
       );
     })
@@ -420,6 +403,7 @@ async function main() {
     }
     await consumer.disconnect().catch(() => undefined);
     await pg.end().catch(() => undefined);
+    await retries.close();
     process.exit(0);
   };
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => void shutdown(signal));

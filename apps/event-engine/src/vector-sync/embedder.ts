@@ -238,9 +238,8 @@ export type EmbedResult = {
    */
   error?: unknown;
   /**
-   * Ids still waiting when the call's `signal` aborted: neither embedded nor failed. Their
-   * workflows were cancelled and anything they return later is discarded; the caller sends them
-   * again.
+   * With `requeueOutages`: ids whose workflow expired or was canceled. Neither embedded nor
+   * failed; the caller sends them again later.
    */
   unfinished?: number[];
 };
@@ -265,6 +264,13 @@ const PACE_CREDIT_MS = 100;
  */
 const RATE_LIMITED_FOR_MS = 2 * 60 * 60_000;
 const DEFAULT_OUTAGE_RETRY_FOR_MS = 15 * 60_000;
+const DEFAULT_STEP_TIMEOUT_SECONDS = 30 * 60;
+
+/** Seconds as the orchestrator's `hh:mm:ss` step timeout. */
+export function stepTimeout(seconds: number) {
+  const pad = (n: number) => String(Math.floor(n)).padStart(2, '0');
+  return `${pad(seconds / 3600)}:${pad((seconds % 3600) / 60)}:${pad(seconds % 60)}`;
+}
 /** Longer than a workflow's steps usually take, so a re-send finds them cached. */
 const DEFAULT_RESUBMIT_DELAY_MS = 2 * 60_000;
 /** Retries of a poll after a network error or 5xx; the workflow keeps running meanwhile. */
@@ -307,20 +313,6 @@ function sentNothing(err: unknown) {
 /** Polls kept failing; the workflow may still be running. */
 class PollGaveUpError extends Error {}
 
-/** The caller stopped waiting (its `signal` aborted); nothing more of the call is recorded. */
-class AbandonedError extends Error {}
-
-/** Resolves when `signal` aborts; `done` removes the listener once nothing waits on it. */
-function onAbort(signal: AbortSignal) {
-  let listener: (() => void) | undefined;
-  const aborted = new Promise<void>((resolve) => {
-    if (signal.aborted) return resolve();
-    listener = () => resolve();
-    signal.addEventListener('abort', listener, { once: true });
-  });
-  return { aborted, done: () => listener && signal.removeEventListener('abort', listener) };
-}
-
 export type EmbedderOptions = {
   endpoint: string;
   token: string;
@@ -348,6 +340,13 @@ export type EmbedderOptions = {
   maxStepsPerSecond?: number;
   /** No outage re-submit starts this long after a batch's first attempt (see looksLikeOutage). */
   outageRetryForMs?: number;
+  /** Each step's orchestrator timeout; 30 minutes when unset. */
+  stepTimeoutSeconds?: number;
+  /**
+   * An expired or canceled workflow's inputs are returned in `unfinished` at once, with no outage
+   * re-submit, so a short step timeout bounds the call (the image consumer re-queues them).
+   */
+  requeueOutages?: boolean;
 };
 
 type EmbedCall = {
@@ -358,12 +357,6 @@ type EmbedCall = {
   acceptStamp?: (stamp: ModelStamp) => Promise<void>;
   /** Given each workflow's accepted vectors as it returns, so they can be stored before the call ends. */
   onVectors?: (vectors: Map<number, number[]>) => Promise<void>;
-  /** Aborting it ends the call at once with what has finished (see EmbedResult.unfinished). */
-  signal?: AbortSignal;
-  /** Workflows submitted and not yet terminal, cancelled if the call is abandoned. */
-  workflows: Set<string>;
-  /** onVectors writes under way, awaited before an abandoned call returns. */
-  writes: Set<Promise<void>>;
 };
 
 /** Takes up to `size` inputs off the front of `queue`, with at most 8 videos. */
@@ -409,7 +402,10 @@ export class Embedder {
     );
   }
 
-  static fromConfig(priority: 'low' | 'normal') {
+  static fromConfig(
+    priority: 'low' | 'normal',
+    extra: Pick<EmbedderOptions, 'stepTimeoutSeconds' | 'requeueOutages'> = {}
+  ) {
     assertVectorSyncConfig();
     const { orchestratorEndpoint, embedToken, embedMaxInFlight, embedMaxRetries, imageLocation } =
       config.vectorSync;
@@ -440,97 +436,28 @@ export class Embedder {
       // event rate rather than a walk over existing images.
       maxStepsPerSecond: priority === 'low' ? config.vectorSync.embedMaxStepsPerSecond : 0,
       priority,
+      ...extra,
     });
   }
 
   async embed(
     inputs: EmbedInput[],
-    { acceptStamp, onVectors, signal }: Pick<EmbedCall, 'acceptStamp' | 'onVectors' | 'signal'> = {}
+    { acceptStamp, onVectors }: Pick<EmbedCall, 'acceptStamp' | 'onVectors'> = {}
   ): Promise<EmbedResult> {
     const call: EmbedCall = {
       result: { vectors: new Map(), failed: [], rejected: [], stamp: null },
       stamps: new Map(),
       acceptStamp,
       onVectors,
-      signal,
-      workflows: new Set(),
-      writes: new Set(),
     };
-    const work = this.embedAll(inputs, call);
-    if (!signal) {
-      await work;
-      return call.result;
-    }
-    const abort = onAbort(signal);
-    try {
-      const done = await Promise.race([work.then(() => true), abort.aborted.then(() => false)]);
-      if (done) return call.result;
-    } finally {
-      abort.done();
-    }
-    return this.abandon(inputs, call);
-  }
-
-  /**
-   * Ends an aborted call with what had finished. Its workflows still running are cancelled, and
-   * every path they take afterwards checks the signal, so nothing they return is stored or counted.
-   */
-  private async abandon(inputs: EmbedInput[], call: EmbedCall): Promise<EmbedResult> {
-    for (const id of call.workflows) void this.cancel(id);
-    // A write already under way finishes first, so the caller does not store its vectors twice.
-    await Promise.allSettled([...call.writes]);
-    const { result } = call;
-    const settled = new Set([...result.vectors.keys(), ...result.failed]);
-    const unfinished = inputs.map((i) => Number(i.id)).filter((id) => !settled.has(id));
-    logger.warn(
-      { unfinished: unfinished.length, cancelled: call.workflows.size },
-      'vector-sync: stopped waiting on embed workflows; their inputs go again later'
-    );
-    // A copy: the abandoned work still holds the original.
-    return {
-      ...result,
-      vectors: new Map(result.vectors),
-      failed: [...result.failed],
-      rejected: [...(result.rejected ?? [])],
-      unfinished,
-    };
-  }
-
-  /** Best effort: an abandoned workflow left queued would hold its jobs until its step timeout. */
-  private async cancel(workflowId: string) {
-    try {
-      await this.request('PUT', `/v2/consumer/workflows/${encodeURIComponent(workflowId)}`, {
-        status: 'canceled',
-      });
-    } catch (err) {
-      logger.warn(
-        { workflow: workflowId, err: (err as Error).message },
-        'vector-sync: cancelling an abandoned workflow failed'
-      );
-    }
-  }
-
-  /** `ms`, or less if `signal` aborts first. */
-  private async pause(ms: number, signal?: AbortSignal) {
-    if (!signal) return this.sleep(ms);
-    const abort = onAbort(signal);
-    try {
-      await Promise.race([this.sleep(ms), abort.aborted]);
-    } finally {
-      abort.done();
-    }
-  }
-
-  private async embedAll(inputs: EmbedInput[], call: EmbedCall) {
     const queue = [...inputs];
     const running = new Set<Promise<void>>();
-    const abandoned = () => !!call.signal?.aborted;
 
     // Workflows are sized as they are sent, to what the account's quota has left.
-    while (queue.length && !call.result.error && !abandoned()) {
+    while (queue.length && !call.result.error) {
       const hold = this.limits.waitMs(this.now());
       if (hold > 0) {
-        await this.pause(hold, call.signal);
+        await this.sleep(hold);
         continue;
       }
       const size = this.allowance(
@@ -540,17 +467,14 @@ export class Embedder {
       if (size === 0) {
         if (running.size) await Promise.race(running);
         else
-          await this.pause(
-            Math.max(this.limits.waitMs(this.now()), this.limits.minRetryAfterMs),
-            call.signal
-          );
+          await this.sleep(Math.max(this.limits.waitMs(this.now()), this.limits.minRetryAfterMs));
         continue;
       }
       // Paced before the batch is taken and the budget held: a batch waiting its turn holds no
       // jobs, and is sized from what the quota says after the wait, not before it. Paced by what
       // is left, not the full size, so a short batch does not push every later submit back.
       await this.paceSteps(Math.min(size, queue.length));
-      if (call.result.error || abandoned()) break;
+      if (call.result.error) break;
       const fresh = this.allowance(
         Math.min(this.batchSize, this.budget.capacity),
         running.size === 0
@@ -558,16 +482,12 @@ export class Embedder {
       if (fresh === 0) continue;
       const batch = takeBatch(queue, Math.min(size, fresh));
       const held = await this.budget.acquire(batch.length);
-      if (abandoned()) {
-        this.budget.release(held);
-        break;
-      }
       this.limits.reserve(batch.length);
       const task = (async () => {
         try {
           await this.embedSplitting(batch, call, 0, 0, this.now(), true);
         } catch (err) {
-          if (!abandoned()) call.result.error ??= err;
+          call.result.error ??= err;
         } finally {
           this.budget.release(held);
         }
@@ -580,6 +500,7 @@ export class Embedder {
     }
     // allSettled: one failing workflow must not discard the vectors others paid for.
     await Promise.allSettled([...running]);
+    return call.result;
   }
 
   private async embedSplitting(
@@ -592,9 +513,8 @@ export class Embedder {
   ): Promise<void> {
     let workflow: Workflow;
     try {
-      workflow = await this.runWithRetry(batch, paced, call);
+      workflow = await this.runWithRetry(batch, paced);
     } catch (err) {
-      if (call.signal?.aborted) return;
       if (!(err instanceof WorkflowRejectedError)) throw err;
       if (batch.length === 1 || depth >= MAX_SPLIT_DEPTH) {
         logger.warn(
@@ -611,8 +531,6 @@ export class Embedder {
       await this.embedSplitting(batch.slice(mid), call, depth + 1);
       return;
     }
-    // Abandoned while it ran: its inputs are already reported unfinished.
-    if (call.signal?.aborted) return;
 
     // Each step stands alone: a failed step fails only its own image.
     const steps = new Map((workflow.steps ?? []).map((step) => [step.name, step]));
@@ -658,13 +576,21 @@ export class Embedder {
     // (reconcile retries them) rather than a flush that never moves on. Only the unfinished
     // inputs go again; the steps that succeeded are kept below.
     const outage = failed.length > 0 && looksLikeOutage(workflow);
+    const requeue = outage && !!this.opts.requeueOutages;
     const backoff = Math.min(60_000, 1000 * 2 ** outageRetries) * (0.5 + Math.random() / 2);
     // Bounded by time as well as attempts: one expiry can take the whole 30-minute step timeout.
     const retryOutage =
       outage &&
+      !requeue &&
       outageRetries < this.opts.maxRetries &&
       this.now() + backoff - started < (this.opts.outageRetryForMs ?? DEFAULT_OUTAGE_RETRY_FOR_MS);
-    if (retryOutage) {
+    if (requeue) {
+      logger.warn(
+        { workflow: workflow.id, status: workflow.status, ids: failed },
+        'vector-sync: workflow ended unfinished; its inputs go again in a later flush'
+      );
+      (call.result.unfinished ??= []).push(...failed.map(Number));
+    } else if (retryOutage) {
       logger.warn(
         { workflow: workflow.id, status: workflow.status, ids: failed, attempt: outageRetries },
         'vector-sync: workflow ended without its inputs being at fault; re-submitting'
@@ -707,23 +633,14 @@ export class Embedder {
       call.stamps.set(kind, stamp);
       this.stampSeen = true;
     }
-    if (call.signal?.aborted) return;
     if (accepted.length) {
       this.onProgress?.();
       call.result.stamp ??= accepted[0][2];
       for (const [id, vector] of accepted) call.result.vectors.set(id, vector);
-      const write = call.onVectors?.(new Map(accepted.map(([id, vector]) => [id, vector])));
-      if (write) {
-        call.writes.add(write);
-        try {
-          await write;
-        } finally {
-          call.writes.delete(write);
-        }
-      }
+      await call.onVectors?.(new Map(accepted.map(([id, vector]) => [id, vector])));
     }
     if (retryOutage) {
-      await this.pause(backoff, call.signal);
+      await this.sleep(backoff);
       const unfinished = new Set(failed);
       const again = batch.filter((input) => unfinished.has(input.id));
       await this.embedSplitting(again, call, depth, outageRetries + 1, started);
@@ -760,31 +677,23 @@ export class Embedder {
   }
 
   /** `paced`: the first attempt already took its step-rate slot (the embed loop's batches). */
-  private async runWithRetry(
-    batch: EmbedInput[],
-    paced = false,
-    call?: Pick<EmbedCall, 'signal' | 'workflows'>
-  ): Promise<Workflow> {
+  private async runWithRetry(batch: EmbedInput[], paced = false): Promise<Workflow> {
     let errors = 0;
     let rateLimited = 0;
     const rateLimitedSince = this.now();
-    const signal = call?.signal;
     for (let tries = 0; ; tries++) {
-      if (signal?.aborted) throw new AbandonedError('embed call abandoned');
       if (tries > 0 || !paced) await this.paceSteps(batch.length);
       // After the pace: a 429 seen meanwhile holds this submit too.
       const hold = this.limits.waitMs(this.now());
-      if (hold > 0) await this.pause(hold, signal);
-      if (signal?.aborted) throw new AbandonedError('embed call abandoned');
+      if (hold > 0) await this.sleep(hold);
       try {
-        return await this.run(batch, call);
+        return await this.run(batch);
       } catch (err) {
-        if (signal?.aborted) throw new AbandonedError('embed call abandoned');
         // Giving up on a workflow that may still be running: the caller's retry (a backfill page,
         // the next consumer flush) re-sends it within seconds, so wait for it to finish first.
         const resubmitDelay = this.opts.resubmitDelayMs ?? DEFAULT_RESUBMIT_DELAY_MS;
         if (!(err instanceof RetryableError)) {
-          if (err instanceof PollGaveUpError) await this.pause(resubmitDelay, signal);
+          if (err instanceof PollGaveUpError) await this.sleep(resubmitDelay);
           throw err;
         }
         const attempt = err.rateLimited ? rateLimited++ : errors++;
@@ -792,7 +701,7 @@ export class Embedder {
           ? this.now() - rateLimitedSince >= RATE_LIMITED_FOR_MS
           : attempt >= this.opts.maxRetries;
         if (exhausted) {
-          if (err instanceof AmbiguousSubmitError) await this.pause(resubmitDelay, signal);
+          if (err instanceof AmbiguousSubmitError) await this.sleep(resubmitDelay);
           throw new Error(`embedding gave up after ${attempt + 1} attempts: ${err.message}`);
         }
         // A 429's Retry-After is already the embedder-wide hold the loop waits out above.
@@ -802,20 +711,12 @@ export class Embedder {
           err.retryAfterMs ?? Math.min(60_000, 1000 * 2 ** attempt) * (0.5 + Math.random() / 2);
         if (err instanceof AmbiguousSubmitError) delay = Math.max(delay, resubmitDelay);
         logger.warn({ attempt, delay, err: err.message }, 'vector-sync: embedding backoff');
-        await this.pause(delay, signal);
+        await this.sleep(delay);
       }
     }
   }
 
-  /**
-   * With `call.signal`: the submit is never aborted, so a workflow it creates is known and can be
-   * cancelled; polls are, since a workflow is only read by them.
-   */
-  private async run(
-    batch: EmbedInput[],
-    call?: Pick<EmbedCall, 'signal' | 'workflows'>
-  ): Promise<Workflow> {
-    const signal = call?.signal;
+  private async run(batch: EmbedInput[]): Promise<Workflow> {
     const wait = this.opts.waitSeconds ?? 60;
     // Ephemeral: the orchestrator keeps no document for it. It disappears once terminal, so the
     // result comes back on the submit or a long poll; one that finishes between polls is gone,
@@ -826,7 +727,7 @@ export class Embedder {
         name: stepName(input.id),
         priority: this.opts.priority,
         // Bounds the poll loop below; the default is a day.
-        timeout: '00:30:00',
+        timeout: stepTimeout(this.opts.stepTimeoutSeconds ?? DEFAULT_STEP_TIMEOUT_SECONDS),
         input: {
           model: EMBED_MODEL,
           dimensions: VECTOR_DIMENSIONS,
@@ -843,39 +744,24 @@ export class Embedder {
       ephemeral: true,
       tags: ['vector-sync'],
     });
-    if (TERMINAL.has(workflow.status)) return workflow;
-    const { id } = workflow;
-    if (signal?.aborted) {
-      // Abandoned while the submit was out, so abandon() could not see it.
-      void this.cancel(id);
-      throw new AbandonedError('embed call abandoned');
-    }
-    call?.workflows.add(id);
-    try {
-      // A poll that fails is retried as a poll: re-POSTing a workflow that is still running would
-      // run its steps twice. If polls give up, runWithRetry waits before the caller can re-send.
-      let pollErrors = 0;
-      while (!TERMINAL.has(workflow.status)) {
-        if (signal?.aborted) throw new AbandonedError('embed call abandoned');
-        try {
-          workflow = await this.request<Workflow>(
-            'GET',
-            `/v2/consumer/workflows/${encodeURIComponent(id)}?wait=${wait}&until=completion`,
-            undefined,
-            { lostIfNotFound: true, signal }
-          );
-        } catch (err) {
-          if (!(err instanceof RetryableError) || err instanceof LostResultError) throw err;
-          if (++pollErrors > POLL_RETRIES)
-            throw new PollGaveUpError(`poll gave up: ${err.message}`);
-          await this.pause(err.retryAfterMs ?? Math.min(60_000, 1000 * 2 ** pollErrors), signal);
-        }
+    // A poll that fails is retried as a poll: re-POSTing a workflow that is still running would
+    // run its steps twice. If polls give up, runWithRetry waits before the caller can re-send.
+    let pollErrors = 0;
+    while (!TERMINAL.has(workflow.status)) {
+      try {
+        workflow = await this.request<Workflow>(
+          'GET',
+          `/v2/consumer/workflows/${encodeURIComponent(workflow.id)}?wait=${wait}&until=completion`,
+          undefined,
+          { lostIfNotFound: true }
+        );
+      } catch (err) {
+        if (!(err instanceof RetryableError) || err instanceof LostResultError) throw err;
+        if (++pollErrors > POLL_RETRIES) throw new PollGaveUpError(`poll gave up: ${err.message}`);
+        await this.sleep(err.retryAfterMs ?? Math.min(60_000, 1000 * 2 ** pollErrors));
       }
-      return workflow;
-    } finally {
-      // Kept once aborted: the aborted poll may unwind before abandon() reads the set.
-      if (!signal?.aborted) call?.workflows.delete(id);
     }
+    return workflow;
   }
 
   private async submit(wait: number, body: unknown): Promise<Workflow> {
@@ -936,10 +822,10 @@ export class Embedder {
   }
 
   private async request<T>(
-    method: 'GET' | 'POST' | 'PUT',
+    method: 'GET' | 'POST',
     path: string,
     body?: unknown,
-    { lostIfNotFound = false, signal }: { lostIfNotFound?: boolean; signal?: AbortSignal } = {}
+    { lostIfNotFound = false } = {}
   ): Promise<T> {
     let res: Response;
     try {
@@ -947,10 +833,8 @@ export class Embedder {
         method,
         headers: { Authorization: `Bearer ${this.opts.token}`, 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
-        ...(signal && { signal }),
       });
     } catch (err) {
-      if (signal?.aborted) throw new AbandonedError('embed call abandoned');
       const cause = (err as Error).cause as { code?: string } | undefined;
       const message = `network: ${(err as Error).message}${cause?.code ? ` (${cause.code})` : ''}`;
       throw sentNothing(err) ? new NotSentError(message) : new RetryableError(message);
