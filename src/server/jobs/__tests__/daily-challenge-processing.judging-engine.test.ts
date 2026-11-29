@@ -529,6 +529,28 @@ describe('pickWinnersForChallenge — who picks the places', () => {
       ]);
     });
 
+    it("leaves a duplicate pick's gap as it was when nothing is withheld", async () => {
+      mockJudgeRow('rolling-swiss');
+      mockJudgedEntryRows(four);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      rankByImageId();
+      mockSelectWinners.mockResolvedValue(null);
+      mockGenerateWinners.mockResolvedValue(
+        recap([
+          { creatorId: 100, creator: 'alice' },
+          { creatorId: 100, creator: 'alice' },
+          { creatorId: 200, creator: 'bob' },
+        ])
+      );
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(rows()).toEqual([
+        { userId: 100, place: 1, buzzAwarded: 500 },
+        { userId: 200, place: 3, buzzAwarded: 100 },
+      ]);
+    });
+
     it('refuses the close, awarding nothing, when the sole entry was withheld', async () => {
       mockJudgeRow('pairwise-ladder');
       mockJudgedEntryRows([entries[0]]);
