@@ -1187,6 +1187,42 @@ describe('referee snapshot', () => {
       expect(alerts()).toHaveLength(0);
     });
 
+    // A queue that cannot finish must leave players on the last good snapshot, run after run, and
+    // say so; only the hourly window moves.
+    it('keeps the last good snapshot while a queue step fails run after run, and alerts each time', async () => {
+      await insertDays([OLD]);
+      const steps = () =>
+        vi
+          .mocked(logToAxiom)
+          .mock.calls.filter(([entry]) => entry.name === 'event-points-referee-queue');
+      vi.mocked(logToAxiom).mockClear();
+      await runEventPointsReferee(scored, 'live', NIGHTLY, undefined, QUEUED);
+      ch.query.mockImplementation(async (arg: ShardArg) => {
+        if (arg.query === eventPointsRefereeUsersSql) return { json: async () => [involved] };
+        const season = String(arg.query_params?.recomputeFrom ?? '').startsWith('2026-11-01');
+        if (season) throw new Error('boom');
+        return { json: async () => shardRows(arg) };
+      });
+      for (const time of ['2026-11-05T04:07:00.000Z', '2026-11-05T05:07:00.000Z']) {
+        const result = await runEventPointsReferee(
+          scored,
+          'live',
+          new Date(time),
+          undefined,
+          QUEUED
+        );
+        expect(result, time).not.toHaveProperty('queueLanded');
+        const own = (await snapshot()).filter((r) => r.event === scored.name);
+        expect(
+          own.filter((r) => r.day < '2026-11-04'),
+          time
+        ).toMatchObject([{ points: 999 }]);
+      }
+      expect(steps()).toHaveLength(2);
+      expect(strings.has(keys.fullQueue)).toBe(true);
+      expect(strings.has(keys.fullAt)).toBe(false);
+    });
+
     it('drops a dead queue’s leftovers rather than counting them into the next', async () => {
       const expected = await whole();
       await insertDays([OLD]);

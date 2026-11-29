@@ -357,7 +357,8 @@ export async function queryReferee(
   window: Window,
   deadline = Date.now() + REFEREE_CLICKHOUSE_BUDGET_S * 1000,
   // Settle only some of the shards, with inputs fixed earlier (a whole-season queue's).
-  part?: { shards: number; only: number[]; inputs: RefereeInputs; gapMs?: number }
+  part?: { shards: number; only: number[]; inputs: RefereeInputs; gapMs?: number },
+  wait = sleep
 ) {
   if (!clickhouse) throw new Error('ClickHouse is not configured');
   const { weights, restricted } = part?.inputs ?? (await refereeInputs(event, window, deadline));
@@ -372,7 +373,7 @@ export async function queryReferee(
       try {
         merge.add(await settleShard(event, window, weights, restricted, shard, shards, deadline));
         longestShardMs = Math.max(longestShardMs, Date.now() - started);
-        if (part?.gapMs) await sleep(part.gapMs);
+        if (part?.gapMs) await wait(part.gapMs);
         break;
       } catch (error) {
         const backoffMs = SHARD_RETRY_BACKOFF_MS[attempt - 1];
@@ -388,12 +389,10 @@ export async function queryReferee(
           type: 'warning',
           name: 'event-points-referee-retry',
           event: event.name,
-          shard: `${shard + 1}of${shards}`,
-          attempt,
-          backoffMs,
           message: error instanceof Error ? error.message : String(error),
+          payload: { shard: `${shard + 1}of${shards}`, attempt, backoffMs },
         });
-        await sleep(backoffMs);
+        await wait(backoffMs);
       }
     }
   }
@@ -659,7 +658,7 @@ async function runFullQueue(
       name: 'event-points-referee-queue-dropped',
       event: event.name,
       season,
-      openedAt: new Date(queue.at).toISOString(),
+      payload: { openedAt: new Date(queue.at).toISOString() },
     });
     queue = undefined;
     await sysRedis.del(keys.fullQueue);
@@ -929,9 +928,11 @@ export async function runEventPointsReferee(
       type: 'error',
       name: 'event-points-referee-final-on-fallback',
       event: event.name,
-      recomputeFrom: window.recomputeFrom.toISOString(),
-      cut: window.removeCut.toISOString(),
-      lastFullAt: lastFullAt ? new Date(lastFullAt).toISOString() : null,
+      payload: {
+        recomputeFrom: window.recomputeFrom.toISOString(),
+        cut: window.removeCut.toISOString(),
+        lastFullAt: lastFullAt ? new Date(lastFullAt).toISOString() : null,
+      },
     });
   const final = await finalDayTotals(event, window);
   const totals = refereeTotals([...final, ...rows]);

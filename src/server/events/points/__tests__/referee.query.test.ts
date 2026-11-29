@@ -14,11 +14,7 @@ vi.mock('~/server/clickhouse/client', () => ({
 }));
 
 // A shard's retry waits minutes; the tests check how long, not wait it out.
-const sleep = vi.hoisted(() => vi.fn(async (_ms: number) => undefined));
-vi.mock('~/server/utils/errorHandling', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('~/server/utils/errorHandling')>()),
-  sleep,
-}));
+const sleep = vi.fn(async (_ms: number) => undefined);
 
 const { queryReferee, REFEREE_CLICKHOUSE_BUDGET_S, refereeWindow, runEventPointsReferee } =
   await import('~/server/events/points/referee');
@@ -453,7 +449,8 @@ describe('referee shard retry', () => {
         EVENT,
         window,
         budgetMs ? Date.now() + budgetMs : undefined,
-        part
+        part,
+        sleep
       ).then(
         (rows) => ({ rows, error: undefined }),
         (error: unknown) => ({ rows: undefined, error })
