@@ -1129,9 +1129,14 @@ describe('approveRequest — App Storage reindex runs (app-blocks-storage-index-
   };
 
   /** Every statement the approve sent through a transaction client or the primary, as text + values. */
-  async function approveCapturing(): Promise<
-    { via: 'tx' | 'primary'; sql: string; values: unknown[] }[]
-  > {
+  async function approveCapturing(
+    opts: {
+      /** The enforced and approved manifest (before this version); V1 unless set. */
+      before?: unknown;
+      /** The app's reindex runs, as the runs table answers `reindexHistory`. */
+      reindexRuns?: { collection: string; status: string; ops: unknown }[];
+    } = {}
+  ): Promise<{ via: 'tx' | 'primary'; sql: string; values: unknown[] }[]> {
     const sent: { via: 'tx' | 'primary'; sql: string; values: unknown[] }[] = [];
     const recorder =
       (via: 'tx' | 'primary') =>
@@ -1141,7 +1146,8 @@ describe('approveRequest — App Storage reindex runs (app-blocks-storage-index-
           sql: Array.isArray(strings) ? strings.join('?') : String(strings),
           values,
         });
-        return [];
+        const text = Array.isArray(strings) ? strings.join('?') : String(strings);
+        return text.includes('SELECT "collection", "status", "ops"') ? opts.reindexRuns ?? [] : [];
       };
     const record = recorder('tx');
     db.read.appBlockPublishRequest.findUnique.mockResolvedValueOnce({
@@ -1150,9 +1156,10 @@ describe('approveRequest — App Storage reindex runs (app-blocks-storage-index-
     });
     db.read.appBlock.findFirst.mockResolvedValueOnce(existingAppBlock());
     // The storage-migration baseline: what the store enforces now, and the approved history.
-    db.write.appBlock.findFirst.mockResolvedValue({ id: 'apb_existing', manifest: STORAGE_V1 });
+    const before = opts.before ?? STORAGE_V1;
+    db.write.appBlock.findFirst.mockResolvedValue({ id: 'apb_existing', manifest: before });
     db.write.appBlockPublishRequest.findMany.mockResolvedValue([
-      { id: 'req_prev', manifest: STORAGE_V1 },
+      { id: 'req_prev', manifest: before },
     ]);
     const original = db.write.$transaction.getMockImplementation();
     const originalRaw = db.write.$queryRaw.getMockImplementation();
@@ -1195,6 +1202,30 @@ describe('approveRequest — App Storage reindex runs (app-blocks-storage-index-
       ['tx', run],
       ['primary', run],
     ]);
+  });
+
+  it('🔴 flag on: an approve changing no index re-plans the indexes of a reindex run that finished without completing', async () => {
+    backfillFlag.apps.add('apb_existing');
+    // Every index declared from the start, unchanged by this version: only the retry is planned.
+    const runs = reserved(
+      await approveCapturing({
+        before: STORAGE_V2,
+        reindexRuns: [
+          {
+            collection: 'cards',
+            status: 'completed_with_failures',
+            ops: [{ op: 'reindex', build: ['rank'] }],
+          },
+        ],
+      })
+    );
+    const run = { cards: [{ op: 'reindex', build: ['rank'] }] };
+    expect(runs).toEqual([
+      ['tx', run],
+      ['primary', run],
+    ]);
+    // Positive control: with no unfinished run the same approve plans nothing.
+    expect(reserved(await approveCapturing({ before: STORAGE_V2 }))).toEqual([]);
   });
 
   it('flag off: the same approve reserves nothing', async () => {

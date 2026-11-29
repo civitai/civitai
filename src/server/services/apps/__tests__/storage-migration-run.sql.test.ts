@@ -36,6 +36,7 @@ const {
   closeStorageMigrationRunsForRequest,
   isIndexBackfillOn,
   planIndexRebuilds,
+  reindexHistory,
   reserveStorageMigrationRuns,
   resumeStorageMigrationRuns,
   runStorageMigrationsForRequest,
@@ -680,26 +681,75 @@ describe('reindex runs (app-blocks-storage-index-backfill) on a real database', 
     expect(await building()).toEqual({ notes: ['at'] });
   });
 
-  it('🔴 a run that ended with only internal failures (a pod without reindex support) did not reindex: still building', async () => {
+  it('🔴 a run that finished with ANY rolled-back document did not rebuild: still building, whatever the failure codes', async () => {
     await insertRequest('pubreq_I', withRank);
     await insertRequest('pubreq_J', withRank);
+    // A merged migration op refused by quota rolled that document back: its rows were never written.
     await insertOpsRun(
       'pubreq_I',
-      'notes',
+      'cards',
       'completed_with_failures',
-      [{ op: 'reindex', build: ['rank'] }],
-      { failureCodes: ['internal', 'internal'] }
+      [
+        { op: 'remove', path: '/legacy' },
+        { op: 'reindex', build: ['status'] },
+      ],
+      { failureCodes: ['quota_exceeded', 'index_value'] }
     );
     await insertOpsRun(
       'pubreq_J',
+      'notes',
+      'completed_with_failures',
+      [{ op: 'reindex', build: ['rank'] }],
+      { failureCodes: ['internal'] }
+    );
+    expect(await building()).toEqual({ cards: ['status'], notes: ['rank'] });
+  });
+
+  it('🔴 an unfinished reindex has a way back: the next approve re-plans the indexes of finished, not completed runs', async () => {
+    await insertRequest('pubreq_K', withRank);
+    await insertRequest('pubreq_L', withRank);
+    await insertRequest('pubreq_N', withRank);
+    await insertOpsRun('pubreq_K', 'notes', 'failed', [{ op: 'reindex', build: ['rank'] }], {
+      minutesAgo: 30,
+    });
+    await insertOpsRun(
+      'pubreq_L',
       'cards',
       'completed_with_failures',
       [{ op: 'reindex', build: ['status'] }],
-      { failureCodes: ['internal', 'index_value'] }
+      { minutesAgo: 20, failureCodes: ['internal'] }
     );
-    // A real failure among them means the pass ran: the stored values the type refused are simply
-    // not indexed, as a write would have refused them.
-    expect(await building()).toEqual({ notes: ['rank'] });
+    // A run still pending is building, but is not a retry: the gate waits for it instead.
+    await insertOpsRun('pubreq_N', 'tags', 'pending', [{ op: 'reindex', build: ['tag'] }], {
+      minutesAgo: 10,
+    });
+    const history = await reindexHistory(APP);
+    const asObj = (m: Map<string, Set<string>>) =>
+      Object.fromEntries([...m].map(([c, set]) => [c, [...set].sort()]));
+    expect([asObj(history.building), asObj(history.retry), [...history.reindexed]]).toEqual([
+      { cards: ['status'], notes: ['rank'], tags: ['tag'] },
+      { cards: ['status'], notes: ['rank'] },
+      [],
+    ]);
+    const next = {
+      storage: {
+        collections: {
+          notes: { visibility: 'private', indexes: { rank: 'number' } },
+          cards: { visibility: 'private', indexes: { status: 'string' } },
+        },
+      },
+    };
+    // The approve changes no index, and every index was declared from the start: only the retry.
+    expect(Object.fromEntries(planIndexRebuilds(next, next, [next], history))).toEqual({
+      cards: { op: 'reindex', build: ['status'] },
+      notes: { op: 'reindex', build: ['rank'] },
+    });
+    // Once a later run of the collection completes, nothing is left to retry.
+    await insertRequest('pubreq_O', withRank);
+    await insertOpsRun('pubreq_O', 'notes', 'completed', [{ op: 'reindex', build: ['rank'] }], {
+      minutesAgo: 5,
+    });
+    expect(asObj((await reindexHistory(APP)).retry)).toEqual({ cards: ['status'] });
   });
 
   it('🔴 a reindex run waits out the replica-lag delay before it is first claimed; a migration-only run does not', async () => {
@@ -843,12 +893,14 @@ describe('planIndexRebuilds', () => {
     expect(Object.fromEntries(planIndexRebuilds(V1, V1, [V1, V0]))).toEqual({
       posts: { op: 'reindex', build: ['score'] },
     });
-    expect(planIndexRebuilds(V1, V1, [V1, V0], new Set(['posts'])).size).toBe(0);
+    expect(planIndexRebuilds(V1, V1, [V1, V0], { reindexed: new Set(['posts']) }).size).toBe(0);
     // A change against the enforced manifest is planned even after a completed reindex.
     const next = m({
       posts: { visibility: 'shared', write: 'own', indexes: { status: 'string', at: 'time' } },
     });
-    expect(Object.fromEntries(planIndexRebuilds(V1, next, [V1, V0], new Set(['posts'])))).toEqual({
+    expect(
+      Object.fromEntries(planIndexRebuilds(V1, next, [V1, V0], { reindexed: new Set(['posts']) }))
+    ).toEqual({
       posts: { op: 'reindex', build: ['at'] },
     });
   });

@@ -743,11 +743,10 @@ async function withSchemaMajor(access: StorageAccess, coll: DocCollection): Prom
 }
 
 /**
- * The indexes of the listed app's collections that a reindex run is still building
- * (`buildingIndexesFor`), or null when none can be: outside the production namespace (the run
- * rebuilds production documents only), or while `app-blocks-storage-index-backfill` is off for the
- * app whose documents are listed (the SOURCE app through an import). A failed read is a retryable
- * 503, never "ready". The run service is loaded lazily, as `publish-request.service` loads it.
+ * The indexes of the listed app's collections a reindex run is still building
+ * (`buildingIndexesFor`); null outside the production namespace or while
+ * `app-blocks-storage-index-backfill` is off for the listed (SOURCE, through an import) app. A
+ * failed read is a retryable 503, never "ready".
  */
 async function buildingIndexes(
   ctx: StorageAccess['ctx'],

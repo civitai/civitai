@@ -4193,7 +4193,7 @@ async function approveRequestUnderClaim(
       loadStorageMigrationBaseline,
       isIndexBackfillOn,
       planIndexRebuilds,
-      reindexedCollections,
+      reindexHistory,
     },
   ] = await Promise.all([
     import('~/server/services/apps/storage-schema-migrations'),
@@ -4213,18 +4213,15 @@ async function approveRequestUnderClaim(
     baseline.approved
   );
   assertStorageMigrationsCover(storageMigrations);
-  // APP STORAGE REINDEX RUNS (flag `app-blocks-storage-index-backfill`, per app): an index this
-  // version adds or re-types on a collection with stored documents (or one added before the flag,
-  // on a collection never reindexed) is rebuilt over them by a run reserved and started with the
-  // migration plan; until it completes, lists on the indexes it builds answer `index_building`.
-  // Off: nothing is planned, as before.
+  // APP STORAGE REINDEX RUNS (flag `app-blocks-storage-index-backfill`, per app): what to rebuild
+  // is `planIndexRebuilds`; reserved and started with the migration plan. Off: nothing planned.
   const indexRebuilds =
     existingAppBlock && (await isIndexBackfillOn(existingAppBlock.id))
       ? planIndexRebuilds(
           baseline.prev,
           manifest,
           baseline.approved,
-          await reindexedCollections(existingAppBlock.id)
+          await reindexHistory(existingAppBlock.id)
         )
       : new Map();
 

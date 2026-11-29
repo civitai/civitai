@@ -35,27 +35,19 @@
 // FORKS need nothing here: a fork writes its parent's collections in the PARENT's app, under the
 // parent's schema, so the parent's run migrates the fork's documents too.
 //
-// REINDEX RUNS (behind the Flipt flag `app-blocks-storage-index-backfill`, per app; off = no
-// reindex run is planned and no index reads as building). A document's index rows are written
-// only by a write of that document, so an index ADDED by a later version has no rows for the
-// documents stored before it, and a list filtering or sorting on it would silently omit them. On
-// approve of a version that adds or re-types an index of a collection an earlier version declared,
-// or the first approve with the flag on of an app whose indexes were added earlier
-// ({@link planIndexRebuilds}), the collection's run carries a `reindex` op naming the indexes it
-// builds: `migrateDocuments` then re-derives every document's index rows (rows of an index no
-// longer declared go too), changed or not. It is an ordinary run here: the same row (merged with
-// the collection's migration ops, if any), the same paging, claim, resume, hold and approve gate,
-// except that it is first claimed only {@link REINDEX_START_DELAY_MINUTES} after it was reserved
-// (replica lag). Until a run of the collection completes, {@link reindexState} reports its indexes
-// as building, and a list on one answers `409 index_building` (`doc-store.ts`). The op lives in the
-// run's `ops` column, so no schema change is needed; `applyMigrationOps` never sees it
-// ({@link toRun} splits it out).
+// REINDEX RUNS (flag `app-blocks-storage-index-backfill`, per app; off = nothing planned, no index
+// building). Index rows are written only by a write of their document, so an index a later
+// version adds has no rows for older documents. An approve plans a `reindex` op for the
+// collection ({@link planIndexRebuilds}), stored in the run's `ops` (merged with its migration
+// ops; {@link toRun} splits it out, so `applyMigrationOps` never sees it): `migrateDocuments` then
+// re-derives every document's index rows. Same row, paging, claim, resume, hold and approve gate
+// as a migration, except the first claim waits {@link REINDEX_START_DELAY_MINUTES} (replica lag).
+// Until a run of the collection completes ({@link reindexState}), its indexes are building and a
+// list on one answers `409 index_building`.
 //
-// 🔴 ROLLOUT: a pod running code from before reindex runs reads the reindex op as a `remove` with
-// no path and throws on every document, so the run ends `completed_with_failures` having
-// reindexed nothing and applied none of its merged migration ops. Turn the flag on only after
-// every pod runs this code, and never roll back past it while a reindex run is open. A run that
-// ended that way (every sampled failure `internal`) keeps its indexes building.
+// 🔴 ROLLOUT: code from before reindex runs reads the op as a `remove` and fails every document.
+// Turn the flag on only after every pod runs this code; never roll back past it while a reindex
+// run is open.
 
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
@@ -146,6 +138,16 @@ export function mergeRunPlans(
   for (const [c, ops] of plans) out.set(c, [...ops]);
   for (const [c, op] of reindex ?? []) out.set(c, [...(out.get(c) ?? []), op]);
   return out;
+}
+
+/** {@link mergeRunPlans} as the INSERT binds it: the collections and each one's ops as JSON. */
+function runRows(
+  plans: ReadonlyMap<string, readonly MigrationMutationOp[]>,
+  reindex?: ReadonlyMap<string, ReindexOp>
+) {
+  const rows = mergeRunPlans(plans, reindex);
+  const collections = [...rows.keys()];
+  return { rows, collections, ops: collections.map((c) => JSON.stringify(rows.get(c))) };
 }
 
 export const STORAGE_MIGRATION_STATUSES = [
@@ -241,9 +243,7 @@ export async function recordStorageMigrationRuns(args: {
   plans: ReadonlyMap<string, readonly MigrationMutationOp[]>;
   reindex?: ReadonlyMap<string, ReindexOp>;
 }): Promise<'recorded' | 'table_missing'> {
-  const rows = mergeRunPlans(args.plans, args.reindex);
-  const collections = [...rows.keys()];
-  const ops = collections.map((c) => JSON.stringify(rows.get(c)));
+  const { collections, ops } = runRows(args.plans, args.reindex);
   try {
     await raw().$queryRaw`
       INSERT INTO "app_storage_migration_runs"
@@ -340,9 +340,7 @@ export async function reserveStorageMigrationRuns(args: {
   /** The reindex runs ({@link planIndexRebuilds}): planned like migrations, gated alike. */
   reindex?: ReadonlyMap<string, ReindexOp>;
 }): Promise<void> {
-  const rows = mergeRunPlans(args.plans, args.reindex);
-  const collections = [...rows.keys()];
-  const ops = collections.map((c) => JSON.stringify(rows.get(c)));
+  const { rows, collections, ops } = runRows(args.plans, args.reindex);
   let blocking: BlockingStorageMigrationRun | undefined;
   try {
     blocking = await dbWrite.$transaction(async (tx) => {
@@ -720,74 +718,68 @@ function summary(run: StorageMigrationRun) {
 }
 
 /**
- * Whether the operator holds this app's migration runs (the Flipt flag
- * `app-blocks-storage-migration-hold`, entityId = the app block id, no context). Never rejects: an
- * absent flag, an unreachable Flipt or an error reads as not held.
+ * A per-app Flipt flag (entityId = the app block id, no context). Never rejects: absent, off,
+ * unreachable or an error reads as off.
  */
-export async function isStorageMigrationHeld(appBlockId: string): Promise<boolean> {
+async function isAppFlagOn(
+  flag: 'APP_BLOCKS_STORAGE_MIGRATION_HOLD' | 'APP_BLOCKS_STORAGE_INDEX_BACKFILL',
+  appBlockId: string
+): Promise<boolean> {
   try {
     const { FLIPT_FEATURE_FLAGS, isFlipt } = await import('~/server/flipt/client');
-    return (
-      (await isFlipt(FLIPT_FEATURE_FLAGS.APP_BLOCKS_STORAGE_MIGRATION_HOLD, appBlockId)) === true
-    );
+    return (await isFlipt(FLIPT_FEATURE_FLAGS[flag], appBlockId)) === true;
   } catch {
     return false;
   }
 }
 
-/**
- * Whether reindex runs are on for this app (the Flipt flag `app-blocks-storage-index-backfill`,
- * entityId = the app block id, no context). Never rejects: absent, off or unreachable reads as off,
- * which is the behaviour from before reindex runs (no run planned, no index reported building).
- */
-export async function isIndexBackfillOn(appBlockId: string): Promise<boolean> {
-  try {
-    const { FLIPT_FEATURE_FLAGS, isFlipt } = await import('~/server/flipt/client');
-    return (
-      (await isFlipt(FLIPT_FEATURE_FLAGS.APP_BLOCKS_STORAGE_INDEX_BACKFILL, appBlockId)) === true
-    );
-  } catch {
-    return false;
-  }
+/** Whether the operator holds this app's migration runs (`app-blocks-storage-migration-hold`). */
+export function isStorageMigrationHeld(appBlockId: string): Promise<boolean> {
+  return isAppFlagOn('APP_BLOCKS_STORAGE_MIGRATION_HOLD', appBlockId);
+}
+
+/** Whether reindex runs are on for this app (`app-blocks-storage-index-backfill`); off = as before. */
+export function isIndexBackfillOn(appBlockId: string): Promise<boolean> {
+  return isAppFlagOn('APP_BLOCKS_STORAGE_INDEX_BACKFILL', appBlockId);
 }
 
 /**
  * THE reindex plan of an approve: for every collection `next` declares, a reindex op building
- * - the indexes added or re-typed against `prev` (what the store enforced before this approve), and
- * - unless the collection already had a completed reindex run (`reindexed`), every declared index
+ * - the indexes added or re-typed against `prev` (what the store enforced before this approve);
+ * - unless the collection has a completed reindex run (`history.reindexed`), every declared index
  *   that some earlier declaration of the collection (`prev` or any `approved` manifest) did not
- *   declare with the same type: documents written under that declaration may lack its rows. This
- *   covers indexes added while the flag was off (or before it existed): the first approve with the
- *   flag on backfills them. An index every declaration of the collection carried, with the same
- *   type, was written with every document, so it needs nothing.
- * A collection no earlier version declared has no documents and is never planned. A version that
- * only removes an index plans nothing: an undeclared index is never read, a later write of the
- * document drops its rows, and any reindex run deletes them in passing.
+ *   declare with the same type (an index added while the flag was off);
+ * - the still-declared indexes a FINISHED but not completed reindex run of the collection was
+ *   building (`history.retry`): the retry of a failed run.
+ * A collection no earlier version declared has no documents and is never planned; a version that
+ * only removes an index plans nothing.
  */
 export function planIndexRebuilds(
   prev: unknown,
   next: unknown,
   approved: readonly unknown[] = [],
-  reindexed: ReadonlySet<string> = new Set()
+  history: Partial<Pick<ReindexState, 'reindexed' | 'retry'>> = {}
 ): Map<string, ReindexOp> {
   const collectionsOf = (m: unknown) =>
     parseManifestStorage(m, APP_STORAGE_ALL_FEATURES_ON).collections;
   const before = collectionsOf(prev);
-  const history = [prev, ...approved].map(collectionsOf);
+  const declarations = [prev, ...approved].map(collectionsOf);
   const plan = new Map<string, ReindexOp>();
   for (const [name, decl] of collectionsOf(next)) {
-    const earlier = history.flatMap((c) => {
+    const earlier = declarations.flatMap((c) => {
       const d = c.get(name);
       return d ? [d] : [];
     });
     if (earlier.length === 0) continue;
     const old = before.get(name);
+    const retry = history.retry?.get(name);
     const build = new Set<string>();
     for (const [index, type] of decl.indexes) {
       if (old && old.indexes.get(index) !== type) build.add(index);
-      if (!reindexed.has(name) && earlier.some((d) => d.indexes.get(index) !== type)) {
+      if (!history.reindexed?.has(name) && earlier.some((d) => d.indexes.get(index) !== type)) {
         build.add(index);
       }
+      if (retry?.has(index)) build.add(index);
     }
     if (build.size > 0) plan.set(name, { op: 'reindex', build: [...build].sort() });
   }
@@ -795,55 +787,47 @@ export function planIndexRebuilds(
 }
 
 /** One reindex run as {@link reindexState} reads it. */
-export type ReindexRunRow = {
-  collection: string;
-  status: string;
-  build: string[];
-  /** The sampled failures' codes. */
-  failureCodes: string[];
+export type ReindexRunRow = { collection: string; status: string; build: string[] };
+
+/** {@link reindexState}'s answer, by collection. */
+export type ReindexState = {
+  /** Indexes not served: built by a run after the collection's last completed one. */
+  building: Map<string, Set<string>>;
+  /** Collections with at least one completed run. */
+  reindexed: Set<string>;
+  /** Of `building`, the indexes of FINISHED runs (failed, completed with failures): to re-plan. */
+  retry: Map<string, Set<string>>;
 };
 
-/**
- * Whether a finished run left its documents reindexed. `completed` did. `completed_with_failures`
- * did unless every sampled failure is `internal`: that is what a pod without reindex support
- * leaves (it reads the reindex op as a remove and throws on every document), so such a run did
- * not reindex anything and counts as failed.
- */
-function reindexCompleted(run: ReindexRunRow): boolean {
-  if (run.status === 'completed') return true;
-  return (
-    run.status === 'completed_with_failures' &&
-    !(run.failureCodes.length > 0 && run.failureCodes.every((code) => code === 'internal'))
-  );
-}
+const FINISHED_UNREINDEXED = new Set(['failed', 'completed_with_failures']);
 
 /**
- * THE building rule, over one app's reindex runs in creation order. A completed run rebuilt EVERY
- * index the collection declared when it ran, so it clears whatever earlier runs were building.
- * After the collection's last completed run, a run that is pending, running or failed (or
- * completed with only `internal` failures) keeps its `build` indexes building: a failed run never
- * finished, so its index is not served partial; the next approve that changes an index of the
- * collection plans a new run, which clears it when it completes. A superseded run counts for
- * neither. `reindexed`: the collections with at least one completed run.
+ * THE building rule, over one app's reindex runs in creation order. Only a run with status
+ * `completed` rebuilt the indexes: it finished with `failed` = 0, and `failed` counts exactly the
+ * documents whose transaction rolled back (a stored value the index type refuses is reindexed, not
+ * failed: `migrateDocuments`). A completed run rebuilt EVERY index its collection declared when it
+ * ran, so it clears whatever earlier runs were building. Any other run after it, except a
+ * superseded one, keeps its `build` indexes building; a finished one's are also `retry`.
  */
-export function reindexState(runs: readonly ReindexRunRow[]): {
-  building: Map<string, Set<string>>;
-  reindexed: Set<string>;
-} {
+export function reindexState(runs: readonly ReindexRunRow[]): ReindexState {
   const building = new Map<string, Set<string>>();
+  const retry = new Map<string, Set<string>>();
   const reindexed = new Set<string>();
+  const add = (into: Map<string, Set<string>>, run: ReindexRunRow) => {
+    if (run.build.length === 0) return;
+    into.set(run.collection, new Set([...(into.get(run.collection) ?? []), ...run.build]));
+  };
   for (const run of runs) {
-    if (reindexCompleted(run)) {
+    if (run.status === 'completed') {
       building.delete(run.collection);
+      retry.delete(run.collection);
       reindexed.add(run.collection);
-      continue;
+    } else if (run.status !== 'superseded') {
+      add(building, run);
+      if (FINISHED_UNREINDEXED.has(run.status)) add(retry, run);
     }
-    if (run.status === 'superseded') continue;
-    const set = building.get(run.collection) ?? new Set<string>();
-    for (const index of run.build) set.add(index);
-    if (set.size > 0) building.set(run.collection, set);
   }
-  return { building, reindexed };
+  return { building, reindexed, retry };
 }
 
 /**
@@ -854,7 +838,7 @@ async function loadReindexRuns(appBlockId: string, collection?: string): Promise
   let rows: Record<string, unknown>[];
   try {
     rows = (await raw().$queryRaw`
-      SELECT "collection", "status", "ops", "failures" FROM "app_storage_migration_runs"
+      SELECT "collection", "status", "ops" FROM "app_storage_migration_runs"
       WHERE "app_block_id" = ${appBlockId}
         AND (${collection ?? null}::text IS NULL OR "collection" = ${collection ?? null}::text)
         AND "ops" @> '[{"op":"reindex"}]'::jsonb
@@ -866,24 +850,16 @@ async function loadReindexRuns(appBlockId: string, collection?: string): Promise
   }
   return rows.flatMap((r) => {
     const op = (Array.isArray(r.ops) ? (r.ops as unknown[]) : []).find(isReindexOp);
-    if (!op) return [];
-    const failures = Array.isArray(r.failures) ? (r.failures as { code?: unknown }[]) : [];
-    return [
-      {
-        collection: r.collection as string,
-        status: r.status as string,
-        build: op.build,
-        failureCodes: failures.map((f) => String(f?.code)),
-      },
-    ];
+    return op
+      ? [{ collection: r.collection as string, status: r.status as string, build: op.build }]
+      : [];
   });
 }
 
 /**
  * The indexes of an app's collections still being built ({@link reindexState}), keyed by
- * collection; only `collection` when given. Callers consult it only while
- * {@link isIndexBackfillOn} is on for the app, and serve only indexes the collection still
- * declares (an undeclared name is refused as undeclared first).
+ * collection; only `collection` when given. Callers serve only indexes the collection still
+ * declares.
  */
 export async function buildingIndexesFor(
   appBlockId: string,
@@ -892,9 +868,9 @@ export async function buildingIndexesFor(
   return reindexState(await loadReindexRuns(appBlockId, collection)).building;
 }
 
-/** The app's collections with at least one completed reindex run ({@link planIndexRebuilds}). */
-export async function reindexedCollections(appBlockId: string): Promise<Set<string>> {
-  return reindexState(await loadReindexRuns(appBlockId)).reindexed;
+/** The app's reindex history, for {@link planIndexRebuilds}. */
+export async function reindexHistory(appBlockId: string): Promise<ReindexState> {
+  return reindexState(await loadReindexRuns(appBlockId));
 }
 
 /**
@@ -974,7 +950,7 @@ export async function startStorageMigrationsOnApprove(args: {
   plans: ReadonlyMap<string, readonly MigrationMutationOp[]>;
   reindex?: ReadonlyMap<string, ReindexOp>;
 }): Promise<void> {
-  const collections = [...mergeRunPlans(args.plans, args.reindex).keys()];
+  const { collections } = runRows(args.plans, args.reindex);
   if (collections.length === 0) return;
   try {
     await recordStorageMigrationRuns(args);

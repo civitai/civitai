@@ -546,17 +546,19 @@ function indexValue(type: DocIndexType, raw: unknown, index: string): IndexValue
  * present value of the wrong type, or an over-long string, refuses the write —
  * silently skipping it would make the document vanish from filtered lists.
  */
+/** One index row from a normalised value. */
+function toIndexRow(name: string, type: DocIndexType, v: IndexValue): IndexRow {
+  return v.column === 'v_text'
+    ? { name, type, vText: v.value as string, vNum: null }
+    : { name, type, vText: null, vNum: v.value as number };
+}
+
 function indexRowsFor(coll: DocCollection, data: Record<string, unknown>): IndexRow[] {
   const rows: IndexRow[] = [];
   for (const [name, type] of declaredIndexes(coll)) {
     const raw = readPath(data, name);
     if (raw === undefined || raw === null) continue;
-    const v = indexValue(type, raw, name);
-    rows.push(
-      v.column === 'v_text'
-        ? { name, type, vText: v.value as string, vNum: null }
-        : { name, type, vText: null, vNum: v.value as number }
-    );
+    rows.push(toIndexRow(name, type, indexValue(type, raw, name)));
   }
   return rows;
 }
@@ -576,18 +578,11 @@ function indexRowsForStored(
   for (const [name, type] of declaredIndexes(coll)) {
     const raw = readPath(data, name);
     if (raw === undefined || raw === null) continue;
-    let v: IndexValue;
     try {
-      v = indexValue(type, raw, name);
+      rows.push(toIndexRow(name, type, indexValue(type, raw, name)));
     } catch {
       refused.push(name);
-      continue;
     }
-    rows.push(
-      v.column === 'v_text'
-        ? { name, type, vText: v.value as string, vNum: null }
-        : { name, type, vText: null, vNum: v.value as number }
-    );
   }
   return { rows, refused };
 }
@@ -1758,7 +1753,11 @@ export type MigrateDocumentsResult = {
   failed: number;
   /** Changed or not, still not matching the collection's schema afterwards. */
   invalid: number;
-  /** Up to {@link MIGRATION_FAILURE_SAMPLES} failed documents, with the refusal's code. */
+  /**
+   * Up to {@link MIGRATION_FAILURE_SAMPLES} failed documents, with the refusal's code, and (a
+   * reindex) documents whose stored value the declared index type refuses (`index_value`, not
+   * counted in `failed`).
+   */
   failures: { scopeUid: number; key: string; code: string }[];
   /** The cursor of the next page, or null when there is none. */
   next: MigrationCursor | null;
@@ -2353,10 +2352,7 @@ function buildDocStore(deps: DocStoreDeps) {
       coll.name,
       scope,
       key,
-      indexRows.map((r) => r.name),
-      indexRows.map((r) => r.vText),
-      indexRows.map((r) => r.vNum),
-      indexRows.map((r) => r.type),
+      ...indexRowParams(indexRows),
     ]);
     const seq = await charge(c, ctx, usage.app, usage.user);
     const res = await stampWrittenDoc(c, ctx, coll, scope, key, seq);
@@ -3065,8 +3061,9 @@ function buildDocStore(deps: DocStoreDeps) {
    * new version, seq or charge; so the added index gains its rows and any index no longer declared
    * loses them in the same pass. Without it an unchanged document's index rows are left as they
    * were. A stored value the declared type refuses gets no row for that index (its other rows are
-   * still written) and the document is counted in `failed` with code `index_value`, not as left
-   * as it was.
+   * still written, as a write that refused it would have left none): the document counts as
+   * unchanged and is sampled in `failures` with code `index_value`, but NOT counted in `failed`,
+   * so `failed` is exactly the documents whose transaction rolled back.
    */
   async function migrateDocuments(
     appId: string,
@@ -3177,13 +3174,13 @@ function buildDocStore(deps: DocStoreDeps) {
         result.scanned += 1;
         if (outcome === null) continue;
         if (outcome.invalid) result.invalid += 1;
-        if ('refusedIndex' in outcome && outcome.refusedIndex !== undefined) {
-          // Reindexed, but a value the declared type refuses got no row: reported as failed.
-          result.failed += 1;
-          if (result.failures.length < MIGRATION_FAILURE_SAMPLES) {
-            result.failures.push({ scopeUid: scope, key, code: 'index_value' });
-          }
-          continue;
+        if (
+          'refusedIndex' in outcome &&
+          outcome.refusedIndex !== undefined &&
+          result.failures.length < MIGRATION_FAILURE_SAMPLES
+        ) {
+          // Reindexed, but a value the declared type refuses got no row: sampled, not failed.
+          result.failures.push({ scopeUid: scope, key, code: 'index_value' });
         }
         if (outcome.changed) result.migrated += 1;
         else result.unchanged += 1;
