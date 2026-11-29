@@ -31,7 +31,7 @@ const BANNED_AT_FORMAT = '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T';
 
 /**
  * The UTC day the ban took effect, as a date; NULL when not banned. A ban with an unreadable
- * `bannedAt` counts from 1970-01-01. Built the way eventPointsExcludedFromSql builds its start day.
+ * `bannedAt` counts from 1970-01-01.
  */
 export const participationBannedFromSql = (u: Prisma.Sql = Prisma.raw('u')) => {
   const value = Prisma.sql`(${u}.meta #>> '{contestBanDetails,bannedAt}')`;

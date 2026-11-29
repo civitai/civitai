@@ -149,7 +149,8 @@ export const challengeFlatReviewRefundTxId = (challengeId: number, userId: numbe
  * Refunds paid reviews still waiting at completion that the judge will never run, for the
  * purchase's own amount. Per entry: a banned or participation-banned entrant's, or an entry
  * restricted by its base model after it was paid for. Flat rate: a participation-banned entrant's
- * whole purchase, once per user.
+ * whole purchase, once per user, even when some of its entries were judged before the ban
+ * (deliberately not pro-rated, #10774).
  */
 export async function refundBannedEntrantReviews(args: {
   challengeId: number;

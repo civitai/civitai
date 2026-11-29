@@ -2640,7 +2640,6 @@ export async function reverseMemorial(userId: number): Promise<ActionResult> {
   return { ok: true };
 }
 
-// A repeat changes nothing but is still audited, so a retry is safe.
 const PARTICIPATION_BAN_MAY_HAVE_COMPLETED =
   'Could not confirm the change. Reload the account to see whether it applied.';
 

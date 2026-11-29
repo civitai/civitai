@@ -12,7 +12,7 @@
 
   let reason = $state('');
 
-  // reload: the state shown comes from the page load. reset: false: `reason` is bound state.
+  // reset: false, since `reason` is bound state and onSuccess clears it.
   const form = new FormState({
     reload: true,
     reset: false,
