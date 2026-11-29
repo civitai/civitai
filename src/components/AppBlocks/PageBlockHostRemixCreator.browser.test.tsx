@@ -107,7 +107,7 @@ async function mountReady({
   await vi.waitFor(() => {
     if (!iframe().contentWindow) throw new Error('not mounted yet');
   });
-  const received: { type: string; payload: Record<string, unknown> }[] = [];
+  received.length = 0;
   iframe().contentWindow!.addEventListener('message', (e: MessageEvent) => {
     const d = e.data as { type?: string; payload?: Record<string, unknown> } | null;
     if (d && typeof d.type === 'string') received.push({ type: d.type, payload: d.payload ?? {} });
@@ -118,15 +118,25 @@ async function mountReady({
   });
   return async (type: string, requestId: string) => {
     let reply: Record<string, unknown> | undefined;
+    const found = () =>
+      received.filter((m) => m.type === type && m.payload.requestId === requestId);
     await vi.waitFor(() => {
-      const found = received.filter((m) => m.type === type && m.payload.requestId === requestId);
-      if (found.length === 0) throw new Error(`no ${type} for ${requestId}`);
-      expect(found, 'exactly one reply').toHaveLength(1);
-      reply = found[0].payload;
+      if (found().length === 0) throw new Error(`no ${type} for ${requestId}`);
+      reply = found()[0].payload;
     });
+    // A second reply would land after the first; give it the time a handler takes.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(found(), 'exactly one reply').toHaveLength(1);
     return reply!;
   };
 }
+
+/** Every message the host posted to the frame since the last mount. */
+const received: { type: string; payload: Record<string, unknown> }[] = [];
+const errorsFor = (requestId: string) =>
+  received
+    .filter((m) => m.type === 'REMIX_SUBMIT_RESULT' && m.payload.requestId === requestId)
+    .map((m) => m.payload.error);
 
 const remixCalls = () => wire!.calls.filter((c) => c.path.startsWith('remixApp.'));
 
@@ -186,6 +196,19 @@ describe('OPEN_REMIX_PREVIEW', () => {
     const payload = await reply('REMIX_PREVIEW_RESULT', 'rq_slug');
     expectReplyKeys('OPEN_REMIX_PREVIEW', 'error', ['error'], payload);
   });
+
+  test('refuses an own-prefixed slug the viewer has no app at', async () => {
+    const reply = await mountReady({ existing: [] });
+    postFromBlock('OPEN_REMIX_PREVIEW', { requestId: 'rq_gone', slug: 'u42-gone', imageId: 7 });
+    expect((await reply('REMIX_PREVIEW_RESULT', 'rq_gone')).error).toBe('invalid request');
+    expect(wire!.callsTo('remixApp.list')).toHaveLength(1);
+  });
+
+  test('refuses any app but the creator', async () => {
+    const reply = await mountReady({ appId: 'app_other' });
+    postFromBlock('OPEN_REMIX_PREVIEW', { requestId: 'rq_po', spec: SPEC, imageId: 7 });
+    expect((await reply('REMIX_PREVIEW_RESULT', 'rq_po')).error).toBe('not the remix app creator');
+  });
 });
 
 describe('SUBMIT_REMIX_APP', () => {
@@ -198,7 +221,10 @@ describe('SUBMIT_REMIX_APP', () => {
       // Never sent on: the host builds the module itself.
       source: 'export default defineRemixApp({ run() { return []; } });',
     });
-    await expect.element(page.getByText('Which mood? (Calm, Bold)')).toBeInTheDocument();
+    await expect.element(page.getByText('Which mood?')).toBeInTheDocument();
+    // The fragments are prompt text, so the card shows them, not just the labels.
+    await expect.element(page.getByText('· {{tone}} = soft light')).toBeInTheDocument();
+    await expect.element(page.getByText('· {{tone}} = hard light')).toBeInTheDocument();
     await expect.element(page.getByText('Redraw it in {{tone}}')).toBeInTheDocument();
     await expect.element(page.getByText(/This replaces your app u42-moody/)).toBeInTheDocument();
     expect(wire!.callsTo('remixApp.submit')).toEqual([]);
@@ -230,6 +256,37 @@ describe('SUBMIT_REMIX_APP', () => {
     expect(page.getByRole('button', { name: 'Submit for review' }).query()).toBeNull();
     expect(wire!.callsTo('remixApp.submit')).toEqual([]);
   });
+
+  test('refuses any app but the creator, with no card', async () => {
+    const reply = await mountReady({ appId: 'app_other' });
+    postFromBlock('SUBMIT_REMIX_APP', { requestId: 'rq_so', spec: SPEC, listing: LISTING });
+    expect((await reply('REMIX_SUBMIT_RESULT', 'rq_so')).error).toBe('not the remix app creator');
+    expect(page.getByRole('button', { name: 'Submit for review' }).query()).toBeNull();
+  });
+
+  test(
+    'answers a second submit with the same request id at once, and the first on its own',
+    {
+      timeout: 20_000,
+    },
+    async () => {
+      const reply = await mountReady();
+      postFromBlock('SUBMIT_REMIX_APP', { requestId: 'rq_dup', spec: SPEC, listing: LISTING });
+      await expect.element(page.getByRole('button', { name: 'Submit for review' })).toBeVisible();
+      // Past the bridge's 5 s window, which drops a repeated request id silently.
+      await new Promise((resolve) => setTimeout(resolve, 5_200));
+      postFromBlock('SUBMIT_REMIX_APP', { requestId: 'rq_dup', spec: SPEC, listing: LISTING });
+      await vi.waitFor(() => expect(errorsFor('rq_dup')).toEqual(['duplicate request']));
+      await vi.waitFor(() =>
+        expect(page.getByRole('button', { name: 'Submit for review' }).elements()).toHaveLength(1)
+      );
+      await page.getByRole('button', { name: 'Cancel' }).click();
+      // Two requests share the id, so two replies: the duplicate's refusal, then the decline.
+      await vi.waitFor(() =>
+        expect(errorsFor('rq_dup')).toEqual(['duplicate request', 'declined'])
+      );
+    }
+  );
 
   test('refuses in mod review', async () => {
     const reply = await mountReady({ reviewMode: true } as never);

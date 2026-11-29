@@ -2659,6 +2659,9 @@ export function PageBlockHost({
   const getMyViewerMutation = trpc.blocks.getMyViewer.useMutation();
   // Remix App Creator submit: on the viewer's session, after the host confirm (SUBMIT_REMIX_APP).
   const submitRemixAppMutation = trpc.remixApp.submit.useMutation();
+  const remixCreatorViewerRef = useRef<number | null>(viewer?.id ?? null);
+  /** SUBMIT_REMIX_APP request ids with a card open. */
+  const openRemixSubmits = useRef(new Set<string>());
   // App generator SUBQUEUE bridges (tag-scoped). queryAppWorkflows reads the
   // calling app's OWN slice of the viewer's generation queue (the SERVER forces
   // the per-app `app-block:<appId>` tag filter — a block can't widen it);
@@ -5970,6 +5973,10 @@ export function PageBlockHost({
   // viewer's name, so it runs on the session, only after the viewer confirms in host chrome a card
   // built from the same validated spec, and never in mod review.
   useEffect(() => {
+    // The session viewer at confirm time must be the one the card was built for.
+    remixCreatorViewerRef.current = viewer?.id ?? null;
+  }, [viewer]);
+  useEffect(() => {
     const refusal = () =>
       remixCreatorRefusal({
         appId,
@@ -6057,9 +6064,18 @@ export function PageBlockHost({
     const offSubmit = onMessage<unknown>('SUBMIT_REMIX_APP', (raw) => {
       const requestId = remixCreatorRequestId(raw);
       if (!requestId) return;
+      // The dialog store drops a second card with an open card's id, which would never answer.
+      if (openRemixSubmits.current.has(requestId)) {
+        send('REMIX_SUBMIT_RESULT', { requestId, error: 'duplicate request' });
+        return;
+      }
+      openRemixSubmits.current.add(requestId);
       const settlement = createPostSettlement({
         requestId,
-        emit: (payload) => send('REMIX_SUBMIT_RESULT', payload),
+        emit: (payload) => {
+          openRemixSubmits.current.delete(requestId);
+          send('REMIX_SUBMIT_RESULT', payload);
+        },
       });
       const refused = reviewMode ? 'review-mode' : refusal();
       if (refused || !viewer) {
@@ -6075,6 +6091,7 @@ export function PageBlockHost({
         settlement.reply({ error: 'invalid request' });
         return;
       }
+      const viewerId = viewer.id;
       void (async () => {
         try {
           const validation = await validateRemixDraft((raw as { spec?: unknown }).spec);
@@ -6098,6 +6115,10 @@ export function PageBlockHost({
             confirmProps: { color: 'blue' },
             size: 'lg',
             onConfirm: async () => {
+              if (remixCreatorViewerRef.current !== viewerId) {
+                settlement.reply({ error: 'no block token' });
+                return;
+              }
               settlement.markConsented();
               try {
                 // The module built from the spec the card showed, never one the block sent.

@@ -39,6 +39,12 @@ export const REMIX_CREATOR_HOST_ERRORS = [
   'sign in to build remix apps',
   'invalid request',
   'invalid spec',
+  /** Submit only: the page is in mod review. */
+  'review-mode',
+  /** Submit only: the page token is not the session viewer's, or the session changed under the card. */
+  'no block token',
+  /** A request id already waiting on a card. */
+  'duplicate request',
   'declined',
 ] as const;
 
@@ -144,14 +150,22 @@ export function parseRemixListing(raw: unknown): RemixCreatorListing | null {
   return parsed.success ? parsed.data : null;
 }
 
-/** The confirm's text, every string from the validated spec and listing. */
+/**
+ * The confirm's text: every string the module puts in front of a viewer or into a prompt, from the
+ * validated spec and listing. Fragments and wraps are prompt text too, so they are shown.
+ */
 export type RemixSubmitConsentCopy = {
   title: string;
   confirmLabel: string;
   appName: string;
   slug: string;
-  listing: { title: string; description?: string };
-  asks: { prompt: string; options: string[] }[];
+  listing: { title: string; description?: string; icon: string };
+  asks: {
+    prompt: string;
+    /** A text ask's wrap around a non-blank answer. */
+    wrap: { before: string; after: string } | null;
+    options: { label: string; fragments: { key: string; text: string }[] }[];
+  }[];
   stepPrompts: string[];
   /** Set when the viewer already has an app at this slug. */
   replaces: string | null;
@@ -176,10 +190,17 @@ export function buildRemixSubmitConsentCopy({
     confirmLabel: 'Submit for review',
     appName: sanitizeAppChromeName(appName) ?? 'This app',
     slug,
-    listing: { title: listing.title, description: listing.description },
+    listing: { title: listing.title, description: listing.description, icon: listing.icon },
     asks: spec.asks.map((ask) => ({
       prompt: ask.prompt,
-      options: ask.kind === 'choice' ? ask.options.map((o) => o.label) : [],
+      wrap: ask.kind === 'text' && ask.wrap ? ask.wrap : null,
+      options:
+        ask.kind === 'choice'
+          ? ask.options.map((o) => ({
+              label: o.label,
+              fragments: Object.entries(o.fragments).map(([key, text]) => ({ key, text })),
+            }))
+          : [],
     })),
     stepPrompts: spec.steps.flatMap((step) => (step.kind === 'image' ? [step.prompt] : [])),
     replaces: existingSlugs.includes(slug)

@@ -1412,9 +1412,9 @@ describe('user apps: submit, review and enable', () => {
         moderatorId: MOD,
       });
 
-    // The queue showed a matching module as a form; a decision claiming the raw view is stale.
-    await expect(decide(row, 'source')).rejects.toMatchObject({ code: 'CONFLICT' });
     await decide(row, 'spec');
+    // The raw module is the truth: a decision made reading it (an older queue bundle) stands.
+    await decide(row, 'source');
     expect(lastWrite().data.manifest).toMatchObject({ review: 'approved' });
 
     // One byte off the template: the form must not stand in for it.

@@ -117,9 +117,17 @@ describe('buildRemixSubmitConsentCopy', () => {
     });
     expect(copy.slug).toBe('u5-moody');
     expect(copy.asks).toEqual([
-      { prompt: 'Anything to add?', options: [] },
-      { prompt: 'Which mood?', options: ['Calm', 'Bold'] },
+      { prompt: 'Anything to add?', wrap: null, options: [] },
+      {
+        prompt: 'Which mood?',
+        wrap: null,
+        options: [
+          { label: 'Calm', fragments: [{ key: 'tone', text: 'soft light' }] },
+          { label: 'Bold', fragments: [{ key: 'tone', text: 'hard light' }] },
+        ],
+      },
     ]);
+    expect(copy.listing.icon).toBe('pencil');
     expect(copy.stepPrompts).toEqual(['Redraw it in {{tone}}. {{note}}']);
     expect(copy.replaces).toBeNull();
   });

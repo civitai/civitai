@@ -753,7 +753,8 @@ export async function reviewUserRemixApp({
   const { row, parsed, manifest: stored, remix } = await readUserRemixApp(slug);
   if (remixReviewHash({ ...stored, remix }) !== sha256 || stored.review !== seenReview)
     throw userAppChanged();
-  if ((shown === 'spec') !== !!remixSourceSpec(remix.source)) throw userAppChanged();
+  // The raw module is always the truth, so only a decision made on the form needs the match.
+  if (shown === 'spec' && !remixSourceSpec(remix.source)) throw userAppChanged();
   // No literal set, no check of what it shows: unreadable code is never approved.
   if (decision === 'approved' && !remixSourceLiterals(remix.source))
     throw new TRPCError({ code: 'BAD_REQUEST', message: REMIX_SOURCE_UNREADABLE });
@@ -1208,7 +1209,9 @@ export async function setRemixAppEnabled({
     if (enabled && approval?.sha256 !== sha256)
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
-        message: 'This source is not the one approved. Review it again before enabling it.',
+        message: approval
+          ? 'This source is not the one approved. Review it again before enabling it.'
+          : 'Its review log no longer holds the approval. Approve it again before enabling it.',
       });
     if (enabled)
       logToAxiom({

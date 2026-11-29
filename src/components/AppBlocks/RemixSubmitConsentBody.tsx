@@ -11,7 +11,10 @@ export function RemixSubmitConsentBody({ copy }: { copy: RemixSubmitConsentCopy 
       </Text>
       {copy.replaces && <Alert color="orange">{copy.replaces}</Alert>}
       <Text size="sm" fw={600}>
-        {copy.listing.title}
+        {copy.listing.title}{' '}
+        <Text span size="xs" c="dimmed">
+          (icon {copy.listing.icon})
+        </Text>
       </Text>
       {copy.listing.description && <Text size="sm">{copy.listing.description}</Text>}
       {copy.asks.length > 0 && (
@@ -23,7 +26,17 @@ export function RemixSubmitConsentBody({ copy }: { copy: RemixSubmitConsentCopy 
             {copy.asks.map((ask, i) => (
               <List.Item key={i}>
                 {ask.prompt}
-                {ask.options.length > 0 && ` (${ask.options.join(', ')})`}
+                {ask.wrap && (
+                  <Text size="xs" c="dimmed">
+                    An answer goes into the prompt as: {ask.wrap.before}…{ask.wrap.after}
+                  </Text>
+                )}
+                {ask.options.map((option) => (
+                  <Text key={option.label + option.fragments.length} size="xs">
+                    <b>{option.label}</b>
+                    {option.fragments.map((f) => ` · {{${f.key}}} = ${f.text}`).join('')}
+                  </Text>
+                ))}
               </List.Item>
             ))}
           </List>
