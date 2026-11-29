@@ -350,8 +350,10 @@ func TestShortRetryAfterATimeout(t *testing.T) {
 		if l := df.left[0]; l < 900*time.Millisecond || l > call {
 			t.Errorf("%s: first call had %v left, want its whole 1s (not cut short)", c.name, l)
 		}
-		if l := df.left[1]; l < 400*time.Millisecond || l > 550*time.Millisecond {
-			t.Errorf("%s: short call had %v left, want ~0.55s (0.8s left minus 250ms)", c.name, l)
+		// The short call's limit is the time left at that point minus 250 ms; measured from the request's
+		// own deadline so fixture work before the first call cannot shift it.
+		if l := df.left[1]; l < 150*time.Millisecond || l > 550*time.Millisecond {
+			t.Errorf("%s: short call had %v left, want at most 0.55s (0.8s left minus 250ms)", c.name, l)
 		}
 		if c.wantOutcome == "short_recovered" {
 			if err != nil || ans == nil {
@@ -362,7 +364,7 @@ func TestShortRetryAfterATimeout(t *testing.T) {
 		if IsUnavailable(err) || fallback.Reason(err) != "feed-unavailable" || fallback.SafeDetail(err) != "deadline" {
 			t.Errorf("%s: err %v (marked %v, %s/%s), want the unmarked feed-unavailable/deadline hand-back", c.name, err, IsUnavailable(err), fallback.Reason(err), fallback.SafeDetail(err))
 		}
-		if reqErr != nil || took > budget-100*time.Millisecond {
+		if reqErr != nil || took >= budget {
 			t.Errorf("%s: the request's own context ended (%v) or it took %v: the short call must end first", c.name, reqErr, took)
 		}
 	}

@@ -2780,7 +2780,8 @@ nor a fallback.
   (250 ms) for the page and so that a hung call fails before the request's deadline. A page from it is
   served (`short_recovered`); a failure of it is handed back unmarked exactly as without the switch
   (`short_handed_back`), so the app's call still follows. The first call is never cut short, and the
-  switch answers no 503 the hand-back would not have.
+  switch answers no 503 the hand-back would not have. The cost of a failed short call is time: the
+  hand-back then leaves at about 5.75 s rather than 5 s, before the app's own call.
   This does retry a timed-out call, which the breaker paragraph above chose not to: a feed that is
   timing out gets up to one more short call per such request (at most the ~1 s left), on top of the
   app's after the hand-back. Accepted by the operator for this switch (2026-11-29), measured by
