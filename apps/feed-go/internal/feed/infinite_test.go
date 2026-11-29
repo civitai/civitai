@@ -298,6 +298,7 @@ type infFixture struct {
 	sqlArgs  [][]any
 	models   map[int]string // model id -> mode ("" = live)
 	poi      map[int]bool   // model id -> restricted to its owner (user 1)
+	authors  map[int]int    // post id -> its author (Sources.posts gives its version)
 	pageErr  error
 }
 
@@ -312,6 +313,7 @@ func newInfFixture(t *testing.T) *infFixture {
 		cache:    testkit.NewRedis(),
 		models:   map[int]string{},
 		poi:      map[int]bool{},
+		authors:  map[int]int{},
 	}
 	sys := testkit.NewRedis()
 	sys.SetString("system:browsing-setting-addons", []byte(`[{"type":"some","nsfwLevels":[1,2],"disablePoi":true,"excludedTagIds":[9901]}]`))
@@ -337,6 +339,27 @@ func newInfFixture(t *testing.T) *infFixture {
 				}
 			}
 			return testkit.NewRows([]string{"userId", "mode", "poi"}, out...), nil
+		}},
+		{Match: `SELECT p."userId", m."userId", m.mode::text, m.poi`, Rows: func(args []any) (*testkit.Rows, error) {
+			sources := f.deps.Sources.(*fakeV1Sources)
+			var out [][]any
+			for _, id := range args[0].([]int) {
+				author, found := f.authors[id]
+				if !found {
+					continue
+				}
+				modelID := sources.versions[sources.posts[id]]
+				if mode, ok := f.models[modelID]; ok {
+					var m any
+					if mode != "" {
+						m = mode
+					}
+					out = append(out, []any{author, 1, m, f.poi[modelID]})
+				} else {
+					out = append(out, []any{author, nil, nil, nil})
+				}
+			}
+			return testkit.NewRows([]string{"authorId", "userId", "mode", "poi"}, out...), nil
 		}},
 	}}
 	f.deps = &InfiniteDeps{
@@ -531,6 +554,27 @@ func TestServeInfiniteEmptyAnswers(t *testing.T) {
 			want:   handlerEmpty, trivial: true,
 		},
 		{
+			name:   "a post on a model restricted to its owner, to a stranger",
+			m:      map[string]any{"postId": num("700")},
+			setup:  func(f *infFixture) { f.models[50] = ""; f.poi[50] = true; f.authors[700] = 8 },
+			viewer: &Viewer{ID: 7},
+			want:   handlerEmpty, trivial: true,
+		},
+		{
+			name:   "a post of the viewer's on a model restricted to its owner, not yet on the replica",
+			m:      map[string]any{"postId": num("700")},
+			setup:  func(f *infFixture) { f.models[50] = ""; f.poi[50] = true },
+			viewer: &Viewer{ID: 8},
+			want:   handlerEmpty, trivial: true,
+		},
+		{
+			name:   "a version on a model restricted to its owner, to the author of a post on it",
+			m:      map[string]any{"modelVersionId": num("60"), "postId": num("700")},
+			setup:  func(f *infFixture) { f.models[50] = ""; f.poi[50] = true; f.authors[700] = 8 },
+			viewer: &Viewer{ID: 8},
+			want:   handlerEmpty, trivial: true,
+		},
+		{
 			name: "a version that cannot be found",
 			m:    map[string]any{"modelVersionId": num("99")},
 			want: handlerEmpty, trivial: true,
@@ -613,6 +657,21 @@ func TestServeInfiniteEmptyAnswers(t *testing.T) {
 		if got := string(jb) + "|" + string(ab); got != c.want || ans.Trivial != c.trivial {
 			t.Errorf("%s: %s trivial=%v, want %s trivial=%v", c.name, got, ans.Trivial, c.want, c.trivial)
 		}
+	}
+}
+
+// A post's author still sees its images on another's owner-only model (canViewPostOnModel).
+func TestServeInfinitePostAuthorOnOwnerOnlyModel(t *testing.T) {
+	f := newInfFixture(t)
+	f.models[50], f.poi[50], f.authors[700] = "", true, 8
+	f.cache.SetString("model:gallery-settings:50", []byte(`{"sfwHeld":false,"pinnedPosts":{}}`))
+	f.rows = []RawImage{infRow(21, 700)}
+	j, _, _, err := serveInf(t, f, map[string]any{"postId": num("700")}, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 8}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := itemIDs(j); !reflect.DeepEqual(got, []float64{21}) {
+		t.Fatalf("the author got %v, want their image", got)
 	}
 }
 

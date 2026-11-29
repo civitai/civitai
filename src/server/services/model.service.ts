@@ -380,7 +380,7 @@ import {
   type ModelSfwFaceSource,
 } from '~/shared/utils/model-sfw-face';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
-import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
+import { canViewPoiModel, canViewPostOnModel } from '~/server/utils/poi-model-visibility';
 import {
   updateModelNsfwLevels,
   updateModelVersionNsfwLevels,
@@ -6801,12 +6801,40 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
 
 /**
  * Whether a request's images come from a taken-down or owner-only model the viewer does not own,
- * resolved as for the gallery hold, so a version, review or post selects them too. Withheld when a
- * single selector cannot be resolved. Moderators are the caller's to exempt.
+ * resolved as for the gallery hold, so a version, review or post selects them too. A post's author
+ * still sees its images on another's owner-only model (`canViewPostOnModel`); the model's own gallery
+ * stays its owner's. Withheld when a single selector cannot be resolved. Moderators are the caller's
+ * to exempt.
  */
 export async function isModelGalleryWithheld(selector: ImageModelSelector, viewerId?: number) {
   const modelIds = await resolveImageModelIds(selector);
   if (!modelIds) return true;
+  if (!(await anyModelWithheld(modelIds, viewerId))) return false;
+  const postIds = uniq([...(selector.postIds ?? []), selector.postId]).filter(isDefined);
+  if (!viewerId || !postIds.length) return true;
+  // Only now, so a request that withholds nothing pays for no second read.
+  const galleryIds = await resolveImageModelIds({ ...selector, postId: null, postIds: null });
+  if (!galleryIds || (await anyModelWithheld(galleryIds, viewerId))) return true;
+  const posts = await dbRead.post.findMany({
+    where: { id: { in: postIds } },
+    select: {
+      userId: true,
+      modelVersion: { select: { model: { select: { userId: true, mode: true, poi: true } } } },
+    },
+  });
+  // A post the replica does not have yet cannot show its author: fail closed.
+  if (posts.length < postIds.length) return true;
+  return posts.some(({ userId, modelVersion }) => {
+    const model = modelVersion?.model;
+    return (
+      !!model &&
+      ((isModelWithheld(model) && model.userId !== viewerId) ||
+        !canViewPostOnModel(model, userId, { id: viewerId }))
+    );
+  });
+}
+
+async function anyModelWithheld(modelIds: Set<number>, viewerId?: number) {
   if (!modelIds.size) return false;
   const models = await dbRead.model.findMany({
     where: { id: { in: [...modelIds] } },

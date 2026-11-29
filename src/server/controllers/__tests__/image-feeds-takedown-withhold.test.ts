@@ -64,6 +64,9 @@ const OWNER = 5;
 // restricted to its owner.
 const modes: Record<number, ModelModifier | null> = { 1: ModelModifier.TakenDown, 2: null };
 const ownerOnly: Record<number, boolean> = { 3: true };
+// Post 300 (on model 3) is another user's; every other post is OWNER's.
+const AUTHOR = 77;
+const postAuthors: Record<number, number> = { 300: AUTHOR };
 
 type User = { id: number; isModerator?: boolean };
 const ctx = (user?: User, subject?: unknown) =>
@@ -172,7 +175,18 @@ beforeEach(() => {
     where,
   }: {
     where: { id: { in: number[] } };
-  }) => where.id.in.map((id) => ({ id, modelVersionId: id / 10 }))) as never);
+  }) =>
+    where.id.in.map((id) => {
+      const modelId = id / 100;
+      return {
+        id,
+        modelVersionId: id / 10,
+        userId: postAuthors[id] ?? OWNER,
+        modelVersion: {
+          model: { userId: OWNER, mode: modes[modelId] ?? null, poi: ownerOnly[modelId] ?? false },
+        },
+      };
+    })) as never);
   dbMock.dbRead.resourceReview.findUnique.mockImplementation((async ({
     where,
   }: {
@@ -231,6 +245,39 @@ describe.each(surfaces)('%s on a model restricted to its owner', (_name, run) =>
     ['a moderator', { id: 99, isModerator: true }],
   ])('serves %s its images', async (_viewer, user) => {
     expect(await run(user, undefined, 30)).not.toEqual([]);
+  });
+});
+
+describe("the author of a post on another's owner-only model", () => {
+  const author = { id: AUTHOR };
+  const byPost = (name: string) => name.includes('by post') || name.includes('page of posts');
+  it.each(surfaces.filter(([name]) => byPost(name)))(
+    '%s serves the author its images, and nobody else',
+    async (_name, run) => {
+      expect(await run(author, undefined, 30)).not.toEqual([]);
+      expect(await run({ id: 99 }, undefined, 30)).toEqual([]);
+    }
+  );
+
+  it.each(surfaces.filter(([name]) => !byPost(name)))(
+    "%s still withholds the model's gallery from the author",
+    async (_name, run) => {
+      expect(await run(author, undefined, 30)).toEqual([]);
+    }
+  );
+
+  it('withholds a post of theirs the replica does not have yet', async () => {
+    dbMock.dbRead.post.findMany.mockImplementation((async ({
+      where,
+      select,
+    }: {
+      where: { id: { in: number[] } };
+      select: { modelVersion?: unknown };
+    }) =>
+      select.modelVersion
+        ? []
+        : where.id.in.map((id) => ({ id, modelVersionId: id / 10 }))) as never);
+    expect(await isModelGalleryWithheld({ postId: 300 }, AUTHOR)).toBe(true);
   });
 });
 

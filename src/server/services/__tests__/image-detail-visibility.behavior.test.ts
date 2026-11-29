@@ -287,11 +287,11 @@ describe('image.getDetail on a post on an owner-only model', () => {
     await seed({ post: { '"modelVersionId"': '4' } });
   }
 
-  it('is NOT_FOUND to everyone but the model owner and a moderator', async () => {
+  it('is NOT_FOUND to everyone but its author, the model owner and a moderator', async () => {
     await seedOnModel(true);
     expect(await sees(ANON)).toBe(false);
     expect(await sees(STRANGER)).toBe(false);
-    expect(await sees(SELF)).toBe(false);
+    expect(await sees(SELF)).toBe(true);
     expect(await sees({ id: MODEL_OWNER })).toBe(true);
     expect(await sees(MOD)).toBe(true);
   });
