@@ -36,7 +36,7 @@ type zodGolden struct {
 
 func readZodGolden(t *testing.T, name string) zodGolden {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(goldenDir, "zod-errors", name+".json"))
+	raw, err := os.ReadFile(filepath.Join(goldenDir, "zod-errors", name+".json")) //nolint:gosec // G304: a testdata path
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestInfiniteNoInputAnswer(t *testing.T) {
 		status  int
 		body    string // "" = handed back
 	}
-	var cases []tc
+	cases := make([]tc, 0, 2*len(g.Answers)+16)
 	for _, a := range g.Answers {
 		if a.Superjson.Status != http.StatusBadRequest || a.Devalue.Status != http.StatusBadRequest {
 			t.Fatalf("golden %q: statuses %d / %d, want 400", a.Query, a.Superjson.Status, a.Devalue.Status)
