@@ -100,8 +100,12 @@ type Deps struct {
 	// NewCreators reads the "new & upcoming" boards `newCreators` filters by (nil: such a request
 	// falls back, `new-creators-unconfigured`).
 	NewCreators NewCreatorBoards
-	Config      Config
-	Now         func() time.Time
+	// PersonalLeads reads a viewer's cached personal Hot lead, which a later page of a flagged viewer's
+	// Hot feed excludes (Request.PersonalLeadCursor; nil: such a page falls back,
+	// ReasonPersonalLeadReadFailed).
+	PersonalLeads PersonalLeads
+	Config        Config
+	Now           func() time.Time
 }
 
 // Viewer is the session user; nil in a Request when signed out or banned.
@@ -120,6 +124,12 @@ type Request struct {
 	// BoardColor is the request's board color (getRequestBoardDomainColor): which "new & upcoming"
 	// board `newCreators` reads.
 	BoardColor string
+	// PersonalLeadCursor: the viewer is one the `personal-hot-lead` flag is on for, on a page of a feed
+	// Node leads (Input.PersonalHotLeadEligible), and FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR is on.
+	// Serve then answers a later page (a cursor) with the viewer's cached lead excluded, as
+	// getPersonalLeadModelIds answers `firstPage: false`; page 1 (no cursor) falls back
+	// (ReasonPersonalHotLead), since the lead it carries is not computed here.
+	PersonalLeadCursor bool
 }
 
 // Answer is one computed answer.
@@ -133,6 +143,7 @@ type Answer struct {
 // Serve is getModelsInfiniteHandler for the supported subset, then getModelsFeed. The
 // official-checkpoint pin (Hot with a base-model filter) leads the first page only; pinned items do
 // not count towards `limit` and are excluded from every loop page, so a cursor never re-emits them.
+// A flagged viewer's later page (Request.PersonalLeadCursor) also excludes their cached lead.
 func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	in := req.Input
 	level, err := resolveLevel(in, req)
@@ -158,6 +169,13 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 				pinnedIDs = append(pinnedIDs, m.ID)
 			}
 		}
+	}
+	if req.PersonalLeadCursor {
+		lead, err := personalLeadExclusion(ctx, d, req, level)
+		if err != nil {
+			return nil, err
+		}
+		pinnedIDs = leadFirst(lead, pinnedIDs)
 	}
 	var pinned []any
 	loaded := false
@@ -193,6 +211,24 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 		Value:   superjson.Object{{Key: "items", Val: items}, {Key: "nextCursor", Val: nextCursor}},
 		Trivial: !loaded,
 	}, nil
+}
+
+// personalLeadExclusion is getPersonalLeadIdsForFeed's answer for a flagged viewer's later page: the
+// lead ids cached for the viewer at the request's resolved level (getModelsInfiniteHandler's
+// input.browsingLevel), which getModelsFeed then excludes from every loop page beside the official
+// pin. A level of 0 is Node's `!browsingLevel`: no lead, nothing read. Page 1 never reaches the read:
+// it carries the lead itself, which is not computed here.
+func personalLeadExclusion(ctx context.Context, d *Deps, req Request, level int) ([]int, error) {
+	if req.Input.Cursor == "" || req.Viewer == nil {
+		return nil, fallback.New(ReasonPersonalHotLead)
+	}
+	if level == 0 {
+		return nil, nil
+	}
+	if d.PersonalLeads == nil {
+		return nil, fallback.New(ReasonPersonalLeadReadFailed)
+	}
+	return d.PersonalLeads.LeadIDs(ctx, req.Viewer.ID, level)
 }
 
 // pageScope is what one getModelsWithImagesAndModelVersions call of getModelsFeed varies: its take

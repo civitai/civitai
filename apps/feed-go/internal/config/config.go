@@ -120,6 +120,11 @@ type Config struct {
 	// FEED_GO_CACHE_WRITEBACK lists `creator-memberships`. It needs the miss computation
 	// (FEED_GO_COMPUTE_MISSES, default on).
 	GetAllServeMembershipMiss bool
+	// GetAllServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): compute
+	// a later page (a cursor) of the Hot feed of a viewer the `personal-hot-lead` flag is on for, with
+	// the viewer's cached lead excluded as Node's later page excludes it (DESIGN.md §15.2.3). Off, it is
+	// the `model-getall-personal-hot-lead` fallback, as before; page 1 always is.
+	GetAllServePersonalLeadCursor bool
 	// TierMetadataKey is TIER_METADATA_KEY, the Node app's own variable read as its
 	// `z.string().default('tier')` reads it: unset is `tier`, and any value set, the empty string
 	// included, is the key as given (set empty, Node reads `productMeta[""]`, so every tier is free).
@@ -436,6 +441,7 @@ func Load() (*Config, error) {
 		GetAllServeInputPublishedRange:  boolEnv("FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", false),
 		GetAllServeUserCosmeticsMiss:    boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
 		GetAllServeMembershipMiss:       boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
+		GetAllServePersonalLeadCursor:   boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
 		TierMetadataKey:                 tierMetadataKey(),
 		InfiniteServeInputPublishedOnly: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
 

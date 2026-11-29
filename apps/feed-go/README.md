@@ -175,7 +175,10 @@ DESIGN.md §15.2.8), and `publishedFrom` / `publishedTo` only behind
 `model.getAll` page is computed only with `FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS` (default off: the
 `user-cosmetics-miss` fallback; DESIGN.md §15.2.5), and an owner's creator-membership miss only with
 `FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS` (default off: the `membership-miss` fallback; DESIGN.md §15.2.6),
-reading the tier under the app's own `TIER_METADATA_KEY`. `image.getInfinite`'s
+reading the tier under the app's own `TIER_METADATA_KEY`. A later page (a cursor) of the Hot feed of a
+viewer the `personal-hot-lead` flag is on for is computed only with
+`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` (default off: the `model-getall-personal-hot-lead` fallback;
+DESIGN.md §15.2.3), with the viewer's cached lead excluded; page 1 always falls back. `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a

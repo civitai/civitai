@@ -437,6 +437,24 @@ func TestLoadGetAllInputPortsDefaultOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR is off unless set (a flagged viewer's later Hot page then
+// falls back, as before the port).
+func TestLoadGetAllPersonalLeadCursor(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GetAllServePersonalLeadCursor != want {
+			t.Errorf("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR=%q -> %v, want %v", in, c.GetAllServePersonalLeadCursor, want)
+		}
+	}
+}
+
 // FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS defaults off; TIER_METADATA_KEY is the app's own variable,
 // `tier` only when unset (`z.string().default('tier')`): set empty, it is the empty key.
 func TestLoadGetAllMembershipMiss(t *testing.T) {
