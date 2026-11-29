@@ -32,7 +32,7 @@ const APP_ID = 'apb_tm_4417';
 const SLUG = 'diary-tm-7702';
 const SCHEMA = `urn:schema:apps.civitai.com:${SLUG}/pages@v1`;
 
-/** What each fake costs, ms; pairwise distinct, and no two subsets used below sum alike. */
+/** What each fake costs, ms; pairwise distinct. */
 const COST = {
   resolve: 3,
   decide: 11,
@@ -59,7 +59,17 @@ const docs = (n: number): PrivateFeedDocument[] =>
     data: { t: `body-${i}` },
   }));
 
-function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
+function harness(opts: {
+  slowMs: number;
+  docCount: number;
+  polls?: number;
+  /** false: the catalog resolves no private stream, so the subscription goes to the public feed. */
+  resolvesPrivate?: boolean;
+  /** The consumer goes away while the subscriber sends this snapshot upsert (1-based). */
+  abortAtUpsert?: number;
+  /** The snapshot store's write fails. */
+  failPut?: boolean;
+}) {
   let t = 10_000;
   const clock = () => t;
   const lines: string[] = [];
@@ -89,6 +99,7 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
     },
     resolve: async () => {
       t += COST.resolve;
+      if (opts.resolvesPrivate === false) return null;
       return {
         appId: APP_ID,
         slug: SLUG,
@@ -120,6 +131,7 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
       },
       put: async (d, v, s) => {
         t += COST.put;
+        if (opts.failPut) throw new Error('store write failed');
         return mem.put(d, v, s);
       },
       touch: async (d, s) => {
@@ -144,7 +156,8 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
     resolve: async () => null,
     store: createMemorySnapshotStore(),
     pollMs: 60_000,
-    sleep: async () => undefined,
+    // The public feed's poll ends the subscription as the private feed's does.
+    sleep: async () => abort.abort(),
   });
   const entities: Adapter = {
     namespace: 'apps.civitai.com',
@@ -174,11 +187,15 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
   const run = (meta?: Record<string, unknown>, cursor?: string) => {
     abort = new AbortController();
     sleeps = 0;
+    let upserts = 0;
     const sink = {
       signal: abort.signal,
       async send(event: StreamEvent) {
         events.push(event);
-        if (event.type === 'upsert') t += COST.upsertSend;
+        if (event.type === 'upsert') {
+          t += COST.upsertSend;
+          if (++upserts === opts.abortAtUpsert) abort.abort();
+        }
         if (event.type === 'live') t += COST.liveSend;
         if (event.type === 'progress') t += COST.progressSend;
       },
@@ -218,16 +235,24 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
     }
     return out;
   };
-  /** The time-to-live histogram: [observations, summed ms]. */
-  const total = async () => {
+  /** The time-to-live histogram for `outcome`: [observations, summed ms]. */
+  const total = async (outcome = 'live') => {
     const metric = await registry
       .getSingleMetric('registry_adapter_private_feed_time_to_live_seconds')!
       .get();
-    const count = metric.values.find((v) => nameOf(v).endsWith('_count'))?.value ?? 0;
-    const sum = metric.values.find((v) => nameOf(v).endsWith('_sum'))?.value ?? 0;
+    const of = metric.values.filter((v) => v.labels.outcome === outcome);
+    const count = of.find((v) => nameOf(v).endsWith('_count'))?.value ?? 0;
+    const sum = of.find((v) => nameOf(v).endsWith('_sum'))?.value ?? 0;
     return [count, Math.round(sum * 1000)];
   };
-  return { run, lines, events, observed, total, liveCursor, addDoc, reset };
+  /** Every outcome the time-to-live histogram has a series for. */
+  const outcomes = async () => {
+    const metric = await registry
+      .getSingleMetric('registry_adapter_private_feed_time_to_live_seconds')!
+      .get();
+    return [...new Set(metric.values.map((v) => String(v.labels.outcome)))].sort();
+  };
+  return { run, lines, events, observed, total, outcomes, liveCursor, addDoc, reset };
 }
 
 // A snapshot of three documents, asking for the sync, so its first poll sends one `progress`.
@@ -272,7 +297,7 @@ describe('private stream time to live', () => {
     const h = harness({ slowMs: SNAPSHOT_TOTAL - 1, docCount: 3 });
     await h.run({ sync: 1 });
     expect(h.lines).toEqual([
-      'registry-adapter: slow private stream: mode=snapshot live_ms=390 entities=3 route=3 resolve=6 decide=22 head=34 versions=58 documents=41 build=0 store_save=53 store_load=138 entities_send=15 live_send=7 first_poll=13',
+      'registry-adapter: slow private stream: mode=snapshot outcome=live elapsed_ms=390 entities=3 route=3 resolve=6 decide=22 head=34 versions=58 documents=41 build=0 store_save=53 store_load=138 entities_send=15 live_send=7 first_poll=13',
     ]);
   });
 
@@ -300,7 +325,7 @@ describe('private stream time to live', () => {
     // route 3 · resolve 6 · decide 22 · head 34 · versions 58 · documents 41 · store_save 53 ·
     // store_load 138 · entities_send 0 · live_send 7 · first_poll 0 = 362.
     expect(h.lines).toEqual([
-      'registry-adapter: slow private stream: mode=snapshot live_ms=362 entities=0 route=3 resolve=6 decide=22 head=34 versions=58 documents=41 build=0 store_save=53 store_load=138 entities_send=0 live_send=7 first_poll=0',
+      'registry-adapter: slow private stream: mode=snapshot outcome=live elapsed_ms=362 entities=0 route=3 resolve=6 decide=22 head=34 versions=58 documents=41 build=0 store_save=53 store_load=138 entities_send=0 live_send=7 first_poll=0',
     ]);
   });
 
@@ -317,12 +342,63 @@ describe('private stream time to live', () => {
     // digest moved) · build 0 · live_send 7 · first_poll: store_save 53 + one upsert 5 + the
     // progress 13 = 71 · total 317.
     expect(h.lines).toEqual([
-      'registry-adapter: slow private stream: mode=resume live_ms=317 entities=4 resolve=3 decide=11 head=17 versions=29 documents=41 build=0 store_save=53 store_load=138 live_send=7 first_poll=71',
+      'registry-adapter: slow private stream: mode=resume outcome=live elapsed_ms=317 entities=4 resolve=3 decide=11 head=17 versions=29 documents=41 build=0 store_save=53 store_load=138 live_send=7 first_poll=71',
     ]);
     const seen = await h.observed();
     expect(seen.has('route')).toBe(false);
     expect(seen.has('entities_send')).toBe(false);
     expect(seen.get('store_save')).toEqual([1, 53]);
     expect(await h.total()).toEqual([1, 317]);
+  });
+
+  it('times nothing for a stream that does not resolve as private', async () => {
+    const h = harness({ slowMs: 0, docCount: 3, resolvesPrivate: false });
+    await h.run();
+    // The public feed answered it: nothing of the private feed's timing moved.
+    expect(h.events.map((e) => e.type)).toEqual(['live']);
+    expect([...(await h.observed()).keys()]).toEqual([]);
+    expect(await h.outcomes()).toEqual([]);
+    expect(h.lines).toEqual([]);
+  });
+
+  // Aborted while the subscriber sends the second of three snapshot upserts: route 3 · resolve 3 ·
+  // decide 11 · head 17 · versions 29 · documents 41 · build 0 · store_save 53 · entities_send
+  // 2×5 (the send in progress, for the time it ran) = 167.
+  const ABORTED_TOTAL = 167;
+
+  it('finishes a subscription aborted before live, and logs it above the threshold', async () => {
+    const h = harness({ slowMs: ABORTED_TOTAL - 1, docCount: 3, abortAtUpsert: 2 });
+    await h.run({ sync: 1 });
+    expect(h.events.map((e) => e.type)).toEqual(['upsert', 'upsert']);
+    expect(h.lines).toEqual([
+      'registry-adapter: slow private stream: mode=snapshot outcome=aborted elapsed_ms=167 entities=3 route=3 resolve=3 decide=11 head=17 versions=29 documents=41 build=0 store_save=53 entities_send=10',
+    ]);
+    const seen = await h.observed();
+    expect(seen.get('entities_send')).toEqual([1, 10]);
+    expect(seen.get('resolve')).toEqual([1, 3]);
+    expect(seen.has('live_send')).toBe(false);
+    expect(seen.has('first_poll')).toBe(false);
+    expect(await h.outcomes()).toEqual(['aborted']);
+    expect(await h.total('aborted')).toEqual([1, ABORTED_TOTAL]);
+  });
+
+  it('logs nothing for an aborted subscription at or below the threshold', async () => {
+    const h = harness({ slowMs: ABORTED_TOTAL, docCount: 3, abortAtUpsert: 2 });
+    await h.run({ sync: 1 });
+    expect(h.lines).toEqual([]);
+    // Its completed steps and its whole time are observed all the same.
+    expect((await h.observed()).get('store_save')).toEqual([1, 53]);
+    expect(await h.total('aborted')).toEqual([1, ABORTED_TOTAL]);
+  });
+
+  it('finishes a subscription whose step threw before live as an error', async () => {
+    const h = harness({ slowMs: 0, docCount: 3, failPut: true });
+    await expect(h.run()).rejects.toMatchObject({ code: 'unavailable' });
+    // route 3 · resolve 3 · decide 11 · head 17 · versions 29 · documents 41 · build 0 · the
+    // failed store_save 53 = 157.
+    expect(h.lines).toEqual([
+      'registry-adapter: slow private stream: mode=snapshot outcome=error elapsed_ms=157 entities=0 route=3 resolve=3 decide=11 head=17 versions=29 documents=41 build=0 store_save=53',
+    ]);
+    expect(await h.outcomes()).toEqual(['error']);
   });
 });

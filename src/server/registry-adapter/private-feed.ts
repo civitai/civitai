@@ -89,7 +89,7 @@ import type {
   PrivateFeedStep,
   PrivateFeedTiming,
 } from '~/server/registry-adapter/private-feed-timing';
-import { createLiveTimer } from '~/server/registry-adapter/private-feed-timing';
+import { createLiveTimer, timingClock } from '~/server/registry-adapter/private-feed-timing';
 import { compareCodeUnits, sha256Hex, sortedKeyJson } from '~/server/registry-adapter/release';
 import { registryUrn } from '~/server/registry-adapter/urn';
 import { ratingAllowedForCeiling } from '~/server/utils/rating-ceiling';
@@ -289,14 +289,27 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
    * `snapshot` and `changes` (`subscription.ts`), so one subscription's steps land on one timer.
    */
   const timers = new WeakMap<AdapterContext, LiveTimer>();
-  const timerFor = (ctx: AdapterContext | undefined, mode: 'snapshot' | 'resume') => {
+  const timerFor = (
+    ctx: AdapterContext | undefined,
+    mode: 'snapshot' | 'resume',
+    startedAt?: number
+  ) => {
     if (!opts.timing || !ctx) return undefined;
     let timer = timers.get(ctx);
     if (!timer) {
-      timer = createLiveTimer(opts.timing, mode);
+      timer = createLiveTimer(opts.timing, mode, { startedAt, signal: ctx.signal });
       timers.set(ctx, timer);
     }
     return timer;
+  };
+  /** `fn`; a throw before the stream is live finishes `timer` as `error`. */
+  const failing = async <T>(timer: LiveTimer | undefined, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err) {
+      timer?.failed();
+      throw err;
+    }
   };
   /** `fn`, timed as `step` on `timer` when there is one. */
   const timed = <T>(timer: LiveTimer | undefined, step: PrivateFeedStep, fn: () => Promise<T>) =>
@@ -543,66 +556,71 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     let sentCurrent = first.current;
     // Until the first poll is done (`private-feed-timing.ts`); never on a later poll.
     let timer = timers.get(ctx);
-    let firstPollAt = timer?.followStarted();
-    while (!ctx.signal.aborted) {
-      const before = state;
-      const { next, entities, head, current } =
-        pending ?? (await guarded(() => advance(schema, before, ctx.reader, audience)));
-      pending = null;
-      // The same, against the newest head this stream SENT (a head-only move is not saved in the
-      // state, so `advance` compares with an older one).
-      if (head !== null && sentHead !== null && head < sentHead) {
-        throw cursorExpired('the namespace seq went back');
-      }
-      if (next !== before) {
-        const was = new Map(before.served);
-        const still = new Set(next.served.map(([urn]) => urn));
-        const deletes = [...was.keys()].filter((urn) => !still.has(urn)).sort();
-        const upserts = next.served
-          .filter(([urn, rev]) => was.get(urn) !== rev)
-          .map(([urn]) => entities.get(urn))
-          .filter((e): e is Entity => e !== undefined);
-        const diff: Array<{ delete: string } | { upsert: Entity }> = [
-          ...deletes.map((urn) => ({ delete: urn })),
-          ...upserts.map((upsert) => ({ upsert })),
-        ];
-        state = next;
-        if (diff.length > 0) {
-          const nextCursor = await guarded(() => save(next, timer));
-          for (let i = 0; i < diff.length; i++) {
-            if (ctx.signal.aborted) return;
-            const at = i === diff.length - 1 ? nextCursor : position;
-            const c = diff[i];
-            yield 'upsert' in c
-              ? { upsert: c.upsert, cursor: at }
-              : { delete: c.delete, cursor: at };
+    timer?.followStarted();
+    try {
+      while (!ctx.signal.aborted) {
+        const before = state;
+        const { next, entities, head, current } =
+          pending ?? (await guarded(() => advance(schema, before, ctx.reader, audience)));
+        pending = null;
+        // The same, against the newest head this stream SENT (a head-only move is not saved in the
+        // state, so `advance` compares with an older one).
+        if (head !== null && sentHead !== null && head < sentHead) {
+          throw cursorExpired('the namespace seq went back');
+        }
+        if (next !== before) {
+          const was = new Map(before.served);
+          const still = new Set(next.served.map(([urn]) => urn));
+          const deletes = [...was.keys()].filter((urn) => !still.has(urn)).sort();
+          const upserts = next.served
+            .filter(([urn, rev]) => was.get(urn) !== rev)
+            .map(([urn]) => entities.get(urn))
+            .filter((e): e is Entity => e !== undefined);
+          const diff: Array<{ delete: string } | { upsert: Entity }> = [
+            ...deletes.map((urn) => ({ delete: urn })),
+            ...upserts.map((upsert) => ({ upsert })),
+          ];
+          state = next;
+          if (diff.length > 0) {
+            const nextCursor = await guarded(() => save(next, timer));
+            for (let i = 0; i < diff.length; i++) {
+              if (ctx.signal.aborted) return;
+              const at = i === diff.length - 1 ? nextCursor : position;
+              const c = diff[i];
+              yield 'upsert' in c
+                ? { upsert: c.upsert, cursor: at }
+                : { delete: c.delete, cursor: at };
+            }
+            position = nextCursor;
           }
-          position = nextCursor;
         }
-      }
-      // After the poll's changes, so a consumer holds all of them when it reads the head. A new
-      // current major (a major approved since) is sent the same way, beside the head; so is the
-      // first poll's sync, when it is owed (THE FIRST POLL'S SYNC).
-      const moved = head !== null && (head !== sentHead || current !== sentCurrent);
-      if (moved || syncOwed) {
-        if (ctx.signal.aborted) return;
-        if (moved) {
-          sentHead = head;
-          sentCurrent = current;
+        // After the poll's changes, so a consumer holds all of them when it reads the head. A new
+        // current major (a major approved since) is sent the same way, beside the head; so is the
+        // first poll's sync, when it is owed (THE FIRST POLL'S SYNC).
+        const moved = head !== null && (head !== sentHead || current !== sentCurrent);
+        if (moved || syncOwed) {
+          if (ctx.signal.aborted) return;
+          if (moved) {
+            sentHead = head;
+            sentCurrent = current;
+          }
+          const meta: EventMeta = {
+            ...(head !== null ? privateMeta(head, current) : {}),
+            ...(syncOwed ? { sync: 'done' } : {}),
+          };
+          syncOwed = false;
+          yield { progress: position, meta };
         }
-        const meta: EventMeta = {
-          ...(head !== null ? privateMeta(head, current) : {}),
-          ...(syncOwed ? { sync: 'done' } : {}),
-        };
-        syncOwed = false;
-        yield { progress: position, meta };
+        if (timer) {
+          timer.firstPollDone();
+          timer = undefined;
+        }
+        await opts.sleep(opts.pollMs, ctx.signal);
       }
-      if (timer && firstPollAt !== undefined) {
-        timer.firstPollDone(firstPollAt);
-        timer = undefined;
-        firstPollAt = undefined;
-      }
-      await opts.sleep(opts.pollMs, ctx.signal);
+    } catch (err) {
+      // Before live only: `timer` is cleared once the first poll is done.
+      timer?.failed();
+      throw err;
     }
   }
 
@@ -613,9 +631,15 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
      */
     async routes(schema: string, ctx?: AdapterContext): Promise<boolean> {
       // A snapshot subscription's clock starts here: the composed adapter routes it before its
-      // snapshot (`doc-streams.ts`), and a cold catalog read lands on this resolve.
-      const timer = timerFor(ctx, 'snapshot');
-      return (await guarded(() => timed(timer, 'route', () => opts.resolve(schema)))) !== null;
+      // snapshot (`doc-streams.ts`), and a cold catalog read lands on this resolve. Only a stream
+      // that resolves as private is timed: any other goes to the public feed.
+      const at = opts.timing && ctx ? timingClock(opts.timing)() : 0;
+      const stream = await guarded(() => opts.resolve(schema));
+      if (stream === null) return false;
+      if (opts.timing && ctx && !timers.has(ctx)) {
+        timerFor(ctx, 'snapshot', at)?.record('route', timingClock(opts.timing)() - at);
+      }
+      return true;
     },
 
     /** Whether a cursor is one this feed issued, so its resume is answered here. */
@@ -626,10 +650,10 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     async snapshot(schema: string, ctx: AdapterContext) {
       const audience = contextAudience(ctx);
       const timer = timerFor(ctx, 'snapshot');
-      const { next, entities } = await guarded(() =>
-        advance(schema, null, ctx.reader, audience, timer)
+      const { next, entities } = await failing(timer, () =>
+        guarded(() => advance(schema, null, ctx.reader, audience, timer))
       );
-      const cursor = await guarded(() => save(next, timer));
+      const cursor = await failing(timer, () => guarded(() => save(next, timer)));
       timer?.snapshotDone(entities.size);
       return { cursor, entities: [...entities.values()] };
     },
@@ -638,8 +662,12 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
       const audience = contextAudience(ctx);
       const timer = timerFor(ctx, 'resume');
       timer?.changesStarted();
-      const state = await guarded(() => load(schema, cursor, ctx.reader, audience, timer));
-      const first = await guarded(() => advance(schema, state, ctx.reader, audience, timer));
+      const state = await failing(timer, () =>
+        guarded(() => load(schema, cursor, ctx.reader, audience, timer))
+      );
+      const first = await failing(timer, () =>
+        guarded(() => advance(schema, state, ctx.reader, audience, timer))
+      );
       if (timer?.mode === 'resume') timer.count(first.entities.size);
       timer?.changesDone();
       // `live` carries the head of the state the cursor names: what the consumer holds once it is
