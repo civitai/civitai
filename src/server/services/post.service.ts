@@ -398,20 +398,20 @@ export const getPostsInfinite = async ({
         user && { ...user, isModerator, id: ownerId ?? null }
       )
     )
+      // Must stay before the cache read: this feed caches the owner's view under a stranger's statement.
       return { items: [] };
 
     AND.push(Prisma.sql`p."modelVersionId" = ${modelVersionId}`);
     cacheTags.push(`posts-modelVersion:${modelVersionId}`);
   }
 
-  // One version's feed was checked above. On any other feed, only an owner's own profile (never
-  // cached) names the viewer, so every other statement stays shareable in the query cache.
-  if (!modelVersionId && !isModerator) {
-    const poiViewer = isOwnerRequest ? { id: ownerId } : undefined;
+  // One version's feed was checked above, and an author always sees their own posts. Every other
+  // feed names no viewer, so its statement stays shareable in the query cache.
+  if (!modelVersionId && !isModerator && !isOwnerRequest) {
     AND.push(Prisma.sql`NOT EXISTS (
       SELECT 1 FROM "ModelVersion" pmv
       JOIN "Model" pm ON pm.id = pmv."modelId"
-      WHERE pmv.id = p."modelVersionId" AND NOT ${poiModelVisibleSql('pm', poiViewer)}
+      WHERE pmv.id = p."modelVersionId" AND NOT ${poiModelVisibleSql('pm')}
     )`);
   }
 

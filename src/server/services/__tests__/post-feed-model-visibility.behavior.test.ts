@@ -33,6 +33,7 @@ const { getPostsInfinite } = await import('~/server/services/post.service');
 const CREATOR = 10;
 const STRANGER = 11;
 const MODERATOR = 12;
+const AUTHOR = 13; // posts on CREATOR's restricted model
 const POI_MODEL = 1;
 const PLAIN_MODEL = 2;
 const POI_VERSION = 101;
@@ -40,6 +41,7 @@ const PLAIN_VERSION = 201;
 const POI_POST = 1001;
 const PLAIN_POST = 1002;
 const LOOSE_POST = 1003; // no model version
+const AUTHOR_POST = 1004;
 
 beforeAll(async () => {
   holder.db = new PGlite();
@@ -55,7 +57,8 @@ beforeAll(async () => {
     INSERT INTO "Post" VALUES
       (${POI_POST}, ${CREATOR}, ${POI_VERSION}, 1, 'a', now() - interval '3 day', null, 'Public', null),
       (${PLAIN_POST}, ${CREATOR}, ${PLAIN_VERSION}, 1, 'b', now() - interval '2 day', null, 'Public', null),
-      (${LOOSE_POST}, ${CREATOR}, null, 1, 'c', now() - interval '1 day', null, 'Public', null);
+      (${LOOSE_POST}, ${CREATOR}, null, 1, 'c', now() - interval '1 day', null, 'Public', null),
+      (${AUTHOR_POST}, ${AUTHOR}, ${POI_VERSION}, 1, 'd', now() - interval '1 day', null, 'Public', null);
   `);
 });
 
@@ -104,6 +107,16 @@ describe('post feeds and models restricted to their owner', () => {
       PLAIN_POST,
       LOOSE_POST,
     ]);
+  });
+
+  it("show an author their own post on another creator's such model, on their own profile", async () => {
+    expect(await feed({ userId: AUTHOR }, viewer(AUTHOR), { asOwner: true })).toEqual([
+      AUTHOR_POST,
+    ]);
+  });
+
+  it("leave that post out of the author's profile for a stranger", async () => {
+    expect(await feed({ userId: AUTHOR }, viewer(STRANGER), { asOwner: true })).toEqual([]);
   });
 
   it('serve every non-owner the same cacheable statement, naming no viewer', async () => {
