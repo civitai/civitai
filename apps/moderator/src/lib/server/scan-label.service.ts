@@ -5,6 +5,7 @@ import { dbRead, dbWrite } from './db';
 import { listWithheldIds, restrictedImageIds } from './retracted-media';
 import { logToAxiom } from './axiom';
 import { createCache } from './cache';
+import { imageIsBlocked } from './scan-label-void';
 import {
   BLOCK_MAJORITY,
   CSAM_HOLD_REASON,
@@ -17,21 +18,9 @@ import {
   type QueueSource,
   type BlockReason,
   VOTES_PER_ITEM,
+  type ScanLabelCard,
   type ScanLabelFilters,
 } from '$lib/scan-labels';
-
-export type ScanLabelCard = {
-  itemId: number;
-  imageId: number;
-  /** The claim's opaque token: what the page carries instead of either id. */
-  token: string;
-  url: string;
-  type: string;
-  name: string | null;
-  width: number | null;
-  height: number | null;
-  leaseExpiresAt: Date;
-};
 
 export type VoteResult =
   | {
@@ -74,19 +63,11 @@ function queueItems(db: Db, filters: ScanLabelFilters) {
 }
 
 /**
- * The one rule for an item that cannot be claimed because its image is blocked. An image the queue's
- * own majority blocked never meets it: the sweep decides its item (`decideBlockedMajorities`).
+ * An item that cannot be claimed because its image is blocked. An image the queue's own majority
+ * blocked never meets it: the sweep decides its item (`decideBlockedMajorities`).
  */
 const blockedImage = (q: ItemQuery, blocked: boolean) =>
-  q.where(({ exists, not, selectFrom }) => {
-    const rule = exists(
-      selectFrom('Image as ci')
-        .select(sql`1`.as('one'))
-        .whereRef('ci.id', '=', 'i.imageId')
-        .where('ci.ingestion', '=', 'Blocked')
-    );
-    return blocked ? rule : not(rule);
-  });
+  q.where((eb) => (blocked ? imageIsBlocked(eb) : eb.not(imageIsBlocked(eb))));
 
 /** Open items that can be claimed: the claim's candidates. */
 const openItems = (db: Db, filters: ScanLabelFilters) =>
