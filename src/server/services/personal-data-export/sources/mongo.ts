@@ -409,19 +409,21 @@ export const GRAPH_MEDIA_REMOVED = '[media reference removed]';
 export const GRAPH_CREDENTIAL_REMOVED = '[credential removed]';
 
 /**
- * A graph value that points at media: a link, an inline file, or a stored file's id. It could be a
- * file our checks withheld, so it is never written, whatever node holds it.
+ * Anything in a graph value that points at media: a link, an inline file, or a stored file's id,
+ * wherever it sits in the string. It could be a file our checks withheld, so it is never written,
+ * whatever node holds it.
  */
-const GRAPH_MEDIA_VALUE_RE = /(^[a-z][\w+.-]*:\/\/|^data:|^blob:|orchestrator:blob|^www\.)/i;
-/** A graph value shaped like a credential, whatever key holds it. */
-const GRAPH_CREDENTIAL_VALUE_RE =
-  /(^bearer\s|^basic\s|^eyJ[\w-]+\.[\w-]+|\b(sk|pk|rk|hf)[-_][A-Za-z0-9_-]{16,}|^[0-9a-f]{32}$)/i;
+const GRAPH_MEDIA_RE =
+  /([a-z][\w+.-]*:\/\/\S*|\bwww\.\S+|\bdata:\S+|\bblob:\S+|\S*orchestrator:blob\S*)/gi;
+/** Anything in a graph value shaped like a credential, whatever key holds it. */
+const GRAPH_CREDENTIAL_RE =
+  /(\b(bearer|basic)\s+\S+|\beyJ[\w-]+\.[\w-]+(\.[\w-]+)?|\b(sk|pk|rk|hf)[-_][\w-]{16,}|\b[0-9a-f]{32}\b)/gi;
 
 function keepGraphValue(value: unknown): unknown {
   if (typeof value !== 'string') return plain(value);
-  if (GRAPH_MEDIA_VALUE_RE.test(value.trim())) return GRAPH_MEDIA_REMOVED;
-  if (GRAPH_CREDENTIAL_VALUE_RE.test(value.trim())) return GRAPH_CREDENTIAL_REMOVED;
-  return value;
+  return value
+    .replace(GRAPH_MEDIA_RE, GRAPH_MEDIA_REMOVED)
+    .replace(GRAPH_CREDENTIAL_RE, GRAPH_CREDENTIAL_REMOVED);
 }
 
 function keepGraph(value: unknown): unknown {
@@ -484,7 +486,7 @@ export async function exportWorkflows({
     source: 'mongo',
     rows: 0,
     description:
-      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. ComfyUI workflows you submitted yourself include your graph; links and file references inside it show as \"[media reference removed]\", and credential-like values as \"[credential removed]\". The files a run produced are listed as outputs. Most App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow, and not the replies of language-model steps inside the App. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
+      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. ComfyUI workflows you submitted yourself include your graph. Links and file references inside it appear as \"[media reference removed]\", and values that look like passwords or keys appear as \"[credential removed]\". The files each run produced are listed as its outputs. Most App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow, and not the replies of language-model steps inside the App. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
     status: 'complete',
   };
   // One past the cap, so reaching it is distinguishable from having exactly that many.

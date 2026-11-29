@@ -698,6 +698,13 @@ describe('exportWorkflows', () => {
               ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
             },
           },
+          // Mid-string, any case, with padding: still caught.
+          '5': {
+            class_type: 'Note',
+            inputs: {
+              text: '  see HTTPS://Image.Example/WITHHELD-MID.png and Authorization: BEARER WITHHELD-TOKEN ok',
+            },
+          },
         },
         SessionOwnerApiToken: 'HOST-SECRET',
         ComfyImage: 'HOST-IMAGE',
@@ -738,6 +745,12 @@ describe('exportWorkflows', () => {
               inline: GRAPH_MEDIA_REMOVED,
               header: GRAPH_CREDENTIAL_REMOVED,
               ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
+            },
+          },
+          '5': {
+            class_type: 'Note',
+            inputs: {
+              text: `  see ${GRAPH_MEDIA_REMOVED} and Authorization: ${GRAPH_CREDENTIAL_REMOVED} ok`,
             },
           },
         },
