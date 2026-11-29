@@ -32,7 +32,12 @@ export default function AppsHomePage() {
   return (
     <>
       <Meta title="My apps — Civitai" description="Your Civitai apps" deIndex />
-      <AppsPageLayout railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}>
+      <AppsPageLayout
+        // The page title lives in the shared layout (one place for every apps page), not in
+        // `AppsHomeBody`, so the page shows exactly one "My apps".
+        title="My apps"
+        railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}
+      >
         <AppsHomeBody />
       </AppsPageLayout>
     </>

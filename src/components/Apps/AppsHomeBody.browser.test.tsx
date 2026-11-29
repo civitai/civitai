@@ -254,7 +254,6 @@ describe('the My apps grid', () => {
   // and the store is the LAST tile of the grid.
   test('🔴 the store is a "Get apps" link at the END of the grid, and the header has no store button', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByRole('heading', { name: 'My apps' })).toBeVisible();
     const getApps = page.getByRole('link', { name: 'Get apps', exact: true });
     await expect.element(getApps).toBeVisible();
     expect(getApps.element().getAttribute('href')).toBe('/apps/store');
@@ -795,25 +794,31 @@ describe('Remove from My apps', () => {
       .toBeVisible();
   });
 
-  test('🔴 Undo returns focus to the page heading, not <body>', async () => {
+  // The body has no heading of its own (the page title is the layout's), so focus returns to
+  // the grid: its first app tile.
+  test('🔴 Undo returns focus to the first app tile (the restored one), not <body>', async () => {
     renderWithProviders(<AppsHomeBody />);
     await expect.element(appLink('Pixel Forge')).toBeVisible();
     await removeViaMenu('Pixel Forge');
     const undo = page.getByTestId('apps-home-undo');
     await expect.poll(() => document.activeElement).toBe(undo.element());
     await userEvent.click(undo);
-    const heading = page.getByRole('heading', { name: 'My apps' }).element();
-    await expect.poll(() => document.activeElement).toBe(heading);
+    await expect.poll(() => document.activeElement).toBe(launch('Pixel Forge'));
   });
 
-  test('Dismiss with focus inside also returns focus to the heading', async () => {
+  test('Dismiss with focus inside returns focus to the first remaining app tile', async () => {
     renderWithProviders(<AppsHomeBody />);
     await expect.element(appLink('Pixel Forge')).toBeVisible();
     await removeViaMenu('Pixel Forge');
     await userEvent.click(page.getByRole('button', { name: 'Dismiss' }));
     await expect.poll(() => page.getByTestId('apps-home-removed').elements().length).toBe(0);
-    const heading = page.getByRole('heading', { name: 'My apps' }).element();
-    await expect.poll(() => document.activeElement).toBe(heading);
+    await expect.poll(() => document.activeElement).toBe(launch('Prompt Lab'));
+  });
+
+  test('the body renders no "My apps" heading of its own (the page layout owns the title)', async () => {
+    renderWithProviders(<AppsHomeBody />);
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    expect(page.getByRole('heading').elements()).toHaveLength(0);
   });
 
   describe('auto-dismiss pauses while the bar is focused or hovered', () => {

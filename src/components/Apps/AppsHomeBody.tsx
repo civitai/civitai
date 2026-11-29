@@ -629,17 +629,18 @@ export function AppsHomeBody() {
   // control must not vanish under the user), and restarts in full when they leave. Focus lands
   // on Undo when the bar appears, so a keyboard user's bar stays until they move on.
   const statusRef = useRef<HTMLDivElement>(null);
-  const headingRef = useRef<HTMLHeadingElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [barHovered, setBarHovered] = useState(false);
   const [barFocused, setBarFocused] = useState(false);
   const barPaused = barHovered || barFocused;
-  // Set when the bar closes with focus inside it, so focus goes to the page heading rather
-  // than falling to <body> with the unmounted button.
-  const refocusHeading = useRef(false);
+  // Set when the bar closes with focus inside it, so focus goes back into the grid rather
+  // than falling to <body> with the unmounted button. (The page title belongs to the layout,
+  // `AppsPageLayout`'s `title`, so this body has no heading of its own to focus.)
+  const refocusBody = useRef(false);
 
   /**
    * Close the bar (only if it is showing `onlyFor`, when given); if focus was inside it, hand
-   * focus to the heading once it is gone. The ref write in the updater is idempotent, so a
+   * focus back to the body once it is gone (`focusBody`). The ref write in the updater is idempotent, so a
    * double-invoked updater is harmless.
    */
   function closeRemovedBar(onlyFor?: string) {
@@ -647,7 +648,7 @@ export function AppsHomeBody() {
     const focusInside = !!active && !!statusRef.current?.contains(active);
     setRemoved((prev) => {
       if (!prev || (onlyFor !== undefined && prev.slug !== onlyFor)) return prev;
-      if (focusInside) refocusHeading.current = true;
+      if (focusInside) refocusBody.current = true;
       return null;
     });
   }
@@ -656,11 +657,24 @@ export function AppsHomeBody() {
     if (removed) return;
     setBarHovered(false);
     setBarFocused(false);
-    if (refocusHeading.current) {
-      refocusHeading.current = false;
-      headingRef.current?.focus();
+    if (refocusBody.current) {
+      refocusBody.current = false;
+      focusBody();
     }
   }, [removed]);
+
+  /**
+   * Where focus goes when the removal bar closes under it: the first app tile, else the store
+   * entry (grid tile or empty-state button), else the body itself (`tabIndex={-1}`).
+   */
+  function focusBody() {
+    const root = bodyRef.current;
+    if (!root) return;
+    const target = root.querySelector<HTMLElement>(
+      '[data-testid="apps-home-tile-launch"], [data-testid="apps-home-get-apps"], [data-testid="apps-home-empty-get-apps"]'
+    );
+    (target ?? root).focus();
+  }
 
   useEffect(() => {
     if (!removed || barPaused) return;
@@ -691,92 +705,89 @@ export function AppsHomeBody() {
   );
 
   return (
-    <Stack gap="lg">
-      {/* The heading and the status region share one stack whose gap exists only while the bar
-          shows, so the always-mounted (empty) region adds no space when idle. */}
-      <Stack gap={removed ? 'lg' : 0}>
-        <Title order={1} size="h2" ref={headingRef} tabIndex={-1}>
-          My apps
-        </Title>
-
-        {/* Always mounted, empty when idle, so the removal message is announced. */}
-        <div
-          ref={statusRef}
-          role="status"
-          data-testid="apps-home-removed-status"
-          onMouseEnter={() => setBarHovered(true)}
-          onMouseLeave={() => setBarHovered(false)}
-          onFocus={() => setBarFocused(true)}
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setBarFocused(false);
-          }}
-        >
-          {removed && (
-            <RemovedBar
-              name={removed.name}
-              onUndo={() => void handleUndo()}
-              onDismiss={() => closeRemovedBar()}
-            />
-          )}
-        </div>
-      </Stack>
-
-      {myApps.isError && (
-        <Paper p="lg" radius="md" withBorder data-testid="apps-home-error">
-          <Stack gap="xs" align="flex-start">
-            <Text>We couldn&apos;t load all of your apps.</Text>
-            <Button variant="default" size="xs" onClick={() => void myApps.refetch()}>
-              Try again
-            </Button>
-          </Stack>
-        </Paper>
-      )}
-
-      {myApps.isLoading ? (
-        <TileGrid testId="apps-home-skeleton">
-          {Array.from({ length: APPS_HOME_SKELETON_TILES }, (_, i) => (
-            <Skeleton key={i} radius="22%" className={styles.skeleton} />
-          ))}
-          {/* The store stays one tap away while the list loads. */}
-          {canSeeStore && <GetAppsTile index={0} />}
-        </TileGrid>
-      ) : tiles.length === 0 ? (
-        // Empty only when BOTH sources are: nothing from the server AND no local recents.
-        // A failed load with nothing to show still offers the store.
-        myApps.isError ? (
-          canSeeStore ? (
-            <TileGrid testId="apps-home-grid">
-              <GetAppsTile index={0} />
-            </TileGrid>
-          ) : null
-        ) : (
-          <EmptyState
-            canSeeStore={canSeeStore}
-            kind={homeEmptyKind({
-              server: myApps.data?.apps ?? [],
-              recents,
-              canOpenPage,
-              hidden,
-              removedSlugsByListingId: myApps.data?.removedSlugsByListingId,
-              removedCount: myApps.data?.removedCount,
-            })}
+    <div ref={bodyRef} tabIndex={-1} className="outline-none">
+      {/* Always mounted, empty when idle, so the removal message is announced. It sits outside
+          the content stack and spaces itself only while the bar shows, so the idle (empty)
+          region adds no gap above the grid. */}
+      <div
+        ref={statusRef}
+        role="status"
+        data-testid="apps-home-removed-status"
+        style={{ marginBottom: removed ? 'var(--mantine-spacing-lg)' : 0 }}
+        onMouseEnter={() => setBarHovered(true)}
+        onMouseLeave={() => setBarHovered(false)}
+        onFocus={() => setBarFocused(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setBarFocused(false);
+        }}
+      >
+        {removed && (
+          <RemovedBar
+            name={removed.name}
+            onUndo={() => void handleUndo()}
+            onDismiss={() => closeRemovedBar()}
           />
-        )
-      ) : (
-        <TileGrid testId="apps-home-grid">
-          {tiles.map((app, index) => (
-            <AppsHomeTile
-              key={app.key}
-              app={app}
-              index={index}
-              canManagePermissions={canManagePermissions}
-              onLaunchExternal={handleLaunchExternal}
-              onRemove={(a) => void handleRemove(a)}
+        )}
+      </div>
+
+      <Stack gap="lg">
+        {myApps.isError && (
+          <Paper p="lg" radius="md" withBorder data-testid="apps-home-error">
+            <Stack gap="xs" align="flex-start">
+              <Text>We couldn&apos;t load all of your apps.</Text>
+              <Button variant="default" size="xs" onClick={() => void myApps.refetch()}>
+                Try again
+              </Button>
+            </Stack>
+          </Paper>
+        )}
+
+        {myApps.isLoading ? (
+          <TileGrid testId="apps-home-skeleton">
+            {Array.from({ length: APPS_HOME_SKELETON_TILES }, (_, i) => (
+              <Skeleton key={i} radius="22%" className={styles.skeleton} />
+            ))}
+            {/* The store stays one tap away while the list loads. */}
+            {canSeeStore && <GetAppsTile index={0} />}
+          </TileGrid>
+        ) : tiles.length === 0 ? (
+          // Empty only when BOTH sources are: nothing from the server AND no local recents.
+          // A failed load with nothing to show still offers the store.
+          myApps.isError ? (
+            canSeeStore ? (
+              <TileGrid testId="apps-home-grid">
+                <GetAppsTile index={0} />
+              </TileGrid>
+            ) : null
+          ) : (
+            <EmptyState
+              canSeeStore={canSeeStore}
+              kind={homeEmptyKind({
+                server: myApps.data?.apps ?? [],
+                recents,
+                canOpenPage,
+                hidden,
+                removedSlugsByListingId: myApps.data?.removedSlugsByListingId,
+                removedCount: myApps.data?.removedCount,
+              })}
             />
-          ))}
-          {canSeeStore && <GetAppsTile index={tiles.length} />}
-        </TileGrid>
-      )}
-    </Stack>
+          )
+        ) : (
+          <TileGrid testId="apps-home-grid">
+            {tiles.map((app, index) => (
+              <AppsHomeTile
+                key={app.key}
+                app={app}
+                index={index}
+                canManagePermissions={canManagePermissions}
+                onLaunchExternal={handleLaunchExternal}
+                onRemove={(a) => void handleRemove(a)}
+              />
+            ))}
+            {canSeeStore && <GetAppsTile index={tiles.length} />}
+          </TileGrid>
+        )}
+      </Stack>
+    </div>
   );
 }
