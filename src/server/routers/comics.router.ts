@@ -1568,7 +1568,18 @@ export const comicsRouter = router({
       };
       return {
         ...chapter,
-        panels: await panelsForViewer(chapter.panels, ctx, { isOwner, keepSourceImage, withheld }),
+        panels: (
+          await panelsForViewer(chapter.panels, ctx, { isOwner, keepSourceImage, withheld })
+        ).map((panel) => {
+          // The uploader keeps the id and meta of their own image, to fix what holds it back.
+          const hidden = !panel.imageUrl && panel.image?.userId !== ctx.user.id;
+          if (!hidden) return panel;
+          return {
+            ...panel,
+            imageId: null,
+            image: panel.image && { ...panel.image, meta: null },
+          };
+        }),
       };
     }),
 

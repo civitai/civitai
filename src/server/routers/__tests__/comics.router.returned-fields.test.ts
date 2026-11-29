@@ -171,3 +171,76 @@ describe('getChapter returned fields', () => {
     expect((await panelMetadataFor(owner, { source: '' })).hasSourceImage).toBe(false);
   });
 });
+
+type PanelFields = Record<string, unknown>;
+
+async function chapterPanelFor(
+  viewer: { id: number; isModerator: boolean },
+  { isGreen = false, panel = {} }: { isGreen?: boolean; panel?: PanelFields } = {}
+) {
+  dbMock.dbWrite.comicProject.findUnique.mockResolvedValue({ id: 3, userId: OWNER } as never);
+  dbMock.dbWrite.comicChapter.findUnique.mockResolvedValue({
+    projectId: 3,
+    position: 0,
+    nsfwLevel: 1,
+    panels: [
+      {
+        id: 1,
+        imageUrl: null,
+        imageId: null,
+        image: null,
+        errorMessage: null,
+        metadata: null,
+        ...panel,
+      },
+    ],
+  } as never);
+  dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+  const caller = comicsRouter.createCaller({
+    user: { ...viewer, onboarding: OnboardingSteps.Buzz, muted: false },
+    acceptableOrigin: true,
+    tokenScope: TokenScope.Full,
+    features: { trpcFlagGuardPerRequest: true, comicCreator: true, isGreen },
+    req: undefined,
+    res: { setHeader: () => undefined },
+    cache: { edgeTTL: 0 },
+    track: {},
+    ip: '127.0.0.1',
+  } as never);
+  const chapter = await caller.getChapter({ projectId: 3, chapterPosition: 0 });
+  return chapter.panels[0] as PanelFields;
+}
+
+describe('getChapter panel image fields', () => {
+  it('returns no image id or image meta for a panel image withheld from a viewer who did not upload it', async () => {
+    const image = { ...imageRow('panel-key', NsfwLevel.R), meta: { prompt: 'p' } };
+    const fields = await chapterPanelFor(moderator, {
+      isGreen: true,
+      panel: { imageUrl: 'panel-key', imageId: 40, image },
+    });
+    expect(fields.imageUrl).toBeNull();
+    expect(fields.imageId).toBeNull();
+    expect((fields.image as PanelFields).meta).toBeNull();
+  });
+
+  it("returns the uploader's own image id and meta when its url is withheld", async () => {
+    const image = { ...imageRow('panel-key', 0), meta: { prompt: 'p' } };
+    const fields = await chapterPanelFor(owner, {
+      isGreen: true,
+      panel: { imageUrl: 'panel-key', imageId: 40, image },
+    });
+    expect(fields.imageUrl).toBeNull();
+    expect(fields.imageId).toBe(40);
+    expect((fields.image as PanelFields).meta).toEqual({ prompt: 'p' });
+  });
+
+  it('returns the image id and meta of a shown panel image', async () => {
+    const image = { ...imageRow('panel-key', NsfwLevel.PG), meta: { prompt: 'p' } };
+    const fields = await chapterPanelFor(moderator, {
+      panel: { imageUrl: 'panel-key', imageId: 40, image },
+    });
+    expect(fields.imageUrl).toBe('panel-key');
+    expect(fields.imageId).toBe(40);
+    expect((fields.image as PanelFields).meta).toEqual({ prompt: 'p' });
+  });
+});
