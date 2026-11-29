@@ -27,15 +27,19 @@ type CollectionItem struct {
 // VIEW; a collection that does not exist reads for no one (createEmptyPermissions).
 //
 // The first two are read here, and so is the absence of all four (false: Node's empty page). A read
-// granted only by the moderator branch or only by a contributor row falls back
-// (`collection-moderator`, `collection-contributor`): a private collection's items are served only to
-// its owner. viewer is the zero Viewer when signed out (no owner, contributor or moderator branch).
+// granted only by the moderator branch falls back (`collection-moderator`). A read granted only by a
+// contributor row holding VIEW is answered when contributor is on
+// (FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR): getAllImagesUncaptured's page reads only `read`
+// of the permissions, then binds the viewer as for any signed-in reader (the status filter's own-items
+// clause, the acceptableMinor exemption), so the contributor's page is the one the owner's branch
+// builds for that viewer. Off, it falls back (`collection-contributor`), as before. viewer is the
+// zero Viewer when signed out (no owner, contributor or moderator branch).
 //
 // infiniteFromDB reads the permission and decides it here before the page query runs, so no
 // collection row is fetched for a collection the viewer may not read (Node prefetches the permission
 // in parallel with its other reads, and checks it before running the page query). A page holding a
 // judged item falls back after the page query ran (`collection-judge-score`, fetchInfiniteRows).
-func collectionReadable(p *hydrate.CollectionPermission, viewer Viewer) (bool, error) {
+func collectionReadable(p *hydrate.CollectionPermission, viewer Viewer, contributor bool) (bool, error) {
 	if p == nil {
 		return false, nil
 	}
@@ -53,6 +57,9 @@ func collectionReadable(p *hydrate.CollectionPermission, viewer Viewer) (bool, e
 	}
 	for _, perm := range p.Contributor {
 		if perm == "VIEW" {
+			if contributor {
+				return true, nil
+			}
 			return false, fallback.New("collection-contributor")
 		}
 	}

@@ -202,6 +202,24 @@ type Config struct {
 	// `feed-status` fallback, proxied to the Node app, which calls the feed again. It changes nothing
 	// while ServeInfinite is off.
 	InfiniteAnswerFeedUnavailable bool
+	// InfiniteAnswerFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
+	// off): with InfiniteAnswerFeedUnavailable on, a failed feed call the retry has no time for (the
+	// request's budget leaves less than one whole feed call) is answered with that same 503 here
+	// (server.Server.AnswerInfiniteFeedUnavailableNoTime) instead of handed back, so the client's retry
+	// makes the second call rather than the app. Off, or with InfiniteAnswerFeedUnavailable off, it is
+	// handed back as before.
+	InfiniteAnswerFeedUnavailableNoTime bool
+	// InfiniteServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (default
+	// off): on `image.getInfinite`, answer a collection page whose read is granted only by the viewer's
+	// contributor row holding VIEW, with the page the owner's branch computes for that viewer (Node's
+	// page depends only on `read`; feed.InfinitePorts.CollectionContributor). Off, it is the
+	// `collection-contributor` fallback, as before.
+	InfiniteServeCollectionContributor bool
+	// V1ImagesIgnoreUnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS (default off): on `GET
+	// /api/v1/images`, a query key outside imagesEndpointSchema is ignored, as zod strips it, and kept
+	// in `nextPage` (req.query), v1-models' policy (feed.V1Ports.UnknownKeys). Off, it is the
+	// `input-unknown-key` fallback, as before.
+	V1ImagesIgnoreUnknownKeys bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -402,7 +420,10 @@ func Load() (*Config, error) {
 		V1ImagesServeImageID:   boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),
 		V1ImagesServeModelOnly: boolEnv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", false),
 
-		InfiniteAnswerFeedUnavailable: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
+		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
+		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
+		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
+		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
 		AnswerRegionBlocked: boolEnv("FEED_GO_ANSWER_REGION_BLOCKED", false),
 		WriteDevalue:        trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
