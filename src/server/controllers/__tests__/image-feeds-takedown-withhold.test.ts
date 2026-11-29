@@ -281,7 +281,7 @@ describe("the author of a post on another's owner-only model", () => {
   });
 });
 
-// The REST endpoints (/api/v1/images, /api/v1/posts/[id]) call it with no viewer.
+// The REST endpoints (/api/v1/images, /api/v1/blocks/images, /api/v1/posts/[id]) pass no viewer.
 describe('isModelGalleryWithheld with no viewer', () => {
   it.each([
     ['post', { postId: 300 }],

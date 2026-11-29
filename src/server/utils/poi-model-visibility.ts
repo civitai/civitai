@@ -53,7 +53,7 @@ export function canViewPostOnModel(
   return canViewPoiModel(model.poi, model.userId, viewer) || canViewOwnerOnly(postAuthorId, viewer);
 }
 
-/** `canViewPostOnModel` on the "Post" row aliased `post`; a post on no model passes. */
+/** `canViewPostOnModel` as a SQL condition; `post` is the "Post" row's alias. A post on no model passes. */
 export function postModelVisibleSql(post: string, viewer?: Viewer): Prisma.Sql {
   const p = Prisma.raw(`"${post}"`);
   const onVisibleModel = Prisma.sql`NOT EXISTS (

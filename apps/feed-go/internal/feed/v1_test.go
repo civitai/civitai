@@ -611,7 +611,7 @@ func TestServeV1GalleryGates(t *testing.T) {
 	// Asked as no one, so an owner-only model is withheld from its owner too.
 	f = newV1Fixture(nil)
 	f.gallery.withheld = map[int]bool{}
-	_, _ = serveV1(t, f, "modelVersionId=9", &Viewer{ID: 5}) // the gate runs before any answer
+	_, _ = serveV1(t, f, "modelVersionId=9", &Viewer{ID: 5})
 	if len(f.gallery.viewers) != 1 || f.gallery.viewers[0] != 0 {
 		t.Fatalf("withheld asked for viewers %v, want [0]", f.gallery.viewers)
 	}
