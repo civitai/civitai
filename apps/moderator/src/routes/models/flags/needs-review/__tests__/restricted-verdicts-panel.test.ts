@@ -58,6 +58,10 @@ const IMPORTS: [RegExp, string][] = [
   [/import ComFaceCard from '[^']+';/, "import ComFaceCard from './ComFaceCard.js';"],
   [/import MetaChip from '[^']+';/, "import MetaChip from './MetaChip.js';"],
   [
+    /import DecisionUnavailable from '[^']+';/,
+    "import DecisionUnavailable from './DecisionUnavailable.js';",
+  ],
+  [
     /import RestrictedLeadFields from '\.\/RestrictedLeadFields\.svelte';/,
     "import RestrictedLeadFields from './RestrictedLeadFields.js';",
   ],
@@ -110,6 +114,15 @@ beforeAll(async () => {
   );
   for (const generate of ['server', 'client'] as const)
     emit('RestrictedLeadFields', fields, generate);
+  const unavailable = readFileSync(
+    path.resolve(
+      import.meta.dirname,
+      '../../../../../lib/components/triage/DecisionUnavailable.svelte'
+    ),
+    'utf8'
+  );
+  for (const generate of ['server', 'client'] as const)
+    emit('DecisionUnavailable', unavailable, generate);
   let panel = readFileSync(
     path.resolve(import.meta.dirname, '../RestrictedVerdicts.svelte'),
     'utf8'
