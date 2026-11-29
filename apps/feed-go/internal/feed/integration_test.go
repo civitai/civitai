@@ -628,7 +628,6 @@ func TestIntegrationGalleryVersionModelAndWithheld(t *testing.T) {
 		{[]int{2102802, 2102803}, 0, false},
 		{[]int{2102803, 2102801}, 2102902, true},
 		{nil, 0, false},
-		// Restricted to its owner: withheld from anyone else, signed out included.
 		{[]int{2102804}, 0, true},
 		{[]int{2102804}, 2102902, true},
 		{[]int{2102802, 2102804}, 2102902, true},

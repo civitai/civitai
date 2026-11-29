@@ -6798,10 +6798,9 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
 }
 
 /**
- * Whether a request's images come from a model the viewer may not see its gallery of (taken down,
- * or restricted to its owner, and not theirs), resolved as for the gallery hold, so a version,
- * review or post selects them too. Withheld when a single selector cannot be resolved. Moderators
- * are the caller's to exempt.
+ * Whether a request's images come from a taken-down or owner-only model the viewer does not own,
+ * resolved as for the gallery hold, so a version, review or post selects them too. Withheld when a
+ * single selector cannot be resolved. Moderators are the caller's to exempt.
  */
 export async function isModelGalleryWithheld(selector: ImageModelSelector, viewerId?: number) {
   const modelIds = await resolveImageModelIds(selector);

@@ -1808,7 +1808,11 @@ function isModelGalleryWithheld(selector, viewerId) {
   const modelIds = resolveImageModelIds(selector);
   if (!modelIds) return true;
   if (!modelIds.size) return false;
-  return [...modelIds].some((id) => MODELS[id].mode === 'TakenDown' && MODELS[id].userId !== viewerId);
+  return [...modelIds].some(
+    (id) =>
+      (MODELS[id].mode === 'TakenDown' && MODELS[id].userId !== viewerId) ||
+      (MODELS[id].poi && !(viewerId > 0 && MODELS[id].userId === viewerId))
+  );
 }
 
 function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {

@@ -196,8 +196,8 @@ func (g *GalleryStore) VersionModel(ctx context.Context, versionID int) (int, er
 	return modelID, rows.Err()
 }
 
-// Withheld is isModelGalleryWithheld for resolved model ids: a model the viewer does not own that is
-// taken down or restricted to its owner (canViewPoiModel; viewerID 0 is no viewer).
+// Withheld is isModelGalleryWithheld for resolved model ids: a taken-down or owner-only model
+// (canViewPoiModel) the viewer does not own. A viewerID <= 0 owns nothing.
 func (g *GalleryStore) Withheld(ctx context.Context, modelIDs []int, viewerID int) (bool, error) {
 	if len(modelIDs) == 0 {
 		return false, nil

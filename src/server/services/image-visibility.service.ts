@@ -221,7 +221,6 @@ export function imageVisibilityConditions({
       }
     )`,
     Prisma.sql`(i."postId" IS NULL OR p."availability" != 'Private' OR p."userId" = ${userId})`,
-    // The post's model, when restricted to its owner, is that owner's alone (`canViewPoiModel`).
     Prisma.sql`NOT EXISTS (
       SELECT 1 FROM "ModelVersion" pmv
       JOIN "Model" pm ON pm.id = pmv."modelId"
