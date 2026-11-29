@@ -36,6 +36,7 @@ const run = (over: Partial<StorageMigrationRun> = {}): StorageMigrationRun => ({
   collection: 'cards',
   appBlockId: 'ab_RUN1',
   ops: [{ op: 'remove', path: '/legacy' }],
+  reindex: null,
   status: 'running',
   cursor: null,
   scanned: 0,
@@ -117,6 +118,22 @@ describe('advanceStorageMigrationRun', () => {
       invalid: 1,
       failures: [{ scopeUid: 9, key: 'c', code: 'too_large' }],
     });
+  });
+
+  it('a run carrying a reindex op asks the store to reindex every page; one without does not', async () => {
+    const { store, calls } = scripted([
+      page({ scanned: 1, unchanged: 1, next: { scopeUid: 0, key: 'a' } }),
+      page({ scanned: 1, unchanged: 1 }),
+    ]);
+    const left = await advanceStorageMigrationRun(
+      run({ reindex: { op: 'reindex', build: ['rank'] } }),
+      { store, load: live, persist: async () => undefined }
+    );
+    expect(calls).toEqual([
+      { after: null, limit: 100, reindex: true },
+      { after: { scopeUid: 0, key: 'a' }, limit: 100, reindex: true },
+    ]);
+    expect(left.status).toBe('completed');
   });
 
   it('resumes from a persisted cursor and completes cleanly', async () => {

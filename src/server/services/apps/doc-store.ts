@@ -546,19 +546,57 @@ function indexValue(type: DocIndexType, raw: unknown, index: string): IndexValue
  * present value of the wrong type, or an over-long string, refuses the write —
  * silently skipping it would make the document vanish from filtered lists.
  */
+/** One index row from a normalised value. */
+function toIndexRow(name: string, type: DocIndexType, v: IndexValue): IndexRow {
+  return v.column === 'v_text'
+    ? { name, type, vText: v.value as string, vNum: null }
+    : { name, type, vText: null, vNum: v.value as number };
+}
+
 function indexRowsFor(coll: DocCollection, data: Record<string, unknown>): IndexRow[] {
   const rows: IndexRow[] = [];
   for (const [name, type] of declaredIndexes(coll)) {
     const raw = readPath(data, name);
     if (raw === undefined || raw === null) continue;
-    const v = indexValue(type, raw, name);
-    rows.push(
-      v.column === 'v_text'
-        ? { name, type, vText: v.value as string, vNum: null }
-        : { name, type, vText: null, vNum: v.value as number }
-    );
+    rows.push(toIndexRow(name, type, indexValue(type, raw, name)));
   }
   return rows;
+}
+
+/**
+ * The index rows a STORED document produces for a reindex run: `indexRowsFor`, except that a value
+ * the declared type refuses produces no row and is reported, since the document is already stored
+ * and nothing can refuse it now. A write refuses the same value, and a document without a row is
+ * absent from lists on that index, as one without the field is.
+ */
+function indexRowsForStored(
+  coll: DocCollection,
+  data: Record<string, unknown>
+): { rows: IndexRow[]; refused: string[] } {
+  const rows: IndexRow[] = [];
+  const refused: string[] = [];
+  for (const [name, type] of declaredIndexes(coll)) {
+    const raw = readPath(data, name);
+    if (raw === undefined || raw === null) continue;
+    try {
+      rows.push(toIndexRow(name, type, indexValue(type, raw, name)));
+    } catch {
+      refused.push(name);
+    }
+  }
+  return { rows, refused };
+}
+
+/** SQL_SYNC_INDEX's row arrays ($6-$9) for `rows`. */
+function indexRowParams(
+  rows: IndexRow[]
+): [string[], (string | null)[], (number | null)[], string[]] {
+  return [
+    rows.map((r) => r.name),
+    rows.map((r) => r.vText),
+    rows.map((r) => r.vNum),
+    rows.map((r) => r.type),
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -1715,7 +1753,11 @@ export type MigrateDocumentsResult = {
   failed: number;
   /** Changed or not, still not matching the collection's schema afterwards. */
   invalid: number;
-  /** Up to {@link MIGRATION_FAILURE_SAMPLES} failed documents, with the refusal's code. */
+  /**
+   * Up to {@link MIGRATION_FAILURE_SAMPLES} failed documents, with the refusal's code, and (a
+   * reindex) documents whose stored value the declared index type refuses (`index_value`, not
+   * counted in `failed`).
+   */
   failures: { scopeUid: number; key: string; code: string }[];
   /** The cursor of the next page, or null when there is none. */
   next: MigrationCursor | null;
@@ -2310,10 +2352,7 @@ function buildDocStore(deps: DocStoreDeps) {
       coll.name,
       scope,
       key,
-      indexRows.map((r) => r.name),
-      indexRows.map((r) => r.vText),
-      indexRows.map((r) => r.vNum),
-      indexRows.map((r) => r.type),
+      ...indexRowParams(indexRows),
     ]);
     const seq = await charge(c, ctx, usage.app, usage.user);
     const res = await stampWrittenDoc(c, ctx, coll, scope, key, seq);
@@ -2555,6 +2594,20 @@ function buildDocStore(deps: DocStoreDeps) {
     }
     const scope = scopeUid(ctx, coll);
     const sort = parseSort(coll, q.sort);
+    // An index still being built over the existing documents would list only those written since
+    // it was declared: refused, never served partial. Undeclared fields are refused below first.
+    for (const field of [
+      ...(sort.kind === 'index' ? [sort.name] : []),
+      ...Object.keys(q.where ?? {}),
+    ]) {
+      if (coll.buildingIndexes?.has(field) && declaredIndexType(coll, field)) {
+        throw new DocStoreError(
+          'index_building',
+          `index ${field} is still being built over the collection's existing documents`,
+          { index: field, retryAfter: 30 }
+        );
+      }
+    }
 
     const params: unknown[] = [ctx.appId, ctx.ns, coll.name, scope];
     const p = (v: unknown) => {
@@ -2973,6 +3026,14 @@ function buildDocStore(deps: DocStoreDeps) {
     return { ...result, done: true };
   }
 
+  /** Whose per-user usage a migrated document's size change is charged to; null for none. */
+  function migrationOwner(scope: number, row: Record<string, unknown>): number | null {
+    if (scope !== 0) return scope;
+    return row.author_kind === 'user' && row.author_uid !== null && row.author_uid !== undefined
+      ? Number(row.author_uid)
+      : null;
+  }
+
   /**
    * SCHEMA MIGRATION (`storage-migration-run.service.ts`): run `transform` over ONE PAGE of one
    * collection's PRODUCTION documents — every key space, hidden documents included — after
@@ -2993,20 +3054,22 @@ function buildDocStore(deps: DocStoreDeps) {
    * `invalid` counts the documents (changed or not) that still do not match the collection's
    * schema afterwards — what an `acknowledge` op accepted. `next` is the cursor of the next page,
    * or null when this one was the last.
+   *
+   * `opts.reindex` (the reindex run, planned when a later version adds or re-types an index): a
+   * document the transform leaves unchanged still gets its index rows re-derived from its stored
+   * body under the collection's CURRENT declared indexes, in the same locked transaction, with no
+   * new version, seq or charge; so the added index gains its rows and any index no longer declared
+   * loses them in the same pass. Without it an unchanged document's index rows are left as they
+   * were. A stored value the declared type refuses gets no row for that index (its other rows are
+   * still written, as a write that refused it would have left none): the document counts as
+   * unchanged and is sampled in `failures` with code `index_value`, but NOT counted in `failed`,
+   * so `failed` is exactly the documents whose transaction rolled back.
    */
-  /** Whose per-user usage a migrated document's size change is charged to; null for none. */
-  function migrationOwner(scope: number, row: Record<string, unknown>): number | null {
-    if (scope !== 0) return scope;
-    return row.author_kind === 'user' && row.author_uid !== null && row.author_uid !== undefined
-      ? Number(row.author_uid)
-      : null;
-  }
-
   async function migrateDocuments(
     appId: string,
     coll: DocCollection,
     transform: (data: Record<string, unknown>) => Record<string, unknown> | null,
-    opts: { after?: MigrationCursor | null; limit?: number } = {}
+    opts: { after?: MigrationCursor | null; limit?: number; reindex?: boolean } = {}
   ): Promise<MigrateDocumentsResult> {
     assertCollection(coll);
     const limit = opts.limit ?? 100;
@@ -3066,23 +3129,26 @@ function buildDocStore(deps: DocStoreDeps) {
             if (!row) return null; // deleted since the page was read
             const before = row.data as Record<string, unknown>;
             const next = transform(before);
-            if (next === null) return { changed: false, invalid: stillInvalid(before) };
+            if (next === null) {
+              if (!opts.reindex) return { changed: false, invalid: stillInvalid(before) };
+              // REINDEX: the body stays as it is (no new version, seq or charge: index rows are
+              // not part of what any reader or feed is sent); its index rows are re-derived
+              // under the declared indexes, so an added index gains them and a removed one
+              // loses them.
+              const stored = indexRowsForStored(coll, before);
+              await c.query(SQL_SYNC_INDEX, [...base, ...indexRowParams(stored.rows)]);
+              return {
+                changed: false,
+                invalid: stillInvalid(before),
+                refusedIndex: stored.refused[0],
+              };
+            }
             const json = serializeData(next);
             const indexRows = indexRowsFor(coll, next);
             const res = await c.query(SQL_MIGRATE_DOC, [...base, json]);
             const delta = Number(res.rows[0].size_bytes) - Number(row.size_bytes);
             const owner = migrationOwner(scope, row);
-            await c.query(SQL_SYNC_INDEX, [
-              appId,
-              ctx.ns,
-              coll.name,
-              scope,
-              key,
-              indexRows.map((r) => r.name),
-              indexRows.map((r) => r.vText),
-              indexRows.map((r) => r.vNum),
-              indexRows.map((r) => r.type),
-            ]);
+            await c.query(SQL_SYNC_INDEX, [...base, ...indexRowParams(indexRows)]);
             const seq = await charge(
               c,
               ctx,
@@ -3107,9 +3173,17 @@ function buildDocStore(deps: DocStoreDeps) {
         });
         result.scanned += 1;
         if (outcome === null) continue;
+        if (outcome.invalid) result.invalid += 1;
+        if (
+          'refusedIndex' in outcome &&
+          outcome.refusedIndex !== undefined &&
+          result.failures.length < MIGRATION_FAILURE_SAMPLES
+        ) {
+          // Reindexed, but a value the declared type refuses got no row: sampled, not failed.
+          result.failures.push({ scopeUid: scope, key, code: 'index_value' });
+        }
         if (outcome.changed) result.migrated += 1;
         else result.unchanged += 1;
-        if (outcome.invalid) result.invalid += 1;
       } catch (err) {
         // A disabled or unreachable store fails every document alike: stop the page.
         if (

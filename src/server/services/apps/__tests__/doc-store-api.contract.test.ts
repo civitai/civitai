@@ -63,6 +63,8 @@ const h = vi.hoisted(() => ({
   docLevels: false,
   /** The app ids `app-blocks-storage-unchanged-writes-free` is on for; none unless a case sets it. */
   unchangedWritesApps: new Set<string>(),
+  /** The app ids `app-blocks-storage-index-backfill` is on for; none unless a case sets it. */
+  indexBackfillApps: new Set<string>(),
   /** The viewer-keyed switch (`app-blocks-storage-viewer-keyed-open`), by collection: absent is closed. */
   vkOpen: new Map<string, boolean>(),
   isFlipt: undefined as unknown as ReturnType<
@@ -83,6 +85,9 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
     if (flag === ENFORCE_FLAG) return h.moderationMode === 'enforce';
     if (flag === DOC_LEVELS_FLAG) return h.docLevels;
     if (flag === UNCHANGED_WRITES_FLAG) return h.unchangedWritesApps.has(entityId ?? '');
+    if (flag === 'app-blocks-storage-index-backfill') {
+      return context === undefined && h.indexBackfillApps.has(entityId ?? '');
+    }
     // The removed publish routes' old flag, ON: they must be unknown routes whatever it says.
     if (flag === 'app-blocks-storage-publish') return true;
     if (flag === 'app-blocks-storage-viewer-keyed-open') {
@@ -753,6 +758,7 @@ beforeEach(() => {
   h.authorEnabled = true;
   h.moderationMode = 'enforce';
   h.docLevels = false;
+  h.indexBackfillApps = new Set();
   h.ch.capture = false;
   h.ch.inserts = [];
   h.users.clear();
@@ -788,7 +794,8 @@ describe('the contract file', () => {
     // here until a case reaches it or it is excluded with a reason.
     const UNREACHABLE_IN_PHASE_1: Record<string, string> = {
       service_unavailable: 'the approval read failed; pinned in the REST characterisation table',
-      index_building: 'declared indexes are backfilled inline; nothing raises it yet',
+      index_building:
+        'raised only while a reindex run builds an index (flag app-blocks-storage-index-backfill), which the request table cannot express; the index-building block below',
       cursor_expired: 'change feed, a later phase',
       internal_error: 'an unexpected fault; its own test below',
       resource_not_owned:
@@ -6014,5 +6021,103 @@ describe('(c) every removed route answers exactly as an unknown route does', () 
       });
       expect(r.headers.deprecation).toBeUndefined();
     }
+  });
+});
+
+describe('an index a reindex run is building (app-blocks-storage-index-backfill)', () => {
+  // The runs table's one read here (`buildingIndexesFor`, raw SQL on the main database) answers
+  // from `runs`; its SQL runs on a real database in `storage-migration-run.sql.test.ts`.
+  let runs: { app: string; collection: string; ops: unknown }[] = [];
+  const IX_MANIFEST = {
+    scopes: contract.defaultScopes,
+    storage: {
+      collections: {
+        cards: { visibility: 'private', indexes: { phase: 'string', rank: 'number' } },
+      },
+    },
+  };
+  const cards: DocCollection = {
+    name: 'cards',
+    config: parseManifestStorage(IX_MANIFEST).collections.get('cards')!,
+  };
+  const keysOf = (r: Reply) => (r.body as { items: { key: string }[] }).items.map((d) => d.key);
+
+  beforeEach(() => {
+    runs = [];
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (!strings.join('?').includes('app_storage_migration_runs')) return [];
+      const [app, collection] = values as [string, string | null];
+      return runs
+        .filter((r) => r.app === app && (collection === null || r.collection === collection))
+        .map((r) => ({ collection: r.collection, ops: r.ops }));
+    }) as never);
+  });
+
+  /** An app with three stored cards and an open reindex run building `rank` on `cards`. */
+  async function seeded() {
+    const { A } = freshApps('approved', IX_MANIFEST);
+    const uid = VIEWER_IDS.v1;
+    const who = { appId: A.id, ns: 'prod', viewerUid: uid };
+    await liveStore.put(who, cards, 'c-1', { phase: 'live', rank: 30 });
+    await liveStore.put(who, cards, 'c-2', { phase: 'shut', rank: 10 });
+    await liveStore.put(who, cards, 'c-3', { phase: 'live', rank: 20 });
+    runs.push({ app: A.id, collection: 'cards', ops: [{ op: 'reindex', build: ['rank'] }] });
+    const token = await mint({ app: A, uid, scopes: contract.defaultScopes });
+    const list = (query: Record<string, string> = {}) =>
+      call({ token, method: 'GET', path: '/cards', query });
+    const info = async () =>
+      (
+        (await call({ token, method: 'GET', path: '' })).body as {
+          collections: Record<string, Record<string, unknown>>;
+        }
+      ).collections.cards;
+    return { A, list, info };
+  }
+
+  it('🔴 flag on: a sort or filter on it answers 409 index_building with Retry-After; ready indexes and key order are served', async () => {
+    const { A, list } = await seeded();
+    h.indexBackfillApps.add(A.id);
+    const queries: Record<string, string>[] = [
+      { sort: 'rank' },
+      { sort: '-rank' },
+      { 'where[rank]': '30' },
+    ];
+    for (const query of queries) {
+      const r = await list(query);
+      expect({
+        query,
+        status: r.status,
+        code: (r.body as { code?: string }).code,
+        retry: r.headers['retry-after'],
+      }).toEqual({ query, status: 409, code: 'index_building', retry: '30' });
+    }
+    const ready = await list({ 'where[phase]': 'live' });
+    expect([ready.status, keysOf(ready)]).toEqual([200, ['c-1', 'c-3']]);
+    const byKey = await list();
+    expect([byKey.status, keysOf(byKey)]).toEqual([200, ['c-1', 'c-2', 'c-3']]);
+    // Once no run builds it, the sort is served over every document.
+    runs = [];
+    const after = await list({ sort: 'rank' });
+    expect([after.status, keysOf(after)]).toEqual([200, ['c-2', 'c-3', 'c-1']]);
+  });
+
+  it('flag on: info reports each declared index building or ready', async () => {
+    const { A, info } = await seeded();
+    h.indexBackfillApps.add(A.id);
+    const got = await info();
+    expect([got.indexes, got.indexStates]).toEqual([
+      { phase: 'string', rank: 'number' },
+      { phase: 'ready', rank: 'building' },
+    ]);
+  });
+
+  it('🔴 flag off: the same list is served as before, and info carries no index states', async () => {
+    const { list, info } = await seeded();
+    const r = await list({ sort: 'rank' });
+    expect([r.status, keysOf(r)]).toEqual([200, ['c-2', 'c-3', 'c-1']]);
+    expect(Object.hasOwn(await info(), 'indexStates')).toBe(false);
   });
 });
