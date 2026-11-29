@@ -127,6 +127,28 @@ export const articleMentionsSql = (lastSent: string) => `
           AND u."bannedAt" IS NULL
           AND NOT u.muted`;
 
+const POST_VERDICT_SETTLE = '1 minute';
+
+/**
+ * The post's title and description have a text-scan verdict and no csam hold is open on them, as
+ * the article reader waits for `ingestion = 'Scanned'`. An edit marks the verdict Pending again, and
+ * the verdict callback stamps `updatedAt` (`stampPostTextVerdict`), which re-reads the post.
+ *
+ * The callback records the verdict before it writes any csam hold, so a verdict counts only once it
+ * has settled. The run that skips a post for that reason is less than the lookback after the stamp,
+ * so a later run still re-reads it.
+ */
+const postTextScannedAndNotHeld = (p: string) => `EXISTS (
+            SELECT 1 FROM "EntityModeration" pem
+            WHERE pem."entityType" = 'Post' AND pem."entityId" = ${p}.id AND pem.status = 'Succeeded'
+              AND pem."updatedAt" <= now() - interval '${POST_VERDICT_SETTLE}'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "TextScanHold" pth
+            WHERE pth."entityType" = 'Post' AND pth."entityId" = ${p}.id AND pth.label = 'csam'
+              AND pth.status IN ('Pending', 'Confirmed')
+          )`;
+
 export const POST_MENTION_CAP = 10;
 export const POST_MENTION_EDIT_WINDOW = '30 days';
 const POST_TOUCHED_AT = `GREATEST(p."publishedAt", p."updatedAt")`;
@@ -136,8 +158,8 @@ const POST_TOUCHED_AT = `GREATEST(p."publishedAt", p."updatedAt")`;
  * the first `POST_MENTION_CAP` who would be notified, in document order, re-read on publish or edit.
  *
  * Re-read when `publishedAt` or `updatedAt` moves: an edit or a republish stamps `updatedAt`, and so
- * does `updatePostNsfwLevels` when a post published before its images were rated gets its first
- * rating. The notification key keeps a re-read from telling anyone twice.
+ * do the post's text-scan verdict and its first rating (`updatePostNsfwLevels`), the two things a
+ * new post waits on. The notification key keeps a re-read from telling anyone twice.
  *
  * A post on a `poi` model is visible only to the model's owner and moderators. Moderator status is
  * not looked up here, so only the owner is told.
@@ -181,6 +203,7 @@ export const postMentionsSql = (lastSent: string) => `
           AND NOT p."tosViolation"
           AND NOT p.unlisted
           AND p.availability <> 'Private'
+          AND ${postTextScannedAndNotHeld('p')}
           AND u."bannedAt" IS NULL
           AND NOT u.muted`;
 

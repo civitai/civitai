@@ -857,6 +857,16 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND NOT p."tosViolation"
       AND NOT p.unlisted
       AND p.availability <> 'Private'
+      AND EXISTS (
+      SELECT 1 FROM "EntityModeration" pem
+      WHERE pem."entityType" = 'Post' AND pem."entityId" = p.id AND pem.status = 'Succeeded'
+      AND pem."updatedAt" <= now() - interval '1 minute'
+      )
+      AND NOT EXISTS (
+      SELECT 1 FROM "TextScanHold" pth
+      WHERE pth."entityType" = 'Post' AND pth."entityId" = p.id AND pth.label = 'csam'
+      AND pth.status IN ('Pending', 'Confirmed')
+      )
       AND u."bannedAt" IS NULL
       AND NOT u.muted
       )

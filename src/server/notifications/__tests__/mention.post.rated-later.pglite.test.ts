@@ -33,8 +33,10 @@ beforeAll(async () => {
     CREATE TABLE "Image" (id int PRIMARY KEY, "postId" int, "nsfwLevel" int NOT NULL DEFAULT 0);
     CREATE TABLE "PostText" ("postId" int, "nsfwLevel" int, refused boolean NOT NULL DEFAULT false);
     CREATE TABLE "EntityModeration" (
-      "entityType" text, "entityId" int, "nsfwLevel" int, result jsonb
+      "entityType" text, "entityId" int, "nsfwLevel" int, result jsonb, status text,
+      "updatedAt" timestamp(3)
     );
+    CREATE TABLE "TextScanHold" ("entityType" text, "entityId" int, label text, status text);
     CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int NOT NULL, poi boolean NOT NULL DEFAULT false);
     CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL);
     CREATE TABLE "UserEngagement" ("userId" int, "targetUserId" int, type text);
@@ -54,6 +56,8 @@ describe('a post published before its images are rated', () => {
       INSERT INTO "Post" (id, "userId", detail, "publishedAt", "updatedAt")
       VALUES (1, 1, '<span data-id="mention:2"></span>', ${twoHoursAgo}, ${twoHoursAgo});
       INSERT INTO "Image" VALUES (10, 1, 0);
+      INSERT INTO "EntityModeration" ("entityType", "entityId", status, "updatedAt")
+      VALUES ('Post', 1, 'Succeeded', ${twoHoursAgo});
     `);
     expect(await recipients()).toEqual([]);
 
