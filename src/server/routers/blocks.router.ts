@@ -10669,11 +10669,11 @@ export const blocksRouter = router({
         appBlockId: block.id,
         manifest: merged,
         version: newVersion,
-      }).catch((e) => {
+      }).catch((err) => {
         // An earlier push to main from someone who has not accepted the terms (or one never recorded).
-        if (e instanceof AppDeveloperTermsNotAcceptedError)
-          throw new TRPCError({ code: 'FORBIDDEN', message: e.message });
-        throw e;
+        if (err instanceof AppDeveloperTermsNotAcceptedError)
+          throw new TRPCError({ code: 'FORBIDDEN', message: err.message, cause: err });
+        throw err;
       });
 
       return {

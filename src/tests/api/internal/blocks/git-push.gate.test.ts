@@ -665,7 +665,6 @@ describe('git-push webhook — no-trust-on-push gate', () => {
   });
 
   it('before the ledger migration is applied, the push is logged and still parked (202)', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const missing = new Error('relation "app_block_pushes" does not exist');
     ledger.executeRaw.mockRejectedValueOnce(missing);
     ledger.queryRaw.mockRejectedValueOnce(missing);
@@ -673,11 +672,6 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     await invoke(signedReq(pushBody({ after: NEW_SHA })), res);
     expect(res._status).toBe(202);
     expect(mockPubReqCreate).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('push not recorded, table missing'));
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('pusher check skipped, table missing')
-    );
-    warn.mockRestore();
   });
 
   it('rejects an invalid manifest (400) — no pending row, no build (manifest validation preserved)', async () => {

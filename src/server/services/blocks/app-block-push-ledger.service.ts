@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import {
   APP_DEVELOPER_TERMS_VERSION,
   AppDeveloperTermsNotAcceptedError,
@@ -32,14 +33,14 @@ type RawClient = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
 /** The primary; a test passes its own client. */
 const primary = async (): Promise<RawClient> => (await import('~/server/db/client')).dbWrite;
 
-function warn(what: string, err: unknown): void {
-  // eslint-disable-next-line no-console
-  console.warn(`[app-block-pushes] ${what}: ${err instanceof Error ? err.message : String(err)}`);
+function warn(message: string, err: unknown): void {
+  logToAxiom({ name: 'app-block-pushes', type: 'warning', message, error: safeError(err) });
 }
 
 /**
  * Record one push to `main`. Idempotent on a redelivery: the unique index on
- * (slug, before, after, pusher) drops the repeat. `pusherUserId` is null for the platform account.
+ * (slug, before, after, pusher) drops the repeat. `pusherUserId` is null for a login that is not
+ * `dev-<id>`: the platform account.
  * A missing table is logged and skipped; any other failure throws.
  */
 export async function recordAppBlockPush(

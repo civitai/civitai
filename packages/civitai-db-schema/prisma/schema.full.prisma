@@ -3587,7 +3587,7 @@ model AppBlockPush {
   slug         String
   beforeSha    String?  @map("before_sha")
   afterSha     String   @map("after_sha")
-  pusherUserId Int?     @map("pusher_user_id") // null: the platform account; no FK, the ledger outlives accounts
+  pusherUserId Int?     @map("pusher_user_id") // null: no dev-<id> login (the platform account); no FK, the ledger outlives accounts
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@index([slug, id], map: "app_block_pushes_slug_id_idx")

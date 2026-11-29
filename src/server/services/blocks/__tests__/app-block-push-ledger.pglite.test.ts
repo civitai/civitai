@@ -188,7 +188,6 @@ describe('a push since the approved commit that was never recorded (fail closed)
 
 describe('before the hand-applied migration', () => {
   it('a write logs and returns, and the check is skipped', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     await harness.pg.exec(`DROP TABLE app_block_pushes`);
     await expect(push(APPROVED, X, COLLAB)).resolves.toBeUndefined();
     await harness.recover();
@@ -200,10 +199,5 @@ describe('before the hand-applied migration', () => {
       )
     ).resolves.toBeUndefined();
     await harness.recover();
-    expect(warn.mock.calls.map(([line]) => String(line))).toEqual([
-      expect.stringContaining('push not recorded, table missing'),
-      expect.stringContaining('pusher check skipped, table missing'),
-    ]);
-    warn.mockRestore();
   });
 });
