@@ -167,14 +167,31 @@ function listingCard(id: string, name: string): ListingCard {
   };
 }
 
+/**
+ * The app name a tile carries. Tiles show no visible name, so this reads the launch link's
+ * accessible name (minus the off-site suffix) — the name a screen reader announces.
+ */
+function tileName(tile: Element): string {
+  const label =
+    tile.querySelector('[data-testid="apps-home-tile-launch"]')?.getAttribute('aria-label') ?? '';
+  return label.replace(/ \(opens in a new tab\)$/, '');
+}
+
 /** The launch anchor of the tile whose name is `name`. */
 function launch(name: string): HTMLAnchorElement {
-  const tile = Array.from(document.querySelectorAll('[data-testid="apps-home-tile"]')).find((t) =>
-    (t.textContent ?? '').includes(name)
+  const tile = Array.from(document.querySelectorAll('[data-testid="apps-home-tile"]')).find(
+    (t) => tileName(t) === name
   );
   expect(tile, `no tile named ${name}`).toBeTruthy();
   return tile!.querySelector('[data-testid="apps-home-tile-launch"]') as HTMLAnchorElement;
 }
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** The launch link of the app named `name` (in-site or off-site), by its accessible name. */
+const appLink = (name: string) =>
+  page.getByRole('link', {
+    name: new RegExp(`^${escapeRegExp(name)}( \\(opens in a new tab\\))?$`),
+  });
 
 /** The `listMyApps` payload: the derived apps plus the viewer's hides. */
 const served = (
@@ -210,8 +227,8 @@ beforeEach(() => {
 describe('the My apps grid', () => {
   test('🔴 a page app launches IN-SITE; an off-site app opens in a NEW TAB with noopener', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
-    await expect.element(page.getByText('Prompt Lab')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Prompt Lab')).toBeVisible();
 
     const pageLaunch = launch('Pixel Forge');
     // `?from=home` is the run chrome's "came from My apps" signal (its breadcrumb then reads
@@ -227,22 +244,46 @@ describe('the My apps grid', () => {
 
   test('renders one tile per app, in the order the server sent', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     const tiles = page.getByTestId('apps-home-tile').elements();
     expect(tiles).toHaveLength(2);
-    expect(tiles[0].textContent).toContain('Pixel Forge');
-    expect(tiles[1].textContent).toContain('Prompt Lab');
+    expect(tiles.map(tileName)).toEqual(['Pixel Forge', 'Prompt Lab']);
   });
 
-  test('the header offers the store at /apps/store', async () => {
+  // Store entry redesign (operator decision, "Get apps" tile in grid): the header button is gone
+  // and the store is the LAST tile of the grid.
+  test('🔴 the store is a "Get apps" link at the END of the grid, and the header has no store button', async () => {
     renderWithProviders(<AppsHomeBody />);
     await expect.element(page.getByRole('heading', { name: 'My apps' })).toBeVisible();
-    expect(page.getByTestId('apps-home-browse').element().getAttribute('href')).toBe('/apps/store');
+    const getApps = page.getByRole('link', { name: 'Get apps', exact: true });
+    await expect.element(getApps).toBeVisible();
+    expect(getApps.element().getAttribute('href')).toBe('/apps/store');
+    // Its visible label is the one piece of text in the grid.
+    expect((getApps.element() as HTMLElement).innerText.trim()).toBe('Get apps');
+    const grid = page.getByTestId('apps-home-grid').element();
+    expect(grid.lastElementChild?.contains(getApps.element())).toBe(true);
+    expect(page.getByRole('link', { name: /browse the store/i }).elements()).toHaveLength(0);
+    expect(page.getByRole('button', { name: /browse the store/i }).elements()).toHaveLength(0);
+    expect(page.getByText('Browse the store').elements()).toHaveLength(0);
+  });
+
+  test('🔴 without store access there is no "Get apps" tile (or any store link)', async () => {
+    // Runtime flags only: `hasAppsStoreAccess` is false, so the store would refuse this viewer.
+    mocks.flags = { appBlocksPages: true };
+    renderWithProviders(<AppsHomeBody />);
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    expect(page.getByRole('link', { name: 'Get apps' }).elements()).toHaveLength(0);
+    expect(page.getByTestId('apps-home-get-apps-tile').elements()).toHaveLength(0);
+    expect(
+      Array.from(document.querySelectorAll('a')).filter(
+        (a) => a.getAttribute('href') === '/apps/store'
+      )
+    ).toHaveLength(0);
   });
 
   test('the tile menu links to the permissions tab and to the store page', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     await userEvent.click(page.getByRole('button', { name: 'More options for Pixel Forge' }));
 
     const perms = page.getByRole('menuitem', { name: 'Manage permissions' });
@@ -257,7 +298,7 @@ describe('the My apps grid', () => {
     // `appBlocks` is the slot flag the Activity page's permissions tab is gated on.
     mocks.flags = { appBlocksPages: true, appListings: true };
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     await userEvent.click(page.getByRole('button', { name: 'More options for Pixel Forge' }));
     // Positive control: the menu is open.
     await expect.element(page.getByRole('menuitem', { name: 'View in store' })).toBeVisible();
@@ -278,21 +319,22 @@ describe('the empty state', () => {
     await expect
       .element(page.getByText('Apps you open, connect or buy show up here', { exact: false }))
       .toBeVisible();
-    const cta = page.getByTestId('apps-home-empty-browse');
-    await expect.element(cta).toHaveTextContent('Browse the store');
+    const cta = page.getByRole('link', { name: 'Get apps', exact: true });
+    await expect.element(cta).toBeVisible();
     expect(cta.element().getAttribute('href')).toBe('/apps/store');
+    expect(page.getByText('Browse the store').elements()).toHaveLength(0);
 
     // The "Popular apps" strip and its second `listAvailable` read are gone.
     expect(page.getByTestId('apps-home-popular').elements()).toHaveLength(0);
     expect(page.getByRole('heading', { name: 'Popular apps' }).elements()).toHaveLength(0);
-    expect(page.getByText('Neon Sketch').elements()).toHaveLength(0);
+    expect(appLink('Neon Sketch').elements()).toHaveLength(0);
     expect(mocks.listAvailableInputs).toHaveLength(0);
     expect(page.getByTestId('apps-home-tile').elements()).toHaveLength(0);
   });
 
   test('with apps, there is no empty state', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     expect(page.getByTestId('apps-home-empty').elements()).toHaveLength(0);
   });
 });
@@ -312,7 +354,7 @@ describe('recents on the home', () => {
     page
       .getByTestId('apps-home-tile')
       .elements()
-      .map((t) => names.find((n) => (t.textContent ?? '').includes(n)) ?? '?');
+      .map((t) => names.find((n) => tileName(t) === n) ?? '?');
 
   test('🔴 this account’s recents lead the grid, deduped against the server list', async () => {
     // Recorded oldest-first, so the store holds [Prompt Lab, Neon Sketch] newest-first.
@@ -340,7 +382,7 @@ describe('recents on the home', () => {
     mocks.detailIcons = { 'neon-sketch': 'https://img.invalid/neon.png' };
     renderWithProviders(<AppsHomeBody />);
 
-    await expect.element(page.getByText('Neon Sketch')).toBeVisible();
+    await expect.element(appLink('Neon Sketch')).toBeVisible();
     // Prompt Lab is BOTH a recent and a server row → one tile, placed by recents order;
     // Pixel Forge (server only) follows.
     expect(tileOrder(['Prompt Lab', 'Neon Sketch', 'Pixel Forge'])).toEqual([
@@ -370,8 +412,8 @@ describe('recents on the home', () => {
       73
     );
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
-    expect(page.getByText('Neon Sketch').elements()).toHaveLength(0);
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    expect(appLink('Neon Sketch').elements()).toHaveLength(0);
   });
 
   test('🔴 recents alone keep the home out of its empty state', async () => {
@@ -388,13 +430,15 @@ describe('recents on the home', () => {
       41
     );
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Neon Sketch')).toBeVisible();
+    await expect.element(appLink('Neon Sketch')).toBeVisible();
     expect(page.getByTestId('apps-home-empty').elements()).toHaveLength(0);
   });
 });
 
 describe('the launcher tile', () => {
-  test('🔴 icon + one-line name; the full name is the hover title and in the accessible name', async () => {
+  // Titles-hidden redesign: names truncated on a phone, so tiles are icon-only and the name
+  // lives in the accessible name and a hover/focus tooltip.
+  test('🔴 icon only, no visible name; the FULL name is the accessible name and the hover tooltip', async () => {
     const LONG = 'Pixel Forge Ultra Deluxe Background Remover And Upscaler Studio';
     mocks.myApps = {
       data: served([{ ...PAGE_APP, name: LONG }]),
@@ -402,33 +446,191 @@ describe('the launcher tile', () => {
       isError: false,
     };
     renderWithProviders(<AppsHomeBody />);
-    const link = page.getByRole('link', { name: `Open ${LONG}` });
+    const link = page.getByRole('link', { name: LONG, exact: true });
     await expect.element(link).toBeVisible();
     const a = link.element() as HTMLAnchorElement;
-    expect(a.getAttribute('title')).toBe(LONG);
-    // The icon (letter avatar here: no icon url) is inside the launch link.
+    // The icon (letter avatar here: no icon url) is inside the launch link, and its monogram
+    // is the ONLY text the tile renders: no name under it.
     const icon = a.querySelector('[data-testid="apps-home-tile-icon"]') as HTMLElement;
     expect(icon).toBeTruthy();
     expect(icon.textContent).toBe('P');
+    const tile = page.getByTestId('apps-home-tile').element() as HTMLElement;
+    expect(tile.innerText.trim()).toBe('P');
+    expect(tile.textContent).not.toContain('Pixel Forge');
+    // No native `title` (it would double the tooltip); the tooltip shows the full name on hover.
+    expect(a.getAttribute('title')).toBeNull();
+    expect(page.getByRole('tooltip').elements()).toHaveLength(0);
+    await userEvent.hover(a);
+    await expect.element(page.getByRole('tooltip')).toHaveTextContent(LONG);
+  });
+
+  test('the name tooltip also shows on keyboard focus', async () => {
+    renderWithProviders(<AppsHomeBody />);
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    launch('Pixel Forge').focus();
+    await expect.element(page.getByRole('tooltip')).toHaveTextContent('Pixel Forge');
   });
 
   test('🔴 an off-site tile opens a new tab with noopener noreferrer, and says so to AT', async () => {
     renderWithProviders(<AppsHomeBody />);
-    const link = page.getByRole('link', { name: 'Open Prompt Lab (opens in a new tab)' });
+    const link = page.getByRole('link', { name: 'Prompt Lab (opens in a new tab)', exact: true });
     await expect.element(link).toBeVisible();
     const a = link.element() as HTMLAnchorElement;
     expect(a.getAttribute('target')).toBe('_blank');
     expect(a.getAttribute('rel')).toBe('noopener noreferrer');
-    expect(a.getAttribute('title')).toBe('Prompt Lab');
     expect(a.querySelector('[data-testid="apps-home-tile-external"]')).toBeTruthy();
   });
 
   test('the ⋮ is keyboard-reachable: Tab from the launch link lands on it', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     launch('Pixel Forge').focus();
     await userEvent.keyboard('{Tab}');
     expect(document.activeElement?.getAttribute('aria-label')).toBe('More options for Pixel Forge');
+  });
+});
+
+// Menu redesign (operator decision, "Long-press / right-click menu"): no always-visible ⋮; the
+// menu opens on right-click, long-press, the context-menu key or Shift+F10, headed by the name.
+describe('the tile menu', () => {
+  const EXPECTED_ITEMS = ['Manage permissions', 'View in store', 'Remove from My apps'];
+
+  /** The open menu's header text and item names, in order. */
+  async function openMenuContents() {
+    const menu = page.getByRole('menu');
+    await expect.element(menu).toBeVisible();
+    const header = page.getByTestId('apps-home-tile-menu-name').element();
+    const items = page
+      .getByRole('menuitem')
+      .elements()
+      .map((e) => (e.textContent ?? '').trim());
+    return { header: (header.textContent ?? '').trim(), items, menu: menu.element() };
+  }
+
+  test('🔴 right-click opens the menu, headed with the app name, with every action', async () => {
+    renderWithProviders(<AppsHomeBody />);
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    expect(page.getByRole('menu').elements()).toHaveLength(0);
+    await userEvent.click(appLink('Pixel Forge'), { button: 'right' });
+    const { header, items, menu } = await openMenuContents();
+    expect(header).toBe('Pixel Forge');
+    // The header comes before the actions.
+    const headerEl = page.getByTestId('apps-home-tile-menu-name').element();
+    const firstItem = page.getByRole('menuitem').elements()[0];
+    expect(menu.contains(headerEl)).toBe(true);
+    expect(
+      headerEl.compareDocumentPosition(firstItem) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(items).toEqual(EXPECTED_ITEMS);
+  });
+
+  test('🔴 the right-click menu still runs its actions (Remove calls the mutation)', async () => {
+    renderWithProviders(<AppsHomeBody />);
+    await expect.element(appLink('Prompt Lab')).toBeVisible();
+    await userEvent.click(appLink('Prompt Lab'), { button: 'right' });
+    await userEvent.click(page.getByRole('menuitem', { name: 'Remove from My apps' }));
+    await expect.poll(() => mocks.hide.mock.calls.length).toBe(1);
+    expect(mocks.hide).toHaveBeenCalledWith({ slug: 'prompt-lab' });
+  });
+
+  test('🔴 Shift+F10 and the context-menu key on a focused tile open the same menu', async () => {
+    renderWithProviders(<AppsHomeBody />);
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    for (const keys of ['{Shift>}{F10}{/Shift}', '{ContextMenu}']) {
+      launch('Pixel Forge').focus();
+      await userEvent.keyboard(keys);
+      const { header, items } = await openMenuContents();
+      expect(header).toBe('Pixel Forge');
+      expect(items).toEqual(EXPECTED_ITEMS);
+      await userEvent.keyboard('{Escape}');
+      await expect.poll(() => page.getByRole('menu').elements()).toHaveLength(0);
+    }
+  });
+
+  test('the ⋮ button still opens the menu by click and carries the name header', async () => {
+    renderWithProviders(<AppsHomeBody />);
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    await userEvent.click(page.getByRole('button', { name: 'More options for Pixel Forge' }));
+    const { header, items } = await openMenuContents();
+    expect(header).toBe('Pixel Forge');
+    expect(items).toEqual(EXPECTED_ITEMS);
+  });
+
+  describe('long-press on touch', () => {
+    /** A touch pointer event on `el`, the shape a finger produces. */
+    function touch(el: Element, type: 'pointerdown' | 'pointerup' | 'pointermove', dx = 0) {
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerType: 'touch',
+          isPrimary: true,
+          button: 0,
+          clientX: r.left + r.width / 2 + dx,
+          clientY: r.top + r.height / 2,
+        })
+      );
+    }
+    /**
+     * Click `a` and report whether the tile cancelled it. A window listener in the bubble phase
+     * runs after every React handler, records whether the click was already cancelled, and
+     * cancels it itself so the test frame never navigates. If the tile also stopped the click
+     * propagating, that listener never runs and `dispatchEvent`'s return value answers.
+     */
+    function clickWasSuppressed(a: Element) {
+      let seen: boolean | null = null;
+      const listener = (e: Event) => {
+        seen = e.defaultPrevented;
+        e.preventDefault();
+      };
+      window.addEventListener('click', listener);
+      const notCancelled = a.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true })
+      );
+      window.removeEventListener('click', listener);
+      return seen ?? !notCancelled;
+    }
+
+    test('🔴 holding a tile opens its menu, and the release does NOT launch the app', async () => {
+      renderWithProviders(<AppsHomeBody />);
+      await expect.element(appLink('Prompt Lab')).toBeVisible();
+      const a = launch('Prompt Lab');
+      touch(a, 'pointerdown');
+      const { header, items } = await openMenuContents();
+      expect(header).toBe('Prompt Lab');
+      expect(items).toEqual(EXPECTED_ITEMS);
+      touch(a, 'pointerup');
+      expect(clickWasSuppressed(a)).toBe(true);
+      expect(page.getByRole('menu').elements()).toHaveLength(1);
+    });
+
+    test('a quick tap launches (no menu, click not cancelled); a drag (scroll) never opens it', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+      try {
+        renderWithProviders(<AppsHomeBody />);
+        await expect.element(appLink('Prompt Lab')).toBeVisible();
+        const a = launch('Prompt Lab');
+        touch(a, 'pointerdown');
+        await vi.advanceTimersByTimeAsync(100);
+        touch(a, 'pointerup');
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(page.getByRole('menu').elements()).toHaveLength(0);
+        expect(clickWasSuppressed(a)).toBe(false);
+
+        touch(a, 'pointerdown');
+        touch(a, 'pointermove', 40);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(page.getByRole('menu').elements()).toHaveLength(0);
+
+        // Positive control: the same hold, unmoved, does open it under these fake timers.
+        touch(a, 'pointerdown');
+        await vi.advanceTimersByTimeAsync(1000);
+        await expect.element(page.getByRole('menu')).toBeVisible();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
 
@@ -448,9 +650,9 @@ describe('the empty state after removing everything', () => {
       .toBeVisible();
     await expect.element(page.getByText('Apps you open again will come back here.')).toBeVisible();
     expect(page.getByRole('heading', { name: 'No apps yet' }).elements()).toHaveLength(0);
-    expect(page.getByTestId('apps-home-empty-browse').element().getAttribute('href')).toBe(
-      '/apps/store'
-    );
+    expect(
+      page.getByRole('link', { name: 'Get apps', exact: true }).element().getAttribute('href')
+    ).toBe('/apps/store');
   });
 
   test('🔴 the server already dropped every app (no rows, removedCount 1) → still "removed", not "No apps yet"', async () => {
@@ -477,11 +679,9 @@ describe('Remove from My apps', () => {
 
   test('🔴 the menu item calls the mutation with the slug, and the tile disappears', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     await removeViaMenu('Pixel Forge');
-    await expect
-      .poll(() => page.getByText('Pixel Forge', { exact: true }).elements())
-      .toHaveLength(0);
+    await expect.poll(() => appLink('Pixel Forge').elements()).toHaveLength(0);
     expect(mocks.hide).toHaveBeenCalledTimes(1);
     expect(mocks.hide.mock.calls[0][0]).toEqual({ slug: 'pixel-forge' });
     // The other tile stays.
@@ -493,7 +693,7 @@ describe('Remove from My apps', () => {
 
   test('🔴 Undo restores the tile and calls unhide for the same slug', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     await removeViaMenu('Pixel Forge');
     await expect.poll(() => page.getByTestId('apps-home-tile').elements().length).toBe(1);
     await userEvent.click(page.getByTestId('apps-home-undo'));
@@ -505,7 +705,7 @@ describe('Remove from My apps', () => {
 
   test('🔴 the status region is mounted while idle, so the removal is announced into it', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     const region = page.getByTestId('apps-home-removed-status');
     // Present and EMPTY before anything is removed — a live region inserted together with its
     // message is not reliably announced.
@@ -521,7 +721,7 @@ describe('Remove from My apps', () => {
 
   test('Undo names what it undoes', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     await removeViaMenu('Pixel Forge');
     await expect
       .element(page.getByRole('button', { name: 'Undo removing Pixel Forge' }))
@@ -530,7 +730,7 @@ describe('Remove from My apps', () => {
 
   test('🔴 Undo returns focus to the page heading, not <body>', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     await removeViaMenu('Pixel Forge');
     const undo = page.getByTestId('apps-home-undo');
     await expect.poll(() => document.activeElement).toBe(undo.element());
@@ -541,7 +741,7 @@ describe('Remove from My apps', () => {
 
   test('Dismiss with focus inside also returns focus to the heading', async () => {
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     await removeViaMenu('Pixel Forge');
     await userEvent.click(page.getByRole('button', { name: 'Dismiss' }));
     await expect.poll(() => page.getByTestId('apps-home-removed').elements().length).toBe(0);
@@ -557,7 +757,7 @@ describe('Remove from My apps', () => {
     /** Remove Pixel Forge and wait for the bar, with focus on its Undo (set on appear). */
     async function removeAndWaitForBar() {
       renderWithProviders(<AppsHomeBody />);
-      await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+      await expect.element(appLink('Pixel Forge')).toBeVisible();
       await removeViaMenu('Pixel Forge');
       const undo = page.getByTestId('apps-home-undo');
       await expect.poll(() => document.activeElement).toBe(undo.element());
@@ -614,7 +814,7 @@ describe('Remove from My apps', () => {
       throw new Error('nope');
     });
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
     await removeViaMenu('Pixel Forge');
     await expect.poll(() => mocks.hide.mock.calls.length).toBe(1);
     await expect.poll(() => page.getByTestId('apps-home-tile').elements().length).toBe(2);
@@ -635,8 +835,8 @@ describe('Remove from My apps', () => {
       isError: false,
     };
     const { unmount } = await renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Prompt Lab')).toBeVisible();
-    expect(page.getByText('Pixel Forge', { exact: true }).elements()).toHaveLength(0);
+    await expect.element(appLink('Prompt Lab')).toBeVisible();
+    expect(appLink('Pixel Forge').elements()).toHaveLength(0);
     await unmount();
 
     // Opening it in this browser now (after the hide) brings it back.
@@ -652,7 +852,7 @@ describe('Remove from My apps', () => {
       41
     );
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge', { exact: true })).toBeVisible();
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
   });
 
   test('🔴 an off-site recent under an OLDER slug stays removed once the server drops its row', async () => {
@@ -673,15 +873,15 @@ describe('Remove from My apps', () => {
       served([PAGE_APP], { 'prompt-lab': hiddenAt }, 1, map);
     mocks.myApps = { data: payload({ apl_off1: 'prompt-lab' }), isLoading: false, isError: false };
     const { unmount } = await renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Pixel Forge', { exact: true })).toBeVisible();
-    expect(page.getByText('Prompt Lab', { exact: true }).elements()).toHaveLength(0);
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    expect(appLink('Prompt Lab').elements()).toHaveLength(0);
     await unmount();
 
     // Control: the same payload without the dropped-row map resurrects it — the fixture
     // reaches the path the map closes.
     mocks.myApps = { data: payload({}), isLoading: false, isError: false };
     renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByText('Prompt Lab', { exact: true })).toBeVisible();
+    await expect.element(appLink('Prompt Lab')).toBeVisible();
   });
 
   /**
@@ -719,11 +919,7 @@ describe('Remove from My apps', () => {
         mocks.listeners.forEach((l) => l());
       });
     }
-    const names = () =>
-      page
-        .getByTestId('apps-home-tile-name')
-        .elements()
-        .map((e) => e.textContent);
+    const names = () => page.getByTestId('apps-home-tile').elements().map(tileName);
     const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
     /** Move focus off the bar (Undo takes it on appear, which pauses the timer). */
     async function blurBar() {
@@ -756,7 +952,7 @@ describe('Remove from My apps', () => {
 
     async function renderAndRemove(name: string) {
       renderWithProviders(<AppsHomeBody />);
-      await expect.element(page.getByText(name)).toBeVisible();
+      await expect.element(appLink(name)).toBeVisible();
       await removeViaMenu(name);
       await expect.poll(() => mocks.hide.mock.calls.length).toBe(1);
       await expect.poll(names).not.toContain(name);
@@ -936,7 +1132,7 @@ describe('Remove from My apps', () => {
         return serverHide(input);
       });
       const { unmount } = await renderWithProviders(<AppsHomeBody />);
-      await expect.element(page.getByText('Pixel Forge')).toBeVisible();
+      await expect.element(appLink('Pixel Forge')).toBeVisible();
       await removeViaMenu('Pixel Forge');
       await expect.poll(() => mocks.hide.mock.calls.length).toBe(1);
       await expect
