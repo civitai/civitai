@@ -27,10 +27,10 @@ import {
  */
 
 /**
- * The creator app's App Blocks app id. Empty until that app is registered: every message is
- * refused until then.
+ * The creator app's App Blocks app id. Until that app is registered this is a value no app id
+ * takes, so every app is refused.
  */
-export const REMIX_APP_CREATOR_APP_IDS: readonly string[] = [];
+export const REMIX_APP_CREATOR_APP_ID = 'unregistered:remix-app-creator';
 
 export const REMIX_CREATOR_HOST_ERRORS = [
   'not the remix app creator',
@@ -49,15 +49,15 @@ export function remixCreatorRefusal({
   flagOn,
   ready,
   signedIn,
-  creatorAppIds = REMIX_APP_CREATOR_APP_IDS,
+  creatorAppId = REMIX_APP_CREATOR_APP_ID,
 }: {
   appId: string;
   flagOn: boolean;
   ready: boolean;
   signedIn: boolean;
-  creatorAppIds?: readonly string[];
+  creatorAppId?: string;
 }): RemixCreatorRefusal | null {
-  if (!creatorAppIds.includes(appId)) return 'not the remix app creator';
+  if (appId !== creatorAppId) return 'not the remix app creator';
   if (!flagOn) return 'remix app creator is off';
   if (!ready) return 'block is not ready';
   if (!signedIn) return 'sign in to build remix apps';
@@ -103,7 +103,10 @@ export async function validateRemixDraft(raw: unknown): Promise<RemixDraftValida
     return {
       ok: false,
       problems: parsed.error.issues.map((i) =>
-        problem(i.message, i.path.filter((p): p is string | number => typeof p !== 'symbol'))
+        problem(
+          i.message,
+          i.path.filter((p): p is string | number => typeof p !== 'symbol')
+        )
       ),
     };
   const spec = parsed.data;
@@ -111,7 +114,10 @@ export async function validateRemixDraft(raw: unknown): Promise<RemixDraftValida
   try {
     source = remixSpecToSource(spec);
   } catch (error) {
-    return { ok: false, problems: [problem(error instanceof Error ? error.message : String(error))] };
+    return {
+      ok: false,
+      problems: [problem(error instanceof Error ? error.message : String(error))],
+    };
   }
   if (new TextEncoder().encode(source).length > REMIX_USER_SOURCE_MAX_BYTES)
     return {
@@ -120,7 +126,8 @@ export async function validateRemixDraft(raw: unknown): Promise<RemixDraftValida
     };
   // Reads the module's header back and rebuilds it, byte for byte.
   const read = remixSourceSpec(source);
-  if (!read) return { ok: false, problems: [problem('The module does not read back to this spec')] };
+  if (!read)
+    return { ok: false, problems: [problem('The module does not read back to this spec')] };
 
   const app = compileRemixApp({ slug: 'draft', name: 'Draft', version: 1 }, read.spec);
   const { graph, issues } = await validateRemixApp((source_, log, references) =>
@@ -179,4 +186,23 @@ export function buildRemixSubmitConsentCopy({
       ? `This replaces your app ${slug}, and it leaves the menu until it is approved again`
       : null,
   };
+}
+
+/**
+ * The user id a block token names, read without verifying it. The submit runs on the session, so
+ * this only checks that the token on this page is the session viewer's before acting for them.
+ */
+export function blockTokenSubject(token: string): number | null {
+  const payload = token.split('.')[1];
+  if (!payload) return null;
+  try {
+    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
+    const { sub } = JSON.parse(json) as { sub?: unknown };
+    // `user:<id>`, as the mint writes it; an anonymous token's is `anon`.
+    const match = typeof sub === 'string' ? /^user:([1-9][0-9]*)$/.exec(sub) : null;
+    const id = match ? Number(match[1]) : NaN;
+    return Number.isSafeInteger(id) ? id : null;
+  } catch {
+    return null;
+  }
 }

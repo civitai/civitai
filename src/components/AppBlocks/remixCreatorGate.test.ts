@@ -47,10 +47,7 @@ describe('validateRemixDraft', () => {
     const ask = (node: typeof result.graph): typeof result.graph =>
       node.type === 'ask' && node.spec.kind === 'text' ? ask(node.branches[0].next) : node;
     const choice = ask(result.graph);
-    expect(choice.type === 'ask' && choice.branches.map((b) => b.answer)).toEqual([
-      'calm',
-      'bold',
-    ]);
+    expect(choice.type === 'ask' && choice.branches.map((b) => b.answer)).toEqual(['calm', 'bold']);
   });
 
   it('accepts every declarative seed app', async () => {
@@ -83,26 +80,26 @@ describe('validateRemixDraft', () => {
 
 describe('remixCreatorRefusal', () => {
   const base = { appId: 'app_creator', flagOn: true, ready: true, signedIn: true };
-  const creatorAppIds = ['app_creator'];
 
   it('lets the creator through with the flag on', () => {
-    expect(remixCreatorRefusal({ ...base, creatorAppIds })).toBeNull();
+    expect(remixCreatorRefusal({ ...base, creatorAppId: 'app_creator' })).toBeNull();
   });
 
   it('refuses any other app, even with the flag on', () => {
-    expect(remixCreatorRefusal({ ...base, appId: 'app_other', creatorAppIds })).toBe(
+    expect(remixCreatorRefusal({ ...base, appId: 'app_other', creatorAppId: 'app_creator' })).toBe(
       'not the remix app creator'
     );
   });
 
   it('refuses the creator with the flag off', () => {
-    expect(remixCreatorRefusal({ ...base, flagOn: false, creatorAppIds })).toBe(
+    expect(remixCreatorRefusal({ ...base, flagOn: false, creatorAppId: 'app_creator' })).toBe(
       'remix app creator is off'
     );
   });
 
   it('refuses every app while no creator is registered', () => {
     expect(remixCreatorRefusal(base)).toBe('not the remix app creator');
+    expect(remixCreatorRefusal({ ...base, appId: '' })).toBe('not the remix app creator');
   });
 });
 
