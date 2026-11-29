@@ -95,7 +95,7 @@ async function shownSourceKeys(isGreen: boolean) {
   );
 }
 
-// Green-site policy (civitai/civitai#10848): an owner sees their own unrated image; their own rated-mature one stays withheld, and a candidate the domain does not show is a locked siteRestricted slot.
+// Pins the green-site policy, civitai/civitai#10848.
 // On green: the owner's own unrated image and the safe one, never their own mature image or another
 // user's unrated one.
 describe('the images a comics read shows its owner on the green site', () => {

@@ -75,6 +75,7 @@ import {
 import {
   MAX_SELECTED_IMAGE_IDS,
   panelSourceImageUrl,
+  selectableCandidateKey,
   selectedImageIdsOf,
   viewerPanelMetadata,
   type ViewerCandidate,
@@ -850,7 +851,10 @@ async function polledMediaForViewer<
   ctx: ViewerCtx
 ) {
   const levels = new Map(
-    (polled.candidates ?? []).flatMap((c) => (c.key ? [[c.key, c.nsfwLevel ?? null] as const] : []))
+    (polled.candidates ?? []).flatMap((c) => {
+      const key = selectableCandidateKey(c);
+      return key ? [[key, c.nsfwLevel ?? null] as const] : [];
+    })
   );
   const keys = [...new Set([...levels.keys(), ...(polled.candidateImages ?? [])])];
   const shown = await panelForViewer(
@@ -870,10 +874,16 @@ async function polledMediaForViewer<
   return {
     imageUrl: shown.imageUrl,
     ...(polled.candidates && {
-      candidates: polled.candidates.flatMap<C | LockedSlot>((c) =>
-        c.requiresUnlock || (c.key && kept.has(c.key))
+      candidates: polled.candidates.flatMap<C | LockedSlot>((c) => {
+        const key = selectableCandidateKey(c);
+        if (!key) {
+          if (!c.requiresUnlock) return [];
+          const { key: _held, ...marker } = c;
+          return [marker as C];
+        }
+        return kept.has(key)
           ? [c]
-          : c.key && locked.has(c.key)
+          : locked.has(key)
           ? [
               {
                 requiresUnlock: true as const,
@@ -882,8 +892,8 @@ async function polledMediaForViewer<
                 nsfwLevel: c.nsfwLevel ?? null,
               },
             ]
-          : []
-      ),
+          : [];
+      }),
     }),
     ...(polled.candidateImages && {
       candidateImages: polled.candidateImages.filter((key) => kept.has(key)),
@@ -3322,8 +3332,8 @@ export const comicsRouter = router({
                 keepPrevious();
                 continue;
               }
-              // Locked candidate: marker only. The orchestrator MAY provide a blurred preview URL
-              // (forwarded transiently in the response), which is never persisted.
+              // A blocked output is stored as a marker; its preview url is forwarded in the response
+              // only for canUpgrade, never persisted.
               if (plan.kind === 'locked' || plan.kind === 'reuse') {
                 newCandidates.push(plan.entry);
                 blurredPreviews.push(
@@ -3407,21 +3417,20 @@ export const comicsRouter = router({
               // Per-candidate detail. Each entry corresponds to one orchestrator
               // output slot, in stable order. Locked entries carry the
               // ephemeral blurred URL for the owner's editor session only.
-              candidates: newCandidates.map((c, i) =>
-                'requiresUnlock' in c
-                  ? {
+              candidates: newCandidates.map((c, i) => {
+                const key = selectableCandidateKey(c);
+                return key
+                  ? { key, nsfwLevel: c.nsfwLevel ?? null }
+                  : {
                       requiresUnlock: true as const,
-                      blockedReason: c.blockedReason,
+                      blockedReason: ('blockedReason' in c && c.blockedReason) || 'canUpgrade',
                       blurredPreviewUrl: blurredPreviews[i] ?? null,
                       nsfwLevel: c.nsfwLevel ?? null,
-                    }
-                  : { key: c.key, nsfwLevel: c.nsfwLevel ?? null }
-              ),
+                    };
+              }),
               // Backward-compat for any caller still reading the flat string
               // array — only includes clean (downloaded) candidates.
-              candidateImages: newCandidates
-                .filter((c): c is { key: string; nsfwLevel?: number } => 'key' in c)
-                .map((c) => c.key),
+              candidateImages: newCandidates.flatMap((c) => selectableCandidateKey(c) ?? []),
               workflowId: panel.workflowId,
             };
           }
@@ -4002,10 +4011,8 @@ export const comicsRouter = router({
       // A locked candidate must be unlocked first via `unlockPanelGeneration`, even when it still
       // holds a key; on green, a candidate the domain does not show at its level is not offered.
       const offered = (c: (typeof candidates)[number]) =>
-        typeof c?.key === 'string' &&
-        c.key === input.selectedImageKey &&
-        !c.requiresUnlock &&
-        isLevelShownOnDomain(c.nsfwLevel, !!ctx.features.isGreen);
+        selectableCandidateKey(c) === input.selectedImageKey &&
+        isLevelShownOnDomain(c?.nsfwLevel, !!ctx.features.isGreen);
       if (!candidates.some(offered)) {
         throw throwBadRequestError(
           'Selected image is not among the available (unlocked) candidates'

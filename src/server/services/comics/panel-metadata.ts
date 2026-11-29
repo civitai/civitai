@@ -43,6 +43,17 @@ type CandidateRules = {
   keepLevel: (nsfwLevel: number | null) => boolean;
 };
 
+/**
+ * The key a stored candidate offers, or null. A locked candidate may still hold the key of an
+ * output since blocked; it never offers it. Every response that carries candidate keys takes them
+ * from here.
+ */
+export function selectableCandidateKey(entry: unknown): string | null {
+  if (typeof entry === 'string') return entry || null;
+  if (!isRecord(entry) || entry.requiresUnlock) return null;
+  return typeof entry.key === 'string' && entry.key ? entry.key : null;
+}
+
 function viewerCandidate(
   entry: unknown,
   { withKey, keepKey, keepLevel }: CandidateRules
@@ -51,18 +62,19 @@ function viewerCandidate(
     typeof entry === 'string' ? { key: entry } : isRecord(entry) ? entry : null;
   if (!stored) return null;
   const nsfwLevel = typeof stored.nsfwLevel === 'number' ? stored.nsfwLevel : null;
-  if (stored.requiresUnlock) {
+  const key = selectableCandidateKey(entry);
+  if (!key && stored.requiresUnlock) {
     return {
       requiresUnlock: true,
       blockedReason: typeof stored.blockedReason === 'string' ? stored.blockedReason : 'canUpgrade',
       nsfwLevel,
     };
   }
-  if (!withKey || typeof stored.key !== 'string' || !keepKey(stored.key)) return { nsfwLevel };
+  if (!withKey || !key || !keepKey(key)) return { nsfwLevel };
   // A level the domain does not show keeps its slot, locked, so the picker's slots stay in place.
   if (!keepLevel(nsfwLevel))
     return { requiresUnlock: true, blockedReason: 'siteRestricted', nsfwLevel };
-  return { key: stored.key, nsfwLevel };
+  return { key, nsfwLevel };
 }
 
 export const MAX_SELECTED_IMAGE_IDS = 100;

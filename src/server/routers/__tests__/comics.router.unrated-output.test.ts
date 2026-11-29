@@ -271,7 +271,7 @@ describe('comics.pollPanelStatus - an output that has not been rated yet', () =>
     expect(console.error).not.toHaveBeenCalled();
   });
 
-  // Green-site policy (civitai/civitai#10848): an owner sees their own unrated image; their own rated-mature one stays withheld, and a candidate the domain does not show is a locked siteRestricted slot.
+  // Pins the green-site policy, civitai/civitai#10848.
   it('on the green site sends a candidate rated above it as locked, with no key, and keeps a safe one', async () => {
     const polledSlots = async (isGreen: boolean) => {
       // A workflow unlocked for mature content leaves the R output unblocked.
@@ -310,6 +310,50 @@ describe('comics.pollPanelStatus - an output that has not been rated yet', () =>
       .candidateImages;
     expect(stored.map((c) => c.outputId)).toEqual(['b1', 'b2']);
     expect(JSON.stringify(result)).not.toContain('outputId');
+  });
+
+  describe('a locked candidate that keeps the key of an output since blocked', () => {
+    const pollKeptKey = async (viewer: { isGreen?: boolean; isModerator?: boolean } = {}) => {
+      givenPanel({
+        metadata: {
+          quantity: 2,
+          candidateImages: [
+            { key: 'kept-b1', nsfwLevel: 1, outputId: 'b1' },
+            { key: 'key-b2', nsfwLevel: 1, outputId: 'b2' },
+          ],
+        },
+      });
+      givenWorkflow([
+        output('b1', { nsfwLevel: 'pg', blockedReason: 'poi' }),
+        output('b2', { nsfwLevel: 'pg' }),
+      ]);
+      const ctx = fakeCtx();
+      const result = (await comicsRouter
+        .createCaller({
+          ...ctx,
+          user: { ...ctx.user, isModerator: !!viewer.isModerator },
+          features: { comicCreator: true, isGreen: !!viewer.isGreen },
+        } as never)
+        .pollPanelStatus({ panelId: PANEL_ID })) as {
+        candidates: Array<Record<string, unknown>>;
+        candidateImages: string[];
+      };
+      expect(console.error).not.toHaveBeenCalled();
+      return result;
+    };
+
+    it.each([
+      ['off the green site', {}],
+      ['on the green site', { isGreen: true }],
+      ['to a moderator who owns the panel', { isModerator: true }],
+    ])('is polled with no key %s, and the unlocked one keeps its key', async (_, viewer) => {
+      const result = await pollKeptKey(viewer);
+      expect(result.candidateImages).toEqual(['key-b2']);
+      expect(result.candidates[0]).toMatchObject({ requiresUnlock: true, blockedReason: 'poi' });
+      expect(result.candidates[0]).not.toHaveProperty('key');
+      expect(result.candidates[1]).toMatchObject({ key: 'key-b2' });
+      expect(JSON.stringify(result)).not.toContain('kept-b1');
+    });
   });
 
   it('saves the candidates once every output is rated', async () => {
@@ -1024,6 +1068,24 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
       ]);
     });
 
+    it('carries no key of a locked candidate into the copy', async () => {
+      dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
+        ...source,
+        metadata: {
+          candidateImages: [
+            { requiresUnlock: true, blockedReason: 'poi', key: 'kept', nsfwLevel: 1 },
+          ],
+        },
+      } as never);
+      dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+
+      await caller()
+        .duplicatePanel({ panelId: PANEL_ID })
+        .catch(() => undefined);
+
+      expect(JSON.stringify(copiedMetadata())).not.toContain('kept');
+    });
+
     it('by duplicateChapter', async () => {
       dbMock.dbWrite.comicChapter.findUnique.mockResolvedValue({
         name: 'one',
@@ -1152,7 +1214,23 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
     expect(mocks.updateWorkflow).not.toHaveBeenCalled();
   });
 
-  // Green-site policy (civitai/civitai#10848): an owner sees their own unrated image; their own rated-mature one stays withheld, and a candidate the domain does not show is a locked siteRestricted slot.
+  // Pins the green-site policy, civitai/civitai#10848.
+  it('sends no key for a slot still blocked after the unlock, though the slot keeps it stored', async () => {
+    panelWithSlots([
+      { key: 'kept-b1', nsfwLevel: 1, outputId: 'b1' },
+      { requiresUnlock: true, blockedReason: 'canUpgrade', outputId: 'b2' },
+    ]);
+    givenWorkflow(
+      [output('b1', { nsfwLevel: 'pg', blockedReason: 'poi' }), output('b2', { nsfwLevel: 'pg' })],
+      { allowMatureContent: true }
+    );
+
+    const result = await caller().unlockPanelGeneration({ panelId: PANEL_ID });
+
+    expect(storedSlots()[0]).toMatchObject({ requiresUnlock: true, key: 'kept-b1' });
+    expect(JSON.stringify(result)).not.toContain('kept-b1');
+  });
+
   it('on the green site sends a slot rated above it as locked, with no key, and keeps a safe one', async () => {
     const unlockedSlots = async (isGreen: boolean) => {
       selectedPanel();

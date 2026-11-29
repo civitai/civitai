@@ -473,6 +473,19 @@ describe('the panel debug view, an update and a duplicate of a blocked panel', (
     });
   });
 
+  it('debug info gives no key of a locked candidate', async () => {
+    dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
+      ...panelRow(clean()),
+      metadata: {
+        candidateImages: [
+          { requiresUnlock: true, blockedReason: 'poi', key: 'kept', nsfwLevel: 1 },
+        ],
+      },
+    } as never);
+    const { panel } = await callerFor(UPLOADER).getPanelDebugInfo({ panelId: 7 });
+    expect(JSON.stringify(panel.metadata)).not.toContain('kept');
+  });
+
   it('debug info returns stored error text without its links', async () => {
     dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
       ...panelRow(clean()),
