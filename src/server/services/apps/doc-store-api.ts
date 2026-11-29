@@ -156,6 +156,7 @@ import {
 } from '~/server/utils/shared-storage-rate-limit';
 import {
   APP_STORAGE_COLLECTION_NAME_RE,
+  APP_STORAGE_ENABLED_FEATURES,
   APP_STORAGE_PUBLISH_SCOPE,
   collectionNeedsPublishScope,
   type DeclaredStorageCollection,
@@ -698,7 +699,11 @@ async function presentDoc(doc: DocRecord, decl: DeclaredStorageCollection, signe
  * document's empty compatibility fields (`PresentedDoc`), nothing refuses a declaration without
  * them.
  */
-function presentDeclaration(decl: DeclaredStorageCollection, open: boolean) {
+function presentDeclaration(
+  decl: DeclaredStorageCollection,
+  open: boolean,
+  extensionsEnabled: boolean
+) {
   return {
     kind: decl.kind,
     visibility: decl.visibility,
@@ -706,6 +711,12 @@ function presentDeclaration(decl: DeclaredStorageCollection, open: boolean) {
     indexes: Object.fromEntries(decl.indexes),
     showAuthor: decl.showAuthor,
     ...(decl.keyedBy ? { keyedBy: decl.keyedBy, open } : {}),
+    // An extension collection names its base (source blockId + collection); the SDK's
+    // `extended()` reads this key. Gated on the `extensions` switch: turning it off is the
+    // rollback lever, and the collection then serves as a plain private one.
+    ...(extensionsEnabled && decl.extends
+      ? { extends: { from: decl.extends.from, collection: decl.extends.collection } }
+      : {}),
   };
 }
 
@@ -1156,7 +1167,8 @@ async function run(
   requested: OperationRoute,
   access: StorageAccess,
   store: DocStore,
-  via: AppStorageVia
+  via: AppStorageVia,
+  extensionsEnabled: boolean
 ): Promise<Reply> {
   const { ctx } = access;
   const ok = (body: unknown, status = 200): Reply => ({ status, body });
@@ -1200,7 +1212,8 @@ async function run(
             {
               ...presentDeclaration(
                 decl,
-                decl.keyedBy ? await isViewerKeyedWritable(ctx, name) : false
+                decl.keyedBy ? await isViewerKeyedWritable(ctx, name) : false,
+                extensionsEnabled
               ),
               ...(building
                 ? {
@@ -1517,6 +1530,11 @@ export type StorageApiDeps = {
    * `501 not_supported_here`, and answers each write's `seq` / `recordId`.
    */
   via?: AppStorageVia;
+  /**
+   * The `extensions` storage feature, which decides whether `info` names an extension
+   * collection's base. Unset: the compile-time switch, `APP_STORAGE_ENABLED_FEATURES.extensions`.
+   */
+  extensionsEnabled?: boolean;
 };
 
 /**
@@ -1580,6 +1598,7 @@ export function createStorageHandler(deps: StorageApiDeps = { store: getDocStore
   const shadow = deps.shadow ?? shadowAppDataList;
   const via = deps.via ?? 'direct';
   const getStore = deps.store ?? getDocStore;
+  const extensionsEnabled = deps.extensionsEnabled ?? APP_STORAGE_ENABLED_FEATURES.extensions;
   return async function storageHandler(req: NextApiRequest, res: NextApiResponse) {
     try {
       const match = servedMatch(
@@ -1666,7 +1685,7 @@ export function createStorageHandler(deps: StorageApiDeps = { store: getDocStore
       // Content levels (`doc-levels.ts`): with the flag on for the app whose documents this
       // reaches, the store gates every shared read on the token's viewer level.
       const gated = await withDocLevelGate(access, claims);
-      const reply = await run(req, body, op, gated, getStore(), via);
+      const reply = await run(req, body, op, gated, getStore(), via, extensionsEnabled);
       res.status(reply.status).json(reply.body);
       if (op.op === 'list' && reply.status === 200) {
         // After the response: the shadow only compares, and nothing it does reaches the caller.

@@ -6121,3 +6121,112 @@ describe('an index a reindex run is building (app-blocks-storage-index-backfill)
     expect(Object.hasOwn(await info(), 'indexStates')).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// EXTENSIONS in info: while the `extensions` switch is on, a collection declared with `extends`
+// names its base, so `@civitai/sdk`'s `extended()` can refuse a collection that is not one; off
+// (the compile-time default, and the rollback lever), info names none. The base's blockId and
+// collection name are distinct from every other string in the fixture.
+// ---------------------------------------------------------------------------
+
+describe('info: an extension collection names its base only while extensions are on', () => {
+  const EXT_SCOPES = ['apps:storage'];
+  const EXT_MANIFEST = {
+    scopes: EXT_SCOPES,
+    storage: {
+      imports: [{ from: 'ext-base-app-41', collections: ['ledger_rows'], access: 'read' }],
+      collections: {
+        annotations: {
+          visibility: 'private',
+          extends: { from: 'ext-base-app-41', collection: 'ledger_rows' },
+          indexes: { stars: 'number' },
+        },
+        scratch: { visibility: 'private' },
+      },
+    },
+  };
+  const PLAIN_KEYS = ['indexes', 'kind', 'showAuthor', 'visibility'];
+  const extClaims = (app: AppRow, uid: number): BlockTokenClaims => {
+    const iat = Math.floor(Date.now() / 1000);
+    return {
+      iss: 'civitai',
+      aud: 'civitai-app-block',
+      sub: `user:${uid}`,
+      iat,
+      exp: iat + 900,
+      jti: 'extends-info-jti-6261',
+      blockId: app.blockId,
+      appId: app.appId,
+      appBlockId: app.id,
+      blockInstanceId: `bki_${app.id}`,
+      ctx: {},
+      scopes: EXT_SCOPES,
+      maxBrowsingLevel: 1,
+    };
+  };
+  const collectionsOf = (r: Reply) => {
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return (r.body as { collections: Record<string, Record<string, unknown>> }).collections;
+  };
+
+  it('the manifest is declared on the serving path (every feature on)', () => {
+    expect(parseManifestStorage(EXT_MANIFEST, APP_STORAGE_ALL_FEATURES_ON).errors).toEqual([]);
+  });
+
+  it('switch ON: carries extends { from, collection } on the extension, and no extends key elsewhere', async () => {
+    const app = freshApps('approved', EXT_MANIFEST).A;
+    const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
+    const collections = collectionsOf(
+      await call({
+        token: t,
+        claims: extClaims(app, VIEWER_IDS.v1),
+        deps: { store: () => h.store, extensionsEnabled: true },
+        method: 'GET',
+        path: '',
+      })
+    );
+    expect(collections.annotations).toEqual({
+      kind: 'docs',
+      visibility: 'private',
+      indexes: { stars: 'number' },
+      showAuthor: false,
+      extends: { from: 'ext-base-app-41', collection: 'ledger_rows' },
+    });
+    // `toEqual` passes a key present as `undefined`, so the key sets are pinned too.
+    expect(Object.keys(collections.annotations).sort()).toEqual(['extends', ...PLAIN_KEYS]);
+    expect(Object.keys(collections.annotations.extends as object).sort()).toEqual([
+      'collection',
+      'from',
+    ]);
+    expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
+  });
+
+  it('switch OFF (the compile-time default, through the real route): no extends key, though the manifest declares one', async () => {
+    const app = freshApps('approved', EXT_MANIFEST).A;
+    const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
+    const collections = collectionsOf(await call({ token: t, method: 'GET', path: '' }));
+    expect(collections.annotations).toEqual({
+      kind: 'docs',
+      visibility: 'private',
+      indexes: { stars: 'number' },
+      showAuthor: false,
+    });
+    expect(Object.keys(collections.annotations).sort()).toEqual(PLAIN_KEYS);
+    expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
+  });
+
+  it('switch OFF passed explicitly: no extends key either', async () => {
+    const app = freshApps('approved', EXT_MANIFEST).A;
+    const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
+    const collections = collectionsOf(
+      await call({
+        token: t,
+        claims: extClaims(app, VIEWER_IDS.v1),
+        deps: { store: () => h.store, extensionsEnabled: false },
+        method: 'GET',
+        path: '',
+      })
+    );
+    expect(Object.keys(collections.annotations).sort()).toEqual(PLAIN_KEYS);
+  });
+});
