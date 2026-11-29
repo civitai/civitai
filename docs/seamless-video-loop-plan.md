@@ -1,28 +1,10 @@
 # Plan: seamless looping for videos on `/images`
 
-**Status:** v6.10, built and committed on the fork's `seamless-video-loop` branch, no PR yet (v6.3 plus
-what the build changed: see "Built" below; v6.5 adds the macOS Safari hand check; v6.6 the
-whole-playback check in the local app, and the worklet fix it led to; v6.7 the acceptance runs in
-Chrome, Edge and Firefox, the five defects they found and fixed, and three open items for the
-requester: Measurements, Acceptance runs; v6.8 the requester's decisions on those three, built and
-measured, and a frame-size limit for Firefox that the measurements led to: Acceptance runs, The
-requester's decisions; v6.9 the picture drawn through WebGL with each frame picked at its vsync, so
-a 60 fps clip shows 99.4–99.5% of its frames in Chrome, Edge and Firefox, replacing v6.8's Firefox software
-decoding and frame-size limit: Acceptance runs, WebGL and 60 fps; v6.10 the requester's hand checks in
-Edge and macOS Safari, Safari's menu Show Controls made to pin the bar and its Full Screen to do
-nothing, and v6.9's Chrome unmute hold resolved, as it no longer occurs on Chrome 158: Acceptance runs,
-The video menu in Safari, WebGL and 60 fps). The plan review passed on v3
-(6 of 6 lanes thumbs up, round 3), confirmed v5.1–v5.3, and passed v6.1: reuse, simplest, intent,
-scale and safety thumbs up; rollout unchanged since its v5.2 thumbs up, as v6 doesn't touch how it
-ships. v6 changes the design in three places:
-
-- audio leaves through an AudioWorklet instead of one `AudioBufferSourceNode` per decoded frame, after a
-  whole-playback check found Chrome garbling render quanta (Measurements);
-- in Firefox the menu's Play/Pause, Mute, Speed, Show Controls and Full Screen are greyed out;
-- every player clip gets a control bar modelled on the browser's own, with a seek bar.
-
-The defect that blocked merge is fixed (Measurements: Found and fixed). · **Date:** 2026-11-29 ·
-review-for: no task yet
+**Status:** v6.10, built and committed on the fork's `seamless-video-loop` branch, no PR yet. What the
+build changed against the design is under Built; the requester's hand checks and decisions are under
+What was asked and Decisions, and the results under Acceptance runs. The plan review passed on v3 (6 of
+6 lanes, round 3), confirmed v5.1–v5.3, and passed v6.1; how it ships hasn't changed since the rollout
+lane's v5.2 thumbs up. Nothing is open. · **Date:** 2026-11-29 · review-for: no task yet
 
 A looping video in the image detail view, at `/images/[imageId]` (the page, and the dialog with the same
 URL opened from a post or feed), leaves a silence and a visible hitch every time it wraps. This plan
@@ -55,7 +37,7 @@ The requester's words, verbatim, from the Claude Code session of 2026-11-19 wher
   everything else looks good at this stage."
 - Answers to the plan's questions:
   1. "I think I need to re-specify that the target location of this player is for urls that are
-     /images. for instance https://civitai.com/images/148873564 i.e. the place where a user actually
+     /images. for instance https://civitai.com/images/[an image id] i.e. the place where a user actually
      views a video. If /images is the detail view you mentioned, that is the only target, not the
      /posts pages. They should start muted and clip length should not be a factor."
   2. "same notes as 1, but defaulting to browser controls for viewers with native video controls
@@ -136,20 +118,20 @@ The requester's words, verbatim, from the Claude Code session of 2026-11-19 wher
 
 | Topic              | Decision                                                                                 | What the plan does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------ | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Surface            | Only `/images`                                                                           | The player runs only in the image detail view: the `/images/[imageId]` page and the dialog opened from a post or feed (`image-detail.dialog.ts:54` gives it the URL `/images/${imageId}`). Both render `ImageDetailCarousel`. Post pages, feeds and every other `EdgeVideo` user are untouched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Surface            | Only `/images`                                                                           | The player runs only in the image detail view: the `/images/[imageId]` page and the dialog opened from a post or feed (`image-detail.dialog.ts:54` gives it the URL `/images/${imageId}`). Both render `ImageDetailCarousel` with `seamlessLoopVideos`; the bounty entry page renders it too, without, and keeps today's element (v6.10 review). Post pages, feeds and every other `EdgeVideo` user are untouched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Mute               | Respect the remembered choice                                                            | Clips start muted, as today's default does. A viewer who unmuted in the detail view (`detailView_defaultMuted`, `ImageDetailCarousel.tsx:331-335`) starts unmuted, as today. If the page isn't allowed to play sound yet, that start does what today's element does: the play button shows (measured for both)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Length             | Clip length doesn't decide whether the player runs                                       | Any eligible clip gets the player                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Controls           | Fullscreen and seek, looking as close to the browser's own controls as possible          | Every player clip gets one control bar modelled on the browser's video controls: a full-width seek bar, play/pause, mute with a volume slider, elapsed and total time, download, and full screen (download asked for with v6.2's hand check). It hides after a still mouse during playback and shows while paused, or while pinned from the menu's Show Controls (v6.10). "Native Video Controls" viewers keep today's `<video>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Right-click        | The video menu; Play/Pause and Show controls greyed out, unclickable or removed          | An invisible `<video>` of the same file lies over the picture (the proxy, Design), so right-clicking opens the browser's own video menu. "Save video as", "Copy video address" and "Open video in new tab" are expected to act on the real file (checked by hand in Chrome, Firefox and macOS Safari). In Firefox the proxy sits in the media error state, where Firefox greys out Play/Pause, Mute, Speed, Show Controls and Full Screen (its menu code). Chrome's menu has no Play/Pause item and greys out Show all controls (hand check). Safari's can't grey out Show Controls or Full Screen: Show Controls pins the bar until Hide Controls, and Full Screen does nothing (v6.10). Today's click (play/pause) and drag-to-add go through the proxy too                                                                                                                                                                                                               |
 | What still changes | Listed for the requester                                                                 | (1) Playback speed is gone from the controls and from Firefox's menu, because a change of speed would change the audio's pitch. Accepted. (2) Frame items are greyed out: Firefox's "Take Snapshot" and Chrome's frame items. Accepted. (3) The menu's Play/Pause and Show controls are greyed out (Firefox) or absent and greyed out (Chrome). Asked for. In Firefox the same error state also greys out Mute and Full Screen, which work today; the bar has both. Accepted. (4) v6 reads "we do need a fullscreen button and a seek button still. The more similar it can look to the native interface, the better" as replacing today's always-visible round-button strip on clips of 30 s or less with the browser-style bar, which hides after a still mouse. The earlier answer was "keep the current heuristic". The requester chose the browser-style bar. (5) Start-up, next row. A viewer who wants today's behaviour exactly can turn on "Native Video Controls" |
-| Start-up           | Requester's bar: any improvement on native is fine; anything worse must not exceed 0.5 s | Met in every condition of the production acceptance runs (v6.7) in Chrome, Edge and Firefox: the largest shortfall is +225 ms to playing (Firefox, unmuted, chunk loaded, fast link), and from a cold page the player is 0.4–1.2 s ahead of today's element. The muted rows, rerun on v6.8 with the audio context made at start-up, are as before within run-to-run noise: the largest shortfall +47 ms (Edge, chunk loaded, fast link)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Start-up           | Requester's bar: any improvement on native is fine; anything worse must not exceed 0.5 s | Met in every condition run. Unmuted (v6.7, not rerun since): the largest shortfall is +225 ms to playing (Firefox, chunk loaded, fast link). Muted (last run in v6.10, after the player's code moved behind a lazy load, timed from the navigation or the move to the file so the chunk's wait counts): the largest is +275 ms (Edge, cold, 25 Mbit/s), with no added cost against v6.9 (Acceptance runs)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Unmute             | Make the audio context at start-up, not in the unmute's click (v6.8)                     | A muted start whose file has sound makes its context, suspended, just before its clock starts. There it costs 10–33 ms in Chrome and Edge and 4–12 ms in Firefox: the page's sound library has already made the costly first context of the page. The click no longer holds the picture in Chrome and Edge                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Picture clock      | Rate-limited corrections: "a few ms is below perception" (v6.8)                          | The picture runs at real-time speed and closes any gap to the audio clock's estimate at no more than 5% of real time; a gap over 0.25 s, or the context suspending or resuming, re-anchors it. Sync was unchanged in Chrome and Edge and came inside the window in Firefox                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Drawing            | WebGL; without it, today's element, not another canvas (v6.9)                            | The picture is drawn through WebGL 2, which keeps a hardware-decoded frame on the GPU. A browser without WebGL 2, or one that loses the context, gets today's `<video loop>`. This replaces v6.8's software decoding and frame-size limit in Firefox                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Frame rate         | 60 fps is a required baseline (v6.9)                                                     | Each vsync shows the frame nearest it on the clock, not the one due when the callback runs. A 1080p60 clip showed 99.4–99.5% of its frames over 40 s in Chrome, Edge and Firefox; today's element showed 93–96% in Chrome and Edge                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Content            | Uploads that don't loop cleanly are out of scope                                         | The player plays the file up to its shorter track's end. Files whose track ends differ by more than one video frame keep `<video loop>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Content            | Uploads that don't loop cleanly are out of scope                                         | The player plays the file up to its shorter track's end. Files whose track ends differ by more than one video frame fall back to `<video loop>` when opened. Like every fallback, that is reported (reason `eligibility`) and keeps today's element for the rest of the tab's session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Safari             | The requester's Mac; iOS skipped                                                         | macOS Safari passed the requester's hand checks (v6.5, and v6.10 with the menu's Show Controls and Full Screen as built). iOS Safari is not checked: the requester has no device (v6.7)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Branch             | The fork's `seamless-video-loop` branch                                                  | The PR goes from it to `civitai/civitai` `main`, per the README's contribution steps (`README.md:195-206`). #8486: whichever merges second rebases                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Branch             | The fork's `seamless-video-loop` branch                                                  | The PR goes from it to `civitai/civitai` `main`, per the README's contribution steps (`README.md:195-206`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Opt-in             | The `seamlessLoop` prop                                                                  | Set only by `ImageDetailCarousel`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Budget             | 128 MiB, from the stored `metadata.size`                                                 | Open to the reviewer; the post-video upload cap is 750 MB (`constants.ts:334`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Signal             | The PR author reads it                                                                   | After asking the owners to widen Faro's cohort for release day; otherwise the reading is stated as moderators only                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -385,7 +367,7 @@ a fresh browser profile, the worst case. The chunk itself took 65–453 ms.
 
 **Against the requester's bar** (better than native, or worse by no more than 0.5 s), the largest
 measured shortfall is +268 ms on the worklet output (above), and +225 ms in the production acceptance
-runs (Acceptance runs: Start-up). On v5's output it was:
+runs (Acceptance runs). On v5's output it was:
 
 - muted, cold chunk, Chrome on the CDN: +367 ms to the first frame;
 - unmuted, cold chunk, Firefox on the CDN: +397 ms to playing (worst single run +410 ms).
@@ -398,8 +380,8 @@ Chrome and Firefox):
 - The frame hold at the handoff equalled the run's normal frame time (50 ms against 50 ms).
 - The picture follows the audio clock through `getOutputTimestamp()`. The coarser
   `currentTime − outputLatency` left one 66.6 ms hold.
-- These were v5's output. On the worklet output the handoff held longer in v6.7 (Acceptance runs: The
-  unmute handoff); since v6.8 it doesn't in Chrome and Edge (The requester's decisions).
+- These were v5's output. On the worklet output the handoff held longer in v6.7; since v6.9 it doesn't, apart from a 74–84 ms
+  hold in Chrome 157 on the 60 fps clip that didn't recur on Chrome 158 (Acceptance runs).
 
 **No user activation** (each browser's own autoplay policy, Chrome and Firefox):
 
@@ -451,8 +433,8 @@ tagged so its bytes count apart):
   - the bar's Pause and Play work;
   - a menu Unmute and Mute move the player's sound, with the proxy's `muted` and the bar's labels
     following;
-  - with Loop unchecked the player stopped at the end of the pass, 21 ms late because the page uses a
-    25 ms timer (the build stops at the scheduled end), and Play carried on from the start;
+  - with Loop unchecked the player stopped at the end of the pass, 21 ms late: the sound stops at the
+    pass's last sample, the clock at the player's next 25 ms check. Play carried on from the start;
   - the proxy stayed unloaded, with 0 bytes, and the loop points had no gaps with sound on.
 - **By hand** (the requester):
   - Chrome's menu shows Loop, Open video in new tab, Save video as, Copy video address and Cast;
@@ -486,9 +468,10 @@ also counted downloading the Mediabunny bundle on every run; they are superseded
 
 ### Network and caching
 
-- The player downloads one copy of the file and nothing after the first pass: server-counted on the
-  local and rate-limited links, and request-counted on the CDN, where it was one sequential request
-  plus one 15 KB tail read in every logged run.
+- The player fetches nothing after the first pass. In total it fetched 1.07–1.34 copies of the file in
+  the acceptance runs (today's element 1.07–1.65): bytes in flight when the reader stops its first
+  request to read the index at the end, and ranges both a far read and the resumed download fetched.
+  On the CDN it was one sequential request plus one 15 KB tail read in every logged run.
 - A file larger than Mediabunny's own cache was fetched about 3× per pass. The sequential reader's
   buffer holds the whole file instead.
 - On every throttled link the player rebuffered (held its clock) and never fell back. At 10 Mbit/s,
@@ -512,463 +495,93 @@ also counted downloading the Mediabunny bundle on every run; they are superseded
   `src/utils/file-utils.ts`) and sets `crossOrigin="anonymous"` (`DrawingCanvas.tsx:121`,
   `src/utils/image-utils.ts:57`, `src/utils/media-preprocessors/video.preprocessor.ts:41`).
 
-### Acceptance runs on the local app (v6.7)
-
-Run on 2026-11-23 in Chrome 157, Edge 158 and Firefox 160 on Windows 10, on the local app (Built)
-with its stand-in CDN. **Production** runs used a production build of the branch served by
-`next start`: the flag on through its environment override for the player, off for today's element.
-The whole-playback meter needs the development build's pass hook, so those runs used the development
-server. Output was muted in the browser (`--mute-audio`, or a zero volume scale in Firefox) unless
-stated.
-
-**Whole playback** (as in Found and fixed above: every sample against its reference):
-
-| Cell                   | Edge   | Firefox | Audio checked (Edge / Firefox) |
-| ---------------------- | ------ | ------- | ------------------------------ |
-| 32 kHz upload, 3 seeks | 5 of 5 | 5 of 5  | 230 s / 226 s                  |
-| 32 kHz upload, no seek | 2 of 2 | 2 of 2  | 94 s / 92 s                    |
-| 48 kHz clip, 3 seeks   | 3 of 3 | 3 of 3  | 144 s / 143 s                  |
-| 48 kHz clip, no seek   | 2 of 2 | 2 of 2  | 97 s / 96 s                    |
-
-Chrome, rerun after the reader and disposal fixes (Built): 3 of 3 on the upload with seeks (136 s).
-On the final code, with every v6.7 fix, 2 runs per browser on the upload with seeks: 6 of 6 clean.
-The positive control, one chunk placed 1024 samples late, failed in every browser (1 bad window, 1
-gap).
-
-**Picture** (production, sound on, 40 s per run, 1 run per page and browser; a hold is a frame on
-screen longer than 2.5 source frames of 24 fps):
-
-- Chrome: the player held no frame (longest gap 67–69 ms); today's element held 114–122 ms at every
-  loop point, 7 of 7.
-- Edge: the player held once per run, 142–148 ms at 0.958 s into the clip, where today's element held
-  too (167–183 ms); today's element also held 109–122 ms at every loop point.
-- Firefox: with the player the page ran at 30 animation frames a second (60 with today's element), and
-  the player held 116–165 ms two or three times per run, once at a loop point. Firefox takes a median
-  11 ms (p95 42, max 74) to draw a hardware-decoded frame to the canvas, against 0.2 ms in Chrome and
-  Edge; decoding in software (`hardwareAcceleration: 'prefer-software'`) brings it to 4 ms (max 7)
-  (96 frames each, on a standalone page). Decided in v6.8: software decoding (The requester's
-  decisions, below); replaced in v6.9 by drawing through WebGL (WebGL and 60 fps, below).
-
-**A hidden tab, 6 minutes** (development build; the whole-playback check runs through the hide and
-one loop point after it):
-
-| Browser and sound                             | Audio checked | Result                     | Timers while hidden |
-| --------------------------------------------- | ------------- | -------------------------- | ------------------- |
-| Chrome, `--mute-audio`                        | 203 s         | 59 s silent in each minute | once a minute       |
-| Edge, `--mute-audio`                          | 193 s         | the same                   | once a minute       |
-| Chrome, sound on (muted in the Windows mixer) | 392 s         | clean                      | every 100 ms        |
-| Edge, sound on (muted in the Windows mixer)   | 392 s         | clean                      | every 100 ms        |
-| Firefox, zero volume scale                    | 391 s         | clean                      | every 100 ms        |
-
-- About a minute after a silent page is hidden, Chrome and Edge run its timers once a minute, and
-  `--mute-audio` makes the page count as silent. The player feeds the worklet from a timer, so it
-  starved. A page playing sound is exempt: 3-minute reruns were clean with sound on in both, and
-  Chrome with `--mute-audio` failed again. A viewer who mutes the player in a hidden tab hears
-  nothing either way; the clock holds, and the return resyncs.
-- Firefox kept running animation frames in the hidden tab, so the player kept drawing (8,659 draws).
-- On the final code, sound on: Chrome, Edge and Firefox clean (392 s each), with the clock's frame
-  2, 21 and 20 ms after the return and no frame from the hidden stretch drawn. In the 25 s after the
-  return, Edge's picture was up to 182 ms off the clock for a moment, and Firefox stalled once.
-
-**Found and fixed: the return from a hidden tab decoded from the keyframe.** On those 6-minute runs
-Chrome and Edge showed the clock's frame 411–995 ms after the return. The test upload has one keyframe,
-at 0, for its 9.4 s, and the restart from v6.3 decodes from the keyframe before the clock. Six returns
-per session from a 20 s hide (production, sound on), timed from the return to the first frame drawn
-within 0.1 s of the clock:
-
-| Return                    | Chrome median (max) | Edge median (max) | Over 0.5 s | Stale frames first |
-| ------------------------- | ------------------- | ----------------- | ---------- | ------------------ |
-| The player, before        | 309 ms (583)        | 366 ms (552)      | 4 of 12    | 1                  |
-| The player, after the fix | 4 ms (47)           | 24 ms (36)        | 0          | 0                  |
-| Today's element           | 18 ms (30)          | 26 ms (34)        | 0          | 6                  |
-
-In Chrome the time grew with how far into the clip the return fell: 265–309 ms about 0.1–1.9 s in,
-546–583 ms about 7.5 s in. Today's element first showed a frame more than 0.2 s off the clock in half
-its returns. The fix: in a hidden tab with sound on, the timers keep running (above), so the player
-releases frames undrawn as their time passes, and its decoder stays at the clock. A silent hidden tab
-keeps the restart. The browser test fails without the fix: the first frame drawn on return was
-0.28 s ahead of the clock.
-
-**The unmute handoff** (production, 3 runs per browser, the unmute clicked 2.5–5 s in): the longest
-hold within 1.5 s of the click, against a steady longest gap of about 50 ms (Chrome, Edge) and 75 ms
-(Firefox):
-
-- **Found and fixed: the unmute stalled its own clock.** The audio joins 0.15 s after the click, at
-  the matching sample, but the player's stall check saw nothing queued yet and held the clock
-  (`waiting`) for 47–121 ms, in 4 of 6 Chrome and Edge runs. The check now ignores the planned
-  silence before the join: 0 stalls in 9 runs after. The browser test fails without the fix in 3 of
-  3 runs, with the first decoded audio held back 30 ms.
-- **Open in v6.7, built in v6.8 (below): the audio context's constructor.** Unmuting constructs the
-  player's audio context in the click's task: 80–89 ms of an 89–100 ms long task in Chrome (none when
-  today's element unmutes; the DOM changes are the same icon swap). The picture holds 81–129 ms
-  there, skipping one or two frames.
-- **Open in v6.7, built in v6.8 (below): the output clock settling.** For about 100 ms after a context starts, Chrome's
-  `getOutputTimestamp()` settles: a reading without a performance time, then a context time that steps
-  back (49 ms, then 48 one frame later). The estimate the picture follows ends about 20 ms behind, and
-  the picture held 62–114 ms once more in 5 of 6 Chrome and Edge runs. Firefox's estimate jumps by up
-  to 116 ms (mostly 20–55) between frames throughout playback, which is why its picture is uneven. A
-  picture clock that follows the audio clock with rate-limited corrections would remove both, at a
-  few ms of sync.
-
-**Start-up against the requester's bar** (production; median ms from the element's mount to its first
-frame, with playing in brackets, each median taken on its own; 5 runs per condition, native and the
-player alternating. Cold opens the page in a fresh browser; warm moves to the file from another video
-on the client, so the chunk is loaded; the 25 Mbit/s limit applies to the file only):
-
-| Condition                | Chrome native | Chrome player | Edge native | Edge player | Firefox native | Firefox player |
-| ------------------------ | ------------- | ------------- | ----------- | ----------- | -------------- | -------------- |
-| Muted, cold, fast        | 1379 (1380)   | 509 (524)     | 1564 (1564) | 896 (899)   | 1478 (1478)    | 637 (512)      |
-| Muted, cold, 25 Mbit/s   | 1431 (1431)   | 638 (626)     | 1643 (1644) | 760 (762)   | 1806 (1807)    | 745 (634)      |
-| Muted, warm, fast        | 179 (179)     | 172 (193)     | 154 (154)   | 170 (181)   | 294 (294)      | 442 (464)      |
-| Muted, warm, 25 Mbit/s   | 443 (444)     | 356 (360)     | 441 (442)   | 371 (372)   | 621 (621)      | 539 (561)      |
-| Unmuted, cold, fast      | 1154 (1154)   | 577 (607)     | 1383 (1383) | 888 (921)   | 1435 (1435)    | 683 (685)      |
-| Unmuted, cold, 25 Mbit/s | 1251 (1251)   | 547 (771)     | 1289 (1289) | 837 (871)   | 1572 (1573)    | 609 (685)      |
-| Unmuted, warm, fast      | 135 (136)     | 232 (277)     | 136 (137)   | 195 (268)   | 279 (279)      | 448 (504)      |
-| Unmuted, warm, 25 Mbit/s | 447 (447)     | 359 (589)     | 444 (445)   | 363 (583)   | 586 (586)      | 509 (586)      |
-
-Every player run played, and every unmuted one with sound. The unmuted rows are from the final build;
-the muted rows from the build before the start fix below, which doesn't touch a muted start. Against
-the bar (better than native, or worse by no more than 0.5 s), the largest shortfall is Firefox with the
-chunk loaded on a fast link: +169 ms to the first frame and +225 ms to playing unmuted, +148 and +170
-muted. The slowest single player run reached playing in 995 ms. From a cold page, today's element took
-1.2–1.8 s from its mount to its first frame, the player 0.5–0.9 s.
-
-**Found and fixed: an unmuted start ran its clock early.** Unmuted at 25 Mbit/s, the player reached
-playing 9.5–10.1 s after its mount in every browser, though its first frame came in 0.36–1.07 s: about
-the time the whole file takes to download. Checking that sound is allowed resumed the audio context,
-which should stay suspended until the clock starts. The player starts once 0.3 s of audio is queued
-ahead of that clock; with the clock running, and the audio arriving about as fast as it plays on a link
-close to the file's bitrate, that happened only when the download ended. The check now leaves the
-context suspended while the clock is held: the same start reached playing in 782 ms. The browser test,
-with the first decoded audio held back 300 ms, fails without the fix.
-
-**Bytes** (production; the stand-in CDN counts bytes per file and requests at its redirect; 3 passes):
-
-| Case                       | Chrome | Edge  | Firefox |
-| -------------------------- | ------ | ----- | ------- |
-| Player, fast link          | 1.335  | 1.335 | 1.316   |
-| Player, 25 Mbit/s          | 1.068  | 1.065 | 1.069   |
-| Today's element, fast link | 1.447  | 1.632 | 1.651   |
-| Today's element, 25 Mbit/s | 1.096  | 1.078 | 1.071   |
-
-- Copies of the file in total; nothing is fetched twice for a later pass. Every request, logged at the
-  stand-in CDN, shows where the excess over one comes from:
-  - The reader stops its first request to read the file's index at the end. On the unthrottled local
-    link that request had been sent 11.5 MB by then, of which the reader had 2 MB; the rest was in
-    flight and discarded, and the download resumed from 2 MB (Chrome; Firefox the same, 12.6 MB).
-    At 25 Mbit/s, 0.2–0.5 MB had been sent.
-  - At 25 Mbit/s, about the file's own bitrate, playback overtook the download three times; each time
-    a 0.5 MB far read fetched what was needed, and the resumed download fetched that range again:
-    1.6 MB of the 1.9 MB excess.
-- A menu Play added nothing: in Chrome and Edge the proxy's `play()` was rejected (`AbortError`) as
-  the player emptied it, and the count matched the run without it; in Firefox it was refused
-  (`NotSupportedError`), 1.320 against 1.316.
-- A slide that unmounts stops downloading: moving to another video 4 s in at 5 Mbit/s, the file's
-  count did not grow over the next 7.5 s, in every browser.
-- Firefox's proxy made exactly one request, to the CDN's redirect (`Sec-Fetch-Dest: video`), and
-  went no further, so it fetched no video bytes. Firefox's other requests at the redirect are the
-  reader's: Firefox doesn't keep the 301 for `fetch`, so each of its range requests passes through
-  the redirect again (Chrome and Edge: once per file).
-
-**A refused unmuted start** (production, the remembered unmute, a fresh profile, each browser's own
-policy, nothing run in the page before reading it, since Playwright's script calls count as a user
-gesture): Chrome and Edge refused sound to both. Today's element sat paused at 0 s, its play button
-over a black box; the player drew its first frame, held its clock with the context suspended, and
-showed the same play button with its bar. One click played it with sound. Firefox allowed sound to
-both, and both played with it.
-
-**Audio-to-picture sync** (production; the sync fixture's white frame and 10 ms click share a
-timestamp every second; offset = when the white frame was drawn minus when the click was output,
-positive is audio first; 2 runs per row, 14–21 flashes each):
-
-| Start                              | Chrome median (max) | Edge median (max) | Firefox median (max) |
-| ---------------------------------- | ------------------- | ----------------- | -------------------- |
-| Unmuted                            | 3.5–14.8 (18.2)     | 4.1–4.5 (7.5)     | 20–22 (69)           |
-| Muted, unmuted by a click 2–3 s in | 9.3–11.9 (14.3)     | 8.8–14.6 (20.5)   | 19–38 (60)           |
-
-Chrome and Edge are inside the BT.1359 window (45 ms early, 125 ms late) on every flash, here and in
-an earlier run of the same (max 13.5 ms). Firefox's medians are inside, but single flashes reached
-47–69 ms early (68–164 ms in the earlier run). Both ends of the reading go through Firefox's
-`getOutputTimestamp()`, whose jumps (The unmute handoff) move the picture and scatter the reading
-alike; read through `currentTime − outputLatency` instead, Firefox's medians are 25–40 ms late, with
-the same spread.
-
-**Files with more than one edit:** the requester's test file with 20 edits per track played clean in
-Chrome, Edge and Firefox (development build, 1 run each with one seek: 23 s from the start and 14 s
-from the seek checked sample for sample, no silence beyond the seek's own).
-
-### The requester's decisions (v6.8)
-
-Run on 2026-11-24, same machine, browsers and local app as above; production build unless stated.
-
-**The audio context, made before the clock starts.** A muted start whose file has sound makes its
-context just before its clock starts, and suspends it at once if an earlier click on the page let it
-start running; the unmute resumes it.
-
-- **The click.** On a standalone page, 3 runs each: with the context made ahead, the unmute's handler
-  took 0.0–0.2 ms in every browser, and the context was running 18–64 ms later, off the main thread.
-  Made in the click, the handler took 81–106 ms in Chrome and Edge and 23–28 ms in Firefox.
-- **What it adds to start-up** (each run timed every audio context the page made). The site's
-  sound-effect library (Howler.js) makes an audio context on every page load. A page's first context
-  costs 74–107 ms in Chrome and Edge and 22–41 ms in Firefox; the player's own, made after it, took
-  10–33 ms in Chrome and Edge and 4–12 ms in Firefox, in every condition below and on a direct
-  landing with no click at all (contexts suspended). Muted start-up, with each run's native as its
-  control (median ms from mount to the first frame, playing in brackets; 5 runs each):
-
-| Muted                | Chrome native | Chrome player | Edge native | Edge player | Firefox native | Firefox player |
-| -------------------- | ------------- | ------------- | ----------- | ----------- | -------------- | -------------- |
-| Cold, fast           | 1263 (1264)   | 465 (492)     | 1318 (1319) | 596 (624)   | 1375 (1376)    | 523 (556)      |
-| Cold, 25 Mbit/s      | 1206 (1206)   | 517 (539)     | 1269 (1269) | 610 (609)   | 1701 (1702)    | 585 (578)      |
-| Warm, fast           | 150 (150)     | 149 (176)     | 139 (139)   | 160 (186)   | 387 (388)      | 282 (289)      |
-| Warm, 25 Mbit/s      | 442 (442)     | 355 (377)     | 445 (445)   | 354 (374)   | 584 (584)      | 452 (467)      |
-| Cold, no click, fast | 1274 (1274)   | 444 (471)     | 1306 (1306) | 589 (616)   | 1596 (1597)    | 646 (657)      |
-
-Against the bar, the largest shortfall is now +47 ms to playing (Edge, warm, fast); in v6.7's
-muted rows it was +170 ms (Firefox, warm, fast).
-
-- **Idle cost.** A suspended context costs no measurable CPU (20 s per mode, the browser's whole
-  process tree; Chrome and Edge 0.00–0.03 cores with or without one, Firefox 0.13 either way), and
-  Windows sees no active audio stream from it. Left running, a silent context holds a stream open,
-  which the player doesn't do.
-- **The unmute handoff now** (3 runs per browser, as before): in Chrome and Edge, no gap between draws
-  over 60 ms within 1.5 s of the click in 6 of 6 runs (steady 50 ms) and no long task; v6.7 held
-  83–129 ms. In Firefox, 2–4 gaps over 60 ms per run, the longest 64–100 ms (steady 52–55 ms),
-  against 9–13 gaps of up to 134 ms in v6.7 (steady 76–121 ms).
-
-**The picture clock, with rate-limited corrections.** The picture runs at real-time speed from its
-last reading and closes the gap to `getOutputTimestamp()`'s estimate with a 0.5 s time constant, at
-no more than 5% of real time. A gap over 0.25 s, or the context suspending or resuming, re-anchors
-it to the estimate. Chrome's estimate still steps back 10–20 ms about 100 ms after an unmute; the
-picture no longer holds for it. Sync, as in Acceptance runs (2 runs per row, 14–22 flashes each),
-v6.7 → v6.8:
-
-| Start               | Chrome median (max)               | Edge median (max)                 | Firefox median (max)    |
-| ------------------- | --------------------------------- | --------------------------------- | ----------------------- |
-| Unmuted             | 3.5–14.8 (18.2) → 6.9–12.3 (13.6) | 4.1–4.5 (7.5) → 10.2–15.0 (16.8)  | 20–22 (69) → 18–21 (38) |
-| Muted, then unmuted | 9.3–11.9 (14.3) → 5.0–11.3 (13.6) | 8.8–14.6 (20.5) → 1.7–14.6 (17.4) | 19–38 (60) → 12–22 (35) |
-
-Every flash in every browser is inside the BT.1359 window now; in v6.7 Firefox had flashes 47–69 ms
-early. Chrome's and Edge's medians move by up to 13 ms between runs, as in v6.7, and every flash
-stayed inside. A second reading places each click through the median mapping of the output
-timestamps within 1.5 s of it, rather than the one reading taken when the click arrived: its medians
-agree with the first within 1.5 ms in Chrome and Edge, and read 5–16 ms in Firefox, worst 34 ms.
-
-**Software decoding in Firefox, and a frame-size limit** (replaced in v6.9: WebGL and 60 fps, below).
-Every Firefox figure here was measured with Firefox's window off every screen, which v6.9 found makes
-it present a canvas that changes every frame at 30–40 Hz; on a screen, a hardware-decoded 2D draw
-takes 10–21 ms, not 42–117. The player's draw loop on a standalone page
-at each file's resolution (a 700 px tall canvas, 30 s; CPU is Firefox's whole process tree, in cores;
-frames drawn are of those due; 2 runs for the first, second and fourth rows, 1 for the others):
-
-| Clip (H.264)      | Today's element | Hardware decoding            | Software decoding           |
-| ----------------- | --------------- | ---------------------------- | --------------------------- |
-| 864×1056, 24 fps  | 0.17–0.18, all  | 0.34–0.35, 92%, 42 ms a draw | 0.58, 99%, 6 ms a draw      |
-| 1920×1080, 30 fps | 0.21, all       | 0.41–0.42, 57%, 55 ms        | 0.70–0.73, 99%, 12 ms       |
-| 2560×1440, 30 fps | 0.20, all       | 0.47, 46%, 70 ms             | 1.04, 95%, 21 ms            |
-| 3840×2160, 30 fps | 0.20–0.21, all  | 0.50–0.51, 28%, 115–117 ms   | 0.69–1.11, 35–48%, 47–53 ms |
-| 1920×1080, 60 fps | 0.25, 78%       | 0.41, 30%, 51 ms             | 0.90, 50%, 12 ms            |
-
-- A hardware-decoded draw is mostly waiting, not CPU: it held the main thread for 25–34 s of the
-  34 s. Chrome and Edge drew 99.8–100% of the 4K and 1080p60 clips' frames with hardware
-  decoding, at 0.3–0.4 ms a draw, and are unchanged.
-- Firefox now decodes in software where its decoder supports it: 0.24–0.31 cores more than hardware
-  decoding, for 99% of the frames instead of 57–92%. Above 1920×1080 by the stored width × height,
-  Firefox keeps today's element: at 4K neither decoder keeps up, and 1440p costs five times today's
-  element's CPU for 95% of the frames. Checked on the local app: Firefox gave a 3840×2160 file today's
-  element, playing, with no fallback recorded for the tab, and a 1920×1080 file the player; Chrome
-  gave both the player.
-- At 60 fps the limit doesn't help: with software decoding Firefox drew about 30 frames a second,
-  half of them, where today's element drew 78%. The stored metadata has no frame rate, so the rule
-  can't see it.
-- **Found and fixed: a seek in Firefox fell back to today's element.** With software decoding, the
-  whole-playback check (development build) failed in Firefox in 3 of 3 runs: after a seek the player
-  handed the clip to today's element. The fallback's reason wasn't captured; the one that fits is the
-  watchdog, which fires after 3 s without a new frame once the file is downloaded. The test upload
-  has one keyframe, so a seek decodes from the start of the clip. On a standalone page, Firefox's
-  software decoder reached 7.6 s into it in 3.8 s, its hardware decoder in 0.33 s (Chrome: 2.1 s and
-  0.30 s). After a seek the player now decodes in hardware up to the next keyframe, or the loop
-  point, and in software from there; a seek within 0.25 s of a keyframe stays in software. Firefox
-  then passed 2 of 2 runs, and each seek showed its target 236–477 ms after it (Chrome 110–354 ms,
-  Edge 120–295 ms). The browser tests run in Chromium, which never decodes in software here, so only
-  the Firefox runs check this.
-- The 40 s picture run (as in Acceptance runs): Firefox now runs the player's page at 60 animation
-  frames a second (30 in v6.7) and drew 23.9 of 24 frames a second, with no hold; v6.7 held 116–165
-  ms two or three times per run. Chrome held nothing; Edge held once, 161 ms 0.46 s into the clip,
-  where v6.7 also held once (142–148 ms at 0.958 s).
-
-**Rerun, besides the above.** The production runs in this section used the build before the seek
-fix, which changes only where Firefox decodes after a seek or restart; none of them made one.
-
-- The return from a hidden tab (6 returns per browser, as in Found and fixed): the clock's frame
-  first in 6 of 6 in Chrome (median 28 ms, max 31) and in Edge (median 19 ms, max 30), no stale frame.
-- Whole playback (development build, 3 seeks, an unmute after a muted start, so through the early
-  audio context): clean in Chrome and Edge, 2 of 2 each (one before the seek fix, one after), and in
-  Firefox 2 of 2 after it. The unmute's longest picture gap in those runs: Chrome 50–61 ms, Edge
-  52–55 ms, Firefox 67–84 ms.
-
-### WebGL and 60 fps (v6.9)
-
-Asked (v6.9): why Firefox decodes so poorly and whether it can be worked around; then WebGL with
-today's element as the only fallback, and 60 fps as a required baseline. Run on 2026-11-24, same
-machine and browsers; Firefox on a screen (below).
-
-**Why Firefox was slow.** Two causes, neither its hardware decoder, which decoded 560–593 frames a
-second (decoding alone, the test upload and a 1080p60 clip):
-
-- its 2D canvas copies each hardware-decoded frame back from the GPU: 10 ms a draw at 864×1056 and 19–23 ms at 1080p, the same with the canvas on the page or off it (Chrome and Edge: 0.3–0.4 ms);
-- its software decoder decoded 55 frames a second on the test upload.
-
-**Ways to draw** (a standalone page with the player's draw loop, Firefox on a screen, hardware
-decoding unless stated; main-thread ms per frame, and the share of due frames shown):
-
-| Clip                     | 2D canvas  | 2D, software decoding | WebGL       |
-| ------------------------ | ---------- | --------------------- | ----------- |
-| 864×1056, 24 fps         | 10 ms, 99% | 5 ms, all             | 0–1 ms, all |
-| 1920×1080, 30 fps        | 20 ms, 98% | 11 ms, all            | 0–1 ms, all |
-| 1920×1080, 60 fps        | 19 ms, 75% | 12 ms, 90%            | 0–1 ms, all |
-| 2560×1440 and 4K, 30 fps |            |                       | 0–1 ms, all |
-
-WebGPU's external textures measured the same as WebGL (off screen); WebGL is the more widely
-supported. Chrome and Edge drew through WebGL in 0.3 ms a frame at 4K30 and 1080p60.
-
-**Firefox off every screen.** The harness had kept every browser's window off the monitors. There,
-Firefox presents any canvas that changes every frame at 30–40 Hz, even a WebGL canvas cleared to a
-new colour with no video in it, and today's element dropped 19–22% of a 1080p60 clip's frames. On a
-screen: 60 Hz, and 0–2 frames dropped. Chrome and Edge are unaffected. The Firefox picture figures of
-v6.7 and v6.8 are off-screen ones; from here Firefox runs in a 420×340 window on a screen.
-
-**Picking the frame.** At 60 fps on a 60 Hz screen, which frame is due when the animation-frame
-callback runs depends on how late it runs: two can come due at one vsync and none at the next. On a
-1080p60 clip drawn through WebGL, picked when the callback runs (the player until now), Chrome
-showed 97% and Firefox 81%; picked by the callback's vsync time, Chrome 89%; picked as the frame
-nearest the vsync, 100% in both, with none skipped.
-
-**Built** (Built, below): WebGL 2 drawing with the frame nearest each vsync; without WebGL 2, or on a
-lost context, today's element. v6.8's software decoding in Firefox, its hardware catch-up after a
-seek and its frame-size limit are gone: hardware decoding reaches a seek point about ten times faster
-than software, and with WebGL it keeps up to 4K.
-
-**Results** (production build unless stated; Firefox on a screen):
-
-- Picture, 40 s per run with sound on: frames shown, and holds longer than 2.5 frames (L: at a loop
-  point):
-
-| Clip                   | Chrome player | Chrome today's       | Edge player   | Edge today's         | Firefox player |
-| ---------------------- | ------------- | -------------------- | ------------- | -------------------- | -------------- |
-| 1080p60, with sound    | 99.5%, 1 hold | 93.4%, 4 holds (3 L) | 99.5%, 1 hold | 96.1%, 7 holds (6 L) | 99.4%, no hold |
-| 864×1056 24 fps upload | 99.8%, 1 hold | 98.9%, 5 holds (4 L) | 99.8%, 1 hold | 98.9%, 5 holds (4 L) | 99.9%, no hold |
-
-Each player hold in Chrome and Edge was 122–182 ms, 0.3–0.7 s into the clip, once per run; today's element held once 0.88–1.0 s in. In Firefox, today's element reported 41% and 91% of its frames through `requestVideoFrameCallback` while its own count showed 0–2 of 2,039 dropped at 1080p60, so that callback isn't a measure of it there.
-
-- Unmute, 3 runs per browser and clip: on the 24 fps upload, no gap over 60 ms within 1.5 s of the
-  click in 9 of 9 runs, Firefox's included. On the 1080p60 clip, whose steady gaps are 17–33 ms, none
-  in Edge or Firefox; in Chrome one gap of 74–84 ms in 2 of 3 runs, from about 72 ms after the click
-  until the audio context ran at 145–160 ms, with no long task on the page: Chrome produced no
-  animation frames while the audio output started. Chrome was 157.0.8103.39. Rerun on 2026-11-29 on
-  Chrome 158.0.8127.37 with the player unchanged, the 60 fps clip, and a frame loop running from page
-  load: no frame gap over 30 ms after the click in 26 runs (7 on the development build; 15 on the
-  production build, muted and with sound, 5 of them reading the context every frame as v6.9's
-  diagnostic did; 4 with v6.9's diagnostic itself), and no long animation frame in that window. A page
-  with no player, a canvas redrawn every frame and a context resumed by a click, held no frame either
-  (18 runs, the player's context options and others). Not tested on Chrome 157 itself; resolved at the
-  requester's call: "lets consider consider it resolved".
-- Sync, as in Acceptance runs: every flash inside the BT.1359 window in every browser. Medians:
-  Chrome −8.2 to −2.6 ms, Edge −14.9 to −6.5 ms, Firefox −8.7 to +2.0 ms (−14.4 to −4.0 by the median
-  mapping); single flashes from −29.7 ms to +6.0 ms. Showing the nearest frame brings the picture up
-  to half a frame earlier, so the medians moved 10–20 ms towards picture first.
-- Start-up, muted, 3 runs per condition: the largest shortfall is +85 ms to playing (Firefox, warm,
-  fast link), then Edge +39 ms and Chrome +29 ms; from a cold page the player is 0.77–1.14 s ahead.
-- The return from a hidden tab, 6 returns each: the clock's frame first in 6 of 6 in Chrome (median
-  2 ms, max 7) and Edge (median 1 ms, max 11), no stale frame.
-- Firefox CPU, the standalone page on a screen (cores; WebGL with hardware decoding, v6.8's software
-  decoding into the 2D canvas, today's element): 1080p60 0.30–0.32, 0.99 (76% of frames shown),
-  0.28–0.33; the test upload 0.23, 0.55, 0.19.
-- Whole playback (development build, 3 seeks and an unmute): clean in Chrome, Edge and Firefox, 1 run
-  each; each seek showed its target 114–393 ms after it.
-
-### The video menu in Safari (v6.10)
-
-Asked (v6.10): the requester's Safari check found the menu's Show Controls doing nothing, and its Full
-Screen showing black while the sound played; the requester chose what each should do (What was
-asked). Run on 2026-11-29, from WebKit's source at `main` and Playwright's WebKit 26.0 for Windows,
-which has no WebCodecs, so it ran a page shaped like the player rather than the player.
-
-**What Safari's menu does** (WebKit's `ContextMenuController.cpp`, `HitTestResult.cpp`):
-
-- on macOS both items are enabled for every video, so neither can be greyed out;
-- Show Controls is titled Show or Hide from the element's `controls`, and choosing it flips
-  `controls`;
-- Full Screen takes the element itself, the empty proxy, full screen, and that request consumes the
-  page's user activation (`DocumentFullscreen.cpp`), so the page can't then ask for its container;
-- with `controls` set, Safari's own controls are live inside the proxy, unseen, and a page can't hide
-  them: among them a full-screen button top left, beyond the bar, and a click on the picture that
-  toggles the proxy.
-
-**Full screen leaves only the full-screen element clickable.** With the proxy full screen, WebKit and
-Chromium hit nothing else on the page, not even a popover drawn over it (`elementsFromPoint` lists the
-proxy and `<html>`), so the bar can't work there.
-
-**Handing full screen to the container**, tried in Chrome: the two stack, and leaving the container's
-returns to the empty proxy, which then no longer covers the picture. Playwright's input re-grants
-activation 20–70 ms after it is consumed (a popup shows the same), so its runs say nothing of Safari's
-menu. Dropped.
-
-**Drawing the player over the full-screen proxy**, built first: the picture filled the screen, without
-the bar. In the requester's Safari check a click didn't pause it. **Leaving full screen at once**,
-built next: on a Mac the way in and straight out is "very noticeable" (What was asked).
-
-**Refusing it.** An open popover can't go full screen: WebKit (`DocumentFullscreen.cpp`, the ready
-check) and Chromium refuse the request before anything changes on screen, and before WebKit uses up
-the activation. In Playwright's WebKit 26.0, a `<video>` shown as a popover refused both
-`requestFullscreen()` and `webkitEnterFullscreen()`, the call behind the menu item, with no
-`fullscreenchange`; without the popover, both went full screen. WebKit hit-tests again after the
-`contextmenu` event to find what the menu is for (`ContextMenuController.cpp`), so the proxy has to
-stay where it was while it is a popover.
-
-**Built** (Built, below): from the `contextmenu` event until the pointer next moves or presses, the
-proxy is an open popover held at its place on screen, so the menu's Full Screen does nothing; should
-a request still get through, it is left at once. Show Controls pins the bar until Hide Controls: in
-the same window the proxy carries `controls`, set to whether the bar is pinned. Show Controls passed
-the requester's Safari check.
-
-**Results:**
-
-- WebKit 26.0, the player's hold on a test page with a real right-click: the proxy kept its box, the
-  hit test at the click found it, its `webkitEnterFullscreen()` changed nothing, and a move released
-  it.
-- The local app in Chrome, a real right-click and the request from a key: refused, with no
-  `fullscreenchange`; the proxy kept its box, a move released it, and a click on the picture then
-  paused it.
-- The requester's Safari check: as expected.
+### Acceptance runs
+
+On the local app (Built), with a stand-in CDN, in Chrome 157–158, Edge 158 and Firefox 160 on
+Windows 10, 2026-11-23 to 2026-11-29; production build unless stated, and Firefox in a window on a
+screen (off every screen it presents a changing canvas at 30–40 Hz). The latest result for each
+check, with its version where it predates v6.9:
+
+- **Whole playback** (development build, every sample against its reference): clean in all three, with
+  and without seeks, on the 32 kHz upload and the 48 kHz clip, 2–5 runs per cell (v6.7), and on the
+  final audio path, with 3 seeks and an unmute, 1–2 runs per browser (v6.8–v6.9); the ±1024 control
+  failed in every browser. The requester's file with 20 edits per track played clean in all three
+  (v6.7).
+- **Picture** (40 s with sound): the player showed 99.4–99.5% of a 1080p60 clip's frames and
+  99.8–99.9% of the 24 fps upload's in all three; today's element showed 93–96% and 98.9% in Chrome and
+  Edge, holding at loop points. The player held once per run in Chrome and Edge, 122–182 ms 0.3–0.7 s
+  into the clip, where today's element also held once; never at a loop point, and not in Firefox.
+  Frames are drawn through WebGL 2 (0–1 ms a frame; Firefox's 2D canvas
+  copied each hardware-decoded frame back from the GPU, 10–23 ms), and each vsync shows the frame
+  nearest it.
+- **Sync:** every flash inside the BT.1359 window (45 ms early, 125 ms late) in every browser; medians
+  −15 to +2 ms.
+- **Start-up**, against the bar (better than native, or worse by no more than 0.5 s): the worst is
+  Firefox with the chunk loaded on a fast link, +225 ms to playing unmuted (v6.7); from a cold page the
+  player is 0.4–1.2 s ahead from its mount. Muted, rerun in v6.10 after the player's code moved behind
+  a lazy load (3 runs per condition, timed from the navigation or the move to the file, so the chunk's
+  wait counts): every condition within the bar, the largest +275 ms (Edge, cold, 25 Mbit/s). With the
+  chunk loaded, the player reached playing as fast as in v6.9 or faster (Chrome 388 ms against 414,
+  Edge 368 against 395, Firefox 422 against 540); from a cold page the medians moved both ways by up to
+  0.5 s, run-to-run noise (Chrome on a fast link, 5 runs: +78 ms against today's element, +115 in
+  v6.9). The audio context
+  is made before the clock starts (10–33 ms in Chrome and Edge, after the page's own), so the unmute's
+  click takes under 1 ms.
+- **Unmute:** the audio joins at its matching sample, with no gap over 60 ms within 1.5 s of the click
+  in any browser. A 74–84 ms Chrome hold on the 60 fps clip, in 2 of 3 runs on Chrome 157, didn't
+  recur in 26 runs on Chrome 158 with the player unchanged; resolved at the requester's call ("lets
+  consider consider it resolved").
+- **Hidden tab:** with sound on, the timers keep running and the picture keeps up; on return the
+  clock's frame comes first, within 11 ms (Chrome, Edge), with no stale frame. Chrome and Edge run a
+  silent hidden page's timers once a minute: a clip never unmuted keeps its clock running, one muted
+  after an unmute holds its clock when its audio runs dry, and either way the return resyncs.
+- **Bytes** (v6.7): 1.07–1.34 copies of the file per view (today's element 1.07–1.65); nothing is fetched
+  again for a later pass; a slide that unmounts stops downloading; a menu Play adds nothing; Firefox's
+  proxy fetches no video bytes.
+- **A refused unmuted start** (v6.7) shows today's play button with the bar; one click plays with sound.
+- **CPU**, Firefox only (Chrome's and Edge's per-process CPU wasn't readable): 0.23 cores on the upload
+  and 0.30–0.32 at 1080p60, against today's element's 0.19 and 0.28–0.33.
+- **Safari's video menu:** on macOS its Show Controls and Full Screen are enabled for every video
+  (WebKit's `ContextMenuController.cpp`). Show Controls is titled from `controls`, so the proxy carries
+  it, set to whether the bar is pinned, only while a menu is open. Full Screen would take the empty
+  proxy full screen, where nothing else can be clicked; an open popover can't go full screen, so while
+  a menu is open the proxy is one, held where it was, since WebKit hit-tests again after the
+  `contextmenu` event. Checked in Playwright's WebKit 26.0 and on the local app in Chrome; both items
+  passed the requester's Safari check.
+
+Tried and dropped: software decoding with a frame-size limit in Firefox (v6.8), replaced by WebGL; for
+Safari's Full Screen, drawing the player over the full-screen proxy (a click didn't pause it), then
+leaving full screen at once ("very noticeable" on a Mac). Each run's figures are in this file's git
+history.
 
 ## Existing systems
 
-| Part                                     | What already does some of it                                                                                                                                                                                          | Search that found it         | Extend or new, and why                                                                                                                                                          |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The `/images` surface                    | `ImageDetailCarousel` renders the detail view's media for both the page and the routed dialog (`image-detail.dialog.ts:25-54`)                                                                                        | read                         | **Extend:** it alone sets `seamlessLoop`                                                                                                                                        |
-| Looping playback                         | `EdgeVideo` puts `loop` on every `<video>` (`src/components/EdgeMedia/EdgeVideo.tsx:460`)                                                                                                                             | read                         | **Extend:** `EdgeVideo` renders the player when `seamlessLoop` is set and the clip is eligible, else exactly today's element                                                    |
-| Controls in the detail view              | the custom strip for clips of 30 s or less, browser controls for longer clips or the `nativeVideoControls` setting (`ImageDetailCarousel.tsx:419-423`, `EdgeMedia.util.ts:40-55`, `feature-flags.service.ts:472-478`) | grep; read                   | **Replace for player clips** at the requester's ask: one browser-style bar; `nativeVideoControls` viewers keep today's `<video>`                                                |
-| Click, drag and right-click on the video | today's `<video>` takes the click (`handleTogglePlayPause`, `EdgeVideo.tsx:429`), drag-to-add (`:392-403`) and the browser's video menu; `disablePictureInPicture` (`:462`)                                           | read                         | **Reuse** on the proxy `<video>`, with the same handlers and attributes                                                                                                         |
-| Download in the detail view              | `DownloadImage` in the toolbar and menu (`ImageDetail2.tsx:558-608`; `src/components/Image/DownloadImage.tsx`)                                                                                                        | grep `Download`              | **Reuse** for the bar's download button, with the same props; the toolbar's stays                                                                                               |
-| Custom control strip                     | play/pause, mute + volume, fullscreen (`EdgeVideo.tsx:478-543`), with Mantine `LegacyActionIcon`, `HoverCard` and Tabler icons                                                                                        | read                         | **Reuse its handlers** (`handleTogglePlayPause`, `handleToggleMuted`, `handleVolumeChange`, `handleToggleFullscreen`) and icon set; **new** layout for the bar, with a seek bar |
-| Seek math                                | four pure helpers in `src/utils/audio-player.ts:2-31` (open PR #8486); on `main`, only `GeneratedAudioOutput.tsx:12`, `:53-58`                                                                                        | PR file list; read           | **Reuse** if #8486 is on `main` first; if this PR lands first, it adds `src/utils/audio-player.ts` with #8486's four signatures, and #8486 rebases onto it                      |
-| Play when visible and current            | the play effect (`EdgeVideo.tsx:300-347`; #7070)                                                                                                                                                                      | read                         | **Reuse** through the handle                                                                                                                                                    |
-| Failed autoplay                          | `autoplayFailed` shows the play button when `play()` is refused (`EdgeVideo.tsx:337-340`, `:470-477`)                                                                                                                 | read                         | **Reuse** for a refused unmuted start                                                                                                                                           |
-| Position carried from a post             | `src/store/video-playback.store.ts`, `stop()` (`EdgeVideo.tsx:147-155`), resume (`:414-424`)                                                                                                                          | read                         | **Reuse**                                                                                                                                                                       |
-| Saved volume and detail-view mute        | `GLOBAL_VOLUME_KEY` (`EdgeVideo.tsx:131`, a stored 0 force-mutes, `:140`); `detailView_defaultMuted` (`ImageDetailCarousel.tsx:331-335`)                                                                              | read                         | **Reuse and respect**; muting sets the gain, never stores 0                                                                                                                     |
-| Fetching CDN media                       | `fetchBlob` (`src/utils/file-utils.ts:19-86`): `credentials: 'omit'` (`:29-35`) and an idle timeout, `MEDIA_IDLE_TIMEOUT_MS` (`:2`)                                                                                   | reuse lane                   | **Reuse** its idle timeout and credentials choice                                                                                                                               |
-| Video metadata                           | `size`, `duration`, `audio` (`media.schema.ts:7`, `:23-24`), written at upload; optional on older rows                                                                                                                | read                         | **Reuse** for the budget check and the buffer size                                                                                                                              |
-| Upload cap                               | `constants.mediaUpload.maxVideoFileSize` = 750 MB (`constants.ts:334`)                                                                                                                                                | grep                         | The ceiling for any budget                                                                                                                                                      |
-| What a player may show                   | `video-lengths.ts:6-9` refusals                                                                                                                                                                                       | read                         | **Adopt** those Mediabunny exposes                                                                                                                                              |
-| Media lookup for overlays                | `useDrawnMediaBox` (`:80-89`), `mediaContentRectOf` (`media-content-rect.ts:175-183`), `HatTurfLayer.tsx:301`, the carousel drag handler (`ImageDetailCarousel.tsx:362-366`)                                          | grep                         | **Extend:** one exported selector (`img, video, canvas`, skipping the proxy); the rect learns `canvas`                                                                          |
-| Sticker clock and editor                 | `useTrackPlayback` (`:31-118`); `StickerMotionEditor` mounts only for a `<video>` while placing (`ImageStickerOverlay.tsx:49`, `:177`)                                                                                | grep; read                   | **Extend** the clock; the player is off while `isPlacing`                                                                                                                       |
-| Media URL, retry, session storage        | `resolveEdgeUrl` (`edge-url.ts:287`), `backoffDelay` (`src/utils/backoff.ts:14`), `useStorage` (`src/hooks/useStorage.ts:47`)                                                                                         | read                         | **Reuse**                                                                                                                                                                       |
-| Feature flag                             | Flipt-backed entries; static fallback (`feature-flags.service.ts:1282-1300`); `stickerVideoTracks` (`:626`)                                                                                                           | read                         | **New entry** like `stickerVideoTracks`                                                                                                                                         |
-| Client events                            | Faro `pushEvent` with a sample rate (`src/utils/faro/feedDrop.ts:25-35`), cohort-gated by `faro`                                                                                                                      | read                         | **Reuse**                                                                                                                                                                       |
-| Demux / decode library                   | none in the repo                                                                                                                                                                                                      | dependency grep, lockfile: 0 | **New dependency:** `mediabunny` (MPL-2.0, zero dependencies), pinned; its `CustomSource` takes the sequential reader                                                           |
-| Web Audio                                | `AudioWaveform.tsx:25-33` creates an `AudioContext` for a waveform; no AudioWorklet in the repo                                                                                                                       | grep                         | **New:** the player and its output worklet                                                                                                                                      |
-| Worker and worklet scripts               | `scripts/build-workers.mjs` bundles `src/workers/*` to `public/workers/*.js`; the URL carries the build id (`useFileHash.ts:10-14`); `static-asset-cache-headers.test.ts` covers the headers                          | read                         | **Extend:** one more entry, the audio worklet, loaded with `audioWorklet.addModule` from its static path                                                                        |
-| Browser detection                        | `IN_SAFARI` from the user agent (`EdgeVideo.tsx:73-74`)                                                                                                                                                               | git grep                     | **Extend:** an `IN_FIREFOX` beside it, for the error-state proxy                                                                                                                |
+| Part                                     | What already does some of it                                                                                                                                                                                                                                | Search that found it         | Extend or new, and why                                                                                                                                                           |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The `/images` surface                    | `ImageDetailCarousel` renders the detail view's media for both the page and the routed dialog (`image-detail.dialog.ts:25-54`)                                                                                                                              | read                         | **Extend:** it alone sets `seamlessLoop`                                                                                                                                         |
+| Looping playback                         | `EdgeVideo` puts `loop` on every `<video>` (`src/components/EdgeMedia/EdgeVideo.tsx:460`)                                                                                                                                                                   | read                         | **Extend:** `EdgeVideo` renders the player when `seamlessLoop` is set and the clip is eligible, else exactly today's element                                                     |
+| Controls in the detail view              | the custom strip for clips of 30 s or less, browser controls for longer clips or the `nativeVideoControls` setting (`ImageDetailCarousel.tsx:419-423`, `EdgeMedia.util.ts:40-55`, `feature-flags.service.ts:472-478`)                                       | grep; read                   | **Replace for player clips** at the requester's ask: one browser-style bar; `nativeVideoControls` viewers keep today's `<video>`                                                 |
+| Click, drag and right-click on the video | today's `<video>` takes the click (`handleTogglePlayPause`, `EdgeVideo.tsx:429`), drag-to-add (`:392-403`) and the browser's video menu; `disablePictureInPicture` (`:462`)                                                                                 | read                         | **Reuse** on the proxy `<video>`, with the same handlers and attributes                                                                                                          |
+| Download in the detail view              | `DownloadImage` in the toolbar and menu (`ImageDetail2.tsx:558-608`; `src/components/Image/DownloadImage.tsx`)                                                                                                                                              | grep `Download`              | **Reuse** for the bar's download button, with the same props; the toolbar's stays                                                                                                |
+| Custom control strip                     | play/pause, mute + volume, fullscreen (`EdgeVideo.tsx:478-543`), with Mantine `LegacyActionIcon`, `HoverCard` and Tabler icons                                                                                                                              | read                         | **Reuse its handlers** (`handleTogglePlayPause`, `handleToggleMuted`, `handleVolumeChange`, `handleToggleFullscreen`) and icon set; **new** layout for the bar, with a seek bar  |
+| Seek math                                | four pure helpers in `src/utils/audio-player.ts:2-31` (open PR #8486); on `main`, only `GeneratedAudioOutput.tsx:12`, `:53-58`                                                                                                                              | PR file list; read           | **Not used**: the bar's seek is a range input in seconds that calls the player's `seek` (`SeamlessControlBar.tsx`); this PR adds no seek helpers and doesn't touch #8486's files |
+| Play when visible and current            | the play effect (`EdgeVideo.tsx:300-347`; #7070)                                                                                                                                                                                                            | read                         | **Reuse** through the handle                                                                                                                                                     |
+| Failed autoplay                          | `autoplayFailed` shows the play button when `play()` is refused (`EdgeVideo.tsx:337-340`, `:470-477`)                                                                                                                                                       | read                         | **Reuse** for a refused unmuted start                                                                                                                                            |
+| Position carried from a post             | `src/store/video-playback.store.ts`, `stop()` (`EdgeVideo.tsx:147-155`), resume (`:414-424`)                                                                                                                                                                | read                         | **Reuse**                                                                                                                                                                        |
+| Saved volume and detail-view mute        | `GLOBAL_VOLUME_KEY` (`EdgeVideo.tsx:131`, a stored 0 force-mutes, `:140`); `detailView_defaultMuted` (`ImageDetailCarousel.tsx:331-335`)                                                                                                                    | read                         | **Reuse and respect**; muting sets the gain, never stores 0                                                                                                                      |
+| Fetching CDN media                       | `fetchBlob` (`src/utils/file-utils.ts:19-86`): `credentials: 'omit'` (`:29-35`) and an idle timeout, `MEDIA_IDLE_TIMEOUT_MS` (`:2`)                                                                                                                         | reuse lane                   | **Reuse** its idle timeout and credentials choice                                                                                                                                |
+| Video metadata                           | `size`, `duration`, `audio` (`media.schema.ts:7`, `:23-24`), written at upload; optional on older rows                                                                                                                                                      | read                         | **Reuse** for the budget check and the buffer size                                                                                                                               |
+| Upload cap                               | `constants.mediaUpload.maxVideoFileSize` = 750 MB (`constants.ts:334`)                                                                                                                                                                                      | grep                         | The ceiling for any budget                                                                                                                                                       |
+| What a player may show                   | `video-lengths.ts:6-9` refusals                                                                                                                                                                                                                             | read                         | **Adopt** those Mediabunny exposes                                                                                                                                               |
+| Media lookup for overlays                | `useDrawnMediaBox` (`:80-89`), `mediaContentRectOf` (`media-content-rect.ts:175-183`), `HatTurfLayer.tsx:301`, the carousel drag handler (`ImageDetailCarousel.tsx:362-366`)                                                                                | grep                         | **Extend:** one exported selector (`img, video, canvas`, skipping the proxy); the rect learns `canvas`                                                                           |
+| Sticker clock and editor                 | `useTrackPlayback` (`:31-118`); `StickerMotionEditor` mounts only for a `<video>` while placing (`ImageStickerOverlay.tsx:49`, `:177`)                                                                                                                      | grep; read                   | **Extend** the clock; the player is off while `isPlacing`                                                                                                                        |
+| Media URL, retry, the fallback note      | `resolveEdgeUrl` (`edge-url.ts:287`), `backoffDelay` (`src/utils/backoff.ts:14`)                                                                                                                                                                            | read                         | **Reuse** the URL and retry helpers. The note reads `sessionStorage` directly: `useStorage` (`src/hooks/useStorage.ts:47`) reads it on every render, on every video              |
+| Feature flag                             | Flipt-backed entries; static fallback (`feature-flags.service.ts:1282-1300`); `stickerVideoTracks` (`:626`)                                                                                                                                                 | read                         | **New entry** like `stickerVideoTracks`                                                                                                                                          |
+| Client events                            | Faro `pushEvent` with a sample rate (`src/utils/faro/feedDrop.ts:25-35`), cohort-gated by `faro`                                                                                                                                                            | read                         | **Reuse**                                                                                                                                                                        |
+| Demux / decode library                   | none in the repo                                                                                                                                                                                                                                            | dependency grep, lockfile: 0 | **New dependency:** `mediabunny` (MPL-2.0, zero dependencies), pinned; its `CustomSource` takes the sequential reader                                                            |
+| Web Audio                                | `AudioWaveform.tsx:25-33` creates an `AudioContext` for a waveform; no AudioWorklet in the repo                                                                                                                                                             | grep                         | **New:** the player and its output worklet                                                                                                                                       |
+| Worker and worklet scripts               | `scripts/build-workers.mjs` bundles `src/workers/*` to `public/workers/*.js`; the URL carries the build id (`fileHashWorkerUrl` in `useFileHash.ts`, now `workerUrl` in `src/utils/worker-url.ts`); `static-asset-cache-headers.test.ts` covers the headers | read                         | **Extend:** one more entry, the audio worklet, loaded with `audioWorklet.addModule` from its static path                                                                         |
+| Browser detection                        | `IN_SAFARI` from the user agent (`EdgeVideo.tsx:73-74`)                                                                                                                                                                                                     | git grep                     | **Extend:** an `IN_FIREFOX` beside it, for the error-state proxy                                                                                                                 |
 
 **History:**
 
@@ -987,8 +600,10 @@ loop seams.
 
 ### Where it engages
 
-`ImageDetailCarousel` passes `seamlessLoop` through `EdgeMedia` to `EdgeVideo`. The prop defaults to
-`false`, so post pages, feeds, `CsamHeldMedia` and every other `EdgeVideo` user are untouched.
+`ImageDetailCarousel` passes `seamlessLoop` through `EdgeMedia` to `EdgeVideo`, when its caller asks
+with `seamlessLoopVideos`: `ImageDetail2` does, and the bounty entry page, which renders the same
+carousel, doesn't. The prop defaults to `false`, so post pages, feeds, `CsamHeldMedia` and every other
+`EdgeVideo` user are untouched.
 
 ### Eligibility
 
@@ -1013,10 +628,11 @@ At first play, the player also falls back if any of these fail:
 ### Lifecycle
 
 - **Prefetch.** With the flag on, once the detail view knows its active media is a video, import the
-  Mediabunny chunk. Nothing is prefetched for images or with the flag off.
+  player's chunk and Mediabunny's. Nothing is prefetched for images or with the flag off, and
+  `EdgeVideo` itself loads the player's code only once it decides to use it.
 - **Mount of the active slide.** The play effect plays the active slide straight away.
-  - The sequential download starts at once: the reader doesn't need the chunk, so a cold chunk loads
-    alongside the first bytes rather than before them.
+  - The sequential download starts once the player's own small chunk is in (the carousel preloads
+    it). It doesn't wait for Mediabunny's chunk, so a cold one loads alongside the first bytes.
   - Open the input when the chunk is in, with a 10 s deadline over the import and the open.
   - Draw the first frame as soon as it's decoded.
   - Neighbouring slides fetch nothing until active, as today.
@@ -1047,8 +663,10 @@ At first play, the player also falls back if any of these fail:
 - **Inputs are kept** while their slide is mounted, and after it unmounts until the budget needs the
   room.
   - The page-wide registry holds one input per URL, reference-counted.
-  - Its budget is 256 MiB, two files at the 128 MiB cap. Past it, the least-recently-played input is
-    disposed, and everything goes when the detail view closes.
+  - Released inputs share a 256 MiB budget, two files at the 128 MiB cap. Past it, the
+    least-recently-played released input is disposed, and everything goes when the detail view
+    closes. Each mounted slide (the active one and its neighbours) also holds its file's full-size
+    buffer, allocated at mount.
   - Keeping them matters because the CDN's responses can't be reused by the browser's cache.
 - **Pause:** hold the clock; keep what the worklet has queued, the decoders and the input.
 - **Unmount** (blur by the content guard, slide change, dialog close, fallback): disconnect the
@@ -1117,14 +735,15 @@ and the input registry beside it.
     - Mute/Unmute, where offered, goes to the player's gain, and the proxy's `muted` follows the
       player's so the menu offers the right one; the proxy holds no data, so it has nothing to sound;
     - Loop is honoured: unchecked, the player plays to the end and stops, as today's element does. The
-      stop comes from the schedule (no next pass is scheduled), not a timer;
+      sound stops at the pass's last sample (nothing past it is scheduled); the clock pauses and
+      `ended` fires at the player's next 25 ms check;
     - Show controls is greyed out (Firefox's error state, Chrome's own menu). Where a menu offers it
       (Safari's), it pins the bar until the menu's Hide Controls. The proxy carries `controls` only
       while a menu is open, so the menu reads the bar's state and the browser's own controls are
       never live under the picture;
     - Full Screen, where offered (Safari's), does nothing: while a menu is open the proxy is an open
       popover, held in place, which can't go full screen. The bar's button is the player's full
-      screen (Acceptance runs: The video menu in Safari);
+      screen (Acceptance runs);
     - a speed change, where offered, is undone (see Decisions);
     - Take Snapshot (Firefox) and Chrome's frame items are greyed out (Decisions).
   - The bar sits above the proxy, so its buttons are unaffected.
@@ -1151,18 +770,18 @@ and the input registry beside it.
 
   Full screen takes the player's container, so the bar stays with the picture.
 
-  A seek uses the seek math above, with one seek in flight. It holds the clock, clears the worklet's
+  A seek goes to the player's `seek`, with one seek in flight. It holds the clock, clears the worklet's
   queue, re-anchors at the target in the same pass, and restarts both pumps there. It resumes once
   0.3 s of audio is queued, as a start does. While a seek's reads are beyond the download, the main
   download pauses so they get the link (the 6.2 s case in Measurements); the acceptance run compares
   that seek with native's.
 
-- **Watchdog.** Fall back only for failures that aren't the network: no new frame for 3 s while data has
-  arrived and the clock is running. Audio the worklet had to play as silence is a stall, not a failure
+- **Watchdog.** Fall back only for failures that aren't the network: no frame queued for 3 s into a
+  hold, with the whole file downloaded and the viewer not paused. Audio the worklet had to play as silence is a stall, not a failure
   (Risks).
 - **Fallback.** Render exactly today's element with today's props (no `crossOrigin`), and resume at the
   current position through the resume store. Remember the fallback for the tab's session
-  (`useStorage`). Causes:
+  (a `sessionStorage` flag, read once on mount). Causes:
   - a failed import;
   - the import-and-open deadline is missed;
   - an eligibility check fails;
@@ -1173,9 +792,9 @@ and the input registry beside it.
 
 ### What changes in existing code
 
-- `EdgeVideo.tsx`: choose player or element; run the play effect, failed autoplay and resume through
-  the handle; render the browser-style bar for player clips with the strip's handlers; add `IN_FIREFOX`
-  beside `IN_SAFARI`.
+- `EdgeVideo.tsx`: choose player or element; load the player and its bar lazily (`next/dynamic`); run
+  the play effect, failed autoplay and resume through the handle; render the browser-style bar for
+  player clips with the strip's handlers; add `IN_FIREFOX` beside `IN_SAFARI`.
 - `src/workers/seamless-audio.worklet.ts` (new) and one entry in `scripts/build-workers.mjs`, served
   from `public/workers/` with the build id in its URL: `fileHashWorkerUrl` (`useFileHash.ts:10-14`)
   becomes a shared `workerUrl(name)` that both use; `static-asset-cache-headers.test.ts` imports it
@@ -1200,10 +819,20 @@ Post pages, `PostImages.tsx` and `PostStickerOverlay.tsx` are not changed.
 
 What the build added or changed against the design above, each found while building or testing it:
 
-- **Which player, decided after mount.** The server render and the first client render show neither
-  the player nor `<video>`, so hydration matches and no `<video>` starts loading a file the player
-  will. Without `VideoDecoder`, `AudioDecoder` and `AudioWorkletNode` as functions, or after a fallback
-  in this tab's session, `EdgeVideo` renders today's element.
+- **Which player, decided after mount**, for a video that asks for the player. The server render and
+  the first client render show neither the player nor `<video>`, so hydration matches and no
+  `<video>` starts loading a file the player will. Without `VideoDecoder`, `AudioDecoder` and
+  `AudioWorkletNode` as functions, or after a fallback in this tab's session, `EdgeVideo` renders
+  today's element. Other videos render as before: no storage read, no extra render.
+- **The player stays off pages that don't play it** (v6.10 review). `EdgeVideo` is on every page with
+  a video, so it loads the player component and its bar with `next/dynamic`. The engine, reader,
+  renderer and bar come in with `ImageDetailCarousel`'s own imports, flag on or off; with the flag on,
+  the carousel preloads the player component and Mediabunny's chunk for an active video. The player
+  reports its own start and fallback events. The fallback note is read from `sessionStorage` once,
+  where `useStorage` would read it on every render of every video.
+- **The bounty entry page keeps today's element** (v6.10 review). It renders the same carousel, which
+  opted every video in; the carousel now opts in only when its caller passes `seamlessLoopVideos`, as
+  `ImageDetail2` does, with a browser test that fails without it.
 - **The proxy's position and opacity are inline styles**, not classes: the menu and the overlays rely
   on it covering the picture.
 - **Fallback reasons:** the download's own errors are `read`, a size mismatch is `size`, anything else
@@ -1229,20 +858,20 @@ What the build added or changed against the design above, each found while build
   its audio context open and its timer, frame loop and decoder started. Opening now stops once the
   player is disposed, with a browser test that fails without it.
 - **An unmuted start holds its clock until it plays**, **hidden with sound on, the picture keeps
-  up**, and **an unmute doesn't stall its own clock** (Acceptance runs: Found and fixed), each with a
+  up**, and **an unmute doesn't stall its own clock** (Acceptance runs), each with a
   browser test that fails without it.
-- **v6.8, the requester's decisions** (Acceptance runs: The requester's decisions): a muted start
+- **v6.8, the requester's decisions** (Acceptance runs): a muted start
   makes its audio context before its clock starts, and the picture follows the audio clock with
   rate-limited corrections, each with a browser test that fails without it. v6.8 also decoded in
   software in Firefox, with hardware catching up after a seek and a frame-size limit; v6.9 removed all
   three.
-- **v6.9, WebGL and 60 fps** (Acceptance runs: WebGL and 60 fps): frames are drawn through WebGL 2
+- **v6.9, WebGL and 60 fps** (Acceptance runs): frames are drawn through WebGL 2
   (`video-renderer.ts`), with the stored rotation and flip applied as Mediabunny's 2D draw applied
   them; without WebGL 2, or when the context is lost, the player falls back to today's element; each
   vsync shows the frame nearest it on the clock. A disposed player leaves the canvas's context alive
   for the next one: the first version lost it, and React's development double mount then fell back
   on every page. Each of these has a browser test that fails without it.
-- **v6.10, Safari's video menu** (Acceptance runs: The video menu in Safari): its Show Controls pins
+- **v6.10, Safari's video menu** (Acceptance runs): its Show Controls pins
   the bar until its Hide Controls, and its Full Screen does nothing. Each has a browser test that
   fails without it.
 - **Unchanged, as today's element behaves** (checked side by side on the local app, Chrome):
@@ -1265,7 +894,7 @@ Run so far, on this machine:
   a player disposed while opening leaves no audio context open; an unmuted start whose audio arrives
   slowly starts from the beginning; an unmute joins the sound without a stall; back from a hidden tab
   with sound on, the first frame drawn is the clock's; an unmute keeps the picture moving when the
-  audio context is slow to make; an output clock that jumps still has every frame drawn in turn; at
+  audio context is slow to make; an output clock that jumps skips at most one frame in 2 s; at
   the screen's own frame rate every frame is shown in turn, however late each callback runs; a video
   stored rotated is drawn upright; no
   `VideoDecoder`, or no opt-in, gives today's element. The audio tests serve the worklet's source,
@@ -1305,10 +934,8 @@ refused start, the unmute handoff and sync have run on it in Chrome, Edge and Fi
 Found and fixed; Acceptance runs), with the meter injected into the page. macOS Safari passed the hand
 check; iOS Safari is skipped at the requester's choice (Decisions). Edge's right-click menu and its
 items passed the requester's hand check, and so did Safari's Show Controls and Full Screen as built
-(v6.10). v6.7's three open items are decided and built (Acceptance runs: The requester's decisions).
-v6.9's Chrome hold as the audio output starts, in 2 of 3 unmutes of the 60 fps clip, didn't recur in
-26 runs on Chrome 158 with the player unchanged; v6.9 ran on Chrome 157. Resolved at the requester's
-call (Acceptance runs: WebGL and 60 fps). Nothing is open.
+(v6.10). v6.7's three open items are decided and built, and v6.9's Chrome unmute hold is resolved
+(Acceptance runs). Nothing is open.
 
 ## How it ships
 
@@ -1333,17 +960,19 @@ One PR from the fork's `seamless-video-loop` branch to `civitai/civitai` `main`.
 **Read-back:**
 
 - Events: `seamless-loop-start` (sampled, with its sample rate on the event, as in `feedDrop.ts`) and
-  `seamless-loop-fallback` (every one, with reason and browser family). The `proxy-loaded` reason is a
+  `seamless-loop-fallback` (every one, with reason; Faro adds the browser). The `proxy-loaded` reason is a
   changed CDN, not a failed player: it is read on its own and left out of the rate below.
-- Read per browser family and reason at Flipt-on, +1 h and +24 h. The rate is fallbacks ÷ (sampled
+- Read per browser family (Faro's browser meta) and reason at Flipt-on, +1 h and +24 h. The rate is fallbacks ÷ (sampled
   starts ÷ sample rate).
 - Fewer than 500 sampled starts for a family is "no reading". A family whose start count drops against
   the day before also counts as failed.
 - Pull the brake if a family with a reading exceeds 5%, or if a decoder-stall reason appears in a
   family that passed pre-merge testing.
-- `seamless-loop-start` also carries first-frame and playing ms from mount. At +24 h, read p50 and p75
-  per family against the native medians measured before merge. With every start on the player there is
-  no live native baseline, so this catches a gross miss only; the start-up bar is met before merge.
+- `seamless-loop-start` also carries first-frame and playing ms from the player opening the file (its
+  first `play()`), which leaves out the time from the slide's mount to then. At +24 h, read p50 and p75
+  per family against the native medians measured before merge; those were from mount, so the player's
+  figures read low by that interval. With every start on the player there is no live native baseline,
+  so this catches a gross miss only; the start-up bar is met before merge.
 
 **Revert.** It leaves no state beyond the per-session fallback note. Reset the Flipt key when reverting.
 
@@ -1361,16 +990,16 @@ One PR from the fork's `seamless-video-loop` branch to `civitai/civitai` `main`.
   - the sequential reader's rules: a read waits for bytes, a far read takes a side chunk, a size
     mismatch fails, and a resume asks for the next byte.
 - **Browser (component project, VP9/Opus WebM fixtures, since the CI Chromium has no H.264/AAC):**
-  - In the detail carousel with the flag on, the player draws more frames than one pass holds. This
-    fails if the feature is deleted.
+  - Rendered through `EdgeVideo` with `seamlessLoop` set, the player draws more frames than one pass
+    holds. With the flag on, the carousel opts a video in only when its caller asks
+    (`seamlessLoopVideos`), as the image detail view does.
   - The element under the picture's centre (`elementFromPoint`) is the proxy `<video>`, carrying the
     file's URL. Firing its `play` reaches the player and leaves the proxy paused, unloaded
     (`readyState` 0) and not loading (`networkState` idle), with its `src` back. This fails if the
     emptying is reduced to a pause: in the probes, a pause alone either held data or sat loading at
     `readyState` 0, so `readyState` alone would miss it.
-  - The bar's seek moves the position to the target and keeps playing; its full-screen button puts the
-    player's container in full screen.
-  - A decode error resumes `<video loop>` at the current position.
+  - The bar's seek and full-screen button: no test; checked by hand (the requester's hand checks).
+  - A file that can't be decoded falls back to `<video loop>`, and the tab remembers it.
   - A player disposed while its file opens leaves no audio context open.
   - An unmuted start whose first decoded audio is held back 300 ms starts within 0.1 s of the file's
     start: its clock stayed held while it waited.
@@ -1400,8 +1029,8 @@ One PR from the fork's `seamless-video-loop` branch to `civitai/civitai` `main`.
 - **Existing suites** stay green with the flag off: `EdgeVideo*.browser.test.tsx`,
   `ImageDetailCarousel*.browser.test.tsx`, and the sticker and hat overlay browser tests.
 - **Run, not mocked**, in a production build, with a pass value for each check. The real component runs
-  under each browser's own autoplay policy, in Chrome, Edge, Firefox, macOS Safari and iOS Safari
-  (Simulator). Open `/images/[id]`, leave it muted for 2 loop points, then click unmute and measure at
+  under each browser's own autoplay policy, in Chrome, Edge and Firefox with the meter; macOS Safari
+  through the requester's hand checklist; iOS Safari not run (Decisions). Open `/images/[id]`, leave it muted for 2 loop points, then click unmute and measure at
   least 3 more, with the meter injected by an init script that reads pass starts from the development
   hook (a non-production build for the meter runs). The PR records each number:
   - relative and absolute continuity within ±1 sample of 0 (after the known decoder bias), with the
@@ -1416,14 +1045,15 @@ One PR from the fork's `seamless-video-loop` branch to `civitai/civitai` `main`.
     graph contention reads wrong quanta;
   - no silence at a loop point beyond the file's own, and after a seek, none beyond the seek's own;
   - **start-up against the requester's bar.** For each condition (muted and unmuted, chunk cold and
-    warm, a fast link and 25 Mbit/s) the median of 5 runs, measured from mount with the import
+    warm, a fast link and 25 Mbit/s) the median of 5 runs (3 in the v6.9 and v6.10 muted reruns), measured from mount with the import
     included, for the first frame and for playing: better than native, or worse by no more than 0.5 s;
   - a refused unmuted start shows today's play button;
   - the frame hold at the unmute handoff within the normal frame time, with the join at ±1 sample;
   - server-counted bytes: one copy of the file in total for a file within budget, also after a menu
     Play (the proxy shares the file's URL, so only the total can be checked), and a slide that unmounts
     stops downloading (the count stops growing). In Firefox, the proxy adds exactly one request with no
-    video bytes;
+    video bytes. The one copy wasn't met: 1.07–1.34 copies, against today's element's 1.07–1.65
+    (Network and caching);
   - by hand in each browser: right-click shows the video menu, "Save video as" saves the file, and each
     item does what the Design says (Firefox: Play/Pause, Mute, Speed, Show Controls and Full Screen
     greyed out; Safari: Show Controls pins the bar until Hide Controls, and Full Screen does
@@ -1443,7 +1073,8 @@ All measured above unless noted:
   noticeable".
 - **Seeking to 0 a frame early:** still a seek. Not measured; ruled out by the requester.
 - **Web Audio sound over a `<video>` picture:** two clocks drift; "drift is unacceptable".
-- **Two elements:** broken controls (requester), plus about 37 ms of overlap per loop.
+- **Two elements:** broken controls (requester), plus about 37 ms of overlap per loop (not measured in
+  this plan).
 - **MSE:** seamless only in Chromium, through a workaround the spec doesn't guarantee. In Firefox, one
   AAC frame of real audio becomes silence every loop, and WebM fails there.
 - **Mediabunny's `UrlSource`:** about 0.9 s slower to start than native in Chrome on the real CDN.
@@ -1478,7 +1109,7 @@ All measured above unless noted:
 ## Risks and open questions
 
 - **Start-up margins.** The production build met the bar in every condition, the worst 275 ms inside
-  it (Acceptance runs: Start-up), but against a stand-in CDN on the same machine. On the real CDN the
+  it (Acceptance runs), but against a stand-in CDN on the same machine. On the real CDN the
   last measurement is the worklet output's, worst +268 ms (Start-up, unmute and autoplay). If a later
   measurement misses the bar, the first remedies are:
   - put a `modulepreload` for the chunk in the `/images` shell when the page's main media is a video
@@ -1497,7 +1128,8 @@ All measured above unless noted:
 - **Repeated render quanta in Chrome** (Measurements: Found and fixed). The merge gate, 30 runs with
   seeks on the 32 kHz upload in Chrome, passed 30 of 30 on the fixed worklet. Chrome repeated the
   counter 15 times during those captures, so the gate exercised the fix rather than missing the defect
-  by chance. Edge and Firefox passed the same check, 12 of 12 runs each (Acceptance runs).
+  by chance. Edge and Firefox passed the whole-playback check in all 12 runs each across the four cells, 5 of 5
+  each on the merge gate's cell (v6.7; the per-run figures are in this file's history).
 - **Worklet delivery.** Samples reach the worklet as messages, about 1.5 s ahead. A busy main thread
   that delays them past their frame plays silence; the worklet counts those frames, and the player
   treats a count above zero as a stall: it holds the clock, as when waiting on the network. The silence
@@ -1518,9 +1150,12 @@ All measured above unless noted:
   context is lost: browsers cap the contexts a page holds and drop the oldest past it. Each player
   has one, kept until its canvas is collected. A video with transparency would be drawn opaque.
   macOS Safari draws through WebGL too, and passed the requester's hand check on it (v6.10).
-- **Memory:** kept inputs are capped at 256 MiB; decoders run only for the playing slide.
-- **Bundle size.** The full Mediabunny bundle is 723 KB minified (1.65.2); the tree-shaken chunk must be
-  measured in the PR.
+- **Memory:** released downloads are capped at 256 MiB together. Each mounted slide (the active one
+  and its neighbours) also holds a buffer of its file's full size, up to 128 MiB, allocated at mount.
+  Decoders run only for the playing slide.
+- **Bundle size** (production build, v6.10). On the detail view, Mediabunny's chunks come to 819 KB
+  minified, 217 KB gzipped, loaded only there, once the active slide is a video. The feed and post
+  pages load `EdgeVideo` and none of the player's engine.
 - **Follow-ups for separate tasks** (each with what closes it):
   - Measure how many uploads loop cleanly. Closed when a count is posted on the task.
   - Watch the CDN hit ratio once the CORS variant is in use. Closed after a week with no drop.

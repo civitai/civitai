@@ -12,11 +12,11 @@ type Waiter = { end: number; resolve: () => void; reject: (error: unknown) => vo
 /**
  * Reads a video the way a media element does: one download from byte 0 into a buffer of the file's
  * known size, serving reads as the bytes arrive. The storage CDN answers a range request made right
- * after a cancelled one slowly (about a second), so reads near the download wait for it rather than
+ * after a cancelled one slowly, so reads near the download wait for it rather than
  * restarting it; only reads far ahead (the index at the end of the file, a seek past the download)
  * get their own request, and while one is out the main download steps aside so it gets the link.
  *
- * The download needs no demuxer, so it starts before the player's chunk has loaded.
+ * The download needs no demuxer, so it starts before Mediabunny's chunk has loaded.
  */
 export class SequentialReader {
   readonly size: number;

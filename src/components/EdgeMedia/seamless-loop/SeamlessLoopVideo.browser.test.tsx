@@ -7,7 +7,7 @@ import {
   Output,
   WebMOutputFormat,
 } from 'mediabunny';
-import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -286,7 +286,9 @@ describe('the seamless loop player in EdgeVideo', () => {
     const x = before.left + before.width / 2;
     const y = before.top + before.height / 2;
     const changes: (Element | null)[] = [];
-    document.addEventListener('fullscreenchange', () => changes.push(document.fullscreenElement));
+    const onChange = () => changes.push(document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onChange);
+    onTestFinished(() => document.removeEventListener('fullscreenchange', onChange));
 
     proxy.dispatchEvent(
       new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y })
@@ -479,7 +481,7 @@ describe('the seamless loop player in EdgeVideo', () => {
       class extends AudioContext {
         constructor(options?: AudioContextOptions) {
           super(options);
-          // Chrome's constructor holds the main thread for 70–100 ms on Windows.
+          // Chrome's constructor holds the main thread for tens of ms.
           const until = performance.now() + 250;
           while (performance.now() < until);
         }
@@ -508,7 +510,7 @@ describe('the seamless loop player in EdgeVideo', () => {
     expect(longest).toBeLessThan(200);
   });
 
-  test('an output clock that jumps still has every frame drawn in turn', async () => {
+  test('an output clock that jumps skips at most one frame in 2 s', async () => {
     serve(clip);
     serveWorklet();
     await allowSound();
@@ -690,5 +692,6 @@ describe('the seamless loop player in EdgeVideo', () => {
     renderWithProviders(<EdgeVideo src={URL_} controls autoPlay imageId={1} />);
     await vi.waitFor(() => expect(document.querySelector('video')).not.toBeNull());
     expect(document.querySelector('canvas')).toBeNull();
+    expect(document.querySelector('[data-seamless-proxy]')).toBeNull();
   });
 });

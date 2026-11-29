@@ -130,6 +130,7 @@ export function ImageDetailCarousel({
   previous,
   onSettle,
   loop = true,
+  seamlessLoopVideos = false,
 }: ImageDetailCarouselProps & {
   images: ImageProps[];
   /** Slides with text items among the images; `index` points into these when given. */
@@ -144,6 +145,8 @@ export function ImageDetailCarousel({
   canNavigate: boolean;
   /** Read once at mount, like every other embla option here; remount to change it. */
   loop?: boolean;
+  /** Videos loop through the seamless player when its flag is on: the image detail view only. */
+  seamlessLoopVideos?: boolean;
 }) {
   const [embla, setEmbla] = useState<EmblaCarouselType | null>(null);
   const slideCount = (items ?? imageSlides).length;
@@ -152,9 +155,15 @@ export function ImageDetailCarousel({
   const features = useFeatureFlags();
   const activeSlide = items ? items[index] : imageSlides[index] && asImageItem(imageSlides[index]);
   const activeIsVideo = activeSlide?.type === 'image' && activeSlide.image.type === 'video';
+  const playerOn = seamlessLoopVideos && !!features.seamlessVideoLoop;
   useEffect(() => {
-    if (features.seamlessVideoLoop && activeIsVideo) void loadMediabunny().catch(() => undefined);
-  }, [features.seamlessVideoLoop, activeIsVideo]);
+    if (!playerOn || !activeIsVideo) return;
+    // EdgeVideo loads the player itself only once it decides to use it.
+    void Promise.all([
+      import('~/components/EdgeMedia/seamless-loop/SeamlessLoopVideo'),
+      loadMediabunny(),
+    ]).catch(() => undefined);
+  }, [playerOn, activeIsVideo]);
   // A task later, so the slides unmounting with the view have released their files first.
   useEffect(() => () => void setTimeout(releaseIdleReaders, 0), []);
 
@@ -317,6 +326,7 @@ export function ImageDetailCarousel({
                       active={index === i}
                       hatLayer={hatLayer}
                       embla={embla}
+                      seamlessLoopVideo={playerOn}
                       {...connect}
                       videoRef={index === i ? videoRef : undefined}
                     />
@@ -343,12 +353,14 @@ function ImageContent({
   active = true,
   hatLayer,
   embla,
+  seamlessLoopVideo,
   ...connect
 }: {
   image: ImageProps;
   active?: boolean;
   hatLayer: HTMLElement | null;
   embla: EmblaCarouselType | null;
+  seamlessLoopVideo: boolean;
 } & ConnectProps &
   ImageDetailCarouselProps) {
   const showEventCosmetics = useShowEventCosmetics();
@@ -388,7 +400,7 @@ function ImageContent({
   const videoMetadata = isVideo ? (image.metadata as VideoMetadata | null | undefined) : undefined;
   const fileSize = videoMetadata?.size;
   const seamlessLoop =
-    features.seamlessVideoLoop &&
+    seamlessLoopVideo &&
     isVideo &&
     !features.nativeVideoControls &&
     !isPlacing &&

@@ -15,6 +15,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
+import dynamic from 'next/dynamic';
 import { YoutubeEmbed } from '~/components/YoutubeEmbed/YoutubeEmbed';
 import { VimeoEmbed } from '../VimeoEmbed/VimeoEmbed';
 import { useLocalStorage, useTimeout } from '@mantine/hooks';
@@ -29,18 +30,8 @@ import { useDialogId } from '~/components/Dialog/dialogId';
 import { useDialogStore } from '~/components/Dialog/dialogStore';
 import { getVideoPosition, recordVideoPosition } from '~/store/video-playback.store';
 import { VideoVolumeControl } from '~/components/EdgeMedia/VideoVolumeControl';
-import { SeamlessControlBar } from '~/components/EdgeMedia/seamless-loop/SeamlessControlBar';
-import { SeamlessLoopVideo } from '~/components/EdgeMedia/seamless-loop/SeamlessLoopVideo';
 import type { SeamlessVideoHandle } from '~/components/EdgeMedia/seamless-loop/seamless-handle';
-import type {
-  EngineEvent,
-  SeamlessFallback,
-} from '~/components/EdgeMedia/seamless-loop/seamless-loop-engine';
-import {
-  reportSeamlessFallback,
-  reportSeamlessStart,
-} from '~/components/EdgeMedia/seamless-loop/seamless-telemetry';
-import { useStorage } from '~/hooks/useStorage';
+import type { EngineEvent } from '~/components/EdgeMedia/seamless-loop/seamless-loop-engine';
 
 type VideoProps = Omit<
   React.DetailedHTMLProps<React.VideoHTMLAttributes<HTMLVideoElement>, HTMLVideoElement>,
@@ -102,6 +93,38 @@ const canRunSeamlessPlayer = () =>
   typeof window.AudioDecoder === 'function' &&
   typeof window.AudioWorkletNode === 'function';
 
+// Only the detail view uses the player: its code stays off every other page with a video.
+const SeamlessLoopVideo = dynamic(
+  () =>
+    import('~/components/EdgeMedia/seamless-loop/SeamlessLoopVideo').then(
+      (m) => m.SeamlessLoopVideo
+    ),
+  { ssr: false }
+);
+const SeamlessControlBar = dynamic(
+  () =>
+    import('~/components/EdgeMedia/seamless-loop/SeamlessControlBar').then(
+      (m) => m.SeamlessControlBar
+    ),
+  { ssr: false }
+);
+
+const SEAMLESS_FALLBACK_KEY = 'seamless-loop-fallback';
+const seamlessFellBack = () => {
+  try {
+    return sessionStorage.getItem(SEAMLESS_FALLBACK_KEY) === 'true';
+  } catch {
+    return false;
+  }
+};
+const rememberSeamlessFallback = () => {
+  try {
+    sessionStorage.setItem(SEAMLESS_FALLBACK_KEY, 'true');
+  } catch {
+    // Without storage, only this player falls back.
+  }
+};
+
 export const GLOBAL_VOLUME_KEY = 'global-volume';
 
 export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
@@ -136,7 +159,6 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     },
     forwardedRef
   ) => {
-    // The `<video>`, or the seamless player's handle, which reads and plays like one.
     const ref = useRef<HTMLVideoElement | SeamlessVideoHandle | null>(null);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const [muted, setMuted] = useState(initialMuted);
@@ -165,19 +187,17 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       defaultValue: muted ? 0 : 0.5,
     });
 
-    // A tab whose player fell back once keeps today's element for the rest of its session.
-    const [seamlessFailed, setSeamlessFailed] = useStorage({
-      type: 'sessionStorage',
-      key: 'seamless-loop-fallback',
-      defaultValue: false,
-      getInitialValueInEffect: false,
-    });
-    const [mounted, setMounted] = useState(false);
-    useEffect(() => setMounted(true), []);
     const seamlessWanted = !!seamlessLoop && !youtubeVideoId && !vimeoVideoId;
-    const playerActive = seamlessWanted && mounted && !seamlessFailed && canRunSeamlessPlayer();
+    // After mount, as the choice reads `window` and `sessionStorage`, and only for a video that asks
+    // for the player, so previews in a feed pay nothing for it.
+    const [playerChoice, setPlayerChoice] = useState<'pending' | 'player' | 'element'>('pending');
+    useEffect(() => {
+      if (!seamlessWanted) return;
+      setPlayerChoice(!seamlessFellBack() && canRunSeamlessPlayer() ? 'player' : 'element');
+    }, [seamlessWanted]);
+    const playerActive = seamlessWanted && playerChoice === 'player';
     // Until then neither is rendered, so a `<video>` never starts loading a file the player will.
-    const awaitingPlayerChoice = seamlessWanted && !mounted;
+    const awaitingPlayerChoice = seamlessWanted && playerChoice === 'pending';
     // The player replaces the browser's controls too, except for "Native Video Controls" viewers,
     // whom the detail view never gives it.
     const nativeControls = html5Controls && !playerActive;
@@ -447,7 +467,6 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     // Dark translucent buttons + white icons so the controls stay legible over bright media.
     const controlButtonClass = 'z-10 border-0 !bg-black/50 !text-white hover:!bg-black/70';
 
-    const startReported = useRef(false);
     const handlePlayerHandle = useCallback((handle: SeamlessVideoHandle | null) => {
       // The player unmounts after a fallback's `<video>` has attached, so only its own handle is cleared.
       if (handle || !(ref.current instanceof HTMLMediaElement)) ref.current = handle;
@@ -460,7 +479,6 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       setIsPlaying(false);
     }, []);
 
-    // The media events the element's JSX handlers take, from the player.
     const handlePlayerEvent = useCallback(
       (event: EngineEvent, handle: SeamlessVideoHandle) => {
         switch (event) {
@@ -483,10 +501,6 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
             setIsPlaying(true);
             setAutoplayFailed(false);
             detectAudio();
-            if (!startReported.current && handle.engine) {
-              startReported.current = true;
-              reportSeamlessStart(handle.engine.timings);
-            }
             break;
           case 'play':
             setIsPlaying(true);
@@ -500,14 +514,13 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       [markVideoReady, detectAudio, resumeId]
     );
 
-    // Today's element takes over at the player's position, through the resume store.
     const handlePlayerFallback = useCallback(
-      (fallback: SeamlessFallback, positionS: number) => {
-        reportSeamlessFallback(fallback.reason);
+      (positionS: number) => {
         if (resumeId) recordVideoPosition(resumeId, positionS);
-        setSeamlessFailed(true);
+        rememberSeamlessFallback();
+        setPlayerChoice('element');
       },
-      [resumeId, setSeamlessFailed]
+      [resumeId]
     );
 
     const handleVideoDragStart = (e: React.DragEvent<HTMLVideoElement>) =>
@@ -556,7 +569,6 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
               if (menuMuted !== muted) handleToggleMuted();
             }}
             onMenuControls={setControlsPinned}
-            onProxyLoaded={() => reportSeamlessFallback('proxy-loaded')}
           />
         ) : (
           <video
