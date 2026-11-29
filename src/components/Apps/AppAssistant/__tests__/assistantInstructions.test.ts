@@ -165,6 +165,7 @@ describe('buildAssistantSystemPrompt', () => {
         '- The user knows each sandbox as one of their apps: say "your app", never "sandbox".',
         '- If create_app fails, do not call it again in the same reply: tell the user what its message says to do.',
         "- Price a generation with estimatedCost(estimate) from @civitai/sdk where the installed version exports it; otherwise an estimate is priced when its status is not 'failed' and cost.total is a number (0 is a price), and that number is the price. A priced estimate comes back 'pending', not 'succeeded': never require 'succeeded'. The price is a bare number of Buzz: write the word Buzz once beside it (`${price} Buzz`), never also inside a helper that formats it, or the app shows \"104 Buzz Buzz\".",
+        NATIVE_DIALOG_RULE_TEXT,
         "- Civitai data (models, images, creators, their stats) comes from the public API through app.site from @civitai/sdk, for example app.site.get('models', { query: { query, types: 'LORA', sort: 'Most Downloaded', limit: 24 } }); its routes are listed at https://developer.civitai.com/site/reference.md. Never invent data in place of real data the user asked for. If they need data neither gives, tell them before you build and let them choose: an app using what is available, or clearly labelled sample data (then set_checklist with data: 'sample', and a visible \"Sample data\" label at the top of the app). The preview check has no internet, so a real-data app shows its loading or error state there: that is expected, not a reason to use sample data.",
         BUZZ_TRANSACTIONS_RULE_TEXT,
         THEME_RULE_TEXT,
@@ -177,6 +178,10 @@ describe('buildAssistantSystemPrompt', () => {
     );
   });
 });
+
+// The whole sentence: an app asked for Buzz approval with window.confirm, which a block frame skips.
+const NATIVE_DIALOG_RULE_TEXT =
+  '- Never use window.confirm, alert, prompt or print: an App Block frame blocks them and they return at once (confirm returns false). Confirm a Buzz spend with in-app UI, such as an inline confirm button showing the quoted price, and show a status or notice next to the action it is about.';
 
 // The whole sentence: a run told a user Civitai's app API has no transaction history.
 const BUZZ_TRANSACTIONS_RULE_TEXT =

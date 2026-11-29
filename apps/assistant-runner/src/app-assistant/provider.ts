@@ -63,6 +63,7 @@ import {
 import { runnerCoverTools, unconfiguredCoverTools, type CoverListings } from './cover';
 import { DevTunnelError, type DevTunnels } from './dev-tunnel';
 import { toolResultsOf } from './history';
+import { openAppNativeDialogs } from './native-dialogs';
 import { RunnerPreview, type AutoPreview } from './preview';
 import { AppSandbox } from './sandbox';
 import { unjustifiedManifestScopes } from './scope-justifications';
@@ -392,6 +393,8 @@ export class AppAssistantTools implements ToolProvider {
         unjustifiedScopes: () => unjustifiedManifestScopes(sandbox, signal),
         // report_ready notes (never refuses) an app with Civitai's stock look.
         themeEvidence: () => openAppThemeEvidence(sandbox, signal),
+        // report_ready is refused while the app calls window.confirm/alert/prompt/print.
+        nativeDialogs: () => openAppNativeDialogs(sandbox, signal),
         // A sandbox with run_checks is told to run it; the others, npm test and tsc.
         sandboxFeatures: () => sandbox.features,
         ...(sourceSaves ? { onAppChanged: (app: string) => sourceSaves.changed(app) } : {}),
