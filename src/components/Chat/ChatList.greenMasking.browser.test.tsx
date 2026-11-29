@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { ChatList } from '~/components/Chat/ChatList';
 import { ChatListV1 } from '~/components/Chat/ChatListV1';
 import { FixedSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
@@ -86,4 +86,12 @@ describe.each([
     renderList(List, true);
     await expect.element(page.getByText('that is **** good')).toBeVisible();
   });
+});
+
+test('ChatListV1 on green offers the masking toggle in its tools menu', async () => {
+  renderList(ChatListV1, false);
+  await userEvent.click(page.getByRole('button').first());
+  await expect
+    .element(page.getByRole('menuitem', { name: 'Enable conversation moderation' }))
+    .toBeVisible();
 });
