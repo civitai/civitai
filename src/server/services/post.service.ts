@@ -839,7 +839,7 @@ type PostEditInput = GetByIdInput & {
   /** `requestServableLevels(ctx)`: the editor takes no level, so the domain cap is applied here. */
   servableLevels: number;
   /** The request carries the owner's view (`credentialViews`): the user's own held images show. */
-  ownerSeesHeld: boolean;
+  ownerSeesHeld?: boolean;
   /** `actsAsModerator(ctx)`: a moderator on a scoped key gets the owner's view of blocked media. */
   asModerator?: boolean;
 };
@@ -850,7 +850,13 @@ export const getPostEditDetail = async ({
   servableLevels,
   ownerSeesHeld,
   asModerator,
-}: PostEditInput) => {
+}: PostEditInput & {
+  /**
+   * The request carries the owner's view (`credentialViews().asOwner`): without it a non-moderator
+   * is refused; with it the user's own held images show.
+   */
+  ownerSeesHeld: boolean;
+}) => {
   const post = await getPostDetail({
     id,
     user: postDetailReader(user, { asOwner: ownerSeesHeld, asModerator: !!user.isModerator }),
