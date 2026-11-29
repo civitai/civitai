@@ -64,18 +64,26 @@ describe("saving a version's linked components", () => {
       id: MINE,
       components: [
         { id: MY_ROW, resourceId: 5, settings: settings('mine.safetensors') },
-        { id: THEIR_ROW, resourceId: 7, settings: settings('changed.safetensors') },
+        { id: THEIR_ROW, resourceId: 6, settings: settings('changed.safetensors') },
       ],
     });
 
     expect(await rowsOf(THEIRS)).toEqual([
       expect.objectContaining({ id: THEIR_ROW, settings: settings('theirs.safetensors') }),
     ]);
-    // The sent component is saved on the caller's own version instead.
-    expect((await rowsOf(MINE)).map((r) => (r.settings as { fileName: string }).fileName)).toEqual([
-      'mine.safetensors',
-      'changed.safetensors',
-    ]);
+  });
+
+  it('does not link a version it has not linked before', async () => {
+    await setLinkedComponents({
+      id: MINE,
+      components: [
+        { id: MY_ROW, resourceId: 5, settings: settings('mine.safetensors') },
+        { resourceId: 7, settings: settings('new.safetensors') },
+        { id: THEIR_ROW, resourceId: 8, settings: settings('also-new.safetensors') },
+      ],
+    });
+
+    expect((await rowsOf(MINE)).map((r) => r.resourceId)).toEqual([5]);
   });
 
   it("still updates the version's own linked component in place", async () => {
@@ -87,5 +95,19 @@ describe("saving a version's linked components", () => {
     expect(await rowsOf(MINE)).toEqual([
       expect.objectContaining({ id: MY_ROW, settings: settings('renamed.safetensors') }),
     ]);
+  });
+
+  it('keeps a link it already has when it is sent without its id, and drops an omitted one', async () => {
+    await setLinkedComponents({
+      id: MINE,
+      components: [{ resourceId: 5, settings: settings('resent.safetensors') }],
+    });
+
+    expect(await rowsOf(MINE)).toEqual([
+      expect.objectContaining({ resourceId: 5, settings: settings('resent.safetensors') }),
+    ]);
+
+    await setLinkedComponents({ id: MINE, components: [] });
+    expect(await rowsOf(MINE)).toEqual([]);
   });
 });
