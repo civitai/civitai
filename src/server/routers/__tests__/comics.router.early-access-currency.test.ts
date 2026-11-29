@@ -112,8 +112,40 @@ describe('comics router — early access moves ONE currency, the domain’s', ()
       json: async () => ({ ...CHARGE_RESPONSE, transactionCount: 0 }),
     }));
 
-    await expect(callerOn(true).purchaseChapterAccess({ chapterId: CHAPTER_ID })).rejects.toThrow();
+    await expect(callerOn(true).purchaseChapterAccess({ chapterId: CHAPTER_ID })).rejects.toThrow(
+      'Failed to create Buzz transaction.'
+    );
+    expect(chargeBody()).toBeDefined();
     expect(dbMock.dbWrite.entityAccess.create).not.toHaveBeenCalled();
+  });
+
+  // The charge succeeded but the grant failed: the buyer must be refunded, by the
+  // charge's own prefix, or they pay for access they never got.
+  it('refunds the charge when the access grant fails', async () => {
+    dbMock.dbWrite.entityAccess.create.mockReset().mockRejectedValue(new Error('db down'));
+    fetchMock.mockImplementation(async (url: unknown) => ({
+      ok: true,
+      json: async () =>
+        String(url).endsWith('/multi-transactions/refund')
+          ? {
+              refundedTransactions: [],
+              totalRefunded: PRICE,
+              externalTransactionIdPrefix: 'refund',
+            }
+          : CHARGE_RESPONSE,
+    }));
+
+    await expect(callerOn(true).purchaseChapterAccess({ chapterId: CHAPTER_ID })).rejects.toThrow(
+      'db down'
+    );
+
+    const refund = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith('/multi-transactions/refund')
+    );
+    expect(refund).toBeDefined();
+    expect(JSON.parse(refund![1].body as string).externalTransactionIdPrefix).toBe(
+      chargeBody().externalTransactionIdPrefix
+    );
   });
 
   // The input schema is `z.object({ chapterId })`, so unknown keys are stripped

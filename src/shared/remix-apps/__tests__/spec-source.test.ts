@@ -1,5 +1,6 @@
 import { parse, type Comment } from 'acorn';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { remixSourceLiterals } from '~/server/services/remix-app-literals';
 import { DEFAULT_ENGINE } from '~/shared/constants/remix-apps.constants';
 import { compileRemixApp } from '~/shared/remix-apps/compile';
@@ -11,6 +12,11 @@ import {
 } from '~/shared/remix-apps/row.schema';
 import { SEED_REMIX_APPS } from '~/shared/remix-apps/seed';
 import { remixSourceSpec, remixSpecToSource } from '~/shared/remix-apps/spec-source';
+
+// The literal cache sits on the cache cluster.
+beforeEach(() => {
+  installFakeCacheRedis();
+});
 
 /** Strings a careless template would let out of a literal: quotes, escapes, comment and template ends. */
 const AWKWARD = `"hi" it's \\n \\ \${ctx.source} */ //\u2028x\u2029y\nz`;
@@ -90,7 +96,7 @@ describe('remixSpecToSource', () => {
       ).toMatchFileSnapshot(`./__goldens__/${run}.trace.json`);
 
       // What the save audit reads: every piece of author text that can reach a prompt.
-      const literals = remixSourceLiterals(source)!;
+      const literals = (await remixSourceLiterals(source))!;
       const expected = [
         ...spec.asks.flatMap((ask) => [
           ask.prompt,

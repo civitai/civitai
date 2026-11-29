@@ -253,7 +253,20 @@ CREATE TABLE "ResourceReview" (
   recommended      boolean NOT NULL DEFAULT true,
   details          text,
   "userId"         integer NOT NULL,
-  "postId"         integer
+  "postId"         integer,
+  exclude          boolean NOT NULL DEFAULT false,
+  "tosViolation"   boolean NOT NULL DEFAULT false,
+  "createdAt"      timestamp(3) NOT NULL DEFAULT now()
+);
+
+-- listModelStake's engagements (the personal Hot lead, internal/modelfeed).
+CREATE TYPE "ModelEngagementType" AS ENUM ('Favorite', 'Hide', 'Mute', 'Notify');
+CREATE TABLE "ModelEngagement" (
+  "userId"    integer NOT NULL,
+  "modelId"   integer NOT NULL,
+  type        "ModelEngagementType" NOT NULL,
+  "createdAt" timestamp(3) NOT NULL DEFAULT now(),
+  PRIMARY KEY ("userId", "modelId")
 );
 
 CREATE TABLE "Placement" (

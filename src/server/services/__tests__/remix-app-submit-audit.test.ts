@@ -64,6 +64,8 @@ beforeEach(() => {
   setEnv({ EXTERNAL_MODERATION_ENDPOINT: 'http://classifier', EXTERNAL_MODERATION_TOKEN: 't' });
   vi.stubGlobal('fetch', classifier);
   redisMock.sysRedis.exists.mockResolvedValue(1);
+  // The literal cache's fill lock, on a cache that holds nothing.
+  redisMock.redis.setNxKeepTtlWithEx.mockResolvedValue(true);
   redisMock.sysRedis.lRange.mockResolvedValue([]);
   dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(null);
   dbMock.dbWrite.appBlock.count.mockResolvedValue(0);

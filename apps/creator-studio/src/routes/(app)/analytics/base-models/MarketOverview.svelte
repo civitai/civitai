@@ -42,7 +42,7 @@
     max === null ? `${num(min)}+` : min === 0 ? `under ${num(max)}` : `${num(min)}-${num(max - 1)}`;
 </script>
 
-{#snippet tile(label: string, value: string, note?: string)}
+{#snippet tile(label: string, value: string, note: string)}
   <div class="rounded border border-dark-4 p-3">
     <p class="text-xs text-dark-2">{label}</p>
     <p class="text-lg text-white">{value}</p>
@@ -130,8 +130,8 @@
     {:else}
       {@const maxBand = Math.max(1, ...view.histogram.map((b) => b.versions))}
       <div class="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {@render tile('Paid models', num(view.models))}
-        {@render tile('Paid versions', num(view.versions))}
+        {@render tile('Paid models', num(view.models), '')}
+        {@render tile('Paid versions', num(view.versions), '')}
         {@render tile(
           'Early access / permanent',
           `${num(view.early)} / ${num(view.permanent)}`,

@@ -65,6 +65,14 @@ export function stripTime(value: Date | string | number) {
   return date.toISOString().substring(0, 10);
 }
 
+/**
+ * The calendar day a date picker shows, `YYYY-MM-DD`. A picker hands back local midnight, so
+ * `stripTime` (the UTC day) of it is the day before for anyone east of UTC.
+ */
+export function calendarDay(value: Date | string | number) {
+  return formatDate(value, 'YYYY-MM-DD');
+}
+
 export function isValidDate(d: unknown) {
   return d instanceof Date && !isNaN(d as unknown as number);
 }

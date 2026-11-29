@@ -12,15 +12,13 @@ import {
   remixBudgetMs,
 } from './limits.ts';
 import type { Metrics } from './metrics.ts';
-import { BackstopError, PoolClosedError, PoolOverloadedError } from './pool.ts';
+import { BackstopError, NotAdmittedError, PoolClosedError, PoolOverloadedError } from './pool.ts';
 import type { HookPool } from './pool.ts';
 import { outcomeOf } from './result.ts';
 import type { HookResult } from './result.ts';
 import type { RunnerMode } from './config.ts';
-import { evaluateRemix } from './remix.ts';
 import type { RemixReplayResult } from './remix.ts';
-import { QuickJSInstance, compileQuickJS } from './sandbox.ts';
-import { runRemixSelfTest, runSelfTest } from './selftest.ts';
+import { createSelfTestRunner } from './selftest-runner.ts';
 import type { SelfTestReport } from './selftest.ts';
 import { checkTimestamp, sha256Hex, sign, verifySignature } from './signing.ts';
 
@@ -45,7 +43,12 @@ export type CheckResponse =
 /** The body of every `POST /v1/remix/replay` answer: one result per replayed log, in order. */
 export type RemixReplayResponse =
   | { ts: number; req: string; results: RemixReplayResult[]; elapsedMs: number }
-  | { ts: number; req: string; error: { code: RefusalCode; message: string } };
+  | {
+      ts: number;
+      req: string;
+      /** `tripped`: on `quarantined` only, true on the one call that started the quarantine. */
+      error: { code: RefusalCode; message: string; tripped?: boolean };
+    };
 
 const STATUS: Record<RefusalCode, number> = {
   bad_signature: 401,
@@ -126,20 +129,16 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   // Readiness: at least one worker is ready, AND the sandbox self-test passes. The self-test
-  // runs on a QuickJS instance of its own on this thread, NOT through the pool, so it never
-  // queues behind hook work: an overloaded pool is still a ready pod (overload is answered 503
-  // per request). Its result is reused for SELF_TEST_TTL_MS.
-  const compiled = compileQuickJS();
-  const selfTestInstance = QuickJSInstance.fromCompiled(compiled);
-  const runServedSelfTest = () =>
-    deps.mode === 'remix'
-      ? runRemixSelfTest((args) => evaluateRemix(compiled, args))
-      : runSelfTest((args) => selfTestInstance.evaluate(args));
+  // runs on a worker thread of its own, NOT through the pool and not on this thread, so it never
+  // queues behind hook work (an overloaded pool is still a ready pod; overload is answered 503
+  // per request) and never holds up a request. Its result is reused for SELF_TEST_TTL_MS.
+  const selfTestRunner = createSelfTestRunner(deps.mode);
+  app.addHook('onClose', () => selfTestRunner.close());
   let selfTest: { at: number; report: Promise<SelfTestReport> } | null = null;
   app.get('/readyz', async (_request, reply) => {
     const now = performance.now();
     if (!selfTest || now - selfTest.at > SELF_TEST_TTL_MS) {
-      selfTest = { at: now, report: runServedSelfTest() };
+      selfTest = { at: now, report: selfTestRunner.run() };
     }
     const report = await selfTest.report;
     const workers = deps.pool.stats().ready > 0;
@@ -215,7 +214,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         reply,
         req,
         'worker_terminated',
-        'the call outran the interrupt and its worker was terminated',
+        err.starved
+          ? 'the call ran out of time on a busy runner and its worker was terminated'
+          : 'the call outran the interrupt and its worker was terminated',
         appId
       );
     }
@@ -294,9 +295,14 @@ export function buildApp(deps: AppDeps): FastifyInstance {
           logs,
           autoAnswer,
           budgetMs: remixBudgetMs(logs.length),
+          // A call queued behind another that tripped the quarantine never runs.
+          admit: () => !isQuarantined(key),
         });
       } catch (err) {
-        if (err instanceof BackstopError) {
+        if (err instanceof NotAdmittedError)
+          return refuseQuarantined(reply, req, body.appId, false);
+        // Starved of CPU by other work on the pod: the runner's fault, not the app's.
+        if (err instanceof BackstopError && !err.starved) {
           // A call admitted before another call tripped the quarantine is the same fault.
           if (isQuarantined(key)) return refuseQuarantined(reply, req, body.appId, false);
           // Expired entries go here too, or apps that tripped once and never called again pile up.
