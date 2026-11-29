@@ -43,9 +43,9 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', () => ({
       draft: 'my words',
       dictating: false,
     };
-    // The real chat keeps its composer at the bottom of the box it is given (the greeting and the
-    // thread scroll inside it), so a stand-in composer pinned there is what "the composer is on
-    // screen" is measured against.
+    // The stand-in carries the real `AppAssistantChat`'s flex contract: the composer is pinned to
+    // the bottom of the box it is given (the greeting and the thread scroll inside it). So these
+    // tests measure the layout's box, not the chat's internals.
     return (
       <div data-testid="chat" className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1" />
@@ -428,11 +428,9 @@ describe.each([
 });
 
 /**
- * 🔴 `/apps/build` ON A PHONE: THE CHAT IS ON SCREEN WITHOUT SCROLLING (mobile app-assistant
- * layout pass). The page used to stack an "App sections" button, the title, a subtitle beside a
- * "My builds" button, then the app switcher above the chat, which held a 32rem floor — so on a
- * phone the composer sat below the fold. Now the title is the section switcher, the app switcher
- * shares its row, the subtitle is hidden, and the chat fills what is left.
+ * 🔴 `/apps/build` ON A PHONE: THE CHAT IS ON SCREEN WITHOUT SCROLLING. The title is the section
+ * switcher, the app switcher shares its row, the subtitle is hidden, and the chat fills what is
+ * left.
  *
  * The real page under the site's shell: a `--header-height` header and the real `.scroll-area`
  * scroller holding a sticky subnav. Stand-ins, named so the scope is plain: the header and the
@@ -467,8 +465,7 @@ const PAGE_PROPS = {
 };
 
 async function mountPage(viewport: { width: number; height: number }) {
-  // One app of the viewer's, as in the reported screenshot, so the app switcher renders on any
-  // revision of the page (it used to show only once there was an app to switch to).
+  // One app of the viewer's, as in the reported screenshot, so the app switcher renders.
   m.list = [
     {
       name: 'sbx-avatar-to-3d',

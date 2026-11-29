@@ -520,9 +520,8 @@ describe('AppListingsMarketplaceBody', () => {
 
 /**
  * 🔴 `/apps/store` NAMES ITSELF ONCE ON A PHONE. The page title is the section switcher
- * ("App Marketplace ▾"); the body used to carry its own "App Marketplace" heading, so on a
- * title-less page the compact switcher ("Marketplace ▾") sat right over a second label.
- * Counted by what a viewer SEES: visible headings and visible switcher triggers that name the
+ * ("App Marketplace ▾") and the body carries no heading of its own, so no second label sits
+ * under it. Counted by what a viewer SEES: visible headings and visible switcher triggers that name the
  * marketplace.
  */
 describe('/apps/store at 390px', () => {

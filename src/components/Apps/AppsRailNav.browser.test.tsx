@@ -890,7 +890,6 @@ describe('Invites is gated on the author capability', () => {
  * SWITCHER (`AppsSectionsMenu`) is the route between apps pages; the swap is a CSS media query
  * rather than a hook.
  *
- * It replaced the "App sections" drawer button, which took a row of its own above the title.
  * A titled page's switcher is its TITLE, at every width; a title-less page (this fixture) gets a
  * compact one named after the current section, displayed only where the rail is not.
  *
@@ -995,11 +994,9 @@ describe('the narrow-viewport section switcher', () => {
   });
 
   /**
-   * 🔴 THE TITLE IS THE SWITCHER (operator decision, mobile app-assistant layout pass): no row of
-   * its own above the title any more. At a phone width the title opens a menu whose items are real
-   * LINKS to every section the viewer may see, gated as the rail is — so a non-moderator gets no
-   * Review, and a moderator does. Fails against the drawer-button layout, where the title was a
-   * plain heading and the only trigger was a separate "App sections" button.
+   * 🔴 THE TITLE IS THE SWITCHER, with no separate trigger. At a phone width the title opens a
+   * menu whose items are real LINKS to every section the viewer may see, gated as the rail is — so
+   * a non-moderator gets no Review, and a moderator does.
    */
   test.each([
     {

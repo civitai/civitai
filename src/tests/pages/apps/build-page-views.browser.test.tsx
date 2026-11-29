@@ -13,8 +13,8 @@ import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
  *
  * 🔴 The author's route to their app list exists because `/apps/mine` and `/apps/assistant` both
  * 301 here: an author in the assistant view with no link to it would have no route to it at all.
- * The link is "All builds" in the workspace's app switcher (it used to be a separate "My builds"
- * button in the page header), so the page's half is handing the workspace `allBuildsHref`.
+ * The link is "All builds" in the workspace's app switcher, so the page's half is handing the
+ * workspace `allBuildsHref`.
  */
 
 const mocks = vi.hoisted(() => {
@@ -166,8 +166,8 @@ describe('/apps/build — which view the page mounts', () => {
 
   /**
    * 🔴 The app list is reached through the workspace's app switcher ("All builds"), so the page
-   * hands the workspace its href, and the header carries no separate "My builds" button any more:
-   * one control picks or manages apps (operator decision, mobile app-assistant layout pass).
+   * hands the workspace its href, and the header carries no separate "My builds" button: one
+   * control picks or manages apps.
    */
   test('🔴 an author in the assistant view can reach their app list, through the app switcher', async () => {
     mocks.flags = { appBlocksAuthor: true };

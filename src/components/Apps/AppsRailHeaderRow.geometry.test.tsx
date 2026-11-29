@@ -338,14 +338,11 @@ describe('the rail is COLLAPSED at 1440', () => {
 describe('⚠️ the section switcher renders the same nav and NO collapse toggle', () => {
   test('⚠️ INVARIANT GUARD — the switcher has no toggle, while the desktop rail does', async () => {
     // 🔴 THE SEAM. `AppsRailNavView` is rendered TWICE — desktop rail and the section
-    // switcher's popover (`AppsSectionsMenu`, which replaced the mobile `Drawer`) — so the
+    // switcher's popover (`AppsSectionsMenu`) — so the
     // toggle living INSIDE that component is one careless prop away from appearing in a panel
     // that has nothing to collapse. The guard is a RELATIONSHIP (one surface has it, the other
     // does not), because either half alone passes on a component that renders no toggle
     // anywhere.
-    //
-    // ⚠️ GREEN ON PRE-CHANGE CODE — the drawer never had one either. It guards the
-    // relationship across the drawer→popover move, not a bug that move fixed.
     const { observed } = await renderRail(false, NARROW);
     expect(observed).toEqual({ width: 900, height: 800 });
     expectCascade();

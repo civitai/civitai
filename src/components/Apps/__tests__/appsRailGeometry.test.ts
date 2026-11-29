@@ -138,9 +138,9 @@ describe('🔴 SEAM — the stylesheet switches at exactly APPS_RAIL_MIN_VIEWPOR
     // The property that makes the hydration argument true: both shapes are always
     // RENDERED and the browser picks one, so exactly one must be displayed at any width.
     // A stylesheet that showed the rail at ≥1300 but forgot to hide the switcher would
-    // offer two navigations side by side and no TypeScript check could see it. (The
-    // switcher replaced the "App sections" drawer button; a TITLED page's switcher is its
-    // title, which shows at every width and is not part of this swap.)
+    // offer two navigations side by side and no TypeScript check could see it. (A
+    // TITLED page's switcher is its title, which shows at every width and is not part of
+    // this swap.)
     const code = strip(readStyles());
     expect(code).toMatch(/\.rail\s*\{[^}]*display:\s*none/);
     expect(code).toMatch(/\.sectionsTrigger\s*\{[^}]*display:\s*flex/);

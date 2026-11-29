@@ -12,16 +12,13 @@ export const APPS_SECTIONS_LABEL = 'App sections';
 /**
  * The `/apps/*` section switcher: a trigger that opens the section list in a popover.
  *
- * It replaced the narrow-screen "App sections" drawer button, which took a row of its own above the
- * page title on every apps page. Now the page TITLE is the trigger (`variant="title"`: "Build ▾"),
- * so the switcher costs no row, and it behaves the same at every width; the desktop rail stays
- * beside it. A page with no title gets a compact trigger named after the current section
+ * The page TITLE is the trigger (`variant="title"`: "Build ▾"), at every width, beside the desktop
+ * rail. A page with no title gets a compact trigger named after the current section
  * (`variant="compact"`), which `AppsPageLayout` shows only where the rail is hidden.
  *
  * The list is the rail's own `AppsRailNavView`: the same `<nav aria-label="App sections">` of real
- * anchors (crawlable, middle-clickable), grouped and gated exactly as the rail is, because both
- * take the one `useAppsNavSections` list. The `<nav>` mounts only while the popover is open, as the
- * drawer's did, so a closed page still holds exactly one such landmark (the rail's).
+ * anchors, grouped and gated as the rail is (both take `useAppsNavSections`). The `<nav>` mounts
+ * only while the popover is open, so a closed page holds exactly one such landmark (the rail's).
  */
 export function AppsSectionsMenu({
   sections,

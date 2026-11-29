@@ -56,12 +56,9 @@ import { SUBNAV_STICKY_GAP, useSubnavBottom } from '~/hooks/useSubnavBottom';
  * rail on every click and would break the 12-route alignment ledger by design. See
  * `appsRailState.tsx`.
  *
- * THE NARROW-SCREEN NAV IS THE PAGE TITLE. Below the rail's breakpoint there used to be an
- * "App sections" button on a row of its own above the title, opening a `Drawer`. The title is
- * now the trigger ("Build ▾", `AppsSectionsMenu`), at every width, so the switcher costs no row
- * and behaves the same on a phone and a desktop, where the rail stays beside it. A page with no
- * title gets a compact trigger named after the current section, shown only where the rail is
- * hidden. Below `APPS_NAV_MIN_SECTIONS` the title renders plain: there is nowhere to switch to.
+ * THE PAGE TITLE IS THE SECTION SWITCHER (`AppsSectionsMenu`), and a title-less page gets its
+ * compact form below the rail's breakpoint. Below `APPS_NAV_MIN_SECTIONS` the title renders
+ * plain: there is nowhere to switch to.
  *
  * Flag-gating + any per-page access redirect stay on the page
  * (`getServerSideProps` / the in-component `NotFound` guard) — this layout is
