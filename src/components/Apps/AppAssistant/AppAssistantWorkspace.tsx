@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Alert,
   Button,
   Center,
+  Divider,
   Group,
   Loader,
   Paper,
@@ -13,9 +15,10 @@ import {
   UnstyledButton,
 } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
-import { IconSelector } from '@tabler/icons-react';
+import { IconLayoutList, IconSelector } from '@tabler/icons-react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
+import Link from 'next/link';
 import type {
   BeforeSendDetail,
   ChatMcpServer,
@@ -74,6 +77,7 @@ import {
   createAssistantGate,
 } from '~/components/Apps/AppAssistant/assistantGate';
 import { useFillScrollParent } from '~/components/Apps/AppAssistant/useFillScrollParent';
+import { useAppsHeaderSlot } from '~/components/Apps/appsHeaderSlot';
 import { buildAssistantInstructions } from '~/components/Apps/AppAssistant/assistantInstructions';
 import { APP_ASSISTANT_SUBAGENTS } from '~/components/Apps/AppAssistant/assistantSubagents';
 import {
@@ -268,6 +272,7 @@ export function AppAssistantWorkspace({
   remoteRunner = false,
   userId = null,
   hibernate = false,
+  allBuildsHref,
 }: {
   canPreview: boolean;
   /** The hosted sandbox service's base URL, from the server; null when not configured. */
@@ -285,6 +290,12 @@ export function AppAssistantWorkspace({
    * an app's menu, and the assistant's `list_apps` and `wake_app`. Off, none of it is read or shown.
    */
   hibernate?: boolean;
+  /**
+   * Where the viewer's full app list lives (the build page's `?view=apps`), for an author. Set, the
+   * app switcher always shows and its list ends with an "All builds" link there; it is the only
+   * route to that list from the assistant view.
+   */
+  allBuildsHref?: string;
 }) {
   // A revoke surfaces as `consent_required` on the next mint, for any purpose; show the turn-on card
   // rather than leaving every call failing.
@@ -1566,132 +1577,178 @@ export function AppAssistantWorkspace({
   };
 
   const fillRef = useFillScrollParent<HTMLDivElement>();
+  // Inside `AppsPageLayout` with `workspace`, the switcher sits on the page title's row.
+  const headerSlot = useAppsHeaderSlot();
+  const inHeader = (node: ReactNode) => (headerSlot ? createPortal(node, headerSlot) : node);
+  const allBuildsLink = allBuildsHref ? (
+    <Button
+      component={Link}
+      href={allBuildsHref}
+      variant="subtle"
+      color="gray"
+      leftSection={<IconLayoutList size={16} />}
+      className="min-h-11"
+      data-testid="app-assistant-all-builds"
+    >
+      All builds
+    </Button>
+  ) : null;
+  // Before the workspace is ready, an author's route to their list still shows in the header.
+  const allBuildsWhileNotReady = headerSlot && allBuildsLink ? inHeader(allBuildsLink) : null;
 
   if (!sandboxUrl)
     return (
-      <Alert color="yellow" variant="light">
-        App Assistant can’t build apps on this deployment yet.
-      </Alert>
+      <>
+        {allBuildsWhileNotReady}
+        <Alert color="yellow" variant="light">
+          App Assistant can’t build apps on this deployment yet.
+        </Alert>
+      </>
     );
   if (access.isPending)
     return (
-      <Center className="py-10">
-        <Loader size="sm" />
-      </Center>
+      <>
+        {allBuildsWhileNotReady}
+        <Center className="py-10">
+          <Loader size="sm" />
+        </Center>
+      </>
     );
   if (
     revoked ||
     (access.error instanceof AssistantTokenError && access.error.code === 'consent_required')
   )
     return (
-      <EnableCard
-        onEnable={() => enable.mutate()}
-        pending={enable.isPending}
-        error={enable.error}
-      />
+      <>
+        {allBuildsWhileNotReady}
+        <EnableCard
+          onEnable={() => enable.mutate()}
+          pending={enable.isPending}
+          error={enable.error}
+        />
+      </>
     );
   if (access.error)
     return (
-      <Alert color="red" variant="light">
-        <Group justify="space-between" wrap="nowrap" gap="sm">
-          <Text size="sm">
-            {access.error instanceof Error ? access.error.message : 'App Assistant is unavailable.'}
-          </Text>
-          <Button
-            size="compact-sm"
-            variant="light"
-            color="red"
-            className="min-h-11"
-            loading={access.isFetching}
-            onClick={() => void access.refetch()}
-          >
-            Retry
-          </Button>
-        </Group>
-      </Alert>
+      <>
+        {allBuildsWhileNotReady}
+        <Alert color="red" variant="light">
+          <Group justify="space-between" wrap="nowrap" gap="sm">
+            <Text size="sm">
+              {access.error instanceof Error
+                ? access.error.message
+                : 'App Assistant is unavailable.'}
+            </Text>
+            <Button
+              size="compact-sm"
+              variant="light"
+              color="red"
+              className="min-h-11"
+              loading={access.isFetching}
+              onClick={() => void access.refetch()}
+            >
+              Retry
+            </Button>
+          </Group>
+        </Alert>
+      </>
     );
 
   return (
     <div ref={fillRef} className={clsx('flex flex-col gap-3', classes.workspace)}>
-      {(active || apps.length > 0 || sleeping.length > 0) && (
-        <Popover
-          opened={switcherOpen}
-          onChange={setSwitcherOpen}
-          position="bottom-start"
-          width="min(360px, calc(100vw - 32px))"
-          trapFocus
-          returnFocus
-          shadow="md"
-        >
-          <Popover.Target>
-            <UnstyledButton
-              className="flex min-h-11 min-w-0 max-w-full shrink-0 items-center gap-2 self-start rounded-md px-2"
-              aria-label={`Switch app: ${active ? `${active.app}, ${status}` : 'no app open'}`}
-              onClick={() => setSwitcherOpen((open) => !open)}
-            >
-              <div className="min-w-0">
-                <Text fw={600} truncate>
-                  {active ? active.app : 'No app open'}
-                </Text>
-                <Text size="xs" c="dimmed" truncate>
-                  {active ? status : 'Open one of yours, or describe a new one'}
-                </Text>
-              </div>
-              <IconSelector size={16} className="shrink-0" />
-            </UnstyledButton>
-          </Popover.Target>
-          <Popover.Dropdown aria-labelledby={switcherTitleId}>
-            <Text id={switcherTitleId} size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
-              Apps
-            </Text>
-            <YourAppsList
-              sandboxes={sandboxes}
-              activeName={activeName}
-              onOpen={selectApp}
-              onRemoved={onRemoved}
-              onNewApp={startNewApp}
-              onStart={startByHand}
-              onExport={(sandbox) => void exportApp(sandbox)}
-              starting={startingApp}
-              exporting={exporting}
-              {...(hibernate
-                ? {
-                    onSleep: sleepByHand,
-                    onDeleted: forgetSleepingOf,
-                    goingToSleep,
-                    sleepingRows: (
-                      <>
-                        {sleeping.map((app) => (
-                          <SleepingAppRow
-                            key={`sleeping:${app.app}`}
-                            app={app}
-                            waking={waking === app.app}
-                            busy={deletingSleeping === app.app}
-                            onWake={(key) => void wakeByHand(key)}
-                            onDelete={deleteSleepingByHand}
-                          />
-                        ))}
-                        {appIssue && (
-                          <li className="list-none">
-                            <AppActionError
-                              action={appIssue.action}
-                              app={appIssue.app}
-                              error={appIssue.error}
-                              deleting={deletingSleeping !== null}
-                              liveApps={apps.map((s) => s.app)}
-                              sleepingApps={sleeping.map((s) => s.app)}
-                              onDeleteOldest={(oldest) => void deleteOldestThenRetry(oldest)}
+      {(active || apps.length > 0 || sleeping.length > 0 || !!allBuildsLink) &&
+        inHeader(
+          <Popover
+            opened={switcherOpen}
+            onChange={setSwitcherOpen}
+            position={headerSlot ? 'bottom-end' : 'bottom-start'}
+            width="min(360px, calc(100vw - 32px))"
+            trapFocus
+            returnFocus
+            shadow="md"
+          >
+            <Popover.Target>
+              <UnstyledButton
+                className={clsx(
+                  'flex min-h-11 min-w-0 max-w-full items-center gap-2 rounded-md px-2',
+                  // On the title row it gives way to the title; in place it keeps its size.
+                  headerSlot ? 'shrink' : 'shrink-0 self-start'
+                )}
+                aria-label={`Switch app: ${active ? `${active.app}, ${status}` : 'no app open'}`}
+                onClick={() => setSwitcherOpen((open) => !open)}
+              >
+                <div className="min-w-0">
+                  <Text fw={600} truncate>
+                    {active ? active.app : 'No app open'}
+                  </Text>
+                  <Text size="xs" c="dimmed" truncate>
+                    {active ? status : 'Open one of yours, or describe a new one'}
+                  </Text>
+                </div>
+                <IconSelector size={16} className="shrink-0" />
+              </UnstyledButton>
+            </Popover.Target>
+            <Popover.Dropdown aria-labelledby={switcherTitleId}>
+              <Text id={switcherTitleId} size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
+                Apps
+              </Text>
+              <YourAppsList
+                sandboxes={sandboxes}
+                activeName={activeName}
+                onOpen={selectApp}
+                onRemoved={onRemoved}
+                onNewApp={startNewApp}
+                onStart={startByHand}
+                onExport={(sandbox) => void exportApp(sandbox)}
+                starting={startingApp}
+                exporting={exporting}
+                {...(hibernate
+                  ? {
+                      onSleep: sleepByHand,
+                      onDeleted: forgetSleepingOf,
+                      goingToSleep,
+                      sleepingRows: (
+                        <>
+                          {sleeping.map((app) => (
+                            <SleepingAppRow
+                              key={`sleeping:${app.app}`}
+                              app={app}
+                              waking={waking === app.app}
+                              busy={deletingSleeping === app.app}
+                              onWake={(key) => void wakeByHand(key)}
+                              onDelete={deleteSleepingByHand}
                             />
-                          </li>
-                        )}
-                      </>
-                    ),
-                  }
-                : {})}
-            />
-          </Popover.Dropdown>
-        </Popover>
-      )}
+                          ))}
+                          {appIssue && (
+                            <li className="list-none">
+                              <AppActionError
+                                action={appIssue.action}
+                                app={appIssue.app}
+                                error={appIssue.error}
+                                deleting={deletingSleeping !== null}
+                                liveApps={apps.map((s) => s.app)}
+                                sleepingApps={sleeping.map((s) => s.app)}
+                                onDeleteOldest={(oldest) => void deleteOldestThenRetry(oldest)}
+                              />
+                            </li>
+                          )}
+                        </>
+                      ),
+                    }
+                  : {})}
+              />
+              {allBuildsLink && (
+                <>
+                  <Divider my="xs" />
+                  {/* Closes the list as it navigates, so it does not reopen over the list view. */}
+                  <div onClickCapture={() => setSwitcherOpen(false)} className="flex flex-col">
+                    {allBuildsLink}
+                  </div>
+                </>
+              )}
+            </Popover.Dropdown>
+          </Popover>
+        )}
       {!switcherOpen && !shownBelow && <AppError error={pageError} />}
       <ForkStatus
         creating={fork.creating}
