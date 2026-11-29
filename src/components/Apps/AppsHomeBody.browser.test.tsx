@@ -102,6 +102,7 @@ vi.mock('~/providers/FeatureFlagsProvider', () => ({
 }));
 
 const { AppsHomeBody } = await import('./AppsHomeBody');
+const { AppsPageLayout } = await import('./AppsPageLayout');
 const { clearRecentlyOpenedApps, recordRecentlyOpenedApp } = await import(
   './recentlyOpenedAppsStore'
 );
@@ -264,20 +265,6 @@ describe('the My apps grid', () => {
     expect(page.getByText('Browse the store').elements()).toHaveLength(0);
   });
 
-  test('🔴 without store access there is no "Get apps" tile (or any store link)', async () => {
-    // Runtime flags only: `hasAppsStoreAccess` is false, so the store would refuse this viewer.
-    mocks.flags = { appBlocksPages: true };
-    renderWithProviders(<AppsHomeBody />);
-    await expect.element(appLink('Pixel Forge')).toBeVisible();
-    expect(page.getByRole('link', { name: 'Get apps' }).elements()).toHaveLength(0);
-    expect(page.getByTestId('apps-home-get-apps-tile').elements()).toHaveLength(0);
-    expect(
-      Array.from(document.querySelectorAll('a')).filter(
-        (a) => a.getAttribute('href') === '/apps/store'
-      )
-    ).toHaveLength(0);
-  });
-
   test('the tile menu links to the permissions tab and to the store page', async () => {
     renderWithProviders(<AppsHomeBody />);
     await expect.element(appLink('Pixel Forge')).toBeVisible();
@@ -350,7 +337,7 @@ describe('loading', () => {
 });
 
 describe('a failed load', () => {
-  test('🔴 an error with no apps to show still offers "Get apps" (and only with store access)', async () => {
+  test('🔴 an error with no apps to show still offers "Get apps"', async () => {
     mocks.myApps = { data: undefined, isLoading: false, isError: true };
     renderWithProviders(<AppsHomeBody />);
     await expect.element(page.getByTestId('apps-home-error')).toBeVisible();
@@ -358,14 +345,6 @@ describe('a failed load', () => {
     await expect.element(getApps).toBeVisible();
     expect(getApps.element().getAttribute('href')).toBe('/apps/store');
     expect(page.getByTestId('apps-home-tile').elements()).toHaveLength(0);
-  });
-
-  test('an error without store access shows no store link', async () => {
-    mocks.myApps = { data: undefined, isLoading: false, isError: true };
-    mocks.flags = { appBlocksPages: true };
-    renderWithProviders(<AppsHomeBody />);
-    await expect.element(page.getByTestId('apps-home-error')).toBeVisible();
-    expect(page.getByRole('link', { name: 'Get apps' }).elements()).toHaveLength(0);
   });
 });
 
@@ -818,6 +797,30 @@ describe('Remove from My apps', () => {
     renderWithProviders(<AppsHomeBody />);
     await expect.element(appLink('Pixel Forge')).toBeVisible();
     expect(page.getByRole('heading').elements()).toHaveLength(0);
+  });
+
+  /** Elements whose own text is exactly "My apps", outside links, navigation and menus. */
+  function myAppsTitles() {
+    return Array.from(document.body.querySelectorAll<HTMLElement>('*')).filter(
+      (el) =>
+        (el.textContent ?? '').trim() === 'My apps' &&
+        // The innermost element carrying the text, so a wrapper is not counted twice.
+        !Array.from(el.children).some((c) => (c.textContent ?? '').trim() === 'My apps') &&
+        !el.closest('a, nav, [role="navigation"], [role="menu"]')
+    );
+  }
+
+  // The seam `/apps` builds (`src/pages/apps/index.tsx`): the shared layout's title around this
+  // body. Whatever element the layout renders the title as, the page must show it once.
+  test('🔴 layout title + body together show exactly ONE "My apps" title', async () => {
+    renderWithProviders(
+      <AppsPageLayout title="My apps">
+        <AppsHomeBody />
+      </AppsPageLayout>
+    );
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    await expect.poll(() => myAppsTitles().length).toBeGreaterThan(0);
+    expect(myAppsTitles()).toHaveLength(1);
   });
 
   describe('auto-dismiss pauses while the bar is focused or hovered', () => {

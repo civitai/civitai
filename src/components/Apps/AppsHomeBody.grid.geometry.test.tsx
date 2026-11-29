@@ -44,10 +44,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
     { useUtils: () => ({ appListings: { listMyApps: { invalidate: vi.fn() } } }) }
   ),
 }));
-// `appListings` = store access, so the grid ends in the "Get apps" tile as it does for a viewer.
 vi.mock('~/providers/FeatureFlagsProvider', () => ({
-  useFeatureFlags: () => ({ appListings: true }),
-  useOptionalFeatureFlags: () => ({ appListings: true }),
+  useFeatureFlags: () => ({}),
+  useOptionalFeatureFlags: () => ({}),
 }));
 
 const { AppsHomeBody } = await import('./AppsHomeBody');

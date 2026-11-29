@@ -47,7 +47,7 @@ import {
   listingPlaceholderGradient,
 } from '~/shared/constants/app-listing-placeholder.constants';
 import { APPS_STORE_HREF } from '~/shared/constants/apps-routes.constants';
-import { canAccessAppsActivity, hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
+import { canAccessAppsActivity } from '~/shared/utils/app-blocks-access';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -55,9 +55,8 @@ import styles from './AppsHomeBody.module.scss';
 
 /**
  * `/apps` — the signed-in viewer's "My apps" launcher grid (`listMyApps` merged with this
- * browser's recents by `mergeHomeApps`). The page owns the store-access gate for the whole
- * body; the "Get apps" entry re-reads the same predicate so it can never point a viewer at a
- * store they cannot open.
+ * browser's recents by `mergeHomeApps`). The page owns the store-access gate: it renders this
+ * body only for a viewer who can open the store, so the "Get apps" entry is unconditional.
  *
  * The grid reads like a phone's home screen: icons only, no names under them (a name is the
  * tile's accessible name and its hover/focus tooltip), the tile's menu on long-press,
@@ -308,13 +307,7 @@ function GetAppsTile({ index }: { index: number }) {
  * "No apps yet"; it says what happened and how they come back (`homeEmptyKind`). With nothing
  * else on the page, the store entry is a button here rather than a lone tile.
  */
-function EmptyState({
-  kind,
-  canSeeStore,
-}: {
-  kind: 'no-apps' | 'all-removed';
-  canSeeStore: boolean;
-}) {
+function EmptyState({ kind }: { kind: 'no-apps' | 'all-removed' }) {
   return (
     <Paper p="xl" radius="md" withBorder data-testid="apps-home-empty" data-empty-kind={kind}>
       <Stack align="center" gap="sm">
@@ -327,16 +320,14 @@ function EmptyState({
             ? 'Apps you open again will come back here.'
             : 'Apps you open, connect or buy show up here, so you can get back to them in one click. Find something to try in the store.'}
         </Text>
-        {canSeeStore && (
-          <Button
-            component={Link}
-            href={APPS_STORE_HREF}
-            leftSection={<IconPlus size={16} />}
-            data-testid="apps-home-empty-get-apps"
-          >
-            Get apps
-          </Button>
-        )}
+        <Button
+          component={Link}
+          href={APPS_STORE_HREF}
+          leftSection={<IconPlus size={16} />}
+          data-testid="apps-home-empty-get-apps"
+        >
+          Get apps
+        </Button>
       </Stack>
     </Paper>
   );
@@ -401,8 +392,6 @@ export function AppsHomeBody() {
     canAccessAppsActivity(features) &&
     isActivityTabVisible('permissions', { canSeeSlotGatedTabs: !!features.appBlocks });
   const canOpenPage = !!features.appBlocksPages;
-  // The same predicate as the page's gate, so "Get apps" never leads to a store that 404s.
-  const canSeeStore = hasAppsStoreAccess(features);
 
   // "Recently opened" (client-only, from localStorage), read the way the store used to:
   // SEEDED EMPTY so the server render and the first client render match — reading
@@ -662,20 +651,17 @@ export function AppsHomeBody() {
               <Skeleton key={i} radius="22%" className={styles.skeleton} />
             ))}
             {/* The store stays one tap away while the list loads. */}
-            {canSeeStore && <GetAppsTile index={0} />}
+            <GetAppsTile index={0} />
           </TileGrid>
         ) : tiles.length === 0 ? (
           // Empty only when BOTH sources are: nothing from the server AND no local recents.
           // A failed load with nothing to show still offers the store.
           myApps.isError ? (
-            canSeeStore ? (
-              <TileGrid testId="apps-home-grid">
-                <GetAppsTile index={0} />
-              </TileGrid>
-            ) : null
+            <TileGrid testId="apps-home-grid">
+              <GetAppsTile index={0} />
+            </TileGrid>
           ) : (
             <EmptyState
-              canSeeStore={canSeeStore}
               kind={homeEmptyKind({
                 server: myApps.data?.apps ?? [],
                 recents,
@@ -698,7 +684,7 @@ export function AppsHomeBody() {
                 onRemove={(a) => void handleRemove(a)}
               />
             ))}
-            {canSeeStore && <GetAppsTile index={tiles.length} />}
+            <GetAppsTile index={tiles.length} />
           </TileGrid>
         )}
       </Stack>
