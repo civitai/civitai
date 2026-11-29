@@ -1403,7 +1403,8 @@ with what Go served (site search: §18.6 "Serve-side parity").
   `serve-parity` for a replay. A query that sums by `feed_endpoint` (the recorded parity ratios)
   reads both; `source` splits them. The replay results are seeded at 0 per endpoint (`match`,
   `fields`, `membership`, `bad_request`; `order` except on `v1-models-id`; `match_empty` where an
-  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`).
+  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`;
+  `facet_counts` on `site-search`, whatever `FEED_GO_SEARCH_PARITY_FACET_COUNTS` reads, §18.6).
   The REST routes' replays (the model routes, site search) are compared, not written to the eval
   capture (T2 is the tRPC routes' only, §19.6).
 
@@ -4438,12 +4439,38 @@ handed back, `bearer-token`), so `skipped_credential` does not occur in practice
   `membership` when the hits differ as a set (by `id`; a facet search's `facetHits` by `value`; per
   multi-search result) or the hits are the same and every difference is in a count over the matched
   set (`estimatedTotalHits`, `totalHits`, `totalPages`, `facetDistribution`, `facetStats`,
-  `facetHits.*.count`); `order` when the same hits come in another order; `fields` when the same hits
-  in the same order differ in a hit or another member. The members the backend echoes from the call
+  `facetHits.*.count`: `searchSetCategories`); `order` when the same hits come in another order;
+  `fields` when the same hits in the same order differ in a hit or another member.
+- **The churn check** (`FEED_GO_SEARCH_PARITY_FACET_COUNTS`, default off; `ServeParity.SearchFacetCounts`,
+  `SearchDeps.IndexStamps`, `searchChurnClassifier`). The second `membership` case, the same hits in
+  the same order with every difference in a count over the matched set, is `facet_counts` only when
+  the index itself shows churn between the two calls: every index the request read
+  (`Request.IndexUIDs`) has another `updatedAt` (the backend's `GET /indexes/<uid>`, with the search
+  calls' own client, host and key) in a read taken once Node has answered than in a read taken just
+  before Go's backend call. Everything else stays `membership` and keeps gating: a read not taken, a
+  failed one (each phase bounded at 100 ms), an index that did not move, and a request over two indexes
+  of which one moved (a count over the other has no churn to explain it, and the difference is not
+  pinned to a result's index); so do the counts churn cannot explain with the same page of hits
+  (`searchChurnable`): a zero-hit query's (top level, or a multi-search result with no hits, such as a
+  facet-only `limit: 0` query), a facet search's, and a facet value, count or stat present on one side
+  only (any difference that is not a `value` one). A hit-set difference is still `membership` whatever
+  else differs, and `order` and `fields` are unchanged.
+  - **Reads.** The first read must come before the served call, before the replay's result is known,
+    so a served search is drawn for the sample before its compute while the check is on
+    (`withSearchParityDraw`; `sampleSearchParity` does not draw again), and only a drawn request is
+    read: one read per index (at most the route's `sitesearch.Indexes`), on the served request's
+    path, at the sample rate. The second read is taken only for a replay whose only difference is a
+    churnable count, after the comparison (so the window it closes ends the comparison's time after
+    Node's answer). `feed_go_search_parity_index_reads_total{feed_endpoint="site-search",phase=before|after,result=ok|error}`
+    counts each read, and `feed_go_search_parity_churn_total{feed_endpoint="site-search",verdict=moved|unmoved|unread}` each
+    churnable counts-only replay (`moved` is the `facet_counts` count); both are seeded. A read the
+    key may not make (the backend refuses `GET /indexes/<uid>` to a key without that action) is an
+    `error` read: the switch then counts nothing as `facet_counts`.
+- **Index churn lands in the results.** The members the backend echoes from the call
   (`query`, `limit`, `offset`, `page`, `hitsPerPage`, `indexUid`, `facetQuery`) are `fields`, never
   `membership`: no churn moves them, so a difference there is the two ports sending different calls. **Index churn is expected and
   lands in these results**: a document indexed or removed between the two calls is `membership`, a
-  re-rank `order`, a document updated between them (its stats) `fields` under that hit field's
+  count over the same hits `membership` (`facet_counts` with the switch on, when the indexes moved), a re-rank `order`, a document updated between them (its stats) `fields` under that hit field's
   category. Read the replay's `membership` / `order` and its `hits.*.stats.*`-style categories as the
   churn floor; a `fields` diff on a field that does not change with time (`hits.*.nsfwLevel`, a field
   present on one side only) is a shaping difference to explain. The shadow (on what Node still
@@ -4490,6 +4517,7 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | Node: `FEED_GO_SHADOW_URL`, `FEED_GO_SHADOW_SAMPLE_RATE`, flag `feed-go-shadow-site-search` | the sampler (default off); shares the rate, in-flight cap and per-second bucket size with the other routes |
 | `FEED_GO_SEARCH_FAST_DECODE`, `FEED_GO_SEARCH_ACCEPT_BR`, `FEED_GO_SEARCH_HTTP1` | the backend call's transport (18.9; each default off) |
 | `FEED_GO_SEARCH_LEAN_PASSTHROUGH` | follow the Node app's `site-search-passthrough` flag (18.9; default off) |
+| `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
 
 ### 18.8 Parity evidence
 

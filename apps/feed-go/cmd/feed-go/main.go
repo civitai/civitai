@@ -775,6 +775,11 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		searchDeps.Upstream = cl
+		// FEED_GO_SEARCH_PARITY_FACET_COUNTS: the replay's churn check reads each index's updatedAt from
+		// the same backend, with the same key, as the search calls.
+		if sc.ParityFacetCounts {
+			searchDeps.IndexStamps = cl
+		}
 	}
 	log.Info("site-search backend call", "fast_decode", sc.FastDecode, "accept_br", sc.AcceptBrotli, "http1", sc.HTTP1)
 	if passthrough, err := searchPassthroughSwitch(ctx, cfg, sc, log); err != nil {
@@ -938,9 +943,15 @@ func run(log *slog.Logger) error {
 	// FEED_GO_SEARCH_FALLBACK_URL) through the same proxy code, but their own instances: a replay's
 	// failure is counted as its outcome (feed_go_serve_parity_total), never as a fallback proxy error.
 	srv.Parity = newServeParity(cfg.ServeParityRate, parityTarget, parityV1Target, paritySearchTarget, prop)
+	// FEED_GO_SEARCH_PARITY_FACET_COUNTS: a site-search replay that differs only in a churnable count
+	// over the same hits is `facet_counts`, not `membership`, when every index it read moved between the
+	// served call and Node's answer (SearchDeps.IndexStamps).
+	srv.Parity = withSearchFacetCounts(srv.Parity, sc.ParityFacetCounts)
 	log.Info("serve-side parity", "FEED_GO_SERVE_PARITY_SAMPLE_RATE", cfg.ServeParityRate, "on", srv.Parity != nil,
 		"trpc_routes", srv.Parity != nil && srv.Parity.Upstream != nil, "v1_model_routes", srv.Parity != nil && srv.Parity.V1Upstream != nil,
-		"search_route", srv.Parity != nil && srv.Parity.SearchUpstream != nil)
+		"search_route", srv.Parity != nil && srv.Parity.SearchUpstream != nil,
+		"FEED_GO_SEARCH_PARITY_FACET_COUNTS", srv.Parity != nil && srv.Parity.SearchFacetCounts,
+		"search_index_stamps", searchDeps.IndexStamps != nil)
 	// The images route's replays only with FEED_GO_SERVE_PARITY_V1_IMAGES, added to the sampler built
 	// above (built after every route's target is known, so nothing set here is overwritten).
 	if mc.ParityImages && parityImagesTarget != nil {
