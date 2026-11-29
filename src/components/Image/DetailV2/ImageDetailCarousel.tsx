@@ -35,6 +35,17 @@ import { Embla } from '~/components/EmblaCarousel/EmblaCarousel';
 import type { DetailText } from '~/components/Image/Detail/detail-items';
 import { TextSlide } from '~/components/Image/DetailV2/TextSlide';
 import { allowNativeDragStart, watchTouchDrag } from '~/components/EmblaCarousel/watchTouchDrag';
+import { IconDownload } from '@tabler/icons-react';
+import { DownloadImage } from '~/components/Image/DownloadImage';
+import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
+import { releaseIdleReaders } from '~/components/EdgeMedia/seamless-loop/input-registry';
+import { loadMediabunny } from '~/components/EdgeMedia/seamless-loop/seamless-loop-engine';
+import { SEAMLESS_BAR_BUTTON_CLASS } from '~/components/EdgeMedia/seamless-loop/SeamlessControlBar';
+import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
+import { isEdgeUrlPassthrough } from '~/shared/utils/edge-url-passthrough';
+
+/** The largest file the seamless player buffers whole; larger ones keep `<video loop>`. */
+const SEAMLESS_LOOP_MAX_BYTES = 128 * 1024 * 1024;
 
 type ImageDetailCarouselProps = {
   videoRef?: React.ForwardedRef<EdgeVideoRef>;
@@ -137,6 +148,15 @@ export function ImageDetailCarousel({
   const [embla, setEmbla] = useState<EmblaCarouselType | null>(null);
   const slideCount = (items ?? imageSlides).length;
   const emblaRef = useRef<EmblaCarouselType | null>(null);
+
+  const features = useFeatureFlags();
+  const activeSlide = items ? items[index] : imageSlides[index] && asImageItem(imageSlides[index]);
+  const activeIsVideo = activeSlide?.type === 'image' && activeSlide.image.type === 'video';
+  useEffect(() => {
+    if (features.seamlessVideoLoop && activeIsVideo) void loadMediabunny().catch(() => undefined);
+  }, [features.seamlessVideoLoop, activeIsVideo]);
+  // A task later, so the slides unmounting with the view have released their files first.
+  useEffect(() => () => void setTimeout(releaseIdleReaders, 0), []);
 
   // Embla owns the slide animation, but `index` is the source of truth. Feeding
   // it back in as `startIndex` would reInit the engine on every navigation,
@@ -363,6 +383,43 @@ function ImageContent({
   // drag — leaving that one to embla keeps the touch swipe as `watchTouchDrag` has it
   const pointerType = useRef('mouse');
   const timelineOpen = useStickerTimelineOpen(image.id);
+  // Placing a sticker and its timeline drive a `<video>`, so the player steps aside for them.
+  const isPlacing = useStickerPlacementDraftStore((state) => state.targetImageId === image.id);
+  const videoMetadata = isVideo ? (image.metadata as VideoMetadata | null | undefined) : undefined;
+  const fileSize = videoMetadata?.size;
+  const seamlessLoop =
+    features.seamlessVideoLoop &&
+    isVideo &&
+    !features.nativeVideoControls &&
+    !isPlacing &&
+    !timelineOpen &&
+    !isEdgeUrlPassthrough(image.url) &&
+    !videoMetadata?.youtubeVideoId &&
+    !videoMetadata?.vimeoVideoId &&
+    typeof fileSize === 'number' &&
+    fileSize > 0 &&
+    fileSize <= SEAMLESS_LOOP_MAX_BYTES
+      ? {
+          size: fileSize,
+          download: (
+            <DownloadImage src={image.url} type={image.type} name={image.name}>
+              {({ onClick, isLoading }) => (
+                <LegacyActionIcon
+                  onClick={onClick}
+                  loading={isLoading}
+                  className={SEAMLESS_BAR_BUTTON_CLASS}
+                  variant="light"
+                  size="md"
+                  radius="xl"
+                  aria-label="Download"
+                >
+                  <IconDownload size={16} />
+                </LegacyActionIcon>
+              )}
+            </DownloadImage>
+          ),
+        }
+      : undefined;
 
   const handleDragStart = (event: React.DragEvent) => {
     if (pointerType.current !== 'mouse') return;
@@ -456,6 +513,7 @@ function ImageContent({
                 // reads as a reason to play. The sticker timeline owns play and pause: dropping
                 // the controls for it would otherwise re-run the player's autoplay.
                 standby: !active || timelineOpen,
+                seamlessLoop,
               }}
             />
           )}

@@ -1,5 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type * as TrpcModule from '~/utils/trpc';
 import '~/styles/globals.css';
 import { ImageDetailCarousel } from '~/components/Image/DetailV2/ImageDetailCarousel';
@@ -104,17 +106,19 @@ describe('a text slide on a phone-width stage', () => {
       content: '<p>Pneumonoultramicroscopicsilicovolcanoconiosis</p>',
     };
     renderWithProviders(
-      // As in ImageDetail2: the carousel fills a column.
-      <div style={{ width: 390, height: 600, display: 'flex', flexDirection: 'column' }}>
-        <ImageDetailCarousel
-          images={[]}
-          items={[{ type: 'text', key: 'txt:12', text: wide }]}
-          index={0}
-          canNavigate={false}
-          next={() => undefined}
-          previous={() => undefined}
-        />
-      </div>
+      <FeatureFlagsProvider flags={{} as FeatureAccess}>
+        {/* As in ImageDetail2: the carousel fills a column. */}
+        <div style={{ width: 390, height: 600, display: 'flex', flexDirection: 'column' }}>
+          <ImageDetailCarousel
+            images={[]}
+            items={[{ type: 'text', key: 'txt:12', text: wide }]}
+            index={0}
+            canNavigate={false}
+            next={() => undefined}
+            previous={() => undefined}
+          />
+        </div>
+      </FeatureFlagsProvider>
     );
     await expect
       .element(page.getByText('Pneumonoultramicroscopicsilicovolcanoconiosis'))
