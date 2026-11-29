@@ -50,7 +50,8 @@ func feedRetryCount(t *testing.T, reg *prometheus.Registry, outcome string) floa
 // would be. A second answer is served (recovered), a second failure is the 503 (failed). With a
 // request budget shorter than one feed call (2 s against the client's 5 s) there is no second call
 // here: the request is handed back, the app's call being the retry (handed_back), unless
-// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME is on, when it is the same 503 (no_time_answered).
+// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME is on, when a short second call is made with the
+// time left (short_recovered), its failure still handed back (short_handed_back), never the 503.
 // Off, there is one call and the request is handed back as before (the app makes the second), with no
 // retry counted, whatever the no-time switch says.
 func TestServeInfiniteRetriesTheFeedCallBeforeThe503(t *testing.T) {
@@ -68,26 +69,34 @@ func TestServeInfiniteRetriesTheFeedCallBeforeThe503(t *testing.T) {
 		wantOutcome map[string]float64
 	}{
 		{"on, a failure then a page", true, false, 0, 1, http.StatusOK, 2, 0,
-			map[string]float64{"recovered": 1, "failed": 0, "other": 0, "handed_back": 0, "no_time_answered": 0},
+			map[string]float64{"recovered": 1, "failed": 0, "other": 0, "handed_back": 0, "short_recovered": 0, "short_handed_back": 0},
 			map[string]float64{"served_empty": 1, "feed_unavailable": 0, "fallback": 0}},
 		{"on, two failures", true, false, 0, 2, http.StatusServiceUnavailable, 2, 0,
-			map[string]float64{"recovered": 0, "failed": 1, "other": 0, "handed_back": 0, "no_time_answered": 0},
+			map[string]float64{"recovered": 0, "failed": 1, "other": 0, "handed_back": 0, "short_recovered": 0, "short_handed_back": 0},
 			map[string]float64{"served_empty": 0, "feed_unavailable": 1, "fallback": 0}},
 		{"off, a failure", false, false, 0, 1, http.StatusTeapot, 1, 1,
-			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 0, "no_time_answered": 0},
+			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 0, "short_recovered": 0, "short_handed_back": 0},
 			map[string]float64{"served_empty": 0, "feed_unavailable": 0, "fallback": 1}},
 		{"on, a 2s budget: handed back", true, false, 2 * time.Second, 2, http.StatusTeapot, 1, 1,
-			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 1, "no_time_answered": 0},
+			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 1, "short_recovered": 0, "short_handed_back": 0},
 			map[string]float64{"served_empty": 0, "feed_unavailable": 0, "fallback": 1}},
-		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: the no-time case answers the 503 here.
-		{"on, no-time on, a 2s budget: the 503", true, true, 2 * time.Second, 2, http.StatusServiceUnavailable, 1, 0,
-			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 0, "no_time_answered": 1},
-			map[string]float64{"served_empty": 0, "feed_unavailable": 1, "fallback": 0}},
+		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: with a 2 s budget (under one whole call) a
+		// short second call is made with the time left; its failure is handed back as before, never
+		// the 503. Under 500 ms left it is handed back at once.
+		{"on, no-time on, a 2s budget: short call, a page", true, true, 2 * time.Second, 1, http.StatusOK, 2, 0,
+			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 0, "short_recovered": 1, "short_handed_back": 0},
+			map[string]float64{"served_empty": 1, "feed_unavailable": 0, "fallback": 0}},
+		{"on, no-time on, a 2s budget: short call fails, handed back", true, true, 2 * time.Second, 2, http.StatusTeapot, 2, 1,
+			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 0, "short_recovered": 0, "short_handed_back": 1},
+			map[string]float64{"served_empty": 0, "feed_unavailable": 0, "fallback": 1}},
+		{"on, no-time on, a 400ms budget: handed back at once", true, true, 400 * time.Millisecond, 2, http.StatusTeapot, 1, 1,
+			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 1, "short_recovered": 0, "short_handed_back": 0},
+			map[string]float64{"served_empty": 0, "feed_unavailable": 0, "fallback": 1}},
 		{"on, no-time on, the default budget: retried as before", true, true, 0, 2, http.StatusServiceUnavailable, 2, 0,
-			map[string]float64{"recovered": 0, "failed": 1, "other": 0, "handed_back": 0, "no_time_answered": 0},
+			map[string]float64{"recovered": 0, "failed": 1, "other": 0, "handed_back": 0, "short_recovered": 0, "short_handed_back": 0},
 			map[string]float64{"served_empty": 0, "feed_unavailable": 1, "fallback": 0}},
 		{"off, no-time on, a 2s budget: handed back, no retry", false, true, 2 * time.Second, 1, http.StatusTeapot, 1, 1,
-			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 0, "no_time_answered": 0},
+			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 0, "short_recovered": 0, "short_handed_back": 0},
 			map[string]float64{"served_empty": 0, "feed_unavailable": 0, "fallback": 1}},
 	} {
 		f := newComputeFixture(t)
@@ -145,12 +154,12 @@ func TestServeInfiniteRetriesTheFeedCallBeforeThe503(t *testing.T) {
 func TestFeedRetryIsSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	NewMetrics(reg)
-	for _, o := range []string{"recovered", "failed", "other", "handed_back", "no_time_answered"} {
+	for _, o := range []string{"recovered", "failed", "other", "handed_back", "short_recovered", "short_handed_back"} {
 		if v, found := metricValue(t, reg, "feed_go_feed_retry_total", map[string]string{"feed_endpoint": "infinite", "outcome": o}); !found || v != 0 {
 			t.Errorf("feed_retry{infinite,%s} = %v found=%v, want a 0 series", o, v, found)
 		}
 	}
-	if !slices.Equal(feed.RetryOutcomes, []string{"recovered", "failed", "other", "handed_back", "no_time_answered"}) {
+	if !slices.Equal(feed.RetryOutcomes, []string{"recovered", "failed", "other", "handed_back", "short_recovered", "short_handed_back"}) {
 		t.Errorf("feed.RetryOutcomes = %v", feed.RetryOutcomes)
 	}
 	mfs, err := reg.Gather()
@@ -161,8 +170,8 @@ func TestFeedRetryIsSeeded(t *testing.T) {
 		if mf.GetName() != "feed_go_feed_retry_total" {
 			continue
 		}
-		if n := len(mf.GetMetric()); n != 5 {
-			t.Errorf("feed_go_feed_retry_total has %d series, want 5", n)
+		if n := len(mf.GetMetric()); n != 6 {
+			t.Errorf("feed_go_feed_retry_total has %d series, want 6", n)
 		}
 	}
 }
