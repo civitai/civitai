@@ -34,8 +34,14 @@ const hang = (_url: string, opts: RequestInit) =>
     opts.signal?.addEventListener('abort', () => reject((opts.signal as AbortSignal).reason));
   });
 
+/** Per fetch call, whether its signal had already aborted when it was made. */
+let abortedAtCall: boolean[] = [];
+
 function stubFetch(...answers: Array<unknown | ((url: string, opts: RequestInit) => unknown)>) {
   const fetchMock = vi.fn(async (url: string, opts: RequestInit) => {
+    abortedAtCall.push(!!opts.signal?.aborted);
+    // As fetch does: a request sent on an already-aborted signal rejects with its reason.
+    if (opts.signal?.aborted) throw opts.signal.reason;
     const next = answers[fetchMock.mock.calls.length - 1];
     if (typeof next === 'function') return next(url, opts);
     if (next instanceof Error) throw next;
@@ -63,6 +69,7 @@ const retryLogs = () =>
     .map((d) => d.outcome);
 
 afterEach(() => {
+  abortedAtCall = [];
   vi.unstubAllGlobals();
   loggingMock.logToAxiom.mockClear();
   env.EXTERNAL_MODERATION_TIMEOUT_MS = 5000;
@@ -96,13 +103,18 @@ describe('external prompt check on a provider 5xx', () => {
 
   // The delay is 100-300 ms, so these two budgets pin which step the deadline lands on.
   it('fails closed when the budget runs out during the delay', async () => {
-    env.EXTERNAL_MODERATION_TIMEOUT_MS = 50;
-    const fetchMock = stubFetch(failed(503), ok(false));
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 20;
+    stubFetch(failed(503), ok(false));
+    const started = performance.now();
 
     await expect(extModeration.moderatePrompt('a cat')).rejects.toMatchObject({
       name: 'TimeoutError',
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // The delay is at least 100 ms, so finishing sooner means the deadline cut it short.
+    expect(performance.now() - started).toBeLessThan(95);
+    // The delay ends with the deadline, and the resend goes out on the aborted signal, so no
+    // second request reaches the provider.
+    expect(abortedAtCall).toEqual([false, true]);
     expect(retryLogs()).toEqual(['retried-failed']);
   });
 

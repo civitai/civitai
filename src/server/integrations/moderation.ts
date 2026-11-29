@@ -1,5 +1,7 @@
 import { EXTERNAL_CLASSIFIER_REWRITES } from '@civitai/mod-utils/prompt-audit/lists';
 import { env } from '~/env/server';
+import { backoffDelay } from '~/utils/backoff';
+import { abortableSleep } from '~/utils/errorHandling';
 import { logToAxiom } from '~/server/logging/client';
 import { probeModerationCacheRepeat } from '~/server/integrations/moderation-cache-probe';
 import { probeShadowModel } from '~/server/integrations/moderation-shadow-probe';
@@ -164,12 +166,12 @@ async function moderatePrompt(
             signal: deadline,
           });
         let res = await send();
-        // A provider 5xx is usually transient, so the same request is sent once more. A 4xx, a
-        // timeout or a fetch failure is not retried, and a second failure throws as the first would.
+        // A provider 5xx is usually transient; 4xx, timeouts and fetch failures are not retried.
         if (res.status >= 500) {
           retried = true;
           await res.body?.cancel().catch(() => undefined);
-          await jitteredDelay(deadline);
+          // Cut short by the deadline, after which the resend rejects on the aborted signal.
+          await abortableSleep(backoffDelay(0, { baseMs: 100, jitterMs: 200 }), deadline);
           res = await send();
         }
         if (!res.ok) {
@@ -226,22 +228,6 @@ async function moderatePrompt(
       }
     }
   );
-}
-
-/** 100-300 ms before the retry; rejects as the fetch would if the deadline fires first. */
-function jitteredDelay(deadline: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    if (deadline.aborted) return reject(deadline.reason);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(deadline.reason);
-    };
-    const timer = setTimeout(() => {
-      deadline.removeEventListener('abort', onAbort);
-      resolve();
-    }, 100 + Math.random() * 200);
-    deadline.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 function logRetry(source: ExternalModerationSource, outcome: 'retried-ok' | 'retried-failed') {
