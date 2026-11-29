@@ -109,3 +109,64 @@ export async function loadComparisonImages(
   `;
   return new Map(rows.map((row) => [row.imageId, row]));
 }
+
+const BACKFILL_PAGE = 50;
+
+type Placement = {
+  userId: number;
+  imageId: number | null;
+  position: number;
+  reason: string | null;
+};
+
+/**
+ * The final placements with every entry withheld since ranking dropped, read fresh on the primary.
+ * Each later place moves up past a dropped one, and each dropped place is refilled by the next
+ * sendable entrant in rank order (with no reason, so the recent-winner ideas skip it). A withheld
+ * entry is never placed or paid. A failed read throws, so nothing is paid; when no placement may
+ * be sent the close is refused.
+ */
+export async function keepSendablePlacements({
+  engine,
+  challengeId,
+  placements,
+  ranked,
+}: {
+  engine: string;
+  challengeId: number;
+  placements: Placement[];
+  ranked: { userId: number; imageId: number }[];
+}): Promise<(Placement & { imageId: number })[]> {
+  const sendable = await loadComparisonImages(
+    placements.flatMap((entry) => (entry.imageId == null ? [] : [entry.imageId]))
+  );
+  const kept: (Placement & { imageId: number })[] = [];
+  const placed = new Set<number>();
+  let dropped = 0;
+  for (const entry of placements) {
+    if (entry.imageId == null || !sendable.has(entry.imageId) || placed.has(entry.userId)) {
+      dropped++;
+      continue;
+    }
+    kept.push({ ...entry, imageId: entry.imageId, position: entry.position - dropped });
+    placed.add(entry.userId);
+  }
+  let next = (kept.at(-1)?.position ?? 0) + 1;
+  const wanted = placements.length;
+  for (let start = 0; kept.length < wanted && start < ranked.length; start += BACKFILL_PAGE) {
+    const page = ranked
+      .slice(start, start + BACKFILL_PAGE)
+      .filter((entry) => !placed.has(entry.userId));
+    const pageSendable = await loadComparisonImages(page.map((entry) => entry.imageId));
+    for (const entry of page) {
+      if (kept.length >= wanted) break;
+      if (placed.has(entry.userId) || !pageSendable.has(entry.imageId)) continue;
+      kept.push({ userId: entry.userId, imageId: entry.imageId, position: next++, reason: null });
+      placed.add(entry.userId);
+    }
+  }
+  if (!kept.length && placements.length) {
+    refuseClose(engine, challengeId, placements.length, 0, 'no placement may be sent');
+  }
+  return kept;
+}

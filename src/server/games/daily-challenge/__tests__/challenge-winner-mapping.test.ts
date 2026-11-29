@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { answerSendableImages } from '~/__tests__/mocks/sendable-images';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as LoggingClient from '~/server/logging/client';
 import { freshPersistedWinner } from './persisted-winner.fixture';
@@ -230,6 +231,7 @@ function mockJudgedEntryRows(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  answerSendableImages(mockDbWriteQueryRaw);
   mockDbWriteExecuteRaw.mockResolvedValue(1);
   mockGetChallengeConfig.mockResolvedValue(BASE_CONFIG);
   mockGetJudgingConfig.mockResolvedValue(JUDGING_CONFIG);

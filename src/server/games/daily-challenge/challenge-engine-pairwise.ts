@@ -166,13 +166,13 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
       ranked.slice(0, PODIUM_SIZE).map((entry) => entry.imageId)
     );
     const contenders = ranked.slice(0, PODIUM_SIZE).filter((entry) => images.has(entry.imageId));
-    // Withheld since ranking: only the contenders that may still be sent can place, in ranked order
-    // when fewer than two are left to compare. Handing back null would let the recap's picks, drawn
-    // from a list that still holds the withheld entries, decide the podium instead.
+    // Withheld since ranking, leaving fewer than two to compare: the places follow the ranking, and
+    // the caller's sendable filter drops the withheld ones and moves the next sendable entrants up.
+    // Handing back null would let the recap's picks decide the podium instead.
     if (contenders.length === 0)
       refuseClose('pairwise', ctx.challengeId, ranked.length, 0, 'no podium contender may be sent');
     if (contenders.length < 2)
-      return contenders.map((entry) => ({
+      return ranked.slice(0, places).map((entry) => ({
         userId: entry.userId,
         imageId: entry.imageId,
         reason: SOLE_WINNER_REASON,

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { answerSendableImages } from '~/__tests__/mocks/sendable-images';
 import { freshPersistedWinner } from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
 import type * as EngineRegistry from '~/server/games/daily-challenge/challenge-engine-registry';
 import type * as Flipt from '~/server/flipt/client';
@@ -313,6 +314,7 @@ function mockJudgedEntryRows(rows: { imageId: number; userId: number; username: 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  answerSendableImages(mockDbWriteQueryRaw);
   mockDbWriteExecuteRaw.mockResolvedValue(1);
   mockGetChallengeConfig.mockResolvedValue(BASE_CONFIG);
   mockGetJudgingConfig.mockResolvedValue(JUDGING_CONFIG);
@@ -423,6 +425,104 @@ describe('pickWinnersForChallenge — who picks the places', () => {
     expect(places.map((p: { userId: number }) => p.userId)).toEqual([300, 100]);
     expect(places[0]).toMatchObject({ place: 1, buzzAwarded: 500, reason: 'won the round-robin' });
     expect(places[1]).toMatchObject({ place: 2, buzzAwarded: 250 });
+  });
+
+  describe('an entry withheld after ranking', () => {
+    const four = [...entries, { imageId: 4, userId: 400, username: 'dave' }];
+    const recap = (winners: { creatorId: number; creator: string }[]) => ({
+      process: 'recap',
+      outcome: 'recap',
+      model: 'test-model',
+      usage: { promptTokens: 0, completionTokens: 0 },
+      winners: winners.map((winner) => ({ ...winner, reason: 'llm pick' })),
+    });
+    const paidUserIds = async () => {
+      const { createBuzzTransactionMany } = await import('~/server/services/buzz.service');
+      return vi
+        .mocked(createBuzzTransactionMany)
+        .mock.calls.flatMap(([txs]) => txs as { toAccountId: number }[])
+        .map((tx) => tx.toAccountId);
+    };
+    const rankByImageId = () =>
+      mockRankField.mockImplementation(async (_ctx: unknown, field: { imageId: number }[]) =>
+        [...field].sort((a, b) => a.imageId - b.imageId)
+      );
+    const rows = () =>
+      mockCreateChallengeWinner.mock.calls.map((call) => ({
+        userId: call[0].userId,
+        place: call[0].place,
+        buzzAwarded: call[0].buzzAwarded,
+      }));
+
+    it('is dropped from the engine places, and the 4th moves up to fill them', async () => {
+      mockJudgeRow('pairwise-ladder');
+      mockJudgedEntryRows(four);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]); // winner cooldown
+      answerSendableImages(mockDbWriteQueryRaw, { withheld: [2] });
+      rankByImageId();
+      mockSelectWinners.mockResolvedValue([
+        { userId: 100, imageId: 1, reason: 'first' },
+        { userId: 200, imageId: 2, reason: 'second' },
+        { userId: 300, imageId: 3, reason: 'third' },
+      ]);
+      mockGenerateWinners.mockResolvedValue(recap([]));
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(rows()).toEqual([
+        { userId: 100, place: 1, buzzAwarded: 500 },
+        { userId: 300, place: 2, buzzAwarded: 250 },
+        { userId: 400, place: 3, buzzAwarded: 100 },
+      ]);
+      expect(await paidUserIds()).not.toContain(200);
+    });
+
+    it('is not paid when the judge picks it on an engine with no podium (swiss)', async () => {
+      mockJudgeRow('rolling-swiss');
+      mockJudgedEntryRows(four);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      answerSendableImages(mockDbWriteQueryRaw, { withheld: [2] });
+      rankByImageId();
+      mockSelectWinners.mockResolvedValue(null);
+      mockGenerateWinners.mockResolvedValue(
+        recap([
+          { creatorId: 200, creator: 'bob' },
+          { creatorId: 100, creator: 'alice' },
+        ])
+      );
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(rows()).toEqual([
+        { userId: 100, place: 1, buzzAwarded: 500 },
+        { userId: 300, place: 2, buzzAwarded: 250 },
+      ]);
+      expect(await paidUserIds()).not.toContain(200);
+    });
+
+    it('pays nothing when the fresh image read fails', async () => {
+      mockJudgeRow('pairwise-ladder');
+      mockJudgedEntryRows(four);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      answerSendableImages(mockDbWriteQueryRaw);
+      const realRead = mockDbWriteQueryRaw.getMockImplementation()!;
+      mockDbWriteQueryRaw.mockImplementation(async (query: unknown, ...values: unknown[]) => {
+        if (Array.isArray(query) && query.join('').includes('AS "imageId", i.url'))
+          throw new Error('primary unavailable');
+        return realRead(query, ...values);
+      });
+      mockSelectWinners.mockResolvedValue([
+        { userId: 100, imageId: 1, reason: 'first' },
+        { userId: 300, imageId: 3, reason: 'second' },
+      ]);
+      mockGenerateWinners.mockResolvedValue(recap([]));
+
+      await expect(pickWinnersForChallenge(currentChallenge, BASE_CONFIG)).rejects.toThrow(
+        'primary unavailable'
+      );
+      expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+      expect(await paidUserIds()).toEqual([]);
+    });
   });
 
   it('still writes the recap the LLM produced', async () => {

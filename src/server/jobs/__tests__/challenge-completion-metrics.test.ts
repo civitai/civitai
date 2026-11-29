@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { answerSendableImages } from '~/__tests__/mocks/sendable-images';
 import type * as PrizeService from '~/server/services/prize.service';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as ChallengeMetrics from '~/server/prom/challenge.metrics';
@@ -361,6 +362,7 @@ async function runTwoWinnerCompletion(source: string, rowStamp: string | undefin
 
 beforeEach(() => {
   vi.clearAllMocks();
+  answerSendableImages(mockDbWriteQueryRaw);
   __resetChallengeMetricsForTest();
   mockDbWriteExecuteRaw.mockResolvedValue(1);
   // clearAllMocks clears calls but NOT implementations — restore explicitly so the
@@ -770,10 +772,12 @@ describe('pickWinnersForChallenge — a challenge is settled once', () => {
       { imageId: 1, userId: 100, username: 'alice' },
       { imageId: 2, userId: 200, username: 'bob' },
     ]);
-    mockDbWriteQueryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
-      (strings as unknown as string[]).join('').includes('closeRefusals')
-        ? [{ refusals: 24, endsAt: new Date(Date.now() - HOUR) }]
-        : []) as never);
+    answerSendableImages(mockDbWriteQueryRaw, {
+      otherwise: async (strings) =>
+        (strings as string[]).join('').includes('closeRefusals')
+          ? [{ refusals: 24, endsAt: new Date(Date.now() - HOUR) }]
+          : [],
+    });
     mockGenerateWinners.mockResolvedValue({
       process: 'llm',
       outcome: 'llm-picked',

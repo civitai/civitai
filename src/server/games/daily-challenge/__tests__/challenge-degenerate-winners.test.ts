@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { answerSendableImages } from '~/__tests__/mocks/sendable-images';
 import type * as FliptClient from '~/server/flipt/client';
 import { freshPersistedWinner } from './persisted-winner.fixture';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -213,6 +214,7 @@ function mockJudgedEntryRows(rows: Array<{ imageId: number; userId: number; user
 
 beforeEach(() => {
   vi.clearAllMocks();
+  answerSendableImages(mockDbWriteQueryRaw);
   mockDbWriteExecuteRaw.mockResolvedValue(1);
   mockGetChallengeConfig.mockResolvedValue(BASE_CONFIG);
   mockGetJudgingConfig.mockResolvedValue(JUDGING_CONFIG);
@@ -254,6 +256,18 @@ describe('pickWinnersForChallenge degenerate guard', () => {
       })
     );
     expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
+  });
+
+  it('refuses the close, awarding nothing, when the sole entry was withheld after ranking', async () => {
+    mockChallengeJudgeRow(ChallengeSource.System);
+    mockJudgedEntryRows([{ imageId: 1, userId: 100, username: 'alice' }]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+    answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+
+    await expect(pickWinnersForChallenge(currentChallenge, BASE_CONFIG)).rejects.toThrow(
+      /no placement may be sent/
+    );
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
   });
 
   it('calls generateWinners when there are 2+ distinct entrants (guard does not over-trigger)', async () => {

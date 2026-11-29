@@ -10,6 +10,7 @@ import {
   CloseRefusedError,
   closeRefusalCapped,
   countCloseRefusal,
+  keepSendablePlacements,
 } from '~/server/games/daily-challenge/challenge-sendable-field';
 import {
   getImageIdsThatMayLeaveSite,
@@ -1947,6 +1948,13 @@ export async function pickWinnersForChallenge(
 
         const prize = currentChallenge.prizes[0]?.buzz ?? 0;
         const soleWinnerReason = SOLE_WINNER_REASON;
+        // Throws when the sole entry was withheld since ranking: it is never placed or paid.
+        await keepSendablePlacements({
+          engine: 'sole-entrant',
+          challengeId: currentChallenge.challengeId,
+          placements: [{ ...soleEntry, position: 1, reason: soleWinnerReason }],
+          ranked: [],
+        });
         winningEntries = [
           {
             userId: soleEntry.userId,
@@ -2104,6 +2112,20 @@ export async function pickWinnersForChallenge(
             origin: 'caller',
           });
         }
+
+        // Last, so the engine's places and the judge's picks pass the same fresh read: an entry
+        // withheld since ranking is dropped, and its place goes to the next sendable entrant.
+        winningEntries = (
+          await keepSendablePlacements({
+            engine: 'placements',
+            challengeId: currentChallenge.challengeId,
+            placements: winningEntries,
+            ranked: rankedField,
+          })
+        ).map((entry) => ({
+          ...entry,
+          prize: currentChallenge.prizes[entry.position - 1]?.buzz ?? 0,
+        }));
 
         // 4. Create ChallengeWinner records, then pay the placement that is PERSISTED rather than
         // the one just picked. A user already recorded as a winner of this challenge cannot get a

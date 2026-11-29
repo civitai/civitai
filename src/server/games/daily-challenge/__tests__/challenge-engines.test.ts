@@ -852,16 +852,17 @@ describe('pairwise engine — images that may not be sent', () => {
     );
   });
 
-  it('places only the podium contender that may still be sent, never a withheld one', async () => {
-    imageRows(new Set([2, 3]));
+  it('hands back the ranking unplayed when fewer than two podium contenders may be sent', async () => {
+    // The caller's sendable filter then drops the withheld places and moves the next entrants up.
+    imageRows(new Set([2, 3, 4]));
 
     const winners = await pairwiseLadderEngine.selectWinners(
       ctx,
-      [entry(1), entry(2), entry(3)],
+      [entry(1), entry(2), entry(3), entry(4)],
       3
     );
 
-    expect(winners?.map((w) => w.imageId)).toEqual([1]);
+    expect(winners?.map((w) => w.imageId)).toEqual([1, 2, 3]);
     expect(comparePair).not.toHaveBeenCalled();
   });
 
