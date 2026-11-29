@@ -50,7 +50,8 @@ func feedRetryCount(t *testing.T, reg *prometheus.Registry, outcome string) floa
 // would be. A second answer is served (recovered), a second failure is the 503 (failed). With a
 // request budget shorter than one feed call (2 s against the client's 5 s) there is no second call
 // here: the request is handed back, the app's call being the retry (handed_back), unless
-// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME is on, when it is the same 503 (no_time_answered).
+// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME is on, when the retry's time is split (the second
+// call is made with 2 s) and only a budget under 500 ms is the same 503 at once (no_time_answered).
 // Off, there is one call and the request is handed back as before (the app makes the second), with no
 // retry counted, whatever the no-time switch says.
 func TestServeInfiniteRetriesTheFeedCallBeforeThe503(t *testing.T) {
@@ -79,8 +80,16 @@ func TestServeInfiniteRetriesTheFeedCallBeforeThe503(t *testing.T) {
 		{"on, a 2s budget: handed back", true, false, 2 * time.Second, 2, http.StatusTeapot, 1, 1,
 			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 1, "no_time_answered": 0},
 			map[string]float64{"served_empty": 0, "feed_unavailable": 0, "fallback": 1}},
-		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: the no-time case answers the 503 here.
-		{"on, no-time on, a 2s budget: the 503", true, true, 2 * time.Second, 2, http.StatusServiceUnavailable, 1, 0,
+		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: the retry's time is split, so a 2 s budget
+		// (under one whole call) still gets the second call; only under 500 ms left is the first
+		// failure answered as the 503 at once.
+		{"on, no-time on, a 2s budget: retried, a page", true, true, 2 * time.Second, 1, http.StatusOK, 2, 0,
+			map[string]float64{"recovered": 1, "failed": 0, "other": 0, "handed_back": 0, "no_time_answered": 0},
+			map[string]float64{"served_empty": 1, "feed_unavailable": 0, "fallback": 0}},
+		{"on, no-time on, a 2s budget: retried, the 503", true, true, 2 * time.Second, 2, http.StatusServiceUnavailable, 2, 0,
+			map[string]float64{"recovered": 0, "failed": 1, "other": 0, "handed_back": 0, "no_time_answered": 0},
+			map[string]float64{"served_empty": 0, "feed_unavailable": 1, "fallback": 0}},
+		{"on, no-time on, a 400ms budget: the 503", true, true, 400 * time.Millisecond, 2, http.StatusServiceUnavailable, 1, 0,
 			map[string]float64{"recovered": 0, "failed": 0, "other": 0, "handed_back": 0, "no_time_answered": 1},
 			map[string]float64{"served_empty": 0, "feed_unavailable": 1, "fallback": 0}},
 		{"on, no-time on, the default budget: retried as before", true, true, 0, 2, http.StatusServiceUnavailable, 2, 0,
