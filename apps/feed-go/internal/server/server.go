@@ -171,8 +171,9 @@ type Server struct {
 	// the request is handed back as before, with no retry here.
 	AnswerInfiniteFeedUnavailable bool
 	// AnswerInfiniteFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
-	// off): with AnswerInfiniteFeedUnavailable on, a failed feed call whose retry the request's budget
-	// has no room for (less than one whole feed call left) is answered with the same 503 here
+	// off): with AnswerInfiniteFeedUnavailable on, the retry's time is split so that it has some (the
+	// first call cut to leave feed.NoTimeRetryReserve), and a failed feed call whose retry the request's
+	// budget still has no room for (under feed.NoTimeRetryMin left) is answered with the same 503 here
 	// (feed.WithNoTimeAnswer, feed_go_feed_retry_total outcome no_time_answered) instead of handed back
 	// (handed_back), so the client's retry, not the app, makes the second call. Off, or with
 	// AnswerInfiniteFeedUnavailable off, nothing changes.

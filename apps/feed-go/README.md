@@ -43,8 +43,10 @@ here for the requests the app answers with it whatever `feed-service-degrade` sa
 or a paged query (outcome `feed_unavailable`; DESIGN.md §14.11), after one retry of the feed call,
 the second call the app would have made after a hand-back (`feed_go_feed_retry_total`). When the
 request budget leaves no time for that retry, the request is still handed back (`handed_back`) unless
-`FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then it gets the same 503
-(`no_time_answered`), and the client's own retry is the second call. An
+`FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then the retry's time is
+split (the first call cut to leave 2 s, the second made with what is left; DESIGN.md §14.11), and
+only a failure with under 500 ms left gets the same 503 at once (`no_time_answered`), the client's own
+retry being the second call. An
 `image.getImagesAsPostsInfinite` page whose stats another process is still computing falls back
 (`metrics-miss-failed`) after the 500 ms lock wait, unless `FEED_GO_AS_POSTS_METRICS_FULL_WAIT=true`
 (default off): then it waits to the app's own 3 s budget and answers as the app does, an image whose

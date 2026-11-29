@@ -238,8 +238,9 @@ type Config struct {
 	// while ServeInfinite is off.
 	InfiniteAnswerFeedUnavailable bool
 	// InfiniteAnswerFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
-	// off): with InfiniteAnswerFeedUnavailable on, a failed feed call the retry has no time for (the
-	// request's budget leaves less than one whole feed call) is answered with that same 503 here
+	// off): with InfiniteAnswerFeedUnavailable on, the retry's time is split so that it has some
+	// (feed.NoTimeRetryReserve), and a failed feed call the retry still has no time for (under
+	// feed.NoTimeRetryMin left) is answered with that same 503 here
 	// (server.Server.AnswerInfiniteFeedUnavailableNoTime) instead of handed back, so the client's retry
 	// makes the second call rather than the app. Off, or with InfiniteAnswerFeedUnavailable off, it is
 	// handed back as before.

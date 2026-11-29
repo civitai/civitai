@@ -2781,6 +2781,18 @@ nor a fallback.
   as before, and without `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE` it changes nothing. It is a
   departure from the app's request-level answer (the app would have made a second call before its
   503), chosen because that call almost never runs in time here.
+
+  **The time split (under this switch only).** Answered at once, every feed timeout became a 503
+  with no second call before it, where the hand-back had given the query one (the app's, which
+  answers a good part of them). So with this switch on the retry's time is split instead of waiting
+  for a whole 5 s call (`feed.noTimeFirstLimit`, `feed.noTimeRetryLimit`): the first call of a page
+  whose failure is the 503 is cut to the time left minus `NoTimeRetryReserve` (2 s; with a 6 s budget,
+  4 s), the second call is made whenever `NoTimeRetryMin` (500 ms) is left after the first failure,
+  with the time left minus `NoTimePageReserve` (250 ms) so that a hung second call fails as a feed call
+  (the 503, `failed`) rather than as the request's deadline, and only under `NoTimeRetryMin` is the
+  first failure answered as is (`no_time_answered`). An anonymous first page (never the 503) keeps its
+  whole call. With the switch off, or `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE` off, nothing of this
+  applies: the whole-call check above is unchanged.
 - **Shadow and Go-first probe.** Unchanged: they write to no client, count the fallback
   (`unsupported` with its reason) as before, and never retry (Node's shadow call is one call too).
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time
