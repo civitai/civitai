@@ -1,6 +1,6 @@
 import { SequentialReader } from '~/components/EdgeMedia/seamless-loop/sequential-reader';
 
-/** Two files at the 128 MiB cap the detail view allows the player. */
+/** Two files at the carousel's `SEAMLESS_LOOP_MAX_BYTES`. */
 const BUDGET_BYTES = 256 * 1024 * 1024;
 
 type Entry = { reader: SequentialReader; refs: number; lastUsed: number };

@@ -16,7 +16,7 @@ import { workerUrl } from '~/utils/worker-url';
 type MB = typeof Mediabunny;
 
 let mediabunny: Promise<MB> | undefined;
-/** The demuxer and decoders, a chunk of its own; the detail view prefetches it for a video. */
+/** The demuxer and decoders, a chunk of their own. */
 export const loadMediabunny = () => (mediabunny ??= import('mediabunny'));
 
 export type FallbackReason =
@@ -165,8 +165,6 @@ export class SeamlessLoopEngine {
     canvas.addEventListener('webglcontextlost', this.onContextLost);
   }
 
-  // ---- The media-element-like surface the handle reads.
-
   get paused() {
     return this.userPaused;
   }
@@ -186,15 +184,6 @@ export class SeamlessLoopEngine {
   }
   get hasAudio() {
     return !!this.audioTrack;
-  }
-  get ready() {
-    return this.started || this.queue.length > 0;
-  }
-  get videoSize() {
-    return {
-      width: this.videoTrack?.displayWidth ?? 0,
-      height: this.videoTrack?.displayHeight ?? 0,
-    };
   }
 
   /** Opens the file: the chunk, the container and the eligibility checks, within one deadline. */
@@ -384,8 +373,6 @@ export class SeamlessLoopEngine {
     this.input?.dispose();
   }
 
-  // ---- The clock.
-
   private passOf(pos: number) {
     return Math.floor(pos / this.D);
   }
@@ -475,17 +462,15 @@ export class SeamlessLoopEngine {
     return (ctx.state as AudioContextState) === 'running';
   }
 
-  // ---- Audio.
-
   /** The audio context and its output, made once per player. */
   private prepareAudio() {
     return (this.audioReady ??= this.startAudio());
   }
 
   /**
-   * A muted start makes its context before the clock runs rather than in the unmute's click: the
-   * constructor holds the main thread for 70–100 ms in Chrome and Edge. It stays suspended until the
-   * unmute; a page that has had a click makes it running.
+   * A muted start makes its context before the clock runs, not in the unmute's click: the
+   * constructor blocks the main thread. It stays suspended until the unmute; a page that has had a
+   * click makes it running.
    */
   private prepareAudioMuted() {
     if (this.audioReady || !this.audioTrack) return;
@@ -621,8 +606,6 @@ export class SeamlessLoopEngine {
       if (live()) this.fail(toFallback(error));
     }
   }
-
-  // ---- Video.
 
   private dropQueue() {
     for (const frame of this.queue) frame.sample.close();

@@ -40,8 +40,7 @@ export function frameCoordinate(u: number, v: number, rotation: number, flip: bo
 
 /**
  * Draws decoded frames through WebGL. Firefox's 2D canvas copies each hardware-decoded frame back
- * from the GPU (10 ms at 864×1056, 20 ms at 1080p), too slow for 60 fps; WebGL keeps it on the GPU,
- * under 1 ms a frame in Chrome, Edge and Firefox.
+ * from the GPU, too slow for 60 fps; WebGL keeps it on the GPU.
  */
 export class VideoRenderer {
   private orientation = '';

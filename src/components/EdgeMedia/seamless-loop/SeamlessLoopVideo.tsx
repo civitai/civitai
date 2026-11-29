@@ -5,11 +5,12 @@ import {
   registerProxyHandle,
   SeamlessVideoHandle,
 } from '~/components/EdgeMedia/seamless-loop/seamless-handle';
-import type {
-  EngineEvent,
-  SeamlessFallback,
-} from '~/components/EdgeMedia/seamless-loop/seamless-loop-engine';
+import type { EngineEvent } from '~/components/EdgeMedia/seamless-loop/seamless-loop-engine';
 import { SeamlessLoopEngine } from '~/components/EdgeMedia/seamless-loop/seamless-loop-engine';
+import {
+  reportSeamlessFallback,
+  reportSeamlessStart,
+} from '~/components/EdgeMedia/seamless-loop/seamless-telemetry';
 
 type Props = {
   url: string;
@@ -31,15 +32,14 @@ type Props = {
   onClick?: () => void;
   onHandle: (handle: SeamlessVideoHandle | null) => void;
   onMediaEvent: (event: EngineEvent, handle: SeamlessVideoHandle) => void;
-  onFallback: (fallback: SeamlessFallback, positionS: number) => void;
+  /** Today's element takes over, at the player's position. */
+  onFallback: (positionS: number) => void;
   /** The control bar is pinned: the menu offers Hide Controls. */
   controlsPinned: boolean;
   /** The menu's Mute or Unmute, on browsers whose menu offers it on the proxy. */
   onMenuMuted: (muted: boolean) => void;
   /** The menu's Show Controls (pinned) or Hide Controls. */
   onMenuControls: (pinned: boolean) => void;
-  /** The CDN let the Firefox proxy's credentialed request through: the menu items are back. */
-  onProxyLoaded: () => void;
 };
 
 /**
@@ -77,14 +77,22 @@ export function SeamlessLoopVideo({
     if (!canvas || !proxy) return;
     const handle = new SeamlessVideoHandle(canvas, initial.current.muted, initial.current.volume);
     const { reader, release } = acquireReader(url, size);
+    let started = false;
     const engine = new SeamlessLoopEngine(
       reader,
       canvas,
       (event) => {
+        if (event === 'playing' && !started && handle.engine) {
+          started = true;
+          reportSeamlessStart(handle.engine.timings);
+        }
         handle.dispatchEvent(new Event(event));
         callbacksRef.current.onMediaEvent(event, handle);
       },
-      (fallback) => callbacksRef.current.onFallback(fallback, handle.currentTime),
+      (fallback) => {
+        reportSeamlessFallback(fallback.reason);
+        callbacksRef.current.onFallback(handle.currentTime);
+      },
       initial.current
     );
     handle.engine = engine;
@@ -138,7 +146,7 @@ export function SeamlessLoopVideo({
       proxy.src = url;
     };
     // `play()` overrides `preload="none"` and starts a download that `pause()` and `load()` don't
-    // stop (measured: up to a full copy). Emptying the element does; `src` comes back in a later
+    // stop (up to a full copy of the file). Emptying the element does; `src` comes back in a later
     // task, so the menu still names the file.
     const empty = () => {
       proxy.pause();
@@ -155,7 +163,8 @@ export function SeamlessLoopVideo({
       if (!errorState) return;
       errorState = false;
       empty();
-      callbacksRef.current.onProxyLoaded();
+      // The CDN let the credentialed request through, so the menu items are back.
+      reportSeamlessFallback('proxy-loaded');
     };
     const onVolumeChange = () => {
       const handle = handleRef.current;

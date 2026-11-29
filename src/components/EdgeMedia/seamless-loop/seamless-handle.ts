@@ -60,20 +60,6 @@ export class SeamlessVideoHandle extends EventTarget {
     return this.engine?.duration ?? NaN;
   }
 
-  /** `HAVE_ENOUGH_DATA` once a frame is decoded, `HAVE_METADATA` once the file is open. */
-  get readyState() {
-    if (this.engine?.ready) return 4;
-    return Number.isFinite(this.duration) ? 1 : 0;
-  }
-
-  get videoWidth() {
-    return this.engine?.videoSize.width ?? 0;
-  }
-
-  get videoHeight() {
-    return this.engine?.videoSize.height ?? 0;
-  }
-
   /** Read by `EdgeVideo`'s `hasAudio`, which shows the mute control only for clips with sound. */
   get audioTracks() {
     return { length: this.engine?.hasAudio ? 1 : 0 };

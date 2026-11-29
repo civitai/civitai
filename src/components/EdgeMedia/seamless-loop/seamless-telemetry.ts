@@ -1,33 +1,21 @@
 import { faro } from '@grafana/faro-web-sdk';
 import type { FallbackReason } from '~/components/EdgeMedia/seamless-loop/seamless-loop-engine';
 
-/** Faro events (→ Loki `event_name=`), read per browser family at Flipt-on, +1 h and +24 h. */
-export const SEAMLESS_LOOP_START_EVENT = 'seamless-loop-start';
-export const SEAMLESS_LOOP_FALLBACK_EVENT = 'seamless-loop-fallback';
+/** Faro events (→ Loki `event_name=`); the browser comes from Faro's own meta. */
+const SEAMLESS_LOOP_START_EVENT = 'seamless-loop-start';
+const SEAMLESS_LOOP_FALLBACK_EVENT = 'seamless-loop-fallback';
 /** Starts are sampled; the rate rides on each event, so fallbacks ÷ (starts ÷ rate) is the rate. */
-export const SEAMLESS_LOOP_START_SAMPLE_RATE = 0.1;
+const SEAMLESS_LOOP_START_SAMPLE_RATE = 0.1;
 
 type Deps = {
   pushEvent?: (name: string, attributes: Record<string, string>) => void;
   random?: () => number;
-  userAgent?: string;
 };
-
-export function browserFamily(userAgent: string) {
-  if (/Firefox\//.test(userAgent)) return 'firefox';
-  if (/Edg\//.test(userAgent)) return 'edge';
-  if (/Chrome\//.test(userAgent)) return 'chrome';
-  if (/Version\/[\d.]+.*Safari/.test(userAgent)) return 'safari';
-  return 'other';
-}
 
 function push(name: string, attributes: Record<string, string>, deps: Deps) {
   try {
     const pushEvent = deps.pushEvent ?? faro?.api?.pushEvent?.bind(faro.api);
-    pushEvent?.(name, {
-      browser: browserFamily(deps.userAgent ?? navigator.userAgent),
-      ...attributes,
-    });
+    pushEvent?.(name, attributes);
   } catch {
     // Telemetry must never break playback.
   }
@@ -51,8 +39,8 @@ export function reportSeamlessStart(
 }
 
 /**
- * Every fallback to `<video loop>`. `proxy-loaded` isn't one: the CDN let the Firefox proxy's
- * credentialed request through, so the menu items came back. The read-back counts it apart.
+ * Every fallback to `<video loop>`, and `proxy-loaded`, which isn't one: the CDN let the Firefox
+ * proxy's credentialed request through, so the menu items came back. Count it apart.
  */
 export function reportSeamlessFallback(reason: FallbackReason, deps: Deps = {}) {
   push(SEAMLESS_LOOP_FALLBACK_EVENT, { reason }, deps);
