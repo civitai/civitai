@@ -26,7 +26,7 @@ const {
 }));
 
 vi.mock('~/server/services/model.service', () => ({
-  getHeldLevelsByVersion: heldLevelsMock,
+  getHeldVersionLevelsOfModels: heldLevelsMock,
   getWithheldVersionIds: withheldVersionsMock,
   getDeletedModelVersionIds: deletedVersionsMock,
   getModelIdsOfVersions: modelsOfVersionsMock,
@@ -552,11 +552,8 @@ describe('resolveHubSources source expansion', () => {
 
     const result = await resolveHubSources({ hubId: 1, userId: 5 });
 
-    // Model 20's version is known to be model 20's; only the explicit version is looked up.
-    expect(heldLevelsMock).toHaveBeenCalledWith(
-      expect.arrayContaining([30, 41]),
-      new Map([[30, 20]])
-    );
+    // The hold is by model: the Model sources and the models of the version sources.
+    expect(heldLevelsMock).toHaveBeenCalledWith([20], [41]);
     expect(result?.heldBrowsingLevel).toBe(1);
     expect(new Map(result?.heldVersionLevels)).toEqual(
       new Map([
@@ -600,12 +597,13 @@ describe('resolveHubSources source expansion', () => {
 
     it('neither serves the hub nor holds it', async () => {
       deletedVersionsMock.mockResolvedValue(new Set([30]));
+      // What getHeldVersionLevelsOfModels gives for a deleted model (pinned in its own test).
+      heldLevelsMock.mockResolvedValue(new Map());
 
       const result = await resolveHubSources({ hubId: 1, userId: 5 });
 
       expect(deletedVersionsMock).toHaveBeenCalledWith([30], new Map([[30, 20]]));
       expect(result?.modelVersionIds).toEqual([]);
-      expect(heldLevelsMock).not.toHaveBeenCalled();
       expect(result?.heldVersionLevels).toEqual([]);
       expect(result?.heldBrowsingLevel).toBeUndefined();
       expect(result?.userIds).toEqual([10]);
@@ -686,15 +684,56 @@ describe('resolveHubSources source expansion', () => {
     // The viewer is passed on, so the model's owner keeps it.
     expect(withheldVersionsMock).toHaveBeenCalledWith(expect.arrayContaining([30, 31, 41]), 5);
     expect(result?.modelVersionIds).toEqual([41]);
-    // The hold is read alongside, over every version the hub named, and a withheld one keeps it.
-    expect(heldLevelsMock).toHaveBeenCalledWith(
-      expect.arrayContaining([30, 31, 41]),
-      new Map([
-        [30, 20],
-        [31, 20],
-      ])
-    );
+    // The hold is read alongside, by model, and a withheld model keeps it.
+    expect(heldLevelsMock).toHaveBeenCalledWith([20], [41]);
     expect(result?.heldVersionLevels).toEqual([[30, 1]]);
+  });
+
+  // The hold is by model (Mod Lead ruling): a held model's images are held whichever source brings
+  // them in, including versions the budget did not resolve and a source the viewer switched off.
+  describe('a held model beside a user source', () => {
+    beforeEach(() => {
+      findFirstHub.mockResolvedValue({
+        sources: [
+          { type: UserHubSourceType.User, targetId: 10 },
+          { type: UserHubSourceType.Model, targetId: 20 },
+        ],
+      });
+      // The budget resolves only version 30; model 20 also has 29.
+      stubVersions({ 20: [30] });
+      heldLevelsMock.mockResolvedValue(
+        new Map([
+          [30, 1],
+          [29, 1],
+        ])
+      );
+    });
+
+    it('holds a version the budget did not resolve', async () => {
+      const result = await resolveHubSources({ hubId: 1, userId: 5 });
+
+      expect(result?.modelVersionIds).toEqual([30]);
+      expect(new Map(result?.heldVersionLevels)).toEqual(
+        new Map([
+          [30, 1],
+          [29, 1],
+        ])
+      );
+    });
+
+    it('still holds the model when the viewer switched its source off', async () => {
+      const result = await resolveHubSources({
+        hubId: 1,
+        userId: 5,
+        excludedSources: [{ type: UserHubSourceType.Model, targetId: 20 }],
+      });
+
+      expect(result?.modelVersionIds).toEqual([]);
+      expect(result?.userIds).toEqual([10]);
+      expect(heldLevelsMock).toHaveBeenCalledWith([20], []);
+      expect(new Map(result?.heldVersionLevels).get(29)).toBe(1);
+      expect(result?.heldBrowsingLevel).toBeUndefined();
+    });
   });
 
   it("still holds a taken-down model's images that another source brings in", async () => {

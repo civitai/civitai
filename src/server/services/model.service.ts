@@ -7093,21 +7093,22 @@ export async function holdHubRows<
 }
 
 /**
- * For each named version on a minor or SFW-only model, the level its images may be served at
- * (`modelOf` as in `getModelIdsOfVersions`). A version that cannot be found serves no images, so it
- * is left out.
+ * Every version of each minor or SFW-only model among `modelIds` and the models of `versionIds`, with
+ * the level its images may be served at: the hold is by model, so a version the caller did not
+ * resolve is held too. A deleted model holds nothing.
  */
-export async function getHeldLevelsByVersion(
-  versionIds: number[],
-  modelOf: ReadonlyMap<number, number> = new Map()
-) {
+export async function getHeldVersionLevelsOfModels(modelIds: number[], versionIds: number[]) {
   const held = new Map<number, number>();
-  if (!versionIds.length) return held;
-  const models = await getModelIdsOfVersions(versionIds, modelOf);
-  const levels = await getShowcaseHeldLevels(
-    uniq([...models.values()]).map((modelId) => ({ modelId }))
-  );
-  for (const [id, modelId] of models) {
+  const ofVersions = versionIds.length ? await getModelIdsOfVersions(versionIds) : new Map();
+  const candidates = uniq([...modelIds, ...ofVersions.values()]);
+  if (!candidates.length) return held;
+  const levels = await getShowcaseHeldLevels(candidates.map((modelId) => ({ modelId })));
+  if (!levels.size) return held;
+  const versions = await dbRead.modelVersion.findMany({
+    where: { modelId: { in: [...levels.keys()] }, model: { status: { not: ModelStatus.Deleted } } },
+    select: { id: true, modelId: true },
+  });
+  for (const { id, modelId } of versions) {
     const level = levels.get(modelId);
     if (level !== undefined) held.set(id, level);
   }

@@ -1520,32 +1520,33 @@ export async function resolveHubSources({
   const cappedVersionIds = allVersionIds.slice(0, hubLimits.resolvedVersionIds);
   if (allVersionIds.length > cappedVersionIds.length) truncated = true;
   // Loaded on demand: the model service imports the image service, which imports this one.
-  const { getDeletedModelVersionIds, getHeldLevelsByVersion, getWithheldVersionIds } = await import(
-    '~/server/services/model.service'
-  );
+  const { getDeletedModelVersionIds, getHeldVersionLevelsOfModels, getWithheldVersionIds } =
+    await import('~/server/services/model.service');
   // Dropped before the hold is read: a deleted model must not hold the hub.
   const deletedVersionIds = await getDeletedModelVersionIds(cappedVersionIds, modelOfVersion);
   const liveVersionIds = cappedVersionIds.filter((id) => !deletedVersionIds.has(id));
   // Moderators are neither held nor withheld, when the caller says so: they must see what they may
-  // need to remove. A taken-down model's versions leave the hub, except for its owner. Versions
-  // expanded from a Model source already carry their model; only the rest are looked up.
-  const [withheldVersionIds, heldLevels] =
-    liveVersionIds.length && !holdExempt
-      ? await Promise.all([
-          getWithheldVersionIds(liveVersionIds, galleryOwnerId),
-          getHeldLevelsByVersion(liveVersionIds, modelOfVersion),
-        ])
-      : [new Set<number>(), new Map<number, number>()];
+  // need to remove. A taken-down model's versions leave the hub, except for its owner. The hold is
+  // by model, over every positive source, those the viewer switched off included: a held model's
+  // images can come in through another source, from versions the budget never resolved.
+  const ofSources = (type: UserHubSourceType) =>
+    positive.filter((s) => s.type === type).map((s) => s.targetId);
+  const [withheldVersionIds, heldLevels] = holdExempt
+    ? [new Set<number>(), new Map<number, number>()]
+    : await Promise.all([
+        liveVersionIds.length
+          ? getWithheldVersionIds(liveVersionIds, galleryOwnerId)
+          : new Set<number>(),
+        getHeldVersionLevelsOfModels(
+          ofSources(UserHubSourceType.Model),
+          ofSources(UserHubSourceType.ModelVersion)
+        ),
+      ]);
   const modelVersionIds = liveVersionIds.filter((id) => !withheldVersionIds.has(id));
   const userIds = byType(UserHubSourceType.User);
   const collectionIds = byType(UserHubSourceType.Collection);
   const tagGroups = groupTagIds(positiveSources);
-  // Read over the versions before the withheld ones leave: a withheld model's images can still come
-  // in through another source, and its hold must follow them.
-  const heldVersionLevels = liveVersionIds.flatMap((id): [number, number][] => {
-    const level = heldLevels.get(id);
-    return level === undefined ? [] : [[id, level]];
-  });
+  const heldVersionLevels = [...heldLevels];
 
   // A hub of only held versions is those models' galleries, so the feed itself is capped. Any other
   // hub is served at its own level and each held image is dropped at hydrate (`holdHubRows`).
