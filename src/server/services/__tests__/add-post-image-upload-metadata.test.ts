@@ -170,6 +170,22 @@ describe('addPostImage — metadata of an upload sent without meta', () => {
     );
   });
 
+  it('finds a post only the primary has yet when the caller asks for it', async () => {
+    dbMock.dbWrite.post.findFirst.mockResolvedValue({ userId: 5, collection: null } as never);
+    dbMock.dbRead.image.findFirst.mockResolvedValue(null);
+    const { createImage } = await import('~/server/services/image.service');
+
+    await addPostImage({
+      url: KEY,
+      type: 'image',
+      postId: 1,
+      user,
+      postFromPrimary: true,
+    } as never).catch(() => null);
+
+    expect(vi.mocked(createImage)).toHaveBeenCalledTimes(1);
+  });
+
   it("puts a new image after a post's storyline text items, whatever index the client sent", async () => {
     dbMock.dbRead.post.findFirst.mockResolvedValue({ userId: 5, collection: null } as never);
     dbMock.dbRead.image.findFirst.mockResolvedValue(null);

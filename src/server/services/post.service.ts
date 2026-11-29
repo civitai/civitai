@@ -1686,6 +1686,7 @@ export const addPostImage = async ({
   assertPostOwnedBy,
   serverMintedUrl,
   asModerator = false,
+  postFromPrimary = false,
   ...props
 }: ImageSchema & {
   user: SessionUser;
@@ -1697,6 +1698,8 @@ export const addPostImage = async ({
   serverMintedUrl?: boolean;
   /** `actsAsModerator(ctx)`, as on `getPostEditImages`. */
   asModerator?: boolean;
+  /** The caller may add to a post created moments earlier, which the replica may not have yet. */
+  postFromPrimary?: boolean;
 }) => {
   const externalData = await parseExternalMetadata(externalDetailsUrl, user.id);
   if (externalData) {
@@ -1743,7 +1746,8 @@ export const addPostImage = async ({
     }
   }
 
-  const post = await dbRead.post.findFirst({
+  // primary: when postFromPrimary, the post may be newer than the replica
+  const post = await (postFromPrimary ? dbWrite : dbRead).post.findFirst({
     where: { id: props.postId },
     select: { userId: true },
   });

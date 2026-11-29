@@ -4,6 +4,7 @@ import { checkVideoLimits } from '~/server/services/video-limits';
 
 const { maxVideoDurationSeconds, maxVideoDimension } = constants.mediaUpload;
 
+// Pins the upload video limits the generator-to-post copy shares with uploads (#10772).
 describe('checkVideoLimits', () => {
   it('passes a video within every limit, at the limits', () => {
     expect(

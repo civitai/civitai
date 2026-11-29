@@ -37,8 +37,8 @@ import { auditPostImageMeta } from '~/utils/metadata/audit';
 export const GENERATED_MEDIA_DEADLINE_MS = 80_000;
 
 /**
- * What the 80 s deadline can carry at a modest server link (~2.5 MB/s); a larger declared length
- * takes the browser path at once instead of streaming until the deadline cuts it off.
+ * Largest video the deadline can stream; a larger declared length takes the browser path at once
+ * instead of streaming until the deadline cuts it off.
  */
 export const GENERATED_VIDEO_MAX_BYTES = 200 * 1024 ** 2;
 
@@ -221,6 +221,7 @@ async function copyIntoPost({
       meta,
       generationWorkflowId: workflowId,
       serverMintedUrl: true,
+      postFromPrimary: true,
       user,
       asModerator: actsAsModerator(ctx),
     });

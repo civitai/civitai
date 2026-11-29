@@ -92,8 +92,14 @@ describe('addGeneratedMedia', () => {
       status: 'added',
       image: { id: 99 },
     });
-    expect(deps.addPostImage).toHaveBeenCalledWith(
-      expect.objectContaining({ url: STAGED_KEY, postId: POST_ID, serverMintedUrl: true })
+    expect(deps.stageGenerationOutputImage).toHaveBeenCalledTimes(1);
+    expect(deps.addPostImage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        url: STAGED_KEY,
+        postId: POST_ID,
+        serverMintedUrl: true,
+        postFromPrimary: true,
+      })
     );
     expect(deps.deleteStoredObject).not.toHaveBeenCalled();
   });
