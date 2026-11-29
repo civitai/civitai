@@ -33,3 +33,12 @@
   height: var(--assistant-fill-height, calc(100dvh - var(--header-height) - 8rem));
   min-height: 32rem;
 }
+
+/* On a phone the composer must be on screen without scrolling, and a 32rem floor is taller than
+   what a short phone has left under the site header and subnav, so the floor drops to what a
+   usable chat needs. Below Mantine's `sm` (48em = 768px). */
+@media (max-width: 47.99em) {
+  .workspace {
+    min-height: 16rem;
+  }
+}

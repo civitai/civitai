@@ -35,9 +35,10 @@ export default function AppsStorePage() {
   return (
     <>
       <Meta title="Apps — Civitai" description="Civitai Apps marketplace" deIndex />
-      {/* Outer chrome (Container + sticky sub-nav) is supplied by AppsPageLayout;
-          the marketplace title/subtitle were removed for the page-apps-only
-          launch (the sub-nav supplies the wayfinding), so no header props.
+      {/* Outer chrome (Container + sticky sub-nav) is supplied by AppsPageLayout.
+          The page title is the layout's `title`, which is also the section switcher
+          ("App Marketplace ▾"); the body renders no heading of its own, so a phone
+          shows the label once rather than a switcher over a second heading.
 
           The store reads the unified `AppListing` record (both on-site App Blocks
           AND off-site OAuth apps) via `AppListingsMarketplaceBody` (the
@@ -49,7 +50,10 @@ export default function AppsStorePage() {
           (`blocks.backfillAppListings` → `appListings.backfillListingAssets`,
           a separate post-deploy op step) — the empty state renders sanely
           ("No apps yet"). */}
-      <AppsPageLayout railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}>
+      <AppsPageLayout
+        title="App Marketplace"
+        railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}
+      >
         {/* The container is `APPS_PAGE_CONTAINER_WIDTH` (2560), applied by
             `AppsPageLayout` — not by anything on this page. This route takes no body
             `measure`, so its content width IS the container width, which is what makes
