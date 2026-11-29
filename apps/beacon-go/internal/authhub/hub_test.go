@@ -170,6 +170,30 @@ func TestIdentityFailures(t *testing.T) {
 	}
 }
 
+// Without its own HTTP client, a hub's redirect is not followed: the token reaches no other host, and
+// the 3xx is a non-2xx answer (unavailable, carrying its status).
+func TestIdentityDefaultClientFollowsNoRedirect(t *testing.T) {
+	target := newHub(t, 200, `{"id":6631}`)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.srv.URL+"/api/auth/identity", http.StatusFound)
+	}))
+	t.Cleanup(redirect.Close)
+	c := &Client{Issuer: testIssuer, InternalURL: redirect.URL}
+	u, err := c.Identity(context.Background(), 6631, testIssuer, testToken)
+	var se *StatusError
+	if u != nil || Reason(err) != ReasonUnavailable || !errors.As(err, &se) || se.HTTPStatus() != http.StatusFound {
+		t.Fatalf("got %v, %v; want unavailable with status 302", u, err)
+	}
+	if got := target.hits.Load(); got != 0 {
+		t.Fatalf("the redirect target got %d requests, want 0", got)
+	}
+	// Positive control: the same target answers a direct fetch.
+	c = &Client{Issuer: testIssuer, InternalURL: target.srv.URL}
+	if u, err := c.Identity(context.Background(), 6631, testIssuer, testToken); err != nil || u["id"] != float64(6631) || target.hits.Load() != 1 {
+		t.Fatalf("direct fetch: %v, %v, hits %d", u, err, target.hits.Load())
+	}
+}
+
 // A hub slower than the timeout is `unavailable` (AbortSignal.timeout, session-client.ts:364, :188-193).
 func TestIdentityTimeout(t *testing.T) {
 	h := newHub(t, 200, `{"id":8852}`)

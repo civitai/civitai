@@ -158,7 +158,7 @@ func (c *Client) fetch(ctx context.Context, base, token string) (map[string]any,
 	req.Header.Set("Authorization", "Bearer "+token)
 	hc := c.HTTP
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = defaultHTTP
 	}
 	res, err := hc.Do(req)
 	if err != nil {
@@ -193,6 +193,19 @@ func (c *Client) fetch(ctx context.Context, base, token string) (map[string]any,
 
 // trustedBase is trustedHubBase: iss, trailing slashes stripped, when its origin is the origin of
 // Issuer or JWKSURI.
+// defaultHTTP is the client a Client without HTTP uses: it follows no redirect (a 3xx is a non-2xx
+// answer, so unavailable) and reads no proxy from the environment, so the session token is sent to the
+// trusted base only. Node's fetch drops the authorization header on a cross-origin redirect and uses no
+// environment proxy; not following at all is the stricter of the two.
+var defaultHTTP = &http.Client{
+	Transport: func() *http.Transport {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.Proxy = nil
+		return t
+	}(),
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 func (c *Client) trustedBase(iss string) (string, bool) {
 	o := origin(iss)
 	if o == "" {
