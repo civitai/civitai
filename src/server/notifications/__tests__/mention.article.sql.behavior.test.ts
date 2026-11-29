@@ -219,7 +219,9 @@ describe('article @mention message', () => {
   it('is keyed per article, so an edit only reaches people not told yet', () => {
     const sql = def.prepareQuery({ lastSent: LAST_SENT });
     expect(sql).toContain(`when details->>'mentionedIn' = 'article' then 'article:'`);
-    expect(sql).toContain(`details->>'articleId'`);
+    expect(sql).toContain(
+      `coalesce(details->>'commentId', details->>'modelId', details->>'articleId'`
+    );
   });
 });
 

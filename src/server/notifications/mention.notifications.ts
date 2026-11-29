@@ -135,8 +135,9 @@ const POST_TOUCHED_AT = `GREATEST(p."publishedAt", p."updatedAt")`;
  * People named in a live post's description, as `articleMentionsSql` does for articles: each once,
  * the first `POST_MENTION_CAP` who would be notified, in document order, re-read on publish or edit.
  *
- * Re-read only when `publishedAt` or `updatedAt` moves. A republished post keeps its first
- * `publishedAt` (the anti-bump guard in `updatePost`), so it is not re-read.
+ * Re-read when `publishedAt` or `updatedAt` moves: an edit or a republish stamps `updatedAt`, and so
+ * does `updatePostNsfwLevels` when a post published before its images were rated gets its first
+ * rating. The notification key keeps a re-read from telling anyone twice.
  *
  * A post on a `poi` model is visible only to the model's owner and moderators. Moderator status is
  * not looked up here, so only the owner is told.
