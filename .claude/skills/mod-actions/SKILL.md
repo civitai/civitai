@@ -55,7 +55,7 @@ node .claude/skills/mod-actions/query.mjs <command> [options]
 |---------|-------------|
 | `user <id\|username>` | Look up user info |
 | `ban <id\|username> <true\|false>` | Ban (`true`) or unban (`false`). Already in that state: nothing is written and no ban side effect runs; the output says `Changed: No`. There is no bare toggle: a retried or stale toggle flips the account back. |
-| `contest-ban <id\|username> <true\|false>` | Ban from / unban from contests only, the same way |
+| `contest-ban <id\|username> <true\|false>` | Participation ban: no contests, challenges, crucibles (entering, judging, creating), events or leaderboards; not a site ban. Requires `--internal <reason>` and the `user.participation.ban` permission. |
 | `mute <id\|username> <true\|false>` | Mute (`true`) or unmute (`false`), the same way |
 | `leaderboard <id\|username> <true\|false>` | Set leaderboard eligibility |
 | `remove-content <id\|username>` | Remove all user content (DESTRUCTIVE) |

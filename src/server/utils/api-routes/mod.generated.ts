@@ -200,6 +200,7 @@ export const routes: ApiRoutes = {
   'user/memorial-reverse': () => import('~/server/api-routes/mod/user/memorial-reverse'),
   'user/message-as-civitai': () => import('~/server/api-routes/mod/user/message-as-civitai'),
   'user/mute': () => import('~/server/api-routes/mod/user/mute'),
+  'user/participation-ban': () => import('~/server/api-routes/mod/user/participation-ban'),
   'user/personal-data-export-release': () =>
     import('~/server/api-routes/mod/user/personal-data-export-release'),
   'user/reactions': () => import('~/server/api-routes/mod/user/reactions'),

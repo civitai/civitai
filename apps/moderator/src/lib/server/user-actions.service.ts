@@ -330,6 +330,7 @@ export type ModEndpoint =
   | 'user/memorial-propose'
   | 'user/memorial-reverse'
   | 'user/message-as-civitai'
+  | 'user/participation-ban'
   | 'user/personal-data-export-release'
   | 'user/remove-link'
   | 'user/remove-reactions'
@@ -2636,5 +2637,20 @@ export async function reverseMemorial(userId: number): Promise<ActionResult> {
   );
   if (!result.ok) return memorialFailure(result);
   if (result.body.memorialized !== false) return { ok: false, error: MEMORIAL_MAY_HAVE_COMPLETED };
+  return { ok: true };
+}
+
+const PARTICIPATION_BAN_MAY_HAVE_COMPLETED =
+  'Could not confirm the change. Reload the account to see whether it applied.';
+
+/** The endpoint writes its own ModActivity row with the reason, so no `logAction` here. */
+export async function setParticipationBan(input: {
+  userId: number;
+  action: 'set' | 'clear';
+  reason: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const result = await callModEndpoint('user/participation-ban', input, 'Participation ban');
+  if (!result.ok)
+    return { ok: false, error: writeFailureError(result, PARTICIPATION_BAN_MAY_HAVE_COMPLETED) };
   return { ok: true };
 }

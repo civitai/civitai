@@ -107,6 +107,12 @@ export const PERMISSIONS = [
   // Ends a creator's Buzz earnings from the program. Checked by the main app's
   // `/api/mod/user/creator-program-ban` by this literal (`ModeratorGrantId`), so rename the two together.
   { id: 'user.creatorProgram.ban', label: 'Ban or unban an account from the Creator Program' },
+  // Checked by the main app's `/api/mod/user/participation-ban` and the contest-ban page by this literal
+  // (`ModeratorGrantId`), so rename the two together.
+  {
+    id: 'user.participation.ban',
+    label: 'Ban or unban an account from contests, challenges, crucibles, events and leaderboards',
+  },
   // The widest read in the app: everything an account generated on-site and in Comfy Cloud, published
   // or not, prompts included. Reaching User Lookup or the restriction queue is not consent to that.
   { id: 'user.generations.view', label: 'View a user’s generated media' },

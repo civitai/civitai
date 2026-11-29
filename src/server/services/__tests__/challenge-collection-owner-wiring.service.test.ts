@@ -151,6 +151,17 @@ describe('upsertChallenge (create) — collection ownership', () => {
     );
     expect(mockDbWrite.$transaction).not.toHaveBeenCalled();
   });
+
+  it('refuses a participation-banned moderator before anything is written', async () => {
+    mockDbWrite.user.findUnique.mockResolvedValueOnce({
+      meta: { contestBanDetails: { bannedAt: '2026-11-28T00:00:00.000Z' } },
+    } as never);
+
+    await expect(upsertChallenge({ ...baseInput, judgeId: 3 } as never)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockDbWrite.$transaction).not.toHaveBeenCalled();
+  });
 });
 
 describe('upsertUserChallenge (create) — collection ownership', () => {
