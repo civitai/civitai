@@ -67,7 +67,7 @@ const SCHEMA = `
     "tosViolation" boolean NOT NULL DEFAULT false,
     meta jsonb
   );
-  CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL);
+  CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, "trainingStatus" text);
   CREATE TABLE "ModelFile" (
     id int PRIMARY KEY,
     "modelVersionId" int NOT NULL,
@@ -159,6 +159,16 @@ const CASES: Case[] = [
   {
     name: 'a ToS-violation model',
     setup: (k) => `UPDATE "Model" SET "tosViolation" = true WHERE id = ${k.model}`,
+    restricted: true,
+  },
+  {
+    name: 'a run a moderator paused',
+    setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = 'Paused' WHERE id = ${k.version}`,
+    restricted: true,
+  },
+  {
+    name: 'a run a moderator denied',
+    setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = 'Denied' WHERE id = ${k.version}`,
     restricted: true,
   },
   {

@@ -1345,6 +1345,8 @@ export const getDownloadCommandHandler = async ({
             name: true,
             type: true,
             metadata: true,
+            visibility: true,
+            replacedAt: true,
             hashes: { select: { hash: true }, where: { type: 'SHA256' } },
           },
         },
@@ -1379,8 +1381,14 @@ export const getDownloadCommandHandler = async ({
     }
 
     const { model } = modelVersion;
-    // The command hands out model files only, to everyone.
-    const files = modelVersion.files.filter((f) => f.type !== 'Training Data');
+    // The files the download route offers: model files only, never a replaced one, and only Public
+    // ones to anyone but the owner and moderators.
+    const files = modelVersion.files.filter(
+      (f) =>
+        f.type !== 'Training Data' &&
+        !f.replacedAt &&
+        (isOwner || ctx.user?.isModerator || f.visibility === 'Public')
+    );
     const castedFiles = files as Array<
       Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
     >;
