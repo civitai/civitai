@@ -70,7 +70,8 @@ const directions = [
   ['the entrant blocked the host', [ENTRANT_ID, HOST_ID]],
 ] as const;
 
-// Bounty entry, like crucible entry, is refused across a block either way; moderators are exempt.
+// Bounty entry, like crucible entry, is refused across a block either way; moderators are exempt
+// (decided in civitai/civitai#10775).
 describe('bounty entry submit across a block', () => {
   const input = { bountyId: BOUNTY_ID, files: [] } as unknown as Parameters<
     typeof upsertBountyEntryHandler

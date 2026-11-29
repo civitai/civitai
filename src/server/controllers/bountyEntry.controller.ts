@@ -143,7 +143,6 @@ export const upsertBountyEntryHandler = async ({
       },
     });
     if (!bounty) throw throwNotFoundError('Bounty not found');
-    // A block either way reads as a missing bounty.
     await throwIfBlockedEitherWay({
       userId,
       otherUserId: bounty.userId,
@@ -226,7 +225,6 @@ export const awardBountyEntryHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
-    // A block either way reads as a missing entry.
     const entry = await getEntryById({ input, select: { userId: true } });
     await throwIfBlockedEitherWay({
       userId: ctx.user.id,
