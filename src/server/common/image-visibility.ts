@@ -425,6 +425,10 @@ export const isImageServable = (image: RestrictableImage, viewerId?: number | nu
   isImageNotRestricted(image, viewerId) &&
   (image.nsfwLevel !== NsfwLevel.Blocked || (isUploaderId(viewerId) && image.userId === viewerId));
 
+/** On green only a rated safe level is shown; an unrated or unknown one is not. */
+export const isLevelShownOnDomain = (level: number | null | undefined, isGreen: boolean) =>
+  !isGreen || (!!level && isServableLevel(level, sfwBrowsingLevelsFlag));
+
 /**
  * `isImageServable`, and on green a safe level. On green the uploader also sees their own unrated
  * image; nobody sees one rated above the domain, the uploader included.

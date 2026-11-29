@@ -97,7 +97,8 @@ function fakeCtx() {
   };
 }
 
-const caller = () => comicsRouter.createCaller(fakeCtx() as never);
+const caller = (isGreen = false) =>
+  comicsRouter.createCaller({ ...fakeCtx(), features: { comicCreator: true, isGreen } } as never);
 
 // The request's tracker: a stored output key is logged through it, so the row keeps the caller's IP.
 const track = { imageUploadRequest: vi.fn(async (_key: string, _userId?: number) => true) };
@@ -257,6 +258,33 @@ describe('comics.pollPanelStatus - an output that has not been rated yet', () =>
     expect(fetch).not.toHaveBeenCalled();
     expect(mocks.formatGenerationResponse2).toHaveBeenCalledTimes(1);
     expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it('on the green site sends a candidate rated above it as locked, with no key, and keeps a safe one', async () => {
+    const polledSlots = async (isGreen: boolean) => {
+      // A workflow unlocked for mature content leaves the R output unblocked.
+      givenPanel({ metadata: { quantity: 2 } });
+      givenWorkflow([output('b1', { nsfwLevel: 'pg' }), output('b2', { nsfwLevel: 'r' })], {
+        allowMatureContent: true,
+      });
+      const result = await caller(isGreen).pollPanelStatus({ panelId: PANEL_ID });
+      expect(console.error).not.toHaveBeenCalled();
+      return result as { candidates: Array<Record<string, unknown>>; candidateImages: string[] };
+    };
+    const green = await polledSlots(true);
+    expect(green.candidates).toEqual([
+      { key: expect.any(String), nsfwLevel: expect.any(Number) },
+      {
+        requiresUnlock: true,
+        blockedReason: 'siteRestricted',
+        blurredPreviewUrl: null,
+        nsfwLevel: expect.any(Number),
+      },
+    ]);
+    expect(green.candidateImages).toEqual([green.candidates[0].key]);
+    const red = await polledSlots(false);
+    expect(red.candidates.map((c) => typeof c.key)).toEqual(['string', 'string']);
+    expect(red.candidateImages).toHaveLength(2);
   });
 
   it('saves the candidates once every output is rated', async () => {
@@ -990,6 +1018,29 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
       /already unlocked/
     );
     expect(mocks.updateWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('on the green site sends a slot rated above it as locked, with no key, and keeps a safe one', async () => {
+    const unlockedSlots = async (isGreen: boolean) => {
+      selectedPanel();
+      givenWorkflow(bothRated, { allowMatureContent: true });
+      const result = await caller(isGreen).unlockPanelGeneration({ panelId: PANEL_ID });
+      return {
+        candidates: 'candidates' in result ? result.candidates : [],
+        keys: result.candidateImages,
+      };
+    };
+    const green = await unlockedSlots(true);
+    expect(green.candidates[1]).toEqual({
+      requiresUnlock: true,
+      blockedReason: 'siteRestricted',
+      blurredPreviewUrl: null,
+      nsfwLevel: expect.any(Number),
+    });
+    expect(green.keys).toEqual(['picked']);
+    const red = await unlockedSlots(false);
+    expect(red.candidates[1]).toEqual({ key: expect.any(String), nsfwLevel: expect.any(Number) });
+    expect(red.keys).toHaveLength(2);
   });
 });
 

@@ -63,6 +63,7 @@ import {
   imageRestrictionSelect,
   isImageServable,
   isImageShownToViewer,
+  isLevelShownOnDomain,
   ownerMediaAllowedWhere,
   type RestrictableImage,
 } from '~/server/common/image-visibility';
@@ -713,7 +714,7 @@ async function assertReferencePanelImageUnblocked(
   if (panel?.imageUrl) await assertStoredImageUrlsUnblocked([panel.imageUrl]);
 }
 
-type ViewerCtx = Parameters<typeof actsAsModerator>[0];
+type ViewerCtx = Parameters<typeof actsAsModerator>[0] & { features: { isGreen?: boolean } };
 type PanelImageRow = Parameters<typeof blockLeavesMedia>[0];
 type PanelMediaRow = { imageUrl: string | null; metadata: unknown };
 /** How a read builds panel metadata: by default for the panel's owner, with every source image the
@@ -770,6 +771,7 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
         keepSourceImage: (value) => !refused.has(value) && keepSourceImage(value),
         withheld: withheld(panel),
         keepCandidateKey: (key) => !refused.has(key),
+        keepCandidateLevel: (level) => isLevelShownOnDomain(level, !!ctx.features.isGreen),
       }),
     };
   });
@@ -787,8 +789,11 @@ async function panelForViewer<P extends PanelMediaRow>(
 }
 
 /** A poll's media as `panelForViewer` gives it: its image only when the block leaves it the viewer,
- *  and only the candidate keys it leaves them. A refused candidate is dropped, not sent keyless. */
-async function polledMediaForViewer<C extends { key?: string; requiresUnlock?: true }>(
+ *  and only the candidate keys it leaves them. A refused candidate is dropped, not sent keyless; one
+ *  whose level the domain does not show is sent as a locked slot. */
+async function polledMediaForViewer<
+  C extends { key?: string; requiresUnlock?: true; nsfwLevel?: number | null }
+>(
   polled: {
     imageUrl: string | null;
     candidates?: C[];
@@ -797,24 +802,41 @@ async function polledMediaForViewer<C extends { key?: string; requiresUnlock?: t
   image: PanelImageRow | null,
   ctx: ViewerCtx
 ) {
-  const keyed = [
-    ...(polled.candidates ?? []).filter((c) => c.key),
-    ...(polled.candidateImages ?? []).map((key) => ({ key })),
-  ];
+  const levels = new Map(
+    (polled.candidates ?? []).flatMap((c) => (c.key ? [[c.key, c.nsfwLevel ?? null] as const] : []))
+  );
+  const keys = [...new Set([...levels.keys(), ...(polled.candidateImages ?? [])])];
   const shown = await panelForViewer(
-    { imageUrl: polled.imageUrl, metadata: { candidateImages: keyed } },
+    {
+      imageUrl: polled.imageUrl,
+      metadata: {
+        candidateImages: keys.map((key) => ({ key, nsfwLevel: levels.get(key) ?? null })),
+      },
+    },
     image,
     ctx
   );
-  const kept = new Set(
-    ((shown.metadata?.candidateImages ?? []) as ViewerCandidate[]).flatMap((c) =>
-      c.key ? [c.key] : []
-    )
-  );
+  // One shown entry per key, in order.
+  const verdicts = (shown.metadata?.candidateImages ?? []) as ViewerCandidate[];
+  const kept = new Set(keys.filter((_, i) => verdicts[i]?.key));
+  const locked = new Set(keys.filter((_, i) => verdicts[i]?.requiresUnlock));
   return {
     imageUrl: shown.imageUrl,
     ...(polled.candidates && {
-      candidates: polled.candidates.filter((c) => c.requiresUnlock || (c.key && kept.has(c.key))),
+      candidates: polled.candidates.flatMap((c) =>
+        c.requiresUnlock || (c.key && kept.has(c.key))
+          ? [c]
+          : c.key && locked.has(c.key)
+          ? [
+              {
+                requiresUnlock: true as const,
+                blockedReason: 'siteRestricted',
+                blurredPreviewUrl: null,
+                nsfwLevel: c.nsfwLevel ?? null,
+              },
+            ]
+          : []
+      ),
     }),
     ...(polled.candidateImages && {
       candidateImages: polled.candidateImages.filter((key) => kept.has(key)),

@@ -159,6 +159,14 @@ describe('getChapter returned fields', () => {
     expect(metadata).not.toHaveProperty('sourceImageUrl');
   });
 
+  it('gives the owner on the green site a key only for a candidate rated safe, locking the rest', async () => {
+    expect((await panelMetadataFor(owner, { isGreen: true })).candidateImages).toEqual([
+      { requiresUnlock: true, blockedReason: 'siteRestricted', nsfwLevel: null },
+      { key: 'cand-key', nsfwLevel: 1 },
+      { requiresUnlock: true, blockedReason: 'canUpgrade', nsfwLevel: 8 },
+    ]);
+  });
+
   it('says no source exists when none was stored', async () => {
     expect((await panelMetadataFor(owner, { source: '' })).hasSourceImage).toBe(false);
   });
