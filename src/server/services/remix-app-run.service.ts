@@ -280,7 +280,6 @@ async function optionPrices({
   app: RemixApp;
   author: RegisteredRemixApp['author'] | undefined;
   replay: RemixReplayer;
-  /** A user app's: every option in one runner call. */
   branches?: RemixBranchReplayer;
   image: RemixSourceImage;
   references: readonly RemixSourceImage[];
@@ -396,8 +395,8 @@ function remixAuthorText(part: NonNullable<AuthorPart>, prompt: string) {
 const AUTHOR_VERDICT_TTL_SECONDS = CacheTTL.day;
 
 /**
- * The off-green verdict on an author part, by source and text. Only a vouched pass is cached, and
- * an entry past its TTL is gone, never served stale. `null` when the classifier fails.
+ * The off-green verdict on an author part, by source and text. Only a vouched pass is cached.
+ * `null` when the classifier fails.
  */
 async function authorVerdict(sha256: string, text: string): Promise<PromptClassification | null> {
   const key = `${REDIS_KEYS.CACHES.REMIX_APP_AUTHOR_VERDICT}:${sha256}:${sha256Hex(text)}` as const;
@@ -421,8 +420,9 @@ export const REMIX_APP_PROMPT_REFUSED =
 /**
  * Another's user app's prompt, judged before the viewer's audit, which records what it refuses
  * against the viewer: the author's part alone (recorded against nobody, a block sends the app back
- * to review), and the whole prompt (a refusal counts against the app). Returns the whole prompt's
- * verdict, for the viewer's audit to reuse.
+ * to review), and the whole prompt (a refusal counts against the app, unless the author's part was
+ * itself judged as the whole prompt). Returns the whole prompt's verdict, for the viewer's audit
+ * to reuse.
  */
 async function assertAppPromptPasses(
   slug: string,
@@ -477,8 +477,9 @@ async function assertAppPromptPasses(
   if (verdict?.outcome === 'pass' && !verdict.externalError) return verdict;
   if (!verdict || verdict.outcome === 'pass')
     throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: REMIX_APP_UNCHECKED });
-  // Green's own list strikes nobody, and holds no app back from the other domains. Judged whole,
-  // the viewer's words are in it, so it counts against the app no more than against the viewer.
+  // Green's own list strikes nobody, and holds no app back from the other domains. Skipped when the
+  // author's part was judged as the whole prompt: the viewer's words are in it, so the block is not
+  // the app's doing.
   if (!isGreen && !whole) await recordCombinationBlock(slug, verdict, caller.user.id);
   // An event, not an audit row: a row would feed the viewer's blocked-prompt count.
   logToAxiom({

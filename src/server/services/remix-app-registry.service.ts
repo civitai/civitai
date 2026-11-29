@@ -88,7 +88,6 @@ export type RegisteredRemixApp = {
   replay: RemixReplayer;
   /** A user app's first workflow, in one runner call. */
   firstRequest?: (source: RemixAppSource) => Promise<RemixWorkflowRequest | null>;
-  /** A user app's replays of several logs in one runner call. */
   branches?: RemixBranchReplayer;
   /** A user app's own part of the prompt its next workflow sends, its text answers masked. */
   authorPrompt?: ReturnType<typeof userRemixAuthorPrompt>;
