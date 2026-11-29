@@ -1906,13 +1906,11 @@ export async function pickWinnersForChallenge(
         await completeWithNoWinners();
         return;
       }
-      let ranked: typeof judgedEntries;
-      try {
-        ranked = await judgingEngine.rankField(engineContext, judgedEntries);
-      } catch (error) {
+      // Withheld entries would decide it. A partial field is never ranked or paid; once the
+      // refusals reach the cap, the challenge completes with no winners and is refunded. Anything
+      // but a refusal is rethrown, so a failed read pays nothing.
+      const settleRefusal = async (error: unknown) => {
         if (!(error instanceof CloseRefusedError)) throw error;
-        // Withheld entries would decide it. A partial field is never ranked or paid; once the
-        // refusals reach the cap, the challenge completes with no winners and is refunded.
         const { refusals, capped } = await countCloseRefusal(currentChallenge.challengeId);
         if (!capped) throw error;
         logToAxiom({
@@ -1922,8 +1920,34 @@ export async function pickWinnersForChallenge(
           payload: { refusals, withheld: error.withheld },
         });
         await completeWithNoWinners();
+      };
+      let ranked: typeof judgedEntries;
+      try {
+        ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      } catch (error) {
+        await settleRefusal(error);
         return;
       }
+      // The placements with every entry withheld since ranking dropped, or null once a refused
+      // close has settled. Counted like a refused ranking: legacy never drops a withheld entry from
+      // its field, so its refusals have to reach the cap.
+      type Placements = Parameters<typeof keepSendablePlacements>[0];
+      const placeSendable = async (
+        placements: Placements['placements'],
+        field: Placements['ranked']
+      ) => {
+        try {
+          return await keepSendablePlacements({
+            engine: 'placements',
+            challengeId: currentChallenge.challengeId,
+            placements,
+            ranked: field,
+          });
+        } catch (error) {
+          await settleRefusal(error);
+          return null;
+        }
+      };
       // One entry per user, chosen by the RANKING rather than by the absolute score that the
       // ranking exists to replace. Applied after rankField so the engine's coverage assertion still
       // compares against the field it was given. A no-op for legacy, which was handed one entry per
@@ -1948,15 +1972,9 @@ export async function pickWinnersForChallenge(
 
         const prize = currentChallenge.prizes[0]?.buzz ?? 0;
         const soleWinnerReason = SOLE_WINNER_REASON;
-        // Throws when the sole entry was withheld since ranking: it is never placed or paid. The
-        // next run's ranking drops it. Legacy sends no image and has no such ranking step.
-        if (judgingEngine.ranksFullField)
-          await keepSendablePlacements({
-            engine: 'sole-entrant',
-            challengeId: currentChallenge.challengeId,
-            placements: [{ ...soleEntry, position: 1, reason: soleWinnerReason }],
-            ranked: [],
-          });
+        // A sole entry withheld since ranking is never placed or paid.
+        if (!(await placeSendable([{ ...soleEntry, position: 1, reason: soleWinnerReason }], [])))
+          return;
         winningEntries = [
           {
             userId: soleEntry.userId,
@@ -1993,14 +2011,13 @@ export async function pickWinnersForChallenge(
           currentChallenge.prizes.length
         );
         // Filtered before the recap is written, so it names who is placed.
-        const engineWinners =
-          enginePlaces &&
-          (await keepSendablePlacements({
-            engine: 'placements',
-            challengeId: currentChallenge.challengeId,
-            placements: enginePlaces.map((winner, i) => ({ ...winner, position: i + 1 })),
-            ranked: rankedField,
-          }));
+        const engineWinners = enginePlaces
+          ? await placeSendable(
+              enginePlaces.map((winner, i) => ({ ...winner, position: i + 1 })),
+              rankedField
+            )
+          : null;
+        if (enginePlaces && !engineWinners) return;
 
         log('Sending entries for final judgment');
         // The recap must cover the podium shortlist, not just the top N: an entry ranked
@@ -2034,7 +2051,7 @@ export async function pickWinnersForChallenge(
             creator:
               rankedField.find((entry) => entry.userId === winner.userId)?.username ?? 'unknown',
             place: i + 1,
-            reason: winner.reason,
+            reason: winner.reason ?? 'Next sendable entrant in rank order',
           })),
           config: judgingConfig,
         });
@@ -2126,18 +2143,12 @@ export async function pickWinnersForChallenge(
 
         // Last, so the judge's picks pass the same fresh read as the engine's places: an entry
         // withheld since ranking is dropped, and its place goes to the next sendable entrant.
-        if (judgingEngine.ranksFullField)
-          winningEntries = (
-            await keepSendablePlacements({
-              engine: 'placements',
-              challengeId: currentChallenge.challengeId,
-              placements: winningEntries,
-              ranked: rankedField,
-            })
-          ).map((entry) => ({
-            ...entry,
-            prize: currentChallenge.prizes[entry.position - 1]?.buzz ?? 0,
-          }));
+        const sendablePlacements = await placeSendable(winningEntries, rankedField);
+        if (!sendablePlacements) return;
+        winningEntries = sendablePlacements.map((entry) => ({
+          ...entry,
+          prize: currentChallenge.prizes[entry.position - 1]?.buzz ?? 0,
+        }));
 
         // 4. Create ChallengeWinner records, then pay the placement that is PERSISTED rather than
         // the one just picked. A user already recorded as a winner of this challenge cannot get a

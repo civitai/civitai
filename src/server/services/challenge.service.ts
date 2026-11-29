@@ -29,6 +29,11 @@ import {
   getExistingWinnersForRetry,
   resolveEventContext,
 } from '~/server/games/daily-challenge/challenge-helpers';
+import {
+  CloseRefusedError,
+  countCloseRefusal,
+  keepSendablePlacements,
+} from '~/server/games/daily-challenge/challenge-sendable-field';
 import { REVIEW_JOB_NAME } from '~/server/games/daily-challenge/challenge-ladder';
 import { acquireJobLock } from '~/server/jobs/job-lock';
 import { sysRedis } from '~/server/redis/client';
@@ -2735,6 +2740,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
 
   // A refund recorded by a completion run that then failed is finished by the next run; winners
   // picked here would be listed on a refunded challenge and never paid.
+  // primary: this check guards the winner writes below.
   const recorded = await dbWrite.challenge.findUnique({
     where: { id: challengeId },
     select: { metadata: true },
@@ -3005,6 +3011,31 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
           origin: 'caller',
         });
       }
+
+      // The same fresh read as the completion job: an entry withheld since review is never placed
+      // or paid, and its place goes to the next sendable entrant. A refusal is counted toward the
+      // cap the completion job settles; any other error, a failed read included, pays nothing.
+      let sendablePlacements;
+      try {
+        sendablePlacements = await keepSendablePlacements({
+          engine: 'placements',
+          challengeId,
+          placements: winningEntries,
+          ranked: rankedField,
+        });
+      } catch (error) {
+        if (!(error instanceof CloseRefusedError)) throw error;
+        await countCloseRefusal(challengeId);
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'No winner may be placed: every pick was withheld after review. The completion job will close this challenge.',
+        });
+      }
+      winningEntries = sendablePlacements.map((entry) => ({
+        ...entry,
+        prize: challenge.prizes[entry.position - 1]?.buzz ?? 0,
+      }));
 
       // Create ChallengeWinner records, then pay the placement that is PERSISTED rather than the
       // one just picked. A user already recorded as a winner of this challenge cannot get a second

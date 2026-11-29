@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { answerSendableImages } from '~/__tests__/mocks/sendable-images';
 import type * as PrizeService from '~/server/services/prize.service';
 // Namespace type-imports (erased at compile time, so they are safe above the hoisted vi.mock calls)
 // — the repo forbids inline `typeof import(...)` annotations.
@@ -318,7 +319,7 @@ function paidAmountsById(): Record<string, number> {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetChallengeMetricsForTest();
-  mockDbWrite.$queryRaw.mockResolvedValue([]);
+  answerSendableImages(mockDbWrite.$queryRaw);
   mockDbWrite.$executeRaw.mockResolvedValue(1);
   mockDbWrite.challenge.update.mockResolvedValue(undefined);
   mockDbWrite.challenge.findUnique.mockResolvedValue({ prizePool: 0, prizeDistribution: null });
@@ -747,6 +748,33 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
     expect(mockCreatePrizes).not.toHaveBeenCalled();
     expect(mockDbWrite.challenge.update).not.toHaveBeenCalled();
+  });
+
+  it('never places or pays a pick withheld after review; the next entrant moves up', async () => {
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [2] });
+    twoWinners(); // bob (image 2) first, then alice
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    expect(mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.place])).toEqual([
+      [100, 1],
+      [300, 2],
+    ]);
+    expect(paidExternalIds().sort()).toEqual([
+      `challenge-winner-prize-${CHALLENGE_ID}-100-place-1`,
+      `challenge-winner-prize-${CHALLENGE_ID}-300-place-2`,
+    ]);
+  });
+
+  it('refuses, placing nothing, when every pick and entry is withheld', async () => {
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [1, 2, 3] });
+    twoWinners();
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
   });
 
   it('writes Completed only under its own claim', async () => {

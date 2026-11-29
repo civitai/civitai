@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { answerSendableImages } from '~/__tests__/mocks/sendable-images';
+import { answerSendableImages, isSendableImageRead } from '~/__tests__/mocks/sendable-images';
 import { freshPersistedWinner } from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
 import type * as EngineRegistry from '~/server/games/daily-challenge/challenge-engine-registry';
 import type * as Flipt from '~/server/flipt/client';
@@ -570,8 +570,7 @@ describe('pickWinnersForChallenge — who picks the places', () => {
       answerSendableImages(mockDbWriteQueryRaw);
       const realRead = mockDbWriteQueryRaw.getMockImplementation()!;
       mockDbWriteQueryRaw.mockImplementation(async (query: unknown, ...values: unknown[]) => {
-        if (Array.isArray(query) && query.join('').includes('AS "imageId", i.url'))
-          throw new Error('primary unavailable');
+        if (isSendableImageRead(query)) throw new Error('primary unavailable');
         return realRead(query, ...values);
       });
       mockSelectWinners.mockResolvedValue([

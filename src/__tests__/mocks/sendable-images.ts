@@ -1,22 +1,21 @@
-/**
- * The rows the primary returns for the may-leave-site image read (`loadComparisonImages`), or
- * undefined for any other raw query. Every asked id is sendable except `withheld`.
- */
-export function sendableImageRows(
-  query: unknown,
-  values: unknown[],
-  withheld: ReadonlySet<number> = new Set()
-) {
-  if (!Array.isArray(query) || !(query as string[]).join('').includes('AS "imageId", i.url'))
-    return undefined;
-  const ids = (values[0] as { values: number[] }).values;
-  return ids
-    .filter((id) => !withheld.has(id))
-    .map((imageId) => ({ imageId, url: `image-${imageId}`, nsfwLevel: 1 }));
+/** Whether a mocked `$queryRaw` call is the may-leave-site id read (`getImageIdsThatMayLeaveSite`). */
+export function isSendableImageRead(query: unknown) {
+  const strings = (query as { strings?: string[] } | undefined)?.strings;
+  return !Array.isArray(query) && !!strings?.join('').includes('SELECT i.id FROM "Image" i');
 }
 
 /**
- * Answers a mocked `$queryRaw` for the may-leave-site image read, and every other query with
+ * The rows the primary returns for the may-leave-site id read, or undefined for any other raw
+ * query. Every asked id is sendable except `withheld`.
+ */
+export function sendableImageRows(query: unknown, withheld: ReadonlySet<number> = new Set()) {
+  if (!isSendableImageRead(query)) return undefined;
+  const ids = (query as { values: [number[]] }).values[0];
+  return ids.filter((id) => !withheld.has(id)).map((id) => ({ id }));
+}
+
+/**
+ * Answers a mocked `$queryRaw` for the may-leave-site id read, and every other query with
  * `otherwise` (default: no rows). Queued `mockResolvedValueOnce` answers still come first.
  */
 export function answerSendableImages(
@@ -32,6 +31,6 @@ export function answerSendableImages(
   const blocked = new Set(withheld);
   queryRaw.mockImplementation(
     (async (query: unknown, ...values: unknown[]) =>
-      sendableImageRows(query, values, blocked) ?? otherwise(query, ...values)) as never
+      sendableImageRows(query, blocked) ?? otherwise(query, ...values)) as never
   );
 }

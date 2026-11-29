@@ -214,6 +214,7 @@ function mockJudgedEntryRows(rows: Array<{ imageId: number; userId: number; user
 
 beforeEach(() => {
   vi.clearAllMocks();
+  answerSendableImages(mockDbWriteQueryRaw);
   mockDbWriteExecuteRaw.mockResolvedValue(1);
   mockGetChallengeConfig.mockResolvedValue(BASE_CONFIG);
   mockGetJudgingConfig.mockResolvedValue(JUDGING_CONFIG);
@@ -257,17 +258,69 @@ describe('pickWinnersForChallenge degenerate guard', () => {
     expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
   });
 
-  it('awards a legacy sole entrant without the image read: legacy sends no image, so it never refuses', async () => {
+  it('never places a legacy sole entry withheld after review; the refusal is counted', async () => {
     mockChallengeJudgeRow(ChallengeSource.System);
     mockJudgedEntryRows([{ imageId: 1, userId: 100, username: 'alice' }]);
     mockDbWriteQueryRaw.mockResolvedValueOnce([]);
-    // Every image read answers "withheld": a refusal here would repeat on every run, uncounted.
-    answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+    answerSendableImages(mockDbWriteQueryRaw, {
+      withheld: [1],
+      otherwise: async (query) =>
+        (query as string[]).join('').includes('closeRefusals') ? [{ refusals: 1 }] : [],
+    });
+
+    await expect(pickWinnersForChallenge(currentChallenge, BASE_CONFIG)).rejects.toThrow(
+      /no placement may be sent/
+    );
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    const counted = mockDbWriteQueryRaw.mock.calls.some(
+      ([query]) => Array.isArray(query) && (query as string[]).join('').includes('closeRefusals')
+    );
+    expect(counted).toBe(true);
+  });
+
+  it('completes a legacy challenge refunded once its withheld-winner refusals reach the cap', async () => {
+    mockChallengeJudgeRow(ChallengeSource.System);
+    mockJudgedEntryRows([{ imageId: 1, userId: 100, username: 'alice' }]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+    answerSendableImages(mockDbWriteQueryRaw, {
+      withheld: [1],
+      otherwise: async (query) =>
+        (query as string[]).join('').includes('closeRefusals') ? [{ refusals: 24 }] : [],
+    });
 
     await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
 
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it('never places or pays a legacy judge pick withheld after review; the next entrant moves up', async () => {
+    mockChallengeJudgeRow(ChallengeSource.System);
+    mockJudgedEntryRows([
+      { imageId: 1, userId: 100, username: 'alice' },
+      { imageId: 2, userId: 200, username: 'bob' },
+      { imageId: 3, userId: 300, username: 'carol' },
+    ]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+    answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+    mockGenerateWinners.mockResolvedValue({
+      process: 'llm',
+      outcome: 'llm-picked',
+      model: 'test-model',
+      usage: {},
+      winners: [
+        { creator: 'alice', creatorId: 100, reason: 'best' },
+        { creator: 'bob', creatorId: 200, reason: 'second' },
+      ],
+    });
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    const placed = mockCreateChallengeWinner.mock.calls.map(([row]) => row.userId);
+    expect(placed).not.toContain(100);
+    expect(placed).toHaveLength(2);
     expect(mockCreateChallengeWinner).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: 100, place: 1 })
+      expect.objectContaining({ userId: 200, place: 1 })
     );
   });
 

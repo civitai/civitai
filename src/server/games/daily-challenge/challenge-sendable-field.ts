@@ -1,5 +1,8 @@
 import { Prisma } from '@prisma/client';
-import { imageMayLeaveSiteSql } from '~/server/common/image-visibility';
+import {
+  getImageIdsThatMayLeaveSite,
+  imageMayLeaveSiteSql,
+} from '~/server/common/image-visibility';
 import { dbWrite } from '~/server/db/client';
 import type { RankableEntry } from '~/server/games/daily-challenge/challenge-judging-engine';
 import type { ComparisonImage } from '~/server/games/daily-challenge/challenge-pairwise';
@@ -137,7 +140,8 @@ export async function keepSendablePlacements({
   placements: Placement[];
   ranked: { userId: number; imageId: number }[];
 }): Promise<(Placement & { imageId: number })[]> {
-  const sendable = await loadComparisonImages(
+  const sendable = await getImageIdsThatMayLeaveSite(
+    dbWrite,
     placements.flatMap((entry) => (entry.imageId == null ? [] : [entry.imageId]))
   );
   const kept: (Placement & { imageId: number })[] = [];
@@ -159,7 +163,10 @@ export async function keepSendablePlacements({
     const page = ranked
       .slice(start, start + BACKFILL_PAGE)
       .filter((entry) => !placed.has(entry.userId));
-    const pageSendable = await loadComparisonImages(page.map((entry) => entry.imageId));
+    const pageSendable = await getImageIdsThatMayLeaveSite(
+      dbWrite,
+      page.map((entry) => entry.imageId)
+    );
     for (const entry of page) {
       if (kept.length >= wanted) break;
       if (placed.has(entry.userId) || !pageSendable.has(entry.imageId)) continue;

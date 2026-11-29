@@ -1075,7 +1075,8 @@ const settlementKindAllowedSql = (kind: ChallengeSettlement) =>
  * may settle that way. It lands only while the run's claim is held on a Completing challenge, and
  * only if no other kind is recorded, so once one kind lands no run ever settles the other: a
  * challenge is never both paid and refunded. A payout is recorded after its winner rows, and a
- * refund only where none exist, so a run that dies before either leaves nothing recorded. The
+ * refund only where no winner rows exist or a refund is already recorded, so a run that dies
+ * before either leaves nothing recorded. The
  * same kind recorded by an earlier, crashed run lets this run finish it, since payouts and refunds
  * are each idempotent.
  */
