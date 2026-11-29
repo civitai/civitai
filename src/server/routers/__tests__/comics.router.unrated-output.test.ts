@@ -1345,7 +1345,7 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
       givenWorkflow(bothRated, { allowMatureContent: true });
       const result = await caller(isGreen).unlockPanelGeneration({ panelId: PANEL_ID });
       return {
-        candidates: 'candidates' in result ? result.candidates : [],
+        candidates: 'candidates' in result ? result.candidates ?? [] : [],
         keys: result.candidateImages,
       };
     };

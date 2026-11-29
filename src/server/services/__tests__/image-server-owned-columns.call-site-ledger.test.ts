@@ -559,10 +559,6 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['imageId: image.id'],
     decision: 'server-derived',
   },
-  'src/server/routers/comics.router.ts#selectPanelImage': {
-    writes: ['imageId: image.id'],
-    decision: 'server-derived',
-  },
   'src/server/routers/comics.router.ts#unlockPanelGeneration': {
     writes: ['imageId: image.id'],
     decision: 'server-derived',
@@ -814,6 +810,12 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
   // The day's flag images, which the event job picked; no client names them.
   'src/server/events/turf/flag-day.ts#swapFlagDay': {
     writes: ['CollectionItem.imageId', 'CollectionItem.imageId'],
+    decision: 'server-derived',
+  },
+  // The slot claim clears it, the attach sets the Image this request just made, and the restore
+  // puts back the panel's own stored id; no client names any of them.
+  'src/server/routers/comics.router.ts#selectPanelImage': {
+    writes: ['ComicPanel.imageId', 'ComicPanel.imageId', 'ComicPanel.imageId'],
     decision: 'server-derived',
   },
   'src/server/services/creator-service-deal-file.service.ts#deleteScanCopies': {
