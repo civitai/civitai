@@ -744,6 +744,9 @@ type PanelDisplay<P> = {
   isOwner?: boolean;
   keepSourceImage?: (value: string) => boolean;
   withheld?: (panel: P) => boolean;
+  /** False for a copy that is stored: only the block decides, not the domain or the selection's
+   *  visibility, which every later read applies again. */
+  viewerRules?: boolean;
 };
 
 const candidateKeyOf = (entry: unknown) =>
@@ -767,7 +770,12 @@ function storedImageKeys(metadata: unknown) {
 async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow | null }>(
   panels: P[],
   ctx: ViewerCtx,
-  { isOwner = true, keepSourceImage = () => true, withheld = () => false }: PanelDisplay<P> = {}
+  {
+    isOwner = true,
+    keepSourceImage = () => true,
+    withheld = () => false,
+    viewerRules = true,
+  }: PanelDisplay<P> = {}
 ): Promise<(Omit<P, 'metadata'> & { metadata: Record<string, unknown> | null })[]> {
   const moderator = actsAsModerator(ctx);
   const mediaRefused = (panel: P) =>
@@ -776,7 +784,7 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
   const selectedIds = [...new Set(panels.flatMap((p) => selectedImageIdsOf(p.metadata)))];
   const [refused, shownSelectedIds] = await Promise.all([
     refusedImageKeys([...new Set(keys)], ctx),
-    shownImageIds(selectedIds, ctx),
+    viewerRules ? shownImageIds(selectedIds, ctx) : new Set(selectedIds),
   ]);
   const keepSelectedImageId = (id: number) => shownSelectedIds.has(id);
   return panels.map((panel) => {
@@ -798,7 +806,8 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
         keepSourceImage: (value) => !refused.has(value) && keepSourceImage(value),
         withheld: withheld(panel),
         keepCandidateKey: (key) => !refused.has(key),
-        keepCandidateLevel: (level) => isLevelShownOnDomain(level, !!ctx.features.isGreen),
+        keepCandidateLevel: (level) =>
+          !viewerRules || isLevelShownOnDomain(level, !!ctx.features.isGreen),
         keepSelectedImageId,
       }),
     };
@@ -810,9 +819,10 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
 async function panelForViewer<P extends PanelMediaRow>(
   panel: P,
   image: PanelImageRow | null,
-  ctx: ViewerCtx
+  ctx: ViewerCtx,
+  display: Pick<PanelDisplay<P>, 'viewerRules'> = {}
 ) {
-  const [{ image: _image, ...shown }] = await panelsForViewer([{ ...panel, image }], ctx);
+  const [{ image: _image, ...shown }] = await panelsForViewer([{ ...panel, image }], ctx, display);
   return shown;
 }
 
@@ -2309,7 +2319,8 @@ export const comicsRouter = router({
           await panelForViewer(
             { imageUrl: panel.imageUrl, metadata: withoutUnlockClaim(panel.metadata) },
             panel.image,
-            ctx
+            ctx,
+            { viewerRules: false }
           )
         ).metadata ?? {};
 

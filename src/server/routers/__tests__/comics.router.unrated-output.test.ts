@@ -981,6 +981,37 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
       expect(copiedMetadata()).toEqual([{ quantity: 1 }]);
     });
 
+    it('keeps, made on the green site, the selected images and candidates only the domain hides', async () => {
+      dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
+        ...source,
+        metadata: {
+          selectedImageIds: [11],
+          candidateImages: [{ key: 'mature-key', nsfwLevel: 4 }],
+        },
+      } as never);
+      dbMock.dbWrite.image.findMany.mockImplementation((async (args: { where: { id?: unknown } }) =>
+        args.where.id
+          ? [
+              {
+                id: 11,
+                nsfwLevel: 4,
+                userId: USER_ID,
+                modelRestricted: false,
+                ingestion: 'Scanned',
+                blockedFor: null,
+              },
+            ]
+          : []) as never);
+
+      await caller(true)
+        .duplicatePanel({ panelId: PANEL_ID })
+        .catch(() => undefined);
+
+      expect(copiedMetadata()).toEqual([
+        { selectedImageIds: [11], candidateImages: [{ key: 'mature-key', nsfwLevel: 4 }] },
+      ]);
+    });
+
     it('by duplicateChapter', async () => {
       dbMock.dbWrite.comicChapter.findUnique.mockResolvedValue({
         name: 'one',
