@@ -6033,6 +6033,10 @@ export function PageBlockHost({
               return;
             }
             const image = await trpcUtils.client.image.get.query({ id: imageId });
+            if (!image?.url) {
+              send('REMIX_PREVIEW_RESULT', { requestId, error: 'invalid request' });
+              return;
+            }
             openRemixDraftModal({
               listing: { slug: 'draft', name: 'Preview', version: 1 },
               spec: validation.spec,
