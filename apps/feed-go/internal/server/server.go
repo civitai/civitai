@@ -239,6 +239,10 @@ type Server struct {
 	// deployment in front of a production build of the app (a non-production build accepts every
 	// origin).
 	TRPCAnswerOrigin bool
+	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
+	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
+	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
+	InfiniteServeInputEnvelope bool
 	// AnswerInfiniteFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, write the app's 503 here (writeFeedUnavailable, outcome
 	// `feed_unavailable`) for a feed-service failure the app answers with it whatever
@@ -645,7 +649,8 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return feed.InfiniteRequest{}, nil, false, fallback.Wrap("input-envelope", err)
+		// A GET with no input is the app's 400 (errNoInputFor), answered with InfiniteServeInputEnvelope.
+		return feed.InfiniteRequest{}, nil, false, errNoInputFor(r, err)
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {

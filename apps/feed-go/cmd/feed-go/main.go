@@ -844,14 +844,15 @@ func run(log *slog.Logger) error {
 		AsPostsMetricsFullWait: cfg.AsPostsMetricsFullWait && sources.Compute != nil && sources.Compute.MetricsFullWait != nil,
 
 		// The fixed answers (each default off): a request-decided Node answer written here.
-		V1ModelsAnswerMethod:      cfg.V1ModelsAnswerMethod,
-		V1ModelsIDServeMethods:    cfg.V1ModelsIDServeMethods,
-		V1ImagesServeMethods:      cfg.V1ImagesServeMethods,
-		V1ModelsAnswerAuthOnly:    cfg.V1ModelsAnswerAuthOnly,
-		V1ModelsAnswerPageLimit:   cfg.V1ModelsAnswerPageLimit,
-		V1ImagesAnswerPageLimit:   cfg.V1ImagesAnswerPageLimit,
-		V1ImagesAnswerFeedRefused: cfg.V1ImagesAnswerFeedRefused,
-		TRPCAnswerOrigin:          cfg.TRPCAnswerOrigin,
+		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,
+		V1ModelsIDServeMethods:     cfg.V1ModelsIDServeMethods,
+		V1ImagesServeMethods:       cfg.V1ImagesServeMethods,
+		V1ModelsAnswerAuthOnly:     cfg.V1ModelsAnswerAuthOnly,
+		V1ModelsAnswerPageLimit:    cfg.V1ModelsAnswerPageLimit,
+		V1ImagesAnswerPageLimit:    cfg.V1ImagesAnswerPageLimit,
+		V1ImagesAnswerFeedRefused:  cfg.V1ImagesAnswerFeedRefused,
+		TRPCAnswerOrigin:           cfg.TRPCAnswerOrigin,
+		InfiniteServeInputEnvelope: cfg.InfiniteServeInputEnvelope,
 
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
@@ -1004,7 +1005,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", cfg.V1ModelsAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
-		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin)
+		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
+		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,

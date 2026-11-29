@@ -31,6 +31,19 @@ hand transcriptions of the Node code (only the encoding is msgpackr itself): a c
 feed-go agrees with the transcription, not with the running Node app. Shadow diffs in production are
 what prove parity.
 
+## zod-errors
+
+`zod-errors/` holds the app's own error answers to image.getInfinite inputs its schema rejects, captured
+from the real stack rather than transcribed: `gen-zod-errors.mjs` runs the repo's
+`getInfiniteImagesSchema` and zod through @trpc/server's `resolveResponse` with the app's
+`errorFormatter` and response writers (superjson, and devalue's `writeSerializeWithFallback`), in a
+production build. Each file lists, per query string, both write formats' status and body;
+`internal/server/zod_answer_test.go` compares feed-go's answer with them byte for byte.
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-zod-errors.mjs   # from the repo root
+```
+
 ## Where the expectations come from
 
 `gen.mjs` writes every fixture. Its mirror functions are transcriptions of the Node code path, each
