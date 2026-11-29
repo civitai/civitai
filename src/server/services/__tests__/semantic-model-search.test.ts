@@ -308,6 +308,21 @@ describe('name and keyword matches', () => {
     expect(result.items[0].id).toBe(popular);
   });
 
+  it("carry the first block's spelling correction when the matches span blocks", async () => {
+    const ids = Array.from({ length: 250 }, (_, i) => i + 1);
+    h.visible = new Set(ids);
+    const result = await searchSemanticModels({
+      input: input({ query: 'wia' }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      candidateSource: async (args) => ({
+        ...(await ranking(ids, undefined, ids)(args)),
+        correctedQuery: args.offset === 0 ? 'wai' : 'via',
+      }),
+    });
+    expect(result.correctedQuery).toBe('wai');
+  });
+
   it('keep the similarity order when the order lookup fails', async () => {
     h.visible = new Set([1, 2, 3]);
     dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('replica timeout'));

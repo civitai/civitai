@@ -355,7 +355,6 @@ function withMatchesFirst(
         window
       );
       if (!order || head.ids.length < 2) return head;
-      // The order is a refinement: without it the matches keep their similarity order.
       const ids = await order(head.ids, text).catch(() => head.ids);
       return { ...head, ids };
     })();
