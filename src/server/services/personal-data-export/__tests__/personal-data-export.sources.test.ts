@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { BLOCK_STEP_NAME } from '~/server/services/blocks/workflow.service';
+import { BLOCK_STEP_NAME } from '~/server/services/blocks/block-workflow-steps';
 import type { ExportWriter } from '../output';
 import { PG_FETCH_SIZE, exportPostgres, planPostgresExport } from '../sources/postgres';
 import {
@@ -781,6 +781,7 @@ describe('exportWorkflows', () => {
             { name: 'shown' },
             { name: 'hidden', suppressOutput: true },
             { name: 'loop', suppressOutput: true },
+            { name: 'pic', suppressOutput: true },
           ],
         },
         Steps: [
@@ -803,10 +804,19 @@ describe('exportWorkflows', () => {
             Input: { Prompt: `${AUTHOR} my idea` },
             Output: { Images: [{ _id: 'i', Url: 'https://blob/out.png' }] },
           },
+          // A hidden generation step still lists the user's own files.
+          {
+            _t: 'imageGen',
+            Name: 'pic',
+            Input: { Prompt: `${AUTHOR} my idea` },
+            Output: { Images: [{ _id: 'p', Url: 'https://blob/pic.png' }] },
+          },
         ],
       };
       expect(isUserGeneration(doc)).toBe(true);
       const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps[5]).not.toHaveProperty('Input');
+      expect(out.Steps[5].Output.Images).toEqual([{ _id: 'p', Url: 'https://blob/pic.png' }]);
       expect(out.Steps.slice(0, 3).map((s: object) => 'Output' in s)).toEqual([
         false,
         false,
@@ -817,6 +827,27 @@ describe('exportWorkflows', () => {
       expect(out.Steps[4].Output.Images).toEqual([{ _id: 'i', Url: 'https://blob/out.png' }]);
       expect(out.Metadata).not.toHaveProperty('blockWorkflowSteps');
       expect(JSON.stringify(out)).not.toContain(AUTHOR);
+    });
+
+    it('App Block run with a record the site cannot read: no result from any language-model step', () => {
+      for (const record of [[], [{ name: 'shown' }, 'junk'], [{ name: '' }]]) {
+        const doc = {
+          _id: '777-9',
+          Metadata: { params: { prompt: 'my idea' }, blockWorkflowSteps: record },
+          Steps: [
+            { _t: 'promptEnhancement', Name: 'shown', Output: { EnhancedPrompt: AUTHOR } },
+            {
+              _t: 'imageGen',
+              Name: 'img',
+              Output: { Images: [{ _id: 'i', Url: 'https://blob/out.png' }] },
+            },
+          ],
+        };
+        const out = reduceWorkflow(doc) as Record<string, any>;
+        expect(out.Steps[0], JSON.stringify(record)).not.toHaveProperty('Output');
+        expect(out.Steps[1].Output.Images).toEqual([{ _id: 'i', Url: 'https://blob/out.png' }]);
+        expect(JSON.stringify(out)).not.toContain(AUTHOR);
+      }
     });
 
     it('matches step types case-blind, with or without the Step suffix', () => {

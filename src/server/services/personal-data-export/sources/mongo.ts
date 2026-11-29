@@ -1,5 +1,10 @@
 import { foldStepTypeCase } from '~/server/services/blocks/steps/orchestrator-denylist';
-import { BLOCK_STEP_NAME } from '~/server/services/blocks/workflow.service';
+import {
+  BLOCK_STEP_NAME,
+  WORKFLOW_METADATA_BLOCK_STEPS_KEY,
+  readBlockWorkflowSteps,
+  resolveBlockWorkflowStep,
+} from '~/server/services/blocks/block-workflow-steps';
 import { CREDENTIAL_NAME_RE, CLASSIFIER_NAME_RE } from '../column-policy';
 import { jsonLinesFile, type ExportWriter, type ManifestFile } from '../output';
 
@@ -268,39 +273,37 @@ const STEP: Shape = (step) => ownShape(step) ?? GENERATION_STEP;
 const CHAINED_STEP: Shape = (step) => ownShape(step) ?? CHAINED_GENERATION_STEP;
 
 /**
- * The step names an App Block run recorded as hidden, or `null` for any other run. A multi-step
- * App Block submit writes `Metadata.blockWorkflowSteps` (`WORKFLOW_METADATA_BLOCK_STEPS_KEY`), and
- * a step's `suppressOutput` lives only there, never on the step. A single-step submit records
- * nothing and names its one step `BLOCK_STEP_NAME`.
+ * Whether a step of an App Block run was hidden, or `null` for any other run. A multi-step App
+ * Block submit writes `Metadata.blockWorkflowSteps`, and a step's `suppressOutput` lives only
+ * there, never on the step; it is read with the site's own readers, so a `repeat` child
+ * (`<name>.<n>`) is hidden with its parent. A record those readers reject (malformed or empty)
+ * counts every step as hidden, since the export cannot tell which were. A single-step submit
+ * records nothing and names its one step `BLOCK_STEP_NAME`.
  */
-function appBlockHiddenSteps(doc: Record<string, unknown>): ReadonlySet<string> | null {
-  const list = [doc.Metadata, doc.metadata].find(
-    (m) => isObject(m) && Array.isArray(m.blockWorkflowSteps)
-  ) as { blockWorkflowSteps: unknown[] } | undefined;
-  if (!list) {
-    const steps = Array.isArray(doc.Steps) ? doc.Steps : [];
-    return steps.some((s) => isObject(s) && s.Name === BLOCK_STEP_NAME) ? new Set() : null;
-  }
-  return new Set(
-    list.blockWorkflowSteps.flatMap((e) =>
-      isObject(e) && e.suppressOutput === true && typeof e.name === 'string' ? [e.name] : []
-    )
+function appBlockHidden(doc: Record<string, unknown>): ((name: unknown) => boolean) | null {
+  const metadata = [doc.Metadata, doc.metadata].find(
+    (m) => isObject(m) && m[WORKFLOW_METADATA_BLOCK_STEPS_KEY] !== undefined
   );
+  if (!metadata) {
+    const steps = Array.isArray(doc.Steps) ? doc.Steps : [];
+    return steps.some((s) => isObject(s) && s.Name === BLOCK_STEP_NAME) ? () => false : null;
+  }
+  const recorded = readBlockWorkflowSteps(metadata);
+  if (!recorded) return () => true;
+  return (name) => resolveBlockWorkflowStep(recorded, name)?.suppressOutput === true;
 }
 
 /**
  * A step of an App Block run. No chat reply is written: each answers the App author's prompt, and
  * the site moderates its text only when it shows it, so the reply on the document is unchecked. A
- * hidden language-model, captioning or App step (or a `repeat` child, `<name>.<n>`, of one) writes
- * no result; a hidden generation step still lists its files, which are the user's own. The rest
- * are written as chained steps.
+ * hidden language-model, captioning or App step writes no result; a hidden generation step still
+ * lists its files, which are the user's own. The rest are written as chained steps.
  */
 const appBlockStep =
-  (hidden: ReadonlySet<string>): Shape =>
+  (hidden: (name: unknown) => boolean): Shape =>
   (step) => {
     if (stepType(step._t) === 'chatcompletion') return STEP_BASE;
-    const name = typeof step.Name === 'string' ? step.Name.split('.')[0] : '';
-    return stepShape(step) && hidden.has(name) ? STEP_BASE : CHAINED_STEP(step);
+    return stepShape(step) && hidden(step.Name) ? STEP_BASE : CHAINED_STEP(step);
   };
 
 const WORKFLOW_FIELDS = {
@@ -334,7 +337,7 @@ const WORKFLOW_FIELDS = {
 } as const satisfies Shape;
 
 export const WORKFLOW_SHAPE: Shape = (doc) => {
-  const hidden = appBlockHiddenSteps(doc);
+  const hidden = appBlockHidden(doc);
   if (hidden) return { ...WORKFLOW_FIELDS, Steps: appBlockStep(hidden) };
   const steps = Array.isArray(doc.Steps) ? doc.Steps : [];
   const chained = steps.some((s) => isObject(s) && stepShape(s));
