@@ -963,6 +963,9 @@ describe('exportWorkflows', () => {
       // with no path after it stay as written.
       const prose = 'line one\u2028line two, \\u0041 grade, end\uff0e';
       expect(graphValue(prose).v).toBe(prose);
+      // Selectors and joiners are taken out only for the check: emoji are written as typed.
+      const emoji = 'love \u2764\ufe0f family \u{1f468}\u200d\u{1f469}\u200d\u{1f467}';
+      expect(graphValue(emoji).v).toBe(emoji);
     });
 
     // A regression guard, not a benchmark: the patterns must stay linear on long values.

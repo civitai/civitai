@@ -569,14 +569,17 @@ function maskStoredFile(value: unknown): unknown {
 function keepGraphValue(value: unknown): unknown {
   if (typeof value !== 'string') return plain(value);
   if (value.length > GRAPH_VALUE_MAX) return GRAPH_MEDIA_REMOVED;
-  const masked = value
-    .replace(INVISIBLE_RE, '')
+  const visible = value.replace(INVISIBLE_RE, '');
+  const masked = visible
     .replace(GRAPH_MEDIA_RE, GRAPH_MEDIA_REMOVED)
     .replace(GRAPH_CREDENTIAL_RE, GRAPH_CREDENTIAL_REMOVED);
   // Base64 wrapped across lines, or an encoded link or key, cannot be masked in place, so the
   // whole value is replaced.
   if (isWrappedBase64(masked)) return GRAPH_MEDIA_REMOVED;
-  return encodedMarker(masked) ?? masked;
+  const marker = encodedMarker(masked);
+  if (marker) return marker;
+  // Nothing matched: the text is written as the user wrote it, emoji selectors and joiners included.
+  return masked === visible ? value : masked;
 }
 
 function keepGraph(value: unknown): unknown {
