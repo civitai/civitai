@@ -121,7 +121,7 @@ type Placement = {
 
 /**
  * The final placements with every entry withheld since ranking dropped, read fresh on the primary.
- * Each later place moves up past a dropped one, and each dropped place is refilled by the next
+ * The rest move up to places 1..n, and each dropped place is refilled by the next
  * sendable entrant in rank order (with no reason, so the recent-winner ideas skip it). A withheld
  * entry is never placed or paid. A failed read throws, so nothing is paid; when no placement may
  * be sent the close is refused.
@@ -148,9 +148,11 @@ export async function keepSendablePlacements({
       dropped++;
       continue;
     }
-    kept.push({ ...entry, imageId: entry.imageId, position: entry.position - dropped });
+    kept.push({ ...entry, imageId: entry.imageId });
     placed.add(entry.userId);
   }
+  // Only once something is dropped: an earlier gap (a duplicate pick dropped) is left as it was.
+  if (dropped) kept.forEach((entry, i) => (entry.position = i + 1));
   let next = (kept.at(-1)?.position ?? 0) + 1;
   const wanted = placements.length;
   for (let start = 0; kept.length < wanted && start < ranked.length; start += BACKFILL_PAGE) {

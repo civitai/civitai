@@ -2733,6 +2733,19 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
     return { success: true, winnersCount: 0, queued: true };
   }
 
+  // A refund recorded by a completion run that then failed is finished by the next run; winners
+  // picked here would be listed on a refunded challenge and never paid.
+  const recorded = await dbWrite.challenge.findUnique({
+    where: { id: challengeId },
+    select: { metadata: true },
+  });
+  if (parseChallengeMetadata(recorded?.metadata).settlement === 'refund')
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message:
+        'This challenge is being refunded and will complete with no winners; it cannot be ended with winners.',
+    });
+
   // Atomic claim to prevent concurrent processing
   const claimed = await claimChallengeForCompletion(challengeId);
   if (!claimed) {

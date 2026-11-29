@@ -214,7 +214,6 @@ function mockJudgedEntryRows(rows: Array<{ imageId: number; userId: number; user
 
 beforeEach(() => {
   vi.clearAllMocks();
-  answerSendableImages(mockDbWriteQueryRaw);
   mockDbWriteExecuteRaw.mockResolvedValue(1);
   mockGetChallengeConfig.mockResolvedValue(BASE_CONFIG);
   mockGetJudgingConfig.mockResolvedValue(JUDGING_CONFIG);
@@ -258,16 +257,18 @@ describe('pickWinnersForChallenge degenerate guard', () => {
     expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
   });
 
-  it('refuses the close, awarding nothing, when the sole entry was withheld after ranking', async () => {
+  it('awards a legacy sole entrant without the image read: legacy sends no image, so it never refuses', async () => {
     mockChallengeJudgeRow(ChallengeSource.System);
     mockJudgedEntryRows([{ imageId: 1, userId: 100, username: 'alice' }]);
     mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+    // Every image read answers "withheld": a refusal here would repeat on every run, uncounted.
     answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
 
-    await expect(pickWinnersForChallenge(currentChallenge, BASE_CONFIG)).rejects.toThrow(
-      /no placement may be sent/
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(mockCreateChallengeWinner).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 100, place: 1 })
     );
-    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
   });
 
   it('calls generateWinners when there are 2+ distinct entrants (guard does not over-trigger)', async () => {

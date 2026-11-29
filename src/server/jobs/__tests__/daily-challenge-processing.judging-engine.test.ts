@@ -475,6 +475,11 @@ describe('pickWinnersForChallenge — who picks the places', () => {
         { userId: 400, place: 3, buzzAwarded: 100 },
       ]);
       expect(await paidUserIds()).not.toContain(200);
+      // The recap is told who is placed, not the withheld entry.
+      const decided = mockGenerateWinners.mock.calls[0][0].decidedWinners as {
+        creatorId: number;
+      }[];
+      expect(decided.map((winner) => winner.creatorId)).toEqual([100, 300, 400]);
     });
 
     it('is not paid when the judge picks it on an engine with no podium (swiss)', async () => {
@@ -498,6 +503,42 @@ describe('pickWinnersForChallenge — who picks the places', () => {
         { userId: 300, place: 2, buzzAwarded: 250 },
       ]);
       expect(await paidUserIds()).not.toContain(200);
+    });
+
+    it('moves the rest up from place 1, even past a gap a duplicate pick left', async () => {
+      mockJudgeRow('rolling-swiss');
+      mockJudgedEntryRows(four);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+      rankByImageId();
+      mockSelectWinners.mockResolvedValue(null);
+      // alice twice: the dedupe keeps places 1 and 3, then alice's place 1 is withheld.
+      mockGenerateWinners.mockResolvedValue(
+        recap([
+          { creatorId: 100, creator: 'alice' },
+          { creatorId: 100, creator: 'alice' },
+          { creatorId: 200, creator: 'bob' },
+        ])
+      );
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(rows()).toEqual([
+        { userId: 200, place: 1, buzzAwarded: 500 },
+        { userId: 300, place: 2, buzzAwarded: 250 },
+      ]);
+    });
+
+    it('refuses the close, awarding nothing, when the sole entry was withheld', async () => {
+      mockJudgeRow('pairwise-ladder');
+      mockJudgedEntryRows([entries[0]]);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+
+      await expect(pickWinnersForChallenge(currentChallenge, BASE_CONFIG)).rejects.toThrow(
+        /no placement may be sent/
+      );
+      expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
     });
 
     it('pays nothing when the fresh image read fails', async () => {

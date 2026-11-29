@@ -734,6 +734,21 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
   });
 
+  it('refuses, writing nothing, when a completion run already recorded a refund', async () => {
+    const helpers = await import('~/server/games/daily-challenge/challenge-helpers');
+    twoWinners();
+    mockDbWrite.challenge.findUnique.mockResolvedValueOnce({ metadata: { settlement: 'refund' } });
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringMatching(/being refunded/),
+    });
+    expect(vi.mocked(helpers.claimChallengeForCompletion)).not.toHaveBeenCalled();
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockDbWrite.challenge.update).not.toHaveBeenCalled();
+  });
+
   it('writes Completed only under its own claim', async () => {
     twoWinners();
     mockCompleteChallengeIfClaimHeld.mockResolvedValue(false);
