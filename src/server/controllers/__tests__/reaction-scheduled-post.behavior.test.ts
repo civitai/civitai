@@ -86,6 +86,33 @@ const react = (postId: number) =>
   );
 const notFound = expect.objectContaining({ code: 'NOT_FOUND' });
 
+const narrowKey = {
+  apiKeyId: 9,
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 9 },
+  tokenScope: 1n,
+};
+const authorReacts = (credential: object) =>
+  toggleReactionHandler({
+    ctx: { ...(as(OWNER) as object), ...credential } as never,
+    input: { entityType: 'post', entityId: SCHEDULED, reaction: 'Like' },
+  }).then(
+    () => 'taken',
+    (error: unknown) => error
+  );
+
+describe("the author's reaction to their own scheduled post", () => {
+  it('is taken on their session', async () => {
+    dbMock.dbWrite.postReaction.count.mockResolvedValue(0);
+    expect(await authorReacts({})).toBe('taken');
+  });
+
+  it('is refused as not found on their narrow-scope key, which reads as no one', async () => {
+    dbMock.dbWrite.postReaction.count.mockResolvedValue(0);
+    expect(await authorReacts(narrowKey)).toEqual(notFound);
+  });
+});
+
 describe('a reaction to a post', () => {
   it('is taken on a published post (control)', async () => {
     dbMock.dbWrite.postReaction.count.mockResolvedValue(0);

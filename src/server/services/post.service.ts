@@ -851,7 +851,6 @@ export const getPostEditDetail = async ({
   ownerSeesHeld,
   asModerator,
 }: PostEditInput) => {
-  // A credential without the owner's view (a narrow-scope key) gets no author view here either.
   const ownerView = ownerSeesHeld ?? true;
   const post = await getPostDetail({
     id,

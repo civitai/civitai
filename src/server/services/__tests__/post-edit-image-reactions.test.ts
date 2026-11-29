@@ -239,6 +239,6 @@ describe("post.getEdit and the owner's held image", () => {
 
   // A narrow-scope key gets no author view of the post at all, so the editor refuses it.
   it('refuses the owner on a MediaRead-scoped key', async () => {
-    await expect(editorImageIds(true)).rejects.toThrow();
+    await expect(editorImageIds(true)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   }, 60_000);
 });

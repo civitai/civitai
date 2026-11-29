@@ -161,7 +161,6 @@ async function assertModelOpen(modelId: number, ctx: ProtectedContext) {
 /** A post's thread is readable to whoever may open the post: the post detail rule. */
 async function assertPostCommentsVisible(postId: number, ctx: CommentReadContext) {
   const post = await dbRead.post.findFirst({
-    // A narrow-scope key reads as no one: no author view of the post's thread.
     where: {
       id: postId,
       ...getPostDetailVisibility(postDetailReader(ctx.user, credentialViews(ctx))),
