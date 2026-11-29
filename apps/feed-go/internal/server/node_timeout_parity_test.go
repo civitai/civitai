@@ -392,7 +392,7 @@ func TestNodeTimeoutParityLongSlots(t *testing.T) {
 		if *proxied != 1 {
 			t.Errorf("proxied %d, want 1", *proxied)
 		}
-		if v, _ := metricValue(t, reg, "feed_go_parity_long_refused_total", nil); v != 1 {
+		if v, _ := metricValue(t, reg, "feed_go_parity_long_refused_total", map[string]string{"feed_endpoint": EndpointModelGetAll}); v != 1 {
 			t.Errorf("feed_go_parity_long_refused_total = %v, want 1", v)
 		}
 		if v, _ := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": EndpointModelGetAll, "mode": "serve", "reason": "deadline"}); v != 1 {

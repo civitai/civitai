@@ -149,7 +149,7 @@ type Metrics struct {
 	// ParityLongRefused counts the FEED_GO_NODE_TIMEOUT_PARITY computations that reached the request
 	// budget with every long slot taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT) and so ended as the
 	// `deadline` fallback, as without the switch (Server.parityLongSlot).
-	ParityLongRefused prometheus.Counter
+	ParityLongRefused *prometheus.CounterVec
 	// MetricsFullWait counts the image.getImagesAsPostsInfinite metrics lookups continued to Node's
 	// budget under FEED_GO_AS_POSTS_METRICS_FULL_WAIT (hydrate.MissCompute.MetricsFullWait), by outcome
 	// (feed_go_metrics_full_wait_total: feed_endpoint, outcome, one of hydrate.FullWaitOutcomes). Only
@@ -332,10 +332,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_feed_unavailable_total",
 			Help: "image.getInfinite 503s written here for a failed feed-service call (outcome feed_unavailable), by the fallback they replace: reason feed-unavailable (the call failed; detail is the error's class: deadline, timeout, conn_refused, conn_reset, dns, net_*, eof, json, other, ...) or feed-status (the feed answered a 5xx; detail is the status). A value outside those sets is other.",
 		}, []string{EndpointLabel, "reason", "detail"}),
-		ParityLongRefused: prometheus.NewCounter(prometheus.CounterOpts{
+		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_parity_long_refused_total",
 			Help: "FEED_GO_NODE_TIMEOUT_PARITY computations (image.getInfinite, model.getAll) that reached the request budget with every long slot of the pod taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT), and so ended as the deadline fallback, as without the switch.",
-		}),
+		}, []string{EndpointLabel}),
 		FeedRetry: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_feed_retry_total",
 			Help: "image.getInfinite feed-service calls that failed as the app's 503 with FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE on, by what became of the one retry: recovered (the second call answered 200), failed (it failed again: the 503), other (another answer, handled as before), handed_back (too little of the request budget left for a whole call: handed back, the app's call is the retry), short_recovered (less than a whole call left, so a short second call was made with the time left under FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME, and it answered 200), short_handed_back (that short call failed too: handed back as before).",
@@ -453,6 +453,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, o := range feed.RetryOutcomes {
 		m.FeedRetry.WithLabelValues(EndpointInfinite, o)
+	}
+	for _, e := range []string{EndpointInfinite, EndpointModelGetAll} {
+		m.ParityLongRefused.WithLabelValues(e)
 	}
 	for _, s := range []string{"host", "shared"} {
 		m.SessionCookieSlot.WithLabelValues(s)

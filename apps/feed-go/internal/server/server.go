@@ -945,7 +945,7 @@ func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.
 	}()
 	budget := s.serveBudget(endpoint)
 	if budget > s.budget() {
-		fn = s.parityLongSlot(fn)
+		fn = s.parityLongSlot(endpoint, fn)
 	}
 	return s.computeWithinBudget(r.Context(), r, "serve", budget, fn)
 }
@@ -966,7 +966,7 @@ func (s *Server) parityLongLimit() int64 {
 // it is cancelled and ends as the `deadline` fallback, exactly as without NodeTimeoutParity. So the
 // serve slots (MaxInFlight) a slow-statement burst can hold past the request budget are bounded, and
 // the other routes keep the rest.
-func (s *Server) parityLongSlot(fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
+func (s *Server) parityLongSlot(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -1002,7 +1002,7 @@ func (s *Server) parityLongSlot(fn func(context.Context, *http.Request) (*comput
 		c, err := fn(ctx, r)
 		if finish() {
 			c.release()
-			s.Metrics.ParityLongRefused.Inc()
+			s.Metrics.ParityLongRefused.WithLabelValues(endpoint).Inc()
 			return nil, fallback.Safef("deadline", "budget %v, parity long slots full", s.budget())
 		}
 		return c, err
