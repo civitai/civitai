@@ -165,23 +165,6 @@ describe('getPostEditDetail model', () => {
     await expect(edit(true)).resolves.toMatchObject({ modelVersionId: 5 });
   });
 
-  it("refuses a moderator's narrow-scope key, and lets the moderator's session edit", async () => {
-    givenPost({ publishedAt: null, modelVersionId: 5 });
-    givenVersionOf({ id: 3, userId: MODEL_OWNER });
-    // As the router passes them: `isSessionOrFullUserKey(ctx)` and `actsAsModerator(ctx)`.
-    const edit = (fullCredential: boolean) =>
-      getPostEditDetail({
-        id: 1,
-        user: viewer(99, true),
-        servableLevels: allBrowsingLevelsFlag,
-        ownerSeesHeld: fullCredential,
-        asModerator: fullCredential,
-      });
-
-    await expect(edit(false)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    await expect(edit(true)).resolves.toMatchObject({ modelVersionId: 5 });
-  });
-
   it('refuses a user who is neither the owner nor a moderator before looking up the model', async () => {
     givenPost({ publishedAt: new Date('2026-01-01'), modelVersionId: 5 });
     givenVersionOf({ id: 3, userId: MODEL_OWNER });

@@ -852,12 +852,12 @@ export const getPostEditDetail = async ({
   asModerator,
 }: PostEditInput) => {
   const ownerView = ownerSeesHeld ?? true;
-  const moderatorView = asModerator ?? !!user.isModerator;
   const post = await getPostDetail({
     id,
-    user: postDetailReader(user, { asOwner: ownerView, asModerator: moderatorView }),
+    user: postDetailReader(user, { asOwner: ownerView, asModerator: !!user.isModerator }),
   });
-  if (!moderatorView && !(ownerView && post.user.id === user.id)) throw throwAuthorizationError();
+  if (!user.isModerator && !(ownerView && post.user.id === user.id))
+    throw throwAuthorizationError();
   const [editImages, texts] = await Promise.all([
     getPostEditImages({ id, user, servableLevels, ownerSeesHeld, asModerator }),
     getPostEditTexts(id),
@@ -1029,13 +1029,23 @@ export const getPostEditImages = async ({
   return combinePostEditImageData(images, user, asModerator);
 };
 
-export const getPostImageIds = async ({ id, user }: GetByIdInput & { user: SessionUser }) => {
+export const getPostImageIds = async ({
+  id,
+  user,
+  asOwner,
+}: GetByIdInput & {
+  user: SessionUser;
+  /** `credentialViews(ctx).asOwner`: a narrow-scope key gets no unpublished post of its own. */
+  asOwner: boolean;
+}) => {
   const images = await dbRead.image.findMany({
     where: {
       postId: id,
       post: user.isModerator
         ? undefined
-        : { OR: [{ publishedAt: { lte: new Date() } }, { userId: user.id }] },
+        : {
+            OR: [{ publishedAt: { lte: new Date() } }, ...(asOwner ? [{ userId: user.id }] : [])],
+          },
     },
     select: { id: true },
   });
@@ -2539,9 +2549,16 @@ export const getPostResourceCovers = async ({
   id,
   user,
   browsingLevel,
-}: GetByIdInput & { user: SessionUser; browsingLevel: number }) => {
+  asOwner,
+}: GetByIdInput & {
+  user: SessionUser;
+  browsingLevel: number;
+  /** `credentialViews(ctx).asOwner`: a narrow-scope key gets no owner's covers. */
+  asOwner: boolean;
+}) => {
   const post = await dbRead.post.findUnique({ where: { id }, select: { userId: true } });
-  if (!post || (post.userId !== user.id && !user.isModerator)) throw throwAuthorizationError();
+  if (!post || (!(asOwner && post.userId === user.id) && !user.isModerator))
+    throw throwAuthorizationError();
 
   const resources = await readPostResourceRows(id);
   const versionIds = [

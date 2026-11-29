@@ -953,6 +953,7 @@ export const getPostResourceCoversHandler = async ({
       id: input.id,
       user: ctx.user,
       browsingLevel: viewerBrowsingLevel(ctx, levels.browsingLevel ?? input.browsingLevel),
+      asOwner: credentialViews(ctx).asOwner,
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
