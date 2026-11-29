@@ -13,7 +13,8 @@
  *
  * An item with a block majority the sweep has not acted on is left for the sweep (`pendingBlock`).
  * An item a moderator holds is left until the lease ends (`held` in the counts). Re-run the dry run
- * and the apply once `LEASE_MS` has passed to take those; a run that finds nothing is the check.
+ * and the apply once `LEASE_MS` has passed and the block sweep has run. The work is done only when
+ * inScope, held and pendingBlock are all 0 (`done` in the report).
  * The void is not undone if an image is later restored: that item leaves labelling for good.
  * The report is JSON on stdout.
  */
@@ -22,7 +23,11 @@ import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 // Type-only: tsx does not transpile `node_modules`; see migrate-legacy-strikes.ts.
 import type { DB } from '@civitai/db-schema/kysely';
-import { readVoidCounts, voidBlockedElsewhere } from '../src/lib/server/scan-label-void';
+import {
+  readVoidCounts,
+  voidBlockedElsewhere,
+  type VoidReadback,
+} from '../src/lib/server/scan-label-void';
 
 const args = process.argv.slice(2);
 const readback = args.includes('--readback');
@@ -44,6 +49,25 @@ function connect(name: string): Kysely<DB> {
   });
 }
 
+type VoidReport = {
+  mode: 'apply' | 'dry-run';
+  sha: string;
+  at: string;
+  before: VoidReadback;
+  after: VoidReadback;
+  voided: number;
+  done: boolean;
+  checks: Record<string, boolean>;
+  voidedIds: number[];
+};
+
+/** Done only when nothing is left in scope, held on a card, or waiting for the block sweep. */
+const isDone = (c: VoidReadback) => c.inScope === 0 && c.held === 0 && c.pendingBlock === 0;
+const doneLine = (c: VoidReadback) =>
+  isDone(c)
+    ? 'DONE: inScope, held and pendingBlock are all 0'
+    : `NOT DONE: inScope ${c.inScope}, held ${c.held}, pendingBlock ${c.pendingBlock}; re-run once the lease has passed and the block sweep has run`;
+
 function head() {
   const sha = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
   const dirty = execSync('git status --porcelain --untracked-files=no', {
@@ -60,7 +84,11 @@ async function main() {
     const db = connect('DATABASE_REPLICA_URL');
     try {
       const counts = await readVoidCounts(db);
-      console.log(JSON.stringify({ mode: 'readback', sha, at: new Date().toISOString(), counts }));
+      const done = isDone(counts);
+      console.log(
+        JSON.stringify({ mode: 'readback', sha, at: new Date().toISOString(), counts, done })
+      );
+      console.error(`[void-blocked-elsewhere] ${doneLine(counts)}`);
     } finally {
       await db.destroy();
     }
@@ -88,16 +116,18 @@ async function main() {
         const checks = {
           voidedAllInScope: voidedIds.length === before.inScope && after.inScope === 0,
           controlUnchanged: after.control === before.control,
+          pendingBlockUnchanged: after.pendingBlock === before.pendingBlock,
           openDroppedByVoided: before.open - after.open === voidedIds.length,
           voidedCountRose: after.voided - before.voided === voidedIds.length,
         };
-        const report = {
+        const report: VoidReport = {
           mode: apply ? 'apply' : 'dry-run',
           sha,
           at: new Date().toISOString(),
           before,
           after,
           voided: voidedIds.length,
+          done: isDone(after),
           checks,
           voidedIds,
         };
@@ -107,13 +137,17 @@ async function main() {
         if (!apply) throw Object.assign(new Error('dry run'), { report, dryRun: true });
         return report;
       })
-      .catch((e: Error & { report?: unknown; dryRun?: boolean }) => {
+      .catch((e: Error & { report?: VoidReport; dryRun?: boolean }) => {
         if (e.dryRun) return e.report;
         if (e.report) console.log(JSON.stringify(e.report));
         throw e;
       });
     console.log(JSON.stringify(report));
     console.error(`[void-blocked-elsewhere] ${apply ? 'COMMITTED' : 'DRY RUN, rolled back'}`);
+    if (report)
+      console.error(
+        `[void-blocked-elsewhere] ${apply ? '' : 'after an apply, '}${doneLine(report.after)}`
+      );
   } finally {
     await db.destroy();
   }

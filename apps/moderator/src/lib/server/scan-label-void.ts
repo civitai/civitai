@@ -26,12 +26,15 @@ const imageIsGone = ({ exists, not, selectFrom }: ItemEb) =>
 
 const openItems = (db: Db) => db.selectFrom('ScanLabelItem as i').where('i.status', '=', 'open');
 
-/** Open items whose image is blocked outside the queue, or deleted, before the exclusions below. */
-const candidates = (db: Db) =>
-  openItems(db)
+/** An open item whose image is blocked outside the queue, or deleted, before the exclusions below. */
+const isCandidate = (eb: ItemEb) =>
+  eb.and([
+    eb('i.status', '=', 'open'),
     // The queue's own block: `applyMajorityBlocks` and `decideBlockedMajorities` close it.
-    .where('i.actionResult', 'is distinct from', 'blocked')
-    .where((eb) => eb.or([imageIsBlocked(eb), imageIsGone(eb)]));
+    eb('i.actionResult', 'is distinct from', 'blocked'),
+    eb.or([imageIsBlocked(eb), imageIsGone(eb)]),
+  ]);
+const candidates = (db: Db) => openItems(db).where(isCandidate);
 
 /** A block majority the sweep has not acted on yet: voiding it would drop that block, its owner
  *  notice and its violation record, so it is left for `applyMajorityBlocks`. */
@@ -99,12 +102,15 @@ export async function readVoidCounts(db: Db): Promise<VoidReadback> {
  * metric already shown moves.
  */
 export async function voidBlockedElsewhere(db: Db): Promise<number[]> {
+  // The rule sits on the updated row itself, not in a subquery of ids: Postgres re-checks it on a
+  // row a concurrent vote changed, so a vote that reaches a block majority mid-run is not voided.
   const rows = await db
-    .updateTable('ScanLabelItem')
+    .updateTable('ScanLabelItem as i')
     .set({ status: 'void', voidReason: BLOCKED_ELSEWHERE_VOID_REASON })
-    .where('id', 'in', blockedElsewhere(db, false).select('i.id'))
-    .where('status', '=', 'open')
-    .returning('id')
+    .where(isCandidate)
+    .where((eb) => eb.not(pendingBlock(eb)))
+    .where((eb) => eb.not(liveClaim(eb)))
+    .returning('i.id')
     .execute();
   return rows.map((r) => r.id).sort((a, b) => a - b);
 }
