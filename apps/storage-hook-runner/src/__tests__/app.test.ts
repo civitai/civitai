@@ -411,14 +411,15 @@ describe('health', () => {
 
   // Off the request thread: the self-test has a worker of its own, bounded by a deadline.
   it('a self-test that does not answer by its deadline reports not ready, and the next run starts a new worker', async () => {
-    const idle = new URL('../test-support/idle-worker.mjs', import.meta.url);
-    const hung = createSelfTestRunner('check', { deadlineMs: 100, workerUrl: idle });
+    const hangsOnce = new URL('../test-support/hang-once-worker.mjs', import.meta.url);
+    const hung = createSelfTestRunner('check', { deadlineMs: 100, workerUrl: hangsOnce });
     try {
       const started = performance.now();
       expect(await hung.run()).toEqual({ ok: false, checks: { selftest: false } });
       expect(performance.now() - started).toBeLessThan(5_000);
-      // The hung worker was dropped: this run starts another, which hangs again.
-      expect(await hung.run()).toMatchObject({ ok: false });
+      // The hung worker was dropped: this run starts another, which hangs on its first run too.
+      // A reused worker would answer it.
+      expect(await hung.run()).toEqual({ ok: false, checks: { selftest: false } });
     } finally {
       await hung.close();
     }
