@@ -3,7 +3,7 @@ import { env } from '~/env/server';
 import { ORCHESTRATOR_HOSTNAME_PATTERN } from '~/server/common/constants';
 import { ORCHESTRATOR_PROXY_HOST } from '~/server/orchestrator/region-proxy';
 import { KNOWN_ORCHESTRATOR_HOSTS } from '~/server/services/orchestrator/trusted-blob-url';
-import { stripInvisible } from '~/server/utils/confusable-fold';
+import { stripInvisible } from '@civitai/shared/confusable-fold';
 import { isConsumerBlobUrl, parseJobAssetUrl } from '~/shared/orchestrator/blob-url';
 
 function configuredHostname(value: string | undefined) {

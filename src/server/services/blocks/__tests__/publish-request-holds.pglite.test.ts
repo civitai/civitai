@@ -549,7 +549,7 @@ describe('shared-content HTML sink check hold', () => {
   const PRIVATE = { storage: { collections: { notes: { visibility: 'private' } } } };
   const SINK = [{ path: 'src/Feed.tsx', content: Buffer.from('\nel.innerHTML = post.body;\n') }];
   const CLEAN = [{ path: 'src/Feed.tsx', content: Buffer.from('el.textContent = post.body;\n') }];
-  const files = (f: typeof SINK) => async () => f;
+  const files = (f: typeof SINK) => async () => ({ built: true, files: f });
 
   async function holdRows() {
     return (
@@ -705,7 +705,7 @@ describe('shared-content HTML sink check hold', () => {
         manifest: PRIVATE,
         readSourceFiles: async () => {
           reads++;
-          return SINK;
+          return { built: true, files: SINK };
         },
       })
     ).toBe('none');
@@ -740,6 +740,34 @@ describe('shared-content HTML sink check hold', () => {
     await expect(
       checkHoldsBeforeApprove(raw, { slug: 'app-a', overrideReason: OVERRIDE, shownHoldIds: [] })
     ).rejects.toThrow(/placed after this review was loaded/);
+  });
+
+  it('🔴 the bundle kind reaches the skip list: build output is read when shipped as is, skipped when built', async () => {
+    const DIST = [
+      {
+        path: 'dist/feed.js',
+        content: Buffer.from('a();\nb();\nlist.insertAdjacentHTML("beforeend", row.html);\n'),
+      },
+    ];
+    await addRequest('pubreq_a', 'app-a');
+    expect(
+      await syncSharedHtmlSinkHold(sinkDb, {
+        publishRequestId: 'pubreq_a',
+        manifest: SHARED,
+        readSourceFiles: async () => ({ built: true, files: DIST }),
+      })
+    ).toBe('none');
+    expect(await holdRows()).toEqual([]);
+    const out = await assertSharedHtmlSinksHeldAtApprove(sinkDb, {
+      publishRequestId: 'pubreq_a',
+      manifest: SHARED,
+      readSourceFiles: async () => ({ built: false, files: DIST }),
+    });
+    expect(out).toEqual({
+      findings: [{ path: 'dist/feed.js', line: 3, sink: 'insertAdjacentHTML' }],
+      hold: 'placed',
+    });
+    expect((await holdRows())[0].reason).toContain('insertAdjacentHTML at dist/feed.js:3');
   });
 
   it('at approve, a hold a moderator cleared on this request is not placed again', async () => {

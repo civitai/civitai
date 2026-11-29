@@ -2,7 +2,6 @@ import type { AxiomAPIRequest } from '@civitai/next-axiom';
 import type { NextApiResponse } from 'next';
 import * as z from 'zod';
 import { MODERATION_ACCOUNT_USERNAME } from '@civitai/auth';
-import { resemblesReservedModerationUsername } from '~/server/auth/moderation-account';
 import {
   systemAccountRefusal,
   systemAccountSelect,
@@ -10,12 +9,13 @@ import {
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { chatDmPolicy } from '~/server/schema/chat.schema';
-import { foldConfusables } from '~/server/utils/confusable-fold';
+import { foldConfusables } from '@civitai/shared/confusable-fold';
 import { displayName } from '~/server/schema/moderator/user';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { forceUpdateUserIdentity, patchUserSettings } from '~/server/services/user.service';
 import { HeaderTokenSecuredEndpoint } from '~/server/utils/endpoint-helpers';
 import { distinctAdminToken } from '~/server/utils/admin-token';
+import { isUsernameBlocked } from '~/server/utils/username-blocklist';
 
 /**
  * Sets a system account's display name and chat DM policy (see create-system-account). Fields that
@@ -68,9 +68,12 @@ const schema = z
       )
       .refine(
         (value) =>
-          !resemblesReservedModerationUsername(
-            value.normalize('NFKC').replace(/[^\p{L}\p{N}|!]/gu, '')
-          ) && !masksReservedName(value),
+          // A display name, so the whole-name match only: the username lookalike rule would also
+          // refuse a name that merely contains the reserved one.
+          !isUsernameBlocked(value.normalize('NFKC').replace(/[^\p{L}\p{N}|!]/gu, ''), {
+            exact: [MODERATION_ACCOUNT_USERNAME],
+            partial: [],
+          }) && !masksReservedName(value),
         'name is reserved'
       )
       .optional(),

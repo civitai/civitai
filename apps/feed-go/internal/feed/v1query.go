@@ -47,6 +47,15 @@ type V1Input struct {
 	// feed path, wrapped as `{id, meta}` on the legacy path).
 	WithMeta bool
 	FlatMeta *bool
+	// Tags is `tags` as sent (order and repeats kept; read only with V1Ports.Tags): the tag inclusion
+	// filter, before enforceBlockedBrowsingTags strips the blocked ones.
+	Tags []int
+	// BaseModels is `baseModels` as sent, each name trimmed (order and repeats kept; read only with
+	// V1Ports.BaseModels): only images with a resource on one of these base models.
+	BaseModels []string
+	// WithTags is `withTags=true` (read only with V1Ports.WithTags): each image's `tags`, as
+	// `{ id, name }`.
+	WithTags bool
 	// Query is req.query in Object.keys order, for nextPage.
 	Query []QueryParam
 }
@@ -60,6 +69,19 @@ type V1Ports struct {
 	// ModelOnly is FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY: answer a `modelId` without a `modelVersionId` on
 	// the legacy path instead of the `v1-model-only` fallback.
 	ModelOnly bool
+	// UnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS: ignore a key outside the schema, as zod
+	// strips it (it stays in Query, so nextPage keeps it as req.query does), instead of the
+	// `input-unknown-key` fallback: v1-models' policy.
+	UnknownKeys bool
+	// Tags is FEED_GO_V1_IMAGES_SERVE_TAGS: answer a `tags` filter (blocked tags stripped) instead of
+	// the `v1-tags` fallback.
+	Tags bool
+	// BaseModels is FEED_GO_V1_IMAGES_SERVE_BASE_MODELS: answer a `baseModels` filter instead of the
+	// `v1-base-models` fallback.
+	BaseModels bool
+	// WithTags is FEED_GO_V1_IMAGES_SERVE_WITH_TAGS: answer `withTags=true` (each image's tags) instead
+	// of the `v1-with-tags` fallback.
+	WithTags bool
 }
 
 // Legacy is runImageSearch's useLegacyMethod on this route (`postOrder` is the posts route's only):
@@ -83,6 +105,10 @@ var v1TransportKeys = map[string]bool{"token": true}
 var v1Defaults = struct{ period, sort string }{
 	period: v1Schema.DefaultString("period"), sort: v1Schema.DefaultString("sort"),
 }
+
+// v1BaseModelNames are the names `baseModels` may hold (commaDelimitedEnumArray([...baseModels]):
+// the base model record names, as the app's own schema projection lists them).
+var v1BaseModelNames = v1Schema.ItemEnum("baseModels")
 
 // v1ParsedKeys are the schema keys ParseV1 reads: every one (TestInputKeyLedger), so a key added to
 // the schema must be ported or made a fallback.
@@ -188,6 +214,15 @@ func objectKeyOrder(params []QueryParam) []QueryParam {
 	return jskeys.Order(params, func(p QueryParam) string { return p.Key })
 }
 
+// jsObjectPrototypeKeys are the property names a plain JavaScript object inherits from
+// Object.prototype (and `__proto__`): a query key named after one is not an ordinary unknown key in
+// Node's req.query (ParseV1With).
+var jsObjectPrototypeKeys = map[string]bool{
+	"__proto__": true, "constructor": true, "hasOwnProperty": true, "isPrototypeOf": true,
+	"propertyIsEnumerable": true, "toLocaleString": true, "toString": true, "valueOf": true,
+	"__defineGetter__": true, "__defineSetter__": true, "__lookupGetter__": true, "__lookupSetter__": true,
+}
+
 // ParseV1 is ParseV1With every port off.
 func ParseV1(raw string) (*V1Input, error) { return ParseV1With(raw, V1Ports{}) }
 
@@ -216,9 +251,9 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	switch {
 	case has("imageId") && !ports.ImageID:
 		return nil, fallback.New("v1-image-id")
-	case has("tags"):
+	case has("tags") && !ports.Tags:
 		return nil, fallback.New("v1-tags")
-	case has("baseModels"):
+	case has("baseModels") && !ports.BaseModels:
 		return nil, fallback.New("v1-base-models")
 	}
 	// After unsupported keys so the reason names the parity gap (the app's shape counter uses this order).
@@ -226,8 +261,19 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	for _, p := range params {
 		keys = append(keys, p.Key)
 	}
-	if k, ok := v1Schema.Unknown(keys, v1TransportKeys); ok {
+	if k, ok := v1Schema.Unknown(keys, v1TransportKeys); ok && !ports.UnknownKeys {
 		return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k)
+	}
+	if ports.UnknownKeys {
+		// Next builds req.query on a plain object, so a key named after an Object.prototype member is
+		// not stripped the way zod strips other keys: `__proto__` replaces the object's prototype (a
+		// schema member such as `sort` then reads an Array.prototype function: a 400), and the others
+		// become own properties holding [function, value] that getNextPage spreads. Those still fall back.
+		for _, k := range keys {
+			if jsObjectPrototypeKeys[k] && !v1Schema.Has(k) {
+				return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k)
+			}
+		}
 	}
 
 	// The limit's default is not in the projection (numericString's preprocess hides it); it is the
@@ -315,6 +361,16 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 			return nil, err
 		}
 	}
+	if v, ok := vals["tags"]; ok {
+		if in.Tags, err = v1Tags(v); err != nil {
+			return nil, err
+		}
+	}
+	if v, ok := vals["baseModels"]; ok {
+		if in.BaseModels, err = v1BaseModels(v); err != nil {
+			return nil, err
+		}
+	}
 	in.Cursor = vals["cursor"]
 	if v, ok := vals["type"]; ok {
 		if !v1Types[v] {
@@ -338,7 +394,10 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 		in.FlatMeta = &flatMeta
 	}
 	if withTags {
-		return nil, fallback.New("v1-with-tags")
+		if !ports.WithTags {
+			return nil, fallback.New("v1-with-tags")
+		}
+		in.WithTags = true
 	}
 	return in, nil
 }
@@ -377,6 +436,41 @@ func v1IDs(v string) ([]int, error) {
 		ids = append(ids, n)
 	}
 	return ids, nil
+}
+
+// v1Tags is commaDelimitedNumberArray() (z.number().array(), no bounds) for the spellings that read
+// the same in Go: split on `,`, each part trimmed, every part a plain decimal integer from 1 to
+// 2^31-1, order and repeats kept. Number() reads more (an empty part as 0, fractions, negatives, hex,
+// exponents) and the schema takes those (NaN is its 400), so they stay the shape's own `v1-tags`
+// fallback, as do ids past int4.
+func v1Tags(v string) ([]int, error) {
+	parts := strings.Split(v, ",")
+	tags := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := v1Int(strings.Trim(p, " \t\n\v\f\r"))
+		if err != nil || n < 1 {
+			return nil, fallback.New("v1-tags")
+		}
+		tags = append(tags, n)
+	}
+	return tags, nil
+}
+
+// v1BaseModels is commaDelimitedEnumArray([...baseModels]): split on `,`, each part trimmed, every
+// part one of the base model names (case-sensitive; an empty part is none), order and repeats kept.
+// Any other part is the schema's 400, and so is a part String.prototype.trim would trim to a name
+// this ASCII trim does not (a Unicode space): both stay the shape's own `v1-base-models` fallback.
+func v1BaseModels(v string) ([]string, error) {
+	parts := strings.Split(v, ",")
+	names := make([]string, 0, len(parts))
+	for _, p := range parts {
+		name := strings.Trim(p, " \t\n\v\f\r")
+		if !v1BaseModelNames[name] {
+			return nil, fallback.New("v1-base-models")
+		}
+		names = append(names, name)
+	}
+	return names, nil
 }
 
 func stringbool(v string) (bool, error) {

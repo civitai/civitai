@@ -33,6 +33,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
+	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/server"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitesearch"
 	"github.com/civitai/civitai/apps/feed-go/internal/sysredis"
@@ -166,6 +167,51 @@ func dedicatedMetricsReader(cfg *config.Config, tracer chread.Tracer) (hydrate.C
 	if err != nil {
 		return nil, errDedicatedReader{err}
 	}
+	return c, nil
+}
+
+// searchProfanityFlag is the Flipt flag profaneSearchCheck reads (FLIPT_FEATURE_FLAGS
+// .PROFANITY_MANAGED_LIST): on, the moderators' managed block list; off, the shipped one.
+const searchProfanityFlag = "profanity-managed-list"
+
+// searchProfanityFlagMaxStale bounds how long the flag's last good read stands through failed reads.
+const searchProfanityFlagMaxStale = 3 * flipt.RefreshInterval
+
+// searchProfanityChecker is the site-search profanity check (internal/profanity): the lists Node
+// reads, from the same cache-cluster keys, and the flag read in the background like the other
+// switches. Without FLIPT_URL there is no flag to read, and every SFW-site query with text is handed
+// back (`unproven`/`unconfigured`), as before the check was ported.
+func searchProfanityChecker(ctx context.Context, cfg *config.Config, cache redis.UniversalClient, reg prometheus.Registerer, log *slog.Logger) (*profanity.Checker, error) {
+	data, err := profanity.Shipped()
+	if err != nil {
+		return nil, err
+	}
+	c := &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg)}
+	if cfg.FliptURL == "" {
+		log.Info("site-search profanity check: no FLIPT_URL, every SFW-site query with text is handed back")
+		return c, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, searchProfanityFlag) })
+	var lastLog time.Time
+	sw.OnError = func(err error) {
+		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+			lastLog = now
+			log.Warn("flag read failed; the last good value holds", "flag", searchProfanityFlag, "err", err)
+		}
+	}
+	sw.OnStale = func(age time.Duration) {
+		log.Error("flag unread past its staleness bound; SFW-site search text is handed back", "flag", searchProfanityFlag,
+			"since_last_good", age.Round(time.Second).String())
+	}
+	// Past three missed refreshes the last good value is no longer taken as Node's: the flag picks the
+	// lists, so an unconfirmed state hands back (unproven) rather than enforce lists Node may have left.
+	sw.MaxStale = searchProfanityFlagMaxStale
+	sw.Start(ctx)
+	c.Flag = sw
 	return c, nil
 }
 
@@ -493,11 +539,15 @@ func run(log *slog.Logger) error {
 			return feed.FetchRows(ctx, pool, deps.Cache, q.Build())
 		},
 		Addons:        deps.Addons.Addons,
+		Blocked:       blocked,
 		ImageLocation: cfg.ImageLocation,
 		// The Node app this service shadows is the production build (isProd): nextPage on https://<host>.
 		NodeProduction: true,
-		// The legacy-path shapes behind their own switches: computed in the shadow and served alike.
-		Ports: feed.V1Ports{ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly},
+		// The shapes behind their own switches: computed in the shadow and served alike.
+		Ports: feed.V1Ports{
+			ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly, UnknownKeys: cfg.V1ImagesIgnoreUnknownKeys,
+			Tags: cfg.V1ImagesServeTags, BaseModels: cfg.V1ImagesServeBaseModels, WithTags: cfg.V1ImagesServeWithTags,
+		},
 	}
 	if cfg.V1ImagesServeGallerySettingsMiss {
 		// An absent gallery-settings key's hold, as image.getInfinite's switch computes it (lag-aware;
@@ -520,6 +570,9 @@ func run(log *slog.Logger) error {
 			HubID:               cfg.InfiniteServeInputHubID,
 			JudgeScore:          cfg.InfiniteServeJudgeScore,
 			HatTurfIgnored:      cfg.InfiniteServeHatTurfIgnored,
+			ShowcaseMiss:        cfg.InfiniteServeShowcaseMiss,
+			// FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR: a VIEW contributor's collection page.
+			CollectionContributor: cfg.InfiniteServeCollectionContributor,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
@@ -548,6 +601,9 @@ func run(log *slog.Logger) error {
 		},
 		// `newCreators`: the "new & upcoming" boards' cached entries, read-only (the image feed's reader).
 		NewCreators: infinite.NewCreators,
+		// A flagged viewer's cached personal Hot lead, read-only, for their later pages
+		// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR).
+		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 	}
 	// The model.getAssociatedResourcesCardData shadow shares model.getAll's deps, plus the viewer's
 	// hidden-user caches, the generation gate rules (system redis) and the creator-promotions mirror.
@@ -619,6 +675,10 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	searchDeps := &server.SearchDeps{Rate: cache, KeyPrefix: cfg.CacheKeyPrefix}
+	searchProfanity, err := searchProfanityChecker(ctx, cfg, cache, reg, log)
+	if err != nil {
+		return err
+	}
 	if sc.Host != "" {
 		cl, err := sitesearch.NewClient(sc.Host, sc.APIKey)
 		if err != nil {
@@ -644,7 +704,9 @@ func run(log *slog.Logger) error {
 		Models:           models,
 		ServeModelGetAll: cfg.ServeModelGetAll,
 		PersonalHotLead:  personalHotLead,
-		UserHubs:         userHubs,
+		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
+		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
+		UserHubs:                userHubs,
 		// FLIPT_DEPLOYMENT_ID, the targeting property Node's buildFliptContext adds.
 		FliptDeploymentID: cfg.FliptDeploymentID,
 		ServeInfinite:     cfg.ServeInfinite,
@@ -662,6 +724,8 @@ func run(log *slog.Logger) error {
 
 		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE: the app's 503 for a failed feed call written here.
 		AnswerInfiniteFeedUnavailable: cfg.InfiniteAnswerFeedUnavailable,
+		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: that 503 also when no time is left to retry.
+		AnswerInfiniteFeedUnavailableNoTime: cfg.InfiniteAnswerFeedUnavailableNoTime,
 
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
@@ -677,6 +741,7 @@ func run(log *slog.Logger) error {
 		ServeV1ImagesBearer: mc.ImagesServeBearer,
 		Associated:          associated,
 		Search:              searchDeps,
+		SearchProfanity:     searchProfanity,
 		ServeSearch:         sc.Serve,
 		RequestBudget:       cfg.RequestBudget,
 		// The pool's resolved ceiling (FEED_GO_DB_MAX_CONNS, the URL's pool_max_conns, or the default).
@@ -724,15 +789,9 @@ func run(log *slog.Logger) error {
 		}, prop)
 		parityV1Target = target
 	}
-	// The serve-side parity replays go to the same Node app as each route's hand-backs (the tRPC routes:
-	// FEED_GO_FALLBACK_URL; the public model routes: FEED_GO_V1_FALLBACK_URL) through the same proxy
-	// code, but their own instances: a replay's failure is counted as its outcome
-	// (feed_go_serve_parity_total), never as a fallback proxy error.
-	srv.Parity = newServeParity(cfg.ServeParityRate, parityTarget, parityV1Target, prop)
-	log.Info("serve-side parity", "FEED_GO_SERVE_PARITY_SAMPLE_RATE", cfg.ServeParityRate, "on", srv.Parity != nil,
-		"trpc_routes", srv.Parity != nil && srv.Parity.Upstream != nil, "v1_model_routes", srv.Parity != nil && srv.Parity.V1Upstream != nil)
 	// The public /api/v1/images route's one upstream (FEED_GO_V1_IMAGES_FALLBACK_URL); unset, the route
 	// is not mounted (FEED_GO_V1_FALLBACK_URL is never used for it).
+	var parityImagesTarget *url.URL
 	if mc.ImagesFallbackURL != "" {
 		target, err := url.Parse(mc.ImagesFallbackURL)
 		if err != nil {
@@ -742,14 +801,11 @@ func run(log *slog.Logger) error {
 			metrics.FallbackProxyErrors.WithLabelValues(reason).Inc()
 			srv.NoteProxyError(r, reason, err)
 		}, prop)
-		if mc.ParityImages {
-			srv.Parity = withImagesParity(srv.Parity, target, prop)
-		}
+		parityImagesTarget = target
 	}
-	log.Info("serve-side parity, /api/v1/images", "FEED_GO_SERVE_PARITY_V1_IMAGES", mc.ParityImages,
-		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
 	// The public /api/search route's one upstream (FEED_GO_SEARCH_FALLBACK_URL); unset, the route is not
 	// mounted.
+	var paritySearchTarget *url.URL
 	if sc.FallbackURL != "" {
 		target, err := url.Parse(sc.FallbackURL)
 		if err != nil {
@@ -759,7 +815,23 @@ func run(log *slog.Logger) error {
 			metrics.FallbackProxyErrors.WithLabelValues(reason).Inc()
 			srv.NoteProxyError(r, reason, err)
 		}, prop)
+		paritySearchTarget = target
 	}
+	// The serve-side parity replays go to the same Node app as each route's hand-backs (the tRPC routes:
+	// FEED_GO_FALLBACK_URL; the public model routes: FEED_GO_V1_FALLBACK_URL; site search:
+	// FEED_GO_SEARCH_FALLBACK_URL) through the same proxy code, but their own instances: a replay's
+	// failure is counted as its outcome (feed_go_serve_parity_total), never as a fallback proxy error.
+	srv.Parity = newServeParity(cfg.ServeParityRate, parityTarget, parityV1Target, paritySearchTarget, prop)
+	log.Info("serve-side parity", "FEED_GO_SERVE_PARITY_SAMPLE_RATE", cfg.ServeParityRate, "on", srv.Parity != nil,
+		"trpc_routes", srv.Parity != nil && srv.Parity.Upstream != nil, "v1_model_routes", srv.Parity != nil && srv.Parity.V1Upstream != nil,
+		"search_route", srv.Parity != nil && srv.Parity.SearchUpstream != nil)
+	// The images route's replays only with FEED_GO_SERVE_PARITY_V1_IMAGES, added to the sampler built
+	// above (built after every route's target is known, so nothing set here is overwritten).
+	if mc.ParityImages && parityImagesTarget != nil {
+		srv.Parity = withImagesParity(srv.Parity, parityImagesTarget, prop)
+	}
+	log.Info("serve-side parity, /api/v1/images", "FEED_GO_SERVE_PARITY_V1_IMAGES", mc.ParityImages,
+		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
 
 	public := server.PublicMux(srv)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
@@ -768,7 +840,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", cfg.GetAllServeInputNewCreators,
 		"FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", cfg.GetAllServeInputPublishedRange,
 		"FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", cfg.GetAllServeUserCosmeticsMiss,
-		"FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", cfg.GetAllServeMembershipMiss)
+		"FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", cfg.GetAllServeMembershipMiss,
+		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", cfg.GetAllServePersonalLeadCursor)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,
@@ -776,7 +849,10 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,
 		"FEED_GO_INFINITE_SERVE_JUDGE_SCORE", cfg.InfiniteServeJudgeScore,
 		"FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", cfg.InfiniteServeHatTurfIgnored,
+		"FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", cfg.InfiniteServeShowcaseMiss,
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", cfg.InfiniteAnswerFeedUnavailable,
+		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", cfg.InfiniteAnswerFeedUnavailableNoTime,
+		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", cfg.InfiniteServeCollectionContributor,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound)
@@ -785,7 +861,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,
 		"FEED_GO_V1_IMAGES_BEARER_AUTH", mc.ImagesBearerAuth, "FEED_GO_V1_IMAGES_SERVE_BEARER", mc.ImagesServeBearer)
 	log.Info("GET /api/v1/images legacy-path shapes", "FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", cfg.V1ImagesServeImageID,
-		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly)
+		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly,
+		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", cfg.V1ImagesIgnoreUnknownKeys)
 	log.Info("public /api/search", "FEED_GO_SERVE_SEARCH", sc.Serve, "mounted", srv.SearchFallback != nil,
 		"search_backend_configured", searchDeps.Upstream != nil)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)

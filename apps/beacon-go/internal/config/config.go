@@ -36,6 +36,11 @@ type Config struct {
 	// answer batches whose `feed` events are all of unsampled sessions (they record nothing). Off, a
 	// batch with a feed event is proxied whole (`track-feed`).
 	TrackBatchServeFeed bool
+	// PingServeRollDue is BEACON_GO_PING_SERVE_ROLL_DUE (default false; exactly `true` turns it on),
+	// read in serve mode only: answer a ping whose session token is due a rolling refresh without the
+	// refresh (no Set-Cookie; the viewer's next Node request rolls it). Off, such a ping is proxied to
+	// the Node app (`session-roll-due`).
+	PingServeRollDue bool
 
 	// ClickHouseHost, ClickHouseUsername, ClickHousePassword are CLICKHOUSE_HOST / _USERNAME /
 	// _PASSWORD, the Node app's direct ClickHouse client (required in serve mode with
@@ -109,6 +114,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		TrackBatchServe:            strings.TrimSpace(getenv("BEACON_GO_TRACK_BATCH_SERVE")) == "true",
 		TrackBatchServeImpressions: strings.TrimSpace(getenv("BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS")) == "true",
 		TrackBatchServeFeed:        strings.TrimSpace(getenv("BEACON_GO_TRACK_BATCH_SERVE_FEED")) == "true",
+		PingServeRollDue:           strings.TrimSpace(getenv("BEACON_GO_PING_SERVE_ROLL_DUE")) == "true",
 		ClickHouseHost:             getenv("CLICKHOUSE_HOST"),
 		ClickHouseUsername:         getenv("CLICKHOUSE_USERNAME"),
 		ClickHousePassword:         getenv("CLICKHOUSE_PASSWORD"),

@@ -1,3 +1,7 @@
+import {
+  NOT_RESERVED_LOOKALIKES,
+  RESERVED_LOOKALIKES,
+} from '@civitai/shared/username-lookalike.fixtures';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -39,12 +43,7 @@ vi.mock('~/server/events/points/sync', async (importOriginal) => ({
 import { restoreUser } from '~/server/services/user.service';
 
 const USER_ID = 7;
-const LOOKALIKES = [
-  'Civ1taiModeration',
-  'Civitai_Moderation',
-  'CivitaiModerat\u0456on',
-  'Civitai\u200bModeration',
-];
+const LOOKALIKES = RESERVED_LOOKALIKES;
 
 const restore = (username: string) =>
   restoreUser({ id: USER_ID, username, email: 'back@x.com', restoreModels: false });
@@ -74,6 +73,13 @@ describe('restoreUser and the reserved username', () => {
     await expect(restore(username)).rejects.toThrow(/reserved/);
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
   });
+
+  it.each(NOT_RESERVED_LOOKALIKES)(
+    'restores another account as %j, which holds only part of the reserved name',
+    async (username) => {
+      await expect(restore(username)).resolves.toEqual(expect.objectContaining({ id: USER_ID }));
+    }
+  );
 
   it('refuses restoring the shared account under a lookalike of its name', async () => {
     setEnv({ CIVITAI_MODERATION_USER_ID: USER_ID });

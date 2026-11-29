@@ -897,3 +897,113 @@ func TestServeNoWriterFallsBack(t *testing.T) {
 		t.Fatalf("only %d ping/pulse fixtures with a row", pings)
 	}
 }
+
+// rollDueFixture is ping/fallback-roll-due: a shared-slot session whose token was issued long before
+// GoldenNow minus UPDATE_AGE_MS, so getServerAuthSession would roll it.
+func rollDueFixture(t *testing.T) *golden.Fixture {
+	t.Helper()
+	for _, f := range golden.LoadFixtures(t, golden.Dir) {
+		if f.Endpoint == beacon.EndpointPing && f.Name == "fallback-roll-due" {
+			return &f
+		}
+	}
+	t.Fatal("fixture ping/fallback-roll-due missing")
+	return nil
+}
+
+// A ping whose session token is due a rolling refresh. With BEACON_GO_PING_SERVE_ROLL_DUE off (the
+// default) it is proxied to the Node app as `session-roll-due`, unchanged from before the switch. On,
+// it is answered here: Node's status, headers, body and pageViews row (literals written from ping.ts
+// and PublicEndpoint, and the fixture's recorded Node answer), with no Set-Cookie and nothing proxied.
+func TestPingServeRollDue(t *testing.T) {
+	fx := rollDueFixture(t)
+	const row = `{"userId":1001,"memberType":"gold","ip":"203.0.113.7","pageId":"/models/[id]/[[...slug]]",` +
+		`"path":"/models/123/some-slug","host":"www.example.test","country":"US","ads":true,"duration":12345,` +
+		`"windowWidth":1920,"windowHeight":1080}`
+	wantHeaders := map[string]string{
+		"Access-Control-Allow-Origin":  "*",
+		"Access-Control-Allow-Headers": "Authorization, Content-Type, *",
+		"Access-Control-Allow-Methods": "POST",
+		"Vary":                         "Authorization, Cookie",
+		"Cache-Control":                "max-age=0, private, no-cache",
+	}
+	for _, on := range []bool{false, true} {
+		proxied := 0
+		backend := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			proxied++
+			w.WriteHeader(299)
+		})
+		engine := fx.Engine()
+		engine.PingServeRollDue = on
+		s, w := newServer(t, engine, backend)
+		hreq, _ := fx.HTTPRequest(t)
+		rec := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(rec, hreq)
+		fellBack := testutil.ToFloat64(s.Metrics.Fallbacks.WithLabelValues("ping", "serve", "session-roll-due"))
+		served := testutil.ToFloat64(s.Metrics.Requests.WithLabelValues("ping", "served"))
+		if !on {
+			if rec.Code != 299 || proxied != 1 || fellBack != 1 || served != 0 || len(w.rows) != 0 {
+				t.Fatalf("off: status %d, proxied %d, session-roll-due %v, served %v, %d rows; want 299, 1, 1, 0, 0",
+					rec.Code, proxied, fellBack, served, len(w.rows))
+			}
+			continue
+		}
+		if rec.Code != http.StatusOK || proxied != 0 || fellBack != 0 || served != 1 {
+			t.Fatalf("on: status %d, proxied %d, session-roll-due %v, served %v; want 200, 0, 0, 1", rec.Code, proxied, fellBack, served)
+		}
+		if b := rec.Body.String(); b != "" {
+			t.Errorf("on: body %q, want empty", b)
+		}
+		for k, v := range wantHeaders {
+			if got := rec.Header().Get(k); got != v {
+				t.Errorf("on: %s = %q, want %q", k, got, v)
+			}
+		}
+		if v, ok := rec.Header()["Set-Cookie"]; ok {
+			t.Errorf("on: Set-Cookie %q; this service never sets cookies", v)
+		}
+		if len(w.rows) != 1 || w.rows[0].Table != beacon.TablePageViews || string(w.rows[0].Body) != row {
+			t.Fatalf("on: rows %+v, want one pageViews row %s", w.rows, row)
+		}
+		out := beacon.Outcome{Response: beacon.Response{Status: rec.Code, Body: rec.Body.String()}, Writes: w.rows}
+		for _, name := range beacon.ComparedHeaders {
+			if v := rec.Header().Get(name); v != "" {
+				out.Response.Headers = append(out.Response.Headers, beacon.Header{Name: name, Value: v})
+			}
+		}
+		fx.CheckOutcome(t, out)
+	}
+}
+
+// The shadow comparison keeps counting a roll-due ping as `session-roll-due` with the serve switch on
+// or off: Node's sampled answer to it carries the roll's Set-Cookie, which a served answer never has.
+// The fixture's recorded Node answer has none (its generator has no hub), so a served computation
+// would read as a match here: only the fallback count tells the two apart.
+func TestPingServeRollDueShadowStillFallsBack(t *testing.T) {
+	fx := rollDueFixture(t)
+	for _, on := range []bool{false, true} {
+		engine := fx.Engine()
+		engine.PingServeRollDue = on
+		s, w := newServer(t, engine, nil)
+		mux := InternalMux(s, http.NotFoundHandler())
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodPost, ShadowPath(beacon.EndpointPing), strings.NewReader(fx.Shadow)))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("on %v: sample %d", on, rec.Code)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := s.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		if got := testutil.ToFloat64(s.Metrics.Fallbacks.WithLabelValues("ping", "shadow", "session-roll-due")); got != 1 {
+			t.Errorf("on %v: shadow session-roll-due = %v, want 1", on, got)
+		}
+		if got := testutil.ToFloat64(s.Metrics.ShadowCompare.WithLabelValues("ping", "match")); got != 0 {
+			t.Errorf("on %v: shadow match = %v, want 0", on, got)
+		}
+		if len(w.rows) != 0 {
+			t.Fatalf("on %v: the shadow path wrote %d rows", on, len(w.rows))
+		}
+	}
+}

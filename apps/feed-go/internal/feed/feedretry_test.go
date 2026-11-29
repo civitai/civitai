@@ -191,6 +191,52 @@ func TestInfiniteFeedRetryRespectsTheDeadline(t *testing.T) {
 	}
 }
 
+// With WithNoTimeAnswer (FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME), a failure the retry has no
+// time for is returned still marked as the app's 503 (no_time_answered) instead of unmarked
+// (handed_back), with its own reason and no second call; with time left the retry runs exactly as
+// without it. Without WithFeedRetry the mark changes nothing (one call, returned marked, no outcome).
+func TestInfiniteFeedRetryNoTimeAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		retry        bool
+		left         time.Duration
+		script       []scriptStep
+		wantCalls    int
+		wantOutcomes []string
+		wantReason   string
+		wantMarked   bool
+	}{
+		{"3s left, failed call: answered", true, 3 * time.Second, []scriptStep{{err: errRefused}}, 1, []string{"no_time_answered"}, "feed-unavailable", true},
+		{"3s left, a 502: answered", true, 3 * time.Second, []scriptStep{{status: 502}}, 1, []string{"no_time_answered"}, "feed-status", true},
+		{"40s left: retried as before", true, 40 * time.Second, []scriptStep{{err: errRefused}, {status: 200}}, 2, []string{"recovered"}, "", false},
+		{"3s left, a 400: not the 503, as before", true, 3 * time.Second, []scriptStep{{status: 400}}, 1, nil, "feed-status", false},
+		{"no retry on the ctx: marked, no outcome", false, 3 * time.Second, []scriptStep{{err: errRefused}}, 1, nil, "feed-unavailable", true},
+	} {
+		f := newInfFixture(t)
+		sf := &scriptFeed{t: t, script: c.script}
+		var outcomes []string
+		ctx := WithNoTimeAnswer(context.Background())
+		if c.retry {
+			ctx = WithFeedRetry(ctx, func(o string) { outcomes = append(outcomes, o) })
+		}
+		ctx, cancel := context.WithTimeout(ctx, c.left)
+		_, err := serveInfCtx(t, ctx, f, sf)
+		cancel()
+		if len(sf.queries) != c.wantCalls {
+			t.Errorf("%s: feed called %d times, want %d", c.name, len(sf.queries), c.wantCalls)
+		}
+		if !slices.Equal(outcomes, c.wantOutcomes) {
+			t.Errorf("%s: retry outcomes %v, want %v", c.name, outcomes, c.wantOutcomes)
+		}
+		if got := fallback.Reason(err); got != c.wantReason {
+			t.Errorf("%s: reason %q (%v), want %q", c.name, got, err, c.wantReason)
+		}
+		if got := IsUnavailable(err); got != c.wantMarked {
+			t.Errorf("%s: IsUnavailable = %v, want %v", c.name, got, c.wantMarked)
+		}
+	}
+}
+
 // The request's own context ending during the second call is that context's error (the `deadline` /
 // `canceled` fallback the server makes of it, a hand-back), never the 503: counted as other.
 func TestInfiniteFeedRetryContextEnds(t *testing.T) {
