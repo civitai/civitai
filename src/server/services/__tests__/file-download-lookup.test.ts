@@ -716,6 +716,17 @@ describe('serialized downloadUrl → getFileForModelVersion (the pair actually r
     }
   );
 
+  it("serves a public requester another creator's published linked file through the fallback", async () => {
+    const result = (await getFileForModelVersion({
+      modelVersionId: HOST_VERSION_ID,
+      type: 'VAE',
+      user: PUBLIC_REQUESTER,
+    } as never)) as { status: string; fileId?: number };
+
+    expect(result.status).toBe('success');
+    expect(result.fileId).toBe(LINKED_VAE.id);
+  });
+
   it.each([
     ['unpublished', () => (linkedVersion = { status: 'Draft' })],
     ['restricted to its owner', () => (linkedModelExtra = { poi: true })],
