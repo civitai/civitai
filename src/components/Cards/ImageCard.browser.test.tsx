@@ -406,9 +406,7 @@ describe('ImageCard Buzz tip placement', () => {
   });
 });
 
-// Reported 2026-11-29 (hq:article_embeds_music_04q6): in an article, embedded video cards showed
-// their media pushed down inside the frame, with the name and reactions over it. The article body's
-// own img/video rules reached the media inside the cards.
+// The article body's own img/video rules must not reach the media inside embedded cards.
 
 function canvasUrl(width: number, height: number) {
   const canvas = document.createElement('canvas');
