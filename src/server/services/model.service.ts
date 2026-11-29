@@ -7039,10 +7039,9 @@ async function getImageAttributions(
     return attribution;
   };
   const postIds = uniq(images.map((image) => image.postId)).filter(isDefined);
-  // Read where the resource joins read while the replica is missing ImageResourceNew rows.
-  const db = (await isFlipt(FLIPT_FEATURE_FLAGS.IMAGE_RESOURCE_USE_WRITE)) ? dbWrite : dbRead;
+  // The primary: a resource row the replica has not caught up on would serve its image unheld.
   const [resources, posts] = await Promise.all([
-    db.$queryRaw<{ imageId: number; modelVersionId: number; detected: boolean }[]>`
+    dbWrite.$queryRaw<{ imageId: number; modelVersionId: number; detected: boolean }[]>`
       SELECT "imageId", "modelVersionId", detected
       FROM "ImageResourceNew"
       WHERE "imageId" IN (${Prisma.join(images.map((image) => image.id))})

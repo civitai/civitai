@@ -354,7 +354,7 @@ describe('holdHubRows', () => {
   type Resource = { imageId: number; modelVersionId: number; detected: boolean };
   // Stands in for the ImageResourceNew read, filtering by the ids the query was built with.
   const stubResources = (resources: Resource[]) =>
-    dbMock.dbRead.$queryRaw.mockImplementation((async (
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (
       _strings: TemplateStringsArray,
       ...values: { values: number[] }[]
     ) =>
@@ -403,7 +403,7 @@ describe('holdHubRows', () => {
   });
 
   it('holds every image to every held level when the attributions cannot be read', async () => {
-    dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('statement timeout'));
+    dbMock.dbWrite.$queryRaw.mockRejectedValue(new Error('statement timeout'));
     const rows = [
       { id: 1, postId: 300, nsfwLevel: R },
       { id: 2, postId: 300, nsfwLevel: PG13 },
@@ -433,7 +433,7 @@ describe('holdHubRows', () => {
     });
 
     it('passes for its owner when the attributions cannot be read', async () => {
-      dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('statement timeout'));
+      dbMock.dbWrite.$queryRaw.mockRejectedValue(new Error('statement timeout'));
       expect(ids(await holdHubRows(rows, [[10, PG]], OWNER))).toEqual([1]);
     });
   });
