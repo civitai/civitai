@@ -90,9 +90,9 @@ function pickClient(model: string) {
   return openrouter;
 }
 
-// $/M-token rates for models used in the daily-challenge pipeline (verified 2026-07-13), used only
-// when the call reported no cost of its own. estimateBuzzCost returns 0 for any model absent here — notably the Civitai-hosted urn:air:*
-// models. The orchestrator does return `usage` for those; it is civitai-llm's
+// $/M-token rates (verified 2026-07-13), used only when the call reported no cost of its own. With
+// no reported cost, estimateBuzzCost returns 0 for a model absent here — notably the Civitai-hosted
+// urn:air:* models. The orchestrator does return `usage` for those; it is civitai-llm's
 // ChatCompletionResponse type that omits the field, so it never reaches this file.
 export const MODEL_BUZZ_RATES: Record<string, { input: number; output: number }> = {
   [AI_MODELS.GPT_6_LUNA]: { input: 0.1, output: 0.5 },
@@ -102,10 +102,8 @@ export const MODEL_BUZZ_RATES: Record<string, { input: number; output: number }>
   // exposes a separate pricing.image component — per-image cost is already inside the
   // prompt-token rate.
   //
-  // These UNDER-COUNT the permissive route by ~17%: luna bills reasoning tokens that never
-  // appear in the reported usage. Measured over 4,228 comparisons on challenge 424 — $2.77
-  // actually billed against the $2.36 these rates predict from the reported counts. qwen-flash
-  // reconciles to 0.9% over the same run. The vendor-reported cost has no such gap.
+  // luna bills reasoning tokens that never appear in the reported usage, so these rates
+  // under-count it; the vendor-reported costUsd has no such gap.
   [AI_MODELS.QWEN_FLASH]: { input: 0.03, output: 0.13 },
   [AI_MODELS.GPT_5_6_LUNA]: { input: 0.1, output: 0.6 },
 };

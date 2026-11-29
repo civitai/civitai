@@ -65,3 +65,14 @@ describe('getJsonCompletionWithUsage cost', () => {
     expect(usage).toEqual({ promptTokens: 200, completionTokens: 40 });
   });
 });
+
+describe('getTextCompletion cost', () => {
+  it('returns the cost OpenRouter reported for the call', async () => {
+    fetchMock.mockResolvedValueOnce(completion('hello', 0.00042));
+
+    const { content, usage } = await openrouter!.getTextCompletion({ messages });
+
+    expect(content).toBe('hello');
+    expect(usage.costUsd).toBe(0.00042);
+  });
+});
