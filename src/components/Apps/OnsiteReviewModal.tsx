@@ -66,7 +66,10 @@ import {
   type FileLineDiff,
 } from '~/components/Apps/reviewDiffPanels';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import type { RegistryExportDiff } from '~/shared/constants/block-storage.constants';
+import type {
+  RegistryExportDiff,
+  StorageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
 import {
   parseManifestAnalytics,
   type DeclaredEventProperty,
@@ -122,7 +125,7 @@ export type ManifestDiffSummary = (
       removed: string[];
       changed: Array<{ field: string; from: unknown; to: unknown }>;
     }
-) & { registryExports?: RegistryExportDiff };
+) & { registryExports?: RegistryExportDiff; storageExtensions?: StorageExtensionsDiff };
 
 export type FileSummary = {
   files: Array<{ path: string; sha256: string; sizeBytes: number }>;
@@ -608,6 +611,7 @@ export function ReviewManifestDiffSection({
         <ManifestDiffPreview diff={mds} />
       )}
       {mds.registryExports && <RegistryExportsNotice exports={mds.registryExports} />}
+      {mds.storageExtensions && <StorageExtensionsNotice diff={mds.storageExtensions} />}
     </Stack>
   );
 }
@@ -641,6 +645,48 @@ export function RegistryExportsNotice({ exports }: { exports: RegistryExportDiff
         <Text size="xs" c="dimmed">
           Visible shared documents of these collections become readable by anyone through a
           registry. Private and hidden documents never leave.
+        </Text>
+      </Stack>
+    </Alert>
+  );
+}
+
+/**
+ * The collections this version declares as EXTENSIONS of another app's collection, each beside
+ * the import that covers it — shown on its own because the generic diff only says `storage`
+ * changed, and an extension reads the viewer's data in another app.
+ */
+export function StorageExtensionsNotice({ diff }: { diff: StorageExtensionsDiff }) {
+  return (
+    <Alert color="blue" variant="light" p="xs" title="Extends other apps' data">
+      <Stack gap={4}>
+        {diff.extensions.map((e) => (
+          <Group key={`e:${e.collection}`} gap={6} data-testid="storage-extension">
+            <Code style={{ fontSize: 11 }}>{e.collection}</Code>
+            <Text size="xs">extends</Text>
+            <Code style={{ fontSize: 11 }}>{`${e.from} / ${e.base}`}</Code>
+            <Badge size="xs" color={e.access === 'read' ? 'gray' : 'red'}>
+              {`import: ${e.access ?? 'missing'}`}
+            </Badge>
+            {diff.added.includes(e.collection) && (
+              <Badge size="xs" color="blue">
+                new in this version
+              </Badge>
+            )}
+          </Group>
+        ))}
+        {diff.removed.map((name) => (
+          <Group key={`r:${name}`} gap={6} data-testid="storage-extension-removed">
+            <Code style={{ fontSize: 11 }}>{name}</Code>
+            <Badge size="xs" color="gray">
+              no longer an extension
+            </Badge>
+          </Group>
+        ))}
+        <Text size="xs" c="dimmed">
+          Each is a private collection keyed by the other app&apos;s documents: the app reads the
+          viewer&apos;s documents there through the import, with their consent, and never writes
+          them.
         </Text>
       </Stack>
     </Alert>
