@@ -29,8 +29,8 @@ var ErrBatched = errors.New("batched tRPC requests are not served here")
 var ErrNoInput = errors.New("no tRPC input")
 
 // ParseInput returns the decoded `json` part of a superjson-encoded `input` query parameter, with the
-// meta annotations this procedure's inputs can carry applied: a `bigint` becomes its decimal string,
-// a `Date` stays its ISO string, an `undefined` is removed. A devalue-encoded (string) input is refused —
+// one meta annotation this service models applied: an `undefined` is removed. A devalue-encoded (string)
+// input is refused —
 // the web client writes superjson inputs (clientTransformer in src/shared/utils/trpc-union-transformer.ts).
 //
 // An absent or empty `input` is refused (ErrNoInput): tRPC reads it as an undefined input
@@ -62,6 +62,11 @@ func ParseInput(r *http.Request) (map[string]any, error) {
 //     as it is, and a z.object rejects it.
 //   - `meta` and its `values` are matched case-sensitively too (superjson reads `meta?.values`); a
 //     `meta` or `values` that is null or absent carries no annotation.
+//   - the only annotation applied is a top-level `undefined`. A `bigint` or `Date` is refused: the app
+//     converts the value before its schema reads it (a BigInt or a Date, or a throw: 400), which a
+//     string here cannot stand for, and the parsers mean to fall back on one (feed `cursor`, modelfeed
+//     `model-cursor`). A path with a backslash is refused (superjson's parsePath throws on a stray
+//     escape), as is any `referentialEqualities` (not applied here; its paths are validated too).
 //
 // Refusing is always parity-safe (the app answers the request itself); accepting is the only way to
 // diverge, so a shape this does not model is refused rather than guessed at.
@@ -96,6 +101,9 @@ func DecodeEnvelope(raw []byte) (map[string]any, error) {
 		if json.Unmarshal(ann, &typ) != nil || len(typ) == 0 || len(typ) > 2 || (len(typ) == 2 && typ[1] != nil) {
 			return nil, fmt.Errorf("unsupported superjson annotation %s at %q", ann, path)
 		}
+		if strings.Contains(path, `\`) {
+			return nil, fmt.Errorf("superjson annotation path %q has an escape", path)
+		}
 		// setDeep's validatePath throws on these segments, so the app answers 400.
 		for _, seg := range strings.Split(path, ".") {
 			if seg == "__proto__" || seg == "prototype" || seg == "constructor" {
@@ -107,8 +115,6 @@ func DecodeEnvelope(raw []byte) (map[string]any, error) {
 		switch name {
 		case "undefined":
 			delete(out, path)
-		case "bigint", "Date":
-			// Already a string in `json`; parsed by the consumer.
 		default:
 			return nil, fmt.Errorf("unsupported superjson annotation %q at %q", name, path)
 		}
@@ -117,8 +123,8 @@ func DecodeEnvelope(raw []byte) (map[string]any, error) {
 }
 
 // metaValues is a superjson meta's `values` (read case-sensitively, as `meta?.values` is), nil when
-// `meta` or `values` is absent or null. A `meta` that is not an object, or a `values` that is not
-// one, is refused (not modelled here).
+// `meta` or `values` is absent or null. A `meta` that is not an object, a `values` that is not one, or
+// a non-null `referentialEqualities` is refused (not modelled here).
 func metaValues(meta json.RawMessage) (map[string]json.RawMessage, error) {
 	if len(meta) == 0 || string(meta) == "null" {
 		return nil, nil
@@ -126,6 +132,9 @@ func metaValues(meta json.RawMessage) (map[string]json.RawMessage, error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(meta, &m); err != nil {
 		return nil, fmt.Errorf("superjson meta is not an object: %w", err)
+	}
+	if re, ok := m["referentialEqualities"]; ok && string(re) != "null" {
+		return nil, errors.New("superjson referentialEqualities are not applied here")
 	}
 	raw, ok := m["values"]
 	if !ok || string(raw) == "null" {

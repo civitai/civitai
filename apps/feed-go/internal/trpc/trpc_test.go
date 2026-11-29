@@ -54,7 +54,7 @@ func TestParseInputRefusesBatchAndBadEnvelope(t *testing.T) {
 // envelope only when it has an own, case-sensitive `json` key, and every procedure served here has a
 // top-level z.object input. The app's answer to each envelope (sent to image.getInfinite as a batched
 // GET, which this service never serves) was read off the app itself: the refused ones answer 400 (500
-// for `{"json":5}` and `{"json":"x"}`), except the three marked as not modelled, which answer 200; the
+// for `{"json":5}` and `{"json":"x"}`), except the four marked as not modelled, which answer 200; the
 // accepted ones answer 200 with the limit below.
 func TestDecodeEnvelopeMatchesTheAppsBoundary(t *testing.T) {
 	two := json.Number("2")
@@ -84,7 +84,15 @@ func TestDecodeEnvelopeMatchesTheAppsBoundary(t *testing.T) {
 		{"__proto__ path (validatePath)", `{"json":{"limit":2},"meta":{"values":{"__proto__":["undefined"]}}}`, nil},
 		{"constructor segment (validatePath)", `{"json":{"limit":2},"meta":{"values":{"a.constructor":["undefined"]}}}`, nil},
 		{"prototype segment (validatePath)", `{"json":{"limit":2},"meta":{"values":{"prototype":["Date"]}}}`, nil},
+		{"a bigint cursor (the app: Malformed cursor)", `{"json":{"limit":2,"cursor":"12"},"meta":{"values":{"cursor":["bigint"]},"v":1}}`, nil},
+		{"a bigint on an absent key (Cannot convert undefined to a BigInt)", `{"json":{"limit":2},"meta":{"values":{"foo":["bigint"]},"v":1}}`, nil},
+		{"a Date cursor (the app: Malformed cursor)", `{"json":{"limit":2,"cursor":"2024-01-01T00:00:00.000Z"},"meta":{"values":{"cursor":["Date"]},"v":1}}`, nil},
+		{"a stray escape in a path (invalid path)", `{"json":{"limit":2},"meta":{"values":{"a\\x":["undefined"]},"v":1}}`, nil},
+		{"referentialEqualities naming __proto__", `{"json":{"limit":2},"meta":{"referentialEqualities":{"__proto__":["a"]},"v":1}}`, nil},
+		{"values a string (the app overflows its stack)", `{"json":{"limit":2},"meta":{"values":"x"}}`, nil},
+		{"values an array (a root annotation)", `{"json":{"limit":2},"meta":{"values":[]}}`, nil},
 		// Refused here though the app answers 200: shapes not modelled, handed to the app (parity-safe).
+		{"annotation with three elements", `{"json":{"limit":2},"meta":{"values":{"limit":["undefined",null,1]}}}`, nil},
 		{"meta a number", `{"json":{"limit":2},"meta":5}`, nil},
 		{"annotation an empty array", `{"json":{"limit":2},"meta":{"values":{"limit":[]}}}`, nil},
 		{"annotation with children", `{"json":{"limit":2},"meta":{"values":{"limit":["undefined",{"x":["Date"]}]}}}`, nil},
