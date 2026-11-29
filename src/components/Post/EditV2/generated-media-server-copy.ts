@@ -68,9 +68,8 @@ export async function copyGeneratedMediaOnServer<TItem extends ServerCopyItem, T
             const result = await add({ ...ids, index });
             if (result.status === 'added') return { item, status: 'added', image: result.image };
             if (result.status === 'fallback') return { item, status: 'fallback' };
-            // pending: someone else holds it. Poll until it settles or the deadline passes. Still
-            // pending past the deadline means the holder died mid-copy (a pod restart): its claim
-            // outlives it, so take the browser path rather than fail every retry until it expires.
+            // Still pending past the deadline means the holder died mid-copy (a pod restart) and its
+            // claim outlives it: take the browser path rather than fail every retry until it expires.
             let again = false;
             while (!again) {
               if (now() >= deadline) return { item, status: 'fallback' };

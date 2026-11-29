@@ -104,7 +104,7 @@ export async function stageGenerationOutputVideo({
 
   const flush = async () => {
     if (!upload || !pendingBytes) return;
-    const body = concat(pending, pendingBytes);
+    const body = Buffer.concat(pending, pendingBytes);
     pending = [];
     pendingBytes = 0;
     throwIfGenerationOutputDeadlinePassed(signal);
@@ -134,7 +134,7 @@ export async function stageGenerationOutputVideo({
       pendingBytes += chunk.value.byteLength;
 
       if (!mimeType && pendingBytes >= SNIFF_BYTES) {
-        const head = concat(pending, pendingBytes).subarray(0, SNIFF_BYTES);
+        const head = Buffer.concat(pending, pendingBytes).subarray(0, SNIFF_BYTES);
         const sniffed = sniffIntentMedia(head);
         if (sniffed?.type !== 'video' || isHeifBrand(head))
           throw new GenerationVideoRefusal('unsupported-media', 'This output is not a video.');
@@ -179,15 +179,4 @@ export async function stageGenerationOutputVideo({
 /** Removes an object this path stored. A failure leaves an orphan key, and is logged. */
 export async function deleteStoredObject(key: string) {
   await deleteImageStoreObjects([key], 'generator-post-copy');
-}
-
-function concat(chunks: Uint8Array[], length: number) {
-  if (chunks.length === 1) return chunks[0];
-  const out = new Uint8Array(length);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
-  }
-  return out;
 }

@@ -1679,6 +1679,7 @@ export async function getPostEditImage({
     const [image] = await combinePostEditImageData([row], view.user, view.asModerator ?? false);
     return { image };
   }
+  // primary: same retry, telling a row this view hides from one that is gone
   const present = await dbWrite.image.findFirst({
     where: { id: imageId, postId },
     select: { id: true },
