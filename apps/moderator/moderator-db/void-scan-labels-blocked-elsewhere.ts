@@ -11,6 +11,8 @@
  * the in-scope count it finds, from a clean checkout, and when the control count (open items on an
  * unblocked image) is the same after the void as before it.
  *
+ * An item a moderator holds is left until the lease ends (`held` in the counts). Re-run the dry run
+ * and the apply once `LEASE_MS` has passed to take those; a run that finds nothing is the check.
  * The void is not undone if an image is later restored: that item leaves labelling for good.
  * The report is JSON on stdout.
  */

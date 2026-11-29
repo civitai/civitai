@@ -32,21 +32,20 @@ const openItems = (db: Db) => db.selectFrom('ScanLabelItem as i').where('i.statu
  * which close it as a block. An item a moderator still holds is left until the lease ends, so a
  * vote cast on it is not refused; a later run takes it.
  */
-const blockedElsewhere = (db: Db) =>
+const blockedElsewhere = (db: Db, held: boolean) =>
   openItems(db)
     .where('i.actionResult', 'is distinct from', 'blocked')
     .where((eb) => eb.or([imageIsBlocked(eb), imageIsGone(eb)]))
-    .where(({ exists, not, selectFrom }) =>
-      not(
-        exists(
-          selectFrom('ScanLabelClaim as c')
-            .select(sql`1`.as('one'))
-            .whereRef('c.itemId', '=', 'i.id')
-            .where('c.expiresAt', '>', sql<Date>`now()`)
-            .where('c.releasedAt', 'is', null)
-        )
-      )
-    );
+    .where(({ exists, not, selectFrom }) => {
+      const live = exists(
+        selectFrom('ScanLabelClaim as c')
+          .select(sql`1`.as('one'))
+          .whereRef('c.itemId', '=', 'i.id')
+          .where('c.expiresAt', '>', sql<Date>`now()`)
+          .where('c.releasedAt', 'is', null)
+      );
+      return held ? live : not(live);
+    });
 
 const countOf = async (q: ReturnType<typeof openItems>) =>
   Number((await q.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirstOrThrow()).n);
@@ -56,6 +55,8 @@ export type VoidReadback = {
   open: number;
   /** Open items the void would take. */
   inScope: number;
+  /** Open items it would take but leaves for now, because a moderator holds the card. */
+  held: number;
   /** Open items on an image that exists and is not blocked: the void must not change this. */
   control: number;
   /** Items already void with `BLOCKED_ELSEWHERE_VOID_REASON`. */
@@ -63,9 +64,10 @@ export type VoidReadback = {
 };
 
 export async function readVoidCounts(db: Db): Promise<VoidReadback> {
-  const [open, inScope, control, voided] = await Promise.all([
+  const [open, inScope, held, control, voided] = await Promise.all([
     countOf(openItems(db)),
-    countOf(blockedElsewhere(db)),
+    countOf(blockedElsewhere(db, false)),
+    countOf(blockedElsewhere(db, true)),
     countOf(openItems(db).where((eb) => eb.not(eb.or([imageIsBlocked(eb), imageIsGone(eb)])))),
     Number(
       (
@@ -78,18 +80,18 @@ export async function readVoidCounts(db: Db): Promise<VoidReadback> {
       ).n
     ),
   ]);
-  return { open, inScope, control, voided };
+  return { open, inScope, held, control, voided };
 }
 
 /**
- * Takes every item `blockedElsewhere` matches out of the queue: status and reason only. Its votes,
- * claims and action fields stay as they are, so no metric already shown moves.
+ * Takes every item `blockedElsewhere` matches out of the queue: status and reason only. Votes,
+ * claims and action fields stay as they are, so only the open-work counters (pending, failing) change.
  */
 export async function voidBlockedElsewhere(db: Db): Promise<number[]> {
   const rows = await db
     .updateTable('ScanLabelItem')
     .set({ status: 'void', voidReason: BLOCKED_ELSEWHERE_VOID_REASON })
-    .where('id', 'in', blockedElsewhere(db).select('i.id'))
+    .where('id', 'in', blockedElsewhere(db, false).select('i.id'))
     .where('status', '=', 'open')
     .returning('id')
     .execute();

@@ -197,8 +197,14 @@ describe('voidBlockedElsewhere', () => {
       ids.lapsed,
       ids.released,
     ]);
-    expect(before).toEqual({ open: 10, inScope: 6, control: 2, voided: 0 });
-    expect(await readVoidCounts(db)).toEqual({ open: 4, inScope: 0, control: 2, voided: 6 });
+    expect(before).toEqual({ open: 10, inScope: 6, held: 1, control: 2, voided: 0 });
+    expect(await readVoidCounts(db)).toEqual({
+      open: 4,
+      inScope: 0,
+      held: 1,
+      control: 2,
+      voided: 6,
+    });
     for (const key of ['unblocked', 'needsReviewOnly', 'queueBlocked', 'held_by_mod'])
       expect((await statusOf(ids[key])).status).toBe('open');
     expect(await statusOf(ids.held)).toMatchObject({ voidReason: CSAM_HOLD_VOID_REASON });
