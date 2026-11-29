@@ -88,6 +88,7 @@ import { signalClient } from '~/utils/signal-client';
 import { isV1KnightsLive } from '~/server/games/new-order/v1-gate';
 import { addImageToQueue } from '~/server/services/games/new-order.service';
 import { logToAxiom } from '~/server/logging/client';
+import { videoScanMaxFrames } from '~/server/common/constants';
 import {
   logShadowSexualPromptError,
   submitShadowSexualPromptScan,
@@ -162,6 +163,40 @@ export async function readJobFailureReason(workflowId: string): Promise<string |
 
 /** Axiom `name`/`source` a pipeline's logs carry, so each pipeline can be queried alone. */
 export type ScanLog = { name: string; source: string };
+
+/**
+ * Logs a video scan whose frame extraction stopped at `videoScanMaxFrames`: the frames past it were
+ * never rated, so the verdict covers only the start of the video.
+ */
+export function logVideoFrameLimit({
+  steps,
+  workflowId,
+  imageId,
+  log,
+}: {
+  steps: unknown[];
+  workflowId: string;
+  imageId: number;
+  log: ScanLog;
+}) {
+  const extraction = (steps as { $type?: string; output?: { frames?: unknown[] } }[]).find(
+    (step) => step.$type === 'videoFrameExtraction'
+  );
+  const frames = extraction?.output?.frames?.length ?? 0;
+  if (frames < videoScanMaxFrames) return;
+  logToAxiom(
+    {
+      name: 'video-scan-frame-limit',
+      type: 'warning',
+      message: `video scan reached the ${videoScanMaxFrames}-frame limit`,
+      source: log.source,
+      workflowId,
+      imageId,
+      frames,
+    },
+    'webhooks'
+  );
+}
 export const LEGACY_SCAN_LOG: ScanLog = {
   name: 'image-scan-result',
   source: 'image-scan-result.service',

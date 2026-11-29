@@ -1065,6 +1065,34 @@ describe('image-scan-result webhook - pipeline tests', () => {
       expect(sent[0].blockedFor).toBeUndefined();
     });
 
+    it.each([
+      [500, true],
+      [499, false],
+    ])('logs a video scan that hit the frame limit (%i frames: %s)', async (count, logged) => {
+      const extracted = Array.from({ length: count }, (_, i) => ({ url: `frame-${i}` }));
+      await deliver(46, [
+        {
+          $type: 'videoFrameExtraction',
+          name: 'videoFrames',
+          status: 'succeeded',
+          output: { frames: extracted },
+        },
+        {
+          $type: 'repeat',
+          status: 'succeeded',
+          input: { template: { $type: 'imageScanning' } },
+          output: { steps: [scanStep(scanOutput())] },
+        },
+      ]);
+
+      const limitLogs = mockLogToAxiom.mock.calls.filter(
+        ([entry]: any) => entry?.name === 'video-scan-frame-limit'
+      );
+      expect(limitLogs).toEqual(
+        logged ? [[expect.objectContaining({ imageId: 46, frames: 500 }), 'webhooks']] : []
+      );
+    });
+
     it('rates a video by its riskiest frame', async () => {
       await deliver(43, [
         { $type: 'videoFrameExtraction', name: 'videoFrames', status: 'succeeded', output: {} },

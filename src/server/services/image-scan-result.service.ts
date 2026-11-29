@@ -25,6 +25,8 @@ import {
   buildAndInsertScanTags,
   resolveScanOutcome,
   applyIngestionSideEffects,
+  LEGACY_SCAN_LOG,
+  logVideoFrameLimit,
   type ScanImage,
 } from '~/server/services/image-scan-pipeline';
 
@@ -140,6 +142,7 @@ export async function processImageScanWorkflow({
     if (articleImageScanning) await fanOutArticleImageUpdates(imageId);
     return;
   }
+  logVideoFrameLimit({ steps, workflowId, imageId, log: LEGACY_SCAN_LOG });
 
   // A workflow can succeed and still carry nothing usable — most often a video whose frame
   // extraction returned zero frames. Record it like any other scan failure so the retry
