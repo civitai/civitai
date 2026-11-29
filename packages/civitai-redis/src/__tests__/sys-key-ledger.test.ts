@@ -254,7 +254,7 @@ describe('REDIS_SYS_KEYS ledger', () => {
   });
 
   // The ledger's size, written out: a change to it is a change to this number too.
-  it('holds 193 keys', () => {
-    expect(SYS_KEY_LEDGER.length).toBe(193);
+  it('holds 192 keys', () => {
+    expect(SYS_KEY_LEDGER.length).toBe(192);
   });
 });

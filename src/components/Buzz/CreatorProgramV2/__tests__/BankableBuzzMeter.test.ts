@@ -98,6 +98,25 @@ describe('BankableBuzzMeter', () => {
     expect(text(el)).not.toContain('You can bank up to');
   });
 
+  it('shows what was paid to other users as an offset against bankable Buzz', () => {
+    const el = render({
+      balance: 100_000,
+      bankableRemaining: 20_000,
+      capRemaining: 100_000,
+      paidToOthers: 30_000,
+    });
+
+    expect(text(el)).toMatch(
+      /You've paid other users 30,000 since .+\. That much is taken off your bankable Buzz, whichever Buzz you paid with\./
+    );
+  });
+
+  it('says nothing about payments to other users when there were none', () => {
+    const el = render({ balance: 100_000, bankableRemaining: 20_000, capRemaining: 100_000 });
+
+    expect(text(el)).not.toContain('paid other users');
+  });
+
   it('opens the explanation from the info button', () => {
     const onOpenInfo = vi.fn();
     const el = render({

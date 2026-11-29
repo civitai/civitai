@@ -3465,24 +3465,24 @@ export type JudgingPair = {
   watchSeconds: JudgingWatchSeconds;
 } | null;
 
+type EntryForJudge = Omit<EntryForJudging, 'score' | 'userId' | 'user'>;
+
 export type JudgingPairForClient = {
-  left: Omit<EntryForJudging, 'score'>;
-  right: Omit<EntryForJudging, 'score'>;
+  left: EntryForJudge;
+  right: EntryForJudge;
   watchSeconds: JudgingWatchSeconds;
 } | null;
 
 /**
- * An entry's live ELO is the matchmaking input, not something a judge may see while voting.
+ * Judging is blind: a judge sees neither an entry's live ELO (the matchmaking input) nor its creator.
  */
-export const withoutEntryScores = (pair: JudgingPair): JudgingPairForClient => {
+export const blindJudgingPair = (pair: JudgingPair): JudgingPairForClient => {
   if (!pair) return null;
 
-  const project = ({ id, imageId, userId, image, user }: EntryForJudging) => ({
+  const project = ({ id, imageId, image }: EntryForJudging): EntryForJudge => ({
     id,
     imageId,
-    userId,
     image,
-    user,
   });
 
   return { left: project(pair.left), right: project(pair.right), watchSeconds: pair.watchSeconds };

@@ -26,6 +26,7 @@ import { getPagination, getPagingData } from '~/server/utils/pagination-helpers'
 import { STRIKE_MUTE_REASON, tosReacceptanceOffer } from '~/server/common/tos-reacceptance';
 import { getStaticContent, resolveTosHash } from '~/server/services/content.service';
 import { setUserSetting } from '~/server/services/user.service';
+import { lockUserRow } from '~/server/services/user-row-lock';
 import type { Context } from '~/server/createContext';
 import { REVIEW_MUTE_POINTS, MUTE_POINTS } from '~/shared/constants/strike.constants';
 
@@ -375,6 +376,9 @@ export async function evaluateStrikeEscalation(
   // Notifications and session invalidation stay outside: no I/O in a transaction.
   const { totalPoints, action, notify } = await dbWrite.$transaction(
     async (tx): Promise<{ totalPoints: number; action: EscalationAction; notify: boolean }> => {
+      // The branches that spread `currentMeta` back need it read under the account row lock. It is
+      // taken before the strike rows, the order the restriction overturn and the unmute lock in.
+      await lockUserRow(tx, userId);
       // The lock has to sit at a different query level from the aggregate: Postgres rejects
       // `FOR UPDATE` on an aggregate query outright (0A000), so `SUM(points) ... FOR UPDATE` throws
       // on every call. `MATERIALIZED` is load-bearing — inlining the CTE would collapse the two

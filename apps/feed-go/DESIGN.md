@@ -2788,6 +2788,24 @@ nor a fallback.
   `short_handed_back`. Its first version answered the failure with the 503 at once instead (the switch
   name is from it); on its canary each feed timeout became a 503 the hand-back's app call would often
   have answered, and it was rolled back.
+- **The app's timeouts (`FEED_GO_NODE_TIMEOUT_PARITY`, default off).** Everything above makes up
+  for the hand-back's second call. Measured on hand-backs over 12 h (traces of `feed-unavailable`
+  hand-backs, 202 sampled): the app's own call after the hand-back is one call with the same 5 s
+  timeout; it timed out in 127 and answered in 75, in a median 2.5 s, the same query this service had
+  just given up on at 5 s. It answers because it is the second run of the query, not because it waits
+  longer. The app on its own makes that call once and answers a failure with its 503
+  (`serveFromFeed`, `answerWithoutFeed`); the 503's client retries it as any query. With this switch
+  on (and `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE` on), the route does exactly that: one call,
+  never retried here, whole or short (`feed_go_feed_retry_total` stays at 0; the no-time switch
+  changes nothing), and the 503 at 5 s for a timed-out call instead of the hand-back. And the app's
+  procedure has no request deadline, so with the switch on the `image.getInfinite` and `model.getAll`
+  public computations run under `server.NodeParityBudget` (90 s) instead of the request budget: a
+  computation past 6 s is not the `deadline` fallback (which the app then runs again from the start)
+  but answered here, as the app answers it. 90 s is past anything those procedures take in a working
+  cluster and short of the edge's own wait, so a request the app would still be answering is never cut
+  here. The public listener's write deadline is sized for it (`server.ListenerBudget`). The shadow, the
+  Go-first probe and every other route keep the request budget. A serve slot can then be held for up
+  to that budget: a full pod is the `bulkhead` hand-back, as before. Rollback: switch off.
 - **Shadow and Go-first probe.** Unchanged: they write to no client, count the fallback
   (`unsupported` with its reason) as before, and never retry (Node's shadow call is one call too).
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time
@@ -3928,11 +3946,15 @@ calls, with the same request, then reading the hits' ids through the model state
    (`String(offset + limit)`) and is dropped; `nextPage` is the request's query with that cursor. No
    hit is an empty page (`runModelSearch`'s `noTextMatches`): Node still sends its statement with no
    id clause and discards the rows, so none is sent here. A blocked `tag` empties the page after the
-   search and keeps the search's cursor, as Node's order of calls does.
+   search, so every refill round (4.) finds it empty too.
 3. **The statement.** `ids: searchIds`, no cursor, no skip, the request's sort, period and filters;
    `hidePrivateModels` is off (the ids are an array). The answer keeps the search's order: each hit the
    statement returned, in hit order (`searchIds.map(… items.find …)`); the Training Data listing runs
    over the items in that order.
+4. **The refill.** A page the statement left short while the search had a lookahead hit is refilled:
+   the search runs again from that cursor for the missing count (`limit - items`), and its hits go
+   through 3. and are appended. At most three searches make one page (`TEXT_SEARCH_ROUNDS`); the
+   cursor is the last search's.
 
 **Switches.** `FEED_GO_V1_MODELS_SERVE_QUERY` (default off) decides the public route; off, every text
 query there is `v1-models-query`, with no search made. A shadow sample is computed whenever

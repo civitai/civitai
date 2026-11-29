@@ -5,6 +5,7 @@ import { syncEventRosterMember } from '~/server/events/points/roster-sync';
 import { syncOwnerEventHats } from '~/server/events/points/sync';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { isParticipationBannedMeta } from '~/server/services/participation-ban';
+import { lockUserRow } from '~/server/services/user-row-lock';
 import {
   handleLogError,
   throwBadRequestError,
@@ -64,8 +65,9 @@ export async function setParticipationBan(
     throw throwBadRequestError('You cannot change the participation ban on your own account.');
 
   const result = await client.$transaction(async (tx) => {
+    await lockUserRow(tx, userId);
     const [row] = await tx.$queryRawUnsafe<{ meta: unknown }[]>(
-      `SELECT meta FROM "User" WHERE id = $1 FOR NO KEY UPDATE`,
+      `SELECT meta FROM "User" WHERE id = $1`,
       userId
     );
     if (!row) throw throwNotFoundError(`No user with id ${userId}.`);
