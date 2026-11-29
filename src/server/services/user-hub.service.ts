@@ -1540,7 +1540,9 @@ export async function resolveHubSources({
   const userIds = byType(UserHubSourceType.User);
   const collectionIds = byType(UserHubSourceType.Collection);
   const tagGroups = groupTagIds(positiveSources);
-  const heldVersionLevels = modelVersionIds.flatMap((id): [number, number][] => {
+  // Read over the versions before the withheld ones leave: a withheld model's images can still come
+  // in through another source, and its hold must follow them.
+  const heldVersionLevels = liveVersionIds.flatMap((id): [number, number][] => {
     const level = heldLevels.get(id);
     return level === undefined ? [] : [[id, level]];
   });
@@ -1548,8 +1550,8 @@ export async function resolveHubSources({
   // A hub of only held versions is those models' galleries, so the feed itself is capped. Any other
   // hub is served at its own level and each held image is dropped at hydrate (`holdHubRows`).
   const heldOnly =
-    heldVersionLevels.length > 0 &&
-    heldVersionLevels.length === modelVersionIds.length &&
+    modelVersionIds.length > 0 &&
+    modelVersionIds.every((id) => heldLevels.has(id)) &&
     !userIds.length &&
     !collectionIds.length &&
     !tagGroups.length;
@@ -1645,13 +1647,12 @@ export function groupTagIds(sources: HubSourceRow[]) {
 }
 
 /** A loaded page of a hub's images without those its held versions do not allow (`holdHubRows`). */
-export async function holdHubPage<T extends { id: number; postId?: number | null; nsfwLevel: number }>(
-  rows: T[],
-  heldVersionLevels: [number, number][]
-) {
+export async function holdHubPage<
+  T extends { id: number; userId: number; postId?: number | null; nsfwLevel: number }
+>(rows: T[], heldVersionLevels: [number, number][], ownerId: number | undefined) {
   // Loaded on demand: the model service imports the image service, which imports this one.
   const { holdHubRows } = await import('~/server/services/model.service');
-  return holdHubRows(rows, heldVersionLevels);
+  return holdHubRows(rows, heldVersionLevels, ownerId);
 }
 
 /**

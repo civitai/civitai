@@ -202,6 +202,7 @@ import {
   getImagesForModelVersionCache,
   queueImageSearchIndexUpdate,
   deleteImages,
+  ownsFeedRow,
 } from '~/server/services/image.service';
 import {
   assertBaseModelAttestations,
@@ -7068,18 +7069,21 @@ async function getImageAttributions(
  * A page of a hub's images without those above the level of a held version they are attributed to
  * (see `heldLevelOf`). `heldVersionLevels` is the hub's (`ResolvedHubSources`). When the attributions
  * cannot be read, every image is held to the intersection of all those levels instead, as if the
- * whole hub were held: the page is never served unheld.
+ * whole hub were held: the page is never served unheld. An unrated image (level 0) passes only for
+ * its owner (`ownerId`, as `feedViewer` gives it).
  */
 export async function holdHubRows<
-  T extends { id: number; postId?: number | null; nsfwLevel: number }
->(rows: T[], heldVersionLevels: [number, number][]): Promise<T[]> {
+  T extends { id: number; userId: number; postId?: number | null; nsfwLevel: number }
+>(rows: T[], heldVersionLevels: [number, number][], ownerId?: number): Promise<T[]> {
   if (!rows.length || !heldVersionLevels.length) return rows;
   const heldLevels = new Map(heldVersionLevels);
+  const passes = (row: T, level: number | undefined) =>
+    passesHold(level, row.nsfwLevel) || (row.nsfwLevel === 0 && ownsFeedRow(row.userId, ownerId));
   try {
     const attributions = await getImageAttributions(rows, [...heldLevels.keys()]);
     return rows.filter((row) => {
       const attribution = attributions.get(row.id);
-      return !attribution || passesHold(heldLevelOf(attribution, heldLevels), row.nsfwLevel);
+      return !attribution || passes(row, heldLevelOf(attribution, heldLevels));
     });
   } catch (error) {
     let level = allBrowsingLevelsFlag;
@@ -7090,7 +7094,7 @@ export async function holdHubRows<
       message: 'image attributions unreadable; hub page held at every held level for this request',
       error: safeError(error),
     });
-    return rows.filter((row) => passesHold(level, row.nsfwLevel));
+    return rows.filter((row) => passes(row, level));
   }
 }
 

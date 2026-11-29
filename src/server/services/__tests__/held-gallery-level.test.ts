@@ -412,4 +412,29 @@ describe('holdHubRows', () => {
 
     expect(ids(await holdHubRows(rows, [[10, PG | PG13]]))).toEqual([2]);
   });
+
+  // An unrated image is its owner's to see; to anyone else a held version keeps it out.
+  describe('an unrated image on a held version', () => {
+    const OWNER = 7;
+    const rows = [
+      { id: 1, userId: OWNER, postId: 100, nsfwLevel: 0 },
+      { id: 2, userId: 8, postId: 100, nsfwLevel: 0 },
+    ];
+    beforeEach(() => {
+      stubResources([]);
+    });
+
+    it('passes for its owner and no one else', async () => {
+      expect(ids(await holdHubRows(rows, [[10, PG]], OWNER))).toEqual([1]);
+    });
+
+    it('passes for no one when the viewer is not on an owner view', async () => {
+      expect(ids(await holdHubRows(rows, [[10, PG]], undefined))).toEqual([]);
+    });
+
+    it('passes for its owner when the attributions cannot be read', async () => {
+      dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('statement timeout'));
+      expect(ids(await holdHubRows(rows, [[10, PG]], OWNER))).toEqual([1]);
+    });
+  });
 });

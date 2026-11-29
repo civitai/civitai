@@ -685,7 +685,7 @@ describe('resolveHubSources source expansion', () => {
     // The viewer is passed on, so the model's owner keeps it.
     expect(withheldVersionsMock).toHaveBeenCalledWith(expect.arrayContaining([30, 31, 41]), 5);
     expect(result?.modelVersionIds).toEqual([41]);
-    // The hold is read alongside, over every version the hub named; a withheld one carries none.
+    // The hold is read alongside, over every version the hub named, and a withheld one keeps it.
     expect(heldLevelsMock).toHaveBeenCalledWith(
       expect.arrayContaining([30, 31, 41]),
       new Map([
@@ -693,7 +693,26 @@ describe('resolveHubSources source expansion', () => {
         [31, 20],
       ])
     );
-    expect(result?.heldVersionLevels).toEqual([]);
+    expect(result?.heldVersionLevels).toEqual([[30, 1]]);
+  });
+
+  it("still holds a taken-down model's images that another source brings in", async () => {
+    findFirstHub.mockResolvedValue({
+      sources: [
+        { type: UserHubSourceType.User, targetId: 10 },
+        { type: UserHubSourceType.Model, targetId: 20 },
+      ],
+    });
+    stubVersions({ 20: [30] });
+    withheldVersionsMock.mockResolvedValue(new Set([30]));
+    heldLevelsMock.mockResolvedValue(new Map([[30, 1]]));
+
+    const result = await resolveHubSources({ hubId: 1, userId: 5 });
+
+    expect(result?.modelVersionIds).toEqual([]);
+    expect(result?.userIds).toEqual([10]);
+    expect(result?.heldVersionLevels).toEqual([[30, 1]]);
+    expect(result?.heldBrowsingLevel).toBeUndefined();
   });
 
   it("keeps a taken-down model's versions for a viewer the caller exempts", async () => {

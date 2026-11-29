@@ -274,11 +274,14 @@ describe('getAllImagesIndex on the feed service', () => {
         resolveHubSources.mockResolvedValue(
           hubSources({ userIds: [7], modelVersionIds: [10], heldVersionLevels })
         );
-        await getAllImagesIndex({ ...hub(), browsingLevel: 31 });
+        await getAllImagesIndex({ ...hub(), browsingLevel: 31, asOwner: true } as Parameters<
+          typeof getAllImagesIndex
+        >[0]);
         expect(sentQuery().get('levels')).toBe('1,2,4,8,16');
         const loaded = [{ id: 9, nsfwLevel: 4 }];
         await servedWith.at(-1)?.hold?.(loaded);
-        expect(holdHubPage).toHaveBeenCalledWith(loaded, heldVersionLevels);
+        // The owner view's viewer, as the hydrate's own filter takes it.
+        expect(holdHubPage).toHaveBeenCalledWith(loaded, heldVersionLevels, 42);
       });
 
       it('holds nothing on a hub with no held model', async () => {
