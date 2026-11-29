@@ -11,15 +11,15 @@ import (
 )
 
 // PersonalHotLeadFlag is the Node app's FLIPT_FEATURE_FLAGS.PERSONAL_HOT_LEAD: on for a viewer, page 1
-// of their default Hot model feed leads with models picked for them (getPersonalLeadIdsForFeed), which
-// this service does not port.
+// of their default Hot model feed leads with models picked for them (getPersonalLeadIdsForFeed),
+// ported behind ServePersonalLeadPage1 (modelfeed personal_lead_page1.go).
 const PersonalHotLeadFlag = "personal-hot-lead"
 
 // The personal Hot lead's fallbacks (temporary, until the experiment is decided: DESIGN.md §15.2.3).
 const (
 	// ReasonPersonalHotLead is a viewer the flag is on for, on page 1 of a feed Node leads (it carries
-	// the lead), and on every later page too while FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR is off
-	// (later pages drop the cached lead's ids).
+	// the lead) while FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 is off, and on every later page while
+	// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR is off (later pages drop the cached lead's ids).
 	ReasonPersonalHotLead = modelfeed.ReasonPersonalHotLead
 	// ReasonPersonalHotLeadUnknown is the same page when the flag could not be read (no Flipt
 	// configured, unreachable, an error, a key Flipt does not know): never served without the lead.
@@ -37,9 +37,10 @@ type UserFlagReader interface {
 // isFlipt is called with (the user id, buildFliptContext(user)). It fails closed: a flag it cannot
 // read falls back, so a viewer in the cohort is never served a page that differs from Node's.
 //
-// The flag on: page 1 falls back (its lead is not computed here). A later page (a cursor) falls back
-// too unless ServePersonalLeadCursor is on; then req is marked (PersonalLeadCursor) and modelfeed.Serve
-// answers it with the viewer's cached lead excluded, as Node's later page does.
+// The flag on: page 1 falls back unless ServePersonalLeadPage1 is on; then req is marked
+// (PersonalLeadFirstPage) and modelfeed.Serve leads the page with the viewer's lead, as Node's page 1
+// does. A later page (a cursor) falls back unless ServePersonalLeadCursor is on; then req is marked
+// (PersonalLeadCursor) and modelfeed.Serve answers it with the viewer's cached lead excluded.
 func (s *Server) personalHotLead(ctx context.Context, req *modelfeed.Request, user *auth.SessionUser) error {
 	if req.Viewer == nil || user == nil || req.Input == nil || !req.Input.PersonalHotLeadEligible() {
 		return nil
@@ -56,6 +57,10 @@ func (s *Server) personalHotLead(ctx context.Context, req *modelfeed.Request, us
 	}
 	if s.ServePersonalLeadCursor && req.Input.Cursor != "" {
 		req.PersonalLeadCursor = true
+		return nil
+	}
+	if s.ServePersonalLeadPage1 && req.Input.Cursor == "" {
+		req.PersonalLeadFirstPage = true
 		return nil
 	}
 	return fallback.New(ReasonPersonalHotLead)

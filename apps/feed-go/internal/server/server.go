@@ -260,9 +260,13 @@ type Server struct {
 	PersonalHotLead UserFlagReader
 	// ServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): serve a later
 	// page (a cursor) of a flagged viewer's Hot feed with their cached lead excluded (personal_lead.go,
-	// modelfeed.Request.PersonalLeadCursor). Off, every page the flag leads falls back, as before; page
-	// 1 always does.
+	// modelfeed.Request.PersonalLeadCursor). Off, every later page the flag leads falls back, as before;
+	// page 1 is ServePersonalLeadPage1's.
 	ServePersonalLeadCursor bool
+	// ServePersonalLeadPage1 is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 (default off): serve page 1 of a
+	// flagged viewer's Hot feed led by their lead (personal_lead.go, modelfeed.Request.PersonalLeadFirstPage).
+	// Off, page 1 falls back, as before.
+	ServePersonalLeadPage1 bool
 	// UserHubs reads the `user-hubs` flag per viewer (hubs.go) for an image.getInfinite `hubId`; nil =
 	// every such request is the infinite-hub-flag-unknown fallback.
 	UserHubs UserFlagReader
@@ -607,7 +611,9 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 //
 // A viewer the `personal-hot-lead` flag is on for falls back on every page of a feed Node leads
 // (personalHotLead), here and so in the shadow too (an `unsupported` sample, never a diff), except a
-// later page with ServePersonalLeadCursor on, which is computed with the cached lead excluded. The
+// later page with ServePersonalLeadCursor on, which is computed with the cached lead excluded, and
+// page 1 with ServePersonalLeadPage1 on, which is led by the viewer's lead (a shadow sample reads
+// the lead Node cached and never computes one: modelfeed.Request.PersonalLeadNoCompute). The
 // Go-first probe does not run that gate: it measures cache presence, which the gate does not read.
 func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*computed, error) {
 	req, user, err := s.prepareModelGetAllViewer(ctx, r)
@@ -617,6 +623,7 @@ func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*comp
 	if err := s.personalHotLead(ctx, &req, user); err != nil {
 		return nil, err
 	}
+	req.PersonalLeadNoCompute = isSampled(r.Context())
 	signedOut := user == nil
 	ans, err := modelfeed.Serve(ctx, s.Models, req)
 	if err != nil {

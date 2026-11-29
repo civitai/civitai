@@ -480,6 +480,28 @@ func TestLoadGetAllPersonalLeadCursor(t *testing.T) {
 	}
 }
 
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 defaults off (page 1 of a flagged viewer's Hot feed falls
+// back, as before the port), turns on only for a true value, and is independent of the later-page
+// switch.
+func TestLoadGetAllPersonalLeadPage1DefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GetAllServePersonalLeadPage1 != want {
+			t.Errorf("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1=%q -> %v, want %v", in, c.GetAllServePersonalLeadPage1, want)
+		}
+		if c.GetAllServePersonalLeadCursor {
+			t.Errorf("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1=%q turned on the later-page switch", in)
+		}
+	}
+}
+
 // FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS defaults off; TIER_METADATA_KEY is the app's own variable,
 // `tier` only when unset (`z.string().default('tier')`): set empty, it is the empty key.
 func TestLoadGetAllMembershipMiss(t *testing.T) {
