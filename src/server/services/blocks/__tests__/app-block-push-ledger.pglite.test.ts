@@ -14,7 +14,8 @@ import { APP_DEVELOPER_TERMS_VERSION } from '~/shared/constants/app-developer-te
  * The review-request gate over the real migration: a push the webhook refused leaves its commit on
  * main, and the next request filed for the app must be refused while anyone who pushed since the
  * approved commit has not accepted the App Developer Terms, or while a push since then was never
- * recorded (fail closed, the Moderation Lead's ruling). Ids and shas are invented.
+ * recorded: fail closed, the Moderation Lead's ruling on civitai/civitai#10878. Ids and shas are
+ * invented.
  */
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 

@@ -1,5 +1,6 @@
-import { Prisma, type PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '@prisma/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
+import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 import {
   APP_DEVELOPER_TERMS_VERSION,
   AppDeveloperTermsNotAcceptedError,
@@ -17,17 +18,6 @@ import {
  * The migration is applied by hand. Until it runs, a write logs and returns, and the check is
  * skipped, so nothing changes before the table exists.
  */
-
-const TABLE_MISSING = '42P01';
-
-function isTableMissing(err: unknown): boolean {
-  return (
-    (err instanceof Prisma.PrismaClientKnownRequestError &&
-      err.code === 'P2010' &&
-      (err.meta as { code?: string } | undefined)?.code === TABLE_MISSING) ||
-    (err instanceof Error && /app_block_pushes" does not exist/.test(err.message))
-  );
-}
 
 type RawClient = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
 /** The primary; a test passes its own client. */
@@ -53,7 +43,7 @@ export async function recordAppBlockPush(
       VALUES (${row.slug}, ${row.beforeSha}, ${row.afterSha}, ${row.pusherUserId})
       ON CONFLICT DO NOTHING`;
   } catch (err) {
-    if (isTableMissing(err)) return warn('push not recorded, table missing', err);
+    if (isMissingTableError(err)) return warn('push not recorded, table missing', err);
     throw err;
   }
 }
@@ -113,7 +103,7 @@ export async function assertPushersSinceApprovalAccepted(
         found = await findProblem(client, args.slug, args.appBlockId, parents[0]);
     }
   } catch (err) {
-    if (isTableMissing(err)) return warn('pusher check skipped, table missing', err);
+    if (isMissingTableError(err)) return warn('pusher check skipped, table missing', err);
     throw err;
   }
   if (!found) return;
