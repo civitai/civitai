@@ -205,7 +205,7 @@ func (d *Deps) origin(host string) (string, error) {
 // (DESIGN.md §16.11): answered only with a search backend (Deps.Search) and, on a public request, with
 // Config.ServeQuery; otherwise it falls back (`v1-models-query`).
 func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListRequest) (*Answer, error) {
-	in, err := d.ParseList(req.Query)
+	in, err := d.ParseList(req.Query, req.Serving)
 	if err != nil {
 		return nil, err
 	}

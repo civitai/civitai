@@ -48,8 +48,8 @@ type ListInput struct {
 }
 
 // ListPorts are the list filters served behind their own switch (Config.ServeAllowCommercialUse,
-// ServePaidAccess, ServeSupportsGeneration), computed in the shadow and served alike, all off by
-// default. Off, a request naming the key falls back with its `v1-models-<key>` reason, as before the
+// ServePaidAccess, ServeSupportsGeneration) on a public request, all off by default; a shadow sample
+// reads all three (Deps.ParseList). Off, a request naming the key falls back with its `v1-models-<key>` reason, as before the
 // port.
 type ListPorts struct {
 	AllowCommercialUse, PaidAccess, SupportsGeneration bool
@@ -188,9 +188,15 @@ func ParseList(raw string) (*ListInput, error) {
 	return ParseListWith(raw, ListPorts{})
 }
 
-// ParseList is ParseListWith under the deps' ListPorts switches (a nil d: ParseList). The server's own
-// reads of a list query (its early 400 check, the headers' `nsfw`) parse it this way, as ServeList does.
-func (d *Deps) ParseList(raw string) (*ListInput, error) {
+// ParseList is ParseListWith for one request: a public one (serving) under the deps' ListPorts switches
+// (a nil d: every switch off), a shadow sample with every list filter read, whatever the switches say:
+// the filters read no cache and write nothing, so the shadow compares them before a switch serves them.
+// The server's own reads of a list query (its early 400 check, the headers' `nsfw`) parse it this way,
+// as ServeList does.
+func (d *Deps) ParseList(raw string, serving bool) (*ListInput, error) {
+	if !serving {
+		return ParseListWith(raw, ListPorts{AllowCommercialUse: true, PaidAccess: true, SupportsGeneration: true})
+	}
 	if d == nil {
 		return ParseList(raw)
 	}

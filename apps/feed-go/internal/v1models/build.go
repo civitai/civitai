@@ -96,17 +96,19 @@ type Config struct {
 	AnswerNotFound bool
 	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a list
 	// request with `allowCommercialUse` is computed (getModelsRaw's `m."allowCommercialUse" && ARRAY[…]`
-	// clause) instead of falling back (`v1-models-allowCommercialUse`), in the shadow and served alike.
+	// clause) instead of falling back (`v1-models-allowCommercialUse`) on a
+	// public request; a shadow sample always computes it (Deps.ParseList).
 	ServeAllowCommercialUse bool
 	// ServePaidAccess is FEED_GO_V1_MODELS_SERVE_PAID_ACCESS (default off): a list request with
 	// `paidAccess` is computed (getModelsRaw's permanent paid-access EXISTS) instead of falling back
-	// (`v1-models-paidAccess`), in the shadow and served alike.
+	// (`v1-models-paidAccess`) on a public request;
+	// a shadow sample always computes it (Deps.ParseList).
 	ServePaidAccess bool
 	// ServeSupportsGeneration is FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION (default off): a list
 	// request with `supportsGeneration` is computed (getModelsRaw's GenerationCoverage EXISTS over
 	// CoverageNext's column, runModelSearch's covered-version filter, and on a text query the search's
-	// canGenerate filter) instead of falling back (`v1-models-supportsGeneration`), in the shadow and
-	// served alike.
+	// canGenerate filter) instead of falling back (`v1-models-supportsGeneration`) on a public
+	// request; a shadow sample always computes it (Deps.ParseList).
 	ServeSupportsGeneration bool
 	// ServeGallerySettingsMiss is FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS (default off): on both
 	// model routes, a minor or SFW-only model whose gallery-settings key is absent from the cache is held
@@ -119,12 +121,14 @@ type Config struct {
 	// routes, an owner's creator-membership miss is computed as getValidCreatorMembershipMap computes it
 	// (hydrate.Sources.CreatorMembershipsComputed, model.getAll's: on the replica, written back where
 	// FEED_GO_CACHE_WRITEBACK lists creator-memberships) instead of falling back
-	// (`v1-models-membership-miss`, `v1-models-membership-read-failed`), in the shadow and served alike.
+	// (`v1-models-membership-miss`, `v1-models-membership-read-failed`), in the shadow too except while
+	// creator-memberships is written back (missServe.membership: a shadow sample writes nothing).
 	// Needs ComputeMisses (otherwise the miss falls back).
 	ServeMembershipMiss bool
 }
 
-// listPorts are the list filters Config turns on (ParseListWith).
+// listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample
+// reads all three).
 func (c Config) listPorts() ListPorts {
 	return ListPorts{
 		AllowCommercialUse: c.ServeAllowCommercialUse, PaidAccess: c.ServePaidAccess,
@@ -143,9 +147,10 @@ type missServe struct {
 	files, filename bool
 	// gallery: a minor or SFW-only model's absent gallery-settings key, held as the rebuild decides
 	// (hydrate.Sources.GalleryHolds); membership: an owner's creator-membership miss
-	// (hydrate.Sources.CreatorMembershipsComputed). Each needs the miss computation and its own switch,
-	// in the shadow as on a public request: those computations write back by FEED_GO_CACHE_WRITEBACK
-	// alone, not by write below.
+	// (hydrate.Sources.CreatorMembershipsComputed). Each needs the miss computation and its own switch.
+	// Those computations write back by FEED_GO_CACHE_WRITEBACK alone, not by write below, so a shadow
+	// sample computes the membership miss only while creator-memberships is not written back (it then
+	// writes nothing); with it written back the sample keeps the fallback.
 	gallery, membership bool
 	// write: a computed entry Node would write back is written, for each cache FEED_GO_CACHE_WRITEBACK
 	// lists. A shadow sample writes nothing: Node answered it, and wrote its own entries.
@@ -168,7 +173,14 @@ func (d *Deps) misses(serving bool) missServe {
 		}
 	}
 	return missServe{data: c, tags: c, tagNameStale: c, showcase: c, files: c, filename: true,
-		gallery: c && d.Config.ServeGallerySettingsMiss, membership: c && d.Config.ServeMembershipMiss}
+		gallery:    c && d.Config.ServeGallerySettingsMiss,
+		membership: c && d.Config.ServeMembershipMiss && !d.writesBack(hydrate.MissCreatorMemberships)}
+}
+
+// writesBack reports whether the miss computation writes cache's computed entries back
+// (FEED_GO_CACHE_WRITEBACK).
+func (d *Deps) writesBack(cache string) bool {
+	return d.Sources != nil && d.Sources.Compute != nil && d.Sources.Compute.WriteBack[cache]
 }
 
 // Deps are what the port reads.

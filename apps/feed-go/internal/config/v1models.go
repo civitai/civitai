@@ -117,17 +117,20 @@ type V1Models struct {
 	AnswerNotFound bool
 	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a
 	// `GET /api/v1/models` request with `allowCommercialUse` is computed with getModelsRaw's clause
-	// instead of falling back (`v1-models-allowCommercialUse`), in the shadow and served alike.
+	// instead of falling back (`v1-models-allowCommercialUse`) on
+	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
 	ServeAllowCommercialUse bool
 	// ServePaidAccess is FEED_GO_V1_MODELS_SERVE_PAID_ACCESS (default off): a `GET /api/v1/models`
 	// request with `paidAccess` is computed with getModelsRaw's permanent paid-access clause instead of
-	// falling back (`v1-models-paidAccess`), in the shadow and served alike.
+	// falling back (`v1-models-paidAccess`) on
+	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
 	ServePaidAccess bool
 	// ServeSupportsGeneration is FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION (default off): a
 	// `GET /api/v1/models` request with `supportsGeneration` is computed (getModelsRaw's
 	// GenerationCoverage clause over the `generation-coverage-next` column, runModelSearch's
 	// covered-version filter, the search's canGenerate filter on a text query) instead of falling back
-	// (`v1-models-supportsGeneration`), in the shadow and served alike.
+	// (`v1-models-supportsGeneration`) on
+	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
 	ServeSupportsGeneration bool
 	// ServeGallerySettingsMiss is FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS (default off): on both
 	// public model routes, a minor or SFW-only model's gallery-settings key absent from the cache is held
@@ -140,7 +143,8 @@ type V1Models struct {
 	// model routes, an owner's creator-membership miss is computed as getValidCreatorMembershipMap
 	// computes it (hydrate.Sources.CreatorMembershipsComputed, model.getAll's; written back where
 	// FEED_GO_CACHE_WRITEBACK lists creator-memberships) instead of falling back
-	// (`v1-models-membership-miss`), in the shadow and served alike. Needs FEED_GO_COMPUTE_MISSES
+	// (`v1-models-membership-miss`), in the shadow too, except while creator-memberships is written
+	// back (a shadow sample writes nothing, so it then keeps the fallback). Needs FEED_GO_COMPUTE_MISSES
 	// (ValidateMisses).
 	ServeMembershipMiss bool
 }

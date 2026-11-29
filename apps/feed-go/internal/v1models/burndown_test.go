@@ -50,17 +50,28 @@ func TestListPortsOffKeepTheOldReason(t *testing.T) {
 			t.Errorf("%+v %s: reason %q (%v), want %q", c.ports, c.raw, reason(err), err, c.want)
 		}
 	}
-	// Deps.ParseList reads Config's switches; a nil Deps parses with every switch off.
+	// Deps.ParseList on a public request reads Config's switches; a nil Deps parses with every switch off.
 	var nilDeps *Deps
-	if _, err := nilDeps.ParseList("paidAccess=true"); reason(err) != "v1-models-paidAccess" {
+	if _, err := nilDeps.ParseList("paidAccess=true", true); reason(err) != "v1-models-paidAccess" {
 		t.Errorf("nil deps: %v", err)
 	}
 	d := &Deps{Config: Config{ServePaidAccess: true}}
-	if in, err := d.ParseList("paidAccess=true"); err != nil || !in.PaidAccess {
+	if in, err := d.ParseList("paidAccess=true", true); err != nil || !in.PaidAccess {
 		t.Errorf("deps with ServePaidAccess: %+v %v", in, err)
 	}
-	if _, err := d.ParseList("supportsGeneration=true"); reason(err) != "v1-models-supportsGeneration" {
+	if _, err := d.ParseList("supportsGeneration=true", true); reason(err) != "v1-models-supportsGeneration" {
 		t.Errorf("deps without ServeSupportsGeneration: %v", err)
+	}
+	// A shadow sample reads all three whatever the switches say (they read no cache, write nothing).
+	for _, dd := range []*Deps{nil, {}, d} {
+		in, err := dd.ParseList("allowCommercialUse=Rent&paidAccess=yes&supportsGeneration=1", false)
+		if err != nil || !reflect.DeepEqual(in.AllowCommercialUse, []string{"Rent"}) || !in.PaidAccess || !in.SupportsGeneration {
+			t.Errorf("shadow, deps %+v: %+v %v", dd, in, err)
+		}
+	}
+	// Other unported keys still fall back in the shadow.
+	if _, err := d.ParseList("paidAccess=yes&tagname=x", false); reason(err) != "v1-models-tagname" {
+		t.Errorf("shadow tagname: %v", err)
 	}
 }
 
@@ -188,13 +199,14 @@ func TestSearchRequestSupportsGeneration(t *testing.T) {
 // and supportsGeneration keeps only the versions whose own `covered` is set
 // (src/server/services/model-search.service.ts:374), whatever the coverage-next column says.
 func TestServeListFilterSwitches(t *testing.T) {
+	// A public request (Serving): the one the switches gate.
 	list := func(t *testing.T, w *testWorld, q string, cfg func(*Config)) (string, error) {
 		t.Helper()
 		d := w.deps(t)
 		if cfg != nil {
 			cfg(&d.Config)
 		}
-		ans, err := ServeList(context.Background(), d, d.Sources, ListRequest{Query: q, Path: "/api/v1/models", Host: "site.example.test"})
+		ans, err := ServeList(context.Background(), d, d.Sources, ListRequest{Query: q, Path: "/api/v1/models", Host: "site.example.test", Serving: true})
 		if err != nil {
 			return "", err
 		}
@@ -219,6 +231,17 @@ func TestServeListFilterSwitches(t *testing.T) {
 		}
 		if n := NormalizeSQL(w.modelStatement(t)); !strings.Contains(n, c.clause) {
 			t.Errorf("%s on: statement lacks %q:\n%s", c.q, c.clause, n)
+		}
+		// A shadow sample with the switch off is computed, the clause in its statement: the shadow
+		// compares the filter before a switch serves it.
+		w = newTestWorld()
+		d := w.deps(t)
+		if _, err := ServeList(context.Background(), d, d.Sources, ListRequest{Query: c.q, Path: "/api/v1/models", Host: "site.example.test"}); err != nil {
+			t.Errorf("%s shadow, switch off: %v (%s), want computed", c.q, err, reason(err))
+			continue
+		}
+		if n := NormalizeSQL(w.modelStatement(t)); !strings.Contains(n, c.clause) {
+			t.Errorf("%s shadow: statement lacks %q:\n%s", c.q, c.clause, n)
 		}
 	}
 
@@ -408,5 +431,42 @@ func TestServeDetailMembershipMissComputed(t *testing.T) {
 		if !strings.Contains(string(body), c.want) || *lookups != 1 {
 			t.Errorf("%s: lookups %d, body lacks %s:\n%s", c.name, *lookups, c.want, body)
 		}
+	}
+}
+
+// A shadow sample writes nothing (missServe.write): with creator-memberships written back
+// (FEED_GO_CACHE_WRITEBACK), CreatorMembershipsComputed would SET the key Node reads, so a sample keeps
+// the fallback and the key stays unset, switch on or not. The positive control: a public request
+// with the same configuration computes the miss and writes the key, as getValidCreatorMembershipMap's
+// backfill does (creator-membership.service.ts:134-142).
+func TestMembershipMissShadowWritesNothing(t *testing.T) {
+	run := func(t *testing.T, serving bool) (*testWorld, error) {
+		t.Helper()
+		w := newTestWorld()
+		w.entries[KeyMetricPrivacy+":1001"] = meta("hideModelBuzz", true, "hideModelDownloads", false, "hideModelGenerations", false)
+		d := w.deps(t)
+		w.db.Routes = append(w.db.Routes, testkit.Route{Match: `FROM "CustomerSubscription"`, Rows: func([]any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"userId", "metadata", "productMetadata"}, []any{int32(1001), `{}`, `{"tier":"gold"}`}), nil
+		}})
+		d.Sources.Compute = &hydrate.MissCompute{TierMetadataKey: "tier", Now: func() time.Time { return testNow },
+			WriteBack: hydrate.WriteSet{hydrate.MissCreatorMemberships: true}}
+		d.Config.ComputeMisses, d.Config.ServeMembershipMiss = true, true
+		_, err := ServeDetail(context.Background(), d, DetailRequest{ID: "5001", TrainingDataSQL: TrainingDataSQLHash, Serving: serving})
+		return w, err
+	}
+	key := KeyMembershipValid + ":1001"
+	w, err := run(t, false)
+	if reason(err) != "v1-models-membership-miss" {
+		t.Errorf("shadow with write-back: %q (%v), want v1-models-membership-miss", reason(err), err)
+	}
+	if _, ok := w.cache.String(key); ok {
+		t.Error("a shadow sample wrote the creator-membership key")
+	}
+	w, err = run(t, true)
+	if err != nil {
+		t.Fatalf("public with write-back: %v (%s)", err, reason(err))
+	}
+	if _, ok := w.cache.String(key); !ok {
+		t.Error("a public request with write-back did not write the creator-membership key")
 	}
 }

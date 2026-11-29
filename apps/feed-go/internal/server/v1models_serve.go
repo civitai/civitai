@@ -213,7 +213,7 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		if !detail {
 			// nsfw, for the headers; the port already parsed this query.
-			list, err := s.v1ModelsDeps().ParseList(r.URL.RawQuery)
+			list, err := s.v1ModelsDeps().ParseList(r.URL.RawQuery, !sampledRequest(r))
 			if err != nil {
 				c.release()
 				return nil, err
