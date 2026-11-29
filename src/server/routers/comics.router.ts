@@ -256,6 +256,12 @@ async function submitComicGeneration({
  * ("pg", "pg13", "r"…); without this, downstream `isMature`/flag checks
  * silently coerce the string to NaN and treat mature candidates as safe.
  */
+/** The orchestrator's id for an output, stored on its candidate so a later run finds the same slot. */
+const outputIdOf = (output: unknown) => {
+  const id = (output as { id?: unknown } | null | undefined)?.id;
+  return typeof id === 'string' && id ? { outputId: id } : {};
+};
+
 function normalizeCandidateNsfwLevel(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
@@ -3243,8 +3249,13 @@ export const comicsRouter = router({
             // newly-clean candidates rather than re-uploading the whole batch.
             const previousByIndex = persistedCandidates;
             const newCandidates: Array<
-              | { key: string; nsfwLevel?: number }
-              | { requiresUnlock: true; blockedReason: string; nsfwLevel?: number }
+              | { key: string; nsfwLevel?: number; outputId?: string }
+              | {
+                  requiresUnlock: true;
+                  blockedReason: string;
+                  nsfwLevel?: number;
+                  outputId?: string;
+                }
             > = [];
             // Per-index transient blurred preview URLs returned to the owner
             // through the poll response only.
@@ -3269,6 +3280,7 @@ export const comicsRouter = router({
               // never persist it.
               if (candidateImg?.blockedReason) {
                 newCandidates.push({
+                  ...outputIdOf(candidateImg),
                   requiresUnlock: true,
                   blockedReason: candidateImg.blockedReason as string,
                   ...(nsfwLevel != null ? { nsfwLevel } : {}),
@@ -3291,6 +3303,7 @@ export const comicsRouter = router({
               const prev = previousByIndex[i] as any;
               if (prev && typeof prev.key === 'string') {
                 newCandidates.push({
+                  ...outputIdOf(candidateImg),
                   key: prev.key,
                   ...(typeof prev.nsfwLevel === 'number'
                     ? { nsfwLevel: prev.nsfwLevel }
@@ -3321,6 +3334,7 @@ export const comicsRouter = router({
                 registerMediaLocation(s3Key, multiBackend, buf.length);
                 await recordMintedUploadKey(s3Key, ctx.user!.id, ctx.track);
                 newCandidates.push({
+                  ...outputIdOf(candidateImg),
                   key: s3Key,
                   ...(nsfwLevel != null ? { nsfwLevel } : {}),
                 });
@@ -3827,8 +3841,8 @@ export const comicsRouter = router({
         // stable orchestrator order. Already-clean slots keep their existing key (no re-upload).
         const previousByIndex = candidates;
         const newCandidates: Array<
-          | { key: string; nsfwLevel?: number }
-          | { requiresUnlock: true; blockedReason: string; nsfwLevel?: number }
+          | { key: string; nsfwLevel?: number; outputId?: string }
+          | { requiresUnlock: true; blockedReason: string; nsfwLevel?: number; outputId?: string }
         > = [];
         const {
           s3: s3Multi,
@@ -3843,6 +3857,7 @@ export const comicsRouter = router({
 
           if (prev && typeof prev.key === 'string') {
             newCandidates.push({
+              ...outputIdOf(out),
               key: prev.key,
               ...(typeof prev.nsfwLevel === 'number'
                 ? { nsfwLevel: prev.nsfwLevel }
@@ -3857,6 +3872,7 @@ export const comicsRouter = router({
             // Orchestrator still has nothing for this slot — keep it locked
             // so a subsequent poll can pick it up if/when it materializes.
             newCandidates.push({
+              ...outputIdOf(out),
               requiresUnlock: true,
               blockedReason: out?.blockedReason ?? 'canUpgrade',
               ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
@@ -3868,6 +3884,7 @@ export const comicsRouter = router({
             // Still blocked even after the unlock (POI, minor, etc.). Keep
             // the marker so the picker doesn't render it as selectable.
             newCandidates.push({
+              ...outputIdOf(out),
               requiresUnlock: true,
               blockedReason: out.blockedReason,
               ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
@@ -3879,6 +3896,7 @@ export const comicsRouter = router({
             const resp = await fetch(out.url, { signal: fetchTimeoutSignal(120_000) });
             if (!resp.ok) {
               newCandidates.push({
+                ...outputIdOf(out),
                 requiresUnlock: true,
                 blockedReason: 'canUpgrade',
                 ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
@@ -3898,6 +3916,7 @@ export const comicsRouter = router({
             registerMediaLocation(s3Key, multiBackend, buf.length);
             await recordMintedUploadKey(s3Key, ctx.user!.id, ctx.track);
             newCandidates.push({
+              ...outputIdOf(out),
               key: s3Key,
               ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
             });
@@ -3907,6 +3926,7 @@ export const comicsRouter = router({
               e
             );
             newCandidates.push({
+              ...outputIdOf(out),
               requiresUnlock: true,
               blockedReason: 'canUpgrade',
               ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),

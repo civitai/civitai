@@ -287,6 +287,19 @@ describe('comics.pollPanelStatus - an output that has not been rated yet', () =>
     expect(red.candidateImages).toHaveLength(2);
   });
 
+  it("stores each candidate's output id, and returns none", async () => {
+    givenPanel({ metadata: { quantity: 2 } });
+    givenWorkflow([output('b1', { nsfwLevel: 'pg' }), output('b2', { nsfwLevel: 'x' })]);
+
+    const result = await caller().pollPanelStatus({ panelId: PANEL_ID });
+
+    const [data] = writes();
+    const stored = (data.metadata as { candidateImages: Array<Record<string, unknown>> })
+      .candidateImages;
+    expect(stored.map((c) => c.outputId)).toEqual(['b1', 'b2']);
+    expect(JSON.stringify(result)).not.toContain('outputId');
+  });
+
   it('saves the candidates once every output is rated', async () => {
     givenPanel({ metadata: { quantity: 2 } });
     givenWorkflow([output('b1', { nsfwLevel: 'pg' }), output('b2', { nsfwLevel: 'pg' })]);
@@ -672,6 +685,19 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
     expect(await storedClaim()).toBeUndefined();
   });
 
+  it("stores each slot's output id, and returns none", async () => {
+    selectedPanel();
+    givenWorkflow(bothRated, { allowMatureContent: true });
+
+    const result = await caller().unlockPanelGeneration({ panelId: PANEL_ID });
+
+    const [data] = writes();
+    const slots = (data.metadata as { candidateImages: Array<Record<string, unknown>> })
+      .candidateImages;
+    expect(slots.map((c) => c.outputId)).toEqual(['b1', 'b2']);
+    expect(JSON.stringify(result)).not.toContain('outputId');
+  });
+
   it('keeps the selection and unlocks the paid slot', async () => {
     selectedPanel();
     givenWorkflow(bothRated, { allowMatureContent: true });
@@ -687,7 +713,11 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
     const slots = (data.metadata as { candidateImages: Array<Record<string, unknown>> })
       .candidateImages;
     expect(slots[0]).toMatchObject({ key: 'picked' });
-    expect(slots[1]).toEqual({ key: expect.any(String), nsfwLevel: expect.any(Number) });
+    expect(slots[1]).toEqual({
+      key: expect.any(String),
+      nsfwLevel: expect.any(Number),
+      outputId: 'b2',
+    });
     expect(mocks.createImage).not.toHaveBeenCalled();
   });
 
