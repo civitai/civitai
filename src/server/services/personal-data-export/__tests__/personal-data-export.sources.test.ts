@@ -528,6 +528,8 @@ describe('exportWorkflows', () => {
     });
   });
 
+  // Pins the FD 75839 export policy (#10782): a user's archive carries their own values and the
+  // results they were shown, never text the site or an App Block author wrote.
   describe('language-model, captioning and App Block steps', () => {
     // Template text the site or an App Block author wrote. It must never reach the export.
     const SITE = 'SITE-TEMPLATE-TEXT';

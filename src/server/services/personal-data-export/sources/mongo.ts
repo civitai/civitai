@@ -69,9 +69,10 @@ const NESTED_DENY_RE =
 /**
  * Step types the generator submits for a user: every type `normalizeStepOutput`
  * (orchestration-new.service.ts) shows the user, which a test checks, plus training, plus the
- * language-model, captioning and App Block types. Those last five carry the site's or an App
- * author's own text in their input, so each is written through its own `STEP_SHAPES` entry, never
- * the generation step's whole-input shape.
+ * language-model, captioning and App Block types. The five `STEP_SHAPES` types (chatCompletion,
+ * promptEnhancement, mediaCaptioning, audioCaptioning, customComfy) carry the site's or an App
+ * author's own text in their input, so each is written through its own entry there, never the
+ * generation step's whole-input shape.
  */
 export const USER_STEP_TYPES: ReadonlySet<string> = new Set(
   [
@@ -419,7 +420,7 @@ export async function exportWorkflows({
     source: 'mongo',
     rows: 0,
     description:
-      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow, and not the replies of language-model steps inside the App. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
+      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. Most App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow, and not the replies of language-model steps inside the App. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
     status: 'complete',
   };
   // One past the cap, so reaching it is distinguishable from having exactly that many.

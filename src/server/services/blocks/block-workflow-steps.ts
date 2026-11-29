@@ -7,11 +7,10 @@
 /**
  * Orchestrator step name stamped on BOTH `kind:'step'` arms' submissions.
  *
- * 🔴 IT LIVES HERE, NOT IN `blocks.router`, BECAUSE THE EXTRACTORS READ IT. The
- * pass-through branch of `extractSnapshotStep` / `projectAppWorkflow` keys on
- * it to tell "a step THIS BRIDGE submitted" from "some other step that ended up
- * on the workflow", and a second copy of that literal is how the stamp and the
- * read stop agreeing. `WorkflowStep.name` is a REQUIRED field on the
+ * The pass-through branch of `extractSnapshotStep` / `projectAppWorkflow` keys
+ * on it to tell "a step this bridge submitted" from "some other step that ended
+ * up on the workflow", and the data export uses it to recognise a single-step
+ * App Block run. `WorkflowStep.name` is a REQUIRED field on the
  * orchestrator's response type, so the value we submit is the value that comes
  * back.
  */
