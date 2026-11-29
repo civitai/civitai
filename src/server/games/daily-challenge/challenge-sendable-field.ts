@@ -1,4 +1,8 @@
+import { Prisma } from '@prisma/client';
+import { imageMayLeaveSiteSql } from '~/server/common/image-visibility';
+import { dbWrite } from '~/server/db/client';
 import type { RankableEntry } from '~/server/games/daily-challenge/challenge-judging-engine';
+import type { ComparisonImage } from '~/server/games/daily-challenge/challenge-pairwise';
 import { logToAxiom } from '~/server/logging/client';
 
 /**
@@ -23,7 +27,7 @@ export function refuseIfWithheldDecides(
   );
 }
 
-/** Logs a refused close, one line each, so a challenge that keeps refusing can be found. */
+/** Logs a refused close, one line each so a challenge that keeps refusing can be found, and throws. */
 export function refuseClose(
   engine: string,
   challengeId: number,
@@ -42,4 +46,18 @@ export function refuseClose(
   throw new Error(
     `${engine} close refused: ${why}, field unmeasured (withheld ${field - sendable} of ${field})`
   );
+}
+
+/** The images that may be sent to the comparison model now, read on the primary. */
+export async function loadComparisonImages(
+  imageIds: number[]
+): Promise<Map<number, ComparisonImage>> {
+  const unique = [...new Set(imageIds)];
+  if (!unique.length) return new Map();
+  const rows = await dbWrite.$queryRaw<ComparisonImage[]>`
+    SELECT i.id AS "imageId", i.url, i."nsfwLevel"
+    FROM "Image" i
+    WHERE i.id IN (${Prisma.join(unique)}) AND ${imageMayLeaveSiteSql()}
+  `;
+  return new Map(rows.map((row) => [row.imageId, row]));
 }

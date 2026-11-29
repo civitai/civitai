@@ -1,6 +1,4 @@
-import { Prisma } from '@prisma/client';
-import { imageMayLeaveSiteSql } from '~/server/common/image-visibility';
-import { dbRead, dbWrite } from '~/server/db/client';
+import { dbRead } from '~/server/db/client';
 import {
   incrementOperationSpent,
   operationBudgetRemaining,
@@ -26,6 +24,7 @@ import {
 } from '~/server/games/daily-challenge/challenge-pairwise';
 import * as store from '~/server/games/daily-challenge/challenge-pairwise-store';
 import {
+  loadComparisonImages,
   refuseClose,
   refuseIfWithheldDecides,
 } from '~/server/games/daily-challenge/challenge-sendable-field';
@@ -549,17 +548,4 @@ async function challengeClock(
   if (total <= 0) return { progress: 0, callsSoFar };
   const progress = Math.min(1, Math.max(0, (Date.now() - row.startsAt.getTime()) / total));
   return { progress, callsSoFar };
-}
-
-/** The images that may be sent to the comparison model now, read on the primary. */
-async function loadComparisonImages(imageIds: number[]): Promise<Map<number, ComparisonImage>> {
-  const ids = [...new Set(imageIds)];
-  if (!ids.length) return new Map();
-  const rows = await dbWrite.$queryRaw<{ id: number; url: string; nsfwLevel: number }[]>`
-    SELECT i.id, i.url, i."nsfwLevel" FROM "Image" i
-    WHERE i.id IN (${Prisma.join(ids)}) AND ${imageMayLeaveSiteSql()}
-  `;
-  return new Map(
-    rows.map((row) => [row.id, { imageId: row.id, url: row.url, nsfwLevel: row.nsfwLevel }])
-  );
 }

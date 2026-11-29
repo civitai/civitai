@@ -70,7 +70,7 @@ function stubQueries(imageCount: number) {
     if (sql.includes('COUNT(*)')) return Promise.resolve([{ relations: BigInt(0) }]);
     return Promise.resolve(
       Array.from({ length: imageCount }, (_, i) => ({
-        id: i + 1,
+        imageId: i + 1,
         url: `uuid-${i + 1}`,
         nsfwLevel: 1,
       }))
@@ -284,10 +284,10 @@ describe('advance and rankField', () => {
       if (sql.includes('COUNT(*)')) return Promise.resolve([{ relations: BigInt(0) }]);
       return Promise.resolve(
         Array.from({ length: GROUP_SIZE * 4 }, (_, i) => ({
-          id: i + 1,
+          imageId: i + 1,
           url: `uuid-${i + 1}`,
           nsfwLevel: 1,
-        })).filter((row) => row.id !== 7)
+        })).filter((row) => row.imageId !== 7)
       );
     });
     compareGroup.mockResolvedValue({
@@ -354,7 +354,7 @@ describe('advance and rankField', () => {
         return Promise.resolve([{ relations: BigInt(5 * RELATIONS_PER_CALL) }]);
       return Promise.resolve(
         Array.from({ length: GROUP_SIZE * 8 }, (_, i) => ({
-          id: i + 1,
+          imageId: i + 1,
           url: `uuid-${i + 1}`,
           nsfwLevel: 1,
         }))
@@ -612,7 +612,7 @@ function stubGatedQueries(withheld: Set<number>) {
     });
     return ids
       .filter((id) => !gated || !withheld.has(id))
-      .map((id) => ({ id, url: `uuid-${id}`, nsfwLevel: 1 }));
+      .map((id) => ({ imageId: id, url: `uuid-${id}`, nsfwLevel: 1 }));
   });
 }
 

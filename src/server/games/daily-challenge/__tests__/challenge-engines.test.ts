@@ -58,7 +58,7 @@ const { incrementOperationSpent } = vi.mocked(
 const { legacyAbsoluteEngine } = await import(
   '~/server/games/daily-challenge/challenge-engine-legacy'
 );
-const { pairwiseLadderEngine, PODIUM_SIZE } = await import(
+const { pairwiseLadderEngine, PODIUM_SIZE, ladderRankForSlot } = await import(
   '~/server/games/daily-challenge/challenge-engine-pairwise'
 );
 const { RERUN_TOP_K } = await import('~/server/games/daily-challenge/challenge-ladder');
@@ -890,5 +890,25 @@ describe('pairwise engine — images that may not be sent', () => {
 
     expect(sentIds()).not.toContain(2);
     expect(winners?.map((w) => w.imageId)).toEqual([1, 3, 4]);
+  });
+});
+
+describe('ladderRankForSlot', () => {
+  // Ladder 10, 20, 30, 40 with 20 sitting out: the search ran over 10, 30, 40.
+  const ladder = [10, 20, 30, 40];
+  const comparable = [10, 30, 40];
+
+  it('places a slot just above the comparable rung it was found above', () => {
+    expect(ladderRankForSlot(ladder, comparable, 0)).toBe(1);
+    expect(ladderRankForSlot(ladder, comparable, 1)).toBe(3);
+  });
+
+  it('places the end slot just below the last comparable rung', () => {
+    expect(ladderRankForSlot(ladder, comparable, 3)).toBe(5);
+    expect(ladderRankForSlot([10, 20, 30], [10, 20], 2)).toBe(3);
+  });
+
+  it('places the first rank when no rung could be compared', () => {
+    expect(ladderRankForSlot([10, 20], [], 0)).toBe(1);
   });
 });

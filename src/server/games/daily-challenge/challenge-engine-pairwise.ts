@@ -1,6 +1,3 @@
-import { Prisma } from '@prisma/client';
-import { imageMayLeaveSiteSql } from '~/server/common/image-visibility';
-import { dbWrite } from '~/server/db/client';
 import { incrementOperationSpent } from '~/server/games/daily-challenge/challenge-helpers';
 import {
   JUDGING_ENGINES,
@@ -32,7 +29,10 @@ import {
   type ComparisonPhase,
 } from '~/server/games/daily-challenge/challenge-pairwise';
 import * as store from '~/server/games/daily-challenge/challenge-pairwise-store';
-import { refuseIfWithheldDecides } from '~/server/games/daily-challenge/challenge-sendable-field';
+import {
+  loadComparisonImages,
+  refuseIfWithheldDecides,
+} from '~/server/games/daily-challenge/challenge-sendable-field';
 import { logToAxiom } from '~/server/logging/client';
 
 export { PODIUM_SIZE } from '~/server/games/daily-challenge/challenge-ladder';
@@ -363,18 +363,6 @@ function createSession(
 
 const toResult = (winnerImageId: number | null, challengerId: number): BoutResult =>
   winnerImageId === null ? 'tie' : winnerImageId === challengerId ? 'challenger' : 'opponent';
-
-/** The images that may be sent to the comparison model now, read on the primary. */
-async function loadComparisonImages(imageIds: number[]): Promise<Map<number, ComparisonImage>> {
-  const unique = [...new Set(imageIds)];
-  if (!unique.length) return new Map();
-  const rows = await dbWrite.$queryRaw<{ imageId: number; url: string; nsfwLevel: number }[]>`
-    SELECT i.id AS "imageId", i.url, i."nsfwLevel"
-    FROM "Image" i
-    WHERE i.id IN (${Prisma.join(unique)}) AND ${imageMayLeaveSiteSql()}
-  `;
-  return new Map(rows.map((row) => [row.imageId, row]));
-}
 
 /**
  * The 1-based standings rank for slot `index` of `comparable`, a subsequence of `ladder`: just
