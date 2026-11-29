@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { NsfwLevel, OnboardingSteps } from '~/server/common/enums';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
-import { comicsRouter } from '../comics.router';
+import { comicsRouter, getOrchestratorErrorMessage } from '../comics.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const OWNER = 5;
@@ -351,5 +351,16 @@ describe('selected image ids on a generation input', () => {
   it('takes 100 ids in range past input validation', async () => {
     expect(await generate(Array.from({ length: 100 }, (_, i) => i + 1))).not.toEqual(inputRefusal);
     expect(dbMock.dbRead.comicChapter.findUnique).toHaveBeenCalled();
+  });
+});
+
+describe('the generation error text a comics procedure returns', () => {
+  it('quotes the orchestrator without the links in its message', () => {
+    expect(
+      getOrchestratorErrorMessage(new Error('bad input https://host.example/in.png?sig=1 rejected'))
+    ).toBe('Generation failed: bad input [link] rejected');
+    expect(getOrchestratorErrorMessage(new Error('bad input'))).toBe(
+      'Generation failed: bad input'
+    );
   });
 });

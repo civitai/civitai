@@ -308,7 +308,7 @@ export function getOrchestratorErrorMessage(error: unknown): string {
   if (lower.includes('insufficient') || lower.includes('buzz')) {
     return 'Insufficient Buzz balance to generate this panel.';
   }
-  return `Generation failed: ${msg}`;
+  return `Generation failed: ${withoutUrls(msg)}`;
 }
 
 /** Send a ComicPanelUpdate signal so the workspace page can update without polling. */
