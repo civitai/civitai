@@ -194,6 +194,12 @@ type Config struct {
 	// request is the `infinite-hat-turf` fallback, as before the port; on, a signed-in viewer's main
 	// feed still is.
 	InfiniteServeHatTurfIgnored bool
+	// InfiniteServeHatTurf is FEED_GO_INFINITE_SERVE_HAT_TURF (default off): with
+	// FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED on, also compute a signed-in viewer's main feed carrying a
+	// Hat Turf sort or Show filter while no turf event can be running (feed.InfinitePorts.HatTurf), as
+	// the feed without them, as the app answers it then. While one can, and off, it is the
+	// `infinite-hat-turf` fallback. Alone (HAT_TURF_IGNORED off) it changes nothing.
+	InfiniteServeHatTurf bool
 	// InfiniteServeShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS (default off): on an
 	// `image.getInfinite` carousel (prioritizedUserIds with a modelVersionId), a version-showcase miss
 	// that is a bust's debounce marker or a lag-flagged version is decided as Node's lookup decides it
@@ -510,6 +516,7 @@ func Load() (*Config, error) {
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
+		InfiniteServeHatTurf:        boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF", false),
 		InfiniteServeShowcaseMiss:   boolEnv("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", false),
 
 		V1ImagesServeImageID:    boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),

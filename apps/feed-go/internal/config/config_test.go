@@ -773,6 +773,33 @@ func TestLoadInfiniteJudgeScoreAndHatTurfPortsDefaultOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_INFINITE_SERVE_HAT_TURF is off unless set, and is its own switch: it does not turn on
+// FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED (its companion) or FEED_GO_SERVE_INFINITE, nor they it.
+func TestLoadInfiniteHatTurfPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_HAT_TURF", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeHatTurf != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_HAT_TURF=%q -> %v, want %v", in, c.InfiniteServeHatTurf, want)
+		}
+		if c.InfiniteServeHatTurfIgnored || c.ServeInfinite {
+			t.Errorf("FEED_GO_INFINITE_SERVE_HAT_TURF=%q turned on ignored=%v serveInfinite=%v", in, c.InfiniteServeHatTurfIgnored, c.ServeInfinite)
+		}
+	}
+	t.Setenv("FEED_GO_INFINITE_SERVE_HAT_TURF", "")
+	t.Setenv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", "true")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	if c, err := Load(); err != nil || c.InfiniteServeHatTurf {
+		t.Fatalf("the companion switches alone: hatTurf=%v err=%v, want false", c.InfiniteServeHatTurf, err)
+	}
+}
+
 // FEED_GO_V1_IMAGES_SERVE_IMAGE_ID and FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY are off unless set, each its
 // own switch: neither turns the other on.
 func TestLoadV1ImagesLegacyShapesDefaultOff(t *testing.T) {
