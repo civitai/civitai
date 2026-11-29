@@ -535,6 +535,29 @@ describe('hubBrowsingLevel', () => {
 });
 
 describe('resolveHubSources source expansion', () => {
+  it('caps a held-only hub at the versions it serves, not at a deleted held model', async () => {
+    findFirstHub.mockResolvedValue({
+      sources: [
+        { type: UserHubSourceType.Model, targetId: 20 },
+        { type: UserHubSourceType.ModelVersion, targetId: 41 },
+      ],
+    });
+    stubVersions({ 20: [30] });
+    // Model 20 is deleted and held at 1; version 41 is held at 1|2.
+    deletedVersionsMock.mockResolvedValue(new Set([30]));
+    heldLevelsMock.mockResolvedValue(
+      new Map([
+        [30, 1],
+        [41, 1 | 2],
+      ])
+    );
+
+    const result = await resolveHubSources({ hubId: 1, userId: 5 });
+
+    expect(result?.modelVersionIds).toEqual([41]);
+    expect(result?.heldBrowsingLevel).toBe(1 | 2);
+  });
+
   it('caps the whole feed of a hub made only of held versions', async () => {
     findFirstHub.mockResolvedValue({
       sources: [
@@ -595,16 +618,15 @@ describe('resolveHubSources source expansion', () => {
       heldLevelsMock.mockResolvedValue(new Map([[30, 1]]));
     });
 
-    it('neither serves the hub nor holds it', async () => {
+    // Hub 139: the deleted model adds no source and no whole-hub cap; its images stay held per image.
+    it('does not serve the hub or cap it, and holds only its own images', async () => {
       deletedVersionsMock.mockResolvedValue(new Set([30]));
-      // What getHeldVersionLevelsOfModels gives for a deleted model (pinned in its own test).
-      heldLevelsMock.mockResolvedValue(new Map());
 
       const result = await resolveHubSources({ hubId: 1, userId: 5 });
 
       expect(deletedVersionsMock).toHaveBeenCalledWith([30], new Map([[30, 20]]));
       expect(result?.modelVersionIds).toEqual([]);
-      expect(result?.heldVersionLevels).toEqual([]);
+      expect(result?.heldVersionLevels).toEqual([[30, 1]]);
       expect(result?.heldBrowsingLevel).toBeUndefined();
       expect(result?.userIds).toEqual([10]);
     });

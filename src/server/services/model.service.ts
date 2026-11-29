@@ -7094,7 +7094,7 @@ export async function holdHubRows<
 /**
  * Every version of each minor or SFW-only model among `modelIds` and the models of `versionIds`, with
  * the level its images may be served at: the hold is by model, so a version the caller did not
- * resolve is held too. A deleted model holds nothing.
+ * resolve is held too, and so is a deleted model's (its images can still reach a hub).
  */
 export async function getHeldVersionLevelsOfModels(modelIds: number[], versionIds: number[]) {
   const held = new Map<number, number>();
@@ -7103,8 +7103,9 @@ export async function getHeldVersionLevelsOfModels(modelIds: number[], versionId
   if (!candidates.length) return held;
   const levels = await getShowcaseHeldLevels(candidates.map((modelId) => ({ modelId })));
   if (!levels.size) return held;
-  const versions = await dbRead.modelVersion.findMany({
-    where: { modelId: { in: [...levels.keys()] }, model: { status: { not: ModelStatus.Deleted } } },
+  // The primary: a version the replica has not caught up on would serve its images unheld.
+  const versions = await dbWrite.modelVersion.findMany({
+    where: { modelId: { in: [...levels.keys()] } },
     select: { id: true, modelId: true },
   });
   for (const { id, modelId } of versions) {

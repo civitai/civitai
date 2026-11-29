@@ -45,6 +45,7 @@ import {
   UserHubSourceType,
 } from '~/shared/utils/prisma/enums';
 import { ImageSort, NsfwLevel } from '~/server/common/enums';
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { intersectLevels } from '~/server/utils/held-level';
 import { getUserCollectionPermissionsByIds } from '~/server/services/collection.service';
@@ -1556,8 +1557,10 @@ export async function resolveHubSources({
     !userIds.length &&
     !collectionIds.length &&
     !tagGroups.length;
+  // Over the versions the hub serves only: a deleted or switched-off model holds its images per
+  // image, never the whole feed.
   const heldBrowsingLevel = heldOnly
-    ? intersectLevels(heldVersionLevels.map(([, level]) => level))
+    ? intersectLevels(modelVersionIds.map((id) => heldLevels.get(id) ?? allBrowsingLevelsFlag))
     : undefined;
 
   return {

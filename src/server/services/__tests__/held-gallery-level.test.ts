@@ -349,22 +349,32 @@ describe('getHeldVersionLevelsOfModels', () => {
     { id: 30, modelId: 3 },
   ];
   // Answers the version-to-model lookup and the by-model read, honouring a deleted-model filter.
-  const stubVersionTable = (deleted: number[] = []) =>
-    dbMock.dbRead.modelVersion.findMany.mockImplementation((async ({
-      where,
-    }: {
-      where: {
-        id?: { in: number[] };
-        modelId?: { in: number[] };
-        model?: { status: { not: string } };
-      };
-    }) =>
+  // The replica answers the version-to-model lookup only, as if it had not caught up on the rest;
+  // the primary answers the by-model read, honouring a deleted-model filter if one is sent.
+  type VersionWhere = {
+    id?: { in: number[] };
+    modelId?: { in: number[] };
+    model?: { status: { not: string } };
+  };
+  const stubVersionTable = (deleted: number[] = []) => {
+    const answer = (where: VersionWhere) =>
       versions.filter(
         (v) =>
           (!where.id || where.id.in.includes(v.id)) &&
           (!where.modelId || where.modelId.in.includes(v.modelId)) &&
           (where.model?.status.not !== 'Deleted' || !deleted.includes(v.modelId))
-      )) as never);
+      );
+    dbMock.dbRead.modelVersion.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: VersionWhere;
+    }) => (where.modelId ? [] : answer(where))) as never);
+    dbMock.dbWrite.modelVersion.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: VersionWhere;
+    }) => answer(where)) as never);
+  };
 
   it('gives every version of a held model its level, named or not, and no unheld model', async () => {
     stubVersionTable();
@@ -389,11 +399,28 @@ describe('getHeldVersionLevelsOfModels', () => {
     expect((await holdHubRows(rows, levels)).map((row) => row.id)).toEqual([6]);
   });
 
-  it('holds nothing for a deleted model', async () => {
+  // A deleted model adds no source (#10468), but its images can still reach a hub another way.
+  it('still holds a deleted model', async () => {
     stubVersionTable([2]);
     const held = await getHeldVersionLevelsOfModels([1], [20]);
 
-    expect([...held.keys()]).toEqual([10, 11, 12]);
+    expect(Object.fromEntries(held)).toEqual({ 10: 1, 11: 1, 12: 1, 20: 2, 21: 2 });
+  });
+
+  it("drops a deleted held model's image a user source brings in, and serves a deleted unheld one's", async () => {
+    stubVersionTable([2, 3]);
+    // Both are posted to a user source's post; image 7 carries deleted held model 2's version 21,
+    // image 8 deleted unheld model 3's version 30.
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([
+      { imageId: 7, modelVersionId: 21, detected: true },
+    ] as never);
+    const levels = [...(await getHeldVersionLevelsOfModels([2, 3], []))];
+    const rows = [
+      { id: 7, userId: 8, postId: 300, nsfwLevel: 4 },
+      { id: 8, userId: 8, postId: 300, nsfwLevel: 4 },
+    ];
+
+    expect((await holdHubRows(rows, levels)).map((row) => row.id)).toEqual([8]);
   });
 });
 
