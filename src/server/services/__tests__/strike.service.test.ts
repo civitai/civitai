@@ -132,6 +132,7 @@ function txClient(
   const answers = [...rawAnswers];
   const queryRaw = vi.fn(async (strings: string[]) => {
     const text = strings.join(' ');
+    if (text.includes('FOR NO KEY UPDATE') && text.includes('FROM "User"')) return [];
     if (text.includes('FOR UPDATE') && text.includes('FROM "User"'))
       return [{ meta: user.meta, muteExpiresAt: user.muteExpiresAt ?? null }];
     return answers.shift() ?? [];
@@ -139,6 +140,8 @@ function txClient(
   const userUpdate = vi.fn().mockResolvedValue(user);
   const tx = {
     $queryRaw: queryRaw,
+    // Through the same spy, so a test reads one call order across both.
+    $queryRawUnsafe: vi.fn(async (sql: string, ..._values: unknown[]) => queryRaw([sql])),
     $executeRaw: vi.fn().mockResolvedValue(1),
     user: { findUnique: vi.fn().mockResolvedValue(user), update: userUpdate },
     userRestriction: {
@@ -585,6 +588,68 @@ describe('strike.service', () => {
   // evaluateStrikeEscalation
   // ==========================================================================
   describe('evaluateStrikeEscalation', () => {
+    // A participation ban that commits while escalation waits for the account row: a read before
+    // the row lock sees the meta as it was, a read after it sees the ban.
+    describe.each([
+      ['mute', MUTE_POINTS],
+      ['mute and review flag', REVIEW_MUTE_POINTS],
+    ])('%s keeps meta written while it waited for the row', (_tier, points) => {
+      const CONTEST_BAN = { bannedAt: '2026-11-01T00:00:00.000Z', detailsInternal: 'reason' };
+
+      function rowChangesUnderLock(before: object, after: object) {
+        const user = { muted: false, mutedAt: null, muteExpiresAt: null, meta: before };
+        const { tx, queryRaw, userUpdate } = txClient(user, [
+          [{ sum: points }],
+          [{ last: new Date('2026-06-01') }],
+        ]);
+        let locked = false;
+        const answer = queryRaw.getMockImplementation()!;
+        queryRaw.mockImplementation(async (strings: string[], ...values: unknown[]) => {
+          if (/FROM "User" WHERE id = .* FOR NO KEY UPDATE/.test(strings.join(' '))) locked = true;
+          return (answer as (...a: unknown[]) => Promise<unknown[]>)(strings, ...values);
+        });
+        tx.user.findUnique.mockImplementation(async () =>
+          locked ? { ...user, meta: after } : user
+        );
+        mockDbWrite.$transaction.mockImplementation(async (fn: (t: typeof tx) => unknown) =>
+          fn(tx)
+        );
+        const written = () => (userUpdate.mock.calls[0][0] as { data: { meta: object } }).data.meta;
+        return { written, queryRaw };
+      }
+
+      it('keeps a participation ban set meanwhile', async () => {
+        const { written } = rowChangesUnderLock({}, { contestBanDetails: CONTEST_BAN });
+        await evaluateStrikeEscalation(1, { allowMute: true });
+        expect(written()).toMatchObject({
+          contestBanDetails: CONTEST_BAN,
+          muteReason: expect.any(String),
+        });
+      });
+
+      it('does not bring back a participation ban lifted meanwhile', async () => {
+        const { written } = rowChangesUnderLock({ contestBanDetails: CONTEST_BAN }, {});
+        await evaluateStrikeEscalation(1, { allowMute: true });
+        expect(written()).not.toHaveProperty('contestBanDetails');
+      });
+    });
+
+    it('locks the account row before the strike rows', async () => {
+      // The restriction overturn and the unmute take User then UserStrike; the reverse deadlocks.
+      const { queryRaw } = mockTransactionForEscalation(MUTE_POINTS, {
+        muted: false,
+        mutedAt: null,
+        muteExpiresAt: null,
+        meta: {},
+      });
+      await evaluateStrikeEscalation(1, { allowMute: true });
+      const order = queryRaw.mock.calls
+        .map((c) => sqlOf(c))
+        .filter((sql) => /FOR (NO KEY )?UPDATE/.test(sql))
+        .map((sql) => (sql.includes('"UserStrike"') ? 'UserStrike' : 'User'));
+      expect(order.slice(0, 2)).toEqual(['User', 'UserStrike']);
+    });
+
     it('3+ points: mutes, flags for review, invalidates session', async () => {
       const { userUpdate } = mockTransactionForEscalation(3, {
         muted: false,
@@ -846,7 +911,9 @@ describe('strike.service', () => {
         totalPoints: 0,
         action: 'none',
       });
-      const [strings, ...values] = queryRaw.mock.calls[0];
+      const [strings, ...values] = queryRaw.mock.calls.find((c) =>
+        sqlOf(c).includes(`"UserStrike"`)
+      )!;
       expect((strings as string[]).join('?')).toContain('"status" = ?::"StrikeStatus"');
       expect((strings as string[]).join('?')).toContain('"expiresAt" > NOW()');
       expect(values).toContain(StrikeStatus.Active);
@@ -1006,7 +1073,7 @@ describe('strike.service', () => {
       // functions"), so the lock has to stay one query level below the SUM — which it only does
       // while the CTE is materialized. Collapsing the levels throws on every call, and that is what
       // left the whole strike system dead in production for five months.
-      const [sql] = queryRaw.mock.calls.map(sqlOf);
+      const sql = queryRaw.mock.calls.map(sqlOf).find((s) => s.includes(`"UserStrike"`))!;
       expect(sql).toMatch(/FOR UPDATE/);
       expect(sql).toMatch(/AS MATERIALIZED/);
       expect(

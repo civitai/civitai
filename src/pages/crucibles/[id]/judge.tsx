@@ -237,26 +237,12 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
         left: {
           id: pairData.left.id,
           imageId: pairData.left.imageId,
-          userId: pairData.left.userId,
           image: pairData.left.image,
-          user: {
-            id: pairData.left.user.id,
-            username: pairData.left.user.username,
-            deletedAt: pairData.left.user.deletedAt,
-            image: pairData.left.user.image,
-          },
         },
         right: {
           id: pairData.right.id,
           imageId: pairData.right.imageId,
-          userId: pairData.right.userId,
           image: pairData.right.image,
-          user: {
-            id: pairData.right.user.id,
-            username: pairData.right.user.username,
-            deletedAt: pairData.right.user.deletedAt,
-            image: pairData.right.user.image,
-          },
         },
         watchSeconds: pairData.watchSeconds,
       }

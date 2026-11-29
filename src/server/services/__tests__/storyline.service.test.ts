@@ -1234,6 +1234,22 @@ describe('getStoryline', () => {
     });
   });
 
+  it('gives the owner alone the way back to a chapter 1 draft, and only while there is no chapter 1', async () => {
+    r.$queryRaw.mockImplementation(((strings: TemplateStringsArray) =>
+      Promise.resolve(
+        strings.join('?').includes('"StorylinePendingChapter"') ? [{ postId: 900 }] : []
+      )) as never);
+    r.storyline.findUnique.mockResolvedValue({ ...row(), chapters: [] } as never);
+    const read = (viewer: { id: number; isModerator?: boolean }) =>
+      getStoryline({ id: 10, viewer, browsingLevel: PG }).then((s) => s.firstChapterDraftPostId);
+
+    await expect(read({ id: OWNER })).resolves.toBe(900);
+    await expect(read({ id: MODERATOR, isModerator: true })).resolves.toBeNull();
+
+    r.storyline.findUnique.mockResolvedValue(row() as never);
+    await expect(read({ id: OWNER })).resolves.toBeNull();
+  });
+
   it('asks for the fields it hides on', async () => {
     await getStoryline({ id: 10, viewer: undefined, browsingLevel: PG });
     expect(r.storyline.findUnique.mock.calls[0][0]).toMatchObject({

@@ -271,3 +271,30 @@ func TestQueryTexts(t *testing.T) {
 		t.Errorf("facet: %q", got)
 	}
 }
+
+// IndexUIDs are the indexes the call reads: the route's own, or each multi-search query's, once each,
+// in the order first named.
+func TestRequestIndexUIDs(t *testing.T) {
+	cases := []struct {
+		name  string
+		route Route
+		index string
+		body  string
+		want  []string
+	}{
+		{"index search", RouteSearch, "tools_v2", `{"q":"a"}`, []string{"tools_v2"}},
+		{"facet search", RouteFacet, "users_v3", `{"facetName":"x","q":"b"}`, []string{"users_v3"}},
+		{"multi-search, a repeated index", RouteMulti, "",
+			`{"queries":[{"indexUid":"users_v3","q":"a"},{"indexUid":"tools_v2","q":"b"},{"indexUid":"users_v3","q":"c"}]}`,
+			[]string{"users_v3", "tools_v2"}},
+	}
+	for _, tc := range cases {
+		req, err := ParseBody(tc.route, tc.index, []byte(tc.body))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := req.IndexUIDs(); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

@@ -81,6 +81,10 @@ type SearchDeps struct {
 	// through gets Node's passthrough answer (sitesearch.Compute), on the public route and in the
 	// shadow alike; nil or off, every answer is checked and scanned in full.
 	Passthrough interface{ On() bool }
+	// IndexStamps reads an index's updatedAt for the serve-side parity replay's churn check (the search
+	// backend's own client, set only with FEED_GO_SEARCH_PARITY_FACET_COUNTS on). nil: nothing is read,
+	// and no replay is counted facet_counts.
+	IndexStamps sitesearch.IndexStamper
 }
 
 // searchPassthrough is whether this request follows the Node app's passthrough (SearchDeps.Passthrough).
@@ -418,11 +422,18 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 				return nil, fallback.New("search-rate-limited")
 			}
 		}
+		// The churn check's first read, on a request drawn for the replay (withSearchParityDraw): each
+		// index the call reads, just before the call (nil when a read fails: the replay is then
+		// classified as with the check off).
+		var before []indexStamp
+		if serving && searchSampledBefore(r) && req.CheckIndexes() == nil {
+			before = s.readIndexStamps(ctx, searchStampBefore, req.IndexUIDs())
+		}
 		ans, err := sitesearch.Compute(ctx, up, req, viewer, s.searchPassthrough())
 		if err != nil {
 			return nil, err
 		}
-		c := &computed{payload: ans.Body}
+		c := &computed{payload: ans.Body, searchBefore: before}
 		if !serving {
 			c.payload = searchShadowDocument(ans)
 		}
@@ -589,6 +600,9 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 		// searchPreCompute: a blocked region is always handed back.
 		if err = s.searchPreCompute(r); err == nil {
 			r = r.WithContext(withSearchCharge(r.Context(), charge)) //nolint:contextcheck // derived from the request's own context (which carries the span when tracing is on)
+			// With the replay's churn check on, the sample is drawn here, before the compute reads the
+			// indexes and calls the backend (sampleSearchParity does not draw again).
+			r = s.withSearchParityDraw(r)
 			c, err = s.computeServe(r, EndpointSearch, s.searchCompute(true))
 		}
 	}

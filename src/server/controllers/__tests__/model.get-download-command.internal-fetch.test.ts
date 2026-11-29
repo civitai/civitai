@@ -44,6 +44,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   dbMock.dbRead.modelVersion.findFirst.mockResolvedValue({
     id: 123,
+    status: 'Published',
     name: 'v1',
     trainedWords: [],
     createdAt: new Date('2026-01-01T00:00:00Z'),
@@ -63,6 +64,8 @@ beforeEach(() => {
         url: 'https://example.invalid/model.safetensors',
         name: 'model.safetensors',
         type: 'Model',
+        visibility: 'Public',
+        replacedAt: null,
         metadata: {},
         hashes: [{ hash: 'abc' }],
       },

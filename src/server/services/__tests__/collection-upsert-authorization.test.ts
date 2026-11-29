@@ -4,6 +4,8 @@ import type * as TextScanSubmit from '~/server/services/text-scan/submit';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { imageUrlOwnersFake } from '~/server/services/__tests__/image-url-ownership.fake';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+// Axiom: the only outside sign that a new cover was queued for ingestion.
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
 
@@ -121,6 +123,56 @@ describe('upsertCollection authorization', () => {
     expect(updateArgs.data.read).toBeUndefined();
     expect(updateArgs.data.write).toBeUndefined();
     expect(updateArgs.data.mode).toBeUndefined();
+  });
+
+  describe('collection mode', () => {
+    const created = { id: COLLECTION_ID, name: 'New', read: 'Private', userId: OWNER_ID };
+    const create = (actor: { isModerator?: boolean }) =>
+      upsertCollection({
+        input: {
+          name: 'New',
+          read: 'Private',
+          type: 'Image',
+          mode: 'Contest',
+          userId: OWNER_ID,
+          isMember: true,
+          ...actor,
+        },
+      } as never);
+    const update = (actor: { userId: number; isModerator?: boolean }) =>
+      upsertCollection({
+        input: {
+          id: COLLECTION_ID,
+          name: 'Mine',
+          mode: 'Contest',
+          isMember: true,
+          ...actor,
+        },
+      } as never);
+
+    it('is not set on create by a non-moderator', async () => {
+      mockDbWrite.collection.create.mockResolvedValue(created as never);
+      await create({});
+      expect(mockDbWrite.collection.create.mock.calls[0][0].data.mode).toBeUndefined();
+    });
+
+    it('is not changed on update by a non-moderator owner', async () => {
+      arrange({ actorId: OWNER_ID });
+      await update({ userId: OWNER_ID });
+      expect(mockDbWrite.collection.update.mock.calls[0][0].data.mode).toBeUndefined();
+    });
+
+    it('is set on create by a moderator', async () => {
+      mockDbWrite.collection.create.mockResolvedValue(created as never);
+      await create({ isModerator: true });
+      expect(mockDbWrite.collection.create.mock.calls[0][0].data.mode).toBe('Contest');
+    });
+
+    it('is changed on update by a moderator who does not own the collection', async () => {
+      arrange({ actorId: MANAGER_ID });
+      await update({ userId: MANAGER_ID, isModerator: true });
+      expect(mockDbWrite.collection.update.mock.calls[0][0].data.mode).toBe('Contest');
+    });
   });
 
   describe('the cover image', () => {
@@ -813,5 +865,152 @@ describe('upsertCollection cover image', () => {
     });
     expect(image.create).not.toHaveProperty('postId');
     expect(image.create).not.toHaveProperty('index');
+  });
+});
+
+describe('upsertCollection create with a cover image', () => {
+  const KEY = '7a1d5e02-4c3b-4f9e-8d61-0b2e9c7f4a18';
+  const OTHER_ID = 555;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDbWrite.collection.create.mockResolvedValue({
+      id: COLLECTION_ID,
+      read: 'Private',
+      write: 'Private',
+      userId: OWNER_ID,
+      mode: null,
+      image: null,
+    } as never);
+  });
+
+  // Answers from these rows and the bound values, so a wrong key set or userId is seen.
+  const withRows = (
+    rows: {
+      id: number;
+      url: string;
+      userId: number;
+      ingestion?: string;
+      blockedFor?: string | null;
+    }[],
+    issuedTo: number = OWNER_ID
+  ) => {
+    redisMock.redis.mGet.mockResolvedValue([String(issuedTo)] as never);
+    mockDbWrite.$queryRaw.mockImplementation(imageUrlOwnersFake(rows));
+    mockDbWrite.image.findUnique.mockImplementation(
+      (async ({ where }: { where: { id: number } }) =>
+        rows.find((r) => r.id === where.id) ?? null) as never
+    );
+  };
+  const create = (image?: Record<string, unknown>) =>
+    upsertCollection({
+      input: { name: 'New', type: 'Image', userId: OWNER_ID, isMember: true, image },
+    } as never);
+  const imageWrite = () => mockDbWrite.collection.create.mock.calls[0][0].data.image;
+
+  it('saves a newly uploaded cover with the collection, from client columns only', async () => {
+    withRows([]);
+
+    await create({ id: undefined, url: KEY, type: 'image', width: 10, postId: 9_001, index: 2 });
+
+    const { create: row } = imageWrite() as { create: Record<string, unknown> };
+    // Prisma takes a nested image write only on the relation form of the owner.
+    const { data } = mockDbWrite.collection.create.mock.calls[0][0];
+    expect(data.user).toEqual({ connect: { id: OWNER_ID } });
+    expect(data).not.toHaveProperty('userId');
+    expect(row).toMatchObject({ url: KEY, width: 10, userId: OWNER_ID });
+    expect(row.id).toBeUndefined();
+    expect(row).not.toHaveProperty('postId');
+    expect(row).not.toHaveProperty('index');
+  });
+
+  it("refuses the caller's own image when it is blocked, before creating anything", async () => {
+    withRows([
+      { id: 55, url: 'own-key', userId: OWNER_ID, ingestion: 'Blocked', blockedFor: null },
+    ]);
+
+    await expect(create({ id: 55, url: 'own-key', type: 'image' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mockDbWrite.collection.create).not.toHaveBeenCalled();
+  });
+
+  it("lets a moderator use another user's image", async () => {
+    withRows([{ id: 1, url: KEY, userId: OTHER_ID, ingestion: 'Scanned', blockedFor: null }]);
+
+    await upsertCollection({
+      input: {
+        name: 'New',
+        type: 'Image',
+        userId: OWNER_ID,
+        isMember: true,
+        isModerator: true,
+        image: { id: 1, url: KEY, type: 'image' },
+      },
+    } as never);
+
+    expect(imageWrite()).toEqual({ connect: { id: 1 } });
+  });
+
+  it("connects the caller's own image by id", async () => {
+    withRows([{ id: 55, url: 'own-key', userId: OWNER_ID }]);
+
+    await create({ id: 55, url: 'own-key', type: 'image' });
+
+    expect(imageWrite()).toEqual({ connect: { id: 55 } });
+  });
+
+  it("refuses another user's image, before creating anything", async () => {
+    for (const image of [
+      { id: 1, url: KEY, type: 'image' },
+      { url: KEY, type: 'image' },
+    ]) {
+      vi.clearAllMocks();
+      withRows([{ id: 1, url: KEY, userId: OTHER_ID }]);
+
+      await expect(create(image)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockDbWrite.collection.create).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses a new upload whose key was issued to another user', async () => {
+    withRows([], OTHER_ID);
+
+    await expect(create({ url: KEY, type: 'image' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mockDbWrite.collection.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['queues a new Pending cover for ingestion', 'Pending', [[99]]],
+    ['control: leaves an already-scanned cover alone', 'Scanned', []],
+  ])('%s', async (_, ingestion, queued) => {
+    withRows([]);
+    mockDbWrite.collection.create.mockResolvedValue({
+      id: COLLECTION_ID,
+      read: 'Private',
+      write: 'Private',
+      userId: OWNER_ID,
+      mode: null,
+      image: { id: 99, url: KEY, ingestion, type: 'image' },
+    } as never);
+
+    await create({ url: KEY, type: 'image' });
+
+    expect(
+      loggingMock.logToAxiom.mock.calls
+        .map(([entry]) => entry as { name?: string; imageIds?: number[]; userId?: number })
+        .filter((entry) => entry.name === 'collection-image-ingest:enqueue')
+        .map((entry) => [entry.imageIds?.[0]])
+    ).toEqual(queued);
+  });
+
+  it('writes no cover when none was picked', async () => {
+    withRows([]);
+
+    await create();
+
+    expect(imageWrite()).toBeUndefined();
   });
 });
