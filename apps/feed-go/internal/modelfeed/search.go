@@ -40,7 +40,7 @@ func levelBits(level int) []string {
 // searchModelIDs runs the search. No search backend configured is `input-query` (the Node app then
 // makes its own call). A call the guard rejected (v1models.ErrSearchRejected: the circuit open, the
 // concurrency cap reached) was never made and is `input-query` too; any other failure is
-// `input-query-search-failed`: Node makes its own call and decides its own answer (its 503 on a
+// `model-query-search-failed`: Node makes its own call and decides its own answer (its 503 on a
 // brownout).
 func (d *Deps) searchModelIDs(ctx context.Context, query string, level, take int) ([]int, error) {
 	if d.Search == nil {
@@ -54,7 +54,7 @@ func (d *Deps) searchModelIDs(ctx context.Context, query string, level, take int
 		if errors.Is(err, v1models.ErrSearchRejected) {
 			return nil, fallback.New("input-query")
 		}
-		return nil, fallback.Wrap("input-query-search-failed", err)
+		return nil, fallback.Wrap("model-query-search-failed", err)
 	}
 	return ids, nil
 }

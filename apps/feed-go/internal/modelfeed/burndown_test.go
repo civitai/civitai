@@ -452,7 +452,7 @@ func TestServeTextSearchNoPin(t *testing.T) {
 }
 
 // The search's failures: no backend is `input-query`; a call the guard refused is `input-query`; any
-// other failure is `input-query-search-failed` (Node makes its own call). None reaches a page query.
+// other failure is `model-query-search-failed` (Node makes its own call). None reaches a page query.
 func TestServeTextSearchFailures(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -461,7 +461,7 @@ func TestServeTextSearchFailures(t *testing.T) {
 	}{
 		{"no backend", nil, "input-query"},
 		{"rejected", &fakeSearch{err: v1models.ErrSearchRejected}, "input-query"},
-		{"failed", &fakeSearch{err: errors.New("search: status 502")}, "input-query-search-failed"},
+		{"failed", &fakeSearch{err: errors.New("search: status 502")}, "model-query-search-failed"},
 	} {
 		e, _ := searchEnv(nil, []testRow{{id: 1, owner: 9, cursor: "a"}})
 		e.deps.Search = c.search
