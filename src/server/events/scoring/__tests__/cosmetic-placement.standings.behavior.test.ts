@@ -53,6 +53,7 @@ const { eventPointsRefereeSql, eventPointsRefereeUsersSql } = await import(
   '~/server/events/points/referee.sql'
 );
 const { REFEREE_FULL_PLAN } = await import('~/server/events/points/referee-shards');
+type RefereeFullPlan = typeof REFEREE_FULL_PLAN;
 const { logToAxiom } = await import('~/server/logging/client');
 const { isCrucibleTeamAwardRowsSql } = await import('~/server/events/scoring/crucible-team-awards');
 const { eventSeasonKeys, hatTopicId, LIVE_BUCKET_MS, previewTopicId } = await import(
@@ -860,7 +861,7 @@ describe('referee snapshot', () => {
     ]);
     const result = await runEventPointsReferee(scored, 'live', HOURLY);
 
-    expect(result.recomputeFrom).toBe('2026-11-04T00:00:00.000Z');
+    expect(result).toMatchObject({ recomputeFrom: '2026-11-04T00:00:00.000Z' });
     expect(await stored()).toEqual([
       ['2026-11-02', 1, 'claimed', 10],
       ['2026-11-04', 1, 'claimed', 5],
@@ -901,7 +902,7 @@ describe('referee snapshot', () => {
       undefined,
       ONE_RUN
     );
-    expect(retried.recomputeFrom).toBe(seasonStart);
+    expect(retried).toMatchObject({ recomputeFrom: seasonStart });
 
     // Landed now: a second run that hour is an hourly one.
     const again = await runEventPointsReferee(
@@ -911,7 +912,7 @@ describe('referee snapshot', () => {
       undefined,
       ONE_RUN
     );
-    expect(again.recomputeFrom).toBe('2026-11-04T00:00:00.000Z');
+    expect(again).toMatchObject({ recomputeFrom: '2026-11-04T00:00:00.000Z' });
   });
 
   // After the end every run is whole-season; one that cannot fit must not stop the season settling.
@@ -942,7 +943,7 @@ describe('referee snapshot', () => {
       undefined,
       ONE_RUN
     );
-    expect(fallback.recomputeFrom).toBe('2026-11-30T00:00:00.000Z');
+    expect(fallback).toMatchObject({ recomputeFrom: '2026-11-30T00:00:00.000Z' });
 
     // The nightly hour still tries the whole season; once one lands, every run is whole-season again.
     const nightly = await runEventPointsReferee(
@@ -952,7 +953,7 @@ describe('referee snapshot', () => {
       undefined,
       ONE_RUN
     );
-    expect(nightly.recomputeFrom).toBe(seasonStart);
+    expect(nightly).toMatchObject({ recomputeFrom: seasonStart });
     const after = await runEventPointsReferee(
       scored,
       'live',
@@ -960,7 +961,7 @@ describe('referee snapshot', () => {
       undefined,
       ONE_RUN
     );
-    expect(after.recomputeFrom).toBe(seasonStart);
+    expect(after).toMatchObject({ recomputeFrom: seasonStart });
   });
 
   // The winner is named on the first final run: not on totals with removals left un-netted.
@@ -1087,7 +1088,7 @@ describe('referee snapshot', () => {
       expect(first).not.toHaveProperty('queueLanded');
       // Half the shards staged: the event's own days before the hourly window are untouched.
       const event1 = (await snapshot()).filter((r) => r.event === scored.name);
-      expect(event1.filter((r) => r.day < '2026-11-04')).toMatchObject([{ points: 999 }]);
+      expect(event1.filter((r) => String(r.day) < '2026-11-04')).toMatchObject([{ points: 999 }]);
       expect((await snapshot()).filter((r) => r.event === landedEvent)).toHaveLength(2);
 
       const second = await runEventPointsReferee(scored, 'live', NEXT_HOUR, undefined, QUEUED);
@@ -1124,7 +1125,7 @@ describe('referee snapshot', () => {
     const NIGHT = { ...REFEREE_FULL_PLAN, gapMs: undefined };
     type SettleArg = ShardArg & { query_params?: { actorShards?: number } };
     // Each settle query a run sent, as shards:shard:recomputeFrom day.
-    const settles = async (time: string, plan: typeof NIGHT) => {
+    const settles = async (time: string, plan: RefereeFullPlan) => {
       ch.query.mockClear();
       const result = await runEventPointsReferee(scored, 'live', new Date(time), undefined, plan);
       const sent = (ch.query.mock.calls as [SettleArg][])
@@ -1214,7 +1215,7 @@ describe('referee snapshot', () => {
         expect(result, time).not.toHaveProperty('queueLanded');
         const own = (await snapshot()).filter((r) => r.event === scored.name);
         expect(
-          own.filter((r) => r.day < '2026-11-04'),
+          own.filter((r) => String(r.day) < '2026-11-04'),
           time
         ).toMatchObject([{ points: 999 }]);
       }

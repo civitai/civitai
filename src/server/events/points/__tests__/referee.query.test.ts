@@ -409,8 +409,6 @@ describe('referee actor shards', () => {
   });
 });
 
-// The server stops the query using the most memory when the whole server runs out, whatever else
-// filled it.
 describe('referee shard retry', () => {
   type Arg = { query: string; query_id?: string; query_params?: Record<string, unknown> };
   const memoryKill = () =>

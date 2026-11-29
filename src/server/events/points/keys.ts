@@ -74,9 +74,9 @@ export function eventSeasonKeys(event: string, season: EventPointSeason) {
     cut: `${root}:cut` as const,
     // ms the referee last settled removals to; unlike cut, it advances through the finalize window
     removeCut: `${root}:remove-cut` as const,
-    // ms of the referee's last whole-season settle that landed
+    // ms of the referee's last whole-season settle that landed: for a queue, the time it was opened
     fullAt: `${root}:full-at` as const,
-    // ms of the referee's last whole-season settle whose ClickHouse query failed
+    // ms of the referee's last whole-season settle, or queue step, that failed
     fullFailedAt: `${root}:full-failed-at` as const,
     // JSON: the open whole-season queue's window, restricted list and weights (RefereeFullQueue)
     fullQueue: `${root}:full-queue` as const,

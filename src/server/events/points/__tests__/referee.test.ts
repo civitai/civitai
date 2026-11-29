@@ -26,6 +26,7 @@ const EVENT = {
   previewFrom: new Date('2026-10-09T00:00:00.000Z'),
   startDate: new Date('2026-11-01T00:00:00.000Z'),
   endDate: new Date('2026-12-01T00:00:00.000Z'),
+  teams: [],
   scoring,
 };
 
@@ -137,8 +138,9 @@ describe('refereeWindow', () => {
       });
 
       // The plan's queue runs only in quiet hours, so the hold waits for the window before it
-      // counts the queue's runs: 03:00 to 06:00 after a midnight close, then three hours.
-      it('holds final until a queue run in the next quiet window could land, plus three hours', () => {
+      // counts the queue's runs, plus one spare to make up a failed step: 03:00 to 06:00 after a
+      // midnight close, then 03:00 the next night, then three hours.
+      it('holds final until a queue in quiet hours could land with one step made up, plus three hours', () => {
         const hold = (time: string) =>
           refereeWindow(
             FINALIZING,
@@ -147,8 +149,8 @@ describe('refereeWindow', () => {
             undefined,
             Date.parse('2026-12-01T00:07:00.000Z')
           );
-        expect(hold('2026-12-02T08:59:00.000Z').final).toBe(false);
-        expect(hold('2026-12-02T09:00:00.000Z')).toMatchObject({
+        expect(hold('2026-12-03T05:59:00.000Z').final).toBe(false);
+        expect(hold('2026-12-03T06:00:00.000Z')).toMatchObject({
           final: true,
           finalOnFallback: true,
         });

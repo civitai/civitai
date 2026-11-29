@@ -64,9 +64,11 @@ const POST_SEASON_FULL_GRACE_MS = 3 * HOUR_MS;
 // whole-season settle up to the finalize window's close. While none has, final is held past the close
 // until a whole-season queue opened at the close could have landed (its runs counted in quiet hours
 // only), plus three hours, then given on the hourly window's numbers with an alert, so a person can
-// check the days it did not recompute before the result is used.
+// check the days it did not recompute before the result is used. Confined to quiet hours, a queue
+// cannot make up a failed step in those three hours, so the hold counts one spare run: the winner's
+// cosmetic cannot be taken back once granted.
 export function finalHoldEnd(removeEnd: number, plan: RefereeFullPlan) {
-  const runs = Math.ceil(plan.shards / plan.perRun);
+  const runs = Math.ceil(plan.shards / plan.perRun) + (plan.quietHours ? 1 : 0);
   const first = Math.ceil(removeEnd / HOUR_MS) * HOUR_MS;
   let counted = 0;
   // Bounded, so quiet hours that never come cannot hang the settle: the hold then ends runs + 1 days
@@ -77,9 +79,10 @@ export function finalHoldEnd(removeEnd: number, plan: RefereeFullPlan) {
   }
   return first + (runs + 1) * DAY_MS;
 }
-// Both ClickHouse queries of one settle together, sized for a whole-season window (the nightly run,
-// and every run once the season has ended). It, the hat sync and the Postgres and Redis writes must
-// stay under SETTLE_LOCK_S.
+// Every ClickHouse query of one run together: a whole-season queue step (less
+// REFEREE_HOURLY_RESERVE_S) and the hourly settle after it, or one whole-season settle when the plan
+// takes the season in one run. It, the hat sync and the Postgres and Redis writes must stay under
+// SETTLE_LOCK_S.
 export const REFEREE_CLICKHOUSE_BUDGET_S = 35 * 60;
 // Held back from a whole-season queue step for the hourly settle that follows it in the same run, so a
 // slow or retried step fails on its own instead of leaving the live totals unsettled.
@@ -542,7 +545,6 @@ async function landedShards(event: RefereeEvent, season: EventPointSeason) {
   return new Set(rows.map((r) => Number(r.shard)));
 }
 
-// Adds the shards' sums to the stage, and marks them landed, in one transaction.
 async function stageShards(
   event: RefereeEvent,
   season: EventPointSeason,
@@ -926,14 +928,16 @@ export async function runEventPointsReferee(
   // A preview's cut never passes the start, so no award reaches its base.
   const awards = await loadTeamAwards(event, window.cut);
   await writeDailySnapshot(event, window, rows);
-  // Only decides whether the next hour also runs whole-season: a failed write must not fail the settle.
+  // Read by the next runs: whether the hour after the nightly one, and every run after the season's
+  // end, runs whole-season, and whether a final run has its removals netted. Unwritten, the next
+  // runs settle the whole season again, so it must not fail this one.
   if (window.full)
     try {
       await sysRedis.set(keys.fullAt, String(now.getTime()));
     } catch (error) {
       logSysRedisFailOpen('write-degraded', 'refereeFullAt', error, { event: event.name });
     }
-  // Before the snapshot is used: the result named on it misses removals on the days it kept.
+  // A winner is about to be named on days this run did not recompute, so a person must check them.
   if (window.finalOnFallback)
     logToAxiom({
       type: 'error',

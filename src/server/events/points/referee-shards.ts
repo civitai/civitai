@@ -25,7 +25,6 @@ export type RefereeFullPlan = {
   quietHours?: { from: number; to: number };
   gapMs?: number;
 };
-// 4 shards per run in a quiet window of 4 runs finish a 16-shard queue in one night.
 export const REFEREE_FULL_PLAN: RefereeFullPlan = {
   shards: 16,
   perRun: 4,
