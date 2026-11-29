@@ -2990,3 +2990,135 @@ describe('ratelimit module', () => {
     expect(rl.allowance(128, true, 1100)).toBe(0);
   });
 });
+
+describe('flush embed wait', () => {
+  const WAIT_MS = 40;
+
+  /**
+   * One workflow per image. Workflows for ids in `stuck` are accepted but never picked up: their
+   * polls answer only once aborted, or, with `lateMs`, return a result that long after, ignoring
+   * the abort, as a response already on the wire would.
+   */
+  function orchestrator(stuck: Set<string>, { lateMs }: { lateMs?: number } = {}) {
+    const posts: string[][] = [];
+    const cancels: string[] = [];
+    let n = 0;
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        cancels.push(decodeURIComponent(String(url).split('/').pop()!));
+        return new Response(JSON.stringify({ id: 'x', status: 'canceled' }), { status: 200 });
+      }
+      if (init?.method === 'POST') {
+        const ids = stepIds(init);
+        posts.push(ids);
+        if (!ids.some((id) => stuck.has(id))) return new Response(workflowBody(ids));
+        return new Response(JSON.stringify({ id: `wf-${ids[0]}-${++n}`, status: 'unassigned' }));
+      }
+      const id = String(url).match(/wf-(\d+)-/)![1];
+      if (lateMs !== undefined) {
+        await new Promise((r) => setTimeout(r, lateMs));
+        return new Response(workflowBody([id]));
+      }
+      return new Promise<Response>((_, reject) => {
+        const signal = init?.signal;
+        if (!signal) return; // Never answers: nothing can stop waiting on it.
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }) as unknown as typeof fetch;
+    const embedder = new Embedder({
+      endpoint: 'http://orch',
+      token: 't',
+      maxInFlight: 128,
+      maxRetries: 0,
+      batchSize: 1,
+      priority: 'normal',
+      fetch: fetchImpl,
+      sleep: async () => undefined,
+    });
+    return { embedder, posts, cancels };
+  }
+
+  function setup(stuck: Set<string>, opts?: { lateMs?: number }) {
+    const pg = new FakePg().put(imageRow(1), imageRow(2));
+    const store = new FakeStore();
+    const orch = orchestrator(stuck, opts);
+    const commits: unknown[] = [];
+    const queue = new VectorSyncQueue(
+      { pg: pg as unknown as Pool, store, embedder: orch.embedder, embedWaitMs: WAIT_MS },
+      async (o) => void commits.push(o)
+    );
+    queue.add(1, { topic: 'postgres.Image', partition: 0, offset: '0' });
+    queue.add(2, { topic: 'postgres.Image', partition: 0, offset: '1' });
+    return { store, queue, commits, ...orch };
+  }
+  const postsFor = (posts: string[][], id: string) => posts.filter((p) => p.includes(id)).length;
+
+  test('a workflow that is never picked up ends the flush at the wait: the rest is stored and committed, that id retried', async () => {
+    const { store, queue, commits, cancels } = setup(new Set(['2']));
+    await queue.flush();
+    expect(store.points.has(1)).toBe(true);
+    expect(store.points.has(2)).toBe(false);
+    expect(commits).toEqual([[{ topic: 'postgres.Image', partition: 0, offset: '2' }]]);
+    expect([...queue.deferred]).toEqual([2]);
+    expect(cancels).toEqual(['wf-2-1']);
+  });
+
+  test('a result arriving after the wait is discarded, not stored', async () => {
+    const { store, queue } = setup(new Set(['2']), { lateMs: WAIT_MS * 3 });
+    await queue.flush();
+    await new Promise((r) => setTimeout(r, WAIT_MS * 5));
+    expect(store.points.has(2)).toBe(false);
+    expect([...queue.deferred]).toEqual([2]);
+  });
+
+  test('vectors whose model check is still running at the wait are discarded, not stored', async () => {
+    const { store, queue } = setup(new Set());
+    let checks = 0;
+    store.assertModel = async (stamp) => {
+      if (++checks > 1) await new Promise((r) => setTimeout(r, WAIT_MS * 3));
+      store.stamps.push(stamp);
+    };
+    await queue.flush();
+    await new Promise((r) => setTimeout(r, WAIT_MS * 5));
+    expect(store.points.has(1)).toBe(true);
+    expect(store.points.has(2)).toBe(false);
+    expect([...queue.deferred]).toEqual([2]);
+  });
+
+  test('an id left unfinished is embedded by a later flush, with no new event for it', async () => {
+    const stuck = new Set(['2']);
+    const { store, queue, commits, posts } = setup(stuck);
+    await queue.flush();
+    stuck.clear();
+    await queue.flush();
+    expect(postsFor(posts, '2')).toBe(2);
+    expect(store.points.has(2)).toBe(true);
+    expect(queue.deferred.size).toBe(0);
+    // Nothing new to commit: the first flush already covered both offsets.
+    expect(commits).toHaveLength(1);
+  });
+
+  test('an id that keeps outlasting the wait is retried a bounded number of times, then dropped', async () => {
+    const { queue, posts } = setup(new Set(['2']));
+    for (let flush = 0; flush < 6; flush++) await queue.flush();
+    // The first attempt and three retries.
+    expect(postsFor(posts, '2')).toBe(4);
+    expect(queue.deferred.size).toBe(0);
+  });
+
+  test('a later success clears the retry count, so an id outlasting the wait again gets every retry', async () => {
+    const stuck = new Set(['2']);
+    const { store, queue, posts } = setup(stuck);
+    await queue.flush();
+    await queue.flush();
+    stuck.clear();
+    await queue.flush();
+    // Its point is gone again (as after a re-scan), so the next event embeds it afresh.
+    stuck.add('2');
+    store.points.delete(2);
+    queue.add(2, { topic: 'postgres.Image', partition: 0, offset: '2' });
+    for (let flush = 0; flush < 6; flush++) await queue.flush();
+    // Three attempts before the success, then a fresh first attempt and three retries.
+    expect(postsFor(posts, '2')).toBe(3 + 4);
+  });
+});

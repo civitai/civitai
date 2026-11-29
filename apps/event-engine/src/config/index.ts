@@ -254,6 +254,9 @@ export const config = {
     embedEnabled: process.env.VECTOR_SYNC_EMBED_ENABLED === 'true',
     // Events for one image arriving within this window collapse into one re-read.
     debounceMs: vectorInt('VECTOR_SYNC_DEBOUNCE_MS', 5000, 0, 600_000),
+    // How long a consumer flush waits on its embed workflows before committing what finished and
+    // retrying the rest in a later flush; well under the 30-minute step timeout. 0 waits for all.
+    embedWaitSeconds: vectorInt('VECTOR_SYNC_EMBED_WAIT_SECONDS', 300, 0, 1800),
     qdrantUrl: process.env.QDRANT_URL ?? 'http://localhost:6333',
     qdrantApiKey: process.env.QDRANT_API_KEY || undefined,
     // Writes go to the collection, reads to the alias, so a model migration can fill a new

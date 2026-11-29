@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import { config } from '@/config';
 import { CONNECTOR_NAME } from '@/services/debezium-manager';
-import { buildEmbedInput, type Embedder, type EmbedInput } from './embedder';
+import { buildEmbedInput, type Embedder, type EmbedInput, type EmbedResult } from './embedder';
 import { isEligible, type ImageRow } from './eligibility';
 import type { VectorStore } from './qdrant';
 import { getImageRows, getPayloads, type ImagePayload } from './source';
@@ -17,6 +17,11 @@ export type SyncDeps = {
   /** Null when embedding is switched off: eligible images with no point are counted, not embedded. */
   embedder: Pick<Embedder, 'embed'> | null;
   dryRun?: boolean;
+  /**
+   * How long one sync waits on its embed workflows; what is still running then is left out
+   * (SyncStats.unfinishedIds). Unset waits for every workflow.
+   */
+  embedWaitMs?: number;
 };
 
 export type SyncStats = {
@@ -29,6 +34,8 @@ export type SyncStats = {
   skipped: Record<string, number>;
   /** Ids that needed embedding while it was off; the consumer retries them later. */
   deferredIds?: number[];
+  /** Ids whose embed was still running at `embedWaitMs`: nothing stored, the caller retries them. */
+  unfinishedIds?: number[];
 };
 
 export function emptyStats(): SyncStats {
@@ -136,13 +143,24 @@ export async function syncRows(
   // Each workflow's vectors are stored as it returns, so a process killed mid-call loses only
   // the workflows still in flight; a re-run finds the rest as existing points.
   const store = vectorWriter(payloads, stats, deps);
-  const result = await deps.embedder.embed(inputs, {
-    acceptStamp: (stamp) => deps.store.assertModel(stamp),
-    onVectors: async (vectors) => void (await store(vectors)),
-  });
+  // A few workflows the orchestrator never picks up would otherwise hold the whole sync (and the
+  // consumer's offsets) until their 30-minute step timeout expires them.
+  const wait = deps.embedWaitMs ? new AbortController() : null;
+  const timer = wait && setTimeout(() => wait.abort(), deps.embedWaitMs);
+  let result: EmbedResult;
+  try {
+    result = await deps.embedder.embed(inputs, {
+      acceptStamp: (stamp) => deps.store.assertModel(stamp),
+      onVectors: async (vectors) => void (await store(vectors)),
+      signal: wait?.signal,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   // Whatever was not stored as it came (an embedder without onVectors, or a failed early write).
   await store(result.vectors);
   stats.failed = result.failed.length;
+  if (result.unfinished?.length) stats.unfinishedIds = result.unfinished;
 
   // Stored what was paid for; now surface the failure so the caller retries the rest.
   if (result.error) throw result.error;

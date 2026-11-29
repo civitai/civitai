@@ -161,6 +161,12 @@ the metrics watcher and never configures the Debezium connector.
 - Image ids collect for `VECTOR_SYNC_DEBOUNCE_MS`, so a burst of tag rows for one image becomes
   one re-read. Offsets are committed only after the Qdrant writes for everything before them
   succeed.
+- A flush waits at most `VECTOR_SYNC_EMBED_WAIT_SECONDS` (default 300, at most 1800, 0 waits for
+  all) on its embed workflows, so a few that the orchestrator never picks up cannot hold the
+  offsets for the 30-minute step timeout. It then stores what finished, cancels the workflows
+  still running, discards anything they return later, and commits. The images left unfinished
+  join the deferred list (the flush log's `requeued`) and go again in later flushes, at most 3
+  flushes in a row each; past that they are dropped (logged) for the reconciler.
 - It embeds only when `VECTOR_SYNC_EMBED_ENABLED` and `CDC_IMAGE_ENABLED` are both on. Block,
   review and scan changes touch only the Image row, so without Image events a blocked image
   would keep its vector. Otherwise it only deletes and updates payloads, and counts what it
