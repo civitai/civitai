@@ -489,10 +489,13 @@ export const upsertChallengeCategorySchema = z.object({
 // Moderator: Create/Update challenge
 // Base schema is a ZodObject so the form can use .omit().extend()
 /**
- * The allowed-level mask the edit form shows for a stored one: only the browsable levels. Display
- * only; `allowedNsfwLevel` still rejects anything higher from every caller.
+ * The allowed-level mask the edit form loads for a stored one. An Active challenge's picker is
+ * locked and the save restores the stored mask, so there it shows only the browsable levels; any
+ * other challenge loads as stored, so a mask over the cap is refused until the moderator picks one.
+ * `allowedNsfwLevel` rejects anything higher from every caller either way.
  */
-export const formAllowedNsfwLevel = (stored: number) => stored & allBrowsingLevelsFlag;
+export const formAllowedNsfwLevel = (stored: number, status: ChallengeStatus) =>
+  status === ChallengeStatus.Active ? stored & allBrowsingLevelsFlag : stored;
 
 export const upsertChallengeBaseSchema = z.object({
   id: z.number().optional(),

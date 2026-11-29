@@ -310,10 +310,9 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
       coverImage: challenge?.coverImage ?? undefined,
       modelVersionIds: challenge?.modelVersionIds ?? [],
       nsfwLevel: challenge?.nsfwLevel ?? 1,
-      // A challenge saved before the level cap can hold Blocked; the picker is locked once Active.
       allowedNsfwLevel:
         challenge?.allowedNsfwLevel != null
-          ? formAllowedNsfwLevel(challenge.allowedNsfwLevel)
+          ? formAllowedNsfwLevel(challenge.allowedNsfwLevel, challenge.status)
           : sfwBrowsingLevelsFlag,
       buzzType: challenge?.buzzType ?? (domainBuzzType === 'green' ? 'green' : 'yellow'),
       judgeId: challenge?.judgeId ? String(challenge.judgeId) : isUser ? '' : '1',

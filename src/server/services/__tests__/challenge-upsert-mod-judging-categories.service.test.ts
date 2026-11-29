@@ -360,6 +360,14 @@ describe('upsertChallenge (moderator path) — a mask saved before the level cap
     expect(allowedLevel.safeParse(63).success).toBe(false);
   });
 
+  // Not Active: the picker is open and the save writes what it submits, so the form must not
+  // lower the mask on its own; the moderator has to choose the levels.
+  it('loads a Scheduled challenge stored at 63 as stored, so its save is refused', () => {
+    expect(
+      allowedLevel.safeParse(formAllowedNsfwLevel(63, ChallengeStatus.Scheduled)).success
+    ).toBe(false);
+  });
+
   it('saves a title edit on an Active challenge stored at 63, which keeps 63', async () => {
     mockDbRead.challenge.findUnique.mockResolvedValue({
       collectionId: null,
@@ -380,7 +388,7 @@ describe('upsertChallenge (moderator path) — a mask saved before the level cap
       judgingCategories: null,
     });
     // What the edit form submits for that challenge, checked as the router checks it.
-    const submitted = allowedLevel.parse(formAllowedNsfwLevel(63));
+    const submitted = allowedLevel.parse(formAllowedNsfwLevel(63, ChallengeStatus.Active));
 
     await upsertChallenge({
       ...baseInput,
