@@ -988,22 +988,26 @@ async function getPostEditTexts(postId: number) {
   });
 }
 
-export const getPostEditImages = async ({
-  id,
+type PostEditView = Omit<PostEditInput, keyof GetByIdInput>;
+
+/** The images of a post the editor serves to this request: every read of an editor row uses it. */
+function editorImagesWhere({
   user,
   servableLevels,
   ownerSeesHeld = false,
   asModerator = false,
-}: PostEditInput) => {
+}: PostEditView): Prisma.ImageWhereInput[] {
+  return [
+    asModerator ? {} : notHeldForReviewWhere(ownerSeesHeld ? user.id : undefined),
+    servableLevelOrOwnUnratedWhere(servableLevels, user.id),
+  ];
+}
+
+export const getPostEditImages = async ({ id, ...view }: PostEditInput) => {
+  const { user, asModerator = false } = view;
   const db = await getDbWithoutLag('postImages', id);
   const images = await db.image.findMany({
-    where: {
-      postId: id,
-      AND: [
-        asModerator ? {} : notHeldForReviewWhere(ownerSeesHeld ? user.id : undefined),
-        servableLevelOrOwnUnratedWhere(servableLevels, user.id),
-      ],
-    },
+    where: { postId: id, AND: editorImagesWhere(view) },
     select: editPostImageSelect,
   });
   return combinePostEditImageData(images, user, asModerator);
@@ -1656,26 +1660,30 @@ export async function keepSentIndex(postId: number, index: number) {
   return !holder && index > (hiddenEnd?._max.index ?? -1);
 }
 
-/** One image of a post as the editor shows it, from the primary; undefined when it is not on that post. */
+/**
+ * One image of a post as the editor shows it, from the primary; undefined when it is not on that
+ * post. A row the editor's list would not serve this request is still there, with no image: a
+ * caller that read it as gone would add it again.
+ */
 export async function getPostEditImage({
   imageId,
   postId,
-  user,
-  asModerator = false,
-}: {
-  imageId: number;
-  postId: number;
-  user: SessionUser;
-  asModerator?: boolean;
-}) {
+  ...view
+}: PostEditView & { imageId: number; postId: number }) {
   // primary: answers a retry right after the row was written
   const row = await dbWrite.image.findFirst({
-    where: { id: imageId, postId },
+    where: { id: imageId, postId, AND: editorImagesWhere(view) },
     select: editPostImageSelect,
   });
-  if (!row) return undefined;
-  const [image] = await combinePostEditImageData([row], user, asModerator);
-  return image;
+  if (row) {
+    const [image] = await combinePostEditImageData([row], view.user, view.asModerator ?? false);
+    return { image };
+  }
+  const present = await dbWrite.image.findFirst({
+    where: { id: imageId, postId },
+    select: { id: true },
+  });
+  return present ? { image: undefined } : undefined;
 }
 
 export const addPostImage = async ({

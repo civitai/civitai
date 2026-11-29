@@ -207,15 +207,14 @@ export const postRouter = router({
     .mutation(({ ctx, input }) =>
       addPostImage({ ...input, user: ctx.user, asModerator: actsAsModerator(ctx) })
     ),
-  // Flag before rate limit: a flag-off call spends no quota. Every call counts, failures included:
-  // a failing client cannot stream bytes without limit.
+  // Flag first: a flag-off call must not spend rate-limit quota.
   addGeneratedMedia: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(addGeneratedMediaSchema)
     .use(generatorPostServerCopyOn)
     .use(rateLimit({ limit: 600, period: CacheTTL.md }))
-    // A call can hold a request and a part buffer for up to its 80 s deadline, so only a few run at
-    // once per user. A refusal sends the item down the browser path.
+    // A call holds a request and a part buffer until its deadline, so only a few run at once per
+    // user. A refusal sends the item down the browser path.
     .use(
       inFlightLimit({
         bucket: 'post-generated-media',

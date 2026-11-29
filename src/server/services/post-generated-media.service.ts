@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import type { ProtectedContext } from '~/server/createContext';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
@@ -27,6 +28,7 @@ import {
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import { postImageLimitRefusal } from '~/server/services/post-image-move.rules';
 import { addPostImage, getPostEditImage } from '~/server/services/post.service';
+import { requestServableLevels } from '~/server/utils/browsing-level';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { getStepMeta } from '~/shared/generation/step-meta';
@@ -44,7 +46,7 @@ export const GENERATED_VIDEO_MAX_BYTES = 200 * 1024 ** 2;
 
 /**
  * Answers that send the item down the browser path instead (download and re-upload, as before this
- * route existed). Every other refusal is thrown and shown on the item's tile.
+ * route existed). Every other refusal is thrown, and the client shows it in one notification.
  */
 export type GeneratedMediaFallbackCause =
   | 'video-unverified'
@@ -56,8 +58,9 @@ export type GeneratedMediaFallbackCause =
 
 type AddedImage = Awaited<ReturnType<typeof addPostImage>>;
 
+/** `image` is absent for a row on the post that the editor would not serve this request. */
 export type AddGeneratedMediaResult =
-  | { status: 'added'; image: AddedImage }
+  | { status: 'added'; image?: AddedImage }
   | { status: 'pending' }
   | { status: 'fallback'; cause: GeneratedMediaFallbackCause };
 
@@ -115,7 +118,7 @@ export async function addGeneratedMedia({
       return { store: result.status === 'added' ? String(result.image.id) : null, value: result };
     },
   });
-  if (outcome.status === 'found') return { status: 'added', image: outcome.value };
+  if (outcome.status === 'found') return { status: 'added', image: outcome.value.image };
   if (outcome.status === 'acted') return outcome.value;
   if (outcome.status === 'pending') return { status: 'pending' };
   log('error', { ...logBase, cause: 'store-unavailable', ms: Date.now() - started });
@@ -275,11 +278,11 @@ export async function getGeneratedMediaStatus({
   input: GeneratedMediaStatusInput;
   ctx: ProtectedContext;
   deps?: GeneratedMediaDeps;
-}): Promise<{ status: 'none' | 'pending' } | { status: 'added'; image: AddedImage }> {
+}): Promise<{ status: 'none' | 'pending' } | { status: 'added'; image?: AddedImage }> {
   const peeked = await deps.peekIdempotencyKey('post-generated-media', keyOf(ctx.user.id, input));
   if (peeked.status !== 'done') return { status: peeked.status };
-  const image = await findAddedImage(Number(peeked.result), input.postId, ctx, deps);
-  return image ? { status: 'added', image } : { status: 'none' };
+  const found = await findAddedImage(Number(peeked.result), input.postId, ctx, deps);
+  return found ? { status: 'added', image: found.image } : { status: 'none' };
 }
 
 /** The row a stored result names, if it is still on that post. */
@@ -294,6 +297,8 @@ async function findAddedImage(
     imageId,
     postId,
     user: ctx.user,
+    servableLevels: requestServableLevels(ctx),
+    ownerSeesHeld: isSessionOrFullUserKey(ctx),
     asModerator: actsAsModerator(ctx),
   });
 }

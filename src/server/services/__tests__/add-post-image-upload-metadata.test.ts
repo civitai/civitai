@@ -171,6 +171,7 @@ describe('addPostImage — metadata of an upload sent without meta', () => {
   });
 
   it('finds a post only the primary has yet when the caller asks for it', async () => {
+    dbMock.dbRead.post.findFirst.mockResolvedValue(null);
     dbMock.dbWrite.post.findFirst.mockResolvedValue({ userId: 5, collection: null } as never);
     dbMock.dbRead.image.findFirst.mockResolvedValue(null);
     const { createImage } = await import('~/server/services/image.service');
@@ -183,6 +184,7 @@ describe('addPostImage — metadata of an upload sent without meta', () => {
       postFromPrimary: true,
     } as never).catch(() => null);
 
+    expect(dbMock.dbWrite.post.findFirst).toHaveBeenCalledTimes(1);
     expect(vi.mocked(createImage)).toHaveBeenCalledTimes(1);
   });
 

@@ -4,10 +4,10 @@ import pLimit from 'p-limit';
 export type ServerCopyItem = { workflowId: string; blobId: string };
 
 type AddResult<TImage> =
-  | { status: 'added'; image: TImage }
+  | { status: 'added'; image?: TImage }
   | { status: 'pending' }
   | { status: 'fallback'; cause: string };
-type StatusResult<TImage> = { status: 'none' | 'pending' } | { status: 'added'; image: TImage };
+type StatusResult<TImage> = { status: 'none' | 'pending' } | { status: 'added'; image?: TImage };
 
 /** tRPC codes that mean "this route cannot take it now": flag off, quota, no such route, deadline. */
 const FALLBACK_CODES = new Set([
@@ -22,7 +22,8 @@ export const SERVER_COPY_ITEM_DEADLINE_MS = 90_000;
 const POLL_MS = 5_000;
 
 export type ServerCopyOutcome<TItem, TImage> =
-  | { item: TItem; status: 'added'; image: TImage }
+  // No image: it is on the post, but the editor does not serve it to this request.
+  | { item: TItem; status: 'added'; image?: TImage }
   | { item: TItem; status: 'fallback' }
   | { item: TItem; status: 'error'; message: string };
 

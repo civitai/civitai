@@ -244,6 +244,7 @@ export function PostImageDropzone({
     for (const outcome of outcomes) {
       if (outcome.status === 'added') {
         const data = outcome.image;
+        if (!data) continue;
         setImages((images) => {
           const index = images.findIndex((x) => x.type === 'added' && x.data.id === data.id);
           if (index > -1) images[index] = { type: 'added', data: { ...data, index: data.index! } };

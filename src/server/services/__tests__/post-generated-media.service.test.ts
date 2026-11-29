@@ -15,7 +15,11 @@ import {
 const USER_ID = 7;
 const POST_ID = 11;
 const STAGED_KEY = 'staged-key-1';
-const ctx = { user: { id: USER_ID }, domain: 'blue' } as unknown as ProtectedContext;
+const ctx = {
+  user: { id: USER_ID },
+  domain: 'blue',
+  features: { canViewNsfw: true },
+} as unknown as ProtectedContext;
 const input = { postId: POST_ID, workflowId: 'wf-1', blobId: 'b' };
 
 /** One succeeded, rated, unblocked output `b` of a generator workflow, as the normalizer returns it. */
@@ -113,14 +117,6 @@ describe('addGeneratedMedia', () => {
     expect(deps.addPostImage).not.toHaveBeenCalled();
   });
 
-  it('accepts a post the replica has not seen yet', async () => {
-    // The generator hand-off creates the post and adds outputs at once.
-    dbMock.dbRead.post.findFirst.mockResolvedValue(null);
-    await expect(addGeneratedMedia({ input, ctx, deps })).resolves.toMatchObject({
-      status: 'added',
-    });
-  });
-
   it('refuses a missing post', async () => {
     dbMock.dbWrite.post.findFirst.mockResolvedValue(null);
     await expect(addGeneratedMedia({ input, ctx, deps })).rejects.toMatchObject({
@@ -181,7 +177,7 @@ describe('addGeneratedMedia repeats', () => {
   };
 
   it('returns the row a stored result still names, without copying again', async () => {
-    mocked().getPostEditImage.mockResolvedValue({ id: 99 });
+    mocked().getPostEditImage.mockResolvedValue({ image: { id: 99 } });
     withOutcome({ status: 'unavailable' }, true);
     await expect(addGeneratedMedia({ input, ctx, deps })).resolves.toEqual({
       status: 'added',
@@ -190,6 +186,17 @@ describe('addGeneratedMedia repeats', () => {
     expect(deps.getPostEditImage).toHaveBeenCalledWith(
       expect.objectContaining({ imageId: 99, postId: POST_ID })
     );
+    expect(deps.addPostImage).not.toHaveBeenCalled();
+  });
+
+  it('does not copy again for a row still on the post that the editor would not serve', async () => {
+    mocked().getPostEditImage.mockResolvedValue({ image: undefined });
+    withOutcome({ status: 'unavailable' }, true);
+    await expect(addGeneratedMedia({ input, ctx, deps })).resolves.toEqual({
+      status: 'added',
+      image: undefined,
+    });
+    expect(deps.stageGenerationOutputImage).not.toHaveBeenCalled();
     expect(deps.addPostImage).not.toHaveBeenCalled();
   });
 
@@ -218,7 +225,7 @@ describe('getGeneratedMediaStatus', () => {
 
   it('returns the added row while it is still on the post', async () => {
     mocked().peekIdempotencyKey.mockResolvedValue({ status: 'done', result: '99' });
-    mocked().getPostEditImage.mockResolvedValue({ id: 99 });
+    mocked().getPostEditImage.mockResolvedValue({ image: { id: 99 } });
     await expect(getGeneratedMediaStatus({ input, ctx, deps })).resolves.toEqual({
       status: 'added',
       image: { id: 99 },
@@ -227,6 +234,32 @@ describe('getGeneratedMediaStatus', () => {
       'post-generated-media',
       `${USER_ID}:${POST_ID}:wf-1:b`
     );
+  });
+
+  it("reads the row with the request's view: no held image on a scoped key", async () => {
+    mocked().peekIdempotencyKey.mockResolvedValue({ status: 'done', result: '99' });
+    const scoped = { ...ctx, apiKeyId: 7, apiKeyType: 'User' } as unknown as ProtectedContext;
+    await getGeneratedMediaStatus({ input, ctx: scoped, deps });
+    expect(deps.getPostEditImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        imageId: 99,
+        ownerSeesHeld: false,
+        servableLevels: expect.any(Number),
+      })
+    );
+    await getGeneratedMediaStatus({ input, ctx, deps });
+    expect(deps.getPostEditImage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ownerSeesHeld: true })
+    );
+  });
+
+  it('answers added with no media for a row the editor would not serve', async () => {
+    mocked().peekIdempotencyKey.mockResolvedValue({ status: 'done', result: '99' });
+    mocked().getPostEditImage.mockResolvedValue({ image: undefined });
+    await expect(getGeneratedMediaStatus({ input, ctx, deps })).resolves.toEqual({
+      status: 'added',
+      image: undefined,
+    });
   });
 
   it('answers none once that row is gone, so the poller adds again', async () => {

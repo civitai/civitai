@@ -31,7 +31,7 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   };
 });
 
-const { getPostEditImages } = await import('~/server/services/post.service');
+const { getPostEditImage, getPostEditImages } = await import('~/server/services/post.service');
 
 const OWNER = 10;
 const POST = 1000;
@@ -103,6 +103,10 @@ beforeAll(async () => {
       tools: [],
       techniques: [],
     }))) as never);
+  dbMock.dbWrite.image.findFirst.mockImplementation((async (args: { where: object }) => {
+    const [row] = await dbMock.dbRead.image.findMany(args as never);
+    return row ?? null;
+  }) as never);
 });
 afterAll(() => harness.stop());
 
@@ -295,5 +299,48 @@ describe('getPostEditImages: blocked images', () => {
       [CSAM_BLOCKED, null],
       [LISTED_REASONS, null],
     ]);
+  });
+});
+
+// The generated-media status poll and repeat add answer from one row: it gets the list's filters.
+describe('getPostEditImage: the same rows as the editor list', () => {
+  const editorRead = (
+    imageId: number,
+    user: SessionUser,
+    servableLevels = allBrowsingLevelsFlag,
+    ownerSeesHeld = true,
+    postId = POST
+  ) =>
+    getPostEditImage({
+      imageId,
+      postId,
+      user,
+      servableLevels,
+      ownerSeesHeld,
+      asModerator: !!user.isModerator,
+    });
+  const editorUrl = async (...args: Parameters<typeof editorRead>) =>
+    (await editorRead(...args))?.image?.url;
+
+  it("serves the owner's own held image on the owner's view", async () => {
+    expect(await editorUrl(HELD_CSAM, owner)).toBe(`media-${HELD_CSAM}`);
+  });
+
+  // Present with no image, not gone: a caller that read it as gone would copy it again.
+  it("keeps a held image on the post but serves no media without the owner's view", async () => {
+    expect(await editorRead(HELD_CSAM, owner, allBrowsingLevelsFlag, false)).toEqual({
+      image: undefined,
+    });
+  });
+
+  it('keeps an image above the request cap on the post but serves no media', async () => {
+    expect(await editorUrl(MATURE, owner)).toBe(`media-${MATURE}`);
+    expect(await editorRead(MATURE, owner, sfwBrowsingLevelsFlag)).toEqual({ image: undefined });
+  });
+
+  it('answers undefined for an image not on that post', async () => {
+    expect(
+      await editorRead(CLEAN, owner, allBrowsingLevelsFlag, true, BLOCKED_POST)
+    ).toBeUndefined();
   });
 });
