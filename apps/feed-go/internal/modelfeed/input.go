@@ -135,6 +135,10 @@ type Input struct {
 	// otherwise a value falls back): "" = absent. Present, the page holds the models of exactly that
 	// availability, in place of the default "not Private" filter.
 	Availability string
+	// Pending is `pending` (z.boolean(); read only with Ports.Pending, otherwise true falls back): for
+	// a moderator or a signed-in viewer the page also holds unrated models (a moderator's any, a
+	// viewer's own), and every pending page reads its images with the uncached pending read.
+	Pending bool
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -182,6 +186,10 @@ type Ports struct {
 	// Object.prototype member (feed.JSObjectPrototypeKey) still falls back. Off, any such key is the
 	// `input-unknown-key` fallback.
 	UnknownKeys bool
+	// Pending is FEED_GO_GETALL_SERVE_INPUT_PENDING: compute a request with `pending` (the unrated
+	// level clause and the uncached pending image read). Off, `pending: true` is the `input-pending`
+	// fallback.
+	Pending bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -251,7 +259,8 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if (k == "ids" && p.IDs) || (k == "followed" && p.Followed) || (k == "newCreators" && p.NewCreators) ||
 			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
 			(k == "hidden" && p.Hidden) || (k == "supportsGeneration" && p.SupportsGeneration) ||
-			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) {
+			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) ||
+			(k == "pending" && p.Pending) {
 			continue
 		}
 		if v, ok := m[k]; ok && !isEmpty(v) {
@@ -488,6 +497,14 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			return nil, fallback.NewfSafe("input-invalid", "isFeatured", "isFeatured %T", v)
 		}
 		in.IsFeatured = b
+	}
+	// `pending: z.boolean().optional()`: present, only a JSON boolean (null included is the 400).
+	if v, ok := m["pending"]; ok && p.Pending {
+		b, isBool := v.(bool)
+		if !isBool {
+			return nil, fallback.NewfSafe("input-invalid", "pending", "pending %T", v)
+		}
+		in.Pending = b
 	}
 	// `availability: z.enum(Availability).optional()`: present, one of the enum's values (null and ""
 	// are the 400).

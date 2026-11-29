@@ -48,7 +48,8 @@ beforeAll(async () => {
       "userId" int, "cosmeticId" int, "equippedAt" timestamp, "equippedToId" int, data jsonb,
       "claimKey" text
     );
-    CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "publishedAt" timestamp);
+    CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int, poi boolean NOT NULL DEFAULT false);
+    CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "publishedAt" timestamp, "modelId" int);
     CREATE TABLE "Tag" (id int PRIMARY KEY, name text, "isCategory" boolean);
     CREATE TABLE "TagsOnPost" ("postId" int, "tagId" int);
     CREATE TABLE "Collection" (id int PRIMARY KEY);
@@ -84,6 +85,33 @@ const react = (postId: number) =>
     (error: unknown) => error
   );
 const notFound = expect.objectContaining({ code: 'NOT_FOUND' });
+
+const narrowKey = {
+  apiKeyId: 9,
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 9 },
+  tokenScope: 1n,
+};
+const authorReacts = (credential: object) =>
+  toggleReactionHandler({
+    ctx: { ...(as(OWNER) as object), ...credential } as never,
+    input: { entityType: 'post', entityId: SCHEDULED, reaction: 'Like' },
+  }).then(
+    () => 'taken',
+    (error: unknown) => error
+  );
+
+describe("the author's reaction to their own scheduled post", () => {
+  it('is taken on their session', async () => {
+    dbMock.dbWrite.postReaction.count.mockResolvedValue(0);
+    expect(await authorReacts({})).toBe('taken');
+  });
+
+  it('is refused as not found on their narrow-scope key, which reads as no one', async () => {
+    dbMock.dbWrite.postReaction.count.mockResolvedValue(0);
+    expect(await authorReacts(narrowKey)).toEqual(notFound);
+  });
+});
 
 describe('a reaction to a post', () => {
   it('is taken on a published post (control)', async () => {

@@ -44,7 +44,7 @@ type Metrics struct {
 	// endpoint, outcome: ServeParityOutcomes).
 	ServeParity *prometheus.CounterVec
 	// SearchParityIndexReads counts the index stamp reads of the site-search replay's churn check, one
-	// per index read (feed_go_search_parity_index_reads_total: feed_endpoint site-search, phase before | after, result ok | error;
+	// per index read (feed_go_search_parity_index_reads_total: feed_endpoint site-search, phase before | after, result ok | error | forbidden (a 401/403: the key lacks the read);
 	// FEED_GO_SEARCH_PARITY_FACET_COUNTS, serveparity_search.go).
 	SearchParityIndexReads *prometheus.CounterVec
 	// SearchParityChurn counts the site-search replays whose only difference is a churnable count over
@@ -236,7 +236,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{"table", "reason"}),
 		SearchParityIndexReads: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_search_parity_index_reads_total",
-			Help: "Search index updatedAt reads of the site-search serve-parity churn check (FEED_GO_SEARCH_PARITY_FACET_COUNTS), one per index, by phase (before: just before the served request's backend call, on a sampled request; after: once Node answered a replay whose only difference is a churnable count) and result (ok | error).",
+			Help: "Search index updatedAt reads of the site-search serve-parity churn check (FEED_GO_SEARCH_PARITY_FACET_COUNTS), one per index, by phase (before: just before the served request's backend call, on a sampled request; after: once Node answered a replay whose only difference is a churnable count) and result (ok | error | forbidden: a 401 or 403, the key may not read index metadata, so the check never reads a stamp).",
 		}, []string{EndpointLabel, "phase", "result"}),
 		SearchParityChurn: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_search_parity_churn_total",

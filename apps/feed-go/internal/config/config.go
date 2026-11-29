@@ -158,6 +158,10 @@ type Config struct {
 	// model.getAll input carrying a key outside the schema as zod does, without it. Off, it is the
 	// `input-unknown-key` fallback.
 	GetAllServeInputUnknownKey bool
+	// GetAllServeInputPending is FEED_GO_GETALL_SERVE_INPUT_PENDING (default off): compute a
+	// model.getAll request with `pending` (the unrated level clause, and the uncached pending image
+	// read from the replica). Off, `pending: true` is the `input-pending` fallback.
+	GetAllServeInputPending bool
 	// GetAllServeSortRecentlyAdded is FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED (default off): compute a
 	// model.getAll request sorted Recently Added beside a collection (the CollectionItem join). Off, it
 	// is the `model-sort-recently-added` fallback, as it stays without a collection (Node's 400).
@@ -331,6 +335,10 @@ type Config struct {
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: the public tRPC routes' 401 to a request with no
 	// credential from an origin the allow-list does not hold. Only in front of a production build.
 	TRPCAnswerOrigin bool
+	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE (default off): the public
+	// image.getInfinite route's 400 (the app's ZodError) to an unbatched GET with no `input` and no
+	// credential. Off, it is the `input-envelope` fallback, as before.
+	InfiniteServeInputEnvelope bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -565,16 +573,17 @@ func Load() (*Config, error) {
 
 		AnswerRegionBlocked: boolEnv("FEED_GO_ANSWER_REGION_BLOCKED", false),
 
-		V1ModelsAnswerMethod:      boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
-		V1ModelsIDServeMethods:    boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
-		V1ImagesServeMethods:      boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
-		V1ModelsAnswerAuthOnly:    boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
-		V1ModelsAnswerPageLimit:   boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
-		V1ImagesAnswerPageLimit:   boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
-		V1ImagesAnswerFeedRefused: boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
-		TRPCAnswerOrigin:          boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
-		WriteDevalue:              trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
-		ImageLocation:             os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
+		V1ModelsAnswerMethod:       boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
+		V1ModelsIDServeMethods:     boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
+		V1ImagesServeMethods:       boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
+		V1ModelsAnswerAuthOnly:     boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
+		V1ModelsAnswerPageLimit:    boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerPageLimit:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerFeedRefused:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
+		TRPCAnswerOrigin:           boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
+		InfiniteServeInputEnvelope: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
+		WriteDevalue:               trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
+		ImageLocation:              os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
 		GetAllServeInputIDs:                boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
 		GetAllServeInputFollowed:           boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),
@@ -592,6 +601,7 @@ func Load() (*Config, error) {
 		GetAllServeInputAvailability:       boolEnv("FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", false),
 		GetAllServeInputPage:               boolEnv("FEED_GO_GETALL_SERVE_INPUT_PAGE", false),
 		GetAllServeInputUnknownKey:         boolEnv("FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", false),
+		GetAllServeInputPending:            boolEnv("FEED_GO_GETALL_SERVE_INPUT_PENDING", false),
 		GetAllServeSortRecentlyAdded:       boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
 		GetAllServeGallerySettingsMiss:     boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
 		TierMetadataKey:                    tierMetadataKey(),

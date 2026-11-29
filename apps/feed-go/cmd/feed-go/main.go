@@ -661,7 +661,7 @@ func run(log *slog.Logger) error {
 				Query: cfg.GetAllServeInputQuery, Hidden: cfg.GetAllServeInputHidden, RecentlyAdded: cfg.GetAllServeSortRecentlyAdded,
 				SupportsGeneration: cfg.GetAllServeInputSupportsGeneration, IsFeatured: cfg.GetAllServeInputIsFeatured,
 				Availability: cfg.GetAllServeInputAvailability, Page: cfg.GetAllServeInputPage,
-				UnknownKeys: cfg.GetAllServeInputUnknownKey},
+				UnknownKeys: cfg.GetAllServeInputUnknownKey, Pending: cfg.GetAllServeInputPending},
 			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
@@ -673,6 +673,9 @@ func run(log *slog.Logger) error {
 		NewCreators: infinite.NewCreators,
 		// `isFeatured`: getFeaturedModels' cached entry, read-only (FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED).
 		Featured: &modelfeed.PackedFeaturedModels{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+		// `pending`: the pending image read's tag ids (tagIdsForImagesCache, misses computed as the
+		// version-images read computes them; FEED_GO_GETALL_SERVE_INPUT_PENDING).
+		PendingTags: sources,
 		// A flagged viewer's cached personal Hot lead, read-only, for their later pages
 		// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR).
 		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
@@ -844,14 +847,15 @@ func run(log *slog.Logger) error {
 		AsPostsMetricsFullWait: cfg.AsPostsMetricsFullWait && sources.Compute != nil && sources.Compute.MetricsFullWait != nil,
 
 		// The fixed answers (each default off): a request-decided Node answer written here.
-		V1ModelsAnswerMethod:      cfg.V1ModelsAnswerMethod,
-		V1ModelsIDServeMethods:    cfg.V1ModelsIDServeMethods,
-		V1ImagesServeMethods:      cfg.V1ImagesServeMethods,
-		V1ModelsAnswerAuthOnly:    cfg.V1ModelsAnswerAuthOnly,
-		V1ModelsAnswerPageLimit:   cfg.V1ModelsAnswerPageLimit,
-		V1ImagesAnswerPageLimit:   cfg.V1ImagesAnswerPageLimit,
-		V1ImagesAnswerFeedRefused: cfg.V1ImagesAnswerFeedRefused,
-		TRPCAnswerOrigin:          cfg.TRPCAnswerOrigin,
+		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,
+		V1ModelsIDServeMethods:     cfg.V1ModelsIDServeMethods,
+		V1ImagesServeMethods:       cfg.V1ImagesServeMethods,
+		V1ModelsAnswerAuthOnly:     cfg.V1ModelsAnswerAuthOnly,
+		V1ModelsAnswerPageLimit:    cfg.V1ModelsAnswerPageLimit,
+		V1ImagesAnswerPageLimit:    cfg.V1ImagesAnswerPageLimit,
+		V1ImagesAnswerFeedRefused:  cfg.V1ImagesAnswerFeedRefused,
+		TRPCAnswerOrigin:           cfg.TRPCAnswerOrigin,
+		InfiniteServeInputEnvelope: cfg.InfiniteServeInputEnvelope,
 
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
@@ -983,7 +987,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED", cfg.GetAllServeInputIsFeatured,
 		"FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", cfg.GetAllServeInputAvailability,
 		"FEED_GO_GETALL_SERVE_INPUT_PAGE", cfg.GetAllServeInputPage,
-		"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", cfg.GetAllServeInputUnknownKey)
+		"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", cfg.GetAllServeInputUnknownKey,
+		"FEED_GO_GETALL_SERVE_INPUT_PENDING", cfg.GetAllServeInputPending)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,
@@ -1004,7 +1009,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", cfg.V1ModelsAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
-		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin)
+		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
+		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,

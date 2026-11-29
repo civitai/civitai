@@ -31,6 +31,8 @@ export function isSessionOrFullUserKey(ctx: BearerCredential & { apiKeyId?: numb
   return !presentedBearer || isFullScopeUserKey(ctx);
 }
 
+export type CredentialViews = ReturnType<typeof credentialViews>;
+
 /**
  * The views a request may read content with: a moderator's only for a moderator, and the owner's
  * only on a session or a full-access key. A scoped key or an app token gets neither. The image,
