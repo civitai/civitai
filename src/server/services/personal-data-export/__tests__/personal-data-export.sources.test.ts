@@ -829,6 +829,42 @@ describe('exportWorkflows', () => {
       expect(JSON.stringify(out)).not.toContain(AUTHOR);
     });
 
+    it("App Block run: a shown enhancement or captioning step writes its result, never the author's input", () => {
+      const doc = {
+        _id: '777-10',
+        Metadata: {
+          params: { prompt: 'my idea' },
+          blockWorkflowSteps: [{ name: 'enhance' }, { name: 'caption' }, { name: 'audio' }],
+        },
+        Steps: [
+          {
+            _t: 'promptEnhancement',
+            Name: 'enhance',
+            Input: { Ecosystem: 'sdxl', Prompt: `${AUTHOR} my idea`, NegativePrompt: AUTHOR },
+            Output: { EnhancedPrompt: 'a better idea' },
+          },
+          {
+            _t: 'mediaCaptioning',
+            Name: 'caption',
+            Input: { MediaUrl: `https://blob/${AUTHOR}.png` },
+            Output: { Caption: 'a cat' },
+          },
+          {
+            _t: 'audioCaptioning',
+            Name: 'audio',
+            Input: { MediaUrl: `https://blob/${AUTHOR}.mp3` },
+            Output: { Results: { a: { Caption: 'a song' } } },
+          },
+        ],
+      };
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps.map((s: object) => 'Input' in s)).toEqual([false, false, false]);
+      expect(out.Steps[0].Output).toEqual({ EnhancedPrompt: 'a better idea' });
+      expect(out.Steps[1].Output).toEqual({ Caption: 'a cat' });
+      expect(out.Steps[2].Output).toEqual({ Results: { a: { Caption: 'a song' } } });
+      expect(JSON.stringify(out)).not.toContain(AUTHOR);
+    });
+
     it('App Block run with a record the site cannot read: no result from any language-model step', () => {
       for (const record of [[], [{ name: 'shown' }, 'junk'], [{ name: '' }]]) {
         const doc = {

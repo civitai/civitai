@@ -297,13 +297,21 @@ function appBlockHidden(doc: Record<string, unknown>): ((name: unknown) => boole
  * A step of an App Block run. No chat reply is written: each answers the App author's prompt, and
  * the site moderates its text only when it shows it, so the reply on the document is unchecked. A
  * hidden language-model, captioning or App step writes no result; a hidden generation step still
- * lists its files, which are the user's own. The rest are written as chained steps.
+ * lists its files, which are the user's own. The App author's graph builds every step's input, so
+ * none is written, except the models a custom workflow ran; the user's own values are in
+ * `Metadata.params`.
  */
 const appBlockStep =
   (hidden: (name: unknown) => boolean): Shape =>
   (step) => {
-    if (stepType(step._t) === 'chatcompletion') return STEP_BASE;
-    return stepShape(step) && hidden(step.Name) ? STEP_BASE : CHAINED_STEP(step);
+    const type = stepType(step._t);
+    if (type === 'chatcompletion') return STEP_BASE;
+    const own = ownShape(step);
+    if (!own) return CHAINED_GENERATION_STEP;
+    if (own === STEP_BASE || hidden(step.Name)) return STEP_BASE;
+    if (type === 'customcomfy') return own;
+    const { Input: _authorInput, ...outputsOnly } = own as Record<string, unknown>;
+    return outputsOnly as Shape;
   };
 
 const WORKFLOW_FIELDS = {
