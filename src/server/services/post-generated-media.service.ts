@@ -64,6 +64,11 @@ export type AddGeneratedMediaResult =
   | { status: 'pending' }
   | { status: 'fallback'; cause: GeneratedMediaFallbackCause };
 
+/** A copy that just wrote the row always has the image to hand back. */
+type CopyResult =
+  | { status: 'added'; image: AddedImage }
+  | { status: 'fallback'; cause: GeneratedMediaFallbackCause };
+
 /** What the copy reaches outside this module; a parameter so the route's own rules can be tested. */
 const defaultDeps = {
   addOnce,
@@ -138,7 +143,7 @@ async function copyIntoPost({
   started: number;
   logBase: Record<string, unknown>;
   deps: GeneratedMediaDeps;
-}): Promise<AddGeneratedMediaResult> {
+}): Promise<CopyResult> {
   const user = ctx.user;
   // Not a fetch timeout (so not `fetchTimeoutSignal`): it is what keeps a late attach from racing
   // the client's fallback, so it holds even while outbound fetch timeouts are switched off.
