@@ -282,6 +282,7 @@ describe('name and keyword matches', () => {
   it('order 500 matches, in blocks of at most 100', async () => {
     const ids = Array.from({ length: 600 }, (_, i) => i + 1);
     const popular = 450; // Past the 200 most similar.
+    let inFlight = 0;
     h.visible = new Set(ids);
     h.models = new Map(
       ids.map((id) => [id, { name: `wai ${id}`, thumbsUpCount: 0, downloadCount: 0 }])
@@ -295,12 +296,28 @@ describe('name and keyword matches', () => {
       input: input({ query: 'wai', limit: 5 }),
       user: VIEWER,
       queryOptions: OPTIONS,
-      candidateSource: (args) => {
+      candidateSource: async (args) => {
         expect(args.limit).toBeLessThanOrEqual(100);
+        // One block at a time: a pod has fewer search slots than a head has blocks.
+        expect(++inFlight).toBe(1);
+        await Promise.resolve();
+        inFlight--;
         return ranking(ids, undefined, ids)(args);
       },
     });
     expect(result.items[0].id).toBe(popular);
+  });
+
+  it('keep the similarity order when the order lookup fails', async () => {
+    h.visible = new Set([1, 2, 3]);
+    dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('replica timeout'));
+    const result = await searchSemanticModels({
+      input: input({ query: 'wai' }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      candidateSource: ranking([3, 1, 2], undefined, [3, 1, 2]),
+    });
+    expect(result.items.map((m) => m.id)).toEqual([3, 1, 2]);
   });
 });
 

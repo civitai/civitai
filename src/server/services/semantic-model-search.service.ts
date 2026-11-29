@@ -176,7 +176,7 @@ export async function searchSemanticModels({
     ).items;
 
   // Name or tag matches first (the `name` prefix index, the `tags` keyword index), most liked
-  // first as the old search ranked them, then by meaning.
+  // first, then by meaning.
   const ranked = withWordMatchesFirst(cachedSource, 'name', 'tags', {
     window: NAME_MATCH_WINDOW,
     order: byExactNameThenPopularity,
@@ -235,8 +235,8 @@ const normalizeName = (value: string) =>
   value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
 
 /**
- * The model named exactly the query first, then models whose name holds every query word (ahead of
- * tag-only matches), each tier most liked, then most downloaded.
+ * The model named exactly the query first, then models whose name has a word starting with each
+ * query word (ahead of tag-only matches), each tier most liked, then most downloaded.
  */
 async function byExactNameThenPopularity(ids: number[], text: string) {
   const rows = await dbRead.$queryRaw<

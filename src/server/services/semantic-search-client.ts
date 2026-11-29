@@ -348,17 +348,16 @@ function withMatchesFirst(
   return async (args) => {
     if (!('text' in args.query) || !args.query.text.trim()) return source(args);
     const text = args.query.text;
-    const read = (offset: number, limit: number) =>
-      source({ ...args, filter: narrow(args.filter, text), offset, limit });
     matches ??= (async () => {
-      // One block first, so the service embeds the query once before the rest fan out.
-      const head = await read(0, Math.min(window, MAX_CANDIDATE_LIMIT));
-      const more =
-        head.ids.length === MAX_CANDIDATE_LIMIT && window > MAX_CANDIDATE_LIMIT
-          ? await read(MAX_CANDIDATE_LIMIT, window - MAX_CANDIDATE_LIMIT)
-          : undefined;
-      const ids = [...head.ids, ...(more?.ids ?? [])];
-      return { ...head, ids: order && ids.length > 1 ? await order(ids, text) : ids };
+      const head = await readInOrder(
+        source,
+        { ...args, filter: narrow(args.filter, text) },
+        window
+      );
+      if (!order || head.ids.length < 2) return head;
+      // The order is a refinement: without it the matches keep their similarity order.
+      const ids = await order(head.ids, text).catch(() => head.ids);
+      return { ...head, ids };
     })();
     const first = await matches;
     const rest = (offset: number, limit: number) =>
@@ -387,16 +386,18 @@ async function readInOrder(
   args: Parameters<CandidateSource>[0],
   total: number
 ) {
-  let read: Awaited<ReturnType<CandidateSource>> = { ids: [] };
+  let first: Awaited<ReturnType<CandidateSource>> | undefined;
   const ids: number[] = [];
   while (ids.length < total) {
     const limit = Math.min(MAX_CANDIDATE_LIMIT, total - ids.length);
-    read = await source({ ...args, offset: ids.length, limit });
+    const read = await source({ ...args, offset: ids.length, limit });
+    first ??= read;
     ids.push(...read.ids);
     // A short block is the end of the ranking.
     if (read.ids.length < limit) break;
   }
-  return { ...read, ids };
+  // The first block's correction and guard: the one the viewer audits.
+  return { ...(first ?? { ids: [] }), ids };
 }
 
 /**
