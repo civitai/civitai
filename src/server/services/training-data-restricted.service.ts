@@ -57,8 +57,8 @@ export function trainingDataOnOpenReportSql(versionId: Prisma.Sql): Prisma.Sql {
 }
 
 /**
- * Whether the model version `versionId` (an int SQL expression) carries restricted content. A run a
- * moderator paused or denied counts.
+ * Whether the model version `versionId` (an int SQL expression) carries restricted content. A run
+ * held for review (Paused) or Denied counts, whoever set it.
  */
 export function trainingDataContentRestrictedSql(versionId: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`(EXISTS (

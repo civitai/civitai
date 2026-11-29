@@ -162,12 +162,12 @@ const CASES: Case[] = [
     restricted: true,
   },
   {
-    name: 'a run a moderator paused',
+    name: 'a run held for review (Paused)',
     setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = 'Paused' WHERE id = ${k.version}`,
     restricted: true,
   },
   {
-    name: 'a run a moderator denied',
+    name: 'a denied run',
     setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = 'Denied' WHERE id = ${k.version}`,
     restricted: true,
   },

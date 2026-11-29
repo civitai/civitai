@@ -189,10 +189,13 @@ describe('trainingDataShareRestricted', () => {
     expect(await restricted(PLAIN)).toBe(true);
   });
 
-  it.each(['Paused', 'Denied'])('a run a moderator %s cannot share', async (status) => {
-    await db.exec(`UPDATE "ModelVersion" SET "trainingStatus" = '${status}' WHERE id = 101`);
-    expect(await restricted(PLAIN)).toBe(true);
-  });
+  it.each(['Paused', 'Denied'])(
+    'a run %s (held for review or denied) cannot share',
+    async (status) => {
+      await db.exec(`UPDATE "ModelVersion" SET "trainingStatus" = '${status}' WHERE id = 101`);
+      expect(await restricted(PLAIN)).toBe(true);
+    }
+  );
 
   it.each(['Approved', 'InReview', null])('a run in %s can share (control)', async (status) => {
     await db.query(`UPDATE "ModelVersion" SET "trainingStatus" = $1 WHERE id = 101`, [status]);
@@ -248,7 +251,7 @@ describe('trainingDataListing', () => {
     expect(await listedFor(PLAIN, { viewerManages: true })).toEqual([true, true]);
   });
 
-  it('a run paused after sharing unlists the dataset for others, not for the owner or moderators', async () => {
+  it('a run held for review after sharing unlists the dataset for others, not for the owner or moderators', async () => {
     await rate(PLAIN, { nsfwLevel: 1 });
     await db.exec(`UPDATE "ModelVersion" SET "trainingStatus" = 'Paused' WHERE id = 101`);
     expect(await listedFor(PLAIN)).toEqual([false, true]);
