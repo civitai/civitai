@@ -1522,7 +1522,7 @@ export async function resolveHubSources({
   // Loaded on demand: the model service imports the image service, which imports this one.
   const { getDeletedModelVersionIds, getHeldVersionLevelsOfModels, getWithheldVersionIds } =
     await import('~/server/services/model.service');
-  // Dropped before the hold is read: a deleted model must not hold the hub.
+  // A deleted model's versions leave the hub; the hold leaves deleted models out itself.
   const deletedVersionIds = await getDeletedModelVersionIds(cappedVersionIds, modelOfVersion);
   const liveVersionIds = cappedVersionIds.filter((id) => !deletedVersionIds.has(id));
   // Moderators are neither held nor withheld, when the caller says so: they must see what they may

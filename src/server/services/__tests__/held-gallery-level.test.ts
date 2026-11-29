@@ -496,6 +496,11 @@ describe('holdHubRows', () => {
       expect(ids(await holdHubRows(rows, [[10, PG]], OWNER))).toEqual([1]);
     });
 
+    it("still drops the owner's own rated image above the held level", async () => {
+      const own = [{ id: 3, userId: OWNER, postId: 100, nsfwLevel: R }];
+      expect(ids(await holdHubRows(own, [[10, PG]], OWNER))).toEqual([]);
+    });
+
     it('passes for no one when the viewer is not on an owner view', async () => {
       expect(ids(await holdHubRows(rows, [[10, PG]], undefined))).toEqual([]);
     });

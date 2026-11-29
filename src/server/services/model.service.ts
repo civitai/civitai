@@ -7015,13 +7015,12 @@ export function heldLevelOf(
   attribution: ImageAttribution,
   heldLevels: ReadonlyMap<number, number>
 ) {
-  let level: number | undefined;
   const versionIds = [attribution.postedTo, ...attribution.auto, ...attribution.manual];
-  for (const versionId of versionIds) {
-    const held = versionId === undefined ? undefined : heldLevels.get(versionId);
-    if (held !== undefined) level = Flags.intersection(level ?? allBrowsingLevelsFlag, held);
-  }
-  return level;
+  const held = versionIds.flatMap((versionId) => {
+    const level = versionId === undefined ? undefined : heldLevels.get(versionId);
+    return level === undefined ? [] : [level];
+  });
+  return held.length ? intersectLevels(held) : undefined;
 }
 
 /**
