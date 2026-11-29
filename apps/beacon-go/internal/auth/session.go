@@ -156,7 +156,10 @@ func (r *Resolver) user(ctx context.Context, claims *Claims, token string) (*Ses
 	}
 	m, err := r.Hub.Identity(ctx, id, claims.Iss, token)
 	if err != nil {
-		return nil, fallback.Newf("session-hub-"+authhub.Reason(err), "%v", err)
+		if authhub.Reason(err) == authhub.ReasonInvalid {
+			return nil, fallback.Newf("session-hub-invalid", "%v", err)
+		}
+		return nil, fallback.Newf("session-hub-unavailable", "%v", err)
 	}
 	// The hub's user is read as a cached one, so its id must still be the token's.
 	return SessionUserFrom(id, m)

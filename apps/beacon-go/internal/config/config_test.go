@@ -213,7 +213,11 @@ func TestTrackBatchServeSwitch(t *testing.T) {
 // BEACON_GO_SESSION_HUB_FETCH reads like the other BEACON_GO_* switches (exactly `true` after trimming,
 // default off); AUTH_HUB_INTERNAL_URL is the Node app's variable, read as given.
 func TestSessionHubFetchSwitch(t *testing.T) {
-	for value, want := range map[string]bool{"": false, "false": false, "1": false, "TRUE": false, "true": true, " true ": true} {
+	for _, c := range []struct {
+		value string
+		want  bool
+	}{{"", false}, {"false", false}, {"1", false}, {"TRUE", false}, {"true", true}, {" true ", true}} {
+		value, want := c.value, c.want
 		m := base()
 		m["BEACON_GO_SESSION_HUB_FETCH"] = value
 		cfg, err := Load(env(m))
