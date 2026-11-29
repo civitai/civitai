@@ -145,7 +145,8 @@ feature, `GROUP BY path` — do not reason from the route prefix.**
 
 On live traffic `models` dominates the surface spread, and `home` shows up, which confirms the
 homepage is covered with no homepage-specific code. `images` is nearly absent, which is expected
-for the reason above, not a bug. The incremental `daily_impressions` view populated correctly.
+for the reason above, not a bug. The incremental `daily_impressions` view populated correctly, and active parts fell rather than
+grew, so merges kept ahead of ingest.
 
 `content-visibility: auto` does **not** hide cards from the observer. `/models` is the top
 surface and `ModelsInfinite` renders through `MasonryColumnsVirtual`, the path that was feared
@@ -170,6 +171,11 @@ it would be one insert per row, and *that* is the version that would have hurt �
 row count, is the binding constraint.
 
 ### The original estimate, kept for the reasoning
+
+> **Superseded figures.** This section, "The numbers" and "Is 320M rows/day a problem for
+> ClickHouse?" are the pre-launch estimate. Their absolute figures (~320M rows/day, ~10x the
+> `views` insert rate, ~70 GB steady state) were several times too high; the live measurement above
+> replaces them. The reasoning, the per-surface method and the dial still stand.
 
 ⚠️ **An earlier version of this section was wrong by roughly 5x, and the way it was
 wrong is worth keeping.** It sized the feature on *index feeds* — `/images`,
