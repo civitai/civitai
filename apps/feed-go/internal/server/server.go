@@ -127,6 +127,29 @@ func withCrawlerDecision(ctx context.Context, bot string) context.Context {
 	return context.WithValue(ctx, crawlerKey{}, bot)
 }
 
+// crawlerDecision is the decision withCrawlerDecision carries ("" for none); decided false when the
+// request had none made here (ServeCrawlers off, a REST route, a Node sample).
+func crawlerDecision(ctx context.Context) (bot string, decided bool) {
+	bot, decided = ctx.Value(crawlerKey{}).(string)
+	return bot, decided
+}
+
+// policyHeader is h as the app's API request policy leaves it for a request whose verified-crawler
+// header this service decided (applyApiRequestPolicy: the crawler set, or the header removed), so an
+// eval capture of it reads as the app's route saw it; h itself, unchanged, when nothing was decided.
+func policyHeader(h http.Header, bot string, decided bool) http.Header {
+	if !decided {
+		return h
+	}
+	h = h.Clone()
+	if bot != "" {
+		h.Set(verifiedBotHeader, bot)
+	} else {
+		h.Del(verifiedBotHeader)
+	}
+	return h
+}
+
 // verifiedCrawler is requestVerifiedCrawler (src/server/utils/browsing-level.ts) as the app reads it
 // after applyApiRequestPolicy has decided the header:
 //
@@ -142,7 +165,7 @@ func verifiedCrawler(r *http.Request) bool {
 		v := r.Header.Get(verifiedBotHeader)
 		return v == "googlebot" || v == "bingbot"
 	}
-	bot, _ := r.Context().Value(crawlerKey{}).(string)
+	bot, _ := crawlerDecision(r.Context())
 	return bot != ""
 }
 

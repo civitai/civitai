@@ -276,3 +276,50 @@ func TestGoldenVerifiedCrawlerOnSFWHost(t *testing.T) {
 		}
 	}
 }
+
+// A crawler request served with FEED_GO_SERVE_CRAWLERS on is captured for the eval corpus as the app's
+// route sees it after its policy: the decided crawler's header set and the crawler class (T2 and T3),
+// and a browser's spoofed header removed (a signed-out visitor). The serve-parity replay itself still
+// sends the request to Node as it came, so Node decides the header again.
+func TestEvalCaptureServedCrawler(t *testing.T) {
+	signedOut := func(ctx context.Context, r *http.Request) (*computed, error) {
+		if _, err := (&auth.Resolver{}).Resolve(auth.WithResolved(ctx, nil, nil), r); err != nil {
+			return nil, err
+		}
+		return &computed{payload: []byte(servedPayload)}, nil
+	}
+	for _, c := range []struct {
+		name, ua, sent, recorded, class string
+	}{
+		{"a crawler in its range", crawlerUA, "", "googlebot", FeedViewerCrawler},
+		{"a browser's spoofed header", browserUA, "googlebot", "", FeedViewerAnon},
+	} {
+		reg := prometheus.NewRegistry()
+		node := nodeAnswering(`{"json":{"items":[]}}`)
+		rec := &fakeRecorder{}
+		s, _ := paritySrv(reg, signedOut, node)
+		s.ServeCrawlers = true
+		s.EvalCapture = &EvalCapture{Recorder: rec, ServeRate: 1, Queue: make(chan struct{}, 4), Random: func() float64 { return 0 }}
+		r := publicRequest()
+		r.Header.Set("User-Agent", c.ua)
+		r.Header.Set("Cf-Connecting-Ip", googlebotAddr)
+		if c.sent != "" {
+			r.Header.Set(verifiedBotHeader, c.sent)
+		}
+		s.ServeHTTP(httptest.NewRecorder(), r)
+		s.shadows.Wait()
+		got := rec.got()
+		if len(got) != 2 {
+			t.Fatalf("%s: %d captures, want 2 (serve and serve-parity)", c.name, len(got))
+		}
+		for _, g := range got {
+			if g.Request.Headers["X-Civitai-Verified-Bot"] != c.recorded || g.Viewer.Class != c.class || !g.ViewerKnown {
+				t.Errorf("%s, %s: recorded header %q class %q known %v, want %q %q", c.name, g.Source,
+					g.Request.Headers["X-Civitai-Verified-Bot"], g.Viewer.Class, g.ViewerKnown, c.recorded, c.class)
+			}
+		}
+		if len(node.headers) != 1 || node.headers[0].Get(verifiedBotHeader) != c.sent || node.headers[0].Get("Cf-Connecting-Ip") != googlebotAddr {
+			t.Errorf("%s: the replay to Node sent %v, want the request's own headers", c.name, node.headers)
+		}
+	}
+}
