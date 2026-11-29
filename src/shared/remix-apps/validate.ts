@@ -39,8 +39,8 @@ export type RemixBranchReplayer = (
   branches: readonly (readonly RemixLogEntry[])[]
 ) => Promise<(RemixReplayOutcome | RemixReplayError)[]>;
 
-/** The runner's `MAX_REMIX_BRANCHES`. */
-const BRANCHES_PER_CALL = 12;
+/** At most this many branches beside `base` in one runner call (the runner's `MAX_REMIX_BRANCHES`). */
+export const REMIX_MAX_BRANCHES = 12;
 
 type Replayed = RemixReplayOutcome | RemixReplayError;
 
@@ -102,9 +102,9 @@ export async function validateRemixApp(
     const twice = suffixes.flatMap((suffix) => [suffix, suffix]);
     const replayed: Replayed[] = [];
     try {
-      for (let i = 0; i < twice.length; i += BRANCHES_PER_CALL)
+      for (let i = 0; i < twice.length; i += REMIX_MAX_BRANCHES)
         replayed.push(
-          ...(await replayBranches(source, log, twice.slice(i, i + BRANCHES_PER_CALL))).slice(1)
+          ...(await replayBranches(source, log, twice.slice(i, i + REMIX_MAX_BRANCHES))).slice(1)
         );
     } catch (error) {
       return answered.map(({ answers }) =>
