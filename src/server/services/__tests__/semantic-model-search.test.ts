@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { ModelSort, NsfwLevel } from '~/server/common/enums';
 import type { SemanticModelSearchInput } from '~/server/schema/semantic-model-search.schema';
@@ -37,6 +38,8 @@ const h = vi.hoisted(() => ({
     hiddenModels: [{ id: 7, hidden: true }],
   },
   users: new Map<string, number>([['someone', 42]]),
+  // Name and counts per model, as the name-match ordering reads them from Postgres.
+  models: new Map<number, { name: string; thumbsUpCount: number; downloadCount: number }>(),
 }));
 
 vi.mock('~/server/services/semantic-search-audit.service', async (importOriginal) => ({
@@ -132,6 +135,13 @@ beforeEach(() => {
   h.isPrivate = false;
   h.outOfPeriod = new Set();
   h.nextCursor = undefined;
+  h.models = new Map();
+  dbMock.dbRead.$queryRaw.mockImplementation(async (_sql: TemplateStringsArray, ids: number[]) =>
+    ids.flatMap((id) => {
+      const model = h.models.get(id);
+      return model ? [{ id, ...model }] : [];
+    })
+  );
   h.includesInappropriate.mockReset().mockReturnValue(false);
   sent = [];
 });
@@ -247,6 +257,50 @@ describe('name and keyword matches', () => {
       text: 'civetai',
       orAnyOf: { key: 'tags', values: ['civetai'] },
     });
+  });
+
+  it('order the matches: exact name, then named for every word, then most liked', async () => {
+    h.visible = new Set([1, 2, 3, 4, 5, 6]);
+    h.models = new Map([
+      // Tagged "style" and far more liked: a tag match on one word.
+      [1, { name: 'Anime Style Pack', thumbsUpCount: 90_000, downloadCount: 1 }],
+      [2, { name: 'Lucyon Style + Characters', thumbsUpCount: 10, downloadCount: 1 }],
+      [3, { name: 'Lucyon-Styled Outfits', thumbsUpCount: 500, downloadCount: 1 }],
+      [4, { name: 'lucyon  STYLE', thumbsUpCount: 0, downloadCount: 0 }],
+      [5, { name: 'Lucyon Style v2', thumbsUpCount: 10, downloadCount: 900 }],
+    ]);
+    const result = await searchSemanticModels({
+      input: input({ query: 'Lucyon Style' }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      // In similarity order; 6 is a word match the database no longer has.
+      candidateSource: ranking([1, 6, 2, 3, 4, 5], undefined, [1, 6, 2, 3, 4, 5]),
+    });
+    expect(result.items.map((m) => m.id)).toEqual([4, 3, 5, 2, 1, 6]);
+  });
+
+  it('order 500 matches, in blocks of at most 100', async () => {
+    const ids = Array.from({ length: 600 }, (_, i) => i + 1);
+    const popular = 450; // Past the 200 most similar.
+    h.visible = new Set(ids);
+    h.models = new Map(
+      ids.map((id) => [id, { name: `wai ${id}`, thumbsUpCount: 0, downloadCount: 0 }])
+    );
+    h.models.set(popular, {
+      name: 'WAI-illustrious-SDXL',
+      thumbsUpCount: 50_000,
+      downloadCount: 0,
+    });
+    const result = await searchSemanticModels({
+      input: input({ query: 'wai', limit: 5 }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      candidateSource: (args) => {
+        expect(args.limit).toBeLessThanOrEqual(100);
+        return ranking(ids, undefined, ids)(args);
+      },
+    });
+    expect(result.items[0].id).toBe(popular);
   });
 });
 
