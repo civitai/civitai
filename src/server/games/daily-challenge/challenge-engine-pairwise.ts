@@ -89,7 +89,7 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
   },
 
   async rankField<T extends RankableEntry>(ctx: JudgingEngineContext, field: T[]): Promise<T[]> {
-    if (field.length < 2) return field;
+    if (!field.length) return field;
     const images = await loadComparisonImages(field.map((entry) => entry.imageId));
     // An entry that may not be sent is neither compared nor ranked.
     const eligible = field.filter((entry) => images.has(entry.imageId));

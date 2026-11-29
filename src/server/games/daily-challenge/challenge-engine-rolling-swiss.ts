@@ -139,7 +139,7 @@ export const rollingSwissEngine: ChallengeJudgingEngine = {
    * last ten minutes catches up now. In the simulation that is ~3 comparisons per late arrival.
    */
   async rankField<T extends RankableEntry>(ctx: JudgingEngineContext, field: T[]): Promise<T[]> {
-    if (field.length < 2) return field;
+    if (!field.length) return field;
     const images = await loadComparisonImages(field.map((entry) => entry.imageId));
     // An entry that may not be sent is neither compared nor ranked.
     const eligible = field.filter((entry) => images.has(entry.imageId));
@@ -217,6 +217,16 @@ export const rollingSwissEngine: ChallengeJudgingEngine = {
     }
 
     const state = await store.getSwissState(ctx.challengeId);
+    // Entries sat out and none of the rest was ever compared (too few to group, or only the
+    // withheld ones played): the order would be upload order, so refuse as for an unloaded field.
+    if (
+      eligible.length < field.length &&
+      !eligible.some((entry) => (state.games.get(entry.imageId) ?? 0) > 0)
+    )
+      throw new Error(
+        `swiss close: no entry that may be sent was compared, field unmeasured ` +
+          `(withheld ${field.length - eligible.length} of ${field.length})`
+      );
     const ranked = swissStandings(eligible, state.wins, state.games);
     const shortOfBudget = eligible.filter(
       (entry) => (state.games.get(entry.imageId) ?? 0) < DEFAULT_BOUT_BUDGET

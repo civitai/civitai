@@ -667,6 +667,7 @@ describe('closing with entries that may not be sent', () => {
   });
 
   it('ranks only the entries that may be sent', async () => {
+    useAccumulatingState();
     getStandings.mockResolvedValue(standings(GROUP_SIZE + 1));
     stubGatedQueries(new Set([3]));
 
@@ -674,5 +675,31 @@ describe('closing with entries that may not be sent', () => {
 
     expect(ranked.map((entry) => entry.imageId)).not.toContain(3);
     expect(ranked).toHaveLength(GROUP_SIZE);
+  });
+
+  it('refuses to finalize when too few entries may be sent to form a group', async () => {
+    useAccumulatingState();
+    stubGatedQueries(new Set([1, 2, 3]));
+
+    await expect(rollingSwissEngine.rankField(ctx, closeField(GROUP_SIZE + 1))).rejects.toThrow(
+      /no entry that may be sent was compared/
+    );
+    expect(compareGroup).not.toHaveBeenCalled();
+    expect(replaceStandings).not.toHaveBeenCalled();
+  });
+
+  it('refuses to finalize when only withheld entries were ever compared', async () => {
+    // Comparisons from earlier ticks touch only 1-4, which are now withheld.
+    getSwissState.mockResolvedValue({
+      wins: new Map([[1, 3]]),
+      games: new Map([1, 2, 3, 4].map((id) => [id, 3])),
+      played: new Set(),
+    });
+    stubGatedQueries(new Set([1, 2, 3, 4]));
+
+    await expect(rollingSwissEngine.rankField(ctx, closeField(GROUP_SIZE + 2))).rejects.toThrow(
+      /no entry that may be sent was compared/
+    );
+    expect(replaceStandings).not.toHaveBeenCalled();
   });
 });
