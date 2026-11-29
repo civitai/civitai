@@ -90,6 +90,9 @@ type PageQuery struct {
 	// FeaturedModelIDs is `isFeatured`'s list (getFeaturedModels' model ids, in its order, duplicates
 	// kept); nil = no `isFeatured`. Serve never builds an empty one (Node's empty `IN ()` throws).
 	FeaturedModelIDs []int
+	// Pending is `pending`: with a moderator or a signed-in viewer the level clause also admits
+	// unrated models (a moderator's any, the viewer's own).
+	Pending bool
 }
 
 // SQL is one statement and its arguments.
@@ -656,8 +659,17 @@ func (q *PageQuery) Build() (SQL, error) {
         AND (`+strings.Join(ors, " OR ")+`)
     )`)
 	}
-	// `pending` is not ported: the plain level clause.
-	and = append(and, `(`+p+`."nsfwLevel" & `+b.arg(q.BrowsingLevel)+`) != 0`)
+	// `pending && (isModerator || userId)`: the level clause, or an unrated model (a moderator's any,
+	// the viewer's own); otherwise the plain level clause.
+	level := `(` + p + `."nsfwLevel" & ` + b.arg(q.BrowsingLevel) + `) != 0`
+	switch {
+	case q.Pending && q.IsModerator:
+		and = append(and, `(`+level+` OR `+p+`."nsfwLevel" = 0)`)
+	case q.Pending && q.ViewerID != 0:
+		and = append(and, `(`+level+` OR (`+p+`."nsfwLevel" = 0 AND mm."userId" = `+b.arg(q.ViewerID)+`))`)
+	default:
+		and = append(and, level)
+	}
 
 	var from string
 	switch {
