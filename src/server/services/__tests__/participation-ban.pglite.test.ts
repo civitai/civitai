@@ -129,6 +129,14 @@ describe('setParticipationBan', () => {
     const stored = await meta();
     expect(stored).toMatchObject({ muteReason: 'kept', scores: { total: 5 } });
     expect(stored?.contestBanDetails).toMatchObject({ detailsInternal: 'Rule violation' });
+    // The fallback for an unreadable bannedAt is the whole season, so the writer must store a readable one.
+    const { bannedAt } = stored?.contestBanDetails as { bannedAt: string };
+    expect(bannedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(
+      await scalar(
+        Prisma.sql`SELECT ${participationBannedFromSql()}::text AS v FROM "User" u WHERE u.id = ${TARGET}`
+      )
+    ).toBe(bannedAt.slice(0, 10));
     expect(await getParticipationBannedUserIds([TARGET, OTHER], primary)).toEqual(
       new Set([TARGET])
     );
