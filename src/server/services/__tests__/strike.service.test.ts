@@ -612,11 +612,12 @@ describe('strike.service', () => {
         mockDbWrite.$transaction.mockImplementation(async (fn: (t: typeof tx) => unknown) =>
           fn(tx)
         );
-        return () => (userUpdate.mock.calls[0][0] as { data: { meta: object } }).data.meta;
+        const written = () => (userUpdate.mock.calls[0][0] as { data: { meta: object } }).data.meta;
+        return { written, queryRaw };
       }
 
       it('keeps a participation ban set meanwhile', async () => {
-        const written = rowChangesUnderLock({}, { contestBanDetails: CONTEST_BAN });
+        const { written } = rowChangesUnderLock({}, { contestBanDetails: CONTEST_BAN });
         await evaluateStrikeEscalation(1, { allowMute: true });
         expect(written()).toMatchObject({
           contestBanDetails: CONTEST_BAN,
@@ -624,8 +625,19 @@ describe('strike.service', () => {
         });
       });
 
+      it('locks the account row before the strike rows', async () => {
+        // The restriction overturn and the unmute take User then UserStrike; the reverse deadlocks.
+        const { queryRaw } = rowChangesUnderLock({}, {});
+        await evaluateStrikeEscalation(1, { allowMute: true });
+        const order = queryRaw.mock.calls
+          .map((c) => sqlOf(c))
+          .filter((sql) => /FOR (NO KEY )?UPDATE/.test(sql))
+          .map((sql) => (sql.includes('"UserStrike"') ? 'UserStrike' : 'User'));
+        expect(order.slice(0, 2)).toEqual(['User', 'UserStrike']);
+      });
+
       it('does not bring back a participation ban lifted meanwhile', async () => {
-        const written = rowChangesUnderLock({ contestBanDetails: CONTEST_BAN }, {});
+        const { written } = rowChangesUnderLock({ contestBanDetails: CONTEST_BAN }, {});
         await evaluateStrikeEscalation(1, { allowMute: true });
         expect(written()).not.toHaveProperty('contestBanDetails');
       });
@@ -892,7 +904,9 @@ describe('strike.service', () => {
         totalPoints: 0,
         action: 'none',
       });
-      const [strings, ...values] = queryRaw.mock.calls[0];
+      const [strings, ...values] = queryRaw.mock.calls.find((c) =>
+        sqlOf(c).includes(`"UserStrike"`)
+      )!;
       expect((strings as string[]).join('?')).toContain('"status" = ?::"StrikeStatus"');
       expect((strings as string[]).join('?')).toContain('"expiresAt" > NOW()');
       expect(values).toContain(StrikeStatus.Active);
@@ -1052,7 +1066,7 @@ describe('strike.service', () => {
       // functions"), so the lock has to stay one query level below the SUM — which it only does
       // while the CTE is materialized. Collapsing the levels throws on every call, and that is what
       // left the whole strike system dead in production for five months.
-      const [sql] = queryRaw.mock.calls.map(sqlOf);
+      const sql = queryRaw.mock.calls.map(sqlOf).find((s) => s.includes(`"UserStrike"`))!;
       expect(sql).toMatch(/FOR UPDATE/);
       expect(sql).toMatch(/AS MATERIALIZED/);
       expect(

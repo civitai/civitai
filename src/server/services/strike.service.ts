@@ -376,6 +376,9 @@ export async function evaluateStrikeEscalation(
   // Notifications and session invalidation stay outside: no I/O in a transaction.
   const { totalPoints, action, notify } = await dbWrite.$transaction(
     async (tx): Promise<{ totalPoints: number; action: EscalationAction; notify: boolean }> => {
+      // The branches that spread `currentMeta` back need it read under the account row lock. It is
+      // taken before the strike rows, the order the restriction overturn and the unmute lock in.
+      await lockUserRow(tx, userId);
       // The lock has to sit at a different query level from the aggregate: Postgres rejects
       // `FOR UPDATE` on an aggregate query outright (0A000), so `SUM(points) ... FOR UPDATE` throws
       // on every call. `MATERIALIZED` is load-bearing — inlining the CTE would collapse the two
@@ -393,8 +396,6 @@ export async function evaluateStrikeEscalation(
       `;
       const totalPoints = Number(pointsResult?.sum ?? 0);
 
-      // Every branch writes `meta` back whole: read it under the row lock.
-      await lockUserRow(tx, userId);
       const user = await tx.user.findUnique({
         where: { id: userId },
         select: { muted: true, mutedAt: true, muteExpiresAt: true, meta: true },

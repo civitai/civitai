@@ -3185,7 +3185,7 @@ export const toggleBan = async ({
     throw throwBadRequestError(FEEDBACK_CAPTURE_OWNER_REFUSAL);
 
   const updatedUser = await dbWrite.$transaction(async (tx) => {
-    // The meta written back is read under the row lock, not taken from the read above.
+    // Only the meta comes from under the lock; the direction is the read above.
     await lockUserRow(tx, id);
     const locked = await tx.user.findUnique({ where: { id }, select: { meta: true } });
     if (!locked) throw throwNotFoundError(`No user with id ${id}`);
