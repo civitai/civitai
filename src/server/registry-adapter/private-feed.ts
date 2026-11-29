@@ -84,6 +84,12 @@ import type { CollectionStream } from '~/server/registry-adapter/doc-feed';
 import { createClaimer, docRev, familyDigest } from '~/server/registry-adapter/doc-feed';
 import type { AdapterContext, Change, Entity, EventMeta } from '~/server/registry-adapter/protocol';
 import { ProtocolError, cursorExpired } from '~/server/registry-adapter/protocol';
+import type {
+  LiveTimer,
+  PrivateFeedStep,
+  PrivateFeedTiming,
+} from '~/server/registry-adapter/private-feed-timing';
+import { createLiveTimer } from '~/server/registry-adapter/private-feed-timing';
 import { compareCodeUnits, sha256Hex, sortedKeyJson } from '~/server/registry-adapter/release';
 import { registryUrn } from '~/server/registry-adapter/urn';
 import { ratingAllowedForCeiling } from '~/server/utils/rating-ceiling';
@@ -196,6 +202,11 @@ export type PrivateFeedOptions = {
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   onError?: (err: unknown) => void;
   now?: () => number;
+  /**
+   * Where each subscription's time to live is reported, step by step (`private-feed-timing.ts`).
+   * Without it nothing is timed.
+   */
+  timing?: PrivateFeedTiming;
 };
 
 export const PRIVATE_PAGE = 500;
@@ -273,6 +284,23 @@ type Reader = NonNullable<AdapterContext['reader']>;
 export function createPrivateDocFeed(opts: PrivateFeedOptions) {
   const claimer = createClaimer();
   const now = opts.now ?? Date.now;
+  /**
+   * Each subscription's timer, by its context: the subscriber hands the SAME context to `routes`,
+   * `snapshot` and `changes` (`subscription.ts`), so one subscription's steps land on one timer.
+   */
+  const timers = new WeakMap<AdapterContext, LiveTimer>();
+  const timerFor = (ctx: AdapterContext | undefined, mode: 'snapshot' | 'resume') => {
+    if (!opts.timing || !ctx) return undefined;
+    let timer = timers.get(ctx);
+    if (!timer) {
+      timer = createLiveTimer(opts.timing, mode);
+      timers.set(ctx, timer);
+    }
+    return timer;
+  };
+  /** `fn`, timed as `step` on `timer` when there is one. */
+  const timed = <T>(timer: LiveTimer | undefined, step: PrivateFeedStep, fn: () => Promise<T>) =>
+    timer ? timer.time(step, fn) : fn();
 
   const emptyState = (schema: string, audience: Audience): PrivateState => ({
     v: STATE_FORMAT,
@@ -286,12 +314,14 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     served: [],
   });
 
-  const save = async (state: PrivateState): Promise<string> => {
+  const save = async (state: PrivateState, timer?: LiveTimer): Promise<string> => {
     if (state.appId === null && state.served.length === 0) return PRIVATE_EMPTY_CURSOR;
     const stamped = { ...state, issuedAt: now() };
     const raw = sortedKeyJson(stamped);
     const digest = sha256Hex(raw).slice(0, 32);
-    await opts.store.put(digest, raw, `${state.schema}#${state.subject}#${state.audience}`);
+    await timed(timer, 'store_save', () =>
+      opts.store.put(digest, raw, `${state.schema}#${state.subject}#${state.audience}`)
+    );
     return `${STATE_FORMAT}.${digest}`;
   };
 
@@ -300,7 +330,8 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     schema: string,
     cursor: string,
     reader: AdapterContext['reader'],
-    audience: Audience
+    audience: Audience,
+    timer?: LiveTimer
   ): Promise<PrivateState> => {
     if (cursor === PRIVATE_EMPTY_CURSOR) return emptyState(schema, audience);
     const digest = CURSOR_RE.exec(cursor)?.[1];
@@ -309,7 +340,7 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     if (privateTokenGate(opts.relays, reader) !== null) {
       throw cursorExpired('this token cannot resume a private stream');
     }
-    const raw = await opts.store.get(digest);
+    const raw = await timed(timer, 'store_load', () => opts.store.get(digest));
     if (raw === null) throw cursorExpired('the state this cursor names is no longer held');
     let state: PrivateState;
     try {
@@ -329,7 +360,9 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     if (!(now() - state.issuedAt <= PRIVATE_CURSOR_TTL_MS)) {
       throw cursorExpired('the cursor is older than a private stream keeps');
     }
-    await opts.store.touch(digest, `${state.schema}#${state.subject}#${state.audience}`);
+    await timed(timer, 'store_load', () =>
+      opts.store.touch(digest, `${state.schema}#${state.subject}#${state.audience}`)
+    );
     return state;
   };
 
@@ -354,7 +387,9 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     schema: string,
     prev: PrivateState | null,
     reader: AdapterContext['reader'],
-    audience: Audience
+    audience: Audience,
+    /** Set only until the stream goes live (`private-feed-timing.ts`). */
+    timer?: LiveTimer
   ): Promise<{
     next: PrivateState;
     entities: Map<string, Entity>;
@@ -369,27 +404,37 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     });
     if (privateTokenGate(opts.relays, reader) !== null) return nothing();
     const { subject, userId, clientId, block } = reader as Reader & { userId: number };
-    const stream = await opts.resolve(schema);
+    const stream = await timed(timer, 'resolve', () => opts.resolve(schema));
     if (!stream) return nothing();
     const { appId, slug, collection, family } = stream;
     // A block-exchange token's install, revoked since it was exchanged (see the file comment).
-    if (block && (await opts.instanceRevoked(block.blockInstanceId, userId))) return nothing();
-    const decision = await opts.decide(
-      {
-        userId,
-        clientId,
-        // The viewer's audience, and for a block-exchange token also its ceiling: the store's rule.
-        matureAllowed: (rating) =>
-          audienceAdmits(audience, rating) &&
-          (block === undefined || ratingAllowedForCeiling(rating, block.maxBrowsingLevel)),
-        ...(block ? { appBlockId: block.appBlockId } : {}),
-      },
-      { sourceBlockId: slug, collection }
+    if (
+      block &&
+      (await timed(timer, 'revoked', () => opts.instanceRevoked(block.blockInstanceId, userId)))
+    ) {
+      return nothing();
+    }
+    const decision = await timed(timer, 'decide', () =>
+      opts.decide(
+        {
+          userId,
+          clientId,
+          // The viewer's audience, and for a block-exchange token also its ceiling: the store's rule.
+          matureAllowed: (rating) =>
+            audienceAdmits(audience, rating) &&
+            (block === undefined || ratingAllowedForCeiling(rating, block.maxBrowsingLevel)),
+          ...(block ? { appBlockId: block.appBlockId } : {}),
+        },
+        { sourceBlockId: slug, collection }
+      )
     );
     if (!decision.ok) {
       // The run gate reads a flag, and an unreadable flag reads as "not enabled" for everyone: that
       // is an outage, not a revocation, and must not delete what every consumer holds.
-      if (decision.reason === 'apps_disabled' && !(await opts.runGateReadable(userId))) {
+      if (
+        decision.reason === 'apps_disabled' &&
+        !(await timed(timer, 'run_gate', () => opts.runGateReadable(userId)))
+      ) {
         throw new ProtocolError('unavailable', 'the App Blocks run gate cannot be read');
       }
       return nothing();
@@ -405,15 +450,15 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     const digest = familyDigest(family);
     const current = stream.currentMajor;
     // Before the keyset, never after (see the file comment).
-    const head = await opts.source.head(appId);
+    const head = await timed(timer, 'head', () => opts.source.head(appId));
     // A head below the one this state was read at: the namespace was wiped and written again
     // (an app deleted and restored), so its seqs restarted, and nothing this state holds can be
     // compared with what is there now. As the public feed does.
     if (prev?.appId === appId && prev.head !== undefined && head < prev.head) {
       throw cursorExpired('the namespace seq went back');
     }
-    const versions = await readPaged((after) =>
-      opts.source.versions(appId, collection, userId, after, PRIVATE_PAGE)
+    const versions = await timed(timer, 'versions', () =>
+      readPaged((after) => opts.source.versions(appId, collection, userId, after, PRIVATE_PAGE))
     );
     const read = sha256Hex(
       sortedKeyJson({
@@ -427,23 +472,27 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
 
     const claims = claimer(family, digest);
     const entities = new Map<string, Entity>();
-    const docs = await readPaged((after) =>
-      opts.source.documents(appId, collection, userId, after, PRIVATE_PAGE)
+    const docs = await timed(timer, 'documents', () =>
+      readPaged((after) => opts.source.documents(appId, collection, userId, after, PRIVATE_PAGE))
     );
-    for (const d of docs) {
-      const schemas = claims(d.data);
-      if (!schemas.includes(schema)) continue;
-      const urn = registryUrn({ kind: 'document', slug, collection, key: d.recordId });
-      entities.set(urn, {
-        urn,
-        schemas,
-        rev: privateRev(d, schemas),
-        body: d.data,
-        key: d.key,
-        seq: d.seq,
-        version: d.version,
-      });
-    }
+    const build = () => {
+      for (const d of docs) {
+        const schemas = claims(d.data);
+        if (!schemas.includes(schema)) continue;
+        const urn = registryUrn({ kind: 'document', slug, collection, key: d.recordId });
+        entities.set(urn, {
+          urn,
+          schemas,
+          rev: privateRev(d, schemas),
+          body: d.data,
+          key: d.key,
+          seq: d.seq,
+          version: d.version,
+        });
+      }
+    };
+    if (timer) timer.timeSync('build', build);
+    else build();
     return {
       next: {
         v: STATE_FORMAT,
@@ -492,6 +541,9 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     // current major beside it (the first poll's, which `live` carried).
     let sentHead = loaded.head ?? null;
     let sentCurrent = first.current;
+    // Until the first poll is done (`private-feed-timing.ts`); never on a later poll.
+    let timer = timers.get(ctx);
+    let firstPollAt = timer?.followStarted();
     while (!ctx.signal.aborted) {
       const before = state;
       const { next, entities, head, current } =
@@ -516,7 +568,7 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
         ];
         state = next;
         if (diff.length > 0) {
-          const nextCursor = await guarded(() => save(next));
+          const nextCursor = await guarded(() => save(next, timer));
           for (let i = 0; i < diff.length; i++) {
             if (ctx.signal.aborted) return;
             const at = i === diff.length - 1 ? nextCursor : position;
@@ -545,6 +597,11 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
         syncOwed = false;
         yield { progress: position, meta };
       }
+      if (timer && firstPollAt !== undefined) {
+        timer.firstPollDone(firstPollAt);
+        timer = undefined;
+        firstPollAt = undefined;
+      }
       await opts.sleep(opts.pollMs, ctx.signal);
     }
   }
@@ -554,8 +611,11 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
      * Whether a document stream's schema is served here: a collection its approved app declares
      * private. Decides no access: a subscription routed here may still be sent nothing.
      */
-    async routes(schema: string): Promise<boolean> {
-      return (await guarded(() => opts.resolve(schema))) !== null;
+    async routes(schema: string, ctx?: AdapterContext): Promise<boolean> {
+      // A snapshot subscription's clock starts here: the composed adapter routes it before its
+      // snapshot (`doc-streams.ts`), and a cold catalog read lands on this resolve.
+      const timer = timerFor(ctx, 'snapshot');
+      return (await guarded(() => timed(timer, 'route', () => opts.resolve(schema)))) !== null;
     },
 
     /** Whether a cursor is one this feed issued, so its resume is answered here. */
@@ -565,15 +625,23 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
 
     async snapshot(schema: string, ctx: AdapterContext) {
       const audience = contextAudience(ctx);
-      const { next, entities } = await guarded(() => advance(schema, null, ctx.reader, audience));
-      const cursor = await guarded(() => save(next));
+      const timer = timerFor(ctx, 'snapshot');
+      const { next, entities } = await guarded(() =>
+        advance(schema, null, ctx.reader, audience, timer)
+      );
+      const cursor = await guarded(() => save(next, timer));
+      timer?.snapshotDone(entities.size);
       return { cursor, entities: [...entities.values()] };
     },
 
     async changes(schema: string, cursor: string, ctx: AdapterContext) {
       const audience = contextAudience(ctx);
-      const state = await guarded(() => load(schema, cursor, ctx.reader, audience));
-      const first = await guarded(() => advance(schema, state, ctx.reader, audience));
+      const timer = timerFor(ctx, 'resume');
+      timer?.changesStarted();
+      const state = await guarded(() => load(schema, cursor, ctx.reader, audience, timer));
+      const first = await guarded(() => advance(schema, state, ctx.reader, audience, timer));
+      if (timer?.mode === 'resume') timer.count(first.entities.size);
+      timer?.changesDone();
       // `live` carries the head of the state the cursor names: what the consumer holds once it is
       // live. The first poll's changes, and its head, follow it. Beside the head, `currentMajor` as
       // the first poll resolved it.
