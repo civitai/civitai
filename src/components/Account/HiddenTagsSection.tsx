@@ -5,7 +5,7 @@ import { uniqBy } from 'lodash-es';
 import { useMemo, useRef, useState } from 'react';
 import { VirtualGrid } from '~/components/VirtualGrid/VirtualGrid';
 import { useHiddenPreferencesData, useToggleHiddenPreferences } from '~/hooks/hidden-preferences';
-import { getTagDisplayName } from '~/libs/tags';
+import { getTagDisplayName, hiddenTagLabel } from '~/libs/tags';
 import { TagSort } from '~/server/common/enums';
 import { trpc } from '~/utils/trpc';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -36,11 +36,12 @@ export function HiddenTagsSection({
     // entityType: ['Model'],
     query: debouncedSearch.toLowerCase().trim(),
     sort: TagSort.MostHidden,
+    includeModerationAliases: true,
   });
   const modelTags =
     data?.items
       .filter((x) => !hiddenTags.some((y) => y.id === x.id))
-      .map(({ id, name }) => ({ id, value: name })) ?? [];
+      .map(({ id, name }) => ({ id, name, value: hiddenTagLabel(name) })) ?? [];
 
   const toggleHiddenMutation = useToggleHiddenPreferences();
 
@@ -61,7 +62,7 @@ export function HiddenTagsSection({
       onOptionSubmit={(value: string) => {
         const record = modelTags.find((x) => x.value === value);
         if (!record) return;
-        handleToggleBlockedTag({ id: record.id, name: record.value });
+        handleToggleBlockedTag({ id: record.id, name: record.name });
         searchInputRef.current?.focus();
       }}
       limit={10}
@@ -109,7 +110,7 @@ export function HiddenTagsSection({
           onOptionSubmit={(value: string) => {
             const record = modelTags.find((x) => x.value === value);
             if (!record) return;
-            handleToggleBlockedTag({ id: record.id, name: record.value });
+            handleToggleBlockedTag({ id: record.id, name: record.name });
             searchInputRef.current?.focus();
           }}
           variant="unstyled"
@@ -164,9 +165,11 @@ function TagBadge({ data, width }: { data: { id: number; name: string }; width: 
         </LegacyActionIcon>
       }
     >
-      {getTagDisplayName(data.name ?? '[deleted]')}
+      {data.name ? chipLabel(data.name) : '[deleted]'}
     </Badge>
   );
 }
 
 const getId = ({ id }: { id: number }) => id;
+const chipLabel = (name: string) =>
+  hiddenTagLabel(name) !== name ? hiddenTagLabel(name) : getTagDisplayName(name);

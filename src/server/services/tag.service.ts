@@ -44,6 +44,7 @@ import {
   ImplicitHiddenImages,
 } from '~/server/services/user-preferences.service';
 import { getPagination, getPagingData } from '~/server/utils/pagination-helpers';
+import { tagNameQuerySql } from '~/server/utils/tag-name-query';
 import { Flags } from '~/shared/utils/flags';
 import { TagSource, TagTarget, TagType } from '~/shared/utils/prisma/enums';
 import { bustCacheTag, fetchThroughCache, queryCache } from '~/server/utils/cache-helpers';
@@ -378,6 +379,7 @@ export const getTags = async ({
   nsfwLevel,
   include,
   moderation,
+  includeModerationAliases,
 }: Omit<GetTagsInput, 'limit' | 'page'> & {
   take?: number;
   skip?: number;
@@ -392,7 +394,7 @@ export const getTags = async ({
     AND.push(Prisma.sql`t.id NOT IN (${Prisma.join(replacedTagIds)})`);
   }
 
-  if (query) AND.push(Prisma.sql`t."name" LIKE ${query + '%'}`);
+  if (query) AND.push(tagNameQuerySql(query, { includeModerationAliases }));
   else {
     // When getting top tags,
     nsfwLevel = NsfwLevel.PG; // only get PG tags

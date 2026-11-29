@@ -48,6 +48,15 @@ export function getTagDisplayName(name: string) {
   return tagNameOverrides[name] || name;
 }
 
+/**
+ * A hidden-tag picker's label. A moderation tag shows the label the site draws on images, marked so
+ * it is not mistaken for a user tag of the same name; any other tag keeps its own name.
+ */
+export function hiddenTagLabel(name: string) {
+  const moderationLabel = moderationDisplayNames[name];
+  return moderationLabel ? `${moderationLabel} · moderation` : name;
+}
+
 export const tagsNeedingReview = [
   'child',
   'teen',
