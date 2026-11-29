@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -184,8 +183,9 @@ func (c *MissCompute) metricsTimeout() time.Duration {
 var errMetricsWaitExhausted = errors.New("metrics wait: the populate lock's holder did not fill the hash within the lock-wait bound")
 
 // metricsWaitExhaustedError is errMetricsWaitExhausted (errors.Is) with what the lookup held when the
-// wait ran out: got, every id it answered (its own populate, the hashes that landed, an answer kept
-// in recent), and pending, the ids still unfilled. The full wait (answerAtNodeBudget) continues from
+// wait ran out: got, the ids it answered (each id it populated itself, an empty record for one
+// ClickHouse returned no rows for, as on the success path; each waited hash that landed; with
+// lookupShared, the answers kept in recent), and pending, the waited ids still unfilled. The full wait (answerAtNodeBudget) continues from
 // it. A flight shares it with every caller that joined: read only, never mutated.
 type metricsWaitExhaustedError struct {
 	got     map[int]jspack.Obj
@@ -303,7 +303,8 @@ func (c *MissCompute) waitNow() time.Time {
 
 // answerAtNodeBudget continues an exhausted lock wait (we) to Node's budget, nodeMetricsBudget after
 // start (when this page's metrics lookup began): the pending ids are re-read every
-// metricLockPollInterval, the last read at the budget, and the page is answered from what the lookup
+// metricLockPollInterval, each delay cut to the time left to the budget on the clock (so the reads'
+// own latency never pushes the last read past it), the last read at the budget, and the page is answered from what the lookup
 // and the reads hold, an id still absent left without an entry (statsUnknown). A budget already spent
 // gets one read now, as Node's cache read at its deadline. A failed read, the request ending, or no
 // free MetricsFullWait slot falls back as before.
@@ -330,8 +331,10 @@ func (s *Sources) answerAtNodeBudget(ctx context.Context, miss []int, we *metric
 	}
 	var unknown []int
 	var err error
-	if bound := nodeMetricsBudget - c.waitNow().Sub(start); bound > 0 {
-		_, unknown, err = s.pollMetricHashesWithin(ctx, pending, got, bound)
+	if deadline := start.Add(nodeMetricsBudget); c.waitNow().Before(deadline) {
+		_, unknown, err = s.pollMetricHashesWithin(ctx, pending, got, func(time.Duration) time.Duration {
+			return deadline.Sub(c.waitNow())
+		})
 	} else {
 		unknown, err = s.readMetricHashes(ctx, pending, got)
 	}
@@ -433,10 +436,21 @@ func (s *Sources) lookupImageMetrics(ctx context.Context, ids []int) (map[int]js
 		}
 	}
 	if err := s.awaitMetricHashes(ctx, others, out); err != nil {
-		var we *metricsWaitExhaustedError
-		if errors.As(err, &we) {
-			// What this lookup holds goes with the error, for the full wait (answerAtNodeBudget).
-			return nil, &metricsWaitExhaustedError{got: maps.Clone(out), pending: we.pending}
+		if errors.Is(err, errMetricsWaitExhausted) {
+			// What this lookup holds goes with the error, for the full wait (answerAtNodeBudget): an id
+			// it populated itself and got no rows for is known (an empty record), as below.
+			for _, id := range locked {
+				if _, ok := out[id]; !ok {
+					out[id] = jspack.Obj{}
+				}
+			}
+			var pending []int
+			for _, id := range others {
+				if _, ok := out[id]; !ok {
+					pending = append(pending, id)
+				}
+			}
+			return nil, &metricsWaitExhaustedError{got: out, pending: pending}
 		}
 		return nil, err
 	}
@@ -764,29 +778,38 @@ func (s *Sources) awaitMetricHashes(ctx context.Context, ids []int, out map[int]
 }
 
 // pollMetricHashes is awaitMetricHashes' loop over the lock-wait bound (metricsLockWait); polls is
-// how many Redis reads it made. An id still unfilled after the last read ends it exhausted
-// (metricsWaitExhaustedError, carrying the pending ids).
+// how many Redis reads it made. The delays before the reads add up to the bound (the last one cut
+// short to land on it); each read's own latency comes on top. An id still unfilled after the last
+// read ends it exhausted (errMetricsWaitExhausted itself, which the wait's span records; the lookup
+// adds what it holds after the span ends, lookupImageMetrics).
 func (s *Sources) pollMetricHashes(ctx context.Context, ids []int, out map[int]jspack.Obj) (int, error) {
-	polls, pending, err := s.pollMetricHashesWithin(ctx, ids, out, s.Compute.metricsLockWait())
+	bound := s.Compute.metricsLockWait()
+	polls, pending, err := s.pollMetricHashesWithin(ctx, ids, out, func(waited time.Duration) time.Duration {
+		return bound - waited
+	})
 	if err != nil {
 		return polls, err
 	}
 	if len(pending) > 0 {
-		return polls, &metricsWaitExhaustedError{pending: pending}
+		return polls, errMetricsWaitExhausted
 	}
 	return polls, nil
 }
 
-// pollMetricHashesWithin reads the hashes of ids every metricLockPollInterval until all landed or
-// bound is spent, taking each that landed into out; pending is what is still unfilled after the last
-// read. The delays before the reads add up to bound (the last one cut short to land on it); each
-// read's own latency comes on top. A failed read or ctx ending stops it with that error.
+// pollMetricHashesWithin reads the hashes of ids every metricLockPollInterval, taking each that
+// landed into out, until all landed or left (given the delays slept so far) is spent; each delay is
+// cut to what is left. pending is what is still unfilled after the last read. A failed read or ctx
+// ending stops it with that error.
 func (s *Sources) pollMetricHashesWithin(ctx context.Context, ids []int, out map[int]jspack.Obj,
-	bound time.Duration) (polls int, pending []int, err error) {
+	left func(waited time.Duration) time.Duration) (polls int, pending []int, err error) {
 	c := s.Compute
 	pending = slices.Clone(ids)
-	for waited := time.Duration(0); len(pending) > 0 && waited < bound; {
-		d := min(metricLockPollInterval, bound-waited)
+	for waited := time.Duration(0); len(pending) > 0; {
+		r := left(waited)
+		if r <= 0 {
+			break
+		}
+		d := min(metricLockPollInterval, r)
 		if err := c.sleepLockWait(ctx, d); err != nil {
 			return polls, pending, err
 		}

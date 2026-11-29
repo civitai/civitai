@@ -148,13 +148,15 @@ type Metrics struct {
 	FeedRetry *prometheus.CounterVec
 	// MetricsFullWait counts the image.getImagesAsPostsInfinite metrics lookups continued to Node's
 	// budget under FEED_GO_AS_POSTS_METRICS_FULL_WAIT (hydrate.MissCompute.MetricsFullWait), by outcome
-	// (feed_go_metrics_full_wait_total: one of hydrate.FullWaitOutcomes). Seeded.
+	// (feed_go_metrics_full_wait_total: feed_endpoint, outcome, one of hydrate.FullWaitOutcomes). Only
+	// the as-posts route marks a request for the full wait, so every count is on it; seeded there.
 	MetricsFullWait *prometheus.CounterVec
 }
 
-// ObserveMetricsFullWait is hydrate.MetricsFullWait's Observe.
+// ObserveMetricsFullWait is hydrate.MetricsFullWait's Observe: counted on the as-posts route, the
+// only one that marks a request for the full wait (Server.AsPostsMetricsFullWait).
 func (m *Metrics) ObserveMetricsFullWait(outcome string) {
-	m.MetricsFullWait.WithLabelValues(outcome).Inc()
+	m.MetricsFullWait.WithLabelValues(EndpointAsPosts, outcome).Inc()
 }
 
 // MetricsHandler is the /metrics handler over g. With openMetrics (on with tracing) it answers a scrape
@@ -333,7 +335,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		MetricsFullWait: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_metrics_full_wait_total",
 			Help: "image.getImagesAsPostsInfinite metrics lookups whose wait on another process's populate lock ran out and was continued to Node's 3 s budget (FEED_GO_AS_POSTS_METRICS_FULL_WAIT), by outcome: filled (every hash landed in time: counts), unknown (one still absent at the budget: those images statsUnknown, as Node answers), busy (FEED_GO_METRICS_FULL_WAIT_MAX waits already held: fell back metrics-full-wait-busy), failed (a re-read failed or the request ended: fell back).",
-		}, []string{"outcome"}),
+		}, []string{EndpointLabel, "outcome"}),
 		FallbackProxyErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_fallback_proxy_errors_total",
 			Help: "Fallback requests the proxy answered 502 because the Node app failed before a response started, by reason (upstream: unreachable or connection broken; canceled: the client left first). A failure mid-body aborts the response (http.ErrAbortHandler) and is not counted.",
@@ -439,7 +441,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait)
 	for _, o := range hydrate.FullWaitOutcomes {
-		m.MetricsFullWait.WithLabelValues(o)
+		m.MetricsFullWait.WithLabelValues(EndpointAsPosts, o)
 	}
 	for _, o := range feed.RetryOutcomes {
 		m.FeedRetry.WithLabelValues(EndpointInfinite, o)

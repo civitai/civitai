@@ -287,8 +287,10 @@ environment, and they must never switch the reader on. Without a reader the miss
   default off; `image.getImagesAsPostsInfinite`'s public route only, never the shadow or the probe).**
   With it on, an exhausted wait is not handed back: the pending ids are re-read every 100 ms on to
   Node's own budget, `CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS` (3000, `src/env/server-schema.ts`),
-  measured from the start of this page's lookup, with the last read at it (a budget already spent
-  gets one read at once). At its budget Node's `getImageMetricsObjectDirect` ends the read
+  measured from the start of this page's lookup, each delay cut to the time left to it on the clock
+  (so the reads' own latency never pushes the last read past it), with the last read at it (a budget
+  already spent gets one read at once). An id this lookup queried itself and got no rows for is known
+  (zero counts), as on a completed lookup and as Node's populate marks it `notFound`. At its budget Node's `getImageMetricsObjectDirect` ends the read
   (`withTimeoutFallback`) and answers `getCachedImageMetricsObject(ids)`
   (`src/server/services/image.service.ts`): an id whose hash exists is known, one with none is absent,
   which `toImageV2Stats` renders `statsUnknown: true`. So the page answers the ids this lookup
@@ -302,7 +304,8 @@ environment, and they must never switch the reader on. Without a reader the miss
   junk is the default); one past it falls back `metrics-full-wait-busy`. The browser's tRPC fetch sets
   no timeout of its own (`src/utils/trpc.ts`), so the 3 s fits; the shadow-compare candidate leg aborts
   at 10 s (`SHADOW_CANDIDATE_TIMEOUT_MS`, `src/utils/faro/shadowCompare.ts`). Counted by
-  `feed_go_metrics_full_wait_total{outcome}`: `filled`, `unknown`, `busy`, `failed` (seeded); the
+  `feed_go_metrics_full_wait_total{feed_endpoint, outcome}`: `filled`, `unknown`, `busy`, `failed`
+  (seeded on `as-posts`, the only route that runs it); the
   miss counter counts an id answered with counts `computed` and one answered `statsUnknown` `error`.
   The 100 ms cadence (half Node's) puts five reads
   inside the default bound where 200 ms would put two, and one wait still reads fewer times than

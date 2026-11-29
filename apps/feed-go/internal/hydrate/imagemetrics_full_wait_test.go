@@ -23,6 +23,7 @@ import (
 type fullWaitRig struct {
 	s        *Sources
 	r        *testkit.Redis
+	f        *fakeCH
 	delays   []time.Duration
 	outcomes []string
 	observed map[string]int
@@ -31,9 +32,9 @@ type fullWaitRig struct {
 
 func newFullWaitRig(t *testing.T, fillAt time.Duration) *fullWaitRig {
 	t.Helper()
-	s, r, _ := coldSources(false)
+	s, r, f := coldSources(false)
 	r.SetString(metricLockKey(33), []byte("1"))
-	g := &fullWaitRig{s: s, r: r, observed: map[string]int{}}
+	g := &fullWaitRig{s: s, r: r, f: f, observed: map[string]int{}}
 	s.Compute.MetricsTimeout = 2 * time.Second
 	gate := NewMetricsFullWait(1)
 	gate.Observe = func(o string) { g.outcomes = append(g.outcomes, o) }
@@ -310,5 +311,83 @@ func TestNewMetricsFullWait(t *testing.T) {
 	release()
 	if _, ok := g.acquire(); !ok {
 		t.Fatal("acquire after release refused")
+	}
+}
+
+// An id this lookup was free to query, whose ClickHouse read returned no rows, is a known image with
+// zero counts when the full wait answers the page, as on a completed lookup (the zero fill) and as
+// Node answers it (its populate marks the hash notFound, so getCachedImageMetricsObject finds it).
+// Write-back off; image 34 is lock-free with no rows, 33 is held by another process and never fills.
+//
+// Red on 1c84a93868: the exhausted wait carried only the ids that returned rows, so 34 had no entry
+// and rendered statsUnknown true (got {} instead of {34: {}}; observed computed 0, error 2).
+func TestMetricsFullWaitOwnQueryNoRowsIsKnown(t *testing.T) {
+	g := newFullWaitRig(t, 0)
+	g.f.rows = nil
+	got, err := g.s.ImageMetrics(WithMetricsFullWait(context.Background()), []int{33, 34})
+	if err != nil {
+		t.Fatalf("full wait: %v", err)
+	}
+	if want := map[int]Metrics{34: {}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v (34 known, zero counts; 33 absent)", got, want)
+	}
+	m, ok := got[34]
+	if s := Stats(m, ok); s[len(s)-1].Val != false {
+		t.Fatalf("stats of 34 = %v, want statsUnknown false", s)
+	}
+	if q := g.f.seen(); len(q) != 1 || q[0].sql != sqlImageMetrics([]int{34}) {
+		t.Fatalf("queries %v, want one over 34 only", q)
+	}
+	if want := map[string]int{"metrics/computed": 1, "metrics/error": 1}; !reflect.DeepEqual(g.observed, want) {
+		t.Fatalf("observed %v, want %v", g.observed, want)
+	}
+}
+
+// Each full-wait delay is cut to the time left to Node's budget on the clock, so the reads' own
+// latency cannot push the last read past it. Every read of image 33's hash here takes 30 ms of fake
+// time. The lock wait is unchanged (its bound counts only its delays): 5 × 100 ms, its clock at
+// 650 ms when it runs out. The full wait then sleeps 100 ms and reads (130 ms a round) 18 times to
+// 2990 ms, cuts the last delay to the 10 ms left and reads at 3000 ms, and stops.
+//
+// Red on 1c84a93868: the full wait's bound was a sum of delays (3000 − 650 = 2350 ms), so it slept
+// 23 × 100 + 50 ms ([... 100 50], 24 full-wait delays) and its last read began at 3690 ms, past the
+// app's deadline.
+func TestMetricsFullWaitDelaysCutToTheBudget(t *testing.T) {
+	g := newFullWaitRig(t, 0)
+	t0 := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	var now time.Duration
+	var lastRead time.Duration
+	g.s.Compute.waitClock = func() time.Time { return t0.Add(now) }
+	g.s.Compute.waitSleep = func(ctx context.Context, d time.Duration) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		g.delays = append(g.delays, d)
+		now += d
+		return nil
+	}
+	started := false
+	g.r.KeyErr = func(key string) error {
+		if key == metricHashKey(33) && started {
+			lastRead = now
+			now += 30 * time.Millisecond
+		}
+		return nil
+	}
+	g.s.Compute.beforeFlight = func() { started = true }
+	got, err := g.s.ImageMetrics(WithMetricsFullWait(context.Background()), []int{33})
+	if err != nil {
+		t.Fatalf("full wait: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %v, want 33 absent", got)
+	}
+	ms := time.Millisecond
+	want := append(slices.Repeat([]time.Duration{100 * ms}, 5+18), 10*ms)
+	if !reflect.DeepEqual(g.delays, want) {
+		t.Fatalf("delays %v (%d), want 23 × 100 ms then 10 ms", g.delays, len(g.delays))
+	}
+	if lastRead != 3000*ms {
+		t.Fatalf("last read began at %v, want at the 3 s budget", lastRead)
 	}
 }
