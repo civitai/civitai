@@ -160,10 +160,8 @@ export function AppsHomeTile({
     }
   }
 
-  // The primary click LAUNCHES: an in-site link for a page app, a new tab for an off-site
-  // one. The link's accessible name is the app's full name (no visible title: it truncated on
-  // a phone), and the tooltip shows it on hover or keyboard focus. The ⋮ menu is a sibling of
-  // the link, never inside it, so the tile nests no controls.
+  // The link's accessible name is the full app name; the tooltip shows it on hover or focus.
+  // The menu is a sibling of the link so the tile nests no controls.
   const launchBody = (
     <span className={styles.icon}>
       {app.iconFromServer ? <AppIcon app={app} src={app.iconUrl} /> : <LiveAppIcon app={app} />}

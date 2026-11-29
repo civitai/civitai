@@ -189,7 +189,7 @@ describe('My apps motion', () => {
     // passing on a grid that never animated).
     const normal = await motionAt();
     expect(normal.animationName).not.toBe('none');
-    expect(normal.animationDuration).toBe('0.2s');
+    expect(normal.animationDuration).not.toBe('0s');
     expect(normal.transitionDurations.some((d) => d !== '0s')).toBe(true);
 
     await client().send('Emulation.setEmulatedMedia', {

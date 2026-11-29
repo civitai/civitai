@@ -77,7 +77,7 @@ export function useLongPress(onLongPress: () => void) {
     onTouchEnd(e: { preventDefault: () => void }) {
       if (fired.current) e.preventDefault();
     },
-    /** Belt and braces for a browser that still delivers the click. */
+    /** Fallback for browsers that still deliver the click after touchend preventDefault. */
     onClickCapture(e: { preventDefault: () => void; stopPropagation: () => void }) {
       if (!fired.current) return;
       reset();

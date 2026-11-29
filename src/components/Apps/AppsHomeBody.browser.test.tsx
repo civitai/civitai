@@ -250,7 +250,6 @@ describe('the My apps grid', () => {
     expect(tiles.map(tileName)).toEqual(['Pixel Forge', 'Prompt Lab']);
   });
 
-  // The store is the last tile of the grid; there is no header button.
   test('🔴 the store is a "Get apps" link at the END of the grid, and the header has no store button', async () => {
     renderWithProviders(<AppsHomeBody />);
     const getApps = page.getByRole('link', { name: 'Get apps', exact: true });
@@ -798,9 +797,11 @@ describe('Remove from My apps', () => {
     await expect.element(appLink('Pixel Forge')).toBeVisible();
     await removeViaMenu('Pixel Forge');
     const undo = page.getByTestId('apps-home-undo');
-    await expect.poll(() => document.activeElement).toBe(undo.element());
+    await expect.element(undo).toBeVisible();
+    await expect.poll(() => document.activeElement === undo.element()).toBe(true);
     await userEvent.click(undo);
-    await expect.poll(() => document.activeElement).toBe(launch('Pixel Forge'));
+    await expect.element(appLink('Pixel Forge')).toBeVisible();
+    await expect.poll(() => document.activeElement === launch('Pixel Forge')).toBe(true);
   });
 
   test('Dismiss with focus inside returns focus to the first remaining app tile', async () => {
@@ -809,7 +810,8 @@ describe('Remove from My apps', () => {
     await removeViaMenu('Pixel Forge');
     await userEvent.click(page.getByRole('button', { name: 'Dismiss' }));
     await expect.poll(() => page.getByTestId('apps-home-removed').elements().length).toBe(0);
-    await expect.poll(() => document.activeElement).toBe(launch('Prompt Lab'));
+    await expect.element(appLink('Prompt Lab')).toBeVisible();
+    await expect.poll(() => document.activeElement === launch('Prompt Lab')).toBe(true);
   });
 
   test('the body renders no "My apps" heading of its own (the page layout owns the title)', async () => {
@@ -829,7 +831,8 @@ describe('Remove from My apps', () => {
       await expect.element(appLink('Pixel Forge')).toBeVisible();
       await removeViaMenu('Pixel Forge');
       const undo = page.getByTestId('apps-home-undo');
-      await expect.poll(() => document.activeElement).toBe(undo.element());
+      await expect.element(undo).toBeVisible();
+      await expect.poll(() => document.activeElement === undo.element()).toBe(true);
       // Fake timers only from here, so the menu interaction above ran on real time. Advances
       // below are far past any plausible dismiss delay, so they do not restate the constant.
       // `shouldAdvanceTime` keeps the test runner's own timers alive; it cannot dismiss a
