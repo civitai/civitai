@@ -116,6 +116,15 @@ describe('stageGenerationOutputVideo', () => {
     expect(calls.removed).toEqual(['00000000-0000-4000-8000-000000000001']);
   });
 
+  it('deletes a stored video over the upload limits, and refuses it', async () => {
+    respond([MP4_HEAD, bytes(100)]);
+    const { store, calls } = memoryStore({ check: async () => ({ ok: false, reason: 'limits' }) });
+    await expect(
+      stageGenerationOutputVideo({ videoUrl: URL_, known: KNOWN, store })
+    ).rejects.toMatchObject({ reason: 'video-limits' });
+    expect(calls.removed).toEqual(['00000000-0000-4000-8000-000000000001']);
+  });
+
   it('never fetches an off-allowlist host', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

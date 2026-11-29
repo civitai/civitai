@@ -92,7 +92,10 @@ describe.each([
   beforeEach(() => {
     h.isFlipt.mockResolvedValue(flagOn);
   });
-  const run = (post: ReturnType<typeof postRows>, act = post.add) =>
+  const run = (
+    post: ReturnType<typeof postRows>,
+    act: () => Promise<{ store: string | null; value: number }> = post.add
+  ) =>
     addOnce({ scope: 'post-generated-media', key: '1:2:wf:b', find: post.find, act, deps: { db } });
 
   it('acts once; a repeat finds the same row', async () => {

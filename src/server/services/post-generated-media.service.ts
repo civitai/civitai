@@ -13,6 +13,7 @@ import {
   throwIfGenerationOutputDeadlinePassed,
 } from '~/server/services/blocks/block-image-upload.service';
 import {
+  deleteStoredObject,
   GenerationVideoRefusal,
   stageGenerationOutputVideo,
 } from '~/server/services/generation-output-video';
@@ -36,9 +37,8 @@ import { auditPostImageMeta } from '~/utils/metadata/audit';
 export const GENERATED_MEDIA_DEADLINE_MS = 80_000;
 
 /**
- * What the deadline can carry at a modest server link (~2.5 MB/s); a bigger video goes down the
- * browser path at once (declared length) instead of streaming until the deadline cuts it off. The
- * largest generated video in a week of posts was 125 MB.
+ * What the 80 s deadline can carry at a modest server link (~2.5 MB/s); a larger declared length
+ * takes the browser path at once instead of streaming until the deadline cuts it off.
  */
 export const GENERATED_VIDEO_MAX_BYTES = 200 * 1024 ** 2;
 
@@ -123,6 +123,9 @@ async function copyIntoPost({
   const deadlineTimer = setTimeout(() => deadlineController.abort(), GENERATED_MEDIA_DEADLINE_MS);
   const deadline = deadlineController.signal;
   let mediaType: 'image' | 'video' | undefined;
+  // Set once the output sits in the image store, so a failure before an Image row points at it
+  // does not leave the object behind.
+  let stagedKey: string | undefined;
   try {
     // primary: the count guards this write, and the editor adds several items back to back
     const imageCount = await dbWrite.image.count({ where: { postId } });
@@ -180,6 +183,7 @@ async function copyIntoPost({
             signal: deadline,
             maxBytes: GENERATED_VIDEO_MAX_BYTES,
           });
+    stagedKey = staged.url;
     const bytes = staged.metadata.size;
 
     // Past the deadline the client has already fallen back: never attach late.
@@ -213,10 +217,11 @@ async function copyIntoPost({
         ? error.message
         : 'unexpected';
     log('error', { ...logBase, mediaType, cause, ms: Date.now() - started });
+    if (stagedKey) await deleteUnreferencedStagedObject(stagedKey);
     if (error instanceof GenerationVideoRefusal) {
       if (error.reason === 'video-unverified' || error.reason === 'too-large')
         return { status: 'fallback', cause: error.reason };
-      throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+      throw new TRPCError({ code: 'BAD_REQUEST', message: error.message, cause: error });
     }
     if (error instanceof TRPCError && error.code === 'TIMEOUT')
       return { status: 'fallback', cause: 'timeout' };
@@ -227,6 +232,20 @@ async function copyIntoPost({
 }
 
 /** Polled while another call holds the item's claim. `none`: the poller should call add again. */
+/**
+ * addPostImage can throw after its Image row exists (a later read or cache step), so the key is
+ * deleted only when no row references it.
+ */
+async function deleteUnreferencedStagedObject(key: string) {
+  try {
+    // primary: the row addPostImage may have written a moment ago
+    const referenced = await dbWrite.image.findFirst({ where: { url: key }, select: { id: true } });
+    if (!referenced) await deleteStoredObject(key);
+  } catch {
+    // Only leaves an orphan object; the caller's own error is the one that surfaces.
+  }
+}
+
 export async function getGeneratedMediaStatus({
   input,
   ctx,

@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { sanitizeAppChromeName } from '~/components/AppBlocks/appChromeName';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
+import { deleteImageStoreObjects } from '~/server/services/image-store-delete';
 import { delIfValue } from '~/server/redis/atomic';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -38,11 +39,7 @@ import { ratingAllowedOnHost } from '~/server/utils/server-domain';
 import { effectiveSubListingRating } from '~/shared/constants/app-sub-listing.constants';
 import { plainTextToPostHtml } from '~/shared/utils/post-intent';
 import { EntityType, JobQueueType, MediaType } from '~/shared/utils/prisma/enums';
-import {
-  deleteManyObjects,
-  getImageUploadBackend,
-  uploadImageBufferToStore,
-} from '~/utils/s3-utils';
+import { uploadImageBufferToStore } from '~/utils/s3-utils';
 
 const APPROVED = 'approved';
 
@@ -207,25 +204,11 @@ async function fetchFromApp(
   }
 }
 
-async function deleteStagedObjects(staged: Pick<StagedIntentMedia, 'key'>[]): Promise<boolean> {
-  if (!staged.length) return true;
-  try {
-    const { s3, bucket } = await getImageUploadBackend();
-    await deleteManyObjects(
-      bucket,
-      staged.map((s) => s.key),
-      s3
-    );
-    return true;
-  } catch (err) {
-    logToAxiom({
-      name: 'post-intent',
-      type: 'error',
-      message: 'failed to delete staged objects',
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return false;
-  }
+function deleteStagedObjects(staged: Pick<StagedIntentMedia, 'key'>[]): Promise<boolean> {
+  return deleteImageStoreObjects(
+    staged.map((s) => s.key),
+    'post-intent'
+  );
 }
 
 async function stageMediaItem(

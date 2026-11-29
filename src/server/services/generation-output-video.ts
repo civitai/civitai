@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { constants } from '~/server/common/constants';
-import { logToAxiom } from '~/server/logging/client';
+import { deleteImageStoreObjects } from '~/server/services/image-store-delete';
 import {
   openGenerationOutputResponse,
   throwIfGenerationOutputDeadlinePassed,
@@ -14,8 +14,6 @@ import {
 import {
   abortImageMultipartToStore,
   completeImageMultipartToStore,
-  deleteManyObjects,
-  getImageUploadBackend,
   startImageMultipartToStore,
   uploadImagePartToStore,
 } from '~/utils/s3-utils';
@@ -180,17 +178,7 @@ export async function stageGenerationOutputVideo({
 
 /** Removes an object this path stored. A failure leaves an orphan key, and is logged. */
 export async function deleteStoredObject(key: string) {
-  try {
-    const { s3, bucket } = await getImageUploadBackend();
-    await deleteManyObjects(bucket, [key], s3);
-  } catch (err) {
-    logToAxiom({
-      name: 'generator-post-copy',
-      type: 'error',
-      message: 'failed to delete a refused video',
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+  await deleteImageStoreObjects([key], 'generator-post-copy');
 }
 
 function concat(chunks: Uint8Array[], length: number) {

@@ -79,6 +79,11 @@ const SCHEMA_REFERENCE_LEDGER: Record<string, Partial<Record<SchemaName, number>
     postAddImageInput: 1,
   },
   'src/server/routers/post.router.ts': { postAddImageInput: 2 },
+  // post.addGeneratedMedia: the input names an orchestrator output and a place (`index`) in a
+  // post whose owner the service checks; the server builds the row itself. The service reads only
+  // `imageSchema.shape.meta`, to parse the generation's meta.
+  'src/server/schema/post-generated-media.schema.ts': { imagePositionSchema: 2 },
+  'src/server/services/post-generated-media.service.ts': { imageSchema: 2 },
   // Covers: an `id` is a reference the service checks (resolveCoverImageId's assertOwnership,
   // or a moderator-only route).
   'src/server/schema/article.schema.ts': { imageReferenceInputSchema: 3 },

@@ -97,7 +97,7 @@ describe('copyGeneratedMediaOnServer', () => {
     expect(add).toHaveBeenCalledTimes(2);
   });
 
-  it('gives up on a pending item at its deadline instead of falling back', async () => {
+  it('falls back on an item still pending at its deadline (the holder died mid-copy)', async () => {
     const clock = fakeClock();
     // Bounded fakes: if the deadline check regresses, the loop ends here and the test fails,
     // instead of spinning on resolved promises and hanging the run.
@@ -114,13 +114,16 @@ describe('copyGeneratedMediaOnServer', () => {
       status,
       ...clock,
     });
-    expect(out).toMatchObject({ status: 'error', message: 'This is taking too long. Try again.' });
+    expect(out).toEqual({ item: item('a'), status: 'fallback' });
     expect(polls).toBeLessThan(50);
     expect(clock.now()).toBeGreaterThanOrEqual(SERVER_COPY_ITEM_DEADLINE_MS);
   });
 
   it('sends each item its place after the first index', async () => {
-    const add = vi.fn(async () => ({ status: 'added' as const, image: {} }));
+    const add = vi.fn(async (_input: { blobId: string; index?: number }) => ({
+      status: 'added' as const,
+      image: {},
+    }));
     await copyGeneratedMediaOnServer({
       items: [item('a'), item('b')],
       postId: 7,

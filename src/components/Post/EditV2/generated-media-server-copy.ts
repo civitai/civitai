@@ -17,7 +17,7 @@ const FALLBACK_CODES = new Set([
   'TIMEOUT',
 ]);
 
-/** The server's own deadline is 80 s; past 90 s nothing it does can still attach the item. */
+/** Must exceed the server's GENERATED_MEDIA_DEADLINE_MS: past it nothing the server does can still attach the item. */
 export const SERVER_COPY_ITEM_DEADLINE_MS = 90_000;
 const POLL_MS = 5_000;
 
@@ -35,7 +35,7 @@ function codeOf(error: unknown): string | undefined {
  * Copies generator outputs into a post on the server (`post.addGeneratedMedia`), three at a time.
  * Each item ends `added` (with its row), `fallback` (take the browser path for it), or `error`
  * (show the server's message). `pending` (another call holds the item) is polled through `status`
- * until it lands, frees up (add again), or the item's deadline passes.
+ * until it lands, frees up (add again), or the item's deadline passes (fallback).
  */
 export async function copyGeneratedMediaOnServer<TItem extends ServerCopyItem, TImage>({
   items,
@@ -67,11 +67,12 @@ export async function copyGeneratedMediaOnServer<TItem extends ServerCopyItem, T
             const result = await add({ ...ids, index });
             if (result.status === 'added') return { item, status: 'added', image: result.image };
             if (result.status === 'fallback') return { item, status: 'fallback' };
-            // pending: someone else holds it. Poll until it settles or the deadline passes.
+            // pending: someone else holds it. Poll until it settles or the deadline passes. Still
+            // pending past the deadline means the holder died mid-copy (a pod restart): its claim
+            // outlives it, so take the browser path rather than fail every retry until it expires.
             let again = false;
             while (!again) {
-              if (now() >= deadline)
-                return { item, status: 'error', message: 'This is taking too long. Try again.' };
+              if (now() >= deadline) return { item, status: 'fallback' };
               await wait(POLL_MS);
               const polled = await status(ids);
               if (polled.status === 'added') return { item, status: 'added', image: polled.image };
