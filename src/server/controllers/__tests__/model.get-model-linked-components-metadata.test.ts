@@ -93,6 +93,7 @@ beforeEach(() => {
   dbMock.dbRead.modelFile.findMany.mockResolvedValue([
     {
       id: LINKED_FILE,
+      modelVersionId: 20,
       name: 'vae.safetensors',
       sizeKB: 1,
       type: 'VAE',

@@ -399,17 +399,17 @@ export const getModelHandler = async ({
     });
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
-    const allLinkedFileIds = [
-      ...new Set(
-        model.modelVersions.flatMap((version) =>
-          version.recommendedResources
-            .filter((r) => isLinkedComponent(r.settings))
-            .map((r) => (r.settings as LinkedComponentSettings).fileId)
-            .filter(isDefined)
-        )
-      ),
-    ];
-    const linkedFileDataMap = await getLinkedFileData(allLinkedFileIds);
+    const linkedFileDataMap = await getLinkedFileData(
+      model.modelVersions.flatMap((version) =>
+        version.recommendedResources
+          .filter((r) => isLinkedComponent(r.settings))
+          .map((r) => ({
+            fileId: (r.settings as LinkedComponentSettings).fileId,
+            modelVersionId: r.resource.id,
+          }))
+          .filter((l) => isDefined(l.fileId))
+      )
+    );
 
     // Creator Controls metric privacy: resolve once per request. Owners/mods bypass;
     // otherwise flags apply only while the owner holds a valid CP membership.
