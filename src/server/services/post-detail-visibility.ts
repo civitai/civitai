@@ -14,12 +14,13 @@ export function getPostDetailVisibility(
   if (user?.isModerator) return { OR: undefined };
 
   // `canViewPoiModel` on the post's model: a model restricted to its owner shows only to that owner.
+  // A negation, as the Kysely twin's NOT EXISTS: a version or model row that is missing hides nothing.
   const modelVisible: Prisma.PostWhereInput = {
-    OR: [
-      { modelVersionId: null },
-      { modelVersion: { model: { poi: false } } },
-      ...(user ? [{ modelVersion: { model: { userId: user.id } } }] : []),
-    ],
+    NOT: {
+      modelVersion: {
+        is: { model: { is: { poi: true, ...(user ? { userId: { not: user.id } } : {}) } } },
+      },
+    },
   };
   const published: Prisma.PostWhereInput = {
     publishedAt: { lt: new Date() },

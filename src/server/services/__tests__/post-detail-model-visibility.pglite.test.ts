@@ -20,6 +20,8 @@ const POST_ON_PLAIN = 2;
 const POST_WITHOUT_MODEL = 3;
 const DRAFT_ON_RESTRICTED = 4; // unpublished, in a managed collection
 const DRAFT_ON_PLAIN = 5;
+const POST_ON_MISSING_VERSION = 6; // its version row is gone
+const POST_ON_MISSING_MODEL = 7; // its version's model row is gone
 
 beforeAll(async () => {
   h = await startPglitePrisma(`
@@ -31,14 +33,14 @@ beforeAll(async () => {
     CREATE TABLE "TagsOnPost" ("postId" int, "tagId" int);
     CREATE TABLE "Post" (
       id int PRIMARY KEY, nsfw boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL DEFAULT 1,
-      title text, detail text, "modelVersionId" int REFERENCES "ModelVersion"(id), "userId" int NOT NULL,
+      title text, detail text, "modelVersionId" int, "userId" int NOT NULL,
       "publishedAt" timestamp(3), availability text NOT NULL DEFAULT 'Public',
       "collectionId" int REFERENCES "Collection"(id)
     );
     INSERT INTO "Collection" VALUES (1);
     INSERT INTO "CollectionContributor" VALUES (1, ${MANAGER}, ARRAY['MANAGE']);
     INSERT INTO "Model" VALUES (1, ${MODEL_OWNER}, true), (2, ${MODEL_OWNER}, false);
-    INSERT INTO "ModelVersion" VALUES (101, 1, now()), (201, 2, now());
+    INSERT INTO "ModelVersion" VALUES (101, 1, now()), (201, 2, now()), (301, 99, now());
     INSERT INTO "Post" (id, "modelVersionId", "userId", "publishedAt") VALUES
       (${POST_ON_RESTRICTED}, 101, ${AUTHOR}, now() - interval '1 day'),
       (${POST_ON_PLAIN}, 201, ${AUTHOR}, now() - interval '1 day'),
@@ -46,6 +48,9 @@ beforeAll(async () => {
     INSERT INTO "Post" (id, "modelVersionId", "userId", "publishedAt", "collectionId") VALUES
       (${DRAFT_ON_RESTRICTED}, 101, ${AUTHOR}, null, 1),
       (${DRAFT_ON_PLAIN}, 201, ${AUTHOR}, null, 1);
+    INSERT INTO "Post" (id, "modelVersionId", "userId", "publishedAt") VALUES
+      (${POST_ON_MISSING_VERSION}, 999, ${AUTHOR}, now() - interval '1 day'),
+      (${POST_ON_MISSING_MODEL}, 301, ${AUTHOR}, now() - interval '1 day');
   `);
 });
 
@@ -96,13 +101,25 @@ describe.each(Object.entries(readers))('a post read by id (%s)', (_name, read) =
   ])('is not found for %s on a narrow-scope key, and found on their session', async (_l, id) => {
     const narrow = { asOwner: false, asModerator: false };
     const session = { asOwner: true, asModerator: false };
-    expect(await read(POST_ON_RESTRICTED, postDetailReader({ id }, narrow))).toBe(false);
-    expect(await read(POST_ON_RESTRICTED, postDetailReader({ id }, session))).toBe(true);
+    expect(
+      await read(
+        POST_ON_RESTRICTED,
+        postDetailReader<{ id: number; isModerator?: boolean }>({ id }, narrow)
+      )
+    ).toBe(false);
+    expect(
+      await read(
+        POST_ON_RESTRICTED,
+        postDetailReader<{ id: number; isModerator?: boolean }>({ id }, session)
+      )
+    ).toBe(true);
   });
 
   it.each([
     ['on an unrestricted model', POST_ON_PLAIN],
     ['without a model', POST_WITHOUT_MODEL],
+    ['whose version row is gone', POST_ON_MISSING_VERSION],
+    ["whose version's model row is gone", POST_ON_MISSING_MODEL],
   ])('control: a post %s is found for a stranger and anonymously', async (_l, id) => {
     expect(await read(id, { id: STRANGER })).toBe(true);
     expect(await read(id, undefined)).toBe(true);

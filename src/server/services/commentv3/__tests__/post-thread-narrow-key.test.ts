@@ -22,7 +22,7 @@ beforeEach(() => {
 });
 
 const read = (ctx: Record<string, unknown>) =>
-  commentSurfaces.post.assertVisible(1, { user: { id: AUTHOR }, ...ctx } as never);
+  commentSurfaces.post.assertVisible!(1, { user: { id: AUTHOR }, ...ctx } as never);
 
 describe("a post's comment thread", () => {
   it("opens for the author's own draft on their session", async () => {
