@@ -269,6 +269,9 @@ function withheldPreviewUrl(output: { blockedReason?: string | null; url?: unkno
     : null;
 }
 
+/** Orchestrator error text can quote an input's URL. */
+const withoutUrls = (text: string) => text.replace(/https?:\/\/\S+/g, '[link]');
+
 function normalizeCandidateNsfwLevel(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
@@ -1605,14 +1608,14 @@ export const comicsRouter = router({
         panels: (
           await panelsForViewer(chapter.panels, ctx, { isOwner, keepSourceImage, withheld })
         ).map((panel) => {
+          const shown = {
+            ...panel,
+            errorMessage: panel.errorMessage && withoutUrls(panel.errorMessage),
+          };
           // The uploader keeps the id and meta of their own image, to fix what holds it back.
           const hidden = !panel.imageUrl && panel.image?.userId !== ctx.user.id;
-          if (!hidden) return panel;
-          return {
-            ...panel,
-            imageId: null,
-            image: panel.image && { ...panel.image, meta: null },
-          };
+          if (!hidden) return shown;
+          return { ...shown, imageId: null, image: panel.image && { ...panel.image, meta: null } };
         }),
       };
     }),

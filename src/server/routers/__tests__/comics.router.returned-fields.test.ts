@@ -283,6 +283,14 @@ describe('getChapter panel image fields', () => {
     expect((fields.image as PanelFields).meta).toEqual({ prompt: 'p' });
   });
 
+  it('returns the error text without links', async () => {
+    const fields = await chapterPanelFor(owner, {
+      panel: { errorMessage: 'failed on https://host.example/a.png?x=1 retry' },
+    });
+    expect(fields.errorMessage).toBe('failed on [link] retry');
+    expect((await chapterPanelFor(owner)).errorMessage).toBeNull();
+  });
+
   it('returns the image id and meta of a shown panel image', async () => {
     const image = { ...imageRow('panel-key', NsfwLevel.PG), meta: { prompt: 'p' } };
     const fields = await chapterPanelFor(moderator, {
