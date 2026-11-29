@@ -9,6 +9,7 @@ import {
   addGeneratedMedia,
   GENERATED_MEDIA_DEADLINE_MS,
   type GeneratedMediaDeps,
+  getGeneratedMediaStatus,
 } from '~/server/services/post-generated-media.service';
 
 const USER_ID = 7;
@@ -74,6 +75,8 @@ beforeEach(() => {
     stageGenerationOutputVideo: vi.fn(async () => ({ ...staged, mimeType: 'video/mp4' })),
     addPostImage: vi.fn(async () => ({ id: 99 })),
     deleteStoredObject: vi.fn(async () => undefined),
+    peekIdempotencyKey: vi.fn(async () => ({ status: 'none' })),
+    getPostEditImage: vi.fn(async () => undefined),
   } as unknown as GeneratedMediaDeps;
   dbMock.dbRead.post.findFirst.mockResolvedValue({ userId: USER_ID });
   dbMock.dbWrite.image.count.mockResolvedValue(0);
@@ -150,5 +153,72 @@ describe('addGeneratedMedia', () => {
     await expect(result).resolves.toEqual({ status: 'fallback', cause: 'timeout' });
     expect(deps.addPostImage).not.toHaveBeenCalled();
     expect(deps.deleteStoredObject).toHaveBeenCalledWith(STAGED_KEY);
+  });
+});
+
+// A retry or a second tab sends the same ids: what the claim store says decides the answer.
+describe('addGeneratedMedia repeats', () => {
+  const withOutcome = (outcome: unknown, found?: unknown) => {
+    deps.addOnce = (async ({ find }: { find: (r: string) => Promise<unknown> }) => {
+      if (found === undefined) return outcome;
+      const value = await find('99');
+      return value ? { status: 'found', value } : outcome;
+    }) as unknown as GeneratedMediaDeps['addOnce'];
+  };
+
+  it('returns the row a stored result still names, without copying again', async () => {
+    mocked().getPostEditImage.mockResolvedValue({ id: 99 });
+    withOutcome({ status: 'unavailable' }, true);
+    await expect(addGeneratedMedia({ input, ctx, deps })).resolves.toEqual({
+      status: 'added',
+      image: { id: 99 },
+    });
+    expect(deps.getPostEditImage).toHaveBeenCalledWith(
+      expect.objectContaining({ imageId: 99, postId: POST_ID })
+    );
+    expect(deps.addPostImage).not.toHaveBeenCalled();
+  });
+
+  it('answers pending while another call holds the item', async () => {
+    withOutcome({ status: 'pending' });
+    await expect(addGeneratedMedia({ input, ctx, deps })).resolves.toEqual({ status: 'pending' });
+    expect(deps.addPostImage).not.toHaveBeenCalled();
+  });
+
+  it('falls back when the claim store is unavailable', async () => {
+    withOutcome({ status: 'unavailable' });
+    await expect(addGeneratedMedia({ input, ctx, deps })).resolves.toEqual({
+      status: 'fallback',
+      cause: 'store-unavailable',
+    });
+    expect(deps.addPostImage).not.toHaveBeenCalled();
+  });
+});
+
+describe('getGeneratedMediaStatus', () => {
+  it.each(['none', 'pending'] as const)('passes %s through', async (status) => {
+    mocked().peekIdempotencyKey.mockResolvedValue({ status });
+    await expect(getGeneratedMediaStatus({ input, ctx, deps })).resolves.toEqual({ status });
+    expect(deps.getPostEditImage).not.toHaveBeenCalled();
+  });
+
+  it('returns the added row while it is still on the post', async () => {
+    mocked().peekIdempotencyKey.mockResolvedValue({ status: 'done', result: '99' });
+    mocked().getPostEditImage.mockResolvedValue({ id: 99 });
+    await expect(getGeneratedMediaStatus({ input, ctx, deps })).resolves.toEqual({
+      status: 'added',
+      image: { id: 99 },
+    });
+    expect(deps.peekIdempotencyKey).toHaveBeenCalledWith(
+      'post-generated-media',
+      `${USER_ID}:${POST_ID}:wf-1:b`
+    );
+  });
+
+  it('answers none once that row is gone, so the poller adds again', async () => {
+    mocked().peekIdempotencyKey.mockResolvedValue({ status: 'done', result: '99' });
+    await expect(getGeneratedMediaStatus({ input, ctx, deps })).resolves.toEqual({
+      status: 'none',
+    });
   });
 });

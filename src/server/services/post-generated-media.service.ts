@@ -71,6 +71,8 @@ const defaultDeps = {
   stageGenerationOutputVideo,
   addPostImage,
   deleteStoredObject,
+  peekIdempotencyKey,
+  getPostEditImage,
 };
 export type GeneratedMediaDeps = typeof defaultDeps;
 
@@ -106,7 +108,7 @@ export async function addGeneratedMedia({
   const outcome = await deps.addOnce({
     scope: 'post-generated-media',
     key: keyOf(user.id, input),
-    find: (result) => findAddedImage(Number(result), postId, ctx),
+    find: (result) => findAddedImage(Number(result), postId, ctx, deps),
     act: async () => {
       const result = await copyIntoPost({ input, ctx, started, logBase, deps });
       return { store: result.status === 'added' ? String(result.image.id) : null, value: result };
@@ -266,20 +268,32 @@ async function deleteUnreferencedStagedObject(key: string, deps: GeneratedMediaD
 export async function getGeneratedMediaStatus({
   input,
   ctx,
+  deps = defaultDeps,
 }: {
   input: GeneratedMediaStatusInput;
   ctx: ProtectedContext;
+  deps?: GeneratedMediaDeps;
 }): Promise<{ status: 'none' | 'pending' } | { status: 'added'; image: AddedImage }> {
-  const peeked = await peekIdempotencyKey('post-generated-media', keyOf(ctx.user.id, input));
+  const peeked = await deps.peekIdempotencyKey('post-generated-media', keyOf(ctx.user.id, input));
   if (peeked.status !== 'done') return { status: peeked.status };
-  const image = await findAddedImage(Number(peeked.result), input.postId, ctx);
+  const image = await findAddedImage(Number(peeked.result), input.postId, ctx, deps);
   return image ? { status: 'added', image } : { status: 'none' };
 }
 
 /** The row a stored result names, if it is still on that post. */
-async function findAddedImage(imageId: number, postId: number, ctx: ProtectedContext) {
+async function findAddedImage(
+  imageId: number,
+  postId: number,
+  ctx: ProtectedContext,
+  deps: GeneratedMediaDeps
+) {
   if (!Number.isInteger(imageId)) return undefined;
-  return getPostEditImage({ imageId, postId, user: ctx.user, asModerator: actsAsModerator(ctx) });
+  return deps.getPostEditImage({
+    imageId,
+    postId,
+    user: ctx.user,
+    asModerator: actsAsModerator(ctx),
+  });
 }
 
 function numberOrUndefined(value: unknown) {

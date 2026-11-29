@@ -73,10 +73,12 @@ function fileNameOf(url: string) {
 
 export const orchestratorMediaTransmitter = {
   setUrls: useOrchestratorUrlStore.getState().setData,
-  /** One failed fetch drops only that item; `failedCount` lets the caller say so. */
   getFiles: async (key: string) =>
     orchestratorMediaTransmitter.fetchFiles(useOrchestratorUrlStore.getState().getData(key) ?? []),
-  /** The browser path for items already taken out of the store: download each in full. */
+  /**
+   * The browser path for items already taken out of the store: download each in full. One failed
+   * fetch drops only that item; `failedCount` lets the caller say so.
+   */
   fetchFiles: async (data: DataProps[]) => {
     const results = await Promise.allSettled(
       data.map(async ({ url, meta, generationWorkflowId }) => {
