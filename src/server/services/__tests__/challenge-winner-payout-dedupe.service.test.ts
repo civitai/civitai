@@ -829,6 +829,9 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     expect(decided.map((winner) => winner.creatorId)).toEqual([100, 300]);
     const pool = mockGenerateWinners.mock.calls[1][0].entries as { creator: string }[];
     expect(pool.map((entry) => entry.creator)).not.toContain('bob');
+    // Nor did the judge picking the winners see it.
+    const judged = mockGenerateWinners.mock.calls[0][0].entries as { creator: string }[];
+    expect(judged.map((entry) => entry.creator)).not.toContain('bob');
   });
 
   it('writes Completed only under its own claim', async () => {

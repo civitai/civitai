@@ -175,6 +175,7 @@ import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constant
 import { isRestrictedImage, RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 import type { CollectionMetadataSchema } from '~/server/schema/collection.schema';
 import {
+  getImageIdsThatMayLeaveSite,
   hasBlockMarker,
   imageNotRestrictedSql,
   imageNotRestrictedWhere,
@@ -2924,9 +2925,15 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
       let picks: Awaited<ReturnType<typeof generateWinners>>['winners'] = [];
       if (!engineWinners) {
         log('Sending entries for final judgment');
+        // The judge never sees a withheld entry: its picks' reasons are stored and shown.
+        const sendable = await getImageIdsThatMayLeaveSite(
+          dbWrite,
+          recapEntries.map((entry) => entry.imageId)
+        );
+        const pickPool = recapEntries.filter((entry) => sendable.has(entry.imageId));
         const generated = await generateWinners({
           theme: challenge.theme || 'Creative Challenge',
-          entries: recapEntries.map((entry) => ({
+          entries: pickPool.map((entry) => ({
             creator: entry.username,
             creatorId: entry.userId,
             summary: entry.summary,

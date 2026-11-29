@@ -376,6 +376,26 @@ describe('pickWinnersForChallenge degenerate guard', () => {
       expect(pool.map((entry) => entry.creator)).toEqual(expect.arrayContaining(['bob', 'carol']));
     });
 
+    it('never hands a withheld entry to the judge picking the winners', async () => {
+      threeEntrants();
+      mockGenerateWinners.mockResolvedValueOnce({
+        process: 'judged',
+        outcome: 'bob wins',
+        model: 'test-model',
+        usage: {},
+        winners: [],
+      });
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      const judged = mockGenerateWinners.mock.calls[0][0] as {
+        entries: { creator: string }[];
+        decidedWinners?: unknown;
+      };
+      expect(judged.decidedWinners).toBeUndefined();
+      expect(judged.entries.map((entry) => entry.creator)).toEqual(['bob', 'carol']);
+    });
+
     it('stores no recap when the rewrite fails, never the one naming the withheld creator', async () => {
       threeEntrants();
       mockGenerateWinners.mockRejectedValueOnce(new Error('llm down'));
