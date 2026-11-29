@@ -109,7 +109,11 @@ const MANIFEST = {
   scopes: ['apps:storage', 'apps:storage:import'],
   storage: {
     collections: {
-      notes: { visibility: 'private', extends: { from: 'notes-app', collection: 'records' } },
+      notes: {
+        visibility: 'private',
+        extends: { from: 'notes-app', collection: 'records' },
+        schema: { type: 'object', properties: { rating: {} } },
+      },
     },
     imports: [{ from: 'notes-app', collections: ['records'], access: 'read' }],
   },
@@ -183,6 +187,49 @@ describe('approveRequest — App Storage extensions', () => {
     expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_in_cohort' }]);
     expect(h.getSessionUserById).toHaveBeenCalledWith(SUBMITTER);
     expect(h.getSessionUserById).not.toHaveBeenCalledWith(MOD);
+  });
+
+  describe('a later version of an app whose approved version already extends the source', () => {
+    beforeEach(() => {
+      dbMock.dbRead.appBlock.findFirst.mockResolvedValue({
+        id: 'ab_annotator',
+        appId: 'appblk-annotator',
+        repoUrl: null,
+        trustTier: 'unverified',
+        app: { allowedScopes: 0n, allowedOrigins: [], userId: SUBMITTER },
+      });
+      const approved = { ...MANIFEST, version: '0.9.0' };
+      dbMock.dbWrite.appBlock.findFirst.mockResolvedValue({
+        id: 'ab_annotator',
+        manifest: approved,
+      });
+      dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+        { id: 'pubreq_prev', manifest: approved },
+      ]);
+    });
+
+    it.each<[string, Map<string, unknown>]>([
+      [
+        'the source has since declared a property the extension declares',
+        new Map([
+          [
+            'notes-app',
+            source({
+              ...RECORDS,
+              schema: { type: 'object', properties: { title: {}, rating: {} } },
+            }),
+          ],
+        ]),
+      ],
+      ['the source app is no longer approved', new Map()],
+    ])('🔴 is not refused for its kept extension when %s', async (_label, sources) => {
+      h.sources = sources;
+      const err = await rejection(approve());
+      expect(err?.name).not.toBe('StorageExtendsRefusal');
+      // A kept extension does not read the source at all: it changed after the extension was
+      // approved, and that is resolved when the two are read together.
+      expect(sourceLookups()).toEqual([]);
+    });
   });
 
   // Positive control: the same request against a consistent source passes the extension check.

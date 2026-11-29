@@ -257,6 +257,66 @@ describe('submitVersion — App Storage extensions', () => {
     expectNothingWritten();
   });
 
+  describe('an app whose approved version already extends the source', () => {
+    // Same declaration in the approved version and the submission, so no other check moves.
+    const NOTES = {
+      visibility: 'private',
+      extends: EXT,
+      schema: { type: 'object', properties: { rating: {} } },
+    };
+    beforeEach(() => {
+      const approved = {
+        ...V1_MANIFEST,
+        storage: {
+          collections: { cards: { visibility: 'private' }, notes: NOTES },
+          imports: [READ_IMPORT],
+        },
+      };
+      dbMock.dbRead.appBlockPublishRequest.findFirst.mockImplementation((async (args: {
+        where: { status?: string };
+      }) =>
+        args.where.status === 'approved'
+          ? { manifest: approved, fileSummary: { files: [] } }
+          : null) as never);
+      dbMock.dbWrite.appBlock.findFirst.mockResolvedValue({
+        id: 'ab_annotator',
+        manifest: approved,
+      });
+      dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+        { id: 'pubreq_v1', manifest: approved },
+      ]);
+    });
+
+    it.each<[string, Map<string, unknown>]>([
+      [
+        'the source has since declared a property the extension declares',
+        new Map([
+          [
+            'notes-app',
+            {
+              ...SOURCE,
+              storage: {
+                collections: {
+                  records: {
+                    visibility: 'private',
+                    schema: { type: 'object', properties: { title: {}, rating: {} } },
+                  },
+                },
+              },
+            },
+          ],
+        ]),
+      ],
+      ['the source app is no longer approved', new Map()],
+    ])('🔴 can still ship a new version when %s', async (_label, sources) => {
+      h.sources = sources;
+      await expect(
+        submit({ cards: { visibility: 'private' }, notes: NOTES })
+      ).resolves.toBeDefined();
+      expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // Positive control: the same submit with a valid extension is queued.
   it('queues a version adding a new collection that extends an approved, exportable source', async () => {
     await expect(

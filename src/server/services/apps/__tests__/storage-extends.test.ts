@@ -139,8 +139,44 @@ describe('assertStorageExtends', () => {
       undefined
     );
     expect(inCohort).not.toHaveBeenCalled();
-    // The source is still checked as it is now.
-    expect(loadSources).toHaveBeenCalledWith(['notes-app']);
+    // Nor is it re-judged against its source: that was checked when it was introduced.
+    expect(loadSources).not.toHaveBeenCalled();
+  });
+
+  // 🔴 A change to the SOURCE app after an extension was approved must not lock the extending app
+  // out: keeping the extends would hit the source checks, and dropping it hits extends_immutable.
+  it.each<[string, Record<string, unknown>]>([
+    [
+      'the source has since declared a property the extension declares',
+      {
+        'notes-app': source({
+          ...RECORDS,
+          schema: { type: 'object', properties: { title: {}, rating: { type: 'number' } } },
+        }),
+      },
+    ],
+    ['the source app is no longer approved', {}],
+    [
+      'the source has since made the collection unexportable',
+      { 'notes-app': source({ ...RECORDS, exportable: false }) },
+    ],
+  ])('🔴 an approved extension kept as is passes when %s', async (_label, sources) => {
+    const approved = extender(NOTES);
+    await expect(
+      run(extender(NOTES), { prev: approved, approved: [approved], sources })
+    ).resolves.toBeUndefined();
+  });
+
+  it('the source checks still apply to a NEW extension beside an approved one', async () => {
+    const approved = extender(NOTES);
+    const err = await refusal(
+      run(extender(NOTES, { drafts: { visibility: 'private', extends: EXT } }), {
+        prev: approved,
+        approved: [approved],
+        sources: {},
+      })
+    );
+    expect(err?.problems).toEqual([{ collection: 'drafts', reason: 'extends_base_not_found' }]);
   });
 
   it.each<[string, Record<string, unknown>]>([

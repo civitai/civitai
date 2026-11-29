@@ -137,7 +137,8 @@ function topLevelProperties(schema: unknown): string[] {
 }
 
 /**
- * The checks against each source app's CURRENT APPROVED manifest. `sources` maps a source blockId
+ * The checks against each source app's CURRENT APPROVED manifest, for the extensions a version
+ * introduces (the caller passes only those). `sources` maps a source blockId
  * to that manifest, or to null when the app has no approved version. `collections` is the
  * submission's parse (every phased feature on, as the parser has already refused what is off).
  */
@@ -208,9 +209,9 @@ export function extendsSourceProblems(
 
 /**
  * The `extends` declarations of `manifest` that are new or changed against `prev` (the approved
- * manifest; null for none): the ones the author cohort gates. In practice only NEW ones reach the
- * cohort: a changed one is refused `extends_immutable` first. The comparison stays so the cohort
- * cannot be skipped if that order ever changes.
+ * manifest; null for none): the ones the author cohort gates and the source checks judge. In
+ * practice only NEW ones get that far: a changed one is refused `extends_immutable` first. The
+ * comparison stays so neither can be skipped if that order ever changes.
  */
 function introducedExtends(manifest: unknown, prev: unknown): string[] {
   const before = rawCollections(prev);
@@ -250,7 +251,8 @@ const NOT_IN_COHORT = (c: string) =>
  *      not available (the parser refuses the same; this keeps the gate closed on its own).
  *   3. A manifest whose `storage` does not parse is left to the manifest validator.
  *   4. A new or changed `extends` needs `actorUserId` in the cohort (fails closed).
- *   5. The checks against each source app's current approved manifest.
+ *   5. The checks against each source app's current approved manifest, for a new or changed
+ *      `extends` only (an approved one kept as is is not re-judged against its source).
  */
 export async function assertStorageExtends(args: {
   manifest: unknown;
@@ -293,13 +295,20 @@ export async function assertStorageExtends(args: {
     }
   }
 
+  // The source checks judge an extension when it is INTRODUCED, never again: a source that later
+  // stops being approved, makes the collection unexportable or adds a property the extension also
+  // declares is resolved when the two are read together (the merged read refuses or the base
+  // wins), not by blocking the extending app. Re-checking a kept extension would lock that app out
+  // of every later version, since dropping the extends is refused as immutable.
+  const checked = new Map(
+    [...parsed.collections].filter(([name, c]) => c.extends && introduced.includes(name))
+  );
+  if (checked.size === 0) return;
   const froms = [
-    ...new Set(
-      [...parsed.collections.values()].flatMap((c) => (c.extends ? [c.extends.from] : []))
-    ),
+    ...new Set([...checked.values()].map((c) => (c.extends as { from: string }).from)),
   ];
   const sources = await (args.loadSources ?? loadApprovedSourceManifests)(froms);
-  const found = extendsSourceProblems(parsed.collections, sources);
+  const found = extendsSourceProblems(checked, sources);
   if (found.problems.length > 0) throw new StorageExtendsRefusal(found.problems, found.messages);
 }
 
