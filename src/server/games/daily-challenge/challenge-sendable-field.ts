@@ -63,23 +63,37 @@ const CLOSE_REFUSAL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Counts one refused close and says whether the challenge should stop refusing: at the cap, or a
- * day past its end, whichever comes first.
+ * day past its end, whichever comes first. Either pins the count at the cap, so every later run
+ * sees `closeRefusalCapped` and never ranks the field again.
  */
 // Swap the counter for metadata.completion.attempts once civitai/civitai#10849 lands.
 export async function countCloseRefusal(challengeId: number, now = new Date()) {
-  const [row] = await dbWrite.$queryRaw<{ refusals: number; endsAt: Date | null }[]>`
+  const [row] = await dbWrite.$queryRaw<{ refusals: number }[]>`
     UPDATE "Challenge"
     SET metadata = jsonb_set(
       COALESCE(metadata, '{}'::jsonb),
       '{closeRefusals}',
-      to_jsonb(COALESCE((metadata->>'closeRefusals')::int, 0) + 1)
+      to_jsonb(
+        CASE WHEN "endsAt" <= ${new Date(now.getTime() - CLOSE_REFUSAL_MAX_AGE_MS)}
+          THEN GREATEST(COALESCE((metadata->>'closeRefusals')::int, 0) + 1, ${CLOSE_REFUSAL_CAP})
+          ELSE COALESCE((metadata->>'closeRefusals')::int, 0) + 1
+        END
+      )
     )
     WHERE id = ${challengeId}
-    RETURNING (metadata->>'closeRefusals')::int AS refusals, "endsAt"
+    RETURNING (metadata->>'closeRefusals')::int AS refusals
   `;
   const refusals = row?.refusals ?? 0;
-  const pastEnd = !!row?.endsAt && now.getTime() - row.endsAt.getTime() >= CLOSE_REFUSAL_MAX_AGE_MS;
-  return { refusals, capped: refusals >= CLOSE_REFUSAL_CAP || pastEnd };
+  return { refusals, capped: refusals >= CLOSE_REFUSAL_CAP };
+}
+
+/**
+ * Whether a refused close already reached the cap, from the challenge's metadata. The cap was
+ * written by an earlier run, at least a completion retry ago, so a replica read sees it.
+ */
+export function closeRefusalCapped(metadata: unknown) {
+  const refusals = (metadata as { closeRefusals?: unknown } | null)?.closeRefusals;
+  return typeof refusals === 'number' && refusals >= CLOSE_REFUSAL_CAP;
 }
 
 /** The images that may be sent to the comparison model now, read on the primary. */

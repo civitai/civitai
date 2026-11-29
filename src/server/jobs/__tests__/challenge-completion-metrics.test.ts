@@ -694,18 +694,37 @@ describe('pickWinnersForChallenge — a close that keeps refusing', () => {
 
   it('refunds and completes with no winners at the cap', async () => {
     await refusedClose(24, HOUR);
-    expect(mockRefundUserChallengeFunds).toHaveBeenCalledExactlyOnceWith(
-      currentChallenge.challengeId
-    );
+    // `currentChallenge` is challenge 1.
+    expect(mockRefundUserChallengeFunds.mock.calls as unknown[][]).toEqual([[1]]);
     expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledTimes(1);
     expect(mockGenerateWinners).not.toHaveBeenCalled();
     expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
   });
 
-  it('refunds and completes a day past its end, whatever the count', async () => {
-    await refusedClose(1, 25 * HOUR);
+  // A capped close stays refunded: a later run, even one whose field would now rank, never pays.
+  it('goes straight to the no-winners path once the cap is recorded', async () => {
+    const rankField = vi.spyOn(legacyAbsoluteEngine, 'rankField');
+    mockGetChallengeById.mockResolvedValue(challengeRecordWith('User'));
+    mockChallengeJudgeRow('User', { completingClaimedAt: CLAIM_STAMP, closeRefusals: 24 });
+    mockJudgedEntryRows([
+      { imageId: 1, userId: 100, username: 'alice' },
+      { imageId: 2, userId: 200, username: 'bob' },
+    ]);
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(rankField).not.toHaveBeenCalled();
     expect(mockRefundUserChallengeFunds).toHaveBeenCalledTimes(1);
-    expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledTimes(1);
+    expect(mockGenerateWinners).not.toHaveBeenCalled();
+  });
+
+  it('refunds nothing when its claim was taken over before the refund', async () => {
+    // Held at the pre-judging check, lost by the time the cap would refund.
+    mockChallengeClaimStillHeld.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await refusedClose(24, HOUR);
+    expect(legacyAbsoluteEngine.rankField).toHaveBeenCalled();
+    expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
+    expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
   });
 
   it('does nothing on a rerun once another run holds or finished the close', async () => {

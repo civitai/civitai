@@ -8,6 +8,7 @@ import { getEdgeUrl } from '~/client-utils/edge-url';
 import { NotificationCategory } from '~/server/common/enums';
 import {
   CloseRefusedError,
+  closeRefusalCapped,
   countCloseRefusal,
 } from '~/server/games/daily-challenge/challenge-sendable-field';
 import {
@@ -1823,6 +1824,11 @@ export async function pickWinnersForChallenge(
           : undefined
       );
       const completeWithNoWinners = async () => {
+        // A run whose claim was taken over must not refund what the new run may still pay out.
+        if (!(await challengeClaimStillHeld(currentChallenge.challengeId, claimedAt))) {
+          logClaimLost(currentChallenge.challengeId, 'zero-entries-completion');
+          return;
+        }
         // Zero-winner completion of a paid user challenge strands its entry fees + initial prize in
         // account 0 (no payout runs below). Reverse the actual charges (mint-safe + idempotent —
         // keyed off real charges) BEFORE marking Completed. No-op for daily/mod/system.
@@ -1877,6 +1883,11 @@ export async function pickWinnersForChallenge(
         resourceConcept: parseChallengeMetadata(challengeJudgeRow?.metadata).resourceConcept,
         categories: userCategories,
       });
+      // A close that hit the refusal cap stays refunded: it is never ranked or paid afterwards.
+      if (closeRefusalCapped(challengeJudgeRow?.metadata)) {
+        await completeWithNoWinners();
+        return;
+      }
       let ranked: typeof judgedEntries;
       try {
         ranked = await judgingEngine.rankField(engineContext, judgedEntries);

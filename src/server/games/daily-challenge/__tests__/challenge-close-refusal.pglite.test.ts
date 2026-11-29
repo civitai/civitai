@@ -49,9 +49,9 @@ describe('countCloseRefusal', () => {
     expect(await countCloseRefusal(1)).toEqual({ refusals: CLOSE_REFUSAL_CAP, capped: true });
   });
 
-  it('stops a day past the end with no counter yet', async () => {
+  it('stops a day past the end with no counter yet, pinning the count at the cap', async () => {
     await challenge(null, 25 * HOUR);
 
-    expect(await countCloseRefusal(1)).toEqual({ refusals: 1, capped: true });
+    expect(await countCloseRefusal(1)).toEqual({ refusals: CLOSE_REFUSAL_CAP, capped: true });
   });
 });
