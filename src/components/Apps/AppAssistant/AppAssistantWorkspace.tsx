@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import {
   Alert,
   Button,
@@ -29,7 +29,7 @@ import type {
 } from '@civitai/components-chat/civitai-chat';
 import { AppAssistantChat } from '~/components/Apps/AppAssistant/AppAssistantChat';
 import { AppAssistantPreview } from '~/components/Apps/AppAssistant/AppAssistantPreview';
-import { AppActivityStrip } from '~/components/Apps/AppAssistant/AppActivityStrip';
+import { AppActivityBadge } from '~/components/Apps/AppAssistant/AppActivityBadge';
 import { createPageActivityTools } from '~/components/Apps/AppAssistant/appActivity';
 import { fetchSandboxAppBuilt } from '~/components/Apps/AppAssistant/sandboxAppBuilt';
 import {
@@ -264,6 +264,14 @@ async function fetchWakeSeed(app: string) {
     );
   }
 }
+
+/** The app switcher chip's status dot, per state, beside `APP_STATUS`'s words for it. */
+const STATUS_DOT: Record<Sandbox['state'], string> = {
+  running: 'bg-green-6',
+  starting: 'bg-yellow-6',
+  suspended: 'bg-gray-6',
+  seed_lost: 'bg-red-6',
+};
 
 export function AppAssistantWorkspace({
   canPreview,
@@ -1289,6 +1297,8 @@ export function AppAssistantWorkspace({
     (sandboxes.open.isPending && sandboxes.open.variables === active?.app) ||
     (!!active && startingApp === active.app);
   const status = active && (starting ? APP_STATUS.starting : APP_STATUS[active.state]);
+  /** The switcher chip's status dot (phones show the dot; the name says the status in words). */
+  const statusDot = active && (starting ? STATUS_DOT.starting : STATUS_DOT[active.state]);
   /**
    * Starts a paused app (the paused notice, the app menu's Start, a switcher pick, an export): finds,
    * creates or resumes it, pausing the one that runs. The one start a user asks for by hand.
@@ -1654,101 +1664,145 @@ export function AppAssistantWorkspace({
       </>
     );
 
+  const showSwitcher = !!active || apps.length > 0 || sleeping.length > 0 || !!allBuildsLink;
+  const switcher = showSwitcher ? (
+    <Popover
+      opened={switcherOpen}
+      onChange={setSwitcherOpen}
+      position={headerSlot ? 'bottom-end' : 'bottom-start'}
+      width="min(360px, calc(100vw - 32px))"
+      trapFocus
+      returnFocus
+      shadow="md"
+    >
+      <Popover.Target>
+        <UnstyledButton
+          className={clsx(
+            'flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md px-1 md:gap-2 md:px-2',
+            // On the title row it gives way to the title; in place it keeps its size.
+            headerSlot ? 'shrink' : 'shrink-0 self-start'
+          )}
+          aria-label={`Switch app: ${active ? `${active.app}, ${status}` : 'no app open'}`}
+          onClick={() => setSwitcherOpen((open) => !open)}
+        >
+          {/* On a phone the switcher is a chip on the one header row: a status dot and the name.
+            The status in words stays in its accessible name (and in the list it opens). */}
+          {statusDot && (
+            <span
+              aria-hidden
+              className={clsx('size-2 shrink-0 rounded-full', headerSlot && 'md:hidden', statusDot)}
+              data-testid="app-switcher-status-dot"
+            />
+          )}
+          <div className="min-w-0">
+            <Text fw={600} truncate>
+              {active ? active.app : 'No app open'}
+            </Text>
+            <Text
+              size="xs"
+              c="dimmed"
+              truncate
+              className={headerSlot ? 'hidden md:block' : undefined}
+            >
+              {active ? status : 'Open one of yours, or describe a new one'}
+            </Text>
+          </div>
+          <IconSelector size={16} className="shrink-0" />
+        </UnstyledButton>
+      </Popover.Target>
+      <Popover.Dropdown aria-labelledby={switcherTitleId}>
+        <Text id={switcherTitleId} size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
+          Apps
+        </Text>
+        <YourAppsList
+          sandboxes={sandboxes}
+          activeName={activeName}
+          onOpen={selectApp}
+          onRemoved={onRemoved}
+          onNewApp={startNewApp}
+          onStart={startByHand}
+          onExport={(sandbox) => void exportApp(sandbox)}
+          starting={startingApp}
+          exporting={exporting}
+          {...(hibernate
+            ? {
+                onSleep: sleepByHand,
+                onDeleted: forgetSleepingOf,
+                goingToSleep,
+                sleepingRows: (
+                  <>
+                    {sleeping.map((app) => (
+                      <SleepingAppRow
+                        key={`sleeping:${app.app}`}
+                        app={app}
+                        waking={waking === app.app}
+                        busy={deletingSleeping === app.app}
+                        onWake={(key) => void wakeByHand(key)}
+                        onDelete={deleteSleepingByHand}
+                      />
+                    ))}
+                    {appIssue && (
+                      <li className="list-none">
+                        <AppActionError
+                          action={appIssue.action}
+                          app={appIssue.app}
+                          error={appIssue.error}
+                          deleting={deletingSleeping !== null}
+                          liveApps={apps.map((s) => s.app)}
+                          sleepingApps={sleeping.map((s) => s.app)}
+                          onDeleteOldest={(oldest) => void deleteOldestThenRetry(oldest)}
+                        />
+                      </li>
+                    )}
+                  </>
+                ),
+              }
+            : {})}
+        />
+        {allBuildsLink && (
+          <>
+            <Divider my="xs" />
+            {/* Closes the list as it navigates, so it does not reopen over the list view. */}
+            <div onClickCapture={() => setSwitcherOpen(false)} className="flex flex-col">
+              {allBuildsLink}
+            </div>
+          </>
+        )}
+      </Popover.Dropdown>
+    </Popover>
+  ) : null;
+  /**
+   * Chat | Preview, on the narrow layout once there is a preview. In the page's title row it is a
+   * small control (the header is one row on a phone: title, this, the app switcher); in place, a
+   * full-width one. Its labels stay 44px targets either way.
+   */
+  const tabs = session ? (
+    <SegmentedControl
+      className={clsx('shrink-0 md:hidden', headerSlot && 'p-0.5')}
+      fullWidth={!headerSlot}
+      size={headerSlot ? 'xs' : 'md'}
+      classNames={{ label: 'min-h-11 flex items-center justify-center' }}
+      value={shownTab}
+      onChange={(value) => setTab(value as 'chat' | 'preview')}
+      data={[
+        { value: 'chat', label: 'Chat' },
+        { value: 'preview', label: 'Preview' },
+      ]}
+    />
+  ) : null;
+
   return (
     <div ref={fillRef} className={clsx('flex flex-col gap-3', classes.workspace)}>
-      {(active || apps.length > 0 || sleeping.length > 0 || !!allBuildsLink) &&
-        inHeader(
-          <Popover
-            opened={switcherOpen}
-            onChange={setSwitcherOpen}
-            position={headerSlot ? 'bottom-end' : 'bottom-start'}
-            width="min(360px, calc(100vw - 32px))"
-            trapFocus
-            returnFocus
-            shadow="md"
-          >
-            <Popover.Target>
-              <UnstyledButton
-                className={clsx(
-                  'flex min-h-11 min-w-0 max-w-full items-center gap-2 rounded-md px-2',
-                  // On the title row it gives way to the title; in place it keeps its size.
-                  headerSlot ? 'shrink' : 'shrink-0 self-start'
-                )}
-                aria-label={`Switch app: ${active ? `${active.app}, ${status}` : 'no app open'}`}
-                onClick={() => setSwitcherOpen((open) => !open)}
-              >
-                <div className="min-w-0">
-                  <Text fw={600} truncate>
-                    {active ? active.app : 'No app open'}
-                  </Text>
-                  <Text size="xs" c="dimmed" truncate>
-                    {active ? status : 'Open one of yours, or describe a new one'}
-                  </Text>
-                </div>
-                <IconSelector size={16} className="shrink-0" />
-              </UnstyledButton>
-            </Popover.Target>
-            <Popover.Dropdown aria-labelledby={switcherTitleId}>
-              <Text id={switcherTitleId} size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
-                Apps
-              </Text>
-              <YourAppsList
-                sandboxes={sandboxes}
-                activeName={activeName}
-                onOpen={selectApp}
-                onRemoved={onRemoved}
-                onNewApp={startNewApp}
-                onStart={startByHand}
-                onExport={(sandbox) => void exportApp(sandbox)}
-                starting={startingApp}
-                exporting={exporting}
-                {...(hibernate
-                  ? {
-                      onSleep: sleepByHand,
-                      onDeleted: forgetSleepingOf,
-                      goingToSleep,
-                      sleepingRows: (
-                        <>
-                          {sleeping.map((app) => (
-                            <SleepingAppRow
-                              key={`sleeping:${app.app}`}
-                              app={app}
-                              waking={waking === app.app}
-                              busy={deletingSleeping === app.app}
-                              onWake={(key) => void wakeByHand(key)}
-                              onDelete={deleteSleepingByHand}
-                            />
-                          ))}
-                          {appIssue && (
-                            <li className="list-none">
-                              <AppActionError
-                                action={appIssue.action}
-                                app={appIssue.app}
-                                error={appIssue.error}
-                                deleting={deletingSleeping !== null}
-                                liveApps={apps.map((s) => s.app)}
-                                sleepingApps={sleeping.map((s) => s.app)}
-                                onDeleteOldest={(oldest) => void deleteOldestThenRetry(oldest)}
-                              />
-                            </li>
-                          )}
-                        </>
-                      ),
-                    }
-                  : {})}
-              />
-              {allBuildsLink && (
-                <>
-                  <Divider my="xs" />
-                  {/* Closes the list as it navigates, so it does not reopen over the list view. */}
-                  <div onClickCapture={() => setSwitcherOpen(false)} className="flex flex-col">
-                    {allBuildsLink}
-                  </div>
-                </>
-              )}
-            </Popover.Dropdown>
-          </Popover>
-        )}
+      {/* One portal, so the two keep their order in the title row whichever mounted first. */}
+      {headerSlot
+        ? createPortal(
+            <>
+              {tabs}
+              {switcher}
+            </>,
+            headerSlot
+          )
+        : switcher}
       {!switcherOpen && !shownBelow && <AppError error={pageError} />}
       <ForkStatus
         creating={fork.creating}
@@ -1763,20 +1817,7 @@ export function AppAssistantWorkspace({
           onSetUp={forkSetUp}
         />
       )}
-      {session && (
-        <SegmentedControl
-          className="shrink-0 md:hidden"
-          fullWidth
-          size="md"
-          classNames={{ label: 'min-h-11 flex items-center justify-center' }}
-          value={shownTab}
-          onChange={(value) => setTab(value as 'chat' | 'preview')}
-          data={[
-            { value: 'chat', label: 'Chat' },
-            { value: 'preview', label: 'Preview' },
-          ]}
-        />
-      )}
+      {!headerSlot && tabs}
 
       <div className="flex min-h-0 flex-1 gap-3">
         <Paper
@@ -1854,24 +1895,28 @@ export function AppAssistantWorkspace({
               shownTab === 'preview' ? 'flex' : 'hidden'
             )}
           >
-            {/* The preview takes what the activity strip under it leaves. */}
-            <div className="flex min-h-0 flex-1 flex-col">
-              <AppAssistantPreview
-                canPreview={canPreview}
-                session={session}
-                restart={previewRestart}
-                tunnelStatus={tunnelStatus}
-                devServerStatus={devServerStatus}
-                devServerUp={devServerUp}
-                onDirectFrame={forgetDirectHost}
-              />
-            </div>
-            {session && (
-              <AppActivityStrip
-                blockId={session.blockId}
-                onTellAssistant={(text) => void chatRef.current?.compose(text)}
-              />
-            )}
+            <AppAssistantPreview
+              canPreview={canPreview}
+              session={session}
+              restart={previewRestart}
+              tunnelStatus={tunnelStatus}
+              devServerStatus={devServerStatus}
+              devServerUp={devServerUp}
+              onDirectFrame={forgetDirectHost}
+              toolbarExtra={
+                session ? (
+                  <AppActivityBadge
+                    blockId={session.blockId}
+                    onTellAssistant={(text) => {
+                      // On a phone the message box is on the Chat tab: show it FIRST, committed
+                      // now, because `compose` focuses the box and a hidden one takes no focus.
+                      flushSync(() => setTab('chat'));
+                      void chatRef.current?.compose(text);
+                    }}
+                  />
+                ) : null
+              }
+            />
           </Paper>
         )}
       </div>

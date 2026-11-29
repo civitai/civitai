@@ -2,6 +2,7 @@ import { Avatar, Box, Center, Skeleton, Stack, Text } from '@mantine/core';
 import { useReducedMotion } from '@mantine/hooks';
 import { useRouter } from 'next/router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { sanitizeAppChromeName } from './appChromeName';
 import { BlockFallback } from './BlockFallback';
 import { failureSnapshot, pollFailureSnapshot } from './failureSnapshot';
@@ -981,6 +982,7 @@ export interface PageBlockHostProps {
    * Still prefer moving a mounter to `'fill'` over re-tuning this calc.
    */
   fit?: 'viewport' | 'fill';
+  chromeActions?: ReactNode;
 }
 
 export function PageBlockHost({
@@ -1024,6 +1026,7 @@ export function PageBlockHost({
   canOpenPage = false,
   launchOrigin = 'store',
   fit = 'viewport',
+  chromeActions,
 }: PageBlockHostProps) {
   const router = useRouter();
   // MOD REVIEW SANDBOX (#2831): the side-effect NACK gate. Side-effecting handlers
@@ -6871,6 +6874,7 @@ export function PageBlockHost({
         launchOrigin={launchOrigin}
         getRecentFailures={recentFailures}
         appRoute={subPath ? `/${subPath}` : '/'}
+        actions={chromeActions}
       />
       {/* 🔴 THE MISSING-PERMISSIONS BACKSTOP. Every term of the decision, and the
           incident that motivated it, is in `resolveHostConsentNotice`

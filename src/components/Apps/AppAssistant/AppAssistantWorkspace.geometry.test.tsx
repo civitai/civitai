@@ -36,10 +36,21 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', () => ({
     m.tools = props.tools;
     m.beforeToolCall = props.beforeToolCall;
     // A chat that takes no message, with something typed in its box.
+    const composer = () => document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]');
     props.chatRef.current = {
       send: vi.fn(),
-      compose: vi.fn(),
-      draft: 'my words',
+      // As `<civitai-chat>`'s own: after a turn of the event loop, it puts the text in the message
+      // box and focuses the box.
+      compose: async (text: string) => {
+        await Promise.resolve();
+        const box = composer();
+        if (!box) return;
+        box.value = text;
+        box.focus();
+      },
+      get draft() {
+        return composer()?.value || 'my words';
+      },
       dictating: false,
     };
     // The stand-in carries the real `AppAssistantChat`'s flex contract: the composer is pinned to
@@ -53,9 +64,43 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', () => ({
     );
   },
 }));
-vi.mock('~/components/Apps/AppAssistant/AppAssistantPreview', () => ({
-  AppAssistantPreview: () => <div data-testid="preview" className="h-full" />,
-}));
+/*
+ * The preview pane is the REAL `AppAssistantPreview` over the REAL page host (`PageBlockHost`,
+ * `fit="fill"`, with its chrome bar and its `FILL_MIN_HEIGHT_PX` floor): the layout bug these
+ * tests pin lived in how those stack inside the pane. Only the dev-tunnel wrapper is a stand-in,
+ * because its job is minting the app's token over the network: it hands the real host a fixed
+ * token, a same-origin frame URL (no network) and every prop the pane passes it.
+ */
+vi.mock('~/components/AppBlocks/DevTunnelBlockHost', async () => {
+  const { PageBlockHost } = await import('~/components/AppBlocks/PageBlockHost');
+  return {
+    DevTunnelBlockHost: (props: Record<string, unknown>) => (
+      <PageBlockHost
+        {...(props as object)}
+        appBlockId="ephemeral-avatar-to-3d"
+        blockId="avatar-to-3d"
+        appId="appblk-avatar-to-3d"
+        blockInstanceId="page_ephemeral-avatar-to-3d"
+        appName="avatar-to-3d"
+        iframeSrc={`${window.location.origin}/`}
+        surface="dev-tunnel"
+        bootSkeleton={false}
+        sandbox="allow-scripts"
+        trustTier="unverified"
+        slug="avatar-to-3d"
+        token="tok_geometry"
+        expiresAt={new Date(Date.now() + 15 * 60_000).toISOString()}
+        declaredScopes={[]}
+        missingScopes={[]}
+        needsConsent={false}
+        tokenError={false}
+        viewer={null}
+        theme="dark"
+        fit="fill"
+      />
+    ),
+  };
+});
 vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
   useSandboxes: (client: unknown) => {
     const serve = (app: string) => {
@@ -105,6 +150,17 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       }),
     },
     'blocks.stopDevTunnel': { useMutation: () => ({ mutateAsync: async () => ({ ok: true }) }) },
+    // The real page host (see the `DevTunnelBlockHost` stand-in) reads these three-level
+    // procedures at render; the proxy only reaches two levels on its own.
+    'apps.storage': Object.fromEntries(
+      ['set', 'delete'].map((p) => [p, { useMutation: () => ({ mutateAsync: vi.fn() }) }])
+    ),
+    'apps.shared': Object.fromEntries(
+      ['append', 'update', 'vote', 'unvote', 'withdraw', 'report'].map((p) => [
+        p,
+        { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      ])
+    ),
     // The layout's real `useAppsNavSections` reads the viewer's nav summary from here.
     'blocks.getNavSummary': {
       useQuery: () => ({
@@ -147,10 +203,11 @@ const tabs = () => document.querySelector('.mantine-SegmentedControl-root');
 
 async function mount(viewport: { width: number; height: number }) {
   await renderAtViewport(
-    <>
+    // A viewer: the real page host in the preview pane reads the session.
+    <FixedSessionProvider user={{ id: 7, username: 'Zacx', isModerator: false }}>
       <AppAssistantWorkspace canPreview sandboxUrl={BASE} />
       <DialogProvider />
-    </>,
+    </FixedSessionProvider>,
     viewport
   );
   await vi.waitFor(() => expect(pane('chat')).not.toBeNull());
@@ -202,15 +259,56 @@ function expectPanesOnScreen(viewport: { height: number }) {
   }
 }
 
+const PREVIEW_HOST = 'dev-0123456789abcdef.civit.ai';
+let network: ReturnType<typeof stubPreviewNetwork> | null = null;
+
+/** The network the real preview pane reads: its frame, and the app's activity (none yet). */
+function stubPreviewNetwork() {
+  const original = window.fetch.bind(window);
+  return vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
+    if (url.pathname === '/api/apps/assistant/preview') {
+      const blockId = url.searchParams.get('blockId') ?? 'app';
+      return Response.json({
+        appBlockId: `ephemeral-${blockId}`,
+        blockId,
+        appId: `appblk-${blockId}`,
+        appName: blockId,
+        trustTier: 'unverified',
+        sandbox: 'allow-scripts',
+        scopes: [],
+        bootSkeleton: false,
+        host: PREVIEW_HOST,
+        iframeSrc: `https://${PREVIEW_HOST}/?dev=entry-token`,
+        dnsPending: false,
+      });
+    }
+    if (url.pathname === '/api/apps/assistant/activity')
+      return Response.json({
+        app: url.searchParams.get('blockId'),
+        summary: '0 generations',
+        items: [],
+        omitted: 0,
+        unavailable: [],
+      });
+    return original(input, init);
+  });
+}
+
 beforeEach(() => {
   m.tools = null;
   m.beforeToolCall = null;
   m.list = [];
   m.state = 'running';
+  network = stubPreviewNetwork();
 });
 
 // Each test renders its own DialogProvider; the store is global, so empty it between tests.
-afterEach(() => dialogStore.closeAll());
+afterEach(() => {
+  dialogStore.closeAll();
+  network?.mockRestore();
+  network = null;
+});
 
 describe.each(NARROW)('App Assistant at $width px (narrow)', (viewport) => {
   test('with no app, the chat fills the width and there is no Chat/Preview switch', async () => {
@@ -588,5 +686,252 @@ describe('/apps/build at 1440 x 900 (desktop)', () => {
       p.textContent?.startsWith('Describe an app')
     );
     expect(getComputedStyle(subtitle!).display).not.toBe('none');
+  });
+});
+
+/**
+ * 🔴 `/apps/build` ON A PHONE, WITH A PREVIEW: THE APP GETS THE SCREEN, AND NOTHING PAINTS OVER IT.
+ *
+ * The page host never shrinks below `FILL_MIN_HEIGHT_PX`, so the frame region must contain its
+ * overflow, or the host paints over the siblings after it.
+ *
+ * The pane here is the real preview over the real page host; see the `DevTunnelBlockHost`
+ * stand-in at the top of this file for the one part that is not.
+ */
+const appColumn = () => document.querySelector<HTMLElement>('[data-testid="app-page-content"]');
+const chromeBar = () => document.querySelector<HTMLElement>('[data-testid="app-block-chrome"]')!;
+
+async function startPagePreview() {
+  await m.tools!.start_preview.execute({ public_key: KEY, block_id: 'avatar-to-3d' }, ctx);
+  await vi.waitFor(() => expect(pane('preview')).not.toBeNull());
+  await vi.waitFor(() => expect(appColumn()).not.toBeNull());
+  await nextLayout();
+  await nextLayout();
+}
+
+const describeEl = (el: Element) =>
+  `<${el.localName}${
+    el.getAttribute('data-testid') ? ` data-testid="${el.getAttribute('data-testid')}"` : ''
+  } class="${(el.getAttribute('class') ?? '').slice(0, 60)}">`;
+
+/**
+ * Every row of the card that overlaps the app's column: the siblings of the column and of each of
+ * its ancestors up to the card. A row that sits above or below it touches no pixel of it.
+ */
+function rowsOverFrame(): string[] {
+  const card = pane('preview')!;
+  const f = box(appColumn()!);
+  const hits: string[] = [];
+  for (let el: HTMLElement = appColumn()!; el !== card; el = el.parentElement!) {
+    for (const sibling of el.parentElement!.children) {
+      if (sibling === el) continue;
+      const b = box(sibling);
+      if (b.width === 0 || b.height === 0) continue;
+      const overlaps =
+        b.top < f.bottom - 0.5 && f.top < b.bottom - 0.5 && b.left < f.right && f.left < b.right;
+      if (overlaps)
+        hits.push(
+          `${describeEl(sibling)} at y=${b.top}..${b.bottom} over a frame at ${f.top}..${f.bottom}`
+        );
+    }
+  }
+  return hits;
+}
+
+/** The page's own rows: above the app (subnav bottom to the app column) and below it, in the card. */
+function pageRows() {
+  const subnav = box(document.querySelector('[data-subnav]')!);
+  const column = box(appColumn()!);
+  const card = box(pane('preview')!);
+  return {
+    above: Math.round(column.top - subnav.bottom),
+    below: Math.round(card.bottom - column.bottom),
+    app: Math.round(column.height),
+  };
+}
+
+/** The button whose accessible name starts with `name`, inside `within`. */
+const buttonNamed = (within: ParentNode, name: string) =>
+  within.querySelector<HTMLElement>(`button[aria-label^="${name}"]`);
+
+describe.each([
+  // The reported screenshot: 360px wide, ~620px of page under Brave's toolbars.
+  { width: 360, height: 620 },
+  { width: 360, height: 740 },
+  { width: 412, height: 915 },
+])('/apps/build at $width x $height (phone), on the Preview tab', (viewport) => {
+  test('🔴 the app ends inside its card, and no row of the card paints over it', async () => {
+    await mountPage(viewport);
+    await startPagePreview();
+    expect(shown(pane('preview')), 'the Preview tab is not the one shown').toBe(true);
+    const card = box(pane('preview')!);
+    const column = box(appColumn()!);
+    // POSITIVE CONTROL: the app's column laid out, with a real height, inside the window.
+    expect(column.height).toBeGreaterThan(200);
+
+    expect(
+      column.bottom,
+      `the app's column ends at y=${column.bottom}, below its card's bottom at y=${card.bottom}`
+    ).toBeLessThanOrEqual(card.bottom);
+    expect(rowsOverFrame()).toEqual([]);
+    expect(card.bottom).toBeLessThanOrEqual(viewport.height);
+    expect(scroller().scrollHeight, 'the page scrolls').toBeLessThanOrEqual(
+      scroller().clientHeight
+    );
+
+    // NEGATIVE CONTROL: the same check sees a row pulled over the app.
+    chromeBar().style.marginBottom = '-24px';
+    await nextLayout();
+    expect(rowsOverFrame()).not.toEqual([]);
+  });
+
+  test('🔴 the app takes all but one toolbar row of the card, and the page rows above it stay in budget', async () => {
+    await mountPage(viewport);
+    await startPagePreview();
+    const rows = pageRows();
+    // Header row, gap and the app's chrome bar: one row each. 130px leaves slack for font rounding.
+    expect(rows.above, JSON.stringify(rows)).toBeLessThanOrEqual(130);
+    // Nothing under the app but the card's own border.
+    expect(rows.below, JSON.stringify(rows)).toBeLessThanOrEqual(2);
+    // The toolbar is ONE row: the chrome bar holds the preview's controls.
+    const bar = chromeBar();
+    const controls = ['About the preview', 'Reload preview', 'App activity'].map((name) =>
+      buttonNamed(bar, name)
+    );
+    expectTapTargets(controls, 3);
+    for (const control of controls) {
+      const c = box(control!);
+      expect(c.top).toBeGreaterThanOrEqual(box(bar).top);
+      expect(c.bottom).toBeLessThanOrEqual(box(bar).bottom);
+    }
+  });
+
+  test('🔴 one header row: the title, Chat | Preview and the app switcher, on 44px targets', async () => {
+    await mountPage(viewport);
+    await startPagePreview();
+    const t = box(titleTrigger()!);
+    const tabsBox = box(tabs()!);
+    const a = box(appSwitcher());
+    const centre = (b: ReturnType<typeof box>) => (b.top + b.bottom) / 2;
+    expect(Math.abs(centre(t) - centre(tabsBox))).toBeLessThanOrEqual(8);
+    expect(Math.abs(centre(a) - centre(tabsBox))).toBeLessThanOrEqual(8);
+    expect(t.right).toBeLessThanOrEqual(tabsBox.left);
+    expect(tabsBox.right).toBeLessThanOrEqual(a.left);
+    expect(a.right).toBeLessThanOrEqual(viewport.width);
+    expect(a.bottom).toBeLessThanOrEqual(box(pane('preview')!).top);
+    expectTapTargets(
+      [
+        titleTrigger(),
+        ...document.querySelectorAll<HTMLElement>('.mantine-SegmentedControl-label'),
+        appSwitcher(),
+      ],
+      4
+    );
+    // The chip shows the name and a status dot; the status in words is in its accessible name.
+    expect(appSwitcher().getAttribute('aria-label')).toBe('Switch app: avatar-to-3d, Running');
+    expect(shown(document.querySelector('[data-testid="app-switcher-status-dot"]'))).toBe(true);
+  });
+
+  test('🔴 on the Chat tab, the composer is on the first screen and the chat takes the rest', async () => {
+    await mountPage(viewport);
+    await startPagePreview();
+    clickTab('Chat');
+    await nextLayout();
+    expect(shown(pane('chat'))).toBe(true);
+    const composer = document.querySelector<HTMLElement>('[data-testid="composer"]')!;
+    expect(box(composer).height).toBeGreaterThan(40);
+    expect(box(composer).bottom).toBeLessThanOrEqual(viewport.height);
+    expect(viewport.height - box(pane('chat')!).bottom).toBeLessThanOrEqual(17);
+    expect(scroller().scrollHeight).toBeLessThanOrEqual(scroller().clientHeight);
+  });
+});
+
+describe('/apps/build at 1440 x 900 (desktop), with a preview', () => {
+  test('the chat and the app sit side by side; the app ends inside its card with nothing over it', async () => {
+    const viewport = { width: 1440, height: 900 };
+    await mountPage(viewport);
+    await startPagePreview();
+    expect(shown(tabs())).toBe(false);
+    expect(shown(pane('chat'))).toBe(true);
+    expect(shown(pane('preview'))).toBe(true);
+    const card = box(pane('preview')!);
+    const column = box(appColumn()!);
+    expect(column.bottom).toBeLessThanOrEqual(card.bottom);
+    expect(rowsOverFrame()).toEqual([]);
+    expect(pageRows().below).toBeLessThanOrEqual(2);
+    expect(card.bottom).toBeLessThanOrEqual(viewport.height);
+    expect(scroller().scrollHeight).toBeLessThanOrEqual(scroller().clientHeight);
+    // The preview's controls are in the app's chrome bar here too.
+    for (const name of ['About the preview', 'Reload preview', 'App activity'])
+      expect(buttonNamed(chromeBar(), name), name).not.toBeNull();
+    // The switcher keeps its status line on a wide screen.
+    expect(appSwitcher().textContent).toContain('Running');
+    expect(shown(document.querySelector('[data-testid="app-switcher-status-dot"]'))).toBe(false);
+  });
+});
+
+/**
+ * 🔴 WHERE THE PAGE HOST'S FLOOR STILL BINDS: a phone in landscape. The host never shrinks below
+ * `FILL_MIN_HEIGHT_PX`, which is taller than the card a 360px-high window leaves it, so the app is
+ * taller than its card. It must scroll inside the card's frame region (its end reachable, nothing
+ * painted outside the card).
+ */
+describe('/apps/build at 640 x 360 (a phone in landscape), on the Preview tab', () => {
+  test('the app, taller than its card, scrolls to its end inside the card', async () => {
+    const viewport = { width: 640, height: 360 };
+    await mountPage(viewport);
+    await startPagePreview();
+    const card = box(pane('preview')!);
+    const region = document.querySelector<HTMLElement>('[data-testid="preview-frame-region"]')!;
+    const host = document.querySelector<HTMLElement>('[data-testid="app-page-frame"]')!;
+    // POSITIVE CONTROL: the floor binds here, so the host is taller than the region it sits in.
+    expect(box(host).height).toBeGreaterThan(box(region).height);
+    expect(box(region).bottom).toBeLessThanOrEqual(card.bottom);
+
+    region.scrollTop = region.scrollHeight;
+    await nextLayout();
+    expect(
+      box(host).bottom,
+      `scrolled to its end, the app ends at y=${box(host).bottom}, outside its card (y=${
+        card.bottom
+      })`
+    ).toBeLessThanOrEqual(card.bottom + 0.5);
+  });
+});
+
+/**
+ * 🔴 "TELL THE ASSISTANT" ON A PHONE: the message box is on the Chat tab, so telling the assistant
+ * from the Preview tab must show that tab, with the activity in the box and the box focused.
+ */
+describe('/apps/build at 360 x 740 (phone): Tell the assistant from the Preview tab', () => {
+  test('selects the Chat tab, puts the activity in the message box and focuses it', async () => {
+    const viewport = { width: 360, height: 740 };
+    await mountPage(viewport);
+    await startPagePreview();
+    expect(shown(pane('preview')), 'the Preview tab is not the one shown').toBe(true);
+
+    const badge = buttonNamed(chromeBar(), 'App activity: 0 generations');
+    expect(badge, 'the activity has not been read').not.toBeNull();
+    badge!.click();
+    const tell = await vi.waitFor(() => {
+      const button = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Tell the assistant'
+      );
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+    tell.click();
+
+    const composer = document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]')!;
+    await vi.waitFor(() => expect(composer.value).toContain('0 generations'));
+    const checked = document.querySelector<HTMLInputElement>(
+      '.mantine-SegmentedControl-root input:checked'
+    );
+    expect(checked?.value, 'the Chat tab is not selected').toBe('chat');
+    expect(shown(pane('chat'))).toBe(true);
+    expect(shown(pane('preview'))).toBe(false);
+    // Past Mantine's 10ms focus return, with room to spare: focus stays in the message box.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(document.activeElement, 'the message box does not have focus').toBe(composer);
   });
 });
