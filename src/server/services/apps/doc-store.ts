@@ -114,6 +114,12 @@ import { escapeLiteral } from 'pg';
 import { POOLER_TRANSIENT_08P01_MESSAGE } from '@civitai/db/db-errors';
 import type { AugmentedPool } from '~/server/db/db-helpers';
 import { logToAxiom } from '~/server/logging/client';
+import { noteSharedMediaRedaction } from '~/server/prom/shared-media-redaction.metrics';
+import {
+  mayOrderNearPrivateMediaUrl,
+  privateMediaRedactor,
+  type PrivateMediaRedactor,
+} from '~/server/services/apps/shared-private-media-urls';
 import { newUlid } from '~/server/utils/app-block-ids';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { validateDocAgainstCollectionSchema } from '~/server/services/apps/doc-store-schema';
@@ -1379,6 +1385,23 @@ const listEqualityJoin = (
 ) => `JOIN appdata.doc_index ix
     ON ix.app_id = $1 AND ix.ns = $2 AND ix.coll = d.coll AND ix.scope_uid = d.scope_uid
     AND ix.key = d.key AND ix.name = ${name} AND ix.v_type = ${type} AND ix.${col} = ${value}`;
+/**
+ * The string sort value one key's index row holds now, for a by-key cursor (`CURSOR_BY_KEY`): only
+ * while its document is one this list could return (`visible`, written against `d`), so a cursor
+ * naming a hidden document's key bounds nothing.
+ */
+const cursorByKeyValue = (
+  name: string,
+  type: string,
+  key: string,
+  visible: string
+) => `(SELECT cx.v_text
+    FROM appdata.doc d
+    JOIN appdata.doc_index cx
+      ON cx.app_id = $1 AND cx.ns = $2 AND cx.coll = d.coll AND cx.scope_uid = d.scope_uid
+      AND cx.key = d.key AND cx.name = ${name} AND cx.v_type = ${type}
+    WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int
+      AND d.key = ${key}::text AND ${visible})`;
 const listSortIndexJoin = (name: string, type: string) => `JOIN appdata.doc_index sx
     ON sx.app_id = $1 AND sx.ns = $2 AND sx.coll = d.coll AND sx.scope_uid = d.scope_uid
     AND sx.key = d.key AND sx.name = ${name} AND sx.v_type = ${type}`;
@@ -1409,10 +1432,53 @@ function rowAuthor(row: Record<string, unknown>, viewerUid: number | null): DocA
   return { kind: 'user', uid: authorUid, isViewer: authorUid === viewerUid };
 }
 
-function toDocRecord(row: Record<string, unknown>, ctx: DocStoreContext): DocRecord {
+/**
+ * A shared document's data as a reader who is not its user author may see it: orchestrator media
+ * links taken out (`redactPrivateMediaUrls`), counted by app. That media is its uploader's, not
+ * for an app's other readers. An app-authored document has no user author, so every reader gets
+ * the redacted copy.
+ */
+function redactSharedData(
+  appId: string,
+  data: Record<string, unknown>,
+  redact: PrivateMediaRedactor
+): Record<string, unknown> {
+  const out = redact(data);
+  if (out.redacted) noteSharedMediaRedaction(appId);
+  return out.value;
+}
+
+/**
+ * 🔴 Every read that hands a shared document's `data` to a reader goes through this (or
+ * `redactSharedData` where no viewer exists, as in the registry feeds): a mapper that returns
+ * `r.data` directly serves orchestrator media links to readers who are not the author.
+ *
+ * The data a store read answers: raw for a private document (only its owner's key space reads
+ * it), for its user author, and in a review namespace (the reviewing moderator's own test data);
+ * otherwise {@link redactSharedData}.
+ */
+function readerData(
+  row: Record<string, unknown>,
+  ctx: DocStoreContext,
+  shared: boolean,
+  redact: PrivateMediaRedactor
+): Record<string, unknown> {
+  const data = row.data as Record<string, unknown>;
+  if (!shared || REVIEW_NS.test(ctx.ns)) return data;
+  const author = rowAuthor(row, ctx.viewerUid);
+  if (author.kind === 'user' && author.isViewer) return data;
+  return redactSharedData(ctx.appId, data, redact);
+}
+
+function toDocRecord(
+  row: Record<string, unknown>,
+  ctx: DocStoreContext,
+  shared: boolean,
+  redact: PrivateMediaRedactor = privateMediaRedactor()
+): DocRecord {
   return {
     key: row.key as string,
-    data: row.data as Record<string, unknown>,
+    data: readerData(row, ctx, shared, redact),
     version: Number(row.version),
     createdAt: new Date(row.created_at as string | Date),
     updatedAt: new Date(row.updated_at as string | Date),
@@ -1422,9 +1488,13 @@ function toDocRecord(row: Record<string, unknown>, ctx: DocStoreContext): DocRec
 }
 
 /** A row a write returned its document from (`WRITTEN_COLUMNS`), as the write answers it. */
-function toWrittenDocRecord(row: Record<string, unknown>, ctx: DocStoreContext): WrittenDocRecord {
+function toWrittenDocRecord(
+  row: Record<string, unknown>,
+  ctx: DocStoreContext,
+  shared: boolean
+): WrittenDocRecord {
   return {
-    ...toDocRecord(row, ctx),
+    ...toDocRecord(row, ctx, shared),
     seq: Number(row.seq),
     recordId: row.record_id === null || row.record_id === undefined ? null : String(row.record_id),
   };
@@ -1470,6 +1540,8 @@ function parseSort(coll: DocCollection, raw: string | undefined): SortSpec {
 }
 
 const CURSOR_SEP = '~';
+/** A string-sort cursor payload meaning "the sort value of the cursor's key"; not base64url. */
+const CURSOR_BY_KEY = '.';
 
 function sortTag(sort: SortSpec): string {
   const dir = sort.desc ? 'd' : 'a';
@@ -1493,11 +1565,17 @@ function sortTag(sort: SortSpec): string {
  * otherwise, empty for `key`; the key is raw (ASCII, ≤128, and `~` is not in its
  * alphabet). Worst case 2+1+171+1+128 = 303 chars, under the 512 the server
  * accepts — so the server can never issue a cursor it would itself refuse.
+ *
+ * A string sort value that could name orchestrator media (`mayOrderNearPrivateMediaUrl`) is never put in
+ * the cursor: the payload is {@link CURSOR_BY_KEY} instead, and the next page resumes from the
+ * value the key's index row holds now (`cursorByKeyValue`).
  */
 function encodeCursor(sort: SortSpec, value: string, key: string): string {
   const payload =
     sort.kind === 'index' && sort.type === 'string'
-      ? Buffer.from(value, 'utf8').toString('base64url')
+      ? mayOrderNearPrivateMediaUrl(value)
+        ? CURSOR_BY_KEY
+        : Buffer.from(value, 'utf8').toString('base64url')
       : value;
   const cursor = `${sortTag(sort)}${CURSOR_SEP}${payload}${CURSOR_SEP}${key}`;
   if (cursor.length > B.cursorChars) {
@@ -1508,7 +1586,9 @@ function encodeCursor(sort: SortSpec, value: string, key: string): string {
   return cursor;
 }
 
-function decodeCursor(sort: SortSpec, cursor: string): { value: string; key: string } {
+type DecodedCursor = { value: string; key: string; byKey?: true };
+
+function decodeCursor(sort: SortSpec, cursor: string): DecodedCursor {
   const bad = () => invalid('invalid cursor');
   if (typeof cursor !== 'string' || cursor.length > B.cursorChars) throw bad();
   const first = cursor.indexOf(CURSOR_SEP);
@@ -1521,8 +1601,11 @@ function decodeCursor(sort: SortSpec, cursor: string): { value: string; key: str
   if (!B.key.test(key)) throw bad();
   let value = payload;
   if (sort.kind === 'index' && sort.type === 'string') {
+    if (payload === CURSOR_BY_KEY) return { value: '', key, byKey: true };
     if (!/^[A-Za-z0-9_-]*$/.test(payload)) throw bad();
     value = Buffer.from(payload, 'base64url').toString('utf8');
+    // Never issued in the clear (`encodeCursor`), so never accepted that way either.
+    if (mayOrderNearPrivateMediaUrl(value)) throw bad();
   } else if (sort.kind === 'index') {
     // float8 text, as Postgres printed it.
     if (!/^-?[0-9.eE+-]{1,32}$/.test(payload) || !Number.isFinite(Number(payload))) throw bad();
@@ -2356,7 +2439,7 @@ function buildDocStore(deps: DocStoreDeps) {
     ]);
     const seq = await charge(c, ctx, usage.app, usage.user);
     const res = await stampWrittenDoc(c, ctx, coll, scope, key, seq);
-    return toWrittenDocRecord(res.rows[0], ctx);
+    return toWrittenDocRecord(res.rows[0], ctx, scope === 0);
   }
 
   async function getMany(
@@ -2387,7 +2470,10 @@ function buildDocStore(deps: DocStoreDeps) {
           : await c.query(SQL_GET_MANY, [...base, unique])
         ).rows
     );
-    const byKey = new Map(rows.map((r) => [r.key as string, toDocRecord(r, ctx)]));
+    const redact = privateMediaRedactor();
+    const byKey = new Map(
+      rows.map((r) => [r.key as string, toDocRecord(r, ctx, scope === 0, redact)])
+    );
     return keys.map((k) => byKey.get(k) ?? null);
   }
 
@@ -2498,7 +2584,7 @@ function buildDocStore(deps: DocStoreDeps) {
     }
     if (row.index_same !== true) return null;
     if (opts.ifVersion !== undefined && opts.ifVersion !== Number(row.version)) return null;
-    return toWrittenDocRecord(row, ctx);
+    return toWrittenDocRecord(row, ctx, true);
   }
 
   async function remove(
@@ -2618,6 +2704,7 @@ function buildDocStore(deps: DocStoreDeps) {
     const conds: string[] = [];
     // The levels gate, next to `VISIBLE` (in `listBase`). The viewer is a parameter only there:
     // an unreferenced parameter is an untyped one, which Postgres refuses (42P18).
+    let levelGate: string | null = null;
     if (ctx.levels) {
       conds.push(
         sharedDocLevelVisible(
@@ -2626,6 +2713,7 @@ function buildDocStore(deps: DocStoreDeps) {
           `${p(ctx.levels.domainLevel ?? ctx.levels.viewerLevel)}::int`
         )
       );
+      levelGate = conds[conds.length - 1];
     }
 
     const where = Object.entries(q.where ?? {});
@@ -2693,7 +2781,17 @@ function buildDocStore(deps: DocStoreDeps) {
       if (sort.kind === 'key') {
         conds.push(`d.key ${op} ${p(cur.key)}::text`);
       } else {
-        const v = cursorCast.replace('PARAM', p(cur.value));
+        // A by-key cursor resumes from the key's index row as it stands; once that document is
+        // gone the bound is NULL and the page is empty, which ends the listing.
+        const v =
+          cur.byKey && sort.kind === 'index'
+            ? cursorByKeyValue(
+                `${p(sort.name)}::text`,
+                `${p(sort.type)}::text`,
+                p(cur.key),
+                levelGate ? `${VISIBLE} AND ${levelGate}` : VISIBLE
+              )
+            : cursorCast.replace('PARAM', p(cur.value));
         conds.push(`(${sortExpr}, ${keyExpr}) ${op} (${v}, ${p(cur.key)}::text)`);
       }
     }
@@ -2711,8 +2809,9 @@ function buildDocStore(deps: DocStoreDeps) {
     const rows = await withTx(ctx, async (c) => (await c.query(sql, params)).rows);
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
+    const redact = privateMediaRedactor();
     return {
-      items: page.map((r) => toDocRecord(r, ctx)),
+      items: page.map((r) => toDocRecord(r, ctx, scope === 0, redact)),
       nextCursor:
         rows.length > limit && last
           ? encodeCursor(sort, String(last.sort_value), last.key as string)
@@ -3602,10 +3701,11 @@ function buildDocStore(deps: DocStoreDeps) {
           : await c.query(SQL_FEED_DOCS_SINCE, params)
       ).rows;
       const tombs = (await c.query(SQL_FEED_TOMBS_SINCE, params)).rows;
+      const redact = privateMediaRedactor();
       return {
         docs: docs.map((r) => ({
           key: r.key as string,
-          data: r.data as Record<string, unknown>,
+          data: redactSharedData(appId, r.data as Record<string, unknown>, redact),
           version: Number(r.version),
           seq: seqOf(r.seq),
           hidden: r.hidden === true,
@@ -3635,9 +3735,10 @@ function buildDocStore(deps: DocStoreDeps) {
           : await c.query(SQL_FEED_DOCS_ALL, params)
         ).rows
     );
+    const redact = privateMediaRedactor();
     return rows.map((r) => ({
       key: r.key as string,
-      data: r.data as Record<string, unknown>,
+      data: redactSharedData(appId, r.data as Record<string, unknown>, redact),
       version: Number(r.version),
       seq: seqOf(r.seq),
     }));
@@ -3671,9 +3772,17 @@ function buildDocStore(deps: DocStoreDeps) {
   };
   const levelSql = (selector: LevelSelector, bit: string, none: string) =>
     selector === 'none' ? none : bit;
-  const levelRow = (r: Record<string, unknown>): LevelStreamDocument => ({
+  /** `'reader'`: the stream is its reader's own documents (`viewerDocuments`), so they stay raw. */
+  const levelRow = (
+    appId: string,
+    r: Record<string, unknown>,
+    redact: PrivateMediaRedactor | 'reader'
+  ): LevelStreamDocument => ({
     key: r.key as string,
-    data: r.data as Record<string, unknown>,
+    data:
+      redact === 'reader'
+        ? (r.data as Record<string, unknown>)
+        : redactSharedData(appId, r.data as Record<string, unknown>, redact),
     version: Number(r.version),
     seq: seqOf(r.seq),
     createdAt: new Date(r.created_at as string | Date).toISOString(),
@@ -3700,8 +3809,12 @@ function buildDocStore(deps: DocStoreDeps) {
       const sql = levelSql(selector, SQL_LEVEL_DOCS_SINCE_BIT, SQL_LEVEL_DOCS_SINCE_NONE);
       const docs = (await c.query(sql, bit === null ? params : [...params, bit])).rows;
       const tombs = (await c.query(SQL_FEED_TOMBS_SINCE, params)).rows;
+      const redact = privateMediaRedactor();
       return {
-        docs: docs.map((r) => ({ ...levelRow(r), onStream: r.on_stream === true })),
+        docs: docs.map((r) => ({
+          ...levelRow(appId, r, redact),
+          onStream: r.on_stream === true,
+        })),
         tombs: tombs.map((r) => ({ key: r.key as string, seq: seqOf(r.seq) })),
       };
     });
@@ -3728,7 +3841,8 @@ function buildDocStore(deps: DocStoreDeps) {
       ctx,
       async (c) => (await c.query(sql, bit === null ? params : [...params, bit])).rows
     );
-    return rows.map(levelRow);
+    const redact = privateMediaRedactor();
+    return rows.map((r) => levelRow(appId, r, redact));
   }
 
   /** The private feed's bound values, checked before any of them reaches SQL. */
@@ -3843,7 +3957,7 @@ function buildDocStore(deps: DocStoreDeps) {
   ): Promise<LevelStreamDocument[]> {
     const { ctx, params } = viewerFeedParams(appId, coll, userId, domain, afterKey, limit);
     const rows = await withTx(ctx, async (c) => (await c.query(SQL_VIEWER_FEED_DOCS, params)).rows);
-    return rows.map(levelRow);
+    return rows.map((r) => levelRow(appId, r, 'reader'));
   }
 
   return {
