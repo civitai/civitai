@@ -50,7 +50,7 @@ const (
 	// renamed extension cannot pass as zero fixtures.
 	goldenMinAsPosts  = 37
 	goldenMinV1       = 55
-	goldenMinInfinite = 166
+	goldenMinInfinite = 170
 	goldenMinModels   = 70
 	goldenIssuer      = "https://auth.example.test"
 	goldenCookieName  = "__Secure-civ-token"
@@ -144,6 +144,9 @@ type goldenFixture struct {
 		// _HAT_TURF_IGNORED (infinite/ fixtures; absent: off, a judged item / a hat key falls back).
 		ServeJudgeScore     bool `json:"serveJudgeScore"`
 		ServeHatTurfIgnored bool `json:"serveHatTurfIgnored"`
+		// ServeHatTurf is FEED_GO_INFINITE_SERVE_HAT_TURF (infinite/ fixtures; absent: off, a hat key on
+		// a signed-in main feed falls back whatever the instant).
+		ServeHatTurf bool `json:"serveHatTurf"`
 		// ServeShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS (infinite/ fixtures; absent: off, a
 		// carousel version's debounced or lag-flagged showcase entry falls back).
 		ServeShowcaseMiss bool `json:"serveShowcaseMiss"`
@@ -2049,6 +2052,7 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 		Ports: feed.InfinitePorts{PublishedOnly: fx.Config.ServePublishedOnly, PostIDs: fx.Config.ServePostIDs,
 			SortRandom: fx.Config.ServeSortRandom, GallerySettingsMiss: fx.Config.ServeGallerySettingsMiss,
 			HubID: fx.Config.ServeHubID, JudgeScore: fx.Config.ServeJudgeScore, HatTurfIgnored: fx.Config.ServeHatTurfIgnored,
+			HatTurf:      fx.Config.ServeHatTurf,
 			ShowcaseMiss: fx.Config.ServeShowcaseMiss, CollectionContributor: fx.Config.ServeCollectionContributor},
 		RandomSeed:   &feed.RandomSeed{Sys: sys},
 		GalleryHolds: sources}

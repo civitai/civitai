@@ -209,7 +209,9 @@ user-composed hub, read with the `user-hubs` flag per viewer from `FLIPT_URL`) o
 collection item's judge score is answered only behind `FEED_GO_INFINITE_SERVE_JUDGE_SCORE` (default
 off: the `collection-judge-score` fallback; DESIGN.md §14.2.4), and the Hat Turf keys where the app
 ignores them (no session user, or a scoped feed) only behind `FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED`
-(default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5). On the model page's carousel
+(default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5), and with it a signed-in viewer's
+main feed carrying them while no turf event can be running only behind
+`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
 or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)
 only behind `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` (default off: the `prioritized-showcase-miss`
