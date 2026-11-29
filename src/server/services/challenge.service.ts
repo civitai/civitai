@@ -19,11 +19,14 @@ import {
   claimChallengeForCompletion,
   buildChallengeModerationText,
   closeChallengeCollection,
-  createChallengeWinner,
+  COMPLETION_LIVENESS_MS,
+  createChallengeWinners,
   distributePrizes,
   getChallengeById,
   getChallengeWinners,
   getExistingWinnersForRetry,
+  readCompletionAttempt,
+  releaseCompletionClaim,
   resolveEventContext,
 } from '~/server/games/daily-challenge/challenge-helpers';
 import { REVIEW_JOB_NAME } from '~/server/games/daily-challenge/challenge-ladder';
@@ -2686,17 +2689,28 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Challenge not found' });
   }
 
+  // A claim older than the liveness floor belongs to a run that died (or a challenge waiting out
+  // its completion backoff): clicking End again retries it now. This is the lever after an outage
+  // or a fix deploy; a younger claim may still be running, so it keeps the message below.
+  let status = challenge.status;
+  if (status === ChallengeStatus.Completing) {
+    const stamp = parseChallengeMetadata(challenge.metadata).completingClaimedAt;
+    const stale = !!stamp && Date.now() - Date.parse(stamp) >= COMPLETION_LIVENESS_MS;
+    if (stale && (await releaseCompletionClaim(challengeId, stamp))) {
+      log('Released a stale completion claim for a moderator retry:', challengeId);
+      status = ChallengeStatus.Active;
+    }
+  }
+
   // Validate status
-  if (challenge.status !== ChallengeStatus.Active) {
+  if (status !== ChallengeStatus.Active) {
     // Completing is the ordinary second click, not a mistake: the moderator ended the challenge,
     // the completion job took it, and they clicked again. Saying "must be Active" reads as a
     // failure they need to do something about, when the truth is that it is already running.
     const message =
-      challenge.status === ChallengeStatus.Completing
+      status === ChallengeStatus.Completing
         ? 'This challenge is already being completed — winners will be posted when it finishes.'
-        : `Cannot end challenge with status "${String(
-            challenge.status
-          )}". Challenge must be Active.`;
+        : `Cannot end challenge with status "${String(status)}". Challenge must be Active.`;
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
   }
 
@@ -2712,7 +2726,11 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
     // challenge early is usually trying to stop something, and entries landing between the click
     // and the next tick would still be reviewed and still become eligible.
     await closeChallengeCollection(challenge);
-    await dbWrite.challenge.update({ where: { id: challengeId }, data: { endsAt: new Date() } });
+    // Only an early end moves the deadline. On a challenge that already ended (a retry) it would
+    // restart the owed-review grace and shift the reconciliation window.
+    if (challenge.endsAt > new Date()) {
+      await dbWrite.challenge.update({ where: { id: challengeId }, data: { endsAt: new Date() } });
+    }
     log(
       'Challenge ended and collection closed; winners queued for the completion job:',
       challengeId
@@ -2986,20 +3004,28 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
       // original place. Paying the freshly-picked place would key the payout to a different
       // externalTransactionId than the one already settled at the stored place and mint a second
       // prize. (Parity with the cron completion path.)
-      const reconciledEntries: typeof winningEntries = [];
-      for (const entry of winningEntries) {
-        const persisted = await createChallengeWinner({
-          challengeId,
+      // All rows in one write (#3842): no partial podium for a retry to pay as complete.
+      const created = await createChallengeWinners({
+        challengeId,
+        claimedAt: claimed,
+        winners: winningEntries.map((entry) => ({
           userId: entry.userId,
           imageId: entry.imageId!, // always non-null on fresh winner path
           place: entry.position,
           buzzAwarded: entry.prize,
           pointsAwarded: challenge.prizes[entry.position - 1]?.points ?? 0,
           reason: entry.reason ?? undefined,
+        })),
+      });
+      if (!created.written) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Another completion run already recorded winners for this challenge.',
         });
-        reconciledEntries.push(reconcileWinnerToPersisted(entry, persisted));
       }
-      winningEntries = reconciledEntries;
+      winningEntries = winningEntries.map((entry, i) =>
+        reconcileWinnerToPersisted(entry, created.persisted[i])
+      );
       log('ChallengeWinner records created');
     }
 
@@ -3134,6 +3160,16 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
   } catch (error) {
     // On failure, challenge stays in 'Completing' for recovery to handle
     log('Error during manual winner picking, challenge stays in Completing for recovery:', error);
+    const err = error as Error;
+    logToAxiom({
+      type: 'error',
+      name: 'challenge-completion',
+      message: err.message,
+      stack: err.stack,
+      challengeId,
+      attempt: await readCompletionAttempt(challengeId),
+      payload: { origin: 'moderator' },
+    });
     throw error;
   }
 }

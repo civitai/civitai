@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { freshPersistedWinner } from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
+import {
+  freshPersistedWinner,
+  winnersVia,
+} from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
 import type * as EngineRegistry from '~/server/games/daily-challenge/challenge-engine-registry';
 import type * as Flipt from '~/server/flipt/client';
 import type * as ChallengeHelpers from '~/server/games/daily-challenge/challenge-helpers';
@@ -129,7 +132,7 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', async (importOrigina
   computeDynamicPool: vi.fn(),
   distributePrizes: vi.fn(),
   createChallengeRecord: vi.fn(),
-  createChallengeWinner: mockCreateChallengeWinner,
+  createChallengeWinners: (args: never) => winnersVia(mockCreateChallengeWinner)(args),
   getChallengeById: mockGetChallengeById,
   getChallengeEntryCount: vi.fn().mockResolvedValue(0),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,
