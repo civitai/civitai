@@ -9,7 +9,8 @@ const OWNER = 5;
 const MODERATOR = 6;
 const OTHER = 7;
 
-const imageRow = (url: string, nsfwLevel: number, userId = OWNER) => ({
+const imageRow = (url: string, nsfwLevel: number, userId = OWNER, id = 0) => ({
+  id,
   url,
   nsfwLevel,
   userId,
@@ -60,16 +61,23 @@ const storedMetadata = (sourceImageUrl: string) => ({
 
 async function panelMetadataFor(
   viewer: { id: number; isModerator: boolean },
-  { source = 'source-key', rows = [imageRow('source-key', NsfwLevel.PG)], isGreen = false } = {}
+  {
+    source = 'source-key',
+    rows = [imageRow('source-key', NsfwLevel.PG)],
+    isGreen = false,
+    selectedRows = [imageRow('a', NsfwLevel.PG, OWNER, 11), imageRow('b', NsfwLevel.PG, OWNER, 12)],
+    metadata = storedMetadata(source) as Record<string, unknown>,
+  } = {}
 ) {
   dbMock.dbWrite.comicProject.findUnique.mockResolvedValue({ id: 3, userId: OWNER } as never);
   dbMock.dbWrite.comicChapter.findUnique.mockResolvedValue({
     projectId: 3,
     position: 0,
     nsfwLevel: 1,
-    panels: [{ id: 1, imageUrl: null, image: null, metadata: storedMetadata(source) }],
+    panels: [{ id: 1, imageUrl: null, image: null, metadata }],
   } as never);
-  dbMock.dbWrite.image.findMany.mockResolvedValue(rows as never);
+  dbMock.dbWrite.image.findMany.mockImplementation((async (args: { where: { id?: unknown } }) =>
+    args.where.id ? selectedRows : rows) as never);
   const caller = comicsRouter.createCaller({
     user: { ...viewer, onboarding: OnboardingSteps.Buzz, muted: false },
     acceptableOrigin: true,
@@ -167,6 +175,34 @@ describe('getChapter returned fields', () => {
     ]);
   });
 
+  it('returns only the selected ids whose image may be shown', async () => {
+    const selectedRows = [
+      imageRow('a', NsfwLevel.PG, OWNER, 11),
+      imageRow('b', NsfwLevel.Blocked, OTHER, 12),
+    ];
+    expect((await panelMetadataFor(owner, { selectedRows })).selectedImageIds).toEqual([11]);
+    expect((await panelMetadataFor(owner, { selectedRows: [] })).selectedImageIds).toEqual([]);
+  });
+
+  it('returns no selected id on the green site whose image is rated above it', async () => {
+    const selectedRows = [
+      imageRow('a', NsfwLevel.PG, OWNER, 11),
+      imageRow('b', NsfwLevel.R, OWNER, 12),
+    ];
+    const metadata = await panelMetadataFor(owner, { selectedRows, isGreen: true });
+    expect(metadata.selectedImageIds).toEqual([11]);
+  });
+
+  it('looks up at most the allowed number of valid selected ids', async () => {
+    const many = Array.from({ length: 150 }, (_, i) => i + 1);
+    dbMock.dbWrite.image.findMany.mockClear();
+    await panelMetadataFor(owner, { metadata: { selectedImageIds: [-1, 2 ** 31, 1.5, ...many] } });
+    const byId = dbMock.dbWrite.image.findMany.mock.calls
+      .map((c) => (c[0] as { where: { id?: { in: number[] } } }).where.id?.in)
+      .find(Boolean);
+    expect(byId).toEqual(many.slice(0, 100));
+  });
+
   it('says no source exists when none was stored', async () => {
     expect((await panelMetadataFor(owner, { source: '' })).hasSourceImage).toBe(false);
   });
@@ -242,5 +278,43 @@ describe('getChapter panel image fields', () => {
     expect(fields.imageUrl).toBe('panel-key');
     expect(fields.imageId).toBe(40);
     expect((fields.image as PanelFields).meta).toEqual({ prompt: 'p' });
+  });
+});
+
+describe('selected image ids on a generation input', () => {
+  const generate = (selectedImageIds: number[]) => {
+    // The account-restriction read the generation procedures make before their input.
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({ muted: false, bannedAt: null } as never);
+    dbMock.dbRead.comicChapter.findUnique.mockClear();
+    dbMock.dbRead.comicChapter.findUnique.mockResolvedValue(null as never);
+    return comicsRouter
+      .createCaller({
+        user: { id: OWNER, isModerator: false, onboarding: OnboardingSteps.Buzz, muted: false },
+        acceptableOrigin: true,
+        tokenScope: TokenScope.Full,
+        features: { trpcFlagGuardPerRequest: true, comicCreator: true },
+        req: undefined,
+        res: { setHeader: () => undefined },
+        cache: { edgeTTL: 0 },
+        track: {},
+        ip: '127.0.0.1',
+      } as never)
+      .createPanel({ projectId: 3, chapterPosition: 0, prompt: 'p', selectedImageIds })
+      .catch((e: { code?: string; message?: string }) => e);
+  };
+  const inputRefusal = expect.objectContaining({
+    code: 'BAD_REQUEST',
+    message: expect.stringContaining('selectedImageIds'),
+  });
+
+  it('refuses more than 100 ids, and an id past the int4 range', async () => {
+    expect(await generate(Array.from({ length: 101 }, (_, i) => i + 1))).toEqual(inputRefusal);
+    expect(await generate([2 ** 31])).toEqual(inputRefusal);
+    expect(await generate([0])).toEqual(inputRefusal);
+  });
+
+  it('takes 100 ids in range past input validation', async () => {
+    expect(await generate(Array.from({ length: 100 }, (_, i) => i + 1))).not.toEqual(inputRefusal);
+    expect(dbMock.dbRead.comicChapter.findUnique).toHaveBeenCalled();
   });
 });

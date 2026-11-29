@@ -1,3 +1,5 @@
+import { PG_INT4_MAX } from '~/server/common/constants';
+
 /**
  * The panel metadata a comic workspace read returns: a fixed set of keys, so nothing a writer adds
  * later reaches the client unreviewed.
@@ -63,6 +65,19 @@ function viewerCandidate(
   return { key: stored.key, nsfwLevel };
 }
 
+export const MAX_SELECTED_IMAGE_IDS = 100;
+
+/** The valid image ids in a panel's stored `selectedImageIds`, at most `MAX_SELECTED_IMAGE_IDS`. */
+export function selectedImageIdsOf(metadata: unknown): number[] {
+  if (!isRecord(metadata) || !Array.isArray(metadata.selectedImageIds)) return [];
+  return metadata.selectedImageIds
+    .filter(
+      (id): id is number =>
+        Number.isInteger(id) && (id as number) > 0 && (id as number) <= PG_INT4_MAX
+    )
+    .slice(0, MAX_SELECTED_IMAGE_IDS);
+}
+
 /** The stored `sourceImageUrl` of a panel's metadata, in the form it was written. */
 export function panelSourceImageUrl(metadata: unknown): string | null {
   return isRecord(metadata) && typeof metadata.sourceImageUrl === 'string'
@@ -74,8 +89,9 @@ export function panelSourceImageUrl(metadata: unknown): string | null {
  * `metadata` reduced to the keys the workspace reads. Unknown keys are dropped. Candidate keys go to
  * the project owner only, never for a locked candidate, and never on a panel whose image was
  * withheld (`withheld`). A key `keepCandidateKey` refuses is dropped; one whose stored level
- * `keepCandidateLevel` refuses becomes a locked slot. `sourceImageUrl` is kept only when
- * `keepSourceImage` says its image may be shown to this viewer.
+ * `keepCandidateLevel` refuses becomes a locked slot. `sourceImageUrl` and `selectedImageIds` are
+ * kept only as far as `keepSourceImage` and `keepSelectedImageId` say their images may be shown to
+ * this viewer.
  */
 export function viewerPanelMetadata(
   metadata: unknown,
@@ -85,6 +101,7 @@ export function viewerPanelMetadata(
     withheld = false,
     keepCandidateKey = () => true,
     keepCandidateLevel = () => true,
+    keepSelectedImageId = () => true,
   }: {
     isOwner: boolean;
     keepSourceImage: (value: string) => boolean;
@@ -93,6 +110,8 @@ export function viewerPanelMetadata(
     keepCandidateKey?: (key: string) => boolean;
     /** Whether the domain shows a candidate at its stored level (null when none is stored). */
     keepCandidateLevel?: (nsfwLevel: number | null) => boolean;
+    /** Whether a selected image may be shown to this viewer. */
+    keepSelectedImageId?: (id: number) => boolean;
   }
 ): Record<string, unknown> | null {
   if (!isRecord(metadata)) return null;
@@ -101,7 +120,7 @@ export function viewerPanelMetadata(
     if (key in metadata && isScalar(metadata[key])) out[key] = metadata[key];
   }
   if (Array.isArray(metadata.selectedImageIds)) {
-    out.selectedImageIds = metadata.selectedImageIds.filter((id) => typeof id === 'number');
+    out.selectedImageIds = selectedImageIdsOf(metadata).filter(keepSelectedImageId);
   }
   if (isRecord(metadata.generationParams)) {
     const params: Record<string, Scalar> = {};

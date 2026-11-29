@@ -73,7 +73,9 @@ import {
   getOrchestratorToken,
 } from '~/server/orchestrator/get-orchestrator-token';
 import {
+  MAX_SELECTED_IMAGE_IDS,
   panelSourceImageUrl,
+  selectedImageIdsOf,
   viewerPanelMetadata,
   type ViewerCandidate,
 } from '~/server/services/comics/panel-metadata';
@@ -130,7 +132,7 @@ import {
   orchestratorNsfwLevelMap,
 } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
-import { EARLY_ACCESS_CONFIG } from '~/server/common/constants';
+import { EARLY_ACCESS_CONFIG, PG_INT4_MAX } from '~/server/common/constants';
 import { hasEntityAccess } from '~/server/services/common.service';
 import {
   createMultiAccountBuzzTransaction,
@@ -444,11 +446,16 @@ const comicModelEnum = z.enum([
   'Grok',
 ]);
 
+const selectedImageIdsSchema = z
+  .array(z.number().int().positive().max(PG_INT4_MAX))
+  .max(MAX_SELECTED_IMAGE_IDS)
+  .optional();
+
 const createPanelSchema = z.object({
   projectId: z.number().int(),
   chapterPosition: z.number().int().min(0),
   referenceIds: z.array(z.number().int()).optional(),
-  selectedImageIds: z.array(z.number().int()).optional(),
+  selectedImageIds: selectedImageIdsSchema,
   prompt: z.string().min(1).max(2000),
   useContext: z.boolean().default(true),
   referencePanelId: z.number().int().optional(),
@@ -537,7 +544,7 @@ const enhancePanelSchema = z.object({
   projectId: z.number().int(),
   chapterPosition: z.number().int().min(0),
   referenceIds: z.array(z.number().int()).optional(),
-  selectedImageIds: z.array(z.number().int()).optional(),
+  selectedImageIds: selectedImageIdsSchema,
   sourceImageUrl: uploadKeySchema,
   sourceImageWidth: z.number().int().positive(),
   sourceImageHeight: z.number().int().positive(),
@@ -555,7 +562,7 @@ const iterateGenerateSchema = z.object({
   projectId: z.number().int(),
   chapterPosition: z.number().int().min(0),
   referenceIds: z.array(z.number().int()).optional(),
-  selectedImageIds: z.array(z.number().int()).optional(),
+  selectedImageIds: selectedImageIdsSchema,
   // For txt2img (no source image)
   prompt: z.string().min(1).max(2000),
   aspectRatio: z.string().default('3:4'),
@@ -763,7 +770,12 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
   const mediaRefused = (panel: P) =>
     !!panel.image && !blockLeavesMedia(panel.image, ctx.user?.id, moderator);
   const keys = panels.filter((p) => !mediaRefused(p)).flatMap((p) => storedImageKeys(p.metadata));
-  const refused = await refusedImageKeys([...new Set(keys)], ctx);
+  const selectedIds = [...new Set(panels.flatMap((p) => selectedImageIdsOf(p.metadata)))];
+  const [refused, shownSelectedIds] = await Promise.all([
+    refusedImageKeys([...new Set(keys)], ctx),
+    shownImageIds(selectedIds, ctx),
+  ]);
+  const keepSelectedImageId = (id: number) => shownSelectedIds.has(id);
   return panels.map((panel) => {
     if (mediaRefused(panel))
       return {
@@ -773,6 +785,7 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
           isOwner,
           keepSourceImage: () => false,
           withheld: true,
+          keepSelectedImageId,
         }),
       };
     return {
@@ -783,6 +796,7 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
         withheld: withheld(panel),
         keepCandidateKey: (key) => !refused.has(key),
         keepCandidateLevel: (level) => isLevelShownOnDomain(level, !!ctx.features.isGreen),
+        keepSelectedImageId,
       }),
     };
   });
@@ -909,6 +923,26 @@ function referenceForViewer<
         return { ...entry, image: shown };
       }),
   };
+}
+
+/** The ids in `ids` whose Image rows the viewer is shown and a block leaves them. */
+async function shownImageIds(ids: number[], ctx: ViewerCtx) {
+  if (!ids.length) return new Set<number>();
+  // primary: a block or re-rating must show up on the next read, not after replica lag.
+  const rows = await dbWrite.image.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, ...imageRestrictionSelect, ...coverBlockSelect },
+  });
+  const moderator = actsAsModerator(ctx);
+  return new Set(
+    rows
+      .filter(
+        (row) =>
+          isImageShownToViewer(row, ctx.user?.id, !!ctx.features.isGreen) &&
+          blockLeavesMedia(row, ctx.user?.id, moderator)
+      )
+      .map((row) => row.id)
+  );
 }
 
 async function primarySourceRows(urls: string[]) {
@@ -1678,7 +1712,7 @@ export const comicsRouter = router({
           // Reference IDs from @mentioned characters - fetched server-side
           referenceIds: z.array(z.number().int().positive()).optional(),
           // Optional filter for specific images when user manually selected
-          selectedImageIds: z.array(z.number().int().positive()).optional(),
+          selectedImageIds: selectedImageIdsSchema,
           // Source image for img2img workflow (enhance panel)
           sourceImage: z
             .object({
