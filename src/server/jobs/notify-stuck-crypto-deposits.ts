@@ -87,6 +87,7 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
     select: {
       paymentId: true,
       userId: true,
+      paidFiat: true,
       user: { select: { email: true, username: true } },
     },
   });
@@ -128,7 +129,10 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
     if (route(payment) === 'nowpayments') {
       const unitPrice = await usdUnitPrice(deps.nowpayments, payment.pay_currency, priceCache);
       const usdValue = unitPrice != null && payAmount != null ? payAmount * unitPrice : null;
-      if (usdValue != null && usdValue < DUST_USD) {
+      // NP's own fiat value of what arrived (from the IPN) can only veto dust: a wrong-network
+      // row whose actually_paid is not in pay_currency units must not be silenced.
+      const npSaysDust = deposit.paidFiat == null || deposit.paidFiat < DUST_USD;
+      if (usdValue != null && usdValue < DUST_USD && npSaysDust) {
         dust.push({
           paymentId: deposit.paymentId,
           actuallyPaid: payAmount ?? 0,
