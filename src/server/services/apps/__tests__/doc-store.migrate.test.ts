@@ -257,17 +257,12 @@ describe('migrateDocuments', () => {
       1,
       [{ scopeUid: ALICE, key: 'bad', code: 'index_value' }],
     ]);
-    const rows = await h.raw(
-      `SELECT key, name, v_text, v_num FROM appdata.doc_index WHERE app_id = $1 ORDER BY key, name`,
-      [app]
-    );
-    expect(
-      rows.map((x) => [x.key, x.name, x.v_text, x.v_num === null ? null : Number(x.v_num)])
-    ).toEqual([
-      ['bad', 'label', 'lab-bad', null],
-      ['good', 'label', 'lab-good', null],
-      ['good', 'rank', null, 7],
-    ]);
+    // Through the store's lists: the refused index has no row for `bad`, its other index does.
+    const keys = async (q: Parameters<DocStore['list']>[2]) =>
+      (await store.list(me, after, q)).items.map((d) => d.key);
+    expect(await keys({ sort: 'rank' })).toEqual(['good']);
+    expect(await keys({ sort: 'label' })).toEqual(['bad', 'good']);
+    expect(await keys({ where: { label: 'lab-bad' } })).toEqual(['bad']);
     // The document itself is untouched.
     const bad = await store.get(me, after, 'bad');
     expect([bad?.data, bad?.version]).toEqual([{ rank: 'high', label: 'lab-bad' }, 1]);
