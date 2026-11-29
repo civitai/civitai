@@ -135,10 +135,8 @@ const POST_TOUCHED_AT = `GREATEST(p."publishedAt", p."updatedAt")`;
  * People named in a live post's description, as `articleMentionsSql` does for articles: each once,
  * the first `POST_MENTION_CAP` who would be notified, in document order, re-read on publish or edit.
  *
- * Re-read only when `updatedAt` moves: the editor's save is a Prisma update that stamps it. A post
- * that goes live with its scheduled model version is stamped with the version's `publishedAt`, which
- * triggers it when the job runs within the lookback; a republished post keeps its first date and is
- * not re-read.
+ * Re-read only when `publishedAt` or `updatedAt` moves. A republished post keeps its first
+ * `publishedAt` (the anti-bump guard in `updatePost`), so it is not re-read.
  *
  * A post on a `poi` model is visible only to the model's owner and moderators. Moderator status is
  * not looked up here, so only the owner is told.
