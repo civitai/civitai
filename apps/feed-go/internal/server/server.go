@@ -457,6 +457,9 @@ type computed struct {
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header
+	// searchBefore is a served search's churn-check first read (searchCompute: each index's updatedAt
+	// just before the backend call, on a request drawn for the replay); nil elsewhere.
+	searchBefore []indexStamp
 }
 
 // compute answers a request, or returns a fallback/other error.

@@ -124,9 +124,10 @@ type ServeParity struct {
 	// route hands back to (FEED_GO_SEARCH_FALLBACK_URL). nil: the route is not replayed.
 	SearchUpstream http.Handler
 	// SearchFacetCounts is FEED_GO_SEARCH_PARITY_FACET_COUNTS (default off): a site-search replay whose
-	// hits are the same, in the same order, and whose every difference is in a count over the matched
-	// set is result `facet_counts` (SearchFacetCountsResult, ClassifySearchFacetCounts) instead of
-	// `membership`. Every other result is unchanged.
+	// only difference is a churnable count over the same hits (searchChurnable) is result `facet_counts`
+	// (SearchFacetCountsResult) instead of `membership` only when every index the request read moved
+	// between a read just before Go's backend call and one after Node's answer (searchChurnClassifier;
+	// the reads need SearchDeps.IndexStamps). Every other result is unchanged.
 	SearchFacetCounts bool
 	// Queue holds one slot per replay in flight (DefaultServeParityWorkers); a full queue drops the
 	// replay (dropped_queue). Never waited on.
@@ -135,16 +136,6 @@ type ServeParity struct {
 	Timeout time.Duration
 	// Random picks the sample (nil = math/rand/v2's Float64).
 	Random func() float64
-}
-
-// selection is the comparison a replay of endpoint runs: CompareSelection's, with site search's
-// classifier ClassifySearchFacetCounts while SearchFacetCounts is on.
-func (p *ServeParity) selection(endpoint string) Selection {
-	sel := CompareSelection(endpoint)
-	if endpoint == EndpointSearch && p.SearchFacetCounts {
-		sel.Classify = ClassifySearchFacetCounts
-	}
-	return sel
 }
 
 // upstream is the Node app a replay of endpoint goes to: the one the route hands its fallbacks to
@@ -169,6 +160,15 @@ func (p *ServeParity) upstream(endpoint string) http.Handler {
 // on reports whether endpoint's served answers are sampled.
 func (p *ServeParity) on(endpoint string) bool {
 	return p != nil && p.Rate > 0 && isParityEndpoint(endpoint) && p.upstream(endpoint) != nil
+}
+
+// draw is the sample decision for one served answer: true for a fraction Rate of them.
+func (p *ServeParity) draw() bool {
+	random := p.Random
+	if random == nil {
+		random = rand.Float64
+	}
+	return random() < p.Rate
 }
 
 func (p *ServeParity) timeout() time.Duration {
@@ -202,6 +202,15 @@ func (m *Metrics) seedServeParity() {
 			m.ParityResponse.WithLabelValues(e, r)
 		}
 	}
+	// The site-search churn check's series, whatever FEED_GO_SEARCH_PARITY_FACET_COUNTS reads.
+	for _, phase := range []string{searchStampBefore, searchStampAfter} {
+		for _, r := range []string{"ok", "error"} {
+			m.SearchParityIndexReads.WithLabelValues(phase, r)
+		}
+	}
+	for _, v := range SearchChurnVerdicts {
+		m.SearchParityChurn.WithLabelValues(v)
+	}
 }
 
 // parityReplay is what a replay needs, taken from the served request before the handler returns: the
@@ -227,6 +236,10 @@ type parityReplay struct {
 	// body is the served request's body, replayed as it came (site search's POST; nil elsewhere: the
 	// GET routes have none).
 	body []byte
+	// indexBefore is the site-search churn check's first read: each index the served request's backend
+	// call read, with its updatedAt just before that call (readIndexStamps; nil when not read or a read
+	// failed). Read only with FEED_GO_SEARCH_PARITY_FACET_COUNTS on.
+	indexBefore []indexStamp
 	// rateKey is the site-search rate-limit window the served request was counted in (searchCharge;
 	// "" elsewhere, or when the store failed open and nothing was counted). Node's handler counts the
 	// replay in the same window, so a replay Node answered is refunded here (refundReplayCharge).
@@ -243,17 +256,16 @@ type parityReplay struct {
 // viewer: nil with the eval capture off). Call it before c is released. Returns nil when not sampled
 // (every skip after the sample decision is counted).
 func (s *Server) sampleParity(r *http.Request, endpoint string, c *computed, viewer *viewerObs) *parityReplay {
-	p := s.Parity
-	if !p.on(endpoint) {
+	if !s.Parity.on(endpoint) || !s.Parity.draw() {
 		return nil
 	}
-	random := p.Random
-	if random == nil {
-		random = rand.Float64
-	}
-	if random() >= p.Rate {
-		return nil
-	}
+	return s.sampledParity(r, endpoint, c, viewer)
+}
+
+// sampledParity is sampleParity for an answer already drawn for the sample (site search draws before
+// its compute with the churn check on: searchParityDraw): the skips after the draw, each counted, and
+// the replay's copy.
+func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, viewer *viewerObs) *parityReplay {
 	// A credential Node treats as its own viewer (an API key, a `?token=`) is never replayed: the
 	// replay would present it again, and its answer can depend on the key's scopes. The images route's
 	// API-key answers are the exception (parityReplaysCredential).
@@ -395,7 +407,7 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 	for _, h := range replayStrippedTraceHeaders {
 		req.Header.Del(h)
 	}
-	sel := s.Parity.selection(rep.endpoint)
+	sel := CompareSelection(rep.endpoint)
 	if sel.REST {
 		// Node answers a conditional request its ETag satisfies with a bodiless 304: the replay asks
 		// for the body, which is what Go computed whether it wrote a 200 or a 304.
@@ -423,6 +435,10 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 		return ParityUpstreamStatus
 	case rec.over:
 		return ParityBadBody
+	}
+	if rep.endpoint == EndpointSearch && s.Parity.SearchFacetCounts {
+		// Node has answered: the churn check's second read, if it is needed, is taken from here on.
+		sel.Classify = s.searchChurnClassifier(ctx, rep)
 	}
 	sink := compareSink{source: SourceServeParity, results: s.Metrics.ParityResults, diffs: s.Metrics.ParityDiffs, response: s.Metrics.ParityResponse}
 	// Node's headers picked from the list a sampler of the endpoint picks (the REST list on the model

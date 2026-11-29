@@ -32,8 +32,10 @@ type SiteSearch struct {
 	// does (sitesearch.Compute). Off, the flag is not read.
 	LeanPassthrough bool
 	// ParityFacetCounts is FEED_GO_SEARCH_PARITY_FACET_COUNTS (default off): a serve-side parity
-	// replay whose hits are the same, in the same order, and whose every difference is in a count over
-	// the matched set is result `facet_counts` instead of `membership` (server.ServeParity.SearchFacetCounts).
+	// replay whose hits are the same, in the same order, and whose every difference is a churnable count
+	// over the matched set is result `facet_counts` instead of `membership` when every index the request
+	// read moved between the served call and Node's answer (server.ServeParity.SearchFacetCounts,
+	// server.SearchDeps.IndexStamps).
 	ParityFacetCounts bool
 }
 

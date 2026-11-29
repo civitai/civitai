@@ -1,10 +1,15 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -521,51 +526,173 @@ func TestServeParitySearchSeeded(t *testing.T) {
 	}
 }
 
-// FEED_GO_SEARCH_PARITY_FACET_COUNTS over two answer bodies: off (ClassifySearch), the same hits in the
-// same order differing only in counts over the matched set are membership, as before; on
-// (ClassifySearchFacetCounts) they are facet_counts, at the top level, in a multi-search result and in
-// a facet search. Every other result is the same either way: a hit-set difference is membership
-// whatever else differs, a re-rank is order, a hit's field or an echoed member is fields.
-func TestClassifySearchFacetCounts(t *testing.T) {
+// The churn check's index reads in these tests: each read is logged (stamp:<uid>) on the event log the
+// fake backend (go-post) and the Node app (node) write to, and answers its index's next scripted
+// updatedAt ("" = a failed read; past the script, a failed read).
+type churnEvents struct {
+	mu  sync.Mutex
+	log []string
+}
+
+func (e *churnEvents) add(s string) {
+	e.mu.Lock()
+	e.log = append(e.log, s)
+	e.mu.Unlock()
+}
+
+func (e *churnEvents) get() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.log)
+}
+
+type scriptedStamps struct {
+	ev      *churnEvents
+	mu      sync.Mutex
+	answers map[string][]string
+	n       map[string]int
+}
+
+func (f *scriptedStamps) IndexUpdatedAt(_ context.Context, uid string) (string, error) {
+	if f.ev != nil {
+		f.ev.add("stamp:" + uid)
+	}
+	f.mu.Lock()
+	if f.n == nil {
+		f.n = map[string]int{}
+	}
+	i := f.n[uid]
+	f.n[uid]++
+	f.mu.Unlock()
+	if a := f.answers[uid]; i < len(a) && a[i] != "" {
+		return a[i], nil
+	}
+	return "", errors.New("index read failed")
+}
+
+// eventUpstream is the fake backend, logging go-post on each call.
+type eventUpstream struct {
+	ev    *churnEvents
+	inner sitesearch.Upstream
+}
+
+func (u eventUpstream) Post(ctx context.Context, path string, body []byte) (*sitesearch.Response, error) {
+	u.ev.add("go-post")
+	return u.inner.Post(ctx, path, body)
+}
+
+func churnReads(t *testing.T, reg *prometheus.Registry, phase, result string) float64 {
+	t.Helper()
+	v, found := metricValue(t, reg, "feed_go_search_parity_index_reads_total", map[string]string{"phase": phase, "result": result})
+	if !found {
+		t.Fatalf("index_reads{%s,%s} not seeded", phase, result)
+	}
+	return v
+}
+
+func churnVerdicts(t *testing.T, reg *prometheus.Registry) map[string]float64 {
+	t.Helper()
+	out := map[string]float64{}
+	for _, v := range []string{"moved", "unmoved", "unread"} {
+		n, found := metricValue(t, reg, "feed_go_search_parity_churn_total", map[string]string{"verdict": v})
+		if !found {
+			t.Fatalf("churn{%s} not seeded", v)
+		}
+		if n != 0 {
+			out[v] = n
+		}
+	}
+	return out
+}
+
+// The classifier the replay runs with FEED_GO_SEARCH_PARITY_FACET_COUNTS on (searchChurnClassifier),
+// over two literal answer bodies and the served request's first read: a churnable count difference over
+// the same hits is facet_counts only when every index read moved by the second read; an index that did
+// not move, a failed second read or no first read is membership. Every other difference is classified
+// as with the switch off (ClassifySearch), and reads nothing: another hit, a re-rank, a hit's field, an
+// echoed member, and the counts churn cannot explain (a zero-hit query's, a facet search's, a facet
+// value or count on one side only), each of these with every index moved.
+func TestSearchChurnClassifier(t *testing.T) {
+	const t0, t1 = "2026-11-29T21:00:00.125Z", "2026-11-29T21:00:04.5Z"
+	const u0, u1 = "2026-11-29T20:59:58.75Z", "2026-11-29T21:00:02.25Z"
+	tools := []indexStamp{{uid: "tools_v2", at: t0}}
+	both := []indexStamp{{uid: "tools_v2", at: t0}, {uid: "users_v3", at: u0}}
+	moved := map[string][]string{"tools_v2": {t1}, "users_v3": {u1}}
+	const multiGo = `{"results":[{"indexUid":"tools_v2","hits":[{"id":131}],"facetDistribution":{"tags":{"x":21}}},{"indexUid":"users_v3","hits":[{"id":132}],"estimatedTotalHits":41}]}`
+	const multiNode = `{"results":[{"indexUid":"tools_v2","hits":[{"id":131}],"facetDistribution":{"tags":{"x":23}}},{"indexUid":"users_v3","hits":[{"id":132}],"estimatedTotalHits":43}]}`
 	cases := []struct {
-		name, goBody, nodeBody, off, on string
+		name, goBody, nodeBody string
+		before                 []indexStamp
+		after                  map[string][]string
+		off, on, verdict       string
+		afterReads             float64
 	}{
-		{"top level, facetDistribution only",
+		{"facetDistribution, the index moved",
 			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":3,"b":4}}}`,
-			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":5,"b":6}}}`, "membership", "facet_counts"},
-		{"top level, estimatedTotalHits and facetStats",
+			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":5,"b":6}}}`,
+			tools, moved, "membership", "facet_counts", "moved", 1},
+		{"facetDistribution, the index did not move",
+			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":3,"b":4}}}`,
+			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":5,"b":6}}}`,
+			tools, map[string][]string{"tools_v2": {t0}}, "membership", "membership", "unmoved", 1},
+		{"facetDistribution, the second read failed",
+			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":3,"b":4}}}`,
+			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":5,"b":6}}}`,
+			tools, map[string][]string{"tools_v2": {""}}, "membership", "membership", "unread", 1},
+		{"facetDistribution, no first read",
+			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":3,"b":4}}}`,
+			`{"hits":[{"id":101},{"id":102}],"facetDistribution":{"type":{"a":5,"b":6}}}`,
+			nil, moved, "membership", "membership", "unread", 0},
+		{"estimatedTotalHits and facetStats, moved",
 			`{"hits":[{"id":111}],"estimatedTotalHits":17,"facetStats":{"size":{"min":2,"max":9}}}`,
-			`{"hits":[{"id":111}],"estimatedTotalHits":19,"facetStats":{"size":{"min":2,"max":13}}}`, "membership", "facet_counts"},
-		{"top level, totalHits and totalPages",
+			`{"hits":[{"id":111}],"estimatedTotalHits":19,"facetStats":{"size":{"min":2,"max":13}}}`,
+			tools, moved, "membership", "facet_counts", "moved", 1},
+		{"totalHits and totalPages, moved",
 			`{"hits":[{"id":121}],"totalHits":41,"totalPages":7}`,
-			`{"hits":[{"id":121}],"totalHits":43,"totalPages":8}`, "membership", "facet_counts"},
-		{"multi-search, a result's facetDistribution",
-			`{"results":[{"indexUid":"m","hits":[{"id":131}],"facetDistribution":{"tags":{"x":21}}},{"indexUid":"n","hits":[{"id":132}]}]}`,
-			`{"results":[{"indexUid":"m","hits":[{"id":131}],"facetDistribution":{"tags":{"x":23}}},{"indexUid":"n","hits":[{"id":132}]}]}`, "membership", "facet_counts"},
-		{"multi-search, a result's estimatedTotalHits",
-			`{"results":[{"indexUid":"m","hits":[{"id":141}],"estimatedTotalHits":31}]}`,
-			`{"results":[{"indexUid":"m","hits":[{"id":141}],"estimatedTotalHits":37}]}`, "membership", "facet_counts"},
-		{"facet search, a count",
+			`{"hits":[{"id":121}],"totalHits":43,"totalPages":8}`,
+			tools, moved, "membership", "facet_counts", "moved", 1},
+		{"multi-search, both indexes moved", multiGo, multiNode, both, moved, "membership", "facet_counts", "moved", 2},
+		{"multi-search, one of two indexes moved", multiGo, multiNode, both,
+			map[string][]string{"tools_v2": {t1}, "users_v3": {u0}}, "membership", "membership", "unmoved", 2},
+		{"multi-search, the first index did not move", multiGo, multiNode, both,
+			map[string][]string{"tools_v2": {t0}, "users_v3": {u1}}, "membership", "membership", "unmoved", 2},
+		{"a zero-hit search's count, moved",
+			`{"hits":[],"estimatedTotalHits":5}`, `{"hits":[],"estimatedTotalHits":6}`,
+			tools, moved, "membership", "membership", "", 0},
+		{"multi-search, a zero-hit query's facets, moved",
+			`{"results":[{"indexUid":"tools_v2","hits":[{"id":141}]},{"indexUid":"tools_v2","hits":[],"facetDistribution":{"tags":{"x":21}}}]}`,
+			`{"results":[{"indexUid":"tools_v2","hits":[{"id":141}]},{"indexUid":"tools_v2","hits":[],"facetDistribution":{"tags":{"x":23}}}]}`,
+			tools, moved, "membership", "membership", "", 0},
+		{"facet search, a count, moved",
 			`{"facetHits":[{"value":"p","count":51},{"value":"q","count":52}],"facetQuery":"p"}`,
-			`{"facetHits":[{"value":"p","count":53},{"value":"q","count":52}],"facetQuery":"p"}`, "membership", "facet_counts"},
-		{"another hit and a facet count",
-			`{"hits":[{"id":151},{"id":152}],"facetDistribution":{"type":{"a":61}}}`,
-			`{"hits":[{"id":151},{"id":153}],"facetDistribution":{"type":{"a":62}}}`, "membership", "membership"},
-		{"multi-search, another hit and a count",
-			`{"results":[{"indexUid":"m","hits":[{"id":161}],"estimatedTotalHits":71}]}`,
-			`{"results":[{"indexUid":"m","hits":[{"id":162}],"estimatedTotalHits":72}]}`, "membership", "membership"},
-		{"re-ranked with a facet count",
+			`{"facetHits":[{"value":"p","count":53},{"value":"q","count":52}],"facetQuery":"p"}`,
+			tools, moved, "membership", "membership", "", 0},
+		{"a facet value on one side only, moved",
+			`{"hits":[{"id":151}],"facetDistribution":{"type":{"a":61}}}`,
+			`{"hits":[{"id":151}],"facetDistribution":{"type":{"a":61,"b":1}}}`,
+			tools, moved, "membership", "membership", "", 0},
+		{"a count on one side only, moved",
+			`{"hits":[{"id":155}]}`, `{"hits":[{"id":155}],"estimatedTotalHits":3}`,
+			tools, moved, "membership", "membership", "", 0},
+		{"another hit and a facet count, moved",
+			`{"hits":[{"id":161},{"id":162}],"facetDistribution":{"type":{"a":71}}}`,
+			`{"hits":[{"id":161},{"id":163}],"facetDistribution":{"type":{"a":72}}}`,
+			tools, moved, "membership", "membership", "", 0},
+		{"re-ranked with a facet count, moved",
 			`{"hits":[{"id":171},{"id":172}],"facetDistribution":{"type":{"a":81}}}`,
-			`{"hits":[{"id":172},{"id":171}],"facetDistribution":{"type":{"a":82}}}`, "order", "order"},
-		{"a hit's field with a facet count",
+			`{"hits":[{"id":172},{"id":171}],"facetDistribution":{"type":{"a":82}}}`,
+			tools, moved, "order", "order", "", 0},
+		{"a hit's field with a facet count, moved",
 			`{"hits":[{"id":181,"name":"Brush"}],"facetDistribution":{"type":{"a":91}}}`,
-			`{"hits":[{"id":181,"name":"Pencil"}],"facetDistribution":{"type":{"a":92}}}`, "fields", "fields"},
-		{"the echoed limit with a count",
+			`{"hits":[{"id":181,"name":"Pencil"}],"facetDistribution":{"type":{"a":92}}}`,
+			tools, moved, "fields", "fields", "", 0},
+		{"the echoed limit with a count, moved",
 			`{"hits":[{"id":191}],"limit":24,"estimatedTotalHits":93}`,
-			`{"hits":[{"id":191}],"limit":25,"estimatedTotalHits":94}`, "fields", "fields"},
-		{"timing only",
-			`{"hits":[{"id":195}],"processingTimeMs":3}`,
-			`{"hits":[{"id":195}],"processingTimeMs":8}`, "match", "match"},
+			`{"hits":[{"id":191}],"limit":25,"estimatedTotalHits":94}`,
+			tools, moved, "fields", "fields", "", 0},
+		{"timing only, moved",
+			`{"hits":[{"id":195}],"processingTimeMs":3}`, `{"hits":[{"id":195}],"processingTimeMs":8}`,
+			tools, moved, "match", "match", "", 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -576,57 +703,129 @@ func TestClassifySearchFacetCounts(t *testing.T) {
 			if got := ClassifySearch(r, []byte(tc.goBody), []byte(tc.nodeBody)); got != tc.off {
 				t.Errorf("switch off: ClassifySearch = %q, want %q", got, tc.off)
 			}
-			if got := ClassifySearchFacetCounts(r, []byte(tc.goBody), []byte(tc.nodeBody)); got != tc.on {
-				t.Errorf("switch on: ClassifySearchFacetCounts = %q, want %q", got, tc.on)
+			reg := prometheus.NewRegistry()
+			stamps := &scriptedStamps{answers: tc.after}
+			s := &Server{Metrics: NewMetrics(reg), Search: &SearchDeps{IndexStamps: stamps}}
+			classify := s.searchChurnClassifier(context.Background(), &parityReplay{endpoint: EndpointSearch, indexBefore: tc.before})
+			if got := classify(r, []byte(tc.goBody), []byte(tc.nodeBody)); got != tc.on {
+				t.Errorf("switch on: result %q, want %q", got, tc.on)
+			}
+			want := map[string]float64{}
+			if tc.verdict != "" {
+				want[tc.verdict] = 1
+			}
+			if got := churnVerdicts(t, reg); !maps.Equal(got, want) {
+				t.Errorf("churn verdicts %v, want %v", got, want)
+			}
+			if got := churnReads(t, reg, "after", "ok") + churnReads(t, reg, "after", "error"); got != tc.afterReads {
+				t.Errorf("after reads %v, want %v", got, tc.afterReads)
 			}
 		})
 	}
-	// Two shadow documents (one backend response, no churn) classify as ClassifySearch's either way.
-	const call = `{"path":"/indexes/tools_v2/search","body":{"q":"t"}}`
-	g := `{"upstream":` + call + `,"body":{"hits":[{"id":197}],"estimatedTotalHits":11}}`
-	n := `{"upstream":` + call + `,"body":{"hits":[{"id":197}],"estimatedTotalHits":12}}`
-	r, err := CompareSearch([]byte(g), []byte(n))
-	if err != nil {
-		t.Fatal(err)
+}
+
+// Every index the request read must have moved: one index, moved or not; two, both, one or neither;
+// a read that is missing, of other indexes, or of no index is not moved.
+func TestSearchIndexesMoved(t *testing.T) {
+	a0, a1 := indexStamp{uid: "tools_v2", at: "2026-11-29T21:00:00.125Z"}, indexStamp{uid: "tools_v2", at: "2026-11-29T21:00:04.5Z"}
+	b0, b1 := indexStamp{uid: "users_v3", at: "2026-11-29T20:59:58.75Z"}, indexStamp{uid: "users_v3", at: "2026-11-29T21:00:02.25Z"}
+	cases := []struct {
+		name          string
+		before, after []indexStamp
+		want          bool
+	}{
+		{"one index, moved", []indexStamp{a0}, []indexStamp{a1}, true},
+		{"one index, not moved", []indexStamp{a0}, []indexStamp{a0}, false},
+		{"two, both moved", []indexStamp{a0, b0}, []indexStamp{a1, b1}, true},
+		{"two, the second did not move", []indexStamp{a0, b0}, []indexStamp{a1, b0}, false},
+		{"two, the first did not move", []indexStamp{a0, b0}, []indexStamp{a0, b1}, false},
+		{"no second read", []indexStamp{a0}, nil, false},
+		{"no first read", nil, []indexStamp{a1}, false},
+		{"neither", nil, nil, false},
+		{"a second read of fewer indexes", []indexStamp{a0, b0}, []indexStamp{a1}, false},
+		{"a second read of another index", []indexStamp{a0}, []indexStamp{b1}, false},
 	}
-	if got := ClassifySearchFacetCounts(r, []byte(g), []byte(n)); got != "fields" {
-		t.Errorf("shadow documents: ClassifySearchFacetCounts = %q, want fields", got)
+	for _, tc := range cases {
+		if got := searchIndexesMoved(tc.before, tc.after); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
-// The switch reaches the replay (ServeParity.SearchFacetCounts → the replay's selection): a served
-// search whose replay differs only in facetDistribution is counted facet_counts with it on and
-// membership with it off, under source="serve-parity"; a replay with another hit is membership
-// either way.
-func TestServeParitySearchFacetCountsSwitch(t *testing.T) {
+// Through the public route and its replay (FEED_GO_SEARCH_PARITY_FACET_COUNTS on, an index reader set):
+// the served request is drawn for the sample ONCE, before its compute; its index is read just before
+// Go's backend call, and again only once Node has answered a replay whose only difference is a
+// churnable count; the replay is facet_counts only when the index moved between the two. A failed
+// read, an index that did not move, the switch off, no reader and a request not drawn are each as
+// before: membership, or no replay at all.
+func TestServeParitySearchChurnCheck(t *testing.T) {
 	const goFacets = `{"hits":[{"id":201,"name":"Tool"}],"facetDistribution":{"type":{"brush":7,"pen":8}},"estimatedTotalHits":15}`
 	const nodeFacets = `{"hits":[{"id":201,"name":"Tool"}],"facetDistribution":{"type":{"brush":9,"pen":8}},"estimatedTotalHits":15}`
 	const nodeOtherHit = `{"hits":[{"id":202,"name":"Tool"}],"facetDistribution":{"type":{"brush":9,"pen":8}},"estimatedTotalHits":15}`
+	const t0, t1 = "2026-11-29T21:00:00.125Z", "2026-11-29T21:00:04.5Z"
+	full := []string{"stamp:tools_v2", "go-post", "node", "stamp:tools_v2"}
 	cases := []struct {
-		name     string
-		on       bool
-		nodeBody string
-		want     string
+		name         string
+		on, noReader bool
+		draw         float64
+		nodeBody     string
+		stamps       []string
+		want         string // the replay's result; "" = no replay
+		verdict      string
+		events       []string
+		reads        map[string]float64 // phase/result → count
 	}{
-		{"off, facets only", false, nodeFacets, "membership"},
-		{"on, facets only", true, nodeFacets, "facet_counts"},
-		{"on, another hit and facets", true, nodeOtherHit, "membership"},
+		{"moved", true, false, 0, nodeFacets, []string{t0, t1}, "facet_counts", "moved", full,
+			map[string]float64{"before/ok": 1, "after/ok": 1}},
+		{"not moved", true, false, 0, nodeFacets, []string{t0, t0}, "membership", "unmoved", full,
+			map[string]float64{"before/ok": 1, "after/ok": 1}},
+		{"the first read failed", true, false, 0, nodeFacets, []string{""}, "membership", "unread",
+			[]string{"stamp:tools_v2", "go-post", "node"}, map[string]float64{"before/error": 1}},
+		{"the second read failed", true, false, 0, nodeFacets, []string{t0, ""}, "membership", "unread", full,
+			map[string]float64{"before/ok": 1, "after/error": 1}},
+		{"another hit, read once", true, false, 0, nodeOtherHit, []string{t0, t1}, "membership", "",
+			[]string{"stamp:tools_v2", "go-post", "node"}, map[string]float64{"before/ok": 1}},
+		{"switch off", false, false, 0, nodeFacets, []string{t0, t1}, "membership", "",
+			[]string{"go-post", "node"}, map[string]float64{}},
+		{"no index reader", true, true, 0, nodeFacets, []string{t0, t1}, "membership", "unread",
+			[]string{"go-post", "node"}, map[string]float64{}},
+		{"not drawn", true, false, 0.75, nodeFacets, []string{t0, t1}, "", "",
+			[]string{"go-post"}, map[string]float64{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
+			ev := &churnEvents{}
 			node := searchNodeAnswering(tc.nodeBody)
+			node.beforeCharge = func() { ev.add("node") }
 			s, up, _, _, _ := searchParitySrv(t, reg, node)
-			s.Parity.SearchFacetCounts = tc.on
 			up.res = &sitesearch.Response{Status: 200, Body: []byte(goFacets)}
+			s.Search.Upstream = eventUpstream{ev: ev, inner: up}
+			if !tc.noReader {
+				s.Search.IndexStamps = &scriptedStamps{ev: ev, answers: map[string][]string{"tools_v2": tc.stamps}}
+			}
+			s.Parity.SearchFacetCounts = tc.on
+			s.Parity.Rate = 0.5
+			var draws atomic.Int32
+			s.Parity.Random = func() float64 { draws.Add(1); return tc.draw }
 			w := httptest.NewRecorder()
 			PublicMux(s).ServeHTTP(w, searchRequest(searchToolsPath, searchToolsBody, nil))
 			s.shadows.Wait()
 			if w.Body.String() != goFacets {
 				t.Fatalf("served %q, want the backend's body", w.Body.String())
 			}
-			if v := v1ParityOutcome(t, reg, EndpointSearch, ParityCompared); v != 1 {
-				t.Fatalf("serve_parity{compared} = %v, want 1 (total %v)", v, searchParityTotal(t, reg))
+			if n := draws.Load(); n != 1 {
+				t.Fatalf("drawn %d times, want once", n)
+			}
+			if got := ev.get(); !slices.Equal(got, tc.events) {
+				t.Fatalf("events %q, want %q", got, tc.events)
+			}
+			wantCompared := 0.0
+			if tc.want != "" {
+				wantCompared = 1
+			}
+			if v := v1ParityOutcome(t, reg, EndpointSearch, ParityCompared); v != wantCompared {
+				t.Fatalf("serve_parity{compared} = %v, want %v (total %v)", v, wantCompared, searchParityTotal(t, reg))
 			}
 			for _, r := range []string{"match", "fields", "order", "membership", "facet_counts", "bad_request"} {
 				want := 0.0
@@ -637,8 +836,19 @@ func TestServeParitySearchFacetCountsSwitch(t *testing.T) {
 					t.Errorf("compare{%s,serve-parity} = %v, want %v", r, v, want)
 				}
 			}
-			if v, _ := metricValue(t, reg, "feed_go_shadow_field_diffs_total", map[string]string{"feed_endpoint": EndpointSearch, "category": "facetDistribution", "kind": "value", SourceLabel: SourceServeParity}); v < 1 {
-				t.Fatalf("field_diffs{facetDistribution,value,serve-parity} = %v, want >= 1", v)
+			wantVerdicts := map[string]float64{}
+			if tc.verdict != "" {
+				wantVerdicts[tc.verdict] = 1
+			}
+			if got := churnVerdicts(t, reg); !maps.Equal(got, wantVerdicts) {
+				t.Errorf("churn verdicts %v, want %v", got, wantVerdicts)
+			}
+			for _, phase := range []string{"before", "after"} {
+				for _, result := range []string{"ok", "error"} {
+					if got, want := churnReads(t, reg, phase, result), tc.reads[phase+"/"+result]; got != want {
+						t.Errorf("index_reads{%s,%s} = %v, want %v", phase, result, got, want)
+					}
+				}
 			}
 		})
 	}
