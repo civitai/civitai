@@ -35,6 +35,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
@@ -727,6 +728,18 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 		return modelfeed.Request{}, nil, fallback.Wrap("input-envelope", err)
 	}
 	in, err := modelfeed.ParseWith(raw, s.Models.Config.Ports)
+	if a, ok := nodeanswer.From(err); ok && a.Kind == nodeanswer.GetAllInputPage {
+		// The schema's 400 comes after publicProcedure's middlewares (the origin, decided before this
+		// compute, and the session and token scope): written only once the viewer resolved here as it
+		// does for a served answer, otherwise the plain `input-page` hand-back.
+		if s.verifiedBotFallback(r) != nil {
+			return modelfeed.Request{}, nil, fallback.New("input-page")
+		}
+		if _, rerr := s.Resolver.Resolve(ctx, r); rerr != nil {
+			return modelfeed.Request{}, nil, fallback.New("input-page")
+		}
+		return modelfeed.Request{}, nil, err
+	}
 	if err != nil {
 		return modelfeed.Request{}, nil, err
 	}

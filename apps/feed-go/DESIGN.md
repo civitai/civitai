@@ -957,6 +957,7 @@ headers and body bytes, read from the Node source:
 | `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT` | `/api/v1/models` | The paging guard's 429 `{"error":"You've requested too many pages, please use cursors instead"}`, after the schema accepted the query and after the handler set its `private, no-store` for a truthy `nsfw`. |
 | `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT` | `/api/v1/images` | The same 429, before the handler's own Cache-Control, so with the wrapper's. |
 | `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED` | `/api/v1/images` | The 400 for a query the feed mapper refuses (`feed-refused`): a `feed:` cursor is `{"message":"This cursor cannot be continued with these filters"}` whatever the reason; otherwise answerWithoutFeed's text for `sort:` (`Sort "<sort>" is not supported`), the offset bound and an unreadable cursor. handleEndpointError writes a 4xx message as `{"message":…}` under noStore's `no-store, max-age=0`. |
+| `FEED_GO_GETALL_SERVE_INPUT_PAGE` | `model.getAll` | The schema's BAD_REQUEST for an input naming `page` (`page: z.never()`), when that is its only issue and the viewer resolved: the tRPC error envelope whose message is the ZodError's (§15.2.17). |
 | `FEED_GO_TRPC_ANSWER_ORIGIN` | the tRPC routes | isAcceptableOrigin's 401, the tRPC error envelope (`UNAUTHORIZED`, "Please use the public API instead: https://developer.civitai.com/") in the request's write format, with the headers of the feed-unavailable 503 (§14.11). Only a GET, unbatched, carrying no credential at all (no Authorization, no `?token=`, no session cookie), and never with an empty allow-list, nor when an Origin or Referer is one this service may read differently from WHATWG `new URL()` (several lines, a backslash, a byte outside printable ASCII, or a value Go's `url.Parse` refuses, such as a stray `%`): the app may read an allowed host there. The app accepts every origin outside production (`acceptableOrigin = !isProd || …`), so this switch is only for a deployment in front of a production build. |
 
 The three method switches decide only a request Next's body parser cannot refuse: the API resolver parses the body before any route code, whatever the method, and answers a 400 (JSON it cannot parse, a charset it cannot decode, even for an empty body) or a 413 first. So a request with a body (a Content-Length above 0, or a Transfer-Encoding), or one whose Content-Type names a charset other than UTF-8, stays `method`.
@@ -968,7 +969,7 @@ one whose headers Next's fresh reads differently is handed back (as on a served 
 or POST computed as a GET is not replayed for serve-side parity (the replay would repeat its method).
 
 Left handed back on purpose: the schema's 400s (`v1-models-sort`, `-ids`, `-limit`, `-cursor`, `v1-sort`,
-…), whose body is the serialised ZodError (`{"error":{"name":"ZodError","message":"<the issues,
+…; model.getAll's `page` is the exception, §15.2.17), whose body is the serialised ZodError (`{"error":{"name":"ZodError","message":"<the issues,
 pretty-printed>"}}`): its text depends on every issue in the query, in zod's order, and this service
 stops at the first; and the metrics lock wait (`metrics-miss-failed` on `exhausted`), which is not
 request-decided: Node's waiter re-reads the hash every 200 ms for up to 15 reads and answers the counts
@@ -2926,7 +2927,7 @@ read would see. Serving needs a Go-first miss measurement and Go-side miss filli
 
 | Area | Ported | Falls back (reason) |
 |---|---|---|
-| Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch; a text `query`, `hidden` and Recently Added beside a collection, each only behind its own switch (§15.2.10–§15.2.12) | `query` (Meilisearch) and `hidden` with their switches off (§15.2.10, §15.2.11), `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending`, `supportsGeneration`, `isFeatured`, `availability`, `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (`input-<key>`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added without a collection, or beside one with its switch off (`model-sort-recently-added`, §15.2.12); with the text-search switch on, no search host or a refused call (`input-query`) or a failed one (`model-query-search-failed`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
+| Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch; a text `query`, `hidden` and Recently Added beside a collection, each only behind its own switch (§15.2.10–§15.2.12); `supportsGeneration`, `isFeatured`, `availability` and keys outside the schema, each only behind its own switch (§15.2.14–§15.2.16, §15.2.18); `page`'s 400 behind its switch (§15.2.17) | `query` (Meilisearch) and `hidden` with their switches off (§15.2.10, §15.2.11), `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending`, `supportsGeneration`, `isFeatured`, `availability`, `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (`input-<key>`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added without a collection, or beside one with its switch off (`model-sort-recently-added`, §15.2.12); with the text-search switch on, no search host or a refused call (`input-query`) or a failed one (`model-query-search-failed`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
 | Viewer | as §4 | as §4; a signed-in request with no level (`model-level-absent`: the saved level is not read); a viewer the `personal-hot-lead` flag is on for on page 1 of a Hot feed Node leads with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` off (on a later page with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` off), or one it could not be read for (`model-getall-personal-hot-lead`, `model-getall-personal-hot-lead-unknown`; the lead entry's read, `model-getall-personal-hot-lead-read-failed` / `-undecodable`; page 1's compute, `model-getall-personal-hot-lead-candidates` / `-hidden` / `-failed`; §15.2.3) |
 | Flags | the state production runs (§15.3) | any model flag mirror off (`flag-off-state`) |
 | Lookups | the tag by name and the creator by name on the replica; the blocked tag list; the collection read permission on the replica | a creator the replica does not hold (`model-username-miss`: Node reads the primary, then 404s); the blocked list absent or unreadable (`blocked-tags-miss`, `blocked-tags-stale`) |
@@ -3272,6 +3273,67 @@ gallery-settings key absent from the cache on the showcase hold is `gallery-sett
 before. On, its hold is computed from the model's row (`feed.HoldComputingGallery` over
 `hydrate.Sources.GalleryHolds`, as image.getInfinite's switch does), as `getShowcaseHeldLevels`'
 rebuild decides it; a model with no row is no settings. It needs `FEED_GO_COMPUTE_MISSES`.
+
+### 15.2.14 `supportsGeneration` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION` (default off; `Ports.SupportsGeneration`). Off, a
+truthy `supportsGeneration` is `input-supportsGeneration`, as before. On, it is `booleanString()
+.optional()` (null, or a value it refuses, is `input-invalid`); true holds the page to the models with a
+covered `GenerationCoverage` row, after the availability clause: `EXISTS (SELECT 1 FROM
+"GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."coveredNext")`, which is
+`coveredForUserSql` for the audience model.getAll passes (`coverageAudience(ctx.user)`) in the state
+production runs: `generation-coverage-next` and `generation-loading-open-to-all` on (§15.3), so every
+viewer is a member and the one `coveredNext` column decides.
+
+### 15.2.15 `isFeatured` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED` (default off; `Ports.IsFeatured`). Off, `isFeatured: true`
+is `input-isFeatured`, as before. On, it is `z.boolean().optional()` (null or a non-boolean is
+`input-invalid`); true holds the page to `getFeaturedModels()`' model ids, after
+`supportsGeneration`: `mm."modelId" = ANY($n::int8[])`, the ids in the entry's order, duplicates kept
+(Node's `IN (…)`). The list is the fetchThroughCache entry `packed:featured-models-2` (ttl
+`CacheTTL.sm`, 3 min), read once per request (`modelfeed.PackedFeaturedModels`, read-only). Only a
+fresh entry is answered: absent or undecodable is `featured-models-miss`, expired or a record without
+an int4 `modelId` is `featured-models-stale`, a failed read `featured-models-read-failed` (Node
+refetches from the database in each case). An empty list is `featured-models-empty`: Node's
+`Prisma.join([])` throws, so it answers a 500.
+
+### 15.2.16 `availability` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY` (default off; `Ports.Availability`). Off, a non-empty
+`availability` is `input-availability`, as before. On, it is `z.enum(Availability).optional()`
+(`Public`, `Unsearchable`, `Private`, `EarlyAccess`; null, `""` or another value is `input-invalid`).
+Present, it replaces the non-moderator's `"availability" != 'Private'` clause with
+`<p>."availability" = $n::text::"Availability"` for every viewer, moderators included. `Private` lists
+only to the listed creator themself (`username || user` resolving to the viewer) and moderators; any
+other viewer gets `throwAuthorizationError()` (a 401) after the creator lookup, which is handed back
+(`model-availability-private`).
+
+### 15.2.17 `page` (Node's ZodError 400, behind a switch, default off)
+
+model.getAll's router parses `getAllModelsInputSchema`, `getAllModelsSchema.extend({ page:
+z.never().optional() })`, so a present `page`, any value (null and falsy ones included), is a schema
+issue. With every switch off it is `input-page`; a falsy `page` (`0`, `false`, `""`, null), which this
+route used to read as absent, is `input-page` too. `FEED_GO_GETALL_SERVE_INPUT_PAGE` (default off;
+`Ports.Page`) answers it here, as a fixed answer (§6.3, `getall-input-page`), when `page` is certainly
+the input's only issue: every other key is one `ParseWith` reads and validates, the tRPC client's own
+keys, or a key outside the schema (not an Object.prototype name), none is null, and the rest parses with
+every port off. The answer is the tRPC BAD_REQUEST (`-32600`, `httpStatus` 400, `path` `model.getAll`)
+whose message is the ZodError's: `JSON.stringify(issues, null, 2)` of the one `invalid_type` issue,
+`Invalid input: expected never, received <number|string|boolean|null|array|object>`, in the request's
+write format (`trpc.WriteAppError`). It is written only after the viewer resolved as for a served
+answer (publicProcedure's origin, session and token-scope middlewares run before the input parser);
+otherwise, and for any input with a second issue, it is `input-page`. The bytes are pinned by
+`testdata/golden/model-getall-zod/responses.json`, the app's own answers (`gen-getall-zod.mjs`).
+
+### 15.2.18 Keys outside the schema (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY` (default off; `Ports.UnknownKeys`). Off, a key outside the
+schema (and the tRPC client's `authed` / `direction`) is `input-unknown-key`, as before. On, zod's
+object schema strips it, so it is read as absent; the schema itself is held to the app by
+`scripts/__tests__/feed-go-input-schemas.schema-drift.test.ts` (inputschema), so a key the app adds
+cannot reach this as unknown. A key named after an Object.prototype member (`feed.JSObjectPrototypeKey`)
+still falls back.
 
 `pending` stays `input-pending`: a pending request's images come from an uncached
 `getImagesForModelVersion` call (with the level in SQL, `tags` only beside excluded tags), not the
