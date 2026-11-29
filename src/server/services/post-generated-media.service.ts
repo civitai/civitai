@@ -61,6 +61,19 @@ export type AddGeneratedMediaResult =
   | { status: 'pending' }
   | { status: 'fallback'; cause: GeneratedMediaFallbackCause };
 
+/** What the copy reaches outside this module; a parameter so the route's own rules can be tested. */
+const defaultDeps = {
+  addOnce,
+  getOrchestratorToken,
+  getWorkflow,
+  formatGenerationResponse2,
+  stageGenerationOutputImage,
+  stageGenerationOutputVideo,
+  addPostImage,
+  deleteStoredObject,
+};
+export type GeneratedMediaDeps = typeof defaultDeps;
+
 const keyOf = (userId: number, { postId, workflowId, blobId }: GeneratedMediaStatusInput) =>
   `${userId}:${postId}:${workflowId}:${blobId}`;
 
@@ -75,9 +88,11 @@ const keyOf = (userId: number, { postId, workflowId, blobId }: GeneratedMediaSta
 export async function addGeneratedMedia({
   input,
   ctx,
+  deps = defaultDeps,
 }: {
   input: AddGeneratedMediaInput;
   ctx: ProtectedContext;
+  deps?: GeneratedMediaDeps;
 }): Promise<AddGeneratedMediaResult> {
   const started = Date.now();
   const user = ctx.user;
@@ -88,12 +103,12 @@ export async function addGeneratedMedia({
   if (!post || post.userId !== user.id)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'You can only add to your own posts.' });
 
-  const outcome = await addOnce({
+  const outcome = await deps.addOnce({
     scope: 'post-generated-media',
     key: keyOf(user.id, input),
     find: (result) => findAddedImage(Number(result), postId, ctx),
     act: async () => {
-      const result = await copyIntoPost({ input, ctx, started, logBase });
+      const result = await copyIntoPost({ input, ctx, started, logBase, deps });
       return { store: result.status === 'added' ? String(result.image.id) : null, value: result };
     },
   });
@@ -110,11 +125,13 @@ async function copyIntoPost({
   ctx,
   started,
   logBase,
+  deps,
 }: {
   input: AddGeneratedMediaInput;
   ctx: ProtectedContext;
   started: number;
   logBase: Record<string, unknown>;
+  deps: GeneratedMediaDeps;
 }): Promise<AddGeneratedMediaResult> {
   const user = ctx.user;
   // Not a fetch timeout (so not `fetchTimeoutSignal`): it is what keeps a late attach from racing
@@ -132,14 +149,14 @@ async function copyIntoPost({
     const overLimit = postImageLimitRefusal(imageCount, 1);
     if (overLimit) throw new TRPCError({ code: 'BAD_REQUEST', message: overLimit });
 
-    const token = await getOrchestratorToken(user.id, ctx);
+    const token = await deps.getOrchestratorToken(user.id, ctx);
     let workflow;
     try {
-      workflow = await getWorkflow({ token, path: { workflowId } });
+      workflow = await deps.getWorkflow({ token, path: { workflowId } });
     } catch {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'That generation was not found.' });
     }
-    const [normalized] = await formatGenerationResponse2([workflow as any], user);
+    const [normalized] = await deps.formatGenerationResponse2([workflow as any], user);
     if (!normalized)
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'That generation was not found.' });
     const resolved = resolvePostableOutput(
@@ -166,14 +183,14 @@ async function copyIntoPost({
 
     const staged =
       blob.type === 'image'
-        ? await stageGenerationOutputImage({
+        ? await deps.stageGenerationOutputImage({
             imageUrl: blob.url,
             width: blob.width ?? null,
             height: blob.height ?? null,
             source: 'post-generated-media',
             signal: deadline,
           })
-        : await stageGenerationOutputVideo({
+        : await deps.stageGenerationOutputVideo({
             videoUrl: blob.url,
             known: {
               width: blob.width,
@@ -188,7 +205,7 @@ async function copyIntoPost({
 
     // Past the deadline the client has already fallen back: never attach late.
     throwIfGenerationOutputDeadlinePassed(deadline);
-    const image = await addPostImage({
+    const image = await deps.addPostImage({
       url: staged.url,
       mimeType: staged.mimeType,
       width: staged.width,
@@ -217,7 +234,7 @@ async function copyIntoPost({
         ? error.message
         : 'unexpected';
     log('error', { ...logBase, mediaType, cause, ms: Date.now() - started });
-    if (stagedKey) await deleteUnreferencedStagedObject(stagedKey);
+    if (stagedKey) await deleteUnreferencedStagedObject(stagedKey, deps);
     if (error instanceof GenerationVideoRefusal) {
       if (error.reason === 'video-unverified' || error.reason === 'too-large')
         return { status: 'fallback', cause: error.reason };
@@ -231,21 +248,21 @@ async function copyIntoPost({
   }
 }
 
-/** Polled while another call holds the item's claim. `none`: the poller should call add again. */
 /**
  * addPostImage can throw after its Image row exists (a later read or cache step), so the key is
  * deleted only when no row references it.
  */
-async function deleteUnreferencedStagedObject(key: string) {
+async function deleteUnreferencedStagedObject(key: string, deps: GeneratedMediaDeps) {
   try {
     // primary: the row addPostImage may have written a moment ago
     const referenced = await dbWrite.image.findFirst({ where: { url: key }, select: { id: true } });
-    if (!referenced) await deleteStoredObject(key);
+    if (!referenced) await deps.deleteStoredObject(key);
   } catch {
     // Only leaves an orphan object; the caller's own error is the one that surfaces.
   }
 }
 
+/** Polled while another call holds the item's claim. `none`: the poller should call add again. */
 export async function getGeneratedMediaStatus({
   input,
   ctx,
