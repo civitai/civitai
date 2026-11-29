@@ -63,7 +63,7 @@ export type PlaygroundLadderResult = {
  *
  * ⚠️ Not free. Every comparison is a real LLM call against a real model, and the Buzz is really
  * spent even though nothing records it against the challenge. `buzz` in the result is what this run
- * cost; treat it as a floor for the permissive route (see #3815).
+ * cost.
  */
 export async function runLadderDryRun(input: {
   challengeId: number;

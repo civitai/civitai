@@ -196,6 +196,38 @@ describe('serveFromFeed hydration outcomes', () => {
   });
 });
 
+// #317: a hub's held images are dropped after hydrate, inside the same step, so a page the hold
+// empties still carries the feed's cursor past it.
+describe('serveFromFeed hold', () => {
+  const fetchFeed = async () => answer([9, 5, 2], { nextCursor: '17|2' });
+
+  it('serves only the rows the hold keeps, in the feed order', async () => {
+    const hold = vi.fn(async (loaded: { id: number }[]) => loaded.filter((r) => r.id !== 5));
+    const r = await serveFromFeed(base, { fetchFeed, hydrate: async (ids) => rows(ids), hold });
+    expect(hold).toHaveBeenCalledWith(rows([9, 5, 2]));
+    expect(r.ok && r.page.data.map((d) => d.id)).toEqual([9, 2]);
+    expect(r.ok && r.page.nextCursor).toBe('feed:17:2');
+  });
+
+  it('steps past a page the hold empties on the feed cursor', async () => {
+    const r = await serveFromFeed(base, {
+      fetchFeed,
+      hydrate: async (ids) => rows(ids),
+      hold: async () => [],
+    });
+    expect(r).toEqual({ ok: false, reason: 'hydrate:empty', nextCursor: 'feed:17:2' });
+  });
+
+  it('fails the page when the hold throws, never serving it unheld', async () => {
+    const r = await serveFromFeed(base, {
+      fetchFeed,
+      hydrate: async (ids) => rows(ids),
+      hold: async () => Promise.reject(new Error('hold failed')),
+    });
+    expect(r).toEqual({ ok: false, reason: 'hydrate:error' });
+  });
+});
+
 describe('hydrateWithReadRescue', () => {
   const rowsOn = (byTarget: Record<string, number[]>) =>
     vi.fn(async (q: { dbTarget?: string }) =>

@@ -631,6 +631,7 @@ func run(log *slog.Logger) error {
 			HubID:               cfg.InfiniteServeInputHubID,
 			JudgeScore:          cfg.InfiniteServeJudgeScore,
 			HatTurfIgnored:      cfg.InfiniteServeHatTurfIgnored,
+			HatTurf:             cfg.InfiniteServeHatTurf,
 			ShowcaseMiss:        cfg.InfiniteServeShowcaseMiss,
 			// FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR: a VIEW contributor's collection page.
 			CollectionContributor: cfg.InfiniteServeCollectionContributor,
@@ -813,6 +814,10 @@ func run(log *slog.Logger) error {
 		AnswerInfiniteFeedUnavailable: cfg.InfiniteAnswerFeedUnavailable,
 		// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: that 503 also when no time is left to retry.
 		AnswerInfiniteFeedUnavailableNoTime: cfg.InfiniteAnswerFeedUnavailableNoTime,
+		// FEED_GO_NODE_TIMEOUT_PARITY: getInfinite and getAll time out as the app's procedures do.
+		NodeTimeoutParity: cfg.NodeTimeoutParity,
+		// FEED_GO_SERVE_CRAWLERS: the tRPC feeds decide and compute a verified crawler themselves.
+		ServeCrawlers: cfg.ServeCrawlers,
 		// FEED_GO_AS_POSTS_METRICS_FULL_WAIT: an exhausted metrics lock wait continued to Node's budget.
 		AsPostsMetricsFullWait: cfg.AsPostsMetricsFullWait && sources.Compute != nil && sources.Compute.MetricsFullWait != nil,
 
@@ -952,6 +957,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,
 		"FEED_GO_INFINITE_SERVE_JUDGE_SCORE", cfg.InfiniteServeJudgeScore,
 		"FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", cfg.InfiniteServeHatTurfIgnored,
+		"FEED_GO_INFINITE_SERVE_HAT_TURF", cfg.InfiniteServeHatTurf,
 		"FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", cfg.InfiniteServeShowcaseMiss,
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", cfg.InfiniteAnswerFeedUnavailable,
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", cfg.InfiniteAnswerFeedUnavailableNoTime,
@@ -991,7 +997,8 @@ func run(log *slog.Logger) error {
 	// Without a fallback the public route could only answer the ported shapes: shadow-only deployments
 	// do not listen publicly at all. An eval pod always listens: its hand-backs are the stub.
 	if srv.EvalMode || srv.Fallback != nil || srv.V1Fallback != nil || srv.V1ImagesFallback != nil || srv.SearchFallback != nil {
-		servers = append(servers, server.PublicHTTPServer(cfg.Addr, public, cfg.RequestBudget))
+		// The write deadline covers the longest computation a public route runs (server.ListenerBudget).
+		servers = append(servers, server.PublicHTTPServer(cfg.Addr, public, server.ListenerBudget(cfg.RequestBudget, cfg.NodeTimeoutParity)))
 	}
 	errs := make(chan error, len(servers))
 	for _, s := range servers {

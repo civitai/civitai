@@ -88,7 +88,7 @@ function caller(
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
     apiKeyId: null,
-    req: { headers: {}, cookies: {} },
+    req: { headers: { host: 'example.test' }, cookies: {} },
     res: { setHeader: () => undefined, removeHeader: () => undefined },
     cache: { edgeTTL: user ? 0 : 60 },
     features: { canViewNsfw },
@@ -296,7 +296,7 @@ describe('model.getAssociatedResourcesSimple excluded tags and hidden preference
     expect(await ids([taggedModel(VIEWER_HIDDEN_TAG)], signedIn(5))).toEqual([PG_MODEL]);
     expect(
       await listedIds(signedIn(5), true, {
-        req: { headers: {}, cookies: { disableHidden: 'true' } },
+        req: { headers: { host: 'example.test' }, cookies: { disableHidden: 'true' } },
       })
     ).toEqual([PG_MODEL, TAGGED_MODEL]);
   });
