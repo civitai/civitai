@@ -116,6 +116,7 @@ describe('challenge cover fields', () => {
   it.each<[string, Record<string, unknown>]>([
     ['a Blocked ingestion', { ingestion: 'Blocked' }],
     ['a block reason', { blockedFor: 'reason' }],
+    ['the blocked level', { nsfwLevel: 32 }],
   ])('leaves out every cover field for a cover with %s', async (_, cover) => {
     const challenge = await challengeWithCover(cover);
 
