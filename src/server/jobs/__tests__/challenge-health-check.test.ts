@@ -208,10 +208,9 @@ describe('challenge-health-check stuck completions (#3841)', () => {
 
     await challengeHealthCheckJob.run();
 
-    expect(
-      loggingMock.logToAxiom.mock.calls.some(
-        ([arg]) => (arg as { message?: string }).message === 'Mod alert not delivered: rejected'
-      )
-    ).toBe(true);
+    const errors = loggingMock.logToAxiom.mock.calls
+      .map(([arg]) => arg as { type?: string; name?: string })
+      .filter((arg) => arg.name === 'challenge-health-check' && arg.type === 'error');
+    expect(errors).toHaveLength(1);
   });
 });

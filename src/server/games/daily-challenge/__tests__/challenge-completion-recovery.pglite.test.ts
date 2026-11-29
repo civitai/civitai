@@ -3,6 +3,7 @@ import type * as ChallengeMetrics from '~/server/prom/challenge.metrics';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { parseChallengeMetadata } from '~/server/schema/challenge.schema';
+import { isPrismaRawUniqueViolation } from '~/server/utils/errorHandling';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -295,10 +296,15 @@ describe('createChallengeWinners writes the podium whole or not at all', () => {
       .exec(`INSERT INTO "ChallengeWinner" (id, "challengeId", "userId", place, "buzzAwarded", "pointsAwarded")
       VALUES (2, 99, 1, 1, 0, 0);`);
 
-    await expect(
-      createChallengeWinners({ challengeId: 1, claimedAt: STAMP, winners: podium })
-    ).rejects.toThrow();
+    const error = await createChallengeWinners({
+      challengeId: 1,
+      claimedAt: STAMP,
+      winners: podium,
+    }).catch((e: unknown) => e);
     await h.recover();
+
+    // The primary-key collision specifically, as Prisma reports a raw-SQL unique violation.
+    expect(isPrismaRawUniqueViolation(error)).toBe(true);
 
     expect(await winnerRows(1)).toHaveLength(0);
     expect(mockRecordUnresolved).toHaveBeenCalledTimes(1);

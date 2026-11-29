@@ -497,10 +497,6 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['coverImageId: input.coverImageId'],
     decision: 'server-derived',
   },
-  'src/server/games/daily-challenge/challenge-helpers.ts#createChallengeWinner': {
-    writes: ['imageId: input.imageId'],
-    decision: 'server-derived',
-  },
   // The New Order final-ratings settle SQL: a ClickHouse JOIN condition, not an assignment.
   'src/server/games/new-order/final-ratings-sql.ts#<module>': {
     writes: [
@@ -811,6 +807,11 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
   string,
   { writes: string[]; decision: FkDecision; dealCopy?: DealCopy }
 > = {
+  // Each winner's entry, picked by the completion run from the challenge's own judged entries.
+  'src/server/games/daily-challenge/challenge-helpers.ts#createChallengeWinners': {
+    writes: ['ChallengeWinner.imageId'],
+    decision: 'server-derived',
+  },
   // The day's flag images, which the event job picked; no client names them.
   'src/server/events/turf/flag-day.ts#swapFlagDay': {
     writes: ['CollectionItem.imageId', 'CollectionItem.imageId'],
