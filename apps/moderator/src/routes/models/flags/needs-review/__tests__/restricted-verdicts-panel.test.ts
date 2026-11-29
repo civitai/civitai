@@ -181,6 +181,41 @@ function show(props: Record<string, unknown>) {
 }
 
 describe('the restricted-verdict panel above the Needs review queue', () => {
+  it("says why Dismiss is off on a lead that can't be saved, and on no other", async () => {
+    const { mount, unmount, flushSync } = await import(/* @vite-ignore */ clientEntry('svelte'));
+    document.body.innerHTML = '';
+    const unsaveable = lead(1);
+    const saveable = { ...lead(2), nsfw: false } as RestrictedVerdictRow;
+    const app = mount(ClientPanel, {
+      target: document.body,
+      props: {
+        rows: [unsaveable, saveable],
+        total: 2,
+        civitaiUrl: 'https://civitai.com',
+        queueEmpty: true,
+      },
+    });
+    const dismissOf = () => document.querySelector<HTMLButtonElement>('button[value="dismiss"]')!;
+    const rule = (n: number) =>
+      [...document.querySelectorAll<HTMLButtonElement>('button')].filter((b) =>
+        /^(Rule|Close)$/.test(b.textContent?.trim() ?? '')
+      )[n];
+
+    rule(0).click();
+    flushSync();
+    expect(dismissOf().hasAttribute('disabled')).toBe(true);
+    expect(
+      document.getElementById(dismissOf().getAttribute('aria-describedby') ?? '')?.textContent
+    ).toBe("Dismiss is off: the model can't be saved as it is. Keep or Rate NSFW.");
+
+    // control: a lead that can be saved has no reason line
+    rule(1).click();
+    flushSync();
+    expect(dismissOf().hasAttribute('aria-describedby')).toBe(false);
+    expect(document.querySelectorAll('[data-testid="decision-unavailable"]')).toHaveLength(0);
+    unmount(app);
+  });
+
   it('starts collapsed to its heading, so the queue under it keeps the column', () => {
     const panel = show({});
     expect(panel.querySelectorAll('li')).toHaveLength(0);
