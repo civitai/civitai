@@ -536,9 +536,6 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	// request's, read nothing here) and before the collection check.
 	var featuredIDs []int
 	if in.IsFeatured {
-		if scope.featured == nil {
-			return nil, fallback.New("featured-models-unconfigured")
-		}
 		var err error
 		if featuredIDs, err = scope.featured.modelIDs(ctx, d); err != nil {
 			return nil, err

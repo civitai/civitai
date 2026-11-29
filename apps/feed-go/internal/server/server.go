@@ -728,27 +728,32 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 		return modelfeed.Request{}, nil, fallback.Wrap("input-envelope", err)
 	}
 	in, err := modelfeed.ParseWith(raw, s.Models.Config.Ports)
+	// The schema's 400 for `page` (FEED_GO_GETALL_SERVE_INPUT_PAGE) comes after publicProcedure's
+	// middlewares (the origin, decided before this compute, and the session and token scope): it is
+	// carried through the same steps as a served answer and returned only once the viewer resolved;
+	// a step that does not pass is the plain `input-page` hand-back.
+	var pageAnswer error
 	if a, ok := nodeanswer.From(err); ok && a.Kind == nodeanswer.GetAllInputPage {
-		// The schema's 400 comes after publicProcedure's middlewares (the origin, decided before this
-		// compute, and the session and token scope): written only once the viewer resolved here as it
-		// does for a served answer, otherwise the plain `input-page` hand-back.
-		if s.verifiedBotFallback(r) != nil {
-			return modelfeed.Request{}, nil, fallback.New("input-page")
-		}
-		if _, rerr := s.Resolver.Resolve(ctx, r); rerr != nil {
-			return modelfeed.Request{}, nil, fallback.New("input-page")
-		}
-		return modelfeed.Request{}, nil, err
+		pageAnswer, err = err, nil
 	}
 	if err != nil {
 		return modelfeed.Request{}, nil, err
 	}
 	if err := s.verifiedBotFallback(r); err != nil {
+		if pageAnswer != nil {
+			return modelfeed.Request{}, nil, fallback.New("input-page")
+		}
 		return modelfeed.Request{}, nil, err
 	}
 	user, err := s.Resolver.Resolve(ctx, r)
 	if err != nil {
+		if pageAnswer != nil {
+			return modelfeed.Request{}, nil, fallback.New("input-page")
+		}
 		return modelfeed.Request{}, nil, err
+	}
+	if pageAnswer != nil {
+		return modelfeed.Request{}, nil, pageAnswer
 	}
 	authorized := user != nil && !user.Banned
 	isModerator := authorized && user.IsModerator
