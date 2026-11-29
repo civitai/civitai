@@ -69,7 +69,8 @@ export function finalHoldEnd(removeEnd: number, plan: RefereeFullPlan) {
   const runs = Math.ceil(plan.shards / plan.perRun);
   const first = Math.ceil(removeEnd / HOUR_MS) * HOUR_MS;
   let counted = 0;
-  // Bounded, so quiet hours that never come cannot hang the settle: the hold then ends a day later.
+  // Bounded, so quiet hours that never come cannot hang the settle: the hold then ends runs + 1 days
+  // after the close.
   for (let hour = first; hour < first + (runs + 1) * DAY_MS; hour += HOUR_MS) {
     if (inQuietHours(plan, new Date(hour))) counted++;
     if (counted === runs) return hour + 3 * HOUR_MS;
@@ -80,6 +81,9 @@ export function finalHoldEnd(removeEnd: number, plan: RefereeFullPlan) {
 // and every run once the season has ended). It, the hat sync and the Postgres and Redis writes must
 // stay under SETTLE_LOCK_S.
 export const REFEREE_CLICKHOUSE_BUDGET_S = 35 * 60;
+// Held back from a whole-season queue step for the hourly settle that follows it in the same run, so a
+// slow or retried step fails on its own instead of leaving the live totals unsettled.
+export const REFEREE_HOURLY_RESERVE_S = 10 * 60;
 // The settle job's lock, shared with the self-heal so the two never settle at once. Keep it under the
 // hourly cron, or a run is skipped while the last still holds it.
 export const SETTLE_LOCK_S = 45 * 60;
@@ -879,7 +883,14 @@ export async function runEventPointsReferee(
   let queueLanded = false;
   if (plan.perRun < plan.shards) {
     try {
-      const openedAt = await runFullQueue(event, season, now, window, plan, deadline);
+      const openedAt = await runFullQueue(
+        event,
+        season,
+        now,
+        window,
+        plan,
+        deadline - REFEREE_HOURLY_RESERVE_S * 1000
+      );
       if (openedAt) {
         queueLanded = true;
         lastFullAt = openedAt;

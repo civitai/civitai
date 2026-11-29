@@ -25,8 +25,7 @@ export type RefereeFullPlan = {
   quietHours?: { from: number; to: number };
   gapMs?: number;
 };
-// One shard in 16 fits the ClickHouse servers with margin at quiet-hour load (measured on prod); 4 in
-// a quiet window of 4 runs finish a queue in one night.
+// 4 shards per run in a quiet window of 4 runs finish a 16-shard queue in one night.
 export const REFEREE_FULL_PLAN: RefereeFullPlan = {
   shards: 16,
   perRun: 4,

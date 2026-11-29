@@ -16,8 +16,13 @@ vi.mock('~/server/clickhouse/client', () => ({
 // A shard's retry waits minutes; the tests check how long, not wait it out.
 const sleep = vi.fn(async (_ms: number) => undefined);
 
-const { queryReferee, REFEREE_CLICKHOUSE_BUDGET_S, refereeWindow, runEventPointsReferee } =
-  await import('~/server/events/points/referee');
+const {
+  queryReferee,
+  REFEREE_CLICKHOUSE_BUDGET_S,
+  REFEREE_HOURLY_RESERVE_S,
+  refereeWindow,
+  runEventPointsReferee,
+} = await import('~/server/events/points/referee');
 const { eventSeasonKeys, LIVE_BUCKET_MS } = await import('~/server/events/points/keys');
 const { REFEREE_ACTOR_SHARDS } = await import('~/server/events/points/referee-shards');
 const { eventPointsRefereeSql, eventPointsRefereeUsersSql } = await import(
@@ -219,11 +224,17 @@ describe('referee budget', () => {
   };
 
   it.each([
-    ['the nightly whole-season run', '2026-11-05T03:07:00.000Z'],
     ['a run after the season has ended', '2026-12-01T12:07:00.000Z'],
     ['an hourly run', '2026-11-05T12:07:00.000Z'],
   ])('gives %s the whole budget', async (_, at) => {
     expect((await firstQuery(new Date(at))).cap).toBe(REFEREE_CLICKHOUSE_BUDGET_S);
+  });
+
+  // The nightly run's first query is its queue step's.
+  it('holds the hourly settle’s reserve back from a whole-season queue step', async () => {
+    expect((await firstQuery(new Date('2026-11-05T03:07:00.000Z'))).cap).toBe(
+      REFEREE_CLICKHOUSE_BUDGET_S - REFEREE_HOURLY_RESERVE_S
+    );
   });
 
   it('never runs past the deadline of the run holding the lock', async () => {
@@ -399,7 +410,7 @@ describe('referee actor shards', () => {
 });
 
 // The server stops the query using the most memory when the whole server runs out, whatever else
-// filled it (2026-11-28 03Z: shard 1 of 4 stopped, and the whole-season settle was lost).
+// filled it.
 describe('referee shard retry', () => {
   type Arg = { query: string; query_id?: string; query_params?: Record<string, unknown> };
   const memoryKill = () =>
