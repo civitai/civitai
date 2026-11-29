@@ -104,7 +104,11 @@
 {:else}
   <DecisionUnavailable
     id="release-unavailable"
-    reasons={[data.canRelease ? null : denied('user.personalDataExport.release')]}
+    reasons={[
+      data.canRelease || !data.exports.some(releasable)
+        ? null
+        : denied('user.personalDataExport.release'),
+    ]}
   />
   <Table>
     <TableHeader>
