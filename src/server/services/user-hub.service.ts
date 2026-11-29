@@ -45,8 +45,8 @@ import {
   UserHubSourceType,
 } from '~/shared/utils/prisma/enums';
 import { ImageSort, NsfwLevel } from '~/server/common/enums';
-import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
+import { intersectLevels } from '~/server/utils/held-level';
 import { getUserCollectionPermissionsByIds } from '~/server/services/collection.service';
 import { getReplacedTagIds } from '~/server/services/system-cache';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
@@ -1555,10 +1555,9 @@ export async function resolveHubSources({
     !userIds.length &&
     !collectionIds.length &&
     !tagGroups.length;
-  let heldBrowsingLevel: number | undefined;
-  if (heldOnly)
-    for (const [, level] of heldVersionLevels)
-      heldBrowsingLevel = Flags.intersection(heldBrowsingLevel ?? allBrowsingLevelsFlag, level);
+  const heldBrowsingLevel = heldOnly
+    ? intersectLevels(heldVersionLevels.map(([, level]) => level))
+    : undefined;
 
   return {
     userIds,

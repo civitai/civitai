@@ -570,6 +570,7 @@ describe('resolveHubSources source expansion', () => {
   it.each([
     ['a user', { type: UserHubSourceType.User, targetId: 10 }],
     ['a tag', { type: UserHubSourceType.Tag, targetId: 70 }],
+    ['a collection', { type: UserHubSourceType.Collection, targetId: 40 }],
     ['an unheld version', { type: UserHubSourceType.ModelVersion, targetId: 42 }],
   ])('serves a hub with %s beside a held model at its own level', async (_, other) => {
     findFirstHub.mockResolvedValue({
@@ -584,7 +585,7 @@ describe('resolveHubSources source expansion', () => {
     expect(result?.heldVersionLevels).toEqual([[30, 1]]);
   });
 
-  // #317: a deleted, never-published SFW-only model held a hub for days after it was deleted.
+  // #317: a deleted, never-published SFW-only model held a hub.
   describe('a deleted model', () => {
     beforeEach(() => {
       findFirstHub.mockResolvedValue({

@@ -204,6 +204,7 @@ import {
   deleteImages,
   ownsFeedRow,
 } from '~/server/services/image.service';
+import { intersectLevels, passesHold } from '~/server/utils/held-level';
 import {
   assertBaseModelAttestations,
   assertNoUnattestedScopeEntry,
@@ -6989,11 +6990,6 @@ export async function getShowcaseHeldLevels(
   return levels;
 }
 
-/** Whether an image's rating is one a held level allows; any rating when nothing holds it. */
-export function passesHold(level: number | undefined, nsfwLevel: number) {
-  return level === undefined || Flags.intersects(level, nsfwLevel);
-}
-
 /** The images a held level allows; all of them when the level is undefined. */
 export function withinHeldLevel<T extends { nsfwLevel: number }>(images: T[], level?: number) {
   return level === undefined
@@ -7069,8 +7065,8 @@ async function getImageAttributions(
  * A page of a hub's images without those above the level of a held version they are attributed to
  * (see `heldLevelOf`). `heldVersionLevels` is the hub's (`ResolvedHubSources`). When the attributions
  * cannot be read, every image is held to the intersection of all those levels instead, as if the
- * whole hub were held: the page is never served unheld. An unrated image (level 0) passes only for
- * its owner (`ownerId`, as `feedViewer` gives it).
+ * whole hub were held: the page is never served unheld. An unrated image (level 0) a held version
+ * would drop still passes for its owner (`ownerId`, as `feedViewer` gives it).
  */
 export async function holdHubRows<
   T extends { id: number; userId: number; postId?: number | null; nsfwLevel: number }
@@ -7086,8 +7082,7 @@ export async function holdHubRows<
       return !attribution || passes(row, heldLevelOf(attribution, heldLevels));
     });
   } catch (error) {
-    let level = allBrowsingLevelsFlag;
-    for (const held of heldLevels.values()) level = Flags.intersection(level, held);
+    const level = intersectLevels(heldLevels.values());
     logToAxiom({
       type: 'warning',
       name: 'hub-hold-attribution-read',

@@ -381,11 +381,15 @@ describe('holdHubRows', () => {
   });
 
   it('holds each image to the held versions it carries, not to every held version', async () => {
-    stubResources([{ imageId: 3, modelVersionId: 10, detected: false }]);
+    stubResources([
+      { imageId: 3, modelVersionId: 10, detected: false },
+      { imageId: 4, modelVersionId: 20, detected: true },
+    ]);
     const rows = [
       { id: 1, postId: 200, nsfwLevel: PG13 }, // version 20, held at PG13
       { id: 2, postId: 100, nsfwLevel: PG13 }, // version 10, held at PG
       { id: 3, postId: 200, nsfwLevel: PG13 }, // both: the narrower wins
+      { id: 4, postId: 100, nsfwLevel: PG13 }, // both, the wider one read last: still the narrower
     ];
 
     expect(

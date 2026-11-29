@@ -281,6 +281,7 @@ describe('getAllImagesIndex on the feed service', () => {
         const loaded = [{ id: 9, nsfwLevel: 4 }];
         await servedWith.at(-1)?.hold?.(loaded);
         // The owner view's viewer, as the hydrate's own filter takes it.
+        expect(holdHubPage).toHaveBeenCalledTimes(1);
         expect(holdHubPage).toHaveBeenCalledWith(loaded, heldVersionLevels, 42);
       });
 
