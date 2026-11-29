@@ -47,6 +47,9 @@ const COST = {
   progressSend: 13,
 };
 
+/** A histogram value's series name (`_count`, `_sum`, `_bucket`), which `MetricValue` does not type. */
+const nameOf = (v: object) => (v as { metricName?: string }).metricName ?? '';
+
 const docs = (n: number): PrivateFeedDocument[] =>
   Array.from({ length: n }, (_, i) => ({
     key: `k-${i}`,
@@ -163,6 +166,8 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
       actor: RELAY,
     },
     audience: ANONYMOUS_AUDIENCE,
+    expiresAt: null,
+    recheck: null,
   };
   const events: StreamEvent[] = [];
   /** One subscription, from `cursor` when given; it ends at its `pollsBeforeAbort`th sleep. */
@@ -208,8 +213,8 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
     for (const v of metric.values) {
       const step = String(v.labels.step);
       const [n, sum] = out.get(step) ?? [0, 0];
-      if (v.metricName?.endsWith('_count')) out.set(step, [v.value, sum]);
-      if (v.metricName?.endsWith('_sum')) out.set(step, [n, Math.round(v.value * 1000)]);
+      if (nameOf(v).endsWith('_count')) out.set(step, [v.value, sum]);
+      if (nameOf(v).endsWith('_sum')) out.set(step, [n, Math.round(v.value * 1000)]);
     }
     return out;
   };
@@ -218,8 +223,8 @@ function harness(opts: { slowMs: number; docCount: number; polls?: number }) {
     const metric = await registry
       .getSingleMetric('registry_adapter_private_feed_time_to_live_seconds')!
       .get();
-    const count = metric.values.find((v) => v.metricName?.endsWith('_count'))?.value ?? 0;
-    const sum = metric.values.find((v) => v.metricName?.endsWith('_sum'))?.value ?? 0;
+    const count = metric.values.find((v) => nameOf(v).endsWith('_count'))?.value ?? 0;
+    const sum = metric.values.find((v) => nameOf(v).endsWith('_sum'))?.value ?? 0;
     return [count, Math.round(sum * 1000)];
   };
   return { run, lines, events, observed, total, liveCursor, addDoc, reset };
