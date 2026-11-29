@@ -190,6 +190,7 @@ describe('minorMatureHidden', () => {
   });
 });
 
+// Green-site policy (civitai/civitai#10848): an owner sees their own unrated image; their own rated-mature one stays withheld, and a candidate the domain does not show is a locked siteRestricted slot.
 describe('isImageShownToViewer', () => {
   const UPLOADER = 5;
   const image = (nsfwLevel: number, modelRestricted = false) => ({

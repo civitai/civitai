@@ -260,6 +260,7 @@ describe('comics.pollPanelStatus - an output that has not been rated yet', () =>
     expect(console.error).not.toHaveBeenCalled();
   });
 
+  // Green-site policy (civitai/civitai#10848): an owner sees their own unrated image; their own rated-mature one stays withheld, and a candidate the domain does not show is a locked siteRestricted slot.
   it('on the green site sends a candidate rated above it as locked, with no key, and keeps a safe one', async () => {
     const polledSlots = async (isGreen: boolean) => {
       // A workflow unlocked for mature content leaves the R output unblocked.
@@ -1140,6 +1141,7 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
     expect(mocks.updateWorkflow).not.toHaveBeenCalled();
   });
 
+  // Green-site policy (civitai/civitai#10848): an owner sees their own unrated image; their own rated-mature one stays withheld, and a candidate the domain does not show is a locked siteRestricted slot.
   it('on the green site sends a slot rated above it as locked, with no key, and keeps a safe one', async () => {
     const unlockedSlots = async (isGreen: boolean) => {
       selectedPanel();

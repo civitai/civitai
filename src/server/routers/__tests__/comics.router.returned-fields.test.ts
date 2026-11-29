@@ -167,6 +167,7 @@ describe('getChapter returned fields', () => {
     expect(metadata).not.toHaveProperty('sourceImageUrl');
   });
 
+  // Green-site policy (civitai/civitai#10848): an owner sees their own unrated image; their own rated-mature one stays withheld, and a candidate the domain does not show is a locked siteRestricted slot.
   it('gives the owner on the green site a key only for a candidate rated safe, locking the rest', async () => {
     expect((await panelMetadataFor(owner, { isGreen: true })).candidateImages).toEqual([
       { requiresUnlock: true, blockedReason: 'siteRestricted', nsfwLevel: null },
@@ -197,6 +198,7 @@ describe('getChapter returned fields', () => {
     expect(none).not.toHaveProperty('selectionWithheld');
   });
 
+  // Green-site policy (civitai/civitai#10848): an owner sees their own unrated image; their own rated-mature one stays withheld, and a candidate the domain does not show is a locked siteRestricted slot.
   it('returns no selected id on the green site whose image is rated above it', async () => {
     const selectedRows = [
       imageRow('a', NsfwLevel.PG, OWNER, 11),
@@ -216,6 +218,7 @@ describe('getChapter returned fields', () => {
     expect(byId).toEqual(many.slice(0, 100));
   });
 
+  // Green-site policy (civitai/civitai#10848): an owner sees their own unrated image; their own rated-mature one stays withheld, and a candidate the domain does not show is a locked siteRestricted slot.
   it('gives no key on the green site for a candidate whose image row is rated above it', async () => {
     const metadata = await panelMetadataFor(owner, {
       isGreen: true,
