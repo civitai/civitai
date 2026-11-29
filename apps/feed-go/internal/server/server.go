@@ -259,6 +259,9 @@ type Server struct {
 	// model.getAll routes time out as the app's own procedures do (NodeParityBudget,
 	// ServeInfiniteHTTP). Off, both run under the request budget, as before.
 	NodeTimeoutParity bool
+	// ParityLongInFlight is FEED_GO_NODE_PARITY_LONG_IN_FLIGHT (0 = DefaultParityLongInFlight): how many
+	// NodeTimeoutParity computations a pod runs past the request budget at once (parityLongSlot).
+	ParityLongInFlight int
 	// ServeCrawlers is FEED_GO_SERVE_CRAWLERS (default off): on the three tRPC feed routes the
 	// verified-crawler header is decided here as the app's API request policy decides it
 	// (apipolicy.VerifiedBot: the user agent, the client address, the crawlers' published ranges)
@@ -322,9 +325,13 @@ type Server struct {
 	PersonalHotLead UserFlagReader
 	// ServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): serve a later
 	// page (a cursor) of a flagged viewer's Hot feed with their cached lead excluded (personal_lead.go,
-	// modelfeed.Request.PersonalLeadCursor). Off, every page the flag leads falls back, as before; page
-	// 1 always does.
+	// modelfeed.Request.PersonalLeadCursor). Off, every later page the flag leads falls back, as before;
+	// page 1 is ServePersonalLeadPage1's.
 	ServePersonalLeadCursor bool
+	// ServePersonalLeadPage1 is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 (default off): serve page 1 of a
+	// flagged viewer's Hot feed led by their lead (personal_lead.go, modelfeed.Request.PersonalLeadFirstPage).
+	// Off, page 1 falls back, as before.
+	ServePersonalLeadPage1 bool
 	// UserHubs reads the `user-hubs` flag per viewer (hubs.go) for an image.getInfinite `hubId`; nil =
 	// every such request is the infinite-hub-flag-unknown fallback.
 	UserHubs UserFlagReader
@@ -415,6 +422,9 @@ type Server struct {
 
 	// inFlight counts the public requests holding a serve slot (feed_go_serve_in_flight).
 	inFlight atomic.Int64
+	// parityLongInFlight counts the NodeParityBudget computations past the request budget now
+	// (parityLongSlot).
+	parityLongInFlight atomic.Int64
 
 	// The shadow goroutines' lifetime: bg is cancelled by Close, which then waits on shadows.
 	bgOnce   sync.Once
@@ -672,7 +682,9 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 //
 // A viewer the `personal-hot-lead` flag is on for falls back on every page of a feed Node leads
 // (personalHotLead), here and so in the shadow too (an `unsupported` sample, never a diff), except a
-// later page with ServePersonalLeadCursor on, which is computed with the cached lead excluded. The
+// later page with ServePersonalLeadCursor on, which is computed with the cached lead excluded, and
+// page 1 with ServePersonalLeadPage1 on, which is led by the viewer's lead (a shadow sample reads
+// the lead Node cached and never computes one: modelfeed.Request.PersonalLeadNoCompute). The
 // Go-first probe does not run that gate: it measures cache presence, which the gate does not read.
 func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*computed, error) {
 	req, user, err := s.prepareModelGetAllViewer(ctx, r)
@@ -682,6 +694,7 @@ func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*comp
 	if err := s.personalHotLead(ctx, &req, user); err != nil {
 		return nil, err
 	}
+	req.PersonalLeadNoCompute = sampledRequest(r)
 	crawler := s.servesCrawler(r)
 	ans, err := modelfeed.Serve(ctx, s.Models, req)
 	if err != nil {
@@ -1026,7 +1039,83 @@ func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.
 		g.Dec()
 		s.releaseServe()
 	}()
-	return s.computeWithinBudget(r.Context(), r, "serve", s.serveBudget(endpoint), fn)
+	budget := s.serveBudget(endpoint)
+	if budget > s.budget() {
+		fn = s.parityLongSlot(endpoint, fn)
+	}
+	return s.computeWithinBudget(r.Context(), r, "serve", budget, fn)
+}
+
+// DefaultParityLongInFlight is Server.ParityLongInFlight's default (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT).
+const DefaultParityLongInFlight = 4
+
+func (s *Server) parityLongLimit() int64 {
+	if s.ParityLongInFlight > 0 {
+		return int64(s.ParityLongInFlight)
+	}
+	return DefaultParityLongInFlight
+}
+
+// parityLongSlot is fn for a computation under NodeParityBudget, bounded in how many such
+// computations a pod may run past the request budget at once: when one reaches the request budget
+// it takes a long slot (at most parityLongLimit per pod) for the rest of its run, and with none free
+// it is cancelled and ends as the `deadline` fallback, exactly as without NodeTimeoutParity. So the
+// serve slots (MaxInFlight) a slow-statement burst can hold past the request budget are bounded, and
+// the other routes keep the rest.
+func (s *Server) parityLongSlot(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
+	return func(ctx context.Context, r *http.Request) (*computed, error) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var mu sync.Mutex
+		held, refused, done := false, false, false
+		t := time.AfterFunc(s.budget(), func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if done {
+				return
+			}
+			if s.acquireParityLong() {
+				held = true
+				return
+			}
+			refused = true
+			cancel()
+		})
+		// finish stops the timer and gives the slot back; deferred too, so a panic in fn (recovered
+		// further up, in within) does the same.
+		finish := func() bool {
+			t.Stop()
+			mu.Lock()
+			defer mu.Unlock()
+			done = true
+			if held {
+				held = false
+				s.parityLongInFlight.Add(-1)
+			}
+			return refused
+		}
+		defer finish() // a second call does nothing
+		c, err := fn(ctx, r)
+		if finish() {
+			c.release()
+			s.Metrics.ParityLongRefused.WithLabelValues(endpoint).Inc()
+			return nil, fallback.Safef("deadline", "budget %v, parity long slots full", s.budget())
+		}
+		return c, err
+	}
+}
+
+func (s *Server) acquireParityLong() bool {
+	limit := s.parityLongLimit()
+	for {
+		n := s.parityLongInFlight.Load()
+		if n >= limit {
+			return false
+		}
+		if s.parityLongInFlight.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
 }
 
 func (s *Server) budget() time.Duration {
