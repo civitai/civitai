@@ -50,7 +50,7 @@ beforeEach(async () => {
       (4, 30, 'Krea 2', 'Published');
     INSERT INTO "ModelBaseModelMetric" VALUES
       (10, 'SDXL 1.0', 100), (10, 'Krea 2', 38000), (20, 'Flux.1 D', 50), (30, 'Krea 2', 7);
-    -- Relabelled and unpublished by raw writes: no metric row changed.
+    -- Unpublished by a raw write: no metric row changed.
     UPDATE "ModelVersion" SET status = 'Draft' WHERE id IN (2, 4);
   `);
 });
