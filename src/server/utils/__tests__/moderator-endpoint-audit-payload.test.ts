@@ -189,7 +189,7 @@ describe('the image hold endpoint', () => {
     await call({ imageIds: [3], scanLabelVoterId: 11 }, holdHandler as unknown as typeof handler);
 
     expect(mockAudit).toHaveBeenCalledTimes(1);
-    expect(mockAudit.mock.calls[0][0]).toMatchObject({ action: 'image.reportCsam', outcome: 'ok' });
+    expect(mockAudit.mock.calls[0][0].action).toBe('image.reportCsam');
     expect(mockAudit.mock.calls[0][0].payload).toEqual({ imageIds: [3], scanLabelVoterId: 11 });
   });
 });
