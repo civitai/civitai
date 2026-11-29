@@ -72,7 +72,7 @@ const regions: OnrampRegion[] = [
       {
         name: 'Coinbase',
         description: 'Free USDC withdrawals on Base — the lowest fee option.',
-        tip: 'Send USDC on Base for the lowest fees.',
+        tip: 'USDC on Base has the lowest fees, if your deposit address shows Base.',
         url: 'https://www.coinbase.com',
       },
       {
@@ -111,7 +111,7 @@ const regions: OnrampRegion[] = [
       {
         name: 'Coinbase',
         description: 'Free USDC withdrawals on Base — the lowest fee option.',
-        tip: 'Send USDC on Base for the lowest fees.',
+        tip: 'USDC on Base has the lowest fees, if your deposit address shows Base.',
         url: 'https://www.coinbase.com',
       },
       {
@@ -130,7 +130,7 @@ const regions: OnrampRegion[] = [
         name: 'Binance',
         description:
           'Dominant across Southeast Asia with USDC on Base support and local currency P2P.',
-        tip: 'Send USDC on Base for the lowest fees.',
+        tip: 'USDC on Base has the lowest fees, if your deposit address shows Base.',
         url: 'https://www.binance.com',
       },
       {
@@ -165,7 +165,7 @@ const regions: OnrampRegion[] = [
       {
         name: 'Binance',
         description: 'Universal across Latin America with P2P trading for local currencies.',
-        tip: 'Send USDC on Base for the lowest fees.',
+        tip: 'USDC on Base has the lowest fees, if your deposit address shows Base.',
         url: 'https://www.binance.com',
       },
       {

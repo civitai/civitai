@@ -2,8 +2,8 @@ import { describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type * as TrpcUtils from '~/utils/trpc';
 
-// A customer bought USDC through a service in this guide and sent it on a network the deposit
-// address does not take; nothing was credited. Every service row has to say which network to use.
+// A buyer followed this guide, sent on a network the deposit address does not take and was never
+// credited. Every service row has to say which network to use.
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
@@ -16,14 +16,6 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     }),
   };
 });
-
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 1 }) }));
-
-vi.mock('~/providers/FeatureFlagsProvider', () => ({
-  useFeatureFlags: () => ({}),
-  useOptionalFeatureFlags: () => ({}),
-  useFeatureFlagsReady: () => true,
-}));
 
 import { renderWithProviders } from '../../../../test/component-setup';
 import { OnrampGuidance } from '~/components/Buzz/CryptoDeposit/OnrampGuidance';
@@ -40,18 +32,21 @@ describe('OnrampGuidance network reminder', () => {
       .toBeVisible();
   });
 
-  test.each([
-    ['Europe', ['Revolut', 'MoonPay', 'Kraken', 'Coinbase', 'Peer']],
-    ['US', ['PayPal', 'Cash App', 'Venmo', 'Coinbase', 'Peer']],
-  ])('every service on the %s tab says which network to send on', async (tab, services) => {
+  test('every service on every tab says which network to send on', async () => {
     renderWithProviders(<OnrampGuidance />);
-    await userEvent.click(page.getByRole('tab', { name: tab }));
+    await expect.element(page.getByRole('tab').first()).toBeVisible();
+    const tabs = page.getByRole('tab').elements();
+    expect(tabs.length).toBeGreaterThan(1);
 
-    const panel = page.getByRole('tabpanel', { name: tab });
-    for (const name of services)
-      await expect.element(panel.getByText(name, { exact: true })).toBeVisible();
-    await vi.waitFor(() => {
-      expect(panel.getByText(REMINDER).elements()).toHaveLength(services.length);
-    });
+    for (const tab of tabs) {
+      const name = tab.textContent ?? '';
+      await userEvent.click(tab);
+      const panel = page.getByRole('tabpanel', { name });
+      // Each service row has one Visit link.
+      await expect.element(panel.getByRole('link', { name: 'Visit' }).first()).toBeVisible();
+      const services = panel.getByRole('link', { name: 'Visit' }).elements().length;
+      expect(services, name).toBeGreaterThan(0);
+      expect(panel.getByText(REMINDER).elements(), name).toHaveLength(services);
+    }
   });
 });
