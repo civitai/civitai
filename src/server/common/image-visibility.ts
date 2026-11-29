@@ -12,7 +12,6 @@ import {
   nsfwBrowsingLevelsArray,
   nsfwBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
-  hasSafeBrowsingLevel,
 } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
@@ -426,9 +425,12 @@ export const isImageServable = (image: RestrictableImage, viewerId?: number | nu
   isImageNotRestricted(image, viewerId) &&
   (image.nsfwLevel !== NsfwLevel.Blocked || (isUploaderId(viewerId) && image.userId === viewerId));
 
-/** On green only a rated safe level is shown; an unrated or unknown one is not. */
+/**
+ * On green only a rated safe level is shown; an unrated or unknown one is not. An exact match, not
+ * `hasSafeBrowsingLevel`: a value carrying a safe bit beside a mature one (PG|R) stays withheld.
+ */
 export const isLevelShownOnDomain = (level: number | null | undefined, isGreen: boolean) =>
-  !isGreen || (!!level && hasSafeBrowsingLevel(level));
+  !isGreen || (!!level && isServableLevel(level, sfwBrowsingLevelsFlag));
 
 /**
  * `isImageServable`, held to `levels`, what the request's domain may be sent. The uploader also

@@ -3,6 +3,7 @@ import {
   imageReviewedSql,
   isImageReviewed,
   isImageShownToViewer,
+  isLevelShownOnDomain,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
   minorMatureHidden,
   withServableImage,
@@ -217,5 +218,19 @@ describe('isImageShownToViewer', () => {
     expect(isImageShownToViewer(image(NsfwLevel.X), 6, false)).toBe(true);
     expect(isImageShownToViewer(image(NsfwLevel.R, true), 6, false)).toBe(false);
     expect(isImageShownToViewer(image(NsfwLevel.R, true), UPLOADER, false)).toBe(true);
+  });
+});
+
+describe('isLevelShownOnDomain', () => {
+  it('shows on green only a single safe level, never one that also carries a mature bit', () => {
+    expect(isLevelShownOnDomain(NsfwLevel.PG13, true)).toBe(true);
+    expect(isLevelShownOnDomain(NsfwLevel.PG | NsfwLevel.R, true)).toBe(false);
+    expect(isLevelShownOnDomain(NsfwLevel.R, true)).toBe(false);
+    expect(isLevelShownOnDomain(0, true)).toBe(false);
+    expect(isLevelShownOnDomain(7, true)).toBe(false);
+    expect(isLevelShownOnDomain(33, true)).toBe(false);
+    expect(isLevelShownOnDomain(NsfwLevel.PG, true)).toBe(true);
+    expect(isLevelShownOnDomain(null, true)).toBe(false);
+    expect(isLevelShownOnDomain(NsfwLevel.PG | NsfwLevel.R, false)).toBe(true);
   });
 });
