@@ -170,7 +170,6 @@ import {
   imageNotRestrictedSql,
   imageNotRestrictedWhere,
   challengeCoverWhere,
-  noBlockMarkerWhere,
 } from '~/server/common/image-visibility';
 import { imageSelect } from '~/server/selectors/image.selector';
 import {
@@ -390,7 +389,7 @@ async function getChallengeCoverImages(coverImageIds: number[], viewerId: number
     dbRead.image.findMany({
       where: {
         id: { in: coverImageIds },
-        AND: [imageNotRestrictedWhere({ viewerId }), challengeCoverWhere(), noBlockMarkerWhere()],
+        AND: [imageNotRestrictedWhere({ viewerId }), challengeCoverWhere()],
       },
       select: imageSelect,
     }),
@@ -1025,7 +1024,6 @@ async function buildChallengeDetail(
                   AND: [
                     imageNotRestrictedWhere({ viewerId: green?.viewerId }),
                     challengeCoverWhere(),
-                    noBlockMarkerWhere(),
                   ],
                 }),
           },
