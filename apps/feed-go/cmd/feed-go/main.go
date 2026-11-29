@@ -684,6 +684,8 @@ func run(log *slog.Logger) error {
 				ResponseCacheTTL:         mc.ResponseCacheTTL,
 				Production:               true,
 				RedHosts:                 v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
+
+				PrototypeKeysFallBack: mc.PrototypeKeysFallBack,
 			},
 		},
 		Users: sources,

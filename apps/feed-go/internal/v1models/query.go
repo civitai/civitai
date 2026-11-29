@@ -53,6 +53,9 @@ type ListInput struct {
 // port.
 type ListPorts struct {
 	AllowCommercialUse, PaidAccess, SupportsGeneration bool
+	// PrototypeKeys is Config.PrototypeKeysFallBack: a key named after an Object.prototype member
+	// falls back (prototypeKey) before any answer the query decides here.
+	PrototypeKeys bool
 }
 
 // lifts reports whether the unported key key is read under p.
@@ -195,7 +198,8 @@ func ParseList(raw string) (*ListInput, error) {
 // as ServeList does.
 func (d *Deps) ParseList(raw string, serving bool) (*ListInput, error) {
 	if !serving {
-		return ParseListWith(raw, ListPorts{AllowCommercialUse: true, PaidAccess: true, SupportsGeneration: true})
+		return ParseListWith(raw, ListPorts{AllowCommercialUse: true, PaidAccess: true, SupportsGeneration: true,
+			PrototypeKeys: d != nil && d.Config.PrototypeKeysFallBack})
 	}
 	if d == nil {
 		return ParseList(raw)
@@ -208,6 +212,12 @@ func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
 	params, err := feed.ParseSearch(raw)
 	if err != nil {
 		return nil, fallback.New("v1-models-query-encoding")
+	}
+	if ports.PrototypeKeys {
+		// First, so no answer built here (the 401, the 429) wins over the app's own reading of it.
+		if err := prototypeKey(params); err != nil {
+			return nil, err
+		}
 	}
 	in := &ListInput{Limit: 100, Sort: SortHighestRated, Period: "AllTime", PeriodMode: "published", Query: params}
 	for _, p := range params {
@@ -439,4 +449,16 @@ func ParseID(segment string) (int, error) {
 		return 0, fallback.New("v1-models-id")
 	}
 	return int(n), nil
+}
+
+// prototypeKey is the `v1-models-prototype-key` fallback for the first query key named after an
+// Object.prototype member (feed.JSObjectPrototypeKey); nil when there is none. None of those names is a
+// schema key, so without ListPorts.PrototypeKeys they are ignored as unknown keys.
+func prototypeKey(params []feed.QueryParam) error {
+	for _, p := range params {
+		if feed.JSObjectPrototypeKey(p.Key) {
+			return fallback.NewfSafe("v1-models-prototype-key", fallback.Token(p.Key), "%s", p.Key)
+		}
+	}
+	return nil
 }

@@ -487,3 +487,55 @@ type timeoutErr struct{}
 
 func (timeoutErr) Error() string { return "timeout" }
 func (timeoutErr) Timeout() bool { return true }
+
+// A list query key named after an Object.prototype member falls back with
+// PrototypeKeysFallBack on, whatever else the query holds; off, it is ignored like any unknown key.
+// Names are case-sensitive, and a longer name is an ordinary unknown key.
+func TestServeListPrototypeKeys(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		query  string
+		on     bool
+		reason string
+	}{
+		{"query=golden&__proto__=x", true, "v1-models-prototype-key"},
+		{"constructor=x&query=golden", true, "v1-models-prototype-key"},
+		{"query=golden&toString=1", true, "v1-models-prototype-key"},
+		{"query=golden&hasOwnProperty=x", true, "v1-models-prototype-key"},
+		{"query=golden&__lookupSetter__=x", true, "v1-models-prototype-key"},
+		{"query=golden&valueOf=", true, "v1-models-prototype-key"},
+		{"query=golden&Constructor=x", true, ""},
+		{"query=golden&constructorx=x", true, ""},
+		{"query=golden&utm_source=x", true, ""},
+		{"query=golden&__proto__=x", false, ""},
+		{"query=golden&constructor=x", false, ""},
+	} {
+		// A text query on a search backend is a request this world answers (TestServeListTextQueryGate).
+		d := newTestWorld().deps(t)
+		d.Search, d.Config.ServeQuery = &fakeSearcher{}, true
+		d.Config.PrototypeKeysFallBack = c.on
+		_, err := ServeList(ctx, d, nil, ListRequest{Query: c.query, Path: "/api/v1/models", Host: "site.example.test", Serving: true})
+		if reason(err) != c.reason || (c.reason == "" && err != nil) {
+			t.Errorf("%s (switch %v): %q (%v), want %q", c.query, c.on, reason(err), err, c.reason)
+		}
+	}
+}
+
+// The prototype-key fallback comes before every answer the query decides here (the authed-only 401,
+// the paging 429), as the app reads such a key before either; without the port those still win.
+func TestParseListPrototypeKeyFirst(t *testing.T) {
+	for _, c := range []struct {
+		query   string
+		on, off string
+	}{
+		{"favorites=true&__proto__=x", "v1-models-prototype-key", "v1-models-authed-only"},
+		{"__proto__=x&sort=Newest&limit=100&page=11", "v1-models-prototype-key", "v1-models-page-limit"},
+	} {
+		if _, err := ParseListWith(c.query, ListPorts{PrototypeKeys: true}); reason(err) != c.on {
+			t.Errorf("%s (port on): %q (%v), want %q", c.query, reason(err), err, c.on)
+		}
+		if _, err := ParseListWith(c.query, ListPorts{}); reason(err) != c.off {
+			t.Errorf("%s (port off): %q (%v), want %q", c.query, reason(err), err, c.off)
+		}
+	}
+}
