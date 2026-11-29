@@ -9,7 +9,9 @@ import { createBuzzTransactionMany } from '~/server/services/buzz.service';
 /**
  * The annual members whose monthly Buzz is due on `now`'s day (over `CustomerSubscription cs`,
  * `Price p`, `Product pr`). A period that started on the 29th-31st is due on the last day of a
- * shorter month, or those members would get nothing that month.
+ * shorter month, or those members would get nothing that month. The month is added to `createdAt`
+ * rather than taken off `now`: Postgres clamps both to a month's end, and Feb 28 - 1 month is Jan 28,
+ * which would skip a member created on Jan 29-31 in February.
  */
 export function annualBuzzDueSql(now = Prisma.sql`NOW()`) {
   return Prisma.sql`
@@ -17,7 +19,7 @@ export function annualBuzzDueSql(now = Prisma.sql`NOW()`) {
       EXTRACT(day from "currentPeriodStart"),
       EXTRACT(day from date_trunc('month', ${now}) + INTERVAL '1 month' - INTERVAL '1 day')
     ) = EXTRACT(day from ${now})
-    AND "createdAt" <= ${now} - INTERVAL '1 month'
+    AND "createdAt" + INTERVAL '1 month' <= ${now}
     AND status = 'active'
     AND "currentPeriodEnd"::date > (${now})::date
     AND p."interval" = 'year'

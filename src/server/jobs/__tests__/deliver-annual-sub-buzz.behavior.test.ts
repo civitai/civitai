@@ -25,11 +25,11 @@ beforeAll(async () => {
   `);
 });
 
-/** The members paid on `day` when each started an annual period on `startDay` of January 2025. */
-async function paidOn(day: string, startDays: number[]) {
+/** The members paid on `day` when each joined and started an annual period on `startDay` of `month`. */
+async function paidOn(day: string, startDays: number[], month = '2025-01') {
   await db.exec(`DELETE FROM "CustomerSubscription"`);
   for (const startDay of startDays) {
-    const start = `2025-01-${String(startDay).padStart(2, '0')} 10:00`;
+    const start = `${month}-${String(startDay).padStart(2, '0')} 10:00`;
     await db.query(
       `INSERT INTO "CustomerSubscription" VALUES ($1, 'gold', 'gold-year', 'active', $2, $2::timestamp + interval '2 years', $2)`,
       [startDay, start]
@@ -55,7 +55,16 @@ describe('annual membership Buzz', () => {
     expect(await paidOn('2026-02-28', [28, 29, 30, 31])).toEqual([28, 29, 30, 31]);
   });
 
-  // Controls: a short-month catch-up must not pay anyone early or twice.
+  it('pays a member who joined on the 29th-31st in the short month right after', async () => {
+    expect(await paidOn('2026-02-28', [29, 30, 31], '2026-01')).toEqual([29, 30, 31]);
+    expect(await paidOn('2026-04-30', [31], '2026-03')).toEqual([31]);
+  });
+
+  it('pays nobody in the month they joined', async () => {
+    expect(await paidOn('2026-01-31', [31], '2026-01')).toEqual([]);
+  });
+
+  // Controls: a short-month catch-up must not pay anyone early.
   it('pays nobody past their day before the month ends', async () => {
     expect(await paidOn('2026-11-29', [15, 30, 31])).toEqual([]);
   });
