@@ -345,6 +345,30 @@ describe('loading', () => {
     renderWithProviders(<AppsHomeBody />);
     await expect.element(page.getByTestId('apps-home-skeleton')).toBeInTheDocument();
     expect(page.getByTestId('apps-home-tile').elements()).toHaveLength(0);
+    // The store stays reachable while the list loads.
+    expect(
+      page.getByRole('link', { name: 'Get apps', exact: true }).element().getAttribute('href')
+    ).toBe('/apps/store');
+  });
+});
+
+describe('a failed load', () => {
+  test('🔴 an error with no apps to show still offers "Get apps" (and only with store access)', async () => {
+    mocks.myApps = { data: undefined, isLoading: false, isError: true };
+    renderWithProviders(<AppsHomeBody />);
+    await expect.element(page.getByTestId('apps-home-error')).toBeVisible();
+    const getApps = page.getByRole('link', { name: 'Get apps', exact: true });
+    await expect.element(getApps).toBeVisible();
+    expect(getApps.element().getAttribute('href')).toBe('/apps/store');
+    expect(page.getByTestId('apps-home-tile').elements()).toHaveLength(0);
+  });
+
+  test('an error without store access shows no store link', async () => {
+    mocks.myApps = { data: undefined, isLoading: false, isError: true };
+    mocks.flags = { appBlocksPages: true };
+    renderWithProviders(<AppsHomeBody />);
+    await expect.element(page.getByTestId('apps-home-error')).toBeVisible();
+    expect(page.getByRole('link', { name: 'Get apps' }).elements()).toHaveLength(0);
   });
 });
 
@@ -573,6 +597,33 @@ describe('the tile menu', () => {
       );
     }
     /**
+     * Run `act` (which clicks or presses Enter on a link) and report whether the tile cancelled
+     * the resulting click — the same window-listener measurement as `clickWasSuppressed`.
+     */
+    async function activationWasSuppressed(act: () => Promise<void>) {
+      let seen: boolean | null = null;
+      const listener = (e: Event) => {
+        seen = e.defaultPrevented;
+        e.preventDefault();
+      };
+      // Capture on window sees the click before any React handler can stop it.
+      const sawClick = { value: false };
+      const capture = () => {
+        sawClick.value = true;
+      };
+      window.addEventListener('click', capture, true);
+      window.addEventListener('click', listener);
+      try {
+        await act();
+      } finally {
+        window.removeEventListener('click', capture, true);
+        window.removeEventListener('click', listener);
+      }
+      expect(sawClick.value, 'the action produced no click at all').toBe(true);
+      // Reached the bubble phase un-cancelled, or (stopped propagation) cancelled.
+      return seen ?? true;
+    }
+    /**
      * Click `a` and report whether the tile cancelled it. A window listener in the bubble phase
      * runs after every React handler, records whether the click was already cancelled, and
      * cancels it itself so the test frame never navigates. If the tile also stopped the click
@@ -603,6 +654,22 @@ describe('the tile menu', () => {
       touch(a, 'pointerup');
       expect(clickWasSuppressed(a)).toBe(true);
       expect(page.getByRole('menu').elements()).toHaveLength(1);
+    });
+
+    test('🔴 after a long-press menu closes, the same tile launches again on click and on Enter', async () => {
+      renderWithProviders(<AppsHomeBody />);
+      await expect.element(appLink('Prompt Lab')).toBeVisible();
+      const a = launch('Prompt Lab');
+      touch(a, 'pointerdown');
+      await expect.element(page.getByRole('menu')).toBeVisible();
+      touch(a, 'pointerup');
+      // Close the menu without any click reaching the tile (Escape), then launch by keyboard.
+      await userEvent.keyboard('{Escape}');
+      await expect.poll(() => page.getByRole('menu').elements()).toHaveLength(0);
+      a.focus();
+      expect(await activationWasSuppressed(() => userEvent.keyboard('{Enter}'))).toBe(false);
+      // And by click.
+      expect(clickWasSuppressed(a)).toBe(false);
     });
 
     test('a quick tap launches (no menu, click not cancelled); a drag (scroll) never opens it', async () => {

@@ -69,6 +69,11 @@ const APPS_HOME_UNDO_MS = 8000;
 const APPS_HOME_LONG_PRESS_MS = 450;
 /** How far a held touch may drift (px) and still count as a press rather than a scroll. */
 const APPS_HOME_LONG_PRESS_SLOP_PX = 10;
+/**
+ * How long after a fired long-press's release its click is still swallowed. Long enough for the
+ * browser's synthetic click to arrive; after that a click or Enter on the tile launches again.
+ */
+const APPS_HOME_LONG_PRESS_CLICK_WINDOW_MS = 600;
 
 /** The deep link to the viewer's permissions for their apps. */
 export const APPS_HOME_PERMISSIONS_HREF = {
@@ -140,17 +145,37 @@ function useLongPress(onLongPress: () => void) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const origin = useRef<{ x: number; y: number } | null>(null);
   const fired = useRef(false);
+  const clearFired = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   function cancel() {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     origin.current = null;
   }
-  useEffect(() => cancel, []);
+  /** Stop swallowing clicks: the next click or Enter on the tile launches. */
+  function reset() {
+    if (clearFired.current) clearTimeout(clearFired.current);
+    clearFired.current = null;
+    fired.current = false;
+  }
+  /** The touch sequence of a fired press ended: swallow only the click it produces. */
+  function endSequence() {
+    cancel();
+    if (fired.current && !clearFired.current) {
+      clearFired.current = setTimeout(reset, APPS_HOME_LONG_PRESS_CLICK_WINDOW_MS);
+    }
+  }
+  useEffect(
+    () => () => {
+      cancel();
+      reset();
+    },
+    []
+  );
 
-  return {
+  const handlers = {
     onPointerDown(e: PointerEvent) {
-      fired.current = false;
+      reset();
       if (e.pointerType === 'mouse' || e.button !== 0) return;
       // React bubbles events from the portalled menu through this tile: a slow tap on a menu
       // item is not a long-press on the tile.
@@ -168,8 +193,8 @@ function useLongPress(onLongPress: () => void) {
       if (!o) return;
       if (Math.hypot(e.clientX - o.x, e.clientY - o.y) > APPS_HOME_LONG_PRESS_SLOP_PX) cancel();
     },
-    onPointerUp: cancel,
-    onPointerCancel: cancel,
+    onPointerUp: endSequence,
+    onPointerCancel: endSequence,
     /** A release after the press fired: no click, so no launch and no compat mouse events. */
     onTouchEnd(e: { preventDefault: () => void }) {
       if (fired.current) e.preventDefault();
@@ -177,11 +202,12 @@ function useLongPress(onLongPress: () => void) {
     /** Belt and braces for a browser that still delivers the click. */
     onClickCapture(e: { preventDefault: () => void; stopPropagation: () => void }) {
       if (!fired.current) return;
-      fired.current = false;
+      reset();
       e.preventDefault();
       e.stopPropagation();
     },
   };
+  return { handlers, reset };
 }
 
 export function AppsHomeTile({
@@ -203,6 +229,11 @@ export function AppsHomeTile({
   const [menuOpen, setMenuOpen] = useState(false);
   const openMenu = () => setMenuOpen(true);
   const longPress = useLongPress(openMenu);
+  function handleMenuChange(opened: boolean) {
+    setMenuOpen(opened);
+    // A closed menu ends the long-press: the tile must launch on its next click or Enter.
+    if (!opened) longPress.reset();
+  }
 
   function handleKeyDown(e: KeyboardEvent) {
     if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
@@ -268,7 +299,7 @@ export function AppsHomeTile({
         openMenu();
       }}
       onKeyDown={handleKeyDown}
-      {...longPress}
+      {...longPress.handlers}
     >
       <Tooltip
         label={app.name}
@@ -279,7 +310,13 @@ export function AppsHomeTile({
       >
         {launch}
       </Tooltip>
-      <Menu position="bottom-end" withinPortal returnFocus opened={menuOpen} onChange={setMenuOpen}>
+      <Menu
+        position="bottom-end"
+        withinPortal
+        returnFocus
+        opened={menuOpen}
+        onChange={handleMenuChange}
+      >
         <Menu.Target>
           <ActionIcon
             variant="default"
@@ -700,10 +737,19 @@ export function AppsHomeBody() {
           {Array.from({ length: APPS_HOME_SKELETON_TILES }, (_, i) => (
             <Skeleton key={i} radius="22%" className={styles.skeleton} />
           ))}
+          {/* The store stays one tap away while the list loads. */}
+          {canSeeStore && <GetAppsTile index={0} />}
         </TileGrid>
       ) : tiles.length === 0 ? (
         // Empty only when BOTH sources are: nothing from the server AND no local recents.
-        myApps.isError ? null : (
+        // A failed load with nothing to show still offers the store.
+        myApps.isError ? (
+          canSeeStore ? (
+            <TileGrid testId="apps-home-grid">
+              <GetAppsTile index={0} />
+            </TileGrid>
+          ) : null
+        ) : (
           <EmptyState
             canSeeStore={canSeeStore}
             kind={homeEmptyKind({
