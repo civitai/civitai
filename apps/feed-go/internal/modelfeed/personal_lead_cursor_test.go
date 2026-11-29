@@ -28,11 +28,11 @@ func leadEnv(pages ...[]testRow) (*env, *testkit.Redis) {
 	return e, cache
 }
 
-// leadCursorInput is a flagged viewer's later Hot page: base model Pony (so the official pin applies),
+// leadCursorInput is a flagged viewer's later Hot page (limit 2): base model Pony (so the official pin applies),
 // browsingLevel 35 (Blocked|PG13|PG), which a non-moderator's request resolves to 3 (Blocked stripped):
 // the level the key is read at.
-func leadCursorInput(limit int) *Input {
-	in := hotInput(limit)
+func leadCursorInput() *Input {
+	in := hotInput(2)
 	lv := 35
 	in.BrowsingLevel, in.Cursor = &lv, "6|11"
 	return in
@@ -48,7 +48,7 @@ func serveLead(e *env, in *Input) (*Answer, error) {
 func TestServePersonalLeadCursorExcludesCachedLead(t *testing.T) {
 	e, cache := leadEnv([]testRow{{id: 12, owner: 9, cursor: "5|12"}, {id: 13, owner: 9, cursor: "4|13"}})
 	cache.SetString(leadKey, jspack.Pack([]any{7, 3, 5}))
-	ans, err := serveLead(e, leadCursorInput(2))
+	ans, err := serveLead(e, leadCursorInput())
 	if err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestServePersonalLeadCursorExcludesCachedLead(t *testing.T) {
 func TestServePersonalLeadCursorWithoutOfficialPin(t *testing.T) {
 	e, cache := leadEnv([]testRow{{id: 12, owner: 9, cursor: "5|12"}})
 	cache.SetString(leadKey, jspack.Pack([]any{7, 5}))
-	in := leadCursorInput(2)
+	in := leadCursorInput()
 	in.BaseModels = nil
 	if _, err := serveLead(e, in); err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestServePersonalLeadCursorNoLead(t *testing.T) {
 			if val != nil {
 				cache.SetString(leadKey, val)
 			}
-			if _, err := serveLead(e, leadCursorInput(2)); err != nil {
+			if _, err := serveLead(e, leadCursorInput()); err != nil {
 				t.Fatal(err)
 			}
 			if got := idArg(t, e.queries[0], e.args[0], "!= ALL"); !reflect.DeepEqual(got, []int{3, 1, 99}) {
@@ -108,7 +108,7 @@ func TestServePersonalLeadCursorNoLead(t *testing.T) {
 			if val != nil {
 				cache2.SetString(leadKey, val)
 			}
-			in := leadCursorInput(2)
+			in := leadCursorInput()
 			in.BaseModels = nil
 			if _, err := serveLead(e2, in); err != nil {
 				t.Fatal(err)
@@ -126,7 +126,7 @@ func TestServePersonalLeadCursorNoLead(t *testing.T) {
 func TestServePersonalLeadCursorKeyLevel(t *testing.T) {
 	e, cache := leadEnv([]testRow{{id: 12, owner: 9, cursor: "5|12"}})
 	cache.SetString("ns:packed:caches:personal-hot-lead:4101:35", jspack.Pack([]any{8}))
-	if _, err := serveLead(e, leadCursorInput(2)); err != nil {
+	if _, err := serveLead(e, leadCursorInput()); err != nil {
 		t.Fatal(err)
 	}
 	if got := idArg(t, e.queries[0], e.args[0], "!= ALL"); !reflect.DeepEqual(got, []int{3, 1, 99}) {
@@ -136,7 +136,7 @@ func TestServePersonalLeadCursorKeyLevel(t *testing.T) {
 	// Signed in on a domain capped to PG/PG13 (3): a sent 7 reads at 7 & 3 = 3.
 	e, cache = leadEnv([]testRow{{id: 12, owner: 9, cursor: "5|12"}})
 	cache.SetString(leadKey, jspack.Pack([]any{8}))
-	in := leadCursorInput(2)
+	in := leadCursorInput()
 	lv := 7
 	in.BrowsingLevel = &lv
 	if _, err := Serve(context.Background(), e.deps, Request{Input: in, Viewer: &Viewer{ID: leadViewerID}, Cap: 3, PersonalLeadCursor: true}); err != nil {
@@ -151,7 +151,7 @@ func TestServePersonalLeadCursorKeyLevel(t *testing.T) {
 func TestServePersonalLeadCursorLevelZero(t *testing.T) {
 	e, cache := leadEnv([]testRow{{id: 12, owner: 9, cursor: "5|12"}})
 	cache.SetString("ns:packed:caches:personal-hot-lead:4101:0", jspack.Pack([]any{8}))
-	in := leadCursorInput(2)
+	in := leadCursorInput()
 	lv := 32 // Blocked only: a non-moderator's request resolves to 0
 	in.BrowsingLevel = &lv
 	if _, err := serveLead(e, in); err != nil {
@@ -184,7 +184,7 @@ func TestServePersonalLeadCursorFallbacks(t *testing.T) {
 				cache.SetString(leadKey, c.val)
 			}
 			cache.Err = c.err
-			_, err := serveLead(e, leadCursorInput(2))
+			_, err := serveLead(e, leadCursorInput())
 			if got := fallback.Reason(err); got != c.reason {
 				t.Fatalf("reason %q (%v), want %q", got, err, c.reason)
 			}
@@ -195,7 +195,7 @@ func TestServePersonalLeadCursorFallbacks(t *testing.T) {
 	}
 	e, _ := leadEnv([]testRow{{id: 12, owner: 9, cursor: "5|12"}})
 	e.deps.PersonalLeads = nil
-	if _, err := serveLead(e, leadCursorInput(2)); fallback.Reason(err) != ReasonPersonalLeadReadFailed {
+	if _, err := serveLead(e, leadCursorInput()); fallback.Reason(err) != ReasonPersonalLeadReadFailed {
 		t.Fatalf("no reader: %v, want %q", err, ReasonPersonalLeadReadFailed)
 	}
 }
@@ -205,7 +205,7 @@ func TestServePersonalLeadCursorFallbacks(t *testing.T) {
 func TestServePersonalLeadCursorFirstPageFallsBack(t *testing.T) {
 	e, cache := leadEnv([]testRow{{id: 12, owner: 9, cursor: "5|12"}})
 	cache.SetString(leadKey, jspack.Pack([]any{7}))
-	in := leadCursorInput(2)
+	in := leadCursorInput()
 	in.Cursor = ""
 	if _, err := serveLead(e, in); fallback.Reason(err) != ReasonPersonalHotLead {
 		t.Fatalf("page 1: %v, want %q", err, ReasonPersonalHotLead)
@@ -220,7 +220,7 @@ func TestServePersonalLeadCursorFirstPageFallsBack(t *testing.T) {
 func TestServeWithoutPersonalLeadMarkReadsNoLead(t *testing.T) {
 	e, cache := leadEnv([]testRow{{id: 12, owner: 9, cursor: "5|12"}})
 	cache.SetString(leadKey, jspack.Pack([]any{7}))
-	if _, err := Serve(context.Background(), e.deps, Request{Input: leadCursorInput(2), Viewer: &Viewer{ID: leadViewerID}}); err != nil {
+	if _, err := Serve(context.Background(), e.deps, Request{Input: leadCursorInput(), Viewer: &Viewer{ID: leadViewerID}}); err != nil {
 		t.Fatal(err)
 	}
 	if cache.Calls != 0 {
