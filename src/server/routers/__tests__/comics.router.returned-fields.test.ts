@@ -184,6 +184,19 @@ describe('getChapter returned fields', () => {
     expect((await panelMetadataFor(owner, { selectedRows: [] })).selectedImageIds).toEqual([]);
   });
 
+  it('says the selection was withheld when every selected image is, instead of returning one that reads as all', async () => {
+    const withheld = await panelMetadataFor(owner, { selectedRows: [] });
+    expect(withheld.selectedImageIds).toEqual([]);
+    expect(withheld.selectionWithheld).toBe(true);
+    const partly = await panelMetadataFor(owner, {
+      selectedRows: [imageRow('a', NsfwLevel.PG, OWNER, 11)],
+    });
+    expect(partly.selectedImageIds).toEqual([11]);
+    expect(partly).not.toHaveProperty('selectionWithheld');
+    const none = await panelMetadataFor(owner, { metadata: { selectedImageIds: [] } });
+    expect(none).not.toHaveProperty('selectionWithheld');
+  });
+
   it('returns no selected id on the green site whose image is rated above it', async () => {
     const selectedRows = [
       imageRow('a', NsfwLevel.PG, OWNER, 11),

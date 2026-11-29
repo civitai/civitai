@@ -120,7 +120,11 @@ export function viewerPanelMetadata(
     if (key in metadata && isScalar(metadata[key])) out[key] = metadata[key];
   }
   if (Array.isArray(metadata.selectedImageIds)) {
-    out.selectedImageIds = selectedImageIdsOf(metadata).filter(keepSelectedImageId);
+    const stored = selectedImageIdsOf(metadata);
+    out.selectedImageIds = stored.filter(keepSelectedImageId);
+    // An empty selection reads as "every image", so one whose images are all withheld says so.
+    if (stored.length > 0 && !(out.selectedImageIds as number[]).length)
+      out.selectionWithheld = true;
   }
   if (isRecord(metadata.generationParams)) {
     const params: Record<string, Scalar> = {};

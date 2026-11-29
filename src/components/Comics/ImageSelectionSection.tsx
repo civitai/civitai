@@ -201,6 +201,11 @@ export function ImageSelectionSection({
         <Text size="xs" fw={500} c={overBudget ? 'yellow' : 'dimmed'}>
           {selectedCount} / {refImageBudget} image slots used
         </Text>
+        {selectedCount === 0 && (
+          <Text size="xs" c="yellow">
+            Pick the images to use
+          </Text>
+        )}
         {overBudget && (
           <Text size="xs" c="yellow">
             Exceeds limit — extra images will be truncated
