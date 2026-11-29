@@ -194,7 +194,8 @@ export const scanKeepsRowSql = (alias = 'i') => {
 /**
  * Whether an image may be sent off Civitai (to a third-party service or a webhook subscriber).
  * Stricter than what the site serves: scanned and rated, no block, no ToS violation, and no
- * review flag of any kind. Neither the uploader nor a moderator lifts it.
+ * review flag of any kind. Unlike `imageNotRestrictedSql`, no owner or moderator override relaxes
+ * it; only the image's own state does.
  */
 export const imageMayLeaveSiteSql = (alias = 'i') => {
   const t = Prisma.raw(`"${alias}"`);
