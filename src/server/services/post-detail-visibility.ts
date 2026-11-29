@@ -13,9 +13,18 @@ export function getPostDetailVisibility(
 ): Prisma.PostWhereInput {
   if (user?.isModerator) return { OR: undefined };
 
+  // `canViewPoiModel` on the post's model: a model restricted to its owner shows only to that owner.
+  const modelVisible: Prisma.PostWhereInput = {
+    OR: [
+      { modelVersionId: null },
+      { modelVersion: { model: { poi: false } } },
+      ...(user ? [{ modelVersion: { model: { userId: user.id } } }] : []),
+    ],
+  };
   const published: Prisma.PostWhereInput = {
     publishedAt: { lt: new Date() },
     nsfwLevel: { not: 0 },
+    AND: [modelVisible],
   };
   if (!user) return { OR: [published] };
 
@@ -31,6 +40,7 @@ export function getPostDetailVisibility(
             some: { userId: user.id, permissions: { has: CollectionContributorPermission.MANAGE } },
           },
         },
+        AND: [modelVisible],
       },
     ],
   };

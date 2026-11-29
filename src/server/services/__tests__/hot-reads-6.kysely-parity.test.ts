@@ -814,7 +814,18 @@ describe('hot reads 6: no statement reads a view', () => {
     [
       "a post's detail row (its user read follows a found row)",
       (db) => readPostDetailViaKysely(db, { id: 1, viewer: { id: 2 }, now: new Date(0) }),
-      [['Collection', 'CollectionContributor', 'ModelVersion', 'Post', 'Tag', 'TagsOnPost']],
+      [
+        [
+          'Collection',
+          'CollectionContributor',
+          'Model',
+          'ModelVersion',
+          'ModelVersion',
+          'Post',
+          'Tag',
+          'TagsOnPost',
+        ],
+      ],
     ],
     ["a model's POI and owner", (db) => readModelPoiAndOwnerViaKysely(db, 1), [['Model']]],
     ['a user id by username', (db) => readUserIdByUsernameViaKysely(db, 'u'), [['User']]],
