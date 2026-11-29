@@ -41,6 +41,7 @@ vi.mock('~/server/logging/client', () => ({
 
 import { rollingSwissEngine } from '~/server/games/daily-challenge/challenge-engine-rolling-swiss';
 import { GROUP_SIZE, RELATIONS_PER_CALL } from '~/server/games/daily-challenge/challenge-swiss';
+import { imageMayLeaveSiteSql } from '~/server/common/image-visibility';
 
 const ctx = {
   challengeId: 1,
@@ -513,8 +514,9 @@ describe('advance and rankField', () => {
 
     // Matches the ARM, not just the refusal: every arm of that throw says "field unmeasured", so a
     // future edit routing the unloadable case through a different counter would still satisfy it.
+    // Entries with no row sit out of planning, so the refusal names them rather than groups.
     await expect(rollingSwissEngine.rankField(ctx, closeField(field))).rejects.toThrow(
-      /unloadable 4/
+      /withheld 16 of 16/
     );
     expect(compareGroup).not.toHaveBeenCalled();
     expect(replaceStandings).not.toHaveBeenCalled();
@@ -590,5 +592,87 @@ describe('advance and rankField', () => {
     // A call's price is not knowable in advance, and with no history there is nothing to divide, so
     // it buys one and prices it rather than guessing a constant.
     await expect(rollingSwissEngine.advance!(ctx, Date.now() + 60_000)).resolves.toBe(1);
+  });
+});
+
+/** As `stubQueries`, but the images query drops `withheld` ids when it carries the shared rule. */
+function stubGatedQueries(withheld: Set<number>) {
+  queryRaw.mockImplementation(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const sql = Array.isArray(strings) ? strings.join('') : String(strings);
+    if (sql.includes('startsAt'))
+      return [{ startsAt: new Date(Date.now() - 60_000), endsAt: new Date(Date.now() + 60_000) }];
+    if (sql.includes('COUNT(*)')) return [{ relations: BigInt(0) }];
+    const gated = values.some(
+      (value) => (value as { text?: string })?.text === imageMayLeaveSiteSql().text
+    );
+    const ids = values.flatMap((value) => {
+      const inner = (value as { values?: unknown[] })?.values;
+      return Array.isArray(inner) && inner.every((v) => typeof v === 'number')
+        ? (inner as number[])
+        : [];
+    });
+    return ids
+      .filter((id) => !gated || !withheld.has(id))
+      .map((id) => ({ id, url: `uuid-${id}`, nsfwLevel: 1 }));
+  });
+}
+
+describe('entries that may not be sent', () => {
+  const sentIds = () =>
+    compareGroup.mock.calls.flatMap(([input]) =>
+      (input as { group: { imageId: number }[] }).group.map((image) => image.imageId)
+    );
+
+  beforeEach(() => {
+    compareGroup.mockImplementation(async ({ group }: { group: { imageId: number }[] }) => ({
+      order: group.map((image) => image.imageId),
+      malformed: false,
+      model: 'openai/gpt-5.6-luna',
+      usage: {},
+      buzzCost: 1,
+    }));
+  });
+
+  it('groups the rest of the field around a withheld entry, which is never sent', async () => {
+    getStandings.mockResolvedValue(standings(GROUP_SIZE + 1));
+    stubGatedQueries(new Set([3]));
+
+    await expect(rollingSwissEngine.advance!(ctx, Date.now() + 60_000)).resolves.toBe(1);
+
+    expect(sentIds()).not.toContain(3);
+    expect(sentIds().sort()).toEqual([1, 2, 4, 5]);
+  });
+
+  it('groups an entry again once it may be sent', async () => {
+    getStandings.mockResolvedValue(standings(GROUP_SIZE));
+    stubGatedQueries(new Set([3]));
+    await expect(rollingSwissEngine.advance!(ctx, Date.now() + 60_000)).resolves.toBe(0);
+    expect(compareGroup).not.toHaveBeenCalled();
+
+    stubGatedQueries(new Set());
+    await expect(rollingSwissEngine.advance!(ctx, Date.now() + 60_000)).resolves.toBe(1);
+    expect(sentIds()).toContain(3);
+  });
+});
+
+describe('closing with entries that may not be sent', () => {
+  beforeEach(() => {
+    compareGroup.mockImplementation(async ({ group }: { group: { imageId: number }[] }) => ({
+      order: group.map((image) => image.imageId),
+      malformed: false,
+      model: 'openai/gpt-5.6-luna',
+      usage: {},
+      buzzCost: 1,
+    }));
+  });
+
+  it('ranks only the entries that may be sent', async () => {
+    getStandings.mockResolvedValue(standings(GROUP_SIZE + 1));
+    stubGatedQueries(new Set([3]));
+
+    const ranked = await rollingSwissEngine.rankField(ctx, closeField(GROUP_SIZE + 1));
+
+    expect(ranked.map((entry) => entry.imageId)).not.toContain(3);
+    expect(ranked).toHaveLength(GROUP_SIZE);
   });
 });

@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
-import { dbRead } from '~/server/db/client';
+import { imageMayLeaveSiteSql } from '~/server/common/image-visibility';
+import { dbRead, dbWrite } from '~/server/db/client';
 import {
   incrementOperationSpent,
   operationBudgetRemaining,
@@ -137,7 +138,16 @@ export const rollingSwissEngine: ChallengeJudgingEngine = {
    * `progress` is 1 here, so the pacing ceiling is the full budget: an entry that arrived in the
    * last ten minutes catches up now. In the simulation that is ~3 comparisons per late arrival.
    */
-  async rankField<T extends RankableEntry>(ctx: JudgingEngineContext, eligible: T[]): Promise<T[]> {
+  async rankField<T extends RankableEntry>(ctx: JudgingEngineContext, field: T[]): Promise<T[]> {
+    if (field.length < 2) return field;
+    const images = await loadComparisonImages(field.map((entry) => entry.imageId));
+    // An entry that may not be sent is neither compared nor ranked.
+    const eligible = field.filter((entry) => images.has(entry.imageId));
+    // Nothing to rank on: refuse to finalize, leaving the close for a later run.
+    if (!eligible.length)
+      throw new Error(
+        `swiss close: no entry may be sent, field unmeasured (withheld ${field.length} of ${field.length})`
+      );
     if (eligible.length < 2) return eligible;
 
     let calls = 0;
@@ -273,8 +283,10 @@ async function runGroups(
   deadlineMs?: number
 ): Promise<GroupPass> {
   const state = await store.getSwissState(ctx.challengeId);
+  // An entry that may not be sent sits out; it is grouped again once it may.
+  const images = await loadComparisonImages(pool.map((entry) => entry.imageId));
   const groups = planGroups({
-    pool,
+    pool: pool.filter((entry) => images.has(entry.imageId)),
     wins: state.wins,
     games: state.games,
     played: state.played,
@@ -293,7 +305,6 @@ async function runGroups(
       unloadable: 0,
     };
 
-  const images = await loadComparisonImages(groups.flat().map((entry) => entry.imageId));
   const systemPrompt = buildGroupComparisonPrompt({
     theme: ctx.theme,
     themeElements: ctx.themeElements,
@@ -527,11 +538,13 @@ async function challengeClock(
   return { progress, callsSoFar };
 }
 
+/** The images that may be sent to the comparison model now, read on the primary. */
 async function loadComparisonImages(imageIds: number[]): Promise<Map<number, ComparisonImage>> {
   const ids = [...new Set(imageIds)];
   if (!ids.length) return new Map();
-  const rows = await dbRead.$queryRaw<{ id: number; url: string; nsfwLevel: number }[]>`
-    SELECT id, url, "nsfwLevel" FROM "Image" WHERE id IN (${Prisma.join(ids)})
+  const rows = await dbWrite.$queryRaw<{ id: number; url: string; nsfwLevel: number }[]>`
+    SELECT i.id, i.url, i."nsfwLevel" FROM "Image" i
+    WHERE i.id IN (${Prisma.join(ids)}) AND ${imageMayLeaveSiteSql()}
   `;
   return new Map(
     rows.map((row) => [row.id, { imageId: row.id, url: row.url, nsfwLevel: row.nsfwLevel }])

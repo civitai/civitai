@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
-import { dbRead } from '~/server/db/client';
+import { imageMayLeaveSiteSql } from '~/server/common/image-visibility';
+import { dbWrite } from '~/server/db/client';
 import { incrementOperationSpent } from '~/server/games/daily-challenge/challenge-helpers';
 import {
   JUDGING_ENGINES,
@@ -69,24 +70,34 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
     const standings = await store.getStandings(ctx.challengeId);
     const ladder = standings.map((s) => s.imageId).filter((id) => id !== entry.imageId);
     const images = await loadComparisonImages([...ladder, entry.imageId]);
-    images.set(entry.imageId, {
-      imageId: entry.imageId,
-      url: entry.url,
-      nsfwLevel: entry.nsfwLevel,
-    });
+    // Unplaced for now; the close rerun places it if it may be sent by then.
+    if (!images.has(entry.imageId)) return;
+    // Incumbents that may not be sent sit out the search but keep their rungs.
+    const comparable = ladder.filter((id) => images.has(id));
 
     const session = createSession(ctx, images, 'arrive');
-    const { index, bouts } = await session.run(() => findSlot(entry.imageId, ladder, session.bout));
+    const { index, bouts } = await session.run(() =>
+      findSlot(entry.imageId, comparable, session.bout)
+    );
     await store.insertStanding({
       challengeId: ctx.challengeId,
       imageId: entry.imageId,
       userId: entry.userId,
-      rank: index + 1,
+      rank: ladderRankForSlot(ladder, comparable, index),
       comparisons: bouts,
     });
   },
 
-  async rankField<T extends RankableEntry>(ctx: JudgingEngineContext, eligible: T[]): Promise<T[]> {
+  async rankField<T extends RankableEntry>(ctx: JudgingEngineContext, field: T[]): Promise<T[]> {
+    if (field.length < 2) return field;
+    const images = await loadComparisonImages(field.map((entry) => entry.imageId));
+    // An entry that may not be sent is neither compared nor ranked.
+    const eligible = field.filter((entry) => images.has(entry.imageId));
+    // Nothing to rank on: refuse to finalize, leaving the close for a later run.
+    if (!eligible.length)
+      throw new Error(
+        `pairwise close: no entry may be sent, field unmeasured (withheld ${field.length} of ${field.length})`
+      );
     if (eligible.length < 2) return eligible;
 
     const byImageId = new Map(eligible.map((entry) => [entry.imageId, entry]));
@@ -97,7 +108,6 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
     const missing = eligible.map((e) => e.imageId).filter((id) => !placed.includes(id));
     const startingOrder = [...placed, ...missing];
 
-    const images = await loadComparisonImages(startingOrder);
     const session = createSession(ctx, images, 'rerun');
     session.seed(await store.getComparisons(ctx.challengeId, ['arrive', 'rerun']));
     // Bounding the rerun is only safe when the order it bounds came from ARRIVAL placement. When a
@@ -153,8 +163,11 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
   ): Promise<EngineWinner[] | null> {
     if (ranked.length < 2) return null;
 
-    const contenders = ranked.slice(0, PODIUM_SIZE);
-    const images = await loadComparisonImages(contenders.map((entry) => entry.imageId));
+    const images = await loadComparisonImages(
+      ranked.slice(0, PODIUM_SIZE).map((entry) => entry.imageId)
+    );
+    const contenders = ranked.slice(0, PODIUM_SIZE).filter((entry) => images.has(entry.imageId));
+    if (contenders.length < 2) return null;
     const session = createSession(ctx, images, 'podium');
 
     // Both seats, unlike placement: confirmation buys nothing during a binary search, but this
@@ -354,13 +367,24 @@ function createSession(
 const toResult = (winnerImageId: number | null, challengerId: number): BoutResult =>
   winnerImageId === null ? 'tie' : winnerImageId === challengerId ? 'challenger' : 'opponent';
 
+/** The images that may be sent to the comparison model now, read on the primary. */
 async function loadComparisonImages(imageIds: number[]): Promise<Map<number, ComparisonImage>> {
   const unique = [...new Set(imageIds)];
   if (!unique.length) return new Map();
-  const rows = await dbRead.$queryRaw<{ imageId: number; url: string; nsfwLevel: number }[]>`
-    SELECT id AS "imageId", url, "nsfwLevel"
-    FROM "Image"
-    WHERE id IN (${Prisma.join(unique)})
+  const rows = await dbWrite.$queryRaw<{ imageId: number; url: string; nsfwLevel: number }[]>`
+    SELECT i.id AS "imageId", i.url, i."nsfwLevel"
+    FROM "Image" i
+    WHERE i.id IN (${Prisma.join(unique)}) AND ${imageMayLeaveSiteSql()}
   `;
   return new Map(rows.map((row) => [row.imageId, row]));
+}
+
+/**
+ * The 1-based standings rank for slot `index` of `comparable`, a subsequence of `ladder`: just
+ * above the comparable rung it was found above, or just below the last one.
+ */
+export function ladderRankForSlot(ladder: number[], comparable: number[], index: number) {
+  if (index < comparable.length) return ladder.indexOf(comparable[index]) + 1;
+  if (!comparable.length) return 1;
+  return ladder.indexOf(comparable[comparable.length - 1]) + 2;
 }
