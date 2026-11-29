@@ -583,7 +583,7 @@ func (u eventUpstream) Post(ctx context.Context, path string, body []byte) (*sit
 
 func churnReads(t *testing.T, reg *prometheus.Registry, phase, result string) float64 {
 	t.Helper()
-	v, found := metricValue(t, reg, "feed_go_search_parity_index_reads_total", map[string]string{"phase": phase, "result": result})
+	v, found := metricValue(t, reg, "feed_go_search_parity_index_reads_total", map[string]string{"feed_endpoint": "site-search", "phase": phase, "result": result})
 	if !found {
 		t.Fatalf("index_reads{%s,%s} not seeded", phase, result)
 	}
@@ -594,7 +594,7 @@ func churnVerdicts(t *testing.T, reg *prometheus.Registry) map[string]float64 {
 	t.Helper()
 	out := map[string]float64{}
 	for _, v := range []string{"moved", "unmoved", "unread"} {
-		n, found := metricValue(t, reg, "feed_go_search_parity_churn_total", map[string]string{"verdict": v})
+		n, found := metricValue(t, reg, "feed_go_search_parity_churn_total", map[string]string{"feed_endpoint": "site-search", "verdict": v})
 		if !found {
 			t.Fatalf("churn{%s} not seeded", v)
 		}

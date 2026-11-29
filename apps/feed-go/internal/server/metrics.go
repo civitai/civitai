@@ -44,12 +44,12 @@ type Metrics struct {
 	// endpoint, outcome: ServeParityOutcomes).
 	ServeParity *prometheus.CounterVec
 	// SearchParityIndexReads counts the index stamp reads of the site-search replay's churn check, one
-	// per index read (feed_go_search_parity_index_reads_total: phase before | after, result ok | error;
+	// per index read (feed_go_search_parity_index_reads_total: feed_endpoint site-search, phase before | after, result ok | error;
 	// FEED_GO_SEARCH_PARITY_FACET_COUNTS, serveparity_search.go).
 	SearchParityIndexReads *prometheus.CounterVec
 	// SearchParityChurn counts the site-search replays whose only difference is a churnable count over
 	// the same hits (searchChurnable), by the churn check's verdict (feed_go_search_parity_churn_total:
-	// moved, counted facet_counts; unmoved and unread, counted membership).
+	// feed_endpoint site-search, verdict moved, counted facet_counts; unmoved and unread, counted membership).
 	SearchParityChurn *prometheus.CounterVec
 
 	// ShadowViewer counts the body comparison results of the endpoints whose answer reports a viewer
@@ -237,11 +237,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		SearchParityIndexReads: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_search_parity_index_reads_total",
 			Help: "Search index updatedAt reads of the site-search serve-parity churn check (FEED_GO_SEARCH_PARITY_FACET_COUNTS), one per index, by phase (before: just before the served request's backend call, on a sampled request; after: once Node answered a replay whose only difference is a churnable count) and result (ok | error).",
-		}, []string{"phase", "result"}),
+		}, []string{EndpointLabel, "phase", "result"}),
 		SearchParityChurn: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_search_parity_churn_total",
 			Help: "Site-search serve-parity replays whose only difference is a count over the same hits that index churn can explain, by verdict of the index updatedAt check (FEED_GO_SEARCH_PARITY_FACET_COUNTS): moved (every index the request read moved between the two reads: result facet_counts), unmoved (one did not: membership), unread (a read was not taken or failed: membership).",
-		}, []string{"verdict"}),
+		}, []string{EndpointLabel, "verdict"}),
 		ServeParity: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_serve_parity_total",
 			Help: "Serve-side parity replays (a served answer re-asked of the Node app after the response), by outcome: compared, dropped_queue, skipped_bulkhead, skipped_credential, skipped_closing, upstream_error, upstream_status, timeout, bad_body.",

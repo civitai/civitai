@@ -336,10 +336,10 @@ func (s *Server) readIndexStamps(ctx context.Context, phase string, uids []strin
 	for _, uid := range uids {
 		at, err := s.Search.IndexStamps.IndexUpdatedAt(ctx, uid)
 		if err != nil {
-			s.Metrics.SearchParityIndexReads.WithLabelValues(phase, "error").Inc()
+			s.Metrics.SearchParityIndexReads.WithLabelValues(EndpointSearch, phase, "error").Inc()
 			return nil
 		}
-		s.Metrics.SearchParityIndexReads.WithLabelValues(phase, "ok").Inc()
+		s.Metrics.SearchParityIndexReads.WithLabelValues(EndpointSearch, phase, "ok").Inc()
 		out = append(out, indexStamp{uid: uid, at: at})
 	}
 	return out
@@ -375,7 +375,7 @@ func (s *Server) searchChurnClassifier(ctx context.Context, rep *parityReplay) f
 				result = SearchFacetCountsResult
 			}
 		}
-		s.Metrics.SearchParityChurn.WithLabelValues(verdict).Inc()
+		s.Metrics.SearchParityChurn.WithLabelValues(EndpointSearch, verdict).Inc()
 		return result
 	}
 }
