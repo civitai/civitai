@@ -31,6 +31,7 @@ const item = {
   daysOpen: 4,
   held: false,
 };
+const ledger = { missing: [], lookupFailed: 0, failedIds: [], notChecked: 0 };
 const run = () => watchOpenNowpaymentsJob.run({}).result as Promise<Record<string, unknown>>;
 
 beforeEach(() => {
@@ -47,6 +48,7 @@ describe('watch-open-nowpayments job', () => {
       counts,
       digest: [item],
       listed: [],
+      ledger,
     });
 
     const result = await run();
@@ -55,6 +57,7 @@ describe('watch-open-nowpayments job', () => {
       to: 'hello@civitai.com',
       items: [item],
       listed: [],
+      ledger,
       counts,
     });
     expect(result).toMatchObject({ digestSent: 1, counts });
@@ -68,6 +71,7 @@ describe('watch-open-nowpayments job', () => {
       counts: { ...counts, open: 0, oldestOpenDays: 0 },
       digest: [],
       listed: [],
+      ledger,
     });
 
     const result = await run();
@@ -85,12 +89,43 @@ describe('watch-open-nowpayments job', () => {
       counts: { ...counts, open: 0, oldestOpenDays: 0 },
       digest: [],
       listed,
+      ledger,
     });
 
     const result = await run();
 
     expect(sendDigest).toHaveBeenCalledWith(expect.objectContaining({ items: [], listed }));
     expect(result.listed).toEqual(listed);
+  });
+
+  it('mails the digest for a credited deposit missing from the ledger, with nothing else to report', async () => {
+    const missingLedger = {
+      ...ledger,
+      missing: [
+        {
+          paymentId: '1000000003',
+          userId: 7,
+          username: 'u',
+          status: 'finished',
+          buzzCredited: 5000,
+        },
+      ],
+    };
+    watchOpenDeposits.mockResolvedValueOnce({
+      checked: 0,
+      closed: 0,
+      lookupFailed: 0,
+      counts: { ...counts, open: 0, oldestOpenDays: 0 },
+      digest: [],
+      listed: [],
+      ledger: missingLedger,
+    });
+
+    await run();
+
+    expect(sendDigest).toHaveBeenCalledWith(
+      expect.objectContaining({ items: [], ledger: missingLedger })
+    );
   });
 
   it('finishes when the digest cannot be sent', async () => {
@@ -101,6 +136,7 @@ describe('watch-open-nowpayments job', () => {
       counts,
       digest: [item],
       listed: [],
+      ledger,
     });
     sendDigest.mockRejectedValueOnce(new Error('smtp down'));
 
