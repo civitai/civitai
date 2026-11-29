@@ -43,7 +43,7 @@ const SCHEMA = `
     "tosViolation" boolean NOT NULL DEFAULT false,
     meta jsonb
   );
-  CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, meta jsonb);
+  CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, meta jsonb, "trainingStatus" text);
   CREATE TABLE "ModelFile" (
     id int PRIMARY KEY,
     "modelVersionId" int NOT NULL,
@@ -191,6 +191,19 @@ describe('trainingDataShareRestricted', () => {
     expect(await restricted(PLAIN)).toBe(true);
   });
 
+  it.each(['Paused', 'Denied'])(
+    'a run %s (held for review or denied) cannot share',
+    async (status) => {
+      await db.exec(`UPDATE "ModelVersion" SET "trainingStatus" = '${status}' WHERE id = 101`);
+      expect(await restricted(PLAIN)).toBe(true);
+    }
+  );
+
+  it.each(['Approved', 'InReview', null])('a run in %s can share (control)', async (status) => {
+    await db.query(`UPDATE "ModelVersion" SET "trainingStatus" = $1 WHERE id = 101`, [status]);
+    expect(await restricted(PLAIN)).toBe(false);
+  });
+
   it('fails closed when the check cannot be read', async () => {
     const broken = {
       $queryRaw: async () => {
@@ -237,6 +250,13 @@ describe('trainingDataListing', () => {
     await db.exec(`INSERT INTO "CsamReport" ("userId") VALUES (${PLAIN})`);
     expect(await listedFor(PLAIN)).toEqual([false, true]);
     // The owner and moderators still see it.
+    expect(await listedFor(PLAIN, { viewerManages: true })).toEqual([true, true]);
+  });
+
+  it('a run held for review after sharing unlists the dataset for others, not for the owner or moderators', async () => {
+    await rate(PLAIN, { nsfwLevel: 1 });
+    await db.exec(`UPDATE "ModelVersion" SET "trainingStatus" = 'Paused' WHERE id = 101`);
+    expect(await listedFor(PLAIN)).toEqual([false, true]);
     expect(await listedFor(PLAIN, { viewerManages: true })).toEqual([true, true]);
   });
 
