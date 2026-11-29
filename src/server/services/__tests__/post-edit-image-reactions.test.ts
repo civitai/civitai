@@ -141,6 +141,7 @@ describe('getPostEditDetail', () => {
       id: 1,
       user: owner,
       servableLevels: allBrowsingLevelsFlag,
+      ownerSeesHeld: true,
     });
 
     expect(post.images[0].reactionCount).toBe(5);
@@ -153,6 +154,7 @@ describe('getPostEditDetail', () => {
       id: 1,
       user: owner,
       servableLevels: allBrowsingLevelsFlag,
+      ownerSeesHeld: true,
     });
 
     expect(post.images[0].reactionCount).toBeUndefined();

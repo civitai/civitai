@@ -258,7 +258,7 @@ export const postRouter = router({
         ...input,
         user: ctx.user,
         servableLevels: requestServableLevels(ctx),
-        ownerSeesHeld: isSessionOrFullUserKey(ctx),
+        asOwner: credentialViews(ctx).asOwner,
       })
     ),
   getPlannerDetail: protectedProcedure

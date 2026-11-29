@@ -972,11 +972,12 @@ export const getPostContestCollectionDetailsHandler = async ({
 }) => {
   try {
     const views = credentialViews(ctx);
-    const viewer = views.asOwner ? ctx.user : undefined;
-    const visible = await assertPostVisibleToViewer({ ...input, user: viewer }).catch((e) => {
-      if (e instanceof TRPCError && e.code === 'NOT_FOUND') return null;
-      throw e;
-    });
+    const visible = await assertPostVisibleToViewer({ ...input, user: ctx.user, views }).catch(
+      (e) => {
+        if (e instanceof TRPCError && e.code === 'NOT_FOUND') return null;
+        throw e;
+      }
+    );
     if (!visible) return { collection: null, permissions: null, items: [] };
 
     return await getPostContestCollectionDetails({

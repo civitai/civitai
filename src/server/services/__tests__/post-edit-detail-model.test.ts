@@ -86,6 +86,7 @@ describe('getPostEditDetail model', () => {
       id: 1,
       user: viewer(POST_OWNER),
       servableLevels: allBrowsingLevelsFlag,
+      ownerSeesHeld: true,
     });
 
     expect(post.parentModelId).toBe(3);
@@ -102,6 +103,7 @@ describe('getPostEditDetail model', () => {
       id: 1,
       user: viewer(POST_OWNER),
       servableLevels: allBrowsingLevelsFlag,
+      ownerSeesHeld: true,
     });
 
     expect(post.parentModelId).toBe(3);
@@ -116,6 +118,7 @@ describe('getPostEditDetail model', () => {
       id: 1,
       user: viewer(99, true),
       servableLevels: allBrowsingLevelsFlag,
+      ownerSeesHeld: true,
     });
 
     expect(post.parentModelId).toBe(3);
@@ -129,6 +132,7 @@ describe('getPostEditDetail model', () => {
       id: 1,
       user: viewer(POST_OWNER),
       servableLevels: allBrowsingLevelsFlag,
+      ownerSeesHeld: true,
     });
 
     expect(post.parentModelId).toBeNull();
@@ -145,6 +149,7 @@ describe('getPostEditDetail model', () => {
       id: 1,
       user: viewer(POST_OWNER),
       servableLevels: allBrowsingLevelsFlag,
+      ownerSeesHeld: true,
     });
 
     expect(post.parentModelId).toBeNull();
@@ -170,7 +175,12 @@ describe('getPostEditDetail model', () => {
     givenVersionOf({ id: 3, userId: MODEL_OWNER });
 
     await expect(
-      getPostEditDetail({ id: 1, user: viewer(MODEL_OWNER), servableLevels: allBrowsingLevelsFlag })
+      getPostEditDetail({
+        id: 1,
+        user: viewer(MODEL_OWNER),
+        servableLevels: allBrowsingLevelsFlag,
+        ownerSeesHeld: true,
+      })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(dbMock.dbRead.modelVersion.findUnique).not.toHaveBeenCalled();
   });

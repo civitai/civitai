@@ -839,7 +839,7 @@ type PostEditInput = GetByIdInput & {
   /** `requestServableLevels(ctx)`: the editor takes no level, so the domain cap is applied here. */
   servableLevels: number;
   /** The request carries the owner's view (`credentialViews`): the user's own held images show. */
-  ownerSeesHeld?: boolean;
+  ownerSeesHeld: boolean;
   /** `actsAsModerator(ctx)`: a moderator on a scoped key gets the owner's view of blocked media. */
   asModerator?: boolean;
 };
@@ -851,12 +851,11 @@ export const getPostEditDetail = async ({
   ownerSeesHeld,
   asModerator,
 }: PostEditInput) => {
-  const ownerView = ownerSeesHeld ?? true;
   const post = await getPostDetail({
     id,
-    user: postDetailReader(user, { asOwner: ownerView, asModerator: !!user.isModerator }),
+    user: postDetailReader(user, { asOwner: ownerSeesHeld, asModerator: !!user.isModerator }),
   });
-  if (!user.isModerator && !(ownerView && post.user.id === user.id))
+  if (!user.isModerator && !(ownerSeesHeld && post.user.id === user.id))
     throw throwAuthorizationError();
   const [editImages, texts] = await Promise.all([
     getPostEditImages({ id, user, servableLevels, ownerSeesHeld, asModerator }),

@@ -50,15 +50,15 @@ export function getPostDetailVisibility(
 
 /**
  * Who `getPostDetail` reads as: a credential without owner rights (a narrow-scope key) reads as no
- * one, so it gets no author, model-owner or moderator view. Without `views`, the user as given.
+ * one, so it gets no author, model-owner or moderator view.
  *
  * Stricter than `ownerOrModeratorViewer`, which keeps a moderator on a narrow key: a post read by id
  * also opens the poi-restricted and unpublished posts, so a narrow key gets neither view here.
  */
 export function postDetailReader<T extends { isModerator?: boolean | null }>(
   user: T | undefined,
-  views?: CredentialViews
+  views: CredentialViews
 ): T | undefined {
-  if (!user || !views) return user;
+  if (!user) return undefined;
   return views.asOwner ? { ...user, isModerator: views.asModerator } : undefined;
 }

@@ -20,7 +20,7 @@ export async function assertPostVisibleToViewer({
   id,
   user,
   views,
-}: GetByIdInput & { user?: SessionUser; views?: CredentialViews }) {
+}: GetByIdInput & { user?: SessionUser; views: CredentialViews }) {
   const post = await getPostDetail({ id, user: postDetailReader(user, views) });
   if (!post) throw throwNotFoundError();
   if (user && !user.isModerator) {
