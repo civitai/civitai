@@ -30,7 +30,8 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
 
 vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof BrowserSettings>()),
-  useBrowsingSettings: (selector: (s: object) => unknown) => selector({}),
+  // Autoplay GIFs on: since the card follows that setting, the background video only plays with it.
+  useBrowsingSettings: (selector: (s: object) => unknown) => selector({ autoplayGifs: true }),
 }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 
