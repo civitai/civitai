@@ -6638,8 +6638,10 @@ export const getGallerySettingsByModelId = async ({ id }: GetByIdInput) => {
   const cached = parseCachedGallerySettings(await redis.get(cacheKey));
   if (cached !== undefined) return cached;
 
-  const model = await getModel({
-    id: id,
+  // primary: this entry decides the hold for a week; a replica behind a flag write would cache the
+  // model unheld after the write's bust.
+  const model = await dbWrite.model.findFirst({
+    where: { id },
     select: { id: true, userId: true, gallerySettings: true, minor: true, sfwOnly: true },
   });
   if (!model) return null;
@@ -6678,19 +6680,36 @@ function createVersionModelCache() {
         where: { id: { in: ids } },
         select: { id: true, modelId: true },
       });
-      return Object.fromEntries(versions.map((version) => [version.id, version]));
+      const missing = missingIds(ids, versions);
+      let late: typeof versions = [];
+      if (missing.length)
+        // primary: a version not yet on the replica would leave its model unheld for this request
+        late = await dbWrite.modelVersion.findMany({
+          where: { id: { in: missing } },
+          select: { id: true, modelId: true },
+        });
+      return Object.fromEntries([...versions, ...late].map((version) => [version.id, version]));
     },
   });
+}
+
+function missingIds(ids: number[], found: { id: number }[]) {
+  const foundIds = new Set(found.map(({ id }) => id));
+  return ids.filter((id) => !foundIds.has(id));
 }
 let versionModelCacheInstance: ReturnType<typeof createVersionModelCache> | undefined;
 const versionModelCache = () => (versionModelCacheInstance ??= createVersionModelCache());
 
-/** The post-version cache's lookup: each post's model version id, from the replica. */
+/** The post-version cache's lookup: each post's model version id, from the replica or, for a post
+ * not on it yet, the primary. */
 export async function lookupPostModelVersions(ids: number[]) {
   const posts = (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_7))
     ? await readPostModelVersionIdsViaKysely((await loadKyselyDb()).kyselyRead, ids)
     : await readPostModelVersionIdsViaPrisma(dbRead, ids);
-  return Object.fromEntries(posts.map((post) => [post.id, post]));
+  const missing = missingIds(ids, posts);
+  // primary: a post not yet on the replica would leave its model unheld for this request
+  const late = missing.length ? await readPostModelVersionIdsViaPrisma(dbWrite, missing) : [];
+  return Object.fromEntries([...posts, ...late].map((post) => [post.id, post]));
 }
 
 function createPostVersionCache() {
@@ -6882,7 +6901,7 @@ export async function getDeletedModelVersionIds(
 
 /**
  * For each post on a minor or SFW-only model, the level its images may be served at and the model's
- * owner, who sees them whole. A post on no held model, or not yet on the replica, is absent.
+ * owner, who sees them whole. A post on no held model, or not found, is absent.
  */
 export async function getHeldLevelsByPost(
   postIds: number[],
