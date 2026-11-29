@@ -210,6 +210,41 @@ jobs:
       - name: Typecheck apps
         run: node scripts/ci/typecheck-apps.mjs
 
+  # The creator-studio production build. svelte-check and the unit suites accept code that `vite build`'s
+  # rollup parse rejects: an optional snippet parameter (`note?: string`) passed both, then failed the
+  # creator-studio-v0.0.86 image build 3/3. Placeholder DB URLs only let postbuild analyse import the server
+  # modules; nothing connects.
+  creator-studio-build:
+    name: Creator Studio build
+    runs-on: ${{ github.repository == 'civitai/civitai' && vars.CIVITAI_DC_OFF != 'true' && !endsWith(github.actor, '[bot]') && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && 'civitai-dc' || 'ubuntu-latest' }}
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - uses: ./.github/actions/pnpm-store-restore
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/pnpm-store-save
+
+      # `pnpm --filter` exits 0 when the name matches nothing, so the step also asserts the build wrote output.
+      - name: Build creator-studio
+        env:
+          DATABASE_URL: postgres://ci:ci@127.0.0.1:1/ci
+          DATABASE_REPLICA_URL: postgres://ci:ci@127.0.0.1:1/ci
+        run: |
+          rm -rf apps/creator-studio/.svelte-kit/output
+          pnpm --filter @civitai/creator-studio-app build
+          test -d apps/creator-studio/.svelte-kit/output/server
+
   apps:
     # Renaming is safe: neither `main` nor `release` has any required_status_checks (re-verified
     # 2026-10-29, and again 2026-11-23 when this job was sharded), so no merge gate keys on it. It
