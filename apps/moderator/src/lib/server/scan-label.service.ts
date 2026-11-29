@@ -84,6 +84,14 @@ const otherLiveLeases = (db: Db, itemId: number, userId: number, now: Date) =>
     .executeTakeFirstOrThrow()
     .then((r) => Number(r.n));
 
+const hasClaim = async (db: Db, itemId: number, userId: number) =>
+  !!(await db
+    .selectFrom('ScanLabelClaim')
+    .select('itemId')
+    .where('itemId', '=', itemId)
+    .where('userId', '=', userId)
+    .executeTakeFirst());
+
 const hasVoted = (db: Db, itemId: number, userId: number) =>
   db
     .selectFrom('ScanLabelVote')
@@ -505,8 +513,10 @@ export async function castVote(
     const csamHold = choice.block && choice.reason === CSAM_HOLD_REASON;
     const refusal = await voteRefusal(trx, item, itemId, userId, now);
     // A CSAM call on an item the blocked-elsewhere void closed still reaches the hold sweep: an image
-    // blocked for another reason may still need its CSAM report.
-    const lateHold = csamHold && refusal === 'blocked-elsewhere';
+    // blocked for another reason may still need its CSAM report. Only from a moderator the item was
+    // served to: a claim row, its lease expired or not.
+    const lateHold =
+      csamHold && refusal === 'blocked-elsewhere' && (await hasClaim(trx, itemId, userId));
     if ((refusal && !lateHold) || !item) return { ok: false, reason: refusal ?? 'not-open' };
 
     const inserted = await trx
