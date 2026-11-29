@@ -1050,6 +1050,65 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
     expect(mocks.updateWorkflow).not.toHaveBeenCalled();
   });
 
+  const panelWithSlots = (candidateImages: unknown[]) =>
+    givenPanel({ status: 'AwaitingSelection', metadata: { quantity: 2, candidateImages } });
+  const storedSlots = () =>
+    (writes()[0].metadata as { candidateImages: Array<Record<string, unknown>> }).candidateImages;
+
+  it('locks a slot whose output now carries a block, without reusing the key stored there', async () => {
+    panelWithSlots([
+      { key: 'stored-key', nsfwLevel: 1 },
+      { requiresUnlock: true, blockedReason: 'canUpgrade' },
+    ]);
+    givenWorkflow(
+      [output('b1', { nsfwLevel: 'pg', blockedReason: 'poi' }), output('b2', { nsfwLevel: 'pg' })],
+      {
+        allowMatureContent: true,
+      }
+    );
+
+    const result = await caller().unlockPanelGeneration({ panelId: PANEL_ID });
+
+    expect(storedSlots()[0]).toEqual({
+      requiresUnlock: true,
+      blockedReason: 'poi',
+      nsfwLevel: 1,
+      outputId: 'b1',
+    });
+    expect(result.candidateImages).not.toContain('stored-key');
+  });
+
+  it('reuses a stored key from the slot with the same output id, whatever the order', async () => {
+    panelWithSlots([
+      { key: 'key-of-b2', nsfwLevel: 1, outputId: 'b2' },
+      { requiresUnlock: true, blockedReason: 'canUpgrade', outputId: 'b1' },
+    ]);
+    givenWorkflow([output('b1', { nsfwLevel: 'pg' }), output('b2', { nsfwLevel: 'pg' })], {
+      allowMatureContent: true,
+    });
+
+    await caller().unlockPanelGeneration({ panelId: PANEL_ID });
+
+    const slots = storedSlots();
+    expect(slots.map((c) => c.outputId)).toEqual(['b1', 'b2']);
+    expect(slots[0].key).not.toBe('key-of-b2');
+    expect(slots[1].key).toBe('key-of-b2');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses, charging nothing, when every locked slot is one no output can be matched to', async () => {
+    panelWithSlots([
+      { key: 'clean', nsfwLevel: 1 },
+      { requiresUnlock: true, blockedReason: 'canUpgrade', unmatched: true },
+    ]);
+    givenWorkflow(bothRated);
+
+    await expect(caller().unlockPanelGeneration({ panelId: PANEL_ID })).rejects.toThrow(
+      /cannot be unlocked/
+    );
+    expect(mocks.updateWorkflow).not.toHaveBeenCalled();
+  });
+
   it('on the green site sends a slot rated above it as locked, with no key, and keeps a safe one', async () => {
     const unlockedSlots = async (isGreen: boolean) => {
       selectedPanel();

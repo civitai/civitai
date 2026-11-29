@@ -77,6 +77,7 @@ import {
   viewerPanelMetadata,
   type ViewerCandidate,
 } from '~/server/services/comics/panel-metadata';
+import { planCandidateSlots, type CandidateEntry } from '~/server/services/comics/panel-candidates';
 import { pollIterationWorkflow } from '~/server/services/orchestrator/poll-iteration';
 import { assertCanGenerate, getUserQueueStatus } from '~/server/services/orchestrator/queue-limits';
 import { getWorkflow, updateWorkflow } from '~/server/services/orchestrator/workflows';
@@ -256,12 +257,6 @@ async function submitComicGeneration({
  * ("pg", "pg13", "r"…); without this, downstream `isMature`/flag checks
  * silently coerce the string to NaN and treat mature candidates as safe.
  */
-/** The orchestrator's id for an output, stored on its candidate so a later run finds the same slot. */
-const outputIdOf = (output: unknown) => {
-  const id = (output as { id?: unknown } | null | undefined)?.id;
-  return typeof id === 'string' && id ? { outputId: id } : {};
-};
-
 function normalizeCandidateNsfwLevel(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
@@ -3244,19 +3239,7 @@ export const comicsRouter = router({
             void imgWidth; // dimensions captured at selection time, not here
             void imgHeight;
 
-            // Preserve any S3 keys we already downloaded for this index in a
-            // prior poll — important so unlocking only re-downloads the
-            // newly-clean candidates rather than re-uploading the whole batch.
-            const previousByIndex = persistedCandidates;
-            const newCandidates: Array<
-              | { key: string; nsfwLevel?: number; outputId?: string }
-              | {
-                  requiresUnlock: true;
-                  blockedReason: string;
-                  nsfwLevel?: number;
-                  outputId?: string;
-                }
-            > = [];
+            const newCandidates: CandidateEntry[] = [];
             // Per-index transient blurred preview URLs returned to the owner
             // through the poll response only.
             const blurredPreviews: Array<string | null> = [];
@@ -3266,59 +3249,41 @@ export const comicsRouter = router({
               backend: multiBackend,
             } = await getImageUploadBackend();
 
+            const slotPlans = planCandidateSlots(
+              rawOutputs,
+              persistedCandidates,
+              rawOutputs.map((o) => normalizeCandidateNsfwLevel((o as any)?.nsfwLevel))
+            );
             for (let i = 0; i < rawOutputs.length; i++) {
               const candidateImg = rawOutputs[i];
-              // Capture the orchestrator-derived nsfwLevel per slot so the
-              // picker can blur mature candidates by default. Without this,
-              // mature outputs that aren't `blockedReason`'d (e.g. on red with
-              // allowMatureContent) flow to the picker uncensored.
-              const nsfwLevel = normalizeCandidateNsfwLevel((candidateImg as any)?.nsfwLevel);
-
-              // Locked candidate: marker only. The orchestrator MAY provide a
-              // blurred preview URL (we forward it transiently in the response)
-              // or omit the URL entirely (`available: false`) — either way we
-              // never persist it.
-              if (candidateImg?.blockedReason) {
-                newCandidates.push({
-                  ...outputIdOf(candidateImg),
-                  requiresUnlock: true,
-                  blockedReason: candidateImg.blockedReason as string,
-                  ...(nsfwLevel != null ? { nsfwLevel } : {}),
-                });
+              const plan = slotPlans[i];
+              // Nothing new for the slot: keep what it held, or leave it out. The preview list
+              // follows the candidates one for one.
+              const keepPrevious = () => {
+                if (!('previous' in plan) || !plan.previous) return;
+                newCandidates.push(plan.previous);
+                blurredPreviews.push(null);
+              };
+              if (plan.kind === 'missing') {
+                keepPrevious();
+                continue;
+              }
+              // Locked candidate: marker only. The orchestrator MAY provide a blurred preview URL
+              // (forwarded transiently in the response), which is never persisted.
+              if (plan.kind === 'locked' || plan.kind === 'reuse') {
+                newCandidates.push(plan.entry);
                 blurredPreviews.push(
-                  typeof candidateImg.url === 'string' && candidateImg.url
+                  plan.kind === 'locked' && typeof candidateImg.url === 'string' && candidateImg.url
                     ? (candidateImg.url as string)
                     : null
                 );
                 continue;
               }
 
-              if (!candidateImg?.url) {
-                blurredPreviews.push(null);
-                continue;
-              }
-
-              // Clean candidate: reuse existing S3 key if we already downloaded
-              // this slot in a prior poll.
-              const prev = previousByIndex[i] as any;
-              if (prev && typeof prev.key === 'string') {
-                newCandidates.push({
-                  ...outputIdOf(candidateImg),
-                  key: prev.key,
-                  ...(typeof prev.nsfwLevel === 'number'
-                    ? { nsfwLevel: prev.nsfwLevel }
-                    : nsfwLevel != null
-                    ? { nsfwLevel }
-                    : {}),
-                });
-                blurredPreviews.push(null);
-                continue;
-              }
-
               try {
                 const resp = await fetch(candidateImg.url, { signal: fetchTimeoutSignal(120_000) });
                 if (!resp.ok) {
-                  blurredPreviews.push(null);
+                  keepPrevious();
                   continue;
                 }
                 const buf = Buffer.from(await resp.arrayBuffer());
@@ -3334,14 +3299,14 @@ export const comicsRouter = router({
                 registerMediaLocation(s3Key, multiBackend, buf.length);
                 await recordMintedUploadKey(s3Key, ctx.user!.id, ctx.track);
                 newCandidates.push({
-                  ...outputIdOf(candidateImg),
                   key: s3Key,
-                  ...(nsfwLevel != null ? { nsfwLevel } : {}),
+                  ...(plan.nsfwLevel != null ? { nsfwLevel: plan.nsfwLevel } : {}),
+                  ...(plan.outputId ? { outputId: plan.outputId } : {}),
                 });
                 blurredPreviews.push(null);
               } catch (e) {
                 console.error(`Failed to upload candidate image for panel ${panel.id}:`, e);
-                blurredPreviews.push(null);
+                keepPrevious();
               }
             }
 
@@ -3370,7 +3335,7 @@ export const comicsRouter = router({
             // actually changes. Subsequent polls just refresh the transient
             // preview URLs for any still-locked entries.
             const metadataChanged =
-              JSON.stringify(previousByIndex) !== JSON.stringify(newCandidates);
+              JSON.stringify(persistedCandidates) !== JSON.stringify(newCandidates);
             if (metadataChanged || panel.status !== ComicPanelStatus.AwaitingSelection) {
               await writePolledPanel(panel.id, {
                 status: ComicPanelStatus.AwaitingSelection,
@@ -3671,6 +3636,14 @@ export const comicsRouter = router({
       // Only a multi-image generation stores candidates; a selection leaves them stored and the
       // panel Ready, so the status cannot tell the two apart.
       const isSinglePanelBlocked = candidates.length === 0;
+      const lockedCandidates = candidates.filter((c) => c?.requiresUnlock);
+      if (
+        lockedCandidates.length > 0 &&
+        lockedCandidates.every((c) => (c as { unmatched?: boolean }).unmatched)
+      ) {
+        // No output these slots stand for is known, so paying would release nothing.
+        throw throwBadRequestError('These images cannot be unlocked. Please regenerate.');
+      }
 
       // Lift the mature restriction at the orchestrator. It charges yellow Buzz even when the
       // workflow's cap leaves nothing to release, so the cap check runs before the write.
@@ -3837,70 +3810,44 @@ export const comicsRouter = router({
           };
         }
 
-        // Multi-image: replace each `requiresUnlock` slot with a freshly downloaded S3 key, in
-        // stable orchestrator order. Already-clean slots keep their existing key (no re-upload).
-        const previousByIndex = candidates;
-        const newCandidates: Array<
-          | { key: string; nsfwLevel?: number; outputId?: string }
-          | { requiresUnlock: true; blockedReason: string; nsfwLevel?: number; outputId?: string }
-        > = [];
+        // Multi-image: replace each `requiresUnlock` slot with a freshly downloaded S3 key.
+        // Already-clean slots keep their existing key (no re-upload).
+        const newCandidates: CandidateEntry[] = [];
         const {
           s3: s3Multi,
           bucket: multiBucket,
           backend: multiBackend,
         } = await getImageUploadBackend();
 
+        const slotPlans = planCandidateSlots(
+          outputs,
+          candidates,
+          outputs.map((o) => normalizeCandidateNsfwLevel((o as any)?.nsfwLevel))
+        );
         for (let i = 0; i < outputs.length; i++) {
           const out = outputs[i];
-          const prev = previousByIndex[i] as any;
-          const slotNsfwLevel = normalizeCandidateNsfwLevel((out as any)?.nsfwLevel);
-
-          if (prev && typeof prev.key === 'string') {
-            newCandidates.push({
-              ...outputIdOf(out),
-              key: prev.key,
-              ...(typeof prev.nsfwLevel === 'number'
-                ? { nsfwLevel: prev.nsfwLevel }
-                : slotNsfwLevel != null
-                ? { nsfwLevel: slotNsfwLevel }
-                : {}),
-            });
+          const plan = slotPlans[i];
+          if (plan.kind === 'locked' || plan.kind === 'reuse') {
+            newCandidates.push(plan.entry);
             continue;
           }
-
-          if (!out?.url) {
-            // Orchestrator still has nothing for this slot — keep it locked
-            // so a subsequent poll can pick it up if/when it materializes.
-            newCandidates.push({
-              ...outputIdOf(out),
-              requiresUnlock: true,
-              blockedReason: out?.blockedReason ?? 'canUpgrade',
-              ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
-            });
-            continue;
-          }
-
-          if (out.blockedReason) {
-            // Still blocked even after the unlock (POI, minor, etc.). Keep
-            // the marker so the picker doesn't render it as selectable.
-            newCandidates.push({
-              ...outputIdOf(out),
-              requiresUnlock: true,
-              blockedReason: out.blockedReason,
-              ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
-            });
+          // Still nothing for this slot, or its download fails: keep it locked so a later poll can
+          // pick it up.
+          const stillLocked: CandidateEntry = plan.previous ?? {
+            requiresUnlock: true,
+            blockedReason: out?.blockedReason ?? 'canUpgrade',
+            ...(plan.nsfwLevel != null ? { nsfwLevel: plan.nsfwLevel } : {}),
+            ...(plan.outputId ? { outputId: plan.outputId } : {}),
+          };
+          if (plan.kind === 'missing') {
+            newCandidates.push(stillLocked);
             continue;
           }
 
           try {
             const resp = await fetch(out.url, { signal: fetchTimeoutSignal(120_000) });
             if (!resp.ok) {
-              newCandidates.push({
-                ...outputIdOf(out),
-                requiresUnlock: true,
-                blockedReason: 'canUpgrade',
-                ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
-              });
+              newCandidates.push(stillLocked);
               continue;
             }
             const buf = Buffer.from(await resp.arrayBuffer());
@@ -3916,21 +3863,16 @@ export const comicsRouter = router({
             registerMediaLocation(s3Key, multiBackend, buf.length);
             await recordMintedUploadKey(s3Key, ctx.user!.id, ctx.track);
             newCandidates.push({
-              ...outputIdOf(out),
               key: s3Key,
-              ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
+              ...(plan.nsfwLevel != null ? { nsfwLevel: plan.nsfwLevel } : {}),
+              ...(plan.outputId ? { outputId: plan.outputId } : {}),
             });
           } catch (e) {
             console.error(
               `Failed to download unlocked candidate for panel ${panel.id} slot ${i}:`,
               e
             );
-            newCandidates.push({
-              ...outputIdOf(out),
-              requiresUnlock: true,
-              blockedReason: 'canUpgrade',
-              ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
-            });
+            newCandidates.push(stillLocked);
           }
         }
 
