@@ -711,12 +711,9 @@ function presentDeclaration(
     indexes: Object.fromEntries(decl.indexes),
     showAuthor: decl.showAuthor,
     ...(decl.keyedBy ? { keyedBy: decl.keyedBy, open } : {}),
-    // An EXTENSION collection names its base (`@civitai/sdk`'s `extended()` reads it here): the
-    // source app's blockId and its collection. Copied field by field, so a later key on the
-    // parsed declaration never reaches the reply unreviewed. Only while the `extensions` switch
-    // is on: switching it off and deploying is the ROLLBACK lever (portable-data design §8):
-    // `extended()` then refuses `extensions_not_supported`, and the collection keeps serving
-    // as a plain private one.
+    // An extension collection names its base (source blockId + collection); the SDK's
+    // `extended()` reads this key. Gated on the `extensions` switch: turning it off is the
+    // rollback lever, and the collection then serves as a plain private one.
     ...(extensionsEnabled && decl.extends
       ? { extends: { from: decl.extends.from, collection: decl.extends.collection } }
       : {}),
