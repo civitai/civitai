@@ -983,9 +983,7 @@ export interface PageBlockHostProps {
    */
   fit?: 'viewport' | 'fill';
   /**
-   * Controls the MOUNTER adds to the chrome bar's trailing cluster (`AppBlockChrome`'s
-   * `actions`). Omitted on every surface but the App Assistant's preview, which puts its own
-   * Reload, preview notes and app activity there instead of in rows of its own.
+   * Passed to the chrome bar as `AppBlockChrome`'s `actions`; see that prop.
    */
   chromeActions?: ReactNode;
 }

@@ -58,8 +58,7 @@ export const PREVIEW_DATA_RESETS = 'Data saved in the preview resets when it rel
 const TOOLBAR_TARGET = 'min-h-11 min-w-11 md:min-h-7 md:min-w-7';
 
 /**
- * The preview's notes, behind an info button: they used to be a row of their own over the frame.
- * Over the app's cross-origin frame, so `useIframeAwareMenu` closes it on a click into the app.
+ * The preview's notes, behind an info button. Over the app's cross-origin frame, so `useIframeAwareMenu` closes it on a click into the app.
  */
 function PreviewNotes() {
   const menu = useIframeAwareMenu();

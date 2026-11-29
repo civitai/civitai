@@ -39,8 +39,8 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', () => ({
     const composer = () => document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]');
     props.chatRef.current = {
       send: vi.fn(),
-      // As `<civitai-chat>`'s own (components-chat 0.35.1): after a turn of the event loop, it puts
-      // the text in the message box and focuses the box.
+      // As `<civitai-chat>`'s own: after a turn of the event loop, it puts the text in the message
+      // box and focuses the box.
       compose: async (text: string) => {
         await Promise.resolve();
         const box = composer();
@@ -692,13 +692,8 @@ describe('/apps/build at 1440 x 900 (desktop)', () => {
 /**
  * 🔴 `/apps/build` ON A PHONE, WITH A PREVIEW: THE APP GETS THE SCREEN, AND NOTHING PAINTS OVER IT.
  *
- * The reported screenshot (an Android phone, Brave, 360px wide with ~620px of page under its
- * toolbars) showed the app's own content drawn over the "App activity" strip under it, and the
- * card's bottom cut off. The cause: the page host never shrinks below `FILL_MIN_HEIGHT_PX`, the
- * box it sat in (`AppAssistantPreview`'s frame region) did not contain an overflow, and the host's
- * frame wrapper is positioned, so its overflow painted over the later, unpositioned strip while
- * the pane's `overflow: hidden` clipped the rest. Three rows over the frame (the notice, the
- * toolbar) and one under it (the strip) are what left the host less than its floor.
+ * The page host never shrinks below `FILL_MIN_HEIGHT_PX`, so the frame region must contain its
+ * overflow, or the host paints over the siblings after it.
  *
  * The pane here is the real preview over the real page host; see the `DevTunnelBlockHost`
  * stand-in at the top of this file for the one part that is not.
@@ -795,11 +790,7 @@ describe.each([
     await mountPage(viewport);
     await startPagePreview();
     const rows = pageRows();
-    // Above the app, under the site's subnav: the one header row (title, Chat | Preview, the app
-    // switcher), the gap to the card and the card's toolbar (the app's chrome bar, which now holds
-    // the preview's controls). Measured at 360 x 620, 360 x 740 and 412 x 915: 124px with this
-    // layout; 208px before it (a header row, a full-width Chat | Preview row, the notice row and
-    // the bar), with the 58px App activity strip under the app on top of that. Budget: 130px.
+    // Header row, gap and the app's chrome bar: one row each. 130px leaves slack for font rounding.
     expect(rows.above, JSON.stringify(rows)).toBeLessThanOrEqual(130);
     // Nothing under the app but the card's own border.
     expect(rows.below, JSON.stringify(rows)).toBeLessThanOrEqual(2);

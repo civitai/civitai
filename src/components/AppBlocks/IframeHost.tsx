@@ -477,9 +477,8 @@ export function AppBlockChrome({
   /** The app's own route on the page host, attached to a feedback report. */
   appRoute?: string;
   /**
-   * The mounter's own controls, first in the trailing cluster (before feedback and ⋮). Only the
-   * App Assistant's preview passes any (its Reload, preview notes and app activity), so every other
-   * surface renders the bar it always has. Host-rendered, never from the app's iframe.
+   * The mounter's own controls, first in the trailing cluster (before feedback and ⋮).
+   * Host-rendered, never from the app's iframe.
    */
   actions?: ReactNode;
 }) {
