@@ -336,7 +336,7 @@ environment, and they must never switch the reader on. Without a reader the miss
   by `CLICKHOUSE_METRICS_REQUEST_TIMEOUT_MS` (default 10000); it shares the read cap's value but has
   its own slots. A populate reads it instead of the reader above only while the Flipt flag
   `image-metrics-dedicated-clickhouse` is on: the Node app's key, so one switch moves both runtimes.
-  Besides the per-viewer `personal-hot-lead` read on model.getAll (§15.2.3, a fallback decision only),
+  Besides the per-viewer `personal-hot-lead` read on model.getAll (§15.2.3),
   feed-go evaluates no other Flipt flag (§8): this one is read by `internal/flipt` (stdlib, the
   server's `POST /evaluate/v1/boolean` with `FLIPT_URL`, `FLIPT_FETCHER_SECRET`, `FLIPT_ENVIRONMENT`,
   entity `global`, no context: the arguments Node's global gate passes; the flag's plain on/off only, the server's evaluator is not the engine Node runs) every 5 s in the background, so a
@@ -2923,7 +2923,7 @@ read would see. Serving needs a Go-first miss measurement and Go-side miss filli
 | Area | Ported | Falls back (reason) |
 |---|---|---|
 | Input | every sort but Recently Added; `period` / `periodMode`; `limit`; the keyset cursor; `types`, `checkpointType`, `baseModels`, `tag` / `tagname`, `username` / `user`, `fileFormats`, `fromPlatform`, `earlyAccess`, `paidAccess`, `onSale`, `archived`, the licensing filters, `excludedTagIds`, `excludedUserIds`, `disablePoi`, `disableMinor`, `collectionId` with `collectionTagId` (§15.2.1); Hot with a base-model filter (the official-checkpoint pin, §15.2.2); `ids` and `followed`, each only behind its own switch (§15.2.4); `newCreators` (§15.2.8) and `publishedFrom` / `publishedTo` (§15.2.9), each only behind its own switch; a text `query`, `hidden` and Recently Added beside a collection, each only behind its own switch (§15.2.10–§15.2.12) | `query` (Meilisearch) and `hidden` with their switches off (§15.2.10, §15.2.11), `followed` and `ids` with their switches off (§15.2.4), `newCreators` with its switch off (§15.2.8), `modelVersionIds`, `status`, `needsReview`, `pending`, `supportsGeneration`, `isFeatured`, `availability`, `publishedFrom` / `publishedTo` with their switch off (§15.2.9), `poiOnly` / `minorOnly`, `page` (`input-<key>`); with the published-range switch on, a range getModelsRaw refuses (`input-published-range`) or a day the schema refuses (`input-invalid`); with the `newCreators` switch on, a board entry Node would rebuild or refresh (`new-creators-miss`, `new-creators-stale`, `new-creators-read-failed`); `hidePaid` true with its switch off, the default (`input-hidePaid`, §15.2.7); Recently Added without a collection, or beside one with its switch off (`model-sort-recently-added`, §15.2.12); with the text-search switch on, no search host or a refused call (`input-query`) or a failed one (`model-query-search-failed`); a `collectionId` or `collectionTagId` that is not an int4 integer (`model-collection-id`; not a number, `null` included, is `input-invalid`); a cursor Node answers with a 400, or a date token not in Postgres' CONCAT form (`model-cursor`); `ids` present at all, `[]` and `""` included, with its switch off (`input-ids`); with it on, an id JS `Number` does not read as an int4 integer (`model-ids`) |
-| Viewer | as §4 | as §4; a signed-in request with no level (`model-level-absent`: the saved level is not read); a viewer the `personal-hot-lead` flag is on for on page 1 of a Hot feed Node leads (on any page with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` off), or one it could not be read for (`model-getall-personal-hot-lead`, `model-getall-personal-hot-lead-unknown`; a later page's lead read, `model-getall-personal-hot-lead-read-failed` / `-undecodable`; temporary, §15.2.3) |
+| Viewer | as §4 | as §4; a signed-in request with no level (`model-level-absent`: the saved level is not read); a viewer the `personal-hot-lead` flag is on for on page 1 of a Hot feed Node leads with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` off (on a later page with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` off), or one it could not be read for (`model-getall-personal-hot-lead`, `model-getall-personal-hot-lead-unknown`; the lead entry's read, `model-getall-personal-hot-lead-read-failed` / `-undecodable`; page 1's compute, `model-getall-personal-hot-lead-candidates` / `-hidden` / `-failed`; §15.2.3) |
 | Flags | the state production runs (§15.3) | any model flag mirror off (`flag-off-state`) |
 | Lookups | the tag by name and the creator by name on the replica; the blocked tag list; the collection read permission on the replica | a creator the replica does not hold (`model-username-miss`: Node reads the primary, then 404s); the blocked list absent or unreadable (`blocked-tags-miss`, `blocked-tags-stale`) |
 | Covers | the owner's image on the shown version, or located on another of the model's versions (§15.1 step 4); a chosen cover neither finds and that has no featured community showcase row for the model (Node's `withCommunityCovers` finds nothing either) | a chosen cover neither finds that has a Community, not-removed `ModelVersionShowcaseItem` row on a version of the model (`model-community-cover`: Node may serve that community image as the cover, §16.9) |
@@ -2982,17 +2982,50 @@ this) leads the first page with the official checkpoints and drops them from eve
   Node's `NOT IN (…)`), so a cursor never re-emits them; a later page (a cursor) runs no pinned page.
   Neither filter relaxes the private-model filter. The answer's `nextCursor` is the main loop's.
 
-### 15.2.3 The personal Hot lead (temporary)
+### 15.2.3 The personal Hot lead
 
 An experiment in the Node app: for a viewer the Flipt flag `personal-hot-lead` is on for, page 1 of
 the default Hot feed leads with models picked for them (`getPersonalLeadIdsForFeed` in
 `src/server/controllers/model.controller.ts`, `getPersonalLeadModelIds` in
 `src/server/services/model.service.ts`), and every later page of that feed drops the ids of the
 viewer's cached lead from the stream, so no model shown in the lead comes back further down. Page 1
-is not ported: it falls back (`internal/server/personal_lead.go`) until the experiment is decided;
-then the lead is ported, or the fallback and this section are removed. A later page is ported behind
-`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` (default off: it falls back too, as before the port), so a
-flagged viewer's whole Hot feed matches Node's either way.
+is ported behind `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` and a later page behind
+`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` (each default off: that page falls back,
+`internal/server/personal_lead.go`, as before its port), so a flagged viewer's whole Hot feed matches
+Node's whichever are on.
+
+- **Page 1** (no cursor; `modelfeed.Request.PersonalLeadFirstPage`, `internal/modelfeed/personal_lead_page1.go`).
+  Node's `getPersonalLeadModelIds` with `firstPage: true` (`model.service.ts`, the `PERSONAL_LEAD_*`
+  constants and `pickPersonalLead` / `computePersonalLead`). The entry above is read first: a list is
+  the lead, served as it is (a cached `[]` included); a missing entry, or any value that is not a list,
+  is computed. The compute races a 150 ms budget (`PERSONAL_LEAD_BUDGET_MS`): it reads the global
+  candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`: every model with a
+  version new in 14 days, hottest first, at most 5000; kept in process for 60 s as Node's
+  `candidatesL1`), then together the viewer's stake (`listModelStake` on the replica: recommended
+  reviews and the Favorite and Notify engagements, each capped at 500, Notify newest first, and every
+  Mute), their follows (`getUserFollows`, as the image feed reads it) and their hidden preferences
+  (`getAllHiddenForUser`'s hidden models and hidden / blocked / blocked-by users, from
+  `packed:user:<id>:hidden-prefs`). The pick: a stake arm of the models they hold a non-muted stake
+  in whose new version came after their latest touch, then a creator arm of one model per creator
+  they follow or hold a stake with (models they have no stake in), each arm in Hot order (a stable
+  sort on `hotScore ?? 0`); the viewer's own, muted, hidden and blocked-owner models and versions
+  outside the browsing level are dropped; the first 6 (`PERSONAL_LEAD_K`). The lead is cached at the
+  entry for an hour (`PERSONAL_LEAD_TTL_S`), msgpackr's bytes for the list (so the later-page read,
+  Go's or Node's, sees it). Past the budget the page has no lead and `[]` is cached for 60 s
+  (`PERSONAL_LEAD_TIMEOUT_TTL_S`), as Node does. The page then fetches the lead alone (take its
+  length) and puts the items back in the lead's order, then the official ids the lead does not hold
+  (Hot order), then the main pages with lead and official ids excluded
+  (`[...leadItems, ...pinned.items, ...results]`). Hand-backs, each with nothing written: a candidate
+  list that is missing, stale (`cachedAt` older than 5 min), unreadable or misshapen
+  (`model-getall-personal-hot-lead-candidates`: Node serves a stale list while it refreshes it in the
+  background, and gives no lead on a missing one; this service never refreshes the list, so handing
+  those pages back is what keeps it refreshed); a hidden-preferences hash lacking a field
+  `getAllHiddenForUser` would fill from the database, or holding one this side cannot read
+  (`model-getall-personal-hot-lead-hidden`); a follows miss this side cannot compute (`user-follows-miss`);
+  a failed compute (`model-getall-personal-hot-lead-failed`: Node answers its own failure with no lead,
+  which a page computed here could not tell from one Node would not have failed); and the entry's
+  `-read-failed` / `-undecodable` as on a later page. Timing is the one input not shared: a compute
+  near the budget can land on opposite sides of it here and in Node.
 
 - **Later pages** (a cursor; `modelfeed.Request.PersonalLeadCursor`, `modelfeed.PackedPersonalLeads`).
   Node's `getPersonalLeadModelIds` with `firstPage: false` only reads `<key>:<userId>:<browsingLevel>`
@@ -3030,15 +3063,17 @@ flagged viewer's whole Hot feed matches Node's either way.
 - **`FLIPT_DEPLOYMENT_ID`.** Node adds `deploymentId` to the context when it is set, so a segment
   on it answers by pool: the feed-go Deployment must set it to the value the Node pool serving
   model.getAll sets (an infra-repo change, outside this tree).
-- **Fail closed.** On, page 1 is `model-getall-personal-hot-lead` (a later page too, with the switch
-  off). Unknown (no `FLIPT_URL`, an
+- **Fail closed.** On, page 1 is `model-getall-personal-hot-lead` with its switch off (a later page
+  too, with its switch off). Unknown (no `FLIPT_URL`, an
   unreachable server, a non-200, a key Flipt does not know, the backoff) is
   `model-getall-personal-hot-lead-unknown`: either is proxied to the Node app, which answers it
   correctly. Off, the page is served. The server's evaluator is not the engine Node runs; for a
   boolean flag both hash the threshold rollout the same way, but that is not parity-checked here.
 - **Where.** `computeModelGetAll`, so on the public route and in the shadow alike: a flagged
-  viewer's sample of page 1 (of any page, with the switch off) is `unsupported`, never a diff against
-  Node's led page; with the switch on, a later page is computed and compared like any other. The Go-first probe (§7.1) does not run the gate: it measures cache
+  viewer's sample of a page whose switch is off is `unsupported`, never a diff against Node's led page;
+  with the switch on, a later page is computed and compared like any other, and page 1 is computed
+  from the entry Node cached when it answered (a shadow sample never computes or writes a lead,
+  `modelfeed.Request.PersonalLeadNoCompute`: an uncached one is `unsupported`). The Go-first probe (§7.1) does not run the gate: it measures cache
   presence, which the gate does not read.
 
 ### 15.2.4 `ids` and `followed` (each behind its own switch, default off)

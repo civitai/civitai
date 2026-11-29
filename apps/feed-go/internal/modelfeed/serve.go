@@ -110,6 +110,9 @@ type Deps struct {
 	// Hot feed excludes (Request.PersonalLeadCursor; nil: such a page falls back,
 	// ReasonPersonalLeadReadFailed).
 	PersonalLeads PersonalLeads
+	// PersonalLeadPage1 computes and caches a flagged viewer's lead for page 1 of their Hot feed
+	// (Request.PersonalLeadFirstPage; nil: such a page falls back, ReasonPersonalHotLead).
+	PersonalLeadPage1 *PersonalLeadPage1
 	// Search answers the text search (`query`, Ports.Query): the search index the Node app's
 	// searchClient reads. nil = not configured (such a request falls back, `input-query`).
 	Search v1models.ModelSearcher
@@ -153,9 +156,17 @@ type Request struct {
 	// PersonalLeadCursor: the viewer is one the `personal-hot-lead` flag is on for, on a page of a feed
 	// Node leads (Input.PersonalHotLeadEligible), and FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR is on.
 	// Serve then answers a later page (a cursor) with the viewer's cached lead excluded, as
-	// getPersonalLeadModelIds answers `firstPage: false`; page 1 (no cursor) falls back
-	// (ReasonPersonalHotLead), since the lead it carries is not computed here.
+	// getPersonalLeadModelIds answers `firstPage: false`; page 1 (no cursor) with this mark falls back
+	// (ReasonPersonalHotLead): page 1 is PersonalLeadFirstPage's.
 	PersonalLeadCursor bool
+	// PersonalLeadFirstPage: the same viewer and feed on page 1 (no cursor), with
+	// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 on. Serve then leads the page with the viewer's lead as
+	// getPersonalLeadModelIds answers `firstPage: true` (personalLeadFirstPage): the cached entry, or one
+	// computed under Node's budget and cached for the later pages.
+	PersonalLeadFirstPage bool
+	// PersonalLeadNoCompute (a shadow sample, which Node has already answered) hands back a page 1 whose
+	// lead is not cached instead of computing and caching one.
+	PersonalLeadNoCompute bool
 }
 
 // Answer is one computed answer.
@@ -169,7 +180,8 @@ type Answer struct {
 // Serve is getModelsInfiniteHandler for the supported subset, then getModelsFeed. The
 // official-checkpoint pin (Hot with a base-model filter) leads the first page only; pinned items do
 // not count towards `limit` and are excluded from every loop page, so a cursor never re-emits them.
-// A flagged viewer's later page (Request.PersonalLeadCursor) also excludes their cached lead.
+// A flagged viewer's later page (Request.PersonalLeadCursor) also excludes their cached lead; their
+// page 1 (Request.PersonalLeadFirstPage) leads with it, ahead of the official pin, and excludes it.
 func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	in := req.Input
 	level, err := resolveLevel(in, req)
@@ -197,23 +209,42 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 			}
 		}
 	}
-	if req.PersonalLeadCursor {
+	officialIDs := pinnedIDs
+	var leadIDs []int
+	switch {
+	case req.PersonalLeadCursor:
 		lead, err := personalLeadExclusion(ctx, d, req, level)
 		if err != nil {
 			return nil, err
 		}
 		pinnedIDs = leadFirst(lead, pinnedIDs)
+	case req.PersonalLeadFirstPage:
+		if leadIDs, err = personalLeadFirstPage(ctx, d, req, level); err != nil {
+			return nil, err
+		}
+		pinnedIDs = leadFirst(leadIDs, pinnedIDs)
 	}
 	var pinned []any
 	loaded := false
 	// One board read for the whole request, made where the first page reaches it.
 	board := &newCreatorsRead{color: req.BoardColor}
-	if len(pinnedIDs) > 0 && in.Cursor == "" {
-		page, err := servePage(ctx, d, in, level, "", req.Viewer, now, pageScope{take: len(pinnedIDs), only: pinnedIDs, board: board})
-		if err != nil {
-			return nil, err
+	if in.Cursor == "" {
+		// Page 1: `fetchPinned(leadIds)`, its items in the lead's own order, then
+		// `fetchPinned(officialIds.filter((id) => !leadIds.includes(id)))` in the query's Hot order.
+		if len(leadIDs) > 0 {
+			page, err := servePage(ctx, d, in, level, "", req.Viewer, now, pageScope{take: len(leadIDs), only: leadIDs, board: board})
+			if err != nil {
+				return nil, err
+			}
+			pinned, loaded = inLeadOrder(page.items, leadIDs), page.loaded
 		}
-		pinned, loaded = page.items, page.loaded
+		if rest := without(officialIDs, leadIDs); len(rest) > 0 {
+			page, err := servePage(ctx, d, in, level, "", req.Viewer, now, pageScope{take: len(rest), only: rest, board: board})
+			if err != nil {
+				return nil, err
+			}
+			pinned, loaded = append(pinned, page.items...), loaded || page.loaded
+		}
 	}
 	items := make([]any, 0, len(pinned)+in.Limit)
 	var nextCursor any = superjson.Undefined{}
@@ -245,8 +276,8 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 // personalLeadExclusion is getPersonalLeadIdsForFeed's answer for a flagged viewer's later page: the
 // lead ids cached for the viewer at the request's resolved level (getModelsInfiniteHandler's
 // input.browsingLevel), which getModelsFeed then excludes from every loop page beside the official
-// pin. A level of 0 is Node's `!browsingLevel`: no lead, nothing read. Page 1 never reaches the read:
-// it carries the lead itself, which is not computed here.
+// pin. A level of 0 is Node's `!browsingLevel`: no lead, nothing read. Page 1 never reaches this read
+// (personalLeadFirstPage answers it, with Request.PersonalLeadFirstPage).
 func personalLeadExclusion(ctx context.Context, d *Deps, req Request, level int) ([]int, error) {
 	if req.Input.Cursor == "" || req.Viewer == nil {
 		return nil, fallback.New(ReasonPersonalHotLead)

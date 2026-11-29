@@ -123,8 +123,15 @@ type Config struct {
 	// GetAllServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): compute
 	// a later page (a cursor) of the Hot feed of a viewer the `personal-hot-lead` flag is on for, with
 	// the viewer's cached lead excluded as Node's later page excludes it (DESIGN.md §15.2.3). Off, it is
-	// the `model-getall-personal-hot-lead` fallback, as before; page 1 always is.
+	// the `model-getall-personal-hot-lead` fallback, as before; page 1 is
+	// GetAllServePersonalLeadPage1's.
 	GetAllServePersonalLeadCursor bool
+	// GetAllServePersonalLeadPage1 is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 (default off): compute
+	// page 1 of the Hot feed of a viewer the `personal-hot-lead` flag is on for, leading with the
+	// viewer's lead as Node's getPersonalLeadModelIds does (the cached entry, else computed under Node's
+	// 150 ms budget and cached for the later pages; DESIGN.md §15.2.3). Off, page 1 is the
+	// `model-getall-personal-hot-lead` fallback, as before.
+	GetAllServePersonalLeadPage1 bool
 	// GetAllServeInputQuery is FEED_GO_GETALL_SERVE_INPUT_QUERY (default off): compute a model.getAll
 	// request with a text `query` (getModelsRaw's search, over the search index GET /api/v1/models reads:
 	// SEARCH_HOST). Off, or with no search host, it is the `input-query` fallback.
@@ -553,6 +560,7 @@ func Load() (*Config, error) {
 		GetAllServeUserCosmeticsMiss:    boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
 		GetAllServeMembershipMiss:       boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
 		GetAllServePersonalLeadCursor:   boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
+		GetAllServePersonalLeadPage1:    boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1", false),
 		GetAllServeInputQuery:           boolEnv("FEED_GO_GETALL_SERVE_INPUT_QUERY", false),
 		GetAllServeInputHidden:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_HIDDEN", false),
 		GetAllServeSortRecentlyAdded:    boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
