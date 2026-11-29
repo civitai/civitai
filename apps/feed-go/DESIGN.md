@@ -3946,11 +3946,15 @@ calls, with the same request, then reading the hits' ids through the model state
    (`String(offset + limit)`) and is dropped; `nextPage` is the request's query with that cursor. No
    hit is an empty page (`runModelSearch`'s `noTextMatches`): Node still sends its statement with no
    id clause and discards the rows, so none is sent here. A blocked `tag` empties the page after the
-   search and keeps the search's cursor, as Node's order of calls does.
+   search, so every refill round (4.) finds it empty too.
 3. **The statement.** `ids: searchIds`, no cursor, no skip, the request's sort, period and filters;
    `hidePrivateModels` is off (the ids are an array). The answer keeps the search's order: each hit the
    statement returned, in hit order (`searchIds.map(… items.find …)`); the Training Data listing runs
    over the items in that order.
+4. **The refill.** A page the statement left short while the search had a lookahead hit is refilled:
+   the search runs again from that cursor for the missing count (`limit - items`), and its hits go
+   through 3. and are appended. At most three searches make one page (`TEXT_SEARCH_ROUNDS`); the
+   cursor is the last search's.
 
 **Switches.** `FEED_GO_V1_MODELS_SERVE_QUERY` (default off) decides the public route; off, every text
 query there is `v1-models-query`, with no search made. A shadow sample is computed whenever
