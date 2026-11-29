@@ -399,7 +399,7 @@
   "src/components/Buzz/Rewards/__tests__/DailyCreatorCompReward.source.test.ts": 4,
   "src/components/Buzz/Rewards/__tests__/useDailyBoostReward.test.ts": 3,
   "src/components/Cards/CollectionCard.browser.test.tsx": 4,
-  "src/components/Cards/ImageCard.browser.test.tsx": 13,
+  "src/components/Cards/ImageCard.browser.test.tsx": 12,
   "src/components/Cards/ImageCard.creatorPill.browser.test.tsx": 12,
   "src/components/Cards/ModelCard.browser.test.tsx": 13,
   "src/components/Cards/__tests__/useModelSaleBadge.batching.test.ts": 1,
