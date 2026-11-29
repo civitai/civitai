@@ -243,6 +243,13 @@ type Config struct {
 	// feed.WithShortRetry), and is handed back as before if that fails too. Off, or with
 	// InfiniteAnswerFeedUnavailable off, it is handed back at once, as before.
 	InfiniteAnswerFeedUnavailableNoTime bool
+	// NodeTimeoutParity is FEED_GO_NODE_TIMEOUT_PARITY (default off): the public image.getInfinite and
+	// model.getAll routes time out as the app's procedures do (server.Server.NodeTimeoutParity): their
+	// computation runs under server.NodeParityBudget instead of RequestBudget, and on image.getInfinite
+	// with InfiniteAnswerFeedUnavailable on, a failed feed call is answered with the app's 503 after
+	// the one call the app makes, never retried here (InfiniteAnswerFeedUnavailableNoTime then changes
+	// nothing). Off, both routes run under RequestBudget, as before.
+	NodeTimeoutParity bool
 	// InfiniteServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (default
 	// off): on `image.getInfinite`, answer a collection page whose read is granted only by the viewer's
 	// contributor row holding VIEW, with the page the owner's branch computes for that viewer (Node's
@@ -506,6 +513,7 @@ func Load() (*Config, error) {
 
 		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
 		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
+		NodeTimeoutParity:                   boolEnv("FEED_GO_NODE_TIMEOUT_PARITY", false),
 		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 

@@ -607,6 +607,37 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_NODE_TIMEOUT_PARITY is off unless set, and is its own: it turns on neither
+// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE nor the no-time switch, and they do not turn it on. It does
+// not change the request budget it overrides on its two routes.
+func TestLoadNodeTimeoutParityDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_NODE_TIMEOUT_PARITY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.NodeTimeoutParity != want {
+			t.Errorf("FEED_GO_NODE_TIMEOUT_PARITY=%q -> %v, want %v", in, c.NodeTimeoutParity, want)
+		}
+		if c.InfiniteAnswerFeedUnavailable || c.InfiniteAnswerFeedUnavailableNoTime {
+			t.Errorf("FEED_GO_NODE_TIMEOUT_PARITY=%q turned on answer=%v noTime=%v", in, c.InfiniteAnswerFeedUnavailable, c.InfiniteAnswerFeedUnavailableNoTime)
+		}
+		if c.RequestBudget != 6*time.Second {
+			t.Errorf("FEED_GO_NODE_TIMEOUT_PARITY=%q: RequestBudget %v, want 6s", in, c.RequestBudget)
+		}
+	}
+	t.Setenv("FEED_GO_NODE_TIMEOUT_PARITY", "")
+	t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", "true")
+	t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", "true")
+	if c, err := Load(); err != nil || c.NodeTimeoutParity {
+		t.Fatalf("the answer switches alone: parity=%v err=%v, want false", c.NodeTimeoutParity, err)
+	}
+}
+
 // The publishedOnly port's switch is off unless set, and is its own: FEED_GO_SERVE_INFINITE does not
 // turn it on, and it does not turn on FEED_GO_SERVE_INFINITE.
 func TestLoadInfinitePublishedOnlyPortDefaultOff(t *testing.T) {
