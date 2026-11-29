@@ -250,6 +250,13 @@ type Config struct {
 	// the one call the app makes, never retried here (InfiniteAnswerFeedUnavailableNoTime then changes
 	// nothing). Off, both routes run under RequestBudget, as before.
 	NodeTimeoutParity bool
+	// ServeCrawlers is FEED_GO_SERVE_CRAWLERS (default off): the tRPC feed routes
+	// (image.getInfinite, image.getImagesAsPostsInfinite, model.getAll) decide the verified-crawler
+	// header as the app's API request policy does and compute a verified crawler's answer
+	// (server.Server.ServeCrawlers) instead of handing every crawler user agent to the app
+	// (`crawler-user-agent`); a crawler request only the app reads exactly is `crawler-unreadable`.
+	// Off, as before.
+	ServeCrawlers bool
 	// InfiniteServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (default
 	// off): on `image.getInfinite`, answer a collection page whose read is granted only by the viewer's
 	// contributor row holding VIEW, with the page the owner's branch computes for that viewer (Node's
@@ -514,6 +521,7 @@ func Load() (*Config, error) {
 		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
 		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
 		NodeTimeoutParity:                   boolEnv("FEED_GO_NODE_TIMEOUT_PARITY", false),
+		ServeCrawlers:                       boolEnv("FEED_GO_SERVE_CRAWLERS", false),
 		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 

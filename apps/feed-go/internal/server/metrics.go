@@ -492,6 +492,9 @@ var computeFallbackReasons = []string{"deadline", "canceled", "panic"}
 func RequestFallbackReasons() map[string][]string {
 	// Every public route: the API request policy (apiRequestPolicy) and a method other than GET.
 	policy := []string{"method", "region-blocked", "crawler-user-agent"}
+	// The tRPC feed routes' policy (trpcRequestPolicy): with ServeCrawlers on, a crawler request only
+	// the app reads exactly.
+	trpcPolicy := sortedUnion(policy, []string{"crawler-unreadable"})
 	// The tRPC routes resolve a bearer credential (auth.bearerToken, resolveBearer).
 	bearer := []string{"bearer-malformed", "bearer-multiple-headers", "bearer-query-token"}
 	// The images input (feed.parseInput), on both image procedures.
@@ -502,13 +505,13 @@ func RequestFallbackReasons() map[string][]string {
 	// Both REST model routes: preflight's credential check, the conditional request, the host.
 	v1 := []string{"bearer-token", "v1-models-conditional", "v1-models-host"}
 
-	asPosts := sortedUnion(policy, bearer, imagesInput, []string{"verified-bot", "input-include-no-cosmetics"},
+	asPosts := sortedUnion(trpcPolicy, bearer, imagesInput, []string{"verified-bot", "input-include-no-cosmetics"},
 		prefixed("input-", feed.UnsupportedInputKeys()))
-	infinite := sortedUnion(policy, bearer, imagesInput, []string{
+	infinite := sortedUnion(trpcPolicy, bearer, imagesInput, []string{
 		"input-collectionTagId", "ids-not-int4", "collection-id", "collection-tag-id",
 		"infinite-user-zero", "prioritized-cursor", "collection-random-cursor", "collection-random-post-id",
 	}, prefixed("input-", feed.InfiniteUnsupportedInputKeys()))
-	modelGetAll := sortedUnion(policy, bearer, []string{
+	modelGetAll := sortedUnion(trpcPolicy, bearer, []string{
 		"verified-bot", "input-envelope", "input-invalid", "input-unknown-key", "input-ids",
 		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
 		"input-published-range",

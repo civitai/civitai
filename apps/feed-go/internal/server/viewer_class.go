@@ -9,8 +9,8 @@ import "github.com/civitai/civitai/apps/feed-go/internal/auth"
 // public TTL), and its headers decide who else is served it.
 //
 //   - anon: no session user and no verified crawler (the edge-cacheable answer).
-//   - crawler: a verified crawler with no session user (image.getInfinite only; the other two hand a
-//     verified bot back). Never edge-cached.
+//   - crawler: a verified crawler with no session user (image.getInfinite; the other two only with
+//     ServeCrawlers on, and hand a verified bot back otherwise). Never edge-cached.
 //   - banned: a banned session (no viewer, but a session user, so never edge-cached).
 //   - user, moderator: a signed-in viewer.
 const (

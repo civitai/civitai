@@ -119,21 +119,72 @@ func isSampled(ctx context.Context) bool {
 	return v
 }
 
+// crawlerKey carries the verified-crawler decision trpcRequestPolicy made for a public request (the
+// crawler's name, "" for none), as applyApiRequestPolicy leaves it in the request's header.
+type crawlerKey struct{}
+
+func withCrawlerDecision(ctx context.Context, bot string) context.Context {
+	return context.WithValue(ctx, crawlerKey{}, bot)
+}
+
+// crawlerDecision is the decision withCrawlerDecision carries ("" for none); decided false when the
+// request had none made here (ServeCrawlers off, a REST route, a Node sample).
+func crawlerDecision(ctx context.Context) (bot string, decided bool) {
+	bot, decided = ctx.Value(crawlerKey{}).(string)
+	return bot, decided
+}
+
+// policyHeader is h as the app's API request policy leaves it for a request whose verified-crawler
+// header this service decided (applyApiRequestPolicy: the crawler set, or the header removed), so an
+// eval capture of it reads as the app's route saw it; h itself, unchanged, when nothing was decided.
+func policyHeader(h http.Header, bot string, decided bool) http.Header {
+	if !decided {
+		return h
+	}
+	h = h.Clone()
+	if bot != "" {
+		h.Set(verifiedBotHeader, bot)
+	} else {
+		h.Del(verifiedBotHeader)
+	}
+	return h
+}
+
 // verifiedCrawler is requestVerifiedCrawler (src/server/utils/browsing-level.ts) as the app reads it
 // after applyApiRequestPolicy has decided the header:
 //
 //   - on a Node sample, the app has already decided it, so its value is read as the app parses it
 //     (parseVerifiedBotHeader: `googlebot` or `bingbot`, anything else is no crawler);
-//   - on a public request, a crawler's user agent never gets here: apiRequestPolicy (serve) hands it
-//     back first (`crawler-user-agent`: only the app holds the address ranges that verify it). For
-//     any other user agent the app's policy removes whatever header came in, so it is no crawler
-//     whatever it carries.
+//   - on a public tRPC request with ServeCrawlers on, trpcRequestPolicy decided it as the app does
+//     (apipolicy.VerifiedBot), whatever header came in;
+//   - on any other public request, a crawler's user agent never gets here: apiRequestPolicy (serve)
+//     hands it back first (`crawler-user-agent`). For any other user agent the app's policy removes
+//     whatever header came in, so it is no crawler whatever it carries.
 func verifiedCrawler(r *http.Request) bool {
 	if isSampled(r.Context()) {
 		v := r.Header.Get(verifiedBotHeader)
 		return v == "googlebot" || v == "bingbot"
 	}
-	return false
+	bot, _ := crawlerDecision(r.Context())
+	return bot != ""
+}
+
+// servesCrawler is verifiedCrawler on the two routes that compute a verified crawler only with
+// ServeCrawlers on (image.getImagesAsPostsInfinite, model.getAll); off, such a request has already
+// fallen back (`verified-bot`, or `crawler-user-agent` on the public route).
+func (s *Server) servesCrawler(r *http.Request) bool {
+	return s.ServeCrawlers && verifiedCrawler(r)
+}
+
+// verifiedBotFallback is the `verified-bot` fallback of image.getImagesAsPostsInfinite and
+// model.getAll with ServeCrawlers off: a request carrying the verified-crawler header (a Node sample's,
+// the app's decision; or one sent to the public route, which the app's policy may strip) is the app's.
+// On, the header is read as the app reads it (verifiedCrawler).
+func (s *Server) verifiedBotFallback(r *http.Request) error {
+	if !s.ServeCrawlers && r.Header.Get(verifiedBotHeader) != "" {
+		return fallback.New("verified-bot")
+	}
+	return nil
 }
 
 // Server wires a request to the port.
@@ -208,6 +259,17 @@ type Server struct {
 	// model.getAll routes time out as the app's own procedures do (NodeParityBudget,
 	// ServeInfiniteHTTP). Off, both run under the request budget, as before.
 	NodeTimeoutParity bool
+	// ServeCrawlers is FEED_GO_SERVE_CRAWLERS (default off): on the three tRPC feed routes the
+	// verified-crawler header is decided here as the app's API request policy decides it
+	// (apipolicy.VerifiedBot: the user agent, the client address, the crawlers' published ranges)
+	// instead of handing every crawler user agent to the app (`crawler-user-agent`), and a verified
+	// crawler is computed as the app computes it (verifiedCrawler): signed in for the domain cap where
+	// NSFW is viewable, signed out elsewhere, never a viewer, never edge-cached. A crawler request only
+	// the app can read exactly is the narrower `crawler-unreadable` fallback (apipolicy.ErrUnreadable).
+	// image.getImagesAsPostsInfinite and model.getAll also compute a shadow sample that carries the
+	// app's verified-crawler header (off, they fall back `verified-bot`), and on the public route ignore
+	// an incoming header the app's policy strips. The REST routes are unchanged.
+	ServeCrawlers bool
 	// AsPostsMetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT (default off): on the public
 	// image.getImagesAsPostsInfinite route, a metrics lookup whose wait on another process's populate
 	// lock ran out is continued to Node's budget and answered as Node does, an image whose stats never
@@ -465,14 +527,15 @@ func (s *Server) compute(ctx context.Context, r *http.Request) (*computed, error
 	if err != nil {
 		return nil, err
 	}
-	signedOut := user == nil
+	crawler := s.servesCrawler(r)
 	res, err := feed.Serve(ctx, s.Deps, req)
 	if err != nil {
 		return nil, err
 	}
-	out := &computed{value: res.Value(), viewerClass: feedViewerClass(user, false)}
-	if signedOut {
-		// createContext: cacheable only without a session user (a banned user still has one).
+	out := &computed{value: res.Value(), viewerClass: feedViewerClass(user, crawler)}
+	if user == nil && !crawler {
+		// createContext: cacheable only without a session user (a banned user still has one) and
+		// without a verified crawler.
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {
@@ -505,8 +568,8 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	if err != nil {
 		return feed.Request{}, nil, err
 	}
-	if r.Header.Get(verifiedBotHeader) != "" {
-		return feed.Request{}, nil, fallback.New("verified-bot")
+	if err := s.verifiedBotFallback(r); err != nil {
+		return feed.Request{}, nil, err
 	}
 	user, err := s.Resolver.Resolve(ctx, r)
 	if err != nil {
@@ -516,7 +579,9 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	isModerator := authorized && user.IsModerator
 	color := s.Hosts.ColorOf(r.Host)
 	restricted := regionMatches(s.RegionRules, r)
-	cap := browsing.DomainCap(authorized, browsing.CanViewNsfw(color, restricted, isModerator))
+	canViewNsfw := browsing.CanViewNsfw(color, restricted, isModerator)
+	// requestDomainBrowsingLevelCap: a verified crawler counts as signed in where NSFW is viewable.
+	cap := browsing.DomainCap(authorized || (s.servesCrawler(r) && canViewNsfw), canViewNsfw)
 
 	req := feed.Request{Input: in, Cap: cap, BannedSession: user != nil && user.Banned, BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries)}
 	if authorized {
@@ -617,14 +682,15 @@ func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*comp
 	if err := s.personalHotLead(ctx, &req, user); err != nil {
 		return nil, err
 	}
-	signedOut := user == nil
+	crawler := s.servesCrawler(r)
 	ans, err := modelfeed.Serve(ctx, s.Models, req)
 	if err != nil {
 		return nil, err
 	}
-	out := &computed{value: ans.Value, trivial: ans.Trivial, viewerClass: feedViewerClass(user, false)}
-	if signedOut {
-		// createContext: cacheable without a session user (a banned user still has one).
+	out := &computed{value: ans.Value, trivial: ans.Trivial, viewerClass: feedViewerClass(user, crawler)}
+	if user == nil && !crawler {
+		// createContext: cacheable without a session user (a banned user still has one) and without a
+		// verified crawler.
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {
@@ -651,8 +717,8 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	if err != nil {
 		return modelfeed.Request{}, nil, err
 	}
-	if r.Header.Get(verifiedBotHeader) != "" {
-		return modelfeed.Request{}, nil, fallback.New("verified-bot")
+	if err := s.verifiedBotFallback(r); err != nil {
+		return modelfeed.Request{}, nil, err
 	}
 	user, err := s.Resolver.Resolve(ctx, r)
 	if err != nil {
@@ -662,9 +728,11 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	isModerator := authorized && user.IsModerator
 	color := s.Hosts.ColorOf(r.Host)
 	restricted := regionMatches(s.RegionRules, r)
+	canViewNsfw := browsing.CanViewNsfw(color, restricted, isModerator)
 	req := modelfeed.Request{
-		Input:      in,
-		Cap:        browsing.DomainCap(authorized, browsing.CanViewNsfw(color, restricted, isModerator)),
+		Input: in,
+		// requestDomainBrowsingLevelCap: a verified crawler counts as signed in where NSFW is viewable.
+		Cap:        browsing.DomainCap(authorized || (s.servesCrawler(r) && canViewNsfw), canViewNsfw),
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
@@ -826,9 +894,10 @@ func (s *Server) noteWriteFormat(ctx context.Context, endpoint string, c *comput
 //     AnswerRegionBlocked on, and which is otherwise the `region-blocked` fallback (the app answers it).
 //   - a user agent matching a crawler pattern is `crawler-user-agent`: verifyBot may then set the
 //     verified-crawler header (it also needs the IP in that crawler's published ranges), which changes
-//     the answer, and only the app holds those ranges. A request whose user agent matches none can
-//     never be verified, so its incoming header is the app's to strip; one that still carries it
-//     falls back in prepare (`verified-bot`).
+//     the answer. The REST routes leave that decision to the app; the tRPC feed routes make it here
+//     with ServeCrawlers on (trpcRequestPolicy). A request whose user agent matches none can never be
+//     verified, so its incoming header is the app's to strip; one that still carries it falls back in
+//     prepare (`verified-bot`) with ServeCrawlers off.
 //
 // The policy's default response headers need nothing here: Cache-Control is written with every
 // answer (trpc.WriteResult; the app's private default unless the answer is edge-cacheable).
@@ -841,6 +910,26 @@ func (s *Server) apiRequestPolicy(r *http.Request) error {
 		return fallback.New("crawler-user-agent")
 	}
 	return nil
+}
+
+// trpcRequestPolicy is apiRequestPolicy for the tRPC feed routes. With ServeCrawlers on, the
+// verified-crawler header is decided here as resolveVerifiedBotHeader decides it on a tRPC path
+// (apipolicy.VerifiedBot) and carried on the returned request's context (verifiedCrawler reads it),
+// in place of the `crawler-user-agent` hand-back: the region block first, as the app's policy runs
+// it, then the crawler. A request only the app can read exactly is `crawler-unreadable`. Off, it is
+// apiRequestPolicy.
+func (s *Server) trpcRequestPolicy(r *http.Request) (*http.Request, error) {
+	if !s.ServeCrawlers {
+		return r, s.apiRequestPolicy(r)
+	}
+	if regionMatches(s.RegionBlockRules, r) {
+		return r, errRegionBlocked
+	}
+	bot, err := apipolicy.VerifiedBot(r.Header)
+	if err != nil {
+		return r, fallback.Wrap("crawler-unreadable", err)
+	}
+	return r.WithContext(withCrawlerDecision(r.Context(), bot)), nil
 }
 
 // regionMatches is IsRegionRestricted over rules for r's region (countryOf, cf-region-code), at the
@@ -1174,7 +1263,7 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 	if off != nil {
 		err = off
 	} else {
-		switch err = s.apiRequestPolicy(r); {
+		switch r, err = s.trpcRequestPolicy(r); {
 		case err != nil:
 		case AcceptableOrigin(r, s.AllowedOrigins):
 			c, err = s.computeServe(r, endpoint, fn)
