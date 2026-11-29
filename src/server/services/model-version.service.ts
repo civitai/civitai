@@ -3421,7 +3421,8 @@ export const setLinkedComponents = async ({ id, components }: SetLinkedComponent
       : []),
     ...components.map((component) =>
       dbWrite.recommendedResource.upsert({
-        where: { id: component.id ?? -1 },
+        // Only this version's own rows are updated; any other id makes a new row.
+        where: { id: component.id && existingIds.includes(component.id) ? component.id : -1 },
         create: {
           resourceId: component.resourceId,
           sourceId: id,
