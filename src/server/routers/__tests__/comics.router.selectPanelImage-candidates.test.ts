@@ -7,7 +7,8 @@ import { comicsRouter } from '../comics.router';
 const OWNER = 5;
 
 function selectFrom(candidateImages: unknown[], selectedImageKey: string, isGreen = false) {
-  dbMock.dbRead.comicPanel.findUnique.mockResolvedValue({
+  dbMock.dbWrite.$executeRaw.mockResolvedValue(1 as never);
+  dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
     id: 1,
     workflowId: null,
     metadata: { candidateImages },

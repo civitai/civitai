@@ -275,6 +275,12 @@ const withoutUrls = (text: string) => text.replace(/https?:\/\/\S+/g, '[link]');
 /** A panel's stored error text, which rows written before the scrub may still hold with a URL. */
 const storedErrorText = (text: string | null) => text && withoutUrls(text);
 
+/** `panel` with its stored error text, if it carries one, through `storedErrorText`. */
+const withStoredErrorText = <T extends object>(panel: T): T =>
+  'errorMessage' in panel && typeof panel.errorMessage === 'string'
+    ? { ...panel, errorMessage: storedErrorText(panel.errorMessage) }
+    : panel;
+
 function normalizeCandidateNsfwLevel(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
@@ -791,7 +797,8 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
     viewerRules ? shownImageIds(selectedIds, ctx, isGreen) : new Set(selectedIds),
   ]);
   const keepSelectedImageId = (id: number) => shownSelectedIds.has(id);
-  return panels.map((panel) => {
+  return panels.map((stored) => {
+    const panel = withStoredErrorText(stored);
     if (mediaRefused(panel))
       return {
         ...panel,
@@ -3125,7 +3132,7 @@ export const comicsRouter = router({
           };
         } catch (error: any) {
           workflowInfo = {
-            error: error instanceof Error ? error.message : String(error),
+            error: withoutUrls(error instanceof Error ? error.message : String(error)),
           };
         }
       }
@@ -3996,7 +4003,8 @@ export const comicsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const panel = await dbRead.comicPanel.findUnique({
+      // primary: a slot a poll locked seconds ago must not read as unlocked through replica lag.
+      const panel = await dbWrite.comicPanel.findUnique({
         where: { id: input.panelId },
         include: { chapter: { include: { project: { select: { userId: true } } } } },
       });
@@ -4058,28 +4066,57 @@ export const comicsRouter = router({
         }
       }
 
-      // Create Image record for the selected candidate
-      const image = await createImage({
-        url: input.selectedImageKey,
-        type: 'image',
-        userId: ctx.user!.id,
-        width: imgWidth,
-        height: imgHeight,
-        meta: { prompt: panel.prompt, civitaiResources } as any,
-      });
-      await createImageResources({ imageId: image.id }).catch((e) =>
-        console.error(`Failed to materialize resources for selected panel image ${image.id}:`, e)
-      );
+      // Keep candidates in metadata so user can change selection later. The selection holds only
+      // while the slot is still unlocked: a poll may have locked it since the read above. It is
+      // taken before the Image is made, so a refused slot leaves no Image behind.
+      const selected = await dbWrite.$executeRaw`
+        UPDATE "ComicPanel"
+        SET status = ${ComicPanelStatus.Ready}::"ComicPanelStatus",
+          "imageUrl" = ${input.selectedImageKey},
+          "imageId" = NULL,
+          "updatedAt" = now()
+        WHERE id = ${input.panelId} AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(metadata->'candidateImages') = 'array'
+              THEN metadata->'candidateImages' ELSE '[]'::jsonb END
+          ) c
+          WHERE jsonb_typeof(c) = 'object' AND c->>'key' = ${input.selectedImageKey}
+            AND COALESCE(c->>'requiresUnlock', 'false') <> 'true'
+        )
+      `;
+      if (!selected)
+        throw throwBadRequestError(
+          'Selected image is not among the available (unlocked) candidates'
+        );
 
-      // Keep candidates in metadata so user can change selection later
-      const updated = await dbWrite.comicPanel.update({
-        where: { id: input.panelId },
-        data: {
-          status: ComicPanelStatus.Ready,
-          imageUrl: input.selectedImageKey,
-          imageId: image.id,
-        },
-      });
+      let updated;
+      try {
+        // Create Image record for the selected candidate
+        const image = await createImage({
+          url: input.selectedImageKey,
+          type: 'image',
+          userId: ctx.user!.id,
+          width: imgWidth,
+          height: imgHeight,
+          meta: { prompt: panel.prompt, civitaiResources } as any,
+        });
+        await createImageResources({ imageId: image.id }).catch((e) =>
+          console.error(`Failed to materialize resources for selected panel image ${image.id}:`, e)
+        );
+        updated = await dbWrite.comicPanel.update({
+          where: { id: input.panelId },
+          data: { imageId: image.id },
+        });
+      } catch (error) {
+        // Put back the selection the panel had, so it never points at a key with no Image.
+        await dbWrite.comicPanel
+          .update({
+            where: { id: input.panelId },
+            data: { status: panel.status, imageUrl: panel.imageUrl, imageId: panel.imageId },
+          })
+          .catch(() => undefined);
+        throw error;
+      }
 
       sendComicPanelSignal(ctx.user!.id, {
         panelId: updated.id,

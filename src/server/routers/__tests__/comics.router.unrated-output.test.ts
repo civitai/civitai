@@ -1215,6 +1215,50 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
   });
 
   // Pins the green-site policy, civitai/civitai#10848.
+  it('refuses selecting a candidate a poll locked after the read, and selects one still unlocked', async () => {
+    await pg.exec(
+      `ALTER TABLE "ComicPanel" ADD COLUMN IF NOT EXISTS "imageUrl" text, ADD COLUMN IF NOT EXISTS "imageId" int`
+    );
+    const select = async (stored: Record<string, unknown>) => {
+      await pg.query(`UPDATE "ComicPanel" SET metadata = $1, "imageUrl" = NULL WHERE id = $2`, [
+        JSON.stringify({ candidateImages: [stored] }),
+        PANEL_ID,
+      ]);
+      // The read still sees the slot unlocked.
+      givenPanel({
+        status: 'AwaitingSelection',
+        metadata: { candidateImages: [{ key: 'picked-key', nsfwLevel: 1 }] },
+      });
+      dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+      mocks.createImage.mockClear();
+      const outcome = await caller()
+        .selectPanelImage({ panelId: PANEL_ID, selectedImageKey: 'picked-key' })
+        .then(() => 'selected')
+        .catch((e: Error) => e.message);
+      const [row] = (
+        await pg.query(`SELECT "imageUrl" FROM "ComicPanel" WHERE id = $1`, [PANEL_ID])
+      ).rows as Array<{ imageUrl: string | null }>;
+      return {
+        outcome,
+        imageUrl: row.imageUrl,
+        imagesMade: mocks.createImage.mock.calls.length,
+      };
+    };
+
+    expect(
+      await select({ requiresUnlock: true, blockedReason: 'poi', key: 'picked-key', nsfwLevel: 1 })
+    ).toEqual({
+      outcome: expect.stringMatching(/not among the available/),
+      imageUrl: null,
+      imagesMade: 0,
+    });
+    expect(await select({ key: 'picked-key', nsfwLevel: 1 })).toEqual({
+      outcome: 'selected',
+      imageUrl: 'picked-key',
+      imagesMade: 1,
+    });
+  });
+
   it('sends no key for a slot still blocked after the unlock, though the slot keeps it stored', async () => {
     panelWithSlots([
       { key: 'kept-b1', nsfwLevel: 1, outputId: 'b1' },
@@ -1329,7 +1373,8 @@ describe('selectPanelImage and addReferenceImages return media only as the block
 
   it('selecting an image returns no blocked candidate key and no context key, and keeps a clean key', async () => {
     const select = async (blocked: boolean) => {
-      dbMock.dbRead.comicPanel.findUnique.mockResolvedValue({
+      dbMock.dbWrite.$executeRaw.mockResolvedValue(1 as never);
+      dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
         id: PANEL_ID,
         projectId: 11,
         workflowId: null,
@@ -1429,5 +1474,34 @@ describe('comics.pollPanelStatus - the preview of a blocked output', () => {
     };
 
     expect(result.candidates?.[1]).toMatchObject({ requiresUnlock: true, blurredPreviewUrl: null });
+  });
+});
+
+describe('error text a panel read returns', () => {
+  it('scrubs the links from the stored error of an updated panel and from the debug view of its workflow', async () => {
+    const row = {
+      id: PANEL_ID,
+      projectId: 11,
+      status: 'Failed',
+      prompt: 'p',
+      imageUrl: null,
+      workflowId: 'wf-1',
+      errorMessage: 'Generation failed: bad input https://host.example/in.png rejected',
+      metadata: {},
+      image: null,
+      references: [],
+      chapter: { project: { userId: USER_ID, baseModel: 'Flux1' } },
+    };
+    dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(row as never);
+    dbMock.dbWrite.comicPanel.update.mockResolvedValue(row as never);
+    mocks.getWorkflow.mockRejectedValue(new Error('fetch https://orchestrator.test/wf-1 failed'));
+
+    const updated = await caller().updatePanel({ panelId: PANEL_ID, prompt: 'q' } as never);
+    const debug = (await caller().getPanelDebugInfo({ panelId: PANEL_ID })) as unknown as {
+      workflow: { error?: string } | null;
+    };
+
+    expect(updated.errorMessage).toBe('Generation failed: bad input [link] rejected');
+    expect(debug.workflow?.error).toBe('fetch [link] failed');
   });
 });

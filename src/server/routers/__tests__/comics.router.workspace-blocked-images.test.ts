@@ -522,7 +522,7 @@ describe('the panel debug view, an update and a duplicate of a blocked panel', (
 
 describe('selecting a panel image', () => {
   const select = async (backing: object[]) => {
-    dbMock.dbRead.comicPanel.findUnique.mockResolvedValue({
+    dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
       id: 7,
       workflowId: null,
       metadata: { candidateImages: [{ key: 'candidate-key' }] },
