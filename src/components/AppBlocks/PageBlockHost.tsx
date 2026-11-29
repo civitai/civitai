@@ -982,9 +982,6 @@ export interface PageBlockHostProps {
    * Still prefer moving a mounter to `'fill'` over re-tuning this calc.
    */
   fit?: 'viewport' | 'fill';
-  /**
-   * Passed to the chrome bar as `AppBlockChrome`'s `actions`; see that prop.
-   */
   chromeActions?: ReactNode;
 }
 

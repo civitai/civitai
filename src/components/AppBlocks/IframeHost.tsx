@@ -968,9 +968,9 @@ export function AppBlockChrome({
             onOpenReview={setReviewListingId}
           />
         )}
-        {/* The trailing cluster: the feedback button, then the ⋮ trigger, with a tighter gap
-          than the bar's own so the pair reads as one group of app actions. The button renders
-          its own gates and may be null. */}
+        {/* The trailing cluster: the mounter's actions, the feedback button, then the ⋮ trigger,
+          with a tighter gap than the bar's own so they read as one group of app actions. The
+          feedback button renders its own gates and may be null. */}
         <Group gap={4} wrap="nowrap">
           {actions}
           {/* Labelled on a wide bar, icon-only below `sm`: the bar-width test the mobile shell

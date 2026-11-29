@@ -29,7 +29,6 @@ export type DevTunnelBlockHostProps = Omit<DevTunnelFrame, 'iframeSrc' | 'host' 
    * `PageBlockHostProps.onRefreshEntryUrl`.
    */
   refreshEntryUrl?: () => Promise<string>;
-  /** Controls for the chrome bar's trailing cluster; see `PageBlockHostProps.chromeActions`. */
   chromeActions?: ReactNode;
 };
 
