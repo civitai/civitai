@@ -766,7 +766,7 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     ]);
   });
 
-  it('refuses, placing nothing, when every pick and entry is withheld', async () => {
+  it('refuses, placing nothing, when every pick and entry is withheld; the refusal is counted', async () => {
     answerSendableImages(mockDbWrite.$queryRaw, { withheld: [1, 2, 3] });
     twoWinners();
 
@@ -775,6 +775,41 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     });
     expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
     expect(mockCreatePrizes).not.toHaveBeenCalled();
+    const counted = mockDbWrite.$queryRaw.mock.calls.some(
+      ([query]: unknown[]) =>
+        Array.isArray(query) && (query as string[]).join('').includes('closeRefusals')
+    );
+    expect(counted).toBe(true);
+  });
+
+  it('publishes a recap naming only the final placements when a pick is withheld', async () => {
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [2] });
+    mockGenerateWinners.mockResolvedValueOnce({
+      process: 'llm',
+      outcome: 'bob wins',
+      model: 'test-model',
+      usage: {},
+      winners: [
+        { creatorId: 200, creator: 'bob', reason: 'best' },
+        { creatorId: 100, creator: 'alice', reason: 'second' },
+      ],
+    });
+    mockGenerateWinners.mockResolvedValueOnce({
+      process: 'llm',
+      outcome: 'alice wins',
+      model: 'test-model',
+      usage: {},
+      winners: [],
+    });
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    const completion = mockCompleteChallengeIfClaimHeld.mock.calls.at(-1)?.[0] as {
+      metadata: { completionSummary: { outcome?: string } };
+    };
+    expect(completion.metadata.completionSummary.outcome).toBe('alice wins');
+    const decided = mockGenerateWinners.mock.calls[1][0].decidedWinners as { creatorId: number }[];
+    expect(decided.map((winner) => winner.creatorId)).toEqual([100, 300]);
   });
 
   it('writes Completed only under its own claim', async () => {

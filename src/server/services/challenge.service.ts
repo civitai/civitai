@@ -34,6 +34,7 @@ import {
   countCloseRefusal,
   keepSendablePlacements,
 } from '~/server/games/daily-challenge/challenge-sendable-field';
+import { recapForFinalPlacements } from '~/server/games/daily-challenge/challenge-final-recap';
 import { REVIEW_JOB_NAME } from '~/server/games/daily-challenge/challenge-ladder';
 import { acquireJobLock } from '~/server/jobs/job-lock';
 import { sysRedis } from '~/server/redis/client';
@@ -3015,6 +3016,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
       // The same fresh read as the completion job: an entry withheld since review is never placed
       // or paid, and its place goes to the next sendable entrant. A refusal is counted toward the
       // cap the completion job settles; any other error, a failed read included, pays nothing.
+      const recapped = winningEntries;
       let sendablePlacements;
       try {
         sendablePlacements = await keepSendablePlacements({
@@ -3035,6 +3037,24 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
       winningEntries = sendablePlacements.map((entry) => ({
         ...entry,
         prize: challenge.prizes[entry.position - 1]?.buzz ?? 0,
+      }));
+      // The published recap names exactly these placements, never a withheld creator.
+      const recapEntries = recapField(rankedField, config.finalReviewAmount, judgingEngine);
+      ({ process, outcome } = await recapForFinalPlacements({
+        challengeId,
+        theme: challenge.theme || 'Creative Challenge',
+        config: judgingConfig,
+        written: { process, outcome },
+        recapped,
+        final: winningEntries,
+        entries: [
+          ...recapEntries,
+          ...rankedField.filter(
+            (entry) =>
+              winningEntries.some((winner) => winner.userId === entry.userId) &&
+              !recapEntries.includes(entry)
+          ),
+        ],
       }));
 
       // Create ChallengeWinner records, then pay the placement that is PERSISTED rather than the

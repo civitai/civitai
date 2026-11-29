@@ -112,6 +112,7 @@ import {
   generateReview,
   generateWinners,
 } from '~/server/games/daily-challenge/generative-content';
+import { recapForFinalPlacements } from '~/server/games/daily-challenge/challenge-final-recap';
 import { reviewWithFallback } from '~/server/games/daily-challenge/review-fallback';
 import {
   reviewWithShadow,
@@ -2143,11 +2144,29 @@ export async function pickWinnersForChallenge(
 
         // Last, so the judge's picks pass the same fresh read as the engine's places: an entry
         // withheld since ranking is dropped, and its place goes to the next sendable entrant.
+        const recapped = winningEntries;
         const sendablePlacements = await placeSendable(winningEntries, rankedField);
         if (!sendablePlacements) return;
         winningEntries = sendablePlacements.map((entry) => ({
           ...entry,
           prize: currentChallenge.prizes[entry.position - 1]?.buzz ?? 0,
+        }));
+        // The published recap names exactly these placements, never a withheld creator.
+        ({ process, outcome } = await recapForFinalPlacements({
+          challengeId: currentChallenge.challengeId,
+          theme: currentChallenge.theme,
+          config: judgingConfig,
+          written: { process, outcome },
+          recapped,
+          final: winningEntries,
+          entries: [
+            ...recapPool,
+            ...rankedField.filter(
+              (entry) =>
+                winningEntries.some((winner) => winner.userId === entry.userId) &&
+                !recapPool.includes(entry)
+            ),
+          ],
         }));
 
         // 4. Create ChallengeWinner records, then pay the placement that is PERSISTED rather than

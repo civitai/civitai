@@ -324,6 +324,65 @@ describe('pickWinnersForChallenge degenerate guard', () => {
     );
   });
 
+  describe('the published recap names only the final placements (legacy)', () => {
+    const storedOutcome = () =>
+      (
+        mockCompleteChallengeIfClaimHeld.mock.calls.at(-1)?.[0] as {
+          metadata?: { completionSummary?: { outcome?: string } };
+        }
+      )?.metadata?.completionSummary?.outcome;
+    const threeEntrants = () => {
+      mockChallengeJudgeRow(ChallengeSource.System);
+      mockJudgedEntryRows([
+        { imageId: 1, userId: 100, username: 'alice' },
+        { imageId: 2, userId: 200, username: 'bob' },
+        { imageId: 3, userId: 300, username: 'carol' },
+      ]);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+      // The judge picks alice, whose entry is withheld at close; its prose names her.
+      mockGenerateWinners.mockResolvedValueOnce({
+        process: 'judged',
+        outcome: 'alice wins',
+        model: 'test-model',
+        usage: {},
+        winners: [
+          { creator: 'alice', creatorId: 100, reason: 'best' },
+          { creator: 'bob', creatorId: 200, reason: 'second' },
+        ],
+      });
+    };
+
+    it('rewrites the recap about the final placements when a judge pick is withheld', async () => {
+      threeEntrants();
+      mockGenerateWinners.mockResolvedValueOnce({
+        process: 'judged',
+        outcome: 'bob wins',
+        model: 'test-model',
+        usage: {},
+        winners: [],
+      });
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(storedOutcome()).toBe('bob wins');
+      const decided = mockGenerateWinners.mock.calls[1][0].decidedWinners as {
+        creatorId: number;
+      }[];
+      expect(decided.map((winner) => winner.creatorId)).not.toContain(100);
+    });
+
+    it('stores no recap when the rewrite fails, never the one naming the withheld creator', async () => {
+      threeEntrants();
+      mockGenerateWinners.mockRejectedValueOnce(new Error('llm down'));
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(storedOutcome()).toBeUndefined();
+      expect(mockCreateChallengeWinner).toHaveBeenCalled();
+    });
+  });
+
   it('calls generateWinners when there are 2+ distinct entrants (guard does not over-trigger)', async () => {
     mockChallengeJudgeRow(ChallengeSource.System);
     mockJudgedEntryRows([
