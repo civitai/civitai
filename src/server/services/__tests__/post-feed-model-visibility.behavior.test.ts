@@ -86,6 +86,8 @@ const feed = async (
   return [...selected].sort();
 };
 
+// The rule is canViewPoiModel (src/server/utils/poi-model-visibility.ts), with the post author's own
+// profile always listing their own posts.
 describe('post feeds and models restricted to their owner', () => {
   it.each([
     ['anonymous', undefined, {}],
