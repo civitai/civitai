@@ -148,8 +148,9 @@ export function isUserGeneration(doc: unknown): boolean {
  * Which keys of a stored workflow document are written. `leaf`: a plain value (or a list of them),
  * never an object. `text`: a string, or the `Text` of each part in a list of message parts. `tree`:
  * the user's own settings, kept whole except for credential-, classifier- and `NESTED_DENY_RE` keys.
- * `graph`: a ComfyUI graph the user built, kept whole except for credential-named keys (its node
- * inputs are free-form, so the settings deny list would cut the user's own values).
+ * `graph`: a ComfyUI graph the user built (see `keepGraph`): entries whose key is credential-named
+ * or shaped like a link or key are dropped, and links, file ids and credential-shaped text in its
+ * values are replaced. The settings deny list is not applied, since node inputs are free-form.
  * An object: only the keys it names. A function: the shape for that object, chosen from its value.
  * Every other key is left out, so a field the orchestrator adds later stays out of the archive
  * until it is listed here.
@@ -237,8 +238,8 @@ const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
 
 /**
  * A custom workflow step the user submitted themselves (Comfy Cloud, or their own ComfyUI through
- * the node pack): the graph is the one they built, so it is written as stored, apart from
- * credential-named keys. Every other input field (the session owner's token, worker settings, the
+ * the node pack): the graph is the one they built, so it is written, with links, file ids and
+ * credentials in it replaced (`keepGraph`). Every other input field (the session owner's token, worker settings, the
  * trace request, the session id) is the submitting host's and stays out.
  */
 const USER_COMFY_STEP: Shape = {
@@ -286,7 +287,6 @@ const ownShape = (step: Record<string, unknown>) => {
   const shape = stepShape(step);
   return shape && isSuppressed(step) ? STEP_BASE : shape;
 };
-// Outside an App Block run a custom workflow step's graph is the user's own.
 const userShape = (step: Record<string, unknown>) => {
   const shape = ownShape(step);
   return shape && shape !== STEP_BASE && stepType(step._t) === 'customcomfy'
@@ -413,15 +413,29 @@ export const GRAPH_CREDENTIAL_REMOVED = '[credential removed]';
  * wherever it sits in the string. It could be a file our checks withheld, so it is never written,
  * whatever node holds it.
  */
-const GRAPH_MEDIA_RE =
-  /([a-z][\w+.-]*:\/\/\S*|\bwww\.\S+|\bdata:\S+|\bblob:\S+|\S*orchestrator:blob\S*)/gi;
-/** Anything in a graph value shaped like a credential, whatever key holds it. */
-const GRAPH_CREDENTIAL_RE =
-  /(\b(bearer|basic)\s+\S+|\beyJ[\w-]+\.[\w-]+(\.[\w-]+)?|\b(sk|pk|rk|hf)[-_][\w-]{16,}|\b[0-9a-f]{32}\b)/gi;
+// Any scheme (`https://`, also with whitespace before or inside `://`), a protocol-relative
+// `//host`, `www.`, an inline or blob file, a stored file's id, or a bare `host.tld/path`.
+const GRAPH_MEDIA_SOURCE =
+  /(\S*:\s*\/\s*\/\S*|(?<!\S)\/\/\S+|\bwww\.\S+|\bdata:\S+|\bblob:\S+|\S*orchestrator:blob\S*|\S*\b[a-z0-9-]+(\.[a-z0-9-]+)+\/\S*)/
+    .source;
+/**
+ * Anything in a graph value shaped like a credential, whatever key holds it: an auth scheme with a
+ * token after it, a JWT, a prefixed API key with a digit in it, or 32 hex characters (the shape of
+ * a Civitai API key). Plain words after "basic" or "bearer" ("basic shading") are not a token.
+ */
+const GRAPH_CREDENTIAL_SOURCE =
+  /(\b(bearer|basic)\s+[\w+/=.~-]{16,}|\beyJ[\w-]+\.[\w-]+(\.[\w-]+)?|\b(sk|pk|rk|hf)[-_](?=[\w-]*\d)[\w-]{16,}|\b[0-9a-f]{32}\b)/
+    .source;
+const GRAPH_MEDIA_RE = new RegExp(GRAPH_MEDIA_SOURCE, 'gi');
+const GRAPH_CREDENTIAL_RE = new RegExp(GRAPH_CREDENTIAL_SOURCE, 'gi');
+const GRAPH_MASKED_KEY_RE = new RegExp(`${GRAPH_MEDIA_SOURCE}|${GRAPH_CREDENTIAL_SOURCE}`, 'i');
+/** Invisible characters that could split a link so the patterns miss it. */
+const INVISIBLE_RE = /[­᠎​-‏⁠-⁤﻿]/g;
 
 function keepGraphValue(value: unknown): unknown {
   if (typeof value !== 'string') return plain(value);
   return value
+    .replace(INVISIBLE_RE, '')
     .replace(GRAPH_MEDIA_RE, GRAPH_MEDIA_REMOVED)
     .replace(GRAPH_CREDENTIAL_RE, GRAPH_CREDENTIAL_REMOVED);
 }
@@ -431,7 +445,9 @@ function keepGraph(value: unknown): unknown {
   if (!isObject(value)) return keepGraphValue(value);
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
-    if (CREDENTIAL_NAME_RE.test(k)) continue;
+    // A key can carry a link or a key as well as a value can; such an entry is left out whole.
+    if (CREDENTIAL_NAME_RE.test(k) || GRAPH_MASKED_KEY_RE.test(k.replace(INVISIBLE_RE, '')))
+      continue;
     out[k] = keepGraph(v);
   }
   return out;

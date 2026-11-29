@@ -677,6 +677,8 @@ describe('exportWorkflows', () => {
       expect(text).not.toContain(SITE);
     });
 
+    const ZW = '\u200B';
+    // One input per masking rule, each holding WITHHELD; and controls that must stay as written.
     const USER_GRAPH = {
       '3': {
         class_type: 'ControlNetApply',
@@ -688,15 +690,44 @@ describe('exportWorkflows', () => {
           image: 'urn:air:other:other:orchestrator:blob@WITHHELD-BLOB',
           url: 'https://image.example/WITHHELD-URL.png',
           inline: 'data:image/png;base64,WITHHELD-DATA',
-          header: 'Bearer HOST-BEARER-0123456789',
+          blob: 'blob:WITHHELD-OBJECT-URL',
+          www: 'www.WITHHELD-WWW',
+          relative: '//localhost/WITHHELD-RELATIVE',
+          spaced: 'https : // cdn.example/WITHHELD-SPACED.png',
+          invisible: `https:${ZW}/${ZW}/localhost/WITHHELD-INVISIBLE`,
+          text: '  see HTTPS://Image.Example/WITHHELD-MID.png ok',
           ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
         },
       },
-      // Mid-string, any case, with padding: still caught.
       '5': {
+        class_type: 'StringConcat',
+        inputs: { parts: ['https://', 'Image.Example/WITHHELD-SPLIT.png'] },
+      },
+      '6': {
+        class_type: 'HttpRequest',
+        inputs: {
+          header: 'Authorization: BEARER WITHHELD0123456789abcdef',
+          basic: 'Basic V0lUSEhFTEQ6V0lUSEhFTEQ=',
+          jwt: 'eyJWITHHELD.eyJWITHHELD.sig',
+          openai: 'sk-WITHHELD0123456789abcdef',
+          civitai: '0123456789abcdef0123456789abcdef',
+        },
+      },
+      // Keys can carry a link or a key too: such an entry is left out whole.
+      '7': {
         class_type: 'Note',
         inputs: {
-          text: '  see HTTPS://Image.Example/WITHHELD-MID.png and Authorization: BEARER WITHHELD-TOKEN ok',
+          'https://cdn.example/WITHHELD-KEY.png': 1,
+          'sk-WITHHELD0123456789abcdefKEY': 2,
+          kept: 3,
+        },
+      },
+      '8': {
+        class_type: 'CLIPTextEncode',
+        inputs: {
+          text: 'masterpiece, basic shading, bearer of light, sk-ip the sky',
+          hash: 'a'.repeat(64),
+          path: 'loras/my_style.safetensors',
         },
       },
     };
@@ -712,16 +743,31 @@ describe('exportWorkflows', () => {
           image: GRAPH_MEDIA_REMOVED,
           url: GRAPH_MEDIA_REMOVED,
           inline: GRAPH_MEDIA_REMOVED,
-          header: GRAPH_CREDENTIAL_REMOVED,
+          blob: GRAPH_MEDIA_REMOVED,
+          www: GRAPH_MEDIA_REMOVED,
+          relative: GRAPH_MEDIA_REMOVED,
+          spaced: `https ${GRAPH_MEDIA_REMOVED} ${GRAPH_MEDIA_REMOVED}`,
+          invisible: GRAPH_MEDIA_REMOVED,
+          text: `  see ${GRAPH_MEDIA_REMOVED} ok`,
           ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
         },
       },
       '5': {
-        class_type: 'Note',
+        class_type: 'StringConcat',
+        inputs: { parts: [GRAPH_MEDIA_REMOVED, GRAPH_MEDIA_REMOVED] },
+      },
+      '6': {
+        class_type: 'HttpRequest',
         inputs: {
-          text: `  see ${GRAPH_MEDIA_REMOVED} and Authorization: ${GRAPH_CREDENTIAL_REMOVED} ok`,
+          header: `Authorization: ${GRAPH_CREDENTIAL_REMOVED}`,
+          basic: GRAPH_CREDENTIAL_REMOVED,
+          jwt: GRAPH_CREDENTIAL_REMOVED,
+          openai: GRAPH_CREDENTIAL_REMOVED,
+          civitai: GRAPH_CREDENTIAL_REMOVED,
         },
       },
+      '7': { class_type: 'Note', inputs: { kept: 3 } },
+      '8': USER_GRAPH['8'],
     };
     // A Comfy Cloud submit: the graph is the one the user built; the rest of the input is the host's.
     const userComfy = {
@@ -776,6 +822,16 @@ describe('exportWorkflows', () => {
       expect(withGraph('"https://image.example/WITHHELD-SCALAR"')).not.toHaveProperty('Workflow');
     });
 
+    it('a custom workflow step the site ran without showing writes neither its graph nor its result', () => {
+      const doc = {
+        _id: '777-14',
+        Steps: [{ ...userComfy, Metadata: { suppressOutput: true } }],
+      };
+      const step = (reduceWorkflow(doc) as Record<string, any>).Steps[0];
+      expect(step).not.toHaveProperty('Input');
+      expect(step).not.toHaveProperty('Output');
+    });
+
     it("custom workflow step tagged as an App's: models and files only, never the author's graph", () => {
       const doc = { _id: '777-9', Tags: ['gen', 'app-block:42'], Steps: [userComfy] };
       const out = reduceWorkflow(doc) as Record<string, any>;
@@ -791,6 +847,8 @@ describe('exportWorkflows', () => {
       };
       const tagged = reduceWorkflow({ _id: '777-11', Tags: ['app-block:42'], Steps: [chat] });
       expect(JSON.stringify(tagged)).not.toContain(AUTHOR);
+      const lower = reduceWorkflow({ _id: '777-15', tags: ['APP-BLOCK:42'], Steps: [chat] });
+      expect(JSON.stringify(lower)).not.toContain(AUTHOR);
       // Control: the same run without the tag is the user's own chat, and its reply is written.
       const own = reduceWorkflow({ _id: '777-12', Tags: ['gen'], Steps: [chat] });
       expect(JSON.stringify(own)).toContain(AUTHOR);
