@@ -24,7 +24,7 @@ export type HubSourceCardProps = {
     enabled: boolean;
     exclude?: boolean;
     index: number;
-    /** The owner's own deleted model, or another user's unpublished one. Sent to the hub owner only. */
+    /** The owner's own deleted model, or another user's model that is not published. Sent to the hub owner only. */
     modelState?: SourceModelState;
   };
   /**

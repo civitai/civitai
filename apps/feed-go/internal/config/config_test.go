@@ -480,6 +480,28 @@ func TestLoadGetAllPersonalLeadCursor(t *testing.T) {
 	}
 }
 
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 defaults off (page 1 of a flagged viewer's Hot feed falls
+// back, as before the port), turns on only for a true value, and is independent of the later-page
+// switch.
+func TestLoadGetAllPersonalLeadPage1DefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GetAllServePersonalLeadPage1 != want {
+			t.Errorf("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1=%q -> %v, want %v", in, c.GetAllServePersonalLeadPage1, want)
+		}
+		if c.GetAllServePersonalLeadCursor {
+			t.Errorf("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1=%q turned on the later-page switch", in)
+		}
+	}
+}
+
 // FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS defaults off; TIER_METADATA_KEY is the app's own variable,
 // `tier` only when unset (`z.string().default('tier')`): set empty, it is the empty key.
 func TestLoadGetAllMembershipMiss(t *testing.T) {
@@ -607,6 +629,69 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_CRAWLERS is off unless set true, and turns on nothing else.
+func TestLoadServeCrawlersDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_CRAWLERS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeCrawlers != want {
+			t.Errorf("FEED_GO_SERVE_CRAWLERS=%q -> %v, want %v", in, c.ServeCrawlers, want)
+		}
+		if c.ServeInfinite || c.ServeModelGetAll || c.AnswerRegionBlocked {
+			t.Errorf("FEED_GO_SERVE_CRAWLERS=%q turned on infinite=%v getAll=%v regionBlocked=%v", in, c.ServeInfinite, c.ServeModelGetAll, c.AnswerRegionBlocked)
+		}
+	}
+}
+
+// FEED_GO_NODE_TIMEOUT_PARITY is off unless set, and is its own: it turns on neither
+// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE nor the no-time switch, and they do not turn it on. It does
+// not change the request budget it overrides on its two routes.
+func TestLoadNodeTimeoutParityDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_NODE_TIMEOUT_PARITY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.NodeTimeoutParity != want {
+			t.Errorf("FEED_GO_NODE_TIMEOUT_PARITY=%q -> %v, want %v", in, c.NodeTimeoutParity, want)
+		}
+		if c.InfiniteAnswerFeedUnavailable || c.InfiniteAnswerFeedUnavailableNoTime {
+			t.Errorf("FEED_GO_NODE_TIMEOUT_PARITY=%q turned on answer=%v noTime=%v", in, c.InfiniteAnswerFeedUnavailable, c.InfiniteAnswerFeedUnavailableNoTime)
+		}
+		if c.RequestBudget != 6*time.Second {
+			t.Errorf("FEED_GO_NODE_TIMEOUT_PARITY=%q: RequestBudget %v, want 6s", in, c.RequestBudget)
+		}
+	}
+	t.Setenv("FEED_GO_NODE_TIMEOUT_PARITY", "")
+	// FEED_GO_NODE_PARITY_LONG_IN_FLIGHT: 4 unless set to a positive number.
+	for in, want := range map[string]int{"": 4, "0": 4, "-2": 4, "junk": 4, "1": 1, "9": 9} {
+		t.Setenv("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.NodeParityLongInFlight != want {
+			t.Errorf("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT=%q -> %d, want %d", in, c.NodeParityLongInFlight, want)
+		}
+	}
+	t.Setenv("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT", "")
+	t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", "true")
+	t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", "true")
+	if c, err := Load(); err != nil || c.NodeTimeoutParity {
+		t.Fatalf("the answer switches alone: parity=%v err=%v, want false", c.NodeTimeoutParity, err)
+	}
+}
+
 // The publishedOnly port's switch is off unless set, and is its own: FEED_GO_SERVE_INFINITE does not
 // turn it on, and it does not turn on FEED_GO_SERVE_INFINITE.
 func TestLoadInfinitePublishedOnlyPortDefaultOff(t *testing.T) {
@@ -719,6 +804,33 @@ func TestLoadInfiniteJudgeScoreAndHatTurfPortsDefaultOff(t *testing.T) {
 		if got := read(cfg); got != c.want {
 			t.Errorf("JUDGE_SCORE=%q HAT_TURF_IGNORED=%q -> %v, want %v", c.judge, c.hat, got, c.want)
 		}
+	}
+}
+
+// FEED_GO_INFINITE_SERVE_HAT_TURF is off unless set, and is its own switch: it does not turn on
+// FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED (its companion) or FEED_GO_SERVE_INFINITE, nor they it.
+func TestLoadInfiniteHatTurfPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_HAT_TURF", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeHatTurf != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_HAT_TURF=%q -> %v, want %v", in, c.InfiniteServeHatTurf, want)
+		}
+		if c.InfiniteServeHatTurfIgnored || c.ServeInfinite {
+			t.Errorf("FEED_GO_INFINITE_SERVE_HAT_TURF=%q turned on ignored=%v serveInfinite=%v", in, c.InfiniteServeHatTurfIgnored, c.ServeInfinite)
+		}
+	}
+	t.Setenv("FEED_GO_INFINITE_SERVE_HAT_TURF", "")
+	t.Setenv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", "true")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	if c, err := Load(); err != nil || c.InfiniteServeHatTurf {
+		t.Fatalf("the companion switches alone: hatTurf=%v err=%v, want false", c.InfiniteServeHatTurf, err)
 	}
 }
 

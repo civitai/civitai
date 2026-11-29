@@ -2720,6 +2720,11 @@ export function feedViewer(input: {
   };
 }
 
+/** Whether a feed row is the viewer's own: `ownerId` is `feedViewer`'s id, set only for an owner view. */
+export function ownsFeedRow(rowUserId: number, ownerId: number | undefined) {
+  return ownerId !== undefined && rowUserId === ownerId;
+}
+
 /** A feed item's thumbnail fields for its viewer. */
 export function feedThumbnailFields(
   thumbnail:
@@ -3724,7 +3729,10 @@ const getAllImagesUncaptured = async (
     const filtered = rawImages.filter((x) => {
       if (isModerator) return true;
       // if (x.needsReview && x.userId !== userId) return false;
-      if ((!x.publishedAt || x.publishedAt > now || !!x.unpublishedAt) && x.userId !== ownerId)
+      if (
+        (!x.publishedAt || x.publishedAt > now || !!x.unpublishedAt) &&
+        !ownsFeedRow(x.userId, ownerId)
+      )
         return false;
       // if (x.ingestion !== 'Scanned' && x.userId !== userId) return false;
       return true;
@@ -3979,6 +3987,7 @@ async function serveImagesFromFeedService(
       : undefined,
     searchInput.hubId ? resolveHubForFeed(searchInput) : undefined,
   ]);
+  const heldVersionLevels = hub?.hubSources?.heldVersionLevels;
   const served = await withSpan('image:feedPrimary', () =>
     serveFromFeed(
       { ...searchInput, followedUserIds, newCreatorUserIds, ...hub },
@@ -3990,6 +3999,9 @@ async function serveImagesFromFeedService(
             async (query) => (await getAllImagesUncaptured(query)).items,
             (outcome) => feedHydrateDatapacketRescueCounter.inc({ outcome })
           ),
+        hold: heldVersionLevels?.length
+          ? (rows) => holdHubPage(rows, heldVersionLevels, feedViewer(hydrateInput).id)
+          : undefined,
         route,
       }
     )
@@ -4253,7 +4265,11 @@ export function redactSearchInputForLog<T extends Record<string, unknown>>(input
   return removeEmpty(rest);
 }
 
-import { hubBrowsingLevel, resolveHubSources } from '~/server/services/user-hub.service';
+import {
+  holdHubPage,
+  hubBrowsingLevel,
+  resolveHubSources,
+} from '~/server/services/user-hub.service';
 import {
   flagImagesOnRestrictedVersions,
   flagRestrictedImages,

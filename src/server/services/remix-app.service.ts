@@ -46,6 +46,7 @@ import { firstAnswer } from '~/shared/remix-apps/mock-host';
 import { type RemixLogEntry, RemixReplayError, remixLogSize } from '~/shared/remix-apps/replay';
 import { remixRunTags } from '~/shared/remix-apps/tags';
 import {
+  getRemixSourceSize,
   getRemixSourceUrl,
   REMIX_FALLBACK_DIMENSIONS,
   type RemixSourceImage,
@@ -131,20 +132,18 @@ export function buildRemixAppRun({
   };
 }
 
-/** An upscale input at the size the host knows: the source row's, or the run's recorded output's. */
+/** An upscale input at the size the host knows: the source's still, or the run's recorded output's. */
 function hostSized(url: string, image: RemixSourceImage, log: readonly RemixLogEntry[]) {
   if (url === getRemixSourceUrl(image)) {
-    if (!image.width || !image.height) throw unsizedUpscale('user');
-    return { url, width: image.width, height: image.height };
+    const size = getRemixSourceSize(image);
+    if (!size) throw unsizedUpscale('user');
+    return { url, ...size };
   }
   const made = log
     .flatMap((entry) => (entry.type === 'workflow' ? entry.result.images : []))
     .find((output) => output.url === url);
   if (made?.width && made.height) return { url, width: made.width, height: made.height };
-  throw new TRPCError({
-    code: 'BAD_REQUEST',
-    message: 'This upscale names an image of unknown size',
-  });
+  throw unsizedUpscale('user');
 }
 
 /**
@@ -266,11 +265,12 @@ export async function firstRuntimeRequest(
 }
 
 export function runtimeSourceOf(image: RemixSourceImage) {
+  const size = getRemixSourceSize(image);
   return {
     imageId: image.id,
     url: getRemixSourceUrl(image),
-    width: remixLogSize(image.width) ?? REMIX_FALLBACK_DIMENSIONS.width,
-    height: remixLogSize(image.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
+    width: remixLogSize(size?.width) ?? REMIX_FALLBACK_DIMENSIONS.width,
+    height: remixLogSize(size?.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
   };
 }
 

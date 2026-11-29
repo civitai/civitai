@@ -243,7 +243,11 @@ import {
   ModelUsageControl,
 } from '~/shared/utils/prisma/enums';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
-import { isModelDeleted, isModelTakenDown } from '~/server/utils/model-version-gates';
+import {
+  isModelDeleted,
+  isModelTakenDown,
+  isVersionPublished,
+} from '~/server/utils/model-version-gates';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import { failedScanFileWhere } from '~/server/utils/failed-scan';
 import { countsAsPublicDownload, resolveActorFor } from '~/utils/resolve-attribution';
@@ -1322,6 +1326,7 @@ export const getDownloadCommandHandler = async ({
             userId: true,
             mode: true,
             nsfw: true,
+            poi: true,
           },
         },
         usageControl: true,
@@ -1345,6 +1350,8 @@ export const getDownloadCommandHandler = async ({
             name: true,
             type: true,
             metadata: true,
+            visibility: true,
+            replacedAt: true,
             hashes: { select: { hash: true }, where: { type: 'SHA256' } },
           },
         },
@@ -1355,6 +1362,9 @@ export const getDownloadCommandHandler = async ({
     // Matches the download route: a deleted or taken-down model is moderators-only, and that is
     // decided before any other refusal.
     if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !ctx.user?.isModerator)
+      throw throwNotFoundError();
+    // As the download route: a POI model's files go only to its owner and moderators.
+    if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, ctx.user))
       throw throwNotFoundError();
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
@@ -1379,8 +1389,14 @@ export const getDownloadCommandHandler = async ({
     }
 
     const { model } = modelVersion;
-    // The command hands out model files only, to everyone.
-    const files = modelVersion.files.filter((f) => f.type !== 'Training Data');
+    // The files the download route offers: model files only, never a replaced one, and only Public
+    // ones to anyone but the owner and moderators.
+    const files = modelVersion.files.filter(
+      (f) =>
+        f.type !== 'Training Data' &&
+        !f.replacedAt &&
+        (isOwner || ctx.user?.isModerator || f.visibility === 'Public')
+    );
     const castedFiles = files as Array<
       Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
     >;
@@ -1397,9 +1413,7 @@ export const getDownloadCommandHandler = async ({
     const userId = ctx.user?.id;
     const canDownload =
       modelVersion.model.mode !== ModelModifier.Archived &&
-      (isMod ||
-        modelVersion?.model?.status === 'Published' ||
-        modelVersion.model.userId === userId);
+      (isMod || isVersionPublished(modelVersion) || modelVersion.model.userId === userId);
 
     if (!canDownload) throw throwNotFoundError();
 

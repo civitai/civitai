@@ -244,6 +244,37 @@ describe('updateFile', () => {
   });
 });
 
+describe('the Training Studio dataset marker on an edit', () => {
+  const sentMetadata = (url: string) => ({ selectedEpochUrl: url, numImages: 2 });
+  const written = () => writtenData().metadata as Record<string, unknown>;
+
+  it('is not added to a training data file by an edit', async () => {
+    withFile({ type: 'Training Data', metadata: { numImages: 1 } });
+
+    await updateFile({ id: 1, metadata: sentMetadata('https://orch.test/forged'), userId: 7 });
+
+    expect(written()).not.toHaveProperty('selectedEpochUrl');
+    expect(written().numImages).toBe(2);
+  });
+
+  it('keeps the stored value on a training data file, whatever the edit sends', async () => {
+    withFile({
+      type: 'Training Data',
+      metadata: { selectedEpochUrl: 'https://orch.test/epoch-1', numImages: 1 },
+    });
+
+    await updateFile({ id: 1, metadata: sentMetadata('https://orch.test/forged'), userId: 7 });
+
+    expect(written().selectedEpochUrl).toBe('https://orch.test/epoch-1');
+  });
+
+  it('is still written on a model file (control)', async () => {
+    await updateFile({ id: 1, metadata: sentMetadata('https://orch.test/epoch-2'), userId: 7 });
+
+    expect(written().selectedEpochUrl).toBe('https://orch.test/epoch-2');
+  });
+});
+
 /**
  * Decision (2026-10-18): a new upload behind an existing file is a new file record. The old row is
  * deleted (its hashes go with it) and a fresh, unscanned row takes its place, so nothing recorded
