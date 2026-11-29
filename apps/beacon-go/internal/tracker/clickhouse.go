@@ -17,13 +17,25 @@ var ClickHouseSettings = [][2]string{
 	{"output_format_json_quote_64bit_integers", "0"},
 }
 
+// InsertSettings are the settings one table's Node insert adds to the shared ones (its own
+// `clickhouse_settings`): the feed events recorder inserts with `input_format_skip_unknown_fields: 1`
+// (feedEventsRecorder in src/server/services/feed-events.service.ts), so a row lands on a table the
+// newest columns have not reached yet. Tracker.impressions adds none.
+var InsertSettings = map[string][][2]string{
+	beacon.TableFeedEvents: {{"input_format_skip_unknown_fields", "1"}},
+}
+
 // ClickHouseInsertURL is the HTTP interface request the Node client's `insert({table, values,
-// format: 'JSONEachRow'})` makes: `INSERT INTO <table> FORMAT JSONEachRow` as the query, the shared
-// settings as parameters. The table name comes from this service's own constants, never a request.
+// format: 'JSONEachRow', clickhouse_settings})` makes: `INSERT INTO <table> FORMAT JSONEachRow` as
+// the query, the shared settings and the table's own (InsertSettings) as parameters. The table name
+// comes from this service's own constants, never a request.
 func ClickHouseInsertURL(host, table string) string {
 	q := url.Values{}
 	q.Set("query", "INSERT INTO "+table+" FORMAT JSONEachRow")
 	for _, s := range ClickHouseSettings {
+		q.Set(s[0], s[1])
+	}
+	for _, s := range InsertSettings[table] {
 		q.Set(s[0], s[1])
 	}
 	return strings.TrimRight(host, "/") + "/?" + q.Encode()

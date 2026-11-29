@@ -205,6 +205,43 @@ func TestCompareWritesPerTable(t *testing.T) {
 	}
 }
 
+// A feedEvents row is compared byte for byte but for its `time`, which may differ by up to
+// FeedRowTimeTolerance either way; past it the diff is `time` alone, and a malformed time is a `time`
+// diff counted once. No other table's rows get the allowance.
+func TestCompareFeedRowTime(t *testing.T) {
+	row := func(at, page string) string {
+		return `{"time":"` + at + `","event":"load","userId":0,"memberType":"undefined","sessionKey":"s","feed":"images","page":"` + page + `","sort":"","pageIndex":0,"filters":{},"entityType":"","entityId":0,"position":0,"seenIds":[],"personalHotLead":null}`
+	}
+	const goAt = "2026-05-28 12:00:30.000"
+	cases := []struct {
+		name, table, nodeRow string
+		goRow                string
+		diffs                string
+	}{
+		{"same time", "feedEvents", row(goAt, "/images"), row(goAt, "/images"), ""},
+		{"Node 30 s earlier", "feedEvents", row("2026-05-28 12:00:00.000", "/images"), row(goAt, "/images"), ""},
+		{"Node a minute later", "feedEvents", row("2026-05-28 12:01:30.000", "/images"), row(goAt, "/images"), ""},
+		{"Node a minute and a millisecond earlier", "feedEvents", row("2026-05-28 11:59:29.999", "/images"), row(goAt, "/images"), "write:feedEvents:time"},
+		{"two hours off (a time zone)", "feedEvents", row("2026-05-28 14:00:30.000", "/images"), row(goAt, "/images"), "write:feedEvents:time"},
+		{"time within, page differs", "feedEvents", row("2026-05-28 12:00:29.000", "/models"), row(goAt, "/images"), "write:feedEvents:page"},
+		{"time off and page differs", "feedEvents", row("2026-05-28 13:00:30.000", "/models"), row(goAt, "/images"), "write:feedEvents:time,write:feedEvents:page"},
+		{"a malformed Node time", "feedEvents", row("2026-05-28T12:00:30.000Z", "/images"), row(goAt, "/images"), "write:feedEvents:time"},
+		{"another table gets no allowance", "search", `{"time":"2026-05-28 12:00:29.000","q":1}`, `{"time":"` + goAt + `","q":1}`, "write:search:time"},
+	}
+	for _, c := range cases {
+		out := beacon.Outcome{Response: beacon.Response{Status: 200}, Writes: []beacon.Write{{Table: c.table, Body: []byte(c.goRow), Sink: beacon.SinkClickHouse}}}
+		node := &NodeSide{Status: 200, Headers: map[string]string{}, Writes: []NodeWrite{{Table: c.table, Body: c.nodeRow}}}
+		v := Compare(out, nil, node)
+		want := ResultMatch
+		if c.diffs != "" {
+			want = ResultMismatchWrites
+		}
+		if v.Result != want || strings.Join(v.Diffs, ",") != c.diffs {
+			t.Errorf("%s: %s %v, want %s %q", c.name, v.Result, v.Diffs, want, c.diffs)
+		}
+	}
+}
+
 // The query marker rebuilds what the engine needs: HasQuery, and a token for the session resolver,
 // without the key itself.
 func TestQueryMarker(t *testing.T) {

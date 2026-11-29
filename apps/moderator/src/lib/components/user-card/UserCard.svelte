@@ -79,10 +79,10 @@
         <Badge variant="destructive">CSAM ban</Badge>
       {/if}
     {/if}
-    <!-- Outside the `bannedAt` block on purpose: a contest ban leaves the account otherwise in good
-         standing, so nothing else on the page reflects it. -->
+    <!-- Outside the `bannedAt` block on purpose: a participation ban leaves the account otherwise in
+         good standing, so nothing else on the page reflects it. -->
     {#if identity.contestBannedAt}
-      <Badge variant="secondary">contest banned</Badge>
+      <Badge variant="secondary">participation banned</Badge>
     {/if}
     {#if identity.csamReportCount > 0}
       {@const label = `CSAM report${identity.csamReportCount > 1 ? ` ×${identity.csamReportCount}` : ''}`}

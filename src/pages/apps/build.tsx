@@ -1,5 +1,5 @@
 import { Button } from '@mantine/core';
-import { IconLayoutList, IconSparkles } from '@tabler/icons-react';
+import { IconSparkles } from '@tabler/icons-react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
@@ -51,7 +51,7 @@ export type AppsBuildPageProps = { mode: 'build' } | { mode: 'request' } | Assis
  * and `/apps/assistant` (all 301 here) and absorbed the on-platform half of `/apps/submit`.
  *
  *   assistant — the App Assistant workspace, for a signed-in viewer `canAccessAppAssistant`
- *               admits. An author also gets a "My builds" switch to the states below.
+ *               admits. An author's app switcher also links "All builds" to the states below.
  *   A · pitch     (not an author)                   — recruit, and request access
  *   B · first-app (author, nothing yet)             — agent card, create
  *   C · workbench (author, has apps or submissions) — the app list + `New app`
@@ -144,9 +144,10 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
 
   if (props.mode === 'assistant') {
     // The author's app list has no other route since `/apps/mine` redirects here, so the
-    // assistant view must not hide it from them.
+    // assistant view must not hide it from them: the workspace's app switcher links it
+    // ("All builds"), and the list view links back.
     const showApps = isAuthor && router.query.view === APPS_BUILD_APPS_VIEW;
-    const switchTo = showApps ? (
+    const backToAssistant = showApps ? (
       <Button
         component={Link}
         href="/apps/build"
@@ -155,16 +156,6 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
         data-testid="apps-build-show-assistant"
       >
         App Assistant
-      </Button>
-    ) : isAuthor ? (
-      <Button
-        component={Link}
-        href={MY_APPS_HREF}
-        variant="default"
-        leftSection={<IconLayoutList size={16} />}
-        data-testid="apps-build-show-apps"
-      >
-        My builds
       </Button>
     ) : undefined;
 
@@ -176,7 +167,8 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
           subtitle={
             showApps ? undefined : 'Describe an app and the App Assistant builds it with you.'
           }
-          actions={switchTo}
+          actions={backToAssistant}
+          workspace={!showApps}
         >
           {showApps ? (
             <AppsBuildBody />
@@ -188,6 +180,7 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
               remoteRunner={props.remoteRunner}
               hibernate={props.hibernate}
               userId={currentUser?.id ?? null}
+              allBuildsHref={isAuthor ? MY_APPS_HREF : undefined}
             />
           )}
         </AppsPageLayout>

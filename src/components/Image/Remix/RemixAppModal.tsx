@@ -491,21 +491,31 @@ export function RemixAppModalContent({
   return <RemixModalView name={app.name} driver={driver} note={note} onClose={onClose} />;
 }
 
+export type RemixDraftModalProps = {
+  listing: RemixAppListing;
+  spec: RemixDeclarativeSpec;
+  source: RemixAppSource;
+};
+
 /**
  * An unsaved declarative app, run in the browser over placeholder results: the same modal as a
  * real run, with no request to the server.
  */
+export function RemixDraftModal(props: RemixDraftModalProps) {
+  const dialog = useDialogContext();
+  return (
+    <Modal {...dialog} withCloseButton={false} size="md" centered>
+      <RemixDraftModalContent {...props} onClose={dialog.onClose} />
+    </Modal>
+  );
+}
+
 export function RemixDraftModalContent({
   listing,
   spec,
   source,
   onClose,
-}: {
-  listing: RemixAppListing;
-  spec: RemixDeclarativeSpec;
-  source: RemixAppSource;
-  onClose: () => void;
-}) {
+}: RemixDraftModalProps & { onClose: () => void }) {
   const driver = useDraftRemixDriver(listing, spec, source);
   return <RemixModalView name={listing.name} driver={driver} onClose={onClose} />;
 }

@@ -35,6 +35,7 @@ import { constants } from '~/server/common/constants';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import { assertBountyStarted } from '~/server/services/bounty-schedule';
 import { assertBountyVisible } from '~/server/services/bounty-visibility';
+import { throwIfBlockedEitherWay } from '~/server/services/block-check.service';
 
 export const getBountyEntryHandler = async ({
   input,
@@ -142,6 +143,11 @@ export const upsertBountyEntryHandler = async ({
       },
     });
     if (!bounty) throw throwNotFoundError('Bounty not found');
+    await throwIfBlockedEitherWay({
+      userId,
+      otherUserId: bounty.userId,
+      isModerator: ctx.user.isModerator,
+    });
     if (bounty.complete) throw throwBadRequestError('Bounty is already complete');
     if (!input.id) assertBountyStarted(bounty);
     if (!input.id && bounty.userId === userId)
@@ -219,6 +225,13 @@ export const awardBountyEntryHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
+    const entry = await getEntryById({ input, select: { userId: true } });
+    await throwIfBlockedEitherWay({
+      userId: ctx.user.id,
+      otherUserId: entry?.userId,
+      isModerator: ctx.user.isModerator,
+    });
+
     const benefactor = await awardBountyEntry({
       ...input,
       userId: ctx.user.id,

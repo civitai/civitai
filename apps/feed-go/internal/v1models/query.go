@@ -9,6 +9,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
 // ListInput is modelsEndpointSchema.safeParse(req.query) (src/server/schema/model.schema.ts) for
@@ -38,7 +39,40 @@ type ListInput struct {
 	SortNamed bool
 	// Query is req.query in Object.keys order, for nextPage.
 	Query []feed.QueryParam
+	// AllowCommercialUse, PaidAccess and SupportsGeneration are read only with their ListPorts switch
+	// (otherwise the key falls back with its `v1-models-<key>` reason). AllowCommercialUse is nil when
+	// absent or a lone empty value (licensingSchema's preprocess: a falsy value is undefined).
+	AllowCommercialUse []string
+	PaidAccess         bool
+	SupportsGeneration bool
 }
+
+// ListPorts are the list filters served behind their own switch (Config.ServeAllowCommercialUse,
+// ServePaidAccess, ServeSupportsGeneration) on a public request, all off by default; a shadow sample
+// reads all three (Deps.ParseList). Off, a request naming the key falls back with its `v1-models-<key>` reason, as before the
+// port.
+type ListPorts struct {
+	AllowCommercialUse, PaidAccess, SupportsGeneration bool
+	// PrototypeKeys is Config.PrototypeKeysFallBack: a key named after an Object.prototype member
+	// falls back (prototypeKey) before any answer the query decides here.
+	PrototypeKeys bool
+}
+
+// lifts reports whether the unported key key is read under p.
+func (p ListPorts) lifts(key string) bool {
+	switch key {
+	case "allowCommercialUse":
+		return p.AllowCommercialUse
+	case "paidAccess":
+		return p.PaidAccess
+	case "supportsGeneration":
+		return p.SupportsGeneration
+	}
+	return false
+}
+
+// commercialUses is the CommercialUse enum (packages/civitai-db-schema/src/enums.ts).
+var commercialUses = map[string]bool{"None": true, "Image": true, "RentCivit": true, "Rent": true, "Sell": true, "SellMerge": true}
 
 // ported are the schema keys this port reads. Every other schema key falls back with its own reason;
 // a key outside the schema is ignored, as zod ignores it, and kept for nextPage.
@@ -151,30 +185,61 @@ func textQueryAbsent(vals []string) bool {
 
 // ParseList parses a `/api/v1/models` query string for a signed-out caller. Every input Node answers
 // with a 400, 401 or 429, and every schema key not ported, falls back. A truthy `query` is parsed
-// into Text; whether it is answered is the caller's decision (ServeList).
+// into Text; whether it is answered is the caller's decision (ServeList). It is ParseListWith with
+// every ListPorts switch off.
 func ParseList(raw string) (*ListInput, error) {
+	return ParseListWith(raw, ListPorts{})
+}
+
+// ParseList is ParseListWith for one request: a public one (serving) under the deps' ListPorts switches
+// (a nil d: every switch off), a shadow sample with every list filter read, whatever the switches say:
+// the filters read no cache and write nothing, so the shadow compares them before a switch serves them.
+// The server's own reads of a list query (its early 400 check, the headers' `nsfw`) parse it this way,
+// as ServeList does.
+func (d *Deps) ParseList(raw string, serving bool) (*ListInput, error) {
+	if !serving {
+		return ParseListWith(raw, ListPorts{AllowCommercialUse: true, PaidAccess: true, SupportsGeneration: true,
+			PrototypeKeys: d != nil && d.Config.PrototypeKeysFallBack})
+	}
+	if d == nil {
+		return ParseList(raw)
+	}
+	return ParseListWith(raw, d.Config.listPorts())
+}
+
+// ParseListWith is ParseList with the keys ports lifts read instead of falling back.
+func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
 	params, err := feed.ParseSearch(raw)
 	if err != nil {
 		return nil, fallback.New("v1-models-query-encoding")
+	}
+	if ports.PrototypeKeys {
+		// First, so no answer built here (the 401, the 429) wins over the app's own reading of it.
+		if err := prototypeKey(params); err != nil {
+			return nil, err
+		}
 	}
 	in := &ListInput{Limit: 100, Sort: SortHighestRated, Period: "AllTime", PeriodMode: "published", Query: params}
 	for _, p := range params {
 		switch {
 		case authedOnly[p.Key]:
-			// authedOnlyOptions: a signed-out caller naming either is a 401.
-			return nil, fallback.New("v1-models-authed-only")
+			// authedOnlyOptions: a signed-out caller naming either is a 401, the handler's first check
+			// (before the schema, so whatever else the query holds), with the wrapper's headers.
+			return nil, nodeanswer.Wrap(fallback.New("v1-models-authed-only"), nodeanswer.Answer{
+				Kind: nodeanswer.V1ModelsAuthedOnly, Status: 401, Body: []byte(nodeanswer.UnauthorizedBody),
+			})
 		case p.Key == "query" && !textQueryAbsent(p.Values):
 			if len(p.Values) != 1 {
 				// A repeated `query` is an array: the schema answers a 400.
 				return nil, fallback.New("v1-models-query")
 			}
 			in.Text = p.Values[0]
-		case unported[p.Key]:
+		case unported[p.Key] && !ports.lifts(p.Key):
 			return nil, fallback.New("v1-models-" + p.Key)
 		}
 	}
 	for _, p := range params {
-		if !ported[p.Key] {
+		if !ported[p.Key] && !ports.lifts(p.Key) {
 			continue
 		}
 		v := p.Values
@@ -300,11 +365,38 @@ func ParseList(raw string) (*ListInput, error) {
 				return nil, fallback.New("v1-models-tag")
 			}
 			in.Tag = s
+		case "allowCommercialUse":
+			// licensingSchema: `z.preprocess((val) => !val ? undefined : Array.isArray(val) ? val : [val],
+			// z.enum(CommercialUse).array())`. A lone empty value is falsy (no filter); a repeated key is an
+			// array taken as it is, so an empty value in it is outside the enum (a 400).
+			if len(v) == 1 && v[0] == "" {
+				continue
+			}
+			for _, c := range v {
+				if !commercialUses[c] {
+					return nil, fallback.New("v1-models-input-enum")
+				}
+			}
+			in.AllowCommercialUse = append([]string{}, v...)
+		case "paidAccess":
+			if in.PaidAccess, err = boolParam(p.Key, v); err != nil {
+				return nil, err
+			}
+		case "supportsGeneration":
+			if in.SupportsGeneration, err = boolParam(p.Key, v); err != nil {
+				return nil, err
+			}
 		}
 	}
 	usingPaging := in.Page > 0 && in.Cursor == ""
 	if usingPaging && in.Page*in.Limit > 1000 {
-		return nil, fallback.New("v1-models-page-limit")
+		// The handler's 429, after the schema accepted the query (every key read above as it reads
+		// it) and after it set its own `private, no-store` for a truthy nsfw.
+		a := nodeanswer.Answer{Kind: nodeanswer.V1ModelsPageLimit, Status: 429, Body: []byte(nodeanswer.PageLimitBody)}
+		if in.Nsfw {
+			a.CacheControl = noStoreCacheControl
+		}
+		return nil, nodeanswer.Wrap(fallback.New("v1-models-page-limit"), a)
 	}
 	if in.Text != "" {
 		if err := parseTextSearch(in); err != nil {
@@ -357,4 +449,16 @@ func ParseID(segment string) (int, error) {
 		return 0, fallback.New("v1-models-id")
 	}
 	return int(n), nil
+}
+
+// prototypeKey is the `v1-models-prototype-key` fallback for the first query key named after an
+// Object.prototype member (feed.JSObjectPrototypeKey); nil when there is none. None of those names is a
+// schema key, so without ListPorts.PrototypeKeys they are ignored as unknown keys.
+func prototypeKey(params []feed.QueryParam) error {
+	for _, p := range params {
+		if feed.JSObjectPrototypeKey(p.Key) {
+			return fallback.NewfSafe("v1-models-prototype-key", fallback.Token(p.Key), "%s", p.Key)
+		}
+	}
+	return nil
 }

@@ -187,6 +187,27 @@ func TestLoadPprofDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SESSION_HUB_FETCH defaults off; AUTH_HUB_INTERNAL_URL is the Node app's variable, read as given.
+func TestLoadSessionHubFetchDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("AUTH_HUB_INTERNAL_URL", "http://hub-internal.example.test:3000")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SESSION_HUB_FETCH", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.SessionHubFetch != want {
+			t.Errorf("FEED_GO_SESSION_HUB_FETCH=%q -> %v, want %v", in, c.SessionHubFetch, want)
+		}
+		if c.AuthHubInternalURL != "http://hub-internal.example.test:3000" {
+			t.Errorf("AuthHubInternalURL = %q", c.AuthHubInternalURL)
+		}
+	}
+}
+
 func TestLoadServeModelGetAllDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)
@@ -239,6 +260,10 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 	}{
 		{"FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", func(c *Config) bool { return c.GetAllServeInputNewCreators }},
 		{"FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", func(c *Config) bool { return c.GetAllServeInputPublishedRange }},
+		{"FEED_GO_GETALL_SERVE_INPUT_QUERY", func(c *Config) bool { return c.GetAllServeInputQuery }},
+		{"FEED_GO_GETALL_SERVE_INPUT_HIDDEN", func(c *Config) bool { return c.GetAllServeInputHidden }},
+		{"FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", func(c *Config) bool { return c.GetAllServeSortRecentlyAdded }},
+		{"FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", func(c *Config) bool { return c.GetAllServeGallerySettingsMiss }},
 	}
 	for _, sw := range switches {
 		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
@@ -364,6 +389,26 @@ func TestLoadInfiniteGallerySettingsMissDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_INFINITE_SERVE_SHOWCASE_MISS is off unless set, and neither FEED_GO_SERVE_INFINITE nor
+// FEED_GO_COMPUTE_MISSES turns it on.
+func TestLoadInfiniteShowcaseMissDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	t.Setenv("FEED_GO_COMPUTE_MISSES", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeShowcaseMiss != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS=%q -> %v, want %v", in, c.InfiniteServeShowcaseMiss, want)
+		}
+	}
+}
+
 // FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS is off unless set, and neither FEED_GO_SERVE_V1_IMAGES
 // nor the image.getInfinite switch turns it on.
 func TestLoadV1ImagesGallerySettingsMissDefaultsOff(t *testing.T) {
@@ -414,6 +459,24 @@ func TestLoadGetAllInputPortsDefaultOff(t *testing.T) {
 	t.Setenv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", "true")
 	if c, err = Load(); err != nil || c.GetAllServeInputIDs || !c.GetAllServeInputFollowed {
 		t.Fatalf("followed on: ids %v followed %v err %v", c.GetAllServeInputIDs, c.GetAllServeInputFollowed, err)
+	}
+}
+
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR is off unless set (a flagged viewer's later Hot page then
+// falls back, as before the port).
+func TestLoadGetAllPersonalLeadCursor(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GetAllServePersonalLeadCursor != want {
+			t.Errorf("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR=%q -> %v, want %v", in, c.GetAllServePersonalLeadCursor, want)
+		}
 	}
 }
 
@@ -503,6 +566,44 @@ func TestLoadInfiniteAnswerFeedUnavailableDefaultOff(t *testing.T) {
 	if c, err := Load(); err != nil || !c.InfiniteAnswerFeedUnavailable || c.ServeInfinite || c.AnswerRegionBlocked {
 		t.Fatalf("the switch alone: answer=%v ServeInfinite=%v AnswerRegionBlocked=%v err=%v, want true, false, false",
 			c.InfiniteAnswerFeedUnavailable, c.ServeInfinite, c.AnswerRegionBlocked, err)
+	}
+}
+
+// The three hand-back switches of this batch are each off unless set, and each its own: setting one
+// turns on neither of the others, nor FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (the no-time switch
+// needs it on to change anything, but does not imply it).
+func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	names := []string{
+		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME",
+		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR",
+		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS",
+	}
+	read := func(c *Config) []bool {
+		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys}
+	}
+	for _, n := range names {
+		t.Setenv(n, "")
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		for i, n := range names {
+			t.Setenv(n, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for j, got := range read(c) {
+				if w := want && i == j; got != w {
+					t.Errorf("%s=%q: %s -> %v, want %v", n, in, names[j], got, w)
+				}
+			}
+			if c.InfiniteAnswerFeedUnavailable {
+				t.Errorf("%s=%q turned on FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", n, in)
+			}
+			t.Setenv(n, "")
+		}
 	}
 }
 
@@ -644,6 +745,35 @@ func TestLoadV1ImagesLegacyShapesDefaultOff(t *testing.T) {
 		}
 		if c.V1ImagesServeModelOnly != want || c.V1ImagesServeImageID {
 			t.Errorf("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY=%q -> model only %v, image id %v; want %v, false", in, c.V1ImagesServeModelOnly, c.V1ImagesServeImageID, want)
+		}
+	}
+}
+
+// FEED_GO_V1_IMAGES_SERVE_TAGS, _BASE_MODELS and _WITH_TAGS are off unless set, each its own switch:
+// setting one turns on exactly that one.
+func TestLoadV1ImagesFilterShapesDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	keys := []string{"FEED_GO_V1_IMAGES_SERVE_TAGS", "FEED_GO_V1_IMAGES_SERVE_BASE_MODELS", "FEED_GO_V1_IMAGES_SERVE_WITH_TAGS"}
+	read := func(c *Config) [3]bool {
+		return [3]bool{c.V1ImagesServeTags, c.V1ImagesServeBaseModels, c.V1ImagesServeWithTags}
+	}
+	for i, key := range keys {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, k := range keys {
+				t.Setenv(k, "")
+			}
+			t.Setenv(key, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantAll [3]bool
+			wantAll[i] = want
+			if got := read(c); got != wantAll {
+				t.Errorf("%s=%q -> [tags baseModels withTags] = %v, want %v", key, in, got, wantAll)
+			}
 		}
 	}
 }

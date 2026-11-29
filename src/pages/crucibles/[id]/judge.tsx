@@ -1,4 +1,5 @@
 import { ActionIcon, Alert, Button, Container, Group, Loader, Text, Title } from '@mantine/core';
+import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 import { Menu, Popover, Tooltip } from '~/components/MantineOverlays';
 import { useReducedMotion } from '@mantine/hooks';
 import { keepPreviousData } from '@tanstack/react-query';
@@ -435,6 +436,25 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
           {isOver
             ? 'Judging is closed. The final results will appear on the crucible page.'
             : 'This crucible is not currently accepting votes.'}
+        </Text>
+        <Button component={Link} href={getCrucibleUrl(id, crucible.name)}>
+          Back to Crucible
+        </Button>
+      </Container>
+    );
+  }
+
+  if (
+    judgeEligibility?.participationBanned ||
+    pairError?.message === PARTICIPATION_BANNED_MESSAGE
+  ) {
+    return (
+      <Container size="lg" className="py-16 text-center">
+        <Title order={2} mb="md">
+          Judging Not Available
+        </Title>
+        <Text c="dimmed" mb="xl">
+          {PARTICIPATION_BANNED_MESSAGE}
         </Text>
         <Button component={Link} href={getCrucibleUrl(id, crucible.name)}>
           Back to Crucible

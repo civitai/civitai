@@ -39,8 +39,8 @@ import { CreatorCardSimple } from '~/components/CreatorCard/CreatorCardSimple';
 import { ChallengeNotifyToggle } from '~/components/Challenge/ChallengeNotifyToggle';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { CONTEST_BANNED_MESSAGE } from '~/shared/constants/contest-ban.constants';
-import { useIsContestBanned } from '~/hooks/useIsContestBanned';
+import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
+import { useIsParticipationBanned } from '~/hooks/useIsParticipationBanned';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { formatDate } from '~/utils/date-helpers';
@@ -262,7 +262,7 @@ const DELETE_OWN_CHALLENGE_DIALOG_ID = 'delete-own-challenge';
 function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   const { data: challenge, isLoading } = useQueryChallenge(id);
   const currentUser = useCurrentUser();
-  const isContestBanned = useIsContestBanned();
+  const isParticipationBanned = useIsParticipationBanned();
   const features = useFeatureFlags();
   const router = useRouter();
   const queryUtils = trpc.useUtils();
@@ -451,7 +451,7 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
       challenge.status === ChallengeStatus.Active &&
       !!challenge.collectionId &&
       !currentUser?.muted &&
-      !isContestBanned;
+      !isParticipationBanned;
     if (wantsSubmit && canSubmit && challenge.collectionId)
       dialogStore.trigger({
         component: ChallengeSubmitModal,
@@ -459,7 +459,7 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
       });
 
     return abortScroll;
-  }, [challenge, router, currentUser?.muted, isContestBanned]);
+  }, [challenge, router, currentUser?.muted, isParticipationBanned]);
 
   if (isLoading) return <PageLoader />;
   if (!challenge) return <NotFound />;
@@ -1918,8 +1918,8 @@ function SubmitEntryButton({
   size?: MantineSize;
   fullWidth?: boolean;
 }) {
-  const isContestBanned = useIsContestBanned();
-  const blocked = isOwner || isContestBanned;
+  const isParticipationBanned = useIsParticipationBanned();
+  const blocked = isOwner || isParticipationBanned;
   const button = (
     <Button
       // `data-disabled` instead of `disabled` so the tooltip still receives hover events.
@@ -1939,7 +1939,9 @@ function SubmitEntryButton({
   if (blocked)
     return (
       <Tooltip
-        label={isOwner ? "You can't submit entries to your own challenge" : CONTEST_BANNED_MESSAGE}
+        label={
+          isOwner ? "You can't submit entries to your own challenge" : PARTICIPATION_BANNED_MESSAGE
+        }
         withArrow
       >
         {button}

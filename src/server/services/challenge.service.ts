@@ -104,6 +104,7 @@ import {
   getProfilePicturesForUsers,
 } from '~/server/services/user.service';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
+import { assertNotParticipationBanned } from '~/server/services/participation-ban';
 import { challengeScanGates } from '~/server/services/challenge-visibility.sql';
 import { resolveJudgingCategories } from '~/server/services/challenge-category.service';
 import {
@@ -1393,6 +1394,8 @@ export async function upsertChallenge({
     });
   }
 
+  if (!id) await assertNotParticipationBanned(userId);
+
   // Resolved before the cover image below: only the create path (no id) needs this, and a
   // misconfigured judge must not leave an orphaned cover Image behind.
   const collectionOwnerId = id ? undefined : await resolveChallengeCollectionOwnerId(judgeId);
@@ -2506,6 +2509,8 @@ export async function requestReview(
   userId: number,
   canAccessUserChallenges = false
 ) {
+  await assertNotParticipationBanned(userId);
+
   // 1. Get challenge with reviewCostType + reviewCost
   const challenge = await getChallengeById(challengeId);
   if (!challenge) {

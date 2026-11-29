@@ -55,6 +55,7 @@ import {
   revokeTimedMute,
   toggleModerator,
   updateUserIdentity,
+  setParticipationBan,
 } from '$lib/server/user-actions.service';
 import { resolveUsername } from '$lib/server/user-lookup.service';
 import {
@@ -86,6 +87,7 @@ import {
   type CreatorScoreGrantResult,
 } from '$lib/creator-score-grant';
 import { BUZZ_ENTITY_TYPES } from '../enforcement-options';
+import { PARTICIPATION_BAN_REASON_MAX } from '$lib/participation-ban';
 
 // The lookup itself lives in the layout so it survives moving between sections; this only validates
 // the slug, so an unknown one 404s rather than rendering the fallback panel.
@@ -239,6 +241,21 @@ export const actions: Actions = {
       moderatorId: locals.user.id,
     });
     if (!result.ok) return identityFail(result.error);
+    return { success: true };
+  }),
+
+  setParticipationBan: requiresGrant('user.participation.ban', async ({ request }) => {
+    const input = parseForm(
+      userIdSchema.extend({
+        action: z.enum(['set', 'clear']),
+        reason: z.string().trim().min(1, 'A reason is required.').max(PARTICIPATION_BAN_REASON_MAX),
+      }),
+      await request.formData()
+    );
+    if (typeof input === 'string') return accountFail(input);
+
+    const result = await setParticipationBan(input);
+    if (!result.ok) return accountFail(result.error);
     return { success: true };
   }),
 

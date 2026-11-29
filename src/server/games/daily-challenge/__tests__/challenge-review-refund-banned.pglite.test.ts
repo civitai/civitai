@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
-import { afterAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/logging.mock';
 
@@ -42,7 +42,7 @@ async function seed() {
   await db?.close();
   db = new PGlite();
   await db.exec(`
-    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp);
+    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, meta jsonb);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, "nsfwLevel" int NOT NULL DEFAULT 1,
       "modelRestricted" boolean NOT NULL DEFAULT false
@@ -146,6 +146,44 @@ it("refunds a banned entrant's waiting paid review, for what the purchase cost",
       })
     )
   );
+});
+
+describe('a participation-banned entrant', () => {
+  const participationBan = () =>
+    db!.exec(
+      `UPDATE "User" SET "bannedAt" = NULL, meta = '{"contestBanDetails":{"bannedAt":"2026-11-28T00:00:00.000Z"}}' WHERE id = ${BANNED}`
+    );
+
+  it('gets their per-entry and flat-rate purchases back, the flat one once', async () => {
+    await participationBan();
+    expect(await refund()).toEqual([1, 2, 8]);
+    expect(refundedEntries().sort()).toEqual([
+      'challenge-review-flat-refund-1-20',
+      'challenge-review-refund-1-1',
+      'challenge-review-refund-1-8',
+    ]);
+    expect(mockCreateBuzzTransactionMany).toHaveBeenCalledWith([
+      expect.objectContaining({
+        fromAccountId: 0,
+        toAccountId: BANNED,
+        amount: PAID,
+        externalTransactionId: 'challenge-review-flat-refund-1-20',
+      }),
+    ]);
+  });
+
+  it('is not refunded a second time on a later completion pass', async () => {
+    await participationBan();
+    await refund();
+    mockCreateBuzzTransactionMany.mockClear();
+    expect(await refund()).toEqual([]);
+    expect(mockCreateBuzzTransactionMany).not.toHaveBeenCalled();
+  });
+
+  it('control: a site-banned entrant keeps the flat-rate policy (no flat refund)', async () => {
+    expect(await refund()).toEqual([1, 8]);
+    expect(refundedEntries()).not.toContain('challenge-review-flat-refund-1-20');
+  });
 });
 
 it('refunds nothing more on a second completion pass', async () => {

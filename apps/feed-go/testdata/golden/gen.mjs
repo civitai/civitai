@@ -3720,6 +3720,14 @@ const INFINITE = [
     input: { collectionId: 9102, sort: 'Newest', browsingLevel: 31, limit: 10 },
   },
   {
+    name: 'collection-contributor-served',
+    description: 'FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR on: a private collection (9102) read by 1002, whose contributor row holds VIEW: Node grants read, and the page is the one any signed-in reader gets, bound to 1002 (its own non-rejected items kept, its acceptableMinor exemption, not the owner’s).',
+    goConfig: { serveCollectionContributor: true },
+    viewer: 1002,
+    host: HOST.blue,
+    input: { collectionId: 9102, sort: 'Newest', browsingLevel: 31, limit: 10 },
+  },
+  {
     name: 'collection-private-other-viewer',
     description: 'A private collection (9102) read by 1003, whose contributor row holds no VIEW: no read, Node’s empty page; no page query.',
     viewer: 1003,
@@ -4734,6 +4742,22 @@ const INFINITE = [
     host: HOST.green,
     input: { modelId: 5006, modelVersionId: 6501, prioritizedUserIds: [-1], browsingLevel: 1, limit: 10 },
   },
+  // FEED_GO_INFINITE_SERVE_SHOWCASE_MISS: the carousel version's showcase entry is a bust's debounce
+  // marker. getCarouselShowcaseIds reads it through getVersionShowcaseCache().fetch
+  // (src/server/services/version-showcase.service.ts:224-228, 340-342), which looks a debounced id up
+  // like any miss and does not write it back (packages/civitai-redis/src/cached-array.ts:573-577). No
+  // fixture world curates a showcase, so the lookup finds no row, curatedSiteFor is false, the
+  // carousel is the live Postgres page, and Node writes nothing for the version: the answer is
+  // prioritized-system-user-own-post's.
+  {
+    name: 'prioritized-showcase-debounced',
+    description: 'The system user alone on version 6501 (its own posts), the version’s showcase entry a bust’s debounce marker: Node looks the version up, finds no showcase row and serves the live page, writing nothing for it.',
+    goConfig: { serveShowcaseMiss: true },
+    showcaseDebounced: true,
+    viewer: null,
+    host: HOST.green,
+    input: { modelId: 5006, modelVersionId: 6501, prioritizedUserIds: [-1], browsingLevel: 1, limit: 10 },
+  },
   {
     name: 'fallback-prioritized-system-user-no-version',
     description: 'The system user alone on a model without a version: Node sorts every visible image on the site by an IIF; left to Node.',
@@ -5084,6 +5108,12 @@ function emitInfinite() {
       const { value, cacheable } = runInfinite({ ...spec, nodeFlags });
       checkReplies(spec);
       alsoCached(spec);
+      // `spec.showcaseDebounced`: the carousel version's showcase entry is the marker a bust writes
+      // (`{ [idKey]: id, debounce: true }`, cached-array.ts:761). The mirror does not model the
+      // showcase read: Node looks the marker up, finds no row in any fixture world and writes nothing
+      // (dontCache), so the answer and the writes are the uncurated version's.
+      if (spec.showcaseDebounced)
+        T.packed.set(`packed:caches:version-showcase:${spec.input.modelVersionId}`, { modelVersionId: spec.input.modelVersionId, debounce: true });
       // `spec.alsoPosts`: posts whose rows the tables hold although Node's answer reads none of them (a
       // withheld gallery), so a feed-go that skipped the gate would answer them.
       for (const id of spec.alsoPosts ?? []) T.posts.add(id);

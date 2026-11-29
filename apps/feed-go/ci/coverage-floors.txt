@@ -12,6 +12,8 @@ cmd/feed-eval 97
 cmd/feed-go 23
 internal/apipolicy 88
 internal/auth 94
+# authhub: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/authhub 80
 internal/browsing 98
 internal/chread 93
 internal/chwrite 96
@@ -33,6 +35,9 @@ internal/inputschema 80
 internal/jskeys 100
 internal/jspack 88
 internal/modelfeed 92
+# nodeanswer: set below its expected 100% until a CI run measures it (tests are not run locally).
+internal/nodeanswer 90
+internal/profanity 92
 internal/safe 100
 internal/server 93
 internal/shadow 95

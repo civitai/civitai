@@ -282,9 +282,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // list on failure.
   OAUTH_PROVIDERS_SERVE_STALE = 'oauth-providers-serve-stale',
   // Offline access as a separate OAuth grant. Also read by the auth hub (apps/auth
-  // OFFLINE_GRANT_FLAG, same key). Here: a refresh-minted OAuth token's orchestrator work is held to
-  // its consent's Buzz cap (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing
-  // key or an unreachable Flipt reads false, today's behaviour.
+  // OFFLINE_GRANT_FLAG, same key). Here: an OAuth token's orchestrator work is held to its consent's
+  // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
+  // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
   // A personal API key with a Buzz limit, used by its own user, is sent to the orchestrator as itself
   // instead of the user's System token, so its limit also applies to generation through civitai.com
@@ -496,6 +496,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // segment. DEFAULT-OFF — absent or Flipt unreachable holds nothing. See
   // `storage-migration-run.service.ts`.
   APP_BLOCKS_STORAGE_MIGRATION_HOLD = 'app-blocks-storage-migration-hold',
+  // App Storage REINDEX RUNS: while on for an app, approving a version that adds or re-types a
+  // declared index plans a run that rebuilds the collection's index rows over its stored
+  // documents; until it completes, a list filtering or sorting on an index it builds answers
+  // `409 index_building` (info reports it `building`). EVALUATED PER APP (entityId = the app block
+  // id whose documents are listed, NO context). DEFAULT-OFF — absent or Flipt unreachable: nothing
+  // is planned and every declared index is served as before. 🔴 Turn it on only after every pod
+  // runs the code that reads it; never roll back past that code while a reindex run is open (older
+  // code reads the reindex op as a remove). See `storage-migration-run.service.ts`.
+  APP_BLOCKS_STORAGE_INDEX_BACKFILL = 'app-blocks-storage-index-backfill',
   // A shared document PUT that would change no stored row is free of the shared-write budget:
   // when the body's content hash and index rows equal the stored document's (the caller's own,
   // visible, at the version any `ifVersion` names), the route answers with the stored document

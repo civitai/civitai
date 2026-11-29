@@ -120,6 +120,34 @@ func ResponseHeaders(in HeaderInput, body []byte) []Header {
 	)
 }
 
+// corsMaxAge is CORS_MAX_AGE_SECONDS (endpoint-helpers.ts), which addCorsHeaders sets on a preflight.
+const corsMaxAge = "7200"
+
+// FixedHeaders are the headers Node sends with an answer a route writes from the request alone (a
+// 4xx, a 405, a CORS preflight; server.writeV1Fixed): ResponseHeaders' (the next.config headers, the
+// wrapper's Vary and CORS headers, the wrapper's Cache-Control and Next's ETag over body), with
+// cacheControl in place of the wrapper's when it is not "" (a handler's own, or the API policy's
+// default an answer written before the wrapper's own write keeps), and, for preflight
+// (addCorsHeaders' `res.status(200).end()`), Access-Control-Max-Age and no ETag: `end()` is not
+// res.send, so Next computes none.
+func FixedHeaders(in HeaderInput, body []byte, cacheControl string, preflight bool) []Header {
+	hs := ResponseHeaders(in, body)
+	out := make([]Header, 0, len(hs)+1)
+	for _, h := range hs {
+		switch {
+		case h.Name == "Cache-Control" && cacheControl != "":
+			h.Value = cacheControl
+		case h.Name == "ETag" && preflight:
+			continue
+		}
+		out = append(out, h)
+		if h.Name == "Access-Control-Allow-Methods" && preflight {
+			out = append(out, Header{"Access-Control-Max-Age", corsMaxAge})
+		}
+	}
+	return out
+}
+
 // HeaderMap is hs keyed by lowercased name, as the Node sampler sends them.
 func HeaderMap(hs []Header) map[string]string {
 	m := make(map[string]string, len(hs))

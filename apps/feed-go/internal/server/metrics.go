@@ -146,6 +146,17 @@ type Metrics struct {
 	// 503 here (feed.WithFeedRetry), by outcome (feed_go_feed_retry_total: endpoint, outcome, one of
 	// feed.RetryOutcomes). Seeded on the infinite route.
 	FeedRetry *prometheus.CounterVec
+	// MetricsFullWait counts the image.getImagesAsPostsInfinite metrics lookups continued to Node's
+	// budget under FEED_GO_AS_POSTS_METRICS_FULL_WAIT (hydrate.MissCompute.MetricsFullWait), by outcome
+	// (feed_go_metrics_full_wait_total: feed_endpoint, outcome, one of hydrate.FullWaitOutcomes). Only
+	// the as-posts route marks a request for the full wait, so every count is on it; seeded there.
+	MetricsFullWait *prometheus.CounterVec
+}
+
+// ObserveMetricsFullWait is hydrate.MetricsFullWait's Observe: counted on the as-posts route, the
+// only one that marks a request for the full wait (Server.AsPostsMetricsFullWait).
+func (m *Metrics) ObserveMetricsFullWait(outcome string) {
+	m.MetricsFullWait.WithLabelValues(EndpointAsPosts, outcome).Inc()
 }
 
 // MetricsHandler is the /metrics handler over g. With openMetrics (on with tracing) it answers a scrape
@@ -184,7 +195,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m := &Metrics{
 		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_requests_total",
-			Help: "Requests by mode (serve|shadow) and outcome (served|served_empty|served_cached|fallback|error|region_blocked|feed_unavailable|not_found).",
+			Help: "Requests by mode (serve|shadow) and outcome (served|served_empty|served_cached|fallback|error|region_blocked|feed_unavailable|not_found|fixed_answer).",
 		}, []string{EndpointLabel, "mode", "outcome"}),
 		Fallbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_fallback_total",
@@ -319,7 +330,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "reason", "detail"}),
 		FeedRetry: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_feed_retry_total",
-			Help: "image.getInfinite feed-service calls that failed as the app's 503 with FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE on, by what became of the one retry: recovered (the second call answered 200), failed (it failed again: the 503), other (another answer, handled as before), handed_back (too little of the request budget left for a whole call: handed back, the app's call is the retry).",
+			Help: "image.getInfinite feed-service calls that failed as the app's 503 with FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE on, by what became of the one retry: recovered (the second call answered 200), failed (it failed again: the 503), other (another answer, handled as before), handed_back (too little of the request budget left for a whole call: handed back, the app's call is the retry), no_time_answered (the same, answered with the 503 instead under FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME: the client's retry is the second call).",
+		}, []string{EndpointLabel, "outcome"}),
+		MetricsFullWait: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_metrics_full_wait_total",
+			Help: "image.getImagesAsPostsInfinite metrics lookups whose wait on another process's populate lock ran out and was continued to Node's 3 s budget (FEED_GO_AS_POSTS_METRICS_FULL_WAIT), by outcome: filled (every hash landed in time: counts), unknown (one still absent at the budget: those images statsUnknown, as Node answers), busy (FEED_GO_METRICS_FULL_WAIT_MAX waits already held: fell back metrics-full-wait-busy), failed (a re-read failed or the request ended: fell back).",
 		}, []string{EndpointLabel, "outcome"}),
 		FallbackProxyErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_fallback_proxy_errors_total",
@@ -424,7 +439,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait)
+	for _, o := range hydrate.FullWaitOutcomes {
+		m.MetricsFullWait.WithLabelValues(EndpointAsPosts, o)
+	}
 	for _, o := range feed.RetryOutcomes {
 		m.FeedRetry.WithLabelValues(EndpointInfinite, o)
 	}
@@ -449,8 +467,10 @@ var ShadowResultValues = []string{"match", "match_empty", "match_cached", "field
 // nor a fallback, so the served-traffic and fallback-rate figures keep their meaning. feed_unavailable
 // (OutcomeFeedUnavailable) is, the same way, the app's 503 written here on image.getInfinite for a
 // failed feed-service call. not_found (OutcomeNotFound) is, the same way, Node's 404 written here on
-// GET /api/v1/models/{id} for a model the statement finds no row for.
-var RequestOutcomes = []string{"served", "served_empty", "served_cached", "fallback", "error", OutcomeRegionBlocked, OutcomeFeedUnavailable, OutcomeNotFound}
+// GET /api/v1/models/{id} for a model the statement finds no row for. fixed_answer
+// (OutcomeFixedAnswer) is, the same way, a response the Node app gives on the request alone written
+// here (a 405, a CORS preflight, a 401, a paging 429, a refused feed cursor's 400; fixed_answer.go).
+var RequestOutcomes = []string{"served", "served_empty", "served_cached", "fallback", "error", OutcomeRegionBlocked, OutcomeFeedUnavailable, OutcomeNotFound, OutcomeFixedAnswer}
 
 // computeFallbackReasons are the fallback reasons every compute can end in, whatever its endpoint
 // (Server.within: a panic, a gone client, the budget), so feed_go_fallback_total is seeded with them
@@ -573,6 +593,9 @@ func outcomeReachable(endpoint, mode, outcome string) bool {
 		return mode == "serve" && endpoint == EndpointInfinite
 	case OutcomeNotFound:
 		return mode == "serve" && endpoint == EndpointV1ModelsID
+	case OutcomeFixedAnswer:
+		// Every public route but site search, which writes none.
+		return mode == "serve" && endpoint != EndpointSearch
 	}
 	return true
 }

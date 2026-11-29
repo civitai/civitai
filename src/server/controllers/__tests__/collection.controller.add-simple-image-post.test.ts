@@ -109,11 +109,13 @@ describe('addSimpleImagePostHandler', () => {
     mocks.validateContestCollectionEntry.mockRejectedValue(
       new TRPCError({
         code: 'BAD_REQUEST',
-        message: 'You are banned from participating in contests',
+        message: "You can't take part in contests or events on this account.",
       })
     );
 
-    await expect(addSimpleImagePostHandler({ input, ctx })).rejects.toThrow(/banned/);
+    await expect(addSimpleImagePostHandler({ input, ctx })).rejects.toThrow(
+      /take part in contests/
+    );
 
     expect(mocks.createPost).not.toHaveBeenCalled();
     expect(mocks.addPostImage).not.toHaveBeenCalled();

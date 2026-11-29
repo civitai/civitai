@@ -88,8 +88,12 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 		writeV1Models(w, c, notModified(r, c))
 		// The serve-side parity sample (off by default) copies what it compares before the release,
 		// a 304's full body included; its replay starts only after the answer is written and never
-		// touches w.
-		replay := s.sampleParity(r, endpoint, c, viewer)
+		// touches w. A HEAD or POST computed as a GET (v1Method) is not replayed: the replay would
+		// repeat its method, whose answer has no body to compare.
+		var replay *parityReplay
+		if r.Method == http.MethodGet {
+			replay = s.sampleParity(r, endpoint, c, viewer)
+		}
 		c.release()
 		setOutcome(span, served)
 		s.Metrics.Requests.WithLabelValues(endpoint, "serve", served).Inc()
@@ -99,6 +103,9 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 		return
 	}
 	if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
+		return
+	}
+	if s.answerV1Fixed(ctx, span, start, w, r, endpoint, err) {
 		return
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
@@ -158,6 +165,14 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		inner = s.computeV1ModelsFn
 	}
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
+		if serving {
+			// The method first, as the wrappers decide it (v1Method): an answer, a fallback, or r as a
+			// GET for the checks and the port below.
+			var err error
+			if r, err = s.v1Method(r, endpoint); err != nil {
+				return nil, err
+			}
+		}
 		bearer := s.V1BearerAuth && detail
 		if !bearer {
 			if err := v1ModelsPreflight(r); err != nil {
@@ -198,7 +213,7 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		if !detail {
 			// nsfw, for the headers; the port already parsed this query.
-			list, err := v1models.ParseList(r.URL.RawQuery)
+			list, err := s.v1ModelsDeps().ParseList(r.URL.RawQuery, !sampledRequest(r))
 			if err != nil {
 				c.release()
 				return nil, err
@@ -217,6 +232,15 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		return c, nil
 	}
+}
+
+// v1ModelsDeps is the model port's deps, nil when not configured (v1models.Deps.ParseList then parses
+// with every list switch off).
+func (s *Server) v1ModelsDeps() *v1models.Deps {
+	if s.V1Models == nil {
+		return nil
+	}
+	return s.V1Models.Deps
 }
 
 // notModified is Next's `fresh(req.headers, { etag })` for the answer c (v1models.Fresh, over the

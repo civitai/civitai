@@ -6,7 +6,7 @@
  * Commands:
  *   user <id|username>              Look up user info
  *   ban <id|username> <true|false>  Ban (true) or unban (false); a no-op if already so
- *   contest-ban <id|username> <true|false>  Ban from / unban from contests
+ *   contest-ban <id|username> <true|false>  Participation ban: contests, challenges, crucibles, events, leaderboards
  *   mute <id|username> <true|false> Mute (true) or unmute (false); a no-op if already so
  *   leaderboard <id|username> <bool> Set leaderboard eligibility
  *   remove-content <id|username>    Remove all user content
@@ -21,8 +21,8 @@
  *   --dry-run             Preview without making changes
  *   --reason <code>       Ban reason code
  *   --message <text>      External message for user / DM content
- *   --internal <text>     Internal notes (the required audit reason for creator-program-ban
- *                         and end-buzz-membership)
+ *   --internal <text>     Internal notes (the required audit reason for contest-ban,
+ *                         creator-program-ban and end-buzz-membership)
  *   --gate <ref>          Approval this acts on, e.g. a hub card id (creator-program-ban)
  *   --key <key>           dm: idempotency key from an earlier attempt, so a retry sends once
  *   --as-self             dm: send from your own account instead of Civitai Moderation
@@ -94,7 +94,7 @@ function showUsage() {
 Commands:
   user <id|username>              Look up user info
   ban <id|username> <true|false>  Ban (true) or unban (false); a no-op if already so
-  contest-ban <id|username> <true|false>  Ban from / unban from contests
+  contest-ban <id|username> <true|false>  Participation ban: contests, challenges, crucibles, events, leaderboards
   mute <id|username> <true|false> Mute (true) or unmute (false); a no-op if already so
   leaderboard <id|username> <bool> Set leaderboard eligibility
   remove-content <id|username>    Remove all user content
@@ -253,9 +253,9 @@ function formatResult(action, user, result, options = {}) {
     output += `Now: ${now('bannedAt', 'Banned', 'Not Banned')}\n`;
     if (options.reasonCode) output += `Reason: ${options.reasonCode}\n`;
   } else if (action === 'contest-ban') {
-    const contestBanned = result?.meta ? !!result.meta.contestBanDetails?.bannedAt : null;
+    const banned = typeof result?.after === 'boolean' ? result.after : null;
     output += `Now: ${
-      contestBanned === null ? 'Unknown (re-check the user)' : contestBanned ? 'Contest-banned' : 'Not contest-banned'
+      banned === null ? 'Unknown (re-check the user)' : banned ? 'Participation-banned' : 'Not participation-banned'
     }\n`;
   } else if (action === 'mute') {
     output += `Previous: ${user.muted ? 'Muted' : 'Not Muted'}\n`;
@@ -297,6 +297,10 @@ async function main() {
       }
       if (reasonCode && !BAN_REASONS.includes(reasonCode)) {
         console.error(`Error: Invalid reason code. Valid codes: ${BAN_REASONS.join(', ')}`);
+        process.exit(1);
+      }
+      if (command === 'contest-ban' && !internalNotes?.trim()) {
+        console.error('Error: contest-ban requires --internal <reason>');
         process.exit(1);
       }
 

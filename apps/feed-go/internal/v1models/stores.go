@@ -452,7 +452,10 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 	// (hydrate.Sources.VersionImages: the appendFn's minor and selectable-level filter and each
 	// image's tag ids; with FEED_GO_COMPUTE_MISSES a miss computed and a stale entry revalidated).
 	g.Go(func(ctx context.Context) (err error) { images, err = d.Sources.VersionImages(ctx, versionIDs); return })
-	g.Go(func(ctx context.Context) (err error) { held, err = d.heldLevels(ctx, flagged); return })
+	g.Go(func(ctx context.Context) (err error) {
+		held, err = d.heldLevels(ctx, flagged, in.misses.gallery)
+		return
+	})
 	g.Go(func(ctx context.Context) (err error) { stats, err = d.versionStats(ctx, modelIDs, versionIDs); return })
 	if err := g.Wait(); err != nil {
 		return nil, err
@@ -547,6 +550,18 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 	candidates = hydrate.Unique(candidates)
 	p.membership = map[int]bool{}
 	if len(candidates) > 0 {
+		if in.misses.membership && d.Sources != nil && d.Sources.Compute != nil {
+			// getValidCreatorMembershipMap whole: the cached booleans, and every miss (every candidate
+			// after a failed read, as Node's one mGet) from the origin, as model.getAll computes it.
+			vals, err := d.Sources.CreatorMembershipsComputed(ctx, candidates)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range candidates {
+				p.membership[id] = vals[id]
+			}
+			return p, nil
+		}
 		// The value is a packed boolean, not a record (getValidCreatorMembershipMap's own mGet).
 		vals, failed := d.membershipBools(ctx, candidates)
 		for _, id := range candidates {
@@ -752,15 +767,22 @@ func (d *Deps) membershipBools(ctx context.Context, ids []int) (out map[int]bool
 
 // heldLevels is getShowcaseHeldLevels for models whose flags the row carries: each minor or SFW-only
 // model's level, the cached gallery level when the settings hold it, else the model's limit. A
-// settings key Node would rebuild falls back.
-func (d *Deps) heldLevels(ctx context.Context, flagged []*rawItem) (map[int]int, error) {
+// settings key Node would rebuild falls back, except, with computeMiss (missServe.gallery), an absent
+// key (`gallery-settings-miss`): getGallerySettingsByModelId's rebuild decides its hold
+// (hydrate.Sources.GalleryHolds), a model it finds not held, or none found, at the model's limit.
+func (d *Deps) heldLevels(ctx context.Context, flagged []*rawItem, computeMiss bool) (map[int]int, error) {
 	out := map[int]int{}
+	var missing []int
 	for _, r := range flagged {
 		if d.Gallery == nil {
 			return nil, fallback.New("v1-models-gallery-unconfigured")
 		}
 		s, err := d.Gallery.Settings(ctx, r.row.ID)
 		if err != nil {
+			if computeMiss && fallback.Reason(err) == "gallery-settings-miss" {
+				missing = append(missing, r.row.ID)
+				continue
+			}
 			return nil, err
 		}
 		if s != nil && s.SfwHeld != nil && *s.SfwHeld {
@@ -772,6 +794,20 @@ func (d *Deps) heldLevels(ctx context.Context, flagged []*rawItem) (map[int]int,
 		}
 		// heldGalleryLevel(undefined, flags): the model's limit (minor and SFW-only are both PG|PG-13).
 		out[r.row.ID] = browsing.SFWLevels
+	}
+	if len(missing) > 0 {
+		holds, err := d.Sources.GalleryHolds(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range missing {
+			// `gallery?.sfwHeld ? gallery.level : heldGalleryLevel(undefined, flags)`.
+			if h, ok := holds[id]; ok && h.Held {
+				out[id] = h.Level
+				continue
+			}
+			out[id] = browsing.SFWLevels
+		}
 	}
 	return out, nil
 }

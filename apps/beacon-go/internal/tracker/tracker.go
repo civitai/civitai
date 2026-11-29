@@ -50,8 +50,11 @@ const (
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
-	// Record is called once per row with its table and result.
+	// Record is called once per Write with its table and result (a direct insert is one Write).
 	Record func(table, result string)
+	// RecordRows, when set, is called beside every Record with the same table and result and the
+	// number of rows the Write carries (RowCount): for a direct insert, the rows it inserts.
+	RecordRows func(table, result string, rows int)
 	// Observe, when set, is called once per row a worker sent, with its table and how long Send took
 	// (every attempt and the waits between them), before Record.
 	Observe func(table string, d time.Duration)
@@ -88,6 +91,7 @@ type Client struct {
 // result: the worker when its send ends, or Close when it gives up while the send is still running.
 type flight struct {
 	table   string
+	rows    int
 	settled atomic.Bool
 }
 
@@ -123,14 +127,14 @@ func (c *Client) Start(workers, queue int) {
 				if c.taken != nil {
 					c.taken()
 				}
-				f := &flight{table: w.Table}
+				f := &flight{table: w.Table, rows: RowCount(w)}
 				slot.Store(f)
 				// Close stores abandoned before it reads the slots and this reads it after the Store,
 				// so a row taken in the instant Close gives up is seen by Close, by this check, or by
 				// both; settled keeps it to one count.
 				if c.abandoned.Load() {
 					if f.settled.CompareAndSwap(false, true) {
-						c.record(w.Table, ResultDropped)
+						c.record(w, ResultDropped)
 					}
 					slot.Store(nil)
 					continue
@@ -143,7 +147,7 @@ func (c *Client) Start(workers, queue int) {
 					if c.Observe != nil {
 						c.Observe(w.Table, time.Since(start))
 					}
-					c.record(w.Table, result)
+					c.record(w, result)
 				}
 				slot.Store(nil)
 			}
@@ -151,9 +155,20 @@ func (c *Client) Start(workers, queue int) {
 	}
 }
 
-func (c *Client) record(table, result string) {
+// RowCount is the number of rows w carries: Write.Rows, and 1 when it is unset (a tracker row).
+func RowCount(w beacon.Write) int { return max(w.Rows, 1) }
+
+// record counts one Write's result: once under Record, and its rows under RecordRows.
+func (c *Client) record(w beacon.Write, result string) {
+	c.recordRows(w.Table, RowCount(w), result)
+}
+
+func (c *Client) recordRows(table string, rows int, result string) {
 	if c.Record != nil {
 		c.Record(table, result)
+	}
+	if c.RecordRows != nil {
+		c.RecordRows(table, result, rows)
 	}
 }
 
@@ -170,14 +185,14 @@ func (c *Client) Enqueue(w beacon.Write) bool {
 	defer c.mu.Unlock()
 	// Room held by a Reservation is not this row's to take.
 	if c.closed || len(c.queue)+c.reserved >= cap(c.queue) {
-		c.record(w.Table, ResultDropped)
+		c.record(w, ResultDropped)
 		return false
 	}
 	select {
 	case c.queue <- w:
 		return true
 	default:
-		c.record(w.Table, ResultDropped)
+		c.record(w, ResultDropped)
 		return false
 	}
 }
@@ -243,13 +258,13 @@ func (r *reservation) Commit(ws []beacon.Write) {
 	c.reserved -= r.n
 	for i, w := range ws {
 		if c.closed || i >= r.n {
-			c.record(w.Table, ResultDropped)
+			c.record(w, ResultDropped)
 			continue
 		}
 		select {
 		case c.queue <- w:
 		default:
-			c.record(w.Table, ResultDropped)
+			c.record(w, ResultDropped)
 		}
 	}
 }
@@ -303,12 +318,12 @@ func (c *Client) Close(ctx context.Context) (Abandoned, error) {
 		// The queue is closed, so this ends once it is empty; a worker finishing its POST takes the
 		// next row in the meantime, and each row is received exactly once either way.
 		for w := range c.queue {
-			c.record(w.Table, ResultDropped)
+			c.record(w, ResultDropped)
 			a.Dropped[w.Table]++
 		}
 		for i := range c.flights {
 			if f := c.flights[i].Load(); f != nil && f.settled.CompareAndSwap(false, true) {
-				c.record(f.table, ResultDropped)
+				c.recordRows(f.table, f.rows, ResultDropped)
 				a.Dropped[f.table]++
 				a.InFlight++
 			}

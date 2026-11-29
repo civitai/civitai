@@ -37,7 +37,9 @@ export const FEED_GO_INPUT_SCHEMAS_PATH = join(
   'apps/feed-go/internal/inputschema/schemas.json'
 );
 
-type Projected = { properties?: Record<string, { default?: unknown }> };
+type Projected = {
+  properties?: Record<string, { default?: unknown; items?: { enum?: unknown[] } }>;
+};
 
 function project(schema: z.ZodType) {
   // The INPUT side (what a request may carry), with any type JSON Schema cannot express (a transform, a
@@ -50,7 +52,16 @@ function project(schema: z.ZodType) {
     const value = properties[key]?.default;
     if (value !== undefined) defaults[key] = value;
   }
-  return { keys, defaults };
+  // The values an array of an enum may hold, read off the OUTPUT side: a comma-delimited enum list
+  // (commaDelimitedEnumArray) is a preprocess, whose input side is `{}`, so only what it parses to
+  // names them. A key whose output is not an array of an enum is not listed.
+  const output = z.toJSONSchema(schema, { io: 'output', unrepresentable: 'any' }) as Projected;
+  const itemEnums: Record<string, unknown[]> = {};
+  for (const key of keys) {
+    const values = output.properties?.[key]?.items?.enum;
+    if (values) itemEnums[key] = values;
+  }
+  return { keys, defaults, itemEnums };
 }
 
 export function buildFeedGoInputSchemas() {

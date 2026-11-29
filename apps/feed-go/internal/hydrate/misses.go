@@ -116,6 +116,10 @@ type MissCompute struct {
 	// falls back (`metrics-miss-failed`). It bounds only that wait, never this lookup's own ClickHouse
 	// read (MetricsTimeout's); a MetricsTimeout that ends first still ends the wait.
 	MetricsLockWait time.Duration
+	// MetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT's gate (FEED_GO_METRICS_FULL_WAIT_MAX
+	// slots): with it set, a request marked WithMetricsFullWait continues an exhausted lock wait to
+	// Node's budget and answers as Node does (answerAtNodeBudget) instead of falling back. nil: off.
+	MetricsFullWait *MetricsFullWait
 	// ImageResourcesFromReplica reports whether the Node app's image-resources lookup reads the
 	// replica: ImageResourceUseWriteFlag read and off. Only then is an image-resources miss computed
 	// (computeImageResources); nil, or false (the flag on, or not known), leaves it falling back
@@ -128,6 +132,8 @@ type MissCompute struct {
 	// waitSleep, when set (tests), replaces the timer between lock-wait reads (sleepLockWait): called
 	// with the delay, it returns nil to read next or an error to end the wait.
 	waitSleep func(ctx context.Context, d time.Duration) error
+	// waitClock, when set (tests), is the clock the full wait measures Node's budget on (waitNow).
+	waitClock func() time.Time
 	// Tracer spans the waits on work this computation did not start (spans.go): a lookup that joins
 	// another caller's in-flight one, and the metrics lookup's wait on another process's populate
 	// lock. nil (tracing off) spans nothing; with it set, only under a recording span.
@@ -219,7 +225,7 @@ func (c *MissCompute) lookupShared(ctx context.Context, cache string, ids []int,
 		c.afterFlight()
 	}
 	if err != nil {
-		return nil, err
+		return nil, withKept(err, out)
 	}
 	records, _ := v.(map[int]jspack.Obj)
 	for _, id := range todo {
@@ -266,7 +272,7 @@ func (c *MissCompute) flightLookup(ctx context.Context, cache string, ids []int,
 	}
 	records, err := lookup(ctx, rest)
 	if err != nil {
-		return nil, err
+		return nil, withKept(err, kept)
 	}
 	c.remember(cache, rest, records)
 	if len(kept) == 0 {

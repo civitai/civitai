@@ -181,6 +181,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   // Owned above the keyed search provider below, so it outlives the remount an index switch
   // causes.
   const carriedSearchText = useRef('');
+  const wrapperRef = useRef<HTMLDivElement>(null);
 
   // Follow the section the user navigates to. This has to live ABOVE the keyed provider for the
   // same reason the carrier does: inside it, the effect would run again on the mount that a
@@ -234,7 +235,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   );
 
   return (
-    <Group className={classes.wrapper} gap={0} wrap="nowrap">
+    <Group ref={wrapperRef} className={classes.wrapper} gap={0} wrap="nowrap">
       {/*
         ABOVE the keyed provider, and that placement is the point. `<InstantSearch>` returns `null`
         whenever its search instance is not STARTED, and outside server rendering it is started
@@ -272,6 +273,11 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
         onChange={(v: string | null) => handleTargetChange(v as SearchIndexKey)}
         autoComplete="off"
         allowDeselect={false}
+        // Leaving the selector for anything outside the search leaves the search, as a blur of the
+        // input does: on mobile `onClear` closes the search bar.
+        onBlur={(event) => {
+          if (!wrapperRef.current?.contains(event.relatedTarget as Node | null)) props.onClear?.();
+        }}
       />
       <InstantSearch
         // Needs re-render, the same way `SearchLayout` does it. Otherwise the search fires with the
@@ -295,6 +301,9 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
 });
 
 IndexSearch.displayName = 'IndexSearch';
+
+const isTargetSelector = (element: EventTarget | null) =>
+  element instanceof Element && !!element.closest(`.${classes.targetSelectorRoot}`);
 
 /** The header bar: a plain search of the page on pages that search their own content, else the index search. */
 const AutocompleteSearchInner = forwardRef<{ focus: () => void }, Props>((props, ref) => {
@@ -642,11 +651,14 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
   // it commits the text, which stays as the active filter. Reaching
   // the category selector REQUIRES blurring this input, so a blur that wrote through `setSearch`
   // emptied the carrier immediately before every selector-driven index switch — the one path the
-  // carry exists for. `onClear?.()` still fires, unchanged: on mobile it is what closes the search
-  // overlay (`AppHeader` passes `onSearchDone`), and that is not ours to change here.
-  const handleBlur = () => {
+  // carry exists for. `onClear?.()` fires on every other blur: on mobile it closes the search
+  // overlay (`AppHeader` passes `onSearchDone`).
+  const handleBlur = (event: React.FocusEvent<HTMLInputElement>) => {
     if (filtersFeedInPlace) feedSearch.commit(search);
     else clearDisplayedText();
+    // Moving to the category selector beside this input is not leaving the search: on mobile,
+    // `onClear` closes the search bar, selector and all, before a category can be picked.
+    if (isTargetSelector(event.relatedTarget)) return;
     onClear?.();
   };
 

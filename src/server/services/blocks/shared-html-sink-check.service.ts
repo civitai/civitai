@@ -10,6 +10,7 @@ import {
   SHARED_HTML_SINK_HOLD_CLEAR_REASON,
   sharedHtmlSinkHoldReason,
   type HtmlSinkFinding,
+  type SinkCheckBundle,
 } from '~/server/services/blocks/shared-html-sink-check';
 
 /**
@@ -38,11 +39,18 @@ export type SinkCheckDb = {
   $transaction<T>(fn: (tx: RawClient) => Promise<T>): Promise<T>;
 };
 
+export type SinkCheckSource = SinkCheckBundle & {
+  files: Iterable<{ path: string; content: Buffer }>;
+};
+
 export type SinkCheckInput = {
   publishRequestId: string;
   manifest: unknown;
-  /** The version's files (path and bytes). Read only when the check applies. */
-  readSourceFiles: () => Promise<Iterable<{ path: string; content: Buffer }>>;
+  /**
+   * The version's scanned files (path and bytes) and whether the platform builds the bundle, which
+   * decides the skip list (`sinkCheckSourcePaths`). Read only when the check applies.
+   */
+  readSourceFiles: () => Promise<SinkCheckSource>;
 };
 
 /** The version's findings, or `null` when its manifest declares no shared storage. */
@@ -51,9 +59,10 @@ export async function sharedHtmlSinkFindings(
   readSourceFiles: SinkCheckInput['readSourceFiles']
 ): Promise<HtmlSinkFinding[] | null> {
   if (!appRendersSharedContent(manifest)) return null;
-  const files = await readSourceFiles();
+  const { built, files } = await readSourceFiles();
   return findHtmlSinks(
-    Array.from(files, ({ path, content }) => ({ path, text: content.toString('utf8') }))
+    Array.from(files, ({ path, content }) => ({ path, text: content.toString('utf8') })),
+    { built }
   );
 }
 

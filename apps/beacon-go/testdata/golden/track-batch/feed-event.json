@@ -18,7 +18,8 @@
   "fallback": "track-feed",
   "sinks": {
     "impressions": false,
-    "feed": false
+    "feed": false,
+    "feedRows": false
   },
   "feedSampleRate": 0,
   "now": 1780003600000,

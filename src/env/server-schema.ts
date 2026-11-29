@@ -455,6 +455,9 @@ export const serverSchema = z
     S3_IMAGE_CACHE_BUCKET_OLD: z.string().optional(),
     CF_API_TOKEN: z.string().optional(),
     CF_ZONE_ID: z.string().optional(),
+    // Comma list of host=zoneId: the zone of each served host a tag purge reaches. CF_ZONE_ID
+    // stays the zone for civitai.com when it has no entry here.
+    CF_ZONE_IDS: z.string().optional(),
     // The value the edge puts in `x-civ-cf-verified-bot` on a verified crawler's request. Unset or
     // empty: no request is treated as one (`~/server/bot-cache/bot-cache`).
     CF_VERIFIED_BOT_HEADER_SECRET: z.string().optional(),

@@ -1,14 +1,22 @@
 import { Prisma } from '@prisma/client';
 import { TURF_SCORE_TIER_KEY } from '~/server/events/turf/config';
 import {
+  participationBannedFromSql,
+  participationBannedSql,
+} from '~/server/services/participation-ban';
+import {
   EVENT_POINTS_EXCLUDED_FROM_META_KEY,
   UserFlag,
 } from '~/shared/constants/user-flags.constants';
 
-/** The user aliased `u` is not banned, deleted or excluded from event points. */
-const inGoodStandingSql = (u: Prisma.Sql) =>
+/**
+ * The user aliased `u` is not banned, deleted, participation-banned or excluded from event points:
+ * whether they earn right now. What they earned before stands; see eventPointsExcludedFromSql.
+ */
+export const eventInGoodStandingSql = (u: Prisma.Sql = Prisma.raw('u')) =>
   Prisma.sql`${u}."bannedAt" IS NULL AND ${u}."deletedAt" IS NULL
-        AND (${u}.flags & ${UserFlag.ExcludeFromEventPoints}::int) = 0`;
+        AND (${u}.flags & ${UserFlag.ExcludeFromEventPoints}::int) = 0
+        AND NOT ${participationBannedSql(u)}`;
 
 // A per-user start for the ExcludeFromEventPoints flag: from this UTC day on, the user neither gives
 // nor earns event points; what they earned before it stands. Set as an ISO date ('2026-11-25') or a
@@ -22,9 +30,10 @@ const EXCLUDED_FROM_FORMAT =
 /**
  * The first UTC day the user aliased `u` neither gives nor earns event points, as a date: 1970-01-01
  * (the whole season) when banned or excluded with no valid start; the day of the delete for a deleted
- * account, so what it earned and gave before then stands (the earlier day when it is also excluded);
- * NULL when none of these. The exclusion start is built from the month's first day plus days, so a
- * value like '2026-02-31' rolls over instead of failing the query that reads it.
+ * account, and the day of the ban for a participation-banned one, so what it earned and gave before
+ * then stands (the earliest such day when more than one applies); NULL when none of these. The
+ * exclusion start is built from the month's first day plus days, so a value like '2026-02-31' rolls
+ * over instead of failing the query that reads it.
  */
 export const eventPointsExcludedFromSql = (u: Prisma.Sql = Prisma.raw('u')) => {
   const value = Prisma.sql`(${u}.meta ->> ${Prisma.raw(
@@ -34,7 +43,7 @@ export const eventPointsExcludedFromSql = (u: Prisma.Sql = Prisma.raw('u')) => {
   // a NULL.
   return Prisma.sql`(CASE
     WHEN ${u}."bannedAt" IS NOT NULL THEN DATE '1970-01-01'
-    ELSE LEAST(${u}."deletedAt"::date, CASE
+    ELSE LEAST(${u}."deletedAt"::date, ${participationBannedFromSql(u)}, CASE
       WHEN (${u}.flags & ${UserFlag.ExcludeFromEventPoints}::int) = 0 THEN NULL
       WHEN ${value} ~ ${EXCLUDED_FROM_FORMAT}::text
         THEN (substr(${value}, 1, 7) || '-01')::date + (substr(${value}, 9, 2)::int - 1)
@@ -55,12 +64,12 @@ export const eventPlayerEligibleSql = (startDate: Date, u: Prisma.Sql = Prisma.r
             THEN (${u}.meta -> 'scores' ->> 'total')::numeric ELSE 0 END >= (
               SELECT threshold FROM "CreatorMilestone" WHERE key = ${TURF_SCORE_TIER_KEY}
             ))
-        AND ${inGoodStandingSql(u)}), false)`;
+        AND ${eventInGoodStandingSql(u)}), false)`;
 
 /**
  * Whether the user aliased `u` misses eventPlayerEligibleSql only on account age and tier. A banned
  * or excluded account is never "too new", so telling a player this reveals nothing else.
  */
 export const eventPlayerTooNewSql = (startDate: Date, u: Prisma.Sql = Prisma.raw('u')) =>
-  Prisma.sql`COALESCE((${inGoodStandingSql(u)}
+  Prisma.sql`COALESCE((${eventInGoodStandingSql(u)}
         AND NOT ${eventPlayerEligibleSql(startDate, u)}), false)`;

@@ -23,7 +23,7 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 |                                   | `GET /api/trpc/model.getAll`                           | computed only with `FEED_GO_SERVE_MODEL_GETALL=true` (default off: proxied to the Node app as the `model-getall-off` fallback; DESIGN.md §15.8) |
 |                                   | `GET /api/trpc/image.getInfinite`                      | computed only with `FEED_GO_SERVE_INFINITE=true` (default off: proxied to the Node app as the `infinite-off` fallback; DESIGN.md §14.8); a collection's Random sort only with `FEED_GO_INFINITE_SERVE_SORT_RANDOM=true` too (default off, §14.9) |
 |                                   | `GET /api/v1/models`, `GET /api/v1/models/{id}`        | mounted only with `FEED_GO_V1_FALLBACK_URL`; computed only with `FEED_GO_SERVE_V1_MODELS=true` (default off: proxied as `v1-models-off`; §16.8) |
-|                                   | `GET /api/v1/images`                                   | mounted only with `FEED_GO_V1_IMAGES_FALLBACK_URL`, its one fallback upstream; computed only with `FEED_GO_SERVE_V1_IMAGES=true` (default off: proxied as `v1-images-off`; §13.8); an `imageId` only with `FEED_GO_V1_IMAGES_SERVE_IMAGE_ID=true` too, a `modelId` without a version only with `FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY=true` too (each default off, §13.2.1; the model one reads its page per version of the model, so its cost is the page's, §13.2.1 Cost) |
+|                                   | `GET /api/v1/images`                                   | mounted only with `FEED_GO_V1_IMAGES_FALLBACK_URL`, its one fallback upstream; computed only with `FEED_GO_SERVE_V1_IMAGES=true` (default off: proxied as `v1-images-off`; §13.8); an `imageId` only with `FEED_GO_V1_IMAGES_SERVE_IMAGE_ID=true` too, a `modelId` without a version only with `FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY=true` too, `tags` / `baseModels` / `withTags=true` only with `FEED_GO_V1_IMAGES_SERVE_TAGS` / `FEED_GO_V1_IMAGES_SERVE_BASE_MODELS` / `FEED_GO_V1_IMAGES_SERVE_WITH_TAGS=true` too (§13.2.2) (each default off, §13.2.1; the model one reads its page per version of the model, so its cost is the page's, §13.2.1 Cost); a query key outside the schema is the `input-unknown-key` fallback unless `FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS=true` (default off: then ignored and kept in `nextPage`, v1-models' policy, §5.1) |
 | `FEED_GO_INTERNAL_ADDR` (`:9090`) | `GET /healthz`                                         | liveness (200 while the process runs, draining included)                                                                                        |
 |                                   | `GET /readyz`                                          | readiness: 503 from SIGTERM on, for `FEED_GO_SHUTDOWN_DELAY_MS` (default 10 s) before the listeners close (DESIGN.md §6.1 Shutdown)           |
 |                                   | `GET /metrics`                                         | Prometheus (`feed_go_*`, Go runtime, process CPU)                                                                                               |
@@ -41,7 +41,22 @@ whose feed-service call failed is handed back (`feed-unavailable` / `feed-status
 `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE=true` (default off): then the route writes the app's own 503
 here for the requests the app answers with it whatever `feed-service-degrade` says, a signed-in viewer
 or a paged query (outcome `feed_unavailable`; DESIGN.md §14.11), after one retry of the feed call,
-the second call the app would have made after a hand-back (`feed_go_feed_retry_total`).
+the second call the app would have made after a hand-back (`feed_go_feed_retry_total`). When the
+request budget leaves no time for that retry, the request is still handed back (`handed_back`) unless
+`FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then it gets the same 503
+(`no_time_answered`), and the client's own retry is the second call. An
+`image.getImagesAsPostsInfinite` page whose stats another process is still computing falls back
+(`metrics-miss-failed`) after the 500 ms lock wait, unless `FEED_GO_AS_POSTS_METRICS_FULL_WAIT=true`
+(default off): then it waits to the app's own 3 s budget and answers as the app does, an image whose
+stats never landed `statsUnknown` (`feed_go_metrics_full_wait_total`; at most
+`FEED_GO_METRICS_FULL_WAIT_MAX` such waits per pod, default 4; DESIGN.md §3.1). Likewise,
+a response the app gives on the request alone (a 405 or CORS preflight on the REST routes, their 401
+and paging 429s, the images route's refused-feed 400, the tRPC routes' origin 401) can be written here,
+each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
+`FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
+`FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
+`FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
+`FEED_GO_TRPC_ANSWER_ORIGIN`; outcome `fixed_answer`; DESIGN.md §6.3).
 
 Every answer on the public routes carries `X-Feed-Go-Served`: `go` when this service computed it
 (or answered the error itself), `node` when it was proxied to the Node app, including the proxy's own 502. The browser's shadow compare (`src/utils/faro/shadowCompare.ts`) reads it, so a proxied answer,
@@ -172,7 +187,15 @@ DESIGN.md §15.2.8), and `publishedFrom` / `publishedTo` only behind
 `model.getAll` page is computed only with `FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS` (default off: the
 `user-cosmetics-miss` fallback; DESIGN.md §15.2.5), and an owner's creator-membership miss only with
 `FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS` (default off: the `membership-miss` fallback; DESIGN.md §15.2.6),
-reading the tier under the app's own `TIER_METADATA_KEY`. `image.getInfinite`'s
+reading the tier under the app's own `TIER_METADATA_KEY`. A later page (a cursor) of the Hot feed of a
+viewer the `personal-hot-lead` flag is on for is computed only with
+`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` (default off: the `model-getall-personal-hot-lead` fallback;
+DESIGN.md §15.2.3), with the viewer's cached lead excluded; page 1 always falls back. A text `query`, `hidden` and Recently Added
+beside a collection are computed only behind `FEED_GO_GETALL_SERVE_INPUT_QUERY`,
+`FEED_GO_GETALL_SERVE_INPUT_HIDDEN` and `FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED` (each default off:
+the `input-query`, `input-hidden`, `model-sort-recently-added` fallbacks; DESIGN.md §15.2.10–§15.2.12),
+and a gallery-settings miss on the showcase hold only with `FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS`
+(default off: the `gallery-settings-miss` fallback; DESIGN.md §15.2.13). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a
@@ -181,7 +204,13 @@ user-composed hub, read with the `user-hubs` flag per viewer from `FLIPT_URL`) o
 collection item's judge score is answered only behind `FEED_GO_INFINITE_SERVE_JUDGE_SCORE` (default
 off: the `collection-judge-score` fallback; DESIGN.md §14.2.4), and the Hat Turf keys where the app
 ignores them (no session user, or a scoped feed) only behind `FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED`
-(default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5). The `feed_endpoint`
+(default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5). On the model page's carousel
+(`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
+or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)
+only behind `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` (default off: the `prioritized-showcase-miss`
+fallback; DESIGN.md §16.9). A private collection read only through a
+contributor row holding VIEW is answered only behind `FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR`
+(default off: the `collection-contributor` fallback). The `feed_endpoint`
 label is not called `endpoint` because that is a reserved scrape target label: the scraper's own
 `endpoint` would overwrite it.
 

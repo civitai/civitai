@@ -949,6 +949,8 @@ const featureFlags = createFeatureFlags({
   remixAppsUserCode: { availability: [], fliptKey: 'remix-apps-user-code' },
   // Who may submit a user app's code.
   remixAppBuilder: { availability: [], fliptKey: 'remix-app-builder' },
+  // The Remix App Creator's host messages (`remixCreatorGate.ts`).
+  remixAppCreator: { availability: [], fliptKey: 'remix-app-creator' },
   // App Blocks — "App builders" get-started pitch, now state A of the
   // consolidated `/apps/build` (`/apps/get-started` 301s into it). Scope A soft
   // launch: a single marketing/funnel page that explains the platform to

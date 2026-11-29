@@ -15,9 +15,10 @@
 // What does not import outside the app (PublicEndpoint's header logic, the Tracker's row assembly,
 // clampToColumn) is transcribed below, each mirror naming the code it follows. Never from beacon-go.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import * as z from 'zod';
 import { getMatchingPathname } from '~/shared/constants/pathname.constants';
@@ -40,10 +41,22 @@ import {
 } from '~/server/schema/track.schema';
 import {
   FEED_EVENT_FEEDS,
+  FEED_EVENT_FILTER_KEYS,
+  FEED_EVENT_FILTER_VALUE_MAX,
+  FEED_EVENT_FILTER_VALUE_PATTERN,
   FEED_EVENT_INDEX_MAX,
+  FEED_EVENT_SORT_PATTERN,
   FEED_EVENT_TYPES,
 } from '~/shared/constants/feed-events.constants';
 import { hashToUnit } from '~/server/clickhouse/sampled-row-buffer';
+import { buildFeedEventRow, type FeedEventViewer } from '~/server/services/feed-events-row';
+import {
+  PAGE_ROUTE_NONE,
+  PAGE_ROUTE_OTHER,
+  pagesManifestPath,
+  readPageRoutes,
+} from '~/server/utils/page-routes';
+import { pagesManifestKeys } from './next-pages';
 import { trackedReasons } from '~/utils/login-helpers';
 import { USER_MENU_ITEM_IDS } from '~/shared/constants/user-menu.constants';
 import {
@@ -107,10 +120,15 @@ type Fixture = {
   trackerEnabled?: boolean;
   /** beacon-go must fall back with this reason (Node's answer is then not reproduced). */
   fallback?: string;
-  /** track-batch: the optional sinks beacon-go answers (default both on). */
-  sinks?: { impressions: boolean; feed: boolean };
+  /** track-batch: the optional sinks beacon-go answers (default all on). */
+  sinks?: { impressions: boolean; feed: boolean; feedRows: boolean };
   /** track-batch: the feed events sample rate (default 0); null is no reading on the beacon-go side. */
   feedSampleRate?: number | null;
+  /**
+   * track-batch: beacon-go's lowest and highest recent readings of the rate (flipt.Rate.Bounds), when
+   * the dial is moving; absent, both are feedSampleRate. Node's own reading is feedSampleRate.
+   */
+  feedSampleRange?: [number, number];
   /** The clock, epoch ms (default GOLDEN_NOW_MS). */
   now?: number;
   /** track-batch: the entities wearing a hat (`Type:id`), for the event-points window fixtures. */
@@ -119,7 +137,28 @@ type Fixture = {
 
 // beacon-go's golden clock (internal/golden GoldenNow): an hour after SIGNED_IN.iat.
 const GOLDEN_NOW_MS = (1_780_000_000 + 3600) * 1000;
-const SINKS_OFF = { impressions: false, feed: false };
+const SINKS_OFF = { impressions: false, feed: false, feedRows: false };
+const ALL_SINKS = { impressions: true, feed: true, feedRows: true };
+const FEED_ROWS_OFF = { impressions: true, feed: true, feedRows: false };
+
+// ---- The build's page manifest ------------------------------------------------------------------
+// pageRouteLabel (the real one, through buildFeedEventRow) reads `<NEXT_DIST_DIR>/server/
+// pages-manifest.json`, which only a build writes. This run writes that file into a temporary dist
+// dir with the keys a build of this tree would list (next-pages.ts: Next's own route discovery over
+// src/pages), so every feed row here is labelled exactly as a build of this tree labels it.
+const DIST_DIR = mkdtempSync(join(tmpdir(), 'beacon-go-gen-'));
+async function writePagesManifest(): Promise<string[]> {
+  process.env.NEXT_DIST_DIR = DIST_DIR;
+  const manifestPath = pagesManifestPath();
+  const keys = await pagesManifestKeys();
+  mkdirSync(dirname(manifestPath), { recursive: true });
+  writeFileSync(
+    manifestPath,
+    JSON.stringify(Object.fromEntries(keys.map((k) => [k, `pages${k}.js`])))
+  );
+  // The page routes pageRouteLabel passes through (readPageRoutes's own filter).
+  return [...readPageRoutes(manifestPath)].sort();
+}
 
 // ---- Next 16 (the real modules) ------------------------------------------------------------
 async function nextModules() {
@@ -396,10 +435,41 @@ async function pulse(req: any, res: MiniRes, tracker: MirrorTracker) {
 }
 
 // src/pages/api/track/batch.ts (isDev false) for the parts the fixtures reach: feed events go to the
-// feed events recorder and hatted impressions to the event points, neither of which is a tracker row
-// (beacon-go falls back on both kinds, so their fixtures pin only the fallback reason).
-// What the feed events recorder and the event-points hook did for a track-batch fixture.
+// feed events recorder (its rows are reproduced for signed-out viewers) and hatted impressions to the
+// event points (not a tracker row; beacon-go falls back on them, so their fixtures pin only the
+// fallback reason).
+// What the feed events recorder and the event-points hook did for a track-batch fixture that the
+// mirror does not reproduce: a sampled signed-in viewer's row (its personalHotLead is a per-user
+// Flipt evaluation) and the hatted views.
 type BatchSide = { feedRecorded: number; hattedViews: number };
+
+// readSessionToken (packages/civitai-auth/src/cookies.ts) as beacon-go's golden engine configures the
+// site (shared mode, legacy read on, an https issuer): the first of `__Secure-civ-token` and
+// `__Host-civ-token` the Cookie header carries with a non-empty value (the first occurrence of a
+// name wins, as in Next's req.cookies). Transcribed: its mode comes from the environment.
+function sessionTokenPresent(cookie: string | undefined): boolean {
+  const jar = new Map<string, string>();
+  for (const pair of (cookie ?? '').split(';')) {
+    const eq = pair.indexOf('=');
+    if (eq === -1) continue;
+    const name = pair.slice(0, eq).trim();
+    if (!jar.has(name)) jar.set(name, pair.slice(eq + 1).trim());
+  }
+  return ['__Secure-civ-token', '__Host-civ-token'].some((n) => !!jar.get(n));
+}
+
+// batch.ts getViewer, resolved once per batch: signed in is a row the mirror does not reproduce
+// ('signed-in'); no session while a session token is present is a null viewer (the recorder drops
+// the event); signed out is `{userId: 0, memberType: 'undefined', personalHotLead: null}`
+// (`user?.id ?? 0`, `user?.tier ?? 'undefined'`, `user ? … : null`).
+function feedViewer(
+  req: { headers: Headers },
+  session: Session
+): FeedEventViewer | null | 'signed-in' {
+  if (session) return 'signed-in';
+  if (sessionTokenPresent(req.headers.cookie)) return null;
+  return { userId: 0, memberType: 'undefined', personalHotLead: null };
+}
 
 async function trackBatch(
   req: any,
@@ -429,14 +499,23 @@ async function trackBatch(
   const events = parseTrackBatch(parsed);
   if (!events) return res.status(400).send('invalid input');
   const rate = fx.feedSampleRate ?? 0;
+  let viewer: ReturnType<typeof feedViewer> | undefined;
   for (const event of events) {
     if (event.kind === 'search') await tracker.search(event.data);
     else if (event.kind === 'action') await tracker.action(event.data);
     else if (event.kind === 'impression') await tracker.impressions(event.data);
-    // The recorder's keeps(sessionKey) (createSampledRowBuffer, the real hashToUnit): a kept session
-    // records a row, which beacon-go never writes, so such a fixture must declare its fallback. The
-    // row itself (viewer, page label, buffer time) is not reproduced here.
-    else if (rate > 0 && hashToUnit(event.data.sessionKey) < rate) side.feedRecorded++;
+    // The recorder's keeps(sessionKey) (createSampledRowBuffer, the real hashToUnit), then the
+    // viewer, then the real buildFeedEventRow at the buffer's clock (the fixture's), captured as the
+    // sampler's onRow captures it (JSON.stringify).
+    else if (rate > 0 && hashToUnit(event.data.sessionKey) < rate) {
+      viewer ??= feedViewer(req, fx.session ?? null);
+      if (viewer === 'signed-in') side.feedRecorded++;
+      else if (viewer)
+        tracker.writes.push({
+          table: 'feedEvents',
+          body: JSON.stringify(buildFeedEventRow(event.data, viewer, fx.now ?? GOLDEN_NOW_MS)),
+        });
+    }
   }
   // hattedImpressionEntities: the distinct hatted Image / Model / Article entities, while an event is
   // loaded (at most MAX_HATTED_VIEWS_PER_BATCH, which no fixture reaches).
@@ -506,7 +585,7 @@ async function outcome(fx: Fixture, next: Awaited<ReturnType<typeof nextModules>
   else await { ping, pulse }[fx.endpoint](req, res, tracker);
   if ((side.feedRecorded > 0 || side.hattedViews > 0) && !fx.fallback)
     throw new Error(
-      `${fx.name}: Node records a feed row or awards view points; declare the fallback`
+      `${fx.name}: Node records a signed-in feed row or awards view points; declare the fallback`
     );
   const expect = {
     status: res.statusCode,
@@ -1697,10 +1776,16 @@ function impressionAndFeedFixtures(
       batch([feedEv({ sessionKey: 'tab-0' }), k.search({ query: 'q', index: 'i' })]),
       {
         feedSampleRate: 0.25,
+        sinks: FEED_ROWS_OFF,
         fallback: 'track-feed-sampled',
       }
     ),
-    fx('feed-rate-one', batch([feedEv({})]), { feedSampleRate: 1, fallback: 'track-feed-sampled' }),
+    fx('feed-rate-one-rows-off', batch([feedEv({})]), {
+      feedSampleRate: 1,
+      sinks: FEED_ROWS_OFF,
+      fallback: 'track-feed-sampled',
+    }),
+    ...feedRowFixtures(fx, { ...k, feedEv, signedIn }),
     fx('feed-no-rate-reading', batch([feedEv({})]), {
       feedSampleRate: null,
       fallback: 'track-feed-sample-rate',
@@ -1753,12 +1838,147 @@ function impressionAndFeedFixtures(
         feedEv({ sessionKey: 'tab-0' }),
         k.action({ type: 'Tip_Click', details: { toUserId: 'x' } }),
       ]),
-      { feedSampleRate: 0.25, fallback: 'track-feed-sampled' }
+      { feedSampleRate: 0.25, sinks: FEED_ROWS_OFF, fallback: 'track-feed-sampled' }
     ),
     fx('event-points-beat-feed-rate', batch([feedEv({}), k.impression]), {
       now: IN_WINDOW,
       feedSampleRate: null,
       fallback: 'track-impression-event-points',
+    }),
+  ];
+}
+
+// ---- feed rows: sampled sessions of signed-out viewers (every sink on unless named) ------------
+// The session keys' hashToUnit values: `k1` 0.5947, `tab-0` 0.1103.
+function feedRowFixtures(
+  fx: (name: string, body: string, extra?: Partial<Fixture>) => Fixture,
+  k: {
+    search: (d: object) => object;
+    impression: object;
+    baseBatch: Headers;
+    feedEv: (d: object) => object;
+    signedIn: Partial<Fixture>;
+  }
+): Fixture[] {
+  const batch = (events: unknown[]) => JSON.stringify(events);
+  return [
+    fx(
+      'feed-rows-sampled',
+      batch([k.feedEv({ sessionKey: 'tab-0' }), k.search({ query: 'q', index: 'i' })]),
+      { feedSampleRate: 0.25 }
+    ),
+    // The live dial: every session kept. Each event kind, each row rule: the kind-specific fields
+    // zeroed off their kind, filters kept by the feed's allow-list in its order (a value off the
+    // pattern, over 200 or under a key the feed does not list dropped), a sort off its pattern
+    // recorded as 'other'.
+    fx(
+      'feed-rows-rate-one-every-kind',
+      batch([
+        k.feedEv({
+          event: 'load',
+          feed: 'models',
+          page: '/models',
+          sort: 'Highest Rated',
+          pageIndex: 3,
+          filters: {
+            types: 'Checkpoint,LORA',
+            period: 'Week',
+            query: 'free text',
+            baseModels: 'SDXL 1.0',
+            hidden: 'a/b',
+            followed: 'x'.repeat(201),
+          },
+          seenIds: [9],
+          entityType: 'Model',
+          entityId: 4,
+          position: 2,
+        }),
+        k.feedEv({
+          event: 'seen',
+          feed: 'images',
+          page: '/images',
+          sort: 'Newest!',
+          seenIds: [11, 12, 2147483647],
+          entityId: 3,
+        }),
+        k.feedEv({
+          event: 'click',
+          feed: 'search',
+          page: '/search/models',
+          sort: 'x'.repeat(41),
+          filters: { index: 'models_v9', category: 'character', hidePaid: 'true' },
+          entityType: 'Model',
+          entityId: 77,
+          position: 5,
+          seenIds: [1],
+        }),
+        k.feedEv({ event: 'click', feed: 'posts', page: '/posts', sort: '' }),
+      ]),
+      { feedSampleRate: 1 }
+    ),
+    fx('feed-rows-page-none', batch([k.feedEv({ page: '' })]), { feedSampleRate: 1 }),
+    fx('feed-rows-dynamic-page', batch([k.feedEv({ page: '/models/[id]/[[...slug]]' })]), {
+      feedSampleRate: 1,
+    }),
+    // Node labels a page its manifest lacks 'other'; beacon-go cannot tell that from a page added
+    // since its copy, so it falls back.
+    fx('feed-rows-page-unknown', batch([k.feedEv({ page: '/models/123' })]), {
+      feedSampleRate: 1,
+      fallback: 'track-feed-page',
+    }),
+    fx('feed-rows-page-api-route', batch([k.feedEv({ page: '/api/track/batch' })]), {
+      feedSampleRate: 1,
+      fallback: 'track-feed-page',
+    }),
+    fx('feed-rows-signed-in', batch([k.feedEv({})]), {
+      feedSampleRate: 1,
+      ...k.signedIn,
+      fallback: 'track-feed-hot-lead',
+    }),
+    // A session token that resolves to no session: getViewer is null and the recorder drops the
+    // batch's feed events; the search row is still written.
+    fx(
+      'feed-rows-token-without-session',
+      batch([k.feedEv({}), k.search({ query: 'q', index: 'i' })]),
+      {
+        feedSampleRate: 1,
+        headers: { ...k.baseBatch, cookie: '__Secure-civ-token=hdr.payload.sig' },
+      }
+    ),
+    fx('feed-rows-host-slot-token-without-session', batch([k.feedEv({})]), {
+      feedSampleRate: 1,
+      headers: { ...k.baseBatch, cookie: 'a=1; __Host-civ-token=hdr.payload.sig' },
+    }),
+    // A cookie with no value is no token: the row is recorded as signed out.
+    fx('feed-rows-empty-token', batch([k.feedEv({})]), {
+      feedSampleRate: 1,
+      headers: { ...k.baseBatch, cookie: '__Secure-civ-token=; _ga=GA1.1' },
+    }),
+    fx('feed-rows-with-impression', batch([k.impression, k.feedEv({ sessionKey: 'tab-0' })]), {
+      feedSampleRate: 0.25,
+    }),
+    // Feed rows do not go through the tracker: without one only the search row is gone.
+    fx(
+      'feed-rows-tracker-off',
+      batch([k.search({ query: 'q', index: 'i' }), k.feedEv({ event: 'load' })]),
+      { feedSampleRate: 1, trackerEnabled: false }
+    ),
+    // The dial moving: beacon-go's readings span 0.05..0.25 (Node holds 0.25), so `tab-0` (0.1103)
+    // is sampled at one and not the other and Node decides; at 0.05..0.75 `tab-0` is under the floor
+    // and recorded by Node at either reading.
+    fx('feed-rows-rate-changing', batch([k.feedEv({ sessionKey: 'tab-0' })]), {
+      feedSampleRate: 0.25,
+      feedSampleRange: [0.05, 0.25],
+      fallback: 'track-feed-rate-changing',
+    }),
+    fx('feed-rows-rate-under-the-floor', batch([k.feedEv({ sessionKey: 'tab-0' })]), {
+      feedSampleRate: 0.25,
+      feedSampleRange: [0.2, 0.75],
+    }),
+    // Unsampled at the ceiling: nothing recorded, at either reading.
+    fx('feed-rows-rate-over-the-ceiling', batch([k.feedEv({ sessionKey: 'k1' })]), {
+      feedSampleRate: 0.5,
+      feedSampleRange: [0.25, 0.5],
     }),
   ];
 }
@@ -2042,6 +2262,81 @@ function vectors() {
   };
 }
 
+// buildFeedEventRow vectors for a signed-out viewer (the one beacon-go writes), with no page so the
+// label never reads a manifest (beacon-go-track-batch-vectors.test.ts recomputes them with the live
+// code, which has none): each kind, every field, the filter and sort rules. Clock 2026-05-28
+// 07:07:03.987 UTC plus 0.6 ms (the format truncates).
+const FEED_ROW_AT = 1_779_952_023_987.6;
+const SIGNED_OUT_VIEWER: FeedEventViewer = {
+  userId: 0,
+  memberType: 'undefined',
+  personalHotLead: null,
+};
+const FEED_ROW_VECTORS: object[] = [
+  { event: 'load', sessionKey: 's', feed: 'images', page: '' },
+  {
+    event: 'load',
+    sessionKey: 's',
+    feed: 'models',
+    page: '',
+    sort: 'Highest Rated',
+    pageIndex: 2,
+    filters: {
+      hidden: 'true',
+      query: 'x',
+      period: 'Week',
+      types: 'a/b',
+      baseModels: 'SDXL 1.0:x+y-z.',
+    },
+    entityType: 'Model',
+    entityId: 3,
+    position: 1,
+    seenIds: [4],
+  },
+  {
+    event: 'seen',
+    sessionKey: 's',
+    feed: 'posts',
+    page: '',
+    sort: 'x'.repeat(41),
+    seenIds: [5, 6],
+  },
+  { event: 'seen', sessionKey: 's', feed: 'articles', page: '', sort: 'a-b' },
+  {
+    event: 'click',
+    sessionKey: 's',
+    feed: 'search',
+    page: '',
+    filters: { index: 'models_v9', category: 'é', hidePaid: 'x'.repeat(201), types: '' },
+    entityType: 'Image',
+    entityId: 2147483647,
+    position: 10000,
+    seenIds: [1],
+  },
+  { event: 'click', sessionKey: 's', feed: 'images', page: '' },
+];
+
+// The page routes of this tree's build, filled in by main before any fixture runs.
+const PAGE_ROUTES: string[] = [];
+
+// beacon-go's copy of them (internal/beacon/trackbatch_pages.go), written by this run and pinned
+// against vectors.json by TestTrackBatchSinkConstants.
+const GO_PAGE_ROUTES = join(process.cwd(), 'apps/beacon-go/internal/beacon/trackbatch_pages.go');
+function goPageRoutes(routes: string[]): string {
+  const lines = routes.map((r) => `\t${JSON.stringify(r)},`).join('\n');
+  return `// Code generated by apps/beacon-go/testdata/golden/gen.ts; DO NOT EDIT.
+
+package beacon
+
+// pageRoutes are the page routes pageRouteLabel (src/server/utils/page-routes.ts) passes through: the
+// keys of the build's pages manifest that are pages (readPageRoutes), as Next's route discovery
+// derives them from src/pages. A feed event's page outside them falls back (ReasonTrackFeedPage).
+var pageRoutes = []string{
+${lines}
+}
+`;
+}
+
 // What beacon-go copies for the impression and feed sinks (internal/beacon/trackbatch_sinks.go,
 // pinned by TestTrackBatchSinkConstants), and the zod schemas of every event kind it parses as JSON
 // Schema (pinned field by field by TestTrackBatchSchemas), so a field added on the Node side fails a
@@ -2065,6 +2360,10 @@ function trackBatchSinkVectors() {
     'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
   ];
   const rates = ['', '0', '0.1', '1', '2', '-0.5', 'abc', '1e-3', ' 0.25 ', 'Infinity', '0x1'];
+  const re = (r: RegExp) => {
+    if (r.flags) throw new Error(`regex ${r} has flags beacon-go does not reproduce`);
+    return r.source;
+  };
   return {
     impressionEntityTypes: [...IMPRESSION_ENTITY_TYPES],
     impressionSurfaces: [...IMPRESSION_SURFACES],
@@ -2075,6 +2374,20 @@ function trackBatchSinkVectors() {
     pointEntityTypes: [...POINT_ENTITY_TYPES],
     scoredEvents: SCORED_EVENTS,
     feedEventsSampleRateFlag: FEED_EVENTS_SAMPLE_RATE_FLAG,
+    feedEventFilterKeys: FEED_EVENT_FILTER_KEYS,
+    feedEventFilterValueMax: FEED_EVENT_FILTER_VALUE_MAX,
+    feedEventFilterValuePattern: re(FEED_EVENT_FILTER_VALUE_PATTERN),
+    feedEventSortPattern: re(FEED_EVENT_SORT_PATTERN),
+    pageRouteNone: PAGE_ROUTE_NONE,
+    pageRouteOther: PAGE_ROUTE_OTHER,
+    pageRoutes: PAGE_ROUTES,
+    feedRows: FEED_ROW_VECTORS.map((data) => ({
+      data,
+      at: FEED_ROW_AT,
+      row: JSON.stringify(
+        buildFeedEventRow(trackFeedSchema.parse(data), SIGNED_OUT_VIEWER, FEED_ROW_AT)
+      ),
+    })),
     hashToUnit: keys.map((k) => ({ in: k, out: hashToUnit(k) })),
     parseSampleRate: rates.map((r) => ({ in: r, out: parseSampleRate(r) })),
     schemas: {
@@ -2132,6 +2445,8 @@ function trackBatchVectors() {
 
 async function main() {
   const next = await nextModules();
+  const pageRoutes = await writePagesManifest();
+  PAGE_ROUTES.push(...pageRoutes);
   for (const dir of ENDPOINTS) {
     rmSync(join(HERE, dir), { recursive: true, force: true });
     mkdirSync(join(HERE, dir), { recursive: true });
@@ -2160,8 +2475,9 @@ async function main() {
       fallback: fx.fallback ?? '',
       ...(fx.endpoint === 'track-batch'
         ? {
-            sinks: fx.sinks ?? { impressions: true, feed: true },
+            sinks: fx.sinks ?? ALL_SINKS,
             feedSampleRate: fx.feedSampleRate === undefined ? 0 : fx.feedSampleRate,
+            ...(fx.feedSampleRange ? { feedSampleRange: fx.feedSampleRange } : {}),
             now: fx.now ?? GOLDEN_NOW_MS,
           }
         : {}),
@@ -2181,11 +2497,14 @@ async function main() {
     writeFileSync(join(HERE, fx.endpoint, `${fx.name}.json`), JSON.stringify(file, null, 2) + '\n');
   }
   writeFileSync(join(HERE, 'vectors.json'), JSON.stringify(vectors(), null, 2) + '\n');
+  writeFileSync(GO_PAGE_ROUTES, goPageRoutes(pageRoutes));
+  rmSync(DIST_DIR, { recursive: true, force: true });
   const counts = ENDPOINTS.map((d) => `${d}: ${readdirSync(join(HERE, d)).length}`);
   console.log(`wrote ${counts.join(', ')} fixtures and vectors.json`);
 }
 
 main().catch((e) => {
   console.error(e);
+  rmSync(DIST_DIR, { recursive: true, force: true });
   process.exit(1);
 });

@@ -192,7 +192,7 @@ export async function getOrchestratorToken(
 
 /**
  * The caller's own key when getOrchestratorToken sends it instead of the user's System token (a
- * limited personal key or a capped offline OAuth token, each behind its flag; offline-spend-cap.ts),
+ * limited personal key or a capped OAuth token, each behind its flag; offline-spend-cap.ts),
  * else null. Work queued for a job to submit later would run on the System token, so a path that
  * queues refuses a request this returns a token for.
  */
@@ -206,7 +206,7 @@ export function callerOwnOrchestratorToken(
 
 /**
  * Call before a boost or unlock of a workflow already running, with the request whose token pays
- * for it: refuses when that token is a capped offline OAuth token whose cap is spent
+ * for it: refuses when that token is a capped OAuth token whose cap is spent
  * (offline-spend-cap.ts). Passes for every other caller, for a call with no request, and in
  * ORCHESTRATOR_MODE=dev, where no caller's own key is sent.
  */

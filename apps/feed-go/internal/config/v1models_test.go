@@ -265,3 +265,47 @@ func TestV1ModelsBearerAuthSwitch(t *testing.T) {
 		}
 	}
 }
+
+// The list filter switches (_ALLOW_COMMERCIAL_USE, _PAID_ACCESS, _SUPPORTS_GENERATION) and the two miss
+// switches (_GALLERY_SETTINGS_MISS, _MEMBERSHIP_MISS) are each off unless set to a true value, each its
+// own; the miss switches alone are refused without FEED_GO_COMPUTE_MISSES (the filters read no cache).
+func TestLoadV1ModelsBurnDownSwitches(t *testing.T) {
+	names := []string{"FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE", "FEED_GO_V1_MODELS_SERVE_PAID_ACCESS",
+		"FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION", "FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS",
+		"FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS"}
+	get := func(c V1Models) []bool {
+		return []bool{c.ServeAllowCommercialUse, c.ServePaidAccess, c.ServeSupportsGeneration, c.ServeGallerySettingsMiss, c.ServeMembershipMiss}
+	}
+	needsCompute := map[string]bool{"FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS": true, "FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS": true}
+	for i, name := range names {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, n := range names {
+				t.Setenv(n, "")
+			}
+			t.Setenv(name, in)
+			c := LoadV1Models()
+			for j, got := range get(c) {
+				if w := want && i == j; got != w {
+					t.Errorf("%s=%q: %s -> %v, want %v", name, in, names[j], got, w)
+				}
+			}
+			refused := want && needsCompute[name]
+			if err := c.ValidateMisses(false); (err == nil) != !refused {
+				t.Errorf("%s=%q without FEED_GO_COMPUTE_MISSES: %v, want refused %v", name, in, err, refused)
+			}
+			if err := c.ValidateMisses(true); err != nil {
+				t.Errorf("%s=%q with FEED_GO_COMPUTE_MISSES: %v", name, in, err)
+			}
+		}
+	}
+}
+
+// FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK is off unless set to a true value.
+func TestLoadV1ModelsPrototypeKeysFallBack(t *testing.T) {
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", in)
+		if got := LoadV1Models().PrototypeKeysFallBack; got != want {
+			t.Errorf("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK=%q -> %v, want %v", in, got, want)
+		}
+	}
+}

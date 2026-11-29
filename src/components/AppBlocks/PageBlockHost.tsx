@@ -244,6 +244,17 @@ import { getBaseModelGroup, getBaseModelsByGroup } from '~/shared/constants/base
 import { deriveScopeFromInstanceId } from '~/server/schema/blocks/attribution.schema';
 import { COARSE_POINTER_QUERY } from '~/utils/phone-layout';
 import { trpc } from '~/utils/trpc';
+import { openRemixAppModal, openRemixDraftModal } from '~/components/Dialog/triggers/remix-app';
+import { userRemixSlugPrefix } from '~/shared/remix-apps/row.schema';
+import {
+  blockTokenSubject,
+  buildRemixSubmitConsentCopy,
+  parseRemixListing,
+  remixCreatorRefusal,
+  remixCreatorRequestId,
+  validateRemixDraft,
+} from './remixCreatorGate';
+import { RemixSubmitConsentBody } from './RemixSubmitConsentBody';
 import { useVersionedFrameSrc } from '~/components/AppBlocks/versionedFrameSrc';
 import {
   sharedStorageErrorReply,
@@ -1022,6 +1033,8 @@ export function PageBlockHost({
   // gating on `reviewMode` directly, NOT this. Default (`reviewMode:false`) →
   // reviewNack is false → prod path is byte-identical.
   const reviewNack = reviewMode && !reviewRunForReal;
+  // Optional: some mounters and tests have no flag provider, and then the creator stays off.
+  const features = useOptionalFeatureFlags();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [status, setStatus] = useState<Status>('loading');
   /**
@@ -2644,6 +2657,9 @@ export function PageBlockHost({
   // MUTATION for the same bearer-token reason as getMyBuzzBalance; requires the
   // `user:read:self` scope server-side.
   const getMyViewerMutation = trpc.blocks.getMyViewer.useMutation();
+  const remixCreatorViewerRef = useRef<number | null>(viewer?.id ?? null);
+  /** SUBMIT_REMIX_APP request ids with a card open. */
+  const openRemixSubmits = useRef(new Set<string>());
   // App generator SUBQUEUE bridges (tag-scoped). queryAppWorkflows reads the
   // calling app's OWN slice of the viewer's generation queue (the SERVER forces
   // the per-app `app-block:<appId>` tag filter — a block can't widen it);
@@ -5945,6 +5961,203 @@ export function PageBlockHost({
     previewPostFromAppMutation,
     createPostFromAppMutation,
     reportNoToken,
+  ]);
+
+  // ── Remix App Creator (see `remixCreatorGate.ts`) ──
+  useEffect(() => {
+    // The session viewer at confirm time must be the one the card was built for.
+    remixCreatorViewerRef.current = viewer?.id ?? null;
+  }, [viewer]);
+  useEffect(() => {
+    const refusal = () =>
+      remixCreatorRefusal({
+        appId,
+        flagOn: !!features?.remixAppCreator,
+        ready: readGateStatus() === 'ready',
+        signedIn: viewer != null,
+      });
+
+    const offValidate = onMessage<unknown>('VALIDATE_REMIX_SPEC', (raw) => {
+      const requestId = remixCreatorRequestId(raw);
+      if (!requestId) return;
+      const refused = refusal();
+      if (refused) {
+        send('REMIX_SPEC_RESULT', { requestId, error: refused });
+        return;
+      }
+      void validateRemixDraft((raw as { spec?: unknown }).spec).then(
+        (validation) => send('REMIX_SPEC_RESULT', { requestId, on: true, validation }),
+        (err: unknown) =>
+          send('REMIX_SPEC_RESULT', {
+            requestId,
+            error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
+          })
+      );
+    });
+
+    const offPreview = onMessage<unknown>('OPEN_REMIX_PREVIEW', (raw) => {
+      const requestId = remixCreatorRequestId(raw);
+      if (!requestId) return;
+      const refused = refusal();
+      if (refused || !viewer) {
+        send('REMIX_PREVIEW_RESULT', {
+          requestId,
+          error: refused ?? 'sign in to build remix apps',
+        });
+        return;
+      }
+      const { spec, slug, imageId } = raw as { spec?: unknown; slug?: unknown; imageId?: unknown };
+      if (typeof imageId !== 'number' || !Number.isSafeInteger(imageId) || imageId <= 0) {
+        send('REMIX_PREVIEW_RESULT', { requestId, error: 'invalid request' });
+        return;
+      }
+      void (async () => {
+        try {
+          if (typeof slug === 'string') {
+            // A test run: the viewer's own app, as it waits on review, in the unchanged modal.
+            const own = slug.startsWith(userRemixSlugPrefix(viewer.id))
+              ? (await trpcUtils.client.remixApp.list.query()).find((app) => app.slug === slug)
+              : undefined;
+            if (!own) {
+              send('REMIX_PREVIEW_RESULT', { requestId, error: 'invalid request' });
+              return;
+            }
+            openRemixAppModal({ app: { slug, name: own.name, runtime: true }, imageId });
+          } else {
+            const validation = await validateRemixDraft(spec);
+            if (!validation.ok) {
+              send('REMIX_PREVIEW_RESULT', { requestId, error: 'invalid spec' });
+              return;
+            }
+            const image = await trpcUtils.client.image.get.query({ id: imageId });
+            if (!image?.url) {
+              send('REMIX_PREVIEW_RESULT', { requestId, error: 'invalid request' });
+              return;
+            }
+            openRemixDraftModal({
+              listing: { slug: 'draft', name: 'Preview', version: 1 },
+              spec: validation.spec,
+              source: {
+                imageId,
+                url: image.url,
+                width: image.width ?? 1024,
+                height: image.height ?? 1024,
+              },
+            });
+          }
+          send('REMIX_PREVIEW_RESULT', { requestId, opened: true });
+        } catch (err) {
+          send('REMIX_PREVIEW_RESULT', {
+            requestId,
+            error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
+          });
+        }
+      })();
+    });
+
+    const offSubmit = onMessage<unknown>('SUBMIT_REMIX_APP', (raw) => {
+      const requestId = remixCreatorRequestId(raw);
+      if (!requestId) return;
+      // The dialog store drops a second card with an open card's id, which would never answer.
+      if (openRemixSubmits.current.has(requestId)) {
+        send('REMIX_SUBMIT_RESULT', { requestId, error: 'duplicate request' });
+        return;
+      }
+      openRemixSubmits.current.add(requestId);
+      const settlement = createPostSettlement({
+        requestId,
+        emit: (payload) => {
+          openRemixSubmits.current.delete(requestId);
+          send('REMIX_SUBMIT_RESULT', payload);
+        },
+      });
+      const refused = reviewMode ? 'review-mode' : refusal();
+      if (refused || !viewer) {
+        settlement.reply({ error: refused ?? 'sign in to build remix apps' });
+        return;
+      }
+      if (!token || blockTokenSubject(token) !== viewer.id) {
+        settlement.reply({ error: 'no block token' });
+        return;
+      }
+      const listing = parseRemixListing((raw as { listing?: unknown }).listing);
+      if (!listing) {
+        settlement.reply({ error: 'invalid request' });
+        return;
+      }
+      const viewerId = viewer.id;
+      void (async () => {
+        try {
+          const validation = await validateRemixDraft((raw as { spec?: unknown }).spec);
+          if (!validation.ok) {
+            settlement.reply({ error: 'invalid spec' });
+            return;
+          }
+          const existing = await trpcUtils.client.remixApp.list.query();
+          const copy = buildRemixSubmitConsentCopy({
+            appName,
+            viewerId: viewer.id,
+            listing,
+            spec: validation.spec,
+            existingSlugs: existing.map((app) => app.slug),
+          });
+          openConfirm({
+            id: `block-remix-submit-${requestId}`,
+            title: copy.title,
+            message: <RemixSubmitConsentBody copy={copy} />,
+            labels: { confirm: copy.confirmLabel, cancel: 'Cancel' },
+            confirmProps: { color: 'blue' },
+            size: 'lg',
+            onConfirm: async () => {
+              if (remixCreatorViewerRef.current !== viewerId) {
+                settlement.reply({ error: 'no block token' });
+                return;
+              }
+              settlement.markConsented();
+              try {
+                // The module built from the spec the card showed, never one the block sent.
+                // On the viewer's session, after the host confirm.
+                const result = await trpcUtils.client.remixApp.submit.mutate({
+                  ...listing,
+                  source: validation.source,
+                });
+                settlement.reply({ result });
+              } catch (err) {
+                settlement.reply({
+                  error: err instanceof Error ? err.message : 'unknown',
+                  ...rateLimitReplyFields(err),
+                });
+              }
+            },
+            onCancel: settlement.decline,
+          });
+        } catch (err) {
+          settlement.reply({
+            error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
+          });
+        }
+      })();
+    });
+
+    return () => {
+      offValidate();
+      offPreview();
+      offSubmit();
+    };
+  }, [
+    onMessage,
+    send,
+    appId,
+    appName,
+    features?.remixAppCreator,
+    readGateStatus,
+    viewer,
+    token,
+    reviewMode,
+    trpcUtils,
   ]);
 
   // ── RUN_TRAINING → TRAINING_RESULT ─────────────────────────────────────────

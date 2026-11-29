@@ -53,15 +53,19 @@ type Fixture struct {
 	} `json:"session"`
 	TrackerEnabled bool   `json:"trackerEnabled"`
 	Fallback       string `json:"fallback"`
-	// Sinks, FeedSampleRate and Now are the track-batch fixtures' engine: the optional sinks answered
-	// (absent: both on), the sample-rate reading (null: none; absent: 0) and the clock (0: GoldenNow).
+	// Sinks, FeedSampleRate, FeedSampleRange and Now are the track-batch fixtures' engine: the
+	// optional sinks answered (absent: all on), the sample-rate reading (null: none; absent: 0), the
+	// lowest and highest recent readings when the dial is moving (absent: both the reading) and the
+	// clock (0: GoldenNow).
 	Sinks *struct {
 		Impressions bool `json:"impressions"`
 		Feed        bool `json:"feed"`
+		FeedRows    bool `json:"feedRows"`
 	} `json:"sinks"`
-	FeedSampleRate json.RawMessage `json:"feedSampleRate"`
-	NowMs          int64           `json:"now"`
-	Expect         struct {
+	FeedSampleRate  json.RawMessage `json:"feedSampleRate"`
+	FeedSampleRange *[2]float64     `json:"feedSampleRange"`
+	NowMs           int64           `json:"now"`
+	Expect          struct {
 		Status  int               `json:"status"`
 		Headers map[string]string `json:"headers"`
 		Body    string            `json:"body"`
@@ -163,6 +167,16 @@ func (s stubSessions) Resolve(_ context.Context, r *http.Request) (*auth.Session
 	return s.user, nil
 }
 
+// GoldenCookieNames are the session cookie slots the golden site reads, in order: shared mode with
+// the legacy read on (the engine's ModeFor) under an https issuer, as config.CookieNames gives them.
+var GoldenCookieNames = []string{"__Secure-civ-token", "__Host-civ-token"}
+
+// HasSessionToken reads the golden site's slots with the resolver's own token reader.
+func (stubSessions) HasSessionToken(r *http.Request) bool {
+	token, _ := auth.SessionTokenOf(r, GoldenCookieNames)
+	return token != ""
+}
+
 // Engine is the engine a fixture runs on.
 func (fx *Fixture) Engine() *beacon.Engine {
 	var user *auth.SessionUser
@@ -182,7 +196,7 @@ func (fx *Fixture) Engine() *beacon.Engine {
 	}
 	sinks := beacon.AllSinks
 	if fx.Sinks != nil {
-		sinks = beacon.Sinks{Impressions: fx.Sinks.Impressions, Feed: fx.Sinks.Feed}
+		sinks = beacon.Sinks{Impressions: fx.Sinks.Impressions, Feed: fx.Sinks.Feed, FeedRows: fx.Sinks.FeedRows}
 	}
 	rate, rateOK := 0.0, true
 	if s := strings.TrimSpace(string(fx.FeedSampleRate)); s == "null" {
@@ -192,6 +206,10 @@ func (fx *Fixture) Engine() *beacon.Engine {
 			panic(fmt.Sprintf("%s: feedSampleRate %s", fx.Name, s))
 		}
 	}
+	lo, hi := rate, rate
+	if r := fx.FeedSampleRange; r != nil {
+		lo, hi = r[0], r[1]
+	}
 	return &beacon.Engine{
 		Sessions:        stubSessions{user: user},
 		TrackerEnabled:  fx.TrackerEnabled,
@@ -200,7 +218,7 @@ func (fx *Fixture) Engine() *beacon.Engine {
 		ModeFor:         func(string) (string, bool) { return "shared", true },
 		Now:             func() time.Time { return now },
 		TrackBatchSinks: sinks,
-		FeedSampleRate:  func() (float64, bool) { return rate, rateOK },
+		FeedSampleRate:  func() (float64, float64, bool) { return lo, hi, rateOK },
 	}
 }
 

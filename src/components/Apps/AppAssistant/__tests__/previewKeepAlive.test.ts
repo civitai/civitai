@@ -24,6 +24,7 @@ describe('isViewerBridgeMessage', () => {
       'OPEN_IMAGE_UPLOAD',
       'OPEN_MEDIA_UPLOAD',
       'OPEN_MEDIA_UPLOAD_BATCH',
+      'OPEN_REMIX_PREVIEW',
       'OPEN_RESOURCE_PICKER',
       'PERSIST_GENERATION_SOURCE',
       'PREPARE_TRAINING_DATASET',
@@ -42,6 +43,7 @@ describe('isViewerBridgeMessage', () => {
       'SHARED_UPDATE',
       'SHARED_VOTE',
       'SHARED_WITHDRAW',
+      'SUBMIT_REMIX_APP',
       'SUBMIT_WORKFLOW',
       'VIEWER_ACTIVITY',
     ]);

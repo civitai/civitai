@@ -17,17 +17,20 @@ import (
 	"github.com/civitai/civitai/apps/beacon-go/internal/fallback"
 )
 
-// countingUser is a SessionResolver that counts its calls.
+// countingUser is a SessionResolver that counts its calls; token is its HasSessionToken answer.
 type countingUser struct {
 	u     *auth.SessionUser
 	err   error
 	calls *atomic.Int32
+	token bool
 }
 
 func (c countingUser) Resolve(context.Context, *http.Request) (*auth.SessionUser, error) {
 	c.calls.Add(1)
 	return c.u, c.err
 }
+
+func (c countingUser) HasSessionToken(*http.Request) bool { return c.token }
 
 const drop = "\x00drop"
 

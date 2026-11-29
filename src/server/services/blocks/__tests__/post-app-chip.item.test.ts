@@ -222,6 +222,12 @@ describe('the post chip names the sub-listing a post was shared from', () => {
     await expect(read()).resolves.toEqual(PARENT_CHIP);
   });
 
+  it('shows no item whose title is an orchestrator media link', async () => {
+    const title = 'https://orchestration.civitai.com/v2/consumer/blobs/abc123.jpeg';
+    given({ subListingId: 'asl_FAKEFUL', rows: [subRow({ title })] });
+    await expect(read()).resolves.toEqual(PARENT_CHIP);
+  });
+
   it('leaves a post with no item marker unchanged, with no item read', async () => {
     given({ rows: [subRow()] });
     await expect(read()).resolves.toEqual(PARENT_CHIP);

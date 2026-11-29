@@ -142,6 +142,7 @@ const remixAppAdminRouter = router({
         slug: remixAppSlugSchema,
         sha256: z.string().regex(/^[a-f0-9]{64}$/),
         seenReview: z.enum(REMIX_REVIEW_STATES),
+        shown: z.enum(['spec', 'source']).optional(),
         decision: z.enum(['approved', 'rejected']),
         mature: z.boolean().optional(),
         reason: z.enum(REMIX_REJECT_REASONS).optional(),

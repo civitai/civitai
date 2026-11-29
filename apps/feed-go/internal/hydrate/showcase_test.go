@@ -232,6 +232,47 @@ func TestVersionShowcaseMissComputed(t *testing.T) {
 	}
 }
 
+// VersionShowcaseReadThrough reads its own pipeline as VersionShowcase does, then decides as
+// ShowcaseStateReadThrough: a bust's debounce marker is looked up on the replica like any miss
+// (packages/civitai-redis/src/cached-array.ts:573-577), a lag-flagged version on the primary
+// (version-showcase.service.ts:102, getDbWithoutLagBatch), and without a primary a flagged version
+// stays unknown. VersionShowcase over the same cache leaves both unknown.
+func TestVersionShowcaseReadThrough(t *testing.T) {
+	r := testkit.NewRedis()
+	r.SetString(KeyVersionShowcase+":7405", jspack.Pack(jspack.O("modelVersionId", 7405, "debounce", true)))
+	r.SetString("lag-helper:modelVersion:7406", []byte("1")) // 7406 has no key and a lag flag
+	packed := &PackedReader{Redis: r, Now: func() time.Time { return showcaseNow }}
+	for _, c := range []struct {
+		name               string
+		ids                []int
+		primary            bool
+		plain, through     Showcase
+		replica, onPrimary [][]int // what the read-through bound
+	}{
+		{"a debounce marker, no row", []int{7405}, true, ShowcaseUnknown, ShowcaseUncurated, [][]int{{7405}}, nil},
+		{"a lag-flagged miss, no row", []int{7406}, true, ShowcaseUnknown, ShowcaseUncurated, nil, [][]int{{7406}}},
+		{"a lag-flagged miss, no primary", []int{7406}, false, ShowcaseUnknown, ShowcaseUnknown, nil, nil},
+	} {
+		plainRep := &showcaseReplica{}
+		plain, err := (&Sources{Packed: packed, Replica: plainRep.db(), Compute: &MissCompute{}}).VersionShowcase(context.Background(), c.ids)
+		if plain != c.plain || err != nil || len(plainRep.bound) != 0 {
+			t.Errorf("%s: VersionShowcase %v (%v), bound %v; want %v, nothing bound", c.name, plain, err, plainRep.bound, c.plain)
+		}
+		rep, prim := &showcaseReplica{}, &showcaseReplica{}
+		compute := &MissCompute{}
+		if c.primary {
+			compute.Primary = prim.db()
+		}
+		got, err := (&Sources{Packed: packed, Replica: rep.db(), Compute: compute}).VersionShowcaseReadThrough(context.Background(), c.ids)
+		if got != c.through || err != nil {
+			t.Errorf("%s: VersionShowcaseReadThrough %v (%v), want %v", c.name, got, err, c.through)
+		}
+		if !reflect.DeepEqual(rep.bound, c.replica) || !reflect.DeepEqual(prim.bound, c.onPrimary) {
+			t.Errorf("%s: replica bound %v, primary bound %v; want %v, %v", c.name, rep.bound, prim.bound, c.replica, c.onPrimary)
+		}
+	}
+}
+
 // A failed replica read is ShowcaseCurated with its error (the caller falls back and Node decides);
 // without the miss computation, or without a replica, a miss stays ShowcaseUnknown and nothing is
 // queried.

@@ -205,7 +205,7 @@ func (d *Deps) origin(host string) (string, error) {
 // (DESIGN.md §16.11): answered only with a search backend (Deps.Search) and, on a public request, with
 // Config.ServeQuery; otherwise it falls back (`v1-models-query`).
 func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListRequest) (*Answer, error) {
-	in, err := ParseList(req.Query)
+	in, err := d.ParseList(req.Query, req.Serving)
 	if err != nil {
 		return nil, err
 	}
@@ -283,6 +283,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		Take: in.Limit, Cursor: in.Cursor, Archived: in.Archived, DisablePoi: true, TargetUserID: target, TagID: tagID,
 		Types: in.Types, BaseModels: in.BaseModels, Sort: in.Sort, Period: in.Period, PeriodMode: in.PeriodMode,
 		IDs: in.IDs, EarlyAccess: in.EarlyAccess, BrowsingLevel: level,
+		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
 		misses: d.misses(req.Serving),
 	}
 	if text != nil {
@@ -323,7 +324,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	opts := shapeOptions{
 		level: level, downloadBase: origin, nsfwImagePassthrough: in.Nsfw && !req.RegionRestricted,
 		primaryFileOnly: in.PrimaryFileOnly, imageLocation: d.Config.ImageLocation, listing: listing,
-		unicodeNames: raw.misses.filename,
+		unicodeNames: raw.misses.filename, supportsGeneration: in.SupportsGeneration,
 	}
 	shaped := make([]any, 0, len(items))
 	for _, it := range items {
@@ -356,7 +357,7 @@ func (t *textPage) cursorOr(def string) string {
 // never made: it is handed back at once as an unanswered text query (`v1-models-query`), counted on
 // its own by the guard's OnReject.
 func (d *Deps) searchPage(ctx context.Context, in *ListInput, level int) (*textPage, error) {
-	hits, err := d.Search.SearchModelIDs(ctx, searchRequest(in, level))
+	hits, err := d.Search.SearchModelIDs(ctx, searchRequest(in, level, d.Config.CoverageNext))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

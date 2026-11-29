@@ -59,6 +59,10 @@ type V1Models struct {
 	// with a text `query` is answered here, from the search index the Node app reads (DESIGN.md
 	// §16.11), instead of falling back (`v1-models-query`). Needs SearchHost (Validate).
 	ServeQuery bool
+	// PrototypeKeysFallBack is FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK (default off): a `GET
+	// /api/v1/models` query key named after an Object.prototype member falls back
+	// (`v1-models-prototype-key`) instead of being ignored (v1models.Config.PrototypeKeysFallBack).
+	PrototypeKeysFallBack bool
 	// SearchHost and SearchAPIKey are SEARCH_HOST and SEARCH_API_KEY, the Node app's own search
 	// settings (its `searchClient`); SearchTimeout is MEILI_CALL_TIMEOUT_MS (default 2500 ms), the
 	// bound the Node app puts on each search call (the client here caps it at
@@ -115,6 +119,38 @@ type V1Models struct {
 	// falling back (`v1-models-not-found`; DESIGN.md §16.8). A not-found answer Go cannot decide that
 	// way still falls back. It changes nothing while Serve is off.
 	AnswerNotFound bool
+	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a
+	// `GET /api/v1/models` request with `allowCommercialUse` is computed with getModelsRaw's clause
+	// instead of falling back (`v1-models-allowCommercialUse`) on
+	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
+	ServeAllowCommercialUse bool
+	// ServePaidAccess is FEED_GO_V1_MODELS_SERVE_PAID_ACCESS (default off): a `GET /api/v1/models`
+	// request with `paidAccess` is computed with getModelsRaw's permanent paid-access clause instead of
+	// falling back (`v1-models-paidAccess`) on
+	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
+	ServePaidAccess bool
+	// ServeSupportsGeneration is FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION (default off): a
+	// `GET /api/v1/models` request with `supportsGeneration` is computed (getModelsRaw's
+	// GenerationCoverage clause over the `generation-coverage-next` column, runModelSearch's
+	// covered-version filter, the search's canGenerate filter on a text query) instead of falling back
+	// (`v1-models-supportsGeneration`) on
+	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
+	ServeSupportsGeneration bool
+	// ServeGallerySettingsMiss is FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS (default off): on both
+	// public model routes, a minor or SFW-only model's gallery-settings key absent from the cache is held
+	// as Node's rebuild decides (hydrate.Sources.GalleryHolds, image.getInfinite's: the model's row on
+	// the replica, lag-aware; the whole entry written back where FEED_GO_CACHE_WRITEBACK lists
+	// gallery-settings) instead of falling back (`gallery-settings-miss`), in the shadow and served
+	// alike. Needs FEED_GO_COMPUTE_MISSES (ValidateMisses).
+	ServeGallerySettingsMiss bool
+	// ServeMembershipMiss is FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS (default off): on both public
+	// model routes, an owner's creator-membership miss is computed as getValidCreatorMembershipMap
+	// computes it (hydrate.Sources.CreatorMembershipsComputed, model.getAll's; written back where
+	// FEED_GO_CACHE_WRITEBACK lists creator-memberships) instead of falling back
+	// (`v1-models-membership-miss`), in the shadow too, except while creator-memberships is written
+	// back (a shadow sample writes nothing, so it then keeps the fallback). Needs FEED_GO_COMPUTE_MISSES
+	// (ValidateMisses).
+	ServeMembershipMiss bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -141,6 +177,14 @@ func LoadV1Models() V1Models {
 		ServeFilesMiss:    boolEnv("FEED_GO_V1_MODELS_SERVE_FILES_MISS", false),
 		ServeFilename:     boolEnv("FEED_GO_V1_MODELS_SERVE_FILENAME", false),
 		AnswerNotFound:    boolEnv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", false),
+		// The list filters and the two misses served behind their own switches.
+		ServeAllowCommercialUse:  boolEnv("FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE", false),
+		ServePaidAccess:          boolEnv("FEED_GO_V1_MODELS_SERVE_PAID_ACCESS", false),
+		ServeSupportsGeneration:  boolEnv("FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION", false),
+		ServeGallerySettingsMiss: boolEnv("FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS", false),
+		ServeMembershipMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS", false),
+
+		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}
 	if ms, err := strconv.Atoi(strings.TrimSpace(os.Getenv("MEILI_CALL_TIMEOUT_MS"))); err == nil && ms > 0 {
 		c.SearchTimeout = time.Duration(ms) * time.Millisecond
@@ -190,7 +234,7 @@ func (c V1Models) Validate(bearerAuth bool) error {
 }
 
 // ValidateMisses refuses any of the v1 models miss switches (FEED_GO_V1_MODELS_SERVE_DATA_MISS,
-// _TAGS_MISS, _TAG_NAME_STALE, _SHOWCASE_MISS, _FILES_MISS) without computeMisses (FEED_GO_COMPUTE_MISSES,
+// _TAGS_MISS, _TAG_NAME_STALE, _SHOWCASE_MISS, _FILES_MISS, _GALLERY_SETTINGS_MISS, _MEMBERSHIP_MISS) without computeMisses (FEED_GO_COMPUTE_MISSES,
 // Config.ComputeMisses): with no miss computation every such miss would fall back anyway, so the
 // setting would claim what it cannot do.
 func (c V1Models) ValidateMisses(computeMisses bool) error {
@@ -206,6 +250,8 @@ func (c V1Models) ValidateMisses(computeMisses bool) error {
 		{c.ServeTagNameStale, "FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE"},
 		{c.ServeShowcaseMiss, "FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS"},
 		{c.ServeFilesMiss, "FEED_GO_V1_MODELS_SERVE_FILES_MISS"},
+		{c.ServeGallerySettingsMiss, "FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS"},
+		{c.ServeMembershipMiss, "FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS"},
 	} {
 		if sw.on {
 			return errors.New(sw.name + " is on without FEED_GO_COMPUTE_MISSES: that miss on the v1 model routes is computed by the miss computation that switch turns on")

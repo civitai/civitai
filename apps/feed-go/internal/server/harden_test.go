@@ -730,9 +730,10 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_shadow_response_viewer_total (the tRPC feeds' per-viewer-class header results),
 	// feed_go_devalue_write_total, feed_go_serve_parity_total, feed_go_eval_capture_total and
 	// feed_go_eval_capture_unresolved_total included; 26: feed_go_feed_retry_total (seeded on infinite);
-	// 27: feed_go_shadow_servable_total (seeded on site-search).
-	if checked != 27 {
-		t.Fatalf("checked %d per-endpoint families, want 27 (a family was renamed or lost)", checked)
+	// 27: feed_go_shadow_servable_total (seeded on site-search); 28: feed_go_metrics_full_wait_total
+	// (seeded on as-posts).
+	if checked != 28 {
+		t.Fatalf("checked %d per-endpoint families, want 28 (a family was renamed or lost)", checked)
 	}
 }
 

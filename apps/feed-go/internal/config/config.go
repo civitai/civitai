@@ -53,8 +53,8 @@ type Config struct {
 	DecorationEvents map[string]bool // FEED_GO_DECORATION_EVENTS: events whose hats every viewer sees (started, flag base on; DESIGN.md §8)
 	ShadowWorkers    int             // FEED_GO_SHADOW_WORKERS: concurrent shadow comparisons
 	// ServeParityRate is FEED_GO_SERVE_PARITY_SAMPLE_RATE (default 0 = off): the fraction of served
-	// tRPC and public model-route answers replayed to the Node app and compared (server.ServeParity,
-	// DESIGN.md §7.2). Outside
+	// tRPC, public model-route and site-search answers replayed to the Node app and compared
+	// (server.ServeParity, DESIGN.md §7.2). Outside
 	// [0, 1] or junk reads as 0.
 	ServeParityRate float64
 	// EvalCapture is FEED_GO_EVAL_CAPTURE (default off): the eval capture taps (server.EvalCapture,
@@ -120,6 +120,28 @@ type Config struct {
 	// FEED_GO_CACHE_WRITEBACK lists `creator-memberships`. It needs the miss computation
 	// (FEED_GO_COMPUTE_MISSES, default on).
 	GetAllServeMembershipMiss bool
+	// GetAllServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): compute
+	// a later page (a cursor) of the Hot feed of a viewer the `personal-hot-lead` flag is on for, with
+	// the viewer's cached lead excluded as Node's later page excludes it (DESIGN.md §15.2.3). Off, it is
+	// the `model-getall-personal-hot-lead` fallback, as before; page 1 always is.
+	GetAllServePersonalLeadCursor bool
+	// GetAllServeInputQuery is FEED_GO_GETALL_SERVE_INPUT_QUERY (default off): compute a model.getAll
+	// request with a text `query` (getModelsRaw's search, over the search index GET /api/v1/models reads:
+	// SEARCH_HOST). Off, or with no search host, it is the `input-query` fallback.
+	GetAllServeInputQuery bool
+	// GetAllServeInputHidden is FEED_GO_GETALL_SERVE_INPUT_HIDDEN (default off): compute a model.getAll
+	// request with `hidden` (the viewer's Hide engagements). Off, it is the `input-hidden` fallback.
+	GetAllServeInputHidden bool
+	// GetAllServeSortRecentlyAdded is FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED (default off): compute a
+	// model.getAll request sorted Recently Added beside a collection (the CollectionItem join). Off, it
+	// is the `model-sort-recently-added` fallback, as it stays without a collection (Node's 400).
+	GetAllServeSortRecentlyAdded bool
+	// GetAllServeGallerySettingsMiss is FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS (default off): on a
+	// model.getAll page, answer a model gallery-settings key absent from the cache from the model's row
+	// (feed.HoldComputingGallery over hydrate.Sources.GalleryHolds), as Node's rebuild decides the hold,
+	// instead of the `gallery-settings-miss` fallback. Needs FEED_GO_COMPUTE_MISSES (otherwise the miss
+	// falls back).
+	GetAllServeGallerySettingsMiss bool
 	// TierMetadataKey is TIER_METADATA_KEY, the Node app's own variable read as its
 	// `z.string().default('tier')` reads it: unset is `tier`, and any value set, the empty string
 	// included, is the key as given (set empty, Node reads `productMeta[""]`, so every tier is free).
@@ -172,6 +194,14 @@ type Config struct {
 	// request is the `infinite-hat-turf` fallback, as before the port; on, a signed-in viewer's main
 	// feed still is.
 	InfiniteServeHatTurfIgnored bool
+	// InfiniteServeShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS (default off): on an
+	// `image.getInfinite` carousel (prioritizedUserIds with a modelVersionId), a version-showcase miss
+	// that is a bust's debounce marker or a lag-flagged version is decided as Node's lookup decides it
+	// (the flagged version on the primary; feed.InfinitePorts.ShowcaseMiss) instead of the
+	// `prioritized-showcase-miss` fallback. Nothing is written. Needs FEED_GO_COMPUTE_MISSES (otherwise
+	// the miss falls back); a flagged version also needs the primary, which is opened only for a
+	// written-back cache that reads it (without it the flagged miss still falls back).
+	InfiniteServeShowcaseMiss bool
 	// V1ImagesServeImageID is FEED_GO_V1_IMAGES_SERVE_IMAGE_ID (default off): compute a `GET
 	// /api/v1/images` request with `imageId` on the legacy Postgres path (feed.V1Ports.ImageID). Off,
 	// such a request is the `v1-image-id` fallback, as before the port.
@@ -182,6 +212,19 @@ type Config struct {
 	// The page is read per version of the model (feed.ImagesQuery.PerVersionTopN), the same rows as
 	// Node's join without reading the model's whole gallery first (DESIGN.md §13.2.1, Cost).
 	V1ImagesServeModelOnly bool
+	// V1ImagesServeTags is FEED_GO_V1_IMAGES_SERVE_TAGS (default off): compute a `GET /api/v1/images`
+	// request with `tags` (feed.V1Ports.Tags), the blocked browsing tags stripped as Node strips them.
+	// Off, such a request is the `v1-tags` fallback, as before the port.
+	V1ImagesServeTags bool
+	// V1ImagesServeBaseModels is FEED_GO_V1_IMAGES_SERVE_BASE_MODELS (default off): compute a `GET
+	// /api/v1/images` request with `baseModels` (feed.V1Ports.BaseModels). Off, such a request is the
+	// `v1-base-models` fallback, as before the port.
+	V1ImagesServeBaseModels bool
+	// V1ImagesServeWithTags is FEED_GO_V1_IMAGES_SERVE_WITH_TAGS (default off): compute a `GET
+	// /api/v1/images` request with `withTags=true` (feed.V1Ports.WithTags: each image's tags as `{ id,
+	// name }`, from the image-tags cache). Off, such a request is the `v1-with-tags` fallback, as before
+	// the port.
+	V1ImagesServeWithTags bool
 	// AnswerRegionBlocked is FEED_GO_ANSWER_REGION_BLOCKED (default off): answer a public request from a
 	// region on REGION_BLOCK_CONFIG with the app's own 451 here (server.Server.AnswerRegionBlocked).
 	// Off, it is the `region-blocked` fallback, proxied to the Node app, which answers the 451.
@@ -194,6 +237,51 @@ type Config struct {
 	// `feed-status` fallback, proxied to the Node app, which calls the feed again. It changes nothing
 	// while ServeInfinite is off.
 	InfiniteAnswerFeedUnavailable bool
+	// InfiniteAnswerFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
+	// off): with InfiniteAnswerFeedUnavailable on, a failed feed call the retry has no time for (the
+	// request's budget leaves less than one whole feed call) is answered with that same 503 here
+	// (server.Server.AnswerInfiniteFeedUnavailableNoTime) instead of handed back, so the client's retry
+	// makes the second call rather than the app. Off, or with InfiniteAnswerFeedUnavailable off, it is
+	// handed back as before.
+	InfiniteAnswerFeedUnavailableNoTime bool
+	// InfiniteServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (default
+	// off): on `image.getInfinite`, answer a collection page whose read is granted only by the viewer's
+	// contributor row holding VIEW, with the page the owner's branch computes for that viewer (Node's
+	// page depends only on `read`; feed.InfinitePorts.CollectionContributor). Off, it is the
+	// `collection-contributor` fallback, as before.
+	InfiniteServeCollectionContributor bool
+	// V1ImagesIgnoreUnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS (default off): on `GET
+	// /api/v1/images`, a query key outside imagesEndpointSchema is ignored, as zod strips it, and kept
+	// in `nextPage` (req.query), v1-models' policy (feed.V1Ports.UnknownKeys). Off, it is the
+	// `input-unknown-key` fallback, as before.
+	V1ImagesIgnoreUnknownKeys bool
+	// The fixed answers (server.Server's fields of the same names; DESIGN.md §6.3), each default off:
+	// a request the Node app answers with a response the request alone decides is written here instead
+	// of handed back. Off, it is the same fallback as before.
+	//
+	// V1ModelsAnswerMethod is FEED_GO_V1_MODELS_ANSWER_METHOD: `/api/v1/models`' CORS preflight 200
+	// (OPTIONS) and 405 (any other method but GET).
+	V1ModelsAnswerMethod bool
+	// V1ModelsIDServeMethods is FEED_GO_V1_MODELS_ID_SERVE_METHODS: on `/api/v1/models/{id}`, HEAD and
+	// an empty POST computed as a GET, and OPTIONS without an Origin or Authorization answered with the
+	// CORS preflight's 200.
+	V1ModelsIDServeMethods bool
+	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images`, every
+	// OPTIONS included.
+	V1ImagesServeMethods bool
+	// V1ModelsAnswerAuthOnly is FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY: `/api/v1/models`' 401 to a
+	// signed-out `favorites` / `hidden`.
+	V1ModelsAnswerAuthOnly bool
+	// V1ModelsAnswerPageLimit is FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT: `/api/v1/models`' paging 429.
+	V1ModelsAnswerPageLimit bool
+	// V1ImagesAnswerPageLimit is FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT: `/api/v1/images`' paging 429.
+	V1ImagesAnswerPageLimit bool
+	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
+	// query the feed mapper refuses.
+	V1ImagesAnswerFeedRefused bool
+	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: the public tRPC routes' 401 to a request with no
+	// credential from an origin the allow-list does not hold. Only in front of a production build.
+	TRPCAnswerOrigin bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -209,6 +297,14 @@ type Config struct {
 	// OrchestratorServiceToken is ORCHESTRATOR_SERVICE_TOKEN (same var as the Node app), which the app
 	// answers as an unknown key without a lookup. Read only with BearerAuth.
 	OrchestratorServiceToken string
+
+	// SessionHubFetch is FEED_GO_SESSION_HUB_FETCH (default off): on a session-cache miss for a session
+	// cookie, fetch the session user from the auth hub as the Node app does (auth.Resolver.HubFetch)
+	// instead of falling back (`session-cache-miss`).
+	SessionHubFetch bool
+	// AuthHubInternalURL is AUTH_HUB_INTERNAL_URL (same var as the Node app): where that fetch goes when
+	// set; unset, it goes to the token's issuer (AUTH_JWT_ISSUER).
+	AuthHubInternalURL string
 
 	// RevocationMarkerCache is SESSION_REVOCATION_CACHE (default on; off|0|false turns it off, as
 	// isEnvSwitchOn): a failed revocation read still denies a revocation this process has already read.
@@ -296,6 +392,18 @@ type Config struct {
 	// bounds only that wait, not this service's own ClickHouse read (ClickHouseTimeout). Unset, zero,
 	// negative or not an integer is the default, as for every FEED_GO_*_MS variable.
 	MetricsLockWait time.Duration
+	// AsPostsMetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT (default off): on the public
+	// image.getImagesAsPostsInfinite route, a metrics lookup whose wait on another process's populate
+	// lock ran out (MetricsLockWait) keeps re-reading to Node's own budget (3 s from the lookup's
+	// start) and answers as Node does then: the counts of each image whose hash landed, statsUnknown
+	// for the rest (server.Server.AsPostsMetricsFullWait). Off, it is the `metrics-miss-failed`
+	// fallback, as before. Needs the miss computation and its ClickHouse reader.
+	AsPostsMetricsFullWait bool
+	// MetricsFullWaitMax is FEED_GO_METRICS_FULL_WAIT_MAX (default hydrate.DefaultMetricsFullWaitMax, 4;
+	// unset, zero, negative or junk is the default): the full waits one process holds at once, each
+	// holding its request's bulkhead slot for up to 3 s. A wait past it falls back
+	// (`metrics-full-wait-busy`). Read only with AsPostsMetricsFullWait.
+	MetricsFullWaitMax int
 	// ClickHouseMaxInFlight is FEED_GO_CLICKHOUSE_MAX_IN_FLIGHT (default 4): the ClickHouse reads one
 	// pod sends at once; a read past it falls back at once (`metrics-miss-failed`).
 	ClickHouseMaxInFlight int
@@ -389,15 +497,31 @@ func Load() (*Config, error) {
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
+		InfiniteServeShowcaseMiss:   boolEnv("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", false),
 
-		V1ImagesServeImageID:   boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),
-		V1ImagesServeModelOnly: boolEnv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", false),
+		V1ImagesServeImageID:    boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),
+		V1ImagesServeModelOnly:  boolEnv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", false),
+		V1ImagesServeTags:       boolEnv("FEED_GO_V1_IMAGES_SERVE_TAGS", false),
+		V1ImagesServeBaseModels: boolEnv("FEED_GO_V1_IMAGES_SERVE_BASE_MODELS", false),
+		V1ImagesServeWithTags:   boolEnv("FEED_GO_V1_IMAGES_SERVE_WITH_TAGS", false),
 
-		InfiniteAnswerFeedUnavailable: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
+		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
+		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
+		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
+		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
 		AnswerRegionBlocked: boolEnv("FEED_GO_ANSWER_REGION_BLOCKED", false),
-		WriteDevalue:        trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
-		ImageLocation:       os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
+
+		V1ModelsAnswerMethod:      boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
+		V1ModelsIDServeMethods:    boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
+		V1ImagesServeMethods:      boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
+		V1ModelsAnswerAuthOnly:    boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
+		V1ModelsAnswerPageLimit:   boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerPageLimit:   boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerFeedRefused: boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
+		TRPCAnswerOrigin:          boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
+		WriteDevalue:              trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
+		ImageLocation:             os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
 		GetAllServeInputIDs:             boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
 		GetAllServeInputFollowed:        boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),
@@ -406,6 +530,11 @@ func Load() (*Config, error) {
 		GetAllServeInputPublishedRange:  boolEnv("FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", false),
 		GetAllServeUserCosmeticsMiss:    boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
 		GetAllServeMembershipMiss:       boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
+		GetAllServePersonalLeadCursor:   boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
+		GetAllServeInputQuery:           boolEnv("FEED_GO_GETALL_SERVE_INPUT_QUERY", false),
+		GetAllServeInputHidden:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_HIDDEN", false),
+		GetAllServeSortRecentlyAdded:    boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
+		GetAllServeGallerySettingsMiss:  boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
 		TierMetadataKey:                 tierMetadataKey(),
 		InfiniteServeInputPublishedOnly: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
 
@@ -419,6 +548,8 @@ func Load() (*Config, error) {
 	ms := intEnv("REDIS_SYS_READ_TIMEOUT_MS", 1000)
 	c.SysReadTimeout = time.Duration(ms) * time.Millisecond
 	c.RevocationMarkerCache = envSwitchOn(os.Getenv("SESSION_REVOCATION_CACHE"))
+	c.SessionHubFetch = boolEnv("FEED_GO_SESSION_HUB_FETCH", false)
+	c.AuthHubInternalURL = os.Getenv("AUTH_HUB_INTERNAL_URL")
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
 		c.OrchestratorServiceToken = os.Getenv("ORCHESTRATOR_SERVICE_TOKEN")
@@ -467,6 +598,9 @@ func Load() (*Config, error) {
 	}
 	c.ClickHouseTimeout = min(time.Duration(positiveIntEnv("FEED_GO_CLICKHOUSE_TIMEOUT_MS", 2000))*time.Millisecond, c.RequestBudget/2)
 	c.MetricsLockWait = time.Duration(positiveIntEnv("FEED_GO_METRICS_LOCK_WAIT_MS", 500)) * time.Millisecond
+	if c.AsPostsMetricsFullWait = boolEnv("FEED_GO_AS_POSTS_METRICS_FULL_WAIT", false); c.AsPostsMetricsFullWait {
+		c.MetricsFullWaitMax = positiveIntEnv("FEED_GO_METRICS_FULL_WAIT_MAX", hydrate.DefaultMetricsFullWaitMax)
+	}
 	c.ClickHouseMaxInFlight = positiveIntEnv("FEED_GO_CLICKHOUSE_MAX_IN_FLIGHT", 4)
 	if c.ComputeMisses && os.Getenv("CLICKHOUSE_METRICS_HOST") != "" && os.Getenv("CLICKHOUSE_METRICS_USERNAME") != "" {
 		c.MetricsClickHouseURL = os.Getenv("CLICKHOUSE_METRICS_HOST")

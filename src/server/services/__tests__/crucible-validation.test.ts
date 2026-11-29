@@ -1715,7 +1715,9 @@ describe('submitEntry — who and what may enter', () => {
       meta: { contestBanDetails: { bannedAt: '2026-10-01T00:00:00.000Z' } },
     });
 
-    await expect(submit()).rejects.toThrow('You are banned from participating in contests');
+    await expect(submit()).rejects.toThrow(
+      "You can't take part in contests or events on this account."
+    );
     expect(dbMock.dbRead.user.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 42 } })
     );

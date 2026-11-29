@@ -129,6 +129,15 @@ type InfinitePorts struct {
 	// scoped feed: getHatTurfFeedEvent is never asked), as the feed without them. Off, and for a
 	// signed-in viewer's unscoped feed, it is the `infinite-hat-turf` fallback.
 	HatTurfIgnored bool
+	// ShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS: a carousel version's showcase miss that
+	// Node's fetch looks up (a bust's debounce marker, or a lag-flagged version, on the primary) is
+	// decided as Node decides it (hydrate.Sources.VersionShowcaseReadThrough). Off, it is the
+	// `prioritized-showcase-miss` fallback, as before the port.
+	ShowcaseMiss bool
+	// CollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR: a collection page whose
+	// read is granted only by the viewer's contributor row holding VIEW is answered with the page any
+	// reader gets (collectionReadable). Off, it is the `collection-contributor` fallback.
+	CollectionContributor bool
 }
 
 // maxInputIDs is the `ids` schema's `.max(200)`: a longer list is Node's BAD_REQUEST.
@@ -691,6 +700,9 @@ type InfiniteSources interface {
 	// a version it holds no usable entry for answered from the replica when misses are computed; an
 	// error is a failed read (the replica, the cache or a lag flag; the state is then ShowcaseCurated).
 	VersionShowcase(ctx context.Context, versionIDs []int) (hydrate.Showcase, error)
+	// VersionShowcaseReadThrough is VersionShowcase with the misses Node's fetch looks up decided as
+	// it decides them (hydrate.Sources.VersionShowcaseReadThrough; InfinitePorts.ShowcaseMiss).
+	VersionShowcaseReadThrough(ctx context.Context, versionIDs []int) (hydrate.Showcase, error)
 }
 
 // maxFollowedBinds bounds the follow list the Postgres path binds (`i."userId" IN (…)`, one Prisma
@@ -1343,10 +1355,17 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 			// its order. Not ported, so anything but an uncurated version falls back: a fresh
 			// uncurated entry or, with no usable entry and the miss computation on, no row on the
 			// replica (a failed query, cache GET or lag-flag read is prioritized-showcase-miss-failed).
+			// With Ports.ShowcaseMiss the misses Node's fetch looks up are decided as it decides them
+			// (getCarouselShowcaseIds reads getVersionShowcaseCache().fetch, the same fetch the v1 model
+			// routes read): a bust's debounce marker looked up, a lag-flagged version on the primary.
 			// Read regardless of Node's
 			// `model-version-showcase-serve` flag: off, Node serves the live list and a fallback here
 			// is only a lost answer (DESIGN.md §16.9).
-			st, err := d.Sources.VersionShowcase(ctx, []int{in.ModelVersionID})
+			state := d.Sources.VersionShowcase
+			if d.Ports.ShowcaseMiss {
+				state = d.Sources.VersionShowcaseReadThrough
+			}
+			st, err := state(ctx, []int{in.ModelVersionID})
 			if err != nil {
 				return nil, fallback.Wrap("prioritized-showcase-miss-failed", err)
 			}
@@ -1368,7 +1387,7 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 		if err != nil {
 			return nil, err
 		}
-		readable, err := collectionReadable(perm, viewer)
+		readable, err := collectionReadable(perm, viewer, d.Ports.CollectionContributor)
 		if err != nil {
 			return nil, err
 		}
