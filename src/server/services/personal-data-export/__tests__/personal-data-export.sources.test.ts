@@ -7,6 +7,7 @@ import { PG_FETCH_SIZE, exportPostgres, planPostgresExport } from '../sources/po
 import {
   GRAPH_CREDENTIAL_REMOVED,
   GRAPH_MEDIA_REMOVED,
+  GRAPH_VALUE_MAX,
   MONGO_BATCH_SIZE,
   MONGO_DOC_CAP,
   MONGO_MAX_TIME_MS,
@@ -878,6 +879,82 @@ describe('exportWorkflows', () => {
         'Workflow'
       );
       expect(withGraph('"https://image.example/WITHHELD-SCALAR"')).not.toHaveProperty('Workflow');
+    });
+
+    // One graph value through a user's customComfy step, as written.
+    const graphValue = (value: unknown, key = 'v') => {
+      const graph = { '1': { class_type: 'Note', inputs: { [key]: value, kept: 1 } } };
+      const doc = {
+        _id: '777-17',
+        Steps: [{ ...userComfy, Input: { ...userComfy.Input, Workflow: JSON.stringify(graph) } }],
+      };
+      const step = (reduceWorkflow(doc) as Record<string, any>).Steps[0];
+      return JSON.parse(step.Input.Workflow)['1'].inputs;
+    };
+
+    it('a graph value that cannot be checked with confidence is not written', () => {
+      const wrapped = Array.from({ length: 5 }, () => 'QUJD'.repeat(19)).join('\r\n');
+      const cases: Record<string, string> = {
+        wrappedBase64: wrapped,
+        base64url: 'WITHHELD' + 'a-_B'.repeat(60),
+        backslash: 'https:\\\\localhost\\WITHHELD-BS.png',
+        bareBackslash: 'cdn.example.com\\WITHHELD-BARE-BS.png',
+        bidi: 'https:‮//⁦localhost/WITHHELD-BIDI',
+        bidiIsolate: 'https:/\u2066/localhost/WITHHELD-ISOLATE',
+        graphemeJoiner: 'https:/͏/localhost/WITHHELD-CGJ',
+        badPercent: 'see %3A%2F%2F%C0 WITHHELD-BAD-PCT',
+        percentU: 'https%u003a//localhost/WITHHELD-PCT-U',
+        fourLayers: 'https%25252525253A%25252525252F%25252525252Flocalhost%25252525252FWITHHELD',
+        tooLong: 'WITHHELD ' + 'word '.repeat(GRAPH_VALUE_MAX / 5),
+      };
+      for (const [name, value] of Object.entries(cases))
+        expect([name, graphValue(value).v]).toEqual([name, GRAPH_MEDIA_REMOVED]);
+      // Controls: ordinary text with percent signs, line breaks and long words stays as written.
+      const prose = `weight 50% and 100%\nline two\n${'pneumono'.repeat(20)} end`;
+      expect(graphValue(prose).v).toBe(prose);
+      expect(
+        graphValue('a'.repeat(GRAPH_VALUE_MAX - 1).replace(/a{10}/g, 'aaaaaaaaa ')).v
+      ).not.toBe(GRAPH_MEDIA_REMOVED);
+      const b64 = 'QUJD'.repeat(60);
+      expect(graphValue(`see ${b64}== ok`).v).toBe(`see ${GRAPH_MEDIA_REMOVED} ok`);
+      expect(graphValue(`see ${'a-_B'.repeat(60)} ok`).v).toBe(`see ${GRAPH_MEDIA_REMOVED} ok`);
+      // A key over the limit is left out whole, like any key that cannot be checked.
+      expect(graphValue(1, 'k '.repeat(GRAPH_VALUE_MAX / 2 + 1))).toEqual({ kept: 1 });
+    });
+
+    // A regression guard, not a benchmark: the patterns must stay linear on long values.
+    it.each([
+      ['no separators', 'a,'],
+      ['hyphen run', 'a-'],
+      ['dotted run', 'a.'],
+      ['prefix run', 'sk-'],
+      ['colon run', 'a:'],
+      ['percent run', '%41'],
+      ['base64url-like', 'Ab9_-'],
+    ])('a %s value at the size limit is checked in under 100 ms', (_name, unit) => {
+      const value = unit.repeat(Math.floor(GRAPH_VALUE_MAX / unit.length));
+      const started = performance.now();
+      graphValue(value);
+      expect(performance.now() - started).toBeLessThan(100);
+    });
+
+    it('a site comfy graph held as a list is left out; one under the params tree is masked', () => {
+      const site = (Input: Record<string, unknown>, Metadata?: Record<string, unknown>) => {
+        const doc = {
+          _id: '777-18',
+          ...(Metadata ? { Metadata } : {}),
+          Steps: [{ _t: 'comfy', Name: '0', Input }],
+        };
+        return reduceWorkflow(doc) as Record<string, any>;
+      };
+      const listed = site({ quantity: 1, comfyWorkflow: ['https://image.example/WITHHELD-LIST'] });
+      expect(listed.Steps[0].Input).toEqual({ quantity: 1 });
+      const graph = { '1': { inputs: { image: 'https://image.example/WITHHELD-PARAMS.png' } } };
+      const params = site({ quantity: 1 }, { params: { prompt: 'mine', comfyWorkflow: graph } });
+      expect(params.Metadata.params).toEqual({
+        prompt: 'mine',
+        comfyWorkflow: { '1': { inputs: { image: GRAPH_MEDIA_REMOVED } } },
+      });
     });
 
     it("a site comfy step's graph: kept as a tree is, with links, file ids and keys masked", () => {
