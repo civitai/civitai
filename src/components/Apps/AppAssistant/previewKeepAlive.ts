@@ -51,6 +51,8 @@ export const VIEWER_BRIDGE_TYPES: ReadonlySet<string> = new Set([
   'RUN_TRAINING',
   'RUN_CONFIRMED_STEP',
   'PREPARE_TRAINING_DATASET',
+  'OPEN_REMIX_PREVIEW',
+  'SUBMIT_REMIX_APP',
   // The SDK's own report of input inside the frame (pointer, key, wheel, focus), at most one a
   // minute: the one signal for work in the app that makes no request.
   'VIEWER_ACTIVITY',

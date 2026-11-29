@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import JSZip from 'jszip';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as StorageConstants from '~/shared/constants/block-storage.constants';
 import type * as FliptClient from '~/server/flipt/client';
 
@@ -314,5 +314,123 @@ describe('approveRequest — App Storage permission hooks', () => {
     const err = await rejection(approve());
     expect(err?.name).not.toBe('StorageHookRefusal');
     expect(sourceInserts()).toEqual([[HOOK_SHA]]);
+  });
+});
+
+/**
+ * App Storage EXTENSIONS at approve, through this file's harness. The reasons are pinned on the pure
+ * check (`storage-extends.test.ts`); these pin that `approveRequest` runs it again against the
+ * source app's approved row AS IT IS NOW, on the submitter, and that a source changing after an
+ * extension was approved never refuses the extending app's later version (red before the source
+ * checks were limited to introduced extensions).
+ */
+describe('approveRequest — App Storage extensions', () => {
+  const manifestExtending = {
+    blockId: SLUG,
+    version: '1.0.0',
+    name: 'Card Hooks',
+    contentRating: 'g',
+    scopes: ['apps:storage', 'apps:storage:import'],
+    storage: {
+      collections: {
+        notes: {
+          visibility: 'private',
+          extends: { from: 'notes-app', collection: 'records' },
+          schema: { type: 'object', properties: { rating: {} } },
+        },
+      },
+      imports: [{ from: 'notes-app', collections: ['records'], access: 'read' }],
+    },
+  };
+  const records = (extra: Record<string, unknown>) => ({
+    blockId: 'notes-app',
+    storage: {
+      collections: {
+        records: { visibility: 'private', schema: { properties: { title: {} } }, ...extra },
+      },
+    },
+  });
+  let sources = new Map<string, unknown>();
+  const sourceLookups = () =>
+    (dbMock.dbRead.appBlock.findMany.mock.calls as unknown[][])
+      .map(([args]) => (args as { where?: { blockId?: { in?: string[] } } }).where)
+      .filter((where) => where?.blockId?.in !== undefined);
+
+  beforeEach(async () => {
+    h.features.extensions = true;
+    sources = new Map([['notes-app', records({})]]);
+    dbMock.dbRead.appBlock.findMany.mockImplementation((async (args: {
+      where?: { blockId?: { in?: string[] } };
+    }) =>
+      (args.where?.blockId?.in ?? []).flatMap((blockId) =>
+        sources.has(blockId) ? [{ blockId, manifest: sources.get(blockId) }] : []
+      )) as never);
+    await setBundle({ 'block.manifest.json': JSON.stringify(manifestExtending) });
+    pendingRequest({ manifest: manifestExtending, files: [] });
+  });
+  afterEach(() => {
+    h.features.extensions = false;
+  });
+
+  it('🔴 refuses when the source has made the collection unexportable since submit', async () => {
+    sources = new Map([['notes-app', records({ exportable: false })]]);
+    const err = await rejection(approve());
+    expect(err?.name).toBe('StorageExtendsRefusal');
+    expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_exportable' }]);
+    expect(sourceLookups()).toEqual([{ blockId: { in: ['notes-app'] }, status: 'approved' }]);
+    expectNothingShipped();
+  });
+
+  it('🔴 evaluates the SUBMITTER’s cohort, not the approving moderator’s', async () => {
+    h.isFlipt.mockResolvedValue(false);
+    const err = await rejection(approve());
+    expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_in_cohort' }]);
+    expect(h.getSessionUserById).toHaveBeenCalledWith(SUBMITTER);
+    expect(h.getSessionUserById).not.toHaveBeenCalledWith(MOD);
+  });
+
+  // Positive control for the refusals: a consistent source passes the extension check. What approve
+  // does after that is outside this file; whatever it does, it is not this refusal.
+  it('passes a request whose source is approved and exportable', async () => {
+    const err = await rejection(approve());
+    expect(err?.name).not.toBe('StorageExtendsRefusal');
+    expect(sourceLookups()).toEqual([{ blockId: { in: ['notes-app'] }, status: 'approved' }]);
+  });
+
+  describe('a later version of an app whose approved version already extends the source', () => {
+    beforeEach(() => {
+      dbMock.dbRead.appBlock.findFirst.mockResolvedValue({
+        id: 'ab_annotator',
+        appId: 'appblk-annotator',
+        repoUrl: null,
+        trustTier: 'unverified',
+        app: { allowedScopes: 0n, allowedOrigins: [], userId: SUBMITTER },
+      });
+      const approved = { ...manifestExtending, version: '0.9.0' };
+      dbMock.dbWrite.appBlock.findFirst.mockResolvedValue({
+        id: 'ab_annotator',
+        manifest: approved,
+      });
+      dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+        { id: 'pubreq_prev', manifest: approved },
+      ]);
+    });
+
+    it.each<[string, () => void]>([
+      [
+        'the source has since declared a property the extension declares',
+        () =>
+          (sources = new Map([
+            ['notes-app', records({ schema: { properties: { title: {}, rating: {} } } })],
+          ])),
+      ],
+      ['the source app is no longer approved', () => (sources = new Map())],
+    ])('🔴 is not refused for its kept extension when %s', async (_label, arrange) => {
+      arrange();
+      const err = await rejection(approve());
+      expect(err?.name).not.toBe('StorageExtendsRefusal');
+      // A kept extension does not read the source at all.
+      expect(sourceLookups()).toEqual([]);
+    });
   });
 });

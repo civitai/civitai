@@ -381,7 +381,7 @@
     },
     "storage": {
       "type": "object",
-      "description": "Optional APP STORAGE declaration — every collection of JSON documents your app keeps, and who may read and write each one. Manifest-governed and REVIEW-GATED: a collection that is not declared here does not exist at runtime, and the moderator sees each collection's visibility, write policy, counters, marks and indexes. Declaring any collection also requires the `apps:storage` scope; declaring a shared collection that viewers write (`write` of \"own\" or \"anyone\") also requires the sensitive, consent-gated `apps:storage:publish` scope with a `scopeJustifications` entry; declaring any `imports` also requires the sensitive, consent-gated `apps:storage:import` scope with a `scopeJustifications` entry (and `apps:storage`); and requesting any of these scopes with nothing here for it to reach is rejected. At least one of `collections` and `imports` is required. This schema describes the WHOLE declaration, including features the platform does not accept yet: today the server's manifest validation refuses `kind` \"log\", `ttlSeconds`, `dailyWritesPerAuthor`, `write` \"anyone\" and `write` \"owner\" with a message saying they are not available yet, so those validate offline and are rejected at submit. Kept in lockstep with src/shared/constants/block-storage.constants.ts (a drift-guard test enforces equality); the imperative validator in that module is authoritative.",
+      "description": "Optional APP STORAGE declaration — every collection of JSON documents your app keeps, and who may read and write each one. Manifest-governed and REVIEW-GATED: a collection that is not declared here does not exist at runtime, and the moderator sees each collection's visibility, write policy, counters, marks and indexes. Declaring any collection also requires the `apps:storage` scope; declaring a shared collection that viewers write (`write` of \"own\" or \"anyone\") also requires the sensitive, consent-gated `apps:storage:publish` scope with a `scopeJustifications` entry; declaring any `imports` also requires the sensitive, consent-gated `apps:storage:import` scope with a `scopeJustifications` entry (and `apps:storage`); and requesting any of these scopes with nothing here for it to reach is rejected. At least one of `collections` and `imports` is required. This schema describes the WHOLE declaration, including features the platform does not accept yet: today the server's manifest validation refuses `kind` \"log\", `ttlSeconds`, `dailyWritesPerAuthor`, `write` \"anyone\", `write` \"owner\" and `extends` with a message saying they are not available yet, so those validate offline and are rejected at submit. Kept in lockstep with src/shared/constants/block-storage.constants.ts (a drift-guard test enforces equality); the imperative validator in that module is authoritative.",
       "additionalProperties": false,
       "anyOf": [{ "required": ["collections"] }, { "required": ["imports"] }],
       "properties": {
@@ -546,9 +546,24 @@
                 "hook": {
                   "description": "Optional, in a limited rollout: civitai.com accepts a new or changed hook only from authors the rollout includes, and refuses it otherwise. A permission hook: one ES module of the bundle whose default export decides, for every write to this collection, whether the write is allowed. It runs after the collection `schema` check, never instead of it. `file` is the hook's path in the submitted bundle, shipped verbatim — a committed source file, not a build output, so it must not be inside `outputDir` or `node_modules`; one self-contained module with no imports, at most 65536 bytes of UTF-8 text. `sha256` is the SHA-256 of that file's bytes as 64 lowercase hex characters: submit, the git-push path and approve each refuse a version whose file is missing or does not match it. `timeoutMs` is the most time one call may take, from 1 to 500 (omitted means 50). One file used by several collections must be pinned with the same sha256 in each.",
                   "$ref": "#/$defs/storageCollectionHook"
+                },
+                "extends": {
+                  "description": "RESERVED — civitai.com refuses this field until extensions are enabled, so do not declare it yet. Private collections of kind \"docs\" only, without `keyedBy`. Makes this collection an EXTENSION of another app's collection: the viewer's document here under key k extends that viewer's document under the same key k in the source collection, and a reader merges the two on read (the source's value wins a property both hold). The source is never written. `from` is the source app's blockId and must be imported by `storage.imports` with access \"read\" (never \"readwrite\") naming `collection`. Submit refuses an extension whose source has no approved version or does not declare the collection, declares it `exportable: false`, or itself extends another collection; and one whose `schema` declares a top-level property the source collection's schema also declares. At most 4 collections may declare `extends`. Cannot be added, removed or changed on a collection any approved version declared: declare a new collection instead. A moderator sees each extension at review.",
+                  "$ref": "#/$defs/storageCollectionExtends"
                 }
               },
               "allOf": [
+                {
+                  "$comment": "An extension holds the viewer's own documents under the base collection's keys: private docs only (keyedBy is refused on private collections below).",
+                  "if": { "required": ["extends"] },
+                  "then": {
+                    "required": ["visibility"],
+                    "properties": {
+                      "visibility": { "const": "private" },
+                      "kind": { "const": "docs" }
+                    }
+                  }
+                },
                 {
                   "$comment": "No document body is ever written in a write:\"none\" collection, so a schema there would check nothing and a migration would migrate nothing.",
                   "if": {
@@ -794,6 +809,26 @@
           "description": "The most milliseconds one call of the hook may take, from 1 to 500. Omitted means 50.",
           "minimum": 1,
           "maximum": 500
+        }
+      }
+    },
+    "storageCollectionExtends": {
+      "type": "object",
+      "description": "The source of an extension (see `storage.collections.<name>.extends`). Whether `storage.imports` covers it with access \"read\", what the source app's approved manifest declares, the limit of 4, and that it never changes once approved are checked by the server, not by this schema.",
+      "additionalProperties": false,
+      "required": ["from", "collection"],
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "The source app's blockId (its slug).",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-z][a-z0-9-]{1,38}[a-z0-9]$"
+        },
+        "collection": {
+          "type": "string",
+          "description": "The name of the source app's collection this one extends.",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
         }
       }
     }

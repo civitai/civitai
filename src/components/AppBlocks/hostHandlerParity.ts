@@ -985,6 +985,39 @@ export const INVENTORY = {
     PageBlockHost: 'required',
     InlineHost: INLINE_STUB,
   },
+  // The Remix App Creator's messages — see `remixCreatorGate.ts`. Bound to that app's id and the
+  // `remix-app-creator` flag; refused with an error reply for any other app. REQUEST-style; ahead
+  // of the published SDK dist union.
+  VALIDATE_REMIX_SPEC: {
+    request: true,
+    reply: 'REMIX_SPEC_RESULT',
+    replyKeys: ['on', 'validation'],
+    errorKeys: ['error'],
+    IframeHost:
+      'the Remix App Creator is a page app; the shared dispatcher NACKs it with a REMIX_SPEC_RESULT error',
+    PageBlockHost: 'required',
+    InlineHost: INLINE_STUB,
+  },
+  OPEN_REMIX_PREVIEW: {
+    request: true,
+    reply: 'REMIX_PREVIEW_RESULT',
+    replyKeys: ['opened'],
+    errorKeys: ['error'],
+    IframeHost:
+      'the Remix App Creator is a page app; the shared dispatcher NACKs it with a REMIX_PREVIEW_RESULT error',
+    PageBlockHost: 'required',
+    InlineHost: INLINE_STUB,
+  },
+  SUBMIT_REMIX_APP: {
+    request: true,
+    reply: 'REMIX_SUBMIT_RESULT',
+    replyKeys: ['result'],
+    errorKeys: ['error'],
+    IframeHost:
+      'the Remix App Creator is a page app; the shared dispatcher NACKs it with a REMIX_SUBMIT_RESULT error',
+    PageBlockHost: 'required',
+    InlineHost: INLINE_STUB,
+  },
   // Start a confirmed `kind:'training'` run — see `runTrainingGate.ts`. REQUEST-style.
   RUN_TRAINING: {
     request: true,

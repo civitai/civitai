@@ -2,9 +2,19 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { readFileSync } from 'fs';
 import path from 'path';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { setEnv } from '~/__tests__/mocks/env.mock';
+import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 
 // Booting PGlite (WASM Postgres) can exceed the default 10s hook timeout on a contended runner.
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -156,7 +166,7 @@ dbMock.dbWrite.appSubListing.updateMany.mockImplementation(
   }
 );
 
-const { listAvailableListings, listStoreSubListingsByIds } = await import(
+const { decodeListingCursor, listAvailableListings, listStoreSubListingsByIds } = await import(
   '~/server/services/blocks/app-listing.service'
 );
 const { listAppListingsSchema, getAppListingsListQuery } = await import(
@@ -680,6 +690,57 @@ describe('store catalog with sub-listings, executed', () => {
       expect(seen).toEqual(all);
     }
   );
+
+  it('a name cursor never carries a title naming orchestrator media, and paging still reaches every card', async () => {
+    setEnv({ NEXTAUTH_SECRET: 'x'.repeat(48) });
+    onTestFinished(() => resetEnv());
+    const blob = 'https://orchestration.civitai.com/v2/consumer/blobs/abc123.jpeg';
+    const { rows } = await holder.db.query<{ title: string }>(
+      `SELECT title FROM app_sub_listings WHERE id = $1`,
+      [CHILD_A]
+    );
+    await holder.db.query(`UPDATE app_sub_listings SET title = $1 WHERE id = $2`, [blob, CHILD_A]);
+    try {
+      const all = ids(await page({}, 'name'));
+      expect(all).toHaveLength(5);
+      const seen: string[] = [];
+      const cursors: string[] = [];
+      let cursor: string | undefined;
+      for (let i = 0; i < 10; i++) {
+        // One card a page, so the media-titled card ends a page.
+        const res = await listAvailableListings(
+          { kind: 'all', sort: 'name', limit: 1, cursor },
+          BASE_OPTS
+        );
+        seen.push(...ids(res.items));
+        cursor = res.nextCursor;
+        if (!cursor) break;
+        cursors.push(cursor);
+      }
+      expect(seen).toEqual(all);
+      // Positive control: the page that ended on it issued a sealed cursor.
+      expect(cursors.filter((c) => c.startsWith('lsc.'))).toHaveLength(1);
+      for (const c of cursors) {
+        expect(c).not.toContain('orchestration');
+        expect(Buffer.from(c, 'base64url').toString('utf8')).not.toContain('orchestration');
+      }
+      // A hand-made cursor naming it pages from the start.
+      const forged = Buffer.from(['v2', blob.slice(0, 60), CHILD_A].join('\x1f'), 'utf8').toString(
+        'base64url'
+      );
+      expect(decodeListingCursor(forged).cursorSortKey).toBeNull();
+      const loose = Buffer.from(
+        ['v2', 'orchestrationcivitaicomv2consumerblobsa', CHILD_A].join('\x1f'),
+        'utf8'
+      ).toString('base64url');
+      expect(decodeListingCursor(loose).cursorSortKey).toBeNull();
+    } finally {
+      await holder.db.query(`UPDATE app_sub_listings SET title = $1 WHERE id = $2`, [
+        rows[0].title,
+        CHILD_A,
+      ]);
+    }
+  });
 
   // A cursor taken on a child row carries an `asl_` id. If the next page runs the parents-only
   // statement (the flag turned off, or the tables went missing, between two pages), every parent

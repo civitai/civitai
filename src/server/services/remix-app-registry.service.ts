@@ -50,6 +50,7 @@ import {
   userRemixReplayer,
 } from '~/server/services/remix-app-runner';
 import { validateRemixApp } from '~/shared/remix-apps/validate';
+import { remixSourceSpec } from '~/shared/remix-apps/spec-source';
 import {
   auditRemixAppSource,
   REMIX_SOURCE_UNREADABLE,
@@ -718,12 +719,16 @@ async function writeUserRemixApp(
 /**
  * A mod's decision on a user app's source, refused unless `sha256` is the source stored now and
  * `seenReview` its review state, so another mod's decision in between is never overturned unseen.
- * An approval may add the mature engine; a rejection also takes the app out of menus.
+ * `shown` is how the queue showed it: a decision made on the spec form is refused unless the stored
+ * bytes are still exactly what their template builds from that spec, so a mod never approves a
+ * form standing in for different code. An approval may add the mature engine; a rejection also
+ * takes the app out of menus.
  */
 export async function reviewUserRemixApp({
   slug,
   sha256,
   seenReview,
+  shown = 'source',
   decision,
   mature = false,
   reason,
@@ -733,6 +738,7 @@ export async function reviewUserRemixApp({
   slug: string;
   sha256: string;
   seenReview: (typeof REMIX_REVIEW_STATES)[number];
+  shown?: 'spec' | 'source';
   decision: 'approved' | 'rejected';
   mature?: boolean;
   reason?: RemixRejectReason;
@@ -747,6 +753,8 @@ export async function reviewUserRemixApp({
   const { row, parsed, manifest: stored, remix } = await readUserRemixApp(slug);
   if (remixReviewHash({ ...stored, remix }) !== sha256 || stored.review !== seenReview)
     throw userAppChanged();
+  // The raw module is always the truth, so only a decision made on the form needs the match.
+  if (shown === 'spec' && !remixSourceSpec(remix.source)) throw userAppChanged();
   // No literal set, no check of what it shows: unreadable code is never approved.
   if (decision === 'approved' && !remixSourceLiterals(remix.source))
     throw new TRPCError({ code: 'BAD_REQUEST', message: REMIX_SOURCE_UNREADABLE });
@@ -799,7 +807,7 @@ export async function reviewUserRemixApp({
         name: 'remix-app-registry',
         type: 'info',
         message: 'Reviewed a user remix app',
-        payload: { slug, sha256, decision, mature: withMature, reason, moderatorId },
+        payload: { slug, sha256, decision, shown, mature: withMature, reason, moderatorId },
       });
       if (reason === 'minor-themed' && author)
         await holdAuthorMatureApps(author, moderatorId, row.id);
@@ -1196,6 +1204,22 @@ export async function setRemixAppEnabled({
           message: "This author has a minor-themed app, so this one can't run on mature sources",
         });
     const sha256 = remixReviewHash({ ...manifest, remix });
+    // Publish is of the bytes the mod approved: an approval whose hash is not the source now is refused.
+    const approval = manifest.reviewLog?.findLast((entry) => entry.action === 'approved');
+    if (enabled && approval?.sha256 !== sha256)
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: approval
+          ? 'This source is not the one approved. Review it again before enabling it.'
+          : 'Its review log no longer holds the approval. Approve it again before enabling it.',
+      });
+    if (enabled)
+      logToAxiom({
+        name: 'remix-app-registry',
+        type: 'info',
+        message: 'Enabled a user remix app',
+        payload: { slug, sha256, fromSpec: !!remixSourceSpec(remix.source), moderatorId },
+      });
     await writeUserRemixApp(row, {
       status,
       manifest: withReviewLog(manifest, {
@@ -1262,6 +1286,7 @@ export async function listRemixAppsForAdmin() {
             review,
             mature: !!remix.engine.mature,
             source: remix.source,
+            fromSpec: remixSourceSpec(remix.source),
             sha256: remixReviewHash({ ...parsed.data, remix }),
             reviewLog: parsed.data.reviewLog ?? [],
             minorThemed: parsed.data.minorThemed ?? null,

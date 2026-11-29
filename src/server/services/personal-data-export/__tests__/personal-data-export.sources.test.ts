@@ -5,6 +5,9 @@ import { BLOCK_STEP_NAME } from '~/server/services/blocks/block-workflow-steps';
 import type { ExportWriter } from '../output';
 import { PG_FETCH_SIZE, exportPostgres, planPostgresExport } from '../sources/postgres';
 import {
+  GRAPH_CREDENTIAL_REMOVED,
+  GRAPH_MEDIA_REMOVED,
+  GRAPH_VALUE_MAX,
   MONGO_BATCH_SIZE,
   MONGO_DOC_CAP,
   MONGO_MAX_TIME_MS,
@@ -675,25 +678,349 @@ describe('exportWorkflows', () => {
       expect(text).not.toContain(SITE);
     });
 
-    it("custom workflow step: outputs and resources only, never the author's graph", () => {
-      const { step, text } = one({
-        _t: 'customComfy',
-        Name: '0',
-        Input: {
-          Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
-          Workflow: { '3': { inputs: { text: `${AUTHOR} with my words` } } },
-          Trace: 'full',
-          SessionId: 's',
+    const ZW = '\u200B';
+    // Built at run time so secret scanners do not read the fixtures as real keys.
+    const fake = (prefix: string, body = 'WITHHELD0123456789abcdefghijklmn') => prefix + body;
+    // One input per masking rule, each holding WITHHELD; and controls that must stay as written.
+    const USER_GRAPH = {
+      '3': {
+        class_type: 'ControlNetApply',
+        inputs: { text: 'my words', threshold: 0.4, label: 'mine', api_key: 'USER-KEY' },
+      },
+      '4': {
+        class_type: 'LoadImage',
+        inputs: {
+          image: 'urn:air:other:other:orchestrator:blob@WITHHELD-BLOB',
+          url: 'https://image.example/WITHHELD-URL.png',
+          inline: 'data:image/png;base64,WITHHELD-DATA',
+          blob: 'blob:WITHHELD-OBJECT-URL',
+          www: 'www.WITHHELD-WWW',
+          relative: '//localhost/WITHHELD-RELATIVE',
+          spaced: 'https : // cdn.example/WITHHELD-SPACED.png',
+          invisible: `https:${ZW}/${ZW}/localhost/WITHHELD-INVISIBLE`,
+          invisibleMid: `see https:${ZW}//localhost/WITHHELD-ZW ok`,
+          text: '  see HTTPS://Image.Example/WITHHELD-MID.png ok',
+          ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
         },
-        Output: {
-          Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1, JobId: 'j' }],
-          TempBlobs: [{ Url: `https://blob/${AUTHOR}` }],
-          TraceUrl: `https://trace/${AUTHOR}`,
+      },
+      '5': {
+        class_type: 'StringConcat',
+        inputs: { parts: ['https://', 'Image.Example/WITHHELD-SPLIT.png'] },
+      },
+      '6': {
+        class_type: 'HttpRequest',
+        inputs: {
+          header: 'Authorization: BEARER WITHHELD0123456789abcdef',
+          basic: 'Basic V0lUSEhFTEQ6V0lUSEhFTEQ=',
+          jwt: 'eyJWITHHELD.eyJWITHHELD.sig',
+          openai: 'sk-WITHHELD0123456789abcdef',
+          civitai: '0123456789abcdef0123456789abcdef',
+          github: fake('gh' + 'p_'),
+          githubPat: fake('github' + '_pat_'),
+          aws: fake('AK' + 'IA', 'WITHHELD23456789'),
+          slack: fake('xo' + 'xb-'),
+          google: fake('AI' + 'za'),
+          replicate: fake('r8' + '_'),
         },
+      },
+      // Keys can carry a link or a key too: such an entry is left out whole.
+      '7': {
+        class_type: 'Note',
+        inputs: {
+          'https://cdn.example/WITHHELD-KEY.png': 1,
+          'sk-WITHHELD0123456789abcdefKEY': 2,
+          [`api_${ZW}key`]: 'WITHHELD-SPLIT-KEY-NAME',
+          Authorization: 'WITHHELD-AUTH',
+          'x-api-key': 'WITHHELD-X-API',
+          access_key_id: 'WITHHELD-ACCESS',
+          'https%3A%2F%2Fcdn.example%2FWITHHELD-PCT-KEY': 4,
+          kept: 3,
+        },
+      },
+      '8': {
+        class_type: 'CLIPTextEncode',
+        inputs: {
+          text: 'masterpiece, basic shading, bearer of light, sk-ip the sky',
+          hash: 'a'.repeat(64),
+          path: 'loras/my_style.safetensors',
+          percent: 'weight 50% &amp; up, &copy; mine',
+        },
+      },
+      // An inline image with no prefix, and an inline file behind a broken prefix.
+      '9': {
+        class_type: 'LoadImageBase64',
+        inputs: { image: 'WITHHELD' + 'A'.repeat(300) + '==', broken: 'data :image/png;WITHHELD' },
+      },
+      // A link or a key written encoded is decoded before it is checked.
+      '10': {
+        class_type: 'Note',
+        inputs: {
+          percent: 'https%3A%2F%2Fcdn.example%2FWITHHELD-PCT.png',
+          twice: 'https%253A%252F%252Fcdn.example%252FWITHHELD-PCT2.png',
+          entity: 'https&#58;&#x2F;&sol;cdn&period;example&#47;WITHHELD-ENT.png',
+          pctSk: fake('sk%2D'),
+        },
+      },
+    };
+    const USER_GRAPH_WRITTEN = {
+      '3': {
+        class_type: 'ControlNetApply',
+        inputs: { text: 'my words', threshold: 0.4, label: 'mine' },
+      },
+      // A link or stored-file id could point at media our checks withheld: never written.
+      '4': {
+        class_type: 'LoadImage',
+        inputs: {
+          image: GRAPH_MEDIA_REMOVED,
+          url: GRAPH_MEDIA_REMOVED,
+          inline: GRAPH_MEDIA_REMOVED,
+          blob: GRAPH_MEDIA_REMOVED,
+          www: GRAPH_MEDIA_REMOVED,
+          relative: GRAPH_MEDIA_REMOVED,
+          spaced: GRAPH_MEDIA_REMOVED,
+          invisible: GRAPH_MEDIA_REMOVED,
+          invisibleMid: `see ${GRAPH_MEDIA_REMOVED} ok`,
+          text: `  see ${GRAPH_MEDIA_REMOVED} ok`,
+          ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
+        },
+      },
+      '5': {
+        class_type: 'StringConcat',
+        inputs: { parts: [GRAPH_MEDIA_REMOVED, GRAPH_MEDIA_REMOVED] },
+      },
+      '6': {
+        class_type: 'HttpRequest',
+        inputs: {
+          header: `Authorization: ${GRAPH_CREDENTIAL_REMOVED}`,
+          basic: GRAPH_CREDENTIAL_REMOVED,
+          jwt: GRAPH_CREDENTIAL_REMOVED,
+          openai: GRAPH_CREDENTIAL_REMOVED,
+          civitai: GRAPH_CREDENTIAL_REMOVED,
+          github: GRAPH_CREDENTIAL_REMOVED,
+          githubPat: GRAPH_CREDENTIAL_REMOVED,
+          aws: GRAPH_CREDENTIAL_REMOVED,
+          slack: GRAPH_CREDENTIAL_REMOVED,
+          google: GRAPH_CREDENTIAL_REMOVED,
+          replicate: GRAPH_CREDENTIAL_REMOVED,
+        },
+      },
+      '7': { class_type: 'Note', inputs: { kept: 3 } },
+      '8': USER_GRAPH['8'],
+      '9': {
+        class_type: 'LoadImageBase64',
+        inputs: { image: GRAPH_MEDIA_REMOVED, broken: GRAPH_MEDIA_REMOVED },
+      },
+      '10': {
+        class_type: 'Note',
+        inputs: {
+          percent: GRAPH_MEDIA_REMOVED,
+          twice: GRAPH_MEDIA_REMOVED,
+          entity: GRAPH_MEDIA_REMOVED,
+          pctSk: GRAPH_CREDENTIAL_REMOVED,
+        },
+      },
+    };
+    // A Comfy Cloud submit: the graph is the one the user built; the rest of the input is the host's.
+    const userComfy = {
+      _t: 'customComfy',
+      Name: '$0',
+      Input: {
+        Resources: [
+          'urn:air:sdxl:checkpoint:civitai:1@2',
+          'urn:air:other:other:orchestrator:blob@WITHHELD-RES',
+          'urn:air:flux1:lora:huggingface:org/repo',
+        ],
+        Workflow: JSON.stringify(USER_GRAPH),
+        SessionOwnerApiToken: 'HOST-SECRET',
+        ComfyImage: 'HOST-IMAGE',
+        Trace: 'binary',
+        SessionId: 'HOST-SESSION',
+        MinimumDurationSeconds: 5,
+      },
+      Output: {
+        Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1, JobId: 'j' }],
+        TraceUrl: 'https://trace/HOST',
+      },
+    };
+
+    it("custom workflow step the user submitted: their graph and models, never the host's fields", () => {
+      const doc = {
+        _id: '777-5',
+        Tags: ['civitai-comfy-nodes', 'civitai-comfy-nodes:session:s'],
+        Callbacks: [{ Url: 'https://internal/HOST-HOOK' }],
+        Steps: [userComfy],
+      };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      const step = out.Steps[0];
+      expect(step.Input).toEqual({
+        Resources: [
+          'urn:air:sdxl:checkpoint:civitai:1@2',
+          GRAPH_MEDIA_REMOVED,
+          'urn:air:flux1:lora:huggingface:org/repo',
+        ],
+        // Node inputs are kept even where the settings deny list would cut them; a credential is not.
+        Workflow: JSON.stringify(USER_GRAPH_WRITTEN),
       });
-      expect(step.Input).toEqual({ Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'] });
       expect(step.Output).toEqual({ Blobs: [{ _id: 'b', Url: 'https://blob/out.png', Width: 1 }] });
-      expect(text).not.toContain(AUTHOR);
+      expect(JSON.stringify(out)).not.toMatch(/HOST|USER-KEY|WITHHELD/);
+    });
+
+    it('a graph held as a document is reduced the same way; one that is not JSON is left out', () => {
+      const withGraph = (Workflow: unknown) => {
+        const doc = {
+          _id: '777-13',
+          Steps: [{ ...userComfy, Input: { ...userComfy.Input, Workflow } }],
+        };
+        return (reduceWorkflow(doc) as Record<string, any>).Steps[0].Input;
+      };
+      expect(withGraph(USER_GRAPH).Workflow).toEqual(USER_GRAPH_WRITTEN);
+      expect(withGraph('{"3": https://image.example/WITHHELD-BROKEN')).not.toHaveProperty(
+        'Workflow'
+      );
+      expect(withGraph('"https://image.example/WITHHELD-SCALAR"')).not.toHaveProperty('Workflow');
+    });
+
+    // One graph value through a user's customComfy step, as written.
+    const graphValue = (value: unknown, key = 'v') => {
+      const graph = { '1': { class_type: 'Note', inputs: { [key]: value, kept: 1 } } };
+      const doc = {
+        _id: '777-17',
+        Steps: [{ ...userComfy, Input: { ...userComfy.Input, Workflow: JSON.stringify(graph) } }],
+      };
+      const step = (reduceWorkflow(doc) as Record<string, any>).Steps[0];
+      return JSON.parse(step.Input.Workflow)['1'].inputs;
+    };
+
+    it('a graph value that cannot be checked with confidence is not written', () => {
+      const wrapped = Array.from({ length: 5 }, () => 'QUJD'.repeat(19)).join('\r\n');
+      const cases: Record<string, string> = {
+        wrappedBase64: wrapped,
+        base64url: 'WITHHELD' + 'a-_B'.repeat(60),
+        backslash: 'https:\\\\localhost\\WITHHELD-BS.png',
+        bareBackslash: 'cdn.example.com\\WITHHELD-BARE-BS.png',
+        bidi: 'https:‮//⁦localhost/WITHHELD-BIDI',
+        bidiIsolate: 'https:/\u2066/localhost/WITHHELD-ISOLATE',
+        graphemeJoiner: 'https:/͏/localhost/WITHHELD-CGJ',
+        badPercent: 'see %3A%2F%2F%C0 WITHHELD-BAD-PCT',
+        percentU: 'https%u003a//localhost/WITHHELD-PCT-U',
+        fourLayers: 'https%25252525253A%25252525252F%25252525252Flocalhost%25252525252FWITHHELD',
+        tooLong: 'WITHHELD ' + 'word '.repeat(GRAPH_VALUE_MAX / 5),
+      };
+      for (const [name, value] of Object.entries(cases))
+        expect([name, graphValue(value).v]).toEqual([name, GRAPH_MEDIA_REMOVED]);
+      // Controls: ordinary text with percent signs, line breaks and long words stays as written.
+      const prose = `weight 50% and 100%\nline two\n${'pneumono'.repeat(20)} end`;
+      expect(graphValue(prose).v).toBe(prose);
+      expect(
+        graphValue('a'.repeat(GRAPH_VALUE_MAX - 1).replace(/a{10}/g, 'aaaaaaaaa ')).v
+      ).not.toBe(GRAPH_MEDIA_REMOVED);
+      const b64 = 'QUJD'.repeat(60);
+      expect(graphValue(`see ${b64}== ok`).v).toBe(`see ${GRAPH_MEDIA_REMOVED} ok`);
+      expect(graphValue(`see ${'a-_B'.repeat(60)} ok`).v).toBe(`see ${GRAPH_MEDIA_REMOVED} ok`);
+      // A key over the limit is left out whole, like any key that cannot be checked.
+      expect(graphValue(1, 'k '.repeat(GRAPH_VALUE_MAX / 2 + 1))).toEqual({ kept: 1 });
+    });
+
+    // A regression guard, not a benchmark: the patterns must stay linear on long values.
+    it.each([
+      ['no separators', 'a,'],
+      ['hyphen run', 'a-'],
+      ['dotted run', 'a.'],
+      ['prefix run', 'sk-'],
+      ['colon run', 'a:'],
+      ['percent run', '%41'],
+      ['base64url-like', 'Ab9_-'],
+    ])('a %s value at the size limit is checked in under 100 ms', (_name, unit) => {
+      const value = unit.repeat(Math.floor(GRAPH_VALUE_MAX / unit.length));
+      const started = performance.now();
+      graphValue(value);
+      expect(performance.now() - started).toBeLessThan(100);
+    });
+
+    it('a site comfy graph held as a list is left out; one under the params tree is masked', () => {
+      const site = (Input: Record<string, unknown>, Metadata?: Record<string, unknown>) => {
+        const doc = {
+          _id: '777-18',
+          ...(Metadata ? { Metadata } : {}),
+          Steps: [{ _t: 'comfy', Name: '0', Input }],
+        };
+        return reduceWorkflow(doc) as Record<string, any>;
+      };
+      const listed = site({ quantity: 1, comfyWorkflow: ['https://image.example/WITHHELD-LIST'] });
+      expect(listed.Steps[0].Input).toEqual({ quantity: 1 });
+      const graph = { '1': { inputs: { image: 'https://image.example/WITHHELD-PARAMS.png' } } };
+      const params = site({ quantity: 1 }, { params: { prompt: 'mine', comfyWorkflow: graph } });
+      expect(params.Metadata.params).toEqual({
+        prompt: 'mine',
+        comfyWorkflow: { '1': { inputs: { image: GRAPH_MEDIA_REMOVED } } },
+      });
+    });
+
+    it("a site comfy step's graph: kept as a tree is, with links, file ids and keys masked", () => {
+      const graph = {
+        '1': {
+          class_type: 'LoadImage',
+          inputs: { image: 'https://image.example/WITHHELD-SITE.png' },
+        },
+        '2': { class_type: 'CLIPTextEncode', inputs: { text: 'my words', threshold: 0.4 } },
+      };
+      const written = (comfyWorkflow: unknown) => {
+        const doc = {
+          _id: '777-16',
+          Steps: [{ _t: 'comfy', Name: '0', Input: { quantity: 1, comfyWorkflow } }],
+        };
+        return (reduceWorkflow(doc) as Record<string, any>).Steps[0].Input;
+      };
+      const expected = {
+        '1': { class_type: 'LoadImage', inputs: { image: GRAPH_MEDIA_REMOVED } },
+        // The settings deny list still applies to the site's graph.
+        '2': { class_type: 'CLIPTextEncode', inputs: { text: 'my words' } },
+      };
+      expect(written(graph)).toEqual({ quantity: 1, comfyWorkflow: expected });
+      expect(written(JSON.stringify(graph))).toEqual({
+        quantity: 1,
+        comfyWorkflow: JSON.stringify(expected),
+      });
+      expect(written('https://image.example/WITHHELD-NOT-JSON')).toEqual({ quantity: 1 });
+    });
+
+    it('a custom workflow step the site ran without showing writes neither its graph nor its result', () => {
+      const doc = {
+        _id: '777-14',
+        Steps: [{ ...userComfy, Metadata: { suppressOutput: true } }],
+      };
+      const step = (reduceWorkflow(doc) as Record<string, any>).Steps[0];
+      expect(step).not.toHaveProperty('Input');
+      expect(step).not.toHaveProperty('Output');
+    });
+
+    it("custom workflow step tagged as an App's: models and files only, never the author's graph", () => {
+      const doc = { _id: '777-9', Tags: ['gen', 'app-block:42'], Steps: [userComfy] };
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps[0].Input).toEqual({
+        Resources: [
+          'urn:air:sdxl:checkpoint:civitai:1@2',
+          GRAPH_MEDIA_REMOVED,
+          'urn:air:flux1:lora:huggingface:org/repo',
+        ],
+      });
+      expect(JSON.stringify(out)).not.toMatch(/my words|HOST|WITHHELD/);
+    });
+
+    it('a run tagged as an App Block run writes no chat reply, even with no other marker', () => {
+      const chat = {
+        _t: 'chatCompletion',
+        Name: '0',
+        Output: { Choices: [{ Message: { Content: AUTHOR } }] },
+      };
+      const tagged = reduceWorkflow({ _id: '777-11', Tags: ['app-block:42'], Steps: [chat] });
+      expect(JSON.stringify(tagged)).not.toContain(AUTHOR);
+      const lower = reduceWorkflow({ _id: '777-15', tags: ['APP-BLOCK:42'], Steps: [chat] });
+      expect(JSON.stringify(lower)).not.toContain(AUTHOR);
+      // Control: the same run without the tag is the user's own chat, and its reply is written.
+      const own = reduceWorkflow({ _id: '777-12', Tags: ['gen'], Steps: [chat] });
+      expect(JSON.stringify(own)).toContain(AUTHOR);
     });
 
     // Pins CHAINED_GENERATION_STEP.
@@ -761,7 +1088,11 @@ describe('exportWorkflows', () => {
         _t: 'customComfy',
         Name,
         Input: {
-          Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
+          Resources: [
+            'urn:air:sdxl:checkpoint:civitai:1@2',
+            'urn:air:other:other:orchestrator:blob@WITHHELD-RES',
+            'urn:air:flux1:lora:huggingface:org/repo',
+          ],
           Workflow: { '3': { inputs: { text: AUTHOR } } },
         },
         Output: { Blobs: [{ _id: Name, Url: `https://blob/${Name}.png` }] },
@@ -776,7 +1107,13 @@ describe('exportWorkflows', () => {
       };
       expect(isUserGeneration(doc)).toBe(true);
       const out = reduceWorkflow(doc) as Record<string, any>;
-      expect(out.Steps[0].Input).toEqual({ Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'] });
+      expect(out.Steps[0].Input).toEqual({
+        Resources: [
+          'urn:air:sdxl:checkpoint:civitai:1@2',
+          GRAPH_MEDIA_REMOVED,
+          'urn:air:flux1:lora:huggingface:org/repo',
+        ],
+      });
       expect(out.Steps[0].Output).toEqual({
         Blobs: [{ _id: 'graph', Url: 'https://blob/graph.png' }],
       });

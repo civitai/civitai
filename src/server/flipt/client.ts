@@ -528,6 +528,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // declaration. 🔴 It gates declaring a hook and nothing else: no flag may skip a hook an approved
   // version declares (that would fail open). See `storage-hooks.ts`.
   APP_BLOCKS_STORAGE_HOOKS = 'app-blocks-storage-hooks',
+  // Who may DECLARE an App Storage extension (`storage.collections.<c>.extends`): checked at submit
+  // and at approve, for an `extends` that is new or changed against the approved manifest, on the
+  // submitter. EVALUATED PER AUTHOR, like APP_BLOCKS_STORAGE_HOOKS. DEFAULT-OFF: absent or Flipt
+  // unreachable refuses every new or changed `extends`. Only reached once the compile-time
+  // `extensions` storage feature is on. See `storage-extends.ts`.
+  APP_BLOCKS_STORAGE_EXTENSIONS = 'app-blocks-storage-extensions',
   // OPERATOR LEVER: while on for an app, every write to one of its collections with a permission
   // hook is refused `hook_unavailable` without calling the storage-hook-runner, exactly as a
   // runner outage would refuse it. EVALUATED PER APP like the migration hold above (entityId = the

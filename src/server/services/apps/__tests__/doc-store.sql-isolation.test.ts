@@ -488,6 +488,8 @@ describe('only the doc-store module touches the appdata tables', () => {
     'server/services/apps/__tests__/doc-store.rls.ts',
     // Reads back the schema major each write stamped, and probes the catalog for the column.
     'server/services/apps/__tests__/doc-store.schema-major.pglite.test.ts',
+    // Seeds an app-authored document and a review-namespace one, and hides one to probe a cursor.
+    'server/services/apps/__tests__/doc-store.shared-media-redaction.pglite.test.ts',
     'server/services/apps/__tests__/doc-store.sql-isolation.test.ts',
     // Reads back the seq and record id each write stored, and the tombstone a delete wrote.
     'server/services/apps/__tests__/doc-store.write-seq.pglite.test.ts',

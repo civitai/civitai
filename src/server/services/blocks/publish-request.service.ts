@@ -55,8 +55,14 @@ import {
   trimManifestStringFields,
 } from '~/server/services/blocks/manifest-normalize';
 import { manifestValidationContext } from '~/server/services/blocks/manifest-submit-validation';
-import type { RegistryExportDiff } from '~/shared/constants/block-storage.constants';
-import { registryExportDiff } from '~/shared/constants/block-storage.constants';
+import type {
+  RegistryExportDiff,
+  StorageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
+import {
+  registryExportDiff,
+  storageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
 // Zero-runtime-graph helper (its ONLY static import is a type; it DYNAMICALLY imports
 // the notifications client in its body). approve/reject call it POST-COMMIT to notify
 // the submitting developer of the moderator decision — best-effort, wrapped in a
@@ -214,6 +220,12 @@ export type ManifestDiffSummary = (
    * before it existed.
    */
   registryExports?: RegistryExportDiff;
+  /**
+   * Collections that extend another app's collection (`storage.collections.<c>.extends`), with the
+   * import that covers each, for the reviewer. Present only when this version or the previous one
+   * declares any; absent on rows written before it existed.
+   */
+  storageExtensions?: StorageExtensionsDiff;
 };
 
 /** `submitVersion`'s refusal of a version of an existing app the submitter may not ship. */
@@ -1106,13 +1118,18 @@ export function computeManifestDiff(
   previousManifest: Record<string, unknown> | null
 ): ManifestDiffSummary {
   const exports = registryExportDiff(currentManifest, previousManifest);
-  const registryExports =
-    exports.exported.length > 0 || exports.removed.length > 0 ? { registryExports: exports } : {};
+  const extensions = storageExtensionsDiff(currentManifest, previousManifest);
+  const storageNotices = {
+    ...(exports.exported.length > 0 || exports.removed.length > 0
+      ? { registryExports: exports }
+      : {}),
+    ...(extensions ? { storageExtensions: extensions } : {}),
+  };
   if (previousManifest === null) {
     return {
       kind: 'first-version',
       fields: Object.keys(currentManifest).sort(),
-      ...registryExports,
+      ...storageNotices,
     };
   }
   const allKeys = new Set([...Object.keys(currentManifest), ...Object.keys(previousManifest)]);
@@ -1141,7 +1158,7 @@ export function computeManifestDiff(
   added.sort();
   removed.sort();
   changed.sort((a, b) => a.field.localeCompare(b.field));
-  return { kind: 'update', added, removed, changed, ...registryExports };
+  return { kind: 'update', added, removed, changed, ...storageNotices };
 }
 
 /**
@@ -1520,6 +1537,23 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     baseline.approved
   );
   assertStorageMigrationsCover(storageMigrations);
+
+  // APP STORAGE EXTENSIONS — refused HERE too, before the upload and the review-repo push: an
+  // `extends` added, removed or changed against any approved version; one new or changed from a
+  // submitter outside the extensions cohort; and one whose source app's CURRENT approved manifest
+  // does not declare the collection, declares it unexportable, makes it an extension itself, or
+  // declares a property its schema also declares. A no-op for a manifest with no `extends` that
+  // no approved version declared either. Approve runs the same check again. See
+  // `storage-extends.ts`.
+  {
+    const { assertStorageExtends } = await import('~/server/services/apps/storage-extends');
+    await assertStorageExtends({
+      manifest,
+      actorUserId: submittedByUserId,
+      prev: baseline.prev,
+      approved: baseline.approved,
+    });
+  }
 
   // 🔴 APP STORAGE PERMISSION HOOKS — refused HERE too, before the upload and the review-repo push:
   // a declared hook needs the hooks feature on, a hook new or changed against the approved manifest
@@ -4213,6 +4247,18 @@ async function approveRequestUnderClaim(
     baseline.approved
   );
   assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE EXTENSIONS — the submit check, again, against the source apps' approved manifests
+  // as they are NOW (a source may have changed since submit) and the same approval history. A
+  // push-originated request never passed `submitVersion`. Refused before anything is written.
+  {
+    const { assertStorageExtends } = await import('~/server/services/apps/storage-extends');
+    await assertStorageExtends({
+      manifest,
+      actorUserId: request.submittedByUserId,
+      prev: baseline.prev,
+      approved: baseline.approved,
+    });
+  }
   // APP STORAGE REINDEX RUNS (flag `app-blocks-storage-index-backfill`, per app): what to rebuild
   // is `planIndexRebuilds`; reserved and started with the migration plan. Off: nothing planned.
   const indexRebuilds =

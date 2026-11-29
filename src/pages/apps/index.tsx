@@ -32,7 +32,10 @@ export default function AppsHomePage() {
   return (
     <>
       <Meta title="My apps — Civitai" description="Your Civitai apps" deIndex />
-      <AppsPageLayout railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}>
+      <AppsPageLayout
+        title="My apps"
+        railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}
+      >
         <AppsHomeBody />
       </AppsPageLayout>
     </>

@@ -5,6 +5,7 @@ import {
   readBlockWorkflowSteps,
   resolveBlockWorkflowStep,
 } from '~/server/services/blocks/block-workflow-steps';
+import { isAppBlockTag } from '~/shared/utils/app-block-tags';
 import { CREDENTIAL_NAME_RE, CLASSIFIER_NAME_RE } from '../column-policy';
 import { jsonLinesFile, type ExportWriter, type ManifestFile } from '../output';
 
@@ -147,6 +148,11 @@ export function isUserGeneration(doc: unknown): boolean {
  * Which keys of a stored workflow document are written. `leaf`: a plain value (or a list of them),
  * never an object. `text`: a string, or the `Text` of each part in a list of message parts. `tree`:
  * the user's own settings, kept whole except for credential-, classifier- and `NESTED_DENY_RE` keys.
+ * `graph`: a ComfyUI graph the user built (see `keepGraph`): entries whose key is credential-named
+ * or shaped like a link or key are dropped, and links, file ids and credential-shaped text in its
+ * values are replaced. The settings deny list is not applied, since node inputs are free-form.
+ * `airs`: a list of resource AIRs, as `leaf`, except that a stored file's id is replaced, as it is
+ * in a graph. Model AIRs are kept.
  * An object: only the keys it names. A function: the shape for that object, chosen from its value.
  * Every other key is left out, so a field the orchestrator adds later stays out of the archive
  * until it is listed here.
@@ -155,6 +161,8 @@ type Shape =
   | 'leaf'
   | 'text'
   | 'tree'
+  | 'graph'
+  | 'airs'
   | ((value: Record<string, unknown>) => Shape)
   | { readonly [key: string]: Shape };
 
@@ -225,10 +233,22 @@ const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
       Output: { Results: eachValue({ Caption: 'leaf' }) },
     },
   ],
-  // The form values a user typed are baked into the author's graph and cannot be told apart from
-  // the author's own text there, so only the run's files and the models it used are written.
-  ['customcomfy', { ...STEP_BASE, Input: { Resources: 'leaf' }, Output: { Blobs: MEDIA } }],
+  // In an App Block run the form values a user typed are baked into the author's graph and cannot be
+  // told apart from the author's own text there, so only the run's files and the models it used are
+  // written. A run that is not an App's writes `USER_COMFY_STEP` unless the step was suppressed.
+  ['customcomfy', { ...STEP_BASE, Input: { Resources: 'airs' }, Output: { Blobs: MEDIA } }],
 ]);
+
+/**
+ * A custom workflow step the user submitted themselves (Comfy Cloud, or their own ComfyUI through
+ * the node pack): the graph is theirs, so it is written, masked by `keepGraph`. Every other input
+ * field belongs to the submitting host and stays out.
+ */
+const USER_COMFY_STEP: Shape = {
+  ...STEP_BASE,
+  Input: { Resources: 'airs', Workflow: 'graph' },
+  Output: { Blobs: MEDIA },
+};
 
 // Every output key the generator shows the user (`normalizeStepOutput`), plus training epochs.
 const GENERATION_OUTPUT: Shape = {
@@ -269,8 +289,25 @@ const ownShape = (step: Record<string, unknown>) => {
   const shape = stepShape(step);
   return shape && isSuppressed(step) ? STEP_BASE : shape;
 };
-const STEP: Shape = (step) => ownShape(step) ?? GENERATION_STEP;
-const CHAINED_STEP: Shape = (step) => ownShape(step) ?? CHAINED_GENERATION_STEP;
+const userShape = (step: Record<string, unknown>) => {
+  const shape = ownShape(step);
+  return shape && shape !== STEP_BASE && stepType(step._t) === 'customcomfy'
+    ? USER_COMFY_STEP
+    : shape;
+};
+const STEP: Shape = (step) => userShape(step) ?? GENERATION_STEP;
+const CHAINED_STEP: Shape = (step) => userShape(step) ?? CHAINED_GENERATION_STEP;
+
+/**
+ * An App Blocks submit stamps `app-block:<appId>` on the server (`buildWorkflowTags`); callers cannot
+ * set it. A run that loses the tag and records no block steps reads as the user's own, so this
+ * depends on `buildWorkflowTags` keeping it.
+ */
+function hasAppBlockTag(doc: Record<string, unknown>): boolean {
+  return [doc.Tags, doc.tags].some(
+    (tags) => Array.isArray(tags) && tags.some((t) => typeof t === 'string' && isAppBlockTag(t))
+  );
+}
 
 /**
  * Whether a step of an App Block run was hidden, or `null` for any other run. A multi-step App
@@ -279,7 +316,8 @@ const CHAINED_STEP: Shape = (step) => ownShape(step) ?? CHAINED_GENERATION_STEP;
  * (`<name>.<n>`) is hidden with its parent. A record those readers reject (malformed or empty)
  * counts every step as hidden, since the export cannot tell which were. A `kind:'step'` submit
  * records nothing and names its one step `BLOCK_STEP_NAME`; a one-step `kind:'workflow'` run
- * still writes the record.
+ * still writes the record. A run with neither, but with the server-stamped App Block tag, is still
+ * an App's, with no step hidden.
  */
 function appBlockHidden(doc: Record<string, unknown>): ((name: unknown) => boolean) | null {
   const metadata = [doc.Metadata, doc.metadata].find(
@@ -287,7 +325,8 @@ function appBlockHidden(doc: Record<string, unknown>): ((name: unknown) => boole
   );
   if (!metadata) {
     const steps = Array.isArray(doc.Steps) ? doc.Steps : [];
-    return steps.some((s) => isObject(s) && s.Name === BLOCK_STEP_NAME) ? () => false : null;
+    const marked = steps.some((s) => isObject(s) && s.Name === BLOCK_STEP_NAME);
+    return marked || hasAppBlockTag(doc) ? () => false : null;
   }
   const recorded = readBlockWorkflowSteps(metadata);
   if (!recorded) return () => true;
@@ -367,13 +406,191 @@ function keepTree(value: unknown): unknown {
     if (CREDENTIAL_NAME_RE.test(k) || CLASSIFIER_NAME_RE.test(k) || NESTED_DENY_RE.test(k))
       continue;
     if (isObject(v) && isBlockedOutput(v)) continue;
+    if (COMFY_GRAPH_KEY_RE.test(k)) {
+      const graph = reduceGraph(v, (g) => keepGraph(keepTree(g)));
+      if (graph !== undefined) out[k] = graph;
+      continue;
+    }
     out[k] = keepTree(v);
   }
   return out;
 }
 
+export const GRAPH_MEDIA_REMOVED = '[media reference removed]';
+export const GRAPH_CREDENTIAL_REMOVED = '[credential removed]';
+
+const COMFY_GRAPH_KEY_RE = /^comfyworkflow$/i;
+const STORED_FILE_RE = /orchestrator:blob/i;
+
+/**
+ * The longest graph value or key that is checked. Anything longer is written as the media
+ * placeholder whole: an inline file is the likely reason, and the patterns stay cheap.
+ */
+export const GRAPH_VALUE_MAX = 16 * 1024;
+
+/**
+ * Anything in a graph value that points at media, wherever it sits in the string. It could be a file
+ * our checks withheld, so it is never written, whatever node holds it: any scheme (`https://`, also
+ * with whitespace around `:` or inside `://`, and with `\` for `/`), a protocol-relative `//host`,
+ * `www.`, an inline file (`data:`, also as `data :`) or a blob, a stored file's id, a bare
+ * `host.tld/path`, or a long run of base64 or base64url (an inline image with no prefix). A pattern
+ * that reaches back over the rest of a word starts only where the word does (`(?<!\S)`), so each
+ * value is scanned in linear time.
+ */
+const GRAPH_MEDIA_SOURCE =
+  /((?<!\S)\S*?\s*:\s*[\/\\]\s*[\/\\]\s*\S*|(?<!\S)[\/\\]{2}\S+|\bwww\.\S+|\bdata\s*:\s*\S+|\bblob:\S+|(?<!\S)\S*?orchestrator:blob\S*|(?<!\S)\S*?[a-z0-9-]\.[a-z0-9-]+[\/\\]\S*|(?<![a-z0-9+/_-])[a-z0-9+/_-]{200,}={0,2})/
+    .source;
+/**
+ * Anything in a graph value shaped like a credential, whatever key holds it: an auth scheme with a
+ * token after it, a JWT, a prefixed API key with a digit in it (OpenAI, Hugging Face, GitHub, AWS,
+ * Slack, Google, Replicate), or 32 hex characters (the shape of a Civitai API key). Short plain
+ * words after "basic" or "bearer" ("basic shading") are not a token. The digit lookahead is bounded so a
+ * long run of prefixes stays linear.
+ */
+const GRAPH_CREDENTIAL_SOURCE =
+  /(\b(bearer|basic)\s+[\w+/=.~-]{16,}|\beyJ[\w-]+\.[\w-]+(\.[\w-]+)?|\b(sk|pk|rk|hf|gh[pousr]|github_pat|xox[abpr]|r8)[-_](?=[\w-]{0,64}\d)[\w-]{16,}|\b(AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[\w-]{30,}|\b[0-9a-f]{32}\b)/
+    .source;
+const GRAPH_MEDIA_RE = new RegExp(GRAPH_MEDIA_SOURCE, 'gi');
+const GRAPH_CREDENTIAL_RE = new RegExp(GRAPH_CREDENTIAL_SOURCE, 'gi');
+const GRAPH_MEDIA_TEST_RE = new RegExp(GRAPH_MEDIA_SOURCE, 'i');
+const GRAPH_CREDENTIAL_TEST_RE = new RegExp(GRAPH_CREDENTIAL_SOURCE, 'i');
+/** Base64 wrapped across lines (MIME wraps every 76 characters): tested with the breaks taken out. */
+const WRAPPED_BASE64_RE = /[a-z0-9+/_-]{200,}/i;
+/** Key names that hold a credential beyond `CREDENTIAL_NAME_RE`: request headers and cloud keys. */
+const GRAPH_CREDENTIAL_KEY_RE = /(authorization|x[-_]?api[-_]?key|access[-_]?key)/i;
+/** Invisible and direction-control characters that could split a link so the patterns miss it. */
+const INVISIBLE_RE = /[­͏᠎​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  colon: ':',
+  sol: '/',
+  bsol: '\\',
+  period: '.',
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+};
+
+/** Thrown when an encoded value cannot be decoded with confidence; the value is then masked. */
+class Undecodable extends Error {}
+
+/**
+ * One round of percent- and HTML-entity decoding. A percent run that does not decode, or a `%u`
+ * escape, throws `Undecodable`: such a value cannot be checked, so it is not written.
+ */
+function decodeOnce(s: string): string {
+  if (/%u[0-9a-f]{4}/i.test(s)) throw new Undecodable();
+  const percent = s.replace(/(%[0-9a-f]{2})+/gi, (m) => {
+    try {
+      return decodeURIComponent(m);
+    } catch {
+      throw new Undecodable();
+    }
+  });
+  return percent.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);?/gi, (m, body: string) => {
+    const hex = /^#x/i.test(body);
+    const code = body[0] === '#' ? parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10) : undefined;
+    if (code !== undefined) return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    return NAMED_ENTITIES[body.toLowerCase()] ?? m;
+  });
+}
+
+const DECODE_LAYERS = 3;
+
+/**
+ * The placeholder for a string whose decoded form (percent or HTML-entity encoded, up to three
+ * layers) still holds a link or a credential after masking, or `undefined` when it holds neither.
+ * A value that does not decode, or is still encoded after three layers, gets the media placeholder.
+ */
+function encodedMarker(s: string): string | undefined {
+  let decoded = s;
+  try {
+    for (let i = 0; i <= DECODE_LAYERS; i++) {
+      const next = decodeOnce(decoded).replace(INVISIBLE_RE, '');
+      if (next === decoded) return undefined;
+      if (i === DECODE_LAYERS) return GRAPH_MEDIA_REMOVED;
+      decoded = next;
+      if (GRAPH_MEDIA_TEST_RE.test(decoded)) return GRAPH_MEDIA_REMOVED;
+      if (GRAPH_CREDENTIAL_TEST_RE.test(decoded)) return GRAPH_CREDENTIAL_REMOVED;
+    }
+  } catch (e) {
+    if (e instanceof Undecodable) return GRAPH_MEDIA_REMOVED;
+    throw e;
+  }
+  return undefined;
+}
+
+/** Whether a graph key is credential-named or holds a link or a key, plain or encoded. */
+function isMaskedKey(k: string): boolean {
+  if (k.length > GRAPH_VALUE_MAX) return true;
+  const key = k.replace(INVISIBLE_RE, '');
+  return (
+    CREDENTIAL_NAME_RE.test(key) ||
+    GRAPH_CREDENTIAL_KEY_RE.test(key) ||
+    GRAPH_MEDIA_TEST_RE.test(key) ||
+    GRAPH_CREDENTIAL_TEST_RE.test(key) ||
+    WRAPPED_BASE64_RE.test(key.replace(/[\r\n]+/g, '')) ||
+    encodedMarker(key) !== undefined
+  );
+}
+
+/** A stored file's id, the same reference the graph masker replaces, written as the placeholder. */
+function maskStoredFile(value: unknown): unknown {
+  return typeof value === 'string' && STORED_FILE_RE.test(value.replace(INVISIBLE_RE, ''))
+    ? GRAPH_MEDIA_REMOVED
+    : value;
+}
+
+function keepGraphValue(value: unknown): unknown {
+  if (typeof value !== 'string') return plain(value);
+  if (value.length > GRAPH_VALUE_MAX) return GRAPH_MEDIA_REMOVED;
+  const masked = value
+    .replace(INVISIBLE_RE, '')
+    .replace(GRAPH_MEDIA_RE, GRAPH_MEDIA_REMOVED)
+    .replace(GRAPH_CREDENTIAL_RE, GRAPH_CREDENTIAL_REMOVED);
+  // Base64 wrapped across lines, or an encoded link or key, cannot be masked in place, so the
+  // whole value is replaced.
+  if (WRAPPED_BASE64_RE.test(masked.replace(/[\r\n]+/g, ''))) return GRAPH_MEDIA_REMOVED;
+  return encodedMarker(masked) ?? masked;
+}
+
+function keepGraph(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(keepGraph);
+  if (!isObject(value)) return keepGraphValue(value);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    // A key can carry a link or a key as well as a value can; such an entry is left out whole.
+    if (isMaskedKey(k)) continue;
+    out[k] = keepGraph(v);
+  }
+  return out;
+}
+
+/**
+ * The orchestrator stores a submitted graph as a JSON string, so it is parsed, reduced and written
+ * back as a string, as held. A string that is not a JSON object is left out: it cannot be checked.
+ */
+function reduceGraph(value: unknown, reduce: (graph: unknown) => unknown = keepGraph): unknown {
+  if (isObject(value)) return reduce(value);
+  if (typeof value !== 'string') return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+  return isObject(parsed) ? JSON.stringify(reduce(parsed)) : undefined;
+}
+
 function reduceBy(value: unknown, shape: Shape): unknown {
   if (shape === 'tree') return keepTree(value);
+  if (shape === 'graph') return reduceGraph(value);
+  if (shape === 'airs') {
+    const airs = reduceBy(value, 'leaf');
+    return Array.isArray(airs) ? airs.map(maskStoredFile) : maskStoredFile(airs);
+  }
   if (shape === 'leaf') {
     if (Array.isArray(value)) return value.filter((v) => !isObject(v)).map(plain);
     return isObject(value) ? undefined : plain(value);
@@ -420,7 +637,7 @@ export async function exportWorkflows({
     source: 'mongo',
     rows: 0,
     description:
-      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. Most App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow, and not the replies of language-model steps inside the App. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
+      "Your generation workflows: prompts, settings, resources, steps and dates. Outputs are listed as links and details, not files. Chat (language-model) steps list the replies you received; your own prompt is in the workflow's settings. For some runs we've left out the inputs because they can't be separated from text written by Civitai or by an App's author. This covers messages sent to a language model, and steps that build on a language-model, captioning or App Block step. Your own prompt is still included where we hold it separately. ComfyUI workflows you submitted yourself include your graph. Links and file references inside it appear as \"[media reference removed]\", and values that look like passwords or keys appear as \"[credential removed]\". The files each run produced are listed as its outputs. Most App Block runs list their outputs and the resources they used, but not the values you entered into the App's form, because those can't be separated from the App author's workflow, and not the replies of language-model steps inside the App. Not included: workflows the site runs itself, and generations that include image format conversion steps.",
     status: 'complete',
   };
   // One past the cap, so reaching it is distinguishable from having exactly that many.
