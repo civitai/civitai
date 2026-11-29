@@ -463,6 +463,24 @@ describe('holdHubRows', () => {
     expect(ids(await holdHubRows(rows, [[10, PG | PG13]]))).toEqual([2]);
   });
 
+  it('holds every image to the intersection of several held levels when unreadable', async () => {
+    dbMock.dbWrite.$queryRaw.mockRejectedValue(new Error('statement timeout'));
+    const rows = [
+      { id: 1, postId: 300, nsfwLevel: PG },
+      { id: 2, postId: 300, nsfwLevel: PG13 },
+      { id: 3, postId: 300, nsfwLevel: R },
+    ];
+
+    expect(
+      ids(
+        await holdHubRows(rows, [
+          [10, PG | PG13],
+          [20, PG13 | R],
+        ])
+      )
+    ).toEqual([2]);
+  });
+
   // An unrated image is its owner's to see; to anyone else a held version keeps it out.
   describe('an unrated image on a held version', () => {
     const OWNER = 7;
