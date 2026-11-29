@@ -1070,8 +1070,10 @@ export type ChallengeSettlement = 'payout' | 'refund';
  * Records `kind` as the challenge's settlement before any money moves, and says whether this run
  * may settle that way. It lands only while the run's claim is held on a Completing challenge, and
  * only if no other kind is recorded, so once one kind lands no run ever settles the other: a
- * challenge is never both paid and refunded. The same kind recorded by an earlier, crashed run lets
- * this run finish it, since payouts and refunds are each idempotent.
+ * challenge is never both paid and refunded. A payout is recorded after its winner rows, and a
+ * refund only where none exist, so a run that dies before either leaves nothing recorded. The
+ * same kind recorded by an earlier, crashed run lets this run finish it, since payouts and refunds
+ * are each idempotent.
  */
 export async function claimChallengeSettlement({
   challengeId,
@@ -1089,6 +1091,11 @@ export async function claimChallengeSettlement({
       AND status = ${ChallengeStatus.Completing}::"ChallengeStatus"
       AND COALESCE(metadata->>'completingClaimedAt', '') IN ('', ${claimedAt})
       AND COALESCE(metadata->>'settlement', ${kind}) = ${kind}
+      AND (
+        ${kind} = 'payout'
+        OR metadata->>'settlement' = 'refund'
+        OR NOT EXISTS (SELECT 1 FROM "ChallengeWinner" w WHERE w."challengeId" = ${challengeId})
+      )
     RETURNING id
   `;
   return rows.length > 0;

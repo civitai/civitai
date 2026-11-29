@@ -390,6 +390,11 @@ beforeEach(() => {
   mockClaimChallengeSettlement.mockImplementation(
     async ({ claimedAt, kind }: { claimedAt: string; kind: 'payout' | 'refund' }) => {
       if (!stampAllows(claimedAt) || (settlement && settlement !== kind)) return false;
+      // As the SQL does: a refund is first recorded only where no winner rows exist.
+      const winnerRows =
+        mockCreateChallengeWinner.mock.calls.length > 0 ||
+        ((await mockGetExistingWinnersForRetry.mock.results[0]?.value) ?? []).length > 0;
+      if (kind === 'refund' && !settlement && winnerRows) return false;
       settlement = kind;
       return true;
     }
@@ -585,11 +590,14 @@ describe('pickWinnersForChallenge — claim REVOKED mid-flight', () => {
     expect(await allSeries(COMPLETED_METRIC)).toHaveLength(0);
     expect(await allSeries(PRIZE_PAID_METRIC)).toHaveLength(0);
 
-    // ...because the write carried this run's stamp and was rejected by the claim predicate.
+    // ...because its payout claim carried this run's stamp and was rejected, so it paid nothing
+    // and never reached the Completed write.
     expect(completedChallengeIds).toEqual([]);
-    expect(mockCompleteChallengeIfClaimHeld.mock.calls[0]?.[0]).toMatchObject({
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement.mock.calls[0]?.[0]).toMatchObject({
       challengeId: 1,
       claimedAt: CLAIM_STAMP,
+      kind: 'payout',
     });
   });
 
@@ -755,9 +763,9 @@ describe('pickWinnersForChallenge — a close that keeps refusing', () => {
 
 describe('pickWinnersForChallenge — a challenge is settled once', () => {
   const HOUR = 60 * 60 * 1000;
-  const field = () => {
+  const field = (rowMetadata?: Record<string, unknown>) => {
     mockGetChallengeById.mockResolvedValue(challengeRecordWith('User'));
-    mockChallengeJudgeRow('User');
+    mockChallengeJudgeRow('User', rowMetadata);
     mockJudgedEntryRows([
       { imageId: 1, userId: 100, username: 'alice' },
       { imageId: 2, userId: 200, username: 'bob' },
@@ -795,8 +803,10 @@ describe('pickWinnersForChallenge — a challenge is settled once', () => {
 
     await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
 
-    expect(mockGenerateWinners).not.toHaveBeenCalled();
-    nothingSettled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
+    expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
+    expect(settlement).toBe('refund');
   });
 
   it('refunds nothing at the cap once another run recorded a payout', async () => {
@@ -812,7 +822,7 @@ describe('pickWinnersForChallenge — a challenge is settled once', () => {
   });
 
   it('finishes a recorded refund instead of paying, when its field now ranks', async () => {
-    field();
+    field({ completingClaimedAt: CLAIM_STAMP, settlement: 'refund' });
     settlement = 'refund';
 
     await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
@@ -823,7 +833,7 @@ describe('pickWinnersForChallenge — a challenge is settled once', () => {
     expect(completedChallengeIds).toEqual([1]);
   });
 
-  it('pays no existing winners of a challenge that recorded a refund', async () => {
+  it('finishes the refund, paying no winners, when winner rows outlived a recorded refund', async () => {
     field();
     settlement = 'refund';
     mockGetExistingWinnersForRetry.mockResolvedValue([
@@ -832,10 +842,25 @@ describe('pickWinnersForChallenge — a challenge is settled once', () => {
 
     await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
 
-    nothingSettled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockRefundUserChallengeFunds).toHaveBeenCalledTimes(1);
+    expect(completedChallengeIds).toEqual([1]);
   });
 
-  it('records the payout before paying a ranked field', async () => {
+  it('pays the winner rows a crashed run left, never refunding them', async () => {
+    field();
+    mockGetExistingWinnersForRetry.mockResolvedValue([
+      { userId: 100, imageId: 1, place: 1, buzzAwarded: 100, reason: 'best' },
+    ]);
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(settlement).toBe('payout');
+    expect(mockCreatePrizes).toHaveBeenCalledTimes(1);
+    expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
+  });
+
+  it('records the payout after its winner rows and before paying', async () => {
     field();
 
     await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
@@ -843,8 +868,8 @@ describe('pickWinnersForChallenge — a challenge is settled once', () => {
     expect(settlement).toBe('payout');
     expect(mockCreatePrizes).toHaveBeenCalledTimes(1);
     expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
-    expect(mockClaimChallengeSettlement.mock.invocationCallOrder[0]).toBeLessThan(
-      mockCreateChallengeWinner.mock.invocationCallOrder[0]
-    );
+    const claimed = mockClaimChallengeSettlement.mock.invocationCallOrder[0];
+    expect(mockCreateChallengeWinner.mock.invocationCallOrder.at(-1)!).toBeLessThan(claimed);
+    expect(claimed).toBeLessThan(mockCreatePrizes.mock.invocationCallOrder[0]);
   });
 });

@@ -18,11 +18,12 @@ beforeAll(async () => {
   await db.exec(`
     CREATE TYPE "ChallengeStatus" AS ENUM ('Scheduled', 'Active', 'Completing', 'Completed', 'Cancelled');
     CREATE TABLE "Challenge" (id int PRIMARY KEY, status "ChallengeStatus" NOT NULL, metadata jsonb);
+    CREATE TABLE "ChallengeWinner" (id serial PRIMARY KEY, "challengeId" int NOT NULL);
   `);
 });
 afterAll(() => db.close());
 beforeEach(async () => {
-  await db.exec(`TRUNCATE "Challenge"`);
+  await db.exec(`TRUNCATE "Challenge", "ChallengeWinner"`);
   dbMock.dbWrite.$queryRaw.mockImplementation(pgliteRaw(db).queryRaw as never);
 });
 
@@ -75,6 +76,22 @@ describe('claimChallengeSettlement', () => {
     expect(await settle(SLOW, 'payout')).toBe(false);
     expect(await settle(SLOW, 'refund')).toBe(false);
     expect((await metadata()).settlement).toBeUndefined();
+  });
+
+  it('records no refund over winner rows a payout run left before it recorded', async () => {
+    await challenge('Completing', { completingClaimedAt: TAKEOVER });
+    await db.query(`INSERT INTO "ChallengeWinner" ("challengeId") VALUES (1)`);
+
+    expect(await settle(TAKEOVER, 'refund')).toBe(false);
+    expect(await settle(TAKEOVER, 'payout')).toBe(true);
+  });
+
+  it('finishes a recorded refund even after a stale run wrote winner rows', async () => {
+    await challenge('Completing', { completingClaimedAt: TAKEOVER, settlement: 'refund' });
+    await db.query(`INSERT INTO "ChallengeWinner" ("challengeId") VALUES (1)`);
+
+    expect(await settle(TAKEOVER, 'refund')).toBe(true);
+    expect(await settle(TAKEOVER, 'payout')).toBe(false);
   });
 
   it('lets a later run finish the settlement a crashed run recorded', async () => {

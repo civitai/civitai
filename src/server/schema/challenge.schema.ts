@@ -177,6 +177,10 @@ export const challengeMetadataSchema = z.object({
   // still reachable via a stale full-column metadata replace that was never carrying the stamp to
   // begin with. See the note on the completing-stuck gauge in challenge.metrics.ts.
   completingClaimedAt: z.string().optional(),
+  // The completion's refused-close count and its settlement (claimChallengeSettlement). Declared so
+  // a parse-then-write-back keeps them: losing either lets a later run settle the other way.
+  closeRefusals: z.number().optional(),
+  settlement: z.enum(['payout', 'refund']).optional(),
   // Written once by the admin/temp challenge migration endpoint. No reader today, so losing it is
   // cosmetic — declared because the rule above is only worth anything if it is applied uniformly.
   migratedAt: z.string().optional(),

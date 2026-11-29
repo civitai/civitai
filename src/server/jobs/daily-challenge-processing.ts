@@ -1722,16 +1722,6 @@ export async function pickWinnersForChallenge(
         prize: w.buzzAwarded,
         reason: w.reason,
       }));
-      if (
-        !(await claimChallengeSettlement({
-          challengeId: currentChallenge.challengeId,
-          claimedAt,
-          kind: 'payout',
-        }))
-      ) {
-        logClaimLost(currentChallenge.challengeId, 'payout-settlement');
-        return;
-      }
 
       // Still close the collection if not already closed
       await endChallenge(currentChallenge);
@@ -1922,15 +1912,8 @@ export async function pickWinnersForChallenge(
         await completeWithNoWinners();
         return;
       }
-      if (
-        !(await claimChallengeSettlement({
-          challengeId: currentChallenge.challengeId,
-          claimedAt,
-          kind: 'payout',
-        }))
-      ) {
-        logClaimLost(currentChallenge.challengeId, 'payout-settlement');
-        // Finishes a refund already recorded for this challenge; a lost claim settles nothing.
+      // A refund an earlier run recorded is finished, not judged and paid over.
+      if (parseChallengeMetadata(challengeJudgeRow?.metadata).settlement === 'refund') {
         await completeWithNoWinners();
         return;
       }
@@ -2150,6 +2133,31 @@ export async function pickWinnersForChallenge(
     // money, but the builder increments the duplicate-pick counter on its drop branch, and
     // `withRetries` re-invokes up to 4 times — which would record 4x the placements actually
     // dropped on exactly the flaky-payout run where the number matters most.
+    if (
+      !(await claimChallengeSettlement({
+        challengeId: currentChallenge.challengeId,
+        claimedAt,
+        kind: 'payout',
+      }))
+    ) {
+      logClaimLost(currentChallenge.challengeId, 'payout-settlement');
+      // A refund already recorded is finished here rather than paid over; a lost claim settles
+      // nothing.
+      if (
+        await claimChallengeSettlement({
+          challengeId: currentChallenge.challengeId,
+          claimedAt,
+          kind: 'refund',
+        })
+      ) {
+        await refundUserChallengeFunds(currentChallenge.challengeId);
+        await completeChallengeIfClaimHeld({
+          challengeId: currentChallenge.challengeId,
+          claimedAt,
+        });
+      }
+      return;
+    }
     const winnerPrizes = buildWinnerPrizes({
       challengeId: currentChallenge.challengeId,
       title: currentChallenge.title,
