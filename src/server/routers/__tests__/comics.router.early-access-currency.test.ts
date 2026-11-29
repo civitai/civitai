@@ -3,10 +3,10 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /**
  * The destination currency is the payout colour, so it must come from the
- * request's domain on both legs (one currency per domain, #3921). Assert on the
- * body sent to the Buzz service: a wrong-but-valid colour (e.g. hard-coded
- * yellow) is otherwise accepted. Everything above the network is real (router,
- * buzz service, buzz client); only `fetch` and the database are faked.
+ * request's domain on both legs. Assert on the body sent to the Buzz service,
+ * since a wrong-but-valid colour (e.g. hard-coded yellow) passes every other
+ * test in the repo. Everything above the network is real
+ * (router, buzz service, buzz client); only `fetch` and the database are faked.
  */
 
 import { comicsRouter } from '~/server/routers/comics.router';
@@ -42,9 +42,13 @@ const chargeBody = () => {
   return call ? JSON.parse(call[1].body as string) : undefined;
 };
 
-// `canViewNsfw` stays constant so a derivation keyed on it fails: it also requires a
-// non-restricted region, so it is not equivalent to `isGreen` (a restricted-region buyer
-// on the mature domain is !isGreen && !canViewNsfw).
+// `canViewNsfw` is deliberately CONSTANT across both rows. Setting it to
+// `!isGreen` made it a perfect proxy for the flag that actually decides the
+// currency, so a derivation keyed on the wrong flag passed every test — and the
+// two are not equivalent in production: `canViewNsfw` also requires a
+// non-restricted region, so a restricted-region buyer on the mature domain has
+// `isGreen === false` and `canViewNsfw === false`, and would have been charged
+// green on a yellow domain.
 const callerOn = (isGreen: boolean) =>
   comicsRouter.createCaller({
     user: { id: BUYER, isModerator: false },
@@ -59,6 +63,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () => ({ ok: true, json: async () => CHARGE_RESPONSE }));
   dbMock.dbRead.comicChapter.findUnique.mockResolvedValue(chapter);
+  // No existing grant for this buyer.
   dbMock.dbRead.$queryRaw.mockResolvedValue([
     { entityId: CHAPTER_ID, userId: CREATOR, availability: Availability.EarlyAccess },
   ]);
@@ -98,7 +103,9 @@ describe('comics router — early access moves ONE currency, the domain’s', ()
     }
   );
 
-  // A zero-transaction charge must not grant access: the buyer would read it as bought while the creator is unpaid.
+  // Guards the branch that turns "the ledger moved nothing" into a refusal.
+  // Without it a charge reporting zero transactions still granted access — the
+  // buyer reads it as bought and the creator was never paid.
   it('refuses, and grants nothing, when the charge moves no money', async () => {
     fetchMock.mockImplementation(async () => ({
       ok: true,
