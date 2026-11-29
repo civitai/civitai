@@ -352,26 +352,26 @@ export const getFileForModelVersion = async ({
         select: { resourceId: true, settings: true },
       });
       const settings = linked?.settings as LinkedComponentSettings | null;
-      if (linked && settings?.componentType === componentType) {
-        // Fetch the primary 'Model' file from the linked version
+      // The linked version is downloaded under its own gates, as a direct download of it would be;
+      // anything but a served file serves nothing here.
+      const linkedDownload =
+        linked && settings?.componentType === componentType
+          ? await getFileForModelVersion({
+              modelVersionId: linked.resourceId,
+              type: 'Model',
+              user,
+              noAuth,
+              attribution,
+              redCapable,
+            })
+          : undefined;
+      if (linked && linkedDownload?.status === 'success') {
         const linkedFile = await dbRead.modelFile.findFirst({
-          where: { modelVersionId: linked.resourceId, type: 'Model' },
-          select: {
-            ...downloadFileSelect,
-            modelVersion: {
-              select: { status: true, model: { select: { status: true, mode: true } } },
-            },
-          },
-          orderBy: { id: 'asc' },
+          where: { id: linkedDownload.fileId, modelVersionId: linked.resourceId },
+          select: downloadFileSelect,
         });
-        // The linked file belongs to another model, which the gates above never saw.
-        const linkedRefused =
-          !!linkedFile &&
-          !isMod &&
-          (isModelDeleted(linkedFile.modelVersion) || isModelTakenDown(linkedFile.modelVersion));
-        if (linkedFile && !linkedRefused) {
-          const { modelVersion: _linkedVersion, ...linkedRow } = linkedFile;
-          file = { ...linkedRow, type: type } as FileResult;
+        if (linkedFile) {
+          file = { ...linkedFile, type: type } as FileResult;
           // Belongs to the linked version, so this version's files are not its siblings.
           versionFiles = [];
         }
