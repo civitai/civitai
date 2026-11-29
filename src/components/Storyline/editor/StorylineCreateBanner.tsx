@@ -7,7 +7,7 @@ import { StorylineEditorBanner } from '~/components/Storyline/editor/StorylineEd
 import { storylineCardClass } from '~/components/Storyline/StorylineChips';
 import { StorylineSparkCredit } from '~/components/Storyline/StorylineSparkCredit';
 import type { StorylineThumbImage } from '~/components/Storyline/StorylineThumb';
-import { storylineUrl } from '~/components/Storyline/storyline-routes';
+import { storylineUrl, storylineWriteChapterUrl } from '~/components/Storyline/storyline-routes';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { trpc } from '~/utils/trpc';
 
@@ -46,6 +46,33 @@ function StorylineChapterOneWritten({ storyline }: { storyline: { id: number; ti
       </div>
       <Button component={Link} href={storylineUrl(storyline.id)} variant="light" fullWidth>
         Open storyline
+      </Button>
+    </section>
+  );
+}
+
+function StorylineChapterOneDraft({
+  storyline,
+}: {
+  storyline: { id: number; title: string; firstChapterDraftPostId: number };
+}) {
+  return (
+    <section
+      aria-label="Chapter 1 draft"
+      className={clsx(storylineCardClass, 'flex flex-col gap-3 p-3')}
+    >
+      <div className="flex items-start gap-3">
+        <IconBooks size={20} aria-hidden className="mt-0.5 shrink-0" />
+        <Text size="sm">
+          You already started chapter 1 of <b>{storyline.title}</b>. Pick up where you left off.
+        </Text>
+      </div>
+      <Button
+        component={Link}
+        href={storylineWriteChapterUrl(storyline.id, storyline.firstChapterDraftPostId)}
+        fullWidth
+      >
+        Continue your chapter 1 draft
       </Button>
     </section>
   );
@@ -115,6 +142,12 @@ export function StorylineCreateGate({
       </Center>
     );
   if (storyline && chapterOneWritten) return <StorylineChapterOneWritten storyline={storyline} />;
+  if (storyline?.firstChapterDraftPostId)
+    return (
+      <StorylineChapterOneDraft
+        storyline={{ ...storyline, firstChapterDraftPostId: storyline.firstChapterDraftPostId }}
+      />
+    );
   return (
     <>
       {storyline && (

@@ -414,6 +414,7 @@ import {
   listRemixApps,
   quoteRemixApps,
   type RemixAppCaller,
+  runtimeSourceOf,
 } from '~/server/services/remix-app.service';
 import { getRemixSourceUrl } from '~/shared/utils/remix-tier';
 import { REMIX_IMAGE_STAND_IN, RemixReplayError, replayRemixApp } from '~/shared/remix-apps/replay';
@@ -1430,6 +1431,29 @@ describe("an upscale's input size", () => {
       images: [{ width: 1200, height: 800 }],
     });
   });
+
+  describe('a video source is sized as the still the engine gets', () => {
+    const video = { ...row({ width: 3840, height: 2160 }), type: 'video' } as typeof sizedRow;
+
+    it("in a user app's upscale of it", () => {
+      const url = getRemixSourceUrl(video);
+      expect(build({ url, width: 3840, height: 2160 }, video, { userId: 5 })).toMatchObject({
+        shape: 'upscale:2:1800x1013',
+        graphInput: { images: [{ url, width: 1800, height: 1013 }] },
+      });
+    });
+
+    it('in the source the app reads', () => {
+      expect(runtimeSourceOf(video)).toMatchObject({ width: 1800, height: 1013 });
+      // POSITIVE CONTROL: an image source keeps its row's size, and so does a video under the cap.
+      expect(runtimeSourceOf(row({ width: 3840, height: 2160 }))).toMatchObject({
+        width: 3840,
+        height: 2160,
+      });
+      const small = { ...row({ width: 1280, height: 720 }), type: 'video' } as typeof sizedRow;
+      expect(runtimeSourceOf(small)).toMatchObject({ width: 1280, height: 720 });
+    });
+  });
 });
 
 describe('replay', () => {
@@ -2203,18 +2227,20 @@ describe('a user app', () => {
         upscaled('1200x800');
       });
 
-      it('of a user app is refused when it names an output whose size the run never recorded', async () => {
+      it('of a user app is refused, and logged, when it names an output whose size the run never recorded', async () => {
         const { runId } = await startOn(SOURCE_ID);
         const [workflow] = submits();
         finish(workflow.id, [blob('unsized')]);
         sizeBlobs(workflow);
         await expect(advanceRemixRun({ runId, quote: 30, caller: flagOn() })).rejects.toMatchObject(
-          {
-            code: 'BAD_REQUEST',
-            message: 'This upscale names an image of unknown size',
-          }
+          { code: 'PRECONDITION_FAILED', message: 'Upscale unavailable for this image' }
         );
         expect(submits()).toHaveLength(1);
+        expect(
+          vi
+            .mocked(logToAxiom)
+            .mock.calls.filter(([event]) => event.message?.includes('unknown size'))
+        ).toEqual([[expect.objectContaining({ type: 'warning', payload: { app: 'user' } })]]);
       });
     });
 

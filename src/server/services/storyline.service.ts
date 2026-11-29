@@ -2942,6 +2942,27 @@ export async function removeStorylineCollaborator({
 }
 
 /**
+ * The post the storyline's owner is writing chapter 1 in, for the owner alone (not moderators):
+ * the server refuses a second chapter-1 draft, so a way back to this one is the only way on.
+ */
+export async function getFirstChapterDraftPostId({
+  storylineId,
+  viewer,
+}: {
+  storylineId: number;
+  viewer: Viewer;
+}) {
+  if (!viewer) return null;
+  const [row] = await dbRead.$queryRaw<{ postId: number }[]>`
+    SELECT d."postId" FROM "StorylinePendingChapter" d
+    JOIN "Storyline" s ON s.id = d."storylineId"
+    WHERE d."storylineId" = ${storylineId} AND d."parentChapterId" IS NULL
+      AND s."userId" = ${viewer.id} AND d."userId" = ${viewer.id}
+  `;
+  return row?.postId ?? null;
+}
+
+/**
  * A storyline's header. Not found when it is hidden from this viewer or outside their browsing
  * level (see `isStorylineOutsideLevel`): the title and cast belong to a story they could not
  * open.
@@ -3007,8 +3028,9 @@ export async function getStoryline({
     AND (p."nsfwLevel" & ${browsingLevel}::int) <> 0
     AND (p."nsfwLevel" & ~${ceilingMask}::int) = 0`;
   const castIds = [storyline.userId, ...collaboratorIds];
-  const [counts, authors, castCounts, mainPath, chosen, spark] = await Promise.all([
-    dbRead.$queryRaw<{ chapters: number; contributors: number }[]>`
+  const [counts, authors, castCounts, mainPath, chosen, spark, firstChapterDraftPostId] =
+    await Promise.all([
+      dbRead.$queryRaw<{ chapters: number; contributors: number }[]>`
       SELECT COUNT(*)::int AS chapters,
         COUNT(DISTINCT c."userId") FILTER (WHERE p.id IS NOT NULL AND ${visibleChapter})::int
           AS contributors
@@ -3016,36 +3038,39 @@ export async function getStoryline({
       LEFT JOIN "Post" p ON p.id = c."postId"
       WHERE c."storylineId" = ${id}
     `,
-    dbRead.$queryRaw<{ userId: number; chapterCount: number }[]>`
+      dbRead.$queryRaw<{ userId: number; chapterCount: number }[]>`
       SELECT c."userId", COUNT(*)::int AS "chapterCount" FROM "StorylineChapter" c
       JOIN "Post" p ON p.id = c."postId"
       WHERE c."storylineId" = ${id} AND c."userId" <> ${storyline.userId} AND ${visibleChapter}
       GROUP BY c."userId" ORDER BY COUNT(*) DESC, c."userId"
       LIMIT ${STORYLINE_MAX_CONTRIBUTORS}
     `,
-    // The owner's and collaborators' own counts, which the list above may not reach.
-    dbRead.$queryRaw<{ userId: number; chapterCount: number }[]>`
+      // The owner's and collaborators' own counts, which the list above may not reach.
+      dbRead.$queryRaw<{ userId: number; chapterCount: number }[]>`
       SELECT c."userId", COUNT(*)::int AS "chapterCount" FROM "StorylineChapter" c
       JOIN "Post" p ON p.id = c."postId"
       WHERE c."storylineId" = ${id} AND c."userId" = ANY(${castIds}::int[]) AND ${visibleChapter}
       GROUP BY c."userId"
     `,
-    root
-      ? getStorylineMainPath({
-          rootChapterId: root.id,
-          ceiling: storylineCeiling(storyline),
-          viewer,
-          browsingLevel,
-          blockedUserIds,
-          gate,
-        }).then((route) => withOwnerPaid(route, storyline.userId, viewer))
-      : [],
-    getChosenStorylineImages(gate, [
-      { storylineId: id, imageId: storyline.heroImageId },
-      { storylineId: id, imageId: storyline.coverImageId },
-    ]),
-    getStorylineSpark(gate, id, storyline.sparkImageId),
-  ]);
+      root
+        ? getStorylineMainPath({
+            rootChapterId: root.id,
+            ceiling: storylineCeiling(storyline),
+            viewer,
+            browsingLevel,
+            blockedUserIds,
+            gate,
+          }).then((route) => withOwnerPaid(route, storyline.userId, viewer))
+        : [],
+      getChosenStorylineImages(gate, [
+        { storylineId: id, imageId: storyline.heroImageId },
+        { storylineId: id, imageId: storyline.coverImageId },
+      ]),
+      getStorylineSpark(gate, id, storyline.sparkImageId),
+      !root && viewer?.id === storyline.userId
+        ? getFirstChapterDraftPostId({ storylineId: id, viewer })
+        : null,
+    ]);
   const contributorUsers = authors.length
     ? await dbRead.user.findMany({
         where: {
@@ -3112,6 +3137,7 @@ export async function getStoryline({
     // Chapter 1's post id, whatever this reader may see of it: for the discussion thread, not a
     // cover. Take a cover from the reading path, which tombstones chapter 1 where it must.
     rootPostId: root?.postId ?? null,
+    firstChapterDraftPostId,
     chapterCount: counts[0]?.chapters ?? 0,
     contributorCount: counts[0]?.contributors ?? 0,
     viewerRole: !viewer

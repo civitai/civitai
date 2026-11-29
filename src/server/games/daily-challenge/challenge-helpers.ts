@@ -940,9 +940,9 @@ export async function updateChallengeField<K extends keyof CreateChallengeInput>
  * until they do this returns null and nothing is capped — which is a real limitation, not a fix
  * hiding behind a helper.
  *
- * The number is also a floor rather than a true remaining balance: `operationSpent` under-reports,
- * partly because the permissive route bills reasoning tokens it does not declare (#3815). A budget
- * set here will be overshot by roughly that margin.
+ * The number is also a floor rather than a true remaining balance: `operationSpent` records 0 for
+ * Civitai-hosted model calls, and spend recorded before #3815 under-counts the permissive route's
+ * undeclared reasoning tokens. A budget set here can be overshot by the unrecorded spend.
  */
 export async function operationBudgetRemaining(
   challengeId: number
