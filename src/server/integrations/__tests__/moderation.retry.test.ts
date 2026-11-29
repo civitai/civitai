@@ -1,3 +1,4 @@
+import promClient from 'prom-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
@@ -44,6 +45,17 @@ function stubFetch(...answers: Array<unknown | ((url: string, opts: RequestInit)
   return fetchMock;
 }
 
+/** Observations across every series of the classifier-call duration histogram. */
+async function observations() {
+  const metric = promClient.register.getSingleMetric(
+    'civitai_app_external_moderation_duration_seconds'
+  );
+  if (!metric) throw new Error('duration histogram is not registered');
+  return ((await metric.get()).values as Array<{ metricName?: string; value: number }>)
+    .filter((v) => v.metricName?.endsWith('_count'))
+    .reduce((sum, v) => sum + v.value, 0);
+}
+
 const retryLogs = () =>
   loggingMock.logToAxiom.mock.calls
     .map(([data]) => data as { name?: string; outcome?: string })
@@ -82,15 +94,36 @@ describe('external prompt check on a provider 5xx', () => {
     expect(retryLogs()).toEqual(['retried-failed']);
   });
 
-  it('fails closed when the second attempt runs past the timeout budget', async () => {
-    env.EXTERNAL_MODERATION_TIMEOUT_MS = 150;
-    stubFetch(failed(503), hang);
+  // The delay is 100-300 ms, so these two budgets pin which step the deadline lands on.
+  it('fails closed when the budget runs out during the delay', async () => {
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 50;
+    const fetchMock = stubFetch(failed(503), ok(false));
 
     await expect(extModeration.moderatePrompt('a cat')).rejects.toMatchObject({
       name: 'TimeoutError',
     });
-
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(retryLogs()).toEqual(['retried-failed']);
+  });
+
+  it('fails closed when the second attempt runs past the budget', async () => {
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 500;
+    const fetchMock = stubFetch(failed(503), hang);
+
+    await expect(extModeration.moderatePrompt('a cat')).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(retryLogs()).toEqual(['retried-failed']);
+  });
+
+  it('records one duration observation for a retried call', async () => {
+    stubFetch(failed(500), ok(false));
+    const before = await observations();
+
+    await extModeration.moderatePrompt('a cat');
+
+    expect((await observations()) - before).toBe(1);
   });
 });
 
