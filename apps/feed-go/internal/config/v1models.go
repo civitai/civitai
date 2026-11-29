@@ -59,6 +59,10 @@ type V1Models struct {
 	// with a text `query` is answered here, from the search index the Node app reads (DESIGN.md
 	// §16.11), instead of falling back (`v1-models-query`). Needs SearchHost (Validate).
 	ServeQuery bool
+	// PrototypeKeysFallBack is FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK (default off): a `GET
+	// /api/v1/models` query key named after an Object.prototype member falls back
+	// (`v1-models-prototype-key`) instead of being ignored (v1models.Config.PrototypeKeysFallBack).
+	PrototypeKeysFallBack bool
 	// SearchHost and SearchAPIKey are SEARCH_HOST and SEARCH_API_KEY, the Node app's own search
 	// settings (its `searchClient`); SearchTimeout is MEILI_CALL_TIMEOUT_MS (default 2500 ms), the
 	// bound the Node app puts on each search call (the client here caps it at
@@ -179,6 +183,8 @@ func LoadV1Models() V1Models {
 		ServeSupportsGeneration:  boolEnv("FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION", false),
 		ServeGallerySettingsMiss: boolEnv("FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS", false),
 		ServeMembershipMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS", false),
+
+		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}
 	if ms, err := strconv.Atoi(strings.TrimSpace(os.Getenv("MEILI_CALL_TIMEOUT_MS"))); err == nil && ms > 0 {
 		c.SearchTimeout = time.Duration(ms) * time.Millisecond

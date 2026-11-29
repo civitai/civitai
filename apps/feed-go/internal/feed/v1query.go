@@ -214,9 +214,15 @@ func objectKeyOrder(params []QueryParam) []QueryParam {
 	return jskeys.Order(params, func(p QueryParam) string { return p.Key })
 }
 
-// jsObjectPrototypeKeys are the property names a plain JavaScript object inherits from
-// Object.prototype (and `__proto__`): a query key named after one is not an ordinary unknown key in
-// Node's req.query (ParseV1With).
+// JSObjectPrototypeKey reports whether a query key is named after a property a plain JavaScript
+// object inherits from Object.prototype (or is `__proto__`). Next builds req.query on a plain object,
+// so such a key is not an ordinary unknown key there: the others become own properties holding
+// [function, value], and `__proto__` replaces the object's prototype (later keys named after an
+// Array.prototype member, such as `sort`, then read arrays; req.query's later copies drop the key
+// itself). ParseV1With and v1models.ParseListWith keep it falling back.
+func JSObjectPrototypeKey(k string) bool { return jsObjectPrototypeKeys[k] }
+
+// jsObjectPrototypeKeys are JSObjectPrototypeKey's names.
 var jsObjectPrototypeKeys = map[string]bool{
 	"__proto__": true, "constructor": true, "hasOwnProperty": true, "isPrototypeOf": true,
 	"propertyIsEnumerable": true, "toLocaleString": true, "toString": true, "valueOf": true,
@@ -265,10 +271,8 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 		return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k)
 	}
 	if ports.UnknownKeys {
-		// Next builds req.query on a plain object, so a key named after an Object.prototype member is
-		// not stripped the way zod strips other keys: `__proto__` replaces the object's prototype (a
-		// schema member such as `sort` then reads an Array.prototype function: a 400), and the others
-		// become own properties holding [function, value] that getNextPage spreads. Those still fall back.
+		// A key named after an Object.prototype member is not stripped the way zod strips other keys
+		// (JSObjectPrototypeKey): those still fall back.
 		for _, k := range keys {
 			if jsObjectPrototypeKeys[k] && !v1Schema.Has(k) {
 				return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k)

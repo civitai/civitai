@@ -299,3 +299,13 @@ func TestLoadV1ModelsBurnDownSwitches(t *testing.T) {
 		}
 	}
 }
+
+// FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK is off unless set to a true value.
+func TestLoadV1ModelsPrototypeKeysFallBack(t *testing.T) {
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", in)
+		if got := LoadV1Models().PrototypeKeysFallBack; got != want {
+			t.Errorf("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK=%q -> %v, want %v", in, got, want)
+		}
+	}
+}

@@ -62,6 +62,14 @@ type Config struct {
 	// ServeQuery is FEED_GO_V1_MODELS_SERVE_QUERY (default off): a public list request with a text
 	// `query` is answered here (with Deps.Search) instead of falling back (`v1-models-query`).
 	ServeQuery bool
+	// PrototypeKeysFallBack is FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK (default off): a list query
+	// key named after an Object.prototype member (feed.JSObjectPrototypeKey) falls back
+	// (`v1-models-prototype-key`, ahead of any answer the query decides here) instead of being ignored
+	// like any other unknown key. Node does not treat it as one: `constructor`, `toString` and the rest
+	// become own properties of req.query holding [function, value] that nextPage spreads; a lone
+	// `__proto__` is dropped by req.query's copies (nextPage then differs), and one followed by `sort`
+	// makes the schema read an array (the app's 400).
+	PrototypeKeysFallBack bool
 	// ServeDataMiss is FEED_GO_V1_MODELS_SERVE_DATA_MISS (default off): on a public request (either
 	// route), a model-data cache miss is computed with the cache's own lookup (it needs
 	// FEED_GO_COMPUTE_MISSES: Sources' Compute) instead of falling back (`v1-models-data-miss`), and
@@ -132,7 +140,7 @@ type Config struct {
 func (c Config) listPorts() ListPorts {
 	return ListPorts{
 		AllowCommercialUse: c.ServeAllowCommercialUse, PaidAccess: c.ServePaidAccess,
-		SupportsGeneration: c.ServeSupportsGeneration,
+		SupportsGeneration: c.ServeSupportsGeneration, PrototypeKeys: c.PrototypeKeysFallBack,
 	}
 }
 
