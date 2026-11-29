@@ -182,8 +182,12 @@
     list-style-position: outside;
   }
 
-  & :where([data-type='markdown-table']) {
+  & [data-type='markdown-table'] {
     overflow-x: auto;
+
+    p {
+      word-break: normal;
+    }
   }
 
   & :where(table) {
