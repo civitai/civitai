@@ -929,6 +929,9 @@ describe('exportWorkflows', () => {
         wrappedEntityBreaks: wrappedBy('&#13;&#10;'),
         wrappedLineSeparator: wrappedBy('\u2028'),
         wrappedParagraphSeparator: wrappedBy('\u2029'),
+        // Split by an encoded zero-width space: each decoded layer is stripped before it is checked.
+        zeroWidthPercentSplit: wrappedBy('%E2%80%8B'),
+        zeroWidthEntitySplit: wrappedBy('&#8203;'),
         wrappedNextLine: wrappedBy('\u0085'),
         fullWidthDot: 'cdn\uff0eexample/WITHHELD-FW.png',
         ideographicDot: 'cdn\u3002example/WITHHELD-IDEO.png',

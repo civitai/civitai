@@ -434,8 +434,8 @@ export const GRAPH_VALUE_MAX = 16 * 1024;
  * our checks withheld, so it is never written, whatever node holds it: any scheme (`https://`, also
  * with whitespace around `:` or inside `://`, and with `\` for `/`), a protocol-relative `//host`,
  * `www.`, an inline file (`data:`, also as `data :`) or a blob, a stored file's id, a bare
- * `host.tld/path` (also with a full-width or ideographic dot, which a browser reads as `.` in a
- * host), or a long run of base64 or base64url (an inline image with no prefix). A pattern
+ * `host.tld/path` (also with a full-width, ideographic or half-width ideographic dot, which a
+ * browser reads as `.` in a host), or a long run of base64 or base64url (an inline image with no prefix). A pattern
  * that reaches back over the rest of a word starts only where the word does (`(?<!\S)`), so each
  * value is scanned in linear time.
  */
@@ -468,9 +468,7 @@ function isWrappedBase64(s: string): boolean {
 const GRAPH_CREDENTIAL_KEY_RE = /(authorization|x[-_]?api[-_]?key|access[-_]?key)/i;
 /**
  * Invisible, direction-control and filler characters that could split a link so the patterns miss
- * it: soft hyphen, grapheme joiner, Arabic letter mark, Hangul fillers, Mongolian vowel separator,
- * zero-width and bidi controls, word joiner and invisible operators, variation selectors, the byte
- * order mark and the tag block.
+ * it. Removed only for the check: `keepGraphValue` writes the original text when nothing matched.
  */
 const INVISIBLE_RE =
   /[\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u3164\ufe00-\ufe0f\ufeff\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
