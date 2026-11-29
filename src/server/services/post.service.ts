@@ -405,8 +405,8 @@ export const getPostsInfinite = async ({
     cacheTags.push(`posts-modelVersion:${modelVersionId}`);
   }
 
-  // A version's feed was checked above; moderators and an author on their own profile see
-  // everything. Every other feed names no viewer, so its statement stays shareable in the query cache.
+  // Moderators and an author on their own profile skip this. The clause names no viewer, so the
+  // statement stays shareable in the query cache.
   if (!modelVersionId && !isModerator && !isOwnerRequest) {
     AND.push(Prisma.sql`NOT EXISTS (
       SELECT 1 FROM "ModelVersion" pmv
