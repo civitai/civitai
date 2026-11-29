@@ -14,8 +14,14 @@ vi.mock('$lib/server/db', () => ({
   },
   dbWrite: {},
 }));
+vi.mock('$lib/server/access', () => ({ canAccess: () => true }));
+vi.mock('../axiom', () => ({ logToAxiom: vi.fn(async () => undefined) }));
+
+process.env.ORCHESTRATOR_ENDPOINT = 'https://orchestrator.example';
+process.env.ORCHESTRATOR_ACCESS_TOKEN = 'test-token';
 
 const { nameWorkflowResources } = await import('../workflow-resources.service');
+const { GET } = await import('../../../routes/api/user-workflows/[userId]/+server');
 
 let db: PGlite;
 let statements = 0;
@@ -72,5 +78,47 @@ describe('nameWorkflowResources', () => {
     // A version that no longer exists, and a resource with no civitai version, stay listed unnamed.
     expect(named[1].resources[1]).toEqual(ref({ versionId: 999 }));
     expect(named[0].resources[1].model).toBeNull();
+  });
+});
+
+describe('/api/user-workflows resource names', () => {
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    fetchMock.mockReset().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        items: [{ id: '5-20260818171734275', metadata: { resources: [{ id: 101 }] }, steps: [] }],
+        next: null,
+      }),
+    } as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const call = async () => {
+    const res = (await GET({
+      params: { userId: '5' },
+      url: new URL('http://x/api/user-workflows/5'),
+      locals: { user: { id: 1 }, grants: { 'user.generations.view': true } },
+    } as never)) as Response;
+    return { status: res.status, body: (await res.json()) as { items: GeneratedWorkflow[] } };
+  };
+
+  it('names the resources of the page it returns', async () => {
+    const { status, body } = await call();
+    expect(status).toBe(200);
+    expect(body.items[0].resources[0].model).toMatchObject({
+      name: 'Base Model',
+      versionName: 'v1.0',
+    });
+  });
+
+  it('still returns the page, resources listed by id, when the name lookup fails', async () => {
+    await db.exec('DROP TABLE "ModelVersion"');
+    const { status, body } = await call();
+    expect(status).toBe(200);
+    expect(body.items[0].resources).toEqual([ref({ versionId: 101 })]);
   });
 });

@@ -3,11 +3,8 @@ import { civitaiLinkUrl } from './civitai-url';
 import { dbRead } from './db';
 import type { GeneratedWorkflow } from './user-workflows.service';
 
-/**
- * Names the resources of every workflow on one page with a single query. The workflow stores only
- * version ids, so without this a moderator reads a list of numbers. A failed lookup leaves the
- * resources unnamed rather than failing the page: the ids are still there to act on.
- */
+/** A failed lookup leaves the resources unnamed rather than failing the page: the ids are still there
+ *  to act on. */
 export async function nameWorkflowResources(
   workflows: GeneratedWorkflow[]
 ): Promise<GeneratedWorkflow[]> {
