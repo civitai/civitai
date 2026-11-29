@@ -250,7 +250,13 @@ describe.each(surfaces)('%s on a model restricted to its owner', (_name, run) =>
 
 describe("the author of a post on another's owner-only model", () => {
   const author = { id: AUTHOR };
-  const byPost = (name: string) => name.includes('by post') || name.includes('page of posts');
+  const postSurfaces = ['image.getInfinite by post', 'image.getInfinite by a page of posts'];
+  const byPost = (name: string) => postSurfaces.includes(name);
+
+  it('names surfaces that exist', () => {
+    const names: string[] = surfaces.map(([name]) => name);
+    expect(postSurfaces.every((name) => names.includes(name))).toBe(true);
+  });
   it.each(surfaces.filter(([name]) => byPost(name)))(
     '%s serves the author its images, and nobody else',
     async (_name, run) => {

@@ -121,7 +121,8 @@ export { reportListedImageSql };
 /**
  * Who may fetch a single image by id, as SQL over `"Image" i` with `"Post" p` LEFT JOINed on
  * `i."postId"`. Moderators see everything. An image with a post needs it published and not
- * Private (or the viewer to own it), on a model the viewer may see. A postless image needs the
+ * Private (or the viewer to own it), on a model the viewer may see or a post the viewer wrote
+ * (`postModelVisibleSql`). A postless image needs the
  * viewer to own it, or to be the cover of a readable article, or an image of a viewable bounty. A
  * service review image opens only where the caller opts in (`shownReviewImageLevels`).
  */

@@ -1078,8 +1078,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		}
 		if withheld && viewer.ID > 0 && (in.PostID != 0 || len(in.PostIDs) > 0) {
 			// A post's author still sees its images on another's owner-only model; the model's own
-			// gallery stays its owner's. Only now, so a request that withholds nothing pays for no
-			// second read.
+			// gallery stays its owner's.
 			withheld, err = postGalleryWithheld(ctx, d, in, viewer.ID)
 			if err != nil {
 				return nil, err

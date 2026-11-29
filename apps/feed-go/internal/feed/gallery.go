@@ -226,11 +226,11 @@ func (g *GalleryStore) PostWithheld(ctx context.Context, postIDs []int, viewerID
 		if ownerID == nil {
 			continue // on no model
 		}
-		owns := viewerID > 0 && *ownerID == viewerID
+		signedIn := viewerID > 0
 		if mode != nil && *mode == "TakenDown" && *ownerID != viewerID {
 			withheld = true
 		}
-		if poi != nil && *poi && !owns && !(viewerID > 0 && authorID == viewerID) {
+		if poi != nil && *poi && (!signedIn || (*ownerID != viewerID && authorID != viewerID)) {
 			withheld = true
 		}
 	}

@@ -37,6 +37,7 @@ const HELD = 4;
 const MODERATOR = 50;
 const ON_OWNER_ONLY_MODEL = 6;
 const MODEL_OWNER = 60;
+const ON_OPEN_MODEL = 7;
 
 beforeAll(async () => {
   const db = new PGlite();
@@ -90,8 +91,12 @@ beforeAll(async () => {
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
     INSERT INTO "Model" (id, "userId", poi) VALUES (3, ${MODEL_OWNER}, true);
     INSERT INTO "ModelVersion" (id, "modelId") VALUES (4, 3);
-    INSERT INTO "Post" (id, "publishedAt", "modelVersionId") VALUES (2, now() - interval '1 day', 4);
-    INSERT INTO "Image" (id, "postId", url) VALUES (${ON_OWNER_ONLY_MODEL}, 2, 'img-owner-only-model');
+    INSERT INTO "Model" (id, "userId", poi) VALUES (7, ${MODEL_OWNER}, false);
+    INSERT INTO "ModelVersion" (id, "modelId") VALUES (8, 7);
+    INSERT INTO "Post" (id, "userId", "publishedAt", "modelVersionId") VALUES
+      (2, ${OWNER}, now() - interval '1 day', 4), (3, ${OWNER}, now() - interval '1 day', 8);
+    INSERT INTO "Image" (id, "postId", url) VALUES
+      (${ON_OWNER_ONLY_MODEL}, 2, 'img-owner-only-model'), (${ON_OPEN_MODEL}, 3, 'img-open-model');
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);
@@ -119,12 +124,17 @@ describe("an image's comment thread", () => {
     await expect(threadCheck(id, as(MODERATOR, true))).resolves.toBeUndefined();
   });
 
-  it("is not found on an image of a post on an owner-only model, except by the model's owner and moderators", async () => {
+  it("is not found on an image of a post on an owner-only model, except by the post's author, the model's owner and moderators", async () => {
     await expect(threadCheck(ON_OWNER_ONLY_MODEL, signedOut)).rejects.toEqual(notFound);
     await expect(threadCheck(ON_OWNER_ONLY_MODEL, as(STRANGER))).rejects.toEqual(notFound);
-    await expect(threadCheck(ON_OWNER_ONLY_MODEL, as(OWNER))).rejects.toEqual(notFound);
+    await expect(threadCheck(ON_OWNER_ONLY_MODEL, as(OWNER))).resolves.toBeUndefined();
     await expect(threadCheck(ON_OWNER_ONLY_MODEL, as(MODEL_OWNER))).resolves.toBeUndefined();
     await expect(threadCheck(ON_OWNER_ONLY_MODEL, as(MODERATOR, true))).resolves.toBeUndefined();
+  });
+
+  it('is readable on an image of a post on a model that is not owner-only (control)', async () => {
+    await expect(threadCheck(ON_OPEN_MODEL, signedOut)).resolves.toBeUndefined();
+    await expect(threadCheck(ON_OPEN_MODEL, as(STRANGER))).resolves.toBeUndefined();
   });
 });
 

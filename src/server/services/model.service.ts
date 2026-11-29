@@ -6812,7 +6812,6 @@ export async function isModelGalleryWithheld(selector: ImageModelSelector, viewe
   if (!(await anyModelWithheld(modelIds, viewerId))) return false;
   const postIds = uniq([...(selector.postIds ?? []), selector.postId]).filter(isDefined);
   if (!viewerId || !postIds.length) return true;
-  // Only now, so a request that withholds nothing pays for no second read.
   const galleryIds = await resolveImageModelIds({ ...selector, postId: null, postIds: null });
   if (!galleryIds || (await anyModelWithheld(galleryIds, viewerId))) return true;
   const posts = await dbRead.post.findMany({
@@ -6828,8 +6827,7 @@ export async function isModelGalleryWithheld(selector: ImageModelSelector, viewe
     const model = modelVersion?.model;
     return (
       !!model &&
-      ((isModelWithheld(model) && model.userId !== viewerId) ||
-        !canViewPostOnModel(model, userId, { id: viewerId }))
+      (isTakenDownFrom(model, viewerId) || !canViewPostOnModel(model, userId, { id: viewerId }))
     );
   });
 }
@@ -6842,10 +6840,15 @@ async function anyModelWithheld(modelIds: Set<number>, viewerId?: number) {
   });
   return models.some(
     (model) =>
-      (isModelWithheld(model) && model.userId !== viewerId) ||
+      isTakenDownFrom(model, viewerId) ||
       !canViewPoiModel(model.poi, model.userId, { id: viewerId })
   );
 }
+
+const isTakenDownFrom = (
+  model: { userId: number; mode: ModelModifier | null },
+  viewerId?: number
+) => isModelWithheld(model) && model.userId !== viewerId;
 
 /**
  * Of the named versions, those whose model is taken down and not owned by the viewer. A version
@@ -6862,7 +6865,7 @@ export async function getWithheldVersionIds(modelVersionIds: number[], viewerId?
     select: { id: true, userId: true, mode: true },
   });
   const withheldModelIds = new Set(
-    models.filter((m) => isModelWithheld(m) && m.userId !== viewerId).map((m) => m.id)
+    models.filter((m) => isTakenDownFrom(m, viewerId)).map((m) => m.id)
   );
   for (const id of modelVersionIds)
     if (versions[id] && withheldModelIds.has(versions[id].modelId)) withheld.add(id);
