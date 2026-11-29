@@ -26,6 +26,10 @@ import {
 } from '~/server/games/daily-challenge/challenge-pairwise';
 import * as store from '~/server/games/daily-challenge/challenge-pairwise-store';
 import {
+  refuseClose,
+  refuseIfWithheldDecides,
+} from '~/server/games/daily-challenge/challenge-sendable-field';
+import {
   budgetCallCap,
   DEFAULT_BOUT_BUDGET,
   GROUP_SIZE,
@@ -143,11 +147,7 @@ export const rollingSwissEngine: ChallengeJudgingEngine = {
     const images = await loadComparisonImages(field.map((entry) => entry.imageId));
     // An entry that may not be sent is neither compared nor ranked.
     const eligible = field.filter((entry) => images.has(entry.imageId));
-    // Nothing to rank on: refuse to finalize, leaving the close for a later run.
-    if (!eligible.length)
-      throw new Error(
-        `swiss close: no entry may be sent, field unmeasured (withheld ${field.length} of ${field.length})`
-      );
+    refuseIfWithheldDecides('swiss', ctx.challengeId, field, eligible);
     if (eligible.length < 2) return eligible;
 
     let calls = 0;
@@ -218,14 +218,17 @@ export const rollingSwissEngine: ChallengeJudgingEngine = {
 
     const state = await store.getSwissState(ctx.challengeId);
     // Entries sat out and none of the rest was ever compared (too few to group, or only the
-    // withheld ones played): the order would be upload order, so refuse as for an unloaded field.
+    // withheld ones played): the order would be upload order.
     if (
       eligible.length < field.length &&
       !eligible.some((entry) => (state.games.get(entry.imageId) ?? 0) > 0)
     )
-      throw new Error(
-        `swiss close: no entry that may be sent was compared, field unmeasured ` +
-          `(withheld ${field.length - eligible.length} of ${field.length})`
+      refuseClose(
+        'swiss',
+        ctx.challengeId,
+        field.length,
+        eligible.length,
+        'no entry that may be sent was compared'
       );
     const ranked = swissStandings(eligible, state.wins, state.games);
     const shortOfBudget = eligible.filter(

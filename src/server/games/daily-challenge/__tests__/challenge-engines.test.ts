@@ -831,9 +831,46 @@ describe('pairwise engine — images that may not be sent', () => {
 
     await expect(
       pairwiseLadderEngine.rankField(ctx, [entry(1), entry(2), entry(3)])
-    ).rejects.toThrow(/no entry may be sent/);
+    ).rejects.toThrow(/fewer than two entrants may be sent/);
     expect(comparePair).not.toHaveBeenCalled();
     expect(store.replaceStandings).not.toHaveBeenCalled();
+  });
+
+  it('refuses rather than let the one sendable entry win while others sat out', async () => {
+    imageRows(new Set([2, 3]));
+
+    await expect(
+      pairwiseLadderEngine.rankField(ctx, [entry(1), entry(2), entry(3)])
+    ).rejects.toThrow(/fewer than two entrants may be sent/);
+    expect(axiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'warning',
+        name: 'challenge-close-refused',
+        challengeId: 424,
+        field: 3,
+        payload: { sendable: 1 },
+      })
+    );
+  });
+
+  it('refuses when the sendable entries all belong to one entrant', async () => {
+    imageRows(new Set([3]));
+    const sameEntrant = [entry(1), { ...entry(2), userId: entry(1).userId }, entry(3)];
+
+    await expect(pairwiseLadderEngine.rankField(ctx, sameEntrant)).rejects.toThrow(
+      /fewer than two entrants may be sent/
+    );
+  });
+
+  it('still ranks a truly sole entrant, with nothing withheld', async () => {
+    imageRows(new Set());
+
+    expect((await pairwiseLadderEngine.rankField(ctx, [entry(1)])).map((e) => e.imageId)).toEqual([
+      1,
+    ]);
+    expect(axiom).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'challenge-close-refused' })
+    );
   });
 
   it('leaves a withheld contender off the podium', async () => {

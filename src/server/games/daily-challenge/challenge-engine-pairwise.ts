@@ -32,6 +32,7 @@ import {
   type ComparisonPhase,
 } from '~/server/games/daily-challenge/challenge-pairwise';
 import * as store from '~/server/games/daily-challenge/challenge-pairwise-store';
+import { refuseIfWithheldDecides } from '~/server/games/daily-challenge/challenge-sendable-field';
 import { logToAxiom } from '~/server/logging/client';
 
 export { PODIUM_SIZE } from '~/server/games/daily-challenge/challenge-ladder';
@@ -93,11 +94,7 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
     const images = await loadComparisonImages(field.map((entry) => entry.imageId));
     // An entry that may not be sent is neither compared nor ranked.
     const eligible = field.filter((entry) => images.has(entry.imageId));
-    // Nothing to rank on: refuse to finalize, leaving the close for a later run.
-    if (!eligible.length)
-      throw new Error(
-        `pairwise close: no entry may be sent, field unmeasured (withheld ${field.length} of ${field.length})`
-      );
+    refuseIfWithheldDecides('pairwise', ctx.challengeId, field, eligible);
     if (eligible.length < 2) return eligible;
 
     const byImageId = new Map(eligible.map((entry) => [entry.imageId, entry]));
