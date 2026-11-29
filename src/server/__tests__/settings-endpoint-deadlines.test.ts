@@ -104,6 +104,8 @@ vi.mock('~/server/redis/caches', async (importOriginal) => ({
 import handler from '~/pages/api/user/settings';
 import { resolveSettingsBootstrapForRender } from '~/server/services/settings-bootstrap.service';
 import { setSessionCookie } from '~/server/auth/civ-cookie';
+// The unit setup replaces this export with a spy (src/__tests__/setup.ts).
+import { logToAxiom } from '~/server/logging/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const invoke = (
@@ -124,6 +126,10 @@ const invoke = (
 // would otherwise park every later test that awaits the bootstrap without advancing the clock.
 beforeEach(() => {
   h.eventSeeds.mockReset().mockResolvedValue([]);
+  // The warning throttle lives on globalThis and outlives each test; start every test without it.
+  delete (globalThis as Record<symbol, unknown>)[
+    Symbol.for('civitai.settingsBootstrapLogThrottle')
+  ];
 });
 
 describe('/api/user/settings read deadlines', () => {
@@ -212,6 +218,73 @@ describe('/api/user/settings read deadlines', () => {
     expect(body.eventSeeds).toBeUndefined();
     // The member that did reply is unaffected.
     expect(body.settings).toEqual({ showNsfw: true });
+  });
+});
+
+describe('settings bootstrap deadline log', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    h.session.mockResolvedValue(null);
+    h.contentSettings.mockResolvedValue({ showNsfw: true });
+    h.announcements.mockResolvedValue([]);
+    h.liveNow.mockReturnValue(new Promise(() => undefined));
+    h.follows.mockResolvedValue([]);
+    h.addons.mockResolvedValue([]);
+    h.navBanners.mockResolvedValue([]);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  const liveNowDeadlines = () =>
+    vi
+      .mocked(logToAxiom)
+      .mock.calls.filter(
+        ([data]) =>
+          data.name === 'settings bootstrap deadline' && data.payload?.member === 'getLiveNow'
+      );
+
+  it('goes to the default datastream', async () => {
+    const { json } = invoke();
+    await vi.runAllTimersAsync();
+    expect(json).toHaveBeenCalled();
+    expect(liveNowDeadlines()).toHaveLength(1);
+    expect(liveNowDeadlines()[0]).toHaveLength(1);
+  });
+
+  it('sends one event per member per minute and counts the rest on the next one', async () => {
+    for (let i = 0; i < 5; i++) {
+      invoke();
+      await vi.runAllTimersAsync();
+    }
+    expect(liveNowDeadlines()).toHaveLength(1);
+    expect(liveNowDeadlines()[0][0].payload).not.toHaveProperty('suppressed');
+
+    vi.setSystemTime(Date.now() + 60_000);
+    invoke();
+    await vi.runAllTimersAsync();
+    expect(liveNowDeadlines()).toHaveLength(2);
+    expect(liveNowDeadlines()[1][0]).toMatchObject({
+      payload: { member: 'getLiveNow', suppressed: 4 },
+    });
+
+    vi.setSystemTime(Date.now() + 60_000);
+    invoke();
+    await vi.runAllTimersAsync();
+    expect(liveNowDeadlines()).toHaveLength(3);
+    expect(liveNowDeadlines()[2][0].payload).not.toHaveProperty('suppressed');
+  });
+
+  it('opens a new window when the clock moves backwards instead of suppressing until it catches up', async () => {
+    invoke();
+    await vi.runAllTimersAsync();
+    expect(liveNowDeadlines()).toHaveLength(1);
+
+    vi.setSystemTime(Date.now() - 120_000);
+    invoke();
+    await vi.runAllTimersAsync();
+    expect(liveNowDeadlines()).toHaveLength(2);
   });
 });
 
@@ -405,6 +478,13 @@ describe('settings bootstrap during a server render', () => {
     await expect(
       resolveSettingsBootstrapForRender(pageRequest() as unknown as RenderRequest)
     ).rejects.toThrow(/^settings bootstrap failed: Error P1001$/);
+    // …while the full reason goes to the structured log.
+    expect(logToAxiom).toHaveBeenCalledWith({
+      type: 'warning',
+      name: 'settings bootstrap failed',
+      message: 'connect ECONNREFUSED db.internal.example:5432',
+      payload: {},
+    });
 
     const { done, json } = invoke();
     await vi.runAllTimersAsync();
