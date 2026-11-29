@@ -123,8 +123,21 @@ describe('comics router — early access moves ONE currency, the domain’s', ()
   // charge's own prefix, or they pay for access they never got.
   it('refunds the charge when the access grant fails', async () => {
     dbMock.dbWrite.entityAccess.create.mockReset().mockRejectedValue(new Error('db down'));
+    fetchMock.mockImplementation(async (url: unknown) => ({
+      ok: true,
+      json: async () =>
+        String(url).endsWith('/multi-transactions/refund')
+          ? {
+              refundedTransactions: [],
+              totalRefunded: PRICE,
+              externalTransactionIdPrefix: 'refund',
+            }
+          : CHARGE_RESPONSE,
+    }));
 
-    await expect(callerOn(true).purchaseChapterAccess({ chapterId: CHAPTER_ID })).rejects.toThrow();
+    await expect(callerOn(true).purchaseChapterAccess({ chapterId: CHAPTER_ID })).rejects.toThrow(
+      'db down'
+    );
 
     const refund = fetchMock.mock.calls.find(([url]) =>
       String(url).endsWith('/multi-transactions/refund')
