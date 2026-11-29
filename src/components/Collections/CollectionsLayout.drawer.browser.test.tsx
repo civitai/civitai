@@ -1,9 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
-// At phone width the collections list lives in a drawer. It had no Create action, so a phone user
-// could not start a collection from the collections page.
-
 const openDialog = vi.hoisted(() => vi.fn());
 
 vi.mock('~/components/Dialog/openDialog', () => ({ openDialog }));
