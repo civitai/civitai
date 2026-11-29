@@ -633,7 +633,7 @@ describe('mergeVersions training data visibility', () => {
   // Everything after the file move is out of scope: reaching a later step stops the run here.
   const PAST_MOVE = 'reached the steps after the file move';
   const studioTarget = vi.fn();
-  const executeRaw = vi.fn(async () => 1);
+  const executeRaw = vi.fn(async (..._args: unknown[]) => 1);
   const fileMove = vi.fn(async () => ({ count: 1 }));
   const queryRaw = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
     const sql = strings.join('?');
