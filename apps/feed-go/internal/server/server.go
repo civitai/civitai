@@ -985,16 +985,22 @@ func (s *Server) parityLongSlot(fn func(context.Context, *http.Request) (*comput
 			refused = true
 			cancel()
 		})
-		c, err := fn(ctx, r)
-		t.Stop()
-		mu.Lock()
-		done = true
-		h, ref := held, refused
-		mu.Unlock()
-		if h {
-			s.parityLongInFlight.Add(-1)
+		// finish stops the timer and gives the slot back; deferred too, so a panic in fn (recovered
+		// further up, in within) does the same.
+		finish := func() bool {
+			t.Stop()
+			mu.Lock()
+			defer mu.Unlock()
+			done = true
+			if held {
+				held = false
+				s.parityLongInFlight.Add(-1)
+			}
+			return refused
 		}
-		if ref {
+		defer finish() // a second call does nothing
+		c, err := fn(ctx, r)
+		if finish() {
 			c.release()
 			s.Metrics.ParityLongRefused.Inc()
 			return nil, fallback.Safef("deadline", "budget %v, parity long slots full", s.budget())

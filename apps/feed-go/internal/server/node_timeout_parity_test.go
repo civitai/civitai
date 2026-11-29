@@ -415,5 +415,15 @@ func TestNodeTimeoutParityLongSlots(t *testing.T) {
 			t.Errorf("a 5s compute with no long slot free: %d, want 200 (it never needs one)", w.Code)
 		}
 		s.parityLongInFlight.Store(0)
+		// A compute that panics after taking its long slot gives it back.
+		s.computeModelsFn = func(context.Context, *http.Request) (*computed, error) {
+			time.Sleep(7 * time.Second)
+			panic("boom")
+		}
+		w = httptest.NewRecorder()
+		s.ServeModelGetAllHTTP(w, modelsServeRequest("https://site.example"))
+		if s.parityLongInFlight.Load() != 0 {
+			t.Errorf("long slots held after a panicking compute: %d, want 0", s.parityLongInFlight.Load())
+		}
 	})
 }
