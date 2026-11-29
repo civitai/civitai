@@ -237,7 +237,7 @@ describe('post @mention key', () => {
 describe('post @mention scan stays on its index', () => {
   it('uses the expression and predicate of "Post_mention_scan_idx"', () => {
     const migration = readFileSync(
-      'packages/civitai-db-schema/prisma/migrations/20271211120000_post_mention_scan_idx/migration.sql',
+      'packages/civitai-db-schema/prisma/migrations/20261129130000_post_mention_scan_idx/migration.sql',
       'utf8'
     );
     const [, expression, predicate] =
