@@ -156,7 +156,11 @@ func TestServeInfiniteHatTurfSignedIn(t *testing.T) {
 		f.deps.Ports = ports
 		in, err := ParseInfiniteWith(m, ports)
 		if err != nil {
-			t.Fatalf("parse %v: %v", m, err)
+			// A fallback at parse (HatTurfIgnored off) asks the feed nothing.
+			if fallback.Reason(err) == "" {
+				t.Fatalf("parse %v: %v", m, err)
+			}
+			return f.feed.queries, fallback.Reason(err)
 		}
 		_, err = ServeInfinite(context.Background(), f.deps, InfiniteRequest{Input: in, Viewer: &Viewer{ID: 9}, ViewerUsername: "nine"})
 		if err != nil && fallback.Reason(err) == "" {
