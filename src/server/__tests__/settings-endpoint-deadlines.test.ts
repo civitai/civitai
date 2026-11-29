@@ -275,6 +275,17 @@ describe('settings bootstrap deadline log', () => {
     expect(liveNowDeadlines()).toHaveLength(3);
     expect(liveNowDeadlines()[2][0].payload).not.toHaveProperty('suppressed');
   });
+
+  it('opens a new window when the clock moves backwards instead of suppressing until it catches up', async () => {
+    invoke();
+    await vi.runAllTimersAsync();
+    expect(liveNowDeadlines()).toHaveLength(1);
+
+    vi.setSystemTime(Date.now() - 120_000);
+    invoke();
+    await vi.runAllTimersAsync();
+    expect(liveNowDeadlines()).toHaveLength(2);
+  });
 });
 
 describe('/api/user/settings nav banners', () => {
