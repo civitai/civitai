@@ -1286,7 +1286,6 @@ export async function listRemixAppsForAdmin() {
             review,
             mature: !!remix.engine.mature,
             source: remix.source,
-            // The spec form is shown only for a module that is exactly what its template builds.
             fromSpec: remixSourceSpec(remix.source),
             sha256: remixReviewHash({ ...parsed.data, remix }),
             reviewLog: parsed.data.reviewLog ?? [],

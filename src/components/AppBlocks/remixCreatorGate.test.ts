@@ -91,6 +91,15 @@ describe('remixCreatorRefusal', () => {
     );
   });
 
+  it('refuses the creator before its block is ready, and a signed-out viewer', () => {
+    expect(remixCreatorRefusal({ ...base, ready: false, creatorAppId: 'app_creator' })).toBe(
+      'block is not ready'
+    );
+    expect(remixCreatorRefusal({ ...base, signedIn: false, creatorAppId: 'app_creator' })).toBe(
+      'sign in to build remix apps'
+    );
+  });
+
   it('refuses the creator with the flag off', () => {
     expect(remixCreatorRefusal({ ...base, flagOn: false, creatorAppId: 'app_creator' })).toBe(
       'remix app creator is off'

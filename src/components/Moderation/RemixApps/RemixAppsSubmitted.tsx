@@ -88,7 +88,7 @@ function SubmittedApp({ row, others }: { row: SubmittedRow; others: SubmittedRow
   const dryRun = trpc.remixApp.admin.validate.useMutation({ onError });
   // A dry run of a source other than the one on screen is not shown.
   const run = dryRun.data?.sha256 === seen.sha256 ? dryRun.data : undefined;
-  // The server's match of these bytes to their template; the review is refused if it no longer holds.
+  // Sent with the decision: a decision made on the form is refused unless the stored bytes still match.
   const shown = seen.fromSpec ? 'spec' : 'source';
   const [showModule, setShowModule] = useState(false);
   const marked = !!user.minorThemed;

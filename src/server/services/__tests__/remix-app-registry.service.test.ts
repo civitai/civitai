@@ -1377,7 +1377,8 @@ describe('user apps: submit, review and enable', () => {
     return row;
   };
 
-  it('refuses to enable a source other than the one approved, and enables it once re-approved', async () => {
+  // Moderation condition for generated apps: publish is of the bytes the mod approved.
+  it('refuses to enable a source other than the one approved, or one whose approval left the log', async () => {
     const stale = approvedRow(SOURCE, 'a'.repeat(64));
     dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(stale as never);
     await expect(
@@ -1413,8 +1414,12 @@ describe('user apps: submit, review and enable', () => {
       });
 
     await decide(row, 'spec');
+    expect(dbMock.dbWrite.appBlock.updateMany).toHaveBeenCalledTimes(1);
+    expect(lastWrite().data.manifest).toMatchObject({ review: 'approved' });
     // The raw module is the truth: a decision made reading it (an older queue bundle) stands.
+    dbMock.dbWrite.appBlock.updateMany.mockClear();
     await decide(row, 'source');
+    expect(dbMock.dbWrite.appBlock.updateMany).toHaveBeenCalledTimes(1);
     expect(lastWrite().data.manifest).toMatchObject({ review: 'approved' });
 
     // One byte off the template: the form must not stand in for it.

@@ -131,7 +131,6 @@ export async function validateRemixDraft(raw: unknown): Promise<RemixDraftValida
       ok: false,
       problems: [problem(`The app's module is over ${REMIX_USER_SOURCE_MAX_BYTES / 1024} KiB`)],
     };
-  // Reads the module's header back and rebuilds it, byte for byte.
   const read = remixSourceSpec(source);
   if (!read)
     return { ok: false, problems: [problem('The module does not read back to this spec')] };
