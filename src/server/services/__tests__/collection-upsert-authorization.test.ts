@@ -884,7 +884,13 @@ describe('upsertCollection create with a cover image', () => {
 
   // Answers from these rows and the bound values, so a wrong key set or userId is seen.
   const withRows = (
-    rows: { id: number; url: string; userId: number }[],
+    rows: {
+      id: number;
+      url: string;
+      userId: number;
+      ingestion?: string;
+      blockedFor?: string | null;
+    }[],
     issuedTo: number = OWNER_ID
   ) => {
     redisMock.redis.mGet.mockResolvedValue([String(issuedTo)] as never);
@@ -900,14 +906,44 @@ describe('upsertCollection create with a cover image', () => {
     } as never);
   const imageWrite = () => mockDbWrite.collection.create.mock.calls[0][0].data.image;
 
-  it('saves a newly uploaded cover with the collection', async () => {
+  it('saves a newly uploaded cover with the collection, from client columns only', async () => {
     withRows([]);
 
-    await create({ url: KEY, type: 'image' });
+    await create({ id: undefined, url: KEY, type: 'image', width: 10, postId: 9_001, index: 2 });
 
-    expect(imageWrite()).toEqual({
-      create: expect.objectContaining({ url: KEY, userId: OWNER_ID }),
+    const { create: row } = imageWrite();
+    expect(row).toMatchObject({ url: KEY, width: 10, userId: OWNER_ID });
+    expect(row.id).toBeUndefined();
+    expect(row).not.toHaveProperty('postId');
+    expect(row).not.toHaveProperty('index');
+  });
+
+  it("refuses the caller's own image when it is blocked, before creating anything", async () => {
+    withRows([
+      { id: 55, url: 'own-key', userId: OWNER_ID, ingestion: 'Blocked', blockedFor: null },
+    ]);
+
+    await expect(create({ id: 55, url: 'own-key', type: 'image' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
     });
+    expect(mockDbWrite.collection.create).not.toHaveBeenCalled();
+  });
+
+  it("lets a moderator use another user's image", async () => {
+    withRows([{ id: 1, url: KEY, userId: OTHER_ID, ingestion: 'Scanned', blockedFor: null }]);
+
+    await upsertCollection({
+      input: {
+        name: 'New',
+        type: 'Image',
+        userId: OWNER_ID,
+        isMember: true,
+        isModerator: true,
+        image: { id: 1, url: KEY, type: 'image' },
+      },
+    } as never);
+
+    expect(imageWrite()).toEqual({ connect: { id: 1 } });
   });
 
   it("connects the caller's own image by id", async () => {

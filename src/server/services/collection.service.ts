@@ -2005,8 +2005,7 @@ export const upsertCollection = async ({
     imageId,
   ].some((id) => id != null);
 
-  // The cover, with the update path's checks. On create `imageId` is the first item, so the cover
-  // only ever comes as `image`.
+  // On create `imageId` is the first item, so the cover only ever comes as `image`.
   const newCoverUrl = image && image.id == null ? image.url : undefined;
   if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
   let existingCover: { id: number; userId: number } | null = null;
