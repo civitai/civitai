@@ -48,7 +48,8 @@ beforeAll(async () => {
       "userId" int, "cosmeticId" int, "equippedAt" timestamp, "equippedToId" int, data jsonb,
       "claimKey" text
     );
-    CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "publishedAt" timestamp);
+    CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int, poi boolean NOT NULL DEFAULT false);
+    CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "publishedAt" timestamp, "modelId" int);
     CREATE TABLE "Tag" (id int PRIMARY KEY, name text, "isCategory" boolean);
     CREATE TABLE "TagsOnPost" ("postId" int, "tagId" int);
     CREATE TABLE "Collection" (id int PRIMARY KEY);

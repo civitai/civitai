@@ -1,4 +1,5 @@
 import type { Context } from '~/server/createContext';
+import { credentialViews, type BearerCredential } from '~/server/auth/full-user-credential';
 import { dbWrite } from '~/server/db/client';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import { getPostDetail } from '~/server/services/post.service';
@@ -34,7 +35,7 @@ export async function assertPostVisibleToViewer({
  */
 export async function assertPostTextVisible(
   textId: number,
-  ctx: Pick<Context, 'user' | 'features' | 'req'>
+  ctx: Pick<Context, 'user' | 'features' | 'req'> & BearerCredential & { apiKeyId?: number | null }
 ) {
   if (!ctx.features?.storylineText) throw throwNotFoundError('Text not found');
   // Post, rating and the hidden decision in one primary statement (`postTextGateRowSql`).
@@ -42,8 +43,10 @@ export async function assertPostTextVisible(
     postTextGateRowSql(textId)
   );
   if (!text) throw throwNotFoundError('Text not found');
-  const post = await assertPostVisibleToViewer({ id: text.postId, user: ctx.user });
-  const seesAll = !!ctx.user && (ctx.user.id === post.user.id || !!ctx.user.isModerator);
+  const views = credentialViews(ctx);
+  const post = await assertPostVisibleToViewer({ id: text.postId, user: ctx.user, views });
+  const seesAll =
+    !!ctx.user && ((views.asOwner && ctx.user.id === post.user.id) || views.asModerator);
   if (
     !isPostTextShownToViewer(
       { nsfwLevel: text.nsfwLevel, refused: false, csamHeld: text.hidden },

@@ -660,11 +660,8 @@ export const updatePostHandler = async ({
 
 export const getPostHandler = async ({ input, ctx }: { input: GetByIdInput; ctx: Context }) => {
   try {
-    const post = await assertPostVisibleToViewer({
-      ...input,
-      user: ctx.user,
-      views: credentialViews(ctx),
-    });
+    const views = credentialViews(ctx);
+    const post = await assertPostVisibleToViewer({ ...input, user: ctx.user, views });
 
     // "Published with <app>" chip. Resolved HERE rather than inside
     // `getPostDetail` for two reasons: this is the single tRPC read the post
@@ -700,7 +697,8 @@ export const getPostHandler = async ({ input, ctx }: { input: GetByIdInput; ctx:
       ? await getPostTextsForViewer({
           postId: post.id,
           browsingLevel: storylineReaderLevel(ctx, undefined),
-          seesAll: !!ctx.user && (ctx.user.id === post.user.id || !!ctx.user.isModerator),
+          seesAll:
+            !!ctx.user && ((views.asOwner && ctx.user.id === post.user.id) || views.asModerator),
         })
       : [];
 
@@ -910,7 +908,7 @@ export const getPostResourcesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertPostVisibleToViewer({ ...input, user: ctx.user });
+    await assertPostVisibleToViewer({ ...input, user: ctx.user, views: credentialViews(ctx) });
     const resources = await getPostResources({
       ...input,
       userId: ctx.user?.id,
