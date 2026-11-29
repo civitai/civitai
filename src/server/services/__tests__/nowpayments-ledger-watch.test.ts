@@ -18,7 +18,6 @@ const row = (id: number, over: Partial<Row> = {}): Row => ({
   ...over,
 });
 
-// The ledger: external ids that have a Buzz transaction.
 let ledger: Set<string>;
 let payinHashes: Map<number, string>;
 let failing: Set<number>;
@@ -29,7 +28,10 @@ const findTransaction = vi.fn(async (externalId: string) => {
   if (failing.has(id)) throw new Error('buzz timeout');
   return ledger.has(externalId) ? { transactionId: externalId } : null;
 });
-const getPaymentStatus = vi.fn(async (id: number) => ({ payin_hash: payinHashes.get(id) ?? null }));
+let unknownToNp: Set<number>;
+const getPaymentStatus = vi.fn(async (id: number) =>
+  unknownToNp.has(id) ? null : { payin_hash: payinHashes.get(id) ?? null }
+);
 const kvSet = vi.fn(async (_key: string, value: unknown) => {
   stored = value;
 });
@@ -60,6 +62,7 @@ beforeEach(() => {
   ledger = new Set();
   payinHashes = new Map();
   failing = new Set();
+  unknownToNp = new Set();
   stored = [];
 });
 
@@ -139,6 +142,33 @@ describe('checkCreditedDepositsInLedger', () => {
 
     expect(report.missing.map((m) => m.paymentId)).toEqual(['601']);
     expect(kvSet).not.toHaveBeenCalled();
+  });
+
+  it('counts a payment NowPayments cannot find as a failed lookup, not a miss', async () => {
+    seed([row(801)]);
+    unknownToNp.add(801);
+
+    const report = await checkCreditedDepositsInLedger(deps);
+
+    expect(report).toMatchObject({ missing: [], lookupFailed: 1, failedIds: ['801'] });
+  });
+
+  it('counts window rows past the cap as not checked', async () => {
+    seed([row(901)]);
+    dbMock.dbRead.cryptoDeposit.count.mockResolvedValue(2001 as never);
+
+    const report = await checkCreditedDepositsInLedger(deps);
+
+    expect(report.notChecked).toBe(2000);
+  });
+
+  it('warns when its list cannot be read', async () => {
+    stored = { not: 'a list' };
+    seed([]);
+
+    const report = await checkCreditedDepositsInLedger(deps);
+
+    expect(report.warning).toMatch(/could not be read/);
   });
 
   it('only reads: writes nothing but its own list', async () => {

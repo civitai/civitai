@@ -98,19 +98,27 @@ describe('watch-open-nowpayments job', () => {
     expect(result.listed).toEqual(listed);
   });
 
-  it('mails the digest for a credited deposit missing from the ledger, with nothing else to report', async () => {
-    const missingLedger = {
-      ...ledger,
-      missing: [
-        {
-          paymentId: '1000000003',
-          userId: 7,
-          username: 'u',
-          status: 'finished',
-          buzzCredited: 5000,
-        },
-      ],
-    };
+  it.each([
+    [
+      'a credited deposit missing from the ledger',
+      {
+        missing: [
+          {
+            paymentId: '1000000003',
+            userId: 7,
+            username: 'u',
+            status: 'finished',
+            buzzCredited: 5000,
+          },
+        ],
+      },
+    ],
+    ['a failed ledger lookup', { lookupFailed: 1, failedIds: ['1000000004'] }],
+    ['rows the check left unchecked', { notChecked: 3 }],
+    ['a ledger check that did not run', { error: 'buzz down' }],
+    ['a ledger check that skipped its list', { warning: 'list unreadable' }],
+  ])('mails the digest for %s, with nothing else to report', async (_name, over) => {
+    const missingLedger = { ...ledger, ...over };
     watchOpenDeposits.mockResolvedValueOnce({
       checked: 0,
       closed: 0,

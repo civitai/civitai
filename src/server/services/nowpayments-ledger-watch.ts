@@ -6,18 +6,21 @@ import { logToAxiom } from '~/server/logging/client';
 import { getTransactionByExternalId } from '~/server/services/buzz.service';
 import { manualPayinCreditExternalId } from '~/server/services/nowpayments-settle-decision';
 import type { LedgerCheckReport } from '~/server/email/templates/openCryptoDepositDigest.email';
+import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import dayjs from '~/shared/utils/dayjs';
 
 /**
- * Deposits marked credited with no Buzz transaction, or whose lookup failed, as
- * `{ id, since }`. Re-checked every run until a crediting transaction appears, the row stops
+ * Deposits marked credited with no Buzz transaction, whose lookup failed, or that the time
+ * budget left unchecked, as `{ id, since }`. Re-checked every run until a crediting transaction appears, the row stops
  * being marked credited, or the entry is LEDGER_MISSING_TTL_DAYS old. Support may add a bare id.
  */
 export const WATCH_LEDGER_MISSING_KEY = 'nowpayments:watch-ledger-missing';
 /** Overlaps the daily run, so one missed run leaves no gap. */
 const WINDOW_HOURS = 48;
-/** Per run, for the window and for the list each. */
+/** Most window rows checked per run; the list has its own cap of the same size. */
 const CAP = 2000;
+/** Failed-lookup ids named in the digest; the rest are counted. */
+const FAILED_IDS_SHOWN = 50;
 /** Skips rows credited moments ago, which a lagging ledger read could miss. */
 const SETTLE_MINUTES = 10;
 /** Keeps the list, and the digest it feeds, from growing without end. */
@@ -130,14 +133,12 @@ const ledgerState = async (deps: LedgerWatchDeps, paymentId: number): Promise<Le
 
 const mapLimited = async <T, R>(items: T[], fn: (item: T) => Promise<R>) => {
   const out: R[] = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
+  await limitConcurrency(
+    items.map((item, i) => async () => {
+      out[i] = await fn(item);
+    }),
+    CONCURRENCY
+  );
   return out;
 };
 
@@ -172,7 +173,9 @@ export const checkCreditedDepositsInLedger = async (
     dbRead.cryptoDeposit.findMany({
       where: windowWhere,
       select,
-      orderBy: { updatedAt: 'desc' },
+      // Oldest first: past the cap, the rows left for the next run are the newest, which stay
+      // in the window longest.
+      orderBy: { updatedAt: 'asc' },
       take: CAP,
     }),
     dbRead.cryptoDeposit.count({ where: windowWhere }),
@@ -183,7 +186,10 @@ export const checkCreditedDepositsInLedger = async (
   const expired = listed.filter((e) => dayjs.utc(e.since).isBefore(expiredBefore)).map((e) => e.id);
   if (expired.length)
     log('warning', 'Ledger watch entries expired unresolved; dropped', { paymentIds: expired });
-  const live = listed.filter((e) => !expired.includes(e.id));
+  // Oldest first, so an entry nearest expiry is checked before one past the cap.
+  const live = listed
+    .filter((e) => !expired.includes(e.id))
+    .sort((a, b) => a.since.localeCompare(b.since));
   const listedIds = live.slice(0, CAP).map((e) => e.id);
   const pastCap = live.slice(CAP).map((e) => e.id);
 
@@ -225,7 +231,8 @@ export const checkCreditedDepositsInLedger = async (
       paymentIds: resolved,
     });
 
-  // Unresolved rows are listed, so none is lost when it leaves the window unchecked.
+  // Checked or budget-skipped, an unresolved row is listed so it outlives the window. Window rows
+  // past the cap are only counted (notChecked), and the digest is sent for them.
   const add = checked.filter((c) => c.state !== 'present').map((c) => c.paymentId);
   const drop = new Set([...resolved, ...notCredited, ...expired]);
   try {
@@ -245,7 +252,11 @@ export const checkCreditedDepositsInLedger = async (
     });
   }
 
+  const failedIds = checked
+    .filter((c) => c.state === 'lookup_failed')
+    .map((c) => String(c.paymentId));
   return {
+    ...(list ? {} : { warning: 'the re-check list could not be read; listed ids were skipped' }),
     missing: checked
       .filter((c) => c.state === 'missing')
       .map(({ paymentId }) => {
@@ -258,8 +269,8 @@ export const checkCreditedDepositsInLedger = async (
           buzzCredited: row?.buzzCredited ?? null,
         };
       }),
-    lookupFailed: checked.filter((c) => c.state === 'lookup_failed').length,
-    failedIds: checked.filter((c) => c.state === 'lookup_failed').map((c) => String(c.paymentId)),
+    lookupFailed: failedIds.length,
+    failedIds: failedIds.slice(0, FAILED_IDS_SHOWN),
     notChecked:
       Math.max(0, windowTotal - inWindow.length) +
       pastCap.length +

@@ -59,6 +59,8 @@ export type LedgerCheckReport = {
   notChecked: number;
   /** Set when the check did not run; the counts are then zero, not clean. */
   error?: string;
+  /** Set when the check ran but part of it was skipped. */
+  warning?: string;
 };
 
 export type OpenCryptoDepositDigestData = {
@@ -75,9 +77,15 @@ const ledgerSummary = (l: LedgerCheckReport) =>
     ? `Ledger check did not run: ${l.error}`
     : `Marked credited but no Buzz transaction: ${l.missing.length}. Ledger lookups failed: ${
         l.lookupFailed
-      }${l.failedIds.length ? ` (${l.failedIds.join(', ')})` : ''}. Not checked this run: ${
-        l.notChecked
-      }.`;
+      }${
+        l.failedIds.length
+          ? ` (${l.failedIds.join(', ')}${
+              l.lookupFailed > l.failedIds.length
+                ? ` and ${l.lookupFailed - l.failedIds.length} more`
+                : ''
+            })`
+          : ''
+      }. Not checked this run: ${l.notChecked}.${l.warning ? ` Warning: ${l.warning}.` : ''}`;
 
 const LEDGER_NOTE =
   'These deposits are marked credited, but the Buzz ledger has no transaction for them. Hand them to the NowPayments desk; do not credit them from this digest.';
