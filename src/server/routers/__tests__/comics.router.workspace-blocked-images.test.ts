@@ -473,6 +473,15 @@ describe('the panel debug view, an update and a duplicate of a blocked panel', (
     });
   });
 
+  it('debug info returns stored error text without its links', async () => {
+    dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
+      ...panelRow(clean()),
+      errorMessage: 'Generation failed: bad input https://host.example/in.png rejected',
+    } as never);
+    const { panel } = await callerFor(UPLOADER).getPanelDebugInfo({ panelId: 7 });
+    expect(panel.errorMessage).toBe('Generation failed: bad input [link] rejected');
+  });
+
   it('an update returns no image or candidate key of a blocked panel', async () => {
     const update = async (image: object) => {
       dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(panelRow(image) as never);

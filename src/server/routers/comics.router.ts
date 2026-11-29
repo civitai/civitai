@@ -271,6 +271,8 @@ function withheldPreviewUrl(output: { blockedReason?: string | null; url?: unkno
 
 /** Orchestrator error text can quote an input's URL. */
 const withoutUrls = (text: string) => text.replace(/https?:\/\/\S+/g, '[link]');
+/** A panel's stored error text, which rows written before the scrub may still hold with a URL. */
+const storedErrorText = (text: string | null) => text && withoutUrls(text);
 
 function normalizeCandidateNsfwLevel(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -744,8 +746,8 @@ type PanelDisplay<P> = {
   isOwner?: boolean;
   keepSourceImage?: (value: string) => boolean;
   withheld?: (panel: P) => boolean;
-  /** False for a copy that is stored: only the block decides, not the domain or the selection's
-   *  visibility, which every later read applies again. */
+  /** False for a copy that is stored: the domain's level rule is skipped, and selected ids are
+   *  copied unchecked. Every read applies both again through this function. */
   viewerRules?: boolean;
 };
 
@@ -1603,7 +1605,7 @@ export const comicsRouter = router({
         ).map((panel) => {
           const shown = {
             ...panel,
-            errorMessage: panel.errorMessage && withoutUrls(panel.errorMessage),
+            errorMessage: storedErrorText(panel.errorMessage),
           };
           // The uploader keeps the id and meta of their own image, to fix what holds it back.
           const hidden = !panel.imageUrl && panel.image?.userId !== ctx.user.id;
@@ -3133,7 +3135,7 @@ export const comicsRouter = router({
             ctx
           )),
           workflowId: panel.workflowId,
-          errorMessage: panel.errorMessage,
+          errorMessage: storedErrorText(panel.errorMessage),
           createdAt: panel.createdAt,
           updatedAt: panel.updatedAt,
         },
@@ -3218,7 +3220,7 @@ export const comicsRouter = router({
             id: panel.id,
             status: panel.status,
             imageUrl: storedImageUrl,
-            errorMessage: panel.errorMessage,
+            errorMessage: storedErrorText(panel.errorMessage),
           };
         }
 
@@ -3260,7 +3262,7 @@ export const comicsRouter = router({
               id: panel.id,
               status: panel.status,
               imageUrl: storedImageUrl,
-              errorMessage: panel.errorMessage,
+              errorMessage: storedErrorText(panel.errorMessage),
             };
           }
           // SFW-domain mature output: the orchestrator returns a blurred
@@ -3604,7 +3606,7 @@ export const comicsRouter = router({
               id: updated.id,
               status: updated.status,
               imageUrl: updated.imageUrl,
-              errorMessage: updated.errorMessage,
+              errorMessage: storedErrorText(updated.errorMessage),
             };
           }
         } catch (error) {
@@ -3627,7 +3629,7 @@ export const comicsRouter = router({
               id: updated.id,
               status: updated.status,
               imageUrl: updated.imageUrl,
-              errorMessage: updated.errorMessage,
+              errorMessage: storedErrorText(updated.errorMessage),
             };
           }
           // Any other read failure is transient — don't fail the poll, just return current state.
@@ -3639,7 +3641,7 @@ export const comicsRouter = router({
           id: panel.id,
           status: panel.status,
           imageUrl: storedImageUrl,
-          errorMessage: panel.errorMessage,
+          errorMessage: storedErrorText(panel.errorMessage),
         };
       })();
       // Every key the poll emits, stored or just downloaded, goes out only as the block allows.

@@ -237,6 +237,17 @@ describe('comics.pollPanelStatus - an output that has not been rated yet', () =>
     expect(console.error).not.toHaveBeenCalled();
   });
 
+  it('returns stored error text without its links', async () => {
+    givenPanel({
+      errorMessage: 'Generation failed: bad input https://host.example/in.png rejected',
+    });
+    givenWorkflow([output('b1')]);
+
+    const result = await caller().pollPanelStatus({ panelId: PANEL_ID });
+
+    expect(result.errorMessage).toBe('Generation failed: bad input [link] rejected');
+  });
+
   it('completes the same panel once the output is rated', async () => {
     givenPanel();
     givenWorkflow([output('b1', { nsfwLevel: 'pg' })]);
