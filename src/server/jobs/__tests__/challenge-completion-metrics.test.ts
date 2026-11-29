@@ -43,6 +43,7 @@ const {
   mockGetExistingWinnersForRetry,
   mockResolveEventContext,
   mockChallengeClaimStillHeld,
+  mockClaimChallengeSettlement,
   mockCompleteChallengeIfClaimHeld,
   mockRefundUserChallengeFunds,
   mockCreateNotification,
@@ -61,6 +62,7 @@ const {
   mockGetExistingWinnersForRetry: vi.fn().mockResolvedValue([]),
   mockResolveEventContext: vi.fn().mockResolvedValue(undefined),
   mockChallengeClaimStillHeld: vi.fn(),
+  mockClaimChallengeSettlement: vi.fn(),
   mockCompleteChallengeIfClaimHeld: vi.fn(),
   mockRefundUserChallengeFunds: vi.fn().mockResolvedValue({ refundedEntries: 0 }),
   mockCreateNotification: vi.fn().mockResolvedValue(undefined),
@@ -107,6 +109,7 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', async () => {
 
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   challengeClaimStillHeld: mockChallengeClaimStillHeld,
+  claimChallengeSettlement: mockClaimChallengeSettlement,
   claimChallengeForCompletion: mockClaimChallengeForCompletion,
   completeChallengeIfClaimHeld: mockCompleteChallengeIfClaimHeld,
   computeDynamicPool: vi.fn(),
@@ -266,6 +269,8 @@ const TAKEOVER_STAMP = '2026-07-29T12:11:00.000Z';
 // Stands in for `Challenge.metadata.completingClaimedAt` as the row carries it while this run
 // executes; `undefined` is a row with no stamp at all.
 let rowClaimStamp: string | undefined = CLAIM_STAMP;
+// Stands in for `Challenge.metadata.settlement`, as claimChallengeSettlement records it.
+let settlement: 'payout' | 'refund' | undefined;
 
 // Mirrors the SQL predicate shared by both claim-guarded helpers: only a stamp that is present AND
 // different proves a takeover, so an absent stamp still lets the run through.
@@ -380,6 +385,14 @@ beforeEach(() => {
   vi.mocked(recordChallengePrizePaidBuzz).mockName('recordChallengePrizePaidBuzz');
   mockChallengeClaimStillHeld.mockImplementation(async (_challengeId: number, claimedAt: string) =>
     stampAllows(claimedAt)
+  );
+  settlement = undefined;
+  mockClaimChallengeSettlement.mockImplementation(
+    async ({ claimedAt, kind }: { claimedAt: string; kind: 'payout' | 'refund' }) => {
+      if (!stampAllows(claimedAt) || (settlement && settlement !== kind)) return false;
+      settlement = kind;
+      return true;
+    }
   );
   mockCompleteChallengeIfClaimHeld.mockImplementation(
     async ({ challengeId, claimedAt }: { challengeId: number; claimedAt: string }) => {
@@ -668,10 +681,14 @@ const { legacyAbsoluteEngine } = await import(
 describe('pickWinnersForChallenge — a close that keeps refusing', () => {
   const HOUR = 60 * 60 * 1000;
   /** One completion attempt whose close is refused; the counter write answers `refusals`. */
-  async function refusedClose(refusals: number, endedAgoMs: number) {
-    vi.spyOn(legacyAbsoluteEngine, 'rankField').mockRejectedValueOnce(
-      new CloseRefusedError('pairwise close refused', 2)
-    );
+  async function refusedClose(
+    refusals: number,
+    endedAgoMs: number,
+    rank: () => Promise<never> = async () => {
+      throw new CloseRefusedError('pairwise close refused', 2);
+    }
+  ) {
+    vi.spyOn(legacyAbsoluteEngine, 'rankField').mockImplementationOnce(rank);
     mockGetChallengeById.mockResolvedValue(challengeRecordWith('User'));
     mockChallengeJudgeRow('User');
     mockJudgedEntryRows([
@@ -719,10 +736,11 @@ describe('pickWinnersForChallenge — a close that keeps refusing', () => {
   });
 
   it('refunds nothing when its claim was taken over before the refund', async () => {
-    // Held at the pre-judging check, lost by the time the cap would refund.
-    mockChallengeClaimStillHeld.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-    await refusedClose(24, HOUR);
-    expect(legacyAbsoluteEngine.rankField).toHaveBeenCalled();
+    // Held at the pre-judging check, lost while the field was being ranked.
+    await refusedClose(24, HOUR, async () => {
+      rowClaimStamp = TAKEOVER_STAMP;
+      throw new CloseRefusedError('pairwise close refused', 2);
+    });
     expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
     expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
   });
@@ -732,5 +750,101 @@ describe('pickWinnersForChallenge — a close that keeps refusing', () => {
     await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
     expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
     expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
+  });
+});
+
+describe('pickWinnersForChallenge — a challenge is settled once', () => {
+  const HOUR = 60 * 60 * 1000;
+  const field = () => {
+    mockGetChallengeById.mockResolvedValue(challengeRecordWith('User'));
+    mockChallengeJudgeRow('User');
+    mockJudgedEntryRows([
+      { imageId: 1, userId: 100, username: 'alice' },
+      { imageId: 2, userId: 200, username: 'bob' },
+    ]);
+    mockDbWriteQueryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
+      (strings as unknown as string[]).join('').includes('closeRefusals')
+        ? [{ refusals: 24, endsAt: new Date(Date.now() - HOUR) }]
+        : []) as never);
+    mockGenerateWinners.mockResolvedValue({
+      process: 'llm',
+      outcome: 'llm-picked',
+      model: 'test-model',
+      usage: {},
+      winners: [
+        { creator: 'alice', creatorId: 100, reason: 'best' },
+        { creator: 'bob', creatorId: 200, reason: 'second' },
+      ],
+    });
+  };
+  const nothingSettled = () => {
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
+    expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
+  };
+
+  it('pays nothing from a slow ranking run that lost its claim to a refund', async () => {
+    field();
+    // While this run ranks, its claim is re-taken and the new run refunds at the cap.
+    vi.spyOn(legacyAbsoluteEngine, 'rankField').mockImplementationOnce(async (_ctx, entries) => {
+      rowClaimStamp = TAKEOVER_STAMP;
+      settlement = 'refund';
+      return entries;
+    });
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(mockGenerateWinners).not.toHaveBeenCalled();
+    nothingSettled();
+  });
+
+  it('refunds nothing at the cap once another run recorded a payout', async () => {
+    field();
+    settlement = 'payout';
+    vi.spyOn(legacyAbsoluteEngine, 'rankField').mockRejectedValueOnce(
+      new CloseRefusedError('pairwise close refused', 2)
+    );
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    nothingSettled();
+  });
+
+  it('finishes a recorded refund instead of paying, when its field now ranks', async () => {
+    field();
+    settlement = 'refund';
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(mockGenerateWinners).not.toHaveBeenCalled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockRefundUserChallengeFunds).toHaveBeenCalledTimes(1);
+    expect(completedChallengeIds).toEqual([1]);
+  });
+
+  it('pays no existing winners of a challenge that recorded a refund', async () => {
+    field();
+    settlement = 'refund';
+    mockGetExistingWinnersForRetry.mockResolvedValue([
+      { userId: 100, imageId: 1, place: 1, buzzAwarded: 100, reason: 'best' },
+    ]);
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    nothingSettled();
+  });
+
+  it('records the payout before paying a ranked field', async () => {
+    field();
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(settlement).toBe('payout');
+    expect(mockCreatePrizes).toHaveBeenCalledTimes(1);
+    expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement.mock.invocationCallOrder[0]).toBeLessThan(
+      mockCreateChallengeWinner.mock.invocationCallOrder[0]
+    );
   });
 });

@@ -1063,6 +1063,37 @@ export async function completeChallengeIfClaimHeld({
   return result > 0;
 }
 
+/** How a completion settles a challenge's money: winners are paid, or the pool is refunded. */
+export type ChallengeSettlement = 'payout' | 'refund';
+
+/**
+ * Records `kind` as the challenge's settlement before any money moves, and says whether this run
+ * may settle that way. It lands only while the run's claim is held on a Completing challenge, and
+ * only if no other kind is recorded, so once one kind lands no run ever settles the other: a
+ * challenge is never both paid and refunded. The same kind recorded by an earlier, crashed run lets
+ * this run finish it, since payouts and refunds are each idempotent.
+ */
+export async function claimChallengeSettlement({
+  challengeId,
+  claimedAt,
+  kind,
+}: {
+  challengeId: number;
+  claimedAt: string;
+  kind: ChallengeSettlement;
+}): Promise<boolean> {
+  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+    UPDATE "Challenge"
+    SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{settlement}', to_jsonb(${kind}::text))
+    WHERE id = ${challengeId}
+      AND status = ${ChallengeStatus.Completing}::"ChallengeStatus"
+      AND COALESCE(metadata->>'completingClaimedAt', '') IN ('', ${claimedAt})
+      AND COALESCE(metadata->>'settlement', ${kind}) = ${kind}
+    RETURNING id
+  `;
+  return rows.length > 0;
+}
+
 /**
  * Reset challenges stuck in 'Completing' status back to 'Active' for retry.
  * A challenge is considered stuck if it has been in Completing for longer than timeoutMinutes.

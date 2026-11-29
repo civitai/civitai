@@ -90,6 +90,7 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', async () => {
 
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
+  claimChallengeSettlement: vi.fn().mockResolvedValue(true),
   completeChallengeIfClaimHeld: vi.fn().mockResolvedValue(true),
   claimChallengeForCompletion: mockClaimChallengeForCompletion,
   computeDynamicPool: vi.fn(),

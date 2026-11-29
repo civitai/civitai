@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 import { freshPersistedWinner } from './persisted-winner.fixture';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockDbReadQueryRaw = dbMock.dbRead.$queryRaw;
@@ -62,7 +63,7 @@ vi.mock('~/server/events', () => ({
 }));
 
 vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/server/flipt/client')>();
+  const actual = await importOriginal<typeof FliptClient>();
   return { ...actual, isFlipt: vi.fn().mockResolvedValue(false) };
 });
 
@@ -83,6 +84,7 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', async () => {
 
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
+  claimChallengeSettlement: vi.fn().mockResolvedValue(true),
   completeChallengeIfClaimHeld: mockCompleteChallengeIfClaimHeld,
   claimChallengeForCompletion: mockClaimChallengeForCompletion,
   computeDynamicPool: vi.fn(),

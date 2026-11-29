@@ -21,6 +21,7 @@ import { eventEngine } from '~/server/events';
 import {
   challengeClaimStillHeld,
   claimChallengeForCompletion,
+  claimChallengeSettlement,
   completeChallengeIfClaimHeld,
   computeDynamicPool,
   distributePrizes,
@@ -1721,6 +1722,16 @@ export async function pickWinnersForChallenge(
         prize: w.buzzAwarded,
         reason: w.reason,
       }));
+      if (
+        !(await claimChallengeSettlement({
+          challengeId: currentChallenge.challengeId,
+          claimedAt,
+          kind: 'payout',
+        }))
+      ) {
+        logClaimLost(currentChallenge.challengeId, 'payout-settlement');
+        return;
+      }
 
       // Still close the collection if not already closed
       await endChallenge(currentChallenge);
@@ -1824,9 +1835,14 @@ export async function pickWinnersForChallenge(
           : undefined
       );
       const completeWithNoWinners = async () => {
-        // A run whose claim was taken over must not refund what the new run may still pay out.
-        if (!(await challengeClaimStillHeld(currentChallenge.challengeId, claimedAt))) {
-          logClaimLost(currentChallenge.challengeId, 'zero-entries-completion');
+        if (
+          !(await claimChallengeSettlement({
+            challengeId: currentChallenge.challengeId,
+            claimedAt,
+            kind: 'refund',
+          }))
+        ) {
+          logClaimLost(currentChallenge.challengeId, 'refund-settlement');
           return;
         }
         // Zero-winner completion of a paid user challenge strands its entry fees + initial prize in
@@ -1903,6 +1919,18 @@ export async function pickWinnersForChallenge(
           challengeId: currentChallenge.challengeId,
           payload: { refusals, withheld: error.withheld },
         });
+        await completeWithNoWinners();
+        return;
+      }
+      if (
+        !(await claimChallengeSettlement({
+          challengeId: currentChallenge.challengeId,
+          claimedAt,
+          kind: 'payout',
+        }))
+      ) {
+        logClaimLost(currentChallenge.challengeId, 'payout-settlement');
+        // Finishes a refund already recorded for this challenge; a lost claim settles nothing.
         await completeWithNoWinners();
         return;
       }

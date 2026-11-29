@@ -125,6 +125,7 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', async (importOrigina
   // ownership — that has its own tests. Left real, it issues an extra query these cases do not
   // stub and fails on the destructure rather than on anything they assert.
   challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
+  claimChallengeSettlement: vi.fn().mockResolvedValue(true),
   completeChallengeIfClaimHeld: mockCompleteChallengeIfClaimHeld,
   computeDynamicPool: vi.fn(),
   distributePrizes: vi.fn(),

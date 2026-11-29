@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type * as PrizeService from '~/server/services/prize.service';
+import type * as FliptClient from '~/server/flipt/client';
+import type * as ChallengeMetrics from '~/server/prom/challenge.metrics';
 import client from 'prom-client';
 import type { PersistedChallengeWinner } from '~/server/games/daily-challenge/challenge-winner-reconcile';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -62,13 +64,13 @@ vi.mock('~/server/events', () => ({
 }));
 
 vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/server/flipt/client')>();
+  const actual = await importOriginal<typeof FliptClient>();
   return { ...actual, isFlipt: vi.fn().mockResolvedValue(false) };
 });
 
 // Spy THROUGH to the real record helpers so assertions read the real registry series.
 vi.mock('~/server/prom/challenge.metrics', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/server/prom/challenge.metrics')>();
+  const actual = await importOriginal<typeof ChallengeMetrics>();
   return {
     ...actual,
     recordChallengeCompleted: vi.fn(actual.recordChallengeCompleted),
@@ -104,6 +106,7 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', async () => {
 
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
+  claimChallengeSettlement: vi.fn().mockResolvedValue(true),
   completeChallengeIfClaimHeld: mockCompleteChallengeIfClaimHeld,
   buildChallengeModerationText: vi.fn(),
   claimChallengeForCompletion: mockClaimChallengeForCompletion,
