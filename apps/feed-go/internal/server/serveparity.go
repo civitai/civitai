@@ -204,7 +204,7 @@ func (m *Metrics) seedServeParity() {
 	}
 	// The site-search churn check's series, whatever FEED_GO_SEARCH_PARITY_FACET_COUNTS reads.
 	for _, phase := range []string{searchStampBefore, searchStampAfter} {
-		for _, r := range []string{"ok", "error"} {
+		for _, r := range []string{"ok", "error", "forbidden"} {
 			m.SearchParityIndexReads.WithLabelValues(EndpointSearch, phase, r)
 		}
 	}

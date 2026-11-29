@@ -177,6 +177,10 @@ type IndexStamper interface {
 	IndexUpdatedAt(ctx context.Context, uid string) (string, error)
 }
 
+// ErrIndexForbidden is IndexUpdatedAt's error for a 401 or 403: the key may not read the index's
+// metadata (the backend's `indexes.get` action), as opposed to a failed or malformed read.
+var ErrIndexForbidden = errors.New("sitesearch: index info refused for the key")
+
 // maxIndexInfoBody caps the bytes read from an index's metadata (`GET /indexes/<uid>`: its uid, primary
 // key and two instants).
 const maxIndexInfoBody = 64 << 10
@@ -201,6 +205,9 @@ func (c *Client) IndexUpdatedAt(ctx context.Context, uid string) (string, error)
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxIndexInfoBody+1))
 	if err != nil {
 		return "", err
+	}
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return "", fmt.Errorf("%w (status %d)", ErrIndexForbidden, res.StatusCode)
 	}
 	if res.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("sitesearch: index info status %d", res.StatusCode)

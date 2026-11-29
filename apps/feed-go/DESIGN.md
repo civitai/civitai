@@ -4546,7 +4546,7 @@ handed back, `bearer-token`), so `skipped_credential` does not occur in practice
     read: one read per index (at most the route's `sitesearch.Indexes`), on the served request's
     path, at the sample rate. The second read is taken only for a replay whose only difference is a
     churnable count, after the comparison (so the window it closes ends the comparison's time after
-    Node's answer). `feed_go_search_parity_index_reads_total{feed_endpoint="site-search",phase=before|after,result=ok|error}`
+    Node's answer). `feed_go_search_parity_index_reads_total{feed_endpoint="site-search",phase=before|after,result=ok|error|forbidden}` (forbidden: a 401/403, the key may not read index metadata, so the switch reads nothing)
     counts each read, and `feed_go_search_parity_churn_total{feed_endpoint="site-search",verdict=moved|unmoved|unread}` each
     churnable counts-only replay (`moved` is the `facet_counts` count); both are seeded. A read the
     key may not make (the backend refuses `GET /indexes/<uid>` to a key without that action) is an

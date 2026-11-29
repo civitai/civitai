@@ -336,7 +336,13 @@ func (s *Server) readIndexStamps(ctx context.Context, phase string, uids []strin
 	for _, uid := range uids {
 		at, err := s.Search.IndexStamps.IndexUpdatedAt(ctx, uid)
 		if err != nil {
-			s.Metrics.SearchParityIndexReads.WithLabelValues(EndpointSearch, phase, "error").Inc()
+			result := "error"
+			if errors.Is(err, sitesearch.ErrIndexForbidden) {
+				// The key may not read index metadata: the check can then never read a stamp, and the
+				// switch classifies every replay as with it off.
+				result = "forbidden"
+			}
+			s.Metrics.SearchParityIndexReads.WithLabelValues(EndpointSearch, phase, result).Inc()
 			return nil
 		}
 		s.Metrics.SearchParityIndexReads.WithLabelValues(EndpointSearch, phase, "ok").Inc()
