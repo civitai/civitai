@@ -4080,8 +4080,9 @@ export const comicsRouter = router({
             CASE WHEN jsonb_typeof(metadata->'candidateImages') = 'array'
               THEN metadata->'candidateImages' ELSE '[]'::jsonb END
           ) c
-          WHERE jsonb_typeof(c) = 'object' AND c->>'key' = ${input.selectedImageKey}
-            AND COALESCE(c->>'requiresUnlock', 'false') <> 'true'
+          WHERE (jsonb_typeof(c) = 'string' AND c #>> '{}' = ${input.selectedImageKey})
+            OR (jsonb_typeof(c) = 'object' AND c->>'key' = ${input.selectedImageKey}
+              AND COALESCE(c->>'requiresUnlock', 'false') <> 'true')
         )
       `;
       if (!selected)
@@ -4103,18 +4104,29 @@ export const comicsRouter = router({
         await createImageResources({ imageId: image.id }).catch((e) =>
           console.error(`Failed to materialize resources for selected panel image ${image.id}:`, e)
         );
-        updated = await dbWrite.comicPanel.update({
-          where: { id: input.panelId },
-          data: { imageId: image.id },
-        });
+        // Only onto this request's own claim: a later selection of the same panel owns it now.
+        const attached = await dbWrite.$executeRaw`
+          UPDATE "ComicPanel" SET "imageId" = ${image.id}, "updatedAt" = now()
+          WHERE id = ${input.panelId} AND "imageUrl" = ${input.selectedImageKey} AND "imageId" IS NULL
+        `;
+        if (!attached)
+          throw throwBadRequestError('This panel was changed meanwhile. Please select again.');
+        // primary: the row this request just wrote.
+        updated = await dbWrite.comicPanel.findUniqueOrThrow({ where: { id: input.panelId } });
       } catch (error) {
-        // Put back the selection the panel had, so it never points at a key with no Image.
-        await dbWrite.comicPanel
-          .update({
-            where: { id: input.panelId },
-            data: { status: panel.status, imageUrl: panel.imageUrl, imageId: panel.imageId },
-          })
-          .catch(() => undefined);
+        // Put back the selection the panel had, only while the claim is still this request's, so it
+        // never points at a key with no Image.
+        await dbWrite.$executeRaw`
+          UPDATE "ComicPanel"
+          SET status = ${panel.status}::"ComicPanelStatus", "imageUrl" = ${panel.imageUrl},
+            "imageId" = ${panel.imageId}, "updatedAt" = now()
+          WHERE id = ${input.panelId} AND "imageUrl" = ${input.selectedImageKey} AND "imageId" IS NULL
+        `.catch((restoreError) =>
+          console.error(
+            `Failed to restore panel ${input.panelId} after a failed selection:`,
+            restoreError
+          )
+        );
         throw error;
       }
 

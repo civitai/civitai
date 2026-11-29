@@ -1037,6 +1037,7 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
       expect(copiedMetadata()).toEqual([{ quantity: 1 }]);
     });
 
+    // Pins the green-site policy, civitai/civitai#10848.
     it('keeps, made on the green site, the selected images and candidates only the domain hides', async () => {
       dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
         ...source,
@@ -1219,7 +1220,7 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
     await pg.exec(
       `ALTER TABLE "ComicPanel" ADD COLUMN IF NOT EXISTS "imageUrl" text, ADD COLUMN IF NOT EXISTS "imageId" int`
     );
-    const select = async (stored: Record<string, unknown>) => {
+    const select = async (stored: Record<string, unknown> | string) => {
       await pg.query(`UPDATE "ComicPanel" SET metadata = $1, "imageUrl" = NULL WHERE id = $2`, [
         JSON.stringify({ candidateImages: [stored] }),
         PANEL_ID,
@@ -1231,6 +1232,13 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
       });
       dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
       mocks.createImage.mockClear();
+      dbMock.dbWrite.comicPanel.findUniqueOrThrow.mockResolvedValue({
+        id: PANEL_ID,
+        projectId: 11,
+        status: 'Ready',
+        imageUrl: 'picked-key',
+        metadata: {},
+      } as never);
       const outcome = await caller()
         .selectPanelImage({ panelId: PANEL_ID, selectedImageKey: 'picked-key' })
         .then(() => 'selected')
@@ -1257,6 +1265,62 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
       imageUrl: 'picked-key',
       imagesMade: 1,
     });
+    // An older row stores a candidate as its bare key.
+    expect(await select('picked-key')).toEqual({
+      outcome: 'selected',
+      imageUrl: 'picked-key',
+      imagesMade: 1,
+    });
+  });
+
+  it('keeps the image of the selection that claimed the panel last when two selections overlap', async () => {
+    await pg.exec(
+      `ALTER TABLE "ComicPanel" ADD COLUMN IF NOT EXISTS "imageUrl" text, ADD COLUMN IF NOT EXISTS "imageId" int`
+    );
+    const candidateImages = [
+      { key: 'first-key', nsfwLevel: 1 },
+      { key: 'second-key', nsfwLevel: 1 },
+    ];
+    await pg.query(
+      `UPDATE "ComicPanel" SET metadata = $1, "imageUrl" = NULL, "imageId" = NULL WHERE id = $2`,
+      [JSON.stringify({ candidateImages }), PANEL_ID]
+    );
+    givenPanel({
+      status: 'AwaitingSelection',
+      imageUrl: null,
+      imageId: null,
+      metadata: { candidateImages },
+    });
+    dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+    dbMock.dbWrite.comicPanel.findUniqueOrThrow.mockResolvedValue({
+      id: PANEL_ID,
+      projectId: 11,
+      status: 'Ready',
+      imageUrl: 'second-key',
+      metadata: {},
+    } as never);
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve));
+    mocks.createImage
+      .mockImplementationOnce(async () => {
+        await firstHeld;
+        return { id: 901 };
+      })
+      .mockImplementationOnce(async () => ({ id: 902 }));
+
+    const first = caller()
+      .selectPanelImage({ panelId: PANEL_ID, selectedImageKey: 'first-key' })
+      .then(() => 'selected')
+      .catch((e: Error) => e.message);
+    await vi.waitFor(() => expect(mocks.createImage).toHaveBeenCalledTimes(1));
+    await caller().selectPanelImage({ panelId: PANEL_ID, selectedImageKey: 'second-key' });
+    releaseFirst();
+
+    expect(await first).toMatch(/changed meanwhile/);
+    const [row] = (
+      await pg.query(`SELECT "imageUrl", "imageId" FROM "ComicPanel" WHERE id = $1`, [PANEL_ID])
+    ).rows;
+    expect(row).toEqual({ imageUrl: 'second-key', imageId: 902 });
   });
 
   it('sends no key for a slot still blocked after the unlock, though the slot keeps it stored', async () => {
@@ -1387,7 +1451,7 @@ describe('selectPanelImage and addReferenceImages return media only as the block
         .mockResolvedValueOnce(
           (blocked ? [blockedRow('blocked-key'), blockedRow('ctx-blocked')] : []) as never
         );
-      dbMock.dbWrite.comicPanel.update.mockResolvedValue({
+      dbMock.dbWrite.comicPanel.findUniqueOrThrow.mockResolvedValue({
         id: PANEL_ID,
         status: 'Ready',
         imageUrl: 'panel-key',
