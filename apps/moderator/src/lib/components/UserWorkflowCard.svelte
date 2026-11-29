@@ -8,7 +8,6 @@
     WorkflowOrigin,
   } from '$lib/server/user-workflows.service';
 
-  // A fact about the row's tags, not a guess at how it was submitted.
   const ORIGIN_LABEL: Record<WorkflowOrigin, string> = {
     appblock: 'app block',
     onsite: 'site generator',

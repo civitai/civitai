@@ -145,7 +145,7 @@ function readBlob(
   if (!raw || typeof raw !== 'object') return null;
   const b = raw as Blobish;
   const url = str(b.url);
-  // `available: false` still carries a URL, and it 404s. The url is dropped here, not in the panel.
+  // `available: false` still carries a URL, and it 404s.
   if (!url || b.available === false) {
     const reason = str(b.blockedReason);
     // `none` is the orchestrator's own "not blocked".

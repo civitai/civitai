@@ -135,8 +135,6 @@ describe('getUserGeneratedWorkflows', () => {
     expect(image.negativePrompt).toBe('blurry');
     expect(image.workflow).toBe('txt2img');
     expect(image.ecosystem).toBe('Flux1');
-    // The unavailable one is NOT returned as media — rendering it gives a broken tile and reads as
-    // "the panel is failing" rather than "that output is gone". It gave no reason, so it has none.
     expect(image.media.map((m) => m.id)).toEqual(['a.png']);
     expect(image.media[0]).toMatchObject({ type: 'image', width: 1024, height: 768 });
     expect(image.withheld).toStrictEqual([{ id: 'b.png', reason: null }]);

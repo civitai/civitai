@@ -97,10 +97,10 @@ describe('/api/user-workflows resource names', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const call = async () => {
+  const call = async (search = '') => {
     const res = (await GET({
       params: { userId: '5' },
-      url: new URL('http://x/api/user-workflows/5'),
+      url: new URL(`http://x/api/user-workflows/5${search}`),
       locals: { user: { id: 1 }, grants: { 'user.generations.view': true } },
     } as never)) as Response;
     return { status: res.status, body: (await res.json()) as { items: GeneratedWorkflow[] } };
@@ -108,6 +108,15 @@ describe('/api/user-workflows resource names', () => {
 
   it('names the resources of the page it returns', async () => {
     const { status, body } = await call();
+    expect(status).toBe(200);
+    expect(body.items[0].resources[0].model).toMatchObject({
+      name: 'Base Model',
+      versionName: 'v1.0',
+    });
+  });
+
+  it('names the resources of the listed workflows', async () => {
+    const { status, body } = await call('?ids=5-20260818171734275');
     expect(status).toBe(200);
     expect(body.items[0].resources[0].model).toMatchObject({
       name: 'Base Model',
