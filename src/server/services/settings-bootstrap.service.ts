@@ -51,7 +51,10 @@ type LogThrottle = Map<string, { at: number; suppressed: number }>;
  * At most one event per key per process per minute, so a hung dependency logs once a minute rather
  * than once per render. `suppressed` counts the events dropped since the previous one sent.
  */
-function logBootstrapWarning(key: string, data: MixedObject) {
+function logBootstrapWarning(
+  key: string,
+  data: { type: 'warning'; name: string; message: string; member?: string; timeoutMs?: number }
+) {
   const g = globalThis as typeof globalThis & { [LOG_THROTTLE]?: LogThrottle };
   const throttle = (g[LOG_THROTTLE] ??= new Map());
   const now = Date.now();
@@ -62,7 +65,16 @@ function logBootstrapWarning(key: string, data: MixedObject) {
     return;
   }
   throttle.set(key, { at: now, suppressed: 0 });
-  logToAxiom(last?.suppressed ? { ...data, suppressed: last.suppressed } : data).catch();
+  // Extra keys ride under `payload`: the default dataset is at its field limit and drops new top-level ones.
+  const { type, name, message, member, timeoutMs } = data;
+  logToAxiom({
+    type,
+    name,
+    message,
+    payload: last?.suppressed
+      ? { member, timeoutMs, suppressed: last.suppressed }
+      : { member, timeoutMs },
+  });
 }
 
 /**

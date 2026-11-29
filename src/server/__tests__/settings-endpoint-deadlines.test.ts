@@ -241,7 +241,8 @@ describe('settings bootstrap deadline log', () => {
     vi
       .mocked(logToAxiom)
       .mock.calls.filter(
-        ([data]) => data.name === 'settings bootstrap deadline' && data.member === 'getLiveNow'
+        ([data]) =>
+          data.name === 'settings bootstrap deadline' && data.payload?.member === 'getLiveNow'
       );
 
   it('goes to the default datastream', async () => {
@@ -258,19 +259,21 @@ describe('settings bootstrap deadline log', () => {
       await vi.runAllTimersAsync();
     }
     expect(liveNowDeadlines()).toHaveLength(1);
-    expect(liveNowDeadlines()[0][0]).not.toHaveProperty('suppressed');
+    expect(liveNowDeadlines()[0][0].payload).not.toHaveProperty('suppressed');
 
     vi.setSystemTime(Date.now() + 60_000);
     invoke();
     await vi.runAllTimersAsync();
     expect(liveNowDeadlines()).toHaveLength(2);
-    expect(liveNowDeadlines()[1][0]).toMatchObject({ member: 'getLiveNow', suppressed: 4 });
+    expect(liveNowDeadlines()[1][0]).toMatchObject({
+      payload: { member: 'getLiveNow', suppressed: 4 },
+    });
 
     vi.setSystemTime(Date.now() + 60_000);
     invoke();
     await vi.runAllTimersAsync();
     expect(liveNowDeadlines()).toHaveLength(3);
-    expect(liveNowDeadlines()[2][0]).not.toHaveProperty('suppressed');
+    expect(liveNowDeadlines()[2][0].payload).not.toHaveProperty('suppressed');
   });
 });
 
@@ -469,6 +472,7 @@ describe('settings bootstrap during a server render', () => {
       type: 'warning',
       name: 'settings bootstrap failed',
       message: 'connect ECONNREFUSED db.internal.example:5432',
+      payload: {},
     });
 
     const { done, json } = invoke();
