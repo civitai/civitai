@@ -281,7 +281,6 @@ describe('the Training Studio dataset marker on an edit', () => {
  * about the old object describes the new one. To whoever is about to "simplify" this back into an
  * in-place url update: the new id is the point; do not reuse the old row.
  */
-
 describe('a new upload creates a new file record', () => {
   it('deletes the old record and creates an unscanned one with the new id', async () => {
     const result = await updateFile({ id: 1, url: NEW_URL, sizeKB: 2048, userId: 7 });
