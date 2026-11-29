@@ -7038,7 +7038,7 @@ async function getImageAttributions(
     return attribution;
   };
   const postIds = uniq(images.map((image) => image.postId)).filter(isDefined);
-  // The primary: a resource row the replica has not caught up on would serve its image unheld.
+  // The primary: a resource or post row the replica has not caught up on would serve its image unheld.
   const [resources, posts] = await Promise.all([
     dbWrite.$queryRaw<{ imageId: number; modelVersionId: number; detected: boolean }[]>`
       SELECT "imageId", "modelVersionId", detected
@@ -7047,14 +7047,18 @@ async function getImageAttributions(
         AND "modelVersionId" IN (${Prisma.join(versionIds)})
     `,
     postIds.length
-      ? postVersionCache().fetch(postIds)
-      : ({} as Record<string, { modelVersionId: number | null }>),
+      ? dbWrite.post.findMany({
+          where: { id: { in: postIds }, modelVersionId: { in: versionIds } },
+          select: { id: true, modelVersionId: true },
+        })
+      : [],
   ]);
   for (const { imageId, modelVersionId, detected } of resources)
     (detected ? of(imageId).auto : of(imageId).manual).push(modelVersionId);
+  const postedTo = new Map(posts.map((post) => [post.id, post.modelVersionId]));
   for (const image of images) {
-    const postedTo = image.postId ? posts[image.postId]?.modelVersionId : undefined;
-    if (postedTo) of(image.id).postedTo = postedTo;
+    const versionId = image.postId ? postedTo.get(image.postId) : undefined;
+    if (versionId) of(image.id).postedTo = versionId;
   }
   return attributions;
 }

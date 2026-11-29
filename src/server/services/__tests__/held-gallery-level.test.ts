@@ -50,6 +50,19 @@ beforeEach(() => {
   }: {
     where: { id: { in: number[] } };
   }) => where.id.in.map((id) => ({ id, modelVersionId: id === 7 ? null : id / 10 }))) as never);
+  // The same posts on the primary, filtered by version when the query names some.
+  dbMock.dbWrite.post.findMany.mockImplementation((async ({
+    where,
+  }: {
+    where: { id: { in: number[] }; modelVersionId?: { in: number[] } };
+  }) =>
+    where.id.in
+      .map((id) => ({ id, modelVersionId: id === 7 ? null : id / 10 }))
+      .filter(
+        (post) =>
+          !where.modelVersionId ||
+          (post.modelVersionId !== null && where.modelVersionId.in.includes(post.modelVersionId))
+      )) as never);
   dbMock.dbRead.resourceReview.findUnique.mockImplementation((async ({
     where,
   }: {
@@ -428,6 +441,10 @@ describe('getHeldVersionLevelsOfModels', () => {
 // at the level of its most held model.
 describe('holdHubRows', () => {
   const [PG, PG13, R] = [1, 2, 4];
+  // The replica has not caught up on any post: what a page is posted to must come from the primary.
+  beforeEach(() => {
+    dbMock.dbRead.post.findMany.mockResolvedValue([] as never);
+  });
   type Resource = { imageId: number; modelVersionId: number; detected: boolean };
   // Stands in for the ImageResourceNew read, filtering by the ids the query was built with.
   const stubResources = (resources: Resource[]) =>
