@@ -49,8 +49,9 @@ export function getTagDisplayName(name: string) {
 }
 
 /**
- * A hidden-tag picker's label. A moderation tag shows the label the site draws on images, marked so
- * it is not mistaken for a user tag of the same name; any other tag keeps its own name.
+ * A hidden-tag picker's label. A tag named after a moderation category shows the label the site
+ * draws on images, marked so it is not mistaken for a user tag of that label; any other tag keeps
+ * its own name.
  */
 export function hiddenTagLabel(name: string) {
   const moderationLabel = moderationDisplayNames[name];
