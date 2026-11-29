@@ -252,13 +252,14 @@ func (s *Server) enqueue(endpoint string, writes []beacon.Write) string {
 	return ""
 }
 
-// InsertOf is one direct insert of rows (all of one table): their JSONEachRow body, one row per line.
+// InsertOf is one direct insert of rows (all of one table): their JSONEachRow body, one row per line,
+// and their count (Rows), which the insert writer counts its rows by.
 func InsertOf(rows []beacon.Write) beacon.Write {
 	body := make([][]byte, len(rows))
 	for i, r := range rows {
 		body[i] = r.Body
 	}
-	return beacon.Write{Table: rows[0].Table, Body: bytes.Join(body, []byte("\n")), Sink: beacon.SinkClickHouse, Insert: rows[0].Insert}
+	return beacon.Write{Table: rows[0].Table, Body: bytes.Join(body, []byte("\n")), Sink: beacon.SinkClickHouse, Insert: rows[0].Insert, Rows: len(rows)}
 }
 
 // ReasonDisabled is the fallback reason of a /api/track/batch request while TrackBatchServe is off.

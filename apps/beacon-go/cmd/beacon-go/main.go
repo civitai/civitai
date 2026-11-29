@@ -75,12 +75,15 @@ func trackerWriter(cfg *config.Config, metrics *server.Metrics, reg prometheus.R
 
 // insertWriter builds and starts the serve-mode direct ClickHouse writer (the impression and feed
 // events inserts), counted under the same series as the tracker rows (tables `impressions` and
-// `feedEvents`, one count per insert).
+// `feedEvents`, one count per insert) and, row by row, under beacon_go_track_batch_insert_rows_total.
 func insertWriter(cfg *config.Config, metrics *server.Metrics) *tracker.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConnsPerHost = cfg.ClickHouseWorkers
 	w := tracker.NewClickHouse(cfg.ClickHouseHost, cfg.ClickHouseUsername, cfg.ClickHousePassword, &http.Client{Transport: tr})
 	w.Record = func(table, result string) { metrics.TrackerWrites.WithLabelValues(table, result).Inc() }
+	w.RecordRows = func(table, result string, rows int) {
+		metrics.TrackBatchInsertRows.WithLabelValues(table, result).Add(float64(rows))
+	}
 	w.Observe = func(table string, d time.Duration) {
 		metrics.TrackerSendSeconds.WithLabelValues(table).Observe(d.Seconds())
 	}

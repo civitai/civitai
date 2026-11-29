@@ -20,7 +20,8 @@ import (
 )
 
 // insertWriter's wiring: an insert reaches ClickHouse as the impressions INSERT with basic auth and
-// is counted under table `impressions`.
+// is counted under table `impressions`: once in beacon_go_tracker_writes_total, and its 3 rows in
+// beacon_go_track_batch_insert_rows_total.
 func TestInsertWriterWiresTheMetrics(t *testing.T) {
 	type got struct{ query, user string }
 	seen := make(chan got, 1)
@@ -32,7 +33,7 @@ func TestInsertWriterWiresTheMetrics(t *testing.T) {
 	defer ch.Close()
 	metrics := server.NewMetrics(prometheus.NewRegistry())
 	w := insertWriter(&config.Config{ClickHouseHost: ch.URL, ClickHouseUsername: "u", ClickHousePassword: "p", ClickHouseWorkers: 1, ClickHouseQueue: 2}, metrics)
-	if !w.Enqueue(beacon.Write{Table: beacon.TableImpressions, Body: []byte(`{"userId":0}`), Sink: beacon.SinkClickHouse}) {
+	if !w.Enqueue(beacon.Write{Table: beacon.TableImpressions, Body: []byte("{\"userId\":0}\n{\"userId\":0}\n{\"userId\":0}"), Sink: beacon.SinkClickHouse, Rows: 3}) {
 		t.Fatal("insert refused")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -46,10 +47,14 @@ func TestInsertWriterWiresTheMetrics(t *testing.T) {
 	if n := testutil.ToFloat64(metrics.TrackerWrites.WithLabelValues(beacon.TableImpressions, "ok")); n != 1 {
 		t.Fatalf("ok inserts %v", n)
 	}
+	if n := testutil.ToFloat64(metrics.TrackBatchInsertRows.WithLabelValues(beacon.TableImpressions, "ok")); n != 3 {
+		t.Fatalf("ok insert rows %v", n)
+	}
 }
 
 // No FLIPT_URL: no rate source (every feed batch falls back). A bad one is a start-up error. A good
-// one reads the `feed-events-sample-rate` variant in the background.
+// one reads the `feed-events-sample-rate` variant in the background, and a pod that has just started
+// reading it reports the warm-up band (every rate, 0..1), not the 0.2 it read.
 func TestFeedSampleRate(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if f, err := feedSampleRate(context.Background(), &config.Config{}, log); f != nil || err != nil {
@@ -82,7 +87,7 @@ func TestFeedSampleRate(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if lo, hi, ok := f(); ok {
-			if lo != 0.2 || hi != 0.2 {
+			if lo != 0 || hi != 1 {
 				t.Fatalf("rate %v..%v", lo, hi)
 			}
 			break

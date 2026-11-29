@@ -227,9 +227,9 @@ still end `failed` or `dropped` at shutdown (§3), as a Node send can fail:
 | `track-impression` | the batch has an `impression` event and the impressions sink is off |
 | `track-feed` | the batch has a `feed` event and the feed sink is off |
 | `track-impression-event-points` | an impression names an Image, Model or Article while a scored event's points window (`previewFrom ?? startDate` to `endDate + finalizeAfterMs`, widened by an hour each side) is open: Node may award view points for it, which depends on the hat map in Redis and writes Redis and the ledger; not reproduced |
-| `track-feed-sample-rate` | a feed event, and no current reading of the `feed-events-sample-rate` variant (Flipt not configured, or no successful read in the last minute; any 404 is a failed read, never a rate of 0). The rate used is the highest reading of the last 2 min, so a decrease takes effect only after Node has seen it |
-| `track-feed-sampled` | a feed event of a sampled session and the feed rows sink (`BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS`) off |
-| `track-feed-rate-changing` | the feed rows sink on, and a feed event's session hashes between the lowest and the highest reading of the sample rate in the last 2 min (the dial moved): Node, which sees a change later, may hold either, so Node decides. Under the lowest it is recorded at both; at or above the highest at neither |
+| `track-feed-sample-rate` | a feed event, and no current reading of the `feed-events-sample-rate` variant (Flipt not configured, or no successful read in the last minute; any 404 is a failed read, never a rate of 0). The rate used is the highest reading of the last 2 min, so a decrease takes effect only after Node has seen it. For the first 2 min of readings (after start-up, or after a gap past a minute) the band is every rate, 0 to 1: a change made just before this service began reading may not have reached Node, so no feed session is decided (`track-feed-rate-changing`, or `track-feed-sampled` with the rows sink off) |
+| `track-feed-sampled` | a feed event of a session sampled at the highest reading of the last 2 min (during the warm-up, every session) and the feed rows sink (`BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS`) off |
+| `track-feed-rate-changing` | the feed rows sink on, and a feed event's session hashes between the lowest and the highest reading of the sample rate in the last 2 min (the dial moved), or any feed event during the warm-up (the band is 0 to 1 until this service has held readings for 2 min): Node, which sees a change later, may hold either, so Node decides. Under the lowest it is recorded at both; at or above the highest at neither |
 | `track-feed-page` | the feed rows sink on, and a sampled feed event's `page` is neither empty nor in the copy of the build's page routes: Node's build may list it (a page added since the copy) or label it `other`; not decidable here |
 | `track-action-unported` | an `Experiment_Exposure` action (its schema reads the experiment registry) |
 | `track-event-invalid` | an element this service's copy of the schema does not accept: Node would drop it, but a value Node has started accepting since the copy was taken would be lost, so Node decides |
@@ -373,9 +373,14 @@ the rows this service computed for each compared batch it would answer (a match 
 never a fallback, an error or a dropped sample), nothing written; `path="serve"`, the rows of each
 batch served, counted once its writers took them (after both reservations hold; an impression or a
 feed insert counts each of its rows, unlike `beacon_go_tracker_writes_total`, which counts inserts).
-A served row can still end `failed` or `dropped` in `beacon_go_tracker_writes_total` afterwards.
-Beside the Node app's own row counts it gives a balance per table during a serve ramp: every served
-batch is one Node never sees.
+A served row can still end `failed` or `dropped` afterwards; what became of it is counted by row
+where it is sent: `search` and `actions` in `beacon_go_tracker_writes_total` (one POST per row), and
+`impressions` and `feedEvents` in `beacon_go_track_batch_insert_rows_total{table, result}` (seeded at
+0; each insert adds its row count under its result, `ok`, `rejected`, `failed` or `dropped`, once
+known, the shutdown give-up and a reservation committed after the writer closed included). Per pod
+and table, once the queues are drained, `rows_total{path="serve"}` equals the sum over `result` of
+the matching per-row series. Beside the Node app's own row counts it gives a balance per table during
+a serve ramp: every served batch is one Node never sees.
 
 **Coverage.** A match ratio over the batches this service answers says nothing about how many it
 answers. Each compared track batch it would answer is also counted in

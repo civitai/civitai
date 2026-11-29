@@ -18,7 +18,8 @@ var Endpoints = []string{beacon.EndpointPing, beacon.EndpointPulse, beacon.Endpo
 
 // Tables are the tables the beacons write: the tracker tables, and `impressions` and `feedEvents`,
 // inserted directly (their beacon_go_tracker_writes_total counts inserts, not rows: one per
-// impression event, one per batch's feed rows; beacon_go_track_batch_rows_total counts rows).
+// impression event, one per batch's feed rows; beacon_go_track_batch_insert_rows_total counts their
+// rows by result).
 var Tables = []string{beacon.TablePageViews, beacon.TableViews, beacon.TableSearch, beacon.TableActions, beacon.TableImpressions, beacon.TableFeedEvents}
 
 // TrackBatchTables are the tables a /api/track/batch batch writes: the `table` label of
@@ -27,6 +28,10 @@ var TrackBatchTables = []string{beacon.TableSearch, beacon.TableActions, beacon.
 
 // TrackBatchRowPaths are the `path` label of beacon_go_track_batch_rows_total.
 var TrackBatchRowPaths = []string{"shadow", "serve"}
+
+// InsertTables are the tables written by direct ClickHouse insert: the `table` label of
+// beacon_go_track_batch_insert_rows_total.
+var InsertTables = []string{beacon.TableImpressions, beacon.TableFeedEvents}
 
 // Metrics are the beacon_go_* series. Every label takes values from a fixed set.
 type Metrics struct {
@@ -58,11 +63,32 @@ type Metrics struct {
 	// compared batches. A match ratio alone cannot say how much traffic it covers.
 	TrackBatchAnswered *prometheus.CounterVec
 	// TrackBatchRows counts /api/track/batch rows, once per row, by path and table: `serve`, the rows
-	// of each batch served, counted when its writers took them (an impression or feed insert counts
-	// each of its rows); `shadow`, the rows this service computed for each compared batch it would
-	// answer (a match or a mismatch, never a fallback). Beside the Node app's own row counts it gives
-	// a balance per table: a served row is one Node did not write.
+	// of each batch served, counted when its writers' queues took them (an impression or feed insert
+	// counts each of its rows), before any is sent; `shadow`, the rows this service computed for each
+	// compared batch it would answer (a match or a mismatch, never a fallback). Beside the Node app's
+	// own row counts it gives a balance per table: a served row is one Node did not write.
+	//
+	// What became of the served rows is counted by result where they are sent, so per table, once
+	// every queued row has its result (the queues drained, or Close gave up and counted the rest as
+	// dropped):
+	//
+	//	search, actions (one tracker POST per row):
+	//	  rows_total{path="serve",table} == sum by (table) of beacon_go_tracker_writes_total{table,result}
+	//	impressions, feedEvents (direct inserts of several rows):
+	//	  rows_total{path="serve",table} == sum by (table) of TrackBatchInsertRows{table,result}
+	//
+	// beacon_go_tracker_writes_total cannot balance the inserted tables: it counts an insert once
+	// whatever its row count. Each side is a per-pod counter, so the balance holds per pod and over
+	// any window that starts and ends with the queues empty; in between the two differ by the rows
+	// still queued or being sent.
 	TrackBatchRows *prometheus.CounterVec
+	// TrackBatchInsertRows counts the rows of the direct ClickHouse inserts (serve mode only), by
+	// table (InsertTables) and the insert's result (tracker.Results): each insert adds its row count
+	// once its result is known (ok; rejected, a 4xx; failed, a 5xx or a network error with its one
+	// attempt spent; dropped, the queue refused it, the writer had closed when its reservation
+	// committed, or Close gave up on it queued or in flight). Only /api/track/batch writes these
+	// tables, so it balances beacon_go_track_batch_rows_total{path="serve"} (see TrackBatchRows).
+	TrackBatchInsertRows *prometheus.CounterVec
 }
 
 // TrackBatchAnsweredResults are TrackBatchAnswered's results per path.
@@ -125,9 +151,19 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "beacon_go_track_batch_rows_total",
 			Help: "/api/track/batch rows, one count per row, by path (serve: rows of served batches its writers took; shadow: rows computed for compared batches this service would answer) and table (search | actions | impressions | feedEvents).",
 		}, []string{"path", "table"}),
+		TrackBatchInsertRows: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "beacon_go_track_batch_insert_rows_total",
+			Help: "Rows of the direct ClickHouse inserts (serve mode only), by table (impressions | feedEvents) and the insert's result (ok | rejected | failed | dropped), counted once the result is known. Per table it sums to beacon_go_track_batch_rows_total{path=\"serve\"} once the queue is drained.",
+		}, []string{"table", "result"}),
 	}
 	reg.MustRegister(m.Requests, m.Fallbacks, m.ShadowCompare, m.ShadowDiffs, m.TrackerWrites, m.TrackerSendSeconds, m.Panics,
-		m.RevocationReadErrors, m.JWKSRefresh, m.JWKSStale, m.SessionCookieSlot, m.TrackBatchAnswered, m.TrackBatchRows)
+		m.RevocationReadErrors, m.JWKSRefresh, m.JWKSStale, m.SessionCookieSlot, m.TrackBatchAnswered, m.TrackBatchRows,
+		m.TrackBatchInsertRows)
+	for _, table := range InsertTables {
+		for _, r := range tracker.Results {
+			m.TrackBatchInsertRows.WithLabelValues(table, r)
+		}
+	}
 	for _, path := range TrackBatchRowPaths {
 		for _, table := range TrackBatchTables {
 			m.TrackBatchRows.WithLabelValues(path, table)

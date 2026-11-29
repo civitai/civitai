@@ -864,7 +864,7 @@ func TestTrackBatchServeFeedRows(t *testing.T) {
 		t.Fatalf("%d inserts: %+v", len(iw.rows), iw.rows)
 	}
 	for i := range want {
-		if iw.rows[i].Table != want[i].Table || iw.rows[i].Insert != want[i].Insert || iw.rows[i].Sink != want[i].Sink || !bytes.Equal(iw.rows[i].Body, want[i].Body) {
+		if iw.rows[i].Table != want[i].Table || iw.rows[i].Insert != want[i].Insert || iw.rows[i].Sink != want[i].Sink || iw.rows[i].Rows != 2 || !bytes.Equal(iw.rows[i].Body, want[i].Body) {
 			t.Errorf("insert %d: %+v\n%s", i, iw.rows[i], iw.rows[i].Body)
 		}
 	}
@@ -907,6 +907,16 @@ func TestTrackBatchRowsSeeded(t *testing.T) {
 	}
 	if n := testutil.CollectAndCount(m.TrackerWrites); n != 6*4 {
 		t.Fatalf("%d tracker writes series, want 6 tables × 4 results", n)
+	}
+	if n := testutil.CollectAndCount(m.TrackBatchInsertRows); n != 2*4 {
+		t.Fatalf("%d insert rows series, want 2 tables × 4 results", n)
+	}
+	for _, table := range []string{"impressions", "feedEvents"} {
+		for _, r := range []string{"ok", "rejected", "failed", "dropped"} {
+			if got := testutil.ToFloat64(m.TrackBatchInsertRows.WithLabelValues(table, r)); got != 0 {
+				t.Errorf("insert rows %s %s = %v", table, r, got)
+			}
+		}
 	}
 }
 
@@ -965,7 +975,7 @@ func TestTrackBatchQueuedInBothWritersOrNeither(t *testing.T) {
 
 func TestInsertOf(t *testing.T) {
 	got := InsertOf([]beacon.Write{{Table: "impressions", Body: []byte(`{"a":1}`), Insert: 4}, {Table: "impressions", Body: []byte(`{"a":2}`), Insert: 4}})
-	if got.Table != "impressions" || got.Sink != beacon.SinkClickHouse || got.Insert != 4 || string(got.Body) != "{\"a\":1}\n{\"a\":2}" {
+	if got.Table != "impressions" || got.Sink != beacon.SinkClickHouse || got.Insert != 4 || got.Rows != 2 || string(got.Body) != "{\"a\":1}\n{\"a\":2}" {
 		t.Fatalf("%+v %q", got, got.Body)
 	}
 }

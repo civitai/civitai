@@ -58,8 +58,9 @@ const (
 	ReasonTrackFeedSampled = "track-feed-sampled"
 	// ReasonTrackFeedRateChanging: the feed rows sink is on and a feed event's session is sampled at
 	// the highest recent reading of the sample rate but not at the lowest (the dial moved within
-	// flipt.DecreaseHold): whether Node, which sees a change later than this service, records it is
-	// unknown, so Node decides.
+	// flipt.DecreaseHold), or any feed event while the reader warms up (flipt.Warmup: Bounds is 0..1):
+	// whether Node, which sees a change later than this service, records it is unknown, so Node
+	// decides.
 	ReasonTrackFeedRateChanging = "track-feed-rate-changing"
 	// ReasonTrackFeedPage: the feed rows sink is on and a sampled feed event's `page` is not in this
 	// service's copy of the build's page routes (pageRoutes). Node labels it from its own build's

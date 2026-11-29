@@ -157,18 +157,24 @@ const RefreshInterval = 15 * time.Second
 // reading, and every batch with a feed event falls back to Node.
 const DefaultMaxAge = time.Minute
 
-// DecreaseHold is how long a reading keeps counting after it was read: Value is the highest reading
-// of the last DecreaseHold, so an increase of the rate takes effect at the next refresh and a decrease
-// only once every higher reading is DecreaseHold old. Node sees a change later than this service does
+// DecreaseHold is how long a reading keeps counting after it was read: Bounds' hi is the highest
+// reading of the last DecreaseHold, so an increase of the rate takes effect at the next refresh and a
+// decrease only once every higher reading is DecreaseHold old. Node sees a change later than this service does
 // (its snapshot of the flags is polled every 60 s, it caches the evaluation, and the recorder reuses
 // a reading for 15 s: about 75 s or more), and a session Go treats as unsampled while Node still
 // records it is a feedEvents row nobody writes. Holding the higher rate only sends more batches to
 // Node, which writes them either way. 2 min covers Node's lag with margin.
 const DecreaseHold = 2 * time.Minute
 
+// Warmup is how long a run of readings must last before Bounds trusts it: DecreaseHold, the time a
+// change this service never saw can take to reach Node (see Bounds).
+const Warmup = DecreaseHold
+
 // Rate is one variant flag read in the background and turned into a value by Parse, so a request
-// never waits on Flipt. Value reports no reading until the first read succeeds, and again once the
-// last success is older than MaxAge; otherwise it is the highest reading of the last DecreaseHold.
+// never waits on Flipt. Bounds reports no reading until the first read succeeds, and again once the
+// last success is older than MaxAge; otherwise it is the band of rates Node may be holding: the
+// lowest and the highest reading of the last DecreaseHold, or every rate (0..1) while this service
+// has not yet held readings for DecreaseHold (Warmup).
 type Rate struct {
 	read  func(ctx context.Context) (match bool, variantKey string, err error)
 	parse func(variantKey string) float64
@@ -182,6 +188,9 @@ type Rate struct {
 	mu sync.Mutex
 	// readings are the successful reads of the last DecreaseHold, oldest first (empty: none).
 	readings []reading
+	// since is when the current run of readings began: the first success, or the first one after a
+	// gap that broke the run (see Refresh).
+	since time.Time
 }
 
 type reading struct {
@@ -198,18 +207,17 @@ func NewRate(read func(ctx context.Context) (bool, string, error), parse func(st
 	return &Rate{read: read, parse: parse}
 }
 
-// Value is the current reading, and whether there is one: the highest of the readings Bounds weighs
-// (the latest counts whatever its age; MaxAge, not DecreaseHold, decides when it lapses).
-func (r *Rate) Value() (float64, bool) {
-	_, hi, ok := r.Bounds()
-	return hi, ok
-}
-
-// Bounds is the lowest and the highest of the readings Value weighs (the latest, whatever its age,
-// and every other of the last DecreaseHold), and whether there is a current reading. While the dial
-// is still the two are equal. Across a change they span it, for DecreaseHold after this service saw
-// it: Node, which sees it later, holds one of the two meanwhile, so a session hashing under lo is
-// recorded by Node either way and one at or above hi by neither. hi is Value.
+// Bounds is the lowest and the highest of the readings it weighs (the latest, whatever its age, and
+// every other of the last DecreaseHold), and whether there is a current reading. While the dial is
+// still the two are equal. Across a change they span it, for DecreaseHold after this service saw it:
+// Node, which sees it later, holds one of the two meanwhile, so a session hashing under lo is
+// recorded by Node either way and one at or above hi by neither.
+//
+// That band only covers changes this service saw. Until it has held readings for DecreaseHold (since
+// its first reading, or since a gap broke the run), a change made just before it started reading may
+// still be on its way to Node, so the band is every rate: lo 0 (no session is kept) and hi 1 (every
+// session is). Every session is then between the two, and every batch with a feed event is Node's
+// to decide, whether it would write a row or write none.
 func (r *Rate) Bounds() (lo, hi float64, ok bool) {
 	if r == nil {
 		return 0, 0, false
@@ -219,6 +227,9 @@ func (r *Rate) Bounds() (lo, hi float64, ok bool) {
 	now := r.now()
 	if len(r.readings) == 0 || now.Sub(r.readings[len(r.readings)-1].at) > r.maxAge() {
 		return 0, 0, false
+	}
+	if now.Sub(r.since) < Warmup {
+		return 0, 1, true
 	}
 	lo = r.readings[len(r.readings)-1].value
 	hi = lo
@@ -232,7 +243,9 @@ func (r *Rate) Bounds() (lo, hi float64, ok bool) {
 
 // Refresh reads the flag once. A success adds a reading (and forgets the ones older than
 // DecreaseHold); any failure, ErrFlagNotFound included, adds none, so the last success stays current
-// until it is MaxAge old.
+// until it is MaxAge old. A success starts a new run (Warmup again) when it is the first, or when the
+// one before it is older than MaxAge (the reading had lapsed) or than DecreaseHold (the readings that
+// would span a change made in the gap are forgotten).
 func (r *Rate) Refresh(ctx context.Context) {
 	match, key, err := r.read(ctx)
 	if err != nil {
@@ -248,6 +261,9 @@ func (r *Rate) Refresh(ctx context.Context) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
+	if n := len(r.readings); n == 0 || now.Sub(r.readings[n-1].at) > min(r.maxAge(), DecreaseHold) {
+		r.since = now
+	}
 	keep := r.readings[:0]
 	for _, rd := range r.readings {
 		if now.Sub(rd.at) <= DecreaseHold {

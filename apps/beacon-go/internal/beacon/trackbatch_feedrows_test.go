@@ -11,6 +11,7 @@ import (
 
 	"github.com/civitai/civitai/apps/beacon-go/internal/auth"
 	"github.com/civitai/civitai/apps/beacon-go/internal/fallback"
+	"github.com/civitai/civitai/apps/beacon-go/internal/flipt"
 )
 
 // feedRowClock is a clock whose milliseconds Format must keep and not round: .9876 s is `.987`.
@@ -238,6 +239,10 @@ func TestTrackBatchFeedRowsRateBounds(t *testing.T) {
 		{"k1", 0.5946884605, 0.75, 1, ""},
 		{"k1", 0.5946884604, 0.75, 0, ReasonTrackFeedRateChanging},
 		{"k1", 0, 0, 0, ""},
+		// The warm-up band (flipt.Rate.Bounds before the pod held readings for DecreaseHold): every
+		// session is between, sampled or not at the dial's actual value.
+		{"tab-0", 0, 1, 0, ReasonTrackFeedRateChanging},
+		{"k1", 0, 1, 0, ReasonTrackFeedRateChanging},
 	}
 	for _, c := range cases {
 		e := feedRowsEngine(&atomic.Int32{}, nil, false)
@@ -247,6 +252,45 @@ func TestTrackBatchFeedRowsRateBounds(t *testing.T) {
 			t.Errorf("%s at %v..%v: %q with %d rows, want %q with %d", c.key, c.lo, c.hi, got, len(out.Writes), c.reason, c.rows)
 		}
 	}
+}
+
+// A pod that starts reading the dial (a real flipt.Rate, at 0.25 throughout) decides no feed session
+// for DecreaseHold after its first reading, the boundary exact: `tab-0` (0.1103, sampled at 0.25) would
+// write a row and `k1` (0.5947, unsampled) none, and both are Node's (track-feed-rate-changing; with
+// the rows sink off, track-feed-sampled, which outranks it). From the boundary on the 0.25 decides.
+func TestTrackBatchFeedRowsWarmup(t *testing.T) {
+	feed := func(key string) string {
+		return `[{"kind":"feed","data":{"event":"load","sessionKey":"` + key + `","feed":"models","page":"/models"}}]`
+	}
+	r := flipt.NewRate(func(context.Context) (bool, string, error) { return true, "0.25", nil }, ParseSampleRate)
+	t0 := time.Unix(50000, 0)
+	now := t0
+	r.Now = func() time.Time { return now }
+	check := func(at time.Duration, sinks Sinks, key string, wantReason string, wantRows int) {
+		t.Helper()
+		now = t0.Add(at)
+		e := feedRowsEngine(&atomic.Int32{}, nil, false)
+		e.TrackBatchSinks = sinks
+		e.FeedSampleRate = r.Bounds
+		out, err := e.Compute(context.Background(), EndpointTrackBatch, batchReq(feed(key), nil))
+		if got := fallback.Reason(err); got != wantReason || len(out.Writes) != wantRows {
+			t.Errorf("%v %s (%+v): %q with %d rows, want %q with %d", at, key, sinks, got, len(out.Writes), wantReason, wantRows)
+		}
+	}
+	for s := 0; s <= 105; s += 15 {
+		now = t0.Add(time.Duration(s) * time.Second)
+		r.Refresh(context.Background())
+	}
+	for _, at := range []time.Duration{0, time.Minute, 2*time.Minute - time.Nanosecond} {
+		check(at, AllSinks, "tab-0", ReasonTrackFeedRateChanging, 0)
+		check(at, AllSinks, "k1", ReasonTrackFeedRateChanging, 0)
+		check(at, feedRowsOff, "tab-0", ReasonTrackFeedSampled, 0)
+		check(at, feedRowsOff, "k1", ReasonTrackFeedSampled, 0)
+	}
+	check(2*time.Minute, AllSinks, "tab-0", "", 1)
+	check(2*time.Minute, AllSinks, "k1", "", 0)
+	check(2*time.Minute, feedRowsOff, "tab-0", ReasonTrackFeedSampled, 0)
+	check(2*time.Minute, feedRowsOff, "k1", "", 0)
 }
 
 // A sampled event's page outside the route copy falls back; so does every other feed rows reason,

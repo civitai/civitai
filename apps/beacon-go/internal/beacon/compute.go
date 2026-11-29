@@ -39,6 +39,9 @@ type Write struct {
 	Body   []byte
 	Sink   WriteSink
 	Insert int
+	// Rows is how many rows the Write carries when it is one direct insert of several (the server's
+	// InsertOf sets it); 0 is one row. The writers count rows by it (tracker.RowCount).
+	Rows int
 }
 
 // WriteSink is where a row goes.
@@ -88,8 +91,9 @@ type Engine struct {
 	// (ComputeShadow).
 	TrackBatchSinks Sinks
 	// FeedSampleRate is the `feed-events-sample-rate` Flipt variant read as parseSampleRate does: the
-	// lowest and highest of its recent readings (flipt.Rate.Bounds; equal while the dial is still),
-	// and whether a current reading exists. Nil, or no reading: a batch with a feed event falls back.
+	// lowest and highest of its recent readings (flipt.Rate.Bounds; equal while the dial is still, 0
+	// and 1 during the reader's warm-up, so every feed session is in between), and whether a current
+	// reading exists. Nil, or no reading: a batch with a feed event falls back.
 	// A session unsampled at hi records nothing on either side; one sampled at lo is recorded by Node
 	// whichever reading it holds; one in between is left to Node (ReasonTrackFeedRateChanging).
 	FeedSampleRate func() (lo, hi float64, ok bool)
