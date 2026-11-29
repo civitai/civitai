@@ -15,7 +15,7 @@ import (
 // ported behind ServePersonalLeadPage1 (modelfeed personal_lead_page1.go).
 const PersonalHotLeadFlag = "personal-hot-lead"
 
-// The personal Hot lead's fallbacks (temporary, until the experiment is decided: DESIGN.md §15.2.3).
+// The personal Hot lead's fallbacks (DESIGN.md §15.2.3): each page falls back while its switch is off.
 const (
 	// ReasonPersonalHotLead is a viewer the flag is on for, on page 1 of a feed Node leads (it carries
 	// the lead) while FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 is off, and on every later page while

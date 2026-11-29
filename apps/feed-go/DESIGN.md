@@ -2932,7 +2932,7 @@ this) leads the first page with the official checkpoints and drops them from eve
   Node's `NOT IN (…)`), so a cursor never re-emits them; a later page (a cursor) runs no pinned page.
   Neither filter relaxes the private-model filter. The answer's `nextCursor` is the main loop's.
 
-### 15.2.3 The personal Hot lead (temporary)
+### 15.2.3 The personal Hot lead
 
 An experiment in the Node app: for a viewer the Flipt flag `personal-hot-lead` is on for, page 1 of
 the default Hot feed leads with models picked for them (`getPersonalLeadIdsForFeed` in
