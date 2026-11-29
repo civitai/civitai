@@ -69,9 +69,8 @@ const NESTED_DENY_RE =
 /**
  * Step types the generator submits for a user: every type `normalizeStepOutput`
  * (orchestration-new.service.ts) shows the user, which a test checks, plus training, plus the
- * language-model, captioning and App Block types. The five `STEP_SHAPES` types (chatCompletion,
- * promptEnhancement, mediaCaptioning, audioCaptioning, customComfy) carry the site's or an App
- * author's own text in their input, so each is written through its own entry there, never the
+ * language-model, captioning and App Block types. A type with a `STEP_SHAPES` entry carries the
+ * site's or an App author's own text in its input, so it is written through that entry, never the
  * generation step's whole-input shape.
  */
 export const USER_STEP_TYPES: ReadonlySet<string> = new Set(

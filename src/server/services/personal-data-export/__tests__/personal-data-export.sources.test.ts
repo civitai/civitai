@@ -528,7 +528,7 @@ describe('exportWorkflows', () => {
     });
   });
 
-  // Pins the FD 75839 export policy (#10782): a user's archive carries their own values and the
+  // Pins the export policy of #10782: a user's archive carries their own values and the
   // results they were shown, never text the site or an App Block author wrote.
   describe('language-model, captioning and App Block steps', () => {
     // Template text the site or an App Block author wrote. It must never reach the export.
@@ -675,7 +675,7 @@ describe('exportWorkflows', () => {
       expect(text).not.toContain(SITE);
     });
 
-    it("App Block run: outputs and resources only, never the author's graph", () => {
+    it("custom workflow step: outputs and resources only, never the author's graph", () => {
       const { step, text } = one({
         _t: 'customComfy',
         Name: '0',
@@ -754,6 +754,35 @@ describe('exportWorkflows', () => {
         Output: { EnhancedPrompt: SITE },
       });
       expect(step).not.toHaveProperty('Output');
+    });
+
+    it('App Block run: a custom workflow step keeps its models, a hidden one writes no result', () => {
+      const comfy = (Name: string) => ({
+        _t: 'customComfy',
+        Name,
+        Input: {
+          Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'],
+          Workflow: { '3': { inputs: { text: AUTHOR } } },
+        },
+        Output: { Blobs: [{ _id: Name, Url: `https://blob/${Name}.png` }] },
+      });
+      const doc = {
+        _id: '777-10',
+        Metadata: {
+          params: { prompt: 'my idea' },
+          blockWorkflowSteps: [{ name: 'graph' }, { name: 'quiet', suppressOutput: true }],
+        },
+        Steps: [comfy('graph'), comfy('quiet')],
+      };
+      expect(isUserGeneration(doc)).toBe(true);
+      const out = reduceWorkflow(doc) as Record<string, any>;
+      expect(out.Steps[0].Input).toEqual({ Resources: ['urn:air:sdxl:checkpoint:civitai:1@2'] });
+      expect(out.Steps[0].Output).toEqual({
+        Blobs: [{ _id: 'graph', Url: 'https://blob/graph.png' }],
+      });
+      expect(out.Steps[1]).not.toHaveProperty('Input');
+      expect(out.Steps[1]).not.toHaveProperty('Output');
+      expect(JSON.stringify(out)).not.toContain(AUTHOR);
     });
 
     it('single-step App Block run: no chat reply, with no workflow record', () => {
