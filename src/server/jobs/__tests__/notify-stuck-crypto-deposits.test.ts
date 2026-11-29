@@ -10,9 +10,9 @@ import {
   type StuckDepositDeps,
 } from '~/server/jobs/notify-stuck-crypto-deposits';
 
-// The six rows of the November 20th digest (Freshdesk 78646): what was paid, and the
+// Six rows from a real digest: what was paid, and the
 // outcome_amount NP quoted, which the digest printed as if it had been received.
-const FD_78646 = [
+const REAL_DIGEST = [
   { id: 1, currency: 'eth', paid: 0.00006405, outcome: 53089.96, network: 'eth' },
   { id: 2, currency: 'eth', paid: 0.00014, outcome: 34888.76, network: 'eth' },
   { id: 3, currency: 'ethop', paid: 4e-8, outcome: 44412.98, network: 'op' },
@@ -33,7 +33,7 @@ const USD_PER_UNIT: Record<string, number> = {
 // NP /estimate refuses amounts below its minimum, as it does for real dust.
 const NP_MIN_ESTIMATE = 0.001;
 
-type Row = (typeof FD_78646)[number];
+type Row = (typeof REAL_DIGEST)[number];
 const paymentId = (r: Row) => 5_000_000_000 + r.id;
 
 const getPaymentStatus = vi.fn();
@@ -106,7 +106,7 @@ beforeEach(() => {
 
 describe('notify-stuck-crypto-deposits digest valuation', () => {
   it('lists only rows worth $1+ at market price, valued from what was actually paid', async () => {
-    seed([...FD_78646, NO_PRICE]);
+    seed([...REAL_DIGEST, NO_PRICE]);
 
     const result = await notifyStuckCryptoDeposits(deps);
 
@@ -117,15 +117,15 @@ describe('notify-stuck-crypto-deposits digest valuation', () => {
         i.usdValue == null ? null : Number(i.usdValue.toFixed(2)),
       ])
     ).toEqual([
-      [String(paymentId(FD_78646[3])), 1.14],
-      [String(paymentId(FD_78646[4])), 3],
+      [String(paymentId(REAL_DIGEST[3])), 1.14],
+      [String(paymentId(REAL_DIGEST[4])), 3],
       [String(paymentId(NO_PRICE)), null],
     ]);
     expect(result).toMatchObject({ digestSent: 3, skippedDust: 4 });
   });
 
   it('never prints the NP quote as money received', async () => {
-    seed([...FD_78646, NO_PRICE]);
+    seed([...REAL_DIGEST, NO_PRICE]);
 
     await notifyStuckCryptoDeposits(deps);
 
@@ -133,21 +133,21 @@ describe('notify-stuck-crypto-deposits digest valuation', () => {
     expect(text).toContain('1.139943 USDCARC on arc | value ~$1.14 |');
     expect(text).toContain('3 USDTTRC20 on trx | value ~$3.00 |');
     expect(text).toContain('250 OBSCURECOIN on obs | value - |');
-    for (const r of [...FD_78646, NO_PRICE]) expect(text).not.toContain(String(r.outcome));
+    for (const r of [...REAL_DIGEST, NO_PRICE]) expect(text).not.toContain(String(r.outcome));
   });
 
   it('keeps dust out of the user refund email and stamps it with the digest', async () => {
-    seed([...FD_78646, NO_PRICE]);
+    seed([...REAL_DIGEST, NO_PRICE]);
 
     await notifyStuckCryptoDeposits(deps);
 
     expect(sendUserEmail).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.cryptoDeposit.updateMany).toHaveBeenCalledTimes(1);
-    expect(stampedIds()).toEqual([...FD_78646, NO_PRICE].map(paymentId).sort());
+    expect(stampedIds()).toEqual([...REAL_DIGEST, NO_PRICE].map(paymentId).sort());
   });
 
   it('stamps dust on its own when nothing reaches the digest', async () => {
-    const dustOnly = [FD_78646[0], FD_78646[2]];
+    const dustOnly = [REAL_DIGEST[0], REAL_DIGEST[2]];
     seed(dustOnly);
 
     const result = await notifyStuckCryptoDeposits(deps);
@@ -159,7 +159,7 @@ describe('notify-stuck-crypto-deposits digest valuation', () => {
   });
 
   it('leaves dust unstamped when the digest fails to send, so it is retried', async () => {
-    seed([...FD_78646]);
+    seed([...REAL_DIGEST]);
     sendDigest.mockRejectedValueOnce(new Error('smtp down'));
 
     const result = await notifyStuckCryptoDeposits(deps);
@@ -169,7 +169,7 @@ describe('notify-stuck-crypto-deposits digest valuation', () => {
   });
 
   it('prices each currency once per run', async () => {
-    seed([...FD_78646, NO_PRICE]);
+    seed([...REAL_DIGEST, NO_PRICE]);
 
     await notifyStuckCryptoDeposits(deps);
 

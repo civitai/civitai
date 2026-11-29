@@ -36,7 +36,7 @@ const route = (p: NonNullable<NpPayment>): 'user' | 'nowpayments' =>
 const DUST_USD = 1;
 
 // Priced per currency from 1 unit, not per payment: NP /estimate errors below its
-// minimum amount, which dust always is, and would leave real dust unpriced.
+// per-currency minimum amount, which most dust is under, and would leave it unpriced.
 const usdUnitPrice = async (
   np: StuckDepositDeps['nowpayments'],
   currency: string,
