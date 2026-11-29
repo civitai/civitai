@@ -35,7 +35,6 @@ const SYS_KEY_LEDGER = [
   'crucible:elo',
   'crucible:judge-entry-votes',
   'crucible:judges',
-  'crucible:judging-session',
   'crucible:served-pair',
   'crucible:user-votes',
   'crucible:vote-outcomes',
