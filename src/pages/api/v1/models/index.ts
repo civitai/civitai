@@ -47,7 +47,7 @@ export const config = {
 /** At most this many searches fill one text-search page (see the handler's query branch). */
 const TEXT_SEARCH_ROUNDS = 3;
 
-/** A failed text search; outside handleEndpointError, as the search has always been. */
+/** A failed text search; answered by the outer catch, not handleEndpointError. */
 class TextSearchError extends Error {
   constructor(readonly error: unknown, readonly transient: boolean) {
     super('text search failed');

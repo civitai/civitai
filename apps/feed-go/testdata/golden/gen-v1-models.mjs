@@ -899,7 +899,8 @@ fx(
   fx('list-query-search-no-hits', list('query=zzzq&limit=5'), w);
 }
 {
-  // A blocked tag empties the page after the search, so every remaining hit is searched for a refill.
+  // A blocked tag empties the page after the search, so each refill round (up to three searches)
+  // finds it empty too.
   const w = baseWorld();
   w.search = { hits: [5971, 5972] };
   w.tagIdsByName = { 'Blocked Thing': 14 };
