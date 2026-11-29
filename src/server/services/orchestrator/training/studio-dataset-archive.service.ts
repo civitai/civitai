@@ -78,11 +78,11 @@ type FileMetadata = Record<string, unknown> & {
 
 /**
  * Placeholders still waiting for their dataset, newest first: the newest workflows are the ones
- * whose blobs are surest to still exist. All but the last condition are the partial index
+ * whose blobs are surest to still exist. The first four conditions are the partial index
  * `ModelFile_studio_dataset_pending_idx` verbatim, so the query stays an index read once the
- * backlog is empty. A row still holds the run's epoch as its url only while it is the placeholder
- * (`isStudioDatasetPlaceholder`); the last condition skips rows backing off after a failed
- * service-token read.
+ * backlog is empty. The url condition filters on top of it: a row holds the run's epoch as its url
+ * only while it is the placeholder (`isStudioDatasetPlaceholder`). The last condition skips rows
+ * backing off after a failed service-token read.
  */
 export async function getPendingStudioDatasetFileIds(limit: number): Promise<number[]> {
   const rows = await dbWrite.$queryRaw<{ id: number }[]>`

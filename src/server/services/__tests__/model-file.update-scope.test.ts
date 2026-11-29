@@ -244,12 +244,6 @@ describe('updateFile', () => {
   });
 });
 
-/**
- * Decision (2026-10-18): a new upload behind an existing file is a new file record. The old row is
- * deleted (its hashes go with it) and a fresh, unscanned row takes its place, so nothing recorded
- * about the old object describes the new one. To whoever is about to "simplify" this back into an
- * in-place url update: the new id is the point; do not reuse the old row.
- */
 describe('the Training Studio dataset marker on an edit', () => {
   const sentMetadata = (url: string) => ({ selectedEpochUrl: url, numImages: 2 });
   const written = () => writtenData().metadata as Record<string, unknown>;
@@ -280,6 +274,13 @@ describe('the Training Studio dataset marker on an edit', () => {
     expect(written().selectedEpochUrl).toBe('https://orch.test/epoch-2');
   });
 });
+
+/**
+ * Decision (2026-10-18): a new upload behind an existing file is a new file record. The old row is
+ * deleted (its hashes go with it) and a fresh, unscanned row takes its place, so nothing recorded
+ * about the old object describes the new one. To whoever is about to "simplify" this back into an
+ * in-place url update: the new id is the point; do not reuse the old row.
+ */
 
 describe('a new upload creates a new file record', () => {
   it('deletes the old record and creates an unscanned one with the new id', async () => {
