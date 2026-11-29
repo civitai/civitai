@@ -296,7 +296,11 @@ const userShape = (step: Record<string, unknown>) => {
 const STEP: Shape = (step) => userShape(step) ?? GENERATION_STEP;
 const CHAINED_STEP: Shape = (step) => userShape(step) ?? CHAINED_GENERATION_STEP;
 
-/** An App Blocks submit stamps `app-block:<appId>` on the server; callers cannot set it. */
+/**
+ * An App Blocks submit stamps `app-block:<appId>` on the server (`buildWorkflowTags`); callers cannot
+ * set it. A run that loses the tag and records no block steps reads as the user's own, so this
+ * depends on `buildWorkflowTags` keeping it.
+ */
 function hasAppBlockTag(doc: Record<string, unknown>): boolean {
   return [doc.Tags, doc.tags].some(
     (tags) => Array.isArray(tags) && tags.some((t) => typeof t === 'string' && isAppBlockTag(t))
@@ -400,6 +404,13 @@ function keepTree(value: unknown): unknown {
     if (CREDENTIAL_NAME_RE.test(k) || CLASSIFIER_NAME_RE.test(k) || NESTED_DENY_RE.test(k))
       continue;
     if (isObject(v) && isBlockedOutput(v)) continue;
+    if (COMFY_GRAPH_KEY_RE.test(k)) {
+      // A site `comfy` step's graph: kept as any tree is, then links, file ids and credentials in it
+      // are masked as in a user's graph.
+      const graph = reduceGraph(v, (g) => keepGraph(keepTree(g)));
+      if (graph !== undefined) out[k] = graph;
+      continue;
+    }
     out[k] = keepTree(v);
   }
   return out;
@@ -408,36 +419,100 @@ function keepTree(value: unknown): unknown {
 export const GRAPH_MEDIA_REMOVED = '[media reference removed]';
 export const GRAPH_CREDENTIAL_REMOVED = '[credential removed]';
 
+const COMFY_GRAPH_KEY_RE = /^comfyworkflow$/i;
+
 /**
- * Anything in a graph value that points at media: a link, an inline file, or a stored file's id,
- * wherever it sits in the string. It could be a file our checks withheld, so it is never written,
- * whatever node holds it.
+ * Anything in a graph value that points at media, wherever it sits in the string. It could be a file
+ * our checks withheld, so it is never written, whatever node holds it: any scheme (`https://`, also
+ * with whitespace around `:` or inside `://`), a protocol-relative `//host`, `www.`, an inline file
+ * (`data:`, also as `data :`) or a blob, a stored file's id, a bare `host.tld/path`, or a long run
+ * of base64 (an inline image with no prefix).
  */
-// Any scheme (`https://`, also with whitespace before or inside `://`), a protocol-relative
-// `//host`, `www.`, an inline or blob file, a stored file's id, or a bare `host.tld/path`.
 const GRAPH_MEDIA_SOURCE =
-  /(\S*:\s*\/\s*\/\S*|(?<!\S)\/\/\S+|\bwww\.\S+|\bdata:\S+|\bblob:\S+|\S*orchestrator:blob\S*|\S*\b[a-z0-9-]+(\.[a-z0-9-]+)+\/\S*)/
+  /(\S*\s*:\s*\/\s*\/\s*\S*|(?<!\S)\/\/\S+|\bwww\.\S+|\bdata\s*:\s*\S+|\bblob:\S+|\S*orchestrator:blob\S*|\S*\b[a-z0-9-]+(\.[a-z0-9-]+)+\/\S*|[a-z0-9+/]{200,}={0,2})/
     .source;
 /**
  * Anything in a graph value shaped like a credential, whatever key holds it: an auth scheme with a
- * token after it, a JWT, a prefixed API key with a digit in it, or 32 hex characters (the shape of
- * a Civitai API key). Plain words after "basic" or "bearer" ("basic shading") are not a token.
+ * token after it, a JWT, a prefixed API key with a digit in it (OpenAI, Hugging Face, GitHub, AWS,
+ * Slack, Google, Replicate), or 32 hex characters (the shape of a Civitai API key). Plain words
+ * after "basic" or "bearer" ("basic shading") are not a token.
  */
 const GRAPH_CREDENTIAL_SOURCE =
-  /(\b(bearer|basic)\s+[\w+/=.~-]{16,}|\beyJ[\w-]+\.[\w-]+(\.[\w-]+)?|\b(sk|pk|rk|hf)[-_](?=[\w-]*\d)[\w-]{16,}|\b[0-9a-f]{32}\b)/
+  /(\b(bearer|basic)\s+[\w+/=.~-]{16,}|\beyJ[\w-]+\.[\w-]+(\.[\w-]+)?|\b(sk|pk|rk|hf|gh[pousr]|github_pat|xox[abpr]|r8)[-_](?=[\w-]*\d)[\w-]{16,}|\b(AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[\w-]{30,}|\b[0-9a-f]{32}\b)/
     .source;
 const GRAPH_MEDIA_RE = new RegExp(GRAPH_MEDIA_SOURCE, 'gi');
 const GRAPH_CREDENTIAL_RE = new RegExp(GRAPH_CREDENTIAL_SOURCE, 'gi');
-const GRAPH_MASKED_KEY_RE = new RegExp(`${GRAPH_MEDIA_SOURCE}|${GRAPH_CREDENTIAL_SOURCE}`, 'i');
+const GRAPH_MEDIA_TEST_RE = new RegExp(GRAPH_MEDIA_SOURCE, 'i');
+const GRAPH_CREDENTIAL_TEST_RE = new RegExp(GRAPH_CREDENTIAL_SOURCE, 'i');
+/** Key names that hold a credential beyond `CREDENTIAL_NAME_RE`: request headers and cloud keys. */
+const GRAPH_CREDENTIAL_KEY_RE = /(authorization|x[-_]?api[-_]?key|access[-_]?key)/i;
 /** Invisible characters that could split a link so the patterns miss it. */
 const INVISIBLE_RE = /[­᠎​-‏⁠-⁤﻿]/g;
 
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  colon: ':',
+  sol: '/',
+  period: '.',
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+};
+
+/** One round of percent- and HTML-entity decoding; a sequence that does not decode is left as is. */
+function decodeOnce(s: string): string {
+  const percent = s.replace(/(%[0-9a-f]{2})+/gi, (m) => {
+    try {
+      return decodeURIComponent(m);
+    } catch {
+      return m;
+    }
+  });
+  return percent.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);?/gi, (m, body: string) => {
+    const hex = /^#x/i.test(body);
+    const code = body[0] === '#' ? parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10) : undefined;
+    if (code !== undefined) return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    return NAMED_ENTITIES[body.toLowerCase()] ?? m;
+  });
+}
+
+/**
+ * The placeholder for a string whose decoded form (percent or HTML-entity encoded, up to three
+ * layers) still holds a link or a credential after masking, or `undefined` when it holds neither.
+ */
+function encodedMarker(s: string): string | undefined {
+  let decoded = s;
+  for (let i = 0; i < 3; i++) {
+    const next = decodeOnce(decoded).replace(INVISIBLE_RE, '');
+    if (next === decoded) break;
+    decoded = next;
+    if (GRAPH_MEDIA_TEST_RE.test(decoded)) return GRAPH_MEDIA_REMOVED;
+    if (GRAPH_CREDENTIAL_TEST_RE.test(decoded)) return GRAPH_CREDENTIAL_REMOVED;
+  }
+  return undefined;
+}
+
+/** Whether a graph key is credential-named or holds a link or a key, plain or encoded. */
+function isMaskedKey(k: string): boolean {
+  const key = k.replace(INVISIBLE_RE, '');
+  return (
+    CREDENTIAL_NAME_RE.test(key) ||
+    GRAPH_CREDENTIAL_KEY_RE.test(key) ||
+    GRAPH_MEDIA_TEST_RE.test(key) ||
+    GRAPH_CREDENTIAL_TEST_RE.test(key) ||
+    encodedMarker(key) !== undefined
+  );
+}
+
 function keepGraphValue(value: unknown): unknown {
   if (typeof value !== 'string') return plain(value);
-  return value
+  const masked = value
     .replace(INVISIBLE_RE, '')
     .replace(GRAPH_MEDIA_RE, GRAPH_MEDIA_REMOVED)
     .replace(GRAPH_CREDENTIAL_RE, GRAPH_CREDENTIAL_REMOVED);
+  // An encoded link or key cannot be masked in place, so the whole value is replaced.
+  return encodedMarker(masked) ?? masked;
 }
 
 function keepGraph(value: unknown): unknown {
@@ -446,8 +521,7 @@ function keepGraph(value: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
     // A key can carry a link or a key as well as a value can; such an entry is left out whole.
-    if (CREDENTIAL_NAME_RE.test(k) || GRAPH_MASKED_KEY_RE.test(k.replace(INVISIBLE_RE, '')))
-      continue;
+    if (isMaskedKey(k)) continue;
     out[k] = keepGraph(v);
   }
   return out;
@@ -457,8 +531,8 @@ function keepGraph(value: unknown): unknown {
  * The orchestrator stores a submitted graph as a JSON string, so it is parsed, reduced and written
  * back as a string, as held. A string that is not a JSON object is left out: it cannot be checked.
  */
-function reduceGraph(value: unknown): unknown {
-  if (isObject(value)) return keepGraph(value);
+function reduceGraph(value: unknown, reduce: (graph: unknown) => unknown = keepGraph): unknown {
+  if (isObject(value)) return reduce(value);
   if (typeof value !== 'string') return undefined;
   let parsed: unknown;
   try {
@@ -466,7 +540,7 @@ function reduceGraph(value: unknown): unknown {
   } catch {
     return undefined;
   }
-  return isObject(parsed) ? JSON.stringify(keepGraph(parsed)) : undefined;
+  return isObject(parsed) ? JSON.stringify(reduce(parsed)) : undefined;
 }
 
 function reduceBy(value: unknown, shape: Shape): unknown {

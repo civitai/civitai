@@ -678,6 +678,8 @@ describe('exportWorkflows', () => {
     });
 
     const ZW = '\u200B';
+    // Built at run time so secret scanners do not read the fixtures as real keys.
+    const fake = (prefix: string, body = 'WITHHELD0123456789abcdefghijklmn') => prefix + body;
     // One input per masking rule, each holding WITHHELD; and controls that must stay as written.
     const USER_GRAPH = {
       '3': {
@@ -695,6 +697,7 @@ describe('exportWorkflows', () => {
           relative: '//localhost/WITHHELD-RELATIVE',
           spaced: 'https : // cdn.example/WITHHELD-SPACED.png',
           invisible: `https:${ZW}/${ZW}/localhost/WITHHELD-INVISIBLE`,
+          invisibleMid: `see https:${ZW}//localhost/WITHHELD-ZW ok`,
           text: '  see HTTPS://Image.Example/WITHHELD-MID.png ok',
           ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
         },
@@ -711,6 +714,12 @@ describe('exportWorkflows', () => {
           jwt: 'eyJWITHHELD.eyJWITHHELD.sig',
           openai: 'sk-WITHHELD0123456789abcdef',
           civitai: '0123456789abcdef0123456789abcdef',
+          github: fake('gh' + 'p_'),
+          githubPat: fake('github' + '_pat_'),
+          aws: fake('AK' + 'IA', 'WITHHELD23456789'),
+          slack: fake('xo' + 'xb-'),
+          google: fake('AI' + 'za'),
+          replicate: fake('r8' + '_'),
         },
       },
       // Keys can carry a link or a key too: such an entry is left out whole.
@@ -719,6 +728,11 @@ describe('exportWorkflows', () => {
         inputs: {
           'https://cdn.example/WITHHELD-KEY.png': 1,
           'sk-WITHHELD0123456789abcdefKEY': 2,
+          [`api_${ZW}key`]: 'WITHHELD-SPLIT-KEY-NAME',
+          Authorization: 'WITHHELD-AUTH',
+          'x-api-key': 'WITHHELD-X-API',
+          access_key_id: 'WITHHELD-ACCESS',
+          'https%3A%2F%2Fcdn.example%2FWITHHELD-PCT-KEY': 4,
           kept: 3,
         },
       },
@@ -728,6 +742,22 @@ describe('exportWorkflows', () => {
           text: 'masterpiece, basic shading, bearer of light, sk-ip the sky',
           hash: 'a'.repeat(64),
           path: 'loras/my_style.safetensors',
+          percent: 'weight 50% &amp; up, &copy; mine',
+        },
+      },
+      // An inline image with no prefix, and an inline file behind a broken prefix.
+      '9': {
+        class_type: 'LoadImageBase64',
+        inputs: { image: 'WITHHELD' + 'A'.repeat(300) + '==', broken: 'data :image/png;WITHHELD' },
+      },
+      // A link or a key written encoded is decoded before it is checked.
+      '10': {
+        class_type: 'Note',
+        inputs: {
+          percent: 'https%3A%2F%2Fcdn.example%2FWITHHELD-PCT.png',
+          twice: 'https%253A%252F%252Fcdn.example%252FWITHHELD-PCT2.png',
+          entity: 'https&#58;&#x2F;&sol;cdn&period;example&#47;WITHHELD-ENT.png',
+          pctSk: fake('sk%2D'),
         },
       },
     };
@@ -746,8 +776,9 @@ describe('exportWorkflows', () => {
           blob: GRAPH_MEDIA_REMOVED,
           www: GRAPH_MEDIA_REMOVED,
           relative: GRAPH_MEDIA_REMOVED,
-          spaced: `https ${GRAPH_MEDIA_REMOVED} ${GRAPH_MEDIA_REMOVED}`,
+          spaced: GRAPH_MEDIA_REMOVED,
           invisible: GRAPH_MEDIA_REMOVED,
+          invisibleMid: `see ${GRAPH_MEDIA_REMOVED} ok`,
           text: `  see ${GRAPH_MEDIA_REMOVED} ok`,
           ckpt_name: 'urn:air:sdxl:checkpoint:civitai:1@2',
         },
@@ -764,10 +795,29 @@ describe('exportWorkflows', () => {
           jwt: GRAPH_CREDENTIAL_REMOVED,
           openai: GRAPH_CREDENTIAL_REMOVED,
           civitai: GRAPH_CREDENTIAL_REMOVED,
+          github: GRAPH_CREDENTIAL_REMOVED,
+          githubPat: GRAPH_CREDENTIAL_REMOVED,
+          aws: GRAPH_CREDENTIAL_REMOVED,
+          slack: GRAPH_CREDENTIAL_REMOVED,
+          google: GRAPH_CREDENTIAL_REMOVED,
+          replicate: GRAPH_CREDENTIAL_REMOVED,
         },
       },
       '7': { class_type: 'Note', inputs: { kept: 3 } },
       '8': USER_GRAPH['8'],
+      '9': {
+        class_type: 'LoadImageBase64',
+        inputs: { image: GRAPH_MEDIA_REMOVED, broken: GRAPH_MEDIA_REMOVED },
+      },
+      '10': {
+        class_type: 'Note',
+        inputs: {
+          percent: GRAPH_MEDIA_REMOVED,
+          twice: GRAPH_MEDIA_REMOVED,
+          entity: GRAPH_MEDIA_REMOVED,
+          pctSk: GRAPH_CREDENTIAL_REMOVED,
+        },
+      },
     };
     // A Comfy Cloud submit: the graph is the one the user built; the rest of the input is the host's.
     const userComfy = {
@@ -820,6 +870,34 @@ describe('exportWorkflows', () => {
         'Workflow'
       );
       expect(withGraph('"https://image.example/WITHHELD-SCALAR"')).not.toHaveProperty('Workflow');
+    });
+
+    it("a site comfy step's graph: kept as a tree is, with links, file ids and keys masked", () => {
+      const graph = {
+        '1': {
+          class_type: 'LoadImage',
+          inputs: { image: 'https://image.example/WITHHELD-SITE.png' },
+        },
+        '2': { class_type: 'CLIPTextEncode', inputs: { text: 'my words', threshold: 0.4 } },
+      };
+      const written = (comfyWorkflow: unknown) => {
+        const doc = {
+          _id: '777-16',
+          Steps: [{ _t: 'comfy', Name: '0', Input: { quantity: 1, comfyWorkflow } }],
+        };
+        return (reduceWorkflow(doc) as Record<string, any>).Steps[0].Input;
+      };
+      const expected = {
+        '1': { class_type: 'LoadImage', inputs: { image: GRAPH_MEDIA_REMOVED } },
+        // The settings deny list still applies to the site's graph.
+        '2': { class_type: 'CLIPTextEncode', inputs: { text: 'my words' } },
+      };
+      expect(written(graph)).toEqual({ quantity: 1, comfyWorkflow: expected });
+      expect(written(JSON.stringify(graph))).toEqual({
+        quantity: 1,
+        comfyWorkflow: JSON.stringify(expected),
+      });
+      expect(written('https://image.example/WITHHELD-NOT-JSON')).toEqual({ quantity: 1 });
     });
 
     it('a custom workflow step the site ran without showing writes neither its graph nor its result', () => {
