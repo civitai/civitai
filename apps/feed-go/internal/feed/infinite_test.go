@@ -297,6 +297,7 @@ type infFixture struct {
 	sql      []string
 	sqlArgs  [][]any
 	models   map[int]string // model id -> mode ("" = live)
+	poi      map[int]bool   // model id -> restricted to its owner (user 1)
 	pageErr  error
 }
 
@@ -310,6 +311,7 @@ func newInfFixture(t *testing.T) *infFixture {
 		hydrator: &recordingHydrator{page: &hydrate.Page{Basic: map[int]hydrate.BasicUser{5: {ID: 5, Username: "alice"}}}},
 		cache:    testkit.NewRedis(),
 		models:   map[int]string{},
+		poi:      map[int]bool{},
 	}
 	sys := testkit.NewRedis()
 	sys.SetString("system:browsing-setting-addons", []byte(`[{"type":"some","nsfwLevels":[1,2],"disablePoi":true,"excludedTagIds":[9901]}]`))
@@ -323,7 +325,7 @@ func newInfFixture(t *testing.T) *infFixture {
 			}
 			return infRows(f.rows, strings.Contains(sql, `JOIN ct ON ct."imageId" = i.id`)), nil
 		}},
-		{Match: `SELECT "userId", mode::text FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
+		{Match: `SELECT "userId", mode::text, poi FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var out [][]any
 			for _, id := range args[0].([]int) {
 				if mode, ok := f.models[id]; ok {
@@ -331,10 +333,10 @@ func newInfFixture(t *testing.T) *infFixture {
 					if mode != "" {
 						m = mode
 					}
-					out = append(out, []any{1, m})
+					out = append(out, []any{1, m, f.poi[id]})
 				}
 			}
-			return testkit.NewRows([]string{"userId", "mode"}, out...), nil
+			return testkit.NewRows([]string{"userId", "mode", "poi"}, out...), nil
 		}},
 	}}
 	f.deps = &InfiniteDeps{
@@ -520,6 +522,13 @@ func TestServeInfiniteEmptyAnswers(t *testing.T) {
 			m:     map[string]any{"modelVersionId": num("60")},
 			setup: func(f *infFixture) { f.models[50] = "TakenDown" },
 			want:  handlerEmpty, trivial: true,
+		},
+		{
+			name:   "a version on a model restricted to its owner",
+			m:      map[string]any{"modelVersionId": num("60")},
+			setup:  func(f *infFixture) { f.models[50] = ""; f.poi[50] = true },
+			viewer: &Viewer{ID: 7},
+			want:   handlerEmpty, trivial: true,
 		},
 		{
 			name: "a version that cannot be found",

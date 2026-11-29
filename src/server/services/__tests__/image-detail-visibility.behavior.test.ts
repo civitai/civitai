@@ -71,8 +71,10 @@ beforeAll(async () => {
     );
     CREATE TABLE "Post" (
       id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp,
-      availability "Availability" DEFAULT 'Public', "collectionId" int
+      availability "Availability" DEFAULT 'Public', "collectionId" int, "modelVersionId" int
     );
+    CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int NOT NULL, poi boolean NOT NULL DEFAULT false);
+    CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL);
     CREATE TABLE "Article" (
       id int PRIMARY KEY, "coverId" int, status text, "publishedAt" timestamp, ingestion text,
       "bannerId" int, availability "Availability" DEFAULT 'Public', "userId" int
@@ -98,7 +100,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.exec(`TRUNCATE "Image", "Post";`);
+  await db.exec(`TRUNCATE "Image", "Post", "Model", "ModelVersion";`);
   vi.mocked(amIBlockedByUser).mockReset().mockResolvedValue(false);
   vi.spyOn(imageResourcesCache, 'fetch').mockResolvedValue({
     1: { resources: [{ modelVersionId: 5, versionName: 'v1', detected: true }] },
@@ -272,6 +274,32 @@ describe('image.getDetail visibility', () => {
     const missing = await errorOf(STRANGER, 999);
     expect(hidden).toBe(missing);
     expect(JSON.parse(hidden).code).toBe('NOT_FOUND');
+  });
+});
+
+describe('image.getDetail on a post on an owner-only model', () => {
+  const MODEL_OWNER = 30;
+  async function seedOnModel(poi: boolean) {
+    await db.exec(`
+      INSERT INTO "Model" (id, "userId", poi) VALUES (3, ${MODEL_OWNER}, ${poi});
+      INSERT INTO "ModelVersion" (id, "modelId") VALUES (4, 3);
+    `);
+    await seed({ post: { '"modelVersionId"': '4' } });
+  }
+
+  it('is NOT_FOUND to everyone but the model owner and a moderator', async () => {
+    await seedOnModel(true);
+    expect(await sees(ANON)).toBe(false);
+    expect(await sees(STRANGER)).toBe(false);
+    expect(await sees(SELF)).toBe(false);
+    expect(await sees({ id: MODEL_OWNER })).toBe(true);
+    expect(await sees(MOD)).toBe(true);
+  });
+
+  it('answers to anyone when the model is not restricted', async () => {
+    await seedOnModel(false);
+    expect(await sees(ANON)).toBe(true);
+    expect(await sees(STRANGER)).toBe(true);
   });
 });
 

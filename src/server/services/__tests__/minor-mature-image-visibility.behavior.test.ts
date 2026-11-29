@@ -1,4 +1,4 @@
-import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -125,6 +125,7 @@ beforeAll(async () => {
       (${ALL_FLAGGED_IMAGES[0]}, ${OWNER}, 2, 0, 4, true),
       (${ALL_FLAGGED_IMAGES[1]}, ${OWNER}, 2, 1, 8, true);
     ${serverCopyTablesSql};
+    ${postModelTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   // Typed integer parameters, as Prisma binds them: `unnest(ARRAY[$1])` is text otherwise.

@@ -1049,7 +1049,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	}
 	level, _ := in.ApplyDomainCap(req.Cap, viewer.IsModerator)
 
-	// The gallery gates (moderators are exempt from both): a taken-down model's images only to its
+	// The gallery gates (moderators are exempt from both): a taken-down or owner-only model's images only to its
 	// owner, a minor or SFW-only model's only at its held level.
 	if !viewer.IsModerator && (in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 || len(in.PostIDs) > 0) {
 		modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID, in.PostIDs)

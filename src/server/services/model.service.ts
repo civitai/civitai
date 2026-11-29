@@ -378,6 +378,7 @@ import {
   type ModelSfwFaceSource,
 } from '~/shared/utils/model-sfw-face';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import {
   updateModelNsfwLevels,
   updateModelVersionNsfwLevels,
@@ -6797,9 +6798,10 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
 }
 
 /**
- * Whether a request's images come from a taken-down model the viewer does not own, resolved as for
- * the gallery hold, so a version, review or post selects them too. Withheld when a single selector
- * cannot be resolved. Moderators are the caller's to exempt.
+ * Whether a request's images come from a model the viewer may not see its gallery of (taken down,
+ * or restricted to its owner, and not theirs), resolved as for the gallery hold, so a version,
+ * review or post selects them too. Withheld when a single selector cannot be resolved. Moderators
+ * are the caller's to exempt.
  */
 export async function isModelGalleryWithheld(selector: ImageModelSelector, viewerId?: number) {
   const modelIds = await resolveImageModelIds(selector);
@@ -6807,9 +6809,13 @@ export async function isModelGalleryWithheld(selector: ImageModelSelector, viewe
   if (!modelIds.size) return false;
   const models = await dbRead.model.findMany({
     where: { id: { in: [...modelIds] } },
-    select: { userId: true, mode: true },
+    select: { userId: true, mode: true, poi: true },
   });
-  return models.some((model) => isModelWithheld(model) && model.userId !== viewerId);
+  return models.some(
+    (model) =>
+      (isModelWithheld(model) && model.userId !== viewerId) ||
+      !canViewPoiModel(model.poi, model.userId, { id: viewerId })
+  );
 }
 
 /**

@@ -608,7 +608,8 @@ func TestIntegrationGalleryVersionModelAndWithheld(t *testing.T) {
 	integtest.Exec(t, pool, `DELETE FROM "ModelVersion" WHERE id BETWEEN 2102700 AND 2102799;
 		DELETE FROM "Model" WHERE id BETWEEN 2102800 AND 2102899;
 		INSERT INTO "ModelVersion" (id, "modelId") VALUES (2102701, 2102801);
-		INSERT INTO "Model" (id, "userId", mode) VALUES (2102801, 2102901, 'TakenDown'), (2102802, 2102902, NULL), (2102803, 2102903, 'Archived');`)
+		INSERT INTO "Model" (id, "userId", mode) VALUES (2102801, 2102901, 'TakenDown'), (2102802, 2102902, NULL), (2102803, 2102903, 'Archived');
+		INSERT INTO "Model" (id, "userId", mode, poi) VALUES (2102804, 2102904, NULL, true);`)
 	ctx := integtest.Ctx(t)
 
 	if m, err := g.VersionModel(ctx, 2102701); err != nil || m != 2102801 {
@@ -627,6 +628,11 @@ func TestIntegrationGalleryVersionModelAndWithheld(t *testing.T) {
 		{[]int{2102802, 2102803}, 0, false},
 		{[]int{2102803, 2102801}, 2102902, true},
 		{nil, 0, false},
+		// Restricted to its owner: withheld from anyone else, signed out included.
+		{[]int{2102804}, 0, true},
+		{[]int{2102804}, 2102902, true},
+		{[]int{2102802, 2102804}, 2102902, true},
+		{[]int{2102804}, 2102904, false}, // the owner
 	}
 	for _, c := range cases {
 		got, err := g.Withheld(ctx, c.models, c.viewer)

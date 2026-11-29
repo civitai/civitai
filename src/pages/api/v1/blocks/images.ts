@@ -241,7 +241,7 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
       const { getHeldGalleryLevel, isModelGalleryWithheld } = await import(
         '~/server/services/model.service'
       );
-      // A taken-down model's images are withheld here from everyone, its owner included.
+      // A taken-down or owner-only model's images are withheld here from everyone, its owner included.
       if (await isModelGalleryWithheld(data)) {
         res.status(200).json({ items: [], metadata: {} });
         return;

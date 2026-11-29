@@ -210,7 +210,7 @@ async function handleImagesRequest(req: NextApiRequest, res: NextApiResponse) {
       const { getHeldGalleryLevel, isModelGalleryWithheld } = await import(
         '~/server/services/model.service'
       );
-      // A taken-down model's images are withheld here from everyone, its owner included.
+      // A taken-down or owner-only model's images are withheld here from everyone, its owner included.
       if (await isModelGalleryWithheld(data)) return ok({ items: [], metadata: {} });
       const heldLevel = await getHeldGalleryLevel(data);
       if (heldLevel !== undefined) {

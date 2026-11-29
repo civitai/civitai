@@ -196,12 +196,13 @@ func (g *GalleryStore) VersionModel(ctx context.Context, versionID int) (int, er
 	return modelID, rows.Err()
 }
 
-// Withheld is isModelGalleryWithheld for resolved model ids: a taken-down model the viewer does not own.
+// Withheld is isModelGalleryWithheld for resolved model ids: a model the viewer does not own that is
+// taken down or restricted to its owner (canViewPoiModel; viewerID 0 is no viewer).
 func (g *GalleryStore) Withheld(ctx context.Context, modelIDs []int, viewerID int) (bool, error) {
 	if len(modelIDs) == 0 {
 		return false, nil
 	}
-	rows, err := g.DB.Query(ctx, `SELECT "userId", mode::text FROM "Model" WHERE id = ANY($1::int[])`, modelIDs)
+	rows, err := g.DB.Query(ctx, `SELECT "userId", mode::text, poi FROM "Model" WHERE id = ANY($1::int[])`, modelIDs)
 	if err != nil {
 		return false, err
 	}
@@ -209,10 +210,14 @@ func (g *GalleryStore) Withheld(ctx context.Context, modelIDs []int, viewerID in
 	for rows.Next() {
 		var userID int
 		var mode *string
-		if err := rows.Scan(&userID, &mode); err != nil {
+		var poi bool
+		if err := rows.Scan(&userID, &mode, &poi); err != nil {
 			return false, err
 		}
 		if mode != nil && *mode == "TakenDown" && userID != viewerID {
+			return true, nil
+		}
+		if poi && (viewerID <= 0 || userID != viewerID) {
 			return true, nil
 		}
 	}

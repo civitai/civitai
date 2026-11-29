@@ -57,10 +57,13 @@ const {
   getImagesForModelVersionHandler,
 } = await import('~/server/controllers/image.controller');
 const { getPostsInfiniteHandler } = await import('~/server/controllers/post.controller');
+const { isModelGalleryWithheld } = await import('~/server/services/model.service');
 
 const OWNER = 5;
-// Model 1 (version 10) is taken down; model 2 (version 20) is not.
+// Model 1 (version 10) is taken down; model 2 (version 20) is not; model 3 (version 30) is
+// restricted to its owner.
 const modes: Record<number, ModelModifier | null> = { 1: ModelModifier.TakenDown, 2: null };
+const ownerOnly: Record<number, boolean> = { 3: true };
 
 type User = { id: number; isModerator?: boolean };
 const ctx = (user?: User, subject?: unknown) =>
@@ -158,7 +161,12 @@ beforeEach(() => {
     where,
   }: {
     where: { id: { in: number[] } };
-  }) => where.id.in.map((id) => ({ userId: OWNER, mode: modes[id] ?? null }))) as never);
+  }) =>
+    where.id.in.map((id) => ({
+      userId: OWNER,
+      mode: modes[id] ?? null,
+      poi: ownerOnly[id] ?? false,
+    }))) as never);
   dbMock.dbRead.resourceReview.findMany.mockResolvedValue([] as never);
   dbMock.dbRead.post.findMany.mockImplementation((async ({
     where,
@@ -206,6 +214,38 @@ describe.each(surfaces)('%s on a taken-down model', (_name, run) => {
 
   it("serves another user the images of a model that isn't taken down", async () => {
     expect(await run({ id: 99 }, undefined, 20)).not.toEqual([]);
+  });
+});
+
+describe.each(surfaces)('%s on a model restricted to its owner', (_name, run) => {
+  it.each([
+    ['a signed-out visitor', undefined, undefined],
+    ['another user', { id: 99 }, undefined],
+    ['its owner through an app they authorised', { id: OWNER }, { type: 'oauth' }],
+  ])('serves %s no images', async (_viewer, user, subject) => {
+    expect(await run(user, subject, 30)).toEqual([]);
+  });
+
+  it.each([
+    ['its owner', { id: OWNER }],
+    ['a moderator', { id: 99, isModerator: true }],
+  ])('serves %s its images', async (_viewer, user) => {
+    expect(await run(user, undefined, 30)).not.toEqual([]);
+  });
+});
+
+// The REST endpoints (/api/v1/images, /api/v1/posts/[id]) call it with no viewer.
+describe('isModelGalleryWithheld with no viewer', () => {
+  it.each([
+    ['post', { postId: 300 }],
+    ['version', { modelVersionId: 30 }],
+    ['model', { modelId: 3 }],
+  ])('withholds a %s on a model restricted to its owner', async (_, selector) => {
+    expect(await isModelGalleryWithheld(selector)).toBe(true);
+  });
+
+  it('serves a post on an unrestricted model', async () => {
+    expect(await isModelGalleryWithheld({ postId: 200 })).toBe(false);
   });
 });
 
