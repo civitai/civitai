@@ -51,10 +51,6 @@ function StorylineChapterOneWritten({ storyline }: { storyline: { id: number; ti
   );
 }
 
-/**
- * The owner left a chapter 1 draft (to generate an image, say) and came back by "Write chapter 1".
- * The server refuses a second draft, so the way on is the one they have.
- */
 function StorylineChapterOneDraft({
   storyline,
 }: {
