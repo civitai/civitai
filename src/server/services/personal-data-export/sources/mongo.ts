@@ -231,7 +231,7 @@ const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
   ],
   // In an App Block run the form values a user typed are baked into the author's graph and cannot be
   // told apart from the author's own text there, so only the run's files and the models it used are
-  // written. A run that is not an App's writes `USER_COMFY_STEP` instead.
+  // written. A run that is not an App's writes `USER_COMFY_STEP` unless the step was suppressed.
   ['customcomfy', { ...STEP_BASE, Input: { Resources: 'leaf' }, Output: { Blobs: MEDIA } }],
 ]);
 
