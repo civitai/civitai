@@ -673,15 +673,26 @@ describe('the tile menu', () => {
         return a;
       }
 
-      test('🔴 once its menu closes, with the clock frozen, on Enter and on click', async () => {
+      /** Long-press, then close the menu without any click reaching the tile, clock frozen. */
+      async function longPressThenCloseMenu() {
         const a = await longPressPromptLab();
-        // Close without any click reaching the tile, then let the menu's exit transition run
-        // (well under the 600ms self-clear, so that timer cannot be what re-enables the tile).
+        // Escape closes it; the 300ms lets the menu's exit transition run, well under the
+        // 600ms self-clear, so that timer cannot be what re-enables the tile.
         await userEvent.keyboard('{Escape}');
         await vi.advanceTimersByTimeAsync(300);
         await expect.poll(() => page.getByRole('menu').elements()).toHaveLength(0);
+        return a;
+      }
+
+      test('🔴 once its menu closes, with the clock frozen: Enter launches', async () => {
+        const a = await longPressThenCloseMenu();
         a.focus();
         expect(await activationWasSuppressed(() => userEvent.keyboard('{Enter}'))).toBe(false);
+      });
+
+      test('🔴 once its menu closes, with the clock frozen: a click launches', async () => {
+        const a = await longPressThenCloseMenu();
+        // No Enter first: a swallowed activation would consume the guard and hide its state.
         expect(clickWasSuppressed(a)).toBe(false);
       });
 
