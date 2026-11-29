@@ -115,6 +115,10 @@ describe('post feeds and models restricted to their owner', () => {
     ]);
   });
 
+  it("leave it out for the author's own narrow-scope key, which reads as a stranger", async () => {
+    expect(await feed({ userId: AUTHOR }, viewer(AUTHOR), { asOwner: false })).toEqual([]);
+  });
+
   it("leave that post out of the author's profile for a stranger", async () => {
     expect(await feed({ userId: AUTHOR }, viewer(STRANGER), { asOwner: true })).toEqual([]);
   });
