@@ -235,7 +235,7 @@ const STEP_SHAPES: ReadonlyMap<string, Shape> = new Map<string, Shape>([
   ],
   // In an App Block run the form values a user typed are baked into the author's graph and cannot be
   // told apart from the author's own text there, so only the run's files and the models it used are
-  // written. A run that is not an App's writes `USER_COMFY_STEP` unless the step was suppressed.
+  // written.
   ['customcomfy', { ...STEP_BASE, Input: { Resources: 'airs' }, Output: { Blobs: MEDIA } }],
 ]);
 
@@ -423,8 +423,9 @@ const COMFY_GRAPH_KEY_RE = /^comfyworkflow$/i;
 const STORED_FILE_RE = /orchestrator:blob/i;
 
 /**
- * The longest graph value or key that is checked. Anything longer is written as the media
- * placeholder whole: an inline file is the likely reason, and the patterns stay cheap.
+ * The longest graph value or key that is checked. A longer value is written as the media
+ * placeholder whole, and an entry with a longer key is left out: an inline file is the likely
+ * reason, and the patterns stay cheap.
  */
 export const GRAPH_VALUE_MAX = 16 * 1024;
 
@@ -433,12 +434,13 @@ export const GRAPH_VALUE_MAX = 16 * 1024;
  * our checks withheld, so it is never written, whatever node holds it: any scheme (`https://`, also
  * with whitespace around `:` or inside `://`, and with `\` for `/`), a protocol-relative `//host`,
  * `www.`, an inline file (`data:`, also as `data :`) or a blob, a stored file's id, a bare
- * `host.tld/path`, or a long run of base64 or base64url (an inline image with no prefix). A pattern
+ * `host.tld/path` (also with a full-width or ideographic dot, which a browser reads as `.` in a
+ * host), or a long run of base64 or base64url (an inline image with no prefix). A pattern
  * that reaches back over the rest of a word starts only where the word does (`(?<!\S)`), so each
  * value is scanned in linear time.
  */
 const GRAPH_MEDIA_SOURCE =
-  /((?<!\S)\S*?\s*:\s*[\/\\]\s*[\/\\]\s*\S*|(?<!\S)[\/\\]{2}\S+|\bwww\.\S+|\bdata\s*:\s*\S+|\bblob:\S+|(?<!\S)\S*?orchestrator:blob\S*|(?<!\S)\S*?[a-z0-9-]\.[a-z0-9-]+[\/\\]\S*|(?<![a-z0-9+/_-])[a-z0-9+/_-]{200,}={0,2})/
+  /((?<!\S)\S*?\s*:\s*[\/\\]\s*[\/\\]\s*\S*|(?<!\S)[\/\\]{2}\S+|\bwww[.\u3002\uff0e\uff61]\S+|\bdata\s*:\s*\S+|\bblob:\S+|(?<!\S)\S*?orchestrator:blob\S*|(?<!\S)\S*?[a-z0-9-][.\u3002\uff0e\uff61][a-z0-9-]+[\/\\]\S*|(?<![a-z0-9+/_-])[a-z0-9+/_-]{200,}={0,2})/
     .source;
 /**
  * Anything in a graph value shaped like a credential, whatever key holds it: an auth scheme with a
@@ -454,12 +456,24 @@ const GRAPH_MEDIA_RE = new RegExp(GRAPH_MEDIA_SOURCE, 'gi');
 const GRAPH_CREDENTIAL_RE = new RegExp(GRAPH_CREDENTIAL_SOURCE, 'gi');
 const GRAPH_MEDIA_TEST_RE = new RegExp(GRAPH_MEDIA_SOURCE, 'i');
 const GRAPH_CREDENTIAL_TEST_RE = new RegExp(GRAPH_CREDENTIAL_SOURCE, 'i');
-/** Base64 wrapped across lines (MIME wraps every 76 characters): tested with the breaks taken out. */
 const WRAPPED_BASE64_RE = /[a-z0-9+/_-]{200,}/i;
+/** Line breaks only: taking out every space too would mask ordinary prose. */
+const LINE_BREAK_RE = /[\r\n\u0085\u2028\u2029]+/g;
+
+/** Base64 wrapped across lines (MIME wraps every 76 characters): tested with the breaks taken out. */
+function isWrappedBase64(s: string): boolean {
+  return WRAPPED_BASE64_RE.test(s.replace(LINE_BREAK_RE, ''));
+}
 /** Key names that hold a credential beyond `CREDENTIAL_NAME_RE`: request headers and cloud keys. */
 const GRAPH_CREDENTIAL_KEY_RE = /(authorization|x[-_]?api[-_]?key|access[-_]?key)/i;
-/** Invisible and direction-control characters that could split a link so the patterns miss it. */
-const INVISIBLE_RE = /[­͏᠎​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
+/**
+ * Invisible, direction-control and filler characters that could split a link so the patterns miss
+ * it: soft hyphen, grapheme joiner, Arabic letter mark, Hangul fillers, Mongolian vowel separator,
+ * zero-width and bidi controls, word joiner and invisible operators, variation selectors, the byte
+ * order mark and the tag block.
+ */
+const INVISIBLE_RE =
+  /[\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u3164\ufe00-\ufe0f\ufeff\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 
 const NAMED_ENTITIES: Record<string, string> = {
   amp: '&',
@@ -477,12 +491,20 @@ const NAMED_ENTITIES: Record<string, string> = {
 class Undecodable extends Error {}
 
 /**
- * One round of percent- and HTML-entity decoding. A percent run that does not decode, or a `%u`
- * escape, throws `Undecodable`: such a value cannot be checked, so it is not written.
+ * One round of percent, HTML-entity and JavaScript `\u` escape decoding. A percent run that does not
+ * decode, or a `%u` escape, throws `Undecodable`: such a value cannot be checked, so it is not
+ * written.
  */
 function decodeOnce(s: string): string {
-  if (/%u[0-9a-f]{4}/i.test(s)) throw new Undecodable();
-  const percent = s.replace(/(%[0-9a-f]{2})+/gi, (m) => {
+  const escaped = s.replace(
+    /\\u\{([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})/gi,
+    (m, braced: string | undefined, four: string | undefined) => {
+      const code = parseInt(braced ?? four ?? '', 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    }
+  );
+  if (/%u[0-9a-f]{4}/i.test(escaped)) throw new Undecodable();
+  const percent = escaped.replace(/(%[0-9a-f]{2})+/gi, (m) => {
     try {
       return decodeURIComponent(m);
     } catch {
@@ -500,9 +522,10 @@ function decodeOnce(s: string): string {
 const DECODE_LAYERS = 3;
 
 /**
- * The placeholder for a string whose decoded form (percent or HTML-entity encoded, up to three
- * layers) still holds a link or a credential after masking, or `undefined` when it holds neither.
- * A value that does not decode, or is still encoded after three layers, gets the media placeholder.
+ * The placeholder for a string whose decoded form (percent, HTML-entity or `\u` encoded, up to three
+ * layers) still holds a link, wrapped base64 or a credential after masking, or `undefined` when it
+ * holds none. A value that does not decode, or is still encoded after three layers, gets the media
+ * placeholder.
  */
 function encodedMarker(s: string): string | undefined {
   let decoded = s;
@@ -512,7 +535,7 @@ function encodedMarker(s: string): string | undefined {
       if (next === decoded) return undefined;
       if (i === DECODE_LAYERS) return GRAPH_MEDIA_REMOVED;
       decoded = next;
-      if (GRAPH_MEDIA_TEST_RE.test(decoded)) return GRAPH_MEDIA_REMOVED;
+      if (GRAPH_MEDIA_TEST_RE.test(decoded) || isWrappedBase64(decoded)) return GRAPH_MEDIA_REMOVED;
       if (GRAPH_CREDENTIAL_TEST_RE.test(decoded)) return GRAPH_CREDENTIAL_REMOVED;
     }
   } catch (e) {
@@ -531,7 +554,7 @@ function isMaskedKey(k: string): boolean {
     GRAPH_CREDENTIAL_KEY_RE.test(key) ||
     GRAPH_MEDIA_TEST_RE.test(key) ||
     GRAPH_CREDENTIAL_TEST_RE.test(key) ||
-    WRAPPED_BASE64_RE.test(key.replace(/[\r\n]+/g, '')) ||
+    isWrappedBase64(key) ||
     encodedMarker(key) !== undefined
   );
 }
@@ -552,7 +575,7 @@ function keepGraphValue(value: unknown): unknown {
     .replace(GRAPH_CREDENTIAL_RE, GRAPH_CREDENTIAL_REMOVED);
   // Base64 wrapped across lines, or an encoded link or key, cannot be masked in place, so the
   // whole value is replaced.
-  if (WRAPPED_BASE64_RE.test(masked.replace(/[\r\n]+/g, ''))) return GRAPH_MEDIA_REMOVED;
+  if (isWrappedBase64(masked)) return GRAPH_MEDIA_REMOVED;
   return encodedMarker(masked) ?? masked;
 }
 

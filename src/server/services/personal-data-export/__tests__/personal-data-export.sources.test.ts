@@ -899,9 +899,9 @@ describe('exportWorkflows', () => {
         base64url: 'WITHHELD' + 'a-_B'.repeat(60),
         backslash: 'https:\\\\localhost\\WITHHELD-BS.png',
         bareBackslash: 'cdn.example.com\\WITHHELD-BARE-BS.png',
-        bidi: 'https:‮//⁦localhost/WITHHELD-BIDI',
+        bidi: 'https:\u202e//\u2066localhost/WITHHELD-BIDI',
         bidiIsolate: 'https:/\u2066/localhost/WITHHELD-ISOLATE',
-        graphemeJoiner: 'https:/͏/localhost/WITHHELD-CGJ',
+        graphemeJoiner: 'https:/\u034f/localhost/WITHHELD-CGJ',
         badPercent: 'see %3A%2F%2F%C0 WITHHELD-BAD-PCT',
         percentU: 'https%u003a//localhost/WITHHELD-PCT-U',
         fourLayers: 'https%25252525253A%25252525252F%25252525252Flocalhost%25252525252FWITHHELD',
@@ -920,6 +920,49 @@ describe('exportWorkflows', () => {
       expect(graphValue(`see ${'a-_B'.repeat(60)} ok`).v).toBe(`see ${GRAPH_MEDIA_REMOVED} ok`);
       // A key over the limit is left out whole, like any key that cannot be checked.
       expect(graphValue(1, 'k '.repeat(GRAPH_VALUE_MAX / 2 + 1))).toEqual({ kept: 1 });
+    });
+
+    it('a link or key hidden by encoded breaks, odd dots, fillers or JS escapes is not written', () => {
+      const wrappedBy = (br: string) => Array.from({ length: 5 }, () => 'QUJD'.repeat(19)).join(br);
+      const media: Record<string, string> = {
+        wrappedPercentBreaks: wrappedBy('%0D%0A'),
+        wrappedEntityBreaks: wrappedBy('&#13;&#10;'),
+        wrappedLineSeparator: wrappedBy('\u2028'),
+        wrappedParagraphSeparator: wrappedBy('\u2029'),
+        wrappedNextLine: wrappedBy('\u0085'),
+        fullWidthDot: 'cdn\uff0eexample/WITHHELD-FW.png',
+        ideographicDot: 'cdn\u3002example/WITHHELD-IDEO.png',
+        halfWidthDot: 'cdn\uff61example/WITHHELD-HW.png',
+        fullWidthWww: 'www\uff0eWITHHELD-WWW',
+        arabicLetterMark: 'https:/\u061c/localhost/WITHHELD-ALM',
+        hangulFiller: 'https:/\u3164/localhost/WITHHELD-HF',
+        hangulChoseongFiller: 'https:/\u115f/localhost/WITHHELD-HCF',
+        hangulJungseongFiller: 'https:/\u1160/localhost/WITHHELD-HJF',
+        halfWidthHangulFiller: 'https:/\uffa0/localhost/WITHHELD-HWF',
+        variationSelector: 'https:/\ufe0f/localhost/WITHHELD-VS',
+        variationSelectorSupplement: 'https:/\u{e0100}/localhost/WITHHELD-VSS',
+        tag: 'https:/\u{e0020}/localhost/WITHHELD-TAG',
+        jsEscape: 'https\\u003a\\u002f\\u002flocalhost\\u002fWITHHELD-JS',
+        jsBracedEscape: 'https\\u{3a}//localhost/WITHHELD-JSB',
+        // Three layers is the most that is decoded; a fourth cannot be checked.
+        fourLayerKey: fake('sk%2525252D'),
+      };
+      for (const [name, value] of Object.entries(media))
+        expect([name, graphValue(value).v]).toEqual([name, GRAPH_MEDIA_REMOVED]);
+      const credentials: Record<string, string> = {
+        jsEscapedKey: fake('sk\\u002d'),
+        threeLayerKey: fake('sk%25252D'),
+        // The digit lookahead reaches 64 characters past the prefix.
+        digitAtLookaheadEdge: fake('sk-', 'a'.repeat(64) + '1WITHHELD'),
+      };
+      for (const [name, value] of Object.entries(credentials))
+        expect([name, graphValue(value).v]).toEqual([name, GRAPH_CREDENTIAL_REMOVED]);
+      // A link straight after punctuation is masked with the word it is glued to.
+      expect(graphValue('see foo,https://x/WITHHELD ok').v).toBe(`see ${GRAPH_MEDIA_REMOVED} ok`);
+      // Controls: prose with a line separator, a JS escape of a plain letter, and a full-width dot
+      // with no path after it stay as written.
+      const prose = 'line one\u2028line two, \\u0041 grade, end\uff0e';
+      expect(graphValue(prose).v).toBe(prose);
     });
 
     // A regression guard, not a benchmark: the patterns must stay linear on long values.
