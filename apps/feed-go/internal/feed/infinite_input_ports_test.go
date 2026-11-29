@@ -223,7 +223,7 @@ func TestHiddenClause(t *testing.T) {
 		t.Fatalf("hidden: cache %v %v, want none", b.CacheTTL, b.CacheTags)
 	}
 	post, ids, version := strings.Index(b.SQL, `i."postId" IS NOT NULL`), strings.Index(b.SQL, `i."id" = ANY($1::int[])`), strings.Index(b.SQL, `irr."modelVersionId" = $`)
-	if post < 0 || ids < 0 || version < 0 || !(post < ids && ids < version) {
+	if post < 0 || ids < 0 || version < 0 || post >= ids || ids >= version {
 		t.Fatalf("hidden: want the ids clause right after the post's (%d %d %d):\n%s", post, ids, version, b.SQL)
 	}
 	if !reflect.DeepEqual(b.Args[0], []int{31, 30}) {
@@ -241,7 +241,7 @@ func TestJumpToClause(t *testing.T) {
       SELECT j.id FROM "Image" j
       WHERE j."userId" = $`)
 	cursor := strings.Index(b.SQL, `((i."id" <= $`)
-	if period < 0 || jump < 0 || cursor < 0 || !(period < jump && jump < cursor) {
+	if period < 0 || jump < 0 || cursor < 0 || period >= jump || jump >= cursor {
 		t.Fatalf("want period < jump < cursor (%d %d %d):\n%s", period, jump, cursor, b.SQL)
 	}
 	if !strings.Contains(b.SQL, `ORDER BY j."createdAt" DESC LIMIT 1`) || !bindsArg(b.Args, time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)) {

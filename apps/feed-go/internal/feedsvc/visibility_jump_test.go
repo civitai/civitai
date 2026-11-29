@@ -67,7 +67,7 @@ func TestResolveJumpTo(t *testing.T) {
 		}
 	}
 	for s, want := range map[string]bool{"2024-01": true, "2024-12": true, "0000-01": true, "2024-00": false,
-		"2024-13": false, "2024-1": false, "24-01": false, " 2024-01": false, "2024-01\n": false, "２０２４-01": false} {
+		"2024-13": false, "2024-1": false, "24-01": false, "\x202024-01": false, "2024-01\n": false, "２０２４-01": false} {
 		if ValidJumpTo(s) != want {
 			t.Errorf("ValidJumpTo(%q) = %v, want %v", s, !want, want)
 		}
