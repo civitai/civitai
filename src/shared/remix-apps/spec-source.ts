@@ -6,7 +6,9 @@ import {
 
 export const REMIX_TEMPLATE_VERSION = 1;
 
-const HEADER = (version: number) => `// remix-app-creator template v${version}`;
+/** Every generated module starts with this, then its template version. */
+export const REMIX_TEMPLATE_HEADER = '// remix-app-creator template v';
+const HEADER = (version: number) => `${REMIX_TEMPLATE_HEADER}${version}`;
 
 /** U+2028/2029 are legal in a string literal since ES2019, but not in every parser before it. */
 const lit = (value: unknown) =>
