@@ -61,8 +61,8 @@ type Problem = { problem: 'nostart' | 'gap' | 'unaccepted'; approvedSha: string 
 /**
  * Refuse to file a review request for `sha` unless every push since the approved commit
  * (`AppBlock.currentVersionSha`, read on the primary) is on record and came from someone who has
- * accepted the App Developer Terms. Platform pushes (null pusher) are the approve and
- * manifest-editor commits, which their callers gate.
+ * accepted the App Developer Terms. A null pusher (a login that is not `dev-<id>`, such as the
+ * platform account) is not checked for acceptance.
  *
  * Coverage: walking back from `sha` through recorded pushes (each push's before-sha is the after-sha
  * of the one before it) must reach the approved commit. A break means a push went unrecorded (a
