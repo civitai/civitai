@@ -116,6 +116,12 @@ var goldenInfinitePorts = map[string]goldenInfinitePort{
 			"prioritized-showcase-debounced": "prioritized-showcase-miss",
 		},
 	},
+	"CollectionContributor": {
+		on: func(fx *goldenFixture) *bool { return &fx.Config.ServeCollectionContributor },
+		fixtures: map[string]string{
+			"collection-contributor-served": "collection-contributor",
+		},
+	},
 }
 
 // goldenInfinitePortCase is one fixture of one port.

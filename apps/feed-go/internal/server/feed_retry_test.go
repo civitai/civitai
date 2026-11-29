@@ -161,8 +161,8 @@ func TestFeedRetryIsSeeded(t *testing.T) {
 		if mf.GetName() != "feed_go_feed_retry_total" {
 			continue
 		}
-		if n := len(mf.GetMetric()); n != 4 {
-			t.Errorf("feed_go_feed_retry_total has %d series, want 4", n)
+		if n := len(mf.GetMetric()); n != 5 {
+			t.Errorf("feed_go_feed_retry_total has %d series, want 5", n)
 		}
 	}
 }
