@@ -416,7 +416,7 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantPreview', () => ({
     return <div data-testid="preview">{toolbarExtra}</div>;
   },
 }));
-// The preview's App activity strip reads this instead of the network.
+// The preview's App activity badge reads this instead of the network.
 const act = vi.hoisted(() => ({
   asked: [] as string[],
   activity: {

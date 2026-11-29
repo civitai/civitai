@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import {
   Alert,
   Button,
@@ -264,6 +264,14 @@ async function fetchWakeSeed(app: string) {
     );
   }
 }
+
+/** The app switcher chip's status dot, per state, beside `APP_STATUS`'s words for it. */
+const STATUS_DOT: Record<Sandbox['state'], string> = {
+  running: 'bg-green-6',
+  starting: 'bg-yellow-6',
+  suspended: 'bg-gray-6',
+  seed_lost: 'bg-red-6',
+};
 
 export function AppAssistantWorkspace({
   canPreview,
@@ -1290,15 +1298,7 @@ export function AppAssistantWorkspace({
     (!!active && startingApp === active.app);
   const status = active && (starting ? APP_STATUS.starting : APP_STATUS[active.state]);
   /** The switcher chip's status dot (phones show the dot; the name says the status in words). */
-  const statusDot = !active
-    ? null
-    : starting || active.state === 'starting'
-    ? 'bg-yellow-6'
-    : active.state === 'running'
-    ? 'bg-green-6'
-    : active.state === 'seed_lost'
-    ? 'bg-red-6'
-    : 'bg-gray-6';
+  const statusDot = active && (starting ? STATUS_DOT.starting : STATUS_DOT[active.state]);
   /**
    * Starts a paused app (the paused notice, the app menu's Start, a switcher pick, an export): finds,
    * creates or resumes it, pausing the one that runs. The one start a user asks for by hand.
@@ -1908,9 +1908,10 @@ export function AppAssistantWorkspace({
                   <AppActivityBadge
                     blockId={session.blockId}
                     onTellAssistant={(text) => {
+                      // On a phone the message box is on the Chat tab: show it FIRST, committed
+                      // now, because `compose` focuses the box and a hidden one takes no focus.
+                      flushSync(() => setTab('chat'));
                       void chatRef.current?.compose(text);
-                      // On a phone the message box is on the Chat tab: show it.
-                      setTab('chat');
                     }}
                   />
                 ) : null

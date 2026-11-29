@@ -100,8 +100,15 @@ export function AppActivityBadge({
     refetchIntervalInBackground: false,
     retry: false,
   });
-  // Opening reads it again, so the list is fresh even between polls.
-  const menu = useIframeAwareMenu(() => void activity.refetch());
+  // Escape and an outside click hand focus back to the badge. "Tell the assistant" must not: it sent
+  // the user to the message box (the chat's `compose` focuses it), and Mantine returns focus 10ms
+  // after the close, which would pull them out of it.
+  const [returnFocus, setReturnFocus] = useState(true);
+  // Opening reads it again, so the list is fresh even between polls; it also re-arms the focus return.
+  const menu = useIframeAwareMenu(() => {
+    setReturnFocus(true);
+    void activity.refetch();
+  });
   const data = activity.data ?? null;
   // Every occurrence: a folded run of one error counts each.
   const errors =
@@ -123,7 +130,7 @@ export function AppActivityBadge({
       width="min(360px, calc(100vw - 32px))"
       shadow="md"
       trapFocus
-      returnFocus
+      returnFocus={returnFocus}
       // Out of the pane, whose `overflow: hidden` would clip it.
       withinPortal
     >
@@ -212,8 +219,10 @@ export function AppActivityBadge({
             disabled={!data}
             onClick={() => {
               if (!data) return;
-              onTellAssistant(tellAssistantText(data, now()));
+              // Read on the render that closes the list, so this close returns no focus.
+              setReturnFocus(false);
               menu.onChange(false);
+              onTellAssistant(tellAssistantText(data, now()));
             }}
           >
             Tell the assistant

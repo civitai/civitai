@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { AppActivity } from '@civitai/app-assistant';
 import { AppActivityBadge } from '~/components/Apps/AppAssistant/AppActivityBadge';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
@@ -118,6 +118,56 @@ describe('AppActivityBadge', () => {
     expect(text).toContain(
       '- 1 min ago · error (unhandledrejection) · "TypeError: next is not a function"'
     );
+  });
+
+  /**
+   * 🔴 The chat's `compose()` puts the text in the message box AND focuses it. Closing the list must
+   * not then hand focus back to the badge: Mantine returns focus 10ms after a popover closes, which
+   * would pull the user out of the message box they were just sent to.
+   */
+  test('Tell the assistant leaves focus in the message box, not back on the badge', async () => {
+    // A desktop width: the side-by-side layout, where the message box is on screen beside it.
+    await page.viewport(1280, 800);
+    const screen = await renderWithProviders(
+      <div>
+        <textarea data-testid="box" aria-label="Message" />
+        <AppActivityBadge
+          blockId="slideshow"
+          onTellAssistant={(text) => {
+            const box = document.querySelector<HTMLTextAreaElement>('[data-testid="box"]')!;
+            box.value = text;
+            box.focus();
+          }}
+          fetchActivity={async () => ACTIVITY}
+          now={() => NOW}
+        />
+      </div>
+    );
+    const box = screen.getByTestId('box').element() as HTMLTextAreaElement;
+    await page.getByRole('button', { name: `App activity: ${ACTIVITY.summary}` }).click();
+    await page.getByRole('button', { name: 'Tell the assistant' }).click();
+    await expect.element(page.getByTestId('app-activity-list')).not.toBeInTheDocument();
+    // Past Mantine's 10ms focus-return timer, with room to spare.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(box.value).toContain(ACTIVITY.summary);
+    expect(document.activeElement, 'focus went back to the badge').toBe(box);
+  });
+
+  test('CONTROL: Escape closes the list and gives focus back to the badge', async () => {
+    await renderWithProviders(
+      <AppActivityBadge
+        blockId="slideshow"
+        onTellAssistant={() => undefined}
+        fetchActivity={async () => ACTIVITY}
+        now={() => NOW}
+      />
+    );
+    const badge = page.getByRole('button', { name: `App activity: ${ACTIVITY.summary}` });
+    await badge.click();
+    await expect.element(page.getByTestId('app-activity-list')).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByTestId('app-activity-list')).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(document.activeElement).toBe(badge.element()));
   });
 
   test('reads nothing while it is not on screen, and polls while it is (the control)', async () => {

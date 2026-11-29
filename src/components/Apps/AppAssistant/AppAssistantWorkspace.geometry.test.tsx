@@ -36,10 +36,21 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', () => ({
     m.tools = props.tools;
     m.beforeToolCall = props.beforeToolCall;
     // A chat that takes no message, with something typed in its box.
+    const composer = () => document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]');
     props.chatRef.current = {
       send: vi.fn(),
-      compose: vi.fn(),
-      draft: 'my words',
+      // As `<civitai-chat>`'s own (components-chat 0.35.1): after a turn of the event loop, it puts
+      // the text in the message box and focuses the box.
+      compose: async (text: string) => {
+        await Promise.resolve();
+        const box = composer();
+        if (!box) return;
+        box.value = text;
+        box.focus();
+      },
+      get draft() {
+        return composer()?.value || 'my words';
+      },
       dictating: false,
     };
     // The stand-in carries the real `AppAssistantChat`'s flex contract: the composer is pinned to
@@ -896,5 +907,42 @@ describe('/apps/build at 640 x 360 (a phone in landscape), on the Preview tab', 
         card.bottom
       })`
     ).toBeLessThanOrEqual(card.bottom + 0.5);
+  });
+});
+
+/**
+ * 🔴 "TELL THE ASSISTANT" ON A PHONE: the message box is on the Chat tab, so telling the assistant
+ * from the Preview tab must show that tab, with the activity in the box and the box focused.
+ */
+describe('/apps/build at 360 x 740 (phone): Tell the assistant from the Preview tab', () => {
+  test('selects the Chat tab, puts the activity in the message box and focuses it', async () => {
+    const viewport = { width: 360, height: 740 };
+    await mountPage(viewport);
+    await startPagePreview();
+    expect(shown(pane('preview')), 'the Preview tab is not the one shown').toBe(true);
+
+    const badge = buttonNamed(chromeBar(), 'App activity: 0 generations');
+    expect(badge, 'the activity has not been read').not.toBeNull();
+    badge!.click();
+    const tell = await vi.waitFor(() => {
+      const button = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Tell the assistant'
+      );
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+    tell.click();
+
+    const composer = document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]')!;
+    await vi.waitFor(() => expect(composer.value).toContain('0 generations'));
+    const checked = document.querySelector<HTMLInputElement>(
+      '.mantine-SegmentedControl-root input:checked'
+    );
+    expect(checked?.value, 'the Chat tab is not selected').toBe('chat');
+    expect(shown(pane('chat'))).toBe(true);
+    expect(shown(pane('preview'))).toBe(false);
+    // Past Mantine's 10ms focus return, with room to spare: focus stays in the message box.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(document.activeElement, 'the message box does not have focus').toBe(composer);
   });
 });
