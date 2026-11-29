@@ -10,9 +10,11 @@ import (
 	"testing"
 )
 
-// FuzzDecodeEnvelope: DecodeEnvelope never panics; an accepted envelope yields a non-nil map with
-// every ["undefined"]-annotated top-level key removed; and ParseInput, reading the same bytes from
-// the `input` query parameter, gives the same answer. Seed corpus: testdata/fuzz/FuzzDecodeEnvelope.
+// FuzzDecodeEnvelope: DecodeEnvelope never panics; an accepted envelope is a JSON object with an own,
+// case-sensitive `json` key holding an object (what the app's unionDeserialize reads as a superjson
+// envelope that a z.object input accepts), and yields a non-nil map with every ["undefined"]-annotated
+// top-level key removed; and ParseInput, reading the same bytes from the `input` query parameter, gives
+// the same answer. Seed corpus: testdata/fuzz/FuzzDecodeEnvelope.
 func FuzzDecodeEnvelope(f *testing.F) {
 	f.Add([]byte(`{"json":{"modelId":7,"cursor":null},"meta":{"values":{"cursor":["undefined"]},"v":1}}`))
 	f.Add([]byte(`{"json":null}`))
@@ -22,13 +24,18 @@ func FuzzDecodeEnvelope(f *testing.F) {
 			if out == nil {
 				t.Fatalf("DecodeEnvelope(%q) = nil map, nil error", raw)
 			}
-			var env struct {
-				Meta *struct {
-					Values map[string]json.RawMessage `json:"values"`
-				} `json:"meta"`
+			var top map[string]json.RawMessage
+			if json.Unmarshal(raw, &top) != nil || top == nil {
+				t.Fatalf("DecodeEnvelope(%q) accepted a non-object", raw)
 			}
-			if json.Unmarshal(raw, &env) == nil && env.Meta != nil {
-				for path, ann := range env.Meta.Values {
+			body, ok := top["json"]
+			if !ok || len(body) == 0 || body[0] != '{' {
+				t.Fatalf("DecodeEnvelope(%q) accepted an input without an object under an exact \"json\" key", raw)
+			}
+			// `meta` and `values` are read case-sensitively, as superjson reads them.
+			var meta, values map[string]json.RawMessage
+			if json.Unmarshal(top["meta"], &meta) == nil && json.Unmarshal(meta["values"], &values) == nil {
+				for path, ann := range values {
 					var typ []any
 					if json.Unmarshal(ann, &typ) == nil && len(typ) > 0 && typ[0] == "undefined" {
 						if _, ok := out[path]; ok {
@@ -37,9 +44,6 @@ func FuzzDecodeEnvelope(f *testing.F) {
 					}
 				}
 			}
-		}
-		if len(raw) == 0 {
-			return // an absent `input` is the empty input, not an empty envelope
 		}
 		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/image.getImagesAsPostsInfinite?input="+url.QueryEscape(string(raw)), nil)
 		got, gerr := ParseInput(r)
