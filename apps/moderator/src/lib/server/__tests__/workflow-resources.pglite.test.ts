@@ -30,7 +30,7 @@ beforeEach(async () => {
   db = await freshPglite();
   await db.exec(`
     CREATE TABLE "Model" (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
-    CREATE TABLE "ModelVersion" (id INTEGER PRIMARY KEY, "modelId" INTEGER NOT NULL, name TEXT NOT NULL);
+    CREATE TABLE "ModelVersion" (id INTEGER PRIMARY KEY, "modelId" INTEGER NOT NULL, name TEXT NOT NULL, "baseModel" TEXT);
     INSERT INTO "Model" (id, name) VALUES (1, 'Base Model'), (2, 'Style LoRA');
     INSERT INTO "ModelVersion" (id, "modelId", name) VALUES (101, 1, 'v1.0'), (202, 2, 'v2');
   `);

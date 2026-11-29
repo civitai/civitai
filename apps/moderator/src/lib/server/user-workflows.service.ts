@@ -105,7 +105,7 @@ export type WorkflowResource = {
   /** The name stored on the workflow itself, which only raw-AIR resources carry. */
   name: string | null;
   strength: number | null;
-  model: { id: number; name: string; versionName: string; url: string } | null;
+  model: { id: number; name: string | null; versionName: string | null; url: string } | null;
 };
 
 export type GeneratedWorkflowPage = {

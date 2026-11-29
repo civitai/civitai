@@ -69,7 +69,8 @@
         <li>
           {#if r.model}
             <a href={r.model.url} target="_blank" rel="noreferrer" class="text-blue-400 underline"
-              >{r.model.name} · {r.model.versionName}</a
+              >{r.model.name ?? `model ${r.model.id}`} · {r.model.versionName ??
+                `version ${r.versionId}`}</a
             >
           {:else}
             <span class="font-mono">{r.name ?? r.air ?? `version ${r.versionId}`}</span>
@@ -83,8 +84,7 @@
   {#if workflow.media.length || workflow.withheld.length}
     <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
       {#each workflow.media as media, i (media.id + '@' + i)}
-        <!-- The orchestrator's URLs are signed and expire; nothing is proxied, so a stale
-             panel shows broken tiles rather than leaking a re-signable link. -->
+        <!-- Signed URLs expire; a stale panel shows broken tiles by design (nothing is proxied). -->
         {#if media.type === 'video'}
           <video src={media.url} controls muted class="w-full rounded"></video>
         {:else}
