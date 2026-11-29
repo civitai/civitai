@@ -10,8 +10,7 @@ import {
   type StuckDepositDeps,
 } from '~/server/jobs/notify-stuck-crypto-deposits';
 
-// Six rows from a real digest: what was paid, and the
-// outcome_amount NP quoted, which the digest printed as if it had been received.
+// Six rows from a real digest.
 const REAL_DIGEST = [
   { id: 1, currency: 'eth', paid: 0.00006405, outcome: 53089.96, network: 'eth' },
   { id: 2, currency: 'eth', paid: 0.00014, outcome: 34888.76, network: 'eth' },

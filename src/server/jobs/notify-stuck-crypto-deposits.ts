@@ -16,13 +16,13 @@ const DIGEST_TO = 'hello@civitai.com';
 type NpPayment = Awaited<ReturnType<typeof nowpaymentsCaller.getPaymentStatus>>;
 
 // A paid deposit that ended `failed` splits by outcome_amount — whether NP was
-// able to produce a USDC conversion. It is NOT compared to the order value: this
+// able to quote a USDC conversion. It is NOT compared to the order value: this
 // is a wallet-style deposit, so the amount sent is arbitrary.
 //   - null/0  => Category 3: unsupported/wrapped coin (cbBTC). NP can't convert,
 //               only refunds, and requires the account holder to request it. We
 //               auto-email the USER a self-service packet.
 //   - present => Category 2: convertible wrong-network (USDT-BSC -> USDC-Base).
-//               NP produced a conversion but didn't settle. The signal is fuzzier,
+//               NP quoted a conversion but didn't settle. The signal is fuzzier,
 //               so we collect these into one digest to the support team to review
 //               and forward to NP, rather than emailing NP directly.
 // On a failed payment outcome_amount is NP's quote, not what arrived, so the digest
@@ -187,8 +187,9 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
     }
   }
 
-  // Cat 2 — one digest to the support team to validate + forward to NP. Stamp
-  // only after it sends, so a send failure re-lists them next run.
+  // Cat 2 — one digest to the support team to validate + forward to NP. Listed and
+  // dust rows are stamped after it sends (dust alone needs no send), so a send
+  // failure re-lists them next run.
   let digestSent = 0;
   let skippedDust = 0;
   if ((digestItems.length || dust.length) && supportEmail) {
