@@ -150,6 +150,21 @@ describe('getPostEditDetail model', () => {
     expect(post.parentModelId).toBeNull();
   });
 
+  it("refuses the author's narrow-scope key, and lets the author's session edit", async () => {
+    givenPost({ publishedAt: null, modelVersionId: 5 });
+    givenVersionOf({ id: 3, userId: MODEL_OWNER });
+    const edit = (ownerSeesHeld: boolean) =>
+      getPostEditDetail({
+        id: 1,
+        user: viewer(POST_OWNER),
+        servableLevels: allBrowsingLevelsFlag,
+        ownerSeesHeld,
+      });
+
+    await expect(edit(false)).rejects.toThrow();
+    await expect(edit(true)).resolves.toMatchObject({ modelVersionId: 5 });
+  });
+
   it('refuses a user who is neither the owner nor a moderator before looking up the model', async () => {
     givenPost({ publishedAt: new Date('2026-01-01'), modelVersionId: 5 });
     givenVersionOf({ id: 3, userId: MODEL_OWNER });

@@ -37,6 +37,7 @@ import {
   readPostDetailViaPrisma,
 } from '~/server/services/hot-reads-6.reads';
 import { canViewPoiModel, poiModelVisibleSql } from '~/server/utils/poi-model-visibility';
+import { postDetailReader } from '~/server/services/post-detail-visibility';
 import {
   getDbWithoutLag,
   getKyselyWithoutLag,
@@ -850,8 +851,14 @@ export const getPostEditDetail = async ({
   ownerSeesHeld,
   asModerator,
 }: PostEditInput) => {
-  const post = await getPostDetail({ id, user });
-  if (post.user.id !== user.id && !user.isModerator) throw throwAuthorizationError();
+  // A credential without the owner's view (a narrow-scope key) gets no author view here either.
+  const ownerView = ownerSeesHeld ?? true;
+  const post = await getPostDetail({
+    id,
+    user: postDetailReader(user, { asOwner: ownerView, asModerator: !!user.isModerator }),
+  });
+  if (!user.isModerator && !(ownerView && post.user.id === user.id))
+    throw throwAuthorizationError();
   const [editImages, texts] = await Promise.all([
     getPostEditImages({ id, user, servableLevels, ownerSeesHeld, asModerator }),
     getPostEditTexts(id),
