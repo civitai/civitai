@@ -150,8 +150,41 @@ describe('bulkSaveItems — submission notification', () => {
     mockChargeEntryFees.mockResolvedValue({ paidImageIds: [42], unpaidImageIds: [] });
   });
 
-  it('charges the contest fee after a successful mixed save', async () => {
-    await expect(mixedSave([20])).resolves.toBe('added');
+  it('charges the contest fee only after the mixed-save transaction commits', async () => {
+    const writesFinished = Promise.withResolvers<void>();
+    const allowCommit = Promise.withResolvers<void>();
+    let committed = false;
+    let committedAtCharge: boolean | undefined;
+
+    mockDbWrite.$transaction.mockImplementationOnce(
+      async (run: (tx: typeof mockDbWrite) => Promise<unknown>) => {
+        const result = await run(mockDbWrite);
+        writesFinished.resolve();
+        await allowCommit.promise;
+        committed = true;
+        return result;
+      }
+    );
+    mockChargeEntryFees.mockImplementationOnce(async () => {
+      committedAtCharge = committed;
+      return { paidImageIds: [42], unpaidImageIds: [] };
+    });
+
+    const save = mixedSave([20]);
+    try {
+      const first = await Promise.race([
+        writesFinished.promise.then(() => 'writes finished'),
+        save.then(() => 'save finished'),
+      ]);
+      expect(first).toBe('writes finished');
+      expect(mockChargeEntryFees).not.toHaveBeenCalled();
+    } finally {
+      allowCommit.resolve();
+      await Promise.allSettled([save]);
+    }
+
+    await expect(save).resolves.toBe('added');
+    expect(committedAtCharge).toBe(true);
     expect(mockChargeEntryFees).toHaveBeenCalledTimes(1);
     expect(mockChargeEntryFees).toHaveBeenCalledWith(
       expect.objectContaining({ challengeId: 120, imageIds: [42] })
