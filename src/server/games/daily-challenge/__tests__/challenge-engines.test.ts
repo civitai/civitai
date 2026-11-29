@@ -847,8 +847,7 @@ describe('pairwise engine — images that may not be sent', () => {
         type: 'warning',
         name: 'challenge-close-refused',
         challengeId: 424,
-        field: 3,
-        payload: { sendable: 1 },
+        payload: { fieldSize: 3, sendable: 1 },
       })
     );
   });
@@ -860,6 +859,15 @@ describe('pairwise engine — images that may not be sent', () => {
     await expect(pairwiseLadderEngine.rankField(ctx, sameEntrant)).rejects.toThrow(
       /fewer than two entrants may be sent/
     );
+  });
+
+  it('still ranks a sole entrant whose other entry is withheld: nobody else sat out', async () => {
+    imageRows(new Set([2]));
+    const soleEntrant = [entry(1), { ...entry(2), userId: entry(1).userId }];
+
+    expect((await pairwiseLadderEngine.rankField(ctx, soleEntrant)).map((e) => e.imageId)).toEqual([
+      1,
+    ]);
   });
 
   it('still ranks a truly sole entrant, with nothing withheld', async () => {

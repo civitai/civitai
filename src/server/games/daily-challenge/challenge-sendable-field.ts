@@ -2,8 +2,8 @@ import type { RankableEntry } from '~/server/games/daily-challenge/challenge-jud
 import { logToAxiom } from '~/server/logging/client';
 
 /**
- * Refuses a close where withheld entries leave fewer than two entrants that may be sent: the
- * remainder would otherwise win by default. The challenge stays for a later close.
+ * Refuses a close where withheld entries take out other entrants and leave fewer than two that may
+ * be sent: the remainder would otherwise win by default. The challenge stays for a later close.
  */
 export function refuseIfWithheldDecides(
   engine: string,
@@ -11,8 +11,9 @@ export function refuseIfWithheldDecides(
   field: RankableEntry[],
   sendable: RankableEntry[]
 ) {
-  if (sendable.length === field.length) return;
-  if (new Set(sendable.map((entry) => entry.userId)).size >= 2) return;
+  const sendableEntrants = new Set(sendable.map((entry) => entry.userId)).size;
+  if (sendableEntrants >= 2) return;
+  if (new Set(field.map((entry) => entry.userId)).size === sendableEntrants) return;
   refuseClose(
     engine,
     challengeId,
@@ -35,9 +36,8 @@ export function refuseClose(
     name: 'challenge-close-refused',
     challengeId,
     engine,
-    field,
     message: why,
-    payload: { sendable },
+    payload: { fieldSize: field, sendable },
   });
   throw new Error(
     `${engine} close refused: ${why}, field unmeasured (withheld ${field - sendable} of ${field})`
