@@ -257,6 +257,16 @@ async function submitComicGeneration({
  * ("pg", "pg13", "r"…); without this, downstream `isMature`/flag checks
  * silently coerce the string to NaN and treat mature candidates as safe.
  */
+/**
+ * A blocked output's url, only when the orchestrator served a preview in its place (`canUpgrade`).
+ * Under any other block the url is the output itself, which is never returned.
+ */
+function withheldPreviewUrl(output: { blockedReason?: string | null; url?: unknown } | undefined) {
+  return output?.blockedReason === 'canUpgrade' && typeof output.url === 'string' && output.url
+    ? output.url
+    : null;
+}
+
 function normalizeCandidateNsfwLevel(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
@@ -3273,9 +3283,7 @@ export const comicsRouter = router({
               if (plan.kind === 'locked' || plan.kind === 'reuse') {
                 newCandidates.push(plan.entry);
                 blurredPreviews.push(
-                  plan.kind === 'locked' && typeof candidateImg.url === 'string' && candidateImg.url
-                    ? (candidateImg.url as string)
-                    : null
+                  plan.kind === 'locked' ? withheldPreviewUrl(candidateImg) : null
                 );
                 continue;
               }
@@ -3402,7 +3410,7 @@ export const comicsRouter = router({
               imageUrl: null,
               errorMessage,
               blockedReason,
-              blurredPreviewUrl: (blockedOutput?.url as string | undefined) ?? null,
+              blurredPreviewUrl: withheldPreviewUrl(blockedOutput),
               workflowId: panel.workflowId,
             };
           }

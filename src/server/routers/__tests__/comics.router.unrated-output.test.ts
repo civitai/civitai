@@ -1272,3 +1272,40 @@ describe('selectPanelImage and addReferenceImages return media only as the block
     expect(ref.images[0]?.image).not.toHaveProperty('blockedFor');
   });
 });
+
+describe('comics.pollPanelStatus - the preview of a blocked output', () => {
+  it('returns the url the orchestrator served for a workflow without mature content allowed', async () => {
+    givenPanel();
+    givenWorkflow([output('b1', { nsfwLevel: 'x' })]);
+
+    const result = await caller().pollPanelStatus({ panelId: PANEL_ID });
+
+    expect(result).toMatchObject({ blockedReason: 'canUpgrade' });
+    expect((result as { blurredPreviewUrl?: string | null }).blurredPreviewUrl).toBe(
+      'https://orchestrator.test/b1.jpeg'
+    );
+  });
+
+  it('returns no url for a block the site derived itself', async () => {
+    givenPanel();
+    givenWorkflow([output('b1', { nsfwLevel: 'r' })], { nsfwCap: 'pg13' });
+
+    const result = await caller().pollPanelStatus({ panelId: PANEL_ID });
+
+    expect(result).toMatchObject({ status: 'RequireUnlock' });
+    expect((result as { blurredPreviewUrl?: string | null }).blurredPreviewUrl).toBeNull();
+  });
+
+  it('returns no url for a derived block among multi-image candidates', async () => {
+    givenPanel({ metadata: { quantity: 2 } });
+    givenWorkflow([output('b1', { nsfwLevel: 'pg' }), output('b2', { nsfwLevel: 'r' })], {
+      nsfwCap: 'pg13',
+    });
+
+    const result = (await caller().pollPanelStatus({ panelId: PANEL_ID })) as {
+      candidates?: Array<{ blurredPreviewUrl?: string | null }>;
+    };
+
+    expect(result.candidates?.[1]).toMatchObject({ requiresUnlock: true, blurredPreviewUrl: null });
+  });
+});
