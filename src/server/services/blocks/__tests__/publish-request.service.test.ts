@@ -175,6 +175,45 @@ describe('computeManifestDiff', () => {
     ).toEqual({ exported: ['notes'], added: ['notes'], removed: [] });
   });
 
+  it('🔴 names each storage extension beside the access of the import covering it (check 8)', () => {
+    const imports = [
+      { from: 'notes-app', collections: ['records'], access: 'read' },
+      { from: 'tag-app', collections: ['labels', 'colors'], access: 'read' },
+    ];
+    const prev = {
+      storage: {
+        collections: {
+          drafts: { visibility: 'private', extends: { from: 'notes-app', collection: 'records' } },
+          tags: { visibility: 'private', extends: { from: 'tag-app', collection: 'labels' } },
+        },
+        imports,
+      },
+    };
+    const curr = {
+      storage: {
+        collections: {
+          notes: { visibility: 'private', extends: { from: 'notes-app', collection: 'records' } },
+          tags: { visibility: 'private', extends: { from: 'tag-app', collection: 'labels' } },
+        },
+        imports,
+      },
+    };
+    expect(computeManifestDiff(curr, prev).storageExtensions).toEqual({
+      extensions: [
+        { collection: 'notes', from: 'notes-app', base: 'records', access: 'read' },
+        { collection: 'tags', from: 'tag-app', base: 'labels', access: 'read' },
+      ],
+      added: ['notes'],
+      removed: ['drafts'],
+    });
+    expect(computeManifestDiff(curr, null).storageExtensions?.added).toEqual(['notes', 'tags']);
+  });
+
+  it('says nothing about extensions when no version declares one', () => {
+    const diff = computeManifestDiff(withStorage({ notes: sharedColl() }), withStorage({}));
+    expect(Object.hasOwn(diff, 'storageExtensions')).toBe(false);
+  });
+
   it('says nothing about registries when no version publishes', () => {
     const diff = computeManifestDiff(withStorage({ notes: sharedColl() }), withStorage({}));
     expect(Object.hasOwn(diff, 'registryExports')).toBe(false);

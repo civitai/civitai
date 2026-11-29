@@ -28,8 +28,9 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
   // runtime behind it. `hooks` is on: the write path calls them (`doc-store-hook.ts`), and who
   // may declare one is the `app-blocks-storage-hooks` cohort's to decide (`storage-hooks.ts`).
   // `viewerKeyedDocs` is on: the `@me` routes serve it (`doc-store-viewer-keyed.ts`), and each
-  // collection's writes wait on the `app-blocks-storage-viewer-keyed-open` switch.
-  it('ships with permission hooks and viewer-keyed documents on, and anyone-writes, owner writes, log collections, TTL, per-author write budgets and registry export switched off', () => {
+  // collection's writes wait on the `app-blocks-storage-viewer-keyed-open` switch. `extensions` is
+  // off: nothing merges an extension with its base yet.
+  it('ships with permission hooks and viewer-keyed documents on, and anyone-writes, owner writes, log collections, TTL, per-author write budgets, registry export and extensions switched off', () => {
     expect(APP_STORAGE_ENABLED_FEATURES).toEqual({
       anyoneWrites: false,
       ownerWrites: false,
@@ -39,13 +40,18 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
       hooks: true,
       registryExport: false,
       viewerKeyedDocs: true,
+      extensions: false,
     });
     expect(Object.isFrozen(APP_STORAGE_ENABLED_FEATURES)).toBe(true);
   });
 
   // Positive control for every "not available yet" refusal: the same declaration is
   // accepted once its feature is on, so the refusal is the switch's and not a shape error.
-  const FEATURE_CONTROLS = [
+  // A row may carry the manifest's `imports` too, for a declaration that needs one.
+  const EXTENDS_IMPORT = [{ from: 'notes-app', collections: ['records'], access: 'read' }];
+  const FEATURE_CONTROLS: ReadonlyArray<
+    readonly [keyof typeof APP_STORAGE_ENABLED_FEATURES, Record<string, unknown>, unknown?]
+  > = [
     ['anyoneWrites', { visibility: 'shared', write: 'anyone', marks: ['vote'] }],
     ['ownerWrites', { visibility: 'shared', write: 'owner', counters: ['plays'] }],
     ['logCollections', { visibility: 'private', kind: 'log', maxEntries: 500 }],
@@ -54,7 +60,12 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
     ['hooks', { visibility: 'private', hook: { file: 'hooks/cards.js', sha256: 'a'.repeat(64) } }],
     ['registryExport', { visibility: 'shared', write: 'own', registry: 'public' }],
     ['viewerKeyedDocs', { visibility: 'shared', write: 'own', keyedBy: 'parent+viewer' }],
-  ] as const;
+    [
+      'extensions',
+      { visibility: 'private', extends: { from: 'notes-app', collection: 'records' } },
+      EXTENDS_IMPORT,
+    ],
+  ];
 
   // Updating the ledger above for a new switch key is not enough: the key must also get a
   // control row here, or nothing shows that it refuses anything.
@@ -64,8 +75,8 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
     );
   });
 
-  it.each(FEATURE_CONTROLS)('%s: refused while off, accepted once on', (feature, decl) => {
-    const storage = { collections: { c: decl } };
+  it.each(FEATURE_CONTROLS)('%s: refused while off, accepted once on', (feature, decl, imports) => {
+    const storage = { collections: { c: decl }, ...(imports ? { imports } : {}) };
     expect(
       parseManifestStorage({ storage }, { ...APP_STORAGE_ENABLED_FEATURES, [feature]: false })
         .errors
@@ -79,8 +90,8 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
   // accepted, with nothing else in the way.
   it.each(FEATURE_CONTROLS)(
     '%s: under the production switch, follows the switch',
-    (feature, decl) => {
-      const storage = { collections: { c: decl } };
+    (feature, decl, imports) => {
+      const storage = { collections: { c: decl }, ...(imports ? { imports } : {}) };
       expect(parseManifestStorage({ storage }).errors).toHaveLength(
         APP_STORAGE_ENABLED_FEATURES[feature] ? 0 : 1
       );
@@ -530,5 +541,166 @@ describe('keyedBy (viewer-keyed documents)', () => {
     ],
   ])('refused: %o', (decl, error) => {
     expect(parse(decl).errors).toEqual([error]);
+  });
+});
+
+describe('extends (extensions of another app’s collection)', () => {
+  const EXT_ON = { ...APP_STORAGE_ENABLED_FEATURES, extensions: true };
+  const EXT = { from: 'notes-app', collection: 'records' };
+  const READ_IMPORT = { from: 'notes-app', collections: ['records'], access: 'read' };
+  const manifest = (notes: Record<string, unknown>, imports: unknown[] = [READ_IMPORT]) => ({
+    blockId: 'annotator',
+    storage: { collections: { notes }, imports },
+  });
+  const parse = (m: unknown, features = EXT_ON) => parseManifestStorage(m, features);
+
+  it('a private docs collection extending an imported collection parses, extends carried verbatim', () => {
+    const parsed = parse(manifest({ visibility: 'private', extends: EXT }));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.extendsProblems).toEqual([]);
+    expect(parsed.collections.get('notes')?.extends).toEqual({
+      from: 'notes-app',
+      collection: 'records',
+    });
+  });
+
+  it('absent: no extends key on the declaration', () => {
+    const parsed = parse(manifest({ visibility: 'private' }));
+    expect(parsed.errors).toEqual([]);
+    expect(Object.hasOwn(parsed.collections.get('notes') ?? {}, 'extends')).toBe(false);
+  });
+
+  it('extends_not_available: refused under the production switch, with that reason only', () => {
+    const parsed = parseManifestStorage(manifest({ visibility: 'private', extends: EXT }));
+    expect(parsed.extendsProblems).toEqual([
+      { collection: 'notes', reason: 'extends_not_available' },
+    ]);
+    expect(parsed.errors).toEqual([
+      'storage.collections.notes.extends is not available yet — extensions of another app\'s collection arrive in a later phase of App Storage; remove extends for now',
+    ]);
+  });
+
+  it.each<[string, Record<string, unknown>, Partial<typeof EXT_ON>]>([
+    ['a shared collection', { visibility: 'shared', write: 'own', extends: EXT }, {}],
+    ['a log collection', { visibility: 'private', kind: 'log', extends: EXT }, { logCollections: true }],
+    ['a keyedBy collection', { visibility: 'private', keyedBy: 'viewer', extends: EXT }, {}],
+  ])('extends_requires_private: %s', (_label, notes, extra) => {
+    const parsed = parse(manifest(notes), { ...EXT_ON, ...extra });
+    expect(parsed.extendsProblems).toEqual([
+      { collection: 'notes', reason: 'extends_requires_private' },
+    ]);
+    expect(parsed.errors).toContain(
+      'storage.collections.notes.extends applies only to a private collection of kind "docs" without keyedBy — an extension holds the viewer\'s own documents under the base collection\'s keys'
+    );
+  });
+
+  it('extends_requires_private wins over the switch: a shared extension is told why, not "later"', () => {
+    const parsed = parseManifestStorage(
+      manifest({ visibility: 'shared', write: 'own', extends: EXT })
+    );
+    expect(parsed.extendsProblems).toEqual([
+      { collection: 'notes', reason: 'extends_requires_private' },
+    ]);
+  });
+
+  it.each<[string, unknown[]]>([
+    ['no import at all', []],
+    ['an import of another app', [{ from: 'other-app', collections: ['records'], access: 'read' }]],
+    ['an import of another collection', [{ from: 'notes-app', collections: ['drafts'], access: 'read' }]],
+  ])('extends_import_missing: %s', (_label, imports) => {
+    const m = manifest({ visibility: 'private', extends: EXT }, imports);
+    // `imports: []` is itself refused; omit the key instead.
+    if (imports.length === 0) delete (m.storage as { imports?: unknown }).imports;
+    const parsed = parse(m);
+    expect(parsed.extendsProblems).toEqual([
+      { collection: 'notes', reason: 'extends_import_missing' },
+    ]);
+    expect(parsed.errors).toEqual([
+      'storage.collections.notes.extends names "notes-app" collection "records", which no entry of storage.imports covers — import it with access "read"',
+    ]);
+  });
+
+  it('extends_import_readwrite: the covering import is readwrite', () => {
+    const parsed = parse(
+      manifest({ visibility: 'private', extends: EXT }, [{ ...READ_IMPORT, access: 'readwrite' }])
+    );
+    expect(parsed.extendsProblems).toEqual([
+      { collection: 'notes', reason: 'extends_import_readwrite' },
+    ]);
+    expect(parsed.errors).toEqual([
+      'storage.collections.notes.extends names "notes-app", which storage.imports declares with access "readwrite" — an extension never writes its base, so import it with access "read"',
+    ]);
+  });
+
+  it('an invalid import is reported once, not again as a missing one', () => {
+    const parsed = parse(
+      manifest({ visibility: 'private', extends: EXT }, [{ ...READ_IMPORT, access: 'write' }])
+    );
+    expect(parsed.extendsProblems).toEqual([]);
+    expect(parsed.errors).toEqual([
+      'storage.imports[0].access is required and must be one of read, readwrite',
+    ]);
+  });
+
+  const extending = (n: number) => ({
+    blockId: 'annotator',
+    storage: {
+      collections: Object.fromEntries(
+        Array.from({ length: n }, (_, i) => [
+          `e${i}`,
+          { visibility: 'private', extends: { from: 'notes-app', collection: `r${i}` } },
+        ])
+      ),
+      imports: [
+        {
+          from: 'notes-app',
+          collections: Array.from({ length: n }, (_, i) => `r${i}`),
+          access: 'read',
+        },
+      ],
+    },
+  });
+
+  it('4 extending collections parse', () => {
+    expect(parse(extending(4)).errors).toEqual([]);
+  });
+
+  it('extends_limit: the 5th and 6th extending collections are refused, by name', () => {
+    const parsed = parse(extending(6));
+    expect(parsed.extendsProblems).toEqual([
+      { collection: 'e4', reason: 'extends_limit' },
+      { collection: 'e5', reason: 'extends_limit' },
+    ]);
+    expect(parsed.errors).toEqual([
+      'storage.collections.e4.extends: at most 4 collections may declare extends',
+      'storage.collections.e5.extends: at most 4 collections may declare extends',
+    ]);
+  });
+
+  it.each<[string, unknown, string[]]>([
+    ['not an object', 'notes-app/records', ['storage.collections.notes.extends must be an object { from, collection }']],
+    [
+      'an unknown key',
+      { ...EXT, via: 'id' },
+      ['storage.collections.notes.extends.via is not allowed (extends takes only from, collection)'],
+    ],
+    [
+      'a bad from',
+      { from: 'Notes', collection: 'records' },
+      [
+        "storage.collections.notes.extends.from must be the source app's blockId: 3 to 40 of a-z, 0-9 or -, starting with a letter",
+      ],
+    ],
+    [
+      'a missing collection',
+      { from: 'notes-app' },
+      [
+        "storage.collections.notes.extends.collection must be the source collection's name: a letter, then up to 31 of a-z, 0-9 or _",
+      ],
+    ],
+  ])('a malformed extends (%s) is a shape error with no reason', (_label, ext, errors) => {
+    const parsed = parse(manifest({ visibility: 'private', extends: ext }));
+    expect(parsed.errors).toEqual(errors);
+    expect(parsed.extendsProblems).toEqual([]);
   });
 });
