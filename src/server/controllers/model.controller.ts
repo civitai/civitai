@@ -243,7 +243,11 @@ import {
   ModelUsageControl,
 } from '~/shared/utils/prisma/enums';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
-import { isModelDeleted, isModelTakenDown } from '~/server/utils/model-version-gates';
+import {
+  isModelDeleted,
+  isModelTakenDown,
+  isVersionPublished,
+} from '~/server/utils/model-version-gates';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import { failedScanFileWhere } from '~/server/utils/failed-scan';
 import { countsAsPublicDownload, resolveActorFor } from '~/utils/resolve-attribution';
@@ -1409,9 +1413,7 @@ export const getDownloadCommandHandler = async ({
     const userId = ctx.user?.id;
     const canDownload =
       modelVersion.model.mode !== ModelModifier.Archived &&
-      (isMod ||
-        modelVersion?.model?.status === 'Published' ||
-        modelVersion.model.userId === userId);
+      (isMod || isVersionPublished(modelVersion) || modelVersion.model.userId === userId);
 
     if (!canDownload) throw throwNotFoundError();
 

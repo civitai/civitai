@@ -62,11 +62,12 @@ const DATASET_FILE = {
 function givenModel(
   model: { status?: string; mode?: string | null; poi?: boolean },
   usageControl = 'Download',
-  files: object[] = [MODEL_FILE]
+  files: object[] = [MODEL_FILE],
+  versionStatus = 'Published'
 ) {
   dbMock.dbRead.modelVersion.findFirst.mockResolvedValue({
     id: 123,
-    status: 'Published',
+    status: versionStatus,
     name: 'v1',
     trainedWords: [],
     createdAt: new Date('2026-01-01T00:00:00Z'),
@@ -179,6 +180,8 @@ describe('model.getDownloadCommand returns model files only', () => {
   });
 });
 
+// The command must offer what the download route offers (getFileForModelVersion in
+// src/server/services/file.service.ts): its file, POI and version-status rules are the source.
 describe('model.getDownloadCommand offers the files the download route offers', () => {
   const PRIVATE_MODEL = { ...MODEL_FILE, visibility: 'Private' };
   const PRIVATE_VAE = { ...MODEL_FILE, id: 13, type: 'VAE', visibility: 'Private' };
@@ -241,6 +244,24 @@ describe('model.getDownloadCommand on a POI model', () => {
     ['a moderator', MODERATOR],
   ])('still gives %s the command (control)', async (_who, user) => {
     givenModel({ poi: true });
+
+    expect((await call(user))?.commands).toHaveLength(1);
+  });
+});
+
+describe('model.getDownloadCommand on an unpublished version of a published model', () => {
+  it('is not found for a signed-in non-owner', async () => {
+    givenModel({}, 'Download', [MODEL_FILE], 'Draft');
+
+    await expect(call(OTHER_USER)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['its owner', OWNER],
+    ['a moderator', MODERATOR],
+  ])('still gives %s the command (control)', async (_who, user) => {
+    givenModel({}, 'Download', [MODEL_FILE], 'Draft');
 
     expect((await call(user))?.commands).toHaveLength(1);
   });
