@@ -5965,13 +5965,7 @@ export function PageBlockHost({
     reportNoToken,
   ]);
 
-  // ── Remix App Creator: VALIDATE_REMIX_SPEC / OPEN_REMIX_PREVIEW / SUBMIT_REMIX_APP ──
-  //
-  // Only the creator app may send these, with `remix-app-creator` on (`remixCreatorGate.ts`).
-  // Validation and the draft preview run in this page, on the spec the host itself validated and
-  // built a module from; nothing reaches the server. A submit publishes that module under the
-  // viewer's name, so it runs on the session, only after the viewer confirms in host chrome a card
-  // built from the same validated spec, and never in mod review.
+  // ── Remix App Creator (see `remixCreatorGate.ts`) ──
   useEffect(() => {
     // The session viewer at confirm time must be the one the card was built for.
     remixCreatorViewerRef.current = viewer?.id ?? null;

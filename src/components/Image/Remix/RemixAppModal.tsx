@@ -491,16 +491,16 @@ export function RemixAppModalContent({
   return <RemixModalView name={app.name} driver={driver} note={note} onClose={onClose} />;
 }
 
-/**
- * An unsaved declarative app, run in the browser over placeholder results: the same modal as a
- * real run, with no request to the server.
- */
 export type RemixDraftModalProps = {
   listing: RemixAppListing;
   spec: RemixDeclarativeSpec;
   source: RemixAppSource;
 };
 
+/**
+ * An unsaved declarative app, run in the browser over placeholder results: the same modal as a
+ * real run, with no request to the server.
+ */
 export function RemixDraftModal(props: RemixDraftModalProps) {
   const dialog = useDialogContext();
   return (

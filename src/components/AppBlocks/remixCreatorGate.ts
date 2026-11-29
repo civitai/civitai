@@ -1,4 +1,5 @@
 import { sanitizeAppChromeName } from '~/components/AppBlocks/appChromeName';
+import { subjectUserIdOrNull } from '~/server/services/block-token-subject';
 import { compileRemixApp } from '~/shared/remix-apps/compile';
 import { replayRemixApp } from '~/shared/remix-apps/replay';
 import {
@@ -219,10 +220,7 @@ export function blockTokenSubject(token: string): number | null {
   try {
     const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
     const { sub } = JSON.parse(json) as { sub?: unknown };
-    // `user:<id>`, as the mint writes it; an anonymous token's is `anon`.
-    const match = typeof sub === 'string' ? /^user:([1-9][0-9]*)$/.exec(sub) : null;
-    const id = match ? Number(match[1]) : NaN;
-    return Number.isSafeInteger(id) ? id : null;
+    return typeof sub === 'string' ? subjectUserIdOrNull(sub) : null;
   } catch {
     return null;
   }
