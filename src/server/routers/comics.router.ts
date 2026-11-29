@@ -4003,13 +4003,16 @@ export const comicsRouter = router({
       }
 
       const meta = panel.metadata as any;
-      const candidates: Array<{ key?: string; requiresUnlock?: boolean }> =
+      const candidates: Array<{ key?: string; requiresUnlock?: boolean; nsfwLevel?: number }> =
         meta?.candidateImages ?? [];
-      // Only clean (downloaded) candidates carry a `key`. Locked candidates
-      // are markers without a URL — they must be unlocked first via
-      // `unlockPanelGeneration`, which re-runs the poll and downloads the
-      // now-clean URL into a real key.
-      if (!candidates.some((c) => typeof c.key === 'string' && c.key === input.selectedImageKey)) {
+      // A locked candidate must be unlocked first via `unlockPanelGeneration`, even when it still
+      // holds a key; on green, a candidate the domain does not show at its level is not offered.
+      const offered = (c: (typeof candidates)[number]) =>
+        typeof c?.key === 'string' &&
+        c.key === input.selectedImageKey &&
+        !c.requiresUnlock &&
+        isLevelShownOnDomain(c.nsfwLevel, !!ctx.features.isGreen);
+      if (!candidates.some(offered)) {
         throw throwBadRequestError(
           'Selected image is not among the available (unlocked) candidates'
         );
