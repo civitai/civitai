@@ -607,6 +607,26 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_CRAWLERS is off unless set true, and turns on nothing else.
+func TestLoadServeCrawlersDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_CRAWLERS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeCrawlers != want {
+			t.Errorf("FEED_GO_SERVE_CRAWLERS=%q -> %v, want %v", in, c.ServeCrawlers, want)
+		}
+		if c.ServeInfinite || c.ServeModelGetAll || c.AnswerRegionBlocked {
+			t.Errorf("FEED_GO_SERVE_CRAWLERS=%q turned on infinite=%v getAll=%v regionBlocked=%v", in, c.ServeInfinite, c.ServeModelGetAll, c.AnswerRegionBlocked)
+		}
+	}
+}
+
 // FEED_GO_NODE_TIMEOUT_PARITY is off unless set, and is its own: it turns on neither
 // FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE nor the no-time switch, and they do not turn it on. It does
 // not change the request budget it overrides on its two routes.

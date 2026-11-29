@@ -46,6 +46,11 @@ request budget leaves no time for that retry, the request is still handed back (
 `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then a short second call
 is made first with the time left, when at least 500 ms is (`short_recovered`), and a failure of it is
 handed back as before (`short_handed_back`; DESIGN.md §14.11). With
+`FEED_GO_SERVE_CRAWLERS=true` (default off) the three tRPC feed routes decide a crawler user agent's
+verified-crawler header as the app does (the user agent, the client address, the crawlers' published
+ranges) and compute a verified crawler's answer, instead of handing it to the app
+(`crawler-user-agent`); a crawler request only the app reads exactly falls back as
+`crawler-unreadable` (DESIGN.md §6.2). With
 `FEED_GO_NODE_TIMEOUT_PARITY=true` (default off) the two routes time out as the app's procedures do:
 `image.getInfinite` makes the app's one 5 s feed call and answers its failure with the 503, never
 retried or handed back for time, and `image.getInfinite` and `model.getAll` compute under a 90 s
