@@ -60,7 +60,7 @@ const DATASET_FILE = {
 };
 
 function givenModel(
-  model: { status?: string; mode?: string | null },
+  model: { status?: string; mode?: string | null; poi?: boolean },
   usageControl = 'Download',
   files: object[] = [MODEL_FILE]
 ) {
@@ -225,5 +225,23 @@ describe('model.getDownloadCommand offers the files the download route offers', 
     givenModel({}, 'Download', [MODEL_FILE, { ...PRIVATE_VAE, visibility: 'Public' }]);
 
     expect((await call(OTHER_USER))?.commands).toHaveLength(2);
+  });
+});
+
+describe('model.getDownloadCommand on a POI model', () => {
+  it('is not found for a signed-in non-owner', async () => {
+    givenModel({ poi: true });
+
+    await expect(call(OTHER_USER)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['its owner', OWNER],
+    ['a moderator', MODERATOR],
+  ])('still gives %s the command (control)', async (_who, user) => {
+    givenModel({ poi: true });
+
+    expect((await call(user))?.commands).toHaveLength(1);
   });
 });

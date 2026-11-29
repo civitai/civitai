@@ -1322,6 +1322,7 @@ export const getDownloadCommandHandler = async ({
             userId: true,
             mode: true,
             nsfw: true,
+            poi: true,
           },
         },
         usageControl: true,
@@ -1357,6 +1358,9 @@ export const getDownloadCommandHandler = async ({
     // Matches the download route: a deleted or taken-down model is moderators-only, and that is
     // decided before any other refusal.
     if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !ctx.user?.isModerator)
+      throw throwNotFoundError();
+    // As the download route: a POI model's files go only to its owner and moderators.
+    if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, ctx.user))
       throw throwNotFoundError();
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
