@@ -53,29 +53,49 @@ const (
 	// ReasonTrackFeedSampleRate: the feed sink is on, but there is no current reading of the
 	// `feed-events-sample-rate` Flipt variant, so whether Node would record the event is unknown.
 	ReasonTrackFeedSampleRate = "track-feed-sample-rate"
-	// ReasonTrackFeedSampled: the feed sink is on and a feed event's session is sampled, so Node
-	// records a row for it. That row needs what this service does not have: the viewer's
-	// personal-hot-lead cohort (a per-user Flipt evaluation), the build's page-route manifest
-	// (pageRouteLabel) and the recorder's buffer. Only unsampled sessions, which record nothing, are
-	// answered here.
+	// ReasonTrackFeedSampled: the feed sink is on, the feed rows sink (Sinks.FeedRows) is off, and a
+	// feed event's session is sampled, so Node records a row for it that this service would not write.
 	ReasonTrackFeedSampled = "track-feed-sampled"
+	// ReasonTrackFeedRateChanging: the feed rows sink is on and a feed event's session is sampled at
+	// the highest recent reading of the sample rate but not at the lowest (the dial moved within
+	// flipt.DecreaseHold), or any feed event while the reader warms up (flipt.Warmup: Bounds is 0..1):
+	// whether Node, which sees a change later than this service, records it is unknown, so Node
+	// decides.
+	ReasonTrackFeedRateChanging = "track-feed-rate-changing"
+	// ReasonTrackFeedPage: the feed rows sink is on and a sampled feed event's `page` is not in this
+	// service's copy of the build's page routes (pageRoutes). Node labels it from its own build's
+	// manifest (pageRouteLabel): a page added since the copy was taken is a route there, `other` here.
+	ReasonTrackFeedPage = "track-feed-page"
+	// ReasonTrackFeedHotLead: the feed rows sink is on and a sampled feed event's viewer is signed in.
+	// The row's `personalHotLead` is isPersonalHotLeadViewer(user), a per-user evaluation of the
+	// `personal-hot-lead` Flipt flag with the app's whole targeting context (its deployment id and
+	// the user's onboarding bits among it), which this service does not reproduce. Signed-out
+	// viewers carry null there and are answered.
+	ReasonTrackFeedHotLead = "track-feed-hot-lead"
 )
 
 // Sinks are the /api/track/batch sinks beyond the tracker service (whose search and action rows are
-// always answered when the route is): Impressions (Tracker.impressions) and Feed (the feed events
-// recorder, unsampled sessions only).
+// always answered when the route is): Impressions (Tracker.impressions), Feed (the feed events
+// recorder, unsampled sessions only) and FeedRows (with Feed, the recorder's rows for sampled
+// sessions of signed-out viewers too).
 type Sinks struct {
 	Impressions bool
 	Feed        bool
+	FeedRows    bool
 }
 
 // AllSinks is every ported sink (the shadow comparison computes with it).
-var AllSinks = Sinks{Impressions: true, Feed: true}
+var AllSinks = Sinks{Impressions: true, Feed: true, FeedRows: true}
 
 // SinksLabel is the bounded `sinks` label of a batch this service answers: which optional sinks it
-// used (one of SinkLabels).
+// used (one of SinkLabels). `feed-rows` is a batch with a sampled feed session (it needs FeedRows,
+// and Feed with it); `feed` one whose feed sessions are all unsampled.
 func SinksLabel(s Sinks) string {
 	switch {
+	case s.Impressions && s.FeedRows:
+		return "impressions-feed-rows"
+	case s.FeedRows:
+		return "feed-rows"
 	case s.Impressions && s.Feed:
 		return "impressions-feed"
 	case s.Impressions:
@@ -87,12 +107,13 @@ func SinksLabel(s Sinks) string {
 }
 
 // SinkLabels are SinksLabel's values: `core` is search and action rows only (step 1).
-var SinkLabels = []string{"core", "impressions", "feed", "impressions-feed"}
+var SinkLabels = []string{"core", "impressions", "feed", "impressions-feed", "feed-rows", "impressions-feed-rows"}
 
 // TrackBatch is src/pages/api/track/batch.ts for a batch of `search` and `action` events, plus, with
-// their sinks on, `impression` events (outside every event-points window) and `feed` events of
-// unsampled sessions. Every other event, and any event this service would reject, falls back with the
-// whole request (see the reasons above), so no batch is ever split between the two writers.
+// their sinks on, `impression` events (outside every event-points window), `feed` events of
+// unsampled sessions and (FeedRows) the feed rows of sampled sessions whose viewer is signed out.
+// Every other event, and any event this service would reject, falls back with the whole request (see
+// the reasons above), so no batch is ever split between the two writers.
 func (e *Engine) TrackBatch(ctx context.Context, r *Request, sinks Sinks) (Outcome, error) {
 	pb, resp, out, done, err := prologue(r)
 	if done {
@@ -113,12 +134,13 @@ func (e *Engine) TrackBatch(ctx context.Context, r *Request, sinks Sinks) (Outco
 	if err != nil {
 		return Outcome{}, err
 	}
-	out = Outcome{Response: end200(resp), Sinks: Sinks{Impressions: len(b.impressions) > 0, Feed: b.feed}}
+	out = Outcome{Response: end200(resp), Sinks: Sinks{Impressions: len(b.impressions) > 0, Feed: b.feed, FeedRows: len(b.feedRows) > 0}}
 	// No tracker: Tracker.send writes nothing (search and action rows go only through send).
-	// Impressions do not go through send: Tracker.impressions inserts whenever the ClickHouse client
-	// exists, which the impressions sink presumes (serve mode requires its configuration).
+	// Impressions and feed rows do not go through send: Tracker.impressions and the feed events
+	// recorder insert whenever the ClickHouse client exists, which their sinks presume (serve mode
+	// requires its configuration).
 	tracked := e.TrackerEnabled && len(b.events) > 0
-	if !tracked && len(b.impressions) == 0 {
+	if !tracked && len(b.impressions) == 0 && len(b.feedRows) == 0 {
 		// Nothing to write (feed events here are unsampled: the recorder never reads the session for
 		// them), so the session is never read either.
 		return out, nil
@@ -142,7 +164,20 @@ func (e *Engine) TrackBatch(ctx context.Context, r *Request, sinks Sinks) (Outco
 	if user != nil {
 		userID = float64(user.ID)
 	}
-	writes := make([]Write, 0, len(b.events)+len(b.impressions))
+	feedRows := b.feedRows
+	if len(feedRows) > 0 {
+		switch {
+		case user != nil:
+			// The row's personalHotLead is a per-user Flipt evaluation (ReasonTrackFeedHotLead).
+			return Outcome{}, fallback.New(ReasonTrackFeedHotLead)
+		case e.Sessions.HasSessionToken(r.HTTP):
+			// batch.ts getViewer: no session while readSessionToken finds a token (it did not verify,
+			// was revoked, or names the moderation account) is a null viewer, and the recorder drops
+			// every feed event of the batch rather than record it as signed out.
+			feedRows = nil
+		}
+	}
+	writes := make([]Write, 0, len(b.events)+len(b.impressions)+len(feedRows))
 	if !tracked {
 		b.events = nil
 	}
@@ -166,16 +201,25 @@ func (e *Engine) TrackBatch(ctx context.Context, r *Request, sinks Sinks) (Outco
 			writes = append(writes, Write{Table: TableImpressions, Body: row, Sink: SinkClickHouse, Insert: i})
 		}
 	}
+	// The feed events recorder: a signed-out viewer's rows, stamped with this service's clock as the
+	// recorder stamps them with its buffer's, in event order, as one insert (the recorder batches
+	// rows across requests; the rows are the same).
+	at := e.now()
+	for _, ev := range feedRows {
+		writes = append(writes, Write{Table: TableFeedEvents, Body: ev.row(at, signedOutViewer), Sink: SinkClickHouse})
+	}
 	out.Writes = writes
 	return out, nil
 }
 
-// trackBatch is a batch this service can answer: its tracker events, its impressions, and whether it
-// carried a feed event (every one of them unsampled).
+// trackBatch is a batch this service can answer: its tracker events, its impressions, whether it
+// carried a feed event, and the feed events of sampled sessions (FeedRows only; every other feed
+// event is of an unsampled session).
 type trackBatch struct {
 	events      []trackEvent
 	impressions []impressionEvent
 	feed        bool
+	feedRows    []feedEvent
 }
 
 // trackEvent is one accepted event: its table, the custom part of its row (the Tracker method's
@@ -189,13 +233,16 @@ type trackEvent struct {
 // parseTrackEvents is parseTrackBatch's per-event parse (trackBatchEventSchema, a discriminated union
 // on `kind`) for the kinds this service answers. Any other element is a fallback; when several are,
 // the reason is the first of: an impression with its sink off, a feed event with its sink off, an
-// impression an event-points window may award for, no sample-rate reading, a sampled feed session,
-// an unported action type, an invalid event. So with the sinks off the impression and feed rates
-// read as the share of batches carrying one, as they did before those sinks existed.
+// impression an event-points window may award for, no sample-rate reading, a sampled feed session
+// with the feed rows sink off, a sampled session the rate change leaves undecided, a sampled event's
+// page outside the route copy, an unported action type, an invalid event. So with the sinks off the
+// impression and feed rates read as the share of batches carrying one, as they did before those
+// sinks existed. (A signed-in viewer of a sampled session, ReasonTrackFeedHotLead, is known only
+// once the session is read, after all of these.)
 func (e *Engine) parseTrackEvents(items []jsvalue.Value, sinks Sinks) (trackBatch, error) {
 	b := trackBatch{events: make([]trackEvent, 0, len(items))}
 	var impressionOff, feedOff, points, unported, invalid bool
-	var feedKeys []string
+	var feeds []feedEvent
 	for _, item := range items {
 		kind, data, ok := eventParts(item)
 		if !ok {
@@ -220,12 +267,12 @@ func (e *Engine) parseTrackEvents(items []jsvalue.Value, sinks Sinks) (trackBatc
 				feedOff = true
 				continue
 			}
-			key, ok := parseFeedEvent(data)
+			ev, ok := parseFeedEvent(data)
 			if !ok {
 				invalid = true
 				continue
 			}
-			feedKeys = append(feedKeys, key)
+			feeds = append(feeds, ev)
 		case "search":
 			ev, ok := parseSearchEvent(data)
 			if !ok {
@@ -255,19 +302,41 @@ func (e *Engine) parseTrackEvents(items []jsvalue.Value, sinks Sinks) (trackBatc
 	case points && eventPointsMayAward(e.now()):
 		return trackBatch{}, fallback.New(ReasonTrackImpressionEventPoints)
 	}
-	if len(feedKeys) > 0 {
+	if len(feeds) > 0 {
 		// Read only when a feed event is present: a batch without one never depends on the dial.
-		rate, ok := 0.0, false
+		var lo, hi float64
+		ok := false
 		if e.FeedSampleRate != nil {
-			rate, ok = e.FeedSampleRate()
+			lo, hi, ok = e.FeedSampleRate()
 		}
 		if !ok {
 			return trackBatch{}, fallback.New(ReasonTrackFeedSampleRate)
 		}
-		for _, key := range feedKeys {
-			if feedSessionKept(key, rate) {
-				return trackBatch{}, fallback.New(ReasonTrackFeedSampled)
+		var sampledOff, changing, pageUnknown bool
+		for _, ev := range feeds {
+			if !feedSessionKept(ev.sessionKey, hi) {
+				// Unsampled at every recent reading: Node records nothing, whichever it holds.
+				continue
 			}
+			switch label, known := feedPageLabel(ev.page); {
+			case !sinks.FeedRows:
+				sampledOff = true
+			case !feedSessionKept(ev.sessionKey, lo):
+				changing = true
+			case !known:
+				pageUnknown = true
+			default:
+				ev.pageLabel = label
+				b.feedRows = append(b.feedRows, ev)
+			}
+		}
+		switch {
+		case sampledOff:
+			return trackBatch{}, fallback.New(ReasonTrackFeedSampled)
+		case changing:
+			return trackBatch{}, fallback.New(ReasonTrackFeedRateChanging)
+		case pageUnknown:
+			return trackBatch{}, fallback.New(ReasonTrackFeedPage)
 		}
 		b.feed = true
 	}

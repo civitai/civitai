@@ -1,5 +1,5 @@
 {
-  "name": "feed-rate-one",
+  "name": "feed-rows-rate-over-the-ceiling",
   "endpoint": "track-batch",
   "request": {
     "method": "POST",
@@ -15,12 +15,17 @@
   },
   "session": null,
   "trackerEnabled": true,
-  "fallback": "track-feed-sampled",
+  "fallback": "",
   "sinks": {
     "impressions": true,
-    "feed": true
+    "feed": true,
+    "feedRows": true
   },
-  "feedSampleRate": 1,
+  "feedSampleRate": 0.5,
+  "feedSampleRange": [
+    0.25,
+    0.5
+  ],
   "now": 1780003600000,
   "expect": {
     "status": 200,

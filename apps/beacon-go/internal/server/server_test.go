@@ -85,6 +85,8 @@ func (nilSessions) Resolve(context.Context, *http.Request) (*auth.SessionUser, e
 	return nil, nil
 }
 
+func (nilSessions) HasSessionToken(*http.Request) bool { return false }
+
 func newServer(t *testing.T, engine *beacon.Engine, proxy http.Handler) (*Server, *recordingWriter) {
 	t.Helper()
 	w := &recordingWriter{}
@@ -217,6 +219,8 @@ type panicky struct{}
 
 func (panicky) Resolve(context.Context, *http.Request) (*auth.SessionUser, error) { panic("boom") }
 
+func (panicky) HasSessionToken(*http.Request) bool { panic("boom") }
+
 func TestAPanicFallsBackAndIsCounted(t *testing.T) {
 	proxied := false
 	engine := &beacon.Engine{Sessions: panicky{}, TrackerEnabled: true}
@@ -342,6 +346,8 @@ func TestDiffFieldIsBounded(t *testing.T) {
 	for in, want := range map[string]string{
 		"status": "status", "header:vary": "header:vary", "write:views:details": "write:views:details",
 		"write:pageViews:order": "write:pageViews:order", "write:views:surprise": "other", "header:x-new": "other",
+		"write:feedEvents:time": "write:feedEvents:time", "write:feedEvents:personalHotLead": "write:feedEvents:personalHotLead",
+		"write:feedEvents:table": "write:feedEvents:table", "write:feedEvents:surprise": "other",
 	} {
 		if got := DiffField(in); got != want {
 			t.Errorf("DiffField(%q) = %q, want %q", in, got, want)
@@ -391,8 +397,8 @@ beacon_go_tracker_queue_depth 7
 	if got := testutil.ToFloat64(TrackerQueueDepth(func() int { return depth })); got != 2 {
 		t.Fatalf("queue depth %v, want 2", got)
 	}
-	if n := testutil.CollectAndCount(m.TrackerSendSeconds); n != 5 {
-		t.Fatalf("%d send-duration series, want one per table (pageViews, views, search, actions, impressions)", n)
+	if n := testutil.CollectAndCount(m.TrackerSendSeconds); n != 6 {
+		t.Fatalf("%d send-duration series, want one per table (pageViews, views, search, actions, impressions, feedEvents)", n)
 	}
 	counts := map[string]uint64{}
 	mfs, err := reg.Gather()
@@ -407,9 +413,10 @@ beacon_go_tracker_queue_depth 7
 			counts[s.GetLabel()[0].GetValue()] = s.GetHistogram().GetSampleCount()
 		}
 	}
-	if len(counts) != 5 || counts[beacon.TableViews] != 1 || counts[beacon.TablePageViews] != 0 ||
-		counts[beacon.TableSearch] != 0 || counts[beacon.TableActions] != 0 || counts[beacon.TableImpressions] != 0 {
-		t.Fatalf("send-duration sample counts %v, want views 1 and pageViews, search, actions, impressions 0", counts)
+	if len(counts) != 6 || counts[beacon.TableViews] != 1 || counts[beacon.TablePageViews] != 0 ||
+		counts[beacon.TableSearch] != 0 || counts[beacon.TableActions] != 0 || counts[beacon.TableImpressions] != 0 ||
+		counts[beacon.TableFeedEvents] != 0 {
+		t.Fatalf("send-duration sample counts %v, want views 1 and pageViews, search, actions, impressions, feedEvents 0", counts)
 	}
 }
 
@@ -644,19 +651,37 @@ func trackBatchFixtures(t *testing.T, names ...string) map[string]golden.Fixture
 	return out
 }
 
+// allSinkCombos is every combination of the serve sink switches.
+func allSinkCombos() []beacon.Sinks {
+	out := make([]beacon.Sinks, 0, 8)
+	for _, imp := range []bool{false, true} {
+		for _, feed := range []bool{false, true} {
+			for _, rows := range []bool{false, true} {
+				out = append(out, beacon.Sinks{Impressions: imp, Feed: feed, FeedRows: rows})
+			}
+		}
+	}
+	return out
+}
+
 // The impression and feed shadow samples are computed with every sink and compared, NEVER written
-// (neither writer is touched), with the serve switches on or off; the answered ones are counted by
-// the sinks they need, and an answered batch for which Node awarded view points is a mismatch.
+// (neither writer is touched), with the route switch on or off and in every combination of the sink
+// switches; the answered ones are counted by the sinks they need and their rows by table (computed,
+// never served), and an answered batch for which Node awarded view points is a mismatch.
 func TestTrackBatchSinksShadowNeverWrites(t *testing.T) {
 	fx := trackBatchFixtures(t, "impression-mixed-batch", "feed-unsampled", "feed-with-impression",
 		"event-points-window-hatted", "feed-sampled", "search-no-filters")
+	combos := allSinkCombos()
+	if len(combos) != 8 {
+		t.Fatalf("%d sink combinations", len(combos))
+	}
 	for _, serveOn := range []bool{false, true} {
-		for _, sinks := range []beacon.Sinks{{}, beacon.AllSinks} {
+		for _, sinks := range combos {
 			base := fx["impression-mixed-batch"]
 			engine := base.Engine()
 			engine.TrackBatchSinks = sinks
 			// k1 unsampled, tab-0 sampled.
-			engine.FeedSampleRate = func() (float64, bool) { return 0.25, true }
+			engine.FeedSampleRate = func() (float64, float64, bool) { return 0.25, 0.25, true }
 			s, w := newServer(t, engine, nil)
 			s.TrackBatchServe = serveOn
 			s.ShadowQueue = make(chan struct{}, 16)
@@ -678,15 +703,17 @@ func TestTrackBatchSinksShadowNeverWrites(t *testing.T) {
 			}
 			// The window fixture's clock is not this engine's: answered here, so Node's hatted view is
 			// what makes it a mismatch.
+			// feed-sampled (tab-0, a signed-out viewer) is answered with its feed row, which matches
+			// Node's but for the clock both sides stamp.
 			for k, want := range map[[2]string]float64{
 				{"core", "match"}: 1, {"impressions", "match"}: 1, {"feed", "match"}: 1,
-				{"impressions-feed", "match"}: 1, {"impressions", "mismatch"}: 1,
+				{"impressions-feed", "match"}: 1, {"impressions", "mismatch"}: 1, {"feed-rows", "match"}: 1,
 			} {
 				if got := label("shadow", k[0], k[1]); got != want {
 					t.Errorf("serve %v sinks %+v: shadow %v = %v, want %v", serveOn, sinks, k, got, want)
 				}
 			}
-			for result, want := range map[string]float64{"match": 4, "mismatch_writes": 1, "fallback": 1} {
+			for result, want := range map[string]float64{"match": 5, "mismatch_writes": 1, "fallback": 0} {
 				if got := testutil.ToFloat64(s.Metrics.ShadowCompare.WithLabelValues("track-batch", result)); got != want {
 					t.Errorf("serve %v sinks %+v: %s = %v, want %v", serveOn, sinks, result, got, want)
 				}
@@ -694,15 +721,26 @@ func TestTrackBatchSinksShadowNeverWrites(t *testing.T) {
 			if got := testutil.ToFloat64(s.Metrics.ShadowDiffs.WithLabelValues("track-batch", "points:views")); got != 1 {
 				t.Errorf("points:views = %v", got)
 			}
-			if got := testutil.ToFloat64(s.Metrics.Fallbacks.WithLabelValues("track-batch", "shadow", "track-feed-sampled")); got != 1 {
+			if got := testutil.ToFloat64(s.Metrics.Fallbacks.WithLabelValues("track-batch", "shadow", "track-feed-sampled")); got != 0 {
 				t.Errorf("shadow track-feed-sampled = %v", got)
 			}
-			if len(w.rows) != 0 {
-				t.Fatalf("serve %v sinks %+v: the shadow path wrote %d rows", serveOn, sinks, len(w.rows))
+			if len(w.rows) != 0 || w.singles != 0 || w.batches != 0 {
+				t.Fatalf("serve %v sinks %+v: the shadow path wrote %d rows (%d enqueues, %d reservations)", serveOn, sinks, len(w.rows), w.singles, w.batches)
 			}
 			for _, sk := range beacon.SinkLabels {
 				if got := label("serve", sk, "served"); got != 0 {
 					t.Errorf("a shadow sample counted as served (%s)", sk)
+				}
+			}
+			// Rows computed for the six answered batches, by table; none served. Literal: search 1
+			// (mixed) + 1 (feed-unsampled) + 1 (feed-sampled) + 1 (search-no-filters); impressions 3
+			// (mixed) + 1 + 1; actions 1 (mixed); feedEvents 1 (feed-sampled).
+			for table, want := range map[string]float64{"search": 4, "actions": 1, "impressions": 5, "feedEvents": 1} {
+				if got := testutil.ToFloat64(s.Metrics.TrackBatchRows.WithLabelValues("shadow", table)); got != want {
+					t.Errorf("serve %v sinks %+v: shadow rows %s = %v, want %v", serveOn, sinks, table, got, want)
+				}
+				if got := testutil.ToFloat64(s.Metrics.TrackBatchRows.WithLabelValues("serve", table)); got != 0 {
+					t.Errorf("serve %v sinks %+v: serve rows %s = %v from shadow samples", serveOn, sinks, table, got)
 				}
 			}
 		}
@@ -768,6 +806,120 @@ func TestTrackBatchServeImpressions(t *testing.T) {
 	}
 }
 
+// Serve mode with the feed rows sink: a batch of sampled feed sessions (rate 1) of a signed-out
+// viewer is served, its feed rows going to the insert writer as ONE JSONEachRow insert beside the
+// impression's, and beacon_go_track_batch_rows_total{path="serve"} counts each row once. With the
+// sink off the same batch is proxied whole and nothing is counted; with the insert queue one insert
+// short it is proxied too (track-queue-full) and nothing is counted either.
+func TestTrackBatchServeFeedRows(t *testing.T) {
+	proxied := 0
+	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { proxied++; w.WriteHeader(200) })
+	engine := &beacon.Engine{Sessions: nilSessions{}, TrackerEnabled: true, Now: func() time.Time { return golden.GoldenNow },
+		TrackBatchSinks: beacon.Sinks{Impressions: true, Feed: true},
+		FeedSampleRate:  func() (float64, float64, bool) { return 1, 1, true }}
+	s, _ := newServer(t, engine, backend)
+	tw, iw := &recordingWriter{}, &recordingWriter{}
+	s.Writer, s.Inserts = tw, iw
+	body := `[{"kind":"feed","data":{"event":"load","sessionKey":"s1","feed":"models","page":"/models","sort":"Newest","filters":{"period":"Week","query":"x"}}},` +
+		`{"kind":"search","data":{"query":"q","index":"i"}},` +
+		`{"kind":"impression","data":{"sessionKey":"s1","surface":"models","entities":[{"entityType":"Post","entityId":1},{"entityType":"User","entityId":2}]}},` +
+		`{"kind":"feed","data":{"event":"click","sessionKey":"s1","feed":"models","page":"/models","entityType":"Model","entityId":9,"position":4,"pageIndex":1}}]`
+	req := func() *http.Request {
+		r := trackBatchRequest(t)
+		r.Body = io.NopCloser(strings.NewReader(body))
+		return r
+	}
+	rows := func(table string) float64 {
+		return testutil.ToFloat64(s.Metrics.TrackBatchRows.WithLabelValues("serve", table))
+	}
+	PublicMux(s).ServeHTTP(httptest.NewRecorder(), req())
+	if proxied != 1 || len(tw.rows) != 0 || len(iw.rows) != 0 || tw.batches != 0 || iw.batches != 0 {
+		t.Fatalf("rows sink off: proxied %d, tracker %d, inserts %d", proxied, len(tw.rows), len(iw.rows))
+	}
+	if n := testutil.ToFloat64(s.Metrics.Fallbacks.WithLabelValues("track-batch", "serve", "track-feed-sampled")); n != 1 {
+		t.Fatalf("track-feed-sampled fallbacks %v", n)
+	}
+	for _, table := range TrackBatchTables {
+		if n := rows(table); n != 0 {
+			t.Fatalf("rows sink off: %s rows %v", table, n)
+		}
+	}
+	engine.TrackBatchSinks.FeedRows = true
+	rec := httptest.NewRecorder()
+	PublicMux(s).ServeHTTP(rec, req())
+	if rec.Code != 200 || proxied != 1 {
+		t.Fatalf("rows sink on: %d, proxied %d", rec.Code, proxied)
+	}
+	if len(tw.rows) != 1 || tw.rows[0].Table != "search" {
+		t.Fatalf("tracker rows %+v", tw.rows)
+	}
+	want := []beacon.Write{
+		{Table: "impressions", Sink: beacon.SinkClickHouse, Insert: 0, Body: []byte(`{"userId":0,"entityType":"Post","entityId":1,"sessionKey":"s1","surface":"models"}` + "\n" +
+			`{"userId":0,"entityType":"User","entityId":2,"sessionKey":"s1","surface":"models"}`)},
+		{Table: "feedEvents", Sink: beacon.SinkClickHouse, Insert: 0, Body: []byte(
+			`{"time":"2026-05-28 21:26:40.000","event":"load","userId":0,"memberType":"undefined","sessionKey":"s1","feed":"models","page":"/models","sort":"Newest","pageIndex":0,"filters":{"period":"Week"},"entityType":"","entityId":0,"position":0,"seenIds":[],"personalHotLead":null}` + "\n" +
+				`{"time":"2026-05-28 21:26:40.000","event":"click","userId":0,"memberType":"undefined","sessionKey":"s1","feed":"models","page":"/models","sort":"","pageIndex":1,"filters":{},"entityType":"Model","entityId":9,"position":4,"seenIds":[],"personalHotLead":null}`)},
+	}
+	if len(iw.rows) != len(want) {
+		t.Fatalf("%d inserts: %+v", len(iw.rows), iw.rows)
+	}
+	for i := range want {
+		if iw.rows[i].Table != want[i].Table || iw.rows[i].Insert != want[i].Insert || iw.rows[i].Sink != want[i].Sink || iw.rows[i].Rows != 2 || !bytes.Equal(iw.rows[i].Body, want[i].Body) {
+			t.Errorf("insert %d: %+v\n%s", i, iw.rows[i], iw.rows[i].Body)
+		}
+	}
+	if n := testutil.ToFloat64(s.Metrics.TrackBatchAnswered.WithLabelValues("serve", "impressions-feed-rows", "served")); n != 1 {
+		t.Fatalf("served impressions-feed-rows %v", n)
+	}
+	// Each row once: the two impression rows (one insert), the two feed rows (one insert).
+	for table, n := range map[string]float64{"search": 1, "actions": 0, "impressions": 2, "feedEvents": 2} {
+		if got := rows(table); got != n {
+			t.Errorf("serve rows %s = %v, want %v", table, got, n)
+		}
+	}
+	// The insert queue has room for one of the batch's two inserts: proxied whole, nothing queued,
+	// nothing counted.
+	tw2, iw2 := &recordingWriter{}, &recordingWriter{room: 1}
+	s.Writer, s.Inserts = tw2, iw2
+	PublicMux(s).ServeHTTP(httptest.NewRecorder(), req())
+	if proxied != 2 || len(tw2.rows) != 0 || len(iw2.rows) != 0 || tw2.cancelled != 1 {
+		t.Fatalf("insert queue short: proxied %d, tracker %d, inserts %d, released %d", proxied, len(tw2.rows), len(iw2.rows), tw2.cancelled)
+	}
+	for table, n := range map[string]float64{"search": 1, "actions": 0, "impressions": 2, "feedEvents": 2} {
+		if got := rows(table); got != n {
+			t.Errorf("after the short queue: serve rows %s = %v, want %v", table, got, n)
+		}
+	}
+}
+
+// Every rows series is seeded at 0 (path × table), and only those exist before any batch.
+func TestTrackBatchRowsSeeded(t *testing.T) {
+	m := NewMetrics(prometheus.NewRegistry())
+	if n := testutil.CollectAndCount(m.TrackBatchRows); n != 8 {
+		t.Fatalf("%d rows series, want 8", n)
+	}
+	for _, path := range []string{"shadow", "serve"} {
+		for _, table := range []string{"search", "actions", "impressions", "feedEvents"} {
+			if got := testutil.ToFloat64(m.TrackBatchRows.WithLabelValues(path, table)); got != 0 {
+				t.Errorf("%s %s = %v", path, table, got)
+			}
+		}
+	}
+	if n := testutil.CollectAndCount(m.TrackerWrites); n != 6*4 {
+		t.Fatalf("%d tracker writes series, want 6 tables × 4 results", n)
+	}
+	if n := testutil.CollectAndCount(m.TrackBatchInsertRows); n != 2*4 {
+		t.Fatalf("%d insert rows series, want 2 tables × 4 results", n)
+	}
+	for _, table := range []string{"impressions", "feedEvents"} {
+		for _, r := range []string{"ok", "rejected", "failed", "dropped"} {
+			if got := testutil.ToFloat64(m.TrackBatchInsertRows.WithLabelValues(table, r)); got != 0 {
+				t.Errorf("insert rows %s %s = %v", table, r, got)
+			}
+		}
+	}
+}
+
 // A batch is queued in both writers or in neither: when the insert queue cannot take the batch's
 // impression inserts, the tracker rows already reserved are released, nothing is queued, and the
 // whole request goes to Node (`track-queue-full`); the same when the tracker queue is the short one.
@@ -823,7 +975,7 @@ func TestTrackBatchQueuedInBothWritersOrNeither(t *testing.T) {
 
 func TestInsertOf(t *testing.T) {
 	got := InsertOf([]beacon.Write{{Table: "impressions", Body: []byte(`{"a":1}`), Insert: 4}, {Table: "impressions", Body: []byte(`{"a":2}`), Insert: 4}})
-	if got.Table != "impressions" || got.Sink != beacon.SinkClickHouse || got.Insert != 4 || string(got.Body) != "{\"a\":1}\n{\"a\":2}" {
+	if got.Table != "impressions" || got.Sink != beacon.SinkClickHouse || got.Insert != 4 || got.Rows != 2 || string(got.Body) != "{\"a\":1}\n{\"a\":2}" {
 		t.Fatalf("%+v %q", got, got.Body)
 	}
 }

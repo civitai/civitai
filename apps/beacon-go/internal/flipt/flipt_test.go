@@ -103,7 +103,8 @@ type clock struct{ t time.Time }
 func (c *clock) now() time.Time { return c.t }
 
 // No reading before the first success; a success sets the value (no match is 0); a failure keeps the
-// last reading for MaxAge and then there is none.
+// last reading for MaxAge and then there is none. Within Warmup of a run's first success the band is
+// every rate (0..1), past it the reading itself.
 func TestRate(t *testing.T) {
 	var match bool
 	var key string
@@ -114,53 +115,129 @@ func TestRate(t *testing.T) {
 	ck := &clock{t: time.Unix(1000, 0)}
 	r.Now, r.MaxAge = ck.now, time.Minute
 	r.OnError = func(error) { errs++ }
-
-	if _, ok := r.Value(); ok {
-		t.Fatal("a reading before any read")
+	bounds := func(at int64, wantLo, wantHi float64, wantOK bool) {
+		t.Helper()
+		ck.t = time.Unix(at, 0)
+		if lo, hi, ok := r.Bounds(); lo != wantLo || hi != wantHi || ok != wantOK {
+			t.Fatalf("at %d: %v %v %v, want %v %v %v", at, lo, hi, ok, wantLo, wantHi, wantOK)
+		}
 	}
+
+	bounds(1000, 0, 0, false)
 	err = errors.New("down")
 	r.Refresh(context.Background())
-	if _, ok := r.Value(); ok || errs != 1 {
-		t.Fatalf("a failed first read gave a reading (errors %d)", errs)
+	bounds(1000, 0, 0, false)
+	if errs != 1 {
+		t.Fatalf("errors %d", errs)
 	}
+	// 1000 s: the first success, so warming until 1120 s.
 	match, key, err = true, "0.5", nil
 	r.Refresh(context.Background())
-	if v, ok := r.Value(); !ok || v != 0.5 {
-		t.Fatalf("after a match: %v %v", v, ok)
+	bounds(1000, 0, 1, true)
+	// Refreshed every 15 s through 1060 s, then failing.
+	for at := int64(1015); at <= 1060; at += 15 {
+		ck.t = time.Unix(at, 0)
+		r.Refresh(context.Background())
 	}
 	err = errors.New("down")
-	ck.t = ck.t.Add(time.Minute)
+	ck.t = time.Unix(1075, 0)
 	r.Refresh(context.Background())
-	if v, ok := r.Value(); !ok || v != 0.5 {
-		t.Fatalf("a failure within MaxAge dropped the reading: %v %v", v, ok)
-	}
-	ck.t = ck.t.Add(time.Second)
-	if _, ok := r.Value(); ok {
-		t.Fatal("a reading older than MaxAge is still current")
-	}
-	// Past DecreaseHold, so the 0.5 no longer counts.
-	ck.t = ck.t.Add(2 * time.Minute)
+	bounds(1075, 0, 1, true)
+	// Warm at 1120 s (the run is 2 min old); the 1060 s reading lapses just after (MaxAge, 1 min).
+	bounds(1119, 0, 1, true)
+	bounds(1120, 0.5, 0.5, true)
+	bounds(1121, 0, 0, false)
+	// A success after the lapse starts a new run: warming again from 1200 s until 1320 s.
 	match, key, err = false, "0.5", nil
+	ck.t = time.Unix(1200, 0)
 	r.Refresh(context.Background())
-	if v, ok := r.Value(); !ok || v != 0 {
-		t.Fatalf("no match: %v %v", v, ok)
+	bounds(1200, 0, 1, true)
+	for at := int64(1215); at <= 1305; at += 15 {
+		ck.t = time.Unix(at, 0)
+		r.Refresh(context.Background())
 	}
-	if reads != 4 {
+	bounds(1319, 0, 1, true)
+	bounds(1320, 0, 0, true)
+	if reads != 15 {
 		t.Fatalf("%d reads", reads)
 	}
 	var nilRate *Rate
-	if _, ok := nilRate.Value(); ok {
+	if _, _, ok := nilRate.Bounds(); ok {
 		t.Fatal("a nil Rate has a reading")
 	}
 	// The default MaxAge applies when none is set.
 	r.MaxAge = 0
-	ck.t = ck.t.Add(DefaultMaxAge)
-	if _, ok := r.Value(); !ok {
+	ck.t = time.Unix(1305, 0).Add(DefaultMaxAge)
+	if _, _, ok := r.Bounds(); !ok {
 		t.Fatal("a reading exactly DefaultMaxAge old dropped")
 	}
 	ck.t = ck.t.Add(time.Nanosecond)
-	if _, ok := r.Value(); ok {
+	if _, _, ok := r.Bounds(); ok {
 		t.Fatal("a reading past DefaultMaxAge is current")
+	}
+}
+
+// Warmup: a pod that starts reading the dial cannot know what Node holds until it has held readings
+// for DecreaseHold, so the band is every rate until then, at the boundary exactly; then the readings'
+// own band. A gap in the readings longer than MaxAge or than DecreaseHold starts the warm-up again;
+// one of MaxAge exactly does not.
+func TestRateWarmup(t *testing.T) {
+	key := "0.25"
+	r := NewRate(func(context.Context) (bool, string, error) { return true, key, nil },
+		func(k string) float64 { v, _ := strconv.ParseFloat(k, 64); return v })
+	t0 := time.Unix(40000, 0)
+	ck := &clock{t: t0}
+	r.Now = ck.now
+	refresh := func(at time.Duration) {
+		ck.t = t0.Add(at)
+		r.Refresh(context.Background())
+	}
+	check := func(at time.Duration, wantLo, wantHi float64) {
+		t.Helper()
+		ck.t = t0.Add(at)
+		if lo, hi, ok := r.Bounds(); !ok || lo != wantLo || hi != wantHi {
+			t.Fatalf("at %v: %v %v %v, want %v %v", at, lo, hi, ok, wantLo, wantHi)
+		}
+	}
+	for s := 0; s <= 105; s += 15 {
+		refresh(time.Duration(s) * time.Second)
+		check(time.Duration(s)*time.Second, 0, 1)
+	}
+	check(2*time.Minute-time.Nanosecond, 0, 1)
+	check(2*time.Minute, 0.25, 0.25)
+	refresh(2 * time.Minute)
+	check(2*time.Minute, 0.25, 0.25)
+	// A gap of MaxAge (1 min) exactly: the same run.
+	refresh(3 * time.Minute)
+	check(3*time.Minute, 0.25, 0.25)
+	// A gap past MaxAge: warming again from 241 s until 361 s.
+	refresh(4*time.Minute + time.Second)
+	check(4*time.Minute+time.Second, 0, 1)
+	for s := 255; s <= 360; s += 15 {
+		refresh(time.Duration(s) * time.Second)
+	}
+	check(361*time.Second-time.Nanosecond, 0, 1)
+	check(361*time.Second, 0.25, 0.25)
+
+	// With a MaxAge past DecreaseHold a gap of 121 s keeps the reading current, but the readings a
+	// change in the gap would need are forgotten: warming again. A gap of 2 min exactly does not.
+	r2 := NewRate(func(context.Context) (bool, string, error) { return true, "0.5", nil },
+		func(k string) float64 { v, _ := strconv.ParseFloat(k, 64); return v })
+	ck2 := &clock{t: t0}
+	r2.Now, r2.MaxAge = ck2.now, 10*time.Minute
+	at := func(d time.Duration) {
+		ck2.t = t0.Add(d)
+	}
+	r2.Refresh(context.Background())
+	at(2 * time.Minute)
+	r2.Refresh(context.Background())
+	if lo, hi, ok := r2.Bounds(); !ok || lo != 0.5 || hi != 0.5 {
+		t.Fatalf("after a 2 min gap: %v %v %v, want 0.5 0.5", lo, hi, ok)
+	}
+	at(4*time.Minute + time.Second)
+	r2.Refresh(context.Background())
+	if lo, hi, ok := r2.Bounds(); !ok || lo != 0 || hi != 1 {
+		t.Fatalf("after a 121 s gap: %v %v %v, want 0 1", lo, hi, ok)
 	}
 }
 
@@ -178,8 +255,12 @@ func TestRateRun(t *testing.T) {
 	<-reads
 	cancel()
 	<-done
-	if v, ok := r.Value(); !ok || v != 0.1 {
-		t.Fatalf("%v %v", v, ok)
+	// Read twice within the warm-up: a reading, the band every rate.
+	if lo, hi, ok := r.Bounds(); !ok || lo != 0 || hi != 1 {
+		t.Fatalf("%v %v %v", lo, hi, ok)
+	}
+	if n := len(r.readings); n != 2 || r.readings[1].value != 0.1 {
+		t.Fatalf("readings %+v", r.readings)
 	}
 	// Start reads at once in the background.
 	r2 := NewRate(func(context.Context) (bool, string, error) { reads <- struct{}{}; return false, "", nil },
@@ -214,8 +295,8 @@ func TestRateNotFoundIsNoReading(t *testing.T) {
 		ck := &clock{t: time.Unix(5000, 0)}
 		r.Now, r.OnError = ck.now, func(error) { errs++ }
 		r.Refresh(context.Background())
-		if v, ok := r.Value(); ok || errs != 1 {
-			t.Fatalf("%q: a first-read 404 gave %v %v (errors %d)", body, v, ok, errs)
+		if lo, hi, ok := r.Bounds(); ok || errs != 1 {
+			t.Fatalf("%q: a first-read 404 gave %v %v %v (errors %d)", body, lo, hi, ok, errs)
 		}
 		status, answer = 200, `{"match":true,"variantKey":"0.4"}`
 		r.Refresh(context.Background())
@@ -224,20 +305,29 @@ func TestRateNotFoundIsNoReading(t *testing.T) {
 		r.Refresh(context.Background())
 		ck.t = ck.t.Add(30 * time.Second)
 		r.Refresh(context.Background())
-		if v, ok := r.Value(); !ok || v != 0.4 {
-			t.Fatalf("%q: the 0.4 within MaxAge: %v %v", body, v, ok)
+		if _, _, ok := r.Bounds(); !ok || len(r.readings) != 1 || r.readings[0].value != 0.4 {
+			t.Fatalf("%q: the 0.4 within MaxAge: %v %+v", body, ok, r.readings)
 		}
 		ck.t = ck.t.Add(time.Nanosecond)
-		if v, ok := r.Value(); ok {
-			t.Fatalf("%q: 404s kept a reading current past MaxAge: %v", body, v)
+		if lo, hi, ok := r.Bounds(); ok {
+			t.Fatalf("%q: 404s kept a reading current past MaxAge: %v %v", body, lo, hi)
 		}
 		srv.Close()
 	}
 }
 
-// The rate is the highest reading of the last DecreaseHold (2 min): a decrease 0.1 -> 0, refreshed
-// every 15 s, still reads 0.1 until the 0.1 is exactly 2 min old and 0 just after; an increase
-// 0 -> 0.1 reads 0.1 at once.
+// warm refreshes r every 15 s from t0-Warmup to t0-15s (its clock ck), so the run is Warmup old at
+// t0: from t0 on Bounds is the readings' own band.
+func warm(r *Rate, ck *clock, t0 time.Time) {
+	for at := t0.Add(-Warmup); at.Before(t0); at = at.Add(15 * time.Second) {
+		ck.t = at
+		r.Refresh(context.Background())
+	}
+}
+
+// hi is the highest reading of the last DecreaseHold (2 min): a decrease 0.1 -> 0, refreshed every
+// 15 s, still reads 0.1 until the 0.1 is exactly 2 min old and 0 just after; an increase 0 -> 0.1
+// reads 0.1 at once. (Past the warm-up: the 0.1 was read for Warmup before t0.)
 func TestRateDecreaseHold(t *testing.T) {
 	key := "0.1"
 	r := NewRate(func(context.Context) (bool, string, error) { return true, key, nil },
@@ -245,25 +335,28 @@ func TestRateDecreaseHold(t *testing.T) {
 	t0 := time.Unix(10000, 0)
 	ck := &clock{t: t0}
 	r.Now = ck.now
+	warm(r, ck, t0)
+	hi := func() (float64, bool) { _, h, ok := r.Bounds(); return h, ok }
+	ck.t = t0
 	r.Refresh(context.Background())
-	if v, ok := r.Value(); !ok || v != 0.1 {
+	if v, ok := hi(); !ok || v != 0.1 {
 		t.Fatalf("start: %v %v", v, ok)
 	}
 	key = "0"
 	for s := 15; s <= 120; s += 15 {
 		ck.t = t0.Add(time.Duration(s) * time.Second)
 		r.Refresh(context.Background())
-		if v, ok := r.Value(); !ok || v != 0.1 {
+		if v, ok := hi(); !ok || v != 0.1 {
 			t.Fatalf("%d s after the 0.1: %v %v, want 0.1", s, v, ok)
 		}
 	}
 	ck.t = t0.Add(2*time.Minute + time.Nanosecond)
-	if v, ok := r.Value(); !ok || v != 0 {
+	if v, ok := hi(); !ok || v != 0 {
 		t.Fatalf("past the hold: %v %v, want 0", v, ok)
 	}
 	ck.t = t0.Add(135 * time.Second)
 	r.Refresh(context.Background())
-	if v, ok := r.Value(); !ok || v != 0 {
+	if v, ok := hi(); !ok || v != 0 {
 		t.Fatalf("decreased: %v %v, want 0", v, ok)
 	}
 	// 15 s … 135 s: the 0.1 read at 0 s is 135 s old and forgotten.
@@ -273,7 +366,7 @@ func TestRateDecreaseHold(t *testing.T) {
 	key = "0.1"
 	ck.t = t0.Add(150 * time.Second)
 	r.Refresh(context.Background())
-	if v, ok := r.Value(); !ok || v != 0.1 {
+	if v, ok := hi(); !ok || v != 0.1 {
 		t.Fatalf("increase: %v %v, want 0.1 at once", v, ok)
 	}
 }
@@ -287,7 +380,60 @@ func TestRateLatestOutlivesHold(t *testing.T) {
 	r.Now, r.MaxAge = ck.now, 5*time.Minute
 	r.Refresh(context.Background())
 	ck.t = t0.Add(3 * time.Minute)
-	if v, ok := r.Value(); !ok || v != 0.2 {
-		t.Fatalf("%v %v, want 0.2", v, ok)
+	if lo, hi, ok := r.Bounds(); !ok || lo != 0.2 || hi != 0.2 {
+		t.Fatalf("%v %v %v, want 0.2 0.2", lo, hi, ok)
+	}
+}
+
+// Bounds spans the readings it weighs (past the warm-up): equal while the dial is still, the old and
+// the new value for DecreaseHold after a change either way, and no reading before the first success
+// or past MaxAge.
+func TestRateBounds(t *testing.T) {
+	key := "0.25"
+	r := NewRate(func(context.Context) (bool, string, error) { return true, key, nil },
+		func(k string) float64 { v, _ := strconv.ParseFloat(k, 64); return v })
+	t0 := time.Unix(30000, 0)
+	ck := &clock{t: t0}
+	r.Now, r.MaxAge = ck.now, 10*time.Minute
+	if lo, hi, ok := r.Bounds(); ok || lo != 0 || hi != 0 {
+		t.Fatalf("before any read: %v %v %v", lo, hi, ok)
+	}
+	warm(r, ck, t0)
+	refresh := func(at time.Duration, k string) {
+		key, ck.t = k, t0.Add(at)
+		r.Refresh(context.Background())
+	}
+	check := func(at time.Duration, wantLo, wantHi float64) {
+		t.Helper()
+		ck.t = t0.Add(at)
+		lo, hi, ok := r.Bounds()
+		if !ok || lo != wantLo || hi != wantHi {
+			t.Fatalf("at %v: %v %v %v, want %v %v", at, lo, hi, ok, wantLo, wantHi)
+		}
+	}
+	refresh(0, "0.25")
+	check(0, 0.25, 0.25)
+	// An increase: the old reading stays the floor for DecreaseHold.
+	refresh(15*time.Second, "0.75")
+	check(15*time.Second, 0.25, 0.75)
+	// Readings keep arriving (a gap longer than DecreaseHold would start a new warm-up run).
+	refresh(75*time.Second, "0.75")
+	check(2*time.Minute, 0.25, 0.75)
+	check(2*time.Minute+time.Nanosecond, 0.75, 0.75)
+	// A decrease: the old reading stays the ceiling.
+	refresh(135*time.Second, "0.75")
+	refresh(150*time.Second, "0.75")
+	refresh(165*time.Second, "0.5")
+	check(165*time.Second, 0.5, 0.75)
+	check(270*time.Second, 0.5, 0.75)
+	check(270*time.Second+time.Nanosecond, 0.5, 0.5)
+	// Past MaxAge of the latest reading: none.
+	ck.t = t0.Add(165*time.Second + 10*time.Minute + time.Nanosecond)
+	if lo, hi, ok := r.Bounds(); ok {
+		t.Fatalf("past MaxAge: %v %v", lo, hi)
+	}
+	var nilRate *Rate
+	if _, _, ok := nilRate.Bounds(); ok {
+		t.Fatal("nil rate has a reading")
 	}
 }

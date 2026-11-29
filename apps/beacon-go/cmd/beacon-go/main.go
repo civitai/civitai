@@ -73,13 +73,17 @@ func trackerWriter(cfg *config.Config, metrics *server.Metrics, reg prometheus.R
 	return w
 }
 
-// insertWriter builds and starts the serve-mode direct ClickHouse writer (the impression inserts),
-// counted under the same series as the tracker rows (table `impressions`, one count per insert).
+// insertWriter builds and starts the serve-mode direct ClickHouse writer (the impression and feed
+// events inserts), counted under the same series as the tracker rows (tables `impressions` and
+// `feedEvents`, one count per insert) and, row by row, under beacon_go_track_batch_insert_rows_total.
 func insertWriter(cfg *config.Config, metrics *server.Metrics) *tracker.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConnsPerHost = cfg.ClickHouseWorkers
 	w := tracker.NewClickHouse(cfg.ClickHouseHost, cfg.ClickHouseUsername, cfg.ClickHousePassword, &http.Client{Transport: tr})
 	w.Record = func(table, result string) { metrics.TrackerWrites.WithLabelValues(table, result).Inc() }
+	w.RecordRows = func(table, result string, rows int) {
+		metrics.TrackBatchInsertRows.WithLabelValues(table, result).Add(float64(rows))
+	}
 	w.Observe = func(table string, d time.Duration) {
 		metrics.TrackerSendSeconds.WithLabelValues(table).Observe(d.Seconds())
 	}
@@ -89,7 +93,7 @@ func insertWriter(cfg *config.Config, metrics *server.Metrics) *tracker.Client {
 
 // feedSampleRate starts the background read of the feed events sample rate, or returns nil when
 // FLIPT_URL is unset (every batch with a feed event then falls back).
-func feedSampleRate(ctx context.Context, cfg *config.Config, log *slog.Logger) (func() (float64, bool), error) {
+func feedSampleRate(ctx context.Context, cfg *config.Config, log *slog.Logger) (func() (lo, hi float64, ok bool), error) {
 	if cfg.FliptURL == "" {
 		return nil, nil
 	}
@@ -102,8 +106,12 @@ func feedSampleRate(ctx context.Context, cfg *config.Config, log *slog.Logger) (
 	}, beacon.ParseSampleRate)
 	rate.OnError = func(err error) { log.Warn("feed events sample rate read failed", "err", err) }
 	rate.Start(ctx)
-	return rate.Value, nil
+	return rate.Bounds, nil
 }
+
+// needsInserts is whether serve mode's sinks write direct ClickHouse inserts: the impressions sink and
+// the feed rows sink do; without the insert writer their batches would fall back as `no-writer`.
+func needsInserts(s beacon.Sinks) bool { return s.Impressions || s.FeedRows }
 
 func run(log *slog.Logger) error {
 	cfg, err := config.Load(os.Getenv)
@@ -176,7 +184,7 @@ func run(log *slog.Logger) error {
 		ModeFor:        cfg.ModeFor,
 	}
 	if cfg.Mode == server.ModeServe {
-		engine.TrackBatchSinks.Impressions, engine.TrackBatchSinks.Feed = cfg.ServeSinks()
+		engine.TrackBatchSinks.Impressions, engine.TrackBatchSinks.Feed, engine.TrackBatchSinks.FeedRows = cfg.ServeSinks()
 		engine.PingServeRollDue = cfg.PingServeRollDue
 	}
 	if engine.FeedSampleRate, err = feedSampleRate(ctx, cfg, log); err != nil {
@@ -204,7 +212,7 @@ func run(log *slog.Logger) error {
 		w := trackerWriter(cfg, metrics, reg)
 		srv.Writer = w
 		writer = w
-		if engine.TrackBatchSinks.Impressions {
+		if needsInserts(engine.TrackBatchSinks) {
 			ins := insertWriter(cfg, metrics)
 			srv.Inserts = ins
 			writer = writers{w, ins}
@@ -213,6 +221,7 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("starting", "mode", cfg.Mode, "track_batch_serve", cfg.TrackBatchServe,
 		"track_batch_impressions", engine.TrackBatchSinks.Impressions, "track_batch_feed", engine.TrackBatchSinks.Feed,
+		"track_batch_feed_rows", engine.TrackBatchSinks.FeedRows,
 		"ping_serve_roll_due", engine.PingServeRollDue, "feed_sample_rate", engine.FeedSampleRate != nil)
 
 	servers := append([]*http.Server{internal}, public...)

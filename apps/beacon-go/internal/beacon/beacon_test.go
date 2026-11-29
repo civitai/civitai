@@ -407,6 +407,9 @@ func (f fixedUser) Resolve(context.Context, *http.Request) (*auth.SessionUser, e
 	return f.u, f.err
 }
 
+// HasSessionToken: a fixed user's request carries a token exactly when the user is signed in.
+func (f fixedUser) HasSessionToken(*http.Request) bool { return f.u != nil }
+
 // fixedMode is an Engine.ModeFor that gives the same mode for every host.
 func fixedMode(mode string, legacyRead bool) func(string) (string, bool) {
 	return func(string) (string, bool) { return mode, legacyRead }

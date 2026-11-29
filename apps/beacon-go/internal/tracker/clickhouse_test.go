@@ -35,6 +35,14 @@ func TestClickHouseInsert(t *testing.T) {
 	if gotPath != "/" || gotQuery != wantQuery || !gotAuth || gotUser != "u" || gotPass != "p" || gotType != "text/plain" || gotBody != body {
 		t.Fatalf("POST %s?%s auth %v %q/%q type %q body %q", gotPath, gotQuery, gotAuth, gotUser, gotPass, gotType, gotBody)
 	}
+	// The feed events insert adds its own setting; impressions' query above has none.
+	if got := cl.Send(context.Background(), beacon.Write{Table: "feedEvents", Body: []byte(`{"time":"x"}`)}); got != ResultOK {
+		t.Fatalf("feedEvents result %s", got)
+	}
+	const wantFeedQuery = "async_insert=1&input_format_skip_unknown_fields=1&output_format_json_quote_64bit_integers=0&query=INSERT+INTO+feedEvents+FORMAT+JSONEachRow&wait_for_async_insert=0"
+	if gotQuery != wantFeedQuery || gotBody != `{"time":"x"}` {
+		t.Fatalf("feedEvents POST ?%s body %q", gotQuery, gotBody)
+	}
 	for _, c := range []struct {
 		status int
 		result string

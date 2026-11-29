@@ -18,7 +18,8 @@
   "fallback": "track-event-invalid",
   "sinks": {
     "impressions": true,
-    "feed": true
+    "feed": true,
+    "feedRows": true
   },
   "feedSampleRate": 0,
   "now": 1780003600000,

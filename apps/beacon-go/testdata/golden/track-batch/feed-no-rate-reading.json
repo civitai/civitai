@@ -18,7 +18,8 @@
   "fallback": "track-feed-sample-rate",
   "sinks": {
     "impressions": true,
-    "feed": true
+    "feed": true,
+    "feedRows": true
   },
   "feedSampleRate": null,
   "now": 1780003600000,
