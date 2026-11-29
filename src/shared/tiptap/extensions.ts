@@ -32,5 +32,6 @@ export const tiptapExtensions = [
   CivitaiEmbedNode,
   SpoilerMark,
   SpoilerBlockNode,
+  // Shared readers can parse table nodes. Each field's save sanitizer must opt in with allowTables to keep them.
   ...markdownTableExtensions,
 ];
