@@ -124,15 +124,13 @@ import {
 import {
   getAnchorVotesKey,
   getDismissedPairsKey,
+  getJudgeEntryVotesKey,
   getJudgesKey,
   getSysVoteOutcomesKey,
   getVoteOutcomesKey,
   getVotedPairsKey,
 } from '~/server/services/crucible-redis-keys';
-import {
-  getJudgeEntryVotesKey,
-  resolveWatchSeconds,
-} from '~/server/services/crucible-judging-session';
+import { resolveWatchSeconds } from '~/server/services/crucible-judging-session';
 import type { RedisKeyTemplateSys, RedisKeyTemplateCache } from '~/server/redis/client';
 import { delIfValue } from '~/server/redis/atomic';
 import {

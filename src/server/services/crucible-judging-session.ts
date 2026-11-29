@@ -1,5 +1,5 @@
-import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { REDIS_SYS_KEYS, sysRedis, withSysReadDeadline } from '~/server/redis/client';
+import { getJudgeEntryVotesKey } from '~/server/services/crucible-redis-keys';
 import { createTtlMemo, type TtlMemo } from '~/server/utils/ttl-memoize';
 import { createLogger } from '~/utils/logging';
 
@@ -61,11 +61,6 @@ export async function getCrucibleJudgingConfig(): Promise<CrucibleJudgingConfig>
     log(`config read failed, no shortening: ${(e as Error).message}`);
     return NO_SHORTENING;
   }
-}
-
-/** entryId -> how many times this judge has voted on it in this crucible. */
-export function getJudgeEntryVotesKey(crucibleId: number, userId: number): RedisKeyTemplateSys {
-  return `${REDIS_SYS_KEYS.CRUCIBLE.JUDGE_ENTRY_VOTES}:${crucibleId}:${userId}` as RedisKeyTemplateSys;
 }
 
 /**

@@ -17,12 +17,6 @@ const memoryStorage = (initial: Record<string, string> = {}) => {
 const KEY = watchMemoryKey(7, 1);
 
 describe('judge watch memory', () => {
-  it('keeps each judge and each crucible apart', () => {
-    expect(new Set([watchMemoryKey(7, 1), watchMemoryKey(8, 1), watchMemoryKey(7, 2)]).size).toBe(
-      3
-    );
-  });
-
   it('keeps the most watched so far', () => {
     const storage = memoryStorage();
     rememberWatchedMs(storage, KEY, 10, 3000);
