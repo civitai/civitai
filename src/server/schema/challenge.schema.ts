@@ -178,7 +178,8 @@ export const challengeMetadataSchema = z.object({
   // begin with. See the note on the completing-stuck gauge in challenge.metrics.ts.
   completingClaimedAt: z.string().optional(),
   // The completion's refused-close count and its settlement (claimChallengeSettlement). Declared so
-  // a parse-then-write-back keeps them: losing either lets a later run settle the other way.
+  // a parse-then-write-back keeps them: losing the settlement lets a later run settle the other way,
+  // and losing the count restarts the refusal cap.
   closeRefusals: z.number().optional(),
   settlement: z.enum(['payout', 'refund']).optional(),
   // Written once by the admin/temp challenge migration endpoint. No reader today, so losing it is

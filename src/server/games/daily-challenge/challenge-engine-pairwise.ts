@@ -31,8 +31,10 @@ import {
 import * as store from '~/server/games/daily-challenge/challenge-pairwise-store';
 import {
   loadComparisonImages,
+  refuseClose,
   refuseIfWithheldDecides,
 } from '~/server/games/daily-challenge/challenge-sendable-field';
+import { SOLE_WINNER_REASON } from '~/server/games/daily-challenge/recent-winners';
 import { logToAxiom } from '~/server/logging/client';
 
 export { PODIUM_SIZE } from '~/server/games/daily-challenge/challenge-ladder';
@@ -164,7 +166,17 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
       ranked.slice(0, PODIUM_SIZE).map((entry) => entry.imageId)
     );
     const contenders = ranked.slice(0, PODIUM_SIZE).filter((entry) => images.has(entry.imageId));
-    if (contenders.length < 2) return null;
+    // Withheld since ranking: only the contenders that may still be sent can place, in ranked order
+    // when fewer than two are left to compare. Handing back null would let the recap's picks, drawn
+    // from a list that still holds the withheld entries, decide the podium instead.
+    if (contenders.length === 0)
+      refuseClose('pairwise', ctx.challengeId, ranked.length, 0, 'no podium contender may be sent');
+    if (contenders.length < 2)
+      return contenders.map((entry) => ({
+        userId: entry.userId,
+        imageId: entry.imageId,
+        reason: SOLE_WINNER_REASON,
+      }));
     const session = createSession(ctx, images, 'podium');
 
     // Both seats, unlike placement: confirmation buys nothing during a binary search, but this

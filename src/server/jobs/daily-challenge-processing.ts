@@ -925,6 +925,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       WHERE ci."collectionId" = ${currentChallenge.collectionId}
         AND ci.status = 'ACCEPTED'
         AND (ci."tagId" IS NULL OR ci."tagId" NOT IN (${config.reviewMeTagId}, ${config.judgedTagId}))
+        AND COALESCE(ci.note, '') NOT LIKE 'refunded-%'
     `;
 
     if (untaggedUsers.length > 0) {
@@ -952,6 +953,8 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
             AND (ci."tagId" IS NULL OR ci."tagId" NOT IN (${config.reviewMeTagId}, ${
           config.judgedTagId
         }))
+            -- A review refunded at a completion attempt stays settled, purchase or not.
+            AND COALESCE(ci.note, '') NOT LIKE 'refunded-%'
             AND i."userId" = ANY(ARRAY[${Prisma.join(paidUserIds)}])
         `;
         log('Auto-tagged flat-rate entries:', { users: paidUserIds.length, entries: tagged });

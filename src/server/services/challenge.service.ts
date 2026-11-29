@@ -2362,11 +2362,10 @@ export async function deleteChallenge(id: number, { force = false }: { force?: b
       challenge.status === ChallengeStatus.Cancelled)
   ) {
     // If still Scheduled, atomically claim it (Scheduled -> Cancelled) first so a delete racing the
-    // activation job can't refund + delete a now-live challenge: if activation won, count is 0 and
-    // we abort. An already-Cancelled challenge (voided, or a delete retried after its refund threw
-    // mid-way) skips the claim and just re-refunds — so a failed refund is self-healing on retry
-    // rather than stranding the funds.
-    // The claim records the refund settlement, refused once a completion recorded a payout.
+    // activation job can't refund + delete a now-live challenge: if activation won, the claim is
+    // lost and we abort. An already-Cancelled challenge (voided, or a delete retried after its
+    // refund threw mid-way) re-claims from Cancelled and re-refunds, so a failed refund self-heals
+    // on retry rather than stranding the funds.
     const claim = await claimChallengeVoidSettlement(id, { from: [challenge.status] });
     if (claim === 'paid-out') {
       throw new TRPCError({

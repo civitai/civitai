@@ -852,6 +852,27 @@ describe('pairwise engine — images that may not be sent', () => {
     );
   });
 
+  it('places only the podium contender that may still be sent, never a withheld one', async () => {
+    imageRows(new Set([2, 3]));
+
+    const winners = await pairwiseLadderEngine.selectWinners(
+      ctx,
+      [entry(1), entry(2), entry(3)],
+      3
+    );
+
+    expect(winners?.map((w) => w.imageId)).toEqual([1]);
+    expect(comparePair).not.toHaveBeenCalled();
+  });
+
+  it('refuses the podium when no contender may still be sent', async () => {
+    imageRows(new Set([1, 2, 3]));
+
+    await expect(
+      pairwiseLadderEngine.selectWinners(ctx, [entry(1), entry(2), entry(3)], 3)
+    ).rejects.toThrow(/no podium contender may be sent/);
+  });
+
   it('refuses when the sendable entries all belong to one entrant', async () => {
     imageRows(new Set([3]));
     const sameEntrant = [entry(1), { ...entry(2), userId: entry(1).userId }, entry(3)];
