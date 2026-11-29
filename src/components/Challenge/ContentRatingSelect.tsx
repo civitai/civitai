@@ -72,7 +72,10 @@ export function ContentRatingSelect({
   const availablePresets = restrictToSfw ? presets.slice(0, 1) : presets;
 
   const handleLevelToggle = (level: (typeof selectableLevels)[number], checked: boolean) => {
-    let newLevels = [...selectedLevels];
+    // Only offered levels survive an edit: a mask saved before the level cap can carry Blocked.
+    let newLevels = selectedLevels.filter((l) =>
+      (selectableLevels as readonly number[]).includes(l)
+    );
 
     if (checked) {
       if (!newLevels.includes(level)) {

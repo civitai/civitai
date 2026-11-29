@@ -73,6 +73,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, "startsAt" timestamp, "endsAt" timestamp, "visibleAt" timestamp,
       ${challengeColumns.join(',\n      ')}
     );
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
   `);
 });
 afterAll(() => db.close());
