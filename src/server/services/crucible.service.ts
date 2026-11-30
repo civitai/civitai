@@ -632,7 +632,7 @@ export const createCrucible = async ({
   description,
   coverImage,
   heroImage,
-  bannerAbove = false,
+  bannerAbove,
   nsfwLevel,
   contentType,
   entryFee,

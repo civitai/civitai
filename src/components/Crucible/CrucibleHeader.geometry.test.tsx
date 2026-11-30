@@ -152,7 +152,7 @@ describe('CrucibleHeader cover', () => {
     const cardRect = card();
     expect(cover.bottom).toBeLessThanOrEqual(cardRect.top);
     expect(cover.top).toBeGreaterThanOrEqual(0);
-    // Unclipped: the painted box keeps the image's own ratio, so none of it is cut off.
+    // `object-contain`, not cropped to the box: the painted box keeps the image's own ratio.
     expect((cover.right - cover.left) / (cover.bottom - cover.top)).toBeCloseTo(
       COVER.width / COVER.height,
       1

@@ -128,7 +128,6 @@ export type CrucibleHeaderData = {
   user: UserWithCosmetics;
   image: CrucibleHeaderImage | null;
   heroImage: CrucibleHeaderImage | null;
-  /** The host's choice: the banner above the info card at every width, not behind it from `sm` up. */
   bannerAbove: boolean;
   _count: {
     entries: number;
