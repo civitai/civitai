@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import type * as SessionClientModule from '~/server/auth/session-client';
 import { NsfwLevel } from '~/server/common/enums';
 import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
 
@@ -9,14 +8,14 @@ import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fak
  * "Set as background". Membership is the owner's hub session tier, so these answer from it.
  */
 
-// Per user, so a check against the viewer instead of the owner reads the wrong tier.
+// The hub's by-id read, per user, so a check against the viewer instead of the owner reads the wrong tier.
 let tier: string | null;
 let visitorTier: string;
-vi.mock('~/server/auth/session-client', async (importOriginal) => ({
-  ...(await importOriginal<typeof SessionClientModule>()),
-  sessionClient: {
+vi.mock('@civitai/auth', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  createSessionClient: () => ({
     getSessionUserById: async (id: number) => ({ id, tier: id === OWNER ? tier : visitorTier }),
-  },
+  }),
 }));
 
 const { assertPageCustomizationAllowed, getProfileCustomization, setProfileBackground } =
@@ -142,7 +141,7 @@ describe('getProfileCustomization', () => {
     expect(result.stored).toBeNull();
   });
 
-  it("hides a free owner's values from a member visitor", async () => {
+  it("gates on the owner's membership, not the visitor's: hides a free owner's values from a member visitor", async () => {
     tier = 'free';
     visitorTier = 'gold';
     stored();
