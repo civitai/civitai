@@ -89,16 +89,15 @@ const DefaultRequestBudget = 6 * time.Second
 const NodeParityBudget = 90 * time.Second
 
 // ListenerBudget is the budget the public listener's write deadline is sized for
-// (PublicHTTPServer): requestBudget (0 = DefaultRequestBudget), or NodeParityBudget when
-// nodeTimeoutParity is on and that is the longer.
-func ListenerBudget(requestBudget time.Duration, nodeTimeoutParity bool) time.Duration {
-	if requestBudget <= 0 {
-		requestBudget = DefaultRequestBudget
+// (PublicHTTPServer): the longest budget any public route computes under (serveBudget), so the
+// request budget, or NodeParityBudget when a parity switch puts a route under it and that is the
+// longer.
+func (s *Server) ListenerBudget() time.Duration {
+	b := s.budget()
+	for _, e := range ServedEndpoints {
+		b = max(b, s.serveBudget(e))
 	}
-	if nodeTimeoutParity {
-		return max(requestBudget, NodeParityBudget)
-	}
-	return requestBudget
+	return b
 }
 
 // shadowSampleTimeout bounds a whole shadow sample (compute under the request budget, then compare).
@@ -267,8 +266,13 @@ type Server struct {
 	// model.getAll routes time out as the app's own procedures do (NodeParityBudget,
 	// ServeInfiniteHTTP). Off, both run under the request budget, as before.
 	NodeTimeoutParity bool
+	// V1NodeTimeoutParity is FEED_GO_V1_NODE_TIMEOUT_PARITY (default off): the public
+	// `GET /api/v1/models` list and `GET /api/v1/images` routes time out as the app's handlers do
+	// (NodeParityBudget, serveBudget). Off, both run under the request budget, as before.
+	V1NodeTimeoutParity bool
 	// ParityLongInFlight is FEED_GO_NODE_PARITY_LONG_IN_FLIGHT (0 = DefaultParityLongInFlight): how many
-	// NodeTimeoutParity computations a pod runs past the request budget at once (parityLongSlot).
+	// NodeTimeoutParity and V1NodeTimeoutParity computations a pod runs past the request budget at once,
+	// all routes together (parityLongSlot).
 	ParityLongInFlight int
 	// ServeCrawlers is FEED_GO_SERVE_CRAWLERS (default off): on the three tRPC feed routes the
 	// verified-crawler header is decided here as the app's API request policy decides it

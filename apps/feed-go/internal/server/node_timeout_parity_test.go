@@ -31,20 +31,27 @@ func TestNodeTimeoutParityLiterals(t *testing.T) {
 	if NodeParityBudget != 90*time.Second {
 		t.Errorf("NodeParityBudget = %v, want 90s", NodeParityBudget)
 	}
+	// The listener's write deadline follows either parity switch: FEED_GO_NODE_TIMEOUT_PARITY (the tRPC
+	// routes) and FEED_GO_V1_NODE_TIMEOUT_PARITY (the REST routes) each put a route under 90 s.
 	for _, c := range []struct {
-		budget time.Duration
-		parity bool
-		want   time.Duration
+		budget     time.Duration
+		parity, v1 bool
+		want       time.Duration
 	}{
-		{0, false, 6 * time.Second},
-		{2 * time.Second, false, 2 * time.Second},
-		{0, true, 90 * time.Second},
-		{2 * time.Second, true, 90 * time.Second},
-		{120 * time.Second, true, 120 * time.Second},
-		{120 * time.Second, false, 120 * time.Second},
+		{0, false, false, 6 * time.Second},
+		{2 * time.Second, false, false, 2 * time.Second},
+		{0, true, false, 90 * time.Second},
+		{2 * time.Second, true, false, 90 * time.Second},
+		{120 * time.Second, true, false, 120 * time.Second},
+		{120 * time.Second, false, false, 120 * time.Second},
+		{0, false, true, 90 * time.Second},
+		{2 * time.Second, false, true, 90 * time.Second},
+		{120 * time.Second, false, true, 120 * time.Second},
+		{0, true, true, 90 * time.Second},
 	} {
-		if got := ListenerBudget(c.budget, c.parity); got != c.want {
-			t.Errorf("ListenerBudget(%v, %v) = %v, want %v", c.budget, c.parity, got, c.want)
+		s := &Server{RequestBudget: c.budget, NodeTimeoutParity: c.parity, V1NodeTimeoutParity: c.v1}
+		if got := s.ListenerBudget(); got != c.want {
+			t.Errorf("ListenerBudget(budget %v, parity %v, v1 %v) = %v, want %v", c.budget, c.parity, c.v1, got, c.want)
 		}
 	}
 }
