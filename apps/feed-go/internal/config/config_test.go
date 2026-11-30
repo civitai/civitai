@@ -897,6 +897,43 @@ func TestLoadV1ImagesFilterShapesDefaultOff(t *testing.T) {
 	}
 }
 
+// The /api/v1/images input ports (FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS, _SERVE_UNMAPPED_SORTS,
+// _ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT, _ANSWER_BASE_MODELS) are off unless set,
+// each its own switch: setting one turns on exactly that one.
+func TestLoadV1ImagesInputPortsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	keys := []string{
+		"FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", "FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS",
+		"FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", "FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL",
+		"FEED_GO_V1_IMAGES_ANSWER_SORT", "FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS",
+	}
+	read := func(c *Config) [6]bool {
+		return [6]bool{
+			c.V1ImagesServeRepeatedFilters, c.V1ImagesServeUnmappedSorts, c.V1ImagesAnswerRepeatedKey,
+			c.V1ImagesAnswerInputBool, c.V1ImagesAnswerSort, c.V1ImagesAnswerBaseModels,
+		}
+	}
+	for i, key := range keys {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, k := range keys {
+				t.Setenv(k, "")
+			}
+			t.Setenv(key, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantAll [6]bool
+			wantAll[i] = want
+			if got := read(c); got != wantAll {
+				t.Errorf("%s=%q -> %v, want %v", key, in, got, wantAll)
+			}
+		}
+	}
+}
+
 // TRPC_WRITE_DEVALUE is read as the main app reads it (`=== 'true'`): only the exact string turns it
 // on, and unset is off.
 func TestLoadWriteDevalue(t *testing.T) {

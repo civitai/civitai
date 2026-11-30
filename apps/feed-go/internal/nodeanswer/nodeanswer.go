@@ -38,6 +38,14 @@ const (
 	// cursor it cannot continue, a sort it does not serve, an offset past its bound, a cursor it cannot
 	// read). FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED.
 	V1ImagesFeedRefused Kind = "v1-images-feed-refused"
+	// V1ImagesInputInvalid: the 400 `/api/v1/images` answers a query its schema rejects (`{ error:
+	// ZodError }`, before anything else is read). Marked only for the issue kinds whose own switch is
+	// on (feed.V1Ports: FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT,
+	// _ANSWER_BASE_MODELS).
+	V1ImagesInputInvalid Kind = "v1-images-input-invalid"
+	// V1ImagesCursor: the 400 `/api/v1/images` answers a cursor that is neither the feed's own nor an
+	// offset in range (runImageSearch's assertFeedOffsetCursor). FEED_GO_V1_IMAGES_ANSWER_CURSOR.
+	V1ImagesCursor Kind = "v1-images-cursor"
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"

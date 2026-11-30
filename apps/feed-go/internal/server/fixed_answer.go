@@ -55,6 +55,11 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ImagesAnswerPageLimit
 	case nodeanswer.V1ImagesFeedRefused:
 		return s.V1ImagesAnswerFeedRefused
+	case nodeanswer.V1ImagesInputInvalid:
+		// Marked only for the issue kinds whose switch is on (feed.V1Ports.AnswersInput).
+		return s.V1 != nil && s.V1.Ports.AnswersInput()
+	case nodeanswer.V1ImagesCursor:
+		return s.V1ImagesAnswerCursor
 	case nodeanswer.TRPCOrigin:
 		return s.TRPCAnswerOrigin
 	case nodeanswer.GetAllInputPage:
@@ -73,7 +78,10 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 var v1FixedKinds = map[string][]nodeanswer.Kind{
 	EndpointV1Models:   {nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsPageLimit},
 	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod},
-	EndpointV1Images:   {nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused},
+	EndpointV1Images: {
+		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,
+		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor,
+	},
 }
 
 // answerV1Fixed writes the fixed answer err carries on a REST route (writeV1Fixed) when its switch is

@@ -265,6 +265,30 @@ type Config struct {
 	// name }`, from the image-tags cache). Off, such a request is the `v1-with-tags` fallback, as before
 	// the port.
 	V1ImagesServeWithTags bool
+	// V1ImagesServeRepeatedFilters is FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS (default off): compute a
+	// `GET /api/v1/images` request repeating `tags`, `ids` or `baseModels` (`?tags=1&tags=2`), which the
+	// schema reads as the array req.query holds: each element one part, no comma split, a baseModels
+	// element not trimmed (feed.V1Ports.RepeatedFilters; each filter still behind its own switch). Off,
+	// such a request is the `v1-input-duplicate` fallback, as before.
+	V1ImagesServeRepeatedFilters bool
+	// V1ImagesServeUnmappedSorts is FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS (default off): read the
+	// ImageSort values the feed does not serve (`Random`, `Recently Added`), which the schema accepts,
+	// and hand them to the feed mapper, which refuses them (its 400 under
+	// FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED) as the app's does; on the legacy path they fall back
+	// (`v1-sort-legacy`). Off, such a request is the `v1-sort` fallback, as before.
+	V1ImagesServeUnmappedSorts bool
+	// V1ImagesAnswerRepeatedKey, V1ImagesAnswerInputBool, V1ImagesAnswerSort and
+	// V1ImagesAnswerBaseModels are FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL,
+	// _ANSWER_SORT and _ANSWER_BASE_MODELS (each default off): the route's 400 (`{ error: ZodError }`)
+	// to a query its schema rejects, for one kind of issue each: a repeated key the schema reads as a
+	// scalar (`v1-input-duplicate`), a booleanString or `nsfw` it rejects (`v1-input-bool`), a sort
+	// outside ImageSort (`v1-sort`), a baseModels part that is no base model name (`v1-base-models`).
+	// A query with issues of several kinds is answered only with each kind's switch on; off, each is
+	// its fallback, as before (feed.V1Ports).
+	V1ImagesAnswerRepeatedKey bool
+	V1ImagesAnswerInputBool   bool
+	V1ImagesAnswerSort        bool
+	V1ImagesAnswerBaseModels  bool
 	// AnswerRegionBlocked is FEED_GO_ANSWER_REGION_BLOCKED (default off): answer a public request from a
 	// region on REGION_BLOCK_CONFIG with the app's own 451 here (server.Server.AnswerRegionBlocked).
 	// Off, it is the `region-blocked` fallback, proxied to the Node app, which answers the 451.
@@ -336,6 +360,9 @@ type Config struct {
 	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
 	// query the feed mapper refuses.
 	V1ImagesAnswerFeedRefused bool
+	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
+	// is neither the feed's own nor an offset in range (`v1-cursor`).
+	V1ImagesAnswerCursor bool
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: the public tRPC routes' 401 to a request with no
 	// credential from an origin the allow-list does not hold. Only in front of a production build.
 	TRPCAnswerOrigin bool
@@ -567,6 +594,13 @@ func Load() (*Config, error) {
 		V1ImagesServeBaseModels: boolEnv("FEED_GO_V1_IMAGES_SERVE_BASE_MODELS", false),
 		V1ImagesServeWithTags:   boolEnv("FEED_GO_V1_IMAGES_SERVE_WITH_TAGS", false),
 
+		V1ImagesServeRepeatedFilters: boolEnv("FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", false),
+		V1ImagesServeUnmappedSorts:   boolEnv("FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS", false),
+		V1ImagesAnswerRepeatedKey:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", false),
+		V1ImagesAnswerInputBool:      boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL", false),
+		V1ImagesAnswerSort:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_SORT", false),
+		V1ImagesAnswerBaseModels:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS", false),
+
 		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
 		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
 		NodeTimeoutParity:                   boolEnv("FEED_GO_NODE_TIMEOUT_PARITY", false),
@@ -584,6 +618,7 @@ func Load() (*Config, error) {
 		V1ModelsAnswerPageLimit:    boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
 		V1ImagesAnswerPageLimit:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
 		V1ImagesAnswerFeedRefused:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
+		V1ImagesAnswerCursor:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
 		TRPCAnswerOrigin:           boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
 		InfiniteServeInputEnvelope: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
 		WriteDevalue:               trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
