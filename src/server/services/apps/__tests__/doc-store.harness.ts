@@ -40,6 +40,11 @@ export const MIGRATION_SCHEMA_MAJOR_UP = path.resolve(
   __dirname,
   '../migrations/20261106130000_appdata_doc_schema_major.sql'
 );
+/** The partial index of unstamped documents (needs the `schema_major` column). */
+export const MIGRATION_UNSTAMPED_IDX = path.resolve(
+  __dirname,
+  '../migrations/20261130120000_appdata_doc_unstamped_idx.sql'
+);
 export const MIGRATION_SCHEMA_MAJOR_DOWN = path.resolve(
   __dirname,
   '../migrations/20261106130000_appdata_doc_schema_major.down.sql'
@@ -273,6 +278,8 @@ export async function createPgliteHarness(opts: {
   appPurgePolicy?: boolean;
   /** Apply the `doc.schema_major` migration too (default false). */
   schemaMajor?: boolean;
+  /** Apply the unstamped-documents partial index too (needs `schemaMajor`; default false). */
+  unstampedIndex?: boolean;
   /** Apply the content-level columns migration too (default false). */
   docLevels?: boolean;
   /** Apply the rater's rating-id migration too (default false). */
@@ -288,6 +295,7 @@ export async function createPgliteHarness(opts: {
   await pg.exec(readFileSync(MIGRATION_UP, 'utf8'));
   if (opts.appPurgePolicy !== false) await pg.exec(readFileSync(MIGRATION_APP_PURGE_UP, 'utf8'));
   if (opts.schemaMajor) await pg.exec(readFileSync(MIGRATION_SCHEMA_MAJOR_UP, 'utf8'));
+  if (opts.unstampedIndex) await pg.exec(readFileSync(MIGRATION_UNSTAMPED_IDX, 'utf8'));
   if (opts.docLevels) await pg.exec(readFileSync(MIGRATION_DOC_LEVELS_UP, 'utf8'));
   if (opts.docRatingId) await pg.exec(readFileSync(MIGRATION_DOC_RATING_ID_UP, 'utf8'));
   if (opts.recordId !== false) {
