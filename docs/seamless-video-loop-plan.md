@@ -1,6 +1,6 @@
 # Plan: seamless looping for videos on `/images`
 
-**Status:** v6.10, built and committed on the fork's `seamless-video-loop` branch, no PR yet. What the
+**Status:** v6.10, built, in review as a PR from the fork's `seamless-video-loop` branch. What the
 build changed against the design is under Built; the requester's hand checks and decisions are under
 What was asked and Decisions, and the results under Acceptance runs. The plan review passed on v3 (6 of
 6 lanes, round 3), confirmed v5.1–v5.3, and passed v6.1; how it ships hasn't changed since the rollout
@@ -1156,7 +1156,7 @@ All measured above unless noted:
 - **Bundle size** (production build, v6.10). On the detail view, Mediabunny's chunks come to 819 KB
   minified, 217 KB gzipped, loaded only there, once the active slide is a video. The feed and post
   pages load `EdgeVideo` and none of the player's engine.
-- **Follow-ups for separate tasks** (each with what closes it):
+- **Follow-ups**, listed in the PR description for the maintainers to file (each with what closes it):
   - Measure how many uploads loop cleanly. Closed when a count is posted on the task.
   - Watch the CDN hit ratio once the CORS variant is in use. Closed after a week with no drop.
   - Extend the overlap diagnostic if moderators need it. Closed when they confirm either way.
