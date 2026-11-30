@@ -34,6 +34,7 @@ import {
   isCardVisible,
   mediaCount,
   visibleVersions,
+  versionTrainsOn,
   versionPriceKey,
   ecosystemTakesSampleImages,
   versionStepDefault,
@@ -158,7 +159,10 @@ export function runVersion(run: Run): ModelVersionInfo {
   return card.versions.find((v) => v.key === run.versionKey) ?? card.versions[0]!;
 }
 
-export const runEngine = (run: Run): string => run.engine ?? runVersion(run).engine ?? 'ai-toolkit';
+export const runEngine = (run: Run): string => {
+  const v = runVersion(run);
+  return run.engine ?? v.engine ?? v.engines?.[0] ?? 'ai-toolkit';
+};
 export const runSupportsKohya = (run: Run): boolean => !!kohyaFamily(runVersion(run).ecosystem);
 /** A card's versions share one ecosystem, so its first decides whether the card trains on Kohya. */
 export const cardSupportsKohya = (card: ModelCard): boolean =>
@@ -229,7 +233,9 @@ export function versionOptions(
   engine?: string
 ): { key: string; label: string }[] {
   return [
-    ...visibleVersions(card, enabledFlags).map((v) => ({ key: v.key, label: v.label })),
+    ...visibleVersions(card, enabledFlags)
+      .filter((v) => !engine || versionTrainsOn(v, engine))
+      .map((v) => ({ key: v.key, label: v.label })),
     ...(allowsCustomBase(card) || (engine === 'kohya' && cardSupportsKohya(card))
       ? [{ key: CUSTOM_VERSION_KEY, label: 'Custom' }]
       : []),
@@ -736,6 +742,7 @@ export const PARAM_HELP: Record<keyof RunParams, string> = {
 const LORA_MB_PER_DIM: Partial<Record<string, number>> = {
   sdxl: 6.8,
   illustrious: 6.8,
+  noobai: 6.8,
   pony: 6.8,
   flux: 10.25,
   sd15: 1.125,
@@ -768,9 +775,9 @@ export interface LaunchedRun {
   params: RunParams;
 }
 
-// Pony / Illustrious are SDXL-ecosystem checkpoints split into their own cards; they train at the same cost,
-// so fall back to the SDXL "from" quote when the orchestrator hasn't priced them directly.
-const PRICE_ALIAS: Record<string, string> = { pony: 'sdxl', illustrious: 'sdxl' };
+// Pony / Illustrious / NoobAI are SDXL-ecosystem checkpoints split into their own cards; they train at the
+// same cost, so fall back to the SDXL "from" quote when the orchestrator hasn't priced them directly.
+const PRICE_ALIAS: Record<string, string> = { pony: 'sdxl', illustrious: 'sdxl', noobai: 'sdxl' };
 
 /** The orchestrator's "from" quote for a card at the default step budget (Pony/Illustrious fall back to
  *  SDXL). `undefined` when unpriced. */
@@ -844,8 +851,8 @@ export function defaultRunParams(run: Run, trigger = '', loraType = ''): RunPara
     seed: '42',
     fp8Base: true,
     blocksToSwap: '18',
-    vParameterization: 'auto',
-    zeroTerminalSnr: 'auto',
+    vParameterization: version.vPrediction ? 'true' : 'auto',
+    zeroTerminalSnr: version.vPrediction ? 'true' : 'auto',
     lrWarmupSteps: '',
     captionDropoutRate: '',
     rankDropout: '',

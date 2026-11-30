@@ -11,6 +11,7 @@ import {
 } from './data/kohya';
 import type { TrainingRunInput } from './train-core';
 import { withTrigger } from './training-trigger';
+import { findByAir } from './data/trainingModels';
 
 export type KohyaRunParams = Pick<
   TrainingRunInput,
@@ -56,6 +57,7 @@ export function buildKohyaInput(
   const flow = isKohyaFlow(family);
   const flux = isKohyaFlux(family);
   const settings = run.kohya;
+  const sampleCfgScale = run.model ? findByAir(run.model)?.version.sampleCfgScale : undefined;
   const prodigy = optimizerType === 'Prodigy';
   const textEncoderLR =
     family === 'chroma' ? 0 : run.textEncoderLr > 0 && prodigy ? 1 : run.textEncoderLr;
@@ -146,6 +148,7 @@ export function buildKohyaInput(
       ...(family !== 'flux1' && run.negativePrompt?.trim()
         ? { negativePrompt: run.negativePrompt.trim() }
         : {}),
+      ...(sampleCfgScale != null ? { cfgScale: sampleCfgScale } : {}),
     },
   };
 }
