@@ -301,6 +301,119 @@ describe("the author of a post on another's owner-only model", () => {
   });
 });
 
+// Post 100 is on the taken-down model, 300 on the owner-only one (by AUTHOR); 200 and 400 are on
+// unrestricted models.
+describe('a request listing posts, some withheld from the viewer', () => {
+  type Page = { postIds?: number[]; cursor?: number };
+  const listSurfaces = [
+    [
+      'image.getInfinite',
+      async (postIds: number[], user?: User, subject?: unknown, cursor?: number) => {
+        await getInfiniteImagesHandler({
+          input: feedInput({ postIds, cursor }),
+          ctx: ctx(user, subject),
+        });
+        return fetches.mock.calls.map(([q]) => q as Page);
+      },
+    ],
+    [
+      'image.getImagesAsPostsInfinite',
+      async (postIds: number[], user?: User, subject?: unknown, cursor?: number) => {
+        await getImagesAsPostsInfiniteHandler({
+          input: feedInput({ postIds, cursor }),
+          ctx: ctx(user, subject),
+        });
+        return fetches.mock.calls.map(([q]) => q as Page);
+      },
+    ],
+    [
+      'post.getInfinite',
+      async (postIds: number[], user?: User, subject?: unknown, cursor?: number) => {
+        await getPostsInfiniteHandler({
+          input: feedInput({ ids: postIds, cursor }),
+          ctx: ctx(user, subject),
+        });
+        return posts.mock.calls.map(([q]) => {
+          const { ids, ...rest } = q as Page & { ids?: number[] };
+          return { ...rest, postIds: ids };
+        });
+      },
+    ],
+  ] as const;
+  const stranger = { id: 99 };
+
+  describe.each(listSurfaces)('%s', (_name, run) => {
+    it.each([
+      ['taken-down', 100],
+      ['owner-only', 300],
+    ])('serves the visible posts and drops the one on a %s model', async (_kind, withheld) => {
+      const queries = await run([200, withheld, 400], stranger);
+      expect(queries.map((q) => q.postIds)).toEqual([[200, 400]]);
+    });
+
+    it('serves a signed-out visitor the visible posts too', async () => {
+      const queries = await run([100, 200, 300, 400]);
+      expect(queries.map((q) => q.postIds)).toEqual([[200, 400]]);
+    });
+
+    it('serves an empty page when every listed post is withheld', async () => {
+      const queries = await run([100, 300], stranger);
+      expect(queries).toEqual([]);
+    });
+
+    it("drops the author's own post on another's owner-only model behind an app's key", async () => {
+      const queries = await run([300, 200], { id: AUTHOR }, { type: 'oauth' });
+      expect(queries.map((q) => q.postIds)).toEqual([[200]]);
+    });
+
+    it('narrows the same request differently for two viewers', async () => {
+      const [author] = await run([300, 200], { id: AUTHOR });
+      vi.clearAllMocks();
+      const [other] = await run([300, 200], stranger);
+      expect(author.postIds).toEqual([300, 200]);
+      expect(other.postIds).toEqual([200]);
+    });
+
+    it('serves the whole list to the owner, a moderator and the posts unchanged otherwise', async () => {
+      for (const user of [{ id: OWNER }, { id: 7, isModerator: true }]) {
+        vi.clearAllMocks();
+        const [query] = await run([100, 200, 300], user);
+        expect(query.postIds).toEqual([100, 200, 300]);
+      }
+      vi.clearAllMocks();
+      const [query] = await run([200, 400], stranger);
+      expect(query.postIds).toEqual([200, 400]);
+    });
+
+    it('narrows every page alike, passing the cursor through', async () => {
+      const [first] = await run([200, 100, 400], stranger);
+      vi.clearAllMocks();
+      const [next] = await run([200, 100, 400], stranger, undefined, 12345);
+      expect(next).toMatchObject({ postIds: first.postIds, cursor: 12345 });
+    });
+
+    it('drops a listed post the replica does not have yet', async () => {
+      const findMany = dbMock.dbRead.post.findMany.getMockImplementation()!;
+      dbMock.dbRead.post.findMany.mockImplementation((async (args: {
+        where: { id: { in: number[] } };
+      }) =>
+        ((await findMany(args as never)) as { id: number }[]).filter(
+          (p) => p.id !== 500
+        )) as never);
+      const queries = await run([100, 200, 500], stranger);
+      expect(queries.map((q) => q.postIds)).toEqual([[200]]);
+    });
+  });
+
+  it('still withholds the whole request when it also names a withheld model', async () => {
+    await getInfiniteImagesHandler({
+      input: feedInput({ modelId: 1, postIds: [200] }),
+      ctx: ctx(stranger),
+    });
+    expect(fetches).not.toHaveBeenCalled();
+  });
+});
+
 // The REST endpoints (/api/v1/images, /api/v1/blocks/images, /api/v1/posts/[id]) pass no viewer.
 describe('isModelGalleryWithheld with no viewer', () => {
   it.each([
