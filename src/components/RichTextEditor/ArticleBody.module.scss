@@ -8,8 +8,8 @@ div.articleBody {
     font-size: 18px;
   }
 
-  // An embedded card is laid out as it is in a feed: none of the article's type scale, paragraph
-  // spacing or link underline reaches it.
+  // An embedded card keeps feed typography: the article's font size, line height, paragraph spacing
+  // and link underline stop at the embed.
   [data-type='civitaiEmbed'] {
     font-size: var(--mantine-font-size-md, 1rem);
     line-height: var(--mantine-line-height, 1.5);

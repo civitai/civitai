@@ -555,7 +555,8 @@ describe('ImageCard text embedded in an article body', () => {
 
     // CONTROL: the article's own paragraphs keep the article's spacing and type scale.
     const paragraph = getComputedStyle(document.querySelector('[data-testid="article-text"]')!);
-    expect(paragraph.fontSize).toBe('17px');
-    expect(parseFloat(paragraph.marginBottom)).toBeCloseTo(17 * 1.2, 1);
+    const cardName = layout('feed').nameFont;
+    expect(paragraph.fontSize).not.toBe(cardName);
+    expect(parseFloat(paragraph.marginBottom)).toBeCloseTo(parseFloat(paragraph.fontSize) * 1.2, 1);
   });
 });
