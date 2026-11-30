@@ -4,6 +4,7 @@ import type * as SsrPrefetchMetrics from '~/server/prom/feed-go-ssr-prefetch.met
 import type { ForwardedRequestLike } from '~/server/trpc/feed-go-forwarded-headers';
 import { hasApiCredential, pickShadowHeaders } from '~/server/trpc/feed-go-forwarded-headers';
 import { envNumber } from '~/server/utils/shadow-sampler';
+import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import { ssrRolloutEntityId } from '~/server/utils/ssr-rollout-entity';
 import type { Session } from '~/types/session';
@@ -196,7 +197,9 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body,
-          signal: AbortSignal.timeout(config.timeoutMs),
+          // The shared helper, which honours the outbound-fetch-timeouts-off switch (then feed-go's own
+          // request budget bounds the call).
+          signal: fetchTimeoutSignal(config.timeoutMs),
         });
         const servedBy = res.headers.get(FEED_GO_SERVED_BY_HEADER);
         if (res.status === 200 && servedBy === 'go') {
