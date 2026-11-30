@@ -1,6 +1,7 @@
 import type { TransactionNotification } from '@paddle/paddle-node-sdk';
 import { env } from '~/env/server';
 import { listUserSubscriptionRows } from '@civitai/db-queries/placement';
+import { sessionClient } from '~/server/auth/session-client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import {
@@ -41,6 +42,7 @@ import {
   BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE,
   getBuzzMembershipPrice,
   isMembershipActive,
+  isMemberSessionTier,
   recoverableBadSubscriptionStatuses,
   terminalSubscriptionStatuses,
 } from '~/shared/utils/buzz-membership';
@@ -476,25 +478,16 @@ export const getCapTierViaKysely = async (userId: number): Promise<string | null
 };
 
 /**
- * Whether the user is a paying or comped member, as their session counts it: a good-standing
- * subscription (`getCapTier`) or a non-free `UserMembershipOverride`, which the session ranks
- * alongside subscriptions. Reading subscriptions alone would show a comped member the member
- * controls and then refuse their save.
+ * Whether the user is a paying or comped member: their hub session's tier, which ranks active
+ * subscriptions and a `UserMembershipOverride` together. The same value `ctx.user.tier` carries, so a
+ * gate checked here agrees with the controls the UI shows, including for another user (a collection's
+ * owner, a profile's owner). Both subscription and override writes refresh the session.
  */
-export const isMemberTier = async (userId: number): Promise<boolean> => {
-  const [capTier, override] = await Promise.all([
-    getCapTier(userId),
-    // primary: a comp granted moments ago must already count, as it does on the session.
-    dbWrite.userMembershipOverride.findUnique({ where: { userId }, select: { tier: true } }),
-  ]);
-  return (!!capTier && capTier !== 'free') || (!!override && override.tier !== 'free');
+export const isMemberTier = async (userId?: number): Promise<boolean> => {
+  if (!userId || userId <= 0) return false;
+  const user = await sessionClient.getSessionUserById(userId);
+  return isMemberSessionTier(user?.tier);
 };
-
-/** The cached `isMemberTier` a profile's visitors read (`profile-customization.service`). */
-export const profileMemberTierKey = (userId: number) =>
-  `${REDIS_KEYS.CACHES.PROFILE_MEMBER_TIER}:${userId}` as RedisKeyTemplateCache;
-
-export const bustMemberTierCache = (userId: number) => redis.del(profileMemberTierKey(userId));
 
 const capTierOf = (subscriptions: NonNullable<ReturnType<typeof toUserSubscription>>[]) =>
   pickHighestTier(subscriptions.filter((s) => !s.isBadState))?.tier ?? null;
