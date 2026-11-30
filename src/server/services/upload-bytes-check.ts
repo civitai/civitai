@@ -5,8 +5,13 @@ import { logToAxiom } from '~/server/logging/client';
 import { registerCounterWithLabels, registerHistogram } from '~/server/prom/client';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
-import { sniffImageFormat } from '~/shared/utils/image-magic-bytes';
+import { sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
+import {
+  isNotFoundError,
+  isRangeNotSatisfiableError,
+  parseTotalSize,
+} from '~/server/utils/stored-image-probe';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { getImageUploadProbeBackend } from '~/utils/s3-utils';
 
@@ -77,10 +82,6 @@ export function resetUploadBytesCheckMemo() {
   recent.clear();
 }
 
-const MP4_BRANDS = new Set(['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'dash', 'M4V ']);
-const AVIF_BRANDS = new Set(['avif', 'avis']);
-const EBML = [0x1a, 0x45, 0xdf, 0xa3];
-
 export type UploadPrefixKind =
   | { kind: 'image' | 'video'; format: string }
   | { kind: 'other_container'; format: string }
@@ -88,19 +89,10 @@ export type UploadPrefixKind =
 
 /** What the first bytes of an upload are: an allowed image or video, another ISO-BMFF file, or neither. */
 export function classifyUploadPrefix(bytes: Uint8Array): UploadPrefixKind {
-  const image = sniffImageFormat(bytes, {
-    formats: ['png', 'jpeg', 'gif', 'webp'],
-    pngSignature: 'full',
-  });
-  if (image) return { kind: 'image', format: image };
-  if (bytes.length >= 4 && EBML.every((b, i) => bytes[i] === b))
-    return { kind: 'video', format: 'webm' };
-  if (bytes.length >= 12 && ascii(bytes, 4, 8) === 'ftyp') {
-    const brand = ascii(bytes, 8, 12);
-    if (AVIF_BRANDS.has(brand)) return { kind: 'image', format: 'avif' };
-    if (MP4_BRANDS.has(brand)) return { kind: 'video', format: 'mp4' };
-    return { kind: 'other_container', format: brand };
-  }
+  const mime = sniffUploadMediaMimeType(bytes);
+  if (mime) return { kind: mime.startsWith('video/') ? 'video' : 'image', format: mime };
+  if (bytes.length >= 12 && ascii(bytes, 4, 8) === 'ftyp')
+    return { kind: 'other_container', format: ascii(bytes, 8, 12) };
   return { kind: 'mismatch' };
 }
 
@@ -231,7 +223,7 @@ export async function checkUploadBytes({
 }
 
 type PrefixRead =
-  | { status: 'read'; bytes: Uint8Array; sizeBytes: number | null; etag: string | null }
+  | { status: 'read'; bytes: Uint8Array; sizeBytes: number; etag: string | null }
   | { status: 'missing' }
   | { status: 'unavailable'; error: unknown };
 
@@ -251,20 +243,15 @@ async function readPrefix(
       { abortSignal: signal }
     );
     const bytes = object.Body ? await object.Body.transformToByteArray() : new Uint8Array();
-    const total = Number(object.ContentRange?.split('/')[1]);
     return {
       status: 'read',
       bytes,
-      sizeBytes: Number.isFinite(total) ? total : null,
+      sizeBytes: parseTotalSize(object.ContentRange, bytes.byteLength),
       etag: typeof object.ETag === 'string' ? object.ETag : null,
     };
   } catch (err) {
-    const e = err as { name?: string; $metadata?: { httpStatusCode?: number } };
-    const status = e?.$metadata?.httpStatusCode;
-    if (e?.name === 'NoSuchKey' || e?.name === 'NotFound' || status === 404)
-      return { status: 'missing' };
-    // A zero-length object answers a ranged read with 416.
-    if (e?.name === 'InvalidRange' || status === 416)
+    if (isNotFoundError(err)) return { status: 'missing' };
+    if (isRangeNotSatisfiableError(err))
       return { status: 'read', bytes: new Uint8Array(), sizeBytes: 0, etag: null };
     return { status: 'unavailable', error: err };
   }
@@ -296,7 +283,7 @@ async function keysWithRows(keys: string[]) {
   }
 }
 
-/** Kept small: the verdict and the etag it was read under, for a later recheck. */
+/** The value is `<outcome>:<etag>`; readers only test that the key exists. */
 async function mark(key: string, outcome: UploadBytesOutcome, etag: string | null) {
   try {
     await withTimeoutFallback(

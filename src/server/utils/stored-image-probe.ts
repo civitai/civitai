@@ -164,7 +164,7 @@ export async function headStoredImage(
   }
 }
 
-function isNotFoundError(e: unknown) {
+export function isNotFoundError(e: unknown) {
   const err = e as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
   return (
     err?.name === 'NoSuchKey' ||
@@ -175,13 +175,13 @@ function isNotFoundError(e: unknown) {
 }
 
 /** A zero-length object answers a `bytes=0-N` read with 416, not with 0 bytes. */
-function isRangeNotSatisfiableError(e: unknown) {
+export function isRangeNotSatisfiableError(e: unknown) {
   const err = e as { name?: string; $metadata?: { httpStatusCode?: number } };
   return err?.name === 'InvalidRange' || err?.$metadata?.httpStatusCode === 416;
 }
 
 /** `bytes 0-16383/16384` → 16384. Falls back to what we actually read. */
-function parseTotalSize(contentRange: string | undefined, readBytes: number): number {
+export function parseTotalSize(contentRange: string | undefined, readBytes: number): number {
   const total = contentRange?.split('/')[1];
   const parsed = total != null ? Number(total) : NaN;
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : readBytes;
