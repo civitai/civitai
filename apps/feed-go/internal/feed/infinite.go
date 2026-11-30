@@ -92,8 +92,8 @@ type InfiniteInput struct {
 	// Hat is a truthy Hat Turf sort or Show filter (hatSort, hatTurfMine, hatTurfExpired, hideTurfHats,
 	// hideWornHats; read only with InfinitePorts.HatTurfIgnored, otherwise one falls back as
 	// `infinite-hat-turf`). The handler strips them all (and `hatTeams`) from the input; they act only
-	// for a signed-in viewer's unscoped feed (ServeInfinite falls back there), and make the answer
-	// viewer-scoped (never edge-cached).
+	// for a signed-in viewer's unscoped feed while a turf event runs (ServeInfinite falls back there),
+	// and make the answer viewer-scoped (never edge-cached).
 	Hat bool
 	// HubExcludedSources is `hubExcludedSources` (read only with InfinitePorts.HubID): the sources the
 	// viewer switched off for the session, a subtraction from what HubID resolves to. Entries whose
@@ -129,6 +129,11 @@ type InfinitePorts struct {
 	// scoped feed: getHatTurfFeedEvent is never asked), as the feed without them. Off, and for a
 	// signed-in viewer's unscoped feed, it is the `infinite-hat-turf` fallback.
 	HatTurfIgnored bool
+	// HatTurf is FEED_GO_INFINITE_SERVE_HAT_TURF: with HatTurfIgnored on (without it the keys fall back
+	// at parse), a Hat Turf sort or Show filter on a signed-in viewer's main feed is answered as the
+	// feed without them while no turf event can be running (turfEventMayRun), when no viewer plays and
+	// Node strips them too. While one can, and off, it is the `infinite-hat-turf` fallback.
+	HatTurf bool
 	// ShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS: a carousel version's showcase miss that
 	// Node's fetch looks up (a bust's debounce marker, or a lag-flagged version, on the primary) is
 	// decided as Node decides it (hydrate.Sources.VersionShowcaseReadThrough). Off, it is the
@@ -202,7 +207,8 @@ var infiniteAbsentKeys = func() map[string]bool {
 // are on and getHatTurfFeedEvent finds a live event (read from the event engine, per viewer), then
 // pages from the turf rank or drops images by turfHiddenIds; none of that is read here. A request
 // carrying one falls back whatever the flags say, unless InfinitePorts.HatTurfIgnored serves the cases
-// where Node never asks (ServeInfinite). `hatTeams` only narrows a hat sort, so it is ignored alone.
+// where Node never asks (ServeInfinite), and InfinitePorts.HatTurf those where no turf event can be
+// running (hat_turf.go). `hatTeams` only narrows a hat sort, so it is ignored alone.
 var hatKeys = []string{"hatSort", "hatTurfMine", "hatTurfExpired", "hideTurfHats", "hideWornHats"}
 
 // hatSorts is HAT_SORTS (src/shared/constants/hat-turf-feed.constants.ts).
@@ -1018,10 +1024,15 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	} else {
 		in = in.withPublishedOnlyScoped(0)
 	}
-	if in.Hat && req.Viewer != nil && !in.scopedFeed() {
+	now := clock.Now()
+	if d.Now != nil {
+		now = d.Now()
+	}
+	if in.Hat && req.Viewer != nil && !in.scopedFeed() && (!d.Ports.HatTurf || turfEventMayRun(now)) {
 		// `turfEvent`: hat keys on a signed-in viewer's main feed ask the hat-turf flags and the event
 		// engine (getHatTurfFeedEvent) whether the viewer plays, neither read here. Signed out (or
-		// banned) or on a scoped feed Node never asks, and serves the feed without the keys.
+		// banned) or on a scoped feed Node never asks, and serves the feed without the keys; with
+		// Ports.HatTurf, neither does it while no turf event can be running (hat_turf.go).
 		return nil, fallback.New("infinite-hat-turf")
 	}
 	// A hub is only expressible on the feed path, so it pins it whatever the flag says (parseHub has
@@ -1029,10 +1040,6 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	useIndex := in.HubID != 0 || (d.Config.ImageIndexFeed && !in.dbPath())
 	if useIndex && d.Feed == nil {
 		return nil, fallback.New("index-feed-unconfigured")
-	}
-	now := clock.Now()
-	if d.Now != nil {
-		now = d.Now()
 	}
 	var viewer Viewer
 	viewerUsername := ""

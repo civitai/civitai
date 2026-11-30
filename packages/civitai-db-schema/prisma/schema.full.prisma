@@ -3578,6 +3578,22 @@ model AppBlockBuildAttempt {
   @@map("app_block_build_attempts")
 }
 
+/// Who moved civitai-apps/<slug>:main: one row per push the git-push webhook verified, and one per
+/// approve commit. Read by the review-request gate (app-block-push-ledger.service.ts). The unique
+/// index on (slug, before, after, pusher), which makes a webhook redelivery a no-op, is an expression
+/// index and lives only in the migration.
+model AppBlockPush {
+  id           BigInt   @id @default(autoincrement())
+  slug         String
+  beforeSha    String?  @map("before_sha")
+  afterSha     String   @map("after_sha")
+  pusherUserId Int?     @map("pusher_user_id") // null: no dev-<id> login (the platform account); no FK, the ledger outlives accounts
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([slug, id], map: "app_block_pushes_slug_id_idx")
+  @@map("app_block_pushes")
+}
+
 /// App Assistant session tracing: which App Assistant chats worked on which app, for whom. One row
 /// per (conversation, app slug), upserted by every finished server-runner turn whose chat had an app
 /// chosen (`~/server/services/app-assistant/session-tracing.service`), while the

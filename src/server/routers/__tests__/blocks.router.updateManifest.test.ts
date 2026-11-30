@@ -318,6 +318,20 @@ describe('blocks.updateManifest — Phase 1 web manifest editor', () => {
     );
   });
 
+  it('an earlier push the review gate refuses (an unaccepted collaborator): FORBIDDEN with its reason', async () => {
+    const { AppDeveloperTermsNotAcceptedError } = await import(
+      '~/shared/constants/app-developer-terms.constants'
+    );
+    findUnique.mockResolvedValue(approvedBlock);
+    mockRecordPending.mockRejectedValueOnce(
+      new AppDeveloperTermsNotAcceptedError('ledger-refusal')
+    );
+    const caller = blocksRouter.createCaller(fakeCtx(ownerUser) as never);
+    await expect(
+      caller.updateManifest({ appBlockId: 'ab_1', patch: validPatch })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'ledger-refusal' });
+  });
+
   it('banned owner: FORBIDDEN, nothing committed', async () => {
     findUnique.mockResolvedValue(approvedBlock);
     const caller = blocksRouter.createCaller(

@@ -67,7 +67,6 @@
     "src/server/games/daily-challenge/__tests__/challenge-ladder-playground.test.ts",
     "src/server/games/daily-challenge/__tests__/challenge-pairwise-store.test.ts",
     "src/server/games/daily-challenge/__tests__/challenge-winner-payout-dedupe.test.ts",
-    "src/server/games/daily-challenge/__tests__/challenge-winner-persistence.test.ts",
     "src/server/games/daily-challenge/__tests__/daily-challenge-utils.sysredis-soft.test.ts",
     "src/server/games/new-order/__tests__/cooldown.test.ts",
     "src/server/games/new-order/__tests__/counter-reset.test.ts",

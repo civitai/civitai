@@ -51,6 +51,18 @@ export function isPrismaUniqueViolation(error: unknown): boolean {
 }
 
 /**
+ * True when a `$queryRaw` / `$executeRaw` statement failed on a unique constraint. Prisma reports a
+ * raw-SQL failure as P2010 with the Postgres code in `meta.code`, not as P2002.
+ */
+export function isPrismaRawUniqueViolation(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === 'P2010' &&
+    (error.meta as { code?: unknown } | undefined)?.code === '23505'
+  );
+}
+
+/**
  * True when an error is a Prisma foreign-key violation (P2003).
  *
  * Usually means the referenced row was deleted between the client reading it and

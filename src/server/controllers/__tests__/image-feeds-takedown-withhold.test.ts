@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as LagHelpers from '~/server/db/db-lag-helpers';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -47,6 +48,19 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<typeof PostService>()),
   getPostsInfinite: posts,
 }));
+// Models a recent write flagged: getDbWithoutLag routes their reads to the primary.
+const { laggedModels } = vi.hoisted(() => ({ laggedModels: new Set<number>() }));
+vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => {
+  const actual = await importOriginal<typeof LagHelpers>();
+  const { dbMock } = await import('~/__tests__/mocks/db.mock');
+  return {
+    ...actual,
+    getDbWithoutLag: async (...args: Parameters<typeof actual.getDbWithoutLag>) =>
+      args[0] === 'model' && laggedModels.has(Number(args[1]))
+        ? dbMock.dbWrite
+        : actual.getDbWithoutLag(...args),
+  };
+});
 vi.mock('~/server/services/promotion.service', () => ({
   getSponsoredGalleryPost: async () => undefined,
 }));
@@ -68,7 +82,7 @@ const ctx = (user?: User, subject?: unknown) =>
     user,
     subject,
     features: { imageIndexFeed: true },
-    req: { headers: {} },
+    req: { headers: { host: 'example.test' } },
     ip: '127.0.0.1',
   } as never);
 const feedInput = (selector: object) =>
@@ -226,7 +240,7 @@ describe('image.getImagesForModelVersion on a capped site', () => {
     } as never);
     const result = await getImagesForModelVersionHandler({
       input: { id: 20 },
-      ctx: { req: { headers: {} }, ip: '127.0.0.1', ...context } as never,
+      ctx: { req: { headers: { host: 'example.test' } }, ip: '127.0.0.1', ...context } as never,
     });
     return result[20].images.map((i) => i.id);
   };
@@ -249,12 +263,16 @@ describe('image.getImagesForModelVersion on a capped site', () => {
 
   it("keeps a verified crawler's answer out of the edge cache, since humans get a capped one", async () => {
     const cache = { edgeTTL: 60, browserTTL: 60, staleWhileRevalidate: 30 };
-    const req = { headers: { 'x-civitai-verified-bot': 'googlebot' } };
+    const req = { headers: { host: 'example.test', 'x-civitai-verified-bot': 'googlebot' } };
     await run({ features: { canViewNsfw: true }, req, cache });
     expect(cache).toEqual({ edgeTTL: 0, browserTTL: 0, staleWhileRevalidate: 0 });
 
     const human = { edgeTTL: 60, browserTTL: 60, staleWhileRevalidate: 30 };
-    await run({ features: { canViewNsfw: true }, req: { headers: {} }, cache: human });
+    await run({
+      features: { canViewNsfw: true },
+      req: { headers: { host: 'example.test' } },
+      cache: human,
+    });
     expect(human).toEqual({ edgeTTL: 60, browserTTL: 60, staleWhileRevalidate: 30 });
   });
 });
@@ -288,7 +306,7 @@ describe('image.getImagesForModelVersion viewer filtering', () => {
     } as never);
     const result = await getImagesForModelVersionHandler({
       input: { id: 20 },
-      ctx: { req: { headers: {} }, ip: '127.0.0.1', ...context } as never,
+      ctx: { req: { headers: { host: 'example.test' } }, ip: '127.0.0.1', ...context } as never,
     });
     return result[20].images.map((i) => i.id);
   };
@@ -311,7 +329,7 @@ describe('image.getImagesForModelVersion viewer filtering', () => {
       dbMock.dbRead.modelVersion.findUnique.mockResolvedValue(null as never);
       const result = await getImagesForModelVersionHandler({
         input: { id: 20 },
-        ctx: { req: { headers: {} }, ip: '127.0.0.1', ...context } as never,
+        ctx: { req: { headers: { host: 'example.test' } }, ip: '127.0.0.1', ...context } as never,
       });
       return result[20]?.images.map((i) => i.id) ?? [];
     };
@@ -398,6 +416,19 @@ describe('image.getImagesForModelVersion viewer filtering', () => {
       expect(
         await run({ user: { id: OWNER }, features: { canViewNsfw: true }, ...scoped }, held)
       ).toEqual([1, 2, 3]);
+    });
+
+    // The replica has not seen the flag yet; the primary has, and the write flagged the model.
+    it('reads a just-flagged hold from the primary', async () => {
+      dbMock.dbWrite.model.findUnique.mockResolvedValue({ userId: OWNER, ...held } as never);
+      const notHeld = { minor: false, sfwOnly: false };
+      expect(await run(uncapped, notHeld)).toEqual([1, 2, 3, 4, 5]);
+      laggedModels.add(10);
+      try {
+        expect(await run(uncapped, notHeld)).toEqual([1, 2, 3]);
+      } finally {
+        laggedModels.delete(10);
+      }
     });
 
     it('serves it whole to the owner and a moderator on a session', async () => {

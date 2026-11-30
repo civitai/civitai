@@ -50,6 +50,7 @@ import {
 import {
   challengeJudgingCategoryInputSchema,
   challengeJudgingCategoriesInputSchema,
+  formAllowedNsfwLevel,
   upsertChallengeBaseSchema,
   type ChallengeJudgingCategoryInput,
   type Prize,
@@ -309,7 +310,10 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
       coverImage: challenge?.coverImage ?? undefined,
       modelVersionIds: challenge?.modelVersionIds ?? [],
       nsfwLevel: challenge?.nsfwLevel ?? 1,
-      allowedNsfwLevel: challenge?.allowedNsfwLevel ?? sfwBrowsingLevelsFlag,
+      allowedNsfwLevel:
+        challenge?.allowedNsfwLevel != null
+          ? formAllowedNsfwLevel(challenge.allowedNsfwLevel, challenge.status)
+          : sfwBrowsingLevelsFlag,
       buzzType: challenge?.buzzType ?? (domainBuzzType === 'green' ? 'green' : 'yellow'),
       judgeId: challenge?.judgeId ? String(challenge.judgeId) : isUser ? '' : '1',
       eventId: challenge?.eventId ? String(challenge.eventId) : null,

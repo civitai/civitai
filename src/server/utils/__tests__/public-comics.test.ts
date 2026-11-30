@@ -8,6 +8,7 @@ vi.hoisted(() => {
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { NsfwLevel } from '~/server/common/enums';
+import { noBlockMarkerWhere } from '~/server/common/image-visibility';
 import { minorContentNotRestrictedWhere } from '~/server/utils/minor-content-gate.sql';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import {
@@ -206,6 +207,9 @@ describe('covers', () => {
     ['held for review', { needsReview: 'minor' }],
     ['not yet scanned', { ingestion: ImageIngestionStatus.Pending }],
     ['flagged as a minor', { minor: true }],
+    ['with a Blocked ingestion', { ingestion: ImageIngestionStatus.Blocked }],
+    ['with a block reason', { blockedFor: 'reason' }],
+    ['at the blocked level', { nsfwLevel: NsfwLevel.Blocked }],
   ])('drops a cover %s', async (_, extra) => {
     withCover(publicRow(extra));
     expect((await getPublicComic(COMIC, publicBrowsingLevelsFlag, NOW))?.coverImage).toBeNull();
@@ -256,6 +260,7 @@ describe('covers', () => {
     expect(where.AND[0]).toEqual({ id: { in: [COVER] } });
     expect(where.AND[1].AND).toEqual(
       expect.arrayContaining([
+        noBlockMarkerWhere(),
         { needsReview: null },
         { tosViolation: false },
         { acceptableMinor: false },

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { winnersVia } from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
 import type * as PrizeService from '~/server/services/prize.service';
 // Namespace type-imports (erased at compile time, so they are safe above the hoisted vi.mock calls)
 // — the repo forbids inline `typeof import(...)` annotations.
@@ -31,6 +32,7 @@ const {
   mockGenerateWinners,
   mockGetChallengeById,
   mockCreateChallengeWinner,
+  mockCreateChallengeWinners,
   mockCreatePrizes,
   mockCreateBuzzTransactionMany,
   mockGetExistingWinnersForRetry,
@@ -39,11 +41,13 @@ const {
   mockResolveJudgingEngine,
   mockRankField,
   mockSelectWinners,
+  mockReleaseCompletionClaim,
 } = vi.hoisted(() => ({
   mockGetJudgedEntries: vi.fn(),
   mockGenerateWinners: vi.fn(),
   mockGetChallengeById: vi.fn(),
   mockCreateChallengeWinner: vi.fn(),
+  mockCreateChallengeWinners: vi.fn(),
   mockCreatePrizes: vi.fn().mockResolvedValue([]),
   mockCreateBuzzTransactionMany: vi.fn().mockResolvedValue(undefined),
   mockGetExistingWinnersForRetry: vi.fn().mockResolvedValue([]),
@@ -56,6 +60,7 @@ const {
   mockResolveJudgingEngine: vi.fn(),
   mockRankField: vi.fn(),
   mockSelectWinners: vi.fn(),
+  mockReleaseCompletionClaim: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock('~/server/events', () => ({
@@ -93,10 +98,13 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', () => ({
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   claimChallengeForCompletion: vi.fn().mockResolvedValue(true),
   closeChallengeCollection: vi.fn().mockResolvedValue(undefined),
-  createChallengeWinner: mockCreateChallengeWinner,
+  createChallengeWinners: mockCreateChallengeWinners,
   getChallengeById: mockGetChallengeById,
   getChallengeWinners: vi.fn().mockResolvedValue([]),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,
+  readCompletionAttempt: vi.fn().mockResolvedValue(1),
+  releaseCompletionClaim: mockReleaseCompletionClaim,
+  COMPLETION_LIVENESS_MS: 40 * 60 * 1000,
   incrementOperationSpent: vi.fn().mockResolvedValue(undefined),
   resolveEventContext: vi.fn().mockResolvedValue(undefined),
   updateChallengeStatus: vi.fn().mockResolvedValue(undefined),
@@ -224,6 +232,8 @@ const challengeRow = {
   id: CHALLENGE_ID,
   title: 'Mod Ended Challenge',
   status: ChallengeStatus.Active,
+  // A moderator ending early: the deadline is still ahead.
+  endsAt: new Date('2999-01-01T00:00:00Z'),
   collectionId: 100,
   source: ChallengeSource.System,
   buzzType: 'yellow',
@@ -312,6 +322,7 @@ function paidAmountsById(): Record<string, number> {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetChallengeMetricsForTest();
+  mockCreateChallengeWinners.mockImplementation(winnersVia(mockCreateChallengeWinner));
   mockDbWrite.$queryRaw.mockResolvedValue([]);
   mockDbWrite.$executeRaw.mockResolvedValue(1);
   mockDbWrite.challenge.update.mockResolvedValue(undefined);
@@ -403,6 +414,25 @@ describe('endChallengeAndPickWinners — payout keys on the PERSISTED placement'
       [`challenge-winner-prize-${CHALLENGE_ID}-100-place-2`]: 250,
     });
   });
+});
+
+describe('endChallengeAndPickWinners — a podium another run already wrote (#3842)', () => {
+  it.each(['claim-lost', 'winners-exist'] as const)(
+    'refuses with CONFLICT and pays nothing when the write reports %s',
+    async (reason) => {
+      llmWinners([
+        { creatorId: 100, creator: 'alice' },
+        { creatorId: 200, creator: 'bob' },
+      ]);
+      mockCreateChallengeWinners.mockResolvedValueOnce({ written: false, reason });
+
+      await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+        code: 'CONFLICT',
+      });
+      expect(mockCreatePrizes).not.toHaveBeenCalled();
+      expect(mockCreateBuzzTransactionMany).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('endChallengeAndPickWinners — one creator named twice is paid once', () => {
@@ -662,6 +692,53 @@ describe('endChallengeAndPickWinners — hands a comparison engine to the comple
       /already being completed/
     );
     expect(mockDbWrite.challenge.update).not.toHaveBeenCalled();
+  });
+
+  describe('a moderator retry of a stuck completion (#3841)', () => {
+    const stuck = (claimedMsAgo: number) => ({
+      ...challengeRow,
+      judgingEngine: 'pairwise-ladder',
+      status: ChallengeStatus.Completing,
+      endsAt: new Date('2026-11-01T00:00:00Z'),
+      metadata: { completingClaimedAt: new Date(Date.now() - claimedMsAgo).toISOString() },
+    });
+
+    it('releases a claim older than the liveness floor and queues the challenge again', async () => {
+      mockResolveJudgingEngine.mockResolvedValue(pairwiseEngine);
+      const row = stuck(2 * 60 * 60 * 1000);
+      mockGetChallengeById.mockResolvedValue(row);
+
+      await expect(endChallengeAndPickWinners(CHALLENGE_ID)).resolves.toMatchObject({
+        queued: true,
+      });
+
+      expect(mockReleaseCompletionClaim).toHaveBeenCalledWith(
+        CHALLENGE_ID,
+        row.metadata.completingClaimedAt
+      );
+      // Already ended: the deadline stays where it was.
+      expect(mockDbWrite.challenge.update).not.toHaveBeenCalled();
+    });
+
+    it('leaves a claim that may still be running alone', async () => {
+      mockResolveJudgingEngine.mockResolvedValue(pairwiseEngine);
+      mockGetChallengeById.mockResolvedValue(stuck(10 * 60 * 1000));
+
+      await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toThrow(
+        /already being completed/
+      );
+      expect(mockReleaseCompletionClaim).not.toHaveBeenCalled();
+    });
+
+    it('refuses when another run re-claimed it in between', async () => {
+      mockResolveJudgingEngine.mockResolvedValue(pairwiseEngine);
+      mockGetChallengeById.mockResolvedValue(stuck(2 * 60 * 60 * 1000));
+      mockReleaseCompletionClaim.mockResolvedValueOnce(false);
+
+      await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toThrow(
+        /already being completed/
+      );
+    });
   });
 
   it('still says "must be Active" for a status that really is a mistake', async () => {

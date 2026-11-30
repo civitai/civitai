@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -167,6 +169,62 @@ func (c *Client) Post(ctx context.Context, path string, body []byte) (*Response,
 	}
 	phase.SetInt(tracing.AttrResponseBytes, len(raw))
 	return &Response{Status: res.StatusCode, Body: raw}, nil
+}
+
+// IndexStamper reads a search index's last-update instant (the serve-side parity replay's churn
+// check, FEED_GO_SEARCH_PARITY_FACET_COUNTS). Client is one.
+type IndexStamper interface {
+	IndexUpdatedAt(ctx context.Context, uid string) (string, error)
+}
+
+// ErrIndexForbidden is IndexUpdatedAt's error for a 401 or 403: the key may not read the index's
+// metadata (the backend's `indexes.get` action), as opposed to a failed or malformed read.
+var ErrIndexForbidden = errors.New("sitesearch: index info refused for the key")
+
+// maxIndexInfoBody caps the bytes read from an index's metadata (`GET /indexes/<uid>`: its uid, primary
+// key and two instants).
+const maxIndexInfoBody = 64 << 10
+
+// IndexUpdatedAt is the backend's `GET /indexes/<uid>` with the client's own host and bearer key: the
+// index's `updatedAt`, as the backend writes it. A status other than 200, a body that is not an object
+// with a non-empty string `updatedAt`, or a failed call is an error. No Accept-Encoding is asked, so
+// the body comes as it is.
+func (c *Client) IndexUpdatedAt(ctx context.Context, uid string) (string, error) {
+	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, c.host+"/indexes/"+url.PathEscape(uid), nil)
+	if err != nil {
+		return "", err
+	}
+	if c.apiKey != "" {
+		hr.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	res, err := c.http.Do(hr) //nolint:gosec // G704: the configured search host, not a request-derived URL
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = res.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxIndexInfoBody+1))
+	if err != nil {
+		return "", err
+	}
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return "", fmt.Errorf("%w (status %d)", ErrIndexForbidden, res.StatusCode)
+	}
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("sitesearch: index info status %d", res.StatusCode)
+	}
+	if len(raw) > maxIndexInfoBody {
+		return "", fmt.Errorf("sitesearch: index info past %d bytes", maxIndexInfoBody)
+	}
+	var info struct {
+		UpdatedAt *string `json:"updatedAt"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return "", err
+	}
+	if info.UpdatedAt == nil || *info.UpdatedAt == "" {
+		return "", errors.New("sitesearch: index info without updatedAt")
+	}
+	return *info.UpdatedAt, nil
 }
 
 // responseEncoding is the encoding the body came in: the Content-Encoding header, or `gzip` when

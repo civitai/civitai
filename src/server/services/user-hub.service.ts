@@ -45,6 +45,9 @@ import {
   UserHubSourceType,
 } from '~/shared/utils/prisma/enums';
 import { ImageSort, NsfwLevel } from '~/server/common/enums';
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { Flags } from '~/shared/utils/flags';
+import { intersectLevels } from '~/server/utils/held-level';
 import { getUserCollectionPermissionsByIds } from '~/server/services/collection.service';
 import { getReplacedTagIds } from '~/server/services/system-cache';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
@@ -337,7 +340,7 @@ export async function getUserHubById({ id, userId, isModerator }: { id: number }
   };
 }
 
-/** Of a hub's Model and ModelVersion sources: the owner's own deleted models, and other users' unpublished ones. */
+/** Of a hub's Model and ModelVersion sources: the owner's own deleted models, and other users' models that are not published. */
 async function getSourceModelStates(
   sources: { type: UserHubSourceType; targetId: number }[],
   hubOwnerId: number
@@ -1360,10 +1363,18 @@ export type ResolvedHubSources = {
   /** The hub's stored browsing-level cap. 0 means the hub imposes none. */
   forcedBrowsingLevel: number;
   /**
-   * The held gallery level of the minor or SFW-only models the hub serves, which caps the whole
-   * feed. Undefined when none is held.
+   * The cap on the whole feed of a hub made only of minor or SFW-only models' versions: the
+   * intersection of their held gallery levels. Undefined for every other hub, which is held per image
+   * through `heldVersionLevels` instead.
    */
   heldBrowsingLevel?: number;
+  /**
+   * Every version of each minor or SFW-only model the hub names (resolved or not, deleted included),
+   * with the level its images may be served at
+   * in this hub, as `[versionId, level]` pairs. An image attributed to one of them in any way is
+   * served only within that level, whichever source brought it in.
+   */
+  heldVersionLevels: [number, number][];
   /**
    * What the hub refuses. Never truncated, unlike the positive sets above: a
    * trimmed inclusion shows less than the owner asked for, where a trimmed
@@ -1511,36 +1522,57 @@ export async function resolveHubSources({
   const cappedVersionIds = allVersionIds.slice(0, hubLimits.resolvedVersionIds);
   if (allVersionIds.length > cappedVersionIds.length) truncated = true;
   // Loaded on demand: the model service imports the image service, which imports this one.
-  const { getDeletedModelVersionIds, getHeldGalleryLevel, getWithheldVersionIds } = await import(
-    '~/server/services/model.service'
-  );
-  // Dropped before the hold is read: a deleted model must not hold the hub.
+  const { getDeletedModelVersionIds, getHeldVersionLevelsOfModels, getWithheldVersionIds } =
+    await import('~/server/services/model.service');
+  // A deleted model's versions leave the hub's sources; its images stay held (`heldVersionLevels`).
   const deletedVersionIds = await getDeletedModelVersionIds(cappedVersionIds, modelOfVersion);
   const liveVersionIds = cappedVersionIds.filter((id) => !deletedVersionIds.has(id));
   // Moderators are neither held nor withheld, when the caller says so: they must see what they may
   // need to remove. A taken-down model's versions leave the hub, except for its owner. The hold is
-  // read over the versions before that, so the two run together; a withheld model can only narrow
-  // it. Versions expanded from a Model source already carry their model; only the rest are looked up.
-  const [withheldVersionIds, heldBrowsingLevel] =
-    liveVersionIds.length && !holdExempt
-      ? await Promise.all([
-          getWithheldVersionIds(liveVersionIds, galleryOwnerId),
-          getHeldGalleryLevel({
-            modelIds: [...new Set(liveVersionIds.flatMap((id) => modelOfVersion.get(id) ?? []))],
-            modelVersionIds: liveVersionIds.filter((id) => !modelOfVersion.has(id)),
-          }),
-        ])
-      : [new Set<number>(), undefined];
+  // by model, over every positive source, those the viewer switched off included: a held model's
+  // images can come in through another source, from versions the budget never resolved.
+  const ofSources = (type: UserHubSourceType) =>
+    positive.filter((s) => s.type === type).map((s) => s.targetId);
+  const [withheldVersionIds, heldLevels] = holdExempt
+    ? [new Set<number>(), new Map<number, number>()]
+    : await Promise.all([
+        liveVersionIds.length
+          ? getWithheldVersionIds(liveVersionIds, galleryOwnerId)
+          : new Set<number>(),
+        getHeldVersionLevelsOfModels(
+          ofSources(UserHubSourceType.Model),
+          ofSources(UserHubSourceType.ModelVersion)
+        ),
+      ]);
   const modelVersionIds = liveVersionIds.filter((id) => !withheldVersionIds.has(id));
+  const userIds = byType(UserHubSourceType.User);
+  const collectionIds = byType(UserHubSourceType.Collection);
+  const tagGroups = groupTagIds(positiveSources);
+  const heldVersionLevels = [...heldLevels];
+
+  // A hub of only held versions is those models' galleries, so the feed itself is capped. Any other
+  // hub is served at its own level and each held image is dropped at hydrate (`holdHubRows`).
+  const heldOnly =
+    modelVersionIds.length > 0 &&
+    modelVersionIds.every((id) => heldLevels.has(id)) &&
+    !userIds.length &&
+    !collectionIds.length &&
+    !tagGroups.length;
+  // Over the versions the hub serves only: a deleted or switched-off model holds its images per
+  // image, never the whole feed.
+  const heldBrowsingLevel = heldOnly
+    ? intersectLevels(modelVersionIds.map((id) => heldLevels.get(id) ?? allBrowsingLevelsFlag))
+    : undefined;
 
   return {
-    userIds: byType(UserHubSourceType.User),
+    userIds,
     modelVersionIds,
     truncated,
-    collectionIds: byType(UserHubSourceType.Collection),
-    tagGroups: groupTagIds(positiveSources),
+    collectionIds,
+    tagGroups,
     forcedBrowsingLevel: hub.forcedBrowsingLevel,
     heldBrowsingLevel,
+    heldVersionLevels,
     excluded,
   };
 }
@@ -1616,6 +1648,15 @@ export function groupTagIds(sources: HubSourceRow[]) {
     groups.push(group);
   }
   return groups;
+}
+
+/** A loaded page of a hub's images without those its held versions do not allow (`holdHubRows`). */
+export async function holdHubPage<
+  T extends { id: number; user: { id: number }; postId?: number | null; nsfwLevel: number }
+>(rows: T[], heldVersionLevels: [number, number][], ownerId: number | undefined) {
+  // Loaded on demand: the model service imports the image service, which imports this one.
+  const { holdHubRows } = await import('~/server/services/model.service');
+  return holdHubRows(rows, heldVersionLevels, ownerId);
 }
 
 /**

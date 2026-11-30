@@ -2768,6 +2768,18 @@ export async function recordPendingFromPush(args: {
   } else {
     await assertAcceptedAppDeveloperTerms(ownerUserId);
   }
+  // A refused push leaves its commit on main, inside this sha's tree: everyone who pushed since the
+  // approved commit must have accepted too.
+  const { assertPushersSinceApprovalAccepted } = await import('./app-block-push-ledger.service');
+  await assertPushersSinceApprovalAccepted({
+    slug: args.slug,
+    sha: args.sha,
+    appBlockId: args.appBlockId,
+    readParents: async (sha) => {
+      const { getCommitParents, FORGEJO_ORG } = await import('./forgejo.service');
+      return getCommitParents(FORGEJO_ORG, args.slug, sha);
+    },
+  });
 
   // APP STORAGE PERMISSION HOOKS — a pushed commit never passes `submitVersion`, so the submit pin
   // runs here, against the files of the pushed sha. A hook new or changed against the approved
@@ -5380,6 +5392,24 @@ async function approveRequestUnderClaim(
     message: commitMessage,
     replaceAllFiles: true,
   });
+  // The window the next request's pusher check reads starts here. This commit's webhook records it
+  // too; this write keeps a lost delivery from reading as an unrecorded gap.
+  {
+    const { recordAppBlockPush } = await import('./app-block-push-ledger.service');
+    await recordAppBlockPush({
+      slug: request.slug,
+      beforeSha: null,
+      afterSha: forgejoCommitSha,
+      pusherUserId: null,
+    }).catch((err) =>
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[approveRequest] push ledger row for ${request.slug}@${forgejoCommitSha} not written: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      )
+    );
+  }
 
   // (6) Stamp the approved sha onto the app_blocks row and finalise the
   // publish request. These two writes are the durable proof that THIS sha

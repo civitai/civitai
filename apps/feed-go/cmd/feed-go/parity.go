@@ -47,3 +47,13 @@ func withImagesParity(p *server.ServeParity, target *url.URL, prop propagation.T
 	p.V1ImagesUpstream = fallbackProxy(target, fallbackIdleTimeout, nil, prop)
 	return p
 }
+
+// withSearchFacetCounts sets FEED_GO_SEARCH_PARITY_FACET_COUNTS on the sampler p
+// (server.ServeParity.SearchFacetCounts). p nil (the sampler off) stays nil: the switch turns on no
+// sampler of its own.
+func withSearchFacetCounts(p *server.ServeParity, on bool) *server.ServeParity {
+	if p != nil {
+		p.SearchFacetCounts = on
+	}
+	return p
+}

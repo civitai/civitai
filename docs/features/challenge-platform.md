@@ -81,6 +81,36 @@ Cancelled   Cancelled
 
 Transitions are date/job-driven and enforced at the application layer only (no DB constraints).
 
+### Completion: what a failed run leaves, and how the retry resumes
+
+Completion (`pickWinnersForChallenge`, and the moderator's End challenge for the legacy engine) is a
+sequence of steps with side effects and no transaction across them. A failure leaves the challenge in
+`Completing` with the steps before it done. The retry does not undo them: it resumes from what they
+recorded. Closing the collection is how the deadline is enforced, so a failed completion never
+reopens it.
+
+| Step | Safe to have run before a later failure? | What makes the retry safe |
+|---|---|---|
+| Claim (`Active` → `Completing`) | Yes | Counts `metadata.completion.attempts`; released only by the backoff reset or a moderator retry, both guarded on the claim stamp |
+| Refund unjudgeable paid reviews | Yes | Keyed per entry (`challengeReviewRefundTxId`) |
+| Close the collection | Yes | Idempotent; the challenge has ended either way |
+| Judge | Yes | Pairwise verdicts persist and are reused; the legacy engine re-judges only while no winner rows exist |
+| Winner rows | Yes | Written whole or not at all (`createChallengeWinners`), under a lock on the claim stamp; the retry reuses them |
+| Winner payouts | Yes | Keyed by the stored place (`winnerPayoutExternalId`) |
+| Participation prizes | Yes | Keyed per user (`challenge-entry-prize-<challenge>-<user>`) |
+| Zero-entry refund (user challenges) | Yes | Reverses the actual charges by transaction-id prefix (`refundUserChallengeFunds`); never a fresh credit |
+| Mark `Completed` | — | Guarded on the claim stamp on the cron path; the moderator legacy path's write is not guarded and records the metadata it read before its claim |
+| Notify winners | Yes | Keyed per place, and after `Completed` |
+
+A step added to this path names its retry key in this table.
+
+**Retry and alert.** The hourly `challenge-completion` job releases a `Completing` claim once its
+backoff runs out: 1, 2, 3, 6, 11 and 22 hours after successive attempts, then daily. Each failure logs
+`challenge-completion` to Axiom with its `attempt`. Every 6 hours `challenge-health-check` posts to the
+mod Discord channel for any challenge that has failed 3 or more times, and for any ended challenge
+still `Active` 4 hours after `endsAt`. A moderator can retry a challenge whose claim is older than
+40 minutes by clicking End challenge again.
+
 **Scheduling / queue**
 - Horizon = **30 days**; `challenge-auto-queue` tops up `System` challenges so it's always full. Mod/user challenges in the window count toward the total.
 - Auto-created challenges are inserted directly as **Scheduled** (never Draft); the horizon query counts Scheduled only.
