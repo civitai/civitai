@@ -233,9 +233,13 @@ const RESOLVABLE_FROM: Record<ResolveOutcome, PlatformUpdateStatus[]> = {
 };
 
 /**
- * The owner's CLI / App Assistant reports what happened to an update: `merged` (with the merge
- * commit on their `main`) or `conflicted` (it did not apply cleanly; the owner merges by hand, and
- * may report `merged` later). Repeating the outcome the update already has is a no-op.
+ * The owner's CLI / App Assistant reports what happened to an update: `merged` (with the commit
+ * that holds it, when applied in git) or `conflicted` (it did not apply cleanly; the owner merges by
+ * hand, and may report `merged` later). Repeating the outcome the update already has is a no-op.
+ *
+ * `merged` without a commit is an update applied to a non-git app directory, recorded with
+ * `merge_commit_sha` NULL; a given commit must still be a full commit id. This is the owner's report
+ * only: shipping is decided at approve (`markShippedPlatformUpdates`).
  */
 export async function resolvePlatformUpdate(args: {
   userId: number;
@@ -257,10 +261,10 @@ export async function resolvePlatformUpdate(args: {
     throw err;
   }
   const mergeSha = args.outcome === 'merged' ? args.mergeCommitSha ?? null : null;
-  if (args.outcome === 'merged' && (!mergeSha || !isCommitSha(mergeSha)))
+  if (args.outcome === 'merged' && mergeSha !== null && !isCommitSha(mergeSha))
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: 'mergeCommitSha (a full lowercase commit id) is required when outcome is merged',
+      message: 'mergeCommitSha must be a full lowercase commit id',
     });
   if (row.status === args.outcome && (args.outcome !== 'merged' || row.mergeCommitSha === mergeSha))
     return ownerView(row);
@@ -282,6 +286,7 @@ export async function resolvePlatformUpdate(args: {
     slug: row.slug,
     outcome: args.outcome,
     mergeCommitSha: mergeSha,
+    appliedOutsideGit: args.outcome === 'merged' && mergeSha === null,
     byUserId: args.userId,
   });
   return ownerView({ ...row, status: args.outcome, mergeCommitSha: mergeSha });
