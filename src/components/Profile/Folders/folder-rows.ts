@@ -24,7 +24,7 @@ export function rowsWithFolderToggled(
 
 const idsField = { Image: 'imageIds', Model: 'modelIds', Article: 'articleIds' } as const;
 
-/** The `bulkSaveItems` inputs that add these items to a folder: one id list per call, as it takes. */
+/** One `bulkSaveItems` call per item type, chunked to BULK_SAVE_MAX_ITEMS: its schema accepts exactly one id list per call. */
 export function folderAddBatches(collectionId: number, added: FolderItemRef[]) {
   return (['Image', 'Model', 'Article'] as const).flatMap((type) =>
     chunk(
