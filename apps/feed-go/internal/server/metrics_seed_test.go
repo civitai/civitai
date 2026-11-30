@@ -288,6 +288,8 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-query-encoding", "v1-models-authed-only", "v1-models-query", "v1-models-limit",
 		"v1-models-input-number", "v1-models-sort", "v1-models-input-enum", "v1-models-input-duplicate",
 		"v1-models-input-bool", "v1-models-ids", "v1-models-page-limit", "v1-models-cursor",
+		"v1-models-input-enum-array", "v1-models-ids-number", "v1-models-query-cursor",
+		"v1-models-sort-recently-added-query",
 		"v1-models-tagname", "v1-models-user", "v1-models-rating", "v1-models-checkpointType",
 		"v1-models-needsReview", "v1-models-paidAccess", "v1-models-hidePaid", "v1-models-onSale",
 		"v1-models-modelVersionIds", "v1-models-supportsGeneration", "v1-models-fromPlatform",

@@ -51,6 +51,15 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ModelsAnswerAuthOnly
 	case nodeanswer.V1ModelsPageLimit:
 		return s.V1ModelsAnswerPageLimit
+	case nodeanswer.V1ModelsInputInvalid:
+		// Marked only for the issue kinds whose switch is on (v1models.Config.AnswersInput).
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswersInput()
+	case nodeanswer.V1ModelsQueryPage:
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerQuery
+	case nodeanswer.V1ModelsRecentlyAdded:
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerSortRecentlyAdded
+	case nodeanswer.V1ModelsUserNotFound:
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.ServeUsernameMiss
 	case nodeanswer.V1ImagesPageLimit:
 		return s.V1ImagesAnswerPageLimit
 	case nodeanswer.V1ImagesFeedRefused:
@@ -76,7 +85,11 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 
 // v1FixedKinds are the kinds each REST route can answer; any other kind on that route is handed back.
 var v1FixedKinds = map[string][]nodeanswer.Kind{
-	EndpointV1Models:   {nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsPageLimit},
+	EndpointV1Models: {
+		nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsPageLimit,
+		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
+		nodeanswer.V1ModelsUserNotFound,
+	},
 	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod},
 	EndpointV1Images: {
 		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,

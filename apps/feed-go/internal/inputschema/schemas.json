@@ -897,6 +897,565 @@
       }
     }
   },
+  "modelsEndpointIssues": {
+    "order": [
+      "browsingLevel",
+      "allowNoCredit",
+      "allowCommercialUse",
+      "allowDerivatives",
+      "allowDifferentLicense",
+      "excludedModelIds",
+      "excludedUserIds",
+      "excludedTagIds",
+      "excludedImageIds",
+      "limit",
+      "page",
+      "cursor",
+      "query",
+      "tag",
+      "tagname",
+      "user",
+      "username",
+      "types",
+      "status",
+      "checkpointType",
+      "baseModels",
+      "sort",
+      "period",
+      "periodMode",
+      "rating",
+      "favorites",
+      "hidden",
+      "needsReview",
+      "earlyAccess",
+      "paidAccess",
+      "hidePaid",
+      "onSale",
+      "ids",
+      "modelVersionIds",
+      "supportsGeneration",
+      "fromPlatform",
+      "followed",
+      "newCreators",
+      "archived",
+      "collectionId",
+      "collectionItemStatus",
+      "fileFormats",
+      "pending",
+      "collectionTagId",
+      "availability",
+      "disablePoi",
+      "disableMinor",
+      "isFeatured",
+      "poiOnly",
+      "minorOnly",
+      "nsfw",
+      "primaryFileOnly"
+    ],
+    "repeated": {
+      "query": {
+        "expected": "string",
+        "code": "invalid_type",
+        "path": [
+          "query"
+        ],
+        "message": "Invalid input: expected string, received array"
+      }
+    },
+    "invalid": {
+      "sort": {
+        "code": "invalid_value",
+        "values": [
+          "Hot",
+          "Highest Rated",
+          "Most Downloaded",
+          "Most Liked",
+          "Most Discussed",
+          "Most Collected",
+          "Most Images",
+          "Newest",
+          "Oldest",
+          "Recently Added"
+        ],
+        "path": [
+          "sort"
+        ],
+        "message": "Invalid option: expected one of \"Hot\"|\"Highest Rated\"|\"Most Downloaded\"|\"Most Liked\"|\"Most Discussed\"|\"Most Collected\"|\"Most Images\"|\"Newest\"|\"Oldest\"|\"Recently Added\""
+      },
+      "period": {
+        "code": "invalid_value",
+        "values": [
+          "Day",
+          "Week",
+          "Month",
+          "Year",
+          "AllTime"
+        ],
+        "path": [
+          "period"
+        ],
+        "message": "Invalid option: expected one of \"Day\"|\"Week\"|\"Month\"|\"Year\"|\"AllTime\""
+      },
+      "periodMode": {
+        "code": "invalid_value",
+        "values": [
+          "stats",
+          "published"
+        ],
+        "path": [
+          "periodMode"
+        ],
+        "message": "Invalid option: expected one of \"stats\"|\"published\""
+      },
+      "types": {
+        "code": "invalid_union",
+        "errors": [
+          [
+            {
+              "code": "invalid_value",
+              "values": [
+                "Checkpoint",
+                "TextualInversion",
+                "Hypernetwork",
+                "AestheticGradient",
+                "LORA",
+                "LoCon",
+                "DoRA",
+                "Controlnet",
+                "Upscaler",
+                "MotionModule",
+                "VAE",
+                "TextEncoder",
+                "UNet",
+                "CLIPVision",
+                "Poses",
+                "Wildcards",
+                "Workflows",
+                "ComfyWorkflows",
+                "Detection",
+                "VisionLanguage",
+                "CLIP",
+                "LLM",
+                "Other"
+              ],
+              "path": [],
+              "message": "Invalid option: expected one of \"Checkpoint\"|\"TextualInversion\"|\"Hypernetwork\"|\"AestheticGradient\"|\"LORA\"|\"LoCon\"|\"DoRA\"|\"Controlnet\"|\"Upscaler\"|\"MotionModule\"|\"VAE\"|\"TextEncoder\"|\"UNet\"|\"CLIPVision\"|\"Poses\"|\"Wildcards\"|\"Workflows\"|\"ComfyWorkflows\"|\"Detection\"|\"VisionLanguage\"|\"CLIP\"|\"LLM\"|\"Other\""
+            }
+          ],
+          [
+            {
+              "expected": "array",
+              "code": "invalid_type",
+              "path": [],
+              "message": "Invalid input: expected array, received string"
+            }
+          ]
+        ],
+        "path": [
+          "types"
+        ],
+        "message": "Invalid input"
+      },
+      "status": {
+        "code": "invalid_union",
+        "errors": [
+          [
+            {
+              "code": "invalid_value",
+              "values": [
+                "Draft",
+                "Training",
+                "Published",
+                "Scheduled",
+                "Unpublished",
+                "UnpublishedViolation",
+                "GatherInterest",
+                "Deleted"
+              ],
+              "path": [],
+              "message": "Invalid option: expected one of \"Draft\"|\"Training\"|\"Published\"|\"Scheduled\"|\"Unpublished\"|\"UnpublishedViolation\"|\"GatherInterest\"|\"Deleted\""
+            }
+          ],
+          [
+            {
+              "expected": "array",
+              "code": "invalid_type",
+              "path": [],
+              "message": "Invalid input: expected array, received string"
+            }
+          ]
+        ],
+        "path": [
+          "status"
+        ],
+        "message": "Invalid input"
+      },
+      "earlyAccess": {
+        "code": "invalid_union",
+        "errors": [
+          [
+            {
+              "code": "invalid_union",
+              "errors": [
+                [
+                  {
+                    "expected": "boolean",
+                    "code": "invalid_type",
+                    "path": [],
+                    "message": "Invalid input: expected boolean, received string"
+                  }
+                ],
+                [
+                  {
+                    "code": "invalid_value",
+                    "expected": "stringbool",
+                    "values": [
+                      "true",
+                      "1",
+                      "yes",
+                      "on",
+                      "y",
+                      "enabled",
+                      "false",
+                      "0",
+                      "no",
+                      "off",
+                      "n",
+                      "disabled"
+                    ],
+                    "path": [],
+                    "message": "Invalid option: expected one of \"true\"|\"1\"|\"yes\"|\"on\"|\"y\"|\"enabled\"|\"false\"|\"0\"|\"no\"|\"off\"|\"n\"|\"disabled\""
+                  }
+                ]
+              ],
+              "path": [],
+              "message": "Invalid input"
+            }
+          ],
+          [
+            {
+              "expected": "number",
+              "code": "invalid_type",
+              "path": [],
+              "message": "Invalid input: expected number, received string"
+            }
+          ]
+        ],
+        "path": [
+          "earlyAccess"
+        ],
+        "message": "Invalid input"
+      },
+      "paidAccess": {
+        "code": "invalid_union",
+        "errors": [
+          [
+            {
+              "code": "invalid_union",
+              "errors": [
+                [
+                  {
+                    "expected": "boolean",
+                    "code": "invalid_type",
+                    "path": [],
+                    "message": "Invalid input: expected boolean, received string"
+                  }
+                ],
+                [
+                  {
+                    "code": "invalid_value",
+                    "expected": "stringbool",
+                    "values": [
+                      "true",
+                      "1",
+                      "yes",
+                      "on",
+                      "y",
+                      "enabled",
+                      "false",
+                      "0",
+                      "no",
+                      "off",
+                      "n",
+                      "disabled"
+                    ],
+                    "path": [],
+                    "message": "Invalid option: expected one of \"true\"|\"1\"|\"yes\"|\"on\"|\"y\"|\"enabled\"|\"false\"|\"0\"|\"no\"|\"off\"|\"n\"|\"disabled\""
+                  }
+                ]
+              ],
+              "path": [],
+              "message": "Invalid input"
+            }
+          ],
+          [
+            {
+              "expected": "number",
+              "code": "invalid_type",
+              "path": [],
+              "message": "Invalid input: expected number, received string"
+            }
+          ]
+        ],
+        "path": [
+          "paidAccess"
+        ],
+        "message": "Invalid input"
+      },
+      "supportsGeneration": {
+        "code": "invalid_union",
+        "errors": [
+          [
+            {
+              "code": "invalid_union",
+              "errors": [
+                [
+                  {
+                    "expected": "boolean",
+                    "code": "invalid_type",
+                    "path": [],
+                    "message": "Invalid input: expected boolean, received string"
+                  }
+                ],
+                [
+                  {
+                    "code": "invalid_value",
+                    "expected": "stringbool",
+                    "values": [
+                      "true",
+                      "1",
+                      "yes",
+                      "on",
+                      "y",
+                      "enabled",
+                      "false",
+                      "0",
+                      "no",
+                      "off",
+                      "n",
+                      "disabled"
+                    ],
+                    "path": [],
+                    "message": "Invalid option: expected one of \"true\"|\"1\"|\"yes\"|\"on\"|\"y\"|\"enabled\"|\"false\"|\"0\"|\"no\"|\"off\"|\"n\"|\"disabled\""
+                  }
+                ]
+              ],
+              "path": [],
+              "message": "Invalid input"
+            }
+          ],
+          [
+            {
+              "expected": "number",
+              "code": "invalid_type",
+              "path": [],
+              "message": "Invalid input: expected number, received string"
+            }
+          ]
+        ],
+        "path": [
+          "supportsGeneration"
+        ],
+        "message": "Invalid input"
+      },
+      "archived": {
+        "code": "invalid_union",
+        "errors": [
+          [
+            {
+              "code": "invalid_union",
+              "errors": [
+                [
+                  {
+                    "expected": "boolean",
+                    "code": "invalid_type",
+                    "path": [],
+                    "message": "Invalid input: expected boolean, received string"
+                  }
+                ],
+                [
+                  {
+                    "code": "invalid_value",
+                    "expected": "stringbool",
+                    "values": [
+                      "true",
+                      "1",
+                      "yes",
+                      "on",
+                      "y",
+                      "enabled",
+                      "false",
+                      "0",
+                      "no",
+                      "off",
+                      "n",
+                      "disabled"
+                    ],
+                    "path": [],
+                    "message": "Invalid option: expected one of \"true\"|\"1\"|\"yes\"|\"on\"|\"y\"|\"enabled\"|\"false\"|\"0\"|\"no\"|\"off\"|\"n\"|\"disabled\""
+                  }
+                ]
+              ],
+              "path": [],
+              "message": "Invalid input"
+            }
+          ],
+          [
+            {
+              "expected": "number",
+              "code": "invalid_type",
+              "path": [],
+              "message": "Invalid input: expected number, received string"
+            }
+          ]
+        ],
+        "path": [
+          "archived"
+        ],
+        "message": "Invalid input"
+      },
+      "nsfw": {
+        "code": "invalid_union",
+        "errors": [
+          [
+            {
+              "code": "invalid_union",
+              "errors": [
+                [
+                  {
+                    "expected": "boolean",
+                    "code": "invalid_type",
+                    "path": [],
+                    "message": "Invalid input: expected boolean, received string"
+                  }
+                ],
+                [
+                  {
+                    "code": "invalid_value",
+                    "expected": "stringbool",
+                    "values": [
+                      "true",
+                      "1",
+                      "yes",
+                      "on",
+                      "y",
+                      "enabled",
+                      "false",
+                      "0",
+                      "no",
+                      "off",
+                      "n",
+                      "disabled"
+                    ],
+                    "path": [],
+                    "message": "Invalid option: expected one of \"true\"|\"1\"|\"yes\"|\"on\"|\"y\"|\"enabled\"|\"false\"|\"0\"|\"no\"|\"off\"|\"n\"|\"disabled\""
+                  }
+                ]
+              ],
+              "path": [],
+              "message": "Invalid input"
+            }
+          ],
+          [
+            {
+              "expected": "number",
+              "code": "invalid_type",
+              "path": [],
+              "message": "Invalid input: expected number, received string"
+            }
+          ]
+        ],
+        "path": [
+          "nsfw"
+        ],
+        "message": "Invalid input"
+      },
+      "primaryFileOnly": {
+        "code": "invalid_union",
+        "errors": [
+          [
+            {
+              "code": "invalid_union",
+              "errors": [
+                [
+                  {
+                    "expected": "boolean",
+                    "code": "invalid_type",
+                    "path": [],
+                    "message": "Invalid input: expected boolean, received string"
+                  }
+                ],
+                [
+                  {
+                    "code": "invalid_value",
+                    "expected": "stringbool",
+                    "values": [
+                      "true",
+                      "1",
+                      "yes",
+                      "on",
+                      "y",
+                      "enabled",
+                      "false",
+                      "0",
+                      "no",
+                      "off",
+                      "n",
+                      "disabled"
+                    ],
+                    "path": [],
+                    "message": "Invalid option: expected one of \"true\"|\"1\"|\"yes\"|\"on\"|\"y\"|\"enabled\"|\"false\"|\"0\"|\"no\"|\"off\"|\"n\"|\"disabled\""
+                  }
+                ]
+              ],
+              "path": [],
+              "message": "Invalid input"
+            }
+          ],
+          [
+            {
+              "expected": "number",
+              "code": "invalid_type",
+              "path": [],
+              "message": "Invalid input: expected number, received string"
+            }
+          ]
+        ],
+        "path": [
+          "primaryFileOnly"
+        ],
+        "message": "Invalid input"
+      }
+    },
+    "item": {
+      "allowCommercialUse": {
+        "code": "invalid_value",
+        "values": [
+          "None",
+          "Image",
+          "RentCivit",
+          "Rent",
+          "Sell",
+          "SellMerge"
+        ],
+        "path": [
+          "allowCommercialUse",
+          0
+        ],
+        "message": "Invalid option: expected one of \"None\"|\"Image\"|\"RentCivit\"|\"Rent\"|\"Sell\"|\"SellMerge\""
+      },
+      "ids": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "NaN",
+        "path": [
+          "ids",
+          0
+        ],
+        "message": "Invalid input: expected number, received NaN"
+      }
+    }
+  },
   "getInfiniteImagesSchema": {
     "keys": [
       "baseModels",

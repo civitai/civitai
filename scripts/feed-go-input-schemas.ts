@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import * as z from 'zod';
 import { getInfiniteImagesSchema } from '~/server/schema/image.schema';
 import { imagesEndpointSchema } from '~/server/schema/images-endpoint.schema';
-import { getAllModelsInputSchema } from '~/server/schema/model.schema';
+import { getAllModelsInputSchema, modelsEndpointSchema } from '~/server/schema/model.schema';
 import {
   siteFacetSearchSchema,
   siteMultiSearchSchema,
@@ -114,9 +114,57 @@ function imagesEndpointIssues() {
   return { order, repeated, invalid, item };
 }
 
+// `/api/v1/models` keys whose rejection of a string is the same issue whatever the string: an enum
+// (`types` and `status` are a union of the enum and its array, whose issue names no value either), or a
+// booleanString.
+const MODELS_ENDPOINT_STRING_KEYS = [
+  'sort',
+  'period',
+  'periodMode',
+  'types',
+  'status',
+  'earlyAccess',
+  'paidAccess',
+  'supportsGeneration',
+  'archived',
+  'nsfw',
+  'primaryFileOnly',
+];
+
+/**
+ * The issues modelsEndpointSchema reports for the inputs feed-go answers `/api/v1/models`' 400 to
+ * (`res.status(400).json({ error: parsedParams.error })`; apps/feed-go/internal/v1models/issues.go), in
+ * imagesEndpointIssues' shape:
+ *
+ *   - `order`: the shape's keys in declaration order;
+ *   - `repeated`: `query`'s issue for a repeated query key (an array where the schema takes a string);
+ *   - `invalid`: per MODELS_ENDPOINT_STRING_KEYS key, its one issue for a string it rejects;
+ *   - `item`: per array key Go answers an element of, its issue for a bad element at index 0 (an
+ *     `allowCommercialUse` value outside CommercialUse, an `ids` part Number() reads as NaN).
+ */
+function modelsEndpointIssues() {
+  const order = Object.keys(modelsEndpointSchema.shape);
+  const one = (key: string, value: unknown, path: (string | number)[]) => {
+    const r = modelsEndpointSchema.safeParse({ [key]: value });
+    const issues = r.success ? [] : r.error.issues;
+    if (issues.length !== 1 || JSON.stringify(issues[0].path) !== JSON.stringify(path))
+      throw new Error(`modelsEndpointSchema ${key}: expected one issue at ${JSON.stringify(path)}`);
+    return issues[0];
+  };
+  const repeated = { query: one('query', ['', ''], ['query']) };
+  const invalid: Record<string, unknown> = {};
+  for (const key of MODELS_ENDPOINT_STRING_KEYS) invalid[key] = one(key, 'feed-go-invalid', [key]);
+  const item = {
+    allowCommercialUse: one('allowCommercialUse', ['feed-go-invalid'], ['allowCommercialUse', 0]),
+    ids: one('ids', ['feed-go-invalid'], ['ids', 0]),
+  };
+  return { order, repeated, invalid, item };
+}
+
 export function buildFeedGoInputSchemas() {
   return {
     imagesEndpointIssues: imagesEndpointIssues(),
+    modelsEndpointIssues: modelsEndpointIssues(),
     getInfiniteImagesSchema: project(getInfiniteImagesSchema),
     getAllModelsSchema: project(getAllModelsInputSchema),
     imagesEndpointSchema: project(imagesEndpointSchema),

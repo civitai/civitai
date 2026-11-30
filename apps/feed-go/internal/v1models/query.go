@@ -56,6 +56,10 @@ type ListPorts struct {
 	// PrototypeKeys is Config.PrototypeKeysFallBack: a key named after an Object.prototype member
 	// falls back (prototypeKey) before any answer the query decides here.
 	PrototypeKeys bool
+	// The input answers and ports, each its Config switch (Config.AnswerInputEnum and the rest;
+	// issues.go): off, the input falls back with the reason it had before.
+	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
+	ServeQueryCursor                                                                              bool
 }
 
 // lifts reports whether the unported key key is read under p.
@@ -198,8 +202,12 @@ func ParseList(raw string) (*ListInput, error) {
 // as ServeList does.
 func (d *Deps) ParseList(raw string, serving bool) (*ListInput, error) {
 	if !serving {
-		return ParseListWith(raw, ListPorts{AllowCommercialUse: true, PaidAccess: true, SupportsGeneration: true,
-			PrototypeKeys: d != nil && d.Config.PrototypeKeysFallBack})
+		var p ListPorts
+		if d != nil {
+			p = d.Config.answerPorts()
+		}
+		p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = true, true, true
+		return ParseListWith(raw, p)
 	}
 	if d == nil {
 		return ParseList(raw)

@@ -731,6 +731,9 @@ func run(log *slog.Logger) error {
 	if err := mc.ValidateOrigin(); err != nil {
 		return err
 	}
+	if err := mc.ValidateUsernameMiss(opensPrimary(cfg)); err != nil {
+		return err
+	}
 	// The block-app origin allow-list `[id]` reads with FEED_GO_V1_MODELS_SERVE_ORIGIN (the replica, as
 	// the app reads it); built only with the switch on.
 	var blockOrigins *v1models.BlockOrigins
@@ -752,6 +755,7 @@ func run(log *slog.Logger) error {
 			Addons:  deps.Addons.Addons,
 			Blocked: blocked,
 			Search:  search,
+			Primary: primary,
 			Config: v1models.Config{
 				ServeQuery:           mc.ServeQuery,
 				ImageLocation:        cfg.ImageLocation,
@@ -772,9 +776,18 @@ func run(log *slog.Logger) error {
 				ServeSupportsGeneration:  mc.ServeSupportsGeneration,
 				ServeGallerySettingsMiss: mc.ServeGallerySettingsMiss,
 				ServeMembershipMiss:      mc.ServeMembershipMiss,
-				ResponseCacheTTL:         mc.ResponseCacheTTL,
-				Production:               true,
-				RedHosts:                 v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
+				// The list's input answers and ports (off: the old fallback).
+				AnswerInputEnum:         mc.AnswerInputEnum,
+				AnswerSort:              mc.AnswerSort,
+				AnswerSortRecentlyAdded: mc.AnswerSortRecentlyAdded,
+				AnswerInputBool:         mc.AnswerInputBool,
+				AnswerIDs:               mc.AnswerIDs,
+				AnswerQuery:             mc.AnswerQuery,
+				ServeQueryCursor:        mc.ServeQueryCursor,
+				ServeUsernameMiss:       mc.ServeUsernameMiss,
+				ResponseCacheTTL:        mc.ResponseCacheTTL,
+				Production:              true,
+				RedHosts:                v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
 
 				PrototypeKeysFallBack: mc.PrototypeKeysFallBack,
 			},
