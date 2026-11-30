@@ -493,6 +493,20 @@
       "node": "clean"
     },
     {
+      "name": "benign entry JavaScript lower-cases to a blocked word (Kelvin sign): still refused",
+      "flag": "off",
+      "rows": {
+        "ProfanityBenignWord": {
+          "id": 1,
+          "data": ["dar\u212aie"]
+        }
+      },
+      "queries": ["darkie"],
+      "go": "profane",
+      "goUnicode": "profane",
+      "node": "profane"
+    },
+    {
       "name": "benign row: a shipped allow word the row lacks",
       "flag": "off",
       "rows": {

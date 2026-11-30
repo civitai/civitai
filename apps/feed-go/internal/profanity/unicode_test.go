@@ -283,3 +283,54 @@ func TestUnicodeCheckReasons(t *testing.T) {
 		t.Errorf("no data: %+v", got)
 	}
 }
+
+// parseUnicode refuses a unicode.json it cannot read as the generator writes it: each table broken
+// on its own, the rest kept as shipped, and each refusal the broken check's own (by its message).
+func TestParseUnicodeRefuses(t *testing.T) {
+	var base map[string]json.RawMessage
+	if err := json.Unmarshal(unicodeJSON, &base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseUnicode(unicodeJSON); err != nil {
+		t.Fatalf("the shipped file: %v", err)
+	}
+	// withPair is the shipped map with one more pair first, so the table stays long enough.
+	withPair := func(key, pair string) string {
+		return "[" + pair + "," + strings.TrimPrefix(string(base[key]), "[")
+	}
+	for name, c := range map[string]struct{ key, value, want string }{
+		"blacklist ASCII source":   {"blacklist", withPair("blacklist", `[97,98]`), "blacklist: 97 -> 98"},
+		"blacklist past MaxRune":   {"blacklist", withPair("blacklist", `[1114112,97]`), "blacklist: 1114112 -> 97"},
+		"blacklist surrogate":      {"blacklist", withPair("blacklist", `[55296,97]`), "blacklist: 55296 -> 97"},
+		"blacklist to itself":      {"blacklist", withPair("blacklist", `[233,233]`), "blacklist: 233 -> 233"},
+		"blacklist twice":          {"blacklist", withPair("blacklist", `[65360,112]`), "blacklist: 65360 twice"},
+		"blacklist too short":      {"blacklist", `[[233,101]]`, "a blacklist map of 1 code points"},
+		"whitelist negative":       {"whitelist", `[[233,-1]]`, "whitelist: 233 -> -1"},
+		"space outside the BMP":    {"space", `[9,10,11,12,13,32,65536]`, "space 65536 outside the BMP"},
+		"space without ASCII tab":  {"space", `[10,11,12,13,32,160]`, "want"},
+		"space with nothing past":  {"space", `[9,10,11,12,13,32]`, "and 0 more"},
+		"lowerAscii from ASCII":    {"lowerAscii", `[[75,"k"]]`, "lowerAscii 75"},
+		"lowerAscii to non-ASCII":  {"lowerAscii", `[[8490,"\u00e9"]]`, "lowerAscii 8490"},
+		"lowerAscii empty":         {"lowerAscii", `[[8490,""]]`, "lowerAscii 8490"},
+		"lowerAscii code not int":  {"lowerAscii", `[["k","k"]]`, "lowerAscii: json"},
+		"lowerAscii lower not str": {"lowerAscii", `[[8490,1]]`, "lowerAscii: json"},
+		"not JSON":                 {"", "", "profanity unicode: unexpected end"},
+	} {
+		raw := []byte(`{`)
+		if c.key != "" {
+			m := map[string]json.RawMessage{}
+			for k, v := range base {
+				m[k] = v
+			}
+			m[c.key] = json.RawMessage(c.value)
+			var err error
+			if raw, err = json.Marshal(m); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		_, err := parseUnicode(raw)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want an error containing %q", name, err, c.want)
+		}
+	}
+}
