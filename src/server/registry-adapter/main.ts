@@ -169,6 +169,10 @@ import {
   createSubscriptionLimiter,
   subscriptionLimitsFromEnv,
 } from '~/server/registry-adapter/limits';
+import {
+  createNeverServedMetrics,
+  reportNeverServed,
+} from '~/server/registry-adapter/never-served';
 import { startPolicy } from '~/server/registry-adapter/policy-enforce';
 import { DEFAULT_METRICS_PORT, createMetricsServer } from '~/server/registry-adapter/policy-shadow';
 import { createRegistryServer, keepAliveTimeoutFromEnv } from '~/server/registry-adapter/serve';
@@ -250,7 +254,14 @@ function main() {
     enforce: policyEnforce,
     registry: policyRegistry,
   } = startPolicy(process.env);
-  const auth = { verifyToken, resource, limiter, onRegion, policyShadow, policyEnforce };
+  const auth = {
+    verifyToken,
+    resource,
+    limiter,
+    onRegion,
+    policyShadow,
+    policyEnforce,
+  };
 
   const listingRelays = parseListingRelays(process.env.REGISTRY_ADAPTER_LISTING_RELAYS);
   const listings = listingRelays.size > 0;
@@ -264,6 +275,12 @@ function main() {
   // timings, on the policy shadow's /metrics when it is on, else on one /metrics of their own
   // (REGISTRY_ADAPTER_METRICS_PORT), only while any of them is on.
   const metricsRegistry = policyRegistry ?? new Registry();
+  // Requests answered `end` before the caps and the token: counted on /metrics whenever it is
+  // served, and logged at most once a minute per binding (`never-served.ts`).
+  const onNeverServed = reportNeverServed({
+    counter: createNeverServedMetrics(metricsRegistry).neverServed,
+    log: (line) => console.log('registry-adapter:', line),
+  });
   let metricsServed = !!policyRegistry;
   const serveMetrics = (what: string) => {
     if (metricsServed) return;
@@ -428,12 +445,13 @@ function main() {
   const server = createRegistryServer(adapter, {
     onError,
     ...auth,
+    onNeverServed,
     keepAliveTimeoutMs: keepAliveTimeoutFromEnv(process.env),
   });
   server.listen(port, () =>
     console.log(`registry-adapter: ${REGISTRY_NAMESPACE} serving ${served.join(', ')} on :${port}`)
   );
-  const grpcServer = createGrpcServer(adapter, { onError, ...auth });
+  const grpcServer = createGrpcServer(adapter, { onError, ...auth, onNeverServed });
   listenGrpc(grpcServer, grpcPort).then(
     (bound) => console.log(`registry-adapter: gRPC on :${bound}`),
     (err: unknown) => {

@@ -75,7 +75,7 @@ func (r *Resolver) ImagesCredential(ctx context.Context, req *http.Request) (Ima
 		if !ok {
 			return ImagesViewer{}, fallback.New("bearer-sample-credential")
 		}
-		return r.imagesKey(ctx, hash)
+		return r.imagesKey(withSampleRead(ctx), hash)
 	}
 	if credentialsRedacted(ctx) {
 		// A sample with no description (a sampler that predates it): the key was not sent.

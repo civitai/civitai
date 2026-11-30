@@ -464,7 +464,7 @@ export function clampDevScopes(opts: {
   // insufficient — `&&`, never `||`. Read/catalog scopes are unaffected, and a
   // denied request is a silent strip (the mint still succeeds).
   if (!(spendEntitled && spendRequested)) {
-    granted = granted.filter((s: string) => s !== 'ai:write:budgeted');
+    granted = withoutSpendScope(granted);
   }
 
   // Force-grant `user:read:self` (unconditional, post-clamp): a READ scope that
@@ -732,23 +732,24 @@ export function clampPrivateRunScopes(
   });
   // (2) Third-rail strip — every audience, including the owner and moderators.
   granted = granted.filter((s) => !PRIVATE_RUN_FORBIDDEN_SCOPES.has(s));
-  // (3) Editor read-only.
-  //
-  // 🔴 `BLOCK_SPEND_SCOPE`, NOT THE LITERAL — and the mixed spelling in this file is
-  // deliberate, not an oversight. That constant landed on `main` while this branch was
-  // open (the viewer-scope-withdrawal work), created precisely because the literal was
-  // declared privately at three client surfaces; its docblock then measured ~30 further
-  // live production uses across ~20 files and states in words that the server-side
-  // collapse is a separate, derivation-driven effort — `git grep "'ai:write:budgeted'"`
-  // is the authority — and that the `scope:` arguments handed to `recordScopeInvocation`
-  // are TELEMETRY LABELS which must NOT be swept. So the pre-existing strip inside
-  // `clampDevScopes` keeps the literal; this NEW site takes the constant, because the
-  // one thing worth not adding is a 31st copy in the same breath as the constant's
-  // arrival.
+  // (3) Editor read-only: through `withoutSpendScope`, the one spelling of the spend
+  // strip. (The `scope:` arguments handed to `recordScopeInvocation` elsewhere are
+  // TELEMETRY LABELS, not strips, and are not routed through it.)
   if (audience === 'editor') {
-    granted = granted.filter((s) => s !== BLOCK_SPEND_SCOPE);
+    granted = withoutSpendScope(granted);
   }
   return granted;
+}
+
+/**
+ * `scopes` without the budgeted-spend scope; every other scope is kept. The ONE spelling of
+ * that strip, called wherever a mint withholds spend: a muted account (the preview, owned
+ * non-approved and private-run mints, and the manifest/missing-scope projection), the dev
+ * spend ceiling and the editor read-only rule below, and the unsubmitted-spend flag in the
+ * ephemeral dev resolver.
+ */
+export function withoutSpendScope(scopes: readonly string[]): string[] {
+  return scopes.filter((s) => s !== BLOCK_SPEND_SCOPE);
 }
 
 /**
@@ -766,7 +767,16 @@ export function clampPrivateRunScopes(
  */
 export function parseManifestBuzzBudget(page: unknown): number | undefined {
   if (typeof page !== 'object' || page === null || Array.isArray(page)) return undefined;
-  const raw = (page as { buzzBudgetPerGen?: unknown }).buzzBudgetPerGen;
+  return parseBuzzBudgetPerGen((page as { buzzBudgetPerGen?: unknown }).buzzBudgetPerGen);
+}
+
+/**
+ * The value rule of `parseManifestBuzzBudget`, for a `buzzBudgetPerGen` that arrives
+ * on its own rather than inside a manifest page: the one a dev-tunnel start declares
+ * from the author's local manifest (`declaredBuzzBudget`). A positive integer, else
+ * `undefined`. Not clamped: `resolveDevBuzzBudget` clamps at the mint.
+ */
+export function parseBuzzBudgetPerGen(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : undefined;
 }
 
