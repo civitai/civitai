@@ -106,3 +106,37 @@ func TestBuildImagesThumbnailURLForTheCreator(t *testing.T) {
 		}
 	}
 }
+
+// A signed-out viewer (ID 0) is not the creator of a row whose UserID is 0: an unservable thumbnail
+// the owner's rule leaves to its creator stays withheld from them.
+func TestBuildImageThumbnailURLSignedOutIsNotUserZero(t *testing.T) {
+	hy := &Hydrated{Thumbs: map[int]hydrate.Thumbnail{1: {URL: "u", NsfwLevel: 1, HasNsfwKey: true, OwnerMediaAllowed: true}}}
+	img := buildImage(RawImage{ID: 1, UserID: 0, NsfwLevel: 1, Type: "video"}, hy, Viewer{})
+	if got, _ := img.Wire.Get("thumbnailUrl"); got != (superjson.Undefined{}) {
+		t.Fatalf("signed out on a UserID 0 row: thumbnailUrl %#v, want undefined", got)
+	}
+}
+
+// Through BuildImages (as-posts) and BuildInfiniteImages (image.getInfinite): a moderator who is not
+// the creator gets both unservable thumbnails, the one the owner's rule refuses included.
+func TestBuildImagesThumbnailURLForAModerator(t *testing.T) {
+	hy := &Hydrated{Thumbs: map[int]hydrate.Thumbnail{
+		1: {URL: "allowed", NsfwLevel: 1, HasNsfwKey: true, OwnerMediaAllowed: true},
+		2: {URL: "refused", NsfwLevel: 1, HasNsfwKey: true},
+	}}
+	rows := []RawImage{{ID: 1, UserID: 5, NsfwLevel: 1, Type: "video"}, {ID: 2, UserID: 5, NsfwLevel: 1, Type: "video"}}
+	mod := Viewer{ID: 9, IsModerator: true}
+	for name, imgs := range map[string][]Image{
+		"as-posts": BuildImages(rows, hy, mod, time.Now()),
+		"infinite": BuildInfiniteImages(rows, hy, mod, time.Now()),
+	} {
+		if len(imgs) != 2 {
+			t.Fatalf("%s: images %d, want 2", name, len(imgs))
+		}
+		for i, want := range []string{"allowed", "refused"} {
+			if got, _ := imgs[i].Wire.Get("thumbnailUrl"); got != want {
+				t.Errorf("%s: image %d thumbnailUrl %#v, want %s", name, i+1, got, want)
+			}
+		}
+	}
+}

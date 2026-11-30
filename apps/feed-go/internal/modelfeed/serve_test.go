@@ -524,14 +524,19 @@ func TestResolveLevel(t *testing.T) {
 	if got, _ := resolveLevel(&Input{BrowsingLevel: &disjoint}, Request{Cap: 3}); got != 3 {
 		t.Errorf("disjoint level: %d, want the cap", got)
 	}
-	// A sent level is held to the selectable levels before the cap, unless a moderator sent it.
-	mixed := 1 | 32
+	// A sent level is held to the selectable levels, unless a moderator sent it. Under a cap the hold
+	// cannot be seen (every cap is selectable), so these rows are uncapped.
+	mod := &Viewer{ID: 5, IsModerator: true}
 	for _, c := range []struct {
-		v         *Viewer
-		cap, want int
-	}{{&Viewer{ID: 5}, 0, 1}, {nil, 0, 1}, {&Viewer{ID: 5}, 3, 1}, {&Viewer{ID: 5, IsModerator: true}, 0, 1 | 32}} {
-		if got, err := resolveLevel(&Input{BrowsingLevel: &mixed}, Request{Viewer: c.v, Cap: c.cap}); err != nil || got != c.want {
-			t.Errorf("viewer %+v cap %d: %d %v, want %d", c.v, c.cap, got, err, c.want)
+		v           *Viewer
+		level, want int
+	}{
+		{&Viewer{ID: 5}, 1 | 32, 1}, {nil, 1 | 32, 1}, {mod, 1 | 32, 1 | 32},
+		{&Viewer{ID: 5}, 32, 0}, {mod, 32, 32},
+	} {
+		level := c.level
+		if got, err := resolveLevel(&Input{BrowsingLevel: &level}, Request{Viewer: c.v}); err != nil || got != c.want {
+			t.Errorf("viewer %+v level %d: %d %v, want %d", c.v, c.level, got, err, c.want)
 		}
 	}
 }
@@ -1430,5 +1435,24 @@ func TestServeCollectionCheckOrder(t *testing.T) {
 	withCollections(e, testCollections)
 	if _, err := serve(t, e, collectionInput(t, `,"collectionId":41,"cursor":"x|y"`), nil); fallback.Reason(err) != "model-cursor" {
 		t.Fatalf("bad cursor, readable collection: %v; want model-cursor", err)
+	}
+}
+
+// The addons resolve at the served level's selectable part, PG when it has none (0, or unselectable
+// bits only); a moderator, whose level keeps its high bits, resolves none at any level.
+func TestResolveAddonsLevel(t *testing.T) {
+	addons := []browsing.Addon{{Type: "some", NsfwLevels: []int{1}, ExcludedTagIDs: []int{900}}}
+	for _, c := range []struct {
+		level int
+		mod   bool
+		want  []int
+	}{
+		{0, false, []int{900}}, {32, false, []int{900}}, {1 | 32, false, []int{900}}, {4 | 32, false, nil},
+		{32, true, nil}, {1 | 32, true, nil},
+	} {
+		got := resolveAddons(&Input{}, c.level, addons, &Viewer{ID: 5, IsModerator: c.mod})
+		if !reflect.DeepEqual(got.excluded, c.want) {
+			t.Errorf("level %d moderator %v: excluded %v, want %v", c.level, c.mod, got.excluded, c.want)
+		}
 	}
 }
