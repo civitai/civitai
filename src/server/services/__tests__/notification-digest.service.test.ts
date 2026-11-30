@@ -293,7 +293,7 @@ describe('who gets the weekly digest', () => {
         return rows
           .filter((u) => asked.has(u.userId))
           .map((u) => {
-            const items = u.items.filter((i) => !excludeTypes.includes(i.type));
+            const items = u.items.filter((i) => !(excludeTypes ?? []).includes(i.type));
             return { ...u, items, total: u.total - (u.items.length - items.length) };
           })
           .filter((u) => u.total > 0);
