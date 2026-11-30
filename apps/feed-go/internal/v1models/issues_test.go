@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
@@ -412,6 +413,7 @@ func TestServeListUsernameMiss(t *testing.T) {
 	}
 	// On neither: the 404, after the tag lookup (getModelsRaw's order).
 	w = newTestWorld()
+	w.raw[feed.BlockedTagsKey] = `[]`
 	w.tagIDs = map[string]int{"style": 11}
 	d = w.deps(t)
 	d.Primary, d.Config.ServeUsernameMiss = primaryUsers(nil), true
