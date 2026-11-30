@@ -3983,6 +3983,19 @@ export type KnightsHarvestCursor = {
   lastActivityId: Generated<number>;
   updatedAt: Timestamp;
 };
+export type KnightsImagePull = {
+  id: Generated<number>;
+  imageId: number;
+  itemId: number;
+  reason: string;
+  reportId: number | null;
+  filing: Generated<string>;
+  attempts: Generated<number>;
+  lastAttemptAt: Timestamp | null;
+  createdAt: Generated<Timestamp>;
+  resolvedAt: Timestamp | null;
+  resolvedBy: number | null;
+};
 export type KnightsInquisitorReview = {
   id: Generated<number>;
   queueItemId: number;
@@ -4058,6 +4071,22 @@ export type KnightsQuestion = {
   threshold: Generated<number>;
   active: Generated<boolean>;
   createdAt: Generated<Timestamp>;
+};
+export type KnightsQuestionReport = {
+  id: Generated<string>;
+  playerId: number;
+  itemId: number;
+  reason: string;
+  questionKey: string;
+  imageId: number;
+  createdAt: Generated<Timestamp>;
+  resolvedAt: Timestamp | null;
+  resolvedBy: number | null;
+  counted: Generated<boolean>;
+  /**
+   * The player's optional note, trimmed; at most 500 characters (a CHECK in the migration).
+   */
+  note: string | null;
 };
 export type KnightsQueueItem = {
   id: Generated<number>;
@@ -7411,6 +7440,7 @@ export type DB = {
   KnightsApprenticeAnswer: KnightsApprenticeAnswer;
   KnightsGoldConversion: KnightsGoldConversion;
   KnightsHarvestCursor: KnightsHarvestCursor;
+  KnightsImagePull: KnightsImagePull;
   KnightsInquisitorReview: KnightsInquisitorReview;
   KnightsInquisitorVote: KnightsInquisitorVote;
   KnightsLegacyPlayerDay: KnightsLegacyPlayerDay;
@@ -7418,6 +7448,7 @@ export type DB = {
   KnightsPlayer: KnightsPlayer;
   KnightsPlayerDay: KnightsPlayerDay;
   KnightsQuestion: KnightsQuestion;
+  KnightsQuestionReport: KnightsQuestionReport;
   KnightsQueueItem: KnightsQueueItem;
   KnightsReferenceImage: KnightsReferenceImage;
   KnightsShopItem: KnightsShopItem;

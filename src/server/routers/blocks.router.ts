@@ -4048,7 +4048,7 @@ export const blocksRouter = router({
     // The scan dimension of `problems` (blocked / still-scanning media), batched over every
     // listing the page reports on, as /apps/mine reads it.
     const { loadListingAssetScansBatch } = await import(
-      '~/server/services/blocks/app-listing-assets.service'
+      '~/server/services/blocks/listing-asset-scans'
     );
     const problemListings = [
       ...new Map(

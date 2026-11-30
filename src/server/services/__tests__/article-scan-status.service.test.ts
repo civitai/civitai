@@ -161,10 +161,12 @@ describe('getArticleScanStatus image urls', () => {
     pending: status.images.pending.map((i) => [i.id, i.url]),
   });
 
-  it("withholds a blocked image's url from the author, keeping its reason", async () => {
+  // The author is named only a reason they can act on (OWNER_MEDIA_EXEMPT_BLOCKS). Any other
+  // reason is a moderation label and stays with moderators, even though the editor prints it.
+  it("withholds a blocked image's url and non-actionable reason from the author", async () => {
     expect(urls(await getArticleScanStatus({ id: ARTICLE_ID }))).toEqual({
       blocked: [
-        [1, null, 'moderated'],
+        [1, null, null],
         [2, null, null],
         [3, 'key-3', 'AiNotVerified'],
       ],

@@ -2,10 +2,11 @@ import type { DB } from '@civitai/db-schema/kysely';
 import type { Selectable } from 'kysely';
 import sanitize from 'sanitize-html';
 import { isMinorMatureImage } from '~/server/common/image-visibility';
-import { keysIn } from '~/server/services/image-url-ownership';
+import { keysIn, uuidsIn } from '~/server/services/image-url-ownership';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import { extractCloudflareUuid } from '~/utils/article-helpers';
+import { isUUID } from '~/utils/string-helpers';
 
 export type ArticleBodyImageState = Pick<
   Selectable<DB['Image']>,
@@ -49,11 +50,25 @@ export function servableBodyImageUrls(images: ArticleBodyImageState[], browsingL
  * however the url spells it, as the browser would resolve it.
  */
 export function namesBodyMedia(value: string | undefined, uuids: readonly string[]) {
-  if (!value || !uuids.length) return false;
-  const lower = value.toLowerCase();
-  if (uuids.some((uuid) => lower.includes(uuid))) return true;
-  const keys = new Set(uuids);
-  return keysIn(value).some((key) => keys.has(key));
+  return bodyMediaMatcher(uuids)(value);
+}
+
+/**
+ * `namesBodyMedia` over one list, for many values: each value's keys are read once and looked up in
+ * a set, rather than the value being searched once per uuid.
+ */
+function bodyMediaMatcher(uuids: readonly string[]) {
+  const keys = new Set(uuids.filter(isUUID));
+  const others = uuids.filter((uuid) => !keys.has(uuid));
+  return (value: string | undefined) => {
+    if (!value || !uuids.length) return false;
+    const lower = value.toLowerCase();
+    if (others.some((other) => lower.includes(other))) return true;
+    if (!keys.size) return false;
+    return (
+      uuidsIn(lower).some((key) => keys.has(key)) || keysIn(value).some((key) => keys.has(key))
+    );
+  };
 }
 
 /**
@@ -77,7 +92,7 @@ export function removeBodyMedia(
   const held = withheld.filter(Boolean).map((uuid) => uuid.toLowerCase());
   if (!html || !/<(img|edge-media|a)\b/i.test(html)) return html;
   if (!keep && !held.length && edgeMediaAllKept(html, keepEdgeMedia)) return html;
-  const namesWithheld = (value: string | undefined) => namesBodyMedia(value, held);
+  const namesWithheld = bodyMediaMatcher(held);
   const kept = (uuid: string | null | undefined, set = keep) => !set || set.has(uuid ?? '');
   return sanitize(html, {
     allowedTags: false,
@@ -130,12 +145,29 @@ function edgeMediaAllKept(html: string, keepEdgeMedia: ReadonlySet<string> | und
 /**
  * The body a reader who is neither its owner nor a moderator is served, and the body images it
  * keeps: servable ones not in `hiddenIds` (the report-listed images this reader may not see).
+ * Media naming a uuid in `rowUrls` (urls that have an `Image` row) that is not one of `bodyImages`
+ * leaves the body too, and so does a body image not owned by `ownerId`; media whose uuid has no row
+ * at all is left as stored.
  */
 export function readerArticleBody<
-  T extends ArticleBodyImageState & { id: number; minor: boolean | null }
->(content: string, bodyImages: T[], hiddenIds: ReadonlySet<number>) {
-  const kept = bodyImages.filter((image) => !hiddenIds.has(image.id) && isServableBodyImage(image));
-  const withheld = bodyImages.filter((image) => !kept.includes(image)).map((image) => image.url);
+  T extends ArticleBodyImageState & { id: number; userId?: number; minor: boolean | null }
+>(
+  content: string,
+  bodyImages: T[],
+  hiddenIds: ReadonlySet<number>,
+  { rowUrls = new Set(), ownerId }: { rowUrls?: ReadonlySet<string>; ownerId?: number } = {}
+) {
+  const kept = bodyImages.filter(
+    (image) =>
+      !hiddenIds.has(image.id) &&
+      isServableBodyImage(image) &&
+      (ownerId === undefined || image.userId === ownerId)
+  );
+  const linked = new Set(bodyImages.map((image) => image.url.toLowerCase()));
+  const withheld = [
+    ...bodyImages.filter((image) => !kept.includes(image)).map((image) => image.url),
+    ...[...rowUrls].filter((url) => !linked.has(url.toLowerCase())),
+  ];
   return {
     kept,
     content: removeBodyMedia(content, {

@@ -2,11 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 
 import { dbRead } from '~/server/db/client';
-// Static, not a lazy `import()`: `listing-problems` (imported below) already pulls this
-// module into the graph, so naming it here adds no weight — and the batched scan read is
-// on the hot path of every `/apps/mine` render, where a dynamic import would cost a
-// microtask hop per call for nothing.
-import { loadListingAssetScansBatch } from '~/server/services/blocks/app-listing-assets.service';
+import { loadListingAssetScansBatch } from '~/server/services/blocks/listing-asset-scans';
 import {
   isOwnerUnpublishAction,
   LISTING_STATUS_CHANGING_MODERATION_ACTIONS,

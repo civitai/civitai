@@ -26,9 +26,8 @@
 // the methods the path has, `/:c/:key/counters/:name`, `/:c/:key/marks/:name` and `_publish` /
 // `_unpublish` a `404 not_found`, but for the report mark alias below. A list naming `markedBy` or
 // `mark` is refused as any unknown parameter, and `sort=counter:` / `sort=mark:` as any undeclared
-// sort field. A document is presented with empty `counters: {}`, `marks: {}` and `viewer`
-// (`PresentedDoc`, which says why); a collection's info entry carries no `counters` or `marks`
-// (`presentDeclaration`). Reports go through the report API (`doc-store-report-api.ts`);
+// sort field. A document reply carries no `counters`, `marks` or `viewer` (`PresentedDoc`); a
+// collection's info entry carries no `counters` or `marks` (`presentDeclaration`). Reports go through the report API (`doc-store-report-api.ts`);
 // votes and per-viewer entries are viewer-keyed documents (`@me`).
 //
 // THE REPORT MARK ALIAS. Apps bundled with an SDK older than 0.30 report with
@@ -629,31 +628,20 @@ export type PresentedDoc = {
   createdAt: string;
   updatedAt: string;
   author: PresentedAuthor;
-  /**
-   * 🔴 SDK COMPATIBILITY, NOT DATA. The store serves no counters or marks, but `@civitai/sdk`
-   * 0.14 through 0.32 refuses a document reply without `counters` and `marks` (each an object of
-   * numbers) and without `viewer` (`null`, or `{ marks: string[] }`): its `toDocument`, the same
-   * code in every one of those releases, throws "malformed". 0.33 is the first that ignores them.
-   * So every document is sent with them EMPTY, on every collection, whatever its manifest
-   * declares: `{}`, `{}`, and `{ marks: [] }` for a signed-in viewer (`null` for an anonymous
-   * one). They stay while any approved app runs `@civitai/sdk` 0.32 or older (on 0.32 the strict
-   * parser still reads every reply from this route; only its app-data service parser is lenient).
-   */
-  counters: Record<string, never>;
-  marks: Record<string, never>;
-  viewer: { marks: never[] } | null;
+  // No `counters`, `marks` or `viewer`: the store serves none. `@civitai/sdk` 0.14 through 0.32
+  // refuses a document reply without them (its `toDocument` throws "malformed"); 0.33 is the first
+  // that ignores them, and an app that declares `storage` cannot be submitted or approved on an
+  // older one (`storage-sdk-floor.ts`).
 };
 
 /**
  * Store records → wire documents. The store's `author.uid` is read here ONLY to look up a
  * username for a `showAuthor` collection, and is never copied to the output: every field of
- * `PresentedAuthor` is listed explicitly. `signedIn`: whether the request has a viewer, which
- * decides the compatibility `viewer` field (`PresentedDoc`).
+ * `PresentedAuthor` is listed explicitly.
  */
 async function presentDocs(
   docs: readonly (DocRecord | null)[],
-  decl: DeclaredStorageCollection,
-  signedIn: boolean
+  decl: DeclaredStorageCollection
 ): Promise<(PresentedDoc | null)[]> {
   const usernames = new Map<number, string>();
   if (decl.showAuthor) {
@@ -683,25 +671,20 @@ async function presentDocs(
           createdAt: d.createdAt.toISOString(),
           updatedAt: d.updatedAt.toISOString(),
           author: author(d.author),
-          counters: {},
-          marks: {},
-          viewer: signedIn ? { marks: [] } : null,
         }
       : null
   );
 }
 
-async function presentDoc(doc: DocRecord, decl: DeclaredStorageCollection, signedIn: boolean) {
-  return (await presentDocs([doc], decl, signedIn))[0] as PresentedDoc;
+async function presentDoc(doc: DocRecord, decl: DeclaredStorageCollection) {
+  return (await presentDocs([doc], decl))[0] as PresentedDoc;
 }
 
 /**
  * `open`: whether a viewer-keyed collection takes `@me` writes (`isViewerKeyedWritable`).
  * No `counters` or `marks`, whatever the manifest declares: the store serves neither
  * (docs/app-storage-generic-core.md), and no `@civitai/sdk` release reads them from an info
- * reply (`info()` checks only that `collections`, `limits` and `usage` are objects). Unlike a
- * document's empty compatibility fields (`PresentedDoc`), nothing refuses a declaration without
- * them.
+ * reply (`info()` checks only that `collections`, `limits` and `usage` are objects).
  */
 function presentDeclaration(
   decl: DeclaredStorageCollection,
@@ -1300,10 +1283,9 @@ async function run(
   const coll = collectionOf(access, requested.collection);
   const decl = coll.config;
   const shared = decl.visibility === 'shared';
-  const signedIn = ctx.viewerUid !== null;
   const { route, keyed } = await viewerKeyedRoute(requested, access, coll);
   const written = async (doc: WrittenDocRecord) => {
-    const presented = await presentDoc(doc, decl, signedIn);
+    const presented = await presentDoc(doc, decl);
     return service ? { ...presented, seq: doc.seq, recordId: doc.recordId } : presented;
   };
 
@@ -1331,19 +1313,19 @@ async function run(
         query
       );
       return ok({
-        items: await presentDocs(result.items, decl, signedIn),
+        items: await presentDocs(result.items, decl),
         nextCursor: result.nextCursor,
       });
     }
     case 'get': {
       const doc = await store.get(ctx, await servedCollection(access, coll), route.key);
       if (!doc) throw new DocStoreError('not_found', 'document not found');
-      return ok(await presentDoc(doc, decl, signedIn));
+      return ok(await presentDoc(doc, decl));
     }
     case 'getMany': {
       const { keys } = parseBody(getManyBody, body);
       const docs = await store.getMany(ctx, await servedCollection(access, coll), keys);
-      return ok({ items: await presentDocs(docs, decl, signedIn) });
+      return ok({ items: await presentDocs(docs, decl) });
     }
     case 'create':
     case 'put':
