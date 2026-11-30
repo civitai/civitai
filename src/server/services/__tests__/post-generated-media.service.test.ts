@@ -6,11 +6,29 @@ import '~/__tests__/mocks/logging.mock';
 import type { ProtectedContext } from '~/server/createContext';
 import { GenerationVideoRefusal } from '~/server/services/generation-output-video';
 import {
+  allBrowsingLevelsFlag,
+  publicBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
+import {
   addGeneratedMedia,
   GENERATED_MEDIA_DEADLINE_MS,
   type GeneratedMediaDeps,
   getGeneratedMediaStatus,
 } from '~/server/services/post-generated-media.service';
+
+// The prompt audit's term lists are not this suite's subject: a test sets `audit.blockedFor` to
+// make it refuse, and otherwise the real audit runs.
+const audit = vi.hoisted(() => ({ blockedFor: [] as string[] }));
+vi.mock('~/utils/metadata/audit', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('~/utils/metadata/audit')>();
+  return {
+    ...actual,
+    auditPostImageMeta: (...args: Parameters<typeof actual.auditPostImageMeta>) =>
+      audit.blockedFor.length
+        ? { blockedFor: audit.blockedFor, success: false, softBlockedFor: [] }
+        : actual.auditPostImageMeta(...args),
+  };
+});
 
 const USER_ID = 7;
 const POST_ID = 11;
@@ -88,6 +106,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  audit.blockedFor = [];
 });
 
 describe('addGeneratedMedia', () => {
@@ -132,6 +151,53 @@ describe('addGeneratedMedia', () => {
     expect(deps.stageGenerationOutputImage).not.toHaveBeenCalled();
     expect(deps.addPostImage).not.toHaveBeenCalled();
   });
+
+  it('refuses an output whose prompt the audit blocks, before staging or adding it', async () => {
+    audit.blockedFor = ['blocked-category'];
+    await expect(addGeneratedMedia({ input, ctx, deps })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('blocked-category'),
+    });
+    expect(deps.stageGenerationOutputImage).not.toHaveBeenCalled();
+    expect(deps.addPostImage).not.toHaveBeenCalled();
+  });
+
+  it('falls back for a workflow the generator config does not know', async () => {
+    const workflow = normalizedWorkflow('image');
+    workflow.metadata.params.workflow = 'not-a-generator-workflow';
+    mocked().formatGenerationResponse2.mockResolvedValue([workflow]);
+    await expect(addGeneratedMedia({ input, ctx, deps })).resolves.toEqual({
+      status: 'fallback',
+      cause: 'unsupported-workflow',
+    });
+    expect(deps.stageGenerationOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('falls back when the step meta does not fit the image meta schema', async () => {
+    const workflow = normalizedWorkflow('image');
+    (workflow.steps[0].metadata.params as Record<string, unknown>).prompt = { not: 'a string' };
+    mocked().formatGenerationResponse2.mockResolvedValue([workflow]);
+    await expect(addGeneratedMedia({ input, ctx, deps })).resolves.toEqual({
+      status: 'fallback',
+      cause: 'unsupported-meta',
+    });
+    expect(deps.stageGenerationOutputImage).not.toHaveBeenCalled();
+  });
+
+  it.each(['video-unverified', 'too-large'] as const)(
+    'falls back when the video copy refuses with %s',
+    async (reason) => {
+      useOutput('video');
+      mocked().stageGenerationOutputVideo.mockRejectedValue(
+        new GenerationVideoRefusal(reason, 'refused')
+      );
+      await expect(addGeneratedMedia({ input, ctx, deps })).resolves.toEqual({
+        status: 'fallback',
+        cause: reason,
+      });
+      expect(deps.addPostImage).not.toHaveBeenCalled();
+    }
+  );
 
   it('deletes the staged video when it is refused, and throws', async () => {
     useOutput('video');
@@ -244,9 +310,11 @@ describe('getGeneratedMediaStatus', () => {
       expect.objectContaining({
         imageId: 99,
         ownerSeesHeld: false,
-        servableLevels: expect.any(Number),
+        // No request host, so the request's cap is the public levels, not every level.
+        servableLevels: publicBrowsingLevelsFlag,
       })
     );
+    expect(publicBrowsingLevelsFlag).not.toBe(allBrowsingLevelsFlag);
     await getGeneratedMediaStatus({ input, ctx, deps });
     expect(deps.getPostEditImage).toHaveBeenLastCalledWith(
       expect.objectContaining({ ownerSeesHeld: true })
