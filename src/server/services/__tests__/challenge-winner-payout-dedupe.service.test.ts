@@ -427,9 +427,12 @@ describe('endChallengeAndPickWinners — payout keys on the PERSISTED placement'
 });
 
 describe('endChallengeAndPickWinners — a podium another run already wrote (#3842)', () => {
-  it.each(['claim-lost', 'winners-exist'] as const)(
+  it.each([
+    ['claim-lost', /already being completed by another process/],
+    ['winners-exist', /already recorded winners/],
+  ] as const)(
     'refuses with CONFLICT and pays nothing when the write reports %s',
-    async (reason) => {
+    async (reason, message) => {
       llmWinners([
         { creatorId: 100, creator: 'alice' },
         { creatorId: 200, creator: 'bob' },
@@ -438,6 +441,7 @@ describe('endChallengeAndPickWinners — a podium another run already wrote (#38
 
       await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
         code: 'CONFLICT',
+        message: expect.stringMatching(message),
       });
       expect(mockCreatePrizes).not.toHaveBeenCalled();
       expect(mockCreateBuzzTransactionMany).not.toHaveBeenCalled();
@@ -829,6 +833,26 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     expect(mockDbWrite.challenge.update).not.toHaveBeenCalled();
   });
 
+  it('refuses, writing nothing, once refused closes reached the cap', async () => {
+    const helpers = await import('~/server/games/daily-challenge/challenge-helpers');
+    const { CLOSE_REFUSAL_CAP } = await import(
+      '~/server/games/daily-challenge/challenge-sendable-field'
+    );
+    twoWinners();
+    mockDbWrite.challenge.findUnique.mockResolvedValueOnce({
+      metadata: { closeRefusals: CLOSE_REFUSAL_CAP },
+    });
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringMatching(/complete with no winners/),
+    });
+    expect(vi.mocked(helpers.claimChallengeForCompletion)).not.toHaveBeenCalled();
+    expect(mockCreateChallengeWinners).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement).not.toHaveBeenCalled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+  });
+
   it('never places or pays a pick withheld after review; the next entrant moves up', async () => {
     answerSendableImages(mockDbWrite.$queryRaw, { withheld: [2] });
     twoWinners(); // bob (image 2) first, then alice
@@ -931,6 +955,33 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
       where: { id: CHALLENGE_ID },
       data: { endsAt: expect.any(Date) },
     });
+  });
+
+  it('counts a refused ranking, ends it now and refuses, placing nothing', async () => {
+    const { CloseRefusedError } = await import(
+      '~/server/games/daily-challenge/challenge-sendable-field'
+    );
+    mockRankField.mockRejectedValueOnce(new CloseRefusedError('withheld entries decide it', 2));
+    mockGetChallengeById.mockResolvedValue({
+      ...challengeRow,
+      endsAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    twoWinners();
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringMatching(/withheld entries would decide the ranking/),
+    });
+    const counted = mockDbWrite.$queryRaw.mock.calls.some(
+      ([query]: unknown[]) =>
+        Array.isArray(query) && (query as string[]).join('').includes('closeRefusals')
+    );
+    expect(counted).toBe(true);
+    const [{ data }] = mockDbWrite.challenge.update.mock.calls.at(-1)!;
+    expect(data.endsAt.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(mockCreateChallengeWinners).not.toHaveBeenCalled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement).not.toHaveBeenCalled();
   });
 
   it('publishes a recap naming only the final placements when a pick is withheld', async () => {

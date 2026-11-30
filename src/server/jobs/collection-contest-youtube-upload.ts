@@ -105,7 +105,8 @@ export const contestCollectionYoutubeUpload = createJob(
               continue;
             }
 
-            // Skipped unmarked. A later run reads it again only while setLastRun stays commented out.
+            // Skipped with no record anywhere; a later run reads it again only while setLastRun
+            // stays commented out.
             if (!(await mayLeaveSite(item.imageId))) continue;
 
             const callbackUrl = `${env.NEXT_PUBLIC_BASE_URL}/api/webhooks/youtube-upload?token=${env.WEBHOOK_TOKEN}`;

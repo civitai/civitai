@@ -69,7 +69,6 @@ const CLOSE_REFUSAL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
  * day past its end, whichever comes first. Either pins the count at the cap, so every later run
  * sees `closeRefusalCapped` and never ranks the field again.
  */
-// Swap the counter for metadata.completion.attempts once civitai/civitai#10849 lands.
 export async function countCloseRefusal(challengeId: number, now = new Date()) {
   const [row] = await dbWrite.$queryRaw<{ refusals: number }[]>`
     UPDATE "Challenge"
@@ -163,7 +162,8 @@ export async function keepSendablePlacements({
     kept.push({ ...entry, imageId: entry.imageId });
     placed.add(entry.userId);
   }
-  // Only once something is dropped: an earlier gap (a duplicate pick dropped) is left as it was.
+  // Renumbered only when something is dropped here; a gap the caller's duplicate-pick dedupe left
+  // is otherwise kept.
   if (dropped) kept.forEach((entry, i) => (entry.position = i + 1));
   let next = (kept.at(-1)?.position ?? 0) + 1;
   const wanted = placements.length || fillWhenEmpty;

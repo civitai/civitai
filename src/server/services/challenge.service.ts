@@ -35,6 +35,7 @@ import {
 } from '~/server/games/daily-challenge/challenge-helpers';
 import {
   CloseRefusedError,
+  closeRefusalCapped,
   countCloseRefusal,
   keepSendablePlacements,
 } from '~/server/games/daily-challenge/challenge-sendable-field';
@@ -2760,13 +2761,17 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
   }
 
   // A refund recorded by a completion run that then failed is finished by the next run; winners
-  // picked here would be listed on a refunded challenge and never paid.
+  // picked here would be listed on a refunded challenge and never paid. A close refused up to the
+  // cap is the completion job's to refund the same way, and is never ranked or paid.
   // primary: this check guards the winner writes below.
   const recorded = await dbWrite.challenge.findUnique({
     where: { id: challengeId },
     select: { metadata: true },
   });
-  if (parseChallengeMetadata(recorded?.metadata).settlement === 'refund')
+  if (
+    parseChallengeMetadata(recorded?.metadata).settlement === 'refund' ||
+    closeRefusalCapped(recorded?.metadata)
+  )
     throw new TRPCError({
       code: 'CONFLICT',
       message:
@@ -2928,7 +2933,27 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         resourceConcept: challengeMetadata.resourceConcept,
         categories: userCategories,
       });
-      const ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      // Counted toward the cap the completion job settles, and ended now so that job takes it once
+      // recovery returns it to Active, rather than at its scheduled end with submissions closed.
+      const refuseEnd = async (error: unknown, message: string): Promise<never> => {
+        if (!(error instanceof CloseRefusedError)) throw error;
+        await countCloseRefusal(challengeId);
+        if (challenge.endsAt > new Date())
+          await dbWrite.challenge.update({
+            where: { id: challengeId },
+            data: { endsAt: new Date() },
+          });
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
+      };
+      let ranked: typeof judgedEntries;
+      try {
+        ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      } catch (error) {
+        return await refuseEnd(
+          error,
+          'No winner may be picked: withheld entries would decide the ranking. The completion job will close this challenge.'
+        );
+      }
       // One entry per user, chosen by the RANKING rather than by the absolute score it replaces.
       // See the same step in daily-challenge-processing.ts; a no-op for legacy.
       const rankedField = judgingEngine.dedupesAfterRanking
@@ -3053,20 +3078,10 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
           fillWhenEmpty: challenge.prizes.length,
         });
       } catch (error) {
-        if (!(error instanceof CloseRefusedError)) throw error;
-        await countCloseRefusal(challengeId);
-        // Ended now, so the completion job takes it once recovery returns it to Active, rather
-        // than at its scheduled end with submissions already closed.
-        if (challenge.endsAt > new Date())
-          await dbWrite.challenge.update({
-            where: { id: challengeId },
-            data: { endsAt: new Date() },
-          });
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message:
-            'No winner may be placed: every pick was withheld after review. The completion job will close this challenge.',
-        });
+        return await refuseEnd(
+          error,
+          'No winner may be placed: every pick was withheld after review. The completion job will close this challenge.'
+        );
       }
       winningEntries = sendablePlacements.map((entry) => ({
         ...entry,
@@ -3112,6 +3127,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         })),
       });
       if (!created.written) {
+        if (created.reason === 'claim-lost') throw settlementConflict();
         throw new TRPCError({
           code: 'CONFLICT',
           message: 'Another completion run already recorded winners for this challenge.',
