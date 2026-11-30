@@ -1,14 +1,14 @@
-import { constants } from '~/server/common/constants';
 import { Box, Center, Group, Loader, Paper, Stack, Text, UnstyledButton } from '@mantine/core';
 import { useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { CreatorCardV2 } from '~/components/CreatorCard/CreatorCard';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { PreviewCard } from '~/components/Modals/CardDecorationModal';
-import { CosmeticSample } from '~/components/Shop/CosmeticSample';
+import { SidebarBackgroundPreview } from '~/components/Profile/SidebarBackgroundPreview';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type {
   ContentDecorationCosmetic,
+  SidebarBackgroundCosmetic,
   StickerCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
@@ -38,11 +38,13 @@ export const CosmeticPreview = ({
     cosmetic.type === CosmeticType.ProfileBackground ||
     cosmetic.type === CosmeticType.ProfileDecoration ||
     cosmetic.type === CosmeticType.CardDecoration;
+  // Shown with the viewer's own avatar and name when signed in; signed-out viewers get placeholders.
+  const isSidebarBackground = cosmetic.type === CosmeticType.SidebarBackground;
 
   const currentUser = useCurrentUser();
-  const { data: user } = trpc.userProfile.get.useQuery(
+  const { data: user, isLoading: userLoading } = trpc.userProfile.get.useQuery(
     { username: currentUser ? currentUser.username : '' },
-    { enabled: !!currentUser?.username && isProfileRelated }
+    { enabled: !!currentUser?.username && (isProfileRelated || isSidebarBackground) }
   );
   const browsingLevel = useBrowsingLevelDebounced();
   const { data: images = [] } = trpc.cosmeticShop.getPreviewImages.useQuery(
@@ -55,7 +57,11 @@ export const CosmeticPreview = ({
   );
   const [activeImageIndex, setActiveImageIndex] = useState(0);
 
-  if ((!user && isProfileRelated) || (!images && !isProfileRelated)) {
+  if (
+    (!user && isProfileRelated) ||
+    (isSidebarBackground && userLoading) ||
+    (!images && !isProfileRelated)
+  ) {
     return (
       <Center>
         <Loader />
@@ -105,7 +111,10 @@ export const CosmeticPreview = ({
           {descriptionBox}
         </Stack>
       );
-    case CosmeticType.SidebarBackground:
+    case CosmeticType.SidebarBackground: {
+      const sidebarData = cosmetic.data as SidebarBackgroundCosmetic['data'];
+      if (!sidebarData?.url) return null;
+
       return (
         <Stack gap="xl" align="center">
           {!hideHeader && (
@@ -113,12 +122,11 @@ export const CosmeticPreview = ({
               Preview
             </Text>
           )}
-          <Box w="100%" maw={constants.profile.sidebarWidth}>
-            <CosmeticSample cosmetic={cosmetic} size="lg" />
-          </Box>
+          <SidebarBackgroundPreview data={sidebarData} user={userWithEquippedCosmetics} />
           {descriptionBox}
         </Stack>
       );
+    }
     case CosmeticType.Sticker: {
       const stickerData = cosmetic.data as StickerCosmetic['data'];
       if (!stickerData.url) return null;
