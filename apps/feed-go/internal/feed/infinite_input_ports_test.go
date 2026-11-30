@@ -136,6 +136,27 @@ func TestParseUnknownKeyStripped(t *testing.T) {
 	}
 }
 
+// The unknown-key port strips only the keys production sends (deleted, id, imageIds, includeMeta,
+// nsfw: the owner's allowlist): any other key outside the schema is still the `input-unknown-key`
+// hand-back, so a key the app adds before this service knows it is never answered as absent.
+func TestUnknownKeyPortAllowlistOnly(t *testing.T) {
+	for _, input := range []string{
+		`{"brandNewKey":true}`,
+		`{"deleted":true,"brandNewKey":1}`,
+		`{"Deleted":true}`,
+		`{"imageids":[1]}`,
+	} {
+		if _, err := ParseInfiniteWith(parseObj(t, input), InfinitePorts{UnknownKey: true}); fallback.Reason(err) != "input-unknown-key" {
+			t.Errorf("%s with the port on: %v, want input-unknown-key", input, err)
+		}
+	}
+	for _, input := range []string{`{"deleted":true}`, `{"id":9}`, `{"imageIds":[1,2]}`, `{"includeMeta":true}`, `{"nsfw":"true"}`} {
+		if _, err := ParseInfiniteWith(parseObj(t, input), InfinitePorts{UnknownKey: true}); err != nil {
+			t.Errorf("%s with the port on: %v, want it read as absent", input, err)
+		}
+	}
+}
+
 // requiresImageDbPath, isViewerScopedImageFeed and isScopedImageFeed read the new inputs.
 func TestInputPortsRouting(t *testing.T) {
 	for _, c := range []struct {
