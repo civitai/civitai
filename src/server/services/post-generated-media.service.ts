@@ -81,6 +81,7 @@ const defaultDeps = {
   deleteStoredObject,
   peekIdempotencyKey,
   getPostEditImage,
+  auditPostImageMeta,
 };
 export type GeneratedMediaDeps = typeof defaultDeps;
 
@@ -185,7 +186,7 @@ async function copyIntoPost({
     const parsedMeta = imageSchema.shape.meta.safeParse(getStepMeta(step));
     if (!parsedMeta.success) return { status: 'fallback', cause: 'unsupported-meta' };
     const meta = parsedMeta.data ?? undefined;
-    const audit = auditPostImageMeta(meta ?? undefined, false);
+    const audit = deps.auditPostImageMeta(meta ?? undefined, false);
     if (audit.blockedFor.length)
       throw new TRPCError({
         code: 'BAD_REQUEST',

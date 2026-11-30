@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/logging.mock';
 import type { ProtectedContext } from '~/server/createContext';
-import type * as AuditModule from '~/utils/metadata/audit';
+import { auditPostImageMeta } from '~/utils/metadata/audit';
 import { GenerationVideoRefusal } from '~/server/services/generation-output-video';
 import {
   allBrowsingLevelsFlag,
@@ -16,20 +16,6 @@ import {
   type GeneratedMediaDeps,
   getGeneratedMediaStatus,
 } from '~/server/services/post-generated-media.service';
-
-// The prompt audit's term lists are not this suite's subject: a test sets `audit.blockedFor` to
-// make it refuse, and otherwise the real audit runs.
-const audit = vi.hoisted(() => ({ blockedFor: [] as string[] }));
-vi.mock('~/utils/metadata/audit', async (importOriginal) => {
-  const actual = await importOriginal<typeof AuditModule>();
-  return {
-    ...actual,
-    auditPostImageMeta: (...args: Parameters<typeof actual.auditPostImageMeta>) =>
-      audit.blockedFor.length
-        ? { blockedFor: audit.blockedFor, success: false, softBlockedFor: [] }
-        : actual.auditPostImageMeta(...args),
-  };
-});
 
 const USER_ID = 7;
 const POST_ID = 11;
@@ -100,6 +86,8 @@ beforeEach(() => {
     deleteStoredObject: vi.fn(async () => undefined),
     peekIdempotencyKey: vi.fn(async () => ({ status: 'none' })),
     getPostEditImage: vi.fn(async () => undefined),
+    // The real audit; a test that needs a refusal overrides it, so no term list is this suite's.
+    auditPostImageMeta: vi.fn(auditPostImageMeta),
   } as unknown as GeneratedMediaDeps;
   dbMock.dbWrite.post.findFirst.mockResolvedValue({ userId: USER_ID });
   dbMock.dbWrite.image.count.mockResolvedValue(0);
@@ -107,7 +95,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
-  audit.blockedFor = [];
 });
 
 describe('addGeneratedMedia', () => {
@@ -154,7 +141,11 @@ describe('addGeneratedMedia', () => {
   });
 
   it('refuses an output whose prompt the audit blocks, before staging or adding it', async () => {
-    audit.blockedFor = ['blocked-category'];
+    mocked().auditPostImageMeta.mockReturnValue({
+      blockedFor: ['blocked-category'],
+      success: false,
+      softBlockedFor: [],
+    });
     await expect(addGeneratedMedia({ input, ctx, deps })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: expect.stringContaining('blocked-category'),
