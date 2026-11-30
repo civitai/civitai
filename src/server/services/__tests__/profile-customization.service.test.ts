@@ -73,6 +73,13 @@ describe('assertPageCustomizationAllowed', () => {
     await expect(save({ backgroundImage: { url: 'new.jpg' } })).rejects.toThrow(/for members/);
   });
 
+  it("treats civitai.com's own colours as members-only too", async () => {
+    await expect(save({ sfwPageTheme: { dark: { color: '#112233' } } })).rejects.toThrow(
+      /for members/
+    );
+    await expect(save({ sfwPageTheme: null })).resolves.toBeUndefined();
+  });
+
   it('treats the sidebar colour as members-only too', async () => {
     await expect(save({ pageTheme: { sidebar: { color: '#1b2a4a' } } })).rejects.toThrow(
       /for members/
@@ -259,6 +266,28 @@ describe('getProfileCustomization', () => {
     });
     const result = await getProfileCustomization({ userId: OWNER, domain: 'green' });
     expect(result.background).toMatchObject({ id: 71 });
+  });
+
+  it("uses civitai.com's own colours there and the main ones elsewhere, falling back when unset", async () => {
+    subscriptions = [subscription('gold')];
+    stored({ sfwPageTheme: { dark: { color: '#445566' }, sidebar: { color: '#1b2a4a' } } });
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
+      dark: { color: '#445566' },
+      sidebar: { color: '#1b2a4a' },
+    });
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'red' })).pageTheme).toEqual({
+      dark: { color: '#112233', opacity: 70 },
+    });
+    const owner = await getProfileCustomization({ userId: OWNER, viewerId: OWNER, domain: 'red' });
+    expect(owner.stored?.sfwPageTheme).toEqual({
+      dark: { color: '#445566' },
+      sidebar: { color: '#1b2a4a' },
+    });
+
+    stored();
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
+      dark: { color: '#112233', opacity: 70 },
+    });
   });
 
   it('does not serve its owner a background under a safety block, on the page or in the editor', async () => {

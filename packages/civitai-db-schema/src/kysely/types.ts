@@ -6934,6 +6934,10 @@ export type UserProfile = {
    */
   pageTheme: unknown | null;
   /**
+   * civitai.com's own page colours; null shows `pageTheme` there too.
+   */
+  sfwPageTheme: unknown | null;
+  /**
    * Up to three of the owner's own images or models, shown on the About tab. Shape: showcaseItemSchema[].
    */
   pinnedItems: Generated<unknown>;
