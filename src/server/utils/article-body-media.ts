@@ -6,6 +6,7 @@ import { keysIn, uuidsIn } from '~/server/services/image-url-ownership';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import { extractCloudflareUuid } from '~/utils/article-helpers';
+import { isUUID } from '~/utils/string-helpers';
 
 export type ArticleBodyImageState = Pick<
   Selectable<DB['Image']>,
@@ -52,14 +53,12 @@ export function namesBodyMedia(value: string | undefined, uuids: readonly string
   return bodyMediaMatcher(uuids)(value);
 }
 
-const KEY_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 /**
- * `namesBodyMedia` over one list, for many values: each value is scanned once and its keys looked
- * up in a set, so the cost does not grow with the list.
+ * `namesBodyMedia` over one list, for many values: each value's keys are read once and looked up in
+ * a set, rather than the value being searched once per uuid.
  */
 function bodyMediaMatcher(uuids: readonly string[]) {
-  const keys = new Set(uuids.filter((uuid) => KEY_SHAPE.test(uuid)));
+  const keys = new Set(uuids.filter(isUUID));
   const others = uuids.filter((uuid) => !keys.has(uuid));
   return (value: string | undefined) => {
     if (!value || !uuids.length) return false;

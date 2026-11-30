@@ -60,7 +60,7 @@ const UNLINKED = uuid(7);
 const OTHERS_ROW = uuid(8);
 /** In the body as an `img`, with no image row anywhere. */
 const ROWLESS = uuid(9);
-/** Another user's row, linked to the article before linking checked the owner. */
+/** Another user's row, linked to the article. */
 const OTHERS_LINKED = 'aaaaaaaa-0000-4000-8000-00000000000a';
 /** Another user's row, in the body split by a newline a url parser drops. */
 const OTHERS_SPLIT = 'bbbbbbbb-0000-4000-8000-00000000000b';

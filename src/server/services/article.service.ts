@@ -1011,8 +1011,7 @@ export const getArticleById = async ({
         (isModerator ||
           (userId === article.userId
             ? !withheldFromAuthor(image)
-            : // Another user's row linked to the article is withheld.
-              isServableBodyImage(image) && image.userId === article.userId))
+            : isServableBodyImage(image) && image.userId === article.userId))
     );
     // On the edit form a listed body image, and one withheld from its author, is placeholdered, not
     // dropped, so a save keeps it; it stays withheld so the strip below catches any other spelling

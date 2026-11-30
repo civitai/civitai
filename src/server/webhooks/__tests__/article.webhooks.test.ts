@@ -184,7 +184,7 @@ describe('new-article webhook payload', () => {
       ] as never,
       [shared]
     );
-    const content = (id: number) => payload.find((item: { id: number }) => item.id === id)?.content;
+    const content = (id: number) => payload.find((item) => item.id === id)?.content;
     expect(content(1)).toContain(shared);
     expect(content(2)).not.toContain(shared);
   });
