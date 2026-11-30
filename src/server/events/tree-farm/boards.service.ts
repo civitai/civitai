@@ -5,14 +5,13 @@ import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import { isFliptPublic } from '~/server/flipt/tester-segment';
 import { leaderboardExcludedSql } from '~/server/jobs/leaderboard-board-query';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
 import { getEventUserMap } from '~/server/services/event.service';
 import { getFeatureFlagsAsync, getFeatureFliptKey } from '~/server/services/feature-flags.service';
 import { keptOffPlacementIds } from '~/server/services/sticker-placement.service';
-import { safeError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
 import {
@@ -262,7 +261,7 @@ export async function refreshTreeFarmBoards(now = new Date()) {
   await writeBoards(rows, treesShipped);
   const fliptKey = getFeatureFliptKey('treeFarm2026');
   const opened =
-    fliptKey && isFliptPublic(fliptKey) ? await openReachedRungs(treesShipped, now) : [];
+    fliptKey && (await isFliptPublic(fliptKey)) ? await openReachedRungs(treesShipped, now) : [];
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
   return { treesShipped, players: rows.length, opened, ms };
