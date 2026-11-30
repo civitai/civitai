@@ -733,9 +733,9 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// 27: feed_go_shadow_servable_total (seeded on site-search); 28: feed_go_metrics_full_wait_total
 	// (seeded on as-posts); 29: feed_go_parity_long_refused_total (seeded on infinite and model-getall);
 	// 30, 31: feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (seeded on
-	// site-search).
-	if checked != 31 {
-		t.Fatalf("checked %d per-endpoint families, want 31 (a family was renamed or lost)", checked)
+	// site-search); 32: feed_go_trpc_entry_total (seeded on the three tRPC endpoints).
+	if checked != 32 {
+		t.Fatalf("checked %d per-endpoint families, want 32 (a family was renamed or lost)", checked)
 	}
 }
 
