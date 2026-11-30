@@ -1023,7 +1023,14 @@ describe('POST /api/v1/blocks/submit-version — staff platform updates', () => 
       '~/server/services/blocks/platform-update-bundle-check'
     );
     const missing = [
-      { id: 'apu_1', reason: 'Fix the deprecated SDK call', by: 'mod-jane', paths: ['src/a.ts'] },
+      {
+        id: 'apu_1',
+        reason: 'Fix the deprecated SDK call',
+        by: 'mod-jane',
+        paths: ['src/a.ts'],
+        commitSha: 'c'.repeat(40),
+        baseCommitSha: 'a'.repeat(40),
+      },
     ];
     const refusal = new PlatformUpdateMissingRefusal(missing);
     mockGetSession.mockResolvedValueOnce(MOD_SESSION);

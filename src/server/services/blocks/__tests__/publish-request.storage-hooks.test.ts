@@ -659,6 +659,8 @@ describe('staff platform updates', () => {
       reason: 'Fix the deprecated SDK call',
       by: 'CivitaiOfficial (App Assistant)',
       paths: ['src/a.ts'],
+      commitSha: PU_UPDATE_SHA,
+      baseCommitSha: PU_BASE_SHA,
     },
   ];
   const PU_RECORD = (via: 'override' | 'push') => ({
