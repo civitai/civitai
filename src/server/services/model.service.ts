@@ -380,6 +380,7 @@ import {
   type ModelSfwFaceSource,
 } from '~/shared/utils/model-sfw-face';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { canViewPoiModel, canViewPostOnModel } from '~/server/utils/poi-model-visibility';
 import {
   updateModelNsfwLevels,
   updateModelVersionNsfwLevels,
@@ -6819,20 +6820,55 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
 }
 
 /**
- * Whether a request's images come from a taken-down model the viewer does not own, resolved as for
- * the gallery hold, so a version, review or post selects them too. Withheld when a single selector
- * cannot be resolved. Moderators are the caller's to exempt.
+ * Whether a request's images come from a taken-down or owner-only model the viewer does not own,
+ * resolved as for the gallery hold, so a version, review or post selects them too. A post's author
+ * still sees its images on another's owner-only model (`canViewPostOnModel`); the model's own gallery
+ * stays its owner's. Withheld when a single selector cannot be resolved. Moderators are the caller's
+ * to exempt.
  */
 export async function isModelGalleryWithheld(selector: ImageModelSelector, viewerId?: number) {
   const modelIds = await resolveImageModelIds(selector);
   if (!modelIds) return true;
+  if (!(await anyModelWithheld(modelIds, viewerId))) return false;
+  const postIds = uniq([...(selector.postIds ?? []), selector.postId]).filter(isDefined);
+  if (!viewerId || !postIds.length) return true;
+  const galleryIds = await resolveImageModelIds({ ...selector, postId: null, postIds: null });
+  if (!galleryIds || (await anyModelWithheld(galleryIds, viewerId))) return true;
+  const posts = await dbRead.post.findMany({
+    where: { id: { in: postIds } },
+    select: {
+      userId: true,
+      modelVersion: { select: { model: { select: { userId: true, mode: true, poi: true } } } },
+    },
+  });
+  // A post the replica does not have yet cannot show its author: fail closed.
+  if (posts.length < postIds.length) return true;
+  return posts.some(({ userId, modelVersion }) => {
+    const model = modelVersion?.model;
+    return (
+      !!model &&
+      (isTakenDownFrom(model, viewerId) || !canViewPostOnModel(model, userId, { id: viewerId }))
+    );
+  });
+}
+
+async function anyModelWithheld(modelIds: Set<number>, viewerId?: number) {
   if (!modelIds.size) return false;
   const models = await dbRead.model.findMany({
     where: { id: { in: [...modelIds] } },
-    select: { userId: true, mode: true },
+    select: { userId: true, mode: true, poi: true },
   });
-  return models.some((model) => isModelWithheld(model) && model.userId !== viewerId);
+  return models.some(
+    (model) =>
+      isTakenDownFrom(model, viewerId) ||
+      !canViewPoiModel(model.poi, model.userId, { id: viewerId })
+  );
 }
+
+const isTakenDownFrom = (
+  model: { userId: number; mode: ModelModifier | null },
+  viewerId?: number
+) => isModelWithheld(model) && model.userId !== viewerId;
 
 /**
  * Of the named versions, those whose model is taken down and not owned by the viewer. A version
@@ -6849,7 +6885,7 @@ export async function getWithheldVersionIds(modelVersionIds: number[], viewerId?
     select: { id: true, userId: true, mode: true },
   });
   const withheldModelIds = new Set(
-    models.filter((m) => isModelWithheld(m) && m.userId !== viewerId).map((m) => m.id)
+    models.filter((m) => isTakenDownFrom(m, viewerId)).map((m) => m.id)
   );
   for (const id of modelVersionIds)
     if (versions[id] && withheldModelIds.has(versions[id].modelId)) withheld.add(id);

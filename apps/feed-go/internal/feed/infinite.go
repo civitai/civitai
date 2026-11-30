@@ -957,6 +957,19 @@ func (d *InfiniteDeps) hubDeps() hubDeps {
 	return hubDeps{hubs: hubs, models: d.Sources, holds: d.holdGallery()}
 }
 
+// postGalleryWithheld is isModelGalleryWithheld past its first read, for a request that names posts:
+// the models it names without them, then each post with its author (GalleryStore.PostWithheld).
+func postGalleryWithheld(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, viewerID int) (bool, error) {
+	galleryIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, 0, nil)
+	if err != nil || !ok {
+		return true, err
+	}
+	if withheld, err := d.Gallery.Withheld(ctx, galleryIDs, viewerID); err != nil || withheld {
+		return true, err
+	}
+	return d.Gallery.PostWithheld(ctx, hydrate.Unique(append(append([]int(nil), in.PostIDs...), in.PostID)), viewerID)
+}
+
 // holdGallery is the gallery the hold gates read (heldLevels, heldByPost): the store, computing an
 // absent gallery-settings key's hold when Ports.GallerySettingsMiss is on and GalleryHolds is set.
 func (d *InfiniteDeps) holdGallery() V1Gallery {
@@ -1049,7 +1062,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	}
 	level, _ := in.ApplyDomainCap(req.Cap, viewer.IsModerator)
 
-	// The gallery gates (moderators are exempt from both): a taken-down model's images only to its
+	// The gallery gates (moderators are exempt from both): a taken-down or owner-only model's images only to its
 	// owner, a minor or SFW-only model's only at its held level.
 	if !viewer.IsModerator && (in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 || len(in.PostIDs) > 0) {
 		modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID, in.PostIDs)
@@ -1062,6 +1075,14 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewer.ID)
 		if err != nil {
 			return nil, err
+		}
+		if withheld && viewer.ID > 0 && (in.PostID != 0 || len(in.PostIDs) > 0) {
+			// A post's author still sees its images on another's owner-only model; the model's own
+			// gallery stays its owner's.
+			withheld, err = postGalleryWithheld(ctx, d, in, viewer.ID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if withheld {
 			return infiniteEmpty(), nil

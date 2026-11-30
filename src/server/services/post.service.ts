@@ -36,7 +36,7 @@ import {
   readPostDetailViaKysely,
   readPostDetailViaPrisma,
 } from '~/server/services/hot-reads-6.reads';
-import { canViewPoiModel, poiModelVisibleSql } from '~/server/utils/poi-model-visibility';
+import { canViewPoiModel, postModelVisibleSql } from '~/server/utils/poi-model-visibility';
 import { postDetailReader } from '~/server/services/post-detail-visibility';
 import {
   getDbWithoutLag,
@@ -409,11 +409,7 @@ export const getPostsInfinite = async ({
   // Moderators and an author on their own profile skip this. The clause names no viewer, so the
   // statement stays shareable in the query cache.
   if (!modelVersionId && !isModerator && !isOwnerRequest) {
-    AND.push(Prisma.sql`NOT EXISTS (
-      SELECT 1 FROM "ModelVersion" pmv
-      JOIN "Model" pm ON pm.id = pmv."modelId"
-      WHERE pmv.id = p."modelVersionId" AND NOT ${poiModelVisibleSql('pm')}
-    )`);
+    AND.push(postModelVisibleSql('p'));
   }
 
   const canSeeUnpublished = canSeePostDrafts({ isOwnerRequest, isModerator, targetUser });

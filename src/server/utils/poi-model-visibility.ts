@@ -39,3 +39,29 @@ export function poiModelVisibleSql(model: string, viewer?: Viewer): Prisma.Sql {
   if (!Number.isInteger(viewerId) || viewerId <= 0) return Prisma.sql`(${m}.poi IS NOT TRUE)`;
   return Prisma.sql`(${m}.poi IS NOT TRUE OR ${m}."userId" = ${viewerId})`;
 }
+
+/**
+ * Whether `viewer` may see a post on `model`, or its images: as `canViewPoiModel`, and also when the
+ * viewer wrote the post (owners always see their own media). The model's own gallery stays its
+ * owner's. SQL twin: `postModelVisibleSql`.
+ */
+export function canViewPostOnModel(
+  model: { poi?: boolean | null; userId?: number | null },
+  postAuthorId: number | null | undefined,
+  viewer?: Viewer
+): boolean {
+  return canViewPoiModel(model.poi, model.userId, viewer) || canViewOwnerOnly(postAuthorId, viewer);
+}
+
+/** `canViewPostOnModel` as a SQL condition; `post` is the "Post" row's alias. A post on no model passes. */
+export function postModelVisibleSql(post: string, viewer?: Viewer): Prisma.Sql {
+  const p = Prisma.raw(`"${post}"`);
+  const onVisibleModel = Prisma.sql`NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" pmv
+    JOIN "Model" pm ON pm.id = pmv."modelId"
+    WHERE pmv.id = ${p}."modelVersionId" AND NOT ${poiModelVisibleSql('pm', viewer)}
+  )`;
+  const viewerId = Number(viewer?.id);
+  if (viewer?.isModerator || !Number.isInteger(viewerId) || viewerId <= 0) return onVisibleModel;
+  return Prisma.sql`(${p}."userId" = ${viewerId} OR ${onVisibleModel})`;
+}
