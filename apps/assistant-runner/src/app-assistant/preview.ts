@@ -98,6 +98,8 @@ interface OpenPreview {
   /** What it was opened with: a start asking for other scopes or auth opens it again. */
   declaredScopes: string[];
   declaredAuth: 'block-token' | 'oauth' | undefined;
+  /** The manifest's `page.buzzBudgetPerGen` it was opened with: a start asking for another opens it again. */
+  declaredBuzzBudget: number | undefined;
   /**
    * Whether the preview certainly has those scopes and auth. A tunnel start always writes a new
    * session; a direct open may answer a session already open for the app's preview id (an earlier
@@ -236,6 +238,11 @@ export class RunnerPreview {
             type: 'string',
             enum: ['block-token', 'oauth'],
             description: "The manifest's auth, if it declares one.",
+          },
+          declared_buzz_budget: {
+            type: 'integer',
+            description:
+              "The manifest's page.buzzBudgetPerGen, if it declares one: the preview's per-generation Buzz budget (at most 5000). Without it the preview's budget is 1000.",
           },
         },
       },
@@ -487,10 +494,12 @@ export class RunnerPreview {
     if (read.isError) return {};
     const manifest = manifestOf(read.text);
     if (!manifest) return {};
+    const buzzBudget = buzzBudgetOf(manifest.page);
     return {
       ...(typeof manifest.blockId === 'string' ? { block_id: manifest.blockId } : {}),
       ...(Array.isArray(manifest.scopes) ? { declared_scopes: manifest.scopes } : {}),
       ...(typeof manifest.auth === 'string' ? { declared_auth: manifest.auth } : {}),
+      ...(buzzBudget !== undefined ? { declared_buzz_budget: buzzBudget } : {}),
     };
   }
 
@@ -518,6 +527,7 @@ export class RunnerPreview {
       input.declared_auth === 'oauth' || input.declared_auth === 'block-token'
         ? input.declared_auth
         : undefined;
+    const declaredBuzzBudget = positiveInteger(input.declared_buzz_budget);
     // Already open for this app in this run (by itself after the dev server started, or by an
     // earlier call) and asked for again as it is: the same answer, and nothing is opened twice.
     // Another block id, or other scopes or auth than it was opened with (or than a direct preview
@@ -529,7 +539,9 @@ export class RunnerPreview {
       (typeof input.block_id !== 'string' || input.block_id === open.blockId) &&
       (declaredScopes === undefined ||
         (open.scopesKnown && sameScopes(declaredScopes, open.declaredScopes))) &&
-      (declaredAuth === undefined || (open.scopesKnown && declaredAuth === open.declaredAuth))
+      (declaredAuth === undefined || (open.scopesKnown && declaredAuth === open.declaredAuth)) &&
+      (declaredBuzzBudget === undefined ||
+        (open.scopesKnown && declaredBuzzBudget === open.declaredBuzzBudget))
     )
       return open.result;
     const blockId = typeof input.block_id === 'string' ? input.block_id : app.app;
@@ -539,7 +551,14 @@ export class RunnerPreview {
       );
 
     // 0. A direct preview, when civitai opens one for this user: no tunnel at all.
-    const direct = await this.#openDirect(app.name, blockId, declaredScopes, declaredAuth, signal);
+    const direct = await this.#openDirect(
+      app.name,
+      blockId,
+      declaredScopes,
+      declaredAuth,
+      declaredBuzzBudget,
+      signal
+    );
     if (direct) return direct;
 
     // 1. A fresh single-use key, made in the sandbox: only its public half leaves it.
@@ -568,6 +587,7 @@ export class RunnerPreview {
           sshPublicKey: publicKey,
           ...(declaredScopes ? { declaredScopes } : {}),
           ...(declaredAuth ? { declaredAuth } : {}),
+          ...(declaredBuzzBudget !== undefined ? { declaredBuzzBudget } : {}),
         },
         signal
       );
@@ -616,6 +636,7 @@ export class RunnerPreview {
       host: started.host,
       declaredScopes: declaredScopes ?? [],
       declaredAuth,
+      declaredBuzzBudget,
       scopesKnown: true,
       result,
     };
@@ -638,6 +659,7 @@ export class RunnerPreview {
     blockId: string,
     declaredScopes: string[] | undefined,
     declaredAuth: 'block-token' | 'oauth' | undefined,
+    declaredBuzzBudget: number | undefined,
     signal?: AbortSignal
   ): Promise<StartedPreview | null> {
     const { sandbox, tunnels } = this.#deps;
@@ -659,7 +681,10 @@ export class RunnerPreview {
     // matters if civitai then answers `direct`: with the flag off it must not fail a tunnel start.
     const sameBlock =
       previous?.transport === 'direct' && previous.app === appName && previous.blockId === blockId;
-    const declares = (declaredScopes?.length ?? 0) > 0 || declaredAuth !== undefined;
+    const declares =
+      (declaredScopes?.length ?? 0) > 0 ||
+      declaredAuth !== undefined ||
+      declaredBuzzBudget !== undefined;
     let ended = false;
     let stopError: unknown;
     if (sameBlock || declares) {
@@ -681,6 +706,7 @@ export class RunnerPreview {
           previewId: id,
           ...(declaredScopes ? { declaredScopes } : {}),
           ...(declaredAuth ? { declaredAuth } : {}),
+          ...(declaredBuzzBudget !== undefined ? { declaredBuzzBudget } : {}),
         },
         signal,
         // A start with a deadline (the page's Restart preview, `tunnelStartBy`) asks once: retries
@@ -746,6 +772,7 @@ export class RunnerPreview {
       host: null,
       declaredScopes: declaredScopes ?? [],
       declaredAuth,
+      declaredBuzzBudget,
       scopesKnown: rotated || ended,
       result,
     };
@@ -1042,6 +1069,21 @@ function shownResult(blockId: string, host?: string): StartedPreview {
     ...(host ? { host } : {}),
     next_step: 'The user sees the preview now. To see what they see, call sandbox__preview_check.',
   };
+}
+
+/**
+ * A per-generation Buzz budget as civitai takes one (`declaredBuzzBudget`): a positive integer,
+ * else `undefined` (civitai's flat default). civitai clamps it to its cap; nothing here does.
+ */
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+/** The manifest page's `buzzBudgetPerGen`, as `positiveInteger` takes it. */
+function buzzBudgetOf(page: unknown): number | undefined {
+  return typeof page === 'object' && page !== null && !Array.isArray(page)
+    ? positiveInteger((page as { buzzBudgetPerGen?: unknown }).buzzBudgetPerGen)
+    : undefined;
 }
 
 /** The same scopes, in any order. */

@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { tagLevelRecomputeSql } from '~/server/utils/tag-level-recompute-sql';
 import { dbWrite } from '~/server/db/client';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import { tagIdsForImagesCache, refreshThumbnailCache, imageTagsCache } from '~/server/redis/caches';
@@ -166,7 +167,8 @@ async function updateImageNsfwLevels(args: { imageId: number; tagId: number }[])
   if (!imageIds.length) return imageIds;
 
   await Limiter().process(imageIds, async (imageIds) => {
-    await dbWrite.$executeRawUnsafe(`SELECT update_nsfw_levels_new(ARRAY[${imageIds.join(',')}])`);
+    const recompute = tagLevelRecomputeSql(imageIds);
+    if (recompute) await dbWrite.$executeRawUnsafe(recompute);
     // An avatar is gated on its cached rating, so one re-rated here must be re-read too.
     await Promise.all([
       refreshThumbnailCache(imageIds),

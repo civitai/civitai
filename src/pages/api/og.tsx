@@ -25,7 +25,7 @@ import {
   getReportListedHiddenImageIds,
   SIGNED_OUT_REPORT_LISTED,
 } from '~/server/services/report-listed-visibility';
-import type { MediaType } from '~/shared/utils/prisma/enums';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import { removeTags } from '~/utils/string-helpers';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
@@ -176,7 +176,8 @@ function getAspectRatio(img: { width?: number | null; height?: number | null }):
 }
 
 // Link previews have no viewer, so they pick images as getEntityCoverImage does for a signed-out one.
-const ogImageNotFlagged = imageNotFlaggedWhere();
+// No card image is a song: songs show only to viewers with the music flag, and a card is anonymous.
+const ogImageNotFlagged = { ...imageNotFlaggedWhere(), type: { not: MediaType.audio } };
 
 function notFlagged<T extends Parameters<typeof isImageNotFlagged>[0]>(image: T | null): T | null {
   return image && isImageNotFlagged(image) ? image : null;
@@ -450,7 +451,7 @@ async function fetchPostData(id: number): Promise<EntityData | null> {
       title: true,
       detail: true,
       user: { select: { username: true } },
-      _count: { select: { images: true } },
+      _count: { select: { images: { where: { type: { not: MediaType.audio } } } } },
     },
   });
   if (!post) return null;

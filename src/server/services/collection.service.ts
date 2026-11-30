@@ -101,7 +101,7 @@ import type { GetModelsWithImagesAndModelVersions } from '~/server/services/mode
 import { createNotification } from '~/server/services/notification.service';
 import { bustOrchestratorModelCache } from '~/server/services/orchestrator/models';
 import { sanitizeProvenance } from '~/server/services/orchestrator/remix-provenance';
-import { pickClientImageColumns } from '~/server/utils/image-columns';
+import { pickClientStillImageColumns } from '~/server/utils/image-columns';
 import {
   assertClientImageUrlsUsable,
   assertClientKeysIssuedToCaller,
@@ -263,10 +263,17 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
   // pre-existing caller, so `undefined` leaves the where clause byte-identical).
   const trimmedQuery = query?.trim();
 
+  // Playlists hold songs: until music is public, only the owner's own list and viewers who can see
+  // songs include them. A NULL type is an untyped collection, so it is matched explicitly.
+  const showsPlaylists = canSeeSongs(user) || (!!user && userId === user.id);
+
   const collections = await dbRead.collection.findMany({
     take: limit,
     cursor: cursor ? { id: cursor } : undefined,
     where: {
+      AND: showsPlaylists
+        ? undefined
+        : [{ OR: [{ type: null }, { type: { not: CollectionType.Music } }] }],
       id: ids && ids.length > 0 ? { in: ids } : undefined,
       read: privacy && privacy.length > 0 ? { in: privacy } : CollectionReadConfiguration.Public,
       type: types && types.length > 0 ? { in: types } : undefined,
@@ -1838,7 +1845,7 @@ export const upsertCollection = async ({
               ? { connect: { id: existingCover.id } }
               : {
                   create: {
-                    ...pickClientImageColumns(image),
+                    ...pickClientStillImageColumns(image),
                     meta:
                       (sanitizeProvenance(
                         image?.meta as Record<string, unknown> | null | undefined
@@ -2136,7 +2143,7 @@ export const upsertCollection = async ({
         ? { connect: { id: existingCover.id } }
         : {
             create: {
-              ...pickClientImageColumns(image),
+              ...pickClientStillImageColumns(image),
               meta:
                 (sanitizeProvenance(image.meta as Record<string, unknown> | null | undefined) as
                   | Prisma.JsonObject

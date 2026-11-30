@@ -747,7 +747,7 @@ export function scanEntitiesInBackground(entityType: TextScanEntityType, entityI
  * checked (moderator edits are not); the check skips a model that is not public.
  */
 export function checkModelRulesInBackground(modelId: number) {
-  // Imported here: the action reaches model-version.service, which imports this module.
+  // Imported here: the action reaches model.service, which imports this module.
   import('~/server/services/text-scan/actions/model-rules')
     .then(({ checkModelRulesOnEdit }) => checkModelRulesOnEdit(modelId))
     .catch((error) =>

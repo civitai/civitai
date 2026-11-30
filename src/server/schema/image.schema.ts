@@ -21,6 +21,7 @@ import {
   ReviewReactions,
 } from '~/shared/utils/prisma/enums';
 import { zc } from '~/utils/schema-helpers';
+import { stillMediaTypeSchema } from '~/server/utils/image-columns';
 import { ImageSort, NsfwLevel, ViolationType } from './../common/enums';
 import { usernameSchema } from '~/shared/zod/username.schema';
 import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
@@ -271,6 +272,7 @@ export type ImageInput = z.infer<typeof imageInputSchema>;
  */
 export const imageReferenceInputSchema = imageInputSchema.extend({
   id: z.number().int().positive().optional(),
+  type: stillMediaTypeSchema,
 });
 export type ImageReferenceInput = z.infer<typeof imageReferenceInputSchema>;
 

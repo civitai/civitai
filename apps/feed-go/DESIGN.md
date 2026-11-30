@@ -619,13 +619,13 @@ the Node app unchanged, with the reason on `feed_go_fallback_total`.
 | 4 | A key containing `:` (a provider download token) is no session, without a lookup (`bearer-token.ts:77`) | signed out |
 | 5 | The orchestrator service token is no session, without a lookup (`bearer-token.ts:80`, `orchestrator-service-token.ts:13-18`) | signed out, compared as digests against `ORCHESTRATOR_SERVICE_TOKEN` |
 | 6 | The row is found by `generateSecretHash(key.trim())`, SHA-512 hex of key + `NEXTAUTH_SECRET` (`bearer-token.ts:81`, `packages/civitai-auth/src/secret-hash.ts:24`) | the same hash (`NEXTAUTH_SECRET`; unset → `bearer-unconfigured`); a key with a byte outside printable ASCII → `bearer-malformed` (Node reads the header as latin-1 and trims Unicode space) |
-| 7 | The row comes from the principal cache when it holds a live entry, else from the PRIMARY database (`bearer-token.ts:88-117`; `api-key-principal-cache.ts:115-137`) | the cache only: absent, a read error or an undecodable value → `bearer-key-cache-miss` (an unknown key is always this: the cache holds only known keys) |
+| 7 | The row comes from the principal cache when it holds a live entry, else from the PRIMARY database (`bearer-token.ts:88-117`; `api-key-principal-cache.ts:115-137`) | the cache; absent, a read error or an undecodable value → `bearer-key-cache-miss`. With `FEED_GO_BEARER_KEY_MISS_FILL` an ABSENT entry is read from the primary with the app's own `findFirst` (`internal/auth/bearer.go` `sqlAPIKeyByHash`), cached as `cacheApiKey` caches it (SET NX, PXAT lookup start + 30 s or the key's `expiresAt` if sooner, the same msgpack bytes), and decided as a hit; no row → `bearer-key-unknown` (the app answers no session; handed back, nothing cached), an uncacheable row → `bearer-key-uncacheable`, a failed read → `bearer-key-miss-failed`. A read error is not filled (the app's `fill: false`), nor is a shadow or probe sample's key hash |
 | 8 | A revocation tombstone `{revoked: true}` reads the primary (`api-key-principal-cache.ts:129`) | `bearer-key-revoked` |
 | 9 | Only a key with `clientId === null` and type `User` or `System` is served from the cache; anything else (OAuth `Access` tokens, `Refresh`, a missing `clientId`) reads the primary (`api-key-principal-cache.ts:87-92,133`; allow-list `bearer-token.ts:96`) | `bearer-key-uncacheable` |
 | 10 | An entry is live while `expiresAt` is null or not before now; else the primary, which also refuses an expired key (`api-key-principal-cache.ts:94-95,133`; `bearer-token.ts:97`) | live only with at least 5 s to spare (`BearerClockMargin`: the app's pod reads its own clock); else `bearer-key-expiry` |
 | 11 | The scope is `BigInt(tokenScopeWide ?? tokenScope)` (`packages/civitai-auth/src/token-scope.ts:184`) | the same; a value `BigInt` would not read as an integer → `bearer-key-cache-shape` |
 | 12 | A key holding a client-credentials-only bit (`AppStoreCatalogWrite`, `DownloadLink`) is no session on these routes (`bearer-token.ts:120`) | signed out |
-| 13 | `lastUsedAt` is written (fire-and-forget) when the cached value is null or more than an hour old (`bearer-token.ts:125-130`, `api-key-principal-cache.ts:200-216`) | `bearer-last-used`: this service writes no row. Within the hour (minus the 5 s margin) the app writes nothing either |
+| 13 | `lastUsedAt` is written (fire-and-forget) when the cached value is null or more than an hour old (`bearer-token.ts:125-130`, `api-key-principal-cache.ts:200-216`) | `bearer-last-used`: this service writes no row. Within the hour (minus the 5 s margin) the app writes nothing either. With `FEED_GO_BEARER_LAST_USED_WRITE` the write is made here as the app makes it (the claim `caches:api-key-last-used:<id>` SET NX EX 3600, a Redis error counting as claimed; then `UPDATE "ApiKey" SET "lastUsedAt" = now WHERE "id" = id` in the background; a failed update, or none matched, releases the claim) and the request is answered, as the app answers whether or not the write lands. The app's rule applies as written (no margin): on either side of the hour the answer is the same, and the shared claim keeps one write per key per hour. Still `bearer-last-used` on a shadow or probe sample and for a `lastUsedAt` that is neither a Date nor null; `bearer-last-used-busy` with `auth.MaxLastUsedInFlight` writes already running (nothing claimed) |
 | 14 | The user is the shared session cache entry `session:data2:<userId>`, else the auth hub (`bearer-token.ts:40`, `packages/civitai-auth/src/session-client.ts:192-196`) | the §4 session read: a miss `session-cache-miss`, a cleared entry `session-cache-cleared`, another id `session-id-mismatch` |
 | 15 | A banned user (`bannedAt` truthy) is no session (`bearer-token.ts:47`) | signed out (so, unlike a banned cookie session, the response is public, as the app's `cacheable` is) |
 | 16 | The moderation account, by id or username, is no session (`bearer-token.ts:48`) | signed out |
@@ -634,14 +634,33 @@ the Node app unchanged, with the reason on `feed_go_fallback_total`.
 | 19 | Only a full-scope (`tokenScope === Full`) personal `User` key with no OAuth client gives a cookie session's views: moderator rights (`withModeratorRightsFor`), the owner and moderator feed views (`credentialViews`, `moderatorView`, `galleryOwnerId`) and the per-procedure scope pass (`enforceTokenScope`) (`full-user-credential.ts:18-24,39-46,63-71`; `enforce-token-scope.ts:130`; `createContext.ts:94`) | served as that user, moderator flag kept; any other key (a `System` key, a scoped key, Full plus an opt-in bit) → `bearer-scoped-key`, because the ported feeds do not model a viewer without the owner view |
 | 20 | A key that resolved to a session is accepted from any origin (`createContext.ts:45-46`) and is not edge-cacheable (`createContext.ts:60`) | the same (§4, origin) |
 
-Signed-in answers carry no public cache headers, as for a cookie session. Nothing is written: no
-principal-cache fill (the app fills it on its next read), no `lastUsedAt`, no claim key.
+Signed-in answers carry no public cache headers, as for a cookie session. Nothing is written but the
+principal-cache fill of a miss with `FEED_GO_BEARER_KEY_MISS_FILL` (rule 7; off, the app fills it on
+its next read) and the hourly `lastUsedAt` claim and write with `FEED_GO_BEARER_LAST_USED_WRITE`
+(rule 13; off, the request falls back). With both on, a key filled from the primary is decided as a
+hit, so its due `lastUsedAt` write is made too, as the app makes it after `cacheApiKey`.
+
+**`FEED_GO_BEARER_KEY_MISS_FILL`** (default off). Needs `FEED_GO_BEARER_AUTH` and the primary open
+(`FEED_GO_COMPUTE_MISSES` and a primary-reading `FEED_GO_CACHE_WRITEBACK` cache); Load refuses it
+otherwise. The read is on the primary, never the replica: the app reads `dbWrite`, and its revocation
+argument (a tombstone outlasts every refill that read the old row, because that read began before the
+revoke committed) holds only for a read that sees every committed revoke; a lagging replica could
+also miss a key created moments ago. Concurrent misses of one key share one read and one write
+(singleflight), bounded together by 1 s; a request joining a read that began before a revoke
+committed can get the old row (bounded by the revoke's commit-to-tombstone time and that 1 s). At
+most `FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY` (default 2) fills run at once per process, since they
+share the primary pool with the write-back caches' miss reads: a miss past it reads nothing and
+falls back (`bearer-key-cache-miss`). Eval mode and a frozen clock never wire the fill. Counted as `feed_go_cache_miss_total{cache="api-key-principal"}`
+(`computed`, `error`) and `feed_go_cache_writes_total{cache="api-key-principal"}` (`written`, `nx_lost`,
+`error`), seeded only with the switch on. Neither the key nor its hash is logged.
 
 **What still falls back, and why.**
-- A key the principal cache does not hold: the app reads the primary database. The cache keeps a key
-  for 30 s after the app last read it, so a key in steady use is mostly held; a cold one is not.
-- The hourly `lastUsedAt` write, a system account's write key, OAuth tokens (never cached), and every
-  scoped key (rule 19).
+- A key the principal cache does not hold, with `FEED_GO_BEARER_KEY_MISS_FILL` off: the app reads the
+  primary database. The cache keeps a key for 30 s after the app last read it, so a key in steady use
+  is mostly held; a cold one is not. With the switch on, only a key the primary does not know
+  (`bearer-key-unknown`) or a failed read (`bearer-key-miss-failed`) still falls back here.
+- The hourly `lastUsedAt` write (unless `FEED_GO_BEARER_LAST_USED_WRITE`, rule 13), a system account's
+  write key, OAuth tokens (never cached), and every scoped key (rule 19).
 - `?token=` (the webhook token), several `Authorization` header lines (Node keeps the first, a proxy in
   between may not), and a key with a byte outside printable ASCII.
 - `/api/v1/images` and `/api/v1/models` keep every API credential a `bearer-token` fallback
@@ -650,6 +669,14 @@ principal-cache fill (the app fills it on its next read), no `lastUsedAt`, no cl
   (§16.10), with this resolver's principal-cache read.
 - Shadow and probe samples: the sampler forwards `authorization: present`, never the key, so a sample's
   API credential stays `bearer-token` (`auth.WithRedactedCredentials`).
+
+**`FEED_GO_BEARER_LAST_USED_WRITE`** (default off; rule 13). Writes through its own pool
+(`FEED_GO_API_KEY_WRITE_DATABASE_URL`, 2 connections): the primary login `DATABASE_URL` names is
+read-only, so the write needs a login allowed exactly `UPDATE ("lastUsedAt")` and `SELECT ("id")` on
+`"ApiKey"`. Load refuses the switch without `FEED_GO_BEARER_AUTH` or that URL; eval mode never wires
+it. Each write is bounded by 3 s and detached from the request; a draining shutdown waits for the
+writes in flight before closing the pool. Counted on `feed_go_bearer_last_used_total{result}` (written,
+failed, nx_lost, busy), seeded only with the switch on.
 
 **Residual, stated.** `ORCHESTRATOR_SERVICE_TOKEN` must be the app's value: unset here while set in the
 app, that token would be looked up as an ordinary key (rule 5). It is not an issued API key, so the
@@ -2586,7 +2613,7 @@ Outside every such event's window no viewer plays, whatever the flags, the live 
 viewer's settings say, so Node strips the hat keys and serves the feed without them, and so does this
 port, with no read: the answer is the HatTurfIgnored one.
 
-The window is the Node registry's turf events (`events` in `src/server/events/index.ts`; today only
+The window is the Node registry's turf events (`events` in `src/server/events/registered-events.ts`; today only
 `birthday2026`, 2026-11-01T00:00Z to 2026-12-01T00:00Z), mirrored in `internal/feed/hat_turf.go` and
 read back from the TypeScript source by `TestTurfEventsMirrorNode`, which fails when an event gains or
 loses a `turf` config, a date moves, `PLAYER_TTL_MS` changes or `isRunning` is rewritten. It is

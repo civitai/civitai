@@ -197,7 +197,10 @@ const liftedMetadata = (stripped: RawBuilder<unknown>) => sql`(CASE WHEN ${OWNER
   ELSE ${stripped} END)`;
 
 const recompute = async (imageId: number) => {
-  await sql`SELECT update_nsfw_levels_new(ARRAY[${imageId}::int])`.execute(dbWrite);
+  // A song is rated only by its own scans, never recomputed from its tags.
+  await sql`SELECT update_nsfw_levels_new(ARRAY(SELECT id FROM "Image" WHERE id = ${imageId}::int AND type <> 'audio'))`.execute(
+    dbWrite
+  );
   await invalidateThumbnails(imageId);
   await bustProfilePictures({ imageIds: [imageId] });
   await queueDocumentsForImageMinorChanges({ levelImageIds: [imageId] });

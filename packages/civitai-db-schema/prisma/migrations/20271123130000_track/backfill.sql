@@ -1,7 +1,7 @@
 -- Backfill for migration.sql: "Image".metadata.coverImageId and "Image".metadata.genre into "Track".
--- Run by hand, dry run first, right after migration.sql on any environment that holds song data.
--- Skip it on prod while prod holds no audio rows: no index covers type = 'audio', so the candidate
--- scan reads the whole "Image" table to find none.
+-- Run by hand, dry run first, on any environment that holds song data, after migration.sql and
+-- 20271126130000_image_audio_id_idx: without that partial index on type = 'audio', the candidate
+-- scan reads the whole "Image" table.
 --
 -- Rules (from the code's own definitions, post.service.ts):
 --  * one row per audio "Image" whose metadata names a qualifying cover or a valid genre;

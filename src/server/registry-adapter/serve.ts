@@ -15,7 +15,8 @@
  *     traffic.
  *   - A consumer that keeps the socket's buffer full for {@link SLOW_CONSUMER_MS} is ended with
  *     `slow_consumer`.
- *   - A subscription over a cap on open subscriptions (`limits.ts`) is 503 `unavailable`.
+ *   - A subscription over a cap on open subscriptions (`limits.ts`) is 503 `unavailable`. One
+ *     this source can never serve (rule 4) is `end` before the caps and the token are checked.
  *   - Auth (`auth.ts`): the token is the `Authorization: Bearer` header; without one the request
  *     is anonymous. `invalid_token` before the stream is 401 with its JSON body and a
  *     `WWW-Authenticate: Bearer error=…` header; after, an `error` event, at the token's expiry or
@@ -40,6 +41,7 @@ import {
 import type { SubscriptionLimiter, SubscriptionSlot } from '~/server/registry-adapter/limits';
 import type { Adapter, ErrorCode, StreamEvent } from '~/server/registry-adapter/protocol';
 import { HTTP_STATUS, ProtocolError, subscribeRequest } from '~/server/registry-adapter/protocol';
+import type { NeverServedBinding } from '~/server/registry-adapter/never-served';
 import type { PolicyEnforcer } from '~/server/registry-adapter/policy-enforce';
 import { decidePrincipal } from '~/server/registry-adapter/policy-enforce';
 import type { PolicyShadow } from '~/server/registry-adapter/policy-shadow';
@@ -54,6 +56,7 @@ import {
   SLOW_CONSUMER_MS,
   createSubscriber,
   drained,
+  neverServed,
 } from '~/server/registry-adapter/subscription';
 
 const HEARTBEAT_MS = 15_000;
@@ -220,6 +223,12 @@ export type ServeOptions = {
    */
   onRegion?: (line: string) => void;
   /**
+   * Called with each request answered `end` before the caps and the token because this source
+   * can never serve it (`neverServed`), with the request's schema: counted, and logged at most
+   * once a window (`never-served.ts`). Nothing about the caller is passed.
+   */
+  onNeverServed?: (binding: NeverServedBinding, schema: string) => void;
+  /**
    * Compares each subscription's decision with the content-policy service's, without waiting for
    * it and without changing it (`policy-shadow.ts`). Without it, nothing is compared.
    */
@@ -264,6 +273,13 @@ export function handleRequest(
         // Optional: a request handed to `handleRequest` directly need not carry a socket.
         remoteAddress: req.socket?.remoteAddress,
       };
+      // Before the caps and the token: see neverServed.
+      if (neverServed(adapter, request)) {
+        opts.onNeverServed?.('http', request.schema);
+        stream = openStream(res, opts.slowConsumerMs ?? SLOW_CONSUMER_MS, false);
+        await stream.sink.send({ type: 'end' });
+        return;
+      }
       // The total and per-address caps before the token is verified; per token once it is.
       slot = opts.limiter?.acquire(clientAddress(origin));
       const restricted = opts.regionRestricted ?? regionRestricted;

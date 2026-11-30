@@ -83,7 +83,7 @@ async function findInDocStore(args: {
   manifest: unknown;
   key: string;
 }): Promise<DocStoreResult> {
-  const { declaredCollections } = await import('~/server/services/apps/doc-store-access');
+  const { declaredCollections } = await import('~/server/services/apps/doc-store-declared');
   const { collectionNeedsPublishScope } = await import(
     '~/shared/constants/block-storage.constants'
   );

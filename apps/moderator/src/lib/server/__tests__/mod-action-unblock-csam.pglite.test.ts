@@ -62,7 +62,7 @@ CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
-  "type" TEXT,
+  "type" TEXT NOT NULL DEFAULT 'image',
   "needsReview" TEXT,
   "blockedFor" TEXT,
   "ingestion" TEXT,

@@ -1,8 +1,7 @@
-import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { bustBuzzLimitCache, deleteAuthSubject } from '~/server/http/orchestrator/api-key-spend';
+import { deleteAuthSubject } from '~/server/http/orchestrator/api-key-spend';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import { simpleBuzzLimitToBudgets, type BuzzLimit } from '~/server/schema/api-key.schema';
+import { simpleBuzzLimitToBudgets } from '~/server/schema/api-key.schema';
 import { revokeCivitaiUserTokens } from '~/server/services/orchestrator/civitai';
 import { BLOCK_SCOPE_TO_OAUTH_BIT } from '~/shared/constants/block-scope.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -12,6 +11,9 @@ import {
   liveGrantedScopes,
   readGrantRow,
 } from './scope-grant.service';
+import { writeOauthConsent } from './oauth-consent-write';
+
+export { writeOauthConsent };
 
 export interface OauthConsentMirror {
   clientId: string;
@@ -52,10 +54,6 @@ function blockScopesToOauthScope(scopes: Iterable<string>): bigint {
     if (typeof bit === 'bigint') scope |= bit;
   }
   return scope;
-}
-
-function sameLimit(a: BuzzLimit | null, b: BuzzLimit | null): boolean {
-  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
 /**
@@ -161,37 +159,6 @@ export async function syncOauthConsentFromGrant(opts: {
 
   await writeOauthConsent({ userId, clientId, scope, buzzLimit });
   return { clientId, scope };
-}
-
-export async function writeOauthConsent(opts: {
-  userId: number;
-  clientId: string;
-  scope: bigint;
-  buzzLimit: BuzzLimit | null;
-}): Promise<void> {
-  const { userId, clientId, scope, buzzLimit } = opts;
-  const existing = await dbWrite.oauthConsent.findUnique({
-    where: { userId_clientId: { userId, clientId } },
-    select: { buzzLimit: true },
-  });
-  await dbWrite.oauthConsent.upsert({
-    where: { userId_clientId: { userId, clientId } },
-    create: { userId, clientId, scope, buzzLimit: buzzLimit ?? Prisma.DbNull },
-    update: { scope, buzzLimit: buzzLimit ?? Prisma.DbNull },
-    select: { id: true },
-  });
-
-  if (existing && !sameLimit(existing.buzzLimit as BuzzLimit | null, buzzLimit)) {
-    try {
-      await bustBuzzLimitCache({ userId, subject: { type: 'oauth', id: clientId } });
-    } catch (err) {
-      logToAxiom({
-        type: 'oauth.bust-cache.failed',
-        message: `bust-cache failed for oauth client ${clientId} user ${userId}`,
-        error: safeError(err),
-      });
-    }
-  }
 }
 
 /**

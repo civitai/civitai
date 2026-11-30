@@ -460,7 +460,7 @@ describe('resolveEntityAppeal on an image', () => {
       ALTER TABLE "User" ADD "deletedAt" timestamp;
       CREATE TABLE "Image" (id int PRIMARY KEY, url text NOT NULL DEFAULT 'u', "userId" int, "postId" int,
       "pHash" bigint, "nsfwLevel" int NOT NULL, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
-      "needsReview" text, "blockedFor" text, metadata jsonb, ingestion "ImageIngestionStatus");
+      "needsReview" text, "blockedFor" text, metadata jsonb, ingestion "ImageIngestionStatus", type text NOT NULL DEFAULT 'image');
       INSERT INTO "User" (id) VALUES (1);
       INSERT INTO "Image" (id, "userId", "postId", "pHash", "nsfwLevel", "needsReview", "blockedFor", metadata, ingestion)
         VALUES (128489949, 1, NULL, 999, 32, 'appeal', 'moderated', '{}'::jsonb, 'Blocked');`);
@@ -673,7 +673,7 @@ describe('handleUnblockImages — minor queue Accept truth table', () => {
       CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, "nsfwLevel" int NOT NULL,
       minor boolean NOT NULL, "needsReview" text, "blockedFor" text, metadata jsonb,
       "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb,
-      "nsfwLevelLocked" boolean NOT NULL DEFAULT false);
+      "nsfwLevelLocked" boolean NOT NULL DEFAULT false, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
       CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text);`);
     const levels: [number, boolean][] = [
@@ -741,7 +741,7 @@ describe('handleUnblockImages while the owner is deleted', () => {
       CREATE TABLE "Image" (id int PRIMARY KEY, url text, "pHash" bigint, "userId" int, "postId" int, "nsfwLevel" int NOT NULL,
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
-      "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb);
+      "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text);
       CREATE DOMAIN "JobQueueType" AS text;
       CREATE TABLE "JobQueue" ("entityId" int, "entityType" "EntityType", type "JobQueueType",
@@ -859,7 +859,7 @@ describe('handleUnblockImages and the CSAM review flag', () => {
       CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, "postId" int, "nsfwLevel" int NOT NULL,
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
-      "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb);
+      "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       INSERT INTO "User" VALUES (1, now()), (2, NULL);
       INSERT INTO "Image" (id, "userId", "nsfwLevel", "needsReview", "blockedFor", ingestion) VALUES
         (1, 2, 32, 'csam', 'moderated', 'Blocked'),
@@ -972,7 +972,7 @@ describe('rescanUnratedImages after a lift kept blocked for a deleted owner', ()
     const pg = new PGlite();
     await pg.exec(`CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Rescan', 'Error', 'Blocked');
       CREATE TABLE "Image" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL, "blockedFor" text,
-        ingestion "ImageIngestionStatus", "scanJobs" jsonb);
+        ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
       CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text);
       INSERT INTO "Image" VALUES (1, 0, NULL, 'Scanned', NULL), (2, 0, NULL, 'Scanned', NULL);
@@ -1021,7 +1021,7 @@ describe('handleUnblockImages and the feed sort', () => {
         "acceptableMinor" boolean NOT NULL DEFAULT false, minor boolean NOT NULL DEFAULT false,
         poi boolean NOT NULL DEFAULT false, "modelRestricted" boolean NOT NULL DEFAULT false,
         "nsfwLevel" int NOT NULL DEFAULT 0, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
-        metadata jsonb NOT NULL DEFAULT '{}', "scanJobs" jsonb);
+        metadata jsonb NOT NULL DEFAULT '{}', "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
       CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text);
       INSERT INTO "User" VALUES (1, NULL, NULL);
@@ -1110,7 +1110,7 @@ describe('handleUnblockImages and an image withheld from the moderator', () => {
       CREATE TABLE "Image" (id int PRIMARY KEY, url text NOT NULL, "pHash" bigint, "userId" int,
       "postId" int, "nsfwLevel" int NOT NULL, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
-      "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb);
+      "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "ModActivity" ("userId" int, "entityType" text, "entityId" int, activity text);
       CREATE DOMAIN "JobQueueType" AS text;
       CREATE TABLE "JobQueue" ("entityId" int, "entityType" "EntityType", type "JobQueueType",
@@ -1211,7 +1211,7 @@ describe('a lift of a Blocked, rating-locked image', () => {
       CREATE TABLE "Image" (id int PRIMARY KEY, url text NOT NULL, "pHash" bigint, "userId" int,
       "postId" int, "nsfwLevel" int NOT NULL, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
-      "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb);
+      "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       -- Stands in for the tag recompute: rates an unlocked row at R, as its tags would.
       CREATE FUNCTION update_nsfw_levels_new(ids int[]) RETURNS void LANGUAGE sql AS
         $$ UPDATE "Image" SET "nsfwLevel" = ${TAG_LEVEL} WHERE id = ANY(ids) AND NOT "nsfwLevelLocked" $$;

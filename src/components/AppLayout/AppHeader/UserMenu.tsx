@@ -27,7 +27,6 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import clsx from 'clsx';
-import dynamic from 'next/dynamic';
 import type { LinkProps } from 'next/link';
 import { useRouter } from 'next/router';
 import { markAddAccountFlow } from '~/components/Onboarding/new-account-notice';
@@ -82,18 +81,6 @@ function useUserMenuContext() {
   return useContext(UserMenuCtx);
 }
 
-// ssr: false: rendered on the server, the lazy chunk was not ready at hydration and React
-// reported a mismatch.
-const UserMenuV2 = dynamic(() => import('~/components/AppLayout/AppHeader/UserMenuV2/UserMenuV2'), {
-  ssr: false,
-  loading: () => <UserMenuTrigger open={false} />,
-});
-
-export function UserMenu() {
-  const features = useFeatureFlags();
-  return features.userMenuV2 ? <UserMenuV2 /> : <LegacyUserMenu />;
-}
-
 /** `badge` is the count label (e.g. "5", "99+"); it is drawn exactly like the bell's and chat's. */
 export const UserMenuTrigger = forwardRef<
   HTMLButtonElement,
@@ -137,7 +124,7 @@ export const UserMenuTrigger = forwardRef<
   );
 });
 
-function LegacyUserMenu() {
+export function LegacyUserMenu() {
   const isMobile = useIsMobile({ breakpoint: 'md' });
   const [open, setOpen] = useState(false);
 
