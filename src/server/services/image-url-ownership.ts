@@ -249,7 +249,6 @@ export async function assertClientImageUrlsUsable({
     if (owned.length) throw imageUrlUnavailableError();
   } else if ((await keysOnOtherRows({ keys, userId, shopRow, db, firstOnly: true })).length)
     throw imageUrlUnavailableError();
-  // Only once the keys are accepted.
   startUploadBytesCheck({ keys: urls.flatMap(keysIn), site, db });
 }
 
@@ -614,7 +613,6 @@ export async function assertClientKeysIssuedToCaller({
   const issuers = await keyIssuers({ ...args, now });
   const { tooMany, issuedToOthers, unrecorded: remaining, requestLogReadFailed } = issuers;
   if (tooMany || issuedToOthers.length) throw imageUrlUnavailableError();
-  // Only once the keys are accepted.
   const startCheck = () =>
     startUploadBytesCheck({ keys: args.urls.flatMap(keysIn), site, db: args.db });
   if (!remaining.length) return startCheck();

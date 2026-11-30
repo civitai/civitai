@@ -7,6 +7,7 @@ import type { RedisKeyTemplateCache } from '~/server/redis/client';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { sniffImageFormat } from '~/shared/utils/image-magic-bytes';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
+import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { getImageUploadProbeBackend } from '~/utils/s3-utils';
 
 /**
@@ -269,18 +270,14 @@ async function readPrefix(
   }
 }
 
-function withDeadline<T>(promise: Promise<T>, ms: number) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
-  });
-  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
-}
-
 async function markedKeys(keys: string[]) {
   if (!keys.length) return new Set<string>();
   try {
-    const values = await withDeadline(redis.mGet(keys.map(markerKey)), MARKER_DEADLINE_MS);
+    const values = await withTimeoutFallback(
+      redis.mGet(keys.map(markerKey)),
+      MARKER_DEADLINE_MS,
+      null
+    );
     return new Set(keys.filter((_, i) => values?.[i] != null));
   } catch {
     return new Set<string>();
@@ -302,9 +299,10 @@ async function keysWithRows(keys: string[]) {
 /** Kept small: the verdict and the etag it was read under, for a later recheck. */
 async function mark(key: string, outcome: UploadBytesOutcome, etag: string | null) {
   try {
-    await withDeadline(
+    await withTimeoutFallback(
       redis.set(markerKey(key), `${outcome}:${etag ?? ''}`, { EX: markerTtlSeconds(outcome) }),
-      MARKER_DEADLINE_MS
+      MARKER_DEADLINE_MS,
+      null
     );
   } catch {
     // The next save checks the key again.
