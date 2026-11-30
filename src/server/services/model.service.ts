@@ -2003,9 +2003,12 @@ export const getModelsWithImagesAndModelVersions = async ({
   excludeModelIds,
   coverage,
   heldViewer,
+  ownerView = heldViewer ?? true,
 }: {
   input: GetAllModelsOutput;
   user?: SessionUser;
+  /** `getModelsRaw`'s `ownerView`; defaults to `heldViewer` when that is set. */
+  ownerView?: boolean;
   /**
    * Set when `user` signed in with a session or a full-access key: only then do a held model's
    * owner and moderators see its showcase whole, as in the gallery (`withoutHeldFromViewer`).
@@ -2047,7 +2050,7 @@ export const getModelsWithImagesAndModelVersions = async ({
   const { items, isPrivate, nextCursor } = await getModelsRaw({
     input: rawInput,
     user,
-    ownerView: heldViewer ?? true,
+    ownerView,
     domain,
     include: ['cosmetics'],
     eventDecorationViewer,

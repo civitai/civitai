@@ -33,7 +33,7 @@ function ctx(credential: Record<string, unknown> = {}) {
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
     apiKeyId: null,
-    features: { creatorJourney: true, trpcFlagGuardPerRequest: true },
+    features: { creatorJourney: true, siteAppealForm: true, trpcFlagGuardPerRequest: true },
     track: { action: vi.fn(async () => undefined) },
     ip: '127.0.0.1',
     cache: {},
@@ -50,6 +50,7 @@ const READS: Record<string, (c: Ctx) => Promise<unknown>> = {
   'report.getLatestAppeal': (c) =>
     reportRouter.createCaller(c).getLatestAppeal({ entityId: 1, entityType: 'Image' }),
   'report.getLockReviewState': (c) => reportRouter.createCaller(c).getLockReviewState({ id: 1 }),
+  'report.getSiteAppealState': (c) => reportRouter.createCaller(c).getSiteAppealState(),
   'creatorJourney.getMyRemovedImages': (c) =>
     creatorJourneyRouter.createCaller(c).getMyRemovedImages(),
 };

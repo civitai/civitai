@@ -69,6 +69,7 @@ export const reportRouter = router({
   // #region [site appeal form] reachable by banned and muted accounts, see `restrictedAccountAppealProcedure`
   getSiteAppealState: restrictedAccountAppealProcedure
     .meta({ requiredScope: TokenScope.UserRead })
+    .use(ownerViewOnly)
     .query(({ ctx }) => getSiteAppealState({ user: ctx.user })),
   submitSiteAppeal: restrictedAccountAppealProcedure
     .meta({ requiredScope: TokenScope.SocialWrite })
