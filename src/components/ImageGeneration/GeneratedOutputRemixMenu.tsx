@@ -77,6 +77,7 @@ function GeneratedOutputRemixMenuContent({
             url: output.url,
             meta: getStepMeta(output.step),
             generationWorkflowId: output.workflowId,
+            blobId: output.id,
           },
         ],
         router,
