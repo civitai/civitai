@@ -25,8 +25,8 @@ export const DATASET_RATING_DEADLINE_MS = 30_000;
 /** Rating calls in flight per job. */
 export const DATASET_RATING_CONCURRENCY = 2;
 /** Per user per UTC day, across pods: images sent to the rater, and Review's count requests. */
-export const DATASET_RATING_DAILY_CALLS = 1000;
-export const DATASET_RATING_DAILY_LOOKUPS = 300;
+export const DATASET_RATING_DAILY_CALLS = 5000;
+export const DATASET_RATING_DAILY_LOOKUPS = 2000;
 /** Per user per UTC day: dataset files Review reads to see whether they're ready to train. */
 export const UPLOAD_READINESS_DAILY_PROBES = 20_000;
 
