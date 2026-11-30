@@ -223,6 +223,48 @@ describe('🔴 a request this source can never serve is end before the caps and 
     expect([res.status, JSON.parse(res.text).error]).toEqual([401, 'invalid_token']);
     expect(verifyToken).toHaveBeenCalledTimes(1);
   });
+
+  // Rule 4/5: urns some of which are this source's may be served later, so the request is not
+  // `end`; it goes on to auth like any other (`servesAnyUrn` is `some`, never `every`).
+  it('🔴 urns mixing this namespace and another are not end: a bad token is 401, verified once', async () => {
+    const verifyToken = vi.fn<VerifyToken>(async () => null);
+    const onNeverServed = vi.fn();
+    const mixed =
+      `&urn=${encodeURIComponent('urn:apps.civitai.com:app/orbit-notes')}` +
+      `&urn=${encodeURIComponent('urn:huggingface:black-forest-labs/FLUX.3-dev@a1b2c3d')}`;
+    const res = await getWith(
+      sub(APPS, mixed),
+      { verifyToken, onNeverServed },
+      { authorization: 'Bearer not-a-token' }
+    );
+    expect([res.status, JSON.parse(res.text).error]).toEqual([401, 'invalid_token']);
+    expect(verifyToken).toHaveBeenCalledTimes(1);
+    expect(onNeverServed).not.toHaveBeenCalled();
+  });
+
+  it('the early end logs one line naming the binding and the schema, and no caller', async () => {
+    const logged: string[] = [];
+    const res = await getWith(
+      sub('urn:schema:civitai-schemas:model@v1'),
+      { onNeverServed: (line) => logged.push(line) },
+      { authorization: 'Bearer tok-5521', 'cf-connecting-ip': '192.0.2.7' }
+    );
+    expect(res.text).toBe('event: end\ndata: {}\n\n');
+    expect(logged).toEqual([
+      'subscription end: never served binding=http schema="urn:schema:civitai-schemas:model@v1"',
+    ]);
+  });
+
+  it('a schema with a newline is logged as one escaped line, cut to its bound', async () => {
+    const logged: string[] = [];
+    const schema = `urn:schema:x\nsubscription region: forged${'y'.repeat(400)}`;
+    await getWith(sub(schema), { onNeverServed: (line) => logged.push(line) });
+    expect(logged).toEqual([
+      `subscription end: never served binding=http schema="urn:schema:x\\nsubscription region: forged${'y'.repeat(
+        256 - 40
+      )}"`,
+    ]);
+  });
 });
 
 describe('🔴 each HTTP subscription logs its region decision once, and no address', () => {

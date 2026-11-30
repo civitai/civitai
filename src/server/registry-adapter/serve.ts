@@ -56,6 +56,7 @@ import {
   createSubscriber,
   drained,
   neverServed,
+  neverServedLine,
 } from '~/server/registry-adapter/subscription';
 
 const HEARTBEAT_MS = 15_000;
@@ -222,6 +223,11 @@ export type ServeOptions = {
    */
   onRegion?: (line: string) => void;
   /**
+   * Called with one line (`neverServedLine`) per request answered `end` before the caps and the
+   * token because this source can never serve it (`neverServed`). It names no caller.
+   */
+  onNeverServed?: (line: string) => void;
+  /**
    * Compares each subscription's decision with the content-policy service's, without waiting for
    * it and without changing it (`policy-shadow.ts`). Without it, nothing is compared.
    */
@@ -269,6 +275,7 @@ export function handleRequest(
       // A stream that will never exist is `end` (rule 4) before the caps and the token: it holds
       // no slot, and is the same answer for every caller (`neverServed`).
       if (neverServed(adapter, request)) {
+        opts.onNeverServed?.(neverServedLine('http', request.schema));
         stream = openStream(res, opts.slowConsumerMs ?? SLOW_CONSUMER_MS, false);
         await stream.sink.send({ type: 'end' });
         return;

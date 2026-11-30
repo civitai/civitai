@@ -242,6 +242,7 @@ function main() {
     );
   }
   const onRegion = (line: string) => console.log('registry-adapter:', line);
+  const onNeverServed = (line: string) => console.log('registry-adapter:', line);
   // Shadow mode: off unless REGISTRY_ADAPTER_POLICY_URL is set; it never changes a decision.
   // Enforcement: off unless REGISTRY_ADAPTER_POLICY_ENFORCE=1 as well. A misconfiguration of
   // either never stops the adapter (`startPolicy`).
@@ -250,7 +251,15 @@ function main() {
     enforce: policyEnforce,
     registry: policyRegistry,
   } = startPolicy(process.env);
-  const auth = { verifyToken, resource, limiter, onRegion, policyShadow, policyEnforce };
+  const auth = {
+    verifyToken,
+    resource,
+    limiter,
+    onRegion,
+    onNeverServed,
+    policyShadow,
+    policyEnforce,
+  };
 
   const listingRelays = parseListingRelays(process.env.REGISTRY_ADAPTER_LISTING_RELAYS);
   const listings = listingRelays.size > 0;

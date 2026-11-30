@@ -172,6 +172,21 @@ export function neverServed(
   return !adapter.serves(req.schema) || !servesAnyUrn(req.urns, adapter.namespace);
 }
 
+/** The longest schema {@link neverServedLine} logs; a request's schema is the client's own text. */
+export const NEVER_SERVED_SCHEMA_MAX = 256;
+
+/**
+ * The one log line for a request a binding answered `end` because of {@link neverServed}: the
+ * binding and the schema, and nothing about the caller (no token has been verified yet). The
+ * schema is the client's own text, so it is cut to {@link NEVER_SERVED_SCHEMA_MAX} and written
+ * as a JSON string: a newline or a control character in it cannot start a forged line.
+ */
+export function neverServedLine(binding: 'http' | 'grpc', schema: string): string {
+  return `subscription end: never served binding=${binding} schema=${JSON.stringify(
+    schema.slice(0, NEVER_SERVED_SCHEMA_MAX)
+  )}`;
+}
+
 export function createSubscriber(
   adapter: Adapter,
   /** The binding this subscriber serves (`AdapterContext.binding`); absent is HTTP. */

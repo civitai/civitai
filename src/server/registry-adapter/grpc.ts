@@ -84,6 +84,7 @@ import {
   createSubscriber,
   drained,
   neverServed,
+  neverServedLine,
 } from '~/server/registry-adapter/subscription';
 
 /** The spec's proto block, unchanged but for the `syntax` line it needs to parse. */
@@ -463,6 +464,8 @@ export function createGrpcServer(
     regionRestricted?: (origin: RequestOrigin) => boolean;
     /** As for HTTP: called with one line per subscription once its token is accepted. */
     onRegion?: (line: string) => void;
+    /** As for HTTP: one line per request answered `end` before the caps and the token. */
+    onNeverServed?: (line: string) => void;
     /** As for HTTP: the content-policy shadow comparison (`policy-shadow.ts`). */
     policyShadow?: PolicyShadow;
     /** As for HTTP: content-policy enforcement (`policy-enforce.ts`). */
@@ -492,7 +495,10 @@ export function createGrpcServer(
           });
           // A stream that will never exist is `end` (rule 4) before the caps and the token: it
           // holds no slot, and is the same answer for every caller (`neverServed`).
-          if (neverServed(adapter, request)) return await sink.send({ type: 'end' });
+          if (neverServed(adapter, request)) {
+            opts.onNeverServed?.(neverServedLine('grpc', request.schema));
+            return await sink.send({ type: 'end' });
+          }
           const origin = originOf(call, request.meta);
           // The total and per-address caps before the token is verified; per token once it is.
           slot = opts.limiter?.acquire(clientAddress(origin));

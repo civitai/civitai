@@ -81,10 +81,12 @@ async function viaGrpc(
     limiter?: SubscriptionLimiter;
     regionRestricted?: (origin: RequestOrigin) => boolean;
     verifyToken?: VerifyToken;
+    onNeverServed?: (line: string) => void;
   } = {}
 ): Promise<Outcome> {
   const server = createGrpcServer(a, {
     onRegion: extra.onRegion,
+    onNeverServed: extra.onNeverServed,
     limiter: extra.limiter,
     regionRestricted: extra.regionRestricted,
     verifyToken: extra.verifyToken,
@@ -310,6 +312,48 @@ describe('🔴 a request this source can never serve is end before the caps and 
       error: { code: grpc.status.UNAUTHENTICATED, reason: 'invalid_token' },
     });
     expect(verifyToken).toHaveBeenCalledTimes(1);
+  });
+
+  // Rule 4/5: urns some of which are this source's may be served later, so the request is not
+  // `end`; it goes on to auth like any other (`servesAnyUrn` is `some`, never `every`).
+  it('🔴 urns mixing this namespace and another are not end: a bad token is UNAUTHENTICATED, verified once', async () => {
+    const verifyToken = vi.fn<VerifyToken>(async () => null);
+    const onNeverServed = vi.fn();
+    const res = await viaGrpc(
+      catalog([[ent('alpha', 'r1')]]),
+      {
+        urns: [
+          'urn:apps.civitai.com:app/alpha',
+          'urn:huggingface:black-forest-labs/FLUX.3-dev@a1b2c3d',
+        ],
+      },
+      undefined,
+      SPEC_PATH,
+      { verifyToken, onNeverServed, metadata: bearer('Bearer not-a-token') }
+    );
+    expect(res).toEqual({
+      events: [],
+      error: { code: grpc.status.UNAUTHENTICATED, reason: 'invalid_token' },
+    });
+    expect(verifyToken).toHaveBeenCalledTimes(1);
+    expect(onNeverServed).not.toHaveBeenCalled();
+  });
+
+  it('the early end logs one line naming the binding and the schema, and no caller', async () => {
+    const logged: string[] = [];
+    const metadata = bearer('Bearer tok-5521');
+    metadata.set('cf-connecting-ip', '192.0.2.7');
+    const res = await viaGrpc(
+      catalog([[ent('alpha', 'r1')]]),
+      { schema: 'urn:schema:elsewhere.example:model@v1' },
+      undefined,
+      SPEC_PATH,
+      { onNeverServed: (line) => logged.push(line), metadata }
+    );
+    expect(res).toEqual({ events: [{ type: 'end' }] });
+    expect(logged).toEqual([
+      'subscription end: never served binding=grpc schema="urn:schema:elsewhere.example:model@v1"',
+    ]);
   });
 });
 
