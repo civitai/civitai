@@ -1610,9 +1610,11 @@ export const upsertCollection = async ({
     mode: requestedMode,
     metadata,
     tags,
+    // Named so it stays out of `collectionItem`, which is spread into the first item's create.
+    ownerView,
     ...collectionItem
   } = input;
-  const coverOwnerId = ownerViewerId(userId, input.ownerView);
+  const coverOwnerId = ownerViewerId(userId, ownerView);
   // Moderator-only on create and update. System writers that need a mode create the row directly.
   const mode = isModerator ? requestedMode : undefined;
 
@@ -2007,7 +2009,7 @@ export const upsertCollection = async ({
         ids: [itemId],
         userId,
         isModerator,
-        ownerView: input.ownerView,
+        ownerView,
       });
   }
 
