@@ -957,10 +957,8 @@ func (d *InfiniteDeps) hubDeps() hubDeps {
 	return hubDeps{hubs: hubs, models: d.Sources, holds: d.holdGallery()}
 }
 
-// postGalleryWithheld is getGalleryPostIds past its first read, for a request that names posts and
-// selects a withheld model: the request without its list withholds whole (isModelGalleryWithheld),
-// and a listed post withheld from the viewer (GalleryStore.WithheldPosts) is dropped from in.PostIDs.
-// Withheld when nothing is left to serve.
+// postGalleryWithheld is getGalleryPostIds past its first read: it drops the listed posts withheld
+// from the viewer from in.PostIDs, and reports withheld when none is left. Mutates in.
 func postGalleryWithheld(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, viewerID int) (bool, error) {
 	if in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 {
 		if withheld, err := singleGalleryWithheld(ctx, d, in, viewerID); err != nil || withheld {
@@ -999,7 +997,6 @@ func postGalleryWithheld(ctx context.Context, d *InfiniteDeps, in *InfiniteInput
 	return len(visible) == 0, nil
 }
 
-// postsFound is whether the version cache holds every one of the posts.
 func postsFound(ctx context.Context, d *InfiniteDeps, postIDs []int) (bool, error) {
 	if len(postIDs) == 0 {
 		return true, nil
