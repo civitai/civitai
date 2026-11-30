@@ -699,6 +699,35 @@ func TestLoadNodeTimeoutParityDefaultOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_NODE_TIMEOUT_PARITY is off unless set, and is its own: FEED_GO_NODE_TIMEOUT_PARITY does
+// not turn it on, nor it that, and it does not change the request budget it overrides on its routes.
+func TestLoadV1NodeTimeoutParityDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_NODE_TIMEOUT_PARITY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.V1NodeTimeoutParity != want {
+			t.Errorf("FEED_GO_V1_NODE_TIMEOUT_PARITY=%q -> %v, want %v", in, c.V1NodeTimeoutParity, want)
+		}
+		if c.NodeTimeoutParity {
+			t.Errorf("FEED_GO_V1_NODE_TIMEOUT_PARITY=%q turned on FEED_GO_NODE_TIMEOUT_PARITY", in)
+		}
+		if c.RequestBudget != 6*time.Second {
+			t.Errorf("FEED_GO_V1_NODE_TIMEOUT_PARITY=%q: RequestBudget %v, want 6s", in, c.RequestBudget)
+		}
+	}
+	t.Setenv("FEED_GO_V1_NODE_TIMEOUT_PARITY", "")
+	t.Setenv("FEED_GO_NODE_TIMEOUT_PARITY", "true")
+	if c, err := Load(); err != nil || c.V1NodeTimeoutParity {
+		t.Fatalf("FEED_GO_NODE_TIMEOUT_PARITY alone: v1 parity=%v err=%v, want false", c.V1NodeTimeoutParity, err)
+	}
+}
+
 // The publishedOnly port's switch is off unless set, and is its own: FEED_GO_SERVE_INFINITE does not
 // turn it on, and it does not turn on FEED_GO_SERVE_INFINITE.
 func TestLoadInfinitePublishedOnlyPortDefaultOff(t *testing.T) {

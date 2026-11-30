@@ -2860,13 +2860,26 @@ nor a fallback.
   computation past 6 s is not the `deadline` fallback (which the app then runs again from the start)
   but answered here, as the app answers it. 90 s is past anything those procedures take in a working
   cluster and short of the edge's own wait, so a request the app would still be answering is never cut
-  here. The public listener's write deadline is sized for it (`server.ListenerBudget`). The shadow, the
+  here. The public listener's write deadline is sized for it (`Server.ListenerBudget`). The shadow, the
   Go-first probe and every other route keep the request budget. A computation past the request
   budget holds its serve slot for the rest of its run, so at most `FEED_GO_NODE_PARITY_LONG_IN_FLIGHT`
   (default 4) of them run past it at once per pod (`Server.parityLongSlot`): one that reaches the
   request budget with none free is cancelled and is the `deadline` hand-back, as without the switch
   (`feed_go_parity_long_refused_total`). A burst of slow statements then holds at most that many of the
   pod's serve slots past 6 s, and the other routes keep the rest. Rollback: switch off.
+- **The REST routes' timeouts (`FEED_GO_V1_NODE_TIMEOUT_PARITY`, default off).** The same for the
+  public `GET /api/v1/models` list (§16.8) and `GET /api/v1/images` (§13.8): the app's handlers have
+  no request deadline either (`runModelSearch` and `runImageSearch` run to their end; the images
+  route's bulkhead is a concurrency cap, not a timer, and its page query's 20 s ceiling is mirrored
+  already). Measured on `deadline` hand-backs of those routes over 24 h (103 traces): each was one
+  database statement stopped here at 6 s, and the app answered every one with a 200 after a further
+  0.4 s to 20 s, running the same statements again. With the switch on both routes compute under
+  `server.NodeParityBudget`, take the same per-pod long slots as the tRPC routes (one pool for all
+  four), and count a refusal on `feed_go_parity_long_refused_total` under their own `feed_endpoint`.
+  `GET /api/v1/models/{id}` stays on the request budget. It is a switch of its own:
+  `FEED_GO_NODE_TIMEOUT_PARITY` leaves these routes on the request budget, and this one the tRPC
+  routes. The listener's write deadline is the longest budget any served route computes under
+  (`Server.ListenerBudget`), so either switch sizes it. Rollback: switch off.
 - **Shadow and Go-first probe.** Unchanged: they write to no client, count the fallback
   (`unsupported` with its reason) as before, and never retry (Node's shadow call is one call too).
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time

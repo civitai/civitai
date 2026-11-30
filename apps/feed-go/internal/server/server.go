@@ -89,16 +89,15 @@ const DefaultRequestBudget = 6 * time.Second
 const NodeParityBudget = 90 * time.Second
 
 // ListenerBudget is the budget the public listener's write deadline is sized for
-// (PublicHTTPServer): requestBudget (0 = DefaultRequestBudget), or NodeParityBudget when
-// nodeTimeoutParity is on and that is the longer.
-func ListenerBudget(requestBudget time.Duration, nodeTimeoutParity bool) time.Duration {
-	if requestBudget <= 0 {
-		requestBudget = DefaultRequestBudget
+// (PublicHTTPServer): the longest budget any public route computes under (serveBudget), so the
+// request budget, or NodeParityBudget when a parity switch puts a route under it and that is the
+// longer.
+func (s *Server) ListenerBudget() time.Duration {
+	b := s.budget()
+	for _, e := range ServedEndpoints {
+		b = max(b, s.serveBudget(e))
 	}
-	if nodeTimeoutParity {
-		return max(requestBudget, NodeParityBudget)
-	}
-	return requestBudget
+	return b
 }
 
 // shadowSampleTimeout bounds a whole shadow sample (compute under the request budget, then compare).
@@ -267,8 +266,13 @@ type Server struct {
 	// model.getAll routes time out as the app's own procedures do (NodeParityBudget,
 	// ServeInfiniteHTTP). Off, both run under the request budget, as before.
 	NodeTimeoutParity bool
+	// V1NodeTimeoutParity is FEED_GO_V1_NODE_TIMEOUT_PARITY (default off): the public
+	// `GET /api/v1/models` list and `GET /api/v1/images` routes time out as the app's handlers do
+	// (NodeParityBudget, serveBudget). Off, both run under the request budget, as before.
+	V1NodeTimeoutParity bool
 	// ParityLongInFlight is FEED_GO_NODE_PARITY_LONG_IN_FLIGHT (0 = DefaultParityLongInFlight): how many
-	// NodeTimeoutParity computations a pod runs past the request budget at once (parityLongSlot).
+	// NodeTimeoutParity and V1NodeTimeoutParity computations a pod runs past the request budget at once,
+	// all routes together (parityLongSlot).
 	ParityLongInFlight int
 	// ServeCrawlers is FEED_GO_SERVE_CRAWLERS (default off): on the three tRPC feed routes the
 	// verified-crawler header is decided here as the app's API request policy decides it
@@ -1167,11 +1171,14 @@ func (s *Server) budget() time.Duration {
 	return DefaultRequestBudget
 }
 
-// serveBudget is the budget of a public computation on endpoint: NodeParityBudget for
-// image.getInfinite and model.getAll under NodeTimeoutParity (never below the request budget), the
-// request budget otherwise. The shadow and the Go-first probe always run under the request budget.
+// serveBudget is the budget of a public computation on endpoint: NodeParityBudget (never below the
+// request budget) for image.getInfinite and model.getAll under NodeTimeoutParity, and for the
+// `/api/v1/models` list and `/api/v1/images` under V1NodeTimeoutParity; the request budget otherwise.
+// The shadow and the Go-first probe always run under the request budget.
 func (s *Server) serveBudget(endpoint string) time.Duration {
-	if s.NodeTimeoutParity && (endpoint == EndpointInfinite || endpoint == EndpointModelGetAll) {
+	switch {
+	case s.NodeTimeoutParity && (endpoint == EndpointInfinite || endpoint == EndpointModelGetAll),
+		s.V1NodeTimeoutParity && (endpoint == EndpointV1Models || endpoint == EndpointV1Images):
 		return max(s.budget(), NodeParityBudget)
 	}
 	return s.budget()
