@@ -233,15 +233,13 @@ const RESOLVABLE_FROM: Record<ResolveOutcome, PlatformUpdateStatus[]> = {
 };
 
 /**
- * The owner's CLI / App Assistant reports what happened to an update: `merged` (with the merge
- * commit on their `main`) or `conflicted` (it did not apply cleanly; the owner merges by hand, and
- * may report `merged` later). Repeating the outcome the update already has is a no-op.
+ * The owner's CLI / App Assistant reports what happened to an update: `merged` (with the commit
+ * that holds it, when applied in git) or `conflicted` (it did not apply cleanly; the owner merges by
+ * hand, and may report `merged` later). Repeating the outcome the update already has is a no-op.
  *
- * `merged` WITHOUT a commit is an update the owner's CLI applied to an app directory that is not a
- * git checkout (a 3-way apply of its files): there is no commit to name, so it is recorded with
- * `merge_commit_sha` NULL. A commit, when given, must still be a full commit id. Either way this is
- * the owner's report only: whether the update SHIPPED is decided at approve, from the approved
- * files (`markShippedPlatformUpdates`), never from this.
+ * `merged` without a commit is an update applied to a non-git app directory, recorded with
+ * `merge_commit_sha` NULL; a given commit must still be a full commit id. This is the owner's report
+ * only: shipping is decided at approve (`markShippedPlatformUpdates`).
  */
 export async function resolvePlatformUpdate(args: {
   userId: number;
