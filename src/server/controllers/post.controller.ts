@@ -1,3 +1,4 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { getPostTextsForViewer } from '~/server/services/post-text.service';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
@@ -105,7 +106,7 @@ export const getPostsInfiniteHandler = async ({
     const selector = { ...input, postIds: input.ids };
     const views = credentialViews(ctx);
     const moderator = views.asModerator;
-    const ownerId = ctx.user && views.asOwner ? ctx.user.id : undefined;
+    const ownerId = ownerViewerId(ctx.user?.id, views.asOwner);
     const [heldLevel, withheld] = moderator
       ? [undefined, false]
       : await Promise.all([
@@ -497,6 +498,7 @@ export const updatePostHandler = async ({
               tagId: collectionTagId,
               isModerator: ctx.user.isModerator,
               canAccessUserChallenges: ctx.features.userChallenges,
+              ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
           });
@@ -524,6 +526,7 @@ export const updatePostHandler = async ({
               isModerator: ctx.user.isModerator,
               csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
+              ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
           });
