@@ -1,18 +1,16 @@
 import { Button } from '@mantine/core';
 import clsx from 'clsx';
-import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
+import { useId } from 'react';
 import { Tooltip } from '~/components/MantineOverlays';
 import { AppError } from '~/components/Apps/AppAssistant/YourApps';
-
-/** How long a touch confirm waits for its second tap before the button goes back to Start app. */
-const CONFIRM_MS = 5000;
 
 /**
  * Just above the chat's message box while the open app is paused: nothing starts it by itself (starting it pauses the
  * one that runs), so the user can, here. Follows the app while it starts, whoever started it.
  *
- * That starting it pauses the running app is said on the Start button, not on a second line. On a touch screen the
- * first tap confirms ("Start anyway"), because a tooltip would only show as the tap already starts it.
+ * Start always starts on the first tap. That it pauses the running app is the button's description: small text
+ * inside the row on a narrow screen or any touch screen, where a tooltip would only appear as the tap already starts
+ * it, and the tooltip (the text visually hidden) on a wide screen with a mouse.
  */
 export function PausedAppNotice({
   app,
@@ -42,31 +40,11 @@ export function PausedAppNotice({
 }) {
   const pausesId = useId();
   const pausesText = !starting && pauses ? `Starting it pauses ${pauses}.` : null;
-  // A touch tap on Start while another app runs asks first (`armed`), then starts on the next tap.
-  const [armed, setArmed] = useState(false);
-  const pointer = useRef<string | null>(null);
-  const confirming = armed && !!pausesText && canStart;
-  useEffect(() => {
-    if (!armed) return;
-    const timer = setTimeout(() => setArmed(false), CONFIRM_MS);
-    return () => clearTimeout(timer);
-  }, [armed]);
-  // Another app to pause, or none: a confirm asked for the old one is not carried over.
-  useEffect(() => setArmed(false), [pauses, canStart]);
-  const start = () => {
-    const touch = pointer.current === 'touch' || pointer.current === 'pen';
-    pointer.current = null;
-    if (pausesText && touch && !armed) return setArmed(true);
-    setArmed(false);
-    onStart();
-  };
   // An app's name gives way (truncated) before the words around it, which stay whole.
   const [before, name, after] = slow
     ? ['', app, ' is slow to start.']
     : starting
     ? ['Starting…', null, '']
-    : confirming
-    ? ['Starting it pauses ', pauses, '.']
     : ['', app, ' is paused.'];
   const status = `${before}${name ?? ''}${after}`;
   return (
@@ -79,16 +57,27 @@ export function PausedAppNotice({
             slow ? 'bg-orange-6' : starting ? 'animate-pulse bg-yellow-6' : 'bg-gray-6'
           )}
         />
-        {/* A live region: a screen reader hears paused → Starting… → slow as it changes. */}
-        <p
-          role="status"
-          title={status}
-          className="m-0 flex min-w-0 flex-1 text-sm font-semibold leading-5"
-        >
-          {before && <span className="shrink-0 whitespace-pre">{before}</span>}
-          {name !== null && <span className="truncate">{name}</span>}
-          {after && <span className="shrink-0 whitespace-pre">{after}</span>}
-        </p>
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* A live region: a screen reader hears paused → Starting… → slow as it changes. */}
+          <p
+            role="status"
+            title={status}
+            className="m-0 flex min-w-0 text-sm font-semibold leading-5"
+          >
+            {before && <span className="shrink-0 whitespace-pre">{before}</span>}
+            {name !== null && <span className="truncate">{name}</span>}
+            {after && <span className="shrink-0 whitespace-pre">{after}</span>}
+          </p>
+          {/* Under the state, in the same row: hidden only at md and up with a hovering fine pointer. */}
+          {pausesText && (
+            <span
+              id={pausesId}
+              className="truncate text-xs leading-4 text-gray-6 dark:text-dark-2 md:[@media(hover:hover)_and_(pointer:fine)]:sr-only"
+            >
+              {pausesText}
+            </span>
+          )}
+        </div>
         {slow && onCheckAgain && (
           <Button
             size="compact-sm"
@@ -105,26 +94,19 @@ export function PausedAppNotice({
             disabled={!pausesText}
             withArrow
             position="top-end"
+            // Not on touch: there the hint is shown in the row (at any width), and a tap starts at once.
             events={{ hover: true, focus: true, touch: false }}
           >
             <Button
               size="compact-sm"
               className="min-h-11 shrink-0"
               loading={pending}
-              onPointerDown={(event: PointerEvent<HTMLButtonElement>) =>
-                (pointer.current = event.pointerType)
-              }
-              onClick={start}
+              onClick={onStart}
               aria-describedby={pausesText ? pausesId : undefined}
             >
-              {confirming ? 'Start anyway' : 'Start app'}
+              Start app
             </Button>
           </Tooltip>
-        )}
-        {pausesText && (
-          <span id={pausesId} className="sr-only">
-            {pausesText}
-          </span>
         )}
       </div>
       {!starting && <AppError error={error} />}
