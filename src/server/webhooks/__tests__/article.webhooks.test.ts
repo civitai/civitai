@@ -13,6 +13,7 @@ vi.mock('~/server/services/system-cache', () => ({
 
 import { articleWebhooks } from '~/server/webhooks/article.webhooks';
 
+const AUTHOR_ID = 5;
 const image = (id: number, extra: Record<string, unknown> = {}) => ({
   id,
   url: `key-${id}`,
@@ -22,6 +23,7 @@ const image = (id: number, extra: Record<string, unknown> = {}) => ({
   blockedFor: null,
   // The column's default: the image's base model does not restrict it.
   modelRestricted: false,
+  userId: AUTHOR_ID,
   ...extra,
 });
 
@@ -30,7 +32,7 @@ const article = (coverImage: unknown, cover: string | null = 'cover-key') => ({
   title: 't',
   cover,
   coverImage,
-  user: { username: 'u', image: null },
+  user: { id: AUTHOR_ID, username: 'u', image: null },
   tags: [],
 });
 
@@ -132,6 +134,7 @@ describe('new-article webhook payload', () => {
       blocked: '88888888-aaaa-4bbb-8ccc-888888888888',
       shown: '77777777-aaaa-4bbb-8ccc-777777777777',
       unlinkedRow: '99999999-aaaa-4bbb-8ccc-999999999999',
+      othersLinked: '33333333-aaaa-4bbb-8ccc-333333333333',
       rowless: '55555555-aaaa-4bbb-8ccc-555555555555',
     };
     const src = (uuid: string) => `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${uuid}/w`;
@@ -150,13 +153,39 @@ describe('new-article webhook payload', () => {
         row(20, uuids.listed),
         row(21, uuids.blocked, { ingestion: 'Blocked' }),
         row(22, uuids.shown),
+        // Linked before linking checked the owner.
+        row(23, uuids.othersLinked, { userId: AUTHOR_ID + 1 }),
       ] as never,
-      [uuids.listed, uuids.blocked, uuids.shown, uuids.unlinkedRow]
+      [uuids.listed, uuids.blocked, uuids.shown, uuids.unlinkedRow, uuids.othersLinked]
     );
     expect(payload[0].content).not.toContain(uuids.listed);
     expect(payload[0].content).not.toContain(uuids.blocked);
     expect(payload[0].content).not.toContain(uuids.unlinkedRow);
+    expect(payload[0].content).not.toContain(uuids.othersLinked);
     expect(payload[0].content).toContain(uuids.shown);
     expect(payload[0].content).toContain(uuids.rowless);
+  });
+
+  it('🔴 withholds a row from an article that only names it, not from the one it is linked to', async () => {
+    const shared = '44444444-aaaa-4bbb-8ccc-444444444444';
+    const body = `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${shared}/w">`;
+    const { payload } = await send(
+      [
+        { ...article(null), id: 1, content: body },
+        { ...article(null), id: 2, content: body },
+      ],
+      [],
+      [],
+      [
+        {
+          entityId: 1,
+          image: { ...image(30), url: shared, minor: false, tosViolation: false },
+        },
+      ] as never,
+      [shared]
+    );
+    const content = (id: number) => payload.find((item: { id: number }) => item.id === id)?.content;
+    expect(content(1)).toContain(shared);
+    expect(content(2)).not.toContain(shared);
   });
 });

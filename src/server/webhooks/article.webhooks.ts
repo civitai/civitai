@@ -66,13 +66,13 @@ export const articleWebhooks = createWebhookProcessor({
         prisma
       );
       // The body as a signed-out reader is served it.
-      const publicBody = (articleId: number, content: string | null) =>
+      const publicBody = (articleId: number, authorId: number, content: string | null) =>
         content &&
         readerArticleBody(
           content,
           bodyImages.filter((c) => c.entityId === articleId).map((c) => c.image),
           listed,
-          rowUrls
+          { rowUrls, ownerId: authorId }
         ).content;
       const publicCover = (image: (typeof articles)[number]['coverImage']) =>
         image &&
@@ -97,7 +97,7 @@ export const articleWebhooks = createWebhookProcessor({
 
         return {
           ...article,
-          content: publicBody(article.id, article.content),
+          content: publicBody(article.id, user.id, article.content),
           coverImage: shownCover && withoutMinorFlag(shownCover),
           type: categories[0] ?? 'article',
           tags,

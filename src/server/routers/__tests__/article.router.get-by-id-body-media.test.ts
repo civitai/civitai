@@ -60,6 +60,10 @@ const UNLINKED = uuid(7);
 const OTHERS_ROW = uuid(8);
 /** In the body as an `img`, with no image row anywhere. */
 const ROWLESS = uuid(9);
+/** Another user's row, linked to the article before linking checked the owner. */
+const OTHERS_LINKED = 'aaaaaaaa-0000-4000-8000-00000000000a';
+/** Another user's row, in the body split by a newline a url parser drops. */
+const OTHERS_SPLIT = 'bbbbbbbb-0000-4000-8000-00000000000b';
 
 const imageUrl = (id: string) => `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${id}/x.jpeg`;
 
@@ -95,7 +99,9 @@ async function getById(user?: unknown) {
       ALL.map((id) => `<p>${id.slice(0, 1)}</p><img src="${imageUrl(id)}">`).join('') +
       `<edge-media url="${UNLINKED}" type="video"></edge-media>` +
       `<edge-media url="legacy-key" type="video"></edge-media>` +
-      `<img src="${imageUrl(OTHERS_ROW)}"><img src="${imageUrl(ROWLESS)}">`,
+      `<img src="${imageUrl(OTHERS_ROW)}"><img src="${imageUrl(ROWLESS)}">` +
+      `<img src="${imageUrl(OTHERS_LINKED)}">` +
+      `<img src="${imageUrl(`${OTHERS_SPLIT.slice(0, 20)}\n${OTHERS_SPLIT.slice(20)}`)}">`,
     tags: [],
     metadata: null,
     coverImage: null,
@@ -108,9 +114,10 @@ async function getById(user?: unknown) {
     image(4, BLOCKED, { ingestion: 'Blocked' }),
     image(5, VIOLATION, { tosViolation: true }),
     image(6, CSAM_HELD, { needsReview: 'csam' }),
+    image(10, OTHERS_LINKED, { userId: OWNER_ID + 1 }),
   ];
   // Every image row by url, whoever owns it.
-  const rowUrls = [...rows.map(({ image }) => image.url), OTHERS_ROW];
+  const rowUrls = [...rows.map(({ image }) => image.url), OTHERS_ROW, OTHERS_SPLIT];
   dbMock.dbRead.image.findMany.mockImplementation((async ({ where }: any) =>
     rowUrls.filter((url) => where.url.in.includes(url)).map((url) => ({ url }))) as never);
   // Only the fields the service selects come back, as from Prisma.
@@ -171,7 +178,8 @@ describe('article.getById body media', () => {
     async (_, user) => {
       const sent = await getById(user);
 
-      expect(sent(OTHERS_ROW)).toBe(false);
+      for (const id of [OTHERS_ROW, OTHERS_LINKED, OTHERS_SPLIT.slice(20)])
+        expect(sent(id)).toBe(false);
       // Content with no row at all is served as before.
       expect(sent(ROWLESS)).toBe(true);
     }

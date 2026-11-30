@@ -503,11 +503,53 @@ describe('content naming an existing row by url', () => {
 
   it("🔴 links no row for another user's image already stored, and makes no copy", async () => {
     await givenRow(OTHER);
+    // `Image.url` is not unique in production, so a copy is caught at the create, not the table.
+    const create = vi.spyOn(tx.image, 'createManyAndReturn');
     expect(await save(CONTENT)).toBe('accepted');
     await link();
     expect(await connected()).toEqual([]);
     expect(queued()).toEqual([]);
-    expect(await rows()).toEqual([KEY]);
+    expect(create.mock.calls.flatMap(([{ data }]) => data.map((row) => row.url))).toEqual([]);
+    create.mockRestore();
+  });
+
+  it("🔴 refuses a save that adds another user's image beside the owner's own", async () => {
+    await givenRow(AUTHOR);
+    await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY2, OTHER]);
+    const result = await assertArticleContentUrlsUsable({
+      content: `<p>${img(KEY)}${img(KEY2)}</p>`,
+      storedContent: null,
+      userId: AUTHOR,
+      ownerId: AUTHOR,
+    }).then(
+      () => 'accepted',
+      (e: { code?: string }) => e.code ?? e
+    );
+    expect(result).toBe('BAD_REQUEST');
+  });
+
+  it("🔴 refuses a moderator's save that adds their own image to someone else's article", async () => {
+    await givenRow(EDITOR);
+    const result = await assertArticleContentUrlsUsable({
+      content: CONTENT,
+      storedContent: null,
+      userId: EDITOR,
+      ownerId: AUTHOR,
+    }).then(
+      () => 'accepted',
+      (e: { code?: string }) => e.code ?? e
+    );
+    expect(result).toBe('BAD_REQUEST');
+  });
+
+  it("🔴 keeps an image a moderator's edit uploads linked through the author's next save", async () => {
+    await link({ userId: EDITOR });
+    const owners = () =>
+      q<{ userId: number }>(`SELECT "userId" FROM "Image" WHERE url = $1`, [KEY]);
+    expect(await owners()).toEqual([{ userId: AUTHOR }]);
+    const [{ id }] = await q<{ id: number }>(`SELECT id FROM "Image" WHERE url = $1`, [KEY]);
+    await link();
+    expect(await connected()).toEqual([id]);
   });
 
   it("🔴 links no row a moderator's edit created, for an article that is not theirs", async () => {

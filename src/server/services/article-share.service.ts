@@ -346,7 +346,10 @@ function toSharedArticle(
 ) {
   const { id, title, nsfwLevel, updatedAt } = article;
   // A link holder is a reader: media only its owner and moderators may get leaves the body.
-  const body = readerArticleBody(article.content ?? '', contentImages, listedHidden, rowUrls);
+  const body = readerArticleBody(article.content ?? '', contentImages, listedHidden, {
+    rowUrls,
+    ownerId: article.userId,
+  });
   const servable = body.kept;
   const content = article.content && body.content;
   const { bannedAt: _bannedAt, muted: _muted, ...user } = article.user;

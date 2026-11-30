@@ -127,28 +127,27 @@ function edgeMediaAllKept(html: string, keepEdgeMedia: ReadonlySet<string> | und
   return true;
 }
 
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-
-/** Every uuid `html` names, lower-cased, wherever it appears. */
-export function uuidsIn(html: string) {
-  return [...new Set((html.match(UUID) ?? []).map((uuid) => uuid.toLowerCase()))];
-}
-
 /**
  * The body a reader who is neither its owner nor a moderator is served, and the body images it
  * keeps: servable ones not in `hiddenIds` (the report-listed images this reader may not see).
  * Media naming a uuid in `rowUrls` (urls that have an `Image` row) that is not one of `bodyImages`
- * leaves the body too; media whose uuid has no row at all is left as stored.
+ * leaves the body too, and so does a body image not owned by `ownerId`; media whose uuid has no row
+ * at all is left as stored.
  */
 export function readerArticleBody<
-  T extends ArticleBodyImageState & { id: number; minor: boolean | null }
+  T extends ArticleBodyImageState & { id: number; userId?: number; minor: boolean | null }
 >(
   content: string,
   bodyImages: T[],
   hiddenIds: ReadonlySet<number>,
-  rowUrls: ReadonlySet<string> = new Set()
+  { rowUrls = new Set(), ownerId }: { rowUrls?: ReadonlySet<string>; ownerId?: number } = {}
 ) {
-  const kept = bodyImages.filter((image) => !hiddenIds.has(image.id) && isServableBodyImage(image));
+  const kept = bodyImages.filter(
+    (image) =>
+      !hiddenIds.has(image.id) &&
+      isServableBodyImage(image) &&
+      (ownerId === undefined || image.userId === ownerId)
+  );
   const linked = new Set(bodyImages.map((image) => image.url.toLowerCase()));
   const withheld = [
     ...bodyImages.filter((image) => !kept.includes(image)).map((image) => image.url),

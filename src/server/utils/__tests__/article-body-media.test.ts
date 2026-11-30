@@ -195,11 +195,13 @@ describe('a reader is served only the site images linked to the article', () => 
     tosViolation: false,
     modelRestricted: false,
     minor: false,
+    userId: 1,
   };
   const img = (uuid: string) => `<img src="${cdn(`${uuid}/width=450/x.jpeg`)}" />`;
-  // As `getBodyUrlsWithRows` answers: the body uuids that have a row, the linked one included.
-  const rowUrls = new Set([LINKED, OTHERS]);
-  const serve = (html: string) => readerArticleBody(html, [linked], new Set(), rowUrls).content;
+  // As `getBodyUrlsWithRows` answers: the unlinked body uuids that have a row.
+  const rowUrls = new Set([OTHERS]);
+  const serve = (html: string) =>
+    readerArticleBody(html, [linked], new Set(), { rowUrls, ownerId: linked.userId }).content;
 
   it('🔴 drops a site image whose row is not linked to the article', () => {
     expect(serve(`<p>a</p>${img(OTHERS)}<p>b</p>`)).toBe('<p>a</p><p>b</p>');
@@ -218,6 +220,13 @@ describe('a reader is served only the site images linked to the article', () => 
   it('keeps an image from another host', () => {
     const external = `<img src="https://example.com/${ROWLESS}.png" />`;
     expect(serve(`<p>a</p>${external}`)).toBe(`<p>a</p>${external}`);
+  });
+
+  it("🔴 drops a linked row that is not the author's", () => {
+    const others = { ...linked, userId: 2 };
+    expect(
+      readerArticleBody(img(LINKED), [others], new Set(), { rowUrls, ownerId: 1 }).content
+    ).toBe('');
   });
 
   it('🔴 drops an unlinked row however its source spells it', () => {

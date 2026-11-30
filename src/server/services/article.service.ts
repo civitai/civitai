@@ -1009,7 +1009,10 @@ export const getArticleById = async ({
       (image) =>
         !listedHidden.has(image.id) &&
         (isModerator ||
-          (userId === article.userId ? !withheldFromAuthor(image) : isServableBodyImage(image)))
+          (userId === article.userId
+            ? !withheldFromAuthor(image)
+            : // Another user's row, linked before linking checked the owner, is withheld.
+              isServableBodyImage(image) && image.userId === article.userId))
     );
     // On the edit form a listed body image, and one withheld from its author, is placeholdered, not
     // dropped, so a save keeps it; it stays withheld so the strip below catches any other spelling
@@ -1043,7 +1046,10 @@ export const getArticleById = async ({
     const content = !body
       ? body
       : nonOwner
-      ? readerArticleBody(body, bodyImages, listedHidden, rowUrls).content
+      ? readerArticleBody(body, bodyImages, listedHidden, {
+          rowUrls,
+          ownerId: article.userId,
+        }).content
       : isModerator && !withheld.length
       ? body
       : removeBodyMedia(body, { withheld });
@@ -2712,7 +2718,8 @@ export async function linkArticleContentImages({
         const newImages = await tx.image.createManyAndReturn({
           data: missingMedia.map((media) => ({
             url: media.url,
-            userId,
+            // The author's, whoever saved: only the author's rows link to the article.
+            userId: ownerId,
             type: media.type,
             name: media.alt,
             ingestion: ImageIngestionStatus.Pending,
