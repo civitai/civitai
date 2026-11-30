@@ -92,10 +92,8 @@ vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof AdsProviderModule>()),
   useAdsContext: () => ({
     ready: false,
-    consent: false,
     adsEnabled: false,
     useDirectAds: false,
-    adEngine: 'none',
     isMember: false,
   }),
 }));
@@ -164,10 +162,6 @@ vi.mock('~/components/Ads/AdUnit', async (importOriginal) => ({
   AdUnitSide_1: stub('ad'),
   AdUnitSide_2: stub('ad'),
   AdUnitTop: stub('ad'),
-}));
-vi.mock('~/components/Ads/AdUnitOutstream', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  RenderAdUnitOutstream: stub('ad'),
 }));
 vi.mock('~/components/AppBlocks/BlockSlot', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),

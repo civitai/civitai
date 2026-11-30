@@ -57,7 +57,7 @@ export function TrackView({
           entityType,
           entityId,
           details,
-          // Direct ads on .red are tracked separately; only report Snigel/programmatic ad status here.
+          // Direct ads on .red are tracked separately; only report programmatic ad status here.
           ads: useDirectAds ? 'Off' : adsBlocked ? 'Blocked' : adsEnabled ? 'Served' : 'Off',
           nsfw: nsfwOverride ?? nsfw,
           browsingLevel,

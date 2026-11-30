@@ -45,7 +45,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { notifyIfPublishHeld } from '~/utils/model-publish-toast';
 import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingControls';
-import { RenderAdUnitOutstream } from '~/components/Ads/AdUnitOutstream';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { AssociatedModels } from '~/components/AssociatedModels/AssociatedModels';
@@ -1006,7 +1005,6 @@ export default function ModelDetailsV2({
     <Gated {...gatedProps}>
       <ComCardPreviewScope previewing={previewingComCard}>
         <TrackView entityId={model.id} entityType="Model" type="ModelView" />
-        <RenderAdUnitOutstream minContainerWidth={2800} />
         <div
           className={showRail ? `${classes.mainRegion} ${classes.withRail}` : classes.mainRegion}
         >

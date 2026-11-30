@@ -5,8 +5,7 @@
 type GuardSession = { user?: { isModerator?: boolean | null } | null } | null | undefined;
 
 // /testing pages open to everyone in prod. Each must set `<Meta deIndex />`: public is fine, indexed is not.
-// /testing/ads only renders the site's ad units plus the CMP state the ad loader already exposes on every page, so
-// non-mods (Snigel, QA) can check it against the staging engine via `?adengine=staging`.
+// /testing/ads only renders the site's ad units and the page's CMP state, so non-mods (Sparteo, QA) can check it.
 const PUBLIC_TESTING_PATHS = new Set(['/testing/ads']);
 
 export type AuthGuardResult =

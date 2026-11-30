@@ -141,10 +141,6 @@ vi.mock('~/components/Ads/AdUnit', async (o) => ({
   AdUnitSide_1: stub,
   AdUnitSide_2: stub,
 }));
-vi.mock('~/components/Ads/AdUnitOutstream', async (o) => ({
-  ...(await o<object>()),
-  RenderAdUnitOutstream: stub,
-}));
 vi.mock('~/components/RatingReview/OwnerRatingControls', async (o) => ({
   ...(await o<object>()),
   OwnerRatingControls: stub,

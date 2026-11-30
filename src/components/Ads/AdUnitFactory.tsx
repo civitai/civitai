@@ -23,54 +23,28 @@ import { getMatchingPathname } from '~/shared/constants/pathname.constants';
 type AdSize = [width: number, height: number];
 type ContainerSize = [minWidth?: number, maxWidth?: number];
 type AdSizeLUT = [containerSize: ContainerSize, adSizes: AdSize[]];
-type OnDismount = (adUnitId: string) => void;
-
-const adUnitDictionary: Record<string, string> = {};
 
 function AdUnitContent({
   adUnit,
-  sizes,
   id: initialId,
-  onDismount,
+  minHeight,
 }: {
   adUnit: string;
-  sizes?: AdSize[];
   id?: string;
-  onDismount?: OnDismount;
+  minHeight?: number;
 }) {
-  // Generate the id at first render (not in an effect) so the placement div is in
-  // the DOM before the auction is queued — otherwise a late-mounting slot can push
-  // startAuction before its <div id> exists and the slot never fills.
   const [id] = useState(() => initialId ?? crypto.randomUUID());
 
-  useEffect(() => {
-    if (!adUnitDictionary[adUnit]) adUnitDictionary[adUnit] = id;
-
-    if (window.adngin && window.adngin.adnginLoaderReady) {
-      window.adngin.queue.push(() => {
-        const payload = {
-          adUnit,
-          placement: id,
-          gpIdUniquifier: adUnitDictionary[adUnit],
-          sizes,
-        };
-        window.adngin.cmd.startAuction([payload]);
-      });
-    }
-
-    return () => {
-      window.googletag.cmd.push(function () {
-        const slot = window.googletag
-          .pubads()
-          .getSlots()
-          .find((x: any) => x.getSlotElementId() === id);
-        if (slot) window.googletag.destroySlots([slot]);
-      });
-      onDismount?.(id);
-    };
-  }, []);
-
-  return <div className="flex items-center justify-center" id={id}></div>;
+  // Sparteo fills a `data-actirise-slot` div named after a slot configured on its platform, and
+  // skips one with no height, so the height is reserved on the div itself.
+  return (
+    <div
+      className="flex w-full items-center justify-center"
+      id={id}
+      data-actirise-slot={adUnit}
+      style={{ minHeight }}
+    ></div>
+  );
 }
 
 function AdWrapper({
@@ -83,7 +57,6 @@ function AdWrapper({
   maxHeight,
   maxWidth,
   preserveLayout,
-  onDismount,
 }: {
   adUnit: string;
   withFeedback?: boolean;
@@ -94,21 +67,26 @@ function AdWrapper({
   maxHeight?: number;
   maxWidth?: number;
   preserveLayout?: boolean;
-  onDismount?: OnDismount;
 }) {
-  const { adsBlocked, ready, isMember, consent, useDirectAds } = useAdsContext();
+  const { adsBlocked, ready, isMember, useDirectAds } = useAdsContext();
 
   const adSizes = useAdSizes({ sizes, lutSizes, maxHeight, maxWidth });
-  // The blocked/no-consent branch below early-returns <SupportUs/> without the observed wrapper,
-  // so when either flag flips the wrapper re-mounts under a fresh ref. Re-key on them so useInView
-  // re-observes the new wrapper instead of staying bound to the stale (unobserved) ref.
-  const [ref, inView] = useInView({ key: `${adsBlocked}:${consent}` });
+  // The blocked branch below early-returns <SupportUs/> without the observed wrapper, so when the
+  // flag flips the wrapper re-mounts under a fresh ref. Re-key on it so useInView re-observes the new
+  // wrapper instead of staying bound to the stale (unobserved) ref.
+  const [ref, inView] = useInView({ key: String(adsBlocked) });
+  // Once seen, a slot div stays: Sparteo doesn't notice a removed slot within a page (it watches only
+  // added nodes), and a remount starts a new auction.
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    if (inView) setSeen(true);
+  }, [inView]);
 
   if (adSizes && !adSizes.length) return null;
 
-  // Blocked / no consent: render the neutral support-us element on its own — not
-  // inside the ad container — so cosmetic filters that strip ad slots miss it.
-  if (adsBlocked || !consent) {
+  // Blocked: render the support-us element outside the ad container, so cosmetic filters that strip
+  // ad slots miss it.
+  if (adsBlocked) {
     if (!adSizes?.length) return null;
     return (
       <SupportUs
@@ -128,13 +106,11 @@ function AdWrapper({
             maxHeight={getDirectAdMaxHeight(adSizes, maxHeight)}
           />
         )
-      ) : inView && ready && adSizes !== undefined ? (
+      ) : seen && ready && adSizes !== undefined ? (
         <AdUnitContent
-          // key={key}
           adUnit={adUnit}
-          sizes={adSizes ?? undefined}
           id={id}
-          onDismount={onDismount}
+          minHeight={adSizes?.length ? getMaxHeight(adSizes, { maxHeight, maxWidth }) : undefined}
         />
       ) : null}
       {withFeedback && !isMember && (
@@ -193,7 +169,6 @@ export function adUnitFactory(factoryArgs: {
   sizes?: AdSize[] | null;
   lutSizes?: AdSizeLUT[];
   id?: string;
-  onDismount?: OnDismount;
 }) {
   function AdUnit({
     withFeedback,
@@ -236,7 +211,7 @@ function getMaxHeight(sizes: AdSize[], args?: { maxHeight?: number; maxWidth?: n
   return maxHeight ? Math.min(maxHeight, height) : height;
 }
 
-// [1, 1] and [8, 1] are Snigel fluid markers, not creative sizes the direct ad server can match.
+// [1, 1] and [8, 1] are fluid markers, not creative sizes the direct ad server can match.
 function getDirectAdMaxHeight(sizes: AdSize[] | null, maxHeight?: number) {
   const heights = (sizes ?? []).map(([, h]) => h).filter((h) => h > 1);
   return heights.length ? Math.max(...heights) : maxHeight;

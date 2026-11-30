@@ -72,7 +72,6 @@ import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
 import { AdUnitSide_1, AdUnitSide_2 } from '~/components/Ads/AdUnit';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import type { CollectionMetadataSchema } from '~/server/schema/collection.schema';
-import { RenderAdUnitOutstream } from '~/components/Ads/AdUnitOutstream';
 import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -450,7 +449,6 @@ export function PostDetailContent({ postId, deferredSsr }: Props) {
   return (
     <Gated {...gatedProps}>
       <TrackView entityId={post.id} entityType="Post" type="PostView" />
-      <RenderAdUnitOutstream minContainerWidth={1964} />
       <ReactionSettingsProvider
         settings={{
           hideReactions: collectionItems.some((ci) =>

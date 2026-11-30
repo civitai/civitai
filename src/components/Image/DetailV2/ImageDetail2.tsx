@@ -131,7 +131,6 @@ import { Availability, CollectionType, EntityType } from '~/shared/utils/prisma/
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
 import { useRemixTrayClearanceRef } from '~/store/remix-tray-clearance.store';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { AdUnitOutstream } from '~/components/Ads/AdUnitOutstream';
 import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySection';
 import { RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 
@@ -920,8 +919,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                         </Text>
                       </AlertWithIcon>
                     )}
-                    {!hideAds && image.id !== 97016897 && <AdUnitSide_2 />}
-                    {!hideAds && image.id === 97016897 && <AdUnitOutstream />}
+                    {!hideAds && <AdUnitSide_2 />}
                     {/* `ssr-client-only-sections`: the page is deindexed (see `deIndex` above), so
                         nothing below is read by search engines, and it is the tail of the sidebar,
                         so its arrival after hydration moves nothing above it. */}

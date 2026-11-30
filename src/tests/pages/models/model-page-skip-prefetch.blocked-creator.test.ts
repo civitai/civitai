@@ -96,10 +96,8 @@ vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof AdsProviderModule>()),
   useAdsContext: () => ({
     ready: false,
-    consent: false,
     adsEnabled: true,
     useDirectAds: false,
-    adEngine: 'none',
     isMember: false,
   }),
 }));

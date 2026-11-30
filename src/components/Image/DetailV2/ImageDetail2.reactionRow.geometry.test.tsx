@@ -142,10 +142,6 @@ vi.mock('~/components/Ads/AdUnit', async (o) => ({
   AdUnitSide_2: stub,
   AdUnitSide_3: stub,
 }));
-vi.mock('~/components/Ads/AdUnitOutstream', async (o) => ({
-  ...(await o<object>()),
-  AdUnitOutstream: stub,
-}));
 vi.mock('~/components/Carousel/CarouselIndicators', async (o) => ({
   ...(await o<object>()),
   CarouselIndicators: stub,

@@ -49,7 +49,7 @@ describe('/ads.txt', () => {
 
   it('redirects to the primary seller file when no merged file can be built', async () => {
     mocks.getRequestDomainColor.mockReturnValue('green');
-    mocks.getAdsTxt.mockRejectedValue(new Error('no copy of snigel'));
+    mocks.getAdsTxt.mockRejectedValue(new Error('no copy of sparteo'));
     const { result, headers } = call();
     expect(await result).toEqual({
       redirect: { destination: ADS_TXT_FALLBACK_URL, permanent: false },

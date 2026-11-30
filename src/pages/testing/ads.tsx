@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Code, Container, Stack, Table, Text, Title } from '@mantine/core';
+import { Alert, Badge, Code, Container, Stack, Table, Text, Title } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import {
   AdUnitIncontent_1,
@@ -7,9 +7,7 @@ import {
   AdUnitSide_3,
   AdUnitTop,
 } from '~/components/Ads/AdUnit';
-import { AdUnitOutstream } from '~/components/Ads/AdUnitOutstream';
-import { AD_ENGINE_PARAM, useAdsContext } from '~/components/Ads/AdsProvider';
-import { IsClient } from '~/components/IsClient/IsClient';
+import { useAdsContext } from '~/components/Ads/AdsProvider';
 import { Meta } from '~/components/Meta/Meta';
 
 declare global {
@@ -20,7 +18,6 @@ declare global {
 
 type Runtime = {
   loaderSrc: string | null;
-  loaderReady: boolean;
   tcfApi: boolean;
   gppApi: boolean;
   slots: string[];
@@ -28,14 +25,13 @@ type Runtime = {
 
 const emptyRuntime: Runtime = {
   loaderSrc: null,
-  loaderReady: false,
   tcfApi: false,
   gppApi: false,
   slots: [],
 };
 
 function readRuntime(): Runtime {
-  const loader = document.querySelector<HTMLScriptElement>('script[src*="adengine/civitai.com"]');
+  const loader = document.querySelector<HTMLScriptElement>('script#sparteo-tag');
   let slots: string[] = [];
   try {
     slots =
@@ -49,7 +45,6 @@ function readRuntime(): Runtime {
 
   return {
     loaderSrc: loader?.src ?? null,
-    loaderReady: !!window.adngin?.adnginLoaderReady,
     tcfApi: typeof window.__tcfapi === 'function',
     gppApi: typeof window.__gpp === 'function',
     slots,
@@ -109,7 +104,7 @@ function Flag({ value, labels = ['yes', 'no'] }: { value?: boolean; labels?: [st
 }
 
 function Diagnostics() {
-  const { adEngine, adsEnabled, adsBlocked, ready, consent, isMember } = useAdsContext();
+  const { adsEnabled, adsBlocked, ready, isMember } = useAdsContext();
   const tcData = useTcData();
   const [runtime, setRuntime] = useState(emptyRuntime);
 
@@ -121,12 +116,6 @@ function Diagnostics() {
 
   const rows: [string, React.ReactNode][] = [
     [
-      'Ad engine requested',
-      <Badge key="engine" color={adEngine === 'staging' ? 'orange' : 'blue'}>
-        {adEngine}
-      </Badge>,
-    ],
-    [
       'Loader script on page',
       runtime.loaderSrc ? (
         <Code key="src">{runtime.loaderSrc}</Code>
@@ -134,7 +123,6 @@ function Diagnostics() {
         <Flag key="src" value={false} labels={['', 'not present']} />
       ),
     ],
-    ['Loader initialized (adngin)', <Flag key="loaded" value={runtime.loaderReady} />],
     [
       'Slots registered with GPT',
       <Code key="slots">{runtime.slots.length ? runtime.slots.join(', ') : 'none'}</Code>,
@@ -156,7 +144,6 @@ function Diagnostics() {
     ['Ads enabled for this page', <Flag key="enabled" value={adsEnabled} />],
     ['Ads confirmed blocked', <Flag key="blocked" value={!adsBlocked} labels={['no', 'yes']} />],
     ['Auctions allowed to start', <Flag key="ready" value={ready} />],
-    ['Consent granted', <Flag key="consent" value={consent} />],
     ['Viewer is a member', <Code key="member">{String(isMember)}</Code>],
   ];
 
@@ -188,40 +175,21 @@ function Slot({ name, children }: { name: string; children: React.ReactNode }) {
 }
 
 export default function AdsTestPage() {
-  const { adEngine, adsEnabled } = useAdsContext();
+  const { adsEnabled } = useAdsContext();
 
   return (
     <Container size="xl" py="md">
-      <Meta title="Ad engine test page" deIndex />
+      <Meta title="Ad test page" deIndex />
       <Stack gap="lg">
         <div>
-          <Title order={2}>Ad engine test page</Title>
+          <Title order={2}>Ad test page</Title>
           <Text c="dimmed" size="sm">
-            Every ad unit the site runs, on one page, alongside the CMP state the loader reports.
-            Adding <Code>?{AD_ENGINE_PARAM}=staging</Code> to any URL on the site loads
-            Snigel&apos;s staging ad engine in place of production; the choice sticks for the rest
-            of the browser tab, so you can browse normally afterwards.{' '}
-            <Code>?{AD_ENGINE_PARAM}=production</Code> switches back.
+            Every ad unit the site runs, on one page, alongside the CMP state the consent tag
+            reports.
           </Text>
         </div>
 
-        {/* Client-gated: the engine is resolved from sessionStorage, which SSR can't see. */}
-        <IsClient>
-          {adEngine === 'production' && (
-            <Alert color="blue">
-              Running the production ad engine.{' '}
-              <Button
-                component="a"
-                href={`?${AD_ENGINE_PARAM}=staging`}
-                size="compact-sm"
-                variant="light"
-              >
-                Reload with the staging engine
-              </Button>
-            </Alert>
-          )}
-          <Diagnostics />
-        </IsClient>
+        <Diagnostics />
 
         {!adsEnabled && (
           <Alert color="yellow" title="No ads will render on this page">
@@ -248,9 +216,6 @@ export default function AdsTestPage() {
             <AdUnitSide_3 />
           </Slot>
         </div>
-        <Slot name="outstream">
-          <AdUnitOutstream />
-        </Slot>
         <Text size="sm" c="dimmed">
           The adhesive unit is rendered by the site layout at the bottom of the viewport, not by
           this page.

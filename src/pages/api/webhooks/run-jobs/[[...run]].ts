@@ -170,7 +170,6 @@ import { minorHashSweep } from '~/server/jobs/minor-hash-sweep';
 import { csamBlocklistSelfHeal } from '~/server/jobs/csam-blocklist-self-heal';
 import { poiHashSweep } from '~/server/jobs/poi-hash-sweep';
 import { retroactiveHashBlocking } from '~/server/jobs/retroactive-hash-blocking';
-import { rewardsAdImpressions } from '~/server/jobs/rewards-ad-impressions';
 import { scanFilesFallbackJob } from '~/server/jobs/scan-files';
 import { trainingDataScanHealJob } from '~/server/jobs/training-data-scan-heal';
 import { searchIndexCleanupJob } from '~/server/jobs/search-index-cleanup';
@@ -354,7 +353,6 @@ export const jobs: Job[] = [
   sweepHibernationObjectsJob,
   sweepAppAssistantTracesJob,
   checkImageExistence,
-  rewardsAdImpressions,
   collectionAiReview,
   collectionGameProcessing,
   sendCollectionNotifications,

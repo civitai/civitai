@@ -5,8 +5,8 @@ import { AdUnitRenderable } from '~/components/Ads/AdUnitRenderable';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
 import { useIsMobileDevice } from '~/hooks/useIsMobile';
 
-// Grace period before an unfilled ad is treated as failed and the bar becomes closeable.
-// Long enough that a slow-but-valid ad still registers its impression first.
+// Grace period before the bar becomes closeable. On .red a direct ad's impression can make it
+// closeable sooner (desktop); Sparteo ads on .com report no impression, so there it always waits this long.
 const LOAD_FALLBACK_DELAY = 10 * 1000;
 
 function AdhesiveAdContent({
@@ -31,7 +31,8 @@ function AdhesiveAdContent({
   }, [tracked]);
 
   // Blocked ads render the support-us placeholder (no impression), so allow closing immediately;
-  // a filled ad waits for its tracked impression (desktop only); a failed ad falls back to loadFailed.
+  // a filled direct ad (.red) waits for its tracked impression (desktop only); everything else falls
+  // back to loadFailed.
   const canClose = adsBlocked === true || loadFailed || (tracked && !isMobile);
 
   return (
