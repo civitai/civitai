@@ -2881,23 +2881,127 @@ describe('AppAssistantWorkspace on a phone, starting a paused app on the server 
     await expect.element(switcher()).toHaveAccessibleName('Switch app: app-aaaa, Running');
   }
 
-  test('no live preview after Start: the switch appears on Chat, and Preview offers Restart preview', async () => {
+  /** The runner's next preview restart, held until the test answers it. */
+  function heldRestart() {
+    const held = {} as { answer: (shown: unknown) => void; fail: (error: Error) => void };
+    r.restart.mockReturnValue(
+      new Promise((resolve, reject) => {
+        held.answer = resolve;
+        held.fail = reject;
+      })
+    );
+    return held;
+  }
+  const offered = (pending: boolean, error: string | null = null) => ({
+    onRestart: expect.any(Function),
+    pending,
+    error,
+  });
+
+  // 🔴 REGRESSION: Start in the chat brought the app up with no preview, and the Preview tab then
+  // said it wasn't running and asked for a second click (Restart preview).
+  test('no live preview after Start: Start starts the preview too, and the user stays on Chat', async () => {
     r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const restart = heldRestart();
     const screen = await visit('suspended');
     expect(document.querySelector('[role="radiogroup"]')).toBeNull();
     await startFromChat(screen);
 
     await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa']]));
+    // The switch appears at once, its pane showing the start under way, not an offer to restart.
     await expect.element(previewTab()).toBeInTheDocument();
-    // The user stays on the chat.
+    await vi.waitFor(() =>
+      expect(
+        r.restart.mock.calls.map(([app]) => app),
+        'Start did not start the preview'
+      ).toEqual(['app-aaaa'])
+    );
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(true)));
+    await expect.element(chatTab()).toBeChecked();
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, false]);
+
+    restart.answer({ blockId: 'app-aaaa', host: HOST });
+    await vi.waitFor(() =>
+      expect(m.previewSession).toEqual({
+        blockId: 'app-aaaa',
+        host: HOST,
+        sessionId: null,
+        view: 1,
+      })
+    );
+    expect(r.pane).toEqual(offered(false));
+    // The user stays on the chat once it is up.
+    await settle();
     await expect.element(chatTab()).toBeChecked();
     expect([shown(chatPane()), shown(previewPane())]).toEqual([true, false]);
 
     await page.getByText('Preview', { exact: true }).click();
     await expect.element(previewTab()).toBeChecked();
     expect([shown(chatPane()), shown(previewPane())]).toEqual([false, true]);
-    expect(r.pane).toEqual({ onRestart: expect.any(Function), pending: false, error: null });
+    expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST });
+    expect(r.restart).toHaveBeenCalledTimes(1);
+  });
+
+  test('a preview start after Start that fails offers Restart preview, with why', async () => {
+    const REFUSED =
+      'Too many previews were started in the last hour. Wait a few minutes, then try again.';
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const restart = heldRestart();
+    const screen = await visit('suspended');
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(true)));
+    restart.fail(new Error(REFUSED));
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(false, REFUSED)));
     expect(m.previewSession).toBeNull();
+    await expect.element(previewTab()).toBeInTheDocument();
+    await expect.element(chatTab()).toBeChecked();
+    expect(r.restart).toHaveBeenCalledTimes(1);
+  });
+
+  test('NEGATIVE CONTROL: a visit to a running app with no live preview starts none, and offers Restart preview', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    r.restart.mockResolvedValue({ blockId: 'app-aaaa', host: HOST });
+    await visit('running');
+    await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa']]));
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(false)));
+    await settle();
+    expect(r.restart).not.toHaveBeenCalled();
+    expect(m.previewSession).toBeNull();
+  });
+
+  test('an app switched away from while its preview starts after Start shows nothing of it', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const restart = heldRestart();
+    const screen = await visit('suspended');
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(true)));
+    // The other app is paused: it has no preview and no offer of its own.
+    await openFromSwitcher('app-bbbb');
+    restart.answer({ blockId: 'app-aaaa', host: HOST });
+    await settle();
+    expect(m.previewSession ?? null).toBeNull();
+    expect(previewPane().query()).toBeNull();
+    expect(document.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(r.restart).toHaveBeenCalledTimes(1);
+  });
+
+  test('Restart preview clicked while the start after Start is under way asks the runner nothing more', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const restart = heldRestart();
+    const screen = await visit('suspended');
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(true)));
+    r.pane!.onRestart();
+    r.pane!.onRestart();
+    await settle();
+    expect(r.restart).toHaveBeenCalledTimes(1);
+    restart.answer({ blockId: 'app-aaaa', host: HOST });
+    await vi.waitFor(() =>
+      expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST })
+    );
+    await settle();
+    expect(r.restart).toHaveBeenCalledTimes(1);
+    expect(r.pane).toEqual(offered(false));
   });
 
   test('a live preview found after Start is shown behind the switch, without leaving the chat', async () => {
