@@ -1,6 +1,7 @@
 import type { ChipProps } from '@mantine/core';
 import {
   Badge,
+  SegmentedControl,
   Box,
   Button,
   Center,
@@ -168,6 +169,7 @@ const chipProps: Partial<ChipProps> = {
 
 type FormDataSchema = z.infer<typeof schema>;
 
+const comFields = ['sfwBio', 'sfwCoverImage', 'sfwMessage', 'sfwBackgroundImage'];
 export default function UserProfileEditModal() {
   const dialog = useDialogContext();
 
@@ -175,6 +177,7 @@ export default function UserProfileEditModal() {
   const currentUser = useCurrentUser();
   const featureFlags = useFeatureFlags();
   const [customizerTab, setCustomizerTab] = useState('profile');
+  const [pageSite, setPageSite] = useState<'all' | 'com'>('all');
 
   const { data: leaderboards = [], isLoading: loadingLeaderboards } =
     trpc.leaderboard.getLeaderboards.useQuery(undefined, {
@@ -1032,8 +1035,29 @@ export default function UserProfileEditModal() {
     {
       value: 'page',
       label: 'Profile page',
-      fields: ['bio', 'coverImage', 'location', 'message', 'about', 'backgroundImage', 'pageTheme'],
-      content: profilePageGroup,
+      fields: [
+        'bio',
+        'coverImage',
+        'location',
+        'message',
+        'about',
+        'backgroundImage',
+        'pageTheme',
+        ...comFields,
+      ],
+      content: (
+        <>
+          <SegmentedControl
+            value={pageSite}
+            onChange={(value) => setPageSite(value as 'all' | 'com')}
+            data={[
+              { value: 'all', label: 'Every site' },
+              { value: 'com', label: 'civitai.com' },
+            ]}
+          />
+          {pageSite === 'com' ? civitaiComGroup : profilePageGroup}
+        </>
+      ),
     },
     ...(redesign
       ? [
@@ -1045,12 +1069,6 @@ export default function UserProfileEditModal() {
           },
         ]
       : []),
-    {
-      value: 'com',
-      label: 'Civitai.com',
-      fields: ['sfwBio', 'sfwCoverImage', 'sfwMessage', 'sfwBackgroundImage'],
-      content: civitaiComGroup,
-    },
     ...(!!user?.profile
       ? [
           {
@@ -1108,6 +1126,7 @@ export default function UserProfileEditModal() {
           const field = Object.keys(errors)[0];
           const panel = customizerPanels.find((p) => p.fields.includes(field));
           if (panel) setCustomizerTab(panel.value);
+          if (panel?.value === 'page') setPageSite(comFields.includes(field) ? 'com' : 'all');
         }}
       >
         <Stack>

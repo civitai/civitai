@@ -71,11 +71,19 @@ export function FolderCard({
     setIndex((shownAt + by + items.length) % items.length);
   };
   const topCard = useRef<HTMLDivElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
   const currentKey = current ? folderItemKey(current) : undefined;
   const lastKey = useRef(currentKey);
   useEffect(() => {
     const changed = lastKey.current !== undefined && lastKey.current !== currentKey;
     lastKey.current = currentKey;
+    // The strip has no visible scrollbar, so it follows the card to the current thumbnail.
+    const thumb = strip.current?.children[shownAt] as HTMLElement | undefined;
+    if (changed && thumb && strip.current)
+      strip.current.scrollTo({
+        left: thumb.offsetLeft - (strip.current.clientWidth - thumb.offsetWidth) / 2,
+        behavior: 'smooth',
+      });
     if (!changed || !topCard.current) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     // Forward lifts the next sheet off the pile; back slides the previous card in from the left.
@@ -87,7 +95,7 @@ export function FolderCard({
       duration: 280,
       easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
     });
-  }, [currentKey]);
+  }, [currentKey, shownAt]);
   const href = folderUrl(user.username, folder.id);
 
   return (
@@ -240,7 +248,7 @@ export function FolderCard({
           </Button>
         </div>
         {items.length > 1 && (
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
+          <div ref={strip} className="relative flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
             {items.map((item, i) => (
               <button
                 key={folderItemKey(item)}
