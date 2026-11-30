@@ -121,7 +121,7 @@ type ServeParity struct {
 	// V1ImagesUpstream answers the replay of the public images route (`/api/v1/images`): its own proxy
 	// to the Node app that route hands back to (FEED_GO_V1_IMAGES_FALLBACK_URL), set only with
 	// FEED_GO_SERVE_PARITY_V1_IMAGES. nil: the route is not replayed. Its API-key answers are replayed
-	// too, as are the list's answered keys (parityReplaysCredential).
+	// too, as are the list's answered keys and `[id]`'s `?token=` answers (parityReplaysCredential).
 	V1ImagesUpstream http.Handler
 	// SearchUpstream answers the replay of `POST /api/search/*`: its own proxy to the Node app the
 	// route hands back to (FEED_GO_SEARCH_FALLBACK_URL). nil: the route is not replayed.
@@ -276,8 +276,9 @@ func (s *Server) sampleParity(r *http.Request, endpoint string, c *computed, vie
 func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, viewer *viewerObs) *parityReplay {
 	// A credential Node treats as its own viewer (an API key, a `?token=`) is never replayed: the
 	// replay would present it again, and its answer can depend on the key's scopes. The images route's
-	// API-key answers and the list's answered keys are the exceptions (parityReplaysCredential).
-	if parityCredential(r) && !parityReplaysCredential(endpoint, c) {
+	// API-key answers, the list's answered keys and `[id]`'s `?token=` answers are the exceptions
+	// (parityReplaysCredential).
+	if parityCredential(r) && !parityReplaysCredential(endpoint, r, c) {
 		s.Metrics.ServeParity.WithLabelValues(endpoint, ParitySkippedCredential).Inc()
 		return nil
 	}
@@ -325,13 +326,17 @@ func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, vi
 // (V1ModelsViewerAPIKeySignedOut, V1ModelsServeCredential): served as the signed-out body because
 // the key is not a full-scope personal key, which the replay holds to Node's own reading of the same
 // key, so a key Node starts searching as its user reads as a body difference rather than nothing.
+// `[id]`'s answers to a `?token=` with no Authorization line are replayed too (parityReplaysQueryToken).
 // Every other credentialed answer is still skipped_credential.
-func parityReplaysCredential(endpoint string, c *computed) bool {
+func parityReplaysCredential(endpoint string, r *http.Request, c *computed) bool {
 	if c == nil {
 		return false
 	}
 	if endpoint == EndpointV1Models {
 		return c.viewerClass == V1ModelsViewerAPIKeySignedOut
+	}
+	if endpoint == EndpointV1ModelsID {
+		return parityReplaysQueryToken(r, c)
 	}
 	if endpoint != EndpointV1Images {
 		return false
@@ -341,6 +346,24 @@ func parityReplaysCredential(endpoint string, c *computed) bool {
 		return true
 	}
 	return false
+}
+
+// parityReplaysQueryToken reports whether an `[id]` answer is replayed with the request's `?token=`:
+// one computed with the credential decided (V1BearerAuth: v1DetailCredential; viewer class api-key) for
+// a request with no Authorization line, an empty one included, and a non-empty `token` query value
+// (auth.AnyQueryToken, as PublicEndpoint's requestCarriesCallerCredentials reads it). Node's `[id]`
+// (src/pages/api/v1/models/[id].ts) is a PublicEndpoint behind withBlockScope: PublicEndpoint resolves
+// no session, and withBlockScope reads only the Authorization header, so the token reaches no lookup
+// and no write there; it changes only the credentialed Vary and Cache-Control, which the replay compares
+// as the headers. The body is the anonymous one, read from the `id` path parameter only (its 400 and
+// 404 bodies name the id, never the token). So the replay, which goes only to the Node app the request
+// would have been handed back to, compares that body and those headers. An Authorization line keeps the
+// answer skipped_credential: withBlockScope reads it, and may resolve it.
+func parityReplaysQueryToken(r *http.Request, c *computed) bool {
+	if r == nil || c.viewerClass != V1ViewerAPIKey {
+		return false
+	}
+	return len(r.Header.Values("Authorization")) == 0 && auth.AnyQueryToken(r.URL.RawQuery)
 }
 
 func isParityEndpoint(endpoint string) bool {
