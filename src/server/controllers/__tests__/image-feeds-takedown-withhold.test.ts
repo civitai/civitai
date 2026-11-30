@@ -81,6 +81,8 @@ const ownerOnly: Record<number, boolean> = { 3: true };
 // Post 300 (on model 3) is another user's; every other post is OWNER's.
 const AUTHOR = 77;
 const postAuthors: Record<number, number> = { 300: AUTHOR };
+// Posts the replica does not have yet.
+const replicaMissing = new Set<number>();
 
 type User = { id: number; isModerator?: boolean };
 const ctx = (user?: User, subject?: unknown) =>
@@ -185,22 +187,29 @@ beforeEach(() => {
       poi: ownerOnly[id] ?? false,
     }))) as never);
   dbMock.dbRead.resourceReview.findMany.mockResolvedValue([] as never);
+  replicaMissing.clear();
   dbMock.dbRead.post.findMany.mockImplementation((async ({
     where,
   }: {
     where: { id: { in: number[] } };
   }) =>
-    where.id.in.map((id) => {
-      const modelId = id / 100;
-      return {
-        id,
-        modelVersionId: id / 10,
-        userId: postAuthors[id] ?? OWNER,
-        modelVersion: {
-          model: { userId: OWNER, mode: modes[modelId] ?? null, poi: ownerOnly[modelId] ?? false },
-        },
-      };
-    })) as never);
+    where.id.in
+      .filter((id) => !replicaMissing.has(id))
+      .map((id) => {
+        const modelId = id / 100;
+        return {
+          id,
+          modelVersionId: id / 10,
+          userId: postAuthors[id] ?? OWNER,
+          modelVersion: {
+            model: {
+              userId: OWNER,
+              mode: modes[modelId] ?? null,
+              poi: ownerOnly[modelId] ?? false,
+            },
+          },
+        };
+      })) as never);
   dbMock.dbRead.resourceReview.findUnique.mockImplementation((async ({
     where,
   }: {
@@ -313,7 +322,7 @@ describe('a request listing posts, some withheld from the viewer', () => {
           input: feedInput({ postIds, cursor }),
           ctx: ctx(user, subject),
         });
-        return fetches.mock.calls.map(([q]) => q as Page);
+        return (fetches.mock.calls as unknown as [Page][]).map(([q]) => q);
       },
     ],
     [
@@ -323,7 +332,7 @@ describe('a request listing posts, some withheld from the viewer', () => {
           input: feedInput({ postIds, cursor }),
           ctx: ctx(user, subject),
         });
-        return fetches.mock.calls.map(([q]) => q as Page);
+        return (fetches.mock.calls as unknown as [Page][]).map(([q]) => q);
       },
     ],
     [
@@ -333,8 +342,8 @@ describe('a request listing posts, some withheld from the viewer', () => {
           input: feedInput({ ids: postIds, cursor }),
           ctx: ctx(user, subject),
         });
-        return posts.mock.calls.map(([q]) => {
-          const { ids, ...rest } = q as Page & { ids?: number[] };
+        return (posts.mock.calls as unknown as [Page & { ids?: number[] }][]).map(([q]) => {
+          const { ids, ...rest } = q;
           return { ...rest, postIds: ids };
         });
       },
@@ -352,7 +361,7 @@ describe('a request listing posts, some withheld from the viewer', () => {
     });
 
     it('serves a signed-out visitor the visible posts too', async () => {
-      const queries = await run([100, 200, 300, 400]);
+      const queries = await run([200, 300, 400]);
       expect(queries.map((q) => q.postIds)).toEqual([[200, 400]]);
     });
 
@@ -392,15 +401,13 @@ describe('a request listing posts, some withheld from the viewer', () => {
       expect(next).toMatchObject({ postIds: first.postIds, cursor: 12345 });
     });
 
-    it('drops a listed post the replica does not have yet', async () => {
-      const findMany = dbMock.dbRead.post.findMany.getMockImplementation()!;
-      dbMock.dbRead.post.findMany.mockImplementation((async (args: {
-        where: { id: { in: number[] } };
-      }) =>
-        ((await findMany(args as never)) as { id: number }[]).filter(
-          (p) => p.id !== 500
-        )) as never);
-      const queries = await run([100, 200, 500], stranger);
+    // Its model is unknown, so it may be on any: withheld even when no other listed post is.
+    it.each([
+      ['beside a withheld post', [100, 200, 500]],
+      ['beside only visible posts', [200, 500]],
+    ])('drops a listed post the replica does not have yet, %s', async (_case, postIds) => {
+      replicaMissing.add(500);
+      const queries = await run(postIds, stranger);
       expect(queries.map((q) => q.postIds)).toEqual([[200]]);
     });
   });

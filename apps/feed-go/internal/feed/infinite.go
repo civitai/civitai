@@ -971,12 +971,19 @@ func postGalleryWithheld(ctx context.Context, d *InfiniteDeps, in *InfiniteInput
 		return false, nil
 	}
 	listed := hydrate.Unique(in.PostIDs)
-	modelIDs, _, err := resolveImageModelIDs(ctx, d.Sources, 0, 0, 0, listed)
+	// A listed post not found yet could be on any model: only WithheldPosts can clear it.
+	found, err := postsFound(ctx, d, listed)
 	if err != nil {
 		return true, err
 	}
-	if withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewerID); err != nil || !withheld {
-		return err != nil, err
+	if found {
+		modelIDs, _, err := resolveImageModelIDs(ctx, d.Sources, 0, 0, 0, listed)
+		if err != nil {
+			return true, err
+		}
+		if withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewerID); err != nil || !withheld {
+			return err != nil, err
+		}
 	}
 	held, err := d.Gallery.WithheldPosts(ctx, listed, viewerID)
 	if err != nil {
@@ -990,6 +997,23 @@ func postGalleryWithheld(ctx context.Context, d *InfiniteDeps, in *InfiniteInput
 	}
 	in.PostIDs = visible
 	return len(visible) == 0, nil
+}
+
+// postsFound is whether the version cache holds every one of the posts.
+func postsFound(ctx context.Context, d *InfiniteDeps, postIDs []int) (bool, error) {
+	if len(postIDs) == 0 {
+		return true, nil
+	}
+	posts, err := d.Sources.PostVersions(ctx, postIDs)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range postIDs {
+		if _, ok := posts[id]; !ok {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // singleGalleryWithheld is isModelGalleryWithheld for the request's single selectors (model, version,
@@ -1123,10 +1147,12 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		if err != nil {
 			return nil, err
 		}
-		if withheld && (in.PostID != 0 || len(in.PostIDs) > 0) {
-			// A post's author still sees its images on another's owner-only model, and a listed post
-			// withheld from the viewer is dropped, not the page; the model's own gallery stays its
-			// owner's. in is narrowed on a copy: the request's own input stays as sent.
+		listFound, err := postsFound(ctx, d, hydrate.Unique(in.PostIDs))
+		if err != nil {
+			return nil, err
+		}
+		if (withheld || !listFound) && (in.PostID != 0 || len(in.PostIDs) > 0) {
+			// Narrow a copy: the request's own input must stay as sent.
 			cp := *in
 			in = &cp
 			withheld, err = postGalleryWithheld(ctx, d, in, viewer.ID)

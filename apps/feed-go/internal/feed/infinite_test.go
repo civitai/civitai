@@ -728,6 +728,7 @@ func TestServeInfinitePostIDsNarrowsWithheldPosts(t *testing.T) {
 		{"a stranger, the same request", []int{704, 702}, stranger, [][]int{{702}}},
 		{"every post withheld", []int{700, 704}, stranger, nil},
 		{"one not on the replica", []int{700, 702, 799}, stranger, [][]int{{702}}},
+		{"one not on the replica, the rest visible", []int{702, 799}, stranger, [][]int{{702}}},
 		{"none withheld", []int{702, 703}, stranger, [][]int{{702, 703}}},
 		{"a moderator", []int{700, 702}, &Viewer{ID: 9, IsModerator: true}, [][]int{{700, 702}}},
 	}

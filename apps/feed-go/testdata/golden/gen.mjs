@@ -1839,8 +1839,12 @@ function getGalleryPostIds(selector, viewerId) {
   const listed = [...new Set(selector.postIds ?? [])];
   if (!listed.length) return isModelGalleryWithheld(selector, viewerId) ? null : { postIds: selector.postIds };
   if (isModelGalleryWithheld({ ...selector, postIds: null }, viewerId)) return null;
-  const listedModelIds = resolveImageModelIds({ postIds: listed });
-  if (listedModelIds && !anyModelWithheld(listedModelIds, viewerId)) return { postIds: selector.postIds };
+  // A listed post not found yet could be on any model: only the post read can clear it.
+  const listedPosts = cacheFetch(K.postVersion, listed);
+  if (listed.every((id) => listedPosts[id])) {
+    const listedModelIds = resolveImageModelIds({ postIds: listed });
+    if (listedModelIds && !anyModelWithheld(listedModelIds, viewerId)) return { postIds: selector.postIds };
+  }
   const withheld = getWithheldPostIds(listed, viewerId);
   const postIds = listed.filter((id) => !withheld.has(id));
   return postIds.length ? { postIds } : null;

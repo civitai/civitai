@@ -6851,9 +6851,13 @@ export async function getGalleryPostIds(selector: ImageModelSelector, viewerId?:
       ? null
       : { postIds: selector.postIds };
   if (await isModelGalleryWithheld({ ...selector, postIds: null }, viewerId)) return null;
-  const listedModelIds = await resolveImageModelIds({ postIds: listed });
-  if (listedModelIds && !(await anyModelWithheld(listedModelIds, viewerId)))
-    return { postIds: selector.postIds };
+  // A listed post not found yet could be on any model: only the post read below can clear it.
+  const listedPosts = await postVersionCache().fetch(listed);
+  if (listed.every((id) => listedPosts[id])) {
+    const listedModelIds = await resolveImageModelIds({ postIds: listed });
+    if (listedModelIds && !(await anyModelWithheld(listedModelIds, viewerId)))
+      return { postIds: selector.postIds };
+  }
   const withheld = await getWithheldPostIds(listed, viewerId);
   const postIds = listed.filter((id) => !withheld.has(id));
   return postIds.length ? { postIds } : null;
