@@ -384,13 +384,14 @@ async function runRelay(
       // `uploadImageBufferToStore` returns { key, backend }; the direct presign route
       // calls the same value `id` in its response, so keep the wire shape identical.
       const { key } = await uploadImageBufferToStore(body, { contentType: storedType });
-      if (!sniffed)
+      if (sniffed !== contentType)
         logUploadContentType({
           route: 'relay',
-          reason: 'unrecognised-bytes',
+          reason: sniffed ? 'mismatch' : 'unrecognised-bytes',
           userId,
           key,
           declared: contentType,
+          derived: sniffed ?? undefined,
           stored: storedType,
         });
       // After the store write: the store mints the key. A refusal (when on) wastes at most one

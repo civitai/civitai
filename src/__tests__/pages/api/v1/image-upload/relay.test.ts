@@ -891,12 +891,28 @@ describe('stored content type comes from the bytes, not the header', () => {
       .mock.calls.map(([e]) => e as Record<string, unknown>)
       .filter((e) => e.name === 'upload-content-type');
 
-  it('PNG bytes sent as text/html are stored as image/png, with no log', async () => {
+  it('PNG bytes sent as image/png are stored as image/png, with no log', async () => {
+    const res = makeRes();
+    await handler(makeReq([PNG], { contentType: 'image/png' }), res);
+    expect(res.statusCode).toBe(200);
+    expect(mockUploadImageBufferToStore.mock.calls[0][1]).toEqual({ contentType: 'image/png' });
+    expect(contentTypeEvents()).toEqual([]);
+  });
+
+  it('PNG bytes sent as text/html are stored as image/png, and the mismatch logged', async () => {
     const res = makeRes();
     await handler(makeReq([PNG], { contentType: 'text/html' }), res);
     expect(res.statusCode).toBe(200);
     expect(mockUploadImageBufferToStore.mock.calls[0][1]).toEqual({ contentType: 'image/png' });
-    expect(contentTypeEvents()).toEqual([]);
+    expect(contentTypeEvents().map((e) => e.payload)).toEqual([
+      {
+        route: 'relay',
+        reason: 'mismatch',
+        declared: 'text/html',
+        derived: 'image/png',
+        stored: 'image/png',
+      },
+    ]);
   });
 
   it('bytes of no media format are stored as application/octet-stream and logged', async () => {
