@@ -91,6 +91,7 @@ import {
   __resetImageUploadRelayMetricsForTest,
 } from '~/server/prom/image-upload-relay.metrics';
 import { IMAGE_UPLOAD_RELAY_PRODUCER_HEADER } from '~/utils/image-upload-relay-producer';
+import { logToAxiom } from '~/server/logging/client';
 import { UPLOAD_KEY_UNRECORDED_MESSAGE } from '~/server/services/image-url-ownership';
 
 /** Not a multiple of the piece size, so the last piece is short: 8 MiB + 1,234,567. */
@@ -604,5 +605,66 @@ describe('chunked image-upload relay', () => {
       expect(res.statusCode).toBe(500);
       expect(await outcomes()).toMatchObject({ store_error: 1 });
     });
+  });
+});
+
+describe('chunked relay content type', () => {
+  const contentTypeEvents = () =>
+    vi
+      .mocked(logToAxiom)
+      .mock.calls.map(([e]) => e as Record<string, unknown>)
+      .filter((e) => e.name === 'upload-content-type')
+      .map((e) => e.payload as Record<string, unknown>)
+      .map(({ reason, declared, derived, stored }) => ({ reason, declared, derived, stored }));
+  const firstPiece = (head: number[]) => {
+    const body = Buffer.alloc(CHUNKED_RELAY_PIECE_BYTES);
+    body.set(head);
+    return call({
+      query: { action: 'part', session: startedSession, part: '1' },
+      body: [body],
+      contentLength: body.length,
+    });
+  };
+  let startedSession: string;
+  const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+  it('starts an unlisted declared type as application/octet-stream, and logs it', async () => {
+    const res = await call({
+      query: { action: 'start', size: String(FILE_SIZE) },
+      contentType: 'text/html',
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockStart).toHaveBeenCalledWith({ contentType: 'application/octet-stream' });
+    expect(contentTypeEvents()).toEqual([
+      {
+        reason: 'unlisted',
+        declared: 'text/html',
+        derived: undefined,
+        stored: 'application/octet-stream',
+      },
+    ]);
+  });
+
+  it('a first piece whose bytes match the started type logs nothing', async () => {
+    startedSession = (await start()).session;
+    expect((await firstPiece(PNG)).statusCode).toBe(200);
+    expect(contentTypeEvents()).toEqual([]);
+  });
+
+  it('a first piece whose bytes are another format, or none, is logged and still stored', async () => {
+    startedSession = (await start()).session;
+    expect((await firstPiece([0xff, 0xd8, 0xff, 0xe0])).statusCode).toBe(200);
+    startedSession = (await start()).session;
+    expect((await firstPiece([0x3c, 0x68, 0x74, 0x6d])).statusCode).toBe(200);
+    expect(mockUploadPart).toHaveBeenCalledTimes(2);
+    expect(contentTypeEvents()).toEqual([
+      { reason: 'mismatch', declared: undefined, derived: 'image/jpeg', stored: 'image/png' },
+      {
+        reason: 'unrecognised-bytes',
+        declared: undefined,
+        derived: undefined,
+        stored: 'image/png',
+      },
+    ]);
   });
 });
