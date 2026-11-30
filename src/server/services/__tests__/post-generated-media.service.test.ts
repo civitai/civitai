@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/logging.mock';
 import type { ProtectedContext } from '~/server/createContext';
+import type * as AuditModule from '~/utils/metadata/audit';
 import { GenerationVideoRefusal } from '~/server/services/generation-output-video';
 import {
   allBrowsingLevelsFlag,
@@ -20,7 +21,7 @@ import {
 // make it refuse, and otherwise the real audit runs.
 const audit = vi.hoisted(() => ({ blockedFor: [] as string[] }));
 vi.mock('~/utils/metadata/audit', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/utils/metadata/audit')>();
+  const actual = await importOriginal<typeof AuditModule>();
   return {
     ...actual,
     auditPostImageMeta: (...args: Parameters<typeof actual.auditPostImageMeta>) =>
