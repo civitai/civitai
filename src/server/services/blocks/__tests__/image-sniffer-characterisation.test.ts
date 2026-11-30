@@ -24,9 +24,8 @@ import { sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
  * PNG to the upload sniffer only; a 3-byte JPEG is too short for it). Any cell that changes is a
  * behaviour change in one of the three callers, not a refactor.
  *
- * `sniffUploadMediaMimeType` (upload routes) is a fourth column added later, with the AVIF / MP4 /
- * WebM fixtures. Those fixtures were run against the three callers BEFORE the formats existed in
- * the sniffer, so their null cells in the first three columns are recorded, not assumed.
+ * `sniffUploadMediaMimeType` (upload routes) is a fourth column. The AVIF / MP4 / WebM rows are
+ * null in the first three because those callers do not list the formats.
  */
 
 const pad = (n: number, fill = 0x42) => new Array<number>(n).fill(fill);

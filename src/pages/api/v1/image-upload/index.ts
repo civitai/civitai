@@ -13,7 +13,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { isUploadMediaMimeType } from '~/shared/constants/mime-types';
 import { logUploadContentType, mimeTypeFromFilename } from '~/server/utils/upload-content-type';
 
-/** Seconds the presigned PUT stays valid. Clients PUT right after asking for it. */
+/** Seconds the presigned PUT stays valid. */
 export const IMAGE_UPLOAD_PUT_EXPIRES_IN = 60 * 60;
 
 export default async function imageUpload(req: NextApiRequest, res: NextApiResponse) {

@@ -14,7 +14,7 @@
  */
 
 export type ImageMagicFormat = 'jpeg' | 'png' | 'gif' | 'webp';
-/** Formats only an explicit `formats` list opts into; no existing caller lists them. */
+/** Formats a caller gets only by listing them in `formats`. */
 export type MediaMagicFormat = ImageMagicFormat | 'avif' | 'mp4' | 'webm';
 
 export type ImageSniffOptions = {
