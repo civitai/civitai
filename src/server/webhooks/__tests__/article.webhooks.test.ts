@@ -153,7 +153,7 @@ describe('new-article webhook payload', () => {
         row(20, uuids.listed),
         row(21, uuids.blocked, { ingestion: 'Blocked' }),
         row(22, uuids.shown),
-        // Linked before linking checked the owner.
+        // Another user's row, linked to the article.
         row(23, uuids.othersLinked, { userId: AUTHOR_ID + 1 }),
       ] as never,
       [uuids.listed, uuids.blocked, uuids.shown, uuids.unlinkedRow, uuids.othersLinked]

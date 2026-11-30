@@ -2,7 +2,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import type { Selectable } from 'kysely';
 import sanitize from 'sanitize-html';
 import { isMinorMatureImage } from '~/server/common/image-visibility';
-import { keysIn } from '~/server/services/image-url-ownership';
+import { keysIn, uuidsIn } from '~/server/services/image-url-ownership';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import { extractCloudflareUuid } from '~/utils/article-helpers';
@@ -49,11 +49,27 @@ export function servableBodyImageUrls(images: ArticleBodyImageState[], browsingL
  * however the url spells it, as the browser would resolve it.
  */
 export function namesBodyMedia(value: string | undefined, uuids: readonly string[]) {
-  if (!value || !uuids.length) return false;
-  const lower = value.toLowerCase();
-  if (uuids.some((uuid) => lower.includes(uuid))) return true;
-  const keys = new Set(uuids);
-  return keysIn(value).some((key) => keys.has(key));
+  return bodyMediaMatcher(uuids)(value);
+}
+
+const KEY_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * `namesBodyMedia` over one list, for many values: each value is scanned once and its keys looked
+ * up in a set, so the cost does not grow with the list.
+ */
+function bodyMediaMatcher(uuids: readonly string[]) {
+  const keys = new Set(uuids.filter((uuid) => KEY_SHAPE.test(uuid)));
+  const others = uuids.filter((uuid) => !keys.has(uuid));
+  return (value: string | undefined) => {
+    if (!value || !uuids.length) return false;
+    const lower = value.toLowerCase();
+    if (others.some((other) => lower.includes(other))) return true;
+    if (!keys.size) return false;
+    return (
+      uuidsIn(lower).some((key) => keys.has(key)) || keysIn(value).some((key) => keys.has(key))
+    );
+  };
 }
 
 /**
@@ -77,7 +93,7 @@ export function removeBodyMedia(
   const held = withheld.filter(Boolean).map((uuid) => uuid.toLowerCase());
   if (!html || !/<(img|edge-media|a)\b/i.test(html)) return html;
   if (!keep && !held.length && edgeMediaAllKept(html, keepEdgeMedia)) return html;
-  const namesWithheld = (value: string | undefined) => namesBodyMedia(value, held);
+  const namesWithheld = bodyMediaMatcher(held);
   const kept = (uuid: string | null | undefined, set = keep) => !set || set.has(uuid ?? '');
   return sanitize(html, {
     allowedTags: false,

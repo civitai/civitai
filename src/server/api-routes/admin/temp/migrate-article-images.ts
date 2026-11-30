@@ -310,13 +310,13 @@ async function processBatch(
   // single Image row + multiple ImageConnection rows.
   const allUrls = new Set<string>();
   const mediaByUrl = new Map<string, { type: 'image' | 'video'; userId: number; name?: string }>();
-  const articleUrlPairs: Array<{ articleId: number; url: string }> = [];
+  const articleUrlPairs: Array<{ articleId: number; ownerId: number; url: string }> = [];
 
   for (const article of articles) {
     const media = getContentMedia(article.content);
     for (const item of media) {
       allUrls.add(item.url);
-      articleUrlPairs.push({ articleId: article.id, url: item.url });
+      articleUrlPairs.push({ articleId: article.id, ownerId: article.userId, url: item.url });
       if (!mediaByUrl.has(item.url)) {
         mediaByUrl.set(item.url, { type: item.type, userId: article.userId, name: item.alt });
       }
@@ -370,10 +370,13 @@ async function processBatch(
         async (tx) => {
           const existing = await tx.image.findMany({
             where: { url: { in: [...allUrls] } },
-            select: { id: true, url: true },
+            select: { id: true, url: true, userId: true },
           });
-          const urlToImageId = new Map(existing.map((img) => [img.url, img.id]));
-          const missingUrls = [...allUrls].filter((url) => !urlToImageId.has(url));
+          // An article links only its author's row for a url; a url with any row gets no new one.
+          const rowId = (url: string, ownerId: number) => `${ownerId}:${url}`;
+          const urlToImageId = new Map(existing.map((img) => [rowId(img.url, img.userId), img.id]));
+          const urlsWithRows = new Set(existing.map((img) => img.url));
+          const missingUrls = [...allUrls].filter((url) => !urlsWithRows.has(url));
 
           if (missingUrls.length > 0) {
             // `ingestion: Pending` causes the `trg_image_scan_queue` trigger
@@ -391,16 +394,16 @@ async function processBatch(
                   scanRequestedAt: new Date(),
                 };
               }),
-              select: { id: true, url: true },
+              select: { id: true, url: true, userId: true },
               skipDuplicates: true,
             });
-            for (const img of created) urlToImageId.set(img.url, img.id);
+            for (const img of created) urlToImageId.set(rowId(img.url, img.userId), img.id);
             stats.imagesCreated += created.length;
           }
 
           const connections = articleUrlPairs
-            .map(({ articleId, url }) => {
-              const imageId = urlToImageId.get(url);
+            .map(({ articleId, ownerId, url }) => {
+              const imageId = urlToImageId.get(rowId(url, ownerId));
               return imageId
                 ? { imageId, entityType: ImageConnectionType.Article, entityId: articleId }
                 : null;

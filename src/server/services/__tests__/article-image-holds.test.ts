@@ -33,4 +33,20 @@ describe('getBodyUrlsWithRows', () => {
     expect(withheld.size).toBe(keys.length);
     expect(findMany).not.toHaveBeenCalled();
   });
+
+  it('looks up the keys of many bodies a bounded number at a time', async () => {
+    const keys = Array.from({ length: MAX_BODY_KEY_LOOKUPS * 2 }, (_, i) => key(i + 1));
+    const { db, findMany } = imageDb(keys);
+    const bodies = [keys.slice(0, MAX_BODY_KEY_LOOKUPS), keys.slice(MAX_BODY_KEY_LOOKUPS)];
+
+    const withheld = await getBodyUrlsWithRows(
+      bodies.map((body) => body.join(' ')),
+      [],
+      db
+    );
+
+    expect(withheld.size).toBe(keys.length);
+    for (const [{ where }] of findMany.mock.calls)
+      expect(where.url.in.length).toBeLessThanOrEqual(MAX_BODY_KEY_LOOKUPS);
+  });
 });

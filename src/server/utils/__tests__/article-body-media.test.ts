@@ -233,3 +233,17 @@ describe('a reader is served only the site images linked to the article', () => 
     expect(serve(`<img src="https://example.com/${OTHERS}.png" />`)).toBe('');
   });
 });
+
+describe('withholding many keys', () => {
+  it('🔴 costs one scan per source, not one per withheld key', () => {
+    const key = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+    const keys = Array.from({ length: 5_000 }, (_, i) => key(i));
+    const links = '<a href="https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">x</a>'.repeat(
+      5_000
+    );
+    const started = performance.now();
+    removeBodyMedia(`${links}<img src="${cdn(`${key(7)}/x.jpeg`)}">`, { withheld: keys });
+    // A scan per key would take seconds here.
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});

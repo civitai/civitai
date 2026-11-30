@@ -588,7 +588,7 @@ describe('getArticleByShareToken: body images', () => {
       .join('');
     articles({ content });
     shareCheck({ textHash: sharedArticleTextHash({ title: `Article ${ARTICLE}`, content }) });
-    // Linked before linking checked the owner.
+    // Another user's row, linked to the article.
     dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([
       {
         image: {

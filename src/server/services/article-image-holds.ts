@@ -62,9 +62,11 @@ export async function getBodyUrlsWithRows(
     const keys = keysInText(content).filter((key) => !linked.has(key));
     for (const key of keys) (keys.length > MAX_BODY_KEY_LOOKUPS ? withheld : lookup).add(key);
   }
-  if (lookup.size) {
+  // A batch of bodies (the webhook) is looked up a bounded number of keys at a time.
+  const keys = [...lookup];
+  for (let i = 0; i < keys.length; i += MAX_BODY_KEY_LOOKUPS) {
     const rows = await db.image.findMany({
-      where: { url: { in: [...lookup] } },
+      where: { url: { in: keys.slice(i, i + MAX_BODY_KEY_LOOKUPS) } },
       select: { url: true },
     });
     for (const row of rows) withheld.add(row.url.toLowerCase());
