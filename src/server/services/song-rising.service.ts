@@ -14,9 +14,11 @@ import { fetchThroughCache } from '~/server/utils/cache-helpers';
 export async function getRisingSongIds({
   features,
   user,
+  ownerView,
 }: {
   features: { music?: boolean };
   user?: { id: number; isModerator?: boolean | null };
+  ownerView: boolean;
 }): Promise<number[]> {
   if (!features.music) return [];
   const ids = await fetchThroughCache(
@@ -39,6 +41,6 @@ export async function getRisingSongIds({
     { ttl: CacheTTL.md }
   );
   if (!ids.length) return [];
-  const visible = await getVisibleSongIds({ ids, viewer: { features, user } });
+  const visible = await getVisibleSongIds({ ids, viewer: { features, user, ownerView } });
   return visible ? ids.filter((id) => visible.has(id)) : [];
 }

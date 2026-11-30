@@ -45,7 +45,7 @@ import '~/__tests__/mocks/logging.mock';
 import { getSongPlayCounts } from '../image.service';
 
 const VIEWER = { id: 4, isModerator: false };
-const MUSIC_ON = { features: { music: true }, user: VIEWER };
+const MUSIC_ON = { features: { music: true }, user: VIEWER, ownerView: true };
 
 describe('getSongPlayCounts', () => {
   beforeEach(() => {
@@ -99,7 +99,12 @@ describe('getSongPlayCounts', () => {
   });
 
   it('reads nothing with the music flag off', async () => {
-    const plays = await getSongPlayCounts({ ids: [1], features: { music: false }, user: VIEWER });
+    const plays = await getSongPlayCounts({
+      ids: [1],
+      features: { music: false },
+      user: VIEWER,
+      ownerView: true,
+    });
 
     expect(plays).toEqual({});
     expect(fetchMock).not.toHaveBeenCalled();

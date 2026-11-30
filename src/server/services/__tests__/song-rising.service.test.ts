@@ -19,7 +19,7 @@ import { CacheTTL } from '~/server/common/constants';
 import { getRisingSongIds } from '../song-rising.service';
 
 const VIEWER = { id: 4, isModerator: false };
-const MUSIC_ON = { features: { music: true }, user: VIEWER };
+const MUSIC_ON = { features: { music: true }, user: VIEWER, ownerView: true };
 
 const sqlOf = () => (queryMock.mock.calls[0][0] as TemplateStringsArray).join('?');
 
@@ -74,7 +74,7 @@ describe('getRisingSongIds', () => {
     queryMock.mockResolvedValue([{ entityId: 5, plays: '3' }]);
 
     expect(await getRisingSongIds(MUSIC_ON)).toEqual([5]);
-    expect(await getRisingSongIds({ features: { music: true } })).toEqual([5]);
+    expect(await getRisingSongIds({ features: { music: true }, ownerView: false })).toEqual([5]);
 
     expect(queryMock).toHaveBeenCalledTimes(1);
     expect(redisMock.redis.packed.set).toHaveBeenCalledWith(
@@ -103,7 +103,9 @@ describe('getRisingSongIds', () => {
   });
 
   it('reads nothing with the music flag off', async () => {
-    expect(await getRisingSongIds({ features: { music: false }, user: VIEWER })).toEqual([]);
+    expect(
+      await getRisingSongIds({ features: { music: false }, user: VIEWER, ownerView: true })
+    ).toEqual([]);
     expect(queryMock).not.toHaveBeenCalled();
     expect(redisMock.redis.packed.get).not.toHaveBeenCalled();
     expect(visibleMock).not.toHaveBeenCalled();

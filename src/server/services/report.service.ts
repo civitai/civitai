@@ -1,3 +1,4 @@
+import { credentialViews } from '~/server/auth/full-user-credential';
 import { Prisma } from '@prisma/client';
 import { notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
 import { randomUUID } from 'crypto';
@@ -411,14 +412,21 @@ type CreateReportProps = CreateReportInput & {
  */
 export async function assertSongReportTime(
   input: CreateReportInput,
-  viewer: { user: { id: number; isModerator?: boolean | null }; features?: { music?: boolean } }
+  viewer: {
+    user: { id: number; isModerator?: boolean | null };
+    features?: { music?: boolean };
+  } & Parameters<typeof credentialViews>[0]
 ) {
   const details: { timestampSec?: number; violation?: string } = input.details ?? {};
   const visible =
     input.type === ReportEntity.Image && input.reason !== ReportReason.StickerPlacement
       ? await getVisibleSongIds({
           ids: [input.id],
-          viewer: { user: viewer.user, features: { music: !!viewer.features?.music } },
+          viewer: {
+            user: viewer.user,
+            features: { music: !!viewer.features?.music },
+            ownerView: credentialViews(viewer).asOwner,
+          },
         })
       : null;
   // getVisibleSongIds is the reporter-can-open rule; the read itself adds none on top.

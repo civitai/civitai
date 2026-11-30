@@ -4743,13 +4743,15 @@ export async function getSongPlayCounts({
   ids,
   features,
   user,
+  ownerView,
 }: {
   ids: number[];
   features: { music?: boolean };
   user?: { id: number; isModerator?: boolean | null };
+  ownerView: boolean;
 }): Promise<Record<number, number>> {
   if (!ids.length) return {};
-  const visible = await getVisibleSongIds({ ids, viewer: { features, user } });
+  const visible = await getVisibleSongIds({ ids, viewer: { features, user, ownerView } });
   if (!visible?.size) return {};
   const metrics = await getImageMetricsObject([...visible].map((id) => ({ id })));
   return Object.fromEntries(

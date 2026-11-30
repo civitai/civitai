@@ -1,3 +1,4 @@
+import { credentialViews } from '~/server/auth/full-user-credential';
 import { NsfwLevel } from '~/server/common/enums';
 import { imageReviewedSql } from '~/server/common/image-visibility';
 import { dbRead } from '~/server/db/client';
@@ -25,7 +26,10 @@ export async function getSongLyrics({
   id: number;
   ctx: MediaCredentialViewer;
 }): Promise<LyricLine[] | null> {
-  const visible = await getVisibleSongIds({ ids: [id], viewer: ctx });
+  const visible = await getVisibleSongIds({
+    ids: [id],
+    viewer: { user: ctx.user, features: ctx.features, ownerView: credentialViews(ctx).asOwner },
+  });
   if (!visible) throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
   if (!visible.has(id)) return null;
 

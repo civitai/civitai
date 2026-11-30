@@ -323,13 +323,24 @@ export const imageRouter = router({
     .input(getSongCoversSchema)
     .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
     .query(({ input, ctx }) =>
-      getSongPlayCounts({ ids: input.ids, features: ctx.features, user: ctx.user })
+      getSongPlayCounts({
+        ids: input.ids,
+        features: ctx.features,
+        user: ctx.user,
+        ownerView: credentialViews(ctx).asOwner,
+      })
     ),
   // Per viewer (visibility and the music flag), so no edgeCacheIt.
   getRisingSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
-    .query(({ ctx }) => getRisingSongIds({ features: ctx.features, user: ctx.user })),
+    .query(({ ctx }) =>
+      getRisingSongIds({
+        features: ctx.features,
+        user: ctx.user,
+        ownerView: credentialViews(ctx).asOwner,
+      })
+    ),
   // Per viewer (the music flag), so no `edgeCacheIt`.
   getSongGenreTags: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

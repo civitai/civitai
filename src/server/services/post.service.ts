@@ -1,4 +1,4 @@
-import { ownerViewerId } from '~/server/auth/full-user-credential';
+import { credentialViews, ownerViewerId } from '~/server/auth/full-user-credential';
 import { ilikeContains } from '~/server/utils/ilike';
 import {
   deletePostRows,
@@ -1156,7 +1156,11 @@ export async function getSongCoversForPlayer({
   const { user } = ctx;
   const visible = await getVisibleSongIds({
     ids,
-    viewer: { user, features: getFeatureFlagsLazy({ user }) },
+    viewer: {
+      user,
+      features: getFeatureFlagsLazy({ user }),
+      ownerView: credentialViews(ctx).asOwner,
+    },
   });
   if (!visible) throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
   if (!visible.size) return [];

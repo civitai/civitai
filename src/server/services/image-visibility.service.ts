@@ -1,3 +1,4 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { Prisma } from '@prisma/client';
 import { imageBlockedForConditions } from '~/server/common/image-visibility';
 import { reportListedImageSql } from '~/server/services/report-listed-visibility';
@@ -486,6 +487,8 @@ export async function getImageIdsVisibleToViewer({
 type SongViewer = {
   user?: { id: number; isModerator?: boolean | null };
   features: { music?: boolean };
+  /** `credentialViews(ctx).asOwner`: without it the user is no owner of their own songs. */
+  ownerView: boolean;
 };
 
 /**
@@ -502,7 +505,7 @@ export async function getVisibleSongIds({
   if (!viewer.features.music) return null;
   return getImageIdsVisibleToViewer({
     ids,
-    userId: viewer.user?.id,
+    userId: ownerViewerId(viewer.user?.id, viewer.ownerView),
     isModerator: viewer.user?.isModerator ?? undefined,
   });
 }

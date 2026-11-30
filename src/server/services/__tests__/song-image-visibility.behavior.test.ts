@@ -68,6 +68,7 @@ import { commentSurfaces } from '~/server/services/commentv3/surfaces';
 import {
   assertImageVisibleToViewer,
   imageVisibilityConditions,
+  getVisibleSongIds,
 } from '~/server/services/image-visibility.service';
 
 const OWNER = 10;
@@ -464,5 +465,38 @@ describe('collection covers (getCollectionCoverImages)', () => {
 
   it('applies none for a flagged viewer', async () => {
     expect(await songClauses({ id: FAN })).toEqual([]);
+  });
+});
+
+describe('the by-id song reader (getVisibleSongIds)', () => {
+  const DRAFT_SONG = 5;
+  const visibleTo = (ownerView: boolean) =>
+    getVisibleSongIds({
+      ids: [DRAFT_SONG],
+      viewer: { user: asUser({ id: OWNER }), features: { music: true }, ownerView },
+    });
+
+  beforeAll(async () => {
+    await db.exec(`
+      CREATE TYPE "UserEngagementType" AS ENUM ('Follow', 'Hide', 'Block');
+      CREATE TABLE "User" (id int PRIMARY KEY, username text);
+      CREATE TABLE "UserEngagement" (
+        "userId" int, "targetUserId" int, type "UserEngagementType", "createdAt" timestamp
+      );
+      INSERT INTO "Post" (id, "userId") VALUES (5, ${OWNER});
+      INSERT INTO "Image" (id, "userId", "postId", index, type) VALUES (${DRAFT_SONG}, ${OWNER}, 5, 0, 'audio');
+    `);
+    dbMock.dbWrite.$queryRaw.mockImplementation(dbMock.dbRead.$queryRaw.getMockImplementation()!);
+  });
+  afterAll(async () => {
+    await db.exec(`DELETE FROM "Image" WHERE id = ${DRAFT_SONG}; DELETE FROM "Post" WHERE id = 5;`);
+  });
+
+  it("opens the owner's unpublished song on the owner's view", async () => {
+    expect(await visibleTo(true)).toEqual(new Set([DRAFT_SONG]));
+  });
+
+  it('reads a scoped key or app token, which has no owner view, as no one', async () => {
+    expect(await visibleTo(false)).toEqual(new Set());
   });
 });
