@@ -426,11 +426,11 @@ func TestSearchProfanityOnlyOnTheSFWSite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.searchProfane(context.Background(), true, "red", req) {
-		t.Fatal("red host: refused")
+	if v := s.searchProfanityVerdict(context.Background(), true, "red", req); v != profanity.Clean {
+		t.Fatalf("red host: %s, want clean (the check does not run)", v)
 	}
-	if !s.searchProfane(context.Background(), true, "green", req) {
-		t.Fatal("green host, no lists: not refused")
+	if v := s.searchProfanityVerdict(context.Background(), true, "green", req); v != profanity.Unproven {
+		t.Fatalf("green host, no lists: %s, want unproven", v)
 	}
 	if got := testutil.ToFloat64(counts.WithLabelValues("serve", "unproven", profanity.ReasonUnconfigured)); got != 1 {
 		t.Fatalf("counted %v, want only the green check", got)

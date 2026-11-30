@@ -29,8 +29,8 @@ import (
 // answer, the not-found body, is not_found or a fallback there); region_blocked (the app's 451 written
 // here) on every public route, serve mode only; feed_unavailable (the app's 503 for a failed feed
 // call, written here) on the public image.getInfinite route only; not_found (Node's 404 written here)
-// on the public single-model route only; fixed_answer (a request-decided Node answer written here) on
-// every public route but site search, serve mode only.
+// on the public single-model route only; fixed_answer (a Node answer written here without computing
+// one) on every public route, serve mode only.
 func TestRequestOutcomesAreSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
@@ -38,10 +38,10 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	// - served_empty on as-posts, v1-models-id and site-search; shadow: 8 endpoints x the same 4,
 	// + v1-models-id served_cached, - served_empty on as-posts and site-search; + region_blocked on the
 	// 6 public routes that answer it (serve only; site-search hands it back); + feed_unavailable on
-	// infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 6 public
-	// routes that answer one (serve only).
-	if n := testutil.CollectAndCount(m.Requests); n != 7*4+1-3+8*4+1-2+6+1+1+6 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 71", n)
+	// infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 7 public
+	// routes (serve only; site-search's is the profanity refusal).
+	if n := testutil.CollectAndCount(m.Requests); n != 7*4+1-3+8*4+1-2+6+1+1+7 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 72", n)
 	}
 	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search"}
 	all := append([]string{"model-associated"}, served...)
@@ -128,12 +128,6 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	for _, e := range served {
 		l := map[string]string{"feed_endpoint": e, "mode": "serve", "outcome": "fixed_answer"}
 		v, found := metricValue(t, reg, "feed_go_requests_total", l)
-		if e == "site-search" {
-			if found {
-				t.Errorf("requests%v exists: site-search writes no fixed answer", l)
-			}
-			continue
-		}
 		if !found || v != 0 {
 			t.Errorf("requests%v = %v found=%v, want a 0 series", l, v, found)
 		}

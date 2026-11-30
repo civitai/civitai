@@ -230,6 +230,16 @@ schema key, and controls) and `internal/modelfeed/zod_null_messages.go` (the one
 feed-go answers with, FEED_GO_GETALL_NULL_PARITY; run `gofmt -w` on it after), held to each other by
 `TestNullParityAnswersTheAppsZodError`. Regenerate after a zod or tRPC upgrade; when a test then fails, the file is right and feed-go is fixed.
 
+## `site-search-refusal/`
+
+`site-search-refusal/refused.json` is the Node app's answer on the SFW site to a site search its
+profanity check refuses: the `request`, the `status` (422), the handler's own `cacheControl` and the
+exact `body` text. Written by hand from `src/pages/api/search/[...path].ts` and held to the real
+handler (verdict profane, and a clean control) by `src/server/__tests__/feed-go-site-search.golden.test.ts`.
+`internal/server/sitesearch_profanity_answer_test.go` requires feed-go's answer with
+`FEED_GO_SEARCH_SERVE_PROFANITY` on to be the same status and bytes. When the Node test fails, correct
+the file from the app's answer, never from feed-go's.
+
 ## `site-search/`
 
 One file per `POST /api/search/*` case: `request` (`path`, the JSON `body` as text, `host`:
