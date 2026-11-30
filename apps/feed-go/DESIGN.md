@@ -625,7 +625,7 @@ the Node app unchanged, with the reason on `feed_go_fallback_total`.
 | 10 | An entry is live while `expiresAt` is null or not before now; else the primary, which also refuses an expired key (`api-key-principal-cache.ts:94-95,133`; `bearer-token.ts:97`) | live only with at least 5 s to spare (`BearerClockMargin`: the app's pod reads its own clock); else `bearer-key-expiry` |
 | 11 | The scope is `BigInt(tokenScopeWide ?? tokenScope)` (`packages/civitai-auth/src/token-scope.ts:184`) | the same; a value `BigInt` would not read as an integer → `bearer-key-cache-shape` |
 | 12 | A key holding a client-credentials-only bit (`AppStoreCatalogWrite`, `DownloadLink`) is no session on these routes (`bearer-token.ts:120`) | signed out |
-| 13 | `lastUsedAt` is written (fire-and-forget) when the cached value is null or more than an hour old (`bearer-token.ts:125-130`, `api-key-principal-cache.ts:200-216`) | `bearer-last-used`: this service writes no row. Within the hour (minus the 5 s margin) the app writes nothing either |
+| 13 | `lastUsedAt` is written (fire-and-forget) when the cached value is null or more than an hour old (`bearer-token.ts:125-130`, `api-key-principal-cache.ts:200-216`) | `bearer-last-used`: this service writes no row. Within the hour (minus the 5 s margin) the app writes nothing either. With `FEED_GO_BEARER_LAST_USED_WRITE` the write is made here as the app makes it (the claim `caches:api-key-last-used:<id>` SET NX EX 3600, a Redis error counting as claimed; then `UPDATE "ApiKey" SET "lastUsedAt" = now WHERE "id" = id` in the background; a failed update, or none matched, releases the claim) and the request is answered, as the app answers whether or not the write lands. The app's rule applies as written (no margin): on either side of the hour the answer is the same, and the shared claim keeps one write per key per hour. Still `bearer-last-used` on a shadow or probe sample and for a `lastUsedAt` that is neither a Date nor null; `bearer-last-used-busy` with `auth.MaxLastUsedInFlight` writes already running (nothing claimed) |
 | 14 | The user is the shared session cache entry `session:data2:<userId>`, else the auth hub (`bearer-token.ts:40`, `packages/civitai-auth/src/session-client.ts:192-196`) | the §4 session read: a miss `session-cache-miss`, a cleared entry `session-cache-cleared`, another id `session-id-mismatch` |
 | 15 | A banned user (`bannedAt` truthy) is no session (`bearer-token.ts:47`) | signed out (so, unlike a banned cookie session, the response is public, as the app's `cacheable` is) |
 | 16 | The moderation account, by id or username, is no session (`bearer-token.ts:48`) | signed out |
@@ -640,8 +640,8 @@ principal-cache fill (the app fills it on its next read), no `lastUsedAt`, no cl
 **What still falls back, and why.**
 - A key the principal cache does not hold: the app reads the primary database. The cache keeps a key
   for 30 s after the app last read it, so a key in steady use is mostly held; a cold one is not.
-- The hourly `lastUsedAt` write, a system account's write key, OAuth tokens (never cached), and every
-  scoped key (rule 19).
+- The hourly `lastUsedAt` write (unless `FEED_GO_BEARER_LAST_USED_WRITE`, rule 13), a system account's
+  write key, OAuth tokens (never cached), and every scoped key (rule 19).
 - `?token=` (the webhook token), several `Authorization` header lines (Node keeps the first, a proxy in
   between may not), and a key with a byte outside printable ASCII.
 - `/api/v1/images` and `/api/v1/models` keep every API credential a `bearer-token` fallback
@@ -650,6 +650,14 @@ principal-cache fill (the app fills it on its next read), no `lastUsedAt`, no cl
   (§16.10), with this resolver's principal-cache read.
 - Shadow and probe samples: the sampler forwards `authorization: present`, never the key, so a sample's
   API credential stays `bearer-token` (`auth.WithRedactedCredentials`).
+
+**`FEED_GO_BEARER_LAST_USED_WRITE`** (default off; rule 13). Writes through its own pool
+(`FEED_GO_API_KEY_WRITE_DATABASE_URL`, 2 connections): the primary login `DATABASE_URL` names is
+read-only, so the write needs a login allowed exactly `UPDATE ("lastUsedAt")` and `SELECT ("id")` on
+`"ApiKey"`. Load refuses the switch without `FEED_GO_BEARER_AUTH` or that URL; eval mode never wires
+it. Each write is bounded by 3 s and detached from the request; a draining shutdown waits for the
+writes in flight before closing the pool. Counted on `feed_go_bearer_last_used_total{result}` (written,
+failed, nx_lost, busy), seeded only with the switch on.
 
 **Residual, stated.** `ORCHESTRATOR_SERVICE_TOKEN` must be the app's value: unset here while set in the
 app, that token would be looked up as an ordinary key (rule 5). It is not an issued API key, so the

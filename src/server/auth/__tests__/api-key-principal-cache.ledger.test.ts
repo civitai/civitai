@@ -114,6 +114,12 @@ const LEDGER: Record<string, { count: number; why: string }> = {
     count: 1,
     why: 'lastUsedAt only; nothing the bearer path decides on. Throttled per key per hour.',
   },
+  'apps/feed-go/internal/auth/bearer.go': {
+    count: 1,
+    why:
+      "lastUsedAt only (FEED_GO_BEARER_LAST_USED_WRITE): bearer-token.ts's write, ported, under the " +
+      'same hourly claim key, so the two never both write within the hour.',
+  },
   'src/server/services/api-key.service.ts': {
     count: 8,
     why:
@@ -142,7 +148,8 @@ const LEDGER: Record<string, { count: number; why: string }> = {
 };
 
 function scan(root = ROOT) {
-  const files = globSync('{src,apps,packages,scripts}/**/*.{ts,tsx,js,mjs,cjs,svelte}', {
+  // Go too: feed-go (apps/feed-go) shares the table.
+  const files = globSync('{src,apps,packages,scripts}/**/*.{ts,tsx,js,mjs,cjs,svelte,go}', {
     cwd: root,
     exclude: (f) =>
       /node_modules|\.svelte-kit|(^|[\\/])dist([\\/]|$)/.test(typeof f === 'string' ? f : f.name),
@@ -150,7 +157,7 @@ function scan(root = ROOT) {
     .map((f) => f.split(path.sep).join('/'))
     .filter(
       (f) =>
-        !/(__tests__|\.test\.|\.spec\.|\/migrations\/)/.test(f) &&
+        !/(__tests__|\.test\.|\.spec\.|_test\.go$|\/migrations\/)/.test(f) &&
         statSync(path.join(root, f)).isFile()
     );
   const found: Record<string, number> = {};
@@ -168,6 +175,8 @@ describe('ApiKey write ledger', () => {
   it('scans the source tree (instrument control)', () => {
     expect(files.length).toBeGreaterThan(1000);
     expect(files).toContain('apps/auth/src/routes/api/auth/oauth/revoke/+server.ts');
+    expect(files).toContain('apps/feed-go/internal/auth/bearer.go');
+    expect(files).not.toContain('apps/feed-go/internal/auth/bearer_test.go');
   });
 
   it('each pattern still matches what it was written for (instrument control)', () => {

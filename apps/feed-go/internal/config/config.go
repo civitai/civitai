@@ -400,6 +400,15 @@ type Config struct {
 	// AuthHubInternalURL is AUTH_HUB_INTERNAL_URL (same var as the Node app): where that fetch goes when
 	// set; unset, it goes to the token's issuer (AUTH_JWT_ISSUER).
 	AuthHubInternalURL string
+	// BearerLastUsedWrite is FEED_GO_BEARER_LAST_USED_WRITE (default off): make the hourly API-key
+	// `lastUsedAt` write the app makes (auth.APIKeys.LastUsed: its Redis claim, then the row update, fire
+	// and forget) and answer, instead of falling back (`bearer-last-used`). Needs FEED_GO_BEARER_AUTH
+	// and APIKeyWriteDatabaseURL, or Load fails. Never wired in eval mode.
+	BearerLastUsedWrite bool
+	// APIKeyWriteDatabaseURL is FEED_GO_API_KEY_WRITE_DATABASE_URL, read only with BearerLastUsedWrite:
+	// the primary, through a login allowed exactly that write (UPDATE of "ApiKey"."lastUsedAt", and
+	// SELECT of "id" for its WHERE). Its own variable: the primary login DATABASE_URL names is read-only.
+	APIKeyWriteDatabaseURL string
 
 	// RevocationMarkerCache is SESSION_REVOCATION_CACHE (default on; off|0|false turns it off, as
 	// isEnvSwitchOn): a failed revocation read still denies a revocation this process has already read.
@@ -667,6 +676,9 @@ func Load() (*Config, error) {
 	c.RevocationMarkerCache = envSwitchOn(os.Getenv("SESSION_REVOCATION_CACHE"))
 	c.SessionHubFetch = boolEnv("FEED_GO_SESSION_HUB_FETCH", false)
 	c.AuthHubInternalURL = os.Getenv("AUTH_HUB_INTERNAL_URL")
+	if c.BearerLastUsedWrite = boolEnv("FEED_GO_BEARER_LAST_USED_WRITE", false); c.BearerLastUsedWrite {
+		c.APIKeyWriteDatabaseURL = os.Getenv("FEED_GO_API_KEY_WRITE_DATABASE_URL")
+	}
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
 		c.OrchestratorServiceToken = os.Getenv("ORCHESTRATOR_SERVICE_TOKEN")
@@ -770,6 +782,12 @@ func Load() (*Config, error) {
 	}
 	if c.AuthJWKSURI == "" || c.AuthIssuer == "" {
 		return nil, errors.New("AUTH_JWKS_URI and AUTH_JWT_ISSUER are required")
+	}
+	if c.BearerLastUsedWrite && !c.BearerAuth {
+		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH")
+	}
+	if c.BearerLastUsedWrite && c.APIKeyWriteDatabaseURL == "" {
+		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_API_KEY_WRITE_DATABASE_URL")
 	}
 	return c, nil
 }
