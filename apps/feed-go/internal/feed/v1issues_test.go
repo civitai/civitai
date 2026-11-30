@@ -328,7 +328,8 @@ func TestServeV1CursorCarriesNodes400(t *testing.T) {
 	for _, c := range []struct{ query, body string }{
 		{"cursor=abc", `{"message":"Invalid cursor: not a feed offset \"abc\""}`},
 		{"cursor=1%7C2%7C3", `{"message":"Invalid cursor: not a feed offset \"1|2|3\""}`},
-		{"cursor=a%22b%5Cc", `{"message":"Invalid cursor: not a feed offset \"a\\\"b\\\\c\""}`},
+		// JSON.stringify of the message (node, 2026-11-29): the quote and the backslash each escaped once.
+		{"cursor=a%22b%5Cc", `{"message":"Invalid cursor: not a feed offset \"a\"b\\c\""}`},
 		{"cursor=-5", `{"message":"Invalid cursor: out of range \"-5\""}`},
 		{"cursor=-5%7Cx", `{"message":"Invalid cursor: out of range \"-5|x\""}`},
 		{"cursor=2147483648", `{"message":"Invalid cursor: out of range \"2147483648\""}`},
