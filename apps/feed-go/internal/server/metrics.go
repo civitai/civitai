@@ -159,7 +159,7 @@ type Metrics struct {
 	// `deadline` fallback, as without the switch (Server.parityLongSlot).
 	ParityLongRefused *prometheus.CounterVec
 	// TRPCEntry counts requests reaching a public tRPC route by how they entered (TRPCEntryLabel):
-	// entry is trpc-go (Traefik's ReplacePath rewrote /api/trpc-go/<procedure>, so X-Replaced-Path is
+	// entry is trpc-go (the ingress path rewrite turned /api/trpc-go/<procedure> into it, so X-Replaced-Path is
 	// set) or node-path (the request came on /api/trpc/<procedure> itself: the edge route, signed out,
 	// or its cookie twin, signed in); session is cookie when the request names a session cookie
 	// (v1models.HasSessionCookie), else none. Counted before anything else runs, served or not.

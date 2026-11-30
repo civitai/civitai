@@ -130,7 +130,7 @@ const (
 	TRPCEntrySessionNone   = "none"
 )
 
-// replacedPathHeader is the header Traefik's ReplacePath middleware sets to the original path when it
+// replacedPathHeader is the header the ingress router's path rewrite sets to the original path when it
 // rewrites one (the /api/trpc-go/<procedure> routes rewrite to /api/trpc/<procedure>).
 const replacedPathHeader = "X-Replaced-Path"
 
