@@ -222,3 +222,70 @@ describe('CrucibleHeader description links to our own site', () => {
     expect(document.querySelector('[data-testid="crucible-description"]')?.textContent).toBe(text);
   });
 });
+
+describe('CrucibleHeader description Markdown', () => {
+  const render = async (description: string) => {
+    renderWithProviders(
+      <CrucibleHeader crucible={{ ...crucible(0), description }} entryCount={0} />
+    );
+    await drawn();
+    return document.querySelector<HTMLElement>('[data-testid="crucible-description"]')!;
+  };
+
+  test('renders a named link, bold and italics', async () => {
+    const el = await render(
+      'Read [the rules](https://example.com/rules), **no AI upscales**, _one_ entry *each*.'
+    );
+    const link = el.querySelector('a')!;
+    expect(link.textContent).toBe('the rules');
+    expect(link.getAttribute('href')).toBe('https://example.com/rules');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('nofollow ugc noopener noreferrer');
+    expect(el.querySelector('strong')?.textContent).toBe('no AI upscales');
+    expect(Array.from(el.querySelectorAll('em')).map((e) => e.textContent)).toEqual([
+      'one',
+      'each',
+    ]);
+    expect(el.textContent).toBe('Read the rules, no AI upscales, one entry each.');
+  });
+
+  test('a named link to our own site stays on this site', async () => {
+    const el = await render('[last week](https://civitai.com/crucibles/1) and [this](/models/2)');
+    expect(Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href'))).toEqual([
+      '/crucibles/1',
+      '/models/2',
+    ]);
+    expect(el.querySelector('a')?.getAttribute('target')).toBeNull();
+    expect(el.textContent).toBe('last week and this');
+  });
+
+  test.each([
+    '[click](javascript:alert(1))',
+    '[click](JaVaScRiPt:alert(1))',
+    '[click](data:text/html,<script>alert(1)</script>)',
+    '[click](mailto:a@b.co)',
+    '[click](https://user:pw@example.com/)',
+    '[click](//evil.com/x)',
+  ])('renders an unsafe named link as its text: %s', async (text) => {
+    const el = await render(text);
+    expect(el.querySelector('a')).toBeNull();
+    expect(el.textContent).toBe('click');
+  });
+
+  test('does not link a URL written inside a named link twice', async () => {
+    const el = await render('[https://example.com/a](https://example.com/b)');
+    expect(Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href'))).toEqual([
+      'https://example.com/b',
+    ]);
+  });
+
+  // Live descriptions were written as plain text: they must read exactly as they did.
+  test.each([
+    'Theme: neon cities.\n- one image each\n- no upscales\n# Rules & prizes &amp; more',
+    '> quoted\n1. first\n---\n`code` <b>bold</b>',
+    'Paths like /models/12 and https://example.com/x still link',
+  ])('reads a description with no Markdown as before: %s', async (text) => {
+    const el = await render(text);
+    expect(el.textContent).toBe(text);
+  });
+});
