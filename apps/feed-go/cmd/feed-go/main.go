@@ -879,6 +879,8 @@ func run(log *slog.Logger) error {
 		AnswerInfiniteFeedUnavailableNoTime: cfg.InfiniteAnswerFeedUnavailableNoTime,
 		// FEED_GO_NODE_TIMEOUT_PARITY: getInfinite and getAll time out as the app's procedures do.
 		NodeTimeoutParity: cfg.NodeTimeoutParity,
+		// FEED_GO_V1_NODE_TIMEOUT_PARITY: the /api/v1/models list and /api/v1/images time out as the app's handlers do.
+		V1NodeTimeoutParity: cfg.V1NodeTimeoutParity,
 		// FEED_GO_NODE_PARITY_LONG_IN_FLIGHT: those computations past the request budget, per pod.
 		ParityLongInFlight: cfg.NodeParityLongInFlight,
 		// FEED_GO_SERVE_CRAWLERS: the tRPC feeds decide and compute a verified crawler themselves.
@@ -1094,8 +1096,8 @@ func run(log *slog.Logger) error {
 	// Without a fallback the public route could only answer the ported shapes: shadow-only deployments
 	// do not listen publicly at all. An eval pod always listens: its hand-backs are the stub.
 	if srv.EvalMode || srv.Fallback != nil || srv.V1Fallback != nil || srv.V1ImagesFallback != nil || srv.SearchFallback != nil {
-		// The write deadline covers the longest computation a public route runs (server.ListenerBudget).
-		servers = append(servers, server.PublicHTTPServer(cfg.Addr, public, server.ListenerBudget(cfg.RequestBudget, cfg.NodeTimeoutParity)))
+		// The write deadline covers the longest computation a public route runs (Server.ListenerBudget).
+		servers = append(servers, server.PublicHTTPServer(cfg.Addr, public, srv.ListenerBudget()))
 	}
 	errs := make(chan error, len(servers))
 	for _, s := range servers {

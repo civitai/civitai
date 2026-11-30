@@ -2868,17 +2868,78 @@ nor a fallback.
   computation past 6 s is not the `deadline` fallback (which the app then runs again from the start)
   but answered here, as the app answers it. 90 s is past anything those procedures take in a working
   cluster and short of the edge's own wait, so a request the app would still be answering is never cut
-  here. The public listener's write deadline is sized for it (`server.ListenerBudget`). The shadow, the
+  here. The public listener's write deadline is sized for it (`Server.ListenerBudget`). The shadow, the
   Go-first probe and every other route keep the request budget. A computation past the request
   budget holds its serve slot for the rest of its run, so at most `FEED_GO_NODE_PARITY_LONG_IN_FLIGHT`
   (default 4) of them run past it at once per pod (`Server.parityLongSlot`): one that reaches the
   request budget with none free is cancelled and is the `deadline` hand-back, as without the switch
   (`feed_go_parity_long_refused_total`). A burst of slow statements then holds at most that many of the
   pod's serve slots past 6 s, and the other routes keep the rest. Rollback: switch off.
+- **The REST routes' timeouts (`FEED_GO_V1_NODE_TIMEOUT_PARITY`, default off).** The same for the
+  public `GET /api/v1/models` list (§16.8) and `GET /api/v1/images` (§13.8): the app's handlers have
+  no request deadline either (`runModelSearch` and `runImageSearch` run to their end; the images
+  route's bulkhead is a concurrency cap, not a timer, and its page query's 20 s ceiling is mirrored
+  already). Measured on `deadline` hand-backs of those routes over 24 h (103 traces): each was one
+  database statement stopped here at 6 s, and the app answered every one with a 200 after a further
+  0.4 s to 20 s, running the same statements again. With the switch on both routes compute under
+  `server.NodeParityBudget`, take the same per-pod long slots as the tRPC routes (one pool for all
+  four), and count a refusal on `feed_go_parity_long_refused_total` under their own `feed_endpoint`.
+  `GET /api/v1/models/{id}` stays on the request budget. It is a switch of its own:
+  `FEED_GO_NODE_TIMEOUT_PARITY` leaves these routes on the request budget, and this one the tRPC
+  routes. The listener's write deadline is the longest budget any served route computes under
+  (`Server.ListenerBudget`), so either switch sizes it. Rollback: switch off.
 - **Shadow and Go-first probe.** Unchanged: they write to no client, count the fallback
   (`unsupported` with its reason) as before, and never retry (Node's shadow call is one call too).
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time
   switch off alone: the no-time case is handed back again.
+
+### 14.12 The SSR serve endpoint (no switch of its own; the Node app opts in)
+
+Two pages prefetch `image.getInfinite` in their `getServerSideProps` (the model page's carousel and the
+post page's image list) through the server-side helpers, in-process, so none of those calls crosses
+`/api/trpc` and the public route never sees them. `POST /internal/serve/image.getInfinite` on the
+internal listener answers them instead: the Node app posts the shadow sample's body for this
+procedure (§14.4, decoded into the same `ShadowRequest`: the raw `input` and the forwarded headers,
+the session cookies only, the verified-crawler header the app decided; Node's answer is not sent, and
+any other field is ignored), and gets one of two answers back:
+
+- **Served**: a 200 with `X-Feed-Go-Served: go` and the superjson envelope (`{json, meta}`) of the
+  procedure's result, exactly what the shadow comparison computes for the same sample. The caller
+  decodes it and seeds its dehydrated state with it.
+- **Handed back**: a 204 with `X-Feed-Go-Served: node` and the fallback reason in
+  `X-Feed-Go-Handback-Reason` (`error` for a compute error). Nothing is proxied: the caller runs its
+  own resolver, as it would have without this endpoint.
+
+The request is the shadow sample's synthetic request (`SyntheticInfiniteRequest`) computed by
+`computeInfinite` with every §14.9 port switch, so what it answers is what the shadow has compared.
+It does not run the public route's browser policy (the origin check, the region block, the crawler
+user-agent hand-back): those belong to the app's `/api/trpc` route, which a page's in-process call
+never passes through either. A verified crawler is the app's own decision (the header the app's
+bot-detection middleware set on the page request), read as on a shadow sample. An API credential is
+the `bearer-token` fallback (the caller forwards only its presence). It takes a serve slot from the
+shared `FEED_GO_MAX_IN_FLIGHT` pool (a full pod is the `bulkhead` hand-back) and runs under the request
+budget, never `NodeParityBudget`: the caller bounds its own wait, and a computation it stopped waiting
+for is cancelled with its request (`canceled`).
+
+The endpoint has no switch here: nothing reaches it unless the Node app opts in, and the app's
+default-off Flipt flag (`feed-go-ssr-prefetch-infinite`) is the kill switch; with `FEED_GO_SHADOW_URL`
+unset on a pool, that pool never calls it. 🔴 `FEED_GO_SERVE_INFINITE` off does NOT stop it: that
+switch is the public route's alone; to stop serving page prefetches, turn the app's flag off. Eval
+mode does not mount it.
+
+Parity is read through the existing shadow comparison (§14.4/§14.5): the app posts an ordinary
+`image.getInfinite` shadow sample of the prefetches its resolver answered, marked `"source": "ssr"`
+(`ShadowRequest.Source`, read only from that allow-list: anything else, absent included, is the
+`/api/trpc` sampler's). Those samples are compared exactly as the others but counted in families of
+their own, `feed_go_ssr_shadow_compare_total`, `feed_go_ssr_shadow_field_diffs_total`,
+`feed_go_ssr_shadow_response_total` (always `uncompared`: a prefetch has no response headers) and
+`feed_go_ssr_shadow_compare_viewer_total` (per viewer class, the crawler class included), so every
+`feed_go_shadow_*` series, and every sum over them (the recorded parity ratios, the canary gates that
+decide `FEED_GO_SERVE_INFINITE`), still counts the `/api/trpc` samples alone. A panic in the SSR
+compute is `feed_go_panics_total{where="ssr"}`. Counted under `mode="ssr"` on `feed_go_requests_total`
+(served, served_empty, fallback, error, bad_request), `feed_go_fallback_total`,
+`feed_go_request_duration_seconds` and `feed_go_errors_total`; these series are created on first use,
+not seeded. Rollback: the app's flag off.
 
 ## 15. `model.getAll` (tRPC, shadow; served only behind `FEED_GO_SERVE_MODEL_GETALL`, default off)
 

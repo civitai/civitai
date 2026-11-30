@@ -29,7 +29,8 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 |                                   | `GET /metrics`                                         | Prometheus (`feed_go_*`, Go runtime, process CPU)                                                                                               |
 |                                   | `POST /internal/shadow/image.getImagesAsPostsInfinite` | shadow comparison (DESIGN.md §7)                                                                                                                |
 |                                   | `POST /internal/shadow/api/v1/images`                  | shadow comparison of the REST images endpoint, body and response headers (DESIGN.md §13)                                                        |
-|                                   | `POST /internal/shadow/image.getInfinite`              | shadow comparison of `image.getInfinite` (DESIGN.md §14)                                                                                        |
+|                                   | `POST /internal/shadow/image.getInfinite`              | shadow comparison of `image.getInfinite` (DESIGN.md §14); a sample with `"source": "ssr"` (a page prefetch) is counted in the `feed_go_ssr_shadow_*` families instead (§14.12) |
+|                                   | `POST /internal/serve/image.getInfinite`               | SSR serve: a page prefetch (the shadow sample's body) answered with the superjson envelope, or handed back with its reason; no switch here, the Node app's flag gates it: `FEED_GO_SERVE_INFINITE` off does not stop it (DESIGN.md §14.12) |
 |                                   | `POST /internal/shadow/model.getAll`                   | shadow comparison of `model.getAll` (DESIGN.md §15)                                                                                             |
 |                                   | `POST /internal/shadow/api/v1/models`, `…/models/id`   | shadow comparison of the REST model endpoints, body and response headers (DESIGN.md §16)                                                        |
 |                                   | `GET /debug/pprof/…`                                   | `net/http/pprof`, only with `FEED_GO_PPROF=true` (default off; DESIGN.md §10.2)                                                                 |
@@ -54,7 +55,10 @@ ranges) and compute a verified crawler's answer, instead of handing it to the ap
 `FEED_GO_NODE_TIMEOUT_PARITY=true` (default off) the two routes time out as the app's procedures do:
 `image.getInfinite` makes the app's one 5 s feed call and answers its failure with the 503, never
 retried or handed back for time, and `image.getInfinite` and `model.getAll` compute under a 90 s
-budget instead of the request budget (DESIGN.md §14.11). An
+budget instead of the request budget (DESIGN.md §14.11); with
+`FEED_GO_V1_NODE_TIMEOUT_PARITY=true` (default off) the `GET /api/v1/models` list and
+`GET /api/v1/images` compute under that 90 s budget too, as the app's handlers have no request
+deadline (DESIGN.md §14.11). An
 `image.getImagesAsPostsInfinite` page whose stats another process is still computing falls back
 (`metrics-miss-failed`) after the 500 ms lock wait, unless `FEED_GO_AS_POSTS_METRICS_FULL_WAIT=true`
 (default off): then it waits to the app's own 3 s budget and answers as the app does, an image whose
