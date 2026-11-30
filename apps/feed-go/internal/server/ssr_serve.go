@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 )
@@ -37,25 +36,12 @@ const SSRServePathPrefix = "/internal/serve/"
 // feed_go_fallback_total, feed_go_request_duration_seconds and feed_go_errors_total.
 const ModeSSR = "ssr"
 
-// SSRServeRequest is what the Node app posts from a page's getServerSideProps: the shadow sample's
-// input and headers (ShadowRequest), without Node's answer.
-type SSRServeRequest struct {
-	// Input is the raw tRPC `input` (the superjson envelope the web client would send).
-	Input string `json:"input"`
-	// Headers are the request headers the answer depends on, as in ShadowRequest.
-	Headers map[string]string `json:"headers"`
-}
-
 // maxSSRServeBody bounds an SSR serve body: an input and a few headers, never a response.
 const maxSSRServeBody = 1 << 20
 
-// errSSRServeOff is the `ssr-serve-off` hand-back: the endpoint with SSRServeInfinite off.
-var errSSRServeOff = fallback.New("ssr-serve-off")
-
 // SSRServeInfiniteHandler is `POST /internal/serve/image.getInfinite`. A served answer is a 200
 // carrying ServedByGo and the superjson envelope (`{json, meta}`) of the procedure's result, as the
-// shadow comparison computes it; anything else this service does not answer (SSRServeInfinite off, a
-// fallback, a compute error, a full pod) is a 204 carrying ServedByNode and the fallback reason in
+// shadow comparison computes it; anything else this service does not answer (a fallback, a compute error, a full pod) is a 204 carrying ServedByNode and the fallback reason in
 // HandbackReasonHeader (HandbackReasonError for a compute error). A malformed body is a 400, any
 // method but POST a 405. Nothing is proxied.
 func (s *Server) SSRServeInfiniteHandler(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +61,9 @@ func (s *Server) ssrServe(w http.ResponseWriter, r *http.Request) {
 	ctx, span := s.startSpan(r.Context(), r.Header, ModeSSR, endpoint)
 	defer span.End()
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxSSRServeBody+1))
-	var req SSRServeRequest
+	// The shadow sample's body (ShadowRequest), its `input` and `headers` read; Node's answer is not
+	// sent, and any other field is ignored.
+	var req ShadowRequest
 	if err == nil && len(body) > maxSSRServeBody {
 		err = errSSRServeBodyTooLarge
 	}
@@ -124,18 +112,15 @@ func (s *Server) ssrServe(w http.ResponseWriter, r *http.Request) {
 // errSSRServeBodyTooLarge: a body past maxSSRServeBody (a 400).
 var errSSRServeBodyTooLarge = errors.New("ssr serve: body too large")
 
-// ssrCompute is the answer to one SSR serve request, or why there is none: errSSRServeOff with the
-// switch off; otherwise the shadow sample's synthetic request (its credential the sampler's
-// placeholder: an API credential stays the `bearer-token` fallback; its verified-crawler header the
-// app's own decision) computed by computeInfinite inside a serve slot under the request budget. The
-// slot is the public routes' (MaxInFlight): this endpoint reads the same replica pool, so a full pod
-// is the `bulkhead` fallback here too. ctx is the caller's request: when it gives up, the compute is
-// the `canceled` fallback.
-func (s *Server) ssrCompute(ctx context.Context, req SSRServeRequest) (*computed, error) {
-	if !s.SSRServeInfinite {
-		return nil, errSSRServeOff
-	}
-	r, err := SyntheticInfiniteRequest(auth.WithRedactedCredentials(ctx), ShadowRequest{Input: req.Input, Headers: req.Headers})
+// ssrCompute is the answer to one SSR serve request, or why there is none: the shadow sample's
+// synthetic request (SyntheticInfiniteRequest: its credential the sampler's placeholder, so an API
+// credential stays the `bearer-token` fallback; its verified-crawler header the app's own decision)
+// computed by computeInfinite inside a serve slot under the request budget. The slot is the public
+// routes' (MaxInFlight): this endpoint reads the same replica pool, so a full pod is the `bulkhead`
+// fallback here too. ctx is the caller's request: when it gives up, the compute is the `canceled`
+// fallback.
+func (s *Server) ssrCompute(ctx context.Context, req ShadowRequest) (*computed, error) {
+	r, err := SyntheticInfiniteRequest(ctx, ShadowRequest{Input: req.Input, Headers: req.Headers})
 	if err != nil {
 		return nil, err
 	}

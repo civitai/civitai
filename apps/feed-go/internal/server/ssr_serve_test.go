@@ -17,10 +17,9 @@ import (
 
 // ssrServer is a server whose image.getInfinite compute is fn and whose fallback proxy fails the
 // test: the SSR serve endpoint never proxies.
-func ssrServer(t *testing.T, reg *prometheus.Registry, on bool, fn func(context.Context, *http.Request) (*computed, error)) *Server {
+func ssrServer(t *testing.T, reg *prometheus.Registry, fn func(context.Context, *http.Request) (*computed, error)) *Server {
 	t.Helper()
 	s := newPhaseServer(reg, 1, nil)
-	s.SSRServeInfinite = on
 	s.computeInfiniteFn = fn
 	s.Fallback = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("the SSR serve endpoint proxied a request to the fallback")
@@ -40,7 +39,7 @@ func postSSR(t *testing.T, h http.Handler, ctx context.Context, body string) *ht
 
 func ssrBody(t *testing.T, headers map[string]string) string {
 	t.Helper()
-	b, err := json.Marshal(SSRServeRequest{Input: ssrInput, Headers: headers})
+	b, err := json.Marshal(ShadowRequest{Input: ssrInput, Headers: headers})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,30 +52,7 @@ func ssrCount(t *testing.T, reg *prometheus.Registry, name string, labels map[st
 	return v
 }
 
-// Off (the default), every request is the `ssr-serve-off` hand-back: a 204 naming the Node app and
-// the reason, nothing computed, nothing proxied.
-func TestSSRServeOffHandsBack(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	s := ssrServer(t, reg, false, func(context.Context, *http.Request) (*computed, error) {
-		t.Error("computed with FEED_GO_SSR_SERVE_INFINITE off")
-		return nil, nil
-	})
-	w := postSSR(t, http.HandlerFunc(s.SSRServeInfiniteHandler), context.Background(), ssrBody(t, nil))
-	if w.Code != http.StatusNoContent || w.Header().Get(ServedByHeader) != ServedByNode || w.Header().Get(HandbackReasonHeader) != "ssr-serve-off" {
-		t.Fatalf("off: %d served=%q reason=%q, want 204 node ssr-serve-off", w.Code, w.Header().Get(ServedByHeader), w.Header().Get(HandbackReasonHeader))
-	}
-	if w.Body.Len() != 0 {
-		t.Fatalf("off: body %q, want none", w.Body.String())
-	}
-	if n := ssrCount(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": EndpointInfinite, "mode": ModeSSR, "reason": "ssr-serve-off"}); n != 1 {
-		t.Fatalf("fallback{ssr, ssr-serve-off} = %v, want 1", n)
-	}
-	if n := ssrCount(t, reg, "feed_go_requests_total", map[string]string{"feed_endpoint": EndpointInfinite, "mode": ModeSSR, "outcome": "fallback"}); n != 1 {
-		t.Fatalf("requests{ssr, fallback} = %v, want 1", n)
-	}
-}
-
-// On, a computed answer is a 200 carrying ServedByGo and exactly the compute's superjson envelope;
+// A computed answer is a 200 carrying ServedByGo and exactly the compute's superjson envelope;
 // the compute sees the shadow sample's synthetic request: the procedure's path, the raw input, the
 // forwarded host and cookie, and the verified-crawler header read as the app's decision.
 func TestSSRServeAnswersWithTheComputedEnvelope(t *testing.T) {
@@ -84,7 +60,7 @@ func TestSSRServeAnswersWithTheComputedEnvelope(t *testing.T) {
 	const envelope = `{"json":{"items":[{"id":4},{"id":9}],"nextCursor":"9|1"},"meta":{"values":{"items.0.createdAt":["Date"]}}}`
 	var seen *http.Request
 	crawler := false
-	s := ssrServer(t, reg, true, func(_ context.Context, r *http.Request) (*computed, error) {
+	s := ssrServer(t, reg, func(_ context.Context, r *http.Request) (*computed, error) {
 		seen = r
 		crawler = verifiedCrawler(r)
 		return &computed{payload: []byte(envelope)}, nil
@@ -121,7 +97,7 @@ func TestSSRServeAnswersWithTheComputedEnvelope(t *testing.T) {
 // An answer that loaded nothing is served_empty, as on the public route.
 func TestSSRServeTrivialIsServedEmpty(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	s := ssrServer(t, reg, true, func(context.Context, *http.Request) (*computed, error) {
+	s := ssrServer(t, reg, func(context.Context, *http.Request) (*computed, error) {
 		return &computed{payload: []byte(`{"json":{"items":[]}}`), trivial: true}, nil
 	})
 	if w := postSSR(t, http.HandlerFunc(s.SSRServeInfiniteHandler), context.Background(), ssrBody(t, nil)); w.Code != http.StatusOK {
@@ -144,7 +120,7 @@ func TestSSRServeHandsBackFallbacksAndErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		reg := prometheus.NewRegistry()
-		s := ssrServer(t, reg, true, func(context.Context, *http.Request) (*computed, error) { return nil, c.err })
+		s := ssrServer(t, reg, func(context.Context, *http.Request) (*computed, error) { return nil, c.err })
 		w := postSSR(t, http.HandlerFunc(s.SSRServeInfiniteHandler), context.Background(), ssrBody(t, nil))
 		if w.Code != http.StatusNoContent || w.Header().Get(ServedByHeader) != ServedByNode || w.Header().Get(HandbackReasonHeader) != c.reason {
 			t.Fatalf("%v: %d served=%q reason=%q, want 204 node %s", c.err, w.Code, w.Header().Get(ServedByHeader), w.Header().Get(HandbackReasonHeader), c.reason)
@@ -162,7 +138,7 @@ func TestSSRServeHandsBackFallbacksAndErrors(t *testing.T) {
 // nothing is computed.
 func TestSSRServeSharesTheServeSlots(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	s := ssrServer(t, reg, true, func(context.Context, *http.Request) (*computed, error) {
+	s := ssrServer(t, reg, func(context.Context, *http.Request) (*computed, error) {
 		t.Error("computed past a full bulkhead")
 		return nil, nil
 	})
@@ -182,7 +158,7 @@ func TestSSRServeSharesTheServeSlots(t *testing.T) {
 // hand-back at the budget.
 func TestSSRServeRunsUnderTheRequestBudget(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	s := ssrServer(t, reg, true, func(ctx context.Context, _ *http.Request) (*computed, error) {
+	s := ssrServer(t, reg, func(ctx context.Context, _ *http.Request) (*computed, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	})
@@ -209,7 +185,7 @@ func TestSSRServeRunsUnderTheRequestBudget(t *testing.T) {
 func TestSSRServeCallerGoneIsCanceled(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	ctx, cancel := context.WithCancel(context.Background())
-	s := ssrServer(t, reg, true, func(c context.Context, _ *http.Request) (*computed, error) {
+	s := ssrServer(t, reg, func(c context.Context, _ *http.Request) (*computed, error) {
 		cancel()
 		<-c.Done()
 		return nil, c.Err()
@@ -220,10 +196,10 @@ func TestSSRServeCallerGoneIsCanceled(t *testing.T) {
 	}
 }
 
-// A body that is not an SSRServeRequest, or past maxSSRServeBody, is a 400; any method but POST a 405.
+// A body that is not a ShadowRequest, or past maxSSRServeBody, is a 400; any method but POST a 405.
 func TestSSRServeRefusesMalformedRequests(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	s := ssrServer(t, reg, true, func(context.Context, *http.Request) (*computed, error) {
+	s := ssrServer(t, reg, func(context.Context, *http.Request) (*computed, error) {
 		t.Error("computed a malformed request")
 		return nil, nil
 	})
@@ -243,17 +219,18 @@ func TestSSRServeRefusesMalformedRequests(t *testing.T) {
 	}
 }
 
-// The endpoint is on the internal listener only, mounted with the switch off too (its hand-back says
-// so), and not on an eval pod.
+// The endpoint is on the internal listener only, with no switch of its own (the Node app's flag is
+// the kill switch), and not on an eval pod. A server without image.getInfinite deps hands back the
+// real compute's `infinite-unconfigured`: the route reaches computeInfinite, not a stub.
 func TestSSRServeRouteOnInternalMuxOnly(t *testing.T) {
 	path := SSRServePathPrefix + ProcedureInfinite
 	s := muxServer()
 	if code := statusOf(InternalMux(s, okHandler(), false), path); code != http.StatusMethodNotAllowed {
-		t.Fatalf("internal %s (switch off): %d, want 405 (mounted)", path, code)
+		t.Fatalf("internal %s: %d, want 405 (mounted)", path, code)
 	}
 	w := postSSR(t, InternalMux(s, okHandler(), false), context.Background(), ssrBody(t, nil))
-	if w.Code != http.StatusNoContent || w.Header().Get(HandbackReasonHeader) != "ssr-serve-off" {
-		t.Fatalf("internal POST (switch off): %d reason=%q, want 204 ssr-serve-off", w.Code, w.Header().Get(HandbackReasonHeader))
+	if w.Code != http.StatusNoContent || w.Header().Get(HandbackReasonHeader) != "infinite-unconfigured" {
+		t.Fatalf("internal POST without deps: %d reason=%q, want 204 infinite-unconfigured", w.Code, w.Header().Get(HandbackReasonHeader))
 	}
 	if code := statusOf(PublicMux(s), path); code != http.StatusNotFound {
 		t.Fatalf("public %s: %d, want 404", path, code)
@@ -261,5 +238,27 @@ func TestSSRServeRouteOnInternalMuxOnly(t *testing.T) {
 	s.EvalMode = true
 	if code := statusOf(InternalMux(s, okHandler(), false), path); code != http.StatusNotFound {
 		t.Fatalf("eval mode: internal %s = %d, want 404", path, code)
+	}
+}
+
+// The body is the shadow sample's (ShadowRequest): a full sample, Node's answer and response headers
+// included, is read for its input and headers alone and answered, never compared.
+func TestSSRServeReadsAShadowSampleBody(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	var input string
+	s := ssrServer(t, reg, func(_ context.Context, r *http.Request) (*computed, error) {
+		input = r.URL.Query().Get("input")
+		return &computed{payload: []byte(`{"json":{"items":[]}}`)}, nil
+	})
+	b, err := json.Marshal(ShadowRequest{Input: ssrInput, Headers: map[string]string{"host": "h"}, Node: json.RawMessage(`{"json":{"items":[{"id":1}]}}`), SampleRate: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := postSSR(t, http.HandlerFunc(s.SSRServeInfiniteHandler), context.Background(), string(b))
+	if w.Code != http.StatusOK || w.Body.String() != `{"json":{"items":[]}}` || input != ssrInput {
+		t.Fatalf("full sample body: %d %q input=%q, want 200, the computed answer, the sample's input", w.Code, w.Body.String(), input)
+	}
+	if n := ssrCount(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointInfinite, "result": "match"}); n != 0 {
+		t.Fatalf("the SSR serve compared a sample (%v)", n)
 	}
 }

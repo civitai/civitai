@@ -2872,14 +2872,15 @@ nor a fallback.
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time
   switch off alone: the no-time case is handed back again.
 
-### 14.12 The SSR serve endpoint (`FEED_GO_SSR_SERVE_INFINITE`, default off)
+### 14.12 The SSR serve endpoint (no switch of its own; the Node app opts in)
 
 Two pages prefetch `image.getInfinite` in their `getServerSideProps` (the model page's carousel and the
 post page's image list) through the server-side helpers, in-process, so none of those calls crosses
 `/api/trpc` and the public route never sees them. `POST /internal/serve/image.getInfinite` on the
-internal listener answers them instead: the Node app posts what the shadow sampler posts for this
-procedure (§14.4: the raw `input` and the forwarded headers, the session cookies only, the
-verified-crawler header the app decided), without Node's answer, and gets one of two answers back:
+internal listener answers them instead: the Node app posts the shadow sample's body for this
+procedure (§14.4, decoded into the same `ShadowRequest`: the raw `input` and the forwarded headers,
+the session cookies only, the verified-crawler header the app decided; Node's answer is not sent, and
+any other field is ignored), and gets one of two answers back:
 
 - **Served**: a 200 with `X-Feed-Go-Served: go` and the superjson envelope (`{json, meta}`) of the
   procedure's result, exactly what the shadow comparison computes for the same sample. The caller
@@ -2899,11 +2900,14 @@ shared `FEED_GO_MAX_IN_FLIGHT` pool (a full pod is the `bulkhead` hand-back) and
 budget, never `NodeParityBudget`: the caller bounds its own wait, and a computation it stopped waiting
 for is cancelled with its request (`canceled`).
 
-Off (the default), the endpoint is mounted and every request is the `ssr-serve-off` hand-back, so a
-caller reads the switch from the reason rather than from a 404. Eval mode does not mount it. Counted
-under `mode="ssr"` on `feed_go_requests_total` (served, served_empty, fallback, error, bad_request),
-`feed_go_fallback_total`, `feed_go_request_duration_seconds` and `feed_go_errors_total`; these series
-are created on first use, not seeded. Rollback: switch off.
+The endpoint has no switch here: nothing reaches it unless the Node app opts in, and the app's
+default-off Flipt flag (`feed-go-ssr-prefetch-infinite`) is the kill switch; with `FEED_GO_SHADOW_URL`
+unset on a pool, that pool never calls it. Eval mode does not mount it. Parity is read through the
+existing shadow comparison (§14.4/§14.5): the app posts an ordinary `image.getInfinite` shadow sample
+of the prefetches its resolver answered. Counted under `mode="ssr"` on `feed_go_requests_total`
+(served, served_empty, fallback, error, bad_request), `feed_go_fallback_total`,
+`feed_go_request_duration_seconds` and `feed_go_errors_total`; these series are created on first use,
+not seeded. Rollback: the app's flag off.
 
 ## 15. `model.getAll` (tRPC, shadow; served only behind `FEED_GO_SERVE_MODEL_GETALL`, default off)
 

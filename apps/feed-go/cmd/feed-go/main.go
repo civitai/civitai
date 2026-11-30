@@ -845,12 +845,10 @@ func run(log *slog.Logger) error {
 		// FLIPT_DEPLOYMENT_ID, the targeting property Node's buildFliptContext adds.
 		FliptDeploymentID: cfg.FliptDeploymentID,
 		ServeInfinite:     cfg.ServeInfinite,
-		// FEED_GO_SSR_SERVE_INFINITE: answer the internal SSR serve endpoint (page prefetches).
-		SSRServeInfinite: cfg.SSRServeInfinite,
-		WriteDevalue:     cfg.WriteDevalue,
-		Hosts:            cfg.Hosts,
-		HostPrimaries:    cfg.HostPrimaries,
-		RegionRules:      cfg.RegionRules,
+		WriteDevalue:      cfg.WriteDevalue,
+		Hosts:             cfg.Hosts,
+		HostPrimaries:     cfg.HostPrimaries,
+		RegionRules:       cfg.RegionRules,
 		// REGION_BLOCK_CONFIG, else the app's default list (apipolicy.json).
 		RegionBlockRules: cfg.RegionBlockRules,
 		// FEED_GO_ANSWER_REGION_BLOCKED: the app's 451 written here instead of handed back.
@@ -1024,7 +1022,6 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_PENDING", cfg.GetAllServeInputPending,
 		"FEED_GO_GETALL_NULL_PARITY", cfg.GetAllNullParity)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
-		"FEED_GO_SSR_SERVE_INFINITE", cfg.SSRServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,
 		"FEED_GO_INFINITE_SERVE_SORT_RANDOM", cfg.InfiniteServeSortRandom,

@@ -321,11 +321,6 @@ type Server struct {
 	// route. Off, every request there is the `infinite-off` fallback (proxied to the Node app) before
 	// anything is computed or a serve slot taken.
 	ServeInfinite bool
-	// SSRServeInfinite is FEED_GO_SSR_SERVE_INFINITE (default off): answer the internal SSR serve
-	// endpoint `POST /internal/serve/image.getInfinite` (ssr_serve.go), the page prefetch the Node app's
-	// getServerSideProps asks for. Off, every request there is the `ssr-serve-off` hand-back (a 204
-	// telling the caller to run its own resolver). Independent of ServeInfinite.
-	SSRServeInfinite bool
 	// Models serves the `model.getAll` shadow (and the public route, with ServeModelGetAll); nil = every
 	// such sample or request falls back.
 	Models *modelfeed.Deps

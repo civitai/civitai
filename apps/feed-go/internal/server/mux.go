@@ -104,8 +104,8 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc("/internal/shadow/"+ProcedureAssociated, s.ShadowAssociatedHandler)
 	mux.HandleFunc("/internal/shadow"+SearchPath, s.ShadowSearchHandler)
 	mux.HandleFunc(ProbePathPrefix, s.ProbeHandler)
-	// The SSR serve endpoint (ssr_serve.go): mounted whatever SSRServeInfinite says, so a caller reads
-	// the switch from the `ssr-serve-off` hand-back rather than from a 404.
+	// The SSR serve endpoint (ssr_serve.go). No switch of its own: nothing calls it unless the Node app
+	// opts in, and the app's flag is the kill switch.
 	mux.HandleFunc(SSRServePathPrefix+ProcedureInfinite, s.SSRServeInfiniteHandler)
 	return withPprofRoutes(mux, withPprof)
 }
