@@ -255,6 +255,13 @@ export const APP_STORAGE_SCHEMA_PATTERN_FLAGS = 'u';
  *     (`to`'s parent object exists). Covers a removed property.
  *   - `{ op: "remove", path }` — delete the field. Covers a removed property, and any narrowing
  *     at or under a field the new schema does not require.
+ *   - `{ op: "erase", path }` — a `remove` whose stored values are also PURGED: it covers what
+ *     `remove` covers and runs exactly as `remove` does, and
+ *     {@link APP_STORAGE_ERASE_RETENTION_DAYS} days after the version is approved the platform
+ *     deletes the field from every production document still stored as it was written before that
+ *     approve (`storage-erase-run.service.ts`). A `remove` keeps those values, unserved; an `erase`
+ *     is for a field the author must not keep. Refused at submit unless the app is in the erase
+ *     cohort (Flipt `app-blocks-storage-erase`).
  *   - `{ op: "acknowledge", path, keyword }` — the author accepts that stored documents may
  *     violate this ONE narrowing and are refused on their next write until reshaped. Changes
  *     nothing. ITEMISED: it covers exactly the ONE breaking change whose pointer equals `path`
@@ -267,8 +274,9 @@ export const APP_STORAGE_SCHEMA_PATTERN_FLAGS = 'u';
  * inside another's), so the whole list is too: applying it twice is applying it once, and a
  * re-run is safe. Each op also acts only on a document still in the OLD shape, so it never undoes
  * a write made under the new schema while the run had not reached that document yet: `default`
- * fills only a missing field, `rename` moves only a key the new schema refuses, and `remove`
- * deletes only a value the new schema refuses there (`applyMigrationOps`).
+ * fills only a missing field, `rename` moves only a key the new schema refuses, and `remove` (and
+ * `erase`, until its purge) deletes only a value the new schema refuses there
+ * (`applyMigrationOps`).
  *
  * SCOPED TO ONE TRANSITION. Only the ops that cover a breaking change of THIS transition (the
  * previous approved version → this one) run; an op that covers nothing is a submit WARNING and
@@ -278,8 +286,16 @@ export const APP_STORAGE_SCHEMA_PATTERN_FLAGS = 'u';
  * A collection REMOVED from the manifest is not refused: its documents are kept and become
  * reachable again if it is declared again. Submit reports it as a warning.
  */
-export const APP_STORAGE_MIGRATION_OPS = ['default', 'rename', 'remove', 'acknowledge'] as const;
+export const APP_STORAGE_MIGRATION_OPS = [
+  'default',
+  'rename',
+  'remove',
+  'erase',
+  'acknowledge',
+] as const;
 export type AppStorageMigrationOpName = (typeof APP_STORAGE_MIGRATION_OPS)[number];
+/** Days after approve before an `erase` op's stored values are purged (operator decision D4). */
+export const APP_STORAGE_ERASE_RETENTION_DAYS = 30;
 /** Most ops one collection's `migrations` may declare. */
 export const APP_STORAGE_MAX_MIGRATION_OPS = 32;
 /**
@@ -342,6 +358,7 @@ export type StorageMigrationOp =
   | { op: 'default'; path: string; value: unknown }
   | { op: 'rename'; from: string; to: string }
   | { op: 'remove'; path: string }
+  | { op: 'erase'; path: string }
   | { op: 'acknowledge'; path: string; keyword: AppStorageAcknowledgeableKeyword };
 
 /** One JSON Pointer segment, escaped (RFC 6901): `~` as `~0`, then `/` as `~1`. */
@@ -755,6 +772,7 @@ const MIGRATION_OP_KEYS: Record<AppStorageMigrationOpName, ReadonlySet<string>> 
   default: new Set(['op', 'path', 'value']),
   rename: new Set(['op', 'from', 'to']),
   remove: new Set(['op', 'path']),
+  erase: new Set(['op', 'path']),
   acknowledge: new Set(['op', 'path', 'keyword']),
 };
 const IMPORT_KEYS = new Set(['from', 'collections', 'access']);
@@ -1433,7 +1451,7 @@ function parseMigrations(at: string, raw: unknown, errors: string[]): StorageMig
         ops.push({ op, from, to });
         touched.push({ path: from, index }, { path: to, index });
       }
-    } else if (op === 'remove') {
+    } else if (op === 'remove' || op === 'erase') {
       const path = pathOf('path');
       if (errors.length === opBefore && path !== null) {
         ops.push({ op, path });
@@ -1480,7 +1498,7 @@ function parseMigrations(at: string, raw: unknown, errors: string[]): StorageMig
                 a.path
               )} touched by ${at}[${
                 a.index
-              }] — default, rename and remove ops must touch disjoint fields, so re-running them changes nothing`
+              }] — default, rename, remove and erase ops must touch disjoint fields, so re-running them changes nothing`
         );
       }
     }
@@ -1829,11 +1847,10 @@ function parse(
     };
   }
   const errors: string[] = [];
-  const problemFor =
-    (collection: string) => (reason: AppStorageExtendsReason, message: string) => {
-      errors.push(message);
-      extendsProblems.push({ collection, reason });
-    };
+  const problemFor = (collection: string) => (reason: AppStorageExtendsReason, message: string) => {
+    errors.push(message);
+    extendsProblems.push({ collection, reason });
+  };
   for (const key of Object.keys(storage)) {
     if (!STORAGE_KEYS.has(key)) {
       errors.push(

@@ -5346,6 +5346,39 @@ model AppStorageMigrationRun {
   @@map("app_storage_migration_runs")
 }
 
+// App Blocks App Storage erase runs: one per (approved publish request, collection) whose plan
+// carries an `erase` op; due 30 days after the approve. RAW SQL ONLY (`storage-erase-run.service.ts`),
+// so the model is stripped from the generated client; the migration
+// `20271213120000_app_storage_erase_runs` is applied by hand (with its FKs, CHECK and partial index,
+// which live only there) and the service tolerates the table's absence.
+// @no-type
+model AppStorageEraseRun {
+  publishRequestId String    @map("publish_request_id")
+  collection       String
+  appBlockId       String    @map("app_block_id")
+  paths            Json
+  dueAt            DateTime  @map("due_at") @db.Timestamptz(6)
+  status           String    @default("pending")
+  cursor           Json?
+  scanned          Int       @default(0)
+  erased           Int       @default(0)
+  unchanged        Int       @default(0)
+  skipped          Int       @default(0)
+  failed           Int       @default(0)
+  failures         Json      @default("[]")
+  lastError        String?   @map("last_error")
+  attempts         Int       @default(0)
+  claimToken       String?   @map("claim_token")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  startedAt        DateTime? @map("started_at") @db.Timestamptz(6)
+  heartbeatAt      DateTime? @map("heartbeat_at") @db.Timestamptz(6)
+  finishedAt       DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@id([publishRequestId, collection])
+  @@index([appBlockId], map: "app_storage_erase_runs_app_block_idx")
+  @@map("app_storage_erase_runs")
+}
+
 // App Blocks App Storage permission hooks: the verified source of each hook file, keyed by its own
 // sha256 (content-addressed, append-only). RAW SQL ONLY (`storage-hooks.ts`), so the model is
 // stripped from the generated client; the migration `20261224120000_app_storage_hook_sources` is

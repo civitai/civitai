@@ -1537,6 +1537,17 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     baseline.approved
   );
   assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE ERASE — a plan that erases needs erase on for the app (Flipt
+  // `app-blocks-storage-erase`). Approve checks it again. See `storage-erase-run.service.ts`.
+  {
+    const { assertStorageEraseAllowed } = await import(
+      '~/server/services/apps/storage-erase-run.service'
+    );
+    await assertStorageEraseAllowed({
+      appBlockId: existingApp?.id,
+      plans: storageMigrations.plans,
+    });
+  }
 
   // APP STORAGE EXTENSIONS — refused HERE too, before the upload and the review-repo push: an
   // `extends` added, removed or changed against any approved version; one new or changed from a
@@ -4280,6 +4291,15 @@ async function approveRequestUnderClaim(
     baseline.approved
   );
   assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE ERASE — the submit gate, again (the flag may have changed since submit; a
+  // push-originated request never passed `submitVersion`). Refused before anything is written.
+  const { assertStorageEraseAllowed, reserveStorageEraseRuns } = await import(
+    '~/server/services/apps/storage-erase-run.service'
+  );
+  await assertStorageEraseAllowed({
+    appBlockId: existingAppBlock?.id,
+    plans: storageMigrations.plans,
+  });
   // APP STORAGE EXTENSIONS — the submit check, again, against the source apps' approved manifests
   // as they are NOW (a source may have changed since submit) and the same approval history. A
   // push-originated request never passed `submitVersion`. Refused before anything is written.
@@ -4407,6 +4427,15 @@ async function approveRequestUnderClaim(
   // recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
   // this approve.
   if (existingAppBlock) {
+    // APP STORAGE ERASE — reserved just before, so the migration reservation stays the last
+    // refusal: a missing erase-runs table refuses the approve, so an approved erase always has the
+    // run that purges it 30 days on. A row left by a refused approve gates nothing; a no-op for a
+    // plan with no erase.
+    await reserveStorageEraseRuns({
+      appBlockId: existingAppBlock.id,
+      publishRequestId: request.id,
+      plans: storageMigrations.plans,
+    });
     await reserveStorageMigrationRuns({
       appBlockId: existingAppBlock.id,
       publishRequestId: request.id,

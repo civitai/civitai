@@ -134,11 +134,14 @@ export function isAdditive(
  * those are translated, in their declared order:
  *   - `default` and `rename` mean the same in both: fill a missing field; move a present field to
  *     an absent one.
- *   - `remove` is the proposal's step: delete the field, whatever its value (unconditional,
- *     as the registry migrations proposal defines it). Every `remove` of the plan is translated, a `remove` covering a narrowing of
- *     a field the new schema still allows included, so the chain the store serves through
- *     ({@link applyMajorChain}) and the `x-migrateFrom` the registry adapter publishes are the
- *     same list, applied the same way.
+ *   - `remove` is the proposal's step: delete the field, whatever its value (unconditional, as
+ *     the registry migrations proposal defines it). Every `remove` of the plan is translated, a
+ *     `remove` covering a narrowing of a field the new schema still allows included, so the chain
+ *     the store serves through ({@link applyMajorChain}) and the `x-migrateFrom` the registry
+ *     adapter publishes are the same list, applied the same way.
+ *   - `erase` is a `remove` step: served, it hides the field exactly as `remove` does. The
+ *     proposal has no erase step; the purge of the stored values is the store's own
+ *     (`storage-erase-run.service.ts`), so a registry consumer sees a `remove`.
  *   - `acknowledge` changes nothing (the store refuses a violating document on its next write),
  *     so it has no step: a body that still violates the narrowing fails `@v{n+1}` after the
  *     steps, and the proposal says such a body is not migrated.
@@ -153,7 +156,7 @@ export function migrateSteps(ops: readonly MigrationMutationOp[]): MigrateStep[]
   for (const op of ops) {
     if (op.op === 'default') steps.push({ op: 'default', path: op.path, value: op.value });
     else if (op.op === 'rename') steps.push({ op: 'rename', from: op.from, to: op.to });
-    else steps.push({ op: 'remove', path: op.path });
+    else steps.push({ op: 'remove', path: op.path }); // `remove` and `erase`
   }
   return steps;
 }
