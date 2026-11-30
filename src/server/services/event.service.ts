@@ -310,6 +310,24 @@ export async function getEventRewards({ event, viewer }: EventInput & Viewer) {
   }
 }
 
+/** Users as event boards show them: basic profile, profile picture (with its review state) and cosmetics. */
+export async function getEventUserMap(userIds: number[]) {
+  const users = await userBasicCache.fetch(userIds);
+  const profilePictures = await profilePictureCache.fetch(userIds);
+  const userCosmetics = await getCosmeticsForUsers(userIds);
+
+  return new Map(
+    Object.values(users).map((user) => [
+      user.id,
+      {
+        ...user,
+        profilePicture: profilePictures[user.id],
+        cosmetics: userCosmetics[user.id] ?? [],
+      },
+    ])
+  );
+}
+
 export async function getEventContributors({ event, viewer }: EventInput & Viewer) {
   try {
     await eventEngine.assertReadable(event, viewer);
@@ -321,21 +339,7 @@ export async function getEventContributors({ event, viewer }: EventInput & Viewe
     for (const user of contributors.allTime) userIdSet.add(user.userId);
     for (const user of contributors.day) userIdSet.add(user.userId);
 
-    const userIds = Array.from(userIdSet);
-    const users = await userBasicCache.fetch(userIds);
-    const profilePictures = await profilePictureCache.fetch(userIds);
-    const userCosmetics = await getCosmeticsForUsers(userIds);
-
-    const userMap = new Map(
-      Object.values(users).map((user) => [
-        user.id,
-        {
-          ...user,
-          profilePicture: profilePictures[user.id],
-          cosmetics: userCosmetics[user.id] ?? [],
-        },
-      ])
-    );
+    const userMap = await getEventUserMap(Array.from(userIdSet));
 
     return {
       allTime: contributors.allTime.map((user) => ({

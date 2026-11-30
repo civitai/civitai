@@ -177,6 +177,14 @@ export async function getOwnedStickerCosmetics(userId: number) {
   return getStickerCosmetics({ ids });
 }
 
+/** A cosmetic's claim window is open: both ends set, and now strictly between them. */
+export function isCosmeticWindowOpen(cosmetic: {
+  availableStart: Date | null;
+  availableEnd: Date | null;
+}) {
+  return dayjs().isBetween(cosmetic.availableStart, cosmetic.availableEnd);
+}
+
 export async function isCosmeticAvailable(id: number, userId?: number) {
   const cosmetic = await dbRead.cosmetic.findUnique({
     where: { id },
@@ -184,7 +192,7 @@ export async function isCosmeticAvailable(id: number, userId?: number) {
   });
   if (!cosmetic) throw new Error("That cosmetic doesn't exist");
 
-  if (!dayjs().isBetween(cosmetic.availableStart, cosmetic.availableEnd)) return false;
+  if (!isCosmeticWindowOpen(cosmetic)) return false;
   else if (cosmetic.availableQuery) {
     if (!userId) return false;
 

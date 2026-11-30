@@ -1,0 +1,106 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import {
+  claimTreeFarmStarter,
+  TREE_FARM_STARTER_CLAIM_KEY,
+} from '~/server/events/tree-farm/starter.service';
+import { TREE_FARM_2026_EVENT as EVENT } from '~/shared/constants/treefarm2026.constants';
+
+/** The one-starter-per-user claim against real rows. Ids are invented. */
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+const SCHEMA = `
+  CREATE TABLE "User" (
+    id int PRIMARY KEY, "createdAt" timestamp(3) NOT NULL DEFAULT '2020-01-01', "bannedAt" timestamp(3),
+    "deletedAt" timestamp(3), flags int NOT NULL DEFAULT 0, meta jsonb NOT NULL DEFAULT '{}',
+    muted boolean NOT NULL DEFAULT false
+  );
+  CREATE TABLE "Cosmetic" (id int PRIMARY KEY, data jsonb NOT NULL DEFAULT '{}');
+  CREATE TABLE "UserCosmetic" (
+    "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed',
+    "obtainedAt" timestamp(3) NOT NULL DEFAULT now(), PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+  );
+`;
+
+const PLAYER = 1;
+const BANNED = 2;
+const MUTED = 3;
+const STARTERS = [101, 102];
+const NOT_A_STARTER = 201;
+
+let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+
+beforeAll(async () => {
+  h = await startPglitePrisma(SCHEMA);
+});
+afterAll(async () => {
+  await h?.stop();
+});
+beforeEach(async () => {
+  // The service talks to dbWrite; here it is a real Prisma client on PGlite, with real transactions.
+  dbMock.dbWrite.$transaction.mockImplementation(((fn: (tx: unknown) => unknown) =>
+    h.prisma.$transaction((tx) => fn(tx) as never)) as never);
+  await h.pg.exec(`TRUNCATE "User", "Cosmetic", "UserCosmetic"`);
+  await h.pg.exec(`INSERT INTO "User" (id) VALUES (${PLAYER}), (${BANNED}), (${MUTED})`);
+  await h.pg.exec(`UPDATE "User" SET "bannedAt" = now() WHERE id = ${BANNED}`);
+  await h.pg.exec(`UPDATE "User" SET muted = true WHERE id = ${MUTED}`);
+  for (const id of STARTERS)
+    await h.pg.query(`INSERT INTO "Cosmetic" (id, data) VALUES ($1, $2)`, [
+      id,
+      JSON.stringify({ event: EVENT, ornament: true, starter: true }),
+    ]);
+  await h.pg.query(`INSERT INTO "Cosmetic" (id, data) VALUES ($1, $2)`, [
+    NOT_A_STARTER,
+    JSON.stringify({ event: EVENT, ornament: true }),
+  ]);
+});
+
+const owned = async (userId: number) =>
+  (
+    await h.pg.query<{ cosmeticId: number; claimKey: string }>(
+      `SELECT "cosmeticId", "claimKey" FROM "UserCosmetic" WHERE "userId" = $1`,
+      [userId]
+    )
+  ).rows;
+
+describe('claimTreeFarmStarter', () => {
+  it('grants the chosen starter under the starter claim key', async () => {
+    expect(await claimTreeFarmStarter({ userId: PLAYER, cosmeticId: STARTERS[0] })).toEqual({
+      cosmeticId: STARTERS[0],
+    });
+    expect(await owned(PLAYER)).toEqual([
+      { cosmeticId: STARTERS[0], claimKey: TREE_FARM_STARTER_CLAIM_KEY },
+    ]);
+  });
+
+  // The UserCosmetic key is per cosmetic, so a second, different starter is what it would let through.
+  it('refuses a second starter, even a different one', async () => {
+    await claimTreeFarmStarter({ userId: PLAYER, cosmeticId: STARTERS[0] });
+    await expect(claimTreeFarmStarter({ userId: PLAYER, cosmeticId: STARTERS[1] })).rejects.toThrow(
+      /already picked/
+    );
+    await h.recover();
+    expect(await owned(PLAYER)).toHaveLength(1);
+  });
+
+  it('refuses a cosmetic that is not one of the starters', async () => {
+    await expect(
+      claimTreeFarmStarter({ userId: PLAYER, cosmeticId: NOT_A_STARTER })
+    ).rejects.toThrow(/not a starter/);
+    await h.recover();
+    expect(await owned(PLAYER)).toEqual([]);
+  });
+
+  it.each([
+    ['banned', BANNED],
+    ['muted', MUTED],
+  ])('refuses a %s user', async (_, userId) => {
+    await expect(claimTreeFarmStarter({ userId, cosmeticId: STARTERS[0] })).rejects.toThrow(
+      /can't pick/
+    );
+    await h.recover();
+    expect(await owned(userId)).toEqual([]);
+  });
+});
