@@ -137,6 +137,14 @@ describe('vote pacing on the day limit', () => {
     });
   });
 
+  it('counts a vote cast exactly at midnight toward the new day', async () => {
+    for (let i = 0; i < 3; i++) await vote(MIDNIGHT, {}, DAY);
+
+    expect(await voteLockUntil(db, 1, utcAt('16T00:00:01'), DAY)).toEqual(
+      new Date('2026-12-17T00:00:00Z')
+    );
+  });
+
   it('CONTROL: an hour limit still slides, across midnight too', async () => {
     const HOUR: VoteLimit[] = [{ windowSeconds: 3600, max: 3 }];
     for (let i = 0; i < 3; i++) await vote(utcAt(`15T23:30:0${i}`), {}, HOUR);
