@@ -2586,7 +2586,7 @@ Outside every such event's window no viewer plays, whatever the flags, the live 
 viewer's settings say, so Node strips the hat keys and serves the feed without them, and so does this
 port, with no read: the answer is the HatTurfIgnored one.
 
-The window is the Node registry's turf events (`events` in `src/server/events/index.ts`; today only
+The window is the Node registry's turf events (`events` in `src/server/events/registered-events.ts`; today only
 `birthday2026`, 2026-11-01T00:00Z to 2026-12-01T00:00Z), mirrored in `internal/feed/hat_turf.go` and
 read back from the TypeScript source by `TestTurfEventsMirrorNode`, which fails when an event gains or
 loses a `turf` config, a date moves, `PLAYER_TTL_MS` changes or `isRunning` is rewritten. It is
