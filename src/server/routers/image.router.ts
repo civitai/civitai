@@ -43,6 +43,8 @@ import { getSongCoversForPlayer, setSongCover } from '~/server/services/post.ser
 import { rerateSong } from '~/server/services/image-scan-pipeline';
 import { getSongGenreTagIds } from '~/server/services/song-genre.service';
 import { getRisingSongIds } from '~/server/services/song-rising.service';
+import { searchSongs } from '~/server/services/song-search.service';
+import { searchSongsSchema } from '~/server/schema/song-search.schema';
 import { getSongLyrics } from '~/server/services/track-lyrics.service';
 import { rescanImageById } from '~/server/services/image-rescan.service';
 import {
@@ -339,6 +341,20 @@ export const imageRouter = router({
         features: ctx.features,
         user: ctx.user,
         ownerView: credentialViews(ctx).asOwner,
+      })
+    ),
+  // Per viewer (the music flag, and the owner's own songs without it), so no edgeCacheIt.
+  searchSongs: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(searchSongsSchema)
+    .use(rateLimit({ limit: 60, period: CacheTTL.xs }))
+    .query(({ input, ctx }) =>
+      searchSongs({
+        input,
+        features: ctx.features,
+        user: ctx.user,
+        ownerView: credentialViews(ctx).asOwner,
+        servableLevels: requestServableLevels(ctx),
       })
     ),
   // Per viewer (the music flag), so no `edgeCacheIt`.

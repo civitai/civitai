@@ -198,6 +198,7 @@ import {
   submitTrackLyricsScan,
 } from '~/server/services/audio-scan/track-lyrics';
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
+import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
   SONGS_UNAVAILABLE_MESSAGE,
   buildSongDetails,
@@ -2417,6 +2418,8 @@ export const updatePostImage = async (
   // time. A cleared one leaves no text to scan on a song without lyrics.
   if (title === '') await dropTitleVerdictWithoutLyrics(image.id);
   if (title !== undefined) submitTrackLyricsScan({ imageId: image.id }).catch(handleLogError);
+  if (result.type === MediaType.audio && (title !== undefined || allowRemix !== undefined))
+    await queueSongSearchUpdate([image.id]);
   // Blocked for missing metadata: another scan, decided on the row as it stands now.
   const requeued = shouldIngest ? await requeueUnverifiedImages([image.id]) : [];
   // Parallelize independent cache refreshes — none read what others write.
@@ -2505,6 +2508,7 @@ export async function setSongCover({
   }
 
   if (song.postId) await preventReplicationLag('postImages', song.postId);
+  await queueSongSearchUpdate([song.id]);
 
   // primary: read-your-write after linking the cover
   const saved = await dbWrite.image.findUnique({ where: { id: coverId }, select: songCoverSelect });
@@ -2631,6 +2635,7 @@ async function afterSongTagsChanged(song: { id: number; postId: number | null })
   await Promise.all([
     imageMetadataCache.refresh(song.id),
     song.postId ? preventReplicationLag('postImages', song.postId) : undefined,
+    queueSongSearchUpdate([song.id]),
   ]);
 }
 

@@ -255,6 +255,7 @@ import type {
 import { imageMetaOutput, ingestImageSchema } from '~/server/schema/image.schema';
 import type { ImageMetadata, VideoMetadata } from '~/server/schema/media.schema';
 import { imagesMetricsSearchIndex } from '~/server/search-index';
+import { queueSongSearchForImages } from '~/server/search-index/songs-search-queue';
 import {
   queueDocumentsForBlockedImages,
   queueDocumentsForImageMinorChanges,
@@ -8337,6 +8338,10 @@ export async function queueImageSearchIndexUpdate({
   action: SearchIndexUpdateQueueAction;
 }) {
   await imagesMetricsSearchIndex.queueUpdate(ids.map((id) => ({ id, action })));
+  // The hourly songs refresh catches a song this misses, so its failure fails nothing else.
+  await queueSongSearchForImages(ids, action).catch((error: Error) =>
+    logToAxiom({ name: 'songs-search-queue', type: 'error', message: error.message })
+  );
 
   if (action === SearchIndexUpdateQueueAction.Delete) {
     await refreshThumbnailCache(ids);
