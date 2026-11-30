@@ -216,7 +216,10 @@ describe('NCMEC image upload', () => {
     expect(reported.ipCaptureEvent).toEqual([
       expect.objectContaining({ ipAddress: '203.0.113.5', eventName: 'Upload' }),
     ]);
-    expect(reported.additionalInfo).toBe(`Email: user@example.invalid\n${UPLOAD_REQUEST_IP_NOTE}`);
+    expect(reported.additionalInfo).toBe(UPLOAD_REQUEST_IP_NOTE);
+    expect(submitFileDetails.mock.calls[0][0].ipCaptureEvent).toEqual(
+      expect.objectContaining({ ipAddress: '203.0.113.5', eventName: 'Upload' })
+    );
   });
 
   describe('of a feedback page capture', () => {
@@ -247,9 +250,7 @@ describe('NCMEC image upload', () => {
       expect(reported.ipCaptureEvent).toEqual([
         expect.objectContaining({ ipAddress: '203.0.113.5', eventName: 'Upload' }),
       ]);
-      expect(reported.additionalInfo).toBe(
-        `Email: user@example.invalid\n${FEEDBACK_CAPTURE_UPLOAD_IP_NOTE}`
-      );
+      expect(reported.additionalInfo).toBe(FEEDBACK_CAPTURE_UPLOAD_IP_NOTE);
       expect(fileInfo()?.[0]).toBe(FEEDBACK_CAPTURE_FILE_NOTE);
       expect(fileInfo()).toHaveLength(2);
     });
@@ -262,7 +263,8 @@ describe('NCMEC image upload', () => {
 
       const reported = submitReport.mock.calls[0][0].personOrUserReported;
       expect(reported.ipCaptureEvent).toEqual([]);
-      expect(reported.additionalInfo).toBe('Email: user@example.invalid');
+      expect(reported.additionalInfo).toBeUndefined();
+      expect(submitFileDetails.mock.calls[0][0]).not.toHaveProperty('ipCaptureEvent');
       expect(fileInfo()?.[0]).toBe(FEEDBACK_CAPTURE_FILE_NOTE);
       expect(fileInfo()).toHaveLength(2);
     });
