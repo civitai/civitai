@@ -2,6 +2,7 @@ import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import { getWorkflow, headBlob, submitWorkflow } from '@civitai/orchestration-client';
 import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { getWorkflowCallbacks } from '~/server/orchestrator/orchestrator.utils';
 import { clickhouse } from '~/server/clickhouse/client';
@@ -76,7 +77,7 @@ async function forceRefund(workflowId: string): Promise<number> {
       {
         timeoutMs: 30_000,
         method: 'POST',
-        headers: { Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}` },
+        headers: { Authorization: `Bearer ${await getSystemOrchestratorToken()}` },
       }
     );
     return response.status;

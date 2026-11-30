@@ -1,4 +1,7 @@
-import { env } from '~/env/server';
+import {
+  getSystemOrchestratorToken,
+  isSystemOrchestratorConfigured,
+} from '~/server/services/orchestrator/system-token';
 import { createOrchestratorClient } from '~/server/services/orchestrator/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 
@@ -6,12 +9,12 @@ const DELETE_TIMEOUT_MS = 5_000;
 
 /** True only when the orchestrator answered 2xx. */
 async function deleteOrchestratorUserCache(userId: number | string, url: string) {
-  if (!env.ORCHESTRATOR_ACCESS_TOKEN) {
+  if (!isSystemOrchestratorConfigured()) {
     return false;
   }
 
   try {
-    const client = createOrchestratorClient(env.ORCHESTRATOR_ACCESS_TOKEN!);
+    const client = createOrchestratorClient(await getSystemOrchestratorToken());
     // Without throwOnError the client resolves on an error status.
     await client.delete({
       url,

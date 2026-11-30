@@ -1,5 +1,8 @@
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
-import { env } from 'process';
+import {
+  getSystemOrchestratorToken,
+  isSystemOrchestratorConfigured,
+} from '~/server/services/orchestrator/system-token';
 import { updateTrainingWorkflowRecords } from '~/server/services/training.service';
 import { dbRead } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
@@ -27,7 +30,7 @@ export const checkProcessingResourceTrainingV2 = createJob(
   'check-processing-resource-training-v2',
   '3 * * * *',
   async () => {
-    if (!env.ORCHESTRATOR_ACCESS_TOKEN) return;
+    if (!isSystemOrchestratorConfigured()) return;
 
     const processingVersions = await dbRead.modelVersion.findMany({
       where: {
@@ -47,7 +50,7 @@ export const checkProcessingResourceTrainingV2 = createJob(
 
         try {
           const workflow = await getWorkflow({
-            token: env.ORCHESTRATOR_ACCESS_TOKEN as string,
+            token: await getSystemOrchestratorToken(),
             path: { workflowId },
           });
 

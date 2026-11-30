@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
 import type { ModelType } from '~/shared/utils/prisma/enums';
-import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { dbRead } from '~/server/db/client';
 import { getResourceLoadCallbacks } from '~/server/orchestrator/orchestrator.utils';
 import type {
@@ -129,7 +129,7 @@ export async function getResourceLoadState(
       return;
     }
 
-    const response = await getModelClient({ token: env.ORCHESTRATOR_ACCESS_TOKEN, air });
+    const response = await getModelClient({ token: await getSystemOrchestratorToken(), air });
     if (!response?.data) {
       results.push({ ...base, availability: { status: 'unknown' } });
       return;
@@ -159,7 +159,7 @@ const problemDetail = (error: unknown) =>
  */
 export async function getResourceLoadQueue({ cursor, take }: GetResourceLoadQueueInput) {
   const { data, error } = await queryResourcesClient({
-    token: env.ORCHESTRATOR_ACCESS_TOKEN,
+    token: await getSystemOrchestratorToken(),
     query: { view: 'queue', cursor, take },
   });
   if (!data)

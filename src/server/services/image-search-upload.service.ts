@@ -1,7 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { createHash, randomUUID } from 'crypto';
 import type { NextApiRequest } from 'next';
-import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { dbRead } from '~/server/db/client';
 import type { SearchUploadSource } from '~/server/schema/semantic-image-search.schema';
 import { logToAxiom } from '~/server/logging/client';
@@ -273,7 +273,7 @@ async function releaseBusy(uploadId: string, userId: number) {
 async function scanFor(uploadId: string, record: SearchUploadRecord): Promise<SearchUploadScan> {
   if (record.scan) return record.scan;
   const workflow = await getWorkflow({
-    token: env.ORCHESTRATOR_ACCESS_TOKEN,
+    token: await getSystemOrchestratorToken(),
     path: { workflowId: record.workflowId },
   });
   const scan = readSearchUploadScan(workflow);

@@ -1,8 +1,9 @@
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { CIVITAI_OWNED_DOMAINS, hubBaseUrl, hubFetch, registrableDomain } from '@civitai/auth';
+import { CIVITAI_OWNED_DOMAINS, hubBaseUrl, registrableDomain } from '@civitai/auth';
 import { env } from '~/env/server';
 import { isLocalOrigin } from '~/env/local-origin';
+import { mintHubServiceToken } from '~/server/auth/hub-service-token';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
@@ -11,7 +12,7 @@ import type {
   FeaturePageVoteInput,
 } from '~/server/schema/feature-pages.schema';
 import { fetchThroughCache, setFetchThroughCache } from '~/server/utils/cache-helpers';
-import { fetchTimeoutSignal, outboundFetch } from '~/server/utils/fetch-timeout';
+import { outboundFetch } from '~/server/utils/fetch-timeout';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import {
   FEATURE_PAGES_FEATURE_URN_PREFIX,
@@ -31,7 +32,6 @@ const SIGNER_VOTE_PATH = '/internal/vote';
 const SIGNER_MINE_PATH = '/internal/mine';
 
 const SIGNER_TIMEOUT_MS = 8_000;
-const HUB_TOKEN_TIMEOUT_MS = 8_000;
 // Hub service tokens live 15 minutes, and fetchThroughCache can hand out an entry up to one TTL past
 // its refresh while another pod refreshes it, so the TTL stays under half the token's life.
 const SERVICE_TOKEN_TTL_SECONDS = 5 * 60;
@@ -91,26 +91,13 @@ type SignerConfig = NonNullable<ReturnType<typeof signerConfig>>;
 
 export const isFeaturePagesSignerConfigured = () => signerConfig() !== null;
 
-const tokenResponseSchema = z.object({ access_token: z.string().min(1) });
-
 async function mintServiceToken({ clientId, clientSecret }: SignerConfig): Promise<string> {
-  const basic = Buffer.from(
-    `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`
-  ).toString('base64');
-  const res = await hubFetch('/api/auth/oauth/token', {
-    signal: fetchTimeoutSignal(HUB_TOKEN_TIMEOUT_MS),
-    method: 'POST',
-    headers: {
-      Authorization: `Basic ${basic}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: new URLSearchParams({
-      grant_type: 'client_credentials',
-      resource: SIGNER_TOKEN_RESOURCE,
-    }),
+  const token = await mintHubServiceToken({
+    clientId,
+    clientSecret,
+    resource: SIGNER_TOKEN_RESOURCE,
   });
-  if (!res.ok) throw new Error(`hub service token refused: ${res.status}`);
-  return tokenResponseSchema.parse(await res.json()).access_token;
+  return token.accessToken;
 }
 
 const tryAgain = () =>

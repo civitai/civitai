@@ -20,7 +20,7 @@ import {
   TERMINAL_SNAPSHOT_STATUSES,
 } from '~/server/services/blocks/workflow.service';
 import { isWorkflowOwnedBy } from '~/server/services/orchestrator/assert-workflow-owner';
-import { systemOrchestratorToken } from '~/server/services/orchestrator/system-token';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { cancelWorkflow, getWorkflow } from '~/server/services/orchestrator/workflows';
 
 // The recipe runner's ledger jobs. Runner tokens cannot poll, and a runner submit writes no settle
@@ -53,14 +53,14 @@ export interface RunnerReconcileDeps {
 const liveDeps: RunnerReconcileDeps = {
   getWorkflow: async (workflowId) => {
     try {
-      return await getWorkflow({ token: systemOrchestratorToken(), path: { workflowId } });
+      return await getWorkflow({ token: await getSystemOrchestratorToken(), path: { workflowId } });
     } catch (error) {
       if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
       throw error;
     }
   },
-  cancelWorkflow: (workflowId) =>
-    cancelWorkflow({ workflowId, token: systemOrchestratorToken(), throwOnError: true }),
+  cancelWorkflow: async (workflowId) =>
+    cancelWorkflow({ workflowId, token: await getSystemOrchestratorToken(), throwOnError: true }),
   markWorkflowStatus: async (workflowId, status) => {
     const { updateBlockWorkflowStatus } = await import(
       '~/server/services/blocks/block-workflows.service'

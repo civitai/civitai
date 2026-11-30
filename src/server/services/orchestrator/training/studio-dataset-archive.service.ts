@@ -10,6 +10,7 @@ import { TRPCError } from '@trpc/server';
 import archiver from 'archiver';
 import { PassThrough, pipeline } from 'stream';
 import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { UploadType } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
@@ -380,7 +381,7 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
   const ownerClosed = !!(model.user.bannedAt || model.user.deletedAt);
   try {
     const token = ownerClosed
-      ? serviceToken()
+      ? await getSystemOrchestratorToken()
       : await getOrchestratorToken(model.userId, undefined, { allowRestricted: true });
     let workflow: Workflow;
     try {
@@ -524,12 +525,6 @@ const SERVICE_RETRY_MAX_MS = 24 * 60 * 60 * 1000;
 /** 1h, 2h, 4h ... capped at a day: still retried, without crowding newer rows out of a run. */
 export function serviceRetryDelayMs(attempts: number) {
   return backoffDelay(attempts - 1, { baseMs: SERVICE_RETRY_BASE_MS, maxMs: SERVICE_RETRY_MAX_MS });
-}
-
-function serviceToken() {
-  if (!env.ORCHESTRATOR_ACCESS_TOKEN)
-    throw new Error('no orchestrator service token is configured');
-  return env.ORCHESTRATOR_ACCESS_TOKEN;
 }
 
 async function writeMetadata(fileId: number, metadata: FileMetadata) {

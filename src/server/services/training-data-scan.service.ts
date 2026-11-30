@@ -4,6 +4,7 @@ import type { WorkflowStepTemplate } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { isProd } from '~/env/other';
 import { env } from '~/env/server';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import type { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
@@ -82,7 +83,7 @@ export async function submitTrainingDataScan(
   { fileId, modelVersionId, url }: TrainingDataScanTarget,
   op?: string
 ) {
-  if (!isProd && !env.ORCHESTRATOR_ACCESS_TOKEN) return false;
+  if (!isProd && !isSystemOrchestratorConfigured()) return false;
 
   const stamped = await dbWrite.modelFile.update({
     where: { id: fileId },

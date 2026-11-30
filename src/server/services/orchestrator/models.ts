@@ -2,6 +2,10 @@ import { getResource, queryResources } from '@civitai/orchestration-client';
 import { chunk } from 'lodash-es';
 import type * as z from 'zod';
 import { env } from '~/env/server';
+import {
+  getSystemOrchestratorToken,
+  isSystemOrchestratorConfigured,
+} from '~/server/services/orchestrator/system-token';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { getCurrentLSN } from '~/server/db/db-helpers';
 import { logToAxiom } from '~/server/logging/client';
@@ -49,7 +53,7 @@ async function invalidateOrchestratorResource(air: string, etag: string, userId?
     {
       timeoutMs: 30_000,
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}` },
+      headers: { Authorization: `Bearer ${await getSystemOrchestratorToken()}` },
     }
   );
   // 401/403 here means the system token lacks the role the endpoint requires. That must be loud:
@@ -66,7 +70,7 @@ async function invalidateOrchestratorResource(air: string, etag: string, userId?
  */
 export async function bustOrchestratorModelCache(versionIds: number | number[], userId?: number) {
   if (!Array.isArray(versionIds)) versionIds = [versionIds];
-  if (!env.ORCHESTRATOR_ENDPOINT || !env.ORCHESTRATOR_ACCESS_TOKEN) return;
+  if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured()) return;
 
   try {
     await invalidateVersions(versionIds, userId);
@@ -108,7 +112,7 @@ async function versionAirs(versionIds: number[]) {
  * orchestrator is not configured or any invalidation fails, instead of logging. Returns the AIR count.
  */
 export async function invalidateOrchestratorVersionsOrThrow(versionIds: number[]) {
-  if (!env.ORCHESTRATOR_ENDPOINT || !env.ORCHESTRATOR_ACCESS_TOKEN)
+  if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured())
     throw new Error('orchestrator is not configured');
   const airs = await versionAirs(versionIds);
   if (!airs.length) return 0;
@@ -172,7 +176,7 @@ export async function clearOrchestratorForGateChange(
   rules: (GateRule | undefined)[]
 ): Promise<{ cleared: boolean; ecosystemsNotCleared: string[] }> {
   const ecosystemsNotCleared = [...new Set(rules.flatMap((rule) => rule?.ecosystems ?? []))];
-  if (!env.ORCHESTRATOR_ENDPOINT || !env.ORCHESTRATOR_ACCESS_TOKEN)
+  if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured())
     return { cleared: true, ecosystemsNotCleared: [] };
   try {
     await invalidateOrchestratorVersionsOrThrow(await gateChangeVersionIds(rules));
@@ -194,7 +198,7 @@ export async function clearOrchestratorForGateChange(
  * only the new AIRs, and one before it can be refilled while the write runs. Never throws.
  */
 export async function getOrchestratorVersionAirs(versionIds: number[]): Promise<string[]> {
-  if (!env.ORCHESTRATOR_ENDPOINT || !env.ORCHESTRATOR_ACCESS_TOKEN) return [];
+  if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured()) return [];
   return versionAirs(versionIds).catch((error) => {
     logToAxiom({
       name: 'bust-orchestrator-model-cache',
@@ -208,7 +212,7 @@ export async function getOrchestratorVersionAirs(versionIds: number[]): Promise<
 
 /** Evicts AIRs read earlier with `getOrchestratorVersionAirs`. Never throws. */
 export async function bustOrchestratorAirs(airs: string[]) {
-  if (!airs.length || !env.ORCHESTRATOR_ENDPOINT || !env.ORCHESTRATOR_ACCESS_TOKEN) return;
+  if (!airs.length || !env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured()) return;
   try {
     await invalidateAirs(airs);
   } catch (error) {
@@ -222,7 +226,7 @@ export async function bustOrchestratorAirs(airs: string[]) {
 
 /** Evicts the file-pinned AIR a scan resolves; the version busts above never reach it. Never throws. */
 export async function bustOrchestratorScannedFileCache(file: ModelFileScanAirInput) {
-  if (!env.ORCHESTRATOR_ENDPOINT || !env.ORCHESTRATOR_ACCESS_TOKEN) return;
+  if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured()) return;
 
   try {
     await invalidateAirs([modelFileScanAir(file)]);

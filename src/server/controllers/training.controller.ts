@@ -1,6 +1,7 @@
 import type { WorkflowStatus } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
 import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import type { Context } from '~/server/createContext';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
@@ -164,7 +165,7 @@ const getWorkflowFromVersion = async (modelVersionId: number) => {
   }
 
   const workflow = await getWorkflow({
-    token: env.ORCHESTRATOR_ACCESS_TOKEN,
+    token: await getSystemOrchestratorToken(),
     path: { workflowId },
   });
 
@@ -214,7 +215,7 @@ const moderateTrainingData = async ({
         body: JSON.stringify({ approved: approve }),
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}`,
+          Authorization: `Bearer ${await getSystemOrchestratorToken()}`,
         },
       }
     );

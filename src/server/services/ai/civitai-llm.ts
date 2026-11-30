@@ -1,5 +1,9 @@
 import { isProd } from '~/env/other';
 import { env } from '~/env/server';
+import {
+  getSystemOrchestratorToken,
+  isSystemOrchestratorConfigured,
+} from '~/server/services/orchestrator/system-token';
 import type { SimpleMessage } from '~/server/services/ai/openrouter';
 import { describeProviderError } from '~/server/services/ai/provider-error';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
@@ -100,7 +104,7 @@ export type CivitaiLLM = {
   getJsonCompletion: <T>(params: GetJsonCompletionInput) => Promise<T>;
 };
 
-function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
+function createCivitaiLLM(endpoint: string): CivitaiLLM {
   const url = `${endpoint.replace(/\/+$/, '')}/v1/chat/completions`;
 
   const getJsonCompletion = async <T>({
@@ -135,7 +139,7 @@ function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
       timeoutMs: 180_000,
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${await getSystemOrchestratorToken()}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
@@ -226,16 +230,15 @@ function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
 
 export let civitaiLLM: CivitaiLLM | undefined;
 const endpoint = env.ORCHESTRATOR_ENDPOINT;
-const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-if (endpoint && token) {
+if (endpoint && isSystemOrchestratorConfigured()) {
   if (isProd) {
-    civitaiLLM = createCivitaiLLM(endpoint, token);
+    civitaiLLM = createCivitaiLLM(endpoint);
   } else {
-    if (!global.globalCivitaiLLM) global.globalCivitaiLLM = createCivitaiLLM(endpoint, token);
+    if (!global.globalCivitaiLLM) global.globalCivitaiLLM = createCivitaiLLM(endpoint);
     civitaiLLM = global.globalCivitaiLLM;
   }
 } else {
   console.warn(
-    '[civitai-llm] ORCHESTRATOR_ENDPOINT and/or ORCHESTRATOR_ACCESS_TOKEN missing — calls to urn:air:* models will throw "Civitai LLM not connected".'
+    '[civitai-llm] ORCHESTRATOR_ENDPOINT or the system orchestrator credential missing — calls to urn:air:* models will throw "Civitai LLM not connected".'
   );
 }

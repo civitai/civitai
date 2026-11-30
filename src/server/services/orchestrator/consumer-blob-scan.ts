@@ -1,4 +1,5 @@
 import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 
 /** The AIR a scan step takes for a consumer blob. */
 export const blobAir = (blobId: string) => `urn:air:other:other:orchestrator:blob@${blobId}`;
@@ -21,7 +22,7 @@ export async function uploadConsumerBlob({
     {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}`,
+        Authorization: `Bearer ${await getSystemOrchestratorToken()}`,
         'Content-Type': 'application/octet-stream',
         'Content-Length': String(size),
       },

@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import pLimit from 'p-limit';
-import { env } from '~/env/server';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import { dbWrite } from '~/server/db/client';
 import { createJob } from '~/server/jobs/job';
 import { logToAxiom } from '~/server/logging/client';
@@ -31,7 +31,7 @@ type Row = {
  */
 export async function revokeRecentlyBannedUserTokens() {
   // Nothing could ever confirm, and every account would alert.
-  if (!env.ORCHESTRATOR_ACCESS_TOKEN) return { accounts: 0, unconfirmed: 0, skipped: true };
+  if (!isSystemOrchestratorConfigured()) return { accounts: 0, unconfirmed: 0, skipped: true };
 
   const rows = await dbWrite.$queryRaw<Row[]>`
     SELECT

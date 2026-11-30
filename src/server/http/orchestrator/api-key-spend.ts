@@ -1,4 +1,8 @@
 import { env } from '~/env/server';
+import {
+  getSystemOrchestratorToken,
+  isSystemOrchestratorConfigured,
+} from '~/server/services/orchestrator/system-token';
 
 /**
  * Civitai → orchestrator helpers for per-subject buzz spend tracking.
@@ -30,8 +34,7 @@ import { env } from '~/env/server';
  * back PascalCase in response bodies (`ApiKey` / `Oauth`). We normalize back
  * to our lowercase canonical form on parse so callers don't have to care.
  *
- * Auth: bearer with `ORCHESTRATOR_ACCESS_TOKEN` (the same Civitai system key
- * used by other `/v1/manager/*` integrations like flagged-consumers).
+ * Auth: the site's system orchestrator credential, as other `/v1/manager/*` calls use.
  */
 
 import type { Subject, SubjectType } from '~/server/schema/api-key.schema';
@@ -51,12 +54,12 @@ function limitsPath(userId: number, subject: Subject) {
 }
 
 async function orchestratorFetch(path: string, init?: RequestInit) {
-  if (!env.ORCHESTRATOR_ENDPOINT || !env.ORCHESTRATOR_ACCESS_TOKEN) {
+  if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured()) {
     throw new Error('Orchestrator endpoint or access token not configured');
   }
   const url = `${baseUrl()}${path}`;
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}`,
+    Authorization: `Bearer ${await getSystemOrchestratorToken()}`,
     ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
   };
   return outboundFetch(url, {

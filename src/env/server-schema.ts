@@ -633,6 +633,9 @@ export const serverSchema = z
     ORCHESTRATOR_ENDPOINT: isProd ? z.url() : z.url().optional(),
     ORCHESTRATOR_MODE: z.string().default('dev'),
     ORCHESTRATOR_ACCESS_TOKEN: z.string().default(''),
+    // The site's auth-hub service client for orchestrator calls; when set, replaces ORCHESTRATOR_ACCESS_TOKEN.
+    ORCHESTRATOR_CLIENT_ID: z.string().optional(),
+    ORCHESTRATOR_CLIENT_SECRET: z.string().optional(),
     // The orchestrator's own credential for the mini model-version endpoint's epoch arm. Unset: inert.
     ORCHESTRATOR_SERVICE_TOKEN: z.string().optional(),
     // Local-dev opt-in for /api/training-studio/host to hand the shared ORCHESTRATOR_ACCESS_TOKEN

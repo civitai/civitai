@@ -12,6 +12,7 @@
  * plain fetch + Bearer auth. Admin operations — failures throw.
  */
 import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 export type XGuardMode = 'text' | 'prompt';
@@ -20,9 +21,8 @@ export type XGuardExport = unknown;
 
 async function call<T>(method: 'GET' | 'PUT' | 'POST', path: string, body?: unknown): Promise<T> {
   const endpoint = env.ORCHESTRATOR_ENDPOINT;
-  const token = env.ORCHESTRATOR_ACCESS_TOKEN;
   if (!endpoint) throw new Error('Missing ORCHESTRATOR_ENDPOINT env');
-  if (!token) throw new Error('Missing ORCHESTRATOR_ACCESS_TOKEN env');
+  const token = await getSystemOrchestratorToken();
 
   const res = await outboundFetch(`${endpoint}${path}`, {
     timeoutMs: 30_000,

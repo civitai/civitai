@@ -1,4 +1,5 @@
 import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 const baseUrl = `${env.ORCHESTRATOR_ENDPOINT ?? ''}/v1/manager/consumers/flagged`;
@@ -12,7 +13,7 @@ export class FlaggedConsumerFetchError extends Error {
 async function orchestratorFetch(path: string, opts?: RequestInit) {
   const url = `${baseUrl}${path}`;
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}`,
+    Authorization: `Bearer ${await getSystemOrchestratorToken()}`,
   };
   const response = await outboundFetch(url, {
     timeoutMs: 30_000,

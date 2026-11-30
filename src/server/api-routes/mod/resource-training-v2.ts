@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { updateTrainingWorkflowRecords } from '~/server/services/training.service';
 import { logToAxiom } from '~/server/logging/client';
 import { getWorkflowIdFromModelVersion } from '~/server/services/model-version.service';
@@ -40,7 +40,7 @@ export default ModEndpoint(async (req, res) => {
     }
 
     const workflow = await getWorkflow({
-      token: env.ORCHESTRATOR_ACCESS_TOKEN,
+      token: await getSystemOrchestratorToken(),
       path: { workflowId: workflowId as string },
     });
 

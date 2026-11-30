@@ -134,7 +134,7 @@ import { createFile } from '../services/model-file.service';
 import { getLinkedFileData } from '~/server/services/linked-file-data.service';
 import { assertBountyEntryFileUrlAllowed } from '~/server/utils/model-file-url-bound';
 import { getResourceData } from './../services/generation/generation.service';
-import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import { assertBaseModelAttestations } from '~/server/services/base-model-attestation.service';
 import {
@@ -1559,7 +1559,7 @@ export async function recheckModelVersionTrainingStatusHandler({
   if (!workflowId) throw throwBadRequestError('No workflowId found for this model version');
 
   const workflow = await getWorkflow({
-    token: env.ORCHESTRATOR_ACCESS_TOKEN,
+    token: await getSystemOrchestratorToken(),
     path: { workflowId },
   });
 

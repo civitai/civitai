@@ -14,6 +14,7 @@ import { Prisma } from '@prisma/client';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { env } from '~/env/server';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import type { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
 import { isProd } from '~/env/other';
 import { logToAxiom, safeError } from '~/server/logging/client';
@@ -798,7 +799,7 @@ export async function createModelFileScanRequest({
   // failure — we never silently fake-success virus scans. In non-prod with a
   // configured token, we still want real submissions so the new flow can be
   // tested locally against a dev orchestrator.
-  if (!isProd && !env.ORCHESTRATOR_ACCESS_TOKEN) {
+  if (!isProd && !isSystemOrchestratorConfigured()) {
     console.log('skipping orchestrator scan in non-prod without access token');
     const now = new Date();
     await dbWrite.modelFile.update({
