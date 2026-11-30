@@ -3409,20 +3409,26 @@ export const setLinkedComponents = async ({ id, components }: SetLinkedComponent
       sourceId: id,
       settings: { path: ['isLinkedComponent'], equals: true },
     },
-    select: { id: true },
+    select: { id: true, resourceId: true },
   });
 
-  const existingIds = existing.map((x) => x.id);
-  const inputIds = components.map((c) => c.id).filter(isDefined);
-  const toDelete = existingIds.filter((eid) => !inputIds.includes(eid));
+  const ownIds = new Set(existing.map((x) => x.id));
+  const linkedVersionIds = new Set(existing.map((x) => x.resourceId));
+  // Saves only this version's existing links. A new link goes through `addLinkedComponent`, which
+  // checks the version it links to.
+  const kept = components.filter(
+    (c) => (c.id !== undefined && ownIds.has(c.id)) || linkedVersionIds.has(c.resourceId)
+  );
+  const keptIds = new Set(kept.map((c) => c.id).filter(isDefined));
+  const toDelete = [...ownIds].filter((eid) => !keptIds.has(eid));
 
   await dbWrite.$transaction([
     ...(toDelete.length > 0
       ? [dbWrite.recommendedResource.deleteMany({ where: { id: { in: toDelete }, sourceId: id } })]
       : []),
-    ...components.map((component) =>
+    ...kept.map((component) =>
       dbWrite.recommendedResource.upsert({
-        where: { id: component.id ?? -1 },
+        where: { id: component.id !== undefined && ownIds.has(component.id) ? component.id : -1 },
         create: {
           resourceId: component.resourceId,
           sourceId: id,

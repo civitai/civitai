@@ -840,11 +840,11 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       WHERE (blk."userId" = ru.id AND blk."targetUserId" = p."userId" AND blk.type IN ('Block', 'Hide'))
       OR (blk."userId" = p."userId" AND blk."targetUserId" = ru.id AND blk.type = 'Block')
       )
-      AND NOT EXISTS (
+      AND ("p"."userId" = ru.id OR NOT EXISTS (
       SELECT 1 FROM "ModelVersion" pmv
-      JOIN "Model" pmm ON pmm.id = pmv."modelId"
-      WHERE pmv.id = p."modelVersionId" AND NOT ("pmm".poi IS NOT TRUE OR "pmm"."userId" = ru.id)
-      )
+      JOIN "Model" pm ON pm.id = pmv."modelId"
+      WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE OR "pm"."userId" = ru.id)
+      ))
       ORDER BY x.first_at
       LIMIT 10
       ) pm

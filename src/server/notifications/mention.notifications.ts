@@ -18,7 +18,7 @@ import {
   v3ThreadDetails,
   withIndefiniteArticle,
 } from '~/server/notifications/comment.notifications';
-import { poiModelVisibleToColumnSql } from '~/server/utils/poi-model-visibility';
+import { postModelVisibleToColumnSql } from '~/server/utils/poi-model-visibility';
 
 /**
  * How far behind its cursor each mention read looks, as for new articles from followed creators: a
@@ -182,14 +182,7 @@ export const postMentionsSql = (lastSent: string) => `
           nsfwLevel: 'p."nsfwLevel"',
           cap: POST_MENTION_CAP,
           andWhere: `
-            AND NOT EXISTS (
-              SELECT 1 FROM "ModelVersion" pmv
-              JOIN "Model" pmm ON pmm.id = pmv."modelId"
-              WHERE pmv.id = p."modelVersionId" AND NOT ${poiModelVisibleToColumnSql(
-                'pmm',
-                'ru.id'
-              )}
-            )`,
+            AND ${postModelVisibleToColumnSql('p', 'ru.id')}`,
         })}
         ) pm
         -- Matches "Post_mention_scan_idx" exactly (expression and partial predicate), or this is a

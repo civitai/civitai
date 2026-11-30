@@ -125,6 +125,12 @@ vi.mock('~/server/flipt/client', () => ({
       : false
   ),
 }));
+// The push ledger's raw SQL (app-block-push-ledger.service): the insert, and the pusher check,
+// which returns only problems.
+const ledger = vi.hoisted(() => ({
+  executeRaw: vi.fn<(...args: unknown[]) => Promise<number>>(async () => 1),
+  queryRaw: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []),
+}));
 vi.mock('~/server/db/client', () => ({
   dbRead: {
     appBlock: { findFirst: mockAppBlockFindFirst, findUnique: mockAppBlockFindUnique },
@@ -133,6 +139,8 @@ vi.mock('~/server/db/client', () => ({
     user: { findUnique: async () => ({ username: 'author' }) },
   },
   dbWrite: {
+    $executeRaw: ledger.executeRaw,
+    $queryRaw: ledger.queryRaw,
     appBlock: { update: mockAppBlockUpdate },
     appBlockPublishRequest: {
       findFirst: mockPubReqFindFirst,
@@ -260,6 +268,8 @@ const flush = () => new Promise((r) => setTimeout(r, 10));
 describe('git-push webhook — no-trust-on-push gate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    ledger.executeRaw.mockReset().mockResolvedValue(1);
+    ledger.queryRaw.mockReset().mockResolvedValue([]);
     vi.stubGlobal('fetch', mockFetch);
     state.flagEnabled = true;
     state.autodeployEnabled = false;
@@ -621,6 +631,56 @@ describe('git-push webhook — no-trust-on-push gate', () => {
       expect.anything()
     );
     expect(mockedIsFlipt).not.toHaveBeenCalledWith('app-blocks-enabled');
+  });
+
+  // ---- the push ledger -----------------------------------------------------
+  // A refused push leaves its commit on main; the ledger is what lets the next request see it.
+
+  it('records every push, with its pusher, before refusing it', async () => {
+    state.validation = { valid: false, errors: ['scopes: forbidden'] };
+    const body = {
+      ...pushBody({ after: NEW_SHA }),
+      pusher: { login: 'dev-42', username: 'dev-42' },
+    };
+    const res = makeRes();
+    await invoke(signedReq(body), res);
+    expect(res._status).toBe(400);
+    expect(ledger.executeRaw).toHaveBeenCalledTimes(1);
+    expect(ledger.executeRaw.mock.calls[0].slice(1)).toEqual([SLUG, '0'.repeat(40), NEW_SHA, 42]);
+  });
+
+  it('a pusher problem since the approved commit refuses the push: 403, a failure status, nothing parked', async () => {
+    const { UNACCEPTED_PUSHER_REFUSAL } = await import(
+      '~/server/services/blocks/app-block-push-ledger.service'
+    );
+    ledger.queryRaw.mockResolvedValueOnce([{ problem: 'unaccepted', approvedSha: APPROVED_SHA }]);
+    const res = makeRes();
+    await invoke(signedReq(pushBody({ after: NEW_SHA })), res);
+    expect(res._status).toBe(403);
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ state: 'failure', description: UNACCEPTED_PUSHER_REFUSAL })
+    );
+    expect(mockPubReqUpdateMany).not.toHaveBeenCalled();
+    expect(mockPubReqCreate).not.toHaveBeenCalled();
+  });
+
+  it('before the ledger migration is applied, the push is logged and still parked (202)', async () => {
+    const missing = new Error('relation "app_block_pushes" does not exist');
+    ledger.executeRaw.mockRejectedValueOnce(missing);
+    ledger.queryRaw.mockRejectedValueOnce(missing);
+    const res = makeRes();
+    await invoke(signedReq(pushBody({ after: NEW_SHA })), res);
+    expect(res._status).toBe(202);
+    expect(mockPubReqCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('a push the ledger cannot record is a 500 and parks nothing', async () => {
+    ledger.executeRaw.mockRejectedValueOnce(new Error('connection terminated'));
+    const res = makeRes();
+    await invoke(signedReq(pushBody({ after: NEW_SHA })), res);
+    expect(res._status).toBe(500);
+    expect(ledger.queryRaw).not.toHaveBeenCalled();
+    expect(mockPubReqCreate).not.toHaveBeenCalled();
   });
 
   it('rejects an invalid manifest (400) — no pending row, no build (manifest validation preserved)', async () => {

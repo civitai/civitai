@@ -47,7 +47,6 @@ import styles from './ChatList.module.css';
 import clsx from 'clsx';
 import { LegacyActionIcon } from '../LegacyActionIcon/LegacyActionIcon';
 import { BlurText } from '~/components/BlurText/BlurText';
-import { useDomainColor } from '~/hooks/useDomainColor';
 import type { ChatBucket } from '~/shared/utils/chat';
 import { chatBucketFor } from '~/shared/utils/chat';
 
@@ -78,13 +77,12 @@ export function ChatList() {
   const [filteredData, setFilteredData] = useState<ChatListMessage[]>([]);
   const { connected } = useSignalContext();
   const isMobile = useContainerSmallerThan(700);
-  const domainColor = useDomainColor();
   const { data: userSettings } = trpc.chat.getUserSettings.useQuery(undefined, {
     enabled: !!currentUser,
   });
 
   const replaceBadWords = userSettings?.replaceBadWords ?? false;
-  const previewBlur = replaceBadWords || domainColor === 'green';
+  const previewBlur = replaceBadWords;
 
   const { data, isLoading } = trpc.chat.getAllByUser.useQuery();
   const { data: chatCounts } = trpc.chat.getUnreadCount.useQuery(undefined, {

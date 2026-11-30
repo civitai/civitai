@@ -41,6 +41,16 @@ const (
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"
+	// GetAllInputPage: the tRPC BAD_REQUEST model.getAll answers an input naming `page` (its input
+	// schema's `page: z.never()`), whose message is the ZodError's (Answer.TRPCMessage).
+	// FEED_GO_GETALL_SERVE_INPUT_PAGE.
+	GetAllInputPage Kind = "getall-input-page"
+	// GetAllInputNull: the tRPC BAD_REQUEST model.getAll answers an input whose only schema issue is a
+	// JSON null on a key that refuses it (Answer.TRPCMessage, the ZodError's). FEED_GO_GETALL_NULL_PARITY.
+	GetAllInputNull Kind = "getall-input-null"
+	// InfiniteNoInput: the 400 image.getInfinite answers a GET with no `input` (tRPC passes `undefined`
+	// to getInfiniteImagesSchema, whose ZodError is the message). FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE.
+	InfiniteNoInput Kind = "infinite-no-input"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -70,6 +80,11 @@ type Answer struct {
 	// Preflight: the CORS preflight answer (addCorsHeaders' OPTIONS arm): Access-Control-Max-Age, and
 	// no ETag (`end()` is not res.send, so Next computes none).
 	Preflight bool
+	// TRPCCode and TRPCMessage are a tRPC answer's error key (e.g. BAD_REQUEST) and message, for a kind
+	// whose error the request decides (GetAllInputPage); the route writes the error envelope of them
+	// at Status. Empty for every other kind.
+	TRPCCode    string
+	TRPCMessage string
 }
 
 // Error is a fallback (Fallback) whose Node answer is Answer.

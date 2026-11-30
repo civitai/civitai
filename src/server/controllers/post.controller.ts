@@ -1,6 +1,7 @@
 import { getPostTextsForViewer } from '~/server/services/post-text.service';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
+import { postDetailReader } from '~/server/services/post-detail-visibility';
 import { storylineReaderLevel } from '~/server/utils/storyline-reader-level';
 import { TRPCError } from '@trpc/server';
 import dayjs from '~/shared/utils/dayjs';
@@ -660,7 +661,8 @@ export const updatePostHandler = async ({
 
 export const getPostHandler = async ({ input, ctx }: { input: GetByIdInput; ctx: Context }) => {
   try {
-    const post = await assertPostVisibleToViewer({ ...input, user: ctx.user });
+    const views = credentialViews(ctx);
+    const post = await assertPostVisibleToViewer({ ...input, user: ctx.user, views });
 
     // "Published with <app>" chip. Resolved HERE rather than inside
     // `getPostDetail` for two reasons: this is the single tRPC read the post
@@ -696,7 +698,8 @@ export const getPostHandler = async ({ input, ctx }: { input: GetByIdInput; ctx:
       ? await getPostTextsForViewer({
           postId: post.id,
           browsingLevel: storylineReaderLevel(ctx, undefined),
-          seesAll: !!ctx.user && (ctx.user.id === post.user.id || !!ctx.user.isModerator),
+          seesAll:
+            !!ctx.user && ((views.asOwner && ctx.user.id === post.user.id) || views.asModerator),
         })
       : [];
 
@@ -906,11 +909,14 @@ export const getPostResourcesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertPostVisibleToViewer({ ...input, user: ctx.user });
+    const views = credentialViews(ctx);
+    await assertPostVisibleToViewer({ ...input, user: ctx.user, views });
+    // The same reader the assert used: a narrow-scope key gets no owner or moderator rows.
+    const reader = postDetailReader(ctx.user, views);
     const resources = await getPostResources({
       ...input,
-      userId: ctx.user?.id,
-      isModerator: ctx.user?.isModerator,
+      userId: reader?.id,
+      isModerator: reader?.isModerator,
     });
 
     const rows = resources.filter((x) => x.name !== 'vae');
@@ -947,6 +953,7 @@ export const getPostResourceCoversHandler = async ({
       id: input.id,
       user: ctx.user,
       browsingLevel: viewerBrowsingLevel(ctx, levels.browsingLevel ?? input.browsingLevel),
+      asOwner: credentialViews(ctx).asOwner,
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -965,11 +972,12 @@ export const getPostContestCollectionDetailsHandler = async ({
 }) => {
   try {
     const views = credentialViews(ctx);
-    const viewer = views.asOwner ? ctx.user : undefined;
-    const visible = await assertPostVisibleToViewer({ ...input, user: viewer }).catch((e) => {
-      if (e instanceof TRPCError && e.code === 'NOT_FOUND') return null;
-      throw e;
-    });
+    const visible = await assertPostVisibleToViewer({ ...input, user: ctx.user, views }).catch(
+      (e) => {
+        if (e instanceof TRPCError && e.code === 'NOT_FOUND') return null;
+        throw e;
+      }
+    );
     if (!visible) return { collection: null, permissions: null, items: [] };
 
     return await getPostContestCollectionDetails({

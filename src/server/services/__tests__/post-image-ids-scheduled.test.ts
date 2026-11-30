@@ -17,13 +17,19 @@ afterEach(() => vi.useRealTimers());
 
 describe('getPostImageIds', () => {
   it('admits a non-owner only to posts that are already live', async () => {
-    await getPostImageIds({ id: 1, user: { id: 9, isModerator: false } as never });
+    await getPostImageIds({ id: 1, user: { id: 9, isModerator: false } as never, asOwner: true });
 
     expect(postFilter()).toEqual({ OR: [{ publishedAt: { lte: NOW } }, { userId: 9 }] });
   });
 
+  it("gives the author's narrow-scope key only the live posts", async () => {
+    await getPostImageIds({ id: 1, user: { id: 9, isModerator: false } as never, asOwner: false });
+
+    expect(postFilter()).toEqual({ OR: [{ publishedAt: { lte: NOW } }] });
+  });
+
   it('does not filter for a moderator', async () => {
-    await getPostImageIds({ id: 1, user: { id: 9, isModerator: true } as never });
+    await getPostImageIds({ id: 1, user: { id: 9, isModerator: true } as never, asOwner: true });
 
     expect(postFilter()).toBeUndefined();
   });

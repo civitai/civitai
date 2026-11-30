@@ -66,7 +66,8 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
 `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
-`FEED_GO_TRPC_ANSWER_ORIGIN`; outcome `fixed_answer`; DESIGN.md §6.3).
+`FEED_GO_TRPC_ANSWER_ORIGIN`, and image.getInfinite's 400 to a GET with no input,
+`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3).
 
 Every answer on the public routes carries `X-Feed-Go-Served`: `go` when this service computed it
 (or answered the error itself), `node` when it was proxied to the Node app, including the proxy's own 502. The browser's shadow compare (`src/utils/faro/shadowCompare.ts`) reads it, so a proxied answer,
@@ -182,6 +183,15 @@ REST endpoint's shadow also needs
 `NEXT_PUBLIC_IMAGE_LOCATION` (the same edge URL prefix the Node app publishes); it builds
 `metadata.nextPage` as the production Node app does (`https://<host>`).
 
+The site search's serve-side parity replay (`POST /api/search/*`, under
+`FEED_GO_SERVE_PARITY_SAMPLE_RATE`) counts a replay whose only difference is a count over the same
+hits as `membership`. With `FEED_GO_SEARCH_PARITY_FACET_COUNTS=true` (default off) such a replay is
+`facet_counts` instead only when every index the request read moved between a read of its
+`updatedAt` just before the served backend call and one after Node's answer (the search backend's own
+host and key; `feed_go_search_parity_index_reads_total`, `feed_go_search_parity_churn_total`); a
+failed read, an index that did not move, a zero-hit query, a facet search, and a facet value or count
+on one side only stay `membership` (DESIGN.md §18.6).
+
 Every `feed_go_*` series carries `feed_endpoint` (`as-posts` | `v1-images` | `infinite` |
 `model-getall` | `v1-models` | `v1-models-id` | `model-associated`), so parity and CPU per call read per endpoint (DESIGN.md §10, §13, §14, §15). The Node
 samplers for `image.getInfinite` and `model.getAll` are their own Flipt flags,
@@ -200,12 +210,24 @@ DESIGN.md §15.2.8), and `publishedFrom` / `publishedTo` only behind
 reading the tier under the app's own `TIER_METADATA_KEY`. A later page (a cursor) of the Hot feed of a
 viewer the `personal-hot-lead` flag is on for is computed only with
 `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` (default off: the `model-getall-personal-hot-lead` fallback;
-DESIGN.md §15.2.3), with the viewer's cached lead excluded; page 1 always falls back. A text `query`, `hidden` and Recently Added
+DESIGN.md §15.2.3), with the viewer's cached lead excluded; their page 1 only with
+`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` (default off: the same fallback), led by the viewer's lead
+(the cached entry, else computed under Node's 150 ms budget and cached for the later pages). A text `query`, `hidden` and Recently Added
 beside a collection are computed only behind `FEED_GO_GETALL_SERVE_INPUT_QUERY`,
 `FEED_GO_GETALL_SERVE_INPUT_HIDDEN` and `FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED` (each default off:
 the `input-query`, `input-hidden`, `model-sort-recently-added` fallbacks; DESIGN.md §15.2.10–§15.2.12),
 and a gallery-settings miss on the showcase hold only with `FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS`
-(default off: the `gallery-settings-miss` fallback; DESIGN.md §15.2.13). `image.getInfinite`'s
+(default off: the `gallery-settings-miss` fallback; DESIGN.md §15.2.13). `supportsGeneration`,
+`isFeatured` and `availability` are computed only behind `FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION`,
+`FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED` and `FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY` (each default
+off: the `input-supportsGeneration`, `input-isFeatured`, `input-availability` fallbacks; DESIGN.md
+§15.2.14–§15.2.16); a request naming `page` is answered with the app's ZodError 400 only behind
+`FEED_GO_GETALL_SERVE_INPUT_PAGE` (default off: the `input-page` fallback; DESIGN.md §15.2.17), and an
+input key outside the schema is read as zod strips it only behind
+`FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY` (default off: the `input-unknown-key` fallback; DESIGN.md
+§15.2.18). `pending` is computed only behind `FEED_GO_GETALL_SERVE_INPUT_PENDING` (default off: the
+`input-pending` fallback; DESIGN.md §15.2.19). A JSON null is read as the app's schema reads it only
+behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §15.2.20). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a

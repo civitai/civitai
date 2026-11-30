@@ -36,7 +36,8 @@ import {
   readPostDetailViaKysely,
   readPostDetailViaPrisma,
 } from '~/server/services/hot-reads-6.reads';
-import { canViewPoiModel, poiModelVisibleSql } from '~/server/utils/poi-model-visibility';
+import { canViewPoiModel, postModelVisibleSql } from '~/server/utils/poi-model-visibility';
+import { postDetailReader } from '~/server/services/post-detail-visibility';
 import {
   getDbWithoutLag,
   getKyselyWithoutLag,
@@ -408,11 +409,7 @@ export const getPostsInfinite = async ({
   // Moderators and an author on their own profile skip this. The clause names no viewer, so the
   // statement stays shareable in the query cache.
   if (!modelVersionId && !isModerator && !isOwnerRequest) {
-    AND.push(Prisma.sql`NOT EXISTS (
-      SELECT 1 FROM "ModelVersion" pmv
-      JOIN "Model" pm ON pm.id = pmv."modelId"
-      WHERE pmv.id = p."modelVersionId" AND NOT ${poiModelVisibleSql('pm')}
-    )`);
+    AND.push(postModelVisibleSql('p'));
   }
 
   const canSeeUnpublished = canSeePostDrafts({ isOwnerRequest, isModerator, targetUser });
@@ -849,9 +846,19 @@ export const getPostEditDetail = async ({
   servableLevels,
   ownerSeesHeld,
   asModerator,
-}: PostEditInput) => {
-  const post = await getPostDetail({ id, user });
-  if (post.user.id !== user.id && !user.isModerator) throw throwAuthorizationError();
+}: PostEditInput & {
+  /**
+   * The request carries the owner's view (`credentialViews().asOwner`): without it a non-moderator
+   * is refused; with it the user's own held images show.
+   */
+  ownerSeesHeld: boolean;
+}) => {
+  const post = await getPostDetail({
+    id,
+    user: postDetailReader(user, { asOwner: ownerSeesHeld, asModerator: !!user.isModerator }),
+  });
+  if (!user.isModerator && !(ownerSeesHeld && post.user.id === user.id))
+    throw throwAuthorizationError();
   const [editImages, texts] = await Promise.all([
     getPostEditImages({ id, user, servableLevels, ownerSeesHeld, asModerator }),
     getPostEditTexts(id),
@@ -1023,13 +1030,23 @@ export const getPostEditImages = async ({
   return combinePostEditImageData(images, user, asModerator);
 };
 
-export const getPostImageIds = async ({ id, user }: GetByIdInput & { user: SessionUser }) => {
+export const getPostImageIds = async ({
+  id,
+  user,
+  asOwner,
+}: GetByIdInput & {
+  user: SessionUser;
+  /** `credentialViews(ctx).asOwner`: a narrow-scope key gets no unpublished post of its own. */
+  asOwner: boolean;
+}) => {
   const images = await dbRead.image.findMany({
     where: {
       postId: id,
       post: user.isModerator
         ? undefined
-        : { OR: [{ publishedAt: { lte: new Date() } }, { userId: user.id }] },
+        : {
+            OR: [{ publishedAt: { lte: new Date() } }, ...(asOwner ? [{ userId: user.id }] : [])],
+          },
     },
     select: { id: true },
   });
@@ -2533,9 +2550,16 @@ export const getPostResourceCovers = async ({
   id,
   user,
   browsingLevel,
-}: GetByIdInput & { user: SessionUser; browsingLevel: number }) => {
+  asOwner,
+}: GetByIdInput & {
+  user: SessionUser;
+  browsingLevel: number;
+  /** `credentialViews(ctx).asOwner`: a narrow-scope key gets no owner's covers. */
+  asOwner: boolean;
+}) => {
   const post = await dbRead.post.findUnique({ where: { id }, select: { userId: true } });
-  if (!post || (post.userId !== user.id && !user.isModerator)) throw throwAuthorizationError();
+  if (!post || (!(asOwner && post.userId === user.id) && !user.isModerator))
+    throw throwAuthorizationError();
 
   const resources = await readPostResourceRows(id);
   const versionIds = [

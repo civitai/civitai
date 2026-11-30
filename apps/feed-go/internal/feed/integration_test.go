@@ -607,8 +607,12 @@ func TestIntegrationGalleryVersionModelAndWithheld(t *testing.T) {
 	g, _, pool := integGallery(t)
 	integtest.Exec(t, pool, `DELETE FROM "ModelVersion" WHERE id BETWEEN 2102700 AND 2102799;
 		DELETE FROM "Model" WHERE id BETWEEN 2102800 AND 2102899;
-		INSERT INTO "ModelVersion" (id, "modelId") VALUES (2102701, 2102801);
-		INSERT INTO "Model" (id, "userId", mode) VALUES (2102801, 2102901, 'TakenDown'), (2102802, 2102902, NULL), (2102803, 2102903, 'Archived');`)
+		DELETE FROM "Post" WHERE id BETWEEN 2102700 AND 2102799;
+		INSERT INTO "ModelVersion" (id, "modelId") VALUES (2102701, 2102801), (2102704, 2102804), (2102702, 2102802);
+		INSERT INTO "Model" (id, "userId", mode) VALUES (2102801, 2102901, 'TakenDown'), (2102802, 2102902, NULL), (2102803, 2102903, 'Archived');
+		INSERT INTO "Model" (id, "userId", mode, poi) VALUES (2102804, 2102904, NULL, true);
+		INSERT INTO "Post" (id, "userId", "modelVersionId") VALUES
+		  (2102711, 2102911, 2102701), (2102714, 2102911, 2102704), (2102712, 2102911, 2102702), (2102719, 2102911, NULL);`)
 	ctx := integtest.Ctx(t)
 
 	if m, err := g.VersionModel(ctx, 2102701); err != nil || m != 2102801 {
@@ -627,11 +631,37 @@ func TestIntegrationGalleryVersionModelAndWithheld(t *testing.T) {
 		{[]int{2102802, 2102803}, 0, false},
 		{[]int{2102803, 2102801}, 2102902, true},
 		{nil, 0, false},
+		{[]int{2102804}, 0, true},
+		{[]int{2102804}, 2102902, true},
+		{[]int{2102802, 2102804}, 2102902, true},
+		{[]int{2102804}, 2102904, false}, // the owner
 	}
 	for _, c := range cases {
 		got, err := g.Withheld(ctx, c.models, c.viewer)
 		if err != nil || got != c.want {
 			t.Fatalf("withheld(%v, %d) = %v, %v; want %v", c.models, c.viewer, got, err, c.want)
+		}
+	}
+
+	// Posts by 2102911: on the taken-down model, the owner-only model, a live one, and none.
+	postCases := []struct {
+		posts  []int
+		viewer int
+		want   bool
+	}{
+		{[]int{2102714}, 2102911, false}, // the author, on an owner-only model
+		{[]int{2102714}, 2102904, false}, // the model owner
+		{[]int{2102714}, 2102999, true},
+		{[]int{2102714}, 0, true},
+		{[]int{2102711}, 2102911, true}, // taken down: the author is not exempt
+		{[]int{2102712, 2102719}, 2102999, false},
+		{[]int{2102712, 2102798}, 2102999, true}, // one not on the replica
+		{nil, 0, false},
+	}
+	for _, c := range postCases {
+		got, err := g.PostWithheld(ctx, c.posts, c.viewer)
+		if err != nil || got != c.want {
+			t.Fatalf("post withheld(%v, %d) = %v, %v; want %v", c.posts, c.viewer, got, err, c.want)
 		}
 	}
 }

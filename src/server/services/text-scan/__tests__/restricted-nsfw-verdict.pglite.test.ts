@@ -3,8 +3,10 @@ import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type * as DbLag from '~/server/db/db-lag-helpers';
+import { REDIS_KEYS } from '~/server/redis/client';
 import type * as ModeratorService from '~/server/services/moderator.service';
 
 /**
@@ -185,6 +187,10 @@ const lead = (restriction: 'minor' | 'poi' | 'sfwOnly') => ({
   restrictedNsfwVerdict: { source: 'text-scan', at: '2026-11-04T00:00:00.000Z', restriction },
 });
 
+/** The cached gallery hold, which carries sfwOnly: a write that changes sfwOnly deletes it. */
+const GALLERY_KEY = `${REDIS_KEYS.MODEL.GALLERY_SETTINGS}:${MODEL}`;
+const galleryBusts = () => redisMock.redis.del.mock.calls.flatMap(([keys]) => [keys].flat());
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.entityChanges.mockResolvedValue(undefined);
@@ -243,6 +249,8 @@ describe('the scan on a restricted model', () => {
       entityId: MODEL,
       activity: 'restrictedNsfwVerdict:autoApply',
     });
+    // The cached gallery hold still says SFW-only.
+    expect(galleryBusts()).toContain(GALLERY_KEY);
   });
 
   it('holds instead of flipping when the owner marked it minor after the read', async () => {
@@ -532,9 +540,12 @@ describe('resolveRestrictedNsfwVerdict', () => {
   it("keep on an automatic SFW-only rating puts the owner's rating back", async () => {
     await seed({ sfwOnly: true });
     await applySystemModelNsfwFlag({ model: scanned({ sfwOnly: true }), source: 'text-scan' });
+    redisMock.redis.del.mockClear();
     await rule('keep');
     const after = await row();
     expect(after).toMatchObject({ nsfw: false, sfwOnly: true, lockedProperties: [] });
+    // SFW-only again: the gallery hold cached while it was off is dropped.
+    expect(galleryBusts()).toContain(GALLERY_KEY);
     expect(after.meta).not.toHaveProperty('systemNsfwLock');
     expect(after.meta).not.toHaveProperty('restrictedNsfwVerdict');
     expect(

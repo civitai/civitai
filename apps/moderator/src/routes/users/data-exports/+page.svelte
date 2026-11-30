@@ -2,6 +2,7 @@
   import { enhance } from '$app/forms';
   import { page } from '$app/state';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
+  import DecisionUnavailable from '$lib/components/triage/DecisionUnavailable.svelte';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import {
     Table,
@@ -69,11 +70,15 @@
       type="submit"
       size="sm"
       disabled={!data.canQueue || queueForm.submitting}
-      title={data.canQueue ? undefined : denied('user.personalDataExport.queue')}
+      aria-describedby={data.canQueue ? undefined : 'queue-unavailable'}
     >
       Queue export
     </Button>
   </form>
+  <DecisionUnavailable
+    id="queue-unavailable"
+    reasons={[data.canQueue ? null : denied('user.personalDataExport.queue')]}
+  />
   {#if queueForm.error}<p class="m-0 text-xs text-red-300">{queueForm.error}</p>{/if}
   {#if queued}<p class="m-0 text-xs text-green-300">{queued}</p>{/if}
 
@@ -97,6 +102,14 @@
 {#if data.exports.length === 0}
   <p class="text-dark-2">No exports{data.status ? ` with status ${data.status}` : ''}.</p>
 {:else}
+  <DecisionUnavailable
+    id="release-unavailable"
+    reasons={[
+      data.canRelease || !data.exports.some(releasable)
+        ? null
+        : denied('user.personalDataExport.release'),
+    ]}
+  />
   <Table>
     <TableHeader>
       <TableRow>
@@ -162,7 +175,7 @@
                     size="sm"
                     variant="outline"
                     disabled={!data.canRelease}
-                    title={data.canRelease ? undefined : denied('user.personalDataExport.release')}
+                    aria-describedby={data.canRelease ? undefined : 'release-unavailable'}
                     onclick={() => (confirming = row.id)}>Release…</Button
                   >
                 {/if}

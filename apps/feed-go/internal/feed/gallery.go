@@ -196,12 +196,57 @@ func (g *GalleryStore) VersionModel(ctx context.Context, versionID int) (int, er
 	return modelID, rows.Err()
 }
 
-// Withheld is isModelGalleryWithheld for resolved model ids: a taken-down model the viewer does not own.
+// PostWithheld is isModelGalleryWithheld's post read: a listed post on a taken-down model the viewer
+// does not own, or on an owner-only model the viewer neither owns nor wrote the post for
+// (canViewPostOnModel). A post the replica does not have yet withholds. A viewerID <= 0 owns nothing.
+func (g *GalleryStore) PostWithheld(ctx context.Context, postIDs []int, viewerID int) (bool, error) {
+	if len(postIDs) == 0 {
+		return false, nil
+	}
+	rows, err := g.DB.Query(ctx, `SELECT p."userId", m."userId", m.mode::text, m.poi
+		FROM "Post" p
+		LEFT JOIN "ModelVersion" mv ON mv.id = p."modelVersionId"
+		LEFT JOIN "Model" m ON m.id = mv."modelId"
+		WHERE p.id = ANY($1::int[])`, postIDs)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	found := 0
+	withheld := false
+	for rows.Next() {
+		found++
+		var authorID int
+		var ownerID *int
+		var mode *string
+		var poi *bool
+		if err := rows.Scan(&authorID, &ownerID, &mode, &poi); err != nil {
+			return false, err
+		}
+		if ownerID == nil {
+			continue // on no model
+		}
+		signedIn := viewerID > 0
+		if mode != nil && *mode == "TakenDown" && *ownerID != viewerID {
+			withheld = true
+		}
+		if poi != nil && *poi && (!signedIn || (*ownerID != viewerID && authorID != viewerID)) {
+			withheld = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return withheld || found < len(hydrate.Unique(postIDs)), nil
+}
+
+// Withheld is isModelGalleryWithheld for resolved model ids: a taken-down or owner-only model
+// (canViewPoiModel) the viewer does not own. A viewerID <= 0 owns nothing.
 func (g *GalleryStore) Withheld(ctx context.Context, modelIDs []int, viewerID int) (bool, error) {
 	if len(modelIDs) == 0 {
 		return false, nil
 	}
-	rows, err := g.DB.Query(ctx, `SELECT "userId", mode::text FROM "Model" WHERE id = ANY($1::int[])`, modelIDs)
+	rows, err := g.DB.Query(ctx, `SELECT "userId", mode::text, poi FROM "Model" WHERE id = ANY($1::int[])`, modelIDs)
 	if err != nil {
 		return false, err
 	}
@@ -209,10 +254,14 @@ func (g *GalleryStore) Withheld(ctx context.Context, modelIDs []int, viewerID in
 	for rows.Next() {
 		var userID int
 		var mode *string
-		if err := rows.Scan(&userID, &mode); err != nil {
+		var poi bool
+		if err := rows.Scan(&userID, &mode, &poi); err != nil {
 			return false, err
 		}
 		if mode != nil && *mode == "TakenDown" && userID != viewerID {
+			return true, nil
+		}
+		if poi && (viewerID <= 0 || userID != viewerID) {
 			return true, nil
 		}
 	}

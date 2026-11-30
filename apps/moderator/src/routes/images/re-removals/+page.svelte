@@ -3,6 +3,7 @@
   import { enhance } from '$app/forms';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
+  import DecisionUnavailable from '$lib/components/triage/DecisionUnavailable.svelte';
   import { Textarea } from '@civitai/ui/components/ui/textarea/index.js';
   import { cn } from '@civitai/ui/utils.js';
   import CdnOrRetractedMedia from '$lib/components/image-queue/CdnOrRetractedMedia.svelte';
@@ -198,7 +199,9 @@
                   size="xs"
                   variant="destructive"
                   disabled={confirmRemovalRefusal(row, data.user?.id) != null}
-                  title={confirmRemovalRefusal(row, data.user?.id) ?? undefined}
+                  aria-describedby={confirmRemovalRefusal(row, data.user?.id) != null
+                    ? `confirm-unavailable-${row.id}`
+                    : undefined}
                 >
                   Confirm removal
                 </Button>
@@ -208,6 +211,10 @@
                 <input type="hidden" name="note" value={notes.get(row.id) ?? ''} />
                 <Button type="submit" size="xs" variant="outline">Decline: keep it up</Button>
               </form>
+            <DecisionUnavailable
+              id="confirm-unavailable-{row.id}"
+              reasons={[confirmRemovalRefusal(row, data.user?.id)]}
+            />
             </div>
           {/if}
         </div>
