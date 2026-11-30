@@ -2801,13 +2801,9 @@ export async function recordPendingFromPush(args: {
     });
   }
 
-  // APP STORAGE EXTENSIONS — the submit check, here too, for a pushed manifest that declares an
-  // `extends`: one new or changed against the approved version needs the PUSHER (the actor who
-  // introduced it, as for hooks; a pusher that maps to no user fails it closed) in the extensions
-  // cohort, and is checked against its source app; one changed against an approved version is
-  // refused. Refused before anything is recorded or superseded. A manifest declaring none is left
-  // to approve, which runs the full check (a dropped approved `extends` included). See
-  // `storage-extends.ts`.
+  // APP STORAGE EXTENSIONS: gate on the PUSHER (who introduced the `extends`), not the row owner;
+  // a pusher that maps to no user fails closed. Refused before anything is recorded. A manifest
+  // declaring none is left to approve, which runs the full check. See `storage-extends.ts`.
   {
     const { assertStorageExtends, declaredStorageExtendsCollections } = await import(
       '~/server/services/apps/storage-extends'
