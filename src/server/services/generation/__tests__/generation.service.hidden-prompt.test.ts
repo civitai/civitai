@@ -157,7 +157,7 @@ describe('getGenerationData - hidden prompt', () => {
       false,
     ],
     ['a moderator', { id: 999, isModerator: true }, {}, true],
-  ] as const)('a hideMeta prompt reaches %s: %s', async (_, user, credential, sees) => {
+  ] as const)('a hideMeta prompt reaches %s', async (_, user, credential, sees) => {
     mockImage(baseMeta, true);
     const data = await getGenerationData({
       query: { type: 'image', id: 1, generation: false, withPreview: false },

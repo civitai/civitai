@@ -172,8 +172,8 @@ export const getInfiniteBountiesHandler = async ({
                   image.nsfwLefel
                 ),
               }))
-              .filter(keepsMinorRule(ctx.user))
-              .map(withoutOthersModerationFields(ctx.user)),
+              .filter(keepsMinorRule(ownerOrModeratorViewer(ctx)))
+              .map(withoutOthersModerationFields(ownerOrModeratorViewer(ctx))),
             ctx
           );
           // if there are no images, we don't want to show the bounty
@@ -281,8 +281,8 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
               image.nsfwLevel
             ) as NsfwLevel,
           }))
-          .filter(keepsMinorRule(ctx.user))
-          .map(withoutOthersModerationFields(ctx.user)),
+          .filter(keepsMinorRule(ownerViewer))
+          .map(withoutOthersModerationFields(ownerViewer)),
         ctx
       ).map((image) => ({
         ...image,

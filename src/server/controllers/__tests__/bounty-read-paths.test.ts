@@ -1415,6 +1415,18 @@ describe("bounty image reads give a scoped key no owner's view", () => {
     apiKeyType: 'User',
     subject: { type: 'apiKey', id: 7 },
   };
+  const ownImage = {
+    id: 40,
+    entityId: 9,
+    userId: OWNER,
+    nsfwLevel: 1,
+    nsfwLefel: 1,
+    tags: [],
+    poi: true,
+    needsReview: 'poi',
+    blockedFor: null,
+    ingestion: 'Scanned',
+  };
   const askedAs = (mock: ReturnType<typeof vi.fn>) =>
     (mock.mock.calls[0] as unknown as [{ userId?: number }])[0].userId;
 
@@ -1513,6 +1525,51 @@ describe("bounty image reads give a scoped key no owner's view", () => {
     );
     await read(session as never);
     expect(mockGetEntryFiles).toHaveBeenLastCalledWith(expect.objectContaining({ userId: OWNER }));
+  });
+
+  it.each([
+    [
+      'the bounty page',
+      async (ctx: object) => {
+        mockBountyImages.mockResolvedValue([ownImage]);
+        return (await getBountyHandler({ input: { id: 9 }, ctx: ctx as never })).images;
+      },
+    ],
+    [
+      'the bounty feed',
+      async (ctx: object) => {
+        mockImagesForBounties.mockResolvedValue({ 9: [ownImage] });
+        const { items } = await getInfiniteBountiesHandler({
+          input: { limit: 10, period: 'AllTime', sort: 'Newest' } as never,
+          ctx: ctx as never,
+        });
+        return items[0]?.images ?? [];
+      },
+    ],
+  ] as const)("%s strips the owner's moderation fields on a scoped key", async (_, images) => {
+    const [onSession] = (await images(session)) as Record<string, unknown>[];
+    expect(onSession).toMatchObject({ poi: true, needsReview: 'poi', ingestion: 'Scanned' });
+    const [onKey] = (await images(scopedKey)) as Record<string, unknown>[];
+    expect(onKey).toBeDefined();
+    for (const field of ['poi', 'needsReview', 'blockedFor', 'ingestion'])
+      expect(onKey).not.toHaveProperty(field);
+  });
+
+  it("keeps the owner's own minor-flagged mature image off a scoped key", async () => {
+    const minorMature = {
+      ...ownImage,
+      id: 41,
+      minor: true,
+      nsfwLevel: NsfwLevel.R,
+      nsfwLefel: NsfwLevel.R,
+    };
+    mockBountyImages.mockResolvedValue([minorMature]);
+    const ids = async (ctx: object) =>
+      (
+        (await getBountyHandler({ input: { id: 9 }, ctx: ctx as never })).images as { id: number }[]
+      ).map((i) => i.id);
+    expect(await ids(session)).toEqual([41]);
+    expect(await ids(scopedKey)).toEqual([]);
   });
 
   it("tells only the owner's view that the bounty is flagged and appealable", async () => {

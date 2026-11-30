@@ -1,3 +1,4 @@
+import { imageOwnerViewerId } from '~/server/auth/full-user-credential';
 import { getPostTextsForViewer } from '~/server/services/post-text.service';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
@@ -105,7 +106,7 @@ export const getPostsInfiniteHandler = async ({
     const selector = { ...input, postIds: input.ids };
     const views = credentialViews(ctx);
     const moderator = views.asModerator;
-    const ownerId = ctx.user && views.asOwner ? ctx.user.id : undefined;
+    const ownerId = imageOwnerViewerId(ctx.user?.id, views.asOwner);
     const [heldLevel, withheld] = moderator
       ? [undefined, false]
       : await Promise.all([

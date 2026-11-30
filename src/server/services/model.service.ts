@@ -7661,13 +7661,13 @@ async function addModelToShowcaseCollection({
     return;
   }
   const status = await saveItemInCollections({
-    // A model item: the image owner view does not apply.
     input: {
       collections: [{ collectionId }],
       modelId,
       type: 'Model',
       userId,
       isModerator,
+      // A model item: the image owner view does not apply.
       ownerView: false,
     },
   });

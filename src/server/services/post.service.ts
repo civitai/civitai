@@ -1,3 +1,4 @@
+import { imageOwnerViewerId } from '~/server/auth/full-user-credential';
 import { ilikeContains } from '~/server/utils/ilike';
 import { deletePostRows, type DeleteActor } from '@civitai/db-queries/content-deletion';
 import { postsWithDeleteQueued } from '@civitai/db-queries/pending-deletes';
@@ -2721,7 +2722,7 @@ export const getPostContestCollectionDetails = async ({
     ? [
         ...(await getImageIdsVisibleToViewer({
           ids: images.map((i) => i.id),
-          userId: ownerView ? userId : undefined,
+          userId: imageOwnerViewerId(userId, ownerView),
           isModerator,
         })),
       ]
