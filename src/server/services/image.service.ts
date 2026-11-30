@@ -5857,9 +5857,14 @@ export async function createImage({
    * making these two routers probe concurrently — not removing the bound.
    */
   const mediaVerdict = await probeCreatedImageMedia(image.url);
-  await assertClientImageUrlsUsable({ urls: [image.url], userId: image.userId });
+  await assertClientImageUrlsUsable({
+    urls: [image.url],
+    userId: image.userId,
+    site: 'image-create',
+  });
   if (clientUrl) {
     await assertClientKeysIssuedToCaller({
+      site: 'image-create',
       urls: [image.url],
       userId: image.userId,
       alsoIssuedTo: clientUrl === true ? undefined : clientUrl.alsoIssuedTo,
@@ -6056,7 +6061,7 @@ export async function checkEntityImageKeys({
   userId: number;
 }) {
   const urls = (images ?? []).filter((i) => !i.id).map((i) => i.url);
-  await assertClientKeysIssuedToCaller({ urls, userId });
+  await assertClientKeysIssuedToCaller({ urls, userId, site: 'entity-images' });
   return urls;
 }
 
@@ -6082,8 +6087,14 @@ export const createEntityImages = async ({
     return [];
   }
 
-  await assertClientImageUrlsUsable({ urls: images.map((i) => i.url), userId, db: dbClient });
+  await assertClientImageUrlsUsable({
+    urls: images.map((i) => i.url),
+    userId,
+    db: dbClient,
+    site: 'entity-images',
+  });
   await assertClientKeysIssuedToCaller({
+    site: 'entity-images',
     urls: uncheckedUrls(images, keysCheckedFor),
     userId,
     db: dbClient,
@@ -6692,8 +6703,14 @@ export const updateEntityImages = async ({
   }[] = [];
 
   if (newImages.length > 0) {
-    await assertClientImageUrlsUsable({ urls: newImages.map((i) => i.url), userId, db: dbClient });
+    await assertClientImageUrlsUsable({
+      urls: newImages.map((i) => i.url),
+      userId,
+      db: dbClient,
+      site: 'entity-images',
+    });
     await assertClientKeysIssuedToCaller({
+      site: 'entity-images',
       urls: uncheckedUrls(newImages, keysCheckedFor),
       userId,
       db: dbClient,

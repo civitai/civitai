@@ -676,8 +676,9 @@ export const updateUserProfile = async ({
   const newCoverUrls = [coverImage, sfwCoverImage, backgroundImage, sfwBackgroundImage].map(
     (image) => (image && !image.id ? image.url : null)
   );
-  await assertClientImageUrlsUsable({ urls: newCoverUrls, userId });
+  await assertClientImageUrlsUsable({ urls: newCoverUrls, userId, site: 'profile-cover' });
   await assertClientKeysIssuedToCaller({
+    site: 'profile-cover',
     urls: newCoverUrls,
     userId,
     alsoIssuedTo: sessionUserId,

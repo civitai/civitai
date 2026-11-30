@@ -105,7 +105,9 @@ import {
   assertClientImageUrlsUsable,
   assertClientKeysIssuedToCaller,
   imageUrlUnavailableError,
+  keysIn,
 } from '~/server/services/image-url-ownership';
+import { startUploadBytesCheck } from '~/server/services/upload-bytes-check';
 import type { PostsInfiniteModel } from '~/server/services/post.service';
 import { getPostsInfinite } from '~/server/services/post.service';
 import { enqueueJobs } from '~/server/services/job-queue.service';
@@ -1707,7 +1709,15 @@ export const upsertCollection = async ({
 
     // Mirrored by the cover checks in the create path below; edit both.
     const newCoverUrl = !imageId && image && image.id == null ? image.url : undefined;
-    if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
+    if (newCoverUrl)
+      await assertClientKeysIssuedToCaller({
+        urls: [newCoverUrl],
+        userId,
+        site: 'collection-cover',
+      });
+    // Before the transaction: the checks inside it pass `tx`, which the bytes check skips.
+    if (!imageId && image?.url)
+      startUploadBytesCheck({ keys: keysIn(image.url), site: 'collection-cover' });
 
     const updated = await dbWrite.$transaction(async (tx) => {
       // Decided in the transaction: a cover row deleted after this read fails the `connect`
@@ -1731,9 +1741,19 @@ export const upsertCollection = async ({
         await assertCollectionCoverAllowed(existingCover.id, asModerator, tx);
       }
       if (!imageId && image && !existingCover) {
-        await assertClientImageUrlsUsable({ urls: [image.url], userId, db: tx });
+        await assertClientImageUrlsUsable({
+          urls: [image.url],
+          userId,
+          db: tx,
+          site: 'collection-cover',
+        });
         if (image.url !== newCoverUrl)
-          await assertClientKeysIssuedToCaller({ urls: [image.url], userId, db: tx });
+          await assertClientKeysIssuedToCaller({
+            urls: [image.url],
+            userId,
+            db: tx,
+            site: 'collection-cover',
+          });
       }
 
       if (tags) {
@@ -2022,7 +2042,8 @@ export const upsertCollection = async ({
 
   // On create `imageId` is the first item, so the cover only ever comes as `image`.
   const newCoverUrl = image && image.id == null ? image.url : undefined;
-  if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
+  if (newCoverUrl)
+    await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId, site: 'collection-cover' });
   let existingCover: { id: number; userId: number } | null = null;
   if (image?.id != null) {
     // primary: a block or ownership change from moments ago must refuse the cover.
@@ -2035,9 +2056,9 @@ export const upsertCollection = async ({
     throw imageUrlUnavailableError();
   if (existingCover) await assertCollectionCoverAllowed(existingCover.id, asModerator);
   if (image && !existingCover) {
-    await assertClientImageUrlsUsable({ urls: [image.url], userId });
+    await assertClientImageUrlsUsable({ urls: [image.url], userId, site: 'collection-cover' });
     if (image.url !== newCoverUrl)
-      await assertClientKeysIssuedToCaller({ urls: [image.url], userId });
+      await assertClientKeysIssuedToCaller({ urls: [image.url], userId, site: 'collection-cover' });
   }
 
   const collection = await dbWrite.collection.create({

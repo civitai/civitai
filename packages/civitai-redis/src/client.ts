@@ -3312,6 +3312,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // cache cluster can evict a record before its TTL under memory pressure, so 30 days is a
     // maximum. A miss falls back to the upload request log, then the caller's own Image rows.
     UPLOAD_KEY_OWNER: 'system:upload-key-owner',
+    // `<prefix>:<key>` = `<outcome>:<etag>` of the upload bytes check for that key (TTL 24h).
+    UPLOAD_BYTES_CHECKED: 'system:upload-bytes-checked',
     /** Per-user daily notification-email counters: `<prefix>:<userId>:<YYYY-MM-DD>`. */
     NOTIFICATION_EMAIL_USER_QUOTA: 'system:notification-email-user-quota',
     /** Per-type hourly notification-email counters: `<prefix>:<type>:<YYYY-MM-DDTHH>`. */
