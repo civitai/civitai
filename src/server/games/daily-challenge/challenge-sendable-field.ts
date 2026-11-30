@@ -126,19 +126,23 @@ type Placement = {
  * The final placements, read fresh on the primary. A placement is dropped when its image is
  * withheld, missing, or its entrant already placed. Once any is dropped the rest are renumbered
  * 1..n (otherwise places, gaps included, stay as they were), and each dropped place is refilled by
- * the next sendable entrant in rank order, with no reason, so the recent-winner ideas skip it. A
- * failed read throws, so nothing is paid; when no placement may be sent the close is refused.
+ * the next sendable entrant in rank order, with no reason, so the recent-winner ideas skip it.
+ * With no placements at all (every shortlisted entry was withheld, so nobody was judged),
+ * `fillWhenEmpty` places are filled that way. A failed read throws, so nothing is paid; when no
+ * placement may be sent the close is refused.
  */
 export async function keepSendablePlacements({
   engine,
   challengeId,
   placements,
   ranked,
+  fillWhenEmpty = 0,
 }: {
   engine: string;
   challengeId: number;
   placements: Placement[];
   ranked: { userId: number; imageId: number }[];
+  fillWhenEmpty?: number;
 }): Promise<(Placement & { imageId: number })[]> {
   const sendable = await getImageIdsThatMayLeaveSite(
     dbWrite,
@@ -158,7 +162,7 @@ export async function keepSendablePlacements({
   // Only once something is dropped: an earlier gap (a duplicate pick dropped) is left as it was.
   if (dropped) kept.forEach((entry, i) => (entry.position = i + 1));
   let next = (kept.at(-1)?.position ?? 0) + 1;
-  const wanted = placements.length;
+  const wanted = placements.length || fillWhenEmpty;
   for (let start = 0; kept.length < wanted && start < ranked.length; start += BACKFILL_PAGE) {
     const page = ranked
       .slice(start, start + BACKFILL_PAGE)
@@ -174,7 +178,7 @@ export async function keepSendablePlacements({
       placed.add(entry.userId);
     }
   }
-  if (!kept.length && placements.length) {
+  if (!kept.length && wanted) {
     refuseClose(engine, challengeId, placements.length, 0, 'no placement may be sent');
   }
   return kept;

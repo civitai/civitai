@@ -1829,9 +1829,12 @@ export async function pickWinnersForChallenge(
         eventContext,
         challengeJudgeRow?.source ?? ChallengeSource.System,
         userCategories,
-        judgingEngine.ranksFullField
-          ? { limit: Infinity, perUserBest: !judgingEngine.dedupesAfterRanking }
-          : undefined
+        // The whole field, even for legacy: it judges only the top cut below, but a place the
+        // sendable filter empties is refilled from further down.
+        {
+          limit: Infinity,
+          perUserBest: judgingEngine.ranksFullField ? !judgingEngine.dedupesAfterRanking : true,
+        }
       );
       const completeWithNoWinners = async () => {
         if (
@@ -1935,7 +1938,8 @@ export async function pickWinnersForChallenge(
       type Placements = Parameters<typeof keepSendablePlacements>[0];
       const placeSendable = async (
         placements: Placements['placements'],
-        field: Placements['ranked']
+        field: Placements['ranked'],
+        fillWhenEmpty = 0
       ) => {
         try {
           return await keepSendablePlacements({
@@ -1943,6 +1947,7 @@ export async function pickWinnersForChallenge(
             challengeId: currentChallenge.challengeId,
             placements,
             ranked: field,
+            fillWhenEmpty,
           });
         } catch (error) {
           await settleRefusal(error);
@@ -1957,9 +1962,9 @@ export async function pickWinnersForChallenge(
         ? bestPerUserInRankOrder(ranked)
         : ranked;
       // Cut to finalReviewAmount AFTER ranking, not before: the engine ranks the whole field, and
-      // only then is it meaningful to say which entries are the top N. Legacy was already handed
-      // the cut, so this slice is a no-op for it. The full ranking still goes to `selectWinners`,
-      // which draws its own shortlist and would otherwise be capped below its own podium size.
+      // only then is it meaningful to say which entries are the top N. The full ranking still goes
+      // to `selectWinners`, which draws its own shortlist and would otherwise be capped below its
+      // own podium size, and to the sendable filter's refill.
       const rankedEntries = rankedField.slice(0, config.finalReviewAmount);
 
       const distinctEntrantIds = new Set(rankedEntries.map((entry) => entry.userId));
@@ -1988,6 +1993,11 @@ export async function pickWinnersForChallenge(
         process = 'Deterministic award: fewer than 2 distinct entrants';
         outcome = 'Sole entrant awarded place 1 without LLM judging';
 
+        // A run whose claim was revoked writes no winner rows: a replacing run may have refunded.
+        if (!(await challengeClaimStillHeld(currentChallenge.challengeId, claimedAt))) {
+          logClaimLost(currentChallenge.challengeId, 'pre-winner-rows');
+          return;
+        }
         const solePersisted = await createChallengeWinner({
           challengeId: currentChallenge.challengeId,
           userId: soleEntry.userId,
@@ -2020,28 +2030,33 @@ export async function pickWinnersForChallenge(
         // The judge picks only when the engine did not. Its own prose is never published: the
         // recap is written after the final sendable filter, below.
         let picks: Awaited<ReturnType<typeof generateWinners>>['winners'] = [];
+        let judgedNobody = false;
         if (!engineWinners) {
-          log('Sending entries for final judgment');
           // The judge never sees a withheld entry: its picks' reasons are stored and shown.
           const sendable = await getImageIdsThatMayLeaveSite(
             dbWrite,
             recapEntries.map((entry) => entry.imageId)
           );
           const pickPool = recapEntries.filter((entry) => sendable.has(entry.imageId));
-          const generated = await generateWinners({
-            theme: currentChallenge.theme,
-            entries: pickPool.map((entry) => ({
-              creator: entry.username,
-              creatorId: entry.userId,
-              summary: entry.summary,
-              score: entry.score,
-            })),
-            config: judgingConfig,
-          });
-          picks = generated.winners;
-          const winnersBuzzCost = Math.ceil(estimateBuzzCost(generated.model, generated.usage));
-          if (winnersBuzzCost > 0) {
-            await incrementOperationSpent(currentChallenge.challengeId, winnersBuzzCost);
+          // Nothing to judge: the final filter below fills the places from the ranking, or refuses.
+          judgedNobody = !pickPool.length;
+          if (pickPool.length) {
+            log('Sending entries for final judgment');
+            const generated = await generateWinners({
+              theme: currentChallenge.theme,
+              entries: pickPool.map((entry) => ({
+                creator: entry.username,
+                creatorId: entry.userId,
+                summary: entry.summary,
+                score: entry.score,
+              })),
+              config: judgingConfig,
+            });
+            picks = generated.winners;
+            const winnersBuzzCost = Math.ceil(estimateBuzzCost(generated.model, generated.usage));
+            if (winnersBuzzCost > 0) {
+              await incrementOperationSpent(currentChallenge.challengeId, winnersBuzzCost);
+            }
           }
         }
 
@@ -2125,7 +2140,11 @@ export async function pickWinnersForChallenge(
 
         // Last, so the judge's picks pass the same fresh read as the engine's places: an entry
         // withheld since ranking is dropped, and its place goes to the next sendable entrant.
-        const sendablePlacements = await placeSendable(winningEntries, rankedField);
+        const sendablePlacements = await placeSendable(
+          winningEntries,
+          rankedField,
+          judgedNobody ? currentChallenge.prizes.length : 0
+        );
         if (!sendablePlacements) return;
         winningEntries = sendablePlacements.map((entry) => ({
           ...entry,
@@ -2147,6 +2166,12 @@ export async function pickWinnersForChallenge(
             ),
           ],
         }));
+
+        // A run whose claim was revoked writes no winner rows: a replacing run may have refunded.
+        if (!(await challengeClaimStillHeld(currentChallenge.challengeId, claimedAt))) {
+          logClaimLost(currentChallenge.challengeId, 'pre-winner-rows');
+          return;
+        }
 
         // 4. Create ChallengeWinner records, then pay the placement that is PERSISTED rather than
         // the one just picked. A user already recorded as a winner of this challenge cannot get a

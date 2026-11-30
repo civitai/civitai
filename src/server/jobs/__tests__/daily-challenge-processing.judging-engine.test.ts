@@ -700,7 +700,7 @@ describe('pickWinnersForChallenge — who picks the places', () => {
     expect((mockRankField.mock.calls[0][1] as unknown[]).length).toBe(24);
   });
 
-  it('keeps the historical cut for an engine that does not rank the field', async () => {
+  it('judges only the historical cut for an engine that does not rank the field', async () => {
     mockResolveJudgingEngine.mockResolvedValue({
       ...engine,
       ranksFullField: false,
@@ -714,8 +714,9 @@ describe('pickWinnersForChallenge — who picks the places', () => {
 
     await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
 
-    expect((mockRankField.mock.calls[0][1] as unknown[]).length).toBe(FINAL_REVIEW_AMOUNT);
-    // A legacy engine has no shortlist, so the recap still gets exactly the historical cut.
+    // The whole field is read, so a place the sendable filter empties can be refilled, but a
+    // legacy engine has no shortlist: the judge still gets exactly the historical cut.
+    expect((mockRankField.mock.calls[0][1] as unknown[]).length).toBe(24);
     expect((mockGenerateWinners.mock.calls[0][0].entries as unknown[]).length).toBe(
       FINAL_REVIEW_AMOUNT
     );

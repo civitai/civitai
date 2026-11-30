@@ -17,6 +17,7 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   claimChallengeForCompletion,
+  challengeClaimStillHeld,
   claimChallengeSettlement,
   claimChallengeVoidSettlement,
   completeChallengeIfClaimHeld,
@@ -2873,9 +2874,12 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         eventContext,
         challenge.source,
         userCategories,
-        judgingEngine.ranksFullField
-          ? { limit: Infinity, perUserBest: !judgingEngine.dedupesAfterRanking }
-          : undefined
+        // The whole field, even for legacy: it judges only the top cut below, but a place the
+        // sendable filter empties is refilled from further down.
+        {
+          limit: Infinity,
+          perUserBest: judgingEngine.ranksFullField ? !judgingEngine.dedupesAfterRanking : true,
+        }
       );
       if (!judgedEntries.length) {
         if (!(await claimChallengeSettlement({ challengeId, claimedAt: claimed, kind: 'refund' })))
@@ -2923,6 +2927,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
       // The judge picks only when the engine did not. Its own prose is never published: the
       // recap is written after the final sendable filter, below.
       let picks: Awaited<ReturnType<typeof generateWinners>>['winners'] = [];
+      let judgedNobody = false;
       if (!engineWinners) {
         log('Sending entries for final judgment');
         // The judge never sees a withheld entry: its picks' reasons are stored and shown.
@@ -2931,17 +2936,21 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
           recapEntries.map((entry) => entry.imageId)
         );
         const pickPool = recapEntries.filter((entry) => sendable.has(entry.imageId));
-        const generated = await generateWinners({
-          theme: challenge.theme || 'Creative Challenge',
-          entries: pickPool.map((entry) => ({
-            creator: entry.username,
-            creatorId: entry.userId,
-            summary: entry.summary,
-            score: entry.score,
-          })),
-          config: judgingConfig,
-        });
-        picks = generated.winners;
+        // Nothing to judge: the final filter below fills the places from the ranking, or refuses.
+        judgedNobody = !pickPool.length;
+        if (pickPool.length) {
+          const generated = await generateWinners({
+            theme: challenge.theme || 'Creative Challenge',
+            entries: pickPool.map((entry) => ({
+              creator: entry.username,
+              creatorId: entry.userId,
+              summary: entry.summary,
+              score: entry.score,
+            })),
+            config: judgingConfig,
+          });
+          picks = generated.winners;
+        }
       }
 
       if (engineWinners) {
@@ -3025,6 +3034,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
           challengeId,
           placements: winningEntries,
           ranked: rankedField,
+          fillWhenEmpty: judgedNobody ? challenge.prizes.length : 0,
         });
       } catch (error) {
         if (!(error instanceof CloseRefusedError)) throw error;
@@ -3061,6 +3071,9 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
           ),
         ],
       }));
+
+      // A run whose claim was revoked writes no winner rows: a replacing run may have refunded.
+      if (!(await challengeClaimStillHeld(challengeId, claimed))) throw settlementConflict();
 
       // Create ChallengeWinner records, then pay the placement that is PERSISTED rather than the
       // one just picked. A user already recorded as a winner of this challenge cannot get a second

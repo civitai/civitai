@@ -592,15 +592,12 @@ describe('pickWinnersForChallenge — claim REVOKED mid-flight', () => {
     expect(await allSeries(COMPLETED_METRIC)).toHaveLength(0);
     expect(await allSeries(PRIZE_PAID_METRIC)).toHaveLength(0);
 
-    // ...because its payout claim carried this run's stamp and was rejected, so it paid nothing
-    // and never reached the Completed write.
+    // ...because it re-checked its claim before the winner rows and stopped there: no rows a
+    // replacing run's refund would then list, no settlement, no payout, no Completed write.
     expect(completedChallengeIds).toEqual([]);
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement).not.toHaveBeenCalled();
     expect(mockCreatePrizes).not.toHaveBeenCalled();
-    expect(mockClaimChallengeSettlement.mock.calls[0]?.[0]).toMatchObject({
-      challengeId: 1,
-      claimedAt: CLAIM_STAMP,
-      kind: 'payout',
-    });
   });
 
   it('winners path: an evicted run stops before spending on judging', async () => {

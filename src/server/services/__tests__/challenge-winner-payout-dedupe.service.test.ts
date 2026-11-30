@@ -99,6 +99,7 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   claimChallengeSettlement: mockClaimChallengeSettlement,
   completeChallengeIfClaimHeld: mockCompleteChallengeIfClaimHeld,
   claimChallengeForCompletion: vi.fn().mockResolvedValue(true),
+  challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
   closeChallengeCollection: vi.fn().mockResolvedValue(undefined),
   createChallengeWinner: mockCreateChallengeWinner,
   getChallengeById: mockGetChallengeById,
@@ -698,7 +699,8 @@ describe('endChallengeAndPickWinners — hands a comparison engine to the comple
 
     const places = mockCreateChallengeWinner.mock.calls.map((call) => call[0]);
     expect(places.map((p: { userId: number }) => p.userId)).toEqual([200, 100]);
-    expect(mockGetJudgedEntries.mock.calls[0][5]).toBeUndefined();
+    // The whole field, one entry per user, so an emptied place can be refilled from below the cut.
+    expect(mockGetJudgedEntries.mock.calls[0][5]).toEqual({ limit: Infinity, perUserBest: true });
   });
 });
 
@@ -775,11 +777,47 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     });
     expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
     expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement).not.toHaveBeenCalled();
     const counted = mockDbWrite.$queryRaw.mock.calls.some(
       ([query]: unknown[]) =>
         Array.isArray(query) && (query as string[]).join('').includes('closeRefusals')
     );
     expect(counted).toBe(true);
+  });
+
+  it('places the next sendable entrant below the shortlist when the whole shortlist is withheld', async () => {
+    const utils = await import('~/server/games/daily-challenge/daily-challenge.utils');
+    const config = await utils.getChallengeConfig();
+    vi.mocked(utils.getChallengeConfig).mockResolvedValueOnce({ ...config, finalReviewAmount: 2 });
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [1, 2] });
+    mockGenerateWinners.mockResolvedValue({
+      process: 'recap',
+      outcome: 'carol wins',
+      model: 'test-model',
+      usage: {},
+      winners: [],
+    });
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    // Only the published recap ran; there was nobody to judge.
+    expect(mockGenerateWinners).toHaveBeenCalledTimes(1);
+    expect(mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.place])).toEqual([
+      [300, 1],
+    ]);
+    expect(paidExternalIds()).toEqual([`challenge-winner-prize-${CHALLENGE_ID}-300-place-1`]);
+  });
+
+  it('writes no winner rows once its claim was revoked', async () => {
+    const helpers = await import('~/server/games/daily-challenge/challenge-helpers');
+    vi.mocked(helpers.challengeClaimStillHeld).mockResolvedValueOnce(false);
+    twoWinners();
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toThrow(
+      /already being completed/
+    );
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement).not.toHaveBeenCalled();
   });
 
   it('ends a refused early End now, so the completion job takes it', async () => {
