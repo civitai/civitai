@@ -51,15 +51,14 @@ async function crucibleTags(crucibleId: number) {
 const interested = (subscribers: readonly CrucibleEntrySubscriber[], tags: readonly string[]) =>
   subscribers.filter((s) => s.eventTags.some((tag) => tags.includes(tag)));
 
-// An enforce starting-image check holds finalize past `endAt` until its verdicts are in, and the
-// entries it passes in that window are still accepted.
 const stillRunningSql = Prisma.sql`c.status = ${CrucibleStatus.Active}::"CrucibleStatus"
-  AND (c."endAt" > now() OR c."startingImageMode" = 'enforce')`;
+  AND c."endAt" > now()`;
 
 /**
  * An entry an enforce starting-image check has passed, or could not check after its last try. One
  * it failed is removed before the verdict is written, so it never gets here.
  */
+// The complement of the verdict test in `pendingStartingImageCheckWhere`: keep the two in step.
 const startingImagePassedSql = Prisma.sql`(c."startingImageMode" IS DISTINCT FROM 'enforce'
   OR ce."referenceVerdict" = 'pass'
   OR (ce."referenceVerdict" = 'unscored' AND ce."referenceAttempts" >= ${MAX_UNSCORED_ATTEMPTS}))`;
@@ -174,8 +173,13 @@ const getTaggedRunningCrucibles = (eventTags: string[]) =>
       AND ${stillRunningSql}
   `;
 
-/** One crucible's judgeable entries outside `acceptedIds`, oldest first. */
-const getUnacceptedJudgeableEntries = (crucibleId: number, acceptedIds: number[], limit: number) =>
+/** One crucible's judgeable entries outside `acceptedIds` (and inside `onlyIds`, when given), oldest first. */
+const getUnacceptedJudgeableEntries = (
+  crucibleId: number,
+  acceptedIds: number[],
+  limit: number,
+  onlyIds?: number[]
+) =>
   dbRead.$queryRaw<CrucibleEntryRef[]>`
     SELECT ce.id AS "entryId", ce."crucibleId", ce."userId"
     FROM "Crucible" c
@@ -183,6 +187,7 @@ const getUnacceptedJudgeableEntries = (crucibleId: number, acceptedIds: number[]
     JOIN "Image" i ON i.id = ce."imageId"
     WHERE c.id = ${crucibleId}
       AND ce.id <> ALL(${acceptedIds}::int[])
+      ${onlyIds ? Prisma.sql`AND ce.id = ANY(${onlyIds}::int[])` : Prisma.empty}
       AND ${startingImagePassedSql}
       AND ${visibleEntryImageSql(Prisma.sql`c."nsfwLevel"`, 0)}
     ORDER BY ce.id
@@ -241,11 +246,11 @@ export async function sweepAcceptedCrucibleEntries(
     const enforced = crucible.startingImageMode === 'enforce';
     if (!reviews || (reviewed.has(crucible.id) && !enforced) || budget <= 0) continue;
 
-    let entries = await getUnacceptedJudgeableEntries(crucible.id, kept, budget);
-    if (reviewed.has(crucible.id)) {
-      const themed = await getThemeReviewDoneEntryIds(crucible.id);
-      entries = entries.filter((entry) => themed.has(entry.entryId));
-    }
+    // In SQL, so entries the theme review has not finished with can't fill the page.
+    const themed = reviewed.has(crucible.id)
+      ? [...(await getThemeReviewDoneEntryIds(crucible.id))]
+      : undefined;
+    const entries = await getUnacceptedJudgeableEntries(crucible.id, kept, budget, themed);
     budget -= entries.length;
     for (const entry of entries) {
       try {

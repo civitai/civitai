@@ -358,9 +358,7 @@ describe('the SQL the sweep runs', () => {
     );
     expect(bound(query, 'c."eventTags" && ?::text[]')).toEqual([TAG]);
     expect(bound(query, 'c.status = ?::"CrucibleStatus"')).toBe('Active');
-    expect(squash(query.sql)).toContain(
-      `AND (c."endAt" > now() OR c."startingImageMode" = 'enforce')`
-    );
+    expect(squash(query.sql)).toContain('AND c."endAt" > now()');
   });
 
   it("lists one crucible's visible entries outside those accepted, capped", async () => {
@@ -382,9 +380,7 @@ describe('the SQL the sweep runs', () => {
 
     expect(bound(query, 'WHERE ce.id = ?')).toBe(1);
     expect(bound(query, 'c.status = ?::"CrucibleStatus"')).toBe('Active');
-    expect(squash(query.sql)).toContain(
-      `AND (c."endAt" > now() OR c."startingImageMode" = 'enforce')`
-    );
+    expect(squash(query.sql)).toContain('AND c."endAt" > now()');
     expect(squash(query.sql)).toContain(`AND ${visible}`);
   });
 });

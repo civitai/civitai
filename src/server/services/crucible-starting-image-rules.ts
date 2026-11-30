@@ -9,14 +9,12 @@ import { ImageIngestionStatus, MediaType } from '~/shared/utils/prisma/enums';
 import { getEngineRefusal } from '~/shared/utils/remix-tier';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 
-/** How long finalize waits past `endAt` for an enforce crucible's last verdicts. */
-export const STARTING_IMAGE_FINALIZE_WAIT_MS = 6 * 60 * 60 * 1000;
-
 // Kept apart from the service (which uploads through the cover path) so the nsfw-level rollup can
 // import it without joining the image service's import cycle.
 
 export const startingImageSelect = {
   id: true,
+  userId: true,
   url: true,
   type: true,
   width: true,
@@ -97,7 +95,8 @@ export async function updateCrucibleStartingImageNsfwLevels(crucibleIds: number[
 
 /**
  * Entries the check still owes a verdict: image entries judges can see (as `visibleEntryImageSql`),
- * unchecked or unscored with tries left. The job reads them; finalize waits on them.
+ * unchecked or unscored with tries left. Keep in step with `visibleEntryImageSql`, and the verdict
+ * test with `startingImagePassedSql` (crucible-entry-accepted.ts), its complement.
  */
 export const pendingStartingImageCheckWhere = (
   crucibles: { id: number; nsfwLevel: number }[]

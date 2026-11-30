@@ -28,7 +28,6 @@ import { CrucibleStatus, ReportReason } from '~/shared/utils/prisma/enums';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { crucibleOwnerRemovalReasons } from '~/utils/crucible-helpers';
 
-export { MAX_UNSCORED_ATTEMPTS };
 
 // A review takes up to ~30s, so this keeps a run inside the job's 5-minute slot.
 const MAX_REVIEWS_PER_RUN = 40;
@@ -37,7 +36,6 @@ const VERDICT_TTL_SECONDS = 60 * 24 * 60 * 60;
 
 const OFF_THEME_REASON = crucibleOwnerRemovalReasons['off-topic'];
 
-const verdictKey = themeVerdictKey;
 
 export type ThemeReviewEntry = {
   entryId: number;
@@ -120,7 +118,7 @@ async function pendingEntries(entries: ThemeReviewEntry[]) {
   }
   const pending: { entry: ThemeReviewEntry; previous?: StoredVerdict }[] = [];
   for (const [crucibleId, list] of byCrucible) {
-    const stored = await sysRedis.hGetAll(verdictKey(crucibleId));
+    const stored = await sysRedis.hGetAll(themeVerdictKey(crucibleId));
     for (const entry of list) {
       const raw = stored[String(entry.entryId)];
       const previous = raw ? (JSON.parse(raw) as StoredVerdict) : undefined;
@@ -234,11 +232,11 @@ export async function runCrucibleThemeReview(): Promise<ThemeReviewRunResult> {
 
   const save = async (entry: ThemeReviewEntry, record: StoredVerdict & Record<string, unknown>) => {
     await sysRedis.hSet(
-      verdictKey(entry.crucibleId),
+      themeVerdictKey(entry.crucibleId),
       String(entry.entryId),
       JSON.stringify(record)
     );
-    await sysRedis.expire(verdictKey(entry.crucibleId), VERDICT_TTL_SECONDS);
+    await sysRedis.expire(themeVerdictKey(entry.crucibleId), VERDICT_TTL_SECONDS);
   };
 
   const tasks = pending.map(({ entry, previous }) => async () => {

@@ -34,7 +34,8 @@ vi.mock('~/server/services/report.service', async (importOriginal) => ({
   createReport,
 }));
 
-const { MAX_UNSCORED_ATTEMPTS, runCrucibleThemeReview, themeActions, themeVerdict } = await import(
+const { MAX_UNSCORED_ATTEMPTS } = await import('~/server/services/crucible-theme-review-config');
+const { runCrucibleThemeReview, themeActions, themeVerdict } = await import(
   '~/server/services/crucible-theme-review'
 );
 

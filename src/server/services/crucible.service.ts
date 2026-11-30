@@ -170,9 +170,7 @@ import { getEngineRefusal } from '~/shared/utils/remix-tier';
 import {
   getStartingImages,
   isUsableStartingImage,
-  pendingStartingImageCheckWhere,
   startingImageSelect,
-  STARTING_IMAGE_FINALIZE_WAIT_MS,
   updateCrucibleStartingImageNsfwLevels,
   writeStartingImageConnections,
   type StartingImage,
@@ -2022,7 +2020,18 @@ export const getCrucibleDetail = async ({
     viewerEntriesSoFar,
     prizeWinners,
     ownerRemovalsLeft,
-    managedStartingImages: isManager ? allStartingImages.map(toStartingImageView) : null,
+    // An owner sees an image no longer usable only if it is their own upload: a moderator may have
+    // picked someone else's, since blocked or flagged.
+    managedStartingImages: isModerator
+      ? allStartingImages.map(toStartingImageView)
+      : isManager
+      ? allStartingImages
+          .filter(
+            (image) =>
+              image.userId === crucible.userId || isUsableStartingImage(image, crucible.nsfwLevel)
+          )
+          .map(toStartingImageView)
+      : null,
   };
 };
 
@@ -5386,33 +5395,10 @@ export const getCruciblesForFinalization = async (): Promise<number[]> => {
     },
     select: {
       id: true,
-      nsfwLevel: true,
-      startingImageMode: true,
-      endAt: true,
     },
   });
 
-  // An enforce starting-image check may still remove entries: wait for its verdicts, for a while.
-  const waitFrom = now.getTime() - STARTING_IMAGE_FINALIZE_WAIT_MS;
-  const ready: number[] = [];
-  for (const crucible of crucibles) {
-    if (crucible.startingImageMode === 'enforce') {
-      const pending = await dbRead.crucibleEntry.count({
-        where: pendingStartingImageCheckWhere([crucible]),
-      });
-      if (pending && crucible.endAt!.getTime() > waitFrom) continue;
-      // Past the wait, unchecked entries stay in and can place.
-      if (pending)
-        logToAxiom({
-          type: 'error',
-          name: 'crucible-starting-image-finalize-unchecked',
-          crucibleId: crucible.id,
-          payload: { pending },
-        });
-    }
-    ready.push(crucible.id);
-  }
-  return ready;
+  return crucibles.map((c) => c.id);
 };
 
 // ============================================================================
@@ -5593,23 +5579,16 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
           textNsfw: true,
           userId: true,
           ownerRemovalCount: true,
-          startingImageMode: true,
         },
       },
     },
   });
   if (!entry) throw throwNotFoundError('Entry not found');
   const { crucible, crucibleId } = entry;
-  // An enforce starting-image check holds finalize past the end for its last verdicts, and removes
-  // the misses it finds in that window.
-  const removableAfterEnd = remover.role === 'review' && crucible.startingImageMode === 'enforce';
   if (isOwnerRemoval && crucible.userId !== remover.userId)
     throw throwAuthorizationError('You can only remove entries from your own crucible');
   if (entry.userId === moderatorId) throw throwBadRequestError("You can't remove your own entry");
-  if (
-    crucible.status !== CrucibleStatus.Active ||
-    (crucible.endAt && crucible.endAt <= new Date() && !removableAfterEnd)
-  )
+  if (crucible.status !== CrucibleStatus.Active || (crucible.endAt && crucible.endAt <= new Date()))
     throw throwBadRequestError(NOT_RUNNING);
   const fee = entry.buzzTransactionId ? crucible.entryFee : 0;
 
@@ -5694,7 +5673,7 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
         SET "prizePool" = "prizePool" - ${fee}
         WHERE id = ${crucibleId}
           AND status = ${CrucibleStatus.Active}::"CrucibleStatus"
-          AND ("endAt" IS NULL OR "endAt" > statement_timestamp() OR ${removableAfterEnd})
+          AND ("endAt" IS NULL OR "endAt" > statement_timestamp())
       `;
       if (!running) {
         ended = true;

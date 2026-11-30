@@ -57,8 +57,8 @@ export async function setCrucibleStartingImages({
 
   if (running && crucible.startingImageMode === 'enforce') {
     const current = (await getStartingImages([id], dbWrite)).get(id)?.map((i) => i.id) ?? [];
-    const same =
-      images.length === current.length && images.every((i) => i.id && current.includes(i.id));
+    const next = new Set(images.map((i) => i.id));
+    const same = next.size === current.length && current.every((imageId) => next.has(imageId));
     if (!same)
       throw throwBadRequestError(
         "This crucible removes entries that miss its starting images, so they can't change while it runs. Switch it to report or log only first."

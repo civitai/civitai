@@ -130,19 +130,22 @@ describe('startingImageVerdict', () => {
 });
 
 describe('pickStartingImageJudges', () => {
-  const { luna, 'luna+qwen': lunaDecides, 'qwen+luna': qwenDecides } = STARTING_IMAGE_JUDGE_PRESETS;
+  const { luna, qwen, 'luna+qwen': lunaDecides } = STARTING_IMAGE_JUDGE_PRESETS;
   it('lets an external judge see a call whose images are all PG or PG-13', () => {
     expect(pickStartingImageJudges(luna, [1, 2, 1])).toEqual({
       decider: 'openai/gpt-5.6-luna',
       recorders: [],
     });
     expect(pickStartingImageJudges(lunaDecides, [2]).recorders).toEqual(['civitai/qwen3.8']);
-    expect(pickStartingImageJudges(qwenDecides, [1]).recorders).toEqual(['openai/gpt-5.6-luna']);
+    expect(pickStartingImageJudges(qwen, [1])).toEqual({
+      decider: 'civitai/qwen3.8',
+      recorders: [],
+    });
   });
   it.each([[[1, R]], [[X, 1]], [[1, 16]], [[0, 1]]])(
     'sends only the self-hosted judge a call carrying levels %j',
     (levels) => {
-      for (const preset of [luna, lunaDecides, qwenDecides])
+      for (const preset of [luna, lunaDecides, qwen])
         expect(pickStartingImageJudges(preset, levels)).toEqual({
           decider: 'civitai/qwen3.8',
           recorders: [],

@@ -222,11 +222,8 @@ describe('team points for accepted crucible entrants', () => {
     expect(await settled()).toBe(0);
   });
 
-  it("accepts an enforce starting-image crucible's entry once the check has passed it, also after the end", async () => {
-    await db.query(
-      `UPDATE "Crucible" SET "startingImageMode" = 'enforce', "endAt" = now() - interval '1 hour' WHERE id = $1`,
-      [RALLY]
-    );
+  it("accepts an enforce starting-image crucible's entry only once the check has passed it", async () => {
+    await db.query(`UPDATE "Crucible" SET "startingImageMode" = 'enforce' WHERE id = $1`, [RALLY]);
     try {
       const unchecked = await enter(1);
       await enter(2);
@@ -244,10 +241,7 @@ describe('team points for accepted crucible entrants', () => {
       expect(await acceptCrucibleEntry(unchecked)).toBe(false);
       expect(await acceptCrucibleEntry(retrying)).toBe(false);
     } finally {
-      await db.query(
-        `UPDATE "Crucible" SET "startingImageMode" = NULL, "endAt" = '2099-01-01' WHERE id = $1`,
-        [RALLY]
-      );
+      await db.query(`UPDATE "Crucible" SET "startingImageMode" = NULL WHERE id = $1`, [RALLY]);
     }
   });
 

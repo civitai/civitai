@@ -20,7 +20,6 @@ import {
   getStartingImages,
   isUsableStartingImage,
   pendingStartingImageCheckWhere,
-  STARTING_IMAGE_FINALIZE_WAIT_MS,
   type StartingImage,
 } from '~/server/services/crucible-starting-image-rules';
 import { themeActions } from '~/server/services/crucible-theme-review';
@@ -37,8 +36,6 @@ const MAX_CHECKS_PER_RUN = 40;
 const CHECK_CONCURRENCY = 4;
 const CHECK_IMAGE_WIDTH = 512;
 
-// The job stops short of that, so a removal never races the finalize that follows it.
-const REVIEW_AFTER_END_MS = STARTING_IMAGE_FINALIZE_WAIT_MS - 30 * 60 * 1000;
 
 export const STARTING_IMAGE_REMOVAL_REASON = "Doesn't edit one of this crucible's starting images";
 const NO_USABLE_REASON = 'No usable starting images.';
@@ -73,8 +70,8 @@ type CheckedCrucible = {
 };
 
 /**
- * Running crucibles with a check, and enforce crucibles that ended but are not finalized: finalize
- * waits for those (`getCruciblesForFinalization`), so a late entry is still checked before payout.
+ * Running crucibles with a check. Like the theme review, it stops at the end: a removal after it
+ * could race finalize, so an entry still unchecked then stays in.
  */
 async function getCheckedCrucibles(): Promise<CheckedCrucible[]> {
   const now = new Date();
@@ -83,13 +80,7 @@ async function getCheckedCrucibles(): Promise<CheckedCrucible[]> {
       startingImageMode: { not: null },
       status: CrucibleStatus.Active,
       startAt: { lte: now },
-      OR: [
-        { endAt: { gt: now } },
-        {
-          startingImageMode: 'enforce',
-          endAt: { gt: new Date(now.getTime() - REVIEW_AFTER_END_MS) },
-        },
-      ],
+      endAt: { gt: now },
     },
     select: { id: true, name: true, nsfwLevel: true, startingImageMode: true },
   });
@@ -133,7 +124,6 @@ export const STARTING_IMAGE_JUDGE_PRESETS: Record<string, JudgePreset> = {
   luna: { decide: AI_MODELS.GPT_5_6_LUNA, record: [], perImage: false },
   qwen: { decide: DEFAULT_REVIEW_MODEL, record: [], perImage: false },
   'qwen-per-image': { decide: DEFAULT_REVIEW_MODEL, record: [], perImage: true },
-  'qwen+luna': { decide: DEFAULT_REVIEW_MODEL, record: [AI_MODELS.GPT_5_6_LUNA], perImage: false },
   'luna+qwen': { decide: AI_MODELS.GPT_5_6_LUNA, record: [DEFAULT_REVIEW_MODEL], perImage: false },
 };
 
