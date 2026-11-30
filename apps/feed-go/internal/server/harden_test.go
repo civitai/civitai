@@ -741,9 +741,9 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// site-search); 32-35: the page-prefetch shadow families feed_go_ssr_shadow_compare_total,
 	// feed_go_ssr_shadow_field_diffs_total, feed_go_ssr_shadow_response_total and
 	// feed_go_ssr_shadow_compare_viewer_total; 36: feed_go_trpc_entry_total (seeded on the three tRPC
-	// endpoints).
-	if checked != 36 {
-		t.Fatalf("checked %d per-endpoint families, want 36 (a family was renamed or lost)", checked)
+	// endpoints); 37: feed_go_v1_models_list_key_total (seeded on v1-models).
+	if checked != 37 {
+		t.Fatalf("checked %d per-endpoint families, want 37 (a family was renamed or lost)", checked)
 	}
 }
 

@@ -268,6 +268,42 @@ func TestV1ModelsBearerAuthSwitch(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_MODELS_SERVE_CREDENTIAL defaults off, reads as the other switches do, and is refused at
+// startup without FEED_GO_BEARER_AUTH (the key resolver) or without FEED_GO_SERVE_V1_MODELS (the public
+// route computes nothing), each with its own message; with both, it starts.
+func TestV1ModelsServeCredentialSwitch(t *testing.T) {
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", "")
+	if LoadV1Models().ServeCredential {
+		t.Fatal("FEED_GO_V1_MODELS_SERVE_CREDENTIAL unset reads as on")
+	}
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", "true")
+	if !LoadV1Models().ServeCredential {
+		t.Fatal("FEED_GO_V1_MODELS_SERVE_CREDENTIAL=true reads as off")
+	}
+	for _, c := range []struct {
+		on, serve, keys bool
+		refusal         string // "" = starts
+	}{
+		{false, false, false, ""},
+		{false, true, false, ""},
+		{true, true, true, ""},
+		{true, true, false, "without FEED_GO_BEARER_AUTH"},
+		{true, false, true, "without FEED_GO_SERVE_V1_MODELS"},
+	} {
+		v := V1Models{ServeCredential: c.on, Serve: c.serve}
+		if c.serve {
+			v.FallbackURL = "http://node.invalid"
+		}
+		err := v.Validate(c.keys)
+		switch {
+		case c.refusal == "" && err != nil:
+			t.Errorf("on=%v serve=%v keys=%v: %v, want it to start", c.on, c.serve, c.keys, err)
+		case c.refusal != "" && (err == nil || !strings.Contains(err.Error(), "FEED_GO_V1_MODELS_SERVE_CREDENTIAL is on "+c.refusal)):
+			t.Errorf("on=%v serve=%v keys=%v: %v, want the refusal %q", c.on, c.serve, c.keys, err, c.refusal)
+		}
+	}
+}
+
 // The list filter switches (_ALLOW_COMMERCIAL_USE, _PAID_ACCESS, _SUPPORTS_GENERATION) and the two miss
 // switches (_GALLERY_SETTINGS_MISS, _MEMBERSHIP_MISS) are each off unless set to a true value, each its
 // own; the miss switches alone are refused without FEED_GO_COMPUTE_MISSES (the filters read no cache).

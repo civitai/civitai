@@ -41,6 +41,12 @@ type V1Models struct {
 	// (`bearer-token`); the list is unaffected. It reads keys with the tRPC routes' key resolver, so it
 	// needs FEED_GO_BEARER_AUTH (Validate).
 	BearerAuth bool
+	// ServeCredential is FEED_GO_V1_MODELS_SERVE_CREDENTIAL (default off): the PUBLIC
+	// `GET /api/v1/models` route decides an API credential (an Authorization header or a `?token=`) as
+	// MixedAuthEndpoint does and answers the keys Node searches for signed out (DESIGN.md §16.12),
+	// instead of handing every one back (`bearer-token`). Needs FEED_GO_BEARER_AUTH (the key resolver)
+	// and FEED_GO_SERVE_V1_MODELS (the public route computes nothing without it) (Validate).
+	ServeCredential bool
 	// ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off): a `GET /api/v1/images` SHADOW
 	// sample carrying an API credential (the Node sampler's description of it, never the key:
 	// FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS there) is computed for the viewer the key stands for
@@ -192,6 +198,8 @@ func LoadV1Models() V1Models {
 		// The images route's own upstream (never FallbackURL's).
 		ImagesFallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_IMAGES_FALLBACK_URL")),
 		BearerAuth:        boolEnv("FEED_GO_V1_BEARER_AUTH", false),
+		// The list's API credentials, on the public route.
+		ServeCredential:   boolEnv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", false),
 		ImagesBearerAuth:  boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
 		ImagesServeBearer: boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
 		// The images route's session cookies.
@@ -253,7 +261,8 @@ func LoadV1Models() V1Models {
 // resolver every key would fall back anyway, so the setting would claim what it cannot do. The same
 // holds for FEED_GO_V1_IMAGES_BEARER_AUTH and FEED_GO_V1_IMAGES_SERVE_BEARER, and the latter is also
 // refused without FEED_GO_SERVE_V1_IMAGES (the public route computes nothing then), as is
-// FEED_GO_V1_IMAGES_SERVE_SESSION.
+// FEED_GO_V1_IMAGES_SERVE_SESSION. FEED_GO_V1_MODELS_SERVE_CREDENTIAL is refused without
+// FEED_GO_BEARER_AUTH or without FEED_GO_SERVE_V1_MODELS.
 func (c V1Models) Validate(bearerAuth bool) error {
 	if c.Serve && c.FallbackURL == "" {
 		return errors.New("FEED_GO_SERVE_V1_MODELS is on without FEED_GO_V1_FALLBACK_URL: the public model routes need the Node app that serves /api/v1 for their fallbacks")
@@ -266,6 +275,12 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.BearerAuth && !bearerAuth {
 		return errors.New("FEED_GO_V1_BEARER_AUTH is on without FEED_GO_BEARER_AUTH: GET /api/v1/models/{id} reads API keys with the key resolver that switch turns on")
+	}
+	if c.ServeCredential && !bearerAuth {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_CREDENTIAL is on without FEED_GO_BEARER_AUTH: GET /api/v1/models reads API keys with the key resolver that switch turns on")
+	}
+	if c.ServeCredential && !c.Serve {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_CREDENTIAL is on without FEED_GO_SERVE_V1_MODELS: the public model routes compute nothing, so it would answer no API key")
 	}
 	if c.ImagesBearerAuth && !bearerAuth {
 		return errors.New("FEED_GO_V1_IMAGES_BEARER_AUTH is on without FEED_GO_BEARER_AUTH: GET /api/v1/images reads API keys with the key resolver that switch turns on")

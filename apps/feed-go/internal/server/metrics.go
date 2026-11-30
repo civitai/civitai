@@ -170,6 +170,11 @@ type Metrics struct {
 	// (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT) and so ended as the `deadline` fallback, as without the
 	// switch (Server.parityLongSlot). Seeded on the four routes they cover.
 	ParityLongRefused *prometheus.CounterVec
+	// V1ModelsListKey counts the public `GET /api/v1/models` requests carrying an API credential that
+	// V1ModelsServeCredential decided, by key class (feed_go_v1_models_list_key_total: endpoint,
+	// class: auth.ListKeyClasses), served or handed back alike, so the share Node searches for signed
+	// out can be read off the traffic this service receives. Seeded on the list for every class.
+	V1ModelsListKey *prometheus.CounterVec
 	// TRPCEntry counts requests reaching a public tRPC route by how they entered (TRPCEntryLabel):
 	// entry is trpc-go (the ingress path rewrite turned /api/trpc-go/<procedure> into it, so X-Replaced-Path is
 	// set) or node-path (the request came on /api/trpc/<procedure> itself: the edge route, signed out,
@@ -370,6 +375,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_trpc_entry_total",
 			Help: "Requests reaching a public tRPC route, by endpoint, entry (trpc-go: rewritten from /api/trpc-go/<procedure>, X-Replaced-Path set; node-path: sent on /api/trpc/<procedure>) and session (cookie: names a session cookie; none). Counted on arrival, whatever the outcome; it sees only the requests the ingress split sends to this service, never the Node share of a weighted route.",
 		}, []string{EndpointLabel, "entry", "session"}),
+		V1ModelsListKey: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_models_list_key_total",
+			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back). Counted whatever the outcome.",
+		}, []string{EndpointLabel, "class"}),
 		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_parity_long_refused_total",
 			Help: "FEED_GO_NODE_TIMEOUT_PARITY (image.getInfinite, model.getAll) and FEED_GO_V1_NODE_TIMEOUT_PARITY (GET /api/v1/models, GET /api/v1/images) computations that reached the request budget with every long slot of the pod taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT), and so ended as the deadline fallback, as without the switch.",
@@ -502,7 +511,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -518,6 +527,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, e := range []string{EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images} {
 		m.ParityLongRefused.WithLabelValues(e)
+	}
+	for _, c := range auth.ListKeyClasses {
+		m.V1ModelsListKey.WithLabelValues(EndpointV1Models, c)
 	}
 	for _, s := range []string{"host", "shared"} {
 		m.SessionCookieSlot.WithLabelValues(s)

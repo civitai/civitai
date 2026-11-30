@@ -3694,7 +3694,7 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | Area | Ported | Falls back (reason) |
 |---|---|---|
 | Query | every key above except those on the right; an empty `query` (falsy: the database path); a truthy `query`, the text search (§16.11); `tag` (ASCII); unknown keys ignored and kept for `nextPage` (a key named after an `Object.prototype` member, `__proto__`, `constructor`, `toString`, …, is no ordinary unknown key in Node's `req.query`: it falls back as `v1-models-prototype-key`, ahead of the 401/429 answered here, with `FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK` on, default off; `/api/v1/images` does the same, §5.1) | a repeated `query`, or a truthy one with no search backend or (serving) `FEED_GO_V1_MODELS_SERVE_QUERY` off (`v1-models-query`), a text query with `page` (Node's 400), a cursor other than decimal digits or an empty `baseModels` value (each `v1-models-query` too), a text search the search guard did not make (`v1-models-query`), invalid UTF-8 (`v1-models-query-encoding`), a failed search (`v1-models-query-search-failed`), a non-ASCII `tag` or a blocked list holding a non-ASCII name (`v1-models-tag`: Go's lowercasing of such text is not always JS's `toLowerCase`), no cached blocked list (`blocked-tags-*`), every other schema key (`v1-models-<key>`: `tagname`, `supportsGeneration`, `checkpointType`, …), a signed-out `favorites`/`hidden` (`v1-models-authed-only`), `limit=0` or over 100 (`v1-models-limit`), the 429 (`v1-models-page-limit`), a Recently Added or unknown sort (`v1-models-sort`), a value `Number()` or zod reads otherwise (`v1-models-input-*`), a cursor Node answers with a 400 or reads through JS's Date parser (`v1-models-cursor`) |
-| Viewer | the list signed out; `[id]` always (it reads no session), and with `FEED_GO_V1_BEARER_AUTH` an API credential on `[id]` that Node answers with the same body (§16.10) | a list session (`v1-models-session`); API credentials (`bearer-token`; on `[id]` with `FEED_GO_V1_BEARER_AUTH`, the cases of §16.10) |
+| Viewer | the list signed out, and with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` a public list request whose API key Node searches as signed out (§16.12); `[id]` always (it reads no session), and with `FEED_GO_V1_BEARER_AUTH` an API credential on `[id]` that Node answers with the same body (§16.10) | a list session (`v1-models-session`); API credentials (`bearer-token`; on `[id]` with `FEED_GO_V1_BEARER_AUTH`, the cases of §16.10; on the public list with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, those of §16.12) |
 | Statement | all four FROM forms, every sort but Recently Added, both cursor forms, the period bound, types, base models, username, `tag` (the blocked-name empty page, the Tag lookup, its `EXISTS`), ids, earlyAccess, archived, the addons' POI/minor/tag clauses | a username the replica does not hold (`v1-models-username-miss`) |
 | Caches | every hit; the paid-access and metric-privacy misses (their lookups are plain replica reads); a tag-name miss with `FEED_GO_COMPUTE_MISSES` (tagCache's lookup, §16.7); the showcase images and their tag ids read exactly as model.getAll reads them (`hydrate.Sources.VersionImages`, §16.7); with `FEED_GO_COMPUTE_MISSES`, in a shadow sample always and on a public request (either route) each behind its own switch (§16.7): a model-data miss (`FEED_GO_V1_MODELS_SERVE_DATA_MISS`), a model-tags miss (`FEED_GO_V1_MODELS_SERVE_TAGS_MISS`), a stale tag name (`FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE`), a version-showcase miss Node's fetch looks up (`FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS`, §16.9), a version-files miss or stale entry (`FEED_GO_V1_MODELS_SERVE_FILES_MISS`) | each of those four with its switch off or the miss computation off (`v1-models-data-miss`, `v1-models-tags-miss`, `v1-models-tag-name-stale`, `v1-models-showcase-miss`), a lag-flagged model-data miss where model-data is not written back (`v1-models-data-miss`), a files miss with its switch off (`v1-models-files-miss`), a membership miss (`v1-models-membership-miss`), a tag-name miss with `FEED_GO_COMPUTE_MISSES` off, a showcase-images or image-tag-ids miss with it off (`model-images-miss`, `tag-ids-miss`; a failed lookup is `<reason>-failed`), a stale files entry with its switch off (`v1-models-files-stale`), a gallery-settings key Node would rebuild (`gallery-settings-miss`), a held model whose settings carry no level; where one of those misses is a cache GET that failed (not `redis.Nil`: a transport failure, a shard down), that cache's own read-failure reason instead (`v1-models-data-read-failed`, `v1-models-tags-read-failed`, `v1-models-tag-name-read-failed`, `v1-models-files-read-failed`, `v1-models-membership-read-failed`), so a read failure is never counted as a content miss |
 | Curated showcases | an uncurated version (§16.9) | a curated version (`v1-models-curated-showcase`), a showcase entry the cache does not hold without the miss computation (`v1-models-showcase-miss`; with it, a replica lookup: a row is curated, a failed read `v1-models-showcase-miss-failed`), an uncurated entry past the cache's hour (`v1-models-showcase-stale`); a failed showcase cache GET or a failed lag-flag read (with the computation) is `v1-models-showcase-miss-failed` too |
@@ -4205,8 +4205,7 @@ still runs, as `withCommunityCovers` does. `model.getAssociatedResourcesCardData
 Off, every API credential on either route is the `bearer-token` fallback (§16.8 gate 3), as before
 the switch existed. On (it needs `FEED_GO_BEARER_AUTH`: startup refuses it otherwise), `[id]` decides
 a credential as its Node wrappers do, after §16.8's gates 1-3, with §4.2's principal-cache read; the
-list is unchanged (every API credential is still `bearer-token`: its signed-in search is a separate,
-later port). A request Node answers with the body any caller gets is computed exactly as one without
+list is unchanged (every API credential is still `bearer-token`; its own switch is §16.12). A request Node answers with the body any caller gets is computed exactly as one without
 a credential, with the headers its credential's presence selects; every other case falls back.
 Nothing is written: no principal-cache fill, no `lastUsedAt`, no claim.
 
@@ -4339,6 +4338,44 @@ the statement. `TestSearchRequestIsNodesCall` pins the request body per option,
 `TestServeV1ModelsTextQuerySwitch` the switches, `TestMeiliClientCircuitOpensAndHandsBack`,
 `TestMeiliClientConcurrencyCapHandsBack`, `TestMeiliClientCallerCancelIsNotAFailure` and
 `TestSearchCircuitStates` the guard.
+
+### 16.12 API credentials on the list (`FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, default off)
+
+Off, every API credential on the list is the `bearer-token` fallback, as before the switch existed.
+On (it needs `FEED_GO_BEARER_AUTH` and `FEED_GO_SERVE_V1_MODELS`: startup refuses it otherwise), the
+PUBLIC list decides a request carrying an Authorization line or a non-empty `?token=` value as
+`MixedAuthEndpoint` does (`auth.Resolver.ListCredential`), after the method, the API policy and the
+serve-only checks (a session cookie, an `etag` query and an undecided conditional request still fall
+back first), and before the port. The shadow is unchanged (its list samples stay `bearer-token`).
+Nothing is written: no principal-cache fill, no `lastUsedAt`, no claim; no log line carries a key.
+
+**What a credential changes on Node's list** (`src/pages/api/v1/models/index.ts`,
+`src/server/utils/endpoint-helpers.ts`, `src/server/auth/{get-server-auth-session,request-bearer-token,bearer-token,api-auth-session,session-scope,full-user-credential}.ts`):
+
+| # | Where | What the credential changes | Here |
+|---|---|---|---|
+| 1 | `MixedAuthEndpoint` (`requestCarriesCallerCredentials`) | an Authorization line of any value, a session cookie or any non-empty `?token=` value selects `Vary: Authorization, Cookie` and `Cache-Control: max-age=0, private, no-cache`; above SFW the handler's `private, no-store` wins | the same, from the request (`v1models.ResponseHeaders`, unchanged) |
+| 2 | `readRequestBearerToken` | the header when set and non-empty, as `header.split(' ')[1]` whatever the scheme (no second part: no token, and the query is NOT read); else the first `?token=` value (`URLSearchParams.get`) unless it is the webhook token | the same reading (`auth.listBearer`); no token: `v1-models-key-none` (Node reads the cookies). The webhook token is a secret not held here: a principal-cache hit proves the value is an API key, and a non-full key's answer is the signed-out body either way |
+| 3 | `getSessionFromBearerToken` | a token holding `:` and the orchestrator service token: no session, no lookup; otherwise the principal cache, else the primary, the hourly `lastUsedAt` write; a client-credentials or runner key: no session (before the write) | `:`: `v1-models-key-provider`; the service token: `v1-models-key-service` (both signed out in Node; handed back by choice). A hit with no write due is decided below; a miss, a due write, a revoked, expired, uncacheable or misshapen entry falls back with its §4.2 reason (`bearer-key-cache-miss`, `bearer-last-used`, `bearer-key-*`) |
+| 4 | `getBearerTokenUser` | a banned or memorialized user, or the moderation account: no session (a bearer session never reaches `getApiAuthSession`'s banned 403); a system account's write key reads the primary | not read: for a non-full key the body is the signed-out one whatever the user (row 6). A full key is handed back before this |
+| 5 | `getApiAuthSession(MODEL_VIEW_SCOPE)` | a key short of `ModelsRead`/`AIServicesRead`: no session under `REST_SCOPE_ENFORCE=enforce`, the user otherwise (as a non-full credential) | answered: the body is the signed-out one in both |
+| 6 | `searchViewer` | the search's viewer: the user for a session or a full-scope personal key (`isSessionOrFullUserKey`); for any other key, the user only if it kept moderator rights (`withholdsModerator`: only the system user, id -1, on its own keys) or the query names `hidden`, `followed` or `favorites` (and the listing is not Private); else none | a full-scope personal key: `v1-models-key-full`; the system user's keys never get here (`readPrincipal` refuses a userId below 1: `bearer-key-cache-shape`); a query naming `hidden`, `followed` or `favorites`, whatever its value: `v1-models-key-own-list`; any other cached key: the signed-out search, no session read |
+| 7 | the handler's 401 (`authedOnlyOptions`) | `favorites`/`hidden` with no user or a key without `CollectionsRead` | handed back by row 6 first |
+| 8 | the handler's 400s and 429 | written after the session was resolved | decided after the credential (a fixed answer to a decided key carries row 1's headers) |
+| 9 | `getNextPage` | `{...req.query}`: the `token` value is repeated in `nextPage` | the same: `token` is an unknown key kept for `nextPage` (`TestNextPageKeepsTheQueryToken`) |
+| 10 | several Authorization lines | Node keeps the first | `bearer-multiple-headers`; a byte outside printable ASCII, or a space, in the token: `bearer-malformed` |
+| 11 | rate limits, shadow | none on this route depend on the credential; a signed-in caller is not sampled | nothing to do |
+
+**Measurement.** `feed_go_v1_models_list_key_total{feed_endpoint="v1-models", class}` counts every
+request decided here by key class: `full` (a cached full-scope personal key), `scoped` (any other
+cached key with no write due: served, unless an own list), `miss` (no principal-cache entry), `other`
+(every other shape). Seeded at 0 for each class. Every hand-back also counts under its reason on
+`feed_go_fallback_total`. The reasons this adds are not seeded (they cannot fire with the switch
+off), as §16.10's are not. The parity sampler never replays a credentialed answer
+(`skipped_credential`).
+
+**Serving it.** Credentialed list requests reach this service only once the deployment's credential
+bypass stops sending them to the Node app; until then the switch changes nothing observable.
 
 ## 17. `model.getAssociatedResourcesCardData` (tRPC, shadow only)
 
