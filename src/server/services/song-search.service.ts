@@ -4,6 +4,15 @@ import type { SearchSongsInput } from '~/server/schema/song-search.schema';
 import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { getImageIdsVisibleToViewer } from '~/server/services/image-visibility.service';
 import { Flags } from '~/shared/utils/flags';
+import { MetricTimeframe } from '~/shared/utils/prisma/enums';
+import { decreaseDate } from '~/utils/date-helpers';
+
+/** The image feed's period bound (`date_trunc('day', now()) - interval '1 <period>'`). */
+function periodStart(period: Exclude<MetricTimeframe, 'AllTime'>) {
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  return decreaseDate(today, 1, period.toLowerCase() as 'day' | 'week' | 'month' | 'year');
+}
 
 const SORTS: Record<SearchSongsInput['sort'], string[]> = {
   newest: ['sortAtUnix:desc'],
@@ -45,6 +54,9 @@ export async function searchSongs({
   const filter = [
     `nsfwLevel IN [${levels.join(',')}]`,
     ...(input.tagIds?.length ? [`tagIds IN [${input.tagIds.join(',')}]`] : []),
+    ...(input.period !== MetricTimeframe.AllTime
+      ? [`sortAtUnix >= ${periodStart(input.period).getTime()}`]
+      : []),
     ...(music ? [] : [`userId = ${ownerId}`]),
   ];
   const result = await withMeili('search', () =>

@@ -4,6 +4,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { searchSongsSchema } from '~/server/schema/song-search.schema';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { NsfwLevel } from '~/server/common/enums';
+import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 
 /** A Meilisearch stand-in: records each search and answers the ids it was given. */
 const h = vi.hoisted(() => ({
@@ -132,6 +133,20 @@ describe('the songs query', () => {
       { browsingLevel: NsfwLevel.PG13 | NsfwLevel.X }
     );
     expect(h.calls[0].options.filter).toContain(`nsfwLevel IN [${NsfwLevel.PG13}]`);
+  });
+
+  it('keeps to the period asked for, from the start of today as the image feed does', async () => {
+    vi.useFakeTimers({ now: new Date('2026-11-30T15:00:00Z'), toFake: ['Date'] });
+    try {
+      await search(FLAG, { period: MetricTimeframe.Week });
+      expect(h.calls[0].options.filter).toContain(
+        `sortAtUnix >= ${Date.parse('2026-11-23T00:00:00Z')}`
+      );
+      await search(FLAG, { period: MetricTimeframe.AllTime });
+      expect(h.calls[1].options.filter.some((f) => f.startsWith('sortAtUnix'))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('pages by offset, and stops when no more match', async () => {
