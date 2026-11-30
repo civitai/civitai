@@ -14,7 +14,9 @@ import { readImageState } from '../queue/image-state';
 import { hasBlockMarker, moderatorRuling, type ImageState } from '../queue/resolution';
 import { failClosed, skillCheckEligible, skillCheckLasting } from '../skill-check/eligible';
 import type { SkillCheckReadSite } from '../metrics';
+import { DEFAULT_SKILL_CHECKS } from '../skill-check/config';
 import { addSkillCheck } from '../skill-check/pool';
+import { levelNeeds, servingPlan } from '../skill-check/quota';
 import { OverrideWriteError } from './override-error';
 
 type Executor = Kysely<DB> | Transaction<DB>;
@@ -282,14 +284,33 @@ export const servableReviews = (db: Kysely<DB>, moderatorId: number, now: Date) 
     .where((eb) => servableReviewImage(eb, moderatorId));
 
 /**
- * `servableReviews` counted up to `cap`. The open reviews are read first and each image checked on its own: as a plain
- * join, a large limit tips the planner into evaluating the image gate over every image on the site.
+ * `servableReviews` with (`voted`) or without another moderator's vote, at one of `levels`, counted up to `cap`. The
+ * open reviews are read first and each image checked on its own: as a plain join, a large limit tips the planner into
+ * evaluating the image gate over every image on the site.
  */
-export const countServableReviews = (db: Kysely<DB>, moderatorId: number, now: Date, cap: number) =>
+export const countServableReviews = (
+  db: Kysely<DB>,
+  moderatorId: number,
+  now: Date,
+  cap: number,
+  { voted, levels }: { voted: boolean; levels: string[] }
+) =>
   db
     .with(
       (wb) => wb('candidate').materialized(),
-      (q) => openReviewsFor(q, moderatorId, now).select(['r.id', 'r.imageId'])
+      (q) =>
+        openReviewsFor(q, moderatorId, now)
+          .where('r.consensusValue', 'in', levels)
+          .where((eb) => {
+            const hasOne = eb.exists(
+              eb
+                .selectFrom('KnightsInquisitorVote as v')
+                .select(sql<number>`1`.as('one'))
+                .whereRef('v.reviewId', '=', 'r.id')
+            );
+            return voted ? hasOne : eb.not(hasOne);
+          })
+          .select(['r.id', 'r.imageId'])
     )
     .selectFrom((q) =>
       q
@@ -469,24 +490,35 @@ export async function expireBeyondCap(
 }
 
 /**
- * The next review for this moderator: one another moderator already voted on first (oldest first), then the newest
- * unvoted one, each read as one bounded batch of reviews on images that pass the safety exclusions now. A candidate the
- * per-image checks rule out for good is closed `excluded` on the way. `unreadable`: the safety exclusions could not be read
- * (fail closed: nothing is served).
+ * The next review for this moderator, balanced across level buckets (`servingPlan`): one another moderator already voted
+ * on, on a level still short of its share of the pool (oldest first), then the newest unvoted one on the level furthest
+ * below its share. A level at its share is not served. Each is read as one bounded batch of reviews on images that pass
+ * the safety exclusions now. A candidate the per-image checks rule out for good is closed `excluded` on the way.
+ * `unreadable`: the safety exclusions could not be read (fail closed: nothing is served).
  */
 export async function nextReview(
   db: Kysely<DB>,
-  { moderatorId, now = new Date() }: { moderatorId: number; now?: Date }
+  {
+    moderatorId,
+    now = new Date(),
+    poolCap = DEFAULT_SKILL_CHECKS.poolCap,
+  }: { moderatorId: number; now?: Date; poolCap?: number }
 ): Promise<ReviewOffer | 'unreadable' | null> {
   const unreadable = 'unreadable' as const;
   const served = await failClosed<ReviewOffer | typeof unreadable | null>(
     db,
     'review-serve',
     async () => {
-      for (const voted of [true, false]) {
+      const plan = servingPlan(await levelNeeds(db, poolCap));
+      const passes = [
+        { voted: true, levels: plan.finish },
+        ...plan.start.map((n) => ({ voted: false, levels: [n.level] })),
+      ].filter((pass) => pass.levels.length > 0);
+      for (const { voted, levels } of passes) {
         const batch = await readWithoutJit(db, (q) =>
           servableReviews(q, moderatorId, now)
             .$call(hasVote(voted))
+            .where('r.consensusValue', 'in', levels)
             .select([
               'r.id',
               'r.queueItemId',
