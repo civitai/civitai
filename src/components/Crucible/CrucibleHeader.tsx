@@ -147,7 +147,7 @@ function CrucibleDescription({ text }: { text: string }) {
       ),
       strong: ({ children }) => <strong>{linkifyChildren(children)}</strong>,
       em: ({ children }) => <em>{linkifyChildren(children)}</em>,
-      br: () => ' ',
+      br: () => <> </>,
       a: ({ href, children }) => {
         const link = crucibleDescriptionHref(href, ownHosts);
         const body = (

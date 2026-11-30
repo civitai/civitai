@@ -7,7 +7,10 @@ import { isSameSitePath, toOwnRootRelative } from '~/utils/current-domain-href';
  * `[text](url)`. Every other construct is switched off in the parser, so a description written
  * before Markdown (a "- " list, a "# " line, `<b>`, `&amp;`) still reads exactly as it did.
  */
+// `autolink` (`<https://…>`) too: inside a named link it would nest one anchor in another, and
+// bare URLs are linked anyway.
 const DISABLED_CONSTRUCTS = [
+  'autolink',
   'blockQuote',
   'characterReference',
   'codeFenced',

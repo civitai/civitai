@@ -272,11 +272,41 @@ describe('CrucibleHeader description Markdown', () => {
     expect(el.textContent).toBe('click');
   });
 
-  test('does not link a URL written inside a named link twice', async () => {
-    const el = await render('[https://example.com/a](https://example.com/b)');
+  test.each([
+    '[https://example.com/a](https://example.com/b)',
+    '[<https://example.com/a>](https://example.com/b)',
+  ])('never nests a link inside a named link: %s', async (text) => {
+    const el = await render(text);
     expect(Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href'))).toEqual([
       'https://example.com/b',
     ]);
+  });
+
+  test('a link inside bold is still a link', async () => {
+    const el = await render('**see [the rules](/articles/1)**');
+    expect(el.querySelector('strong a')?.getAttribute('href')).toBe('/articles/1');
+  });
+
+  // Image syntax is off, so the "!" stays and the rest is an ordinary named link.
+  test('renders image syntax as text and a link, never an image', async () => {
+    const el = await render('![cover](https://example.com/x.png)');
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.textContent).toBe('!cover');
+  });
+
+  test('starts a new paragraph at a blank line', async () => {
+    const el = await render('first\n\nsecond');
+    expect(Array.from(el.querySelectorAll('span.block')).map((p) => p.textContent)).toEqual([
+      'first',
+      'second',
+    ]);
+  });
+
+  // A line ending in two spaces is a Markdown line break; it reads as the space it was.
+  test('reads a two-space line end as a space', async () => {
+    const el = await render('one  \ntwo');
+    expect(el.querySelector('br')).toBeNull();
+    expect(el.innerText).toBe('one two');
   });
 
   // Live descriptions were written as plain text: they must read exactly as they did.
@@ -284,6 +314,8 @@ describe('CrucibleHeader description Markdown', () => {
     'Theme: neon cities.\n- one image each\n- no upscales\n# Rules & prizes &amp; more',
     '> quoted\n1. first\n---\n`code` <b>bold</b>',
     'Paths like /models/12 and https://example.com/x still link',
+    'Title\n===\n```\nfence\n```\n[a]: https://example.com/x\n<div>x</div> and <https://example.com/y>',
+    'escaped line end \\\nnext',
   ])('reads a description with no Markdown as before: %s', async (text) => {
     const el = await render(text);
     expect(el.textContent).toBe(text);

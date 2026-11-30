@@ -11,8 +11,10 @@ describe('crucibleDescriptionToPlainText', () => {
   });
 
   it('keeps the characters of constructs a description never had', () => {
-    expect(crucibleDescriptionToPlainText('- one\n# two &amp; <b>three</b>')).toBe(
-      '- one # two &amp; <b>three</b>'
-    );
+    expect(
+      crucibleDescriptionToPlainText(
+        '- one\n# two &amp; <b>three</b>\n<div>four</div>\n![five](/x)'
+      )
+    ).toBe('- one # two &amp; <b>three</b> <div>four</div> !five');
   });
 });
