@@ -10,6 +10,7 @@ import { usePagesManifestFixture } from '~/server/utils/__tests__/pages-manifest
 // empty.
 
 const NAME = 'civitai_app_trpc_caller_seconds_total';
+const CALLS = 'civitai_app_trpc_caller_calls_total';
 
 function ctxFor(
   user: Record<string, unknown> | null,
@@ -56,6 +57,8 @@ async function loadCaller(flag: 'true' | 'false') {
         await sleep();
         return 'pong';
       }),
+      // Only the SSR prefetch counter case calls this one.
+      ssr: publicProcedure.query(async () => 'pong'),
     }),
   });
   return createCallerFactory(appRouter);
@@ -69,8 +72,8 @@ async function secondsFor(path: string) {
   );
 }
 
-async function rows() {
-  const metric = instrumentationRegistry.getSingleMetric(NAME) as
+async function rows(name = NAME) {
+  const metric = instrumentationRegistry.getSingleMetric(name) as
     | client.Counter<string>
     | undefined;
   return metric ? ((await metric.get()).values as { value: number; labels: object }[]) : [];
@@ -93,7 +96,9 @@ describe('publicProcedure records caller-class seconds only when TRPC_CALLER_MET
     await createCaller(ctxFor(null, { 'user-agent': 'curl/8.4.0' })).probe.ping();
 
     expect(instrumentationRegistry.getSingleMetric(NAME)).toBeUndefined();
+    expect(instrumentationRegistry.getSingleMetric(CALLS)).toBeUndefined();
     expect(await instrumentationRegistry.metrics()).not.toContain('trpc_caller_seconds');
+    expect(await instrumentationRegistry.metrics()).not.toContain('trpc_caller_calls');
   });
 
   it('ON: each call adds its duration under its procedure path and caller class', async () => {
@@ -117,6 +122,31 @@ describe('publicProcedure records caller-class seconds only when TRPC_CALLER_MET
     expect(byCaller.session).toBeGreaterThanOrEqual(0.004);
     expect(byCaller.anon_tool_ua).toBeGreaterThanOrEqual(0.008);
     expect(await instrumentationRegistry.metrics()).toContain(`# TYPE ${NAME} counter`);
+  });
+
+  it('ON: the calls counter counts each call exactly once, by path and caller class', async () => {
+    const createCaller = await loadCaller('true');
+    await createCaller(ctxFor({ id: 1 }, { 'user-agent': 'Mozilla/5.0' })).probe.keyed();
+    await createCaller(ctxFor(null, { 'user-agent': 'Mozilla/5.0' })).probe.keyed();
+    await createCaller(ctxFor(null, { 'user-agent': 'Mozilla/5.0' })).probe.keyed();
+    await createCaller(
+      ctxFor(null, { 'user-agent': 'Mozilla/5.0' }, { apiKeyId: 7 })
+    ).probe.keyed();
+    await expect(
+      createCaller(ctxFor({ id: 2 }, { 'user-agent': 'Mozilla/5.0' })).probe.fail()
+    ).rejects.toThrow('boom');
+
+    const calls = Object.fromEntries(
+      (await rows(CALLS)).map((r) => {
+        const l = r.labels as { path: string; caller: string };
+        return [`${l.path} ${l.caller}`, r.value];
+      })
+    );
+    expect(calls['probe.keyed session']).toBe(1);
+    expect(calls['probe.keyed anon_browser']).toBe(2);
+    expect(calls['probe.keyed api_key']).toBe(1);
+    expect(calls['probe.fail session']).toBe(1);
+    expect(await instrumentationRegistry.metrics()).toContain(`# TYPE ${CALLS} counter`);
   });
 
   it('ON: a procedure that throws still adds its duration for its caller', async () => {
@@ -152,5 +182,46 @@ describe('publicProcedure records caller-class seconds only when TRPC_CALLER_MET
     const byCaller = await secondsFor('probe.keyed');
     expect(Object.keys(byCaller)).toEqual(['api_key']);
     expect(byCaller.api_key).toBeGreaterThanOrEqual(0.004);
+  });
+});
+
+describe('publicProcedure records server-side (cache: null) calls on the SSR prefetch counter', () => {
+  const SSR = 'civitai_app_ssr_prefetch_calls_total';
+
+  it('counts a cache: null call by viewer and request, and never an HTTP (cache object) call', async () => {
+    // Independent of TRPC_CALLER_METRICS: the SSR pool does not set it.
+    const createCaller = await loadCaller('false');
+    await createCaller(
+      ctxFor(
+        null,
+        { 'user-agent': 'Mozilla/5.0' },
+        {
+          cache: null,
+          req: { url: '/posts/1/slug', headers: { 'user-agent': 'Mozilla/5.0' } },
+        }
+      )
+    ).probe.ssr();
+    await createCaller(
+      ctxFor(
+        { id: 1 },
+        { 'user-agent': 'Mozilla/5.0' },
+        {
+          cache: null,
+          req: { url: '/_next/data/b/posts/1.json', headers: {} },
+        }
+      )
+    ).probe.ssr();
+    // An HTTP tRPC call: its context always has a cache object.
+    await createCaller(ctxFor(null, { 'user-agent': 'Mozilla/5.0' })).probe.ssr();
+
+    const byKey = Object.fromEntries(
+      (await rows(SSR))
+        .filter((r) => (r.labels as { path: string }).path === 'probe.ssr')
+        .map((r) => {
+          const l = r.labels as { viewer: string; request: string; bot_class: string };
+          return [`${l.viewer} ${l.request} ${l.bot_class}`, r.value];
+        })
+    );
+    expect(byKey).toEqual({ 'anon document none': 1, 'session next_data none': 1 });
   });
 });
