@@ -15,7 +15,10 @@ import {
   DocStoreError,
   DocStoreMigrationPendingError,
 } from '~/server/services/apps/doc-store.types';
-import type { StampBackfillRun } from '~/server/services/apps/storage-stamp-backfill.service';
+import type {
+  StampApproval,
+  StampBackfillRun,
+} from '~/server/services/apps/storage-stamp-backfill.service';
 import {
   advanceStampBackfillRun,
   assertServeTimeStamped,
@@ -23,7 +26,6 @@ import {
   isStampBackfillOn,
   UNSTAMPED_UNREADABLE_REFUSAL,
 } from '~/server/services/apps/storage-stamp-backfill.service';
-import type { ApprovedManifest } from '~/server/services/apps/storage-schema-majors';
 
 /**
  * The stamp backfill's rule (`createStampInference`), the serve-time approve guard
@@ -45,14 +47,25 @@ const cardsAt = (schema: unknown, migrations?: unknown[]) => ({
     },
   },
 });
-// cards: @1 {name} → @2 {title} (rename, approved Oct 10 10:00) → @3 adds a required `state`
-// (default, approved Oct 20 10:00). notes never changes (@1).
+// cards: @1 {name} → @2 {title} (a rename) → @3 adds a required `state` (a default) → @4 narrows
+// `title` to 5 characters, covered by a `remove`. notes never changes (@1). Each request was
+// created (submitted) a day or two before it was approved.
 const at = (day: number, h = 0, m = 0) => new Date(Date.UTC(2026, 9, day, h, m));
-const HISTORY: ApprovedManifest[] = [
-  { id: 'pubreq_v1', manifest: cardsAt(closed({ name: {} })), reviewedAt: at(1, 10) },
+const V4_SCHEMA = {
+  ...closed({ title: { type: 'string', maxLength: 5 }, state: {} }),
+  required: ['state'],
+};
+const HISTORY: StampApproval[] = [
+  {
+    id: 'pubreq_v1',
+    manifest: cardsAt(closed({ name: {} })),
+    createdAt: at(1, 0),
+    reviewedAt: at(1, 10),
+  },
   {
     id: 'pubreq_v2',
     manifest: cardsAt(closed({ title: {} }), [{ op: 'rename', from: '/name', to: '/title' }]),
+    createdAt: at(9),
     reviewedAt: at(10, 10),
   },
   {
@@ -60,59 +73,106 @@ const HISTORY: ApprovedManifest[] = [
     manifest: cardsAt({ ...closed({ title: {}, state: {} }), required: ['state'] }, [
       { op: 'default', path: '/state', value: 'draft' },
     ]),
+    createdAt: at(19),
     reviewedAt: at(20, 10),
+  },
+  {
+    id: 'pubreq_v4',
+    manifest: cardsAt(V4_SCHEMA, [{ op: 'remove', path: '/title' }]),
+    createdAt: at(28),
+    reviewedAt: at(30, 10),
   },
 ];
 
 describe('createStampInference', () => {
-  const infer = createStampInference({ approved: HISTORY, collection: 'cards' });
+  const infer = (t: Date, data: Record<string, unknown> = {}) =>
+    createStampInference({ approved: HISTORY, collection: 'cards' })({ updatedAt: t, data });
 
-  it('🔴 the major of the latest approval reviewed at or before the last write', () => {
+  it('🔴 outside any approve in flight: the major of the latest approval reviewed at or before the write', () => {
     expect(infer(at(5))).toEqual({ major: 1 });
     expect(infer(at(15))).toEqual({ major: 2 });
     expect(infer(at(25))).toEqual({ major: 3 });
+    expect(infer(at(31))).toEqual({ major: 4 });
     // At the review instant itself the new major is enforced.
     expect(infer(at(10, 10))).toEqual({ major: 2 });
   });
 
-  it('🔴 a write within 15 minutes before an approval is left unstamped; just outside, it is stamped', () => {
-    expect(infer(at(10, 9, 46))).toEqual({ skip: 'approval_window' });
-    expect(infer(at(10, 9, 45))).toEqual({ skip: 'approval_window' });
-    expect(infer(at(10, 9, 44))).toEqual({ major: 1 });
-    expect(infer(at(20, 9, 59))).toEqual({ skip: 'approval_window' });
+  it('🔴 a write while a request was in flight (created, not yet reviewed) is stamped LOW, however long before the review', () => {
+    // v2 was created on day 9 and reviewed on day 10: a write in between, in the NEW shape, is @1.
+    // Replaying @2's rename on it is a no-op (no `name`), so serving it from @1 changes nothing.
+    expect(infer(at(9, 1), { title: 'Moss' })).toEqual({ major: 1 });
+    expect(infer(at(10, 9, 59), { title: 'Moss' })).toEqual({ major: 1 });
+    // A default (@3) is a no-op on a body that already holds the field.
+    expect(infer(at(19, 12), { title: 'Moss', state: 'live' })).toEqual({ major: 2 });
   });
 
-  it('no approval at or before the write, or the collection not declared there: unstamped', () => {
-    expect(infer(at(1, 0))).toEqual({ skip: 'no_major' });
-    expect(createStampInference({ approved: HISTORY, collection: 'ghosts' })(at(15))).toEqual({
-      skip: 'no_major',
-    });
+  it('🔴 ...but the higher candidate when its steps would REMOVE a value the body holds and the body satisfies its schema', () => {
+    // @4 removes `title` unconditionally: a v4-shaped body stamped @3 would be served without it.
+    expect(infer(at(29), { title: 'Fern', state: 'draft' })).toEqual({ major: 4 });
+    // Control: a body the @4 schema refuses (a title too long) was written under @3: LOW.
+    expect(infer(at(29), { title: 'Elderberry', state: 'draft' })).toEqual({ major: 3 });
+    // Control: a body with no `title` loses nothing to the remove: LOW.
+    expect(infer(at(29), { state: 'draft' })).toEqual({ major: 3 });
+    // Control: before v4's request existed (created day 28) it is no candidate, whatever the body.
+    expect(infer(at(25), { title: 'Fern', state: 'draft' })).toEqual({ major: 3 });
   });
 
-  it('keeps each collection apart', () => {
-    expect(createStampInference({ approved: HISTORY, collection: 'notes' })(at(25))).toEqual({
-      major: 1,
-    });
+  it('🔴 a write before any approval gets the FIRST approved major', () => {
+    expect(infer(at(1, 5), { name: 'Ivy' })).toEqual({ major: 1 });
+    expect(infer(new Date(Date.UTC(2026, 8, 1)), { name: 'Ivy' })).toEqual({ major: 1 });
+  });
+
+  it('a collection no approval declares stays unstamped; each collection is apart', () => {
+    expect(
+      createStampInference({ approved: HISTORY, collection: 'ghosts' })({
+        updatedAt: at(15),
+        data: {},
+      })
+    ).toEqual({ skip: 'no_major' });
+    expect(
+      createStampInference({ approved: HISTORY, collection: 'notes' })({
+        updatedAt: at(31),
+        data: {},
+      })
+    ).toEqual({ major: 1 });
   });
 });
 
 describe('assertServeTimeStamped (the serve-time approve guard)', () => {
-  it('🔴 refuses while a migrated collection holds an unstamped document, naming each', async () => {
+  it('🔴 refuses while a migrated collection holds an unstamped document, naming each, and opens their sweep', async () => {
     const hasUnstamped = vi.fn(async (_app: string, c: string) => c !== 'notes');
+    const reserve = vi.fn(async () => 2);
     await expect(
       assertServeTimeStamped({
         appBlockId: 'ab_GUARD_1',
         collections: ['posts', 'cards', 'notes'],
         hasUnstamped,
+        reserve,
       })
     ).rejects.toThrow(
-      "App Storage cannot migrate this version yet: storage.collections.cards, storage.collections.posts still hold documents with no recorded schema version, which this version's migration would not reach. Nothing was changed; the platform is recording their versions, so approve again later."
+      'App Storage cannot migrate this version yet: a stamp sweep is pending for storage.collections.cards, storage.collections.posts; approve again once it completes. Nothing was changed.'
     );
     expect(hasUnstamped.mock.calls.map(([app, c]) => `${app}/${c}`)).toEqual([
       'ab_GUARD_1/cards',
       'ab_GUARD_1/notes',
       'ab_GUARD_1/posts',
     ]);
+    expect(reserve.mock.calls).toEqual([['ab_GUARD_1', ['cards', 'posts']]]);
+  });
+
+  it('a sweep that cannot be opened (no table yet) still refuses with the same message', async () => {
+    await expect(
+      assertServeTimeStamped({
+        appBlockId: 'ab_GUARD_4',
+        collections: ['cards'],
+        hasUnstamped: async () => true,
+        reserve: async () => {
+          throw new Error('relation does not exist');
+        },
+      })
+    ).rejects.toThrow(
+      'App Storage cannot migrate this version yet: a stamp sweep is pending for storage.collections.cards; approve again once it completes. Nothing was changed.'
+    );
   });
 
   it('🔴 fails closed: a count that cannot be read refuses', async () => {
@@ -129,11 +189,18 @@ describe('assertServeTimeStamped (the serve-time approve guard)', () => {
 
   it('passes when every migrated collection is stamped, and reads nothing for no plan', async () => {
     const hasUnstamped = vi.fn(async () => false);
+    const reserve = vi.fn(async () => 0);
     await expect(
-      assertServeTimeStamped({ appBlockId: 'ab_GUARD_3', collections: ['cards'], hasUnstamped })
+      assertServeTimeStamped({
+        appBlockId: 'ab_GUARD_3',
+        collections: ['cards'],
+        hasUnstamped,
+        reserve,
+      })
     ).resolves.toBeUndefined();
     await assertServeTimeStamped({ appBlockId: 'ab_GUARD_3', collections: [], hasUnstamped });
     expect(hasUnstamped).toHaveBeenCalledTimes(1);
+    expect(reserve).not.toHaveBeenCalled();
   });
 });
 
@@ -171,12 +238,17 @@ function scripted(pages: (StampUnstampedResult | Error)[]) {
       async (
         app: string,
         collection: string,
-        decide: (doc: { scopeUid: number; key: string; updatedAt: Date }) => unknown,
+        decide: (doc: {
+          scopeUid: number;
+          key: string;
+          updatedAt: Date;
+          data: Record<string, unknown>;
+        }) => unknown,
         opts: unknown
       ) => {
         calls.push([app, collection, opts]);
         // The decision handed over is the inference over the history read for the app.
-        decided.push(decide({ scopeUid: 0, key: 'k', updatedAt: at(15) }));
+        decided.push(decide({ scopeUid: 0, key: 'k', updatedAt: at(15), data: { title: 'x' } }));
         const next = pages.shift();
         if (!next) throw new Error('no more pages scripted');
         if (next instanceof Error) throw next;
@@ -197,7 +269,7 @@ describe('advanceStampBackfillRun', () => {
         scanned: 2,
         stamped: 1,
         skipped: 1,
-        failures: [{ scopeUid: 0, key: 'd', code: 'approval_window' }],
+        failures: [{ scopeUid: 0, key: 'd', code: 'no_major' }],
       }),
     ]);
     const persisted: [string, boolean][] = [];
@@ -220,7 +292,7 @@ describe('advanceStampBackfillRun', () => {
       scanned: 4,
       stamped: 3,
       skipped: 1,
-      failures: [{ scopeUid: 0, key: 'd', code: 'approval_window' }],
+      failures: [{ scopeUid: 0, key: 'd', code: 'no_major' }],
     });
   });
 

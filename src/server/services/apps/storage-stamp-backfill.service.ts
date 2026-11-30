@@ -1,29 +1,32 @@
-// App Storage STAMP BACKFILL: stamp each production document that has no `schema_major` (written
-// before writes stamped, or by a write that could not resolve its major) with the major its body was
-// written under, inferred from the time of its last write. The serve-time reader
-// (`storage-serve-time.ts`) serves an unstamped body as stored, so an app's documents must carry
-// stamps before `app-blocks-storage-serve-time` goes on for it.
+// App Storage STAMP BACKFILL: a standing sweep that stamps each production document with no
+// `schema_major` (written before writes stamped, or by a write that could not resolve its major)
+// with the major its body was written under, inferred from its last write. The serve-time reader
+// (`storage-serve-time.ts`) serves an unstamped body as stored, and the serve-time approve guard
+// ({@link assertServeTimeStamped}) refuses to migrate a collection holding one, so an app's sweep
+// must have no pending rows before `app-blocks-storage-serve-time` goes on for it.
 //
-// THE RULE ({@link createStampInference}): the major is the collection's current major in the app's
-// approved history as of the document's `updated_at` (`manifestHistoryAsOf`, the stamps' own
-// derivation, over the history read from the primary): the latest approval reviewed at or before
-// the write. Left NULL, and sampled:
-//   - `approval_window`: written within {@link STAMP_BACKFILL_WINDOW_MINUTES} before an approval's
-//     `reviewedAt`. Approve makes its manifest the enforced one (`approveRequest`'s `app_blocks`
-//     write) before `finaliseOnsiteApprove` stamps `reviewedAt`; between them run the listing and
-//     storage setup, the bundle read, the screenshot checks and the Forgejo commit (bounded at 120 s
-//     by default, its metadata calls at 15 s each). A write in that gap is under the NEW major but
-//     reads as the old one. 15 minutes is about five times the slowest bounded path.
-//   - `no_major`: no approval at or before the write, or the collection not declared there.
-// A NULL is what the reader already serves as stored, so a skip never serves worse than today.
+// THE RULE ({@link createStampInference}). Approve makes a version's manifest the enforced one
+// (`approveRequest`'s `app_blocks` write) before `finaliseOnsiteApprove` sets `reviewedAt`, and an
+// approve can fail after that write or be late-held and approved again hours later. So a write is
+// AMBIGUOUS between its LOWER candidate (the latest approval reviewed at or before it) and any
+// approval whose request existed at the write (`createdAt <= updated_at < reviewedAt`): only the
+// request's creation bounds when its manifest could first have been enforced. An ambiguous body is
+// stamped LOW: replaying a major's steps on a body already in its shape changes nothing, EXCEPT a
+// `remove`/`erase` of a field the newer schema still allows (it deletes whenever present). So it is
+// stamped with the highest candidate whose steps would remove a value it holds AND whose schema it
+// satisfies; otherwise LOW. A write before any approval that declares the collection takes the
+// FIRST approval that does (the write path's major 1). Left NULL (`no_major`) only when no approval
+// declares the collection at all.
 //
 // GATED by its own per-app flag `app-blocks-storage-stamp-backfill`, read fail-closed (absent, off
-// or unreadable: nothing runs), never by serve time: serve time may go on only once this has run.
-// One row per (app, collection) in `app_storage_stamp_backfill_runs` (main database, MANUAL-APPLY
-// `20271230120000_app_storage_stamp_backfill_runs`). While the table is missing the job does nothing.
-// The `run-storage-stamp-backfill` job reserves a row for each collection the enforced manifest of
-// a flagged app declares, then claims and advances open rows (token, heartbeat, stale re-claim,
-// attempt cap), each page idempotent.
+// or unreadable: nothing runs), never by serve time. One row per (app, collection) in
+// `app_storage_stamp_backfill_runs` (main database, MANUAL-APPLY
+// `20271230120000_app_storage_stamp_backfill_runs`); while the table is missing nothing happens.
+// STANDING: the `run-storage-stamp-backfill` job (re)opens a row for each declared collection of a
+// flagged app that holds an unstamped document (a finished row included, so a raced or late write
+// is swept again), then claims and advances open rows (token, heartbeat, stale re-claim, attempt
+// cap), each page idempotent. A row of an app whose flag is off is touched, never claimed, so it
+// rotates behind the others.
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -34,7 +37,7 @@ import type {
   StampDecision,
 } from '~/server/services/apps/doc-store';
 import { getDocStoreMaintenance } from '~/server/services/apps/doc-store-maintenance.instance';
-import { readApprovedHistory } from '~/server/services/apps/doc-store-schema-major';
+import { firstSchemaFailure } from '~/server/services/apps/doc-store-schema';
 import {
   DocStoreMigrationPendingError,
   isDocStoreError,
@@ -48,117 +51,130 @@ import {
   STORAGE_RUN_STALE_MINUTES,
   TRANSIENT_STORE_CODES,
 } from '~/server/services/apps/storage-run-shared';
-import type { ApprovedManifest } from '~/server/services/apps/storage-schema-majors';
+import type {
+  ApprovedManifest,
+  CollectionMajors,
+} from '~/server/services/apps/storage-schema-majors';
 import {
   currentCollectionMajors,
   deriveCollectionMajors,
   manifestHistoryAsOf,
 } from '~/server/services/apps/storage-schema-majors';
+import { applyMigrationOps } from '~/server/services/apps/storage-schema-migrations';
 import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 import {
   APP_STORAGE_ALL_FEATURES_ON,
   parseManifestStorage,
 } from '~/shared/constants/block-storage.constants';
 
-/** A document written this close before an approval is left unstamped (see the module doc). */
-export const STAMP_BACKFILL_WINDOW_MINUTES = 15;
-const WINDOW_MS = STAMP_BACKFILL_WINDOW_MINUTES * 60_000;
 /** Runs the job advances per invocation at most. */
 export const STAMP_BACKFILL_JOB_BATCH = 10;
 
-export type StampSkipCode = 'approval_window' | 'no_major';
+export type StampSkipCode = 'no_major';
+
+/** An approved publish request, with when its request was created (the earliest approve attempt). */
+export type StampApproval = ApprovedManifest & { createdAt: Date | null };
+
+/**
+ * An app's approved publish requests from the PRIMARY, with each request's creation, for the
+ * inference: the history must hold every approval the stamped documents came after.
+ */
+export function readStampHistory(appBlockId: string): Promise<StampApproval[]> {
+  // primary: a replica can lack an approval a stamped document was written after.
+  return dbWrite.appBlockPublishRequest.findMany({
+    where: { appBlockId, status: 'approved' },
+    select: { id: true, manifest: true, reviewedAt: true, createdAt: true },
+  });
+}
 
 /** Approvals in review order: `reviewedAt` (a missing one first), then id (`manifestHistory`'s). */
-function reviewOrder(approved: readonly ApprovedManifest[]): ApprovedManifest[] {
+function reviewOrder<T extends ApprovedManifest>(approved: readonly T[]): T[] {
   return [...approved].sort((a, b) => {
     const at = (a.reviewedAt?.getTime() ?? 0) - (b.reviewedAt?.getTime() ?? 0);
     return at !== 0 ? at : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 }
 
+const holds = (data: Record<string, unknown>, path: string) =>
+  applyMigrationOps(data, [{ op: 'remove', path }], undefined, 'present') !== null;
+
 /**
- * THE per-document rule (pure): the major of `collection` a document last written at `updatedAt`
- * was written under, or why it is left unstamped. One derivation per distinct latest approval.
+ * THE per-document rule (pure; see THE RULE above): the major of `collection` a body last written
+ * at `updatedAt` was written under, or why it is left unstamped.
  */
 export function createStampInference(args: {
-  approved: readonly ApprovedManifest[];
+  approved: readonly StampApproval[];
   collection: string;
-  windowMs?: number;
-}): (updatedAt: Date) => StampDecision {
+}): (doc: { updatedAt: Date; data: Record<string, unknown> }) => StampDecision {
   const ordered = reviewOrder(args.approved);
-  const windowMs = args.windowMs ?? WINDOW_MS;
-  const majors = new Map<string, number | undefined>();
-  return (updatedAt) => {
-    const t = updatedAt.getTime();
-    const close = ordered.some((r) => {
-      const at = r.reviewedAt?.getTime();
-      return at !== undefined && at > t && at - t <= windowMs;
-    });
-    if (close) return { skip: 'approval_window' satisfies StampSkipCode };
-    let head: ApprovedManifest | undefined;
-    for (const r of ordered) if ((r.reviewedAt?.getTime() ?? 0) <= t) head = r;
-    if (!head) return { skip: 'no_major' satisfies StampSkipCode };
-    if (!majors.has(head.id)) {
-      const steps = manifestHistoryAsOf(args.approved, {
-        manifest: head.manifest,
-        revision: updatedAt.toISOString(),
-      });
-      majors.set(
-        head.id,
-        currentCollectionMajors(deriveCollectionMajors(steps)).get(args.collection)
+  // Approval index → the collection's major there and its majors so far (undefined: not declared).
+  const at = new Map<number, { major: number; majors: CollectionMajors } | undefined>();
+  const majorAt = (i: number) => {
+    if (!at.has(i)) {
+      const head = ordered[i];
+      const derivation = deriveCollectionMajors(
+        manifestHistoryAsOf(ordered.slice(0, i + 1), { manifest: head.manifest, revision: null })
       );
+      const major = currentCollectionMajors(derivation).get(args.collection);
+      const majors = derivation.collections.get(args.collection);
+      at.set(i, major === undefined || !majors ? undefined : { major, majors });
     }
-    const major = majors.get(head.id);
-    return major === undefined ? { skip: 'no_major' satisfies StampSkipCode } : { major };
+    return at.get(i);
+  };
+  const reviewed = (r: StampApproval) => r.reviewedAt?.getTime() ?? 0;
+  return ({ updatedAt, data }) => {
+    const t = updatedAt.getTime();
+    // LOW: the latest declaring approval reviewed at or before the write, else the first declaring.
+    let low: number | undefined;
+    for (let i = 0; i < ordered.length; i++) {
+      if (reviewed(ordered[i]) <= t && majorAt(i)) low = i;
+    }
+    if (low === undefined) {
+      low = ordered.findIndex((_, i) => majorAt(i) !== undefined);
+      if (low < 0) return { skip: 'no_major' satisfies StampSkipCode };
+    }
+    const lowMajor = (majorAt(low) as { major: number }).major;
+    // The other candidates: approvals in flight at the write, highest first.
+    const candidates = ordered
+      .map((r, i) => ({ r, i, m: majorAt(i) }))
+      .filter(
+        ({ r, m }) =>
+          m !== undefined &&
+          m.major > lowMajor &&
+          reviewed(r) > t &&
+          r.createdAt !== null &&
+          r.createdAt.getTime() <= t
+      )
+      .sort((a, b) => (b.m?.major ?? 0) - (a.m?.major ?? 0));
+    for (const { m } of candidates) {
+      if (!m) continue;
+      const removes = m.majors.migrations
+        .slice(lowMajor, m.major)
+        .flatMap((steps) => steps ?? [])
+        .filter((s) => s.op === 'remove')
+        .some((s) => holds(data, (s as { path: string }).path));
+      const schema = m.majors.majors[m.major - 1];
+      if (removes && (schema === undefined || firstSchemaFailure(schema, data) === null)) {
+        return { major: m.major };
+      }
+    }
+    return { major: lowMajor };
   };
 }
 
-/** The refusal when a serve-time app's collection still holds unstamped documents. */
-export function unstampedRefusal(collections: readonly string[]): string {
-  return `App Storage cannot migrate this version yet: storage.collections.${collections.join(
-    ', storage.collections.'
-  )} still ${
-    collections.length === 1 ? 'holds' : 'hold'
-  } documents with no recorded schema version, which this version's migration would not reach. Nothing was changed; the platform is recording their versions, so approve again later.`;
-}
-
-/** The refusal when whether unstamped documents remain could not be read. */
-export const UNSTAMPED_UNREADABLE_REFUSAL =
-  'App Storage could not check the stored documents this version migrates (the check could not be read). Nothing was changed; approve again in a minute.';
-
-/**
- * THE serve-time approve guard (HQ f_a32919dc67ae): a serve-time app's version whose plan migrates
- * a collection (rename, default, remove, erase) is refused while that collection still holds a
- * production document with no stamp. Served reads carry a body through the chain only from its
- * stamp, so an unstamped body would skip this version's steps for good. Fail-closed: a count that
- * cannot be read refuses too. Unstamped documents written later (a write that could not resolve its
- * major) are caught the same way, at the next version that migrates their collection.
- */
-export async function assertServeTimeStamped(args: {
-  appBlockId: string;
-  collections: readonly string[];
-  hasUnstamped?: (appBlockId: string, collection: string) => Promise<boolean>;
-}): Promise<void> {
-  if (args.collections.length === 0) return;
-  const hasUnstamped =
-    args.hasUnstamped ??
-    ((appBlockId: string, collection: string) =>
-      getDocStoreMaintenance().hasUnstampedDocuments(appBlockId, collection));
-  const unstamped: string[] = [];
-  for (const collection of [...args.collections].sort()) {
-    let has: boolean;
-    try {
-      has = await hasUnstamped(args.appBlockId, collection);
-    } catch {
-      throw new Error(UNSTAMPED_UNREADABLE_REFUSAL);
-    }
-    if (has) unstamped.push(collection);
-  }
-  if (unstamped.length > 0) throw new Error(unstampedRefusal(unstamped));
+/** The inference for one collection of an app, over its history read from the primary. */
+export async function loadStampInference(
+  appBlockId: string,
+  collection: string
+): Promise<ReturnType<typeof createStampInference>> {
+  return createStampInference({
+    approved: (await readStampHistory(appBlockId)) ?? [],
+    collection,
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
-// The run.
+// The run table.
 
 export const STAMP_BACKFILL_STATUSES = [
   'pending',
@@ -227,20 +243,88 @@ function toRun(r: Record<string, unknown>): StampBackfillRun {
   };
 }
 
-/** Record a run for each collection given, once (an existing row, open or finished, is kept). */
+/**
+ * Open a sweep for each collection given: a new row, or a FINISHED one (`completed`,
+ * `completed_with_skips`) reset to a fresh `pending` sweep. An open or `failed` row is left as it
+ * is. Returns how many rows it opened.
+ */
 export async function reserveStampBackfillRuns(
   appBlockId: string,
   collections: readonly string[]
-): Promise<void> {
-  if (collections.length === 0) return;
-  await raw().$queryRaw`
-    INSERT INTO "app_storage_stamp_backfill_runs" ("app_block_id", "collection", "window_minutes")
-    SELECT ${appBlockId}, c, ${STAMP_BACKFILL_WINDOW_MINUTES}::int
-    FROM unnest(${[...collections]}::text[]) AS c
-    ON CONFLICT ("app_block_id", "collection") DO NOTHING
+): Promise<number> {
+  if (collections.length === 0) return 0;
+  const rows = (await raw().$queryRaw`
+    INSERT INTO "app_storage_stamp_backfill_runs" ("app_block_id", "collection")
+    SELECT ${appBlockId}, c FROM unnest(${[...collections]}::text[]) AS c
+    ON CONFLICT ("app_block_id", "collection") DO UPDATE
+    SET "status" = 'pending', "cursor" = NULL, "scanned" = 0, "stamped" = 0, "skipped" = 0,
+        "raced" = 0, "failures" = '[]'::jsonb, "last_error" = NULL, "attempts" = 0,
+        "claim_token" = NULL, "heartbeat_at" = NULL, "finished_at" = NULL
+    WHERE "app_storage_stamp_backfill_runs"."status" IN ('completed', 'completed_with_skips')
     RETURNING 1
-  `;
+  `) as unknown[];
+  return rows.length;
 }
+
+// ---------------------------------------------------------------------------------------------
+// The serve-time approve guard.
+
+/** The refusal when a serve-time app's migrated collection still holds unstamped documents. */
+export function unstampedRefusal(collections: readonly string[]): string {
+  return `App Storage cannot migrate this version yet: a stamp sweep is pending for storage.collections.${collections.join(
+    ', storage.collections.'
+  )}; approve again once it completes. Nothing was changed.`;
+}
+
+/** The refusal when whether unstamped documents remain could not be read. */
+export const UNSTAMPED_UNREADABLE_REFUSAL =
+  'App Storage could not check the stored documents this version migrates (the check could not be read). Nothing was changed; approve again in a minute.';
+
+/**
+ * THE serve-time approve guard (HQ f_a32919dc67ae): a serve-time app's version whose plan migrates
+ * a collection (rename, default, remove, erase) is refused while that collection still holds a
+ * production document with no stamp: served reads carry a body only from its stamp, so it would
+ * skip this version's steps for good. The refusal opens a sweep for those collections (run once the
+ * app's backfill flag is on). Fail-closed: a count that cannot be read refuses too.
+ */
+export async function assertServeTimeStamped(args: {
+  appBlockId: string;
+  collections: readonly string[];
+  hasUnstamped?: (appBlockId: string, collection: string) => Promise<boolean>;
+  reserve?: (appBlockId: string, collections: readonly string[]) => Promise<unknown>;
+}): Promise<void> {
+  if (args.collections.length === 0) return;
+  const hasUnstamped =
+    args.hasUnstamped ??
+    ((appBlockId: string, collection: string) =>
+      getDocStoreMaintenance().hasUnstampedDocuments(appBlockId, collection));
+  const unstamped: string[] = [];
+  for (const collection of [...args.collections].sort()) {
+    let has: boolean;
+    try {
+      has = await hasUnstamped(args.appBlockId, collection);
+    } catch {
+      throw new Error(UNSTAMPED_UNREADABLE_REFUSAL);
+    }
+    if (has) unstamped.push(collection);
+  }
+  if (unstamped.length === 0) return;
+  try {
+    await (args.reserve ?? reserveStampBackfillRuns)(args.appBlockId, unstamped);
+  } catch (err) {
+    // The table may be missing; the standing sweep opens the same rows once it exists.
+    log('error', {
+      appBlockId: args.appBlockId,
+      message: `could not open the stamp sweep: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    });
+  }
+  throw new Error(unstampedRefusal(unstamped));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The run.
 
 async function claim(appBlockId: string, collection: string): Promise<StampBackfillRun | null> {
   const token = randomUUID();
@@ -294,7 +378,7 @@ export async function advanceStampBackfillRun(
     persist: (run: StampBackfillRun, done: boolean) => Promise<void>;
     store?: Pick<DocStoreMaintenance, 'stampUnstampedDocuments'>;
     isOn?: (appBlockId: string) => Promise<boolean>;
-    readApproved?: (appBlockId: string) => Promise<ApprovedManifest[]>;
+    readApproved?: (appBlockId: string) => Promise<StampApproval[]>;
     maxPages?: number;
     pageSize?: number;
   }
@@ -308,7 +392,7 @@ export async function advanceStampBackfillRun(
     await deps.persist(state, done);
     return state;
   };
-  let decide: ((updatedAt: Date) => StampDecision) | undefined;
+  let decide: ReturnType<typeof createStampInference> | undefined;
   for (let page = 0; page < (deps.maxPages ?? STORAGE_RUN_MAX_PAGES); page++) {
     if (!(await isOn(state.appBlockId))) {
       return finish(
@@ -320,14 +404,14 @@ export async function advanceStampBackfillRun(
     let result;
     try {
       decide ??= createStampInference({
-        approved: (await (deps.readApproved ?? readApprovedHistory)(state.appBlockId)) ?? [],
+        approved: (await (deps.readApproved ?? readStampHistory)(state.appBlockId)) ?? [],
         collection: state.collection,
       });
       const inferred = decide;
       result = await store.stampUnstampedDocuments(
         state.appBlockId,
         state.collection,
-        (doc) => inferred(doc.updatedAt),
+        (doc) => inferred(doc),
         { after: state.cursor, limit: deps.pageSize ?? STORAGE_RUN_PAGE }
       );
     } catch (err) {
@@ -365,9 +449,11 @@ function declaredCollections(manifest: unknown): string[] {
 }
 
 /**
- * The job's sweep. First every approved app with the flag on gets a row for each collection its
- * enforced manifest declares (kept once recorded). Then the open runs are claimed, least recently
- * touched first, and advanced. A missing table is nothing to do.
+ * The job's sweep. Every approved app with the flag on gets a sweep opened for each declared
+ * collection that holds an unstamped document (a finished row reopened). Then the open rows are
+ * claimed, least recently touched first, and advanced; a row whose app has the flag off is touched
+ * (pending, fresh heartbeat) and left, so it rotates behind the others. A missing table is nothing
+ * to do.
  */
 export async function resumeStampBackfillRuns(
   opts: {
@@ -375,10 +461,15 @@ export async function resumeStampBackfillRuns(
     checkIfCanceled?: () => void;
     isOn?: (appBlockId: string) => Promise<boolean>;
     store?: Pick<DocStoreMaintenance, 'stampUnstampedDocuments'>;
-    readApproved?: (appBlockId: string) => Promise<ApprovedManifest[]>;
+    hasUnstamped?: (appBlockId: string, collection: string) => Promise<boolean>;
+    readApproved?: (appBlockId: string) => Promise<StampApproval[]>;
   } = {}
-): Promise<{ reserved: number; advanced: number; tableMissing: boolean }> {
+): Promise<{ reserved: number; advanced: number; paused: number; tableMissing: boolean }> {
   const isOn = opts.isOn ?? isStampBackfillOn;
+  const hasUnstamped =
+    opts.hasUnstamped ??
+    ((appBlockId: string, collection: string) =>
+      getDocStoreMaintenance().hasUnstampedDocuments(appBlockId, collection));
   let reserved = 0;
   let rows: Record<string, unknown>[];
   try {
@@ -389,9 +480,11 @@ export async function resumeStampBackfillRuns(
     for (const app of apps) {
       opts.checkIfCanceled?.();
       if (!(await isOn(app.id))) continue;
-      const collections = declaredCollections(app.manifest);
-      await reserveStampBackfillRuns(app.id, collections);
-      reserved += collections.length;
+      const open: string[] = [];
+      for (const collection of declaredCollections(app.manifest)) {
+        if (await hasUnstamped(app.id, collection)) open.push(collection);
+      }
+      reserved += await reserveStampBackfillRuns(app.id, open);
     }
     rows = (await raw().$queryRaw`
       SELECT "app_block_id", "collection" FROM "app_storage_stamp_backfill_runs"
@@ -402,16 +495,33 @@ export async function resumeStampBackfillRuns(
       LIMIT ${opts.limit ?? STAMP_BACKFILL_JOB_BATCH}::int
     `) as Record<string, unknown>[];
   } catch (err) {
-    if (isMissingTableError(err)) return { reserved: 0, advanced: 0, tableMissing: true };
+    if (isMissingTableError(err)) {
+      return { reserved: 0, advanced: 0, paused: 0, tableMissing: true };
+    }
     throw err;
   }
   let advanced = 0;
+  let paused = 0;
   for (const r of rows) {
     opts.checkIfCanceled?.();
     const appBlockId = r.app_block_id as string;
     const collection = r.collection as string;
     try {
-      if (!(await isOn(appBlockId))) continue;
+      if (!(await isOn(appBlockId))) {
+        // Touched, so the oldest-first read rotates it behind other apps' rows.
+        await raw().$queryRaw`
+          UPDATE "app_storage_stamp_backfill_runs"
+          SET "status" = 'pending',
+              "claim_token" = CASE WHEN "status" = 'running' THEN NULL ELSE "claim_token" END,
+              "heartbeat_at" = CURRENT_TIMESTAMP
+          WHERE "app_block_id" = ${appBlockId} AND "collection" = ${collection}
+            AND ("status" = 'pending'
+              OR ("status" = 'running' AND "heartbeat_at" < CURRENT_TIMESTAMP - ${STALE_INTERVAL}))
+          RETURNING 1
+        `;
+        paused += 1;
+        continue;
+      }
       const run = await claim(appBlockId, collection);
       if (!run) continue;
       const left = await advanceStampBackfillRun(run, {
@@ -442,5 +552,5 @@ export async function resumeStampBackfillRuns(
       });
     }
   }
-  return { reserved, advanced, tableMissing: false };
+  return { reserved, advanced, paused, tableMissing: false };
 }

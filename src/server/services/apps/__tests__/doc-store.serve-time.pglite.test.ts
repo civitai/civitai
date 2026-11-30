@@ -330,6 +330,35 @@ describe('with the schema_major column applied', () => {
       ]);
     });
 
+    it('🔴 a purge rewrite stamps an UNSTAMPED document from its pre-rewrite write, and leaves a stamped one as it was', async () => {
+      const app = await seeded('STAMPPURGE');
+      const maint = createDocStoreMaintenance({ db: h.db });
+      const seen: string[] = [];
+      const result = await maint.migrateDocuments(
+        app,
+        PREFS,
+        (data) => ({ ...data, purged: true }),
+        {
+          stamped: true,
+          limit: 10,
+          restamp: (stamp, before) => {
+            seen.push(`${stamp.key}:${String(before.theme)}`);
+            return 59;
+          },
+        }
+      );
+      expect(result).toMatchObject({ scanned: 4, migrated: 4, failed: 0 });
+      expect(seen).toEqual(['old-1:fern', 'old-2:ivy', 'skip-me:oak']);
+      expect(
+        (await rows(app)).filter((r) => r.ns === NS_PROD).map((r) => [r.key, r.schema_major])
+      ).toEqual([
+        ['old-1', 59],
+        ['old-2', 59],
+        ['skip-me', 59],
+        ['stamped', 41],
+      ]);
+    });
+
     it('an empty collection holds no unstamped document', async () => {
       const maint = createDocStoreMaintenance({ db: h.db });
       expect(await maint.hasUnstampedDocuments(freshApp('STAMPEMPTY'), 'prefs')).toBe(false);

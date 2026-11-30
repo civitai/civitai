@@ -14,9 +14,10 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 /**
  * The stamp-backfill run SQL against a REAL Postgres (PGlite), with the REAL manual-apply
- * `migration.sql`: the reservation, the claim/save pair and the sweep. The canonical db mock's
- * `$queryRaw` is routed to the database; the app list, the flag, the store and the history are
- * passed in or stubbed. Expected values are literals read back from the table.
+ * `migration.sql`: the reservation (and its reopening of a finished sweep), the claim/save pair and
+ * the sweep's rotation of paused rows. The canonical db mock's `$queryRaw` is routed to the
+ * database; the app list, the flag, the unstamped check, the store and the history are passed in
+ * or stubbed. Expected values are literals read back from the table.
  */
 
 const MIGRATION = path.resolve(
@@ -26,6 +27,7 @@ const MIGRATION = path.resolve(
 
 const APP = 'ab_STAMPSQL_1';
 const OFF_APP = 'ab_STAMPSQL_2';
+const OFF_APPS = ['ab_STAMPSQL_3', 'ab_STAMPSQL_4', 'ab_STAMPSQL_5'];
 const manifest = {
   storage: { collections: { cards: { visibility: 'private' }, notes: { visibility: 'private' } } },
 };
@@ -35,8 +37,8 @@ let db: PGlite;
 async function rows() {
   return (
     await db.query<Record<string, unknown>>(
-      `SELECT app_block_id, collection, window_minutes, status, scanned, stamped, skipped, raced,
-              failures, attempts, last_error, claim_token IS NOT NULL AS claimed
+      `SELECT app_block_id, collection, status, scanned, stamped, skipped, raced, failures,
+              attempts, last_error, claim_token IS NOT NULL AS claimed
        FROM app_storage_stamp_backfill_runs ORDER BY app_block_id, collection`
     )
   ).rows;
@@ -47,9 +49,9 @@ const onePage = () => ({
     async (): Promise<StampUnstampedResult> => ({
       scanned: 5,
       stamped: 4,
-      skipped: 1,
-      raced: 0,
-      failures: [{ scopeUid: 0, key: 'k9', code: 'approval_window' }],
+      skipped: 0,
+      raced: 1,
+      failures: [],
       next: null,
     })
   ),
@@ -61,7 +63,11 @@ beforeAll(async () => {
   await db.exec(readFileSync(MIGRATION, 'utf8'));
   // Idempotent: a second application is a no-op, not an error.
   await db.exec(readFileSync(MIGRATION, 'utf8'));
-  await db.query(`INSERT INTO app_blocks (id) VALUES ($1), ($2)`, [APP, OFF_APP]);
+  await db.query(`INSERT INTO app_blocks (id) VALUES ($1), ($2), ($3), ($4), ($5)`, [
+    APP,
+    OFF_APP,
+    ...OFF_APPS,
+  ]);
 });
 afterAll(async () => {
   await db?.close();
@@ -79,82 +85,124 @@ beforeEach(async () => {
 });
 
 describe('reserveStampBackfillRuns on a real database', () => {
-  it('records one pending run per collection, once', async () => {
-    await reserveStampBackfillRuns(APP, ['notes', 'cards']);
-    await reserveStampBackfillRuns(APP, ['cards']);
-    expect((await rows()).map((r) => [r.collection, r.window_minutes, r.status])).toEqual([
-      ['cards', 15, 'pending'],
-      ['notes', 15, 'pending'],
+  it('opens one pending row per collection; an open row is left, and only what it opened is counted', async () => {
+    expect(await reserveStampBackfillRuns(APP, ['notes', 'cards'])).toBe(2);
+    expect(await reserveStampBackfillRuns(APP, ['cards'])).toBe(0);
+    expect((await rows()).map((r) => [r.collection, r.status])).toEqual([
+      ['cards', 'pending'],
+      ['notes', 'pending'],
+    ]);
+  });
+
+  it('🔴 a FINISHED sweep is reopened as a fresh pending one; a failed row is left', async () => {
+    await reserveStampBackfillRuns(APP, ['cards', 'notes']);
+    await db.exec(`
+      UPDATE app_storage_stamp_backfill_runs SET status = 'completed', scanned = 9, stamped = 8,
+        raced = 1, claim_token = 'old', finished_at = now() WHERE collection = 'cards';
+      UPDATE app_storage_stamp_backfill_runs SET status = 'failed', attempts = 5
+        WHERE collection = 'notes';
+    `);
+    expect(await reserveStampBackfillRuns(APP, ['cards', 'notes'])).toBe(1);
+    expect(
+      (await rows()).map((r) => [r.collection, r.status, r.scanned, r.raced, r.attempts, r.claimed])
+    ).toEqual([
+      ['cards', 'pending', 0, 0, 0, false],
+      ['notes', 'failed', 0, 0, 5, false],
     ]);
   });
 });
 
 describe('resumeStampBackfillRuns on a real database', () => {
-  it('🔴 reserves and runs only the apps with the flag on, and saves what each page did', async () => {
+  it('🔴 opens and runs only the flagged apps’ collections holding unstamped documents, and saves each page', async () => {
     const store = onePage();
     const result = await resumeStampBackfillRuns({
       isOn: async (app) => app === APP,
+      hasUnstamped: async (_app, collection) => collection === 'cards',
       store,
       readApproved: async () => [],
     });
-    expect(result).toEqual({ reserved: 2, advanced: 2, tableMissing: false });
+    expect(result).toEqual({ reserved: 1, advanced: 1, paused: 0, tableMissing: false });
     expect(await rows()).toEqual([
       {
         app_block_id: APP,
         collection: 'cards',
-        window_minutes: 15,
-        status: 'completed_with_skips',
+        status: 'completed',
         scanned: 5,
         stamped: 4,
-        skipped: 1,
-        raced: 0,
-        failures: [{ scopeUid: 0, key: 'k9', code: 'approval_window' }],
-        attempts: 0,
-        last_error: null,
-        claimed: true,
-      },
-      {
-        app_block_id: APP,
-        collection: 'notes',
-        window_minutes: 15,
-        status: 'completed_with_skips',
-        scanned: 5,
-        stamped: 4,
-        skipped: 1,
-        raced: 0,
-        failures: [{ scopeUid: 0, key: 'k9', code: 'approval_window' }],
+        skipped: 0,
+        raced: 1,
+        failures: [],
         attempts: 0,
         last_error: null,
         claimed: true,
       },
     ]);
-    // A finished run is not run again.
-    expect(
-      await resumeStampBackfillRuns({
+  });
+
+  it('🔴 STANDING: a finished row is swept again while its collection still holds an unstamped document (the raced one), and not once it holds none', async () => {
+    const store = onePage();
+    const opts = {
+      isOn: async (app: string) => app === APP,
+      store,
+      readApproved: async () => [],
+    };
+    let unstamped = true;
+    const hasUnstamped = async () => unstamped;
+    await resumeStampBackfillRuns({ ...opts, hasUnstamped });
+    expect(await resumeStampBackfillRuns({ ...opts, hasUnstamped })).toEqual({
+      reserved: 2,
+      advanced: 2,
+      paused: 0,
+      tableMissing: false,
+    });
+    unstamped = false;
+    expect(await resumeStampBackfillRuns({ ...opts, hasUnstamped })).toEqual({
+      reserved: 0,
+      advanced: 0,
+      paused: 0,
+      tableMissing: false,
+    });
+    expect(store.stampUnstampedDocuments).toHaveBeenCalledTimes(4);
+  });
+
+  it('🔴 rows of apps with the flag off never starve a flagged one: each is touched and rotated behind it', async () => {
+    // Three paused rows, older than the flagged one, and a batch of two.
+    for (const app of OFF_APPS) await reserveStampBackfillRuns(app, ['cards']);
+    await reserveStampBackfillRuns(APP, ['cards']);
+    await db.exec(`UPDATE app_storage_stamp_backfill_runs SET created_at = now() - interval '1 day'
+      WHERE app_block_id <> '${APP}'`);
+    dbMock.dbRead.appBlock.findMany.mockResolvedValue([] as never);
+    const store = onePage();
+    const tick = () =>
+      resumeStampBackfillRuns({
+        limit: 2,
         isOn: async (app) => app === APP,
         store,
         readApproved: async () => [],
-      })
-    ).toEqual({ reserved: 2, advanced: 0, tableMissing: false });
-    expect(store.stampUnstampedDocuments).toHaveBeenCalledTimes(2);
-  });
-
-  it('🔴 a run whose app is turned off is left pending, never claimed', async () => {
-    await reserveStampBackfillRuns(OFF_APP, ['cards']);
-    const store = onePage();
-    await resumeStampBackfillRuns({ isOn: async () => false, store, readApproved: async () => [] });
-    expect((await rows()).map((r) => [r.status, r.claimed])).toEqual([['pending', false]]);
-    expect(store.stampUnstampedDocuments).not.toHaveBeenCalled();
+      });
+    const ticks = [await tick(), await tick()];
+    expect(ticks.map((t) => [t.advanced, t.paused])).toEqual([
+      [0, 2],
+      [1, 1],
+    ]);
+    expect((await rows()).map((r) => [r.app_block_id, r.status, r.claimed])).toEqual([
+      [APP, 'completed', true],
+      [OFF_APPS[0], 'pending', false],
+      [OFF_APPS[1], 'pending', false],
+      [OFF_APPS[2], 'pending', false],
+    ]);
   });
 
   it('a missing table is nothing to do', async () => {
     await db.exec(`ALTER TABLE app_storage_stamp_backfill_runs RENAME TO stamp_runs_aside`);
     try {
-      expect(await resumeStampBackfillRuns({ isOn: async () => true, store: onePage() })).toEqual({
-        reserved: 0,
-        advanced: 0,
-        tableMissing: true,
-      });
+      expect(
+        await resumeStampBackfillRuns({
+          isOn: async () => true,
+          hasUnstamped: async () => true,
+          store: onePage(),
+        })
+      ).toEqual({ reserved: 0, advanced: 0, paused: 0, tableMissing: true });
     } finally {
       await db.exec(`ALTER TABLE stamp_runs_aside RENAME TO app_storage_stamp_backfill_runs`);
     }

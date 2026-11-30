@@ -1,6 +1,7 @@
--- App Blocks: App Storage STAMP BACKFILL runs — one row per (app block, collection) whose
--- unstamped production documents the backfill stamps with the schema major inferred from their
--- last write (`storage-stamp-backfill.service.ts`, flag `app-blocks-storage-stamp-backfill`).
+-- App Blocks: App Storage STAMP BACKFILL runs — one row per (app block, collection): the standing
+-- sweep that stamps its unstamped production documents with the schema major inferred from their
+-- last write (`storage-stamp-backfill.service.ts`, flag `app-blocks-storage-stamp-backfill`). A
+-- finished row is reopened whenever the collection holds an unstamped document again.
 --
 -- NOT AUTO-APPLIED: a human runs this file by hand (see CLAUDE.md -> Database) against the MAIN
 -- database (the one `app_blocks` lives in, like `20271213120000_app_storage_erase_runs`), dev
@@ -16,9 +17,6 @@ SET lock_timeout = '5s';
 CREATE TABLE IF NOT EXISTS "app_storage_stamp_backfill_runs" (
     "app_block_id" TEXT NOT NULL,
     "collection" TEXT NOT NULL,
-    -- The skip window the run decided with (STAMP_BACKFILL_WINDOW_MINUTES): a document written this
-    -- close before an approval is left unstamped.
-    "window_minutes" INTEGER NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'pending',
     -- Where the run stopped: the last { scopeUid, key } it read. NULL before the first page.
     "cursor" JSONB,
@@ -26,7 +24,7 @@ CREATE TABLE IF NOT EXISTS "app_storage_stamp_backfill_runs" (
     "scanned" INTEGER NOT NULL DEFAULT 0,
     -- Documents stamped.
     "stamped" INTEGER NOT NULL DEFAULT 0,
-    -- Documents left unstamped by the rule (see failures).
+    -- Documents left unstamped by the rule: no approval declares the collection (see failures).
     "skipped" INTEGER NOT NULL DEFAULT 0,
     -- Documents written or stamped by someone else between the page read and the stamp.
     "raced" INTEGER NOT NULL DEFAULT 0,

@@ -5388,7 +5388,6 @@ model AppStorageEraseRun {
 model AppStorageStampBackfillRun {
   appBlockId    String    @map("app_block_id")
   collection    String
-  windowMinutes Int       @map("window_minutes")
   status        String    @default("pending")
   cursor        Json?
   scanned       Int       @default(0)

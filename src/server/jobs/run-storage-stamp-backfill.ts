@@ -3,9 +3,9 @@ import { resumeStampBackfillRuns } from '~/server/services/apps/storage-stamp-ba
 import { createJob } from './job';
 
 /**
- * APP STORAGE STAMP BACKFILL: reserves a run per declared collection of every app with
- * `app-blocks-storage-stamp-backfill` on, then stamps their unstamped production documents, a
- * bounded batch per tick (`resumeStampBackfillRuns`). FAIL-OPEN: an error is logged and the next
+ * APP STORAGE STAMP BACKFILL, the standing sweep: (re)opens a run for each declared collection of
+ * every app with `app-blocks-storage-stamp-backfill` on that holds an unstamped production document,
+ * then stamps them, a bounded batch per tick (`resumeStampBackfillRuns`). FAIL-OPEN: an error is logged and the next
  * tick retries.
  */
 export const runStorageStampBackfillJob = createJob(
@@ -16,7 +16,7 @@ export const runStorageStampBackfillJob = createJob(
       const result = await resumeStampBackfillRuns({
         checkIfCanceled: () => jobContext.checkIfCanceled(),
       });
-      if (result.advanced > 0 || result.reserved > 0) {
+      if (result.advanced > 0 || result.reserved > 0 || result.paused > 0) {
         logToAxiom(
           { name: 'run-storage-stamp-backfill', type: 'info', payload: result },
           'app-blocks'

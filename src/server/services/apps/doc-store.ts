@@ -1248,10 +1248,11 @@ const SQL_MIGRATE_PAGE = `SELECT d.scope_uid, d.key, d.author_uid, d.author_kind
     AND (d.scope_uid, d.key) > ($4::int, $5::text COLLATE "C")
   ORDER BY d.scope_uid, d.key LIMIT $6::int`;
 // THE STAMP BACKFILL (`stampUnstampedDocuments`): a page of a collection's unstamped production
-// documents, with the last write each was stamped by inference from. `updated_at` is also read as
+// documents, with the body and the last write each is stamped by inference from. `updated_at` is also read as
 // text, so the stamp statement compares the exact stored value (microseconds), not a JS Date.
 // $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key (the cursor), $6 limit
-const SQL_UNSTAMPED_PAGE = `SELECT d.scope_uid, d.key, d.updated_at, d.updated_at::text AS updated_at_text
+const SQL_UNSTAMPED_PAGE = `SELECT d.scope_uid, d.key, d.data, d.updated_at,
+    d.updated_at::text AS updated_at_text
   FROM appdata.doc d
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.schema_major IS NULL
     AND (d.scope_uid, d.key) > ($4::int, $5::text COLLATE "C")
@@ -3350,6 +3351,13 @@ function buildDocStore(deps: DocStoreDeps) {
       reindex?: boolean;
       stamped?: boolean;
       served?: DocServe;
+      /**
+       * (with `stamped`) The major a rewritten document that has NO stamp is stamped with, from its
+       * stamp and body as they were before the rewrite; null leaves it unstamped. The erase purge:
+       * its rewrite moves `updated_at` to now, after which the time of the write the body came from
+       * is gone.
+       */
+      restamp?: (stamp: MigrationDocStamp, before: Record<string, unknown>) => number | null;
     } = {}
   ): Promise<MigrateDocumentsResult> {
     assertCollection(coll);
@@ -3481,7 +3489,26 @@ function buildDocStore(deps: DocStoreDeps) {
                     ceiling: scope !== 0 ? 'viewer' : 'author',
                   }
             );
-            await stampWrittenDoc(c, ctx, coll, scope, key, seq);
+            const restamped =
+              opts.restamp && (row.schema_major === null || row.schema_major === undefined)
+                ? opts.restamp(
+                    {
+                      scopeUid: scope,
+                      key,
+                      schemaMajor: null,
+                      updatedAt: new Date(row.updated_at as string | Date),
+                    },
+                    before
+                  )
+                : null;
+            await stampWrittenDoc(
+              c,
+              ctx,
+              restamped !== null ? { ...coll, schemaMajor: restamped } : coll,
+              scope,
+              key,
+              seq
+            );
             return { changed: true, invalid: stillInvalid(servedNext) };
           });
         // A lock wait that timed out (a burst of writes to this app) is retried once; the
@@ -3540,6 +3567,7 @@ function buildDocStore(deps: DocStoreDeps) {
       scopeUid: number;
       key: string;
       updatedAt: Date;
+      data: Record<string, unknown>;
     }) => StampDecision | Promise<StampDecision>,
     opts: { after?: MigrationCursor | null; limit?: number } = {}
   ): Promise<StampUnstampedResult> {
@@ -3592,6 +3620,7 @@ function buildDocStore(deps: DocStoreDeps) {
         scopeUid,
         key,
         updatedAt: new Date(row.updated_at as string | Date),
+        data: row.data as Record<string, unknown>,
       });
       if ('skip' in decision) {
         result.skipped += 1;

@@ -215,7 +215,7 @@ describe('approveRequest — App Storage serve time', () => {
       await putCard(undefined);
       const err = await rejection(approve());
       expect(err?.message).toBe(
-        "App Storage cannot migrate this version yet: storage.collections.cards still holds documents with no recorded schema version, which this version's migration would not reach. Nothing was changed; the platform is recording their versions, so approve again later."
+        'App Storage cannot migrate this version yet: a stamp sweep is pending for storage.collections.cards; approve again once it completes. Nothing was changed.'
       );
       expect(reservedRuns()).toEqual([]);
       expectNothingShipped();
