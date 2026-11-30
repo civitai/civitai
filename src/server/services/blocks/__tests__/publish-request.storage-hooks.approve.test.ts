@@ -651,3 +651,73 @@ describe('approveRequest — App Storage erase', () => {
     expect(eraseRunInserts()).toHaveLength(1);
   });
 });
+
+/**
+ * THE STORAGE SDK FLOOR at approve (`storage-sdk-floor.ts`), through this file's harness. A request
+ * queued before the submit check existed (a client that sent `--allow-outdated-sdk`), or through the
+ * git-push path (which never runs the submit check), may install an `@civitai/sdk` that cannot parse
+ * a document reply: approve refuses it on the bytes it would ship, before anything is written. The
+ * hook pin runs after the floor, so a recorded hook source shows a case got past it.
+ */
+describe('approveRequest — the storage SDK floor', () => {
+  const lockFor = (sdk: string) =>
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: { 'node_modules/@civitai/sdk': { version: sdk } },
+    });
+  const REFUSAL_31 =
+    'This app declares storage and its package-lock.json installs @civitai/sdk 0.31.2. ' +
+    'Upgrade to @civitai/sdk 0.33.0 or later (npm install @civitai/sdk@latest) and resubmit: ' +
+    'App Storage document replies no longer carry the legacy counters, marks and viewer ' +
+    'fields, and @civitai/sdk older than 0.33.0 refuses every document without them. ' +
+    '--allow-outdated-sdk does not apply to apps that declare storage.';
+
+  it('🔴 a stored bundle of a storage app on @civitai/sdk 0.31.2 is refused before anything is written', async () => {
+    await setBundle({ [HOOK_FILE]: HOOK_SRC, 'package-lock.json': lockFor('0.31.2') });
+    pendingRequest({ manifest: manifestPinning(HOOK_SHA), files: [hookEntry] });
+    const err = await rejection(approve());
+    expect([err?.name, err?.message]).toEqual(['StorageSdkFloorRefusal', REFUSAL_31]);
+    expectNothingShipped();
+  });
+
+  it('🔴 a push-originated request is read at its commit and refused the same way', async () => {
+    h.tree.set(HOOK_FILE, 'blob-hook');
+    h.blobs.set('blob-hook', Buffer.from(HOOK_SRC));
+    h.tree.set('package-lock.json', 'blob-lock');
+    h.blobs.set('blob-lock', Buffer.from(lockFor('0.30.5')));
+    pendingRequest({ manifest: manifestPinning(HOOK_SHA), files: [], bundleKey: '' });
+    const err = await rejection(approve());
+    expect(err?.name).toBe('StorageSdkFloorRefusal');
+    expect(err?.message).toMatch(
+      /installs @civitai\/sdk 0\.30\.5\. Upgrade to @civitai\/sdk 0\.33\.0/
+    );
+    expectNothingShipped();
+  });
+
+  it('CONTROL: the same storage app on 0.34.1 gets past the floor (its hook source is recorded)', async () => {
+    await setBundle({ [HOOK_FILE]: HOOK_SRC, 'package-lock.json': lockFor('0.34.1') });
+    pendingRequest({ manifest: manifestPinning(HOOK_SHA), files: [hookEntry] });
+    const err = await rejection(approve());
+    expect(err?.name).not.toBe('StorageSdkFloorRefusal');
+    expect(sourceInserts()).toEqual([[HOOK_SHA]]);
+  });
+
+  it('a storage app with no detectable @civitai/sdk (no lockfile) gets past the floor', async () => {
+    await setBundle({ [HOOK_FILE]: HOOK_SRC });
+    pendingRequest({ manifest: manifestPinning(HOOK_SHA), files: [hookEntry] });
+    const err = await rejection(approve());
+    expect(err?.name).not.toBe('StorageSdkFloorRefusal');
+    expect(sourceInserts()).toEqual([[HOOK_SHA]]);
+  });
+
+  it('an app without storage on 0.31.2 is not refused by the floor', async () => {
+    const { storage: _none, ...noStorage } = manifestPinning(HOOK_SHA);
+    await setBundle({ 'package-lock.json': lockFor('0.31.2') });
+    pendingRequest({ manifest: { ...noStorage, scopes: [] }, files: [] });
+    // Stopped at the Forgejo commit, which runs after the floor (a full approve would leave
+    // background work running past this file's database).
+    vi.mocked(commitFiles).mockRejectedValueOnce(new Error('STOP_AT_COMMIT'));
+    const err = await rejection(approve());
+    expect(err?.message).toBe('STOP_AT_COMMIT');
+  });
+});

@@ -80,7 +80,8 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
 
   const { id } = input as { id: number };
   const userId = ctx.user.id;
-  const isModerator = ctx?.user?.isModerator;
+  // A moderator on a narrow key gets the owner check, like any other caller.
+  const isModerator = actsAsModerator(ctx);
 
   if (!isModerator && !!id) {
     const ownerId = (await dbRead.article.findUnique({ where: { id }, select: { userId: true } }))
@@ -252,10 +253,10 @@ export const articleRouter = router({
         csamReview: ctx.user.isModerator && !!ctx.features?.csamReports,
       })
     ),
-  // Author-facing scan detail: per-image URLs, `blockedFor` moderation labels, scan failure
-  // reasons and the article's text-moderation verdict, for any id including an unpublished
-  // draft. Same guard as its `rescan` sibling, which takes the same input — every caller is
-  // the author's own editor or their article page behind `isOwner`.
+  // Author-facing scan detail: per-image URLs, block reasons, scan failure reasons and the
+  // article's text-moderation verdict, for any id including an unpublished draft. Same guard as
+  // its `rescan` sibling, which takes the same input — every caller is the author's own editor
+  // or their article page behind `isOwner`.
   getScanStatus: protectedProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
     .input(getByIdSchema)

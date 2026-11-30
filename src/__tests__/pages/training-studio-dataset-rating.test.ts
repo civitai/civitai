@@ -187,7 +187,7 @@ describe('POST /api/training-studio/dataset-rating', () => {
     const minute = usageLimitDefsById.get('dataset-rating.submit')!;
     const day = usageLimitDefsById.get('dataset-rating.daily')!;
     expect([minute.base, minute.window]).toEqual([60, { type: 'rolling', seconds: 60 }]);
-    expect([day.base, day.window]).toEqual([1000, { type: 'rolling', seconds: 86_400 }]);
+    expect([day.base, day.window]).toEqual([5000, { type: 'rolling', seconds: 86_400 }]);
   });
 
   it('the per-user limit fails closed on a Redis error: its bucket is a fail-closed scope', async () => {

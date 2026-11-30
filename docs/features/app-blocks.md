@@ -274,10 +274,11 @@ viewer-keyed documents (above); reports go through the report API
   `report` mark (below). A list refuses
   `markedBy` and `mark` as unknown parameters and `sort=counter:` / `sort=mark:` as an undeclared
   sort field. No `Deprecation` header is sent any more; the preflight no longer allows PATCH.
-- **SDK compatibility:** every presented document still carries `counters: {}`, `marks: {}` and
-  `viewer` (`{marks: []}` signed in, `null` anonymous), because `@civitai/sdk` 0.14 through 0.32
-  refuses a document without them (`PresentedDoc` in `doc-store-api.ts`); they stay while any
-  approved app runs 0.32 or older. Info's collections carry no `counters` or `marks` (no SDK
+- **SDK compatibility:** a presented document carries no `counters`, `marks` or `viewer`.
+  `@civitai/sdk` 0.14 through 0.32 refuses such a document, so an app that declares `storage` on
+  one of those releases is refused at submit (the `--allow-outdated-sdk` override does not apply)
+  and at approve (`storage-sdk-floor.ts`); an app whose installed SDK cannot be read from its
+  lockfile is not refused. Info's collections carry no `counters` or `marks` (no SDK
   release reads them there), and info keeps `rate.marksAndCountersPerMinute` at `0` (SDKs 0.14 to
   0.32 type it as a required number).
 - **The `report` mark alias:** `PUT /:c/:key/marks/report`, which SDKs older than 0.30 send for

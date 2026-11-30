@@ -39,7 +39,6 @@ import {
   MAX_ID3_TAGS,
   everyEntryHead,
   holdsPdfHeader,
-  PDF_HEADER_WINDOW,
   isMediaName,
   sniffEntry,
   SNIFF_BYTES,
@@ -355,37 +354,32 @@ async function isTorchArchive(file: ClaimedFinal) {
   });
 }
 
-/** The Final's first bytes as stored, before any tag a player would skip. */
-async function readRawPrefix(file: ClaimedFinal) {
-  if (file.size === 0) return Buffer.alloc(0);
+/** Up to SNIFF_BYTES of the Final from `offset`. */
+async function readSniffWindow(file: ClaimedFinal, offset: number) {
+  if (offset >= file.size) return Buffer.alloc(0);
   const response = await getS3Client().send(
     new GetObjectCommand({
       Bucket: await getBucket(),
       Key: file.s3Key,
-      Range: `bytes=0-${Math.min(PDF_HEADER_WINDOW, file.size) - 1}`,
+      Range: `bytes=${offset}-${offset + SNIFF_BYTES - 1}`,
     })
   );
   if (!response.Body) throw new Error('Empty object body');
   return Buffer.from(await response.Body.transformToByteArray());
 }
 
-/** The Final's first bytes past any leading ID3v2 tags, which a player skips to play what follows. */
-async function readHead(file: ClaimedFinal) {
+/**
+ * The Final's first bytes past any leading ID3v2 tags, which a player skips to play what follows.
+ * `prefix` is the window at offset 0, already read.
+ */
+async function readHead(file: ClaimedFinal, prefix: Buffer) {
+  let head = prefix;
   let offset = 0;
   for (let tags = 0; ; tags++) {
-    if (offset >= file.size) return Buffer.alloc(0);
-    const response = await getS3Client().send(
-      new GetObjectCommand({
-        Bucket: await getBucket(),
-        Key: file.s3Key,
-        Range: `bytes=${offset}-${offset + SNIFF_BYTES - 1}`,
-      })
-    );
-    if (!response.Body) throw new Error('Empty object body');
-    const head = Buffer.from(await response.Body.transformToByteArray());
     const tag = tags < MAX_ID3_TAGS ? id3TagLength(head) : 0;
     if (!tag) return head;
     offset += tag;
+    head = await readSniffWindow(file, offset);
   }
 }
 
@@ -406,8 +400,8 @@ const isModelName = (name: string) =>
  * begin like that format, and a zip under a model name must be in torch's layout. Returns whether
  * it is an image.
  */
-async function isImageByContent(file: ClaimedFinal) {
-  const head = await readHead(file);
+async function isImageByContent(file: ClaimedFinal, prefix: Buffer) {
+  const head = await readHead(file, prefix);
   const kind = sniffEntry(head);
   if (kind === 'pdf') throw new ZipRejectedError(SERVICE_FINAL_PDF_REFUSAL);
   if (kind === 'video')
@@ -588,8 +582,8 @@ export async function unpackFinals({
   const began = Date.now();
   try {
     const extension = fileExtension(file.fileName);
-    if (holdsPdfHeader(await readRawPrefix(file)))
-      throw new ZipRejectedError(SERVICE_FINAL_PDF_REFUSAL);
+    const prefix = await readSniffWindow(file, 0);
+    if (holdsPdfHeader(prefix)) throw new ZipRejectedError(SERVICE_FINAL_PDF_REFUSAL);
     if (extension === 'zip') {
       if (!(await unpackZip(file, shouldStop))) {
         await release(file.id);
@@ -599,7 +593,7 @@ export async function unpackFinals({
       await unpackVideo(file, probeVideo);
     } else if (isImageName(file.fileName)) {
       await unpackImage(file);
-    } else if (await isImageByContent(file)) {
+    } else if (await isImageByContent(file, prefix)) {
       await unpackImage(file);
     } else if (!(await isTheDocumentItsNamed(file.fileName, await finalBytes(file)))) {
       throw notItsFormat('document', extension);

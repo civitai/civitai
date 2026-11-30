@@ -286,7 +286,7 @@ export const usageLimitDefs = [
     kind: 'abuse',
     label: 'Training dataset images rated per day',
     window: rolling(DAY),
-    base: 1000,
+    base: 5000,
   },
   {
     // One per 3D result the post gate rates on the system token (all its preview angles at once).

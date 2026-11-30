@@ -45,8 +45,7 @@ the GAM request and all 1145 SSP calls.
 
 **Withholding the loader is not what gates a page.** Our slot divs request ads, and the gate
 removes them. The Sparteo tag can also inject slots of its own from XPath rules set on its
-platform; confirm with Sparteo that civitai.com has none. The tag is not loaded until the tab reaches a non-gated
-page; after that a gated page pushes `no_ad` instead (see "Loader on gated pages" below).
+platform; confirm with Sparteo that civitai.com has none. The tag never loads on a gated page, and a gated page reached by client-side navigation after the tag loaded reloads without it, once per path (see "Loader on gated pages" below).
 
 ## The rule: content rating, not gate state
 
@@ -107,9 +106,8 @@ adhesive footer that started this, which renders outside the page tree. Meanwhil
 consent tag and the adblock probe keep using the ungated local; the Sparteo tag does not:
 
 - Google's consent tag still mounts on gated pages. The
-  Sparteo tag does not load on a gated page; if it loaded earlier in the session, the page pushes
-  `no_ad: true` through `_hbdbrk` `_vars` instead (read only when Sparteo's SPA mode is enabled
-  for civitai.com).
+  Sparteo tag does not load on a gated page, and waits one render so a client-only `<Gated>` lands
+  first; if it loaded earlier in the session, the gated page reloads without it (once per path).
 - the `.red` adblock probe still runs. It hits our own ad server for detection rather than
   requesting an ad; skipping it would leave `adsBlocked` unresolved for the rest of the
   session, breaking the closeable-bar logic and the `SupportUs` fallback.
@@ -264,9 +262,8 @@ a greenfield build — resist writing a parallel scanner.
 ## Loader on gated pages
 
 With Snigel, the loader booted on gated pages and registered a pageview with no ad request,
-diluting the provider's pageview-to-request ratio. The Sparteo tag is withheld on a session's
-first page when it is gated (Google's consent tag, a separate script, still loads), and a later gated page
-sets `no_ad` (read only when Sparteo's SPA mode is enabled for civitai.com).
+diluting the provider's pageview-to-request ratio. The Sparteo tag never loads on a gated page
+(Google's consent tag, a separate script, still does), and a gated page reached by client-side navigation after the tag loaded reloads without it, once per path.
 
 ## Out of scope (tracked separately)
 

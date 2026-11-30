@@ -6,6 +6,7 @@ import { getAccountStanding } from '~/server/services/account-standing.service';
 import { readApiKeyBuzzLimit } from '~/server/services/api-key.service';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
 import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 
 // Note: App Blocks do NOT call /api/v1/me directly. Layering withBlockScope
 // over AuthedEndpoint would dead-code the block-token path (the inner
@@ -65,7 +66,7 @@ export default AuthedEndpoint(
       username: user.username,
       tier: user.tier,
       status,
-      isMember: user.tier ? user.tier !== 'free' : false,
+      isMember: isMemberSessionTier(user.tier),
       subscriptions: Object.keys(user.subscriptions ?? {}),
       // Never `false`: a non-moderator must look identical to a caller the gate withheld it from.
       ...(canReadProfile && user.isModerator ? { isModerator: true } : {}),

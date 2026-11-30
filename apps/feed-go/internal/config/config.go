@@ -185,6 +185,12 @@ type Config struct {
 	// route (`/api/trpc/image.getInfinite`). Off, every request there is the `infinite-off` fallback,
 	// proxied to the Node app unchanged.
 	ServeInfinite bool
+	// HandBackOff is FEED_GO_HANDBACK_OFF (default empty): a comma-separated list of public route
+	// endpoint labels (as-posts, model-getall, infinite, v1-images, v1-models, v1-models-id, site-search)
+	// that no longer hand back to the Node app: a request not answered there is this service's 503
+	// (server.HandBackOff, DESIGN.md §20). Set only once that route's Node implementation is deleted.
+	// An unknown label fails startup (main).
+	HandBackOff map[string]bool
 	// InfiniteServeInputPublishedOnly is FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY (default off):
 	// compute an `image.getInfinite` request with `publishedOnly` (feed.InfinitePorts). Off, such a
 	// request is the `input-publishedOnly` fallback, as before the port.
@@ -603,6 +609,7 @@ func Load() (*Config, error) {
 		Pprof:                            boolEnv("FEED_GO_PPROF", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
+		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
 		InfiniteServeGallerySettingsMiss: boolEnv("FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", false),
 		V1ImagesServeGallerySettingsMiss: boolEnv("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", false),

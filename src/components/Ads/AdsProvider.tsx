@@ -1,7 +1,7 @@
 import { useRouter } from 'next/router';
 import { isAdFreeRoute, isRequestsRoute } from '~/components/Ads/ad-free-routes';
 import Script from 'next/script';
-import React, { createContext, useContext, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
 import { detectPrivacyUi } from '~/components/Consent/privacy-ui';
@@ -25,7 +25,8 @@ declare global {
 /** Google's stock snippet: adds the `googlefcPresent` iframe its consent tag looks for. */
 const GOOGLE_CMP_PRESENT_SNIPPET = `(function(){function s(){if(!window.frames['googlefcPresent']){if(document.body){var i=document.createElement('iframe');i.style='width:0;height:0;border:none;z-index:-1000;left:-1000px;top:-1000px;';i.style.display='none';i.name='googlefcPresent';document.body.appendChild(i);}else{setTimeout(s,0);}}}s();})();`;
 
-let sparteoTagStarted = false;
+let sparteoTagLoaded = false;
+const GATED_RELOAD_KEY = 'civitai:gated-reload';
 
 const AdsContext = createContext<{
   ready: boolean;
@@ -141,6 +142,7 @@ export function AdsProvider({
   }
 
   function handleTagLoaded() {
+    sparteoTagLoaded = true;
     useAdProviderStore.setState({ adsBlocked: false, ready: true });
   }
 
@@ -164,19 +166,34 @@ export function AdsProvider({
     });
   }, []);
 
+  // A client-only `<Gated>` sets `gateBlocked` in a layout effect below this provider, after this
+  // render; waiting one commit keeps the tag off a page it gates.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+
   const gatedPage = (gated || gateBlocked) && !useDirectAds;
-  const sparteoTagEnabled = adsEnabled && !useDirectAds && !gatedPage;
+  const sparteoTagEnabled = mounted && adsEnabled && !useDirectAds && !gatedPage;
   const pageType = router.pathname.split('/')[1] || 'home';
   const path = router.asPath.split('?')[0];
 
-  // Sparteo asks a single-page app to push `_vars` on every route change. Once the tag has loaded, a
-  // page where the provider turns ads off pushes `no_ad`. The tag reads pushes after its first second
-  // only in its SPA (dynamic) mode, enabled on Sparteo's side, and then only on a pathname change.
+  // A loaded tag keeps running across client-side navigation, so a gated page reached that way
+  // reloads without it. Once per path: a page gated only after its data loads would otherwise loop.
   useEffect(() => {
-    if (sparteoTagEnabled) sparteoTagStarted = true;
-    if (!sparteoTagStarted) return;
+    if (!gatedPage || !sparteoTagLoaded) return;
+    try {
+      if (sessionStorage.getItem(GATED_RELOAD_KEY) === path) return;
+      sessionStorage.setItem(GATED_RELOAD_KEY, path);
+    } catch {
+      return;
+    }
+    window.location.reload();
+  }, [gatedPage, path]);
+
+  // Sparteo asks a single-page app to push `_vars` on every route change.
+  useEffect(() => {
+    if (!sparteoTagEnabled) return;
     window._hbdbrk = window._hbdbrk || [];
-    window._hbdbrk.push(['_vars', { page_type: pageType, no_ad: !sparteoTagEnabled }]);
+    window._hbdbrk.push(['_vars', { page_type: pageType }]);
   }, [sparteoTagEnabled, pageType, path]);
 
   return (

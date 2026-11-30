@@ -320,10 +320,26 @@ export async function getPutUrl(key: string, s3: S3Client | null = null) {
   return getCustomPutUrl(bucket, key, s3);
 }
 
-export async function getCustomPutUrl(bucket: string, key: string, s3: S3Client | null = null) {
+export async function getCustomPutUrl(
+  bucket: string,
+  key: string,
+  s3: S3Client | null = null,
+  /**
+   * `expiresIn`: seconds, default UPLOAD_EXPIRATION. `contentType`: signed into the URL, so the
+   * PUT must then send exactly this Content-Type.
+   */
+  opts?: { expiresIn?: number; contentType?: string }
+) {
   if (!s3) s3 = getS3Client();
-  const url = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key }), {
-    expiresIn: UPLOAD_EXPIRATION,
+  const put = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    ...(opts?.contentType ? { ContentType: opts.contentType } : {}),
+  });
+  const url = await getSignedUrl(s3, put, {
+    expiresIn: opts?.expiresIn ?? UPLOAD_EXPIRATION,
+    // The presigner leaves Content-Type unsigned unless told to sign it.
+    ...(opts?.contentType ? { signableHeaders: new Set(['content-type']) } : {}),
   });
   // Browser-direct B2 upload proxy: count issuance (the actual PUT is invisible pod-side).
   if (B2_BUCKET_NAMES.has(bucket)) recordB2PresignIssued(bucket);

@@ -154,11 +154,13 @@ describe('POST /api/train with a body over the server limit', () => {
     expect(train.submitTrainingBatch).not.toHaveBeenCalled();
   });
 
-  it('control: a malformed body under the limit is not called too large', async () => {
-    train.submitTrainingBatch.mockReset().mockResolvedValue({ workflowIds: ['w'], failure: null });
-    expect(await throughNode(16, '{not json')).not.toMatchObject({ status: 413 });
-    expect(train.submitTrainingBatch).toHaveBeenCalledTimes(1);
-    expect(train.submitTrainingBatch.mock.calls[0][1]).toBeUndefined();
+  it('answers a malformed body under the limit as unreadable, not too large or an empty batch', async () => {
+    train.submitTrainingBatch.mockReset();
+    expect(await throughNode(16, '{not json')).toMatchObject({
+      status: 400,
+      body: { message: expect.stringContaining('could not be read') },
+    });
+    expect(train.submitTrainingBatch).not.toHaveBeenCalled();
   });
 
   it('control: a body under the limit reaches the submit', async () => {

@@ -553,13 +553,13 @@ function isProjectSourceFrame(frame: ClassifiableStackFrame): boolean {
 // MEASURED, and this is the whole basis for the list: over three ADJACENT 6h windows on
 // 2026-09-30 (04:38–10:38Z, 10:38–16:38Z, 16:38–22:38Z; `client_class!="bot"`,
 // `context_error_category="real"`), the complete set of third-party `http(s)` hosts appearing on
-// a `Failed to fetch` stack was FOUR: `doubleclick.net` (subdomain `securepubads.g.`),
-// `googletagmanager.com` (`www.`) and `snigelweb.com` (`cdn.`) — plus `static-lib.com`, which appeared on 2 beacons of the 4,000 sampled and is
-// DELIBERATELY NOT listed: an unrecognised injector, below any threshold worth widening a denylist
-// for. Extension
-// origins are not in that count: they are excluded by the authority parse below, which accepts
-// only `http(s)` and protocol-relative frames, and that exclusion is deliberate (see the
-// `window.fetch` measurement above).
+// a `Failed to fetch` stack was FOUR: `doubleclick.net` (subdomain `securepubads.g.`) and
+// `googletagmanager.com` (`www.`), both listed; `snigelweb.com` (`cdn.`), no longer listed since
+// the site left Snigel; and `static-lib.com`, which appeared on 2 beacons of the 4,000 sampled and
+// is DELIBERATELY NOT listed: an unrecognised injector, below any threshold worth widening a
+// denylist for. Extension origins are not in that count: they are excluded by the authority parse
+// below, which accepts only `http(s)` and protocol-relative frames, and that exclusion is
+// deliberate (see the `window.fetch` measurement above).
 //
 // SIZE OF THE POPULATION THIS RETAGS, carried with its population because the figure is not a
 // constant: roughly 8–25% of the NON-BOT `context_error_category="real"` exception stream, on the
