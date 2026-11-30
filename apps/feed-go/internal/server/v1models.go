@@ -134,13 +134,10 @@ func v1ModelsAnswer(ans *v1models.Answer) (*computed, error) {
 	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, cached: ans.Cached, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent}, nil
 }
 
-// sampledRequest reports whether r was rebuilt from a Node sample (withSampled) to be compared, not
-// answered: `[id]` then reads the origin cache as a sample does, and every other shadow-only reading
-// that branches on it applies. A node-proxy request (node_proxy.go) is rebuilt the same way but is
-// answered, so it is no sample here: it is computed as the public route computes it. Its headers are
-// still the app's post-policy ones (isSampled, which verifiedCrawler reads).
+// sampledRequest reports whether r was rebuilt from a Node sample (withSampled): `[id]` then reads the
+// origin cache as a sample does.
 func sampledRequest(r *http.Request) bool {
-	return isSampled(r.Context()) && !isNodeProxied(r.Context())
+	return isSampled(r.Context())
 }
 
 // trainingDataVouch picks what vouches for the Training Data rules: a sample's header, or on a

@@ -65,7 +65,7 @@ func TestErrorsCounterCountsEveryError(t *testing.T) {
 // Every label value feed_go_errors_total can carry is from a closed set: the endpoints (plus
 // EndpointUnknown for a proxied path no public route names), ErrorModes, and fallback.ErrorClasses.
 func TestErrorsCounterLabelsAreClosed(t *testing.T) {
-	if got := strings.Join(ErrorModes, ","); got != "serve,shadow,probe,proxy,ssr,node-proxy" {
+	if got := strings.Join(ErrorModes, ","); got != "serve,shadow,probe,proxy,ssr" {
 		t.Fatalf("ErrorModes = %s", got)
 	}
 	if EndpointUnknown != "unknown" {

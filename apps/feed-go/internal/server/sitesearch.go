@@ -533,10 +533,7 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 		default:
 			return nil, fallback.New("search-unconfigured")
 		}
-		// Not on a node-proxy request (node_proxy.go; ctx derives from its request's context, which
-		// carries the mark): the Node app's handler counted it in its own window before it asked, and
-		// each request is counted once, by whichever side counts it.
-		if serving && !isNodeProxied(ctx) {
+		if serving {
 			key, max, err := s.searchRateKey(r, user)
 			if err != nil {
 				return nil, err
@@ -587,12 +584,7 @@ func (s *Server) searchProfanityVerdict(ctx context.Context, serving bool, color
 	defer phase.End()
 	res := s.SearchProfanity.Check(ctx, req.QueryTexts())
 	mode := "shadow"
-	switch {
-	case serving && isNodeProxied(ctx):
-		// A node-proxy request (ctx derives from its request's context, which carries the mark): its own
-		// mode, so the public route's `serve` figures count public traffic alone.
-		mode = ModeNodeProxy
-	case serving:
+	if serving {
 		mode = "serve"
 	}
 	s.SearchProfanity.Observe(mode, res)
@@ -641,16 +633,6 @@ func writeSearchRefusal(w http.ResponseWriter, r *http.Request, a nodeanswer.Ans
 	h.Set("Content-Length", strconv.Itoa(len(a.Body)))
 	w.WriteHeader(a.Status)
 	_, _ = w.Write(a.Body) //nolint:gosec // G705: a constant JSON body under application/json, not reflected input
-}
-
-// searchRefusalAnswer is the profanity refusal err carries when this service answers it
-// (FEED_GO_SEARCH_SERVE_PROFANITY): the public route's decision and its node-proxy endpoint's.
-func (s *Server) searchRefusalAnswer(err error) (nodeanswer.Answer, bool) {
-	a, ok := nodeanswer.From(err)
-	if !ok || a.Kind != nodeanswer.SearchProfanity || !s.SearchServeProfanity {
-		return nodeanswer.Answer{}, false
-	}
-	return a, true
 }
 
 // searchRateKey is checkSiteSearchRateLimit's key and ceiling: the signed-in user's bucket, else the
@@ -802,7 +784,7 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// The profanity refusal (FEED_GO_SEARCH_SERVE_PROFANITY): Node's 422, written here; its charge is
 		// kept, as Node counts the request.
-		if a, ok := s.searchRefusalAnswer(err); ok {
+		if a, ok := nodeanswer.From(err); ok && a.Kind == nodeanswer.SearchProfanity && s.SearchServeProfanity {
 			writeSearchRefusal(w, r, a)
 			s.countFixed(ctx, span, start, EndpointSearch, a, err)
 			return
