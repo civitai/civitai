@@ -157,16 +157,25 @@ type ImagesIssues struct {
 // regenerated file that dropped them fails at startup: the parser reads them from a package-level
 // var).
 func GetImagesIssues() *ImagesIssues {
+	issues, err := decodeImagesIssues(schemasJSON)
+	if err != nil {
+		panic("inputschema: " + err.Error())
+	}
+	return issues
+}
+
+// decodeImagesIssues reads `imagesEndpointIssues` out of a schemas.json text.
+func decodeImagesIssues(b []byte) (*ImagesIssues, error) {
 	var raw struct {
 		Issues *ImagesIssues `json:"imagesEndpointIssues"`
 	}
-	if err := json.Unmarshal(schemasJSON, &raw); err != nil {
-		panic("inputschema: schemas.json: " + err.Error())
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("schemas.json: %w", err)
 	}
 	if raw.Issues == nil || len(raw.Issues.Order) == 0 || len(raw.Issues.Repeated) == 0 {
-		panic("inputschema: schemas.json has no imagesEndpointIssues")
+		return nil, fmt.Errorf("schemas.json has no imagesEndpointIssues")
 	}
-	return raw.Issues
+	return raw.Issues, nil
 }
 
 func (s *Schema) decodeDefault(key string, dst any) {
