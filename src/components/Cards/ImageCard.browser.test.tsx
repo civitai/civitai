@@ -491,3 +491,71 @@ describe('ImageCard embedded in an article body', () => {
     expect(badgeBox('embed')).toEqual(badgeBox('feed'));
   });
 });
+
+// The article's type scale and paragraph spacing must not reach a card's creator line or reactions.
+describe('ImageCard text embedded in an article body', () => {
+  test('sits as it does in a feed: creator line with a badge, and the reactions row', async () => {
+    const data = {
+      ...imageData(10),
+      id: 41,
+      url: canvasUrl(70, 90),
+      user: {
+        id: 2,
+        username: 'someone',
+        cosmetics: [
+          {
+            cosmetic: {
+              id: 5,
+              type: 'Badge',
+              name: 'Gold badge',
+              data: { url: canvasUrl(32, 32) },
+            },
+          },
+        ],
+      },
+    };
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <EmbedRow count={3}>
+          <div data-testid="feed" className="w-full min-w-0">
+            <ImageCard data={data} />
+          </div>
+        </EmbedRow>
+        <TypographyStylesWrapper
+          className={`${rteClasses.htmlRenderer} ${articleBodyClasses.articleBody}`}
+        >
+          <p data-testid="article-text">An article paragraph.</p>
+          <p>Another one.</p>
+          <EmbedRow count={3}>
+            <div data-testid="embed" className="w-full min-w-0">
+              <ImageCard data={data} />
+            </div>
+          </EmbedRow>
+        </TypographyStylesWrapper>
+      </IntersectionObserverProvider>
+    );
+    await vi.waitFor(() =>
+      expect(
+        document.querySelectorAll('[data-testid="embed"] [aria-label$="reaction"]').length
+      ).toBeGreaterThan(0)
+    );
+    const layout = (root: string) => {
+      const card = document.querySelector(`[data-testid="${root}"]`)!;
+      const name = [...card.querySelectorAll('p')].find((p) => p.textContent === 'someone')!;
+      const reaction = card.querySelector('[aria-label$="reaction"]')!;
+      const [emoji] = reaction.querySelectorAll('p');
+      return {
+        nameHeight: name.getBoundingClientRect().height,
+        nameFont: getComputedStyle(name).fontSize,
+        reactionHeight: reaction.getBoundingClientRect().height,
+        emojiMarginBottom: getComputedStyle(emoji).marginBottom,
+      };
+    };
+    expect(layout('embed')).toEqual(layout('feed'));
+
+    // CONTROL: the article's own paragraphs keep the article's spacing and type scale.
+    const paragraph = getComputedStyle(document.querySelector('[data-testid="article-text"]')!);
+    expect(paragraph.fontSize).toBe('17px');
+    expect(parseFloat(paragraph.marginBottom)).toBeCloseTo(17 * 1.2, 1);
+  });
+});
