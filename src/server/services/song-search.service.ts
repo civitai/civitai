@@ -23,8 +23,7 @@ const SORTS: Record<SearchSongsInput['sort'], string[]> = {
 /**
  * Song ids matching a text search, in rank order. Per viewer: without the `music` flag (and not a
  * moderator) only the viewer's own songs, and nothing signed out. Ids only, narrowed to the songs
- * the viewer may open; the client reads them through the image feed, as Rising does, which also
- * applies the viewer's level, hidden users and hidden tags.
+ * the viewer may open; the client hydrates them through the image feed, as Rising does.
  */
 export async function searchSongs({
   input,

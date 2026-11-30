@@ -15,9 +15,11 @@ import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const queued = vi.hoisted(() => [] as { key: string; ids: number[] }[]);
+const queueDown = vi.hoisted(() => ({ value: false }));
 vi.mock('~/server/redis/queues', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   addToQueue: async (key: string, ids: number[]) => {
+    if (queueDown.value) throw new Error('queue down');
     queued.push({ key, ids: [...ids] });
     return true;
   },
@@ -36,9 +38,12 @@ vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
 }));
 
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
-import { queueSongSearchForImages } from '~/server/search-index/songs-search-queue';
+import {
+  queueSongSearchForImages,
+  queueSongSearchUpdate,
+} from '~/server/search-index/songs-search-queue';
 import { songSearchEligibleWhere } from '~/server/search-index/song-index-eligibility';
-import { pullData, pushData } from '~/server/search-index/songs.search-index';
+import { prepareSongBatches, pullData, pushData } from '~/server/search-index/songs.search-index';
 import { CLEANUP_INDEXES } from '~/server/meilisearch/cleanup';
 import { getImageIdsVisibleToViewer } from '~/server/services/image-visibility.service';
 
@@ -239,6 +244,25 @@ describe('songs index sync', () => {
       SELECT i.id FROM "Image" i WHERE ${songs.where(ids)}
     `;
     expect(new Set(idsOf(rows))).toEqual(indexed);
+  });
+
+  it("a failed queue write does not fail the caller's committed edit", async () => {
+    queueDown.value = true;
+    try {
+      await expect(queueSongSearchUpdate([1])).resolves.toBeUndefined();
+    } finally {
+      queueDown.value = false;
+    }
+  });
+
+  it('a sync lists the songs by id, with no id range to walk', async () => {
+    const all = await prepareSongBatches(ctx);
+    expect(all).toMatchObject({ startId: 0, endId: 0 });
+    expect([...all.updateIds].sort((a, b) => a - b)).toEqual(
+      SONGS.filter((s) => s.id !== 2).map((s) => s.id)
+    );
+    const none = await prepareSongBatches(ctx, new Date(Date.now() + 60_000));
+    expect(none.updateIds).toEqual([]);
   });
 
   it('a song that stopped qualifying is deleted from the index', async () => {

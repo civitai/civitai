@@ -164,21 +164,33 @@ export const pushData = async (
     await onSearchIndexDocumentsCleanup({ indexName, ids: disqualifiedIds });
 };
 
+/**
+ * The songs to (re)index on a sync: an explicit id list, not an id range, because audio rows are
+ * sparse in "Image" and a range would walk mostly empty batches. Read through the partial index
+ * on audio ids; eligibility is decided when each batch is pulled.
+ */
+export async function prepareSongBatches(
+  { db, logger }: Pick<SearchIndexContext, 'db' | 'logger'>,
+  lastUpdatedAt?: Date
+) {
+  const rows = await db.$queryRaw<{ id: number }[]>`
+    SELECT i.id FROM "Image" i
+    WHERE i."type" = 'audio'::"MediaType"
+    ${lastUpdatedAt ? Prisma.sql`AND i."createdAt" >= ${lastUpdatedAt}` : Prisma.empty}
+  `;
+  logger(`PrepareBatches :: ${rows.length} songs ... Last updated: ${lastUpdatedAt}`);
+  return {
+    batchSize: READ_BATCH_SIZE,
+    startId: 0,
+    endId: 0,
+    updateIds: rows.map((r) => r.id),
+  };
+}
+
 export const songsSearchIndex = createSearchIndexUpdateProcessor({
   indexName: INDEX_ID,
   setup: onIndexSetup,
-  prepareBatches: async ({ db, logger }, lastUpdatedAt) => {
-    const data = await db.$queryRaw<{ startId: number; endId: number }[]>`
-      SELECT MIN(i.id) AS "startId", MAX(i.id) AS "endId" FROM "Image" i
-      WHERE i."type" = 'audio'::"MediaType"
-      ${lastUpdatedAt ? Prisma.sql`AND i."createdAt" >= ${lastUpdatedAt}` : Prisma.empty}
-    `;
-    const { startId, endId } = data[0];
-    logger(
-      `PrepareBatches :: Prepared batch: ${startId} - ${endId} ... Last updated: ${lastUpdatedAt}`
-    );
-    return { batchSize: READ_BATCH_SIZE, startId, endId };
-  },
+  prepareBatches: prepareSongBatches,
   pullData,
   transformData: async ({ songs, disqualifiedIds }: PulledSongs): Promise<TransformedSongs> => ({
     records: await transformData(songs),

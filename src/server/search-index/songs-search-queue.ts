@@ -1,6 +1,7 @@
 import { SONGS_SEARCH_INDEX } from '~/server/common/constants';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
 import { SearchIndexUpdate } from '~/server/search-index/SearchIndexUpdate';
 
 /**
@@ -10,6 +11,8 @@ import { SearchIndexUpdate } from '~/server/search-index/SearchIndexUpdate';
  */
 export async function queueSongSearchUpdate(ids: number[], action: 'update' | 'delete' = 'update') {
   if (!ids.length) return;
+  // Runs after the caller's write has committed: a failure must not fail it. The hourly refresh
+  // and the nightly cleanup catch a song this misses.
   await SearchIndexUpdate.queueUpdate({
     indexName: SONGS_SEARCH_INDEX,
     items: [...new Set(ids)].map((id) => ({
@@ -19,7 +22,9 @@ export async function queueSongSearchUpdate(ids: number[], action: 'update' | 'd
           ? SearchIndexUpdateQueueAction.Delete
           : SearchIndexUpdateQueueAction.Update,
     })),
-  });
+  }).catch((error: Error) =>
+    logToAxiom({ name: 'songs-search-queue', type: 'error', message: error.message })
+  );
 }
 
 /**

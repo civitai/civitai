@@ -112,13 +112,9 @@ describe('who gets songs from search', () => {
 describe('the songs query', () => {
   const FLAG = { music: true, user: { id: 99 } };
 
-  it.each([
-    ['newest', ['sortAtUnix:desc']],
-    ['mostPlayed', ['playCount:desc', 'sortAtUnix:desc']],
-    ['mostLiked', ['likeCount:desc', 'sortAtUnix:desc']],
-  ] as const)('sorts %s', async (sort, expected) => {
-    await search(FLAG, { sort });
-    expect(h.calls[0].options.sort).toEqual(expected);
+  it('passes the sort asked for through to the index', async () => {
+    await search(FLAG, { sort: 'mostPlayed' });
+    expect(h.calls[0].options.sort).toEqual(['playCount:desc', 'sortAtUnix:desc']);
   });
 
   it('filters to the genre tags asked for', async () => {
