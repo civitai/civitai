@@ -549,6 +549,7 @@ describe('ImageCard text embedded in an article body', () => {
         nameFont: getComputedStyle(name).fontSize,
         reactionHeight: reaction.getBoundingClientRect().height,
         emojiMarginBottom: getComputedStyle(emoji).marginBottom,
+        linkDecoration: getComputedStyle(card.querySelector('a')!).textDecorationLine,
       };
     };
     expect(layout('embed')).toEqual(layout('feed'));
