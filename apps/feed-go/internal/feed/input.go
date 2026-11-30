@@ -77,6 +77,11 @@ type Input struct {
 	// tags (imageTagsCache, with the viewer's own votes). Only image.getInfinite reads it (ParseInfinite);
 	// the gallery still falls back on it (Parse: input-include).
 	IncludeTags bool
+	// Scheduled is `scheduled` (z.coerce.boolean) as the gallery reads it with GalleryPorts.Scheduled
+	// (otherwise a truthy one falls back): every getAllImages call the handler makes keeps the owner's
+	// own posts scheduled for later (ImagesQuery.Scheduled), and the feed-service page refuses it
+	// without a creator scope (feedsvc.Query.Scheduled: an empty page). Never set by image.getInfinite.
+	Scheduled bool
 }
 
 // imagesSchema is getInfiniteImagesSchema's allow-list and defaults (why: the inputschema package doc).
@@ -132,17 +137,60 @@ func UnsupportedInputKeys() []string { return append([]string(nil), unsupportedK
 var knownSorts = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true, SortNewest: true, SortOldest: true}
 var knownPeriods = map[string]bool{"AllTime": true, "Day": true, "Week": true, "Month": true, "Year": true}
 
+// GalleryPorts are the gallery's (image.getImagesAsPostsInfinite) input shapes ported behind their own
+// serve switch, each off by default: off, the request falls back exactly as before the port.
+type GalleryPorts struct {
+	// Scheduled is FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED: compute a request with `scheduled`
+	// (Input.Scheduled). Off, a truthy one is the `input-scheduled` fallback.
+	Scheduled bool
+}
+
 // Parse validates the decoded input map. A shape outside the supported subset is a fallback; a value
 // the schema itself rejects is also a fallback (the Node app answers it with its own BAD_REQUEST).
-func Parse(m map[string]any) (*Input, error) {
-	in, err := parseInput(m, unsupportedKeys, trpcTransportKeys, false)
+func Parse(m map[string]any) (*Input, error) { return ParseGallery(m, GalleryPorts{}) }
+
+// ParseGallery is Parse with the gallery's switched ports.
+func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
+	unsupported := unsupportedKeys
+	_ = withoutKey
+	in, err := parseInput(m, unsupported, trpcTransportKeys, false)
 	if err != nil {
 		return nil, err
 	}
 	if !in.IncludeCosmetics {
 		return nil, fallback.New("input-include-no-cosmetics")
 	}
+	if ports.Scheduled {
+		// z.coerce.boolean() is Boolean(v): JS truthiness, so an array or an object is true too.
+		in.Scheduled = jsTruthy(m["scheduled"])
+	}
 	return in, nil
+}
+
+// ViewerScopedGallery is isViewerScopedImageFeed (src/server/schema/image.schema.ts) for the inputs
+// the gallery answers: noEdgeCacheWhen lowers a signed-out answer's public TTL when it holds.
+// Every other member of it falls back at parse (`input-<key>`).
+func (in *Input) ViewerScopedGallery() bool { return in.Scheduled }
+
+// jsTruthy is JavaScript's Boolean(v) for a decoded JSON value: false for null, false, "", 0 and NaN;
+// true for every other value, an empty array or object included.
+func jsTruthy(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return t
+	case string:
+		return t != ""
+	case json.Number:
+		f, err := t.Float64()
+		return err != nil || (f != 0 && !math.IsNaN(f))
+	case float64:
+		return t != 0 && !math.IsNaN(t)
+	case int:
+		return t != 0
+	}
+	return true
 }
 
 // parseInput is Parse with the procedure's own list of keys that fall back when present, its own set

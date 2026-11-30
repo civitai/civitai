@@ -610,9 +610,9 @@ func (s *Server) compute(ctx context.Context, r *http.Request) (*computed, error
 		return nil, err
 	}
 	out := &computed{value: res.Value(), viewerClass: feedViewerClass(user, crawler)}
-	if user == nil && !crawler {
+	if user == nil && !crawler && !req.Input.ViewerScopedGallery() {
 		// createContext: cacheable only without a session user (a banned user still has one) and
-		// without a verified crawler.
+		// without a verified crawler, unless noEdgeCacheWhen(isViewerScopedImageFeed) lowers it.
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {
@@ -641,7 +641,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	if err != nil {
 		return feed.Request{}, nil, fallback.Wrap("input-envelope", err)
 	}
-	in, err := feed.Parse(raw)
+	in, err := feed.ParseGallery(raw, s.Deps.Config.Gallery)
 	if err != nil {
 		return feed.Request{}, nil, err
 	}

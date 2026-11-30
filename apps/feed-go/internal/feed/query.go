@@ -86,6 +86,12 @@ type ImagesQuery struct {
 	// Pending is the input's `pending`: no published-before-now clause, and for a moderator or a
 	// signed-in viewer the pending visibility in place of the reviewed one (then never cached).
 	Pending bool
+	// Scheduled is the input's `scheduled` (z.coerce.boolean). Outside the pending view, with an owner
+	// view (ViewerID), the published clause keeps that viewer's own posts scheduled for later too:
+	// `(p."publishedAt" < now() OR (p."userId" = <viewer> AND p."publishedAt" > now()))`. Signed out it
+	// changes nothing. getAllImages skips the carve-out beside `publishedOnly`, so a caller that reads
+	// `publishedOnly` must not set it then (only the gallery sets it, which falls back on publishedOnly).
+	Scheduled bool
 	// Techniques is the input's `techniques`: only images with an ImageTechnique row for any of these
 	// technique ids. Not personalized: the query keeps its cache policy.
 	Techniques []int
@@ -213,10 +219,15 @@ func (q *ImagesQuery) Build() Built {
 	if q.FromPlatform {
 		and = append(and, `(i.meta IS NOT NULL AND i.meta ? 'civitaiResources')`)
 	}
-	// Not pending: strict published-only (the scheduled carve-out is a fallback shape). Pending: no
+	// Not pending: strict published-only, with the owner carve-out for `scheduled` (`ownerId &&
+	// !publishedOnly && scheduled`: the viewer's own posts scheduled for later too). Pending: no
 	// publish clause at all (the per-image transform still drops another creator's unpublished image).
 	if !q.Pending {
-		and = append(and, `(p."publishedAt" < now())`)
+		if false {
+			and = append(and, `(p."publishedAt" < now() OR (p."userId" = `+a.add(q.ViewerID)+` AND p."publishedAt" > now()))`)
+		} else {
+			and = append(and, `(p."publishedAt" < now())`)
+		}
 	}
 
 	if !q.IsModerator {

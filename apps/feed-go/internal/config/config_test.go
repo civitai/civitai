@@ -1656,3 +1656,20 @@ func TestLoadBearerLastUsedWrite(t *testing.T) {
 		t.Fatalf("without the writer's URL: %v, want the refusal", err)
 	}
 }
+
+// The gallery's `scheduled` port is off unless set.
+func TestLoadGalleryScheduledPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeInputScheduled != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED=%q -> %v, want %v", in, c.GalleryServeInputScheduled, want)
+		}
+	}
+}
