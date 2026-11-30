@@ -359,6 +359,19 @@ describe('checkEntry', () => {
     expect(result.recorded).toEqual([]);
   });
 
+  it('sends a PG entry to the self-hosted judge when a starting image is rated R', async () => {
+    getFliptVariant.mockResolvedValue('luna');
+    const { complete, calls } = completion({ [QWEN]: () => EDITS_S2 });
+
+    await checkEntry(
+      pendingEntry(),
+      [image(41022), image(41077, { nsfwLevel: R })],
+      complete as never
+    );
+
+    expect(calls.map((c) => c.model)).toEqual([QWEN]);
+  });
+
   it('lets the external judge decide a PG call and records the self-hosted one beside it', async () => {
     getFliptVariant.mockResolvedValue('luna+qwen');
     const { complete } = completion({ [LUNA]: () => EDITS_S2, [QWEN]: () => MISS });

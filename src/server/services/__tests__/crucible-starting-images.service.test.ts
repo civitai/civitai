@@ -239,3 +239,45 @@ describe('getCrucibleStartingImagesForViewer', () => {
     expect(green.images.map((i) => i.id)).toEqual([1]);
   });
 });
+
+describe('re-rating a starting image', () => {
+  it("re-rates its crucible's starting-image level through the nsfw-level rollup", async () => {
+    const { getNsfwLevelRelatedEntities, updateNsfwLevels } = await import(
+      '~/server/services/nsfwLevels.service'
+    );
+    dbMock.dbRead.imageConnection.findMany.mockResolvedValue([
+      { entityType: 'CrucibleStartingImage', entityId: 7 },
+    ]);
+    dbMock.dbWrite.crucible.findMany.mockResolvedValue([
+      { id: 7, nsfwLevel: 1 | 4, startingImageNsfwLevel: 1 },
+    ]);
+    dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([
+      {
+        entityId: 7,
+        image: {
+          id: 41,
+          userId: OWNER,
+          url: 'u-41',
+          type: 'image',
+          width: 1,
+          height: 1,
+          nsfwLevel: 4,
+          ingestion: 'Scanned',
+          needsReview: null,
+          tosViolation: false,
+          minor: false,
+          poi: false,
+          acceptableMinor: false,
+          blockedFor: null,
+          modelRestricted: false,
+        },
+      },
+    ]);
+
+    await updateNsfwLevels(await getNsfwLevelRelatedEntities({ imageIds: [41] }));
+
+    expect(dbMock.dbWrite.crucible.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 7 }, data: { startingImageNsfwLevel: 4 } })
+    );
+  });
+});
