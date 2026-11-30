@@ -70,3 +70,19 @@ export function darkenHex(hex: string, amount: number) {
 
 /** The theme's own panel colour, used at the chosen opacity when no colour is picked. */
 export const themePanel = { dark: '#25262b', light: '#ffffff' } as const;
+
+/**
+ * The profile's card background. Without a colour, an opacity (or a page background, which needs
+ * panels to sit on) uses the theme's own panel colour; with neither, the theme is left alone.
+ */
+export function profilePageCardBackground(
+  color: string | null,
+  opacity: number | null,
+  hasBackground: boolean,
+  scheme: keyof typeof themePanel
+) {
+  return profileCardBackground(
+    color ?? (opacity != null || hasBackground ? themePanel[scheme] : null),
+    opacity
+  );
+}
