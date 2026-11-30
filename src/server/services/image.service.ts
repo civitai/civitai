@@ -64,6 +64,7 @@ import {
 } from '~/server/services/feed-request-capture.service';
 import { CURSOR_UNPARSED, DEEP_OFFSET } from '~/server/services/feed-shadow.service';
 import { resolveJumpTo } from '~/shared/utils/jump-to-month';
+import { ownerVisibleBlockedFor } from '~/shared/utils/image-blocked';
 import {
   countUnservedAnswer,
   feedHydrateQuery,
@@ -5548,7 +5549,8 @@ export const getIngestionResults = async ({
       ...acc,
       [id]: {
         ingestion,
-        blockedFor: blockedFor ?? undefined,
+        blockedFor:
+          (viewer?.isModerator ? blockedFor : ownerVisibleBlockedFor(blockedFor)) ?? undefined,
         tags: !!blockedFor ? undefined : tags,
       },
     };
