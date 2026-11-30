@@ -54,6 +54,15 @@ import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import type { DocStoreMaintenance, MigrationCursor } from '~/server/services/apps/doc-store';
+import {
+  FAILURE_SAMPLES_KEPT,
+  isAppFlagOn,
+  STORAGE_RUN_MAX_ATTEMPTS,
+  STORAGE_RUN_MAX_PAGES,
+  STORAGE_RUN_PAGE,
+  STORAGE_RUN_STALE_MINUTES,
+  TRANSIENT_STORE_CODES,
+} from '~/server/services/apps/storage-run-shared';
 import { getDocStoreMaintenance } from '~/server/services/apps/doc-store-maintenance.instance';
 import {
   enforcedManifestOf,
@@ -72,11 +81,11 @@ import {
 } from '~/shared/constants/block-storage.constants';
 
 /** Documents per page (one `migrateDocuments` call). */
-export const STORAGE_MIGRATION_PAGE = 100;
+export const STORAGE_MIGRATION_PAGE = STORAGE_RUN_PAGE;
 /** Pages one invocation runs at most before it hands the rest to the next job run. */
-export const STORAGE_MIGRATION_MAX_PAGES = 50;
+export const STORAGE_MIGRATION_MAX_PAGES = STORAGE_RUN_MAX_PAGES;
 /** A `running` row whose heartbeat is older than this is taken to be abandoned and re-claimed. */
-export const STORAGE_MIGRATION_STALE_MINUTES = 15;
+export const STORAGE_MIGRATION_STALE_MINUTES = STORAGE_RUN_STALE_MINUTES;
 /**
  * The staleness bound as SQL, inlined (`Prisma.raw`): `make_interval` has only int4 overloads and
  * Prisma binds a number as int8, so a bound `${n}` fails every call.
@@ -100,20 +109,9 @@ const REINDEX_DELAY_PASSED = Prisma.raw(
   `NOT ("ops" @> '[{"op":"reindex"}]'::jsonb AND "created_at" > CURRENT_TIMESTAMP - make_interval(mins => ${REINDEX_START_DELAY_MINUTES}))`
 );
 /** Consecutive failed attempts after which a run is `failed` and the job stops picking it. */
-export const STORAGE_MIGRATION_MAX_ATTEMPTS = 5;
+export const STORAGE_MIGRATION_MAX_ATTEMPTS = STORAGE_RUN_MAX_ATTEMPTS;
 /** Approved manifests read for a re-declared collection's baseline (newest first). */
 export const STORAGE_MIGRATION_HISTORY = 50;
-/**
- * Store error codes that are transient or the platform's own state: never counted as an attempt.
- * Shared with the erase run (`storage-erase-run.service.ts`).
- */
-export const TRANSIENT_STORE_CODES = [
-  'storage_disabled',
-  'service_unavailable',
-  'rate_limited',
-] as const;
-/** Failed documents kept on a run's row, across pages (this run's and the erase run's). */
-export const FAILURE_SAMPLES_KEPT = 20;
 
 /**
  * The reindex op a run's `ops` carries beside its migration ops: rebuild every document's index
@@ -722,25 +720,6 @@ function summary(run: StorageMigrationRun) {
     lastError: run.lastError,
     attempts: run.attempts,
   };
-}
-
-/**
- * A per-app Flipt flag (entityId = the app block id, no context). Never rejects: absent, off,
- * unreachable or an error reads as off.
- */
-export async function isAppFlagOn(
-  flag:
-    | 'APP_BLOCKS_STORAGE_MIGRATION_HOLD'
-    | 'APP_BLOCKS_STORAGE_INDEX_BACKFILL'
-    | 'APP_BLOCKS_STORAGE_ERASE',
-  appBlockId: string
-): Promise<boolean> {
-  try {
-    const { FLIPT_FEATURE_FLAGS, isFlipt } = await import('~/server/flipt/client');
-    return (await isFlipt(FLIPT_FEATURE_FLAGS[flag], appBlockId)) === true;
-  } catch {
-    return false;
-  }
 }
 
 /** Whether the operator holds this app's migration runs (`app-blocks-storage-migration-hold`). */

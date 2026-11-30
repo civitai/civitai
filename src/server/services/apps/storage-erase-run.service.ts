@@ -37,12 +37,12 @@ import { approvedAsOf, enforcedManifestOf } from '~/server/services/apps/doc-sto
 import {
   FAILURE_SAMPLES_KEPT,
   isAppFlagOn,
-  STORAGE_MIGRATION_MAX_ATTEMPTS,
-  STORAGE_MIGRATION_MAX_PAGES,
-  STORAGE_MIGRATION_PAGE,
-  STORAGE_MIGRATION_STALE_MINUTES,
+  STORAGE_RUN_MAX_ATTEMPTS,
+  STORAGE_RUN_MAX_PAGES,
+  STORAGE_RUN_PAGE,
+  STORAGE_RUN_STALE_MINUTES,
   TRANSIENT_STORE_CODES,
-} from '~/server/services/apps/storage-migration-run.service';
+} from '~/server/services/apps/storage-run-shared';
 import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
 import {
@@ -63,18 +63,18 @@ import {
   parseManifestStorage,
 } from '~/shared/constants/block-storage.constants';
 
-// The paging, attempt and staleness budgets are the migration run's: the same claim machinery over
-// the same store operation.
+// The paging, attempt and staleness budgets are shared with the migration run (`storage-run-shared.ts`):
+// the same claim machinery over the same store operation.
 /** Documents per page (one `migrateDocuments` call). */
-export const STORAGE_ERASE_PAGE = STORAGE_MIGRATION_PAGE;
+export const STORAGE_ERASE_PAGE = STORAGE_RUN_PAGE;
 /** Pages one row advances at most per invocation. */
-export const STORAGE_ERASE_MAX_PAGES = STORAGE_MIGRATION_MAX_PAGES;
+export const STORAGE_ERASE_MAX_PAGES = STORAGE_RUN_MAX_PAGES;
 /** Rows the job advances per invocation at most. */
 export const STORAGE_ERASE_JOB_BATCH = 5;
 /** Consecutive failed attempts after which a run is `failed` and no longer picked. */
-export const STORAGE_ERASE_MAX_ATTEMPTS = STORAGE_MIGRATION_MAX_ATTEMPTS;
+export const STORAGE_ERASE_MAX_ATTEMPTS = STORAGE_RUN_MAX_ATTEMPTS;
 /** A `running` row whose heartbeat is older than this is taken to be abandoned and re-claimed. */
-export const STORAGE_ERASE_STALE_MINUTES = STORAGE_MIGRATION_STALE_MINUTES;
+export const STORAGE_ERASE_STALE_MINUTES = STORAGE_RUN_STALE_MINUTES;
 /** Inlined (`make_interval` has int4 overloads only, and Prisma binds a number as int8). */
 const STALE_INTERVAL = Prisma.raw(`make_interval(mins => ${STORAGE_ERASE_STALE_MINUTES})`);
 const RETENTION_INTERVAL = Prisma.raw(`make_interval(days => ${APP_STORAGE_ERASE_RETENTION_DAYS})`);
@@ -352,6 +352,7 @@ export async function loadEraseTarget(
       where: { id: run.appBlockId },
       select: { manifest: true, updatedAt: true },
     }),
+    // primary: the approved history, for the same reason as the enforced manifest above.
     dbWrite.appBlockPublishRequest.findMany({
       where: { appBlockId: run.appBlockId, status: 'approved' },
       select: { id: true, manifest: true, reviewedAt: true },
