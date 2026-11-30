@@ -576,7 +576,7 @@ func RequestFallbackReasons() map[string][]string {
 		"method", "region-blocked", "bearer-token", "search-path", "search-etag", "search-content-type",
 		"search-body-size", "search-input", "search-input-invalid", "search-input-duplicate",
 		"input-unknown-key", "search-index", "search-rate-limit-ip", "search-profanity",
-		"search-method-path", "search-method-body", "search-method-conditional",
+		"search-method-method", "search-method-path", "search-method-body", "search-method-conditional",
 	})
 	return map[string][]string{
 		EndpointAsPosts:     asPosts,

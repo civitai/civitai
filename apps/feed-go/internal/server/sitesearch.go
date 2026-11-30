@@ -334,6 +334,9 @@ var (
 // `method` fallback (nodeanswer.SearchMethod), or a hand-back naming what Next could answer
 // otherwise. In order:
 //
+//   - a method outside searchAnsweredMethods (Node's HTTP parser refuses a lowercase or unknown token
+//     with its own 400, and CONNECT never reaches the app; Go's server hands any token to the
+//     handler): `search-method-method`;
 //   - a path Next does not route to this handler (searchRouted): `search-method-path`;
 //   - a request Next's body parser can refuse first (bodyless: the API resolver parses the body before
 //     the wrapper runs, whatever the method, and answers a 400 or a 413): `search-method-body`;
@@ -349,6 +352,9 @@ func (s *Server) searchMethod(r *http.Request) error {
 	if !s.SearchAnswerMethod || r.Method == http.MethodPost {
 		return nil
 	}
+	if !searchAnsweredMethods[r.Method] {
+		return fallback.New("search-method-method")
+	}
 	if !searchRouted(r.URL) {
 		return fallback.New("search-method-path")
 	}
@@ -362,6 +368,13 @@ func (s *Server) searchMethod(r *http.Request) error {
 		return fallback.New("search-method-conditional")
 	}
 	return nodeanswer.Wrap(fallback.New("method"), searchMethodNotAllowed)
+}
+
+// searchAnsweredMethods are the methods searchMethod answers: the common ones, each in the method
+// table of Node's HTTP parser (llhttp), so the request reaches the wrapper. Any other is handed back.
+var searchAnsweredMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPut: true, http.MethodDelete: true,
+	http.MethodPatch: true, http.MethodOptions: true,
 }
 
 // searchRouted reports whether Next routes u to `/api/search/[...path]` as it came: one or more

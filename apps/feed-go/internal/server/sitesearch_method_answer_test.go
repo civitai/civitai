@@ -79,6 +79,7 @@ func TestServeSearchAnswerMethod(t *testing.T) {
 			map[string]string{"Authorization": "Bearer k"}, 405,
 			searchCORS(map[string]string{"vary": "Authorization, Cookie", "etag": methodNotAllowedETag, "content-type": "application/json; charset=utf-8"}),
 			methodNotAllowedBody},
+		{"PATCH", http.MethodPatch, "/api/search/multi-search", nil, 405, searchNotAllowed, methodNotAllowedBody},
 		{"PUT with a token query", http.MethodPut, "/api/search/multi-search?token=t", nil, 405,
 			searchCORS(map[string]string{"vary": "Authorization, Cookie", "etag": methodNotAllowedETag, "content-type": "application/json; charset=utf-8"}),
 			methodNotAllowedBody},
@@ -167,7 +168,8 @@ func TestServeSearchAnswerMethodConditionalHeadAndRegion(t *testing.T) {
 }
 
 // With the switch on, a non-POST request Next could answer otherwise is handed back, as it came, under
-// a reason naming why: a body Next's parser reads before the wrapper runs (a 400 or 413 first:
+// a reason naming why: a method outside the answered set (Node's parser refuses a lowercase or unknown
+// token before the app: search-method-method), a body Next's parser reads before the wrapper runs (a 400 or 413 first:
 // search-method-body), a path Next does not route to this handler (the sibling `token` route, an empty
 // or trailing-slash path Next redirects, an escaped segment: search-method-path), and a conditional
 // request whose headers Next's fresh reads differently (search-method-conditional). A POST is computed
@@ -179,6 +181,12 @@ func TestServeSearchAnswerMethodHandsBack(t *testing.T) {
 		reason                     string
 	}
 	cases := []req{
+		// Node's HTTP parser answers these itself (a 400, or a closed socket for CONNECT).
+		{"lowercase get", "get", "/api/search/x.mp4", "", nil, "search-method-method"},
+		{"an unknown token", "FOO", "/api/search/x.mp4", "", nil, "search-method-method"},
+		{"CONNECT", http.MethodConnect, "/api/search/x.mp4", "", nil, "search-method-method"},
+		// Reaches the wrapper in Node, but outside the answered set: handed back, not decided here.
+		{"TRACE", http.MethodTrace, "/api/search/x.mp4", "", nil, "search-method-method"},
 		{"GET with a body", http.MethodGet, "/api/search/x.mp4", `{"q":"a"}`, nil, "search-method-body"},
 		{"OPTIONS with a body", http.MethodOptions, "/api/search/multi-search", `{}`, nil, "search-method-body"},
 		{"GET, another charset", http.MethodGet, "/api/search/x.mp4", "", map[string]string{"Content-Type": "application/json; charset=utf-16"}, "search-method-body"},
