@@ -725,6 +725,21 @@ func run(log *slog.Logger) error {
 	if err := mc.ValidateMisses(cfg.ComputeMisses); err != nil {
 		return err
 	}
+	if err := mc.ValidateOrigin(); err != nil {
+		return err
+	}
+	// The block-app origin allow-list `[id]` reads with FEED_GO_V1_MODELS_SERVE_ORIGIN (the replica, as
+	// the app reads it); built only with the switch on.
+	var blockOrigins *v1models.BlockOrigins
+	if mc.ServeOrigin {
+		blockOrigins = v1models.NewBlockOrigins(v1models.BlockOriginsConfig{
+			AllowedOrigins: mc.BlockAllowedOrigins, AppsDomain: mc.AppsDomain, PreviewDomain: mc.PreviewDomain,
+		}, v1models.ReadOauthClientOrigins(pool), nil)
+		blockOrigins.Log = log
+		if n := blockOrigins.EnvUnknown(); n > 0 {
+			log.Warn("BLOCK_ALLOWED_ORIGINS holds entries not normalized here: every [id] request with an Origin falls back (v1-models-origin-list)", "entries", n)
+		}
+	}
 	v1Models := &server.V1ModelsDeps{
 		Deps: &v1models.Deps{
 			DB:      pool,
@@ -865,8 +880,11 @@ func run(log *slog.Logger) error {
 		Infinite:       infinite,
 		V1Models:       v1Models,
 		ServeV1Models:  mc.Serve,
-		ServeV1Images:  mc.ServeImages,
-		V1BearerAuth:   mc.BearerAuth,
+		// FEED_GO_V1_MODELS_SERVE_ORIGIN: `[id]`'s Origin, with the app's block-app allow-list.
+		V1ModelsServeOrigin: mc.ServeOrigin,
+		BlockOrigins:        blockOrigins,
+		ServeV1Images:       mc.ServeImages,
+		V1BearerAuth:        mc.BearerAuth,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:  mc.ImagesBearerAuth,
 		ServeV1ImagesBearer: mc.ImagesServeBearer,
@@ -1014,7 +1032,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
 		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
-		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound)
+		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
+		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,

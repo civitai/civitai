@@ -22,7 +22,8 @@ import (
 // X-Feed-Go-Served: go, or, to a conditional request the answer's ETag satisfies, Next's 304
 // (writeV1Models); every fallback is proxied to V1Fallback, the Node app that serves `/api/v1`.
 // No origin allow-list (unlike model.getAll): the list answers any origin (CORS `*`); an `[id]`
-// request with an Origin falls back (v1-models-origin).
+// request with an Origin falls back (v1-models-origin), unless FEED_GO_V1_MODELS_SERVE_ORIGIN decides
+// withBlockScope's CORS for it (v1models.BlockOrigins).
 
 // OutcomeNotFound is the feed_go_requests_total outcome of a public `GET /api/v1/models/{id}` request
 // answered here with Node's 404 (FEED_GO_V1_MODELS_ANSWER_NOT_FOUND: the model statement returned no
@@ -181,8 +182,10 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		} else if r.Method != http.MethodGet {
 			return nil, fallback.New("method")
 		}
+		blockCORS := false
 		if serving {
-			if err := v1ModelsServeOnly(r, detail); err != nil {
+			var err error
+			if blockCORS, err = s.v1ModelsServeOnly(ctx, r, detail); err != nil {
 				return nil, err
 			}
 		}
@@ -229,6 +232,10 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		c.payload = body
 		if !v1ModelsHeadersUnknown(r, detail) {
 			c.headers = v1models.ResponseHeaders(in, body)
+			if blockCORS {
+				// setBlockCors's one header PublicEndpoint does not set again (v1models.BlockOrigins).
+				c.headers = append(c.headers, v1models.Header{Name: "Access-Control-Expose-Headers", Value: v1models.BlockCORSExposeHeaders})
+			}
 		}
 		return c, nil
 	}
@@ -282,27 +289,38 @@ func v1ModelsPreflight(r *http.Request) error {
 //     credentialed arm; an `etag` query value (`v1-models-etag`): MixedAuthEndpoint checks it against
 //     the database and may add X-Expires;
 //   - `[id]`: an Origin header (`v1-models-origin`): withBlockScope adds its CORS headers for an
-//     origin on the block-app allow-list, which is read from the database.
+//     origin on the block-app allow-list, which is read from the database. With
+//     FEED_GO_V1_MODELS_SERVE_ORIGIN on, that allow-list is decided here instead (s.BlockOrigins,
+//     v1models.BlockOrigins.Allowed): blockCORS reports an allowed origin, whose answer carries
+//     setBlockCors's Access-Control-Expose-Headers; an Origin not decided here falls back with that
+//     decision's own reason (`v1-models-origin-unparsed`, `-list`, `-session`).
 //
 // In the shadow these do not drop a sample: of them the sampler forwards only the session cookie and
 // the query, and such a list sample is computed and compared (v1ModelsHeadersUnknown for its headers).
-func v1ModelsServeOnly(r *http.Request, detail bool) error {
+func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail bool) (blockCORS bool, err error) {
 	if v1models.ConditionalUnsupported(r.Header) {
-		return fallback.New("v1-models-conditional")
+		return false, fallback.New("v1-models-conditional")
 	}
 	if detail {
-		if len(r.Header.Values("Origin")) > 0 {
-			return fallback.New("v1-models-origin")
+		origins := r.Header.Values("Origin")
+		if len(origins) == 0 {
+			return false, nil
 		}
-		return nil
+		if !s.V1ModelsServeOrigin {
+			return false, fallback.New("v1-models-origin")
+		}
+		if s.BlockOrigins == nil {
+			return false, fallback.New("v1-models-origin-list")
+		}
+		return s.BlockOrigins.Allowed(ctx, origins)
 	}
 	if v1models.HasSessionCookie(r.Header) {
-		return fallback.New("v1-models-session-cookie")
+		return false, fallback.New("v1-models-session-cookie")
 	}
 	if etagChecked(r) {
-		return fallback.New("v1-models-etag")
+		return false, fallback.New("v1-models-etag")
 	}
-	return nil
+	return false, nil
 }
 
 // v1ModelsHeadersUnknown: on the list, an `etag` query lets Node add X-Expires read from its

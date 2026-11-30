@@ -354,6 +354,13 @@ type Server struct {
 	V1Models *V1ModelsDeps
 	// ServeV1Models is FEED_GO_SERVE_V1_MODELS (default off); off, every request is the v1-models-off fallback.
 	ServeV1Models bool
+	// V1ModelsServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `[id]` request with
+	// an Origin is answered with withBlockScope's CORS decided by BlockOrigins (DESIGN.md §16.8) instead
+	// of falling back (`v1-models-origin`). Off, it falls back as before the switch existed.
+	V1ModelsServeOrigin bool
+	// BlockOrigins is the block-app origin allow-list V1ModelsServeOrigin reads; nil with it on = every
+	// such request is the `v1-models-origin-list` fallback.
+	BlockOrigins *v1models.BlockOrigins
 	// ServeV1Images is FEED_GO_SERVE_V1_IMAGES (default off); off, every request on the public
 	// `/api/v1/images` route is the v1-images-off fallback (v1images_serve.go).
 	ServeV1Images bool

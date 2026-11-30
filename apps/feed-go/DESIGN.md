@@ -3826,7 +3826,8 @@ deployment config. Every answer carries `X-Feed-Go-Served` (`go` or `node`), as 
    (`v1-models-session-cookie`: the list serves signed-out callers only) and an `etag` query value
    (`v1-models-etag`: MixedAuthEndpoint checks it against the database and may add X-Expires); on
    `[id]`, an `Origin` header (`v1-models-origin`: withBlockScope adds its CORS headers for an origin
-   on the block-app allow-list, which lives in the database). Of these the sampler forwards only
+   on the block-app allow-list, which lives in the database; decided here instead with
+   `FEED_GO_V1_MODELS_SERVE_ORIGIN`, below, "An Origin"). Of these the sampler forwards only
    the session cookie and the query, so in the shadow a list sample with a session cookie or an `etag`
    query is still computed and its body compared; its headers too, except an `etag` query's (Node may
    add X-Expires from its database): `uncompared` (`v1ModelsHeadersUnknown`).
@@ -3861,6 +3862,36 @@ deployment config. Every answer carries `X-Feed-Go-Served` (`go` or `node`), as 
 An answer is that body with the headers below, Next's `Content-Type: application/json;
 charset=utf-8`, and `X-Feed-Go-Served: go`, counted `served`, `served_empty` (an empty page) or
 `served_cached` (`[id]` from the origin cache).
+
+**An Origin (`FEED_GO_V1_MODELS_SERVE_ORIGIN`, default off).** `[id]` is
+`withBlockScope(PublicEndpoint(...))`. withBlockScope's `setBlockCors` runs first and, for an Origin
+its `originAllowed` accepts, sets `Access-Control-Allow-Origin` (the origin), `Vary: Origin`,
+`Access-Control-Allow-Headers`, `-Allow-Methods` and `-Expose-Headers`; a request with no block bearer
+then reaches PublicEndpoint, which sets `Vary`, `Access-Control-Allow-Origin: *`, `-Allow-Headers` and
+`-Allow-Methods` again over them. So the one Origin-dependent difference in the answer is
+`Access-Control-Expose-Headers: Retry-After, Deprecation, Link` for an accepted origin; any other
+origin (`Origin: null` included: the route does not opt in to opaque origins) gets exactly the answer
+without an Origin, and the body never changes. `originAllowed` is: the Origin, normalized as
+`normalizeOrigin` does (WHATWG `new URL()`, then `protocol//host` lowercased), is in the union of
+`BLOCK_ALLOWED_ORIGINS` and every OauthClient `allowedOrigins` entry (each normalized; cached 60 s per
+process, one read at a time), or it is an https origin with no port whose host is a live dev-tunnel or
+direct-preview session. With the switch on, `v1models.BlockOrigins` decides it the same way (the
+OauthClient entries read on the replica, as the app reads them, with the same 60 s cache) and the
+answer carries that one header for an accepted origin, on the 200, the 404 and the 304 alike. Not
+decided here, each its own fallback: several `Origin` lines or a value this service may normalize
+differently from WHATWG (`v1-models-origin-unparsed`: a userinfo, a percent-escape, an IPv4 or
+`xn--` host, a missing `//`, a non-ASCII byte); an allow-list not known (`v1-models-origin-list`: the
+OauthClient read failed, held 5 s before the next read, where the app would use
+`BLOCK_ALLOWED_ORIGINS` alone for a minute; or an entry of either source this service may normalize
+differently); and an origin not on the list whose host has a session host's shape
+(`v1-models-origin-session`: the live session lookup, a Redis read, is not ported; the direct-preview
+shape is read loosely, any host under the preview domain). The switch reads the app's own
+`BLOCK_ALLOWED_ORIGINS`, `APPS_DOMAIN` (the app's default `civit.ai` when unset) and
+`APP_ASSISTANT_PREVIEW_DOMAIN`, and startup refuses it unless each is set (to `""` where the app has
+none): a value the app has and this service lacks would answer an accepted origin as a plain one.
+Off, every such request is `v1-models-origin`, as before. An OPTIONS preflight with an Origin still
+falls back (`method`). These reasons are not seeded at 0 (§10): they cannot fire while the switch is
+off.
 
 **Not found (`FEED_GO_V1_MODELS_ANSWER_NOT_FOUND`, default off).** The `[id]` handler answers a
 model `getModelsWithVersions` returns nothing for with
@@ -4074,7 +4105,7 @@ Nothing is written: no principal-cache fill, no `lastUsedAt`, no claim.
 | 4 | `withBlockScope`, a block JWT | verified: the origin cache is skipped, the response is the block-scoped one, an invalid token is a 401 | any bearer holding `.` falls back (`v1-models-block-token`) |
 | 5 | `withBlockScope`, any other bearer (the hub-token path) | `getSessionFromBearerToken`: the principal cache or the primary, the hourly `lastUsedAt` write; a hub OAuth token (a row with a clientId) of an app block becomes block claims, a suspended app's a 401; anything else goes on to `PublicEndpoint` | answered only when the principal-cache entry is read with no write due (§4.2 rules 7-13); a miss, a due write, a revoked, expired or uncacheable entry falls back with its §4.2 reason. A provider or service token is answered without a read (no lookup in Node either) |
 | 6 | several Authorization lines | Node keeps the first | `bearer-multiple-headers` |
-| 7 | an `Origin` | `withBlockScope`'s CORS for the block-app allow-list | unchanged: `v1-models-origin`, before any credential read |
+| 7 | an `Origin` | `withBlockScope`'s CORS for the block-app allow-list | `v1-models-origin`, before any credential read; with `FEED_GO_V1_MODELS_SERVE_ORIGIN` decided first (§16.8, "An Origin"), then the credential as here |
 | 8 | rate limits | none on this route depend on the credential | nothing to do |
 
 **Hub OAuth tokens never reach the port.** Row 5's OAuth branch is the one way a bearer changes the
