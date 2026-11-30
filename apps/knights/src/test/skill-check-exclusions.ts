@@ -125,8 +125,9 @@ export const exclusionCases = (pg: () => PGlite): [string, (id: number) => Promi
 ];
 
 /**
- * Moderation states no exclusion clause names. Each label names the legs that refuse it; a CSAM block is caught by two
- * on purpose, so a test fails only with both gone. The Inquisitor review also refuses a block through `hasBlockMarker`.
+ * Moderation states `servableImage` refuses without a clause of their own. Each label names the legs that refuse it; a
+ * CSAM block is also caught by 'held-media', on purpose, so a test fails only with both gone. The Inquisitor review also
+ * refuses a block through `hasBlockMarker`.
  */
 export const servableSafetyCases = (
   pg: () => PGlite
