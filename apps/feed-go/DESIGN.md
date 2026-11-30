@@ -1074,8 +1074,8 @@ path as serving, and compares decoded values:
 
   **Edge caching of `/api/trpc-go`** (the one dated record; code comments point here): an anonymous
   probe on 2026-11-25 saw `image.getInfinite` and `model.getAll` miss and then hit on both
-  `/api/trpc/` and `/api/trpc-go/`, each path its own cache entry. Re-probe before each signed-out
-  ramp step.
+  `/api/trpc/` and `/api/trpc-go/`, each path its own cache entry. Signed-out browsers no longer use
+  `/api/trpc-go` (the client sends them to `/api/trpc` whatever the flags say).
 
   Expected differences until ported: `header:x-update-required/missing-in-go` (Node tells an
   outdated web bundle to reload; this service does not). They are still counted (as `mismatch`), but
