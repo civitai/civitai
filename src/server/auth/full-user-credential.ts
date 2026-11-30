@@ -58,11 +58,11 @@ export function ownerOrModeratorViewer<T extends { isModerator?: boolean | null 
 }
 
 /**
- * The owner id a by-id image check reads, for a caller holding the user and the request's
+ * The owner id an ownership check reads, for a caller holding the user and the request's
  * `credentialViews(ctx).asOwner` rather than the request itself: without the owner's view the
  * user is no owner. Callers with the request use `ownerOrModeratorViewer(ctx)?.id`.
  */
-export function imageOwnerViewerId(userId: number | undefined, ownerView: boolean) {
+export function ownerViewerId(userId: number | undefined, ownerView: boolean) {
   return ownerView ? userId : undefined;
 }
 

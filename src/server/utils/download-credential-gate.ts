@@ -64,8 +64,8 @@ function presentedBearer(req: NextApiRequest, context: Context | undefined): boo
  *
  * `effectiveUser` is the user to authorize with: moderator rights come only from a cookie session
  * or a full-scope personal key, whatever the scope check says. The internal system account, whose
- * keys are limited to read scopes, keeps them by its id. `ownerView` is the same rule for the
- * owner's view of their own content: a cookie session or a full-scope key.
+ * keys are limited to read scopes, keeps them by its id. `ownerView` is true on a cookie session or a
+ * full-scope key (no system-account exception).
  */
 export function downloadCredentialGate(
   req: NextApiRequest,

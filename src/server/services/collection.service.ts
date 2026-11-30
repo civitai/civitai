@@ -1,4 +1,4 @@
-import { imageOwnerViewerId } from '~/server/auth/full-user-credential';
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import {
   assertMayLoosenImages,
   assertMayLoosenImagesAs,
@@ -1612,8 +1612,7 @@ export const upsertCollection = async ({
     tags,
     ...collectionItem
   } = input;
-  // The cover may be the caller's own image only with the owner's view: a scoped key is no owner.
-  const coverOwnerId = imageOwnerViewerId(userId, input.ownerView);
+  const coverOwnerId = ownerViewerId(userId, input.ownerView);
   // Moderator-only on create and update. System writers that need a mode create the row directly.
   const mode = isModerator ? requestedMode : undefined;
 
@@ -2184,7 +2183,7 @@ export const updateCollectionCoverImage = async ({
 
   await assertImageVisibleToViewer({
     id: imageId,
-    userId: imageOwnerViewerId(userId, ownerView),
+    userId: ownerViewerId(userId, ownerView),
     isModerator,
     confirmBlockOnPrimary: true,
   });

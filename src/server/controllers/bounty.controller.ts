@@ -100,7 +100,7 @@ export const getInfiniteBountiesHandler = async ({
   try {
     const items = await getAllBounties({
       input: { ...input, limit, userId },
-      viewer: user,
+      viewer: ownerViewer,
       select: {
         id: true,
         name: true,

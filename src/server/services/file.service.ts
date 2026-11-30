@@ -1,4 +1,4 @@
-import { imageOwnerViewerId } from '~/server/auth/full-user-credential';
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import type { Prisma } from '@prisma/client';
 import { env } from '~/env/server';
 import type { ComponentFileType, ModelFileType } from '~/server/common/constants';
@@ -179,7 +179,7 @@ export const getFileWithPermission = async ({
         select: { availability: true, userId: true },
       });
       if (!article) return isModerator ? file : null;
-      return canViewArticle(article, { id: imageOwnerViewerId(userId, ownerView), isModerator })
+      return canViewArticle(article, { id: ownerViewerId(userId, ownerView), isModerator })
         ? file
         : null;
     }

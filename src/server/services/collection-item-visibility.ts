@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { imageOwnerViewerId } from '~/server/auth/full-user-credential';
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { dbRead, dbWrite } from '~/server/db/client';
 import {
   publishedArticleSql,
@@ -71,7 +71,7 @@ export async function assertCollectionItemsVisibleToViewer({
     // After the visibility check, so a refusal never says what an image the viewer can't see is.
     await assertImagesVisibleToViewer({
       ids: wanted,
-      userId: imageOwnerViewerId(userId, ownerView),
+      userId: ownerViewerId(userId, ownerView),
       isModerator,
     });
     return assertNotDealFileImages(wanted, 'used here');

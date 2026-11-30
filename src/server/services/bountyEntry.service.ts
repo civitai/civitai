@@ -1,4 +1,4 @@
-import { imageOwnerViewerId } from '~/server/auth/full-user-credential';
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { Prisma } from '@prisma/client';
 import { Currency } from '~/shared/utils/prisma/enums';
 import type {
@@ -382,7 +382,7 @@ export const getBountyEntryFilteredFiles = async ({
     ? allFiles.map((f) => (fileCheckState(f.metadata) === 'blocked' ? { ...f, url: null } : f))
     : allFiles;
 
-  if (bountyEntry.userId === imageOwnerViewerId(userId, ownerView) || isModerator) {
+  if (bountyEntry.userId === ownerViewerId(userId, ownerView) || isModerator) {
     // Owner can see all files.
     return files.map((f) => ({
       ...f,

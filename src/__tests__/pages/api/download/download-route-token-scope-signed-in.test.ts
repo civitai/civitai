@@ -302,6 +302,10 @@ describe('attachments/[fileId]', () => {
     });
     expect(allowed.status).not.toBe(403);
     expect(h.getFileWithPermission).toHaveBeenCalled();
+
+    // Control: the same owner on a full-scope key gets the file.
+    const full = await run({ user: { id: OWNER_ID }, context: personalKey(TokenScope.Full) });
+    expect(full.served).toBe('https://example.invalid/attachment.zip');
   });
 
   it("gives a ModelsRead key no owner's view of its owner's attachment", async () => {

@@ -1595,6 +1595,26 @@ describe("bounty image reads give a scoped key no owner's view", () => {
     expect(await ids(scopedKey)).toEqual([]);
   });
 
+  it("lists the owner's Private bounties in the feed only with the owner's view", async () => {
+    const privateOr = async (ctx: object) => {
+      dbMock.dbRead.bounty.findMany.mockClear();
+      await getInfiniteBountiesHandler({
+        input: { limit: 10, period: 'AllTime', sort: 'Newest' } as never,
+        ctx: ctx as never,
+      });
+      const { where } = dbMock.dbRead.bounty.findMany.mock.calls[0][0] as {
+        where: { AND: unknown[] };
+      };
+      return where.AND.find((c) => JSON.stringify(c).includes('"not":"Private"'));
+    };
+    expect(await privateOr(session)).toEqual({
+      OR: [{ availability: { not: 'Private' } }, { userId: OWNER }],
+    });
+    expect(await privateOr(scopedKey)).toEqual({
+      OR: [{ availability: { not: 'Private' } }],
+    });
+  });
+
   it("tells only the owner's view that the bounty is flagged and appealable", async () => {
     const { TEXT_SCAN_FLAGS_KEY } = await import('~/server/services/text-scan/flag-snapshot');
     dbMock.dbRead.bounty.findUnique.mockResolvedValue({
