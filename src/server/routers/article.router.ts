@@ -252,10 +252,10 @@ export const articleRouter = router({
         csamReview: ctx.user.isModerator && !!ctx.features?.csamReports,
       })
     ),
-  // Author-facing scan detail: per-image URLs, `blockedFor` moderation labels, scan failure
-  // reasons and the article's text-moderation verdict, for any id including an unpublished
-  // draft. Same guard as its `rescan` sibling, which takes the same input — every caller is
-  // the author's own editor or their article page behind `isOwner`.
+  // Author-facing scan detail: per-image URLs, block reasons, scan failure reasons and the
+  // article's text-moderation verdict, for any id including an unpublished draft. Same guard as
+  // its `rescan` sibling, which takes the same input — every caller is the author's own editor
+  // or their article page behind `isOwner`.
   getScanStatus: protectedProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
     .input(getByIdSchema)

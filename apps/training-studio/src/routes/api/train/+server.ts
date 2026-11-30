@@ -55,6 +55,8 @@ async function submit({ locals, request }: Parameters<RequestHandler>[0]) {
   } catch (err) {
     // Over BODY_SIZE_LIMIT the server errors the body, and an empty batch would be the wrong reason.
     if ((err as { status?: number } | null)?.status === 413) error(413, DATASET_TOO_LARGE_MESSAGE);
+    // Truncated or malformed JSON: read as no runs it would be refused as an empty batch.
+    error(400, 'The training request could not be read. Reload the page and try again.');
   }
   const runs = body?.runs;
   // A continuation starts only through /api/continue-training, which checks its source run.

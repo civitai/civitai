@@ -1,7 +1,7 @@
 import {
   checkListingAssetsComplete,
   type MissingAsset,
-} from '~/server/services/blocks/app-listing-assets.service';
+} from '~/server/services/blocks/listing-asset-completeness';
 import { offsiteContentRatingLabel } from '~/shared/constants/browsingLevel.constants';
 import { listingAssetAudience } from '~/shared/utils/listing-media-split';
 import { FLOOR_PROBLEM_CODE, type FloorAsset } from '~/shared/utils/listing-publish-floor';

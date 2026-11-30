@@ -662,7 +662,7 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     ],
     decision: 'server-derived',
   },
-  'src/server/services/blocks/offsite-listing.service.ts#beginListingRevision': {
+  'src/server/services/blocks/listing-revision.service.ts#beginListingRevision': {
     writes: [
       'iconId: parent.iconId',
       'coverId: parent.coverId',
