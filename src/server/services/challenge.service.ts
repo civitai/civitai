@@ -864,12 +864,13 @@ export async function getInfiniteChallenges(
     const statusPriority = Prisma.sql`CASE c.status WHEN 'Active' THEN 0 WHEN 'Scheduled' THEN 1 ELSE 2 END`;
     const cursorStatusPriority = Prisma.sql`CASE ${cursorStatus}::"ChallengeStatus" WHEN 'Active' THEN 0 WHEN 'Scheduled' THEN 1 ELSE 2 END`;
 
+    // The cursor is the first row omitted from the previous page.
     let sortKeysetCondition: Prisma.Sql;
     switch (sort) {
       case ChallengeSort.EndingSoon:
         sortKeysetCondition = Prisma.sql`(c."endsAt" > ${sortValue as Date} OR (c."endsAt" = ${
           sortValue as Date
-        } AND c.id < ${id}))`;
+        } AND c.id <= ${id}))`;
         break;
       case ChallengeSort.MostEntries:
         sortKeysetCondition = Prisma.sql`(
@@ -880,14 +881,14 @@ export async function getInfiniteChallenges(
             (SELECT COUNT(*) FROM "CollectionItem" WHERE "collectionId" = c."collectionId" AND status = 'ACCEPTED') = ${
               sortValue as number
             }
-            AND c.id < ${id}
+            AND c.id <= ${id}
           )
         )`;
         break;
       case ChallengeSort.HighestPrize:
         sortKeysetCondition = Prisma.sql`(c."prizePool" < ${
           sortValue as number
-        } OR (c."prizePool" = ${sortValue as number} AND c.id < ${id}))`;
+        } OR (c."prizePool" = ${sortValue as number} AND c.id <= ${id}))`;
         break;
       case ChallengeSort.Newest:
       default:
@@ -895,11 +896,11 @@ export async function getInfiniteChallenges(
         if (cursorStatus === 'Scheduled') {
           sortKeysetCondition = Prisma.sql`(c."startsAt" > ${
             sortValue as Date
-          } OR (c."startsAt" = ${sortValue as Date} AND c.id < ${id}))`;
+          } OR (c."startsAt" = ${sortValue as Date} AND c.id <= ${id}))`;
         } else {
           sortKeysetCondition = Prisma.sql`(c."startsAt" < ${
             sortValue as Date
-          } OR (c."startsAt" = ${sortValue as Date} AND c.id < ${id}))`;
+          } OR (c."startsAt" = ${sortValue as Date} AND c.id <= ${id}))`;
         }
         break;
     }
