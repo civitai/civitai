@@ -53,8 +53,7 @@ export function credentialViews(
 export function ownerOrModeratorViewer<T extends { isModerator?: boolean | null }>(
   ctx: BearerCredential & { apiKeyId?: number | null; user?: T | null }
 ): T | undefined {
-  if (!ctx.user) return undefined;
-  return ctx.user.isModerator || isSessionOrFullUserKey(ctx) ? ctx.user : undefined;
+  return ownerViewOrModerator(ctx.user, isSessionOrFullUserKey(ctx));
 }
 
 /**

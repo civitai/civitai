@@ -235,10 +235,7 @@ export const getFileForModelVersion = async ({
     tier?: string;
     filePreferences?: UserFilePreferences;
   };
-  /**
-   * Whether `user` reads a POI-flagged model as its owner. A POI flag is moderation state, so the
-   * download routes pass their credential gate's `ownerView`: false on a scoped API key.
-   */
+  /** Whether `user` reads a POI-flagged model as its owner; false for a scoped API key. */
   poiOwnerView?: boolean;
   noAuth?: boolean;
   fileId?: number;

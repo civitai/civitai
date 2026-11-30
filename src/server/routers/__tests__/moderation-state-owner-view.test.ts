@@ -55,6 +55,10 @@ const READS: Record<string, (c: Ctx) => Promise<unknown>> = {
   'report.getSiteAppealState': (c) => reportRouter.createCaller(c).getSiteAppealState(),
   'report.submitSiteAppeal': (c) =>
     reportRouter.createCaller(c).submitSiteAppeal({ message: 'x'.repeat(40) } as never),
+  'report.createAppeal': (c) =>
+    reportRouter
+      .createCaller(c)
+      .createAppeal({ entityId: 1, entityType: 'Image', message: 'x'.repeat(40) } as never),
   'creatorJourney.getMyRemovedImages': (c) =>
     creatorJourneyRouter.createCaller(c).getMyRemovedImages(),
 };

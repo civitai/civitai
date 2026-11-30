@@ -63,6 +63,7 @@ export const reportRouter = router({
     ),
   createAppeal: guardedProcedureAllowUnverifiedEmail
     .meta({ requiredScope: TokenScope.SocialWrite })
+    .use(ownerViewOnly)
     .input(createEntityAppealSchema)
     .mutation(createEntityAppealHandler),
   // #endregion

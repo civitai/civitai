@@ -1,7 +1,7 @@
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
 import { deletePostRows } from '@civitai/db-queries/content-deletion';
-import { modelNotWithheldSql } from '~/server/utils/model-withheld';
+import { modelNotTakenDownWhere, modelNotWithheldSql } from '~/server/utils/model-withheld';
 import { PLATFORM_REVENUE_SOURCES_SQL } from '@civitai/buzz';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
@@ -5866,10 +5866,7 @@ export const getDraftModelsByUserId = async <TSelect extends Prisma.ModelSelect>
   const where: Prisma.ModelFindManyArgs['where'] = {
     userId,
     ...(!ownerView && {
-      AND: [
-        { status: { not: ModelStatus.UnpublishedViolation } },
-        { OR: [{ mode: null }, { mode: { not: ModelModifier.TakenDown } }] },
-      ],
+      AND: [{ status: { not: ModelStatus.UnpublishedViolation } }, modelNotTakenDownWhere],
     }),
     OR: [
       {
