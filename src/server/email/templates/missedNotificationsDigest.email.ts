@@ -28,7 +28,7 @@ export type MissedNotificationsDigestData = {
 };
 
 /** The longest an item's line may be in the digest, counting the trailing ellipsis. */
-export const DIGEST_ITEM_MAX_CHARS = 140;
+const DIGEST_ITEM_MAX_CHARS = 140;
 /** How far back from the cap a space may be and still be cut at, so a word is not split. */
 const DIGEST_ITEM_WORD_WINDOW = 20;
 
@@ -39,7 +39,7 @@ const DIGEST_ITEM_WORD_WINDOW = 20;
  * the HTML part escapes the result, so an entity is never cut in half. Counts code points, so an
  * emoji is never split into a lone surrogate.
  */
-export const digestItemText = (message: string) => {
+const digestItemText = (message: string) => {
   const chars = Array.from(message.replace(/\s+/g, ' ').trim());
   if (chars.length <= DIGEST_ITEM_MAX_CHARS) return chars.join('');
   const head = chars.slice(0, DIGEST_ITEM_MAX_CHARS - 1);
