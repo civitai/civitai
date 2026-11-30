@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as ImageVisibility from '~/server/services/image-visibility.service';
@@ -443,5 +444,61 @@ describe('upsertCollection creating a collection with a first image', () => {
     mockDbWrite.collection.create.mockResolvedValue({ id: 77, userId: SUBMITTER_ID } as never);
     await create(VISIBLE_IMAGE).catch(() => undefined);
     expect(mockDbWrite.collection.create).toHaveBeenCalledTimes(1);
+  });
+
+  // #10934 added `ownerView` to the input; it leaked into the first item's create through the
+  // `...collectionItem` spread, and Prisma rejected the unknown field, so every create with a
+  // first item failed.
+  const firstItemWritten = () =>
+    (
+      vi.mocked(mockDbWrite.collection.create).mock.calls[0]?.[0] as {
+        data: { items?: { create: Record<string, unknown> } };
+      }
+    )?.data.items?.create;
+
+  it('writes the first image item with only item fields', async () => {
+    mockDbWrite.collection.create.mockResolvedValue({ id: 77, userId: SUBMITTER_ID } as never);
+    await upsertCollection({
+      input: {
+        name: 'Mine',
+        type: 'Image',
+        read: 'Public',
+        imageId: VISIBLE_IMAGE,
+        userId: SUBMITTER_ID,
+        ownerView: true,
+      },
+    } as never).catch(() => undefined);
+    expect(mockDbWrite.collection.create).toHaveBeenCalledTimes(1);
+    expect(firstItemWritten()).not.toHaveProperty('ownerView');
+    expect(firstItemWritten()).toEqual({ imageId: 42, addedById: 555 });
+  });
+
+  it('writes the first model item with only item fields', async () => {
+    const MODEL_ID = 7;
+    // A moderator, so the model visibility read is the only query to answer.
+    mockDbRead.$queryRaw.mockImplementation(((
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) =>
+      Promise.resolve(
+        Prisma.sql(strings, ...(values as never[])).text.includes('FROM "Model" m')
+          ? [{ id: MODEL_ID, userId: OWNER_ID }]
+          : []
+      )) as never);
+    mockDbWrite.collection.create.mockResolvedValue({ id: 78, userId: SUBMITTER_ID } as never);
+    await upsertCollection({
+      input: {
+        name: 'Mine',
+        type: 'Model',
+        read: 'Public',
+        modelId: MODEL_ID,
+        userId: SUBMITTER_ID,
+        isModerator: true,
+        ownerView: true,
+      },
+    } as never).catch(() => undefined);
+    expect(mockDbWrite.collection.create).toHaveBeenCalledTimes(1);
+    expect(firstItemWritten()).not.toHaveProperty('ownerView');
+    expect(firstItemWritten()).toEqual({ modelId: 7, addedById: 555 });
   });
 });
