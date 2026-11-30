@@ -5,13 +5,12 @@
  * two conditions. Their SQL is ported; their delivery is not — they paged PagerDuty, which this repo has
  * no integration for, and their Discord block was orphaned in the graph so it never fired.
  *
- * It also alerts on ended challenges that completion keeps failing on or has never claimed, of any
- * source: those hold winners' and entrants' Buzz, and the per-failure Axiom error alone went
- * unnoticed (#3686).
+ * The schedule checks cover the SILENT gap. `createJob` already reports a *thrown* failure to Axiom
+ * and `jobErrorsCounter`, but the challenge jobs' common failure is a no-op — an early return, a date
+ * that quietly failed inside a batch, or a job that was never invoked — and none of those raise.
  *
- * The gap this covers is specifically the SILENT one. `createJob` already reports a *thrown* failure to
- * Axiom and `jobErrorsCounter`, but the challenge jobs' common failure is a no-op — an early return, a
- * date that quietly failed inside a batch, or a job that was never invoked — and none of those raise.
+ * It also alerts on ended challenges, of any source, that completion keeps failing on or has never
+ * claimed: they hold winners' and entrants' Buzz, and a per-failure log reaches no one.
  */
 
 import { notifyModAlert } from '~/server/common/mod-alert';

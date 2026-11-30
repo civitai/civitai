@@ -291,6 +291,16 @@ describe('createChallengeWinners writes the podium whole or not at all', () => {
     expect(mockRecordDivergence).not.toHaveBeenCalled();
   });
 
+  it('any other failure is rethrown and is not counted as an unresolved conflict', async () => {
+    await holding(1);
+    dbMock.dbWrite.$transaction.mockRejectedValueOnce(new Error('connection reset'));
+
+    await expect(
+      createChallengeWinners({ challengeId: 1, claimedAt: STAMP, winners: podium })
+    ).rejects.toThrow('connection reset');
+    expect(mockRecordUnresolved).not.toHaveBeenCalled();
+  });
+
   it('a unique key it cannot absorb writes no row at all and is counted', async () => {
     await holding(1);
     // An id sequence behind the table (a restore, a manual insert): the 2nd row's id is taken.
