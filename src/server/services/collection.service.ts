@@ -1092,6 +1092,7 @@ export const saveItemInCollections = async ({
     csamReview = false,
     removeFromCollectionIds,
     canAccessUserChallenges,
+    ownerView,
     ...input
   },
 }: {
@@ -1100,6 +1101,8 @@ export const saveItemInCollections = async ({
     isModerator?: boolean;
     csamReview?: boolean;
     canAccessUserChallenges?: boolean;
+    /** `credentialViews(ctx).asOwner`, for the added image's visibility check. */
+    ownerView: boolean;
   };
 }) => {
   // By value, not key presence: `{ modelId: undefined, imageId: 5 }` passes the schema refine.
@@ -1200,6 +1203,7 @@ export const saveItemInCollections = async ({
       ids: [input[itemKey] as number],
       userId,
       isModerator,
+      ownerView,
     });
   }
 
@@ -1582,6 +1586,8 @@ export const upsertCollection = async ({
     isMember?: boolean;
     /** A moderator on a session or a full-access key (`actsAsModerator`). */
     asModerator?: boolean;
+    /** `credentialViews(ctx).asOwner`, for an initial image item's visibility check. */
+    ownerView: boolean;
   };
   /** Who the editor's read showed the cover to, as for getCollectionById; the editor by default. */
   coverViewer?: { id?: number; isModerator?: boolean };
@@ -1994,7 +2000,13 @@ export const upsertCollection = async ({
     ['model3dId', collectionItem.model3dId],
   ] as const) {
     if (itemId)
-      await assertCollectionItemsVisibleToViewer({ itemKey, ids: [itemId], userId, isModerator });
+      await assertCollectionItemsVisibleToViewer({
+        itemKey,
+        ids: [itemId],
+        userId,
+        isModerator,
+        ownerView: input.ownerView,
+      });
   }
 
   const hasInitialItem = [
@@ -3914,6 +3926,7 @@ export const bulkSaveItems = async ({
     isModerator,
     csamReview = false,
     canAccessUserChallenges,
+    ownerView,
   },
   permissions,
 }: {
@@ -3922,6 +3935,8 @@ export const bulkSaveItems = async ({
     isModerator?: boolean;
     csamReview?: boolean;
     canAccessUserChallenges?: boolean;
+    /** `credentialViews(ctx).asOwner`, for the added images' visibility check. */
+    ownerView: boolean;
   };
   permissions: CollectionContributorPermissionFlags;
 }) => {
@@ -3943,7 +3958,7 @@ export const bulkSaveItems = async ({
     ['articleId', articleIds],
     ['modelId', modelIds],
   ] as const) {
-    await assertCollectionItemsVisibleToViewer({ itemKey, ids, userId, isModerator });
+    await assertCollectionItemsVisibleToViewer({ itemKey, ids, userId, isModerator, ownerView });
   }
   const inputTags = collection.tags?.filter((t) => !t.filterableOnly);
 

@@ -100,7 +100,7 @@ beforeEach(async () => {
 
 type Key = 'postId' | 'articleId' | 'modelId' | 'model3dId';
 const check = (itemKey: Key, id: number, viewer: { userId?: number; isModerator?: boolean } = {}) =>
-  assertCollectionItemsVisibleToViewer({ itemKey, ids: [id], ...viewer });
+  assertCollectionItemsVisibleToViewer({ itemKey, ids: [id], ownerView: true, ...viewer });
 const refused = { code: 'NOT_FOUND' };
 
 describe.each([
@@ -173,14 +173,24 @@ describe.each([
 describe('a batch', () => {
   it('refuses the whole batch when any item is hidden', async () => {
     await expect(
-      assertCollectionItemsVisibleToViewer({ itemKey: 'postId', ids: [1, 2], userId: VIEWER })
+      assertCollectionItemsVisibleToViewer({
+        itemKey: 'postId',
+        ids: [1, 2],
+        userId: VIEWER,
+        ownerView: true,
+      })
     ).rejects.toMatchObject(refused);
   });
 
   it('accepts a batch split across the replica and the primary', async () => {
     await primary.exec(`INSERT INTO "Article" (id, "userId") VALUES (9, ${OWNER});`);
     await expect(
-      assertCollectionItemsVisibleToViewer({ itemKey: 'articleId', ids: [1, 9], userId: VIEWER })
+      assertCollectionItemsVisibleToViewer({
+        itemKey: 'articleId',
+        ids: [1, 9],
+        userId: VIEWER,
+        ownerView: true,
+      })
     ).resolves.toBeUndefined();
   });
 });

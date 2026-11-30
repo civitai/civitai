@@ -1172,6 +1172,8 @@ export async function toggleFavoriteHandler({
       ids: [modelId],
       userId,
       isModerator: ctx.user.isModerator,
+      // A model item: the image owner view does not apply.
+      ownerView: false,
     });
 
   // Toggle review (on/off)

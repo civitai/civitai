@@ -331,6 +331,7 @@ export const saveItemHandler = async ({
         isModerator: user.isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        ownerView: credentialViews(ctx).asOwner,
       },
     });
 
@@ -414,6 +415,7 @@ export const bulkSaveItemsHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        ownerView: credentialViews(ctx).asOwner,
       },
       permissions,
     });
@@ -452,6 +454,7 @@ export const upsertCollectionHandler = async ({
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
         isMember: !!user.tier && user.tier !== 'free',
+        ownerView: credentialViews(ctx).asOwner,
       },
       // Read without the owner's view, the editor saw a hidden cover as none; an image: null keeps it.
       coverViewer: credentialViews(ctx).asOwner ? undefined : {},
@@ -779,6 +782,7 @@ export const addSimpleImagePostHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        ownerView: credentialViews(ctx).asOwner,
       },
       permissions,
     });

@@ -437,7 +437,12 @@ describe('surfaces a review image is refused on', () => {
       '~/server/services/collection-item-visibility'
     );
     await expect(
-      assertCollectionItemsVisibleToViewer({ itemKey: 'imageId', ids: [IMAGE], userId })
+      assertCollectionItemsVisibleToViewer({
+        itemKey: 'imageId',
+        ids: [IMAGE],
+        userId,
+        ownerView: true,
+      })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 

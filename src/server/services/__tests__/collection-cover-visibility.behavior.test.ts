@@ -544,6 +544,7 @@ describe('updateCollectionCoverImage', () => {
             itemKey: 'imageId',
             ids: [REMOVED],
             userId: OWNER,
+            ownerView: true,
           }),
       ],
     ])(
@@ -559,6 +560,7 @@ describe('updateCollectionCoverImage', () => {
           itemKey: 'imageId',
           ids: [REMOVED],
           userId: OWNER,
+          ownerView: true,
           isModerator: true,
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -570,6 +572,7 @@ describe('updateCollectionCoverImage', () => {
           itemKey: 'imageId',
           ids: [PUBLISHED],
           userId: OWNER,
+          ownerView: true,
         })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });

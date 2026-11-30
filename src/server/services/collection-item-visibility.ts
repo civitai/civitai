@@ -52,17 +52,24 @@ export async function assertCollectionItemsVisibleToViewer({
   ids,
   userId,
   isModerator,
+  ownerView,
 }: {
   itemKey: CollectionItemKey;
   ids: number[];
   userId?: number;
   isModerator?: boolean;
+  /** `credentialViews(ctx).asOwner`: without it an image's owner reads as no one. Images only. */
+  ownerView: boolean;
 }) {
   const wanted = [...new Set(ids)];
   if (wanted.length === 0) return;
   if (itemKey === 'imageId') {
     // After the visibility check, so a refusal never says what an image the viewer can't see is.
-    await assertImagesVisibleToViewer({ ids: wanted, userId, isModerator });
+    await assertImagesVisibleToViewer({
+      ids: wanted,
+      userId: ownerView ? userId : undefined,
+      isModerator,
+    });
     return assertNotDealFileImages(wanted, 'used here');
   }
 

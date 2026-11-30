@@ -497,6 +497,7 @@ export const updatePostHandler = async ({
               tagId: collectionTagId,
               isModerator: ctx.user.isModerator,
               canAccessUserChallenges: ctx.features.userChallenges,
+              ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
           });
@@ -524,6 +525,7 @@ export const updatePostHandler = async ({
               isModerator: ctx.user.isModerator,
               csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
+              ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
           });
