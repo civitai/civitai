@@ -6,6 +6,7 @@ import {
   Input,
   NumberInput,
   Paper,
+  SegmentedControl,
   SimpleGrid,
   Slider,
   Stack,
@@ -500,6 +501,21 @@ export function CrucibleUpsertWizard(props: Props) {
         dropzoneLabel="Drag & drop a banner image here or click to browse"
         onUploadingChange={(uploading) => setUploadingImage('heroImage', uploading)}
       />
+
+      <Input.Wrapper
+        label="Banner layout"
+        description="On wide screens, the info card can sit over the banner or below it so the whole image shows. Phones always show it above."
+      >
+        <SegmentedControl
+          mt={8}
+          value={values.bannerAbove ? 'above' : 'over'}
+          onChange={(value) => form.setValue('bannerAbove', value === 'above')}
+          data={[
+            { value: 'over', label: 'Card over banner' },
+            { value: 'above', label: 'Banner above card' },
+          ]}
+        />
+      </Input.Wrapper>
 
       <InputText
         name="name"
@@ -1099,6 +1115,10 @@ export function CrucibleUpsertWizard(props: Props) {
           <Group justify="space-between">
             <Text c="dimmed">Banner Image</Text>
             <Text fw={500}>{values.heroImage ? 'Custom' : 'Cover image'}</Text>
+          </Group>
+          <Group justify="space-between">
+            <Text c="dimmed">Banner Layout</Text>
+            <Text fw={500}>{values.bannerAbove ? 'Banner above card' : 'Card over banner'}</Text>
           </Group>
         </Stack>
       </Paper>

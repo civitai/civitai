@@ -7618,6 +7618,7 @@ export interface Crucible {
   takenDownById: number | null;
   takedownReason: string | null;
   takedownRefundsCreator: boolean;
+  bannerAbove: boolean;
   entries?: CrucibleEntry[];
   reports?: CrucibleReport[];
   engagements?: CrucibleEngagement[];

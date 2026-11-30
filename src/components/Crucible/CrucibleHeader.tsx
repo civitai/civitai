@@ -128,6 +128,8 @@ export type CrucibleHeaderData = {
   user: UserWithCosmetics;
   image: CrucibleHeaderImage | null;
   heroImage: CrucibleHeaderImage | null;
+  /** The host's choice: the banner above the info card at every width, not behind it from `sm` up. */
+  bannerAbove: boolean;
   _count: {
     entries: number;
   };
@@ -161,6 +163,7 @@ export function CrucibleHeader({
     user,
     image,
     heroImage,
+    bannerAbove,
     _count,
     paidEntryCount,
     entrantCount,
@@ -197,14 +200,16 @@ export function CrucibleHeader({
             // EdgeImage caps maxWidth at the requested width, which left a bare strip on wide screens.
             style={{ maxWidth: 'none' }}
           />
-          <EdgeMedia
-            src={backgroundImage.url}
-            name={backgroundImage.name}
-            type="image"
-            width={1600}
-            className="absolute inset-0 hidden size-full object-contain opacity-70 sm:block"
-            style={{ maxWidth: 'none' }}
-          />
+          {!bannerAbove && (
+            <EdgeMedia
+              src={backgroundImage.url}
+              name={backgroundImage.name}
+              type="image"
+              width={1600}
+              className="absolute inset-0 hidden size-full object-contain opacity-70 sm:block"
+              style={{ maxWidth: 'none' }}
+            />
+          )}
         </div>
       )}
 
@@ -248,7 +253,13 @@ export function CrucibleHeader({
             name={backgroundImage.name}
             type="image"
             width={1600}
-            className="-mx-4 block w-[calc(100%+2rem)] object-cover sm:hidden"
+            className={clsx(
+              '-mx-4 block w-[calc(100%+2rem)] object-cover',
+              bannerAbove
+                ? // Capped so a portrait cover doesn't push the card a screen down.
+                  'sm:mx-0 sm:max-h-[min(70vh,640px)] sm:w-full sm:rounded-xl sm:object-contain'
+                : 'sm:hidden'
+            )}
             style={{
               maxWidth: 'none',
               aspectRatio:

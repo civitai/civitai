@@ -12654,6 +12654,9 @@ model Crucible {
   takedownReason    String?
   // Decided when it is taken down, so every re-run (and a re-cancel) pays the creator the same way.
   takedownRefundsCreator Boolean @default(false)
+  // The host's header layout: false draws the info card over the banner from `sm` up; true puts the
+  // banner above the card at every width. Phones always show it above.
+  bannerAbove       Boolean        @default(false)
 
   entries     CrucibleEntry[]
   reports     CrucibleReport[]
