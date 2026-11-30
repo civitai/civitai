@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { resolveDevPreviewMintGrant } from '~/server/services/blocks/dev-preview-mint.service';
-import { estimateBudgetFields } from '~/server/services/blocks/estimate-budget';
+import { estimateBudgetFields, exceedsBuzzBudget } from '~/server/services/blocks/estimate-budget';
 
 /**
  * The App Assistant (and dev-tunnel) PREVIEW's per-call Buzz budget is the app's own declared
@@ -148,6 +148,13 @@ describe('estimateBudgetFields', () => {
   it('adds nothing to a cost within the budget', () => {
     expect(estimateBudgetFields(1560, 3210)).toEqual({});
     // The boundary: a cost equal to the budget passes the submit's `ceiling > budget` gate.
+    expect(estimateBudgetFields(1560, 1560)).toEqual({});
+  });
+
+  it('flags exactly where the submit gates refuse: 1560 over 1559, not over 1560', () => {
+    expect(exceedsBuzzBudget(1560, 1559)).toBe(true);
+    expect(estimateBudgetFields(1560, 1559)).toEqual({ overBudget: true, budget: 1559 });
+    expect(exceedsBuzzBudget(1560, 1560)).toBe(false);
     expect(estimateBudgetFields(1560, 1560)).toEqual({});
   });
 

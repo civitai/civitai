@@ -232,7 +232,7 @@ import {
 } from '~/shared/constants/block-reaction.constants';
 import { persistBlockUploadImageSchema } from '~/server/schema/blocks/block-image-upload.schema';
 import { devTunnelStartSchema } from '~/server/schema/blocks/dev-tunnel.schema';
-import { estimateBudgetFields } from '~/server/services/blocks/estimate-budget';
+import { estimateBudgetFields, exceedsBuzzBudget } from '~/server/services/blocks/estimate-budget';
 import { BlockRegistry } from '~/server/services/block-registry.service';
 import {
   emptyRevenue,
@@ -14432,7 +14432,10 @@ async function submitPassThroughStepWorkflow(opts: {
   // viewer confirms, named by `quoteId` and charged by
   // `submitConfirmedPassThroughStepWorkflow`, never by this function.
   const perCallBudget = blockPerCallBudget(claims, { pricesAuthorFee: false });
-  if (ceiling > perCallBudget) {
+  // `exceedsBuzzBudget` is the predicate the estimate's `overBudget` uses. Its `<= 0`
+  // clause changes nothing here: `ceiling >= maxBuzz >= 1` (schema), so with no budget the
+  // `ceiling > perCallBudget` half already refuses.
+  if (exceedsBuzzBudget(ceiling, perCallBudget)) {
     return {
       snapshot: {
         workflowId: 'failed',
@@ -15131,7 +15134,9 @@ async function submitMultiStepWorkflow(opts: {
   // (1) STATIC pre-submit gate: the whole workflow, fee included, must fit under
   // the ceiling. A zero ceiling refuses everything — without that clause an
   // unquoted workflow would reserve 0 against a ceiling of 0 and pass.
-  if (workflowCeiling <= 0 || reserveBuzz > workflowCeiling) {
+  // `exceedsBuzzBudget` (the estimate's `overBudget` predicate) is exactly
+  // `workflowCeiling <= 0 || reserveBuzz > workflowCeiling`.
+  if (exceedsBuzzBudget(reserveBuzz, workflowCeiling)) {
     return {
       snapshot: {
         workflowId: 'failed',

@@ -12550,6 +12550,28 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
       });
     });
 
+    // The flag predicts the refusal: at each side of the boundary the estimate's
+    // `overBudget` and the submit's budget refusal must agree. Equal to the budget passes.
+    it.each([
+      [1559, true],
+      [1560, false],
+    ])(
+      'at budget %j a 1560 step: estimate over-budget and submit refused agree (%j)',
+      async (budget, refused) => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: budget, dev: true }));
+        happyUser();
+        ptQuoting(1560, 1560);
+        const estimate = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+        expect(estimate.snapshot.overBudget === true).toBe(refused);
+        const submit = await caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+        expect(
+          submit.snapshot.error ===
+            `insufficient buzz budget: step ceiling 1560 exceeds budget ${budget}`
+        ).toBe(refused);
+        expect(ptRealSubmits()).toHaveLength(refused ? 0 : 1);
+      }
+    );
+
     it('the estimate does not flag the same step under a 3210 budget', async () => {
       mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: 3210, dev: true }));
       happyUser();

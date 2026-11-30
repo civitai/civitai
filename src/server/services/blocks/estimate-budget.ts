@@ -19,5 +19,15 @@ export function estimateBudgetFields(
   cost: number,
   budget: number
 ): { overBudget: true; budget: number } | Record<string, never> {
-  return budget <= 0 || cost > budget ? { overBudget: true, budget } : {};
+  return exceedsBuzzBudget(cost, budget) ? { overBudget: true, budget } : {};
+}
+
+/**
+ * THE static budget predicate, shared by each submit gate and the estimate that predicts it
+ * (`submitPassThroughStepWorkflow` / `estimatePassThroughStepWorkflow`,
+ * `submitMultiStepWorkflow` / `estimateMultiStepWorkflow`), so the flag cannot disagree with
+ * the refusal. A cost equal to the budget passes; no budget (0 or less) refuses any cost.
+ */
+export function exceedsBuzzBudget(cost: number, budget: number): boolean {
+  return budget <= 0 || cost > budget;
 }
