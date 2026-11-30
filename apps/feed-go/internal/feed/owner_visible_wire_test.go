@@ -15,13 +15,14 @@ const heldMetadata = `{"width": 512, "ruleId": 7, "height": 768, "ruleReason": "
 
 // The three fields of a held image as each viewer reads them on the wire (getAllImagesUncaptured
 // after #11009): a moderator the raw values, anyone else (the owner, another user, a signed-out
-// viewer) `needsReview` as only "review" and the metadata without its server-owned keys. The image
-// is user 5's.
+// viewer) `needsReview` as only "review", the metadata without its server-owned keys, and no block
+// reason they cannot act on. The image is user 5's. A non-moderator is never listed a "moderated"
+// image (the list query's blockedMediaListConditions); its null here is defence in depth.
 func TestBuildImageHeldFieldsByViewer(t *testing.T) {
 	csam, moderated := "csam", "moderated"
 	r := RawImage{ID: 1, UserID: 5, NsfwLevel: 1, Type: "image", NeedsReview: &csam, BlockedFor: &moderated,
 		Metadata: json.RawMessage(heldMetadata)}
-	redacted := `{"metadata":{"width":512,"height":768},"blockedFor":"moderated","needsReview":"review"}`
+	redacted := `{"metadata":{"width":512,"height":768},"blockedFor":null,"needsReview":"review"}`
 	for _, c := range []struct {
 		name   string
 		viewer Viewer
@@ -42,10 +43,11 @@ func TestBuildImageHeldFieldsByViewer(t *testing.T) {
 	}
 }
 
-// An appeal, which the owner filed, is the one review reason a non-moderator reads; no review hold
-// and no metadata stay null.
+// An appeal, which the owner filed, is the one review reason a non-moderator reads, and AiNotVerified
+// (which the owner clears by adding metadata) the one block reason; no review hold, block or metadata
+// stay null.
 func TestBuildImageAppealAndAbsentFields(t *testing.T) {
-	appeal := "appeal"
+	appeal, aiNotVerified := "appeal", "AiNotVerified"
 	for _, c := range []struct {
 		name string
 		r    RawImage
@@ -53,6 +55,8 @@ func TestBuildImageAppealAndAbsentFields(t *testing.T) {
 	}{
 		{"appeal", RawImage{ID: 1, UserID: 5, NeedsReview: &appeal, Metadata: json.RawMessage(`{"width": 1}`)},
 			`{"metadata":{"width": 1},"blockedFor":null,"needsReview":"appeal"}`},
+		{"owner-actionable block", RawImage{ID: 1, UserID: 5, BlockedFor: &aiNotVerified, Metadata: json.RawMessage(`{"ruleId": 1}`)},
+			`{"metadata":{},"blockedFor":"AiNotVerified","needsReview":null}`},
 		{"no hold, no metadata", RawImage{ID: 1, UserID: 5},
 			`{"metadata":null,"blockedFor":null,"needsReview":null}`},
 	} {
@@ -65,7 +69,7 @@ func TestBuildImageAppealAndAbsentFields(t *testing.T) {
 // heldFields is the wire's metadata, blockedFor and needsReview, serialized as one object in that order.
 func heldFields(t *testing.T, wire superjson.Object) string {
 	t.Helper()
-	var sub superjson.Object
+	sub := make(superjson.Object, 0, 3)
 	for _, k := range []string{"metadata", "blockedFor", "needsReview"} {
 		v, ok := wire.Get(k)
 		if !ok {
