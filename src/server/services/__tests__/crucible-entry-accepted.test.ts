@@ -303,7 +303,7 @@ describe('sweepAcceptedCrucibleEntries', () => {
     expect(sub.revoke).toHaveBeenCalledWith({ entryId: 1, crucibleId: 7, userId: 101 });
   });
 
-  it('accepts no entry of a crucible listed for an AI theme review', async () => {
+  it('accepts no entry of a theme-reviewed crucible the review has not finished with', async () => {
     reviewConfig = JSON.stringify({
       crucibles: { '8': { theme: 'Hats', judgeId: 1, mode: 'enforce' } },
     });

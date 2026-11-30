@@ -273,6 +273,23 @@ describe('team points for accepted crucible entrants', () => {
     }
   });
 
+  it('accepts what the theme review finished while enforce held it, after the check is switched off', async () => {
+    redisMock.sysRedis.get.mockImplementation((async (key: string) =>
+      key === REDIS_SYS_KEYS.SYSTEM.CRUCIBLE_THEME_REVIEW
+        ? JSON.stringify({ crucibles: { [RALLY]: { theme: 'cake', judgeId: 1, mode: 'enforce' } } })
+        : null) as never);
+    try {
+      await enter(1);
+      await enter(2);
+      hashes.set(themeVerdictKey(RALLY), new Map([['1', JSON.stringify({ done: true })]]));
+
+      expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 1 });
+      expect(ledger.map((r) => r.sourceId)).toEqual(['crucibleEntry:1']);
+    } finally {
+      redisMock.sysRedis.get.mockReset();
+    }
+  });
+
   it('counts a repeated accept of one entry once', async () => {
     const entry = await enter(1);
     await acceptCrucibleEntry(entry);

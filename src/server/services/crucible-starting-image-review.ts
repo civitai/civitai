@@ -23,6 +23,7 @@ import {
   type StartingImage,
 } from '~/server/services/crucible-starting-image-rules';
 import { themeActions } from '~/server/services/crucible-theme-review';
+import { MAX_UNSCORED_ATTEMPTS } from '~/server/services/crucible-theme-review-config';
 import { removeCrucibleEntryForThemeReview } from '~/server/services/crucible.service';
 import { createReport } from '~/server/services/report.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
@@ -434,16 +435,22 @@ export async function runCrucibleStartingImageReview({
       });
     } catch (error) {
       result.errors++;
+      const message = error instanceof Error ? error.message : String(error);
       // Counted as a try, so an entry whose action keeps failing sorts behind the rest and stops.
       await dbWrite.crucibleEntry
         .updateMany({ where: { id: entry.id }, data: { referenceAttempts: attempt } })
         .catch(() => undefined);
+      // Out of tries with no verdict, the entry is never checked or accepted again: hand it to a moderator.
+      if (attempt >= MAX_UNSCORED_ATTEMPTS)
+        await Promise.resolve()
+          .then(() => reportEntry(report, entry, crucible, 'unscored', message))
+          .catch(() => undefined);
       logToAxiom({
         type: 'error',
         name: 'crucible-starting-image-entry-failed',
         crucibleId: crucible.id,
         entryId: entry.id,
-        message: error instanceof Error ? error.message : String(error),
+        message,
       });
     }
   });

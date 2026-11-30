@@ -224,8 +224,9 @@ async function revokeDepartedEntries(
 
 /**
  * Takes back accepted entries that have left the crucible, then accepts the new ones, at most
- * MAX_ACCEPTS_PER_SWEEP in all. Theme-reviewed crucibles are left to the review, except those with an
- * enforce starting-image check: there an entry is accepted here once both checks are done with it.
+ * MAX_ACCEPTS_PER_SWEEP in all. On a theme-reviewed crucible only entries the review is done with: it
+ * accepts them itself unless an enforce starting-image check holds them, and this picks up those, also
+ * after the check is switched off enforce.
  */
 export async function sweepAcceptedCrucibleEntries(
   subscribers: readonly CrucibleEntrySubscriber[] = CRUCIBLE_ENTRY_SUBSCRIBERS
@@ -243,13 +244,13 @@ export async function sweepAcceptedCrucibleEntries(
     const accepted = await sysRedis.hGetAll(acceptedKey(crucible.id));
     const { kept, revoked } = await revokeDepartedEntries(crucible.id, accepted, subscribers);
     result.revoked += revoked;
-    const enforced = crucible.startingImageMode === 'enforce';
-    if (!reviews || (reviewed.has(crucible.id) && !enforced) || budget <= 0) continue;
+    if (!reviews || budget <= 0) continue;
 
     // In SQL, so entries the theme review has not finished with can't fill the page.
     const themed = reviewed.has(crucible.id)
       ? [...(await getThemeReviewDoneEntryIds(crucible.id))]
       : undefined;
+    if (themed?.length === 0) continue;
     const entries = await getUnacceptedJudgeableEntries(crucible.id, kept, budget, themed);
     budget -= entries.length;
     for (const entry of entries) {

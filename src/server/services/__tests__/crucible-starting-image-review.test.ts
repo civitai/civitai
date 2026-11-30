@@ -253,6 +253,21 @@ describe('runCrucibleStartingImageReview', () => {
     expect(written()).toEqual([{ referenceAttempts: 1 }]);
   });
 
+  it('hands an entry to a moderator once its removal has failed on every try', async () => {
+    setUp({
+      mode: 'enforce',
+      entries: [entry(1, MAX_UNSCORED_ATTEMPTS - 2), entry(2, MAX_UNSCORED_ATTEMPTS - 1)],
+    });
+    const report = vi.fn();
+    await runCrucibleStartingImageReview({
+      check: answer(MISS),
+      remove: vi.fn().mockRejectedValue(new Error('refund failed')),
+      report,
+    });
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0][0]).toMatchObject({ id: 1002 });
+  });
+
   it('retries an unreadable answer, then reports it on the last try without removing', async () => {
     setUp({ mode: 'enforce', entries: [entry(1, 0), entry(2, 2)] });
     const remove = vi.fn();

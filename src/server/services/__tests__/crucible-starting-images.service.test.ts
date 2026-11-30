@@ -241,10 +241,13 @@ describe('getCrucibleStartingImagesForViewer', () => {
 });
 
 describe('re-rating a starting image', () => {
-  it("re-rates its crucible's starting-image level through the nsfw-level rollup", async () => {
-    const { getNsfwLevelRelatedEntities, updateNsfwLevels } = await import(
-      '~/server/services/nsfwLevels.service'
-    );
+  it("re-rates its crucible's starting-image level in the update-nsfw-levels job", async () => {
+    const { jobQueueJobs } = await import('~/server/jobs/job-queue');
+    const job = jobQueueJobs.find((j) => j.name === 'update-nsfw-levels')!;
+    // The image trigger queues every Image."nsfwLevel" write for this job.
+    dbMock.dbRead.jobQueue.findMany.mockResolvedValue([
+      { entityId: 41, entityType: 'Image', type: 'UpdateNsfwLevel', createdAt: new Date() },
+    ]);
     dbMock.dbRead.imageConnection.findMany.mockResolvedValue([
       { entityType: 'CrucibleStartingImage', entityId: 7 },
     ]);
@@ -274,7 +277,7 @@ describe('re-rating a starting image', () => {
       },
     ]);
 
-    await updateNsfwLevels(await getNsfwLevelRelatedEntities({ imageIds: [41] }));
+    await job.run({} as Parameters<typeof job.run>[0]).result;
 
     expect(dbMock.dbWrite.crucible.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 7 }, data: { startingImageNsfwLevel: 4 } })
