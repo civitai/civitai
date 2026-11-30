@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import { levelName, prohibitedContentUrl } from './rating-guide';
+  import { levelCases, levelName, prohibitedContentUrl } from './rating-guide';
 
   type Example = { id: number; src: string; width: number | null; height: number | null };
 
@@ -13,11 +13,17 @@
   {#each guide as entry (entry.level)}
     {@const blocked = entry.label.toLowerCase() === 'blocked'}
     {@const name = levelName(entry.label)}
+    {@const cases = levelCases(entry.label)}
     <li class="row" class:blocked>
       <span class="chip">{entry.label}</span>
       <div class="meaning">
         {#if name}<p class="name">{name}</p>{/if}
         <p class="description">{entry.description}</p>
+        {#if cases.length}
+          <ul class="cases" aria-label={`Also rated ${entry.label}`}>
+            {#each cases as item (item)}<li>{item}</li>{/each}
+          </ul>
+        {/if}
         {#if blocked && page.data.civitaiUrl}
           <a class="rules" href={prohibitedContentUrl(page.data.civitaiUrl)} target="_blank" rel="noopener noreferrer"
             >See the full list of prohibited content</a
@@ -109,6 +115,17 @@
   }
   .meaning p {
     margin: 0;
+  }
+  /* Nested in the guide's list, so the marker is set explicitly to match QuestionRules' gold discs. */
+  .cases {
+    margin: 4px 0 0;
+    padding-left: 18px;
+    list-style: disc;
+    color: var(--io-parchment);
+    font: 400 15px/1.35 var(--io-font-body);
+  }
+  .cases li::marker {
+    color: var(--io-gold);
   }
   .rules {
     display: inline-block;
