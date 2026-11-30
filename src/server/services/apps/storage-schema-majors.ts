@@ -134,8 +134,8 @@ export function isAdditive(
  * those are translated, in their declared order:
  *   - `default` and `rename` mean the same in both: fill a missing field; move a present field to
  *     an absent one.
- *   - `remove` is the proposal's step: delete the field, whatever its value (D5, decided
- *     unconditional). Every `remove` of the plan is translated, a `remove` covering a narrowing of
+ *   - `remove` is the proposal's step: delete the field, whatever its value (unconditional,
+ *     as the registry migrations proposal defines it). Every `remove` of the plan is translated, a `remove` covering a narrowing of
  *     a field the new schema still allows included, so the chain the store serves through
  *     ({@link applyMajorChain}) and the `x-migrateFrom` the registry adapter publishes are the
  *     same list, applied the same way.
@@ -301,7 +301,7 @@ export function currentCollectionMajors(derivation: MajorDerivation): ReadonlyMa
  * The steps are the published ones ({@link migrateSteps}), applied as the registry proposal
  * defines them (`applyMigrationOps` with `remove: 'present'`): `default` fills only a missing
  * field, `rename` moves only a present field to an absent one, and `remove` deletes the field
- * whenever it is present (D5). So the chain is idempotent per major. It is NOT a no-op on a body
+ * whenever it is present (unconditionally). So the chain is idempotent per major. It is NOT a no-op on a body
  * already in the newer shape (a `remove` of a field the newer schema still allows drops it), so a
  * caller must pass the major the body was WRITTEN under (the stamp a write of
  * `DocCollection.schemaMajor` left on the document), never a guess.

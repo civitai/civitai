@@ -773,7 +773,7 @@ function failsNewSchema(
  * behind, and the parser keeps the ops' fields disjoint so none undoes another. A step that meets a
  * missing parent, or a non-object where an object is expected, does nothing.
  *
- * `remove: 'present'` is the registry proposal's step instead (D5): `remove` deletes the field
+ * `remove: 'present'` is the registry proposal's step instead: `remove` deletes the field
  * whenever it is present, whatever its value, and `schema` is not read. The serve-time chain
  * (`applyMajorChain`) applies steps that way, and only to a body stamped with an older major, so
  * it never meets a write made under the new schema.
