@@ -209,6 +209,11 @@ type Server struct {
 	// request from a blocked region here (writeRegionBlocked, outcome `region_blocked`) instead of
 	// proxying it as the `region-blocked` fallback. Off, the request is handed back as before.
 	AnswerRegionBlocked bool
+	// HandBackOff is FEED_GO_HANDBACK_OFF (default empty): the public routes, by endpoint label
+	// (ServedEndpoints), whose Node implementation is gone, so a request this service does not answer
+	// there is never handed back: it is answered with an explicit 503 here (handback_off.go). Empty,
+	// every route hands back as before.
+	HandBackOff map[string]bool
 	// The fixed answers (fixed_answer.go, DESIGN.md §6.3), each FEED_GO_* switch default off: a
 	// request the Node app answers with a response the request alone decides is written here (outcome
 	// `fixed_answer`) instead of handed back. Off, it is the same fallback as before.
@@ -1509,20 +1514,27 @@ const (
 
 // handBack hands a public request this service did not answer (err: the fallback, or the compute
 // error) to upstream, the route's Node app. Every public route's hand-back goes through it, so eval
-// mode's stub covers them all: with EvalMode the stub is written and upstream is never called (it may
-// be nil). Otherwise ServedByHeader says the Node app answered (set before the proxy copies the app's
-// headers in, so it is on the proxy's own 502 too) and the request is proxied.
+// mode's stub and the hand-back-off answer cover them all: with EvalMode the stub is written and
+// upstream is never called (it may be nil); with the route's hand-back off, or the request carrying
+// NoHandbackHeader (handBackOff), the explicit 503 is written instead and upstream is never called
+// either (writeHandBackOff). Otherwise ServedByHeader says the Node app answered (set before the proxy
+// copies the app's headers in, so it is on the proxy's own 502 too) and the request is proxied.
 func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.Request, endpoint string, err error) {
-	w.Header().Set(ServedByHeader, ServedByNode)
+	reason := fallback.Reason(err)
+	if reason == "" {
+		reason = HandbackReasonError
+	}
 	if s.EvalMode {
-		reason := fallback.Reason(err)
-		if reason == "" {
-			reason = HandbackReasonError
-		}
+		w.Header().Set(ServedByHeader, ServedByNode)
 		w.Header().Set(HandbackReasonHeader, reason)
 		w.WriteHeader(HandbackStatus)
 		return
 	}
+	if s.handBackOff(r, endpoint) {
+		writeHandBackOff(w, r, endpoint, reason)
+		return
+	}
+	w.Header().Set(ServedByHeader, ServedByNode)
 	s.proxyVia(upstream, w, r, endpoint)
 }
 

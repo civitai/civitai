@@ -921,6 +921,13 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Error("flag not read; every hubId request falls back", "flag", server.UserHubsFlag, "err", err)
 	}
+	if err := server.CheckHandBackOff(cfg.HandBackOff); err != nil {
+		return err
+	}
+	if len(cfg.HandBackOff) > 0 {
+		log.Warn("hand-back off: these public routes answer a request they do not compute with a 503, never the Node app",
+			"FEED_GO_HANDBACK_OFF", cfg.HandBackOff)
+	}
 	srv := &server.Server{
 		Version:          version,
 		Resolver:         resolver,
@@ -936,10 +943,12 @@ func run(log *slog.Logger) error {
 		// FLIPT_DEPLOYMENT_ID, the targeting property Node's buildFliptContext adds.
 		FliptDeploymentID: cfg.FliptDeploymentID,
 		ServeInfinite:     cfg.ServeInfinite,
-		WriteDevalue:      cfg.WriteDevalue,
-		Hosts:             cfg.Hosts,
-		HostPrimaries:     cfg.HostPrimaries,
-		RegionRules:       cfg.RegionRules,
+		// FEED_GO_HANDBACK_OFF: routes whose unanswered requests are this service's 503, never proxied.
+		HandBackOff:   cfg.HandBackOff,
+		WriteDevalue:  cfg.WriteDevalue,
+		Hosts:         cfg.Hosts,
+		HostPrimaries: cfg.HostPrimaries,
+		RegionRules:   cfg.RegionRules,
 		// REGION_BLOCK_CONFIG, else the app's default list (apipolicy.json).
 		RegionBlockRules: cfg.RegionBlockRules,
 		// FEED_GO_ANSWER_REGION_BLOCKED: the app's 451 written here instead of handed back.

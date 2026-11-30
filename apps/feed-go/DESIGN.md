@@ -5425,3 +5425,88 @@ Tests (`importtempo_test.go`): realistic synthetic rows with canaries in a `toke
 `sessionId` input key, a `token` query pair, a search text, a signed-in username and line-level
 cookie, authorization, address and agent fields, none of which reaches a case or the insert body,
 beside a positive control of what must; signatures are their shapes' hashes; K at three values.
+
+## 20. Deleting a route's Node implementation: hand-back off (`FEED_GO_HANDBACK_OFF`, default empty)
+
+The way out of the split state. While a route's Node implementation exists, every request this
+service does not answer on that route is handed back to it (`handBack`, through the route's
+`FEED_GO_*_FALLBACK_URL` upstream). Once that implementation is deleted, a hand-back has nowhere to go,
+and the app's replacement for the route (a thin forwarder, below) would only send it back here: a
+loop. So deletion turns the route's hand-back off.
+
+**The switch.** `FEED_GO_HANDBACK_OFF` is a comma-separated list of public route endpoint labels
+(`as-posts`, `model-getall`, `infinite`, `v1-images`, `v1-models`, `v1-models-id`, `search`); an
+unknown label fails startup. For a listed route, every request that would be handed back is answered
+here instead with an explicit 503 (`handback_off.go`), and nothing is proxied:
+
+- tRPC: the tRPC error envelope of `SERVICE_UNAVAILABLE` (HTTP 503) for one unbatched query, in the
+  request's write format, after the `next.config.mjs` headers, as the route writes its other errors;
+- REST: `{"error":"This service is temporarily unavailable — please retry."}` under the JSON
+  Content-Type, with the `next.config.mjs` headers, `Access-Control-Allow-Origin: *`, `Cache-Control:
+  no-store` and `Retry-After: 2`;
+- both carry `X-Feed-Go-Served: go` and the fallback reason in `X-Feed-Go-Handback-Reason` (`error`
+  for a compute error). Never a 404.
+
+It is decided in one place, `handBack`, which every public route's hand-back passes through
+(`TestHandBackOffCoversEveryPublicRoute` drives every route `publicRoutes` mounts through it). The
+fallback is counted exactly as before (`serveFallback` runs first, unchanged): `feed_go_fallback_total`
+and `feed_go_requests_total{outcome="fallback"|"error"}` keep counting it, so the hand-back share a
+route's deletion clock reads is continuous across the switch. A request whose client has gone
+(`canceled`) is written nothing, as before. Eval mode keeps its own stub (599) whatever the switch says.
+
+**The bound.** A route's Node implementation is deleted (and the route listed) only after its
+hand-backs and Node-direct calls stay under 0.1% for 7 days, so the 503s are bounded by that share.
+Every route-deletion PR must also name each cache key the Node implementation rebuilds on a miss and
+keep a writer for it, or the share rises once Node no longer fills it.
+
+**The per-request header.** `X-Feed-Go-No-Handback` (any non-empty value) turns one request's hand-back
+off, whatever the switch says: the same 503. The app's forwarder sends it on every request, so a
+request it forwarded is never sent back to it even before the route is listed. A client sending it
+itself can only turn its own request's hand-back into this 503: it reads nothing else and grants
+nothing. The fallback proxy never forwards it (`fallbackProxy`).
+
+**The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; nothing calls it yet). For the callers
+that reach the app directly once its implementation is gone (a batched tRPC call, a page's in-process
+SSR call, an API host), the route's handler forwards to this service's PUBLIC route
+(`FEED_GO_PUBLIC_URL`, the public listener as the app reaches it), with the no-hand-back header:
+
+- REST: the original request (method, path, query, the parsed body re-serialized, every header but
+  the hop-by-hop ones and `Accept-Encoding`, the credential included), and the answer's status,
+  headers and body written back as they are;
+- tRPC: `GET /api/trpc/<procedure>?input=<superjson input>` (and the original `?token=`, if any) with
+  the original credential, session cookies, host, region, client-address, user-agent,
+  verified-crawler, Origin and Referer headers; a result is returned decoded, an error envelope
+  thrown as a `TRPCError` with the same code;
+- an answer without `X-Feed-Go-Served` (the mux's 404 of a release without the route), a timeout, a
+  failed call or the URL unset is the app's own 503, never a 404.
+
+**What this service sees through the forwarder.** The public route applies its own origin, region,
+crawler and credential policy to a forwarded request, from its headers, as to any other request. They
+reach it as the app received them, with no new trust here:
+
+- the original `Host` is sent: the forwarder uses `node:http`, which sends the Host header it is given
+  (fetch replaces it with the connection's; measured on the app's Node version);
+- `Origin`, `Referer`, `Cookie`, `Authorization`, `User-Agent`, `cf-connecting-ip`, `x-forwarded-for`,
+  `cf-ipcountry`, `cf-region-code`, `x-isuk` and the verified-crawler header are copied verbatim;
+- this service reads the client address and the region only from those headers
+  (`apipolicy.ClientIP`, `edgeClientIP`, `countryOf`), never from the connection, so a forwarded
+  request is read exactly as the original would have been, and a public client can make it read
+  nothing it could not already send it directly. No forwarded-host or forwarded-address header is
+  trusted, on any path or listener.
+
+The one value the forwarder supplies itself is a tRPC call's `Origin` when the original request carries
+neither Origin nor Referer: a page's in-process SSR call, which the app's own origin check never
+applies to. It is the request's own site, `https://<host>`; the origin allow-list holds every
+configured server domain (`config.AllowedOriginHosts`), so the request's own host passes it.
+
+**Timeouts.** The forwarder waits for this service's budget for the route plus 1 s: 7 s on the request
+budget, 91 s for the four routes that may run under `NodeParityBudget` (`model.getAll`,
+`image.getInfinite`, `/api/v1/images`, the `/api/v1/models` list), so this service's own budget ends a
+call first.
+
+**Deploy order.** A release of this service containing the switch and the header must be live before
+any route-deletion PR merges; the switch is then set for the route in the same rollout that removes its
+Node implementation.
+
+**Counted as public traffic.** A forwarded request is a public request here: it is counted under
+`mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).
