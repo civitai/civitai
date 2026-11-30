@@ -384,6 +384,30 @@ func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 	return flipt.NewUserFlag(fc, server.UserHubsFlag), nil
 }
 
+// lastUsedMaxConns bounds the pool the lastUsedAt writes use (auth.MaxLastUsedInFlight bounds the
+// writes themselves; a write waits for a connection inside its own timeout).
+const lastUsedMaxConns = 2
+
+// lastUsedOn is whether run() opens the lastUsedAt write pool: FEED_GO_BEARER_LAST_USED_WRITE on, and
+// never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and a
+// frozen now must never be written as a key's lastUsedAt.
+func lastUsedOn(cfg *config.Config) bool {
+	return cfg.BearerLastUsedWrite && !cfg.Eval.Mode && cfg.Eval.Now.IsZero()
+}
+
+// wireLastUsed hands k the lastUsedAt writer w and its counter (seeded at 0 for every result) when
+// lastUsedOn holds and both exist, and reports whether it did. Otherwise a due write falls back
+// (`bearer-last-used`).
+func wireLastUsed(cfg *config.Config, k *auth.APIKeys, w auth.Execer, metrics *server.Metrics) bool {
+	if !lastUsedOn(cfg) || k == nil || w == nil {
+		return false
+	}
+	k.LastUsed = w
+	k.OnLastUsed = metrics.ObserveBearerLastUsed
+	metrics.SeedBearerLastUsed()
+	return true
+}
+
 // keyMissFillOn is whether apiKeys wires the principal-cache miss fill: FEED_GO_BEARER_KEY_MISS_FILL
 // on, and never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and
 // a fill would read the primary and write the app's live cache at a frozen now.
@@ -617,6 +641,27 @@ func run(log *slog.Logger) error {
 			CompletionConcurrency:   cfg.CompletionConcurrency,
 		},
 	}
+	// The hourly API-key lastUsedAt write (FEED_GO_BEARER_LAST_USED_WRITE), through its own pool.
+	var lastUsed auth.Execer
+	if lastUsedOn(cfg) && resolver.APIKeys != nil {
+		lastUsedCfg, err := dbpool.Config(cfg.APIKeyWriteDatabaseURL, dbpool.Settings{MaxConns: lastUsedMaxConns})
+		if err != nil {
+			return err
+		}
+		if tp != nil {
+			lastUsedCfg.ConnConfig.Tracer = tracing.PgxTracer{Tracer: tp.Tracer}
+		}
+		lastUsedPool, err := pgxpool.NewWithConfig(ctx, lastUsedCfg)
+		if err != nil {
+			return err
+		}
+		defer lastUsedPool.Close()
+		// Deferred after the close, so it runs first: the writes in flight finish before the pool closes.
+		defer resolver.APIKeys.WaitLastUsed()
+		lastUsed = lastUsedPool
+	}
+	log.Info("api key lastUsedAt write", "FEED_GO_BEARER_LAST_USED_WRITE", cfg.BearerLastUsedWrite,
+		"active", wireLastUsed(cfg, resolver.APIKeys, lastUsed, metrics), "eval_mode", cfg.Eval.Mode)
 	// Without FEED_SERVICE_URL the Node app answers from Postgres (feedPrimaryAvailable() false: local
 	// development only); with the index flag mirrored on, those requests fall back here instead.
 	if cfg.FeedServiceURL != "" {

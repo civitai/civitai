@@ -1629,3 +1629,30 @@ func TestLoadEvalCapture(t *testing.T) {
 		})
 	}
 }
+
+// FEED_GO_BEARER_LAST_USED_WRITE is off by default; on, its writer's database URL is read, and Load
+// refuses it without FEED_GO_BEARER_AUTH or without that URL. Off, the URL is never read.
+func TestLoadBearerLastUsedWrite(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://writer")
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "")
+	if c, err := Load(); err != nil || c.BearerLastUsedWrite || c.APIKeyWriteDatabaseURL != "" {
+		t.Fatalf("default: %v, %v; want off, the URL unread", c, err)
+	}
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "true")
+	if c, err := Load(); err != nil || !c.BearerLastUsedWrite || c.APIKeyWriteDatabaseURL != "x://writer" {
+		t.Fatalf("on: %v, %v; want on with the writer's URL", c, err)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "false")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH") {
+		t.Fatalf("without bearer auth: %v, want the refusal", err)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "without FEED_GO_API_KEY_WRITE_DATABASE_URL") {
+		t.Fatalf("without the writer's URL: %v, want the refusal", err)
+	}
+}
