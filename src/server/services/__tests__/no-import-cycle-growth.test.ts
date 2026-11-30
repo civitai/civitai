@@ -12,8 +12,8 @@ import { cycleContaining, importCycles, importGraph, REPO_ROOT, rel } from './im
  *
  * Dynamic `import()` counts: the bundler still builds its target, so `await import()` is not a cut.
  */
-const MAX_MODULES_IN_CYCLES = 205;
-const MAX_CYCLE_WEIGHT = 26381;
+const MAX_MODULES_IN_CYCLES = 181;
+const MAX_CYCLE_WEIGHT = 24103;
 
 function sources(dir: string, out: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

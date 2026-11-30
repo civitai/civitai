@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
-import type * as ToursProvider from '~/components/Tours/ToursProvider';
+import type * as TourContext from '~/components/Tours/tour-context';
 
 // `TourPopover` reads `blockedTarget` from `useTourContext()`, not from a prop — Joyride
 // builds the tooltip element itself, so there is no prop seam to drive this from.
@@ -9,9 +9,9 @@ import type * as ToursProvider from '~/components/Tours/ToursProvider';
 // state, which only a running app can produce (e2e scenario 4); mocking the hook reaches
 // the same branch without one.
 //
-// See ToursProvider's `blockedTarget` doc for why it's scoped by target, not a boolean.
-vi.mock('~/components/Tours/ToursProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof ToursProvider>()),
+// See tour-context's `blockedTarget` doc for why it's scoped by target, not a boolean.
+vi.mock('~/components/Tours/tour-context', async (importOriginal) => ({
+  ...(await importOriginal<typeof TourContext>()),
   useTourContext: () => ({ blockedTarget: '[data-tour="gen:submit"]' }),
 }));
 

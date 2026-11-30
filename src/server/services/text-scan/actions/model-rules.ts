@@ -3,7 +3,7 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { dataForModelsCache } from '~/server/redis/caches';
 import type { ModelMeta } from '~/server/schema/model.schema';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
+import { bustPublicModelResponseCache } from '~/server/services/public-model-response-cache';
 import { syncModelRulesHold } from '~/server/services/text-scan/actions/model-rules-hold';
 import {
   checkModelRulesLiteralHold,

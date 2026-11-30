@@ -11,8 +11,7 @@ import {
   getEventAccess,
   getEventScoringPhase,
 } from '~/server/events/event-access';
-import { birthday2026 } from '~/server/events/birthday2026.event';
-import { holiday2024 } from '~/server/events/holiday2024.event';
+import { events } from '~/server/events/registered-events';
 import { eventPointSeason, eventPointsWindow } from '~/server/events/points/keys';
 import { isEventPointsEnabled } from '~/server/events/points/enabled';
 import { readFlagRaceJson } from '~/server/events/scoring/award-results';
@@ -50,7 +49,7 @@ import { cosmeticCache, refreshUserCosmeticCache } from '~/server/redis/caches';
 import { queueWornCosmeticsUpdate } from '~/server/search-index/users.search-index';
 import { getEventDecorationDefinition } from '~/shared/constants/event-decoration.constants';
 
-export const events = [holiday2024, birthday2026];
+export { events };
 
 // How long after its end an event still gets its end-of-event cleanup. Evaluated per call, never at
 // module load: a list frozen at boot drops the event on the first deploy after it ends, and cleanup
