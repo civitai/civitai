@@ -609,6 +609,22 @@ func IsShadow(ctx context.Context) bool {
 	return v
 }
 
+type attemptKey struct{}
+
+// WithAttempt marks ctx's feed-service calls as attempt n of one request's feed call (1 when unmarked):
+// the short or whole second call after a failed first one is 2. Read only for the call's span.
+func WithAttempt(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, attemptKey{}, n)
+}
+
+// attempt is ctx's WithAttempt mark, 1 when there is none.
+func attempt(ctx context.Context) int {
+	if n, ok := ctx.Value(attemptKey{}).(int); ok && n > 0 {
+		return n
+	}
+	return 1
+}
+
 // Timeout is FEED_PRIMARY_TIMEOUT_MS.
 const Timeout = 5 * time.Second
 

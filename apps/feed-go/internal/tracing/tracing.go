@@ -54,6 +54,12 @@ type Config struct {
 	// Ratio is OTEL_TRACES_SAMPLE_RATIO when it parses as a number in [0, 1], else DefaultRatio (the
 	// Node app's rule).
 	Ratio float64
+	// ServiceVersion is the resource's service.version: the binary's release (main.version), set by
+	// the caller; empty = not set.
+	ServiceVersion string
+	// PodName is K8S_POD_NAME (the Deployment's downward API metadata.name), the resource's
+	// k8s.pod.name; empty = not set.
+	PodName string
 }
 
 // FromEnv reads Config through getenv (os.Getenv in production).
