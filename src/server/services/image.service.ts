@@ -6337,6 +6337,7 @@ export const getEntityCoverImage = async ({
           AND i."needsReview" IS NULL
           AND ${imageNotFlagged}
           AND ${coverRated}
+          AND ${coverNotBlocked}
           AND ${baseModelAllowed}
           ORDER BY e."entityId", mv.index,  p.id, i.index, i.id
         ) t
@@ -6376,6 +6377,7 @@ export const getEntityCoverImage = async ({
           AND i."needsReview" IS NULL
           AND ${imageNotFlagged}
           AND ${coverRated}
+          AND ${coverNotBlocked}
           AND ${baseModelAllowed}
           ORDER BY e."entityId", mv.index,  p.id, i.index, i.id
         ) t
@@ -6463,6 +6465,7 @@ export const getEntityCoverImage = async ({
             AND i."needsReview" IS NULL
             AND ${imageNotFlagged}
             AND ${coverRated}
+            AND ${coverNotBlocked}
             AND ${baseModelAllowed}
           ORDER BY e."entityId", i."postId", i.index, i.id
         ) t
