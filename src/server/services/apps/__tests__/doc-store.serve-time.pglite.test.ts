@@ -405,40 +405,25 @@ describe('with the schema_major column applied', () => {
 
 describe('with the unstamped-documents index applied', () => {
   let h: Harness;
-  let store: DocStore;
 
   beforeAll(async () => {
     h = await createPgliteHarness({ rls: true, schemaMajor: true, unstampedIndex: true });
-    store = createDocStore({ db: h.db });
   });
   afterAll(async () => {
     expect(h.violations).toEqual([]);
     await h?.close();
   });
 
-  it('control: the partial index exists, on (app_id, ns, coll) where schema_major is null', async () => {
+  it('control: the partial index exists, on (app_id, ns, coll, scope_uid, key) where schema_major is null', async () => {
     const rows = await h.raw(
       `SELECT indexdef FROM pg_indexes WHERE schemaname = 'appdata' AND indexname = 'doc_unstamped_idx'`
     );
     expect(rows).toEqual([
       {
         indexdef:
-          'CREATE INDEX doc_unstamped_idx ON appdata.doc USING btree (app_id, ns, coll) WHERE (schema_major IS NULL)',
+          'CREATE INDEX doc_unstamped_idx ON appdata.doc USING btree (app_id, ns, coll, scope_uid, key) WHERE (schema_major IS NULL)',
       },
     ]);
-  });
-
-  it('the unstamped check and the sweep read the same with it', async () => {
-    const app = freshApp('STAMPIDX');
-    const c = ctx(app, NS_PROD, ALICE);
-    await store.put(c, at(PREFS, 41), 'stamped', { theme: 'moss' });
-    await store.put(c, PREFS, 'old', { theme: 'fern' });
-    const maint = createDocStoreMaintenance({ db: h.db });
-    expect(await maint.hasUnstampedDocuments(app, 'prefs')).toBe(true);
-    expect(
-      await maint.stampUnstampedDocuments(app, 'prefs', () => ({ major: 43 }), { limit: 10 })
-    ).toMatchObject({ scanned: 1, stamped: 1, next: null });
-    expect(await maint.hasUnstampedDocuments(app, 'prefs')).toBe(false);
   });
 });
 

@@ -8,10 +8,17 @@
 --   (it names that column). Nothing applies this automatically.
 --
 -- WHAT IT ADDS: an index of exactly the unstamped documents, keyed like the table's primary key
---   prefix, so "does this collection still hold an unstamped document" (`hasUnstampedDocuments`:
---   the stamp sweep's hourly check and the serve-time approve guard) and the sweep's page read are
---   index probes, not scans of the collection. Once a collection is stamped the index holds none of
---   its rows, so it stays small. The store reads the same way with or without it.
+--   (`app_id, ns, coll, scope_uid, key`), so "does this collection still hold an unstamped
+--   document" (`hasUnstampedDocuments`: the stamp sweep's hourly check and the serve-time approve
+--   guard) is an index probe, and the sweep's keyset page (`SQL_UNSTAMPED_PAGE`: ordered by
+--   `scope_uid, key` after a cursor, with a LIMIT) reads the next rows in index order instead of
+--   fetching, filtering and sorting every remaining unstamped row. `key` is `COLLATE "C"`, as the
+--   cursor's comparison is. The store reads the same way with or without it.
+--
+-- SIZE: only the apps the stamp sweep runs for (`app-blocks-storage-stamp-backfill` on) get
+--   stamped, so every other app's legacy unstamped documents STAY in this index. Before applying,
+--   count them on the datastore to size the build:
+--   SELECT count(*) FROM appdata.doc WHERE schema_major IS NULL;
 --
 -- CONCURRENTLY, so writes are not blocked while it builds; that also means it CANNOT run inside a
 --   transaction block (no BEGIN/COMMIT here, and not through a client that wraps statements in
@@ -21,5 +28,5 @@
 -- IDEMPOTENT: IF NOT EXISTS. ROLLBACK: `20261130120000_appdata_doc_unstamped_idx.down.sql`.
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS doc_unstamped_idx
-  ON appdata.doc (app_id, ns, coll)
+  ON appdata.doc (app_id, ns, coll, scope_uid, key)
   WHERE schema_major IS NULL;
