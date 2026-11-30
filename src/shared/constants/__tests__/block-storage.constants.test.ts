@@ -29,8 +29,9 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
   // may declare one is the `app-blocks-storage-hooks` cohort's to decide (`storage-hooks.ts`).
   // `viewerKeyedDocs` is on: the `@me` routes serve it (`doc-store-viewer-keyed.ts`), and each
   // collection's writes wait on the `app-blocks-storage-viewer-keyed-open` switch. `extensions` is
-  // off: nothing merges an extension with its base yet.
-  it('ships with permission hooks and viewer-keyed documents on, and anyone-writes, owner writes, log collections, TTL, per-author write budgets, registry export and extensions switched off', () => {
+  // on: info names each extension's base for the SDK's `extended()`, and who may declare one is the
+  // `app-blocks-storage-extensions` cohort's to decide (`storage-extends.ts`).
+  it('ships with permission hooks, viewer-keyed documents and extensions on, and anyone-writes, owner writes, log collections, TTL, per-author write budgets and registry export switched off', () => {
     expect(APP_STORAGE_ENABLED_FEATURES).toEqual({
       anyoneWrites: false,
       ownerWrites: false,
@@ -40,7 +41,7 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
       hooks: true,
       registryExport: false,
       viewerKeyedDocs: true,
-      extensions: false,
+      extensions: true,
     });
     expect(Object.isFrozen(APP_STORAGE_ENABLED_FEATURES)).toBe(true);
   });
@@ -582,8 +583,22 @@ describe('extends (extensions of another app’s collection)', () => {
     expect(Object.hasOwn(parsed.collections.get('notes') ?? {}, 'extends')).toBe(false);
   });
 
-  it('extends_not_available: refused under the production switch, with that reason only', () => {
+  it('under the production switch (extensions on), a well-formed extends parses, extends carried', () => {
     const parsed = parseManifestStorage(manifest({ visibility: 'private', extends: EXT }));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.extendsProblems).toEqual([]);
+    expect(parsed.collections.get('notes')?.extends).toEqual({
+      from: 'notes-app',
+      collection: 'records',
+    });
+  });
+
+  // The rollback lever: switched back off, every `extends` is refused, with that reason only.
+  it('extends_not_available: refused with the switch off, with that reason only', () => {
+    const parsed = parse(manifest({ visibility: 'private', extends: EXT }), {
+      ...APP_STORAGE_ENABLED_FEATURES,
+      extensions: false,
+    });
     expect(parsed.extendsProblems).toEqual([
       { collection: 'notes', reason: 'extends_not_available' },
     ]);
@@ -611,9 +626,10 @@ describe('extends (extensions of another app’s collection)', () => {
   });
 
   it('extends_requires_private wins over the switch: a shared extension is told why, not "later"', () => {
-    const parsed = parseManifestStorage(
-      manifest({ visibility: 'shared', write: 'own', extends: EXT })
-    );
+    const parsed = parse(manifest({ visibility: 'shared', write: 'own', extends: EXT }), {
+      ...APP_STORAGE_ENABLED_FEATURES,
+      extensions: false,
+    });
     expect(parsed.extendsProblems).toEqual([
       { collection: 'notes', reason: 'extends_requires_private' },
     ]);

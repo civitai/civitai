@@ -563,6 +563,20 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       res.status(400).json({ error: 'Storage hook refused', storageHookErrors: e.problems });
       return;
     }
+    // A refused extension (outside the extensions cohort, or an approved `extends` changed) is the
+    // author's to fix too.
+    const { isStorageExtendsRefusal } = await import('~/server/services/apps/storage-extends');
+    if (isStorageExtendsRefusal(e)) {
+      await setCommitStatusSafe({
+        slug,
+        sha,
+        state: 'failure',
+        context: 'civitai/manifest-validation',
+        description: e.message.slice(0, 240),
+      });
+      res.status(400).json({ error: 'Storage extends refused', storageExtendsErrors: e.problems });
+      return;
+    }
     if (e instanceof AppDeveloperTermsNotAcceptedError) {
       await setCommitStatusSafe({
         slug,
