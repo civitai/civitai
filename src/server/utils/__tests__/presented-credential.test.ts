@@ -7,18 +7,18 @@ import {
 } from '~/server/utils/presented-credential';
 
 describe('PRESENTED_SESSION_COOKIE_NAMES', () => {
-  it('covers every session cookie name the edge routes match', () => {
-    // The literal list in the feed-go edge route matchers' Cookie regex. Pinned here as literals so a
-    // rename on either side shows up as a red test, not as a silently different split.
-    for (const name of [
-      '__Host-civ-token',
-      '__Secure-civ-token',
-      'civ-token',
-      '__Secure-civitai-token',
-      'civitai-token',
-    ]) {
-      expect(PRESENTED_SESSION_COOKIE_NAMES.has(name), name).toBe(true);
-    }
+  it('is exactly the session cookie names the edge routes match', () => {
+    // The literal list in the feed-go edge route matchers' Cookie regex, as a whole set, so a name
+    // added or dropped on either side shows up as a red test, not as a silently different split.
+    expect([...PRESENTED_SESSION_COOKIE_NAMES].sort()).toEqual(
+      [
+        '__Host-civ-token',
+        '__Secure-civ-token',
+        'civ-token',
+        '__Secure-civitai-token',
+        'civitai-token',
+      ].sort()
+    );
   });
 });
 

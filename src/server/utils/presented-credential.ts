@@ -15,8 +15,8 @@ import {
  * request that reached Node could have taken. Checked in the edge routes' order of precedence:
  *  1. `authorization`: an `Authorization` header is present (any value, empty included);
  *  2. `query_token`: the query string has a non-empty `token` parameter;
- *  3. `session_cookie`: the `Cookie` header names a session cookie (any value), current or legacy,
- *     under any prefix;
+ *  3. `session_cookie`: the `Cookie` header names one of the edge routes' session cookies
+ *     (`PRESENTED_SESSION_COOKIE_NAMES`, any value);
  *  4. `none`: none of those.
  *
  * Labels only ever take these four values.
@@ -29,10 +29,14 @@ export const PRESENTED_CREDENTIALS = [
 ] as const;
 export type PresentedCredential = (typeof PRESENTED_CREDENTIALS)[number];
 
-/** Every name a session cookie can be sent under: current and legacy base, each unprefixed, `__Secure-` and `__Host-`. */
+/**
+ * The session cookie names the edge routes match: the current base unprefixed, `__Secure-` and
+ * `__Host-`, and the legacy base unprefixed and `__Secure-` (it was never set under `__Host-`).
+ */
 export const PRESENTED_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set([
   ...allCookieNames(SESSION_COOKIE_BASE),
-  ...allCookieNames(LEGACY_SESSION_COOKIE_BASE),
+  LEGACY_SESSION_COOKIE_BASE,
+  `__Secure-${LEGACY_SESSION_COOKIE_BASE}`,
 ]);
 
 type HeaderBag = Record<string, string | string[] | undefined>;

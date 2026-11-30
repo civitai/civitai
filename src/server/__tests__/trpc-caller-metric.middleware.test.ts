@@ -59,6 +59,11 @@ async function loadCaller(flag: 'true' | 'false') {
       }),
       // Only the SSR prefetch counter case calls this one.
       ssr: publicProcedure.query(async () => 'pong'),
+      // Only the calls counter case calls these two, so the seconds cases keep their own rows.
+      counted: publicProcedure.query(async () => 'pong'),
+      countedFail: publicProcedure.query(async () => {
+        throw new Error('boom');
+      }),
     }),
   });
   return createCallerFactory(appRouter);
@@ -126,14 +131,14 @@ describe('publicProcedure records caller-class seconds only when TRPC_CALLER_MET
 
   it('ON: the calls counter counts each call exactly once, by path and caller class', async () => {
     const createCaller = await loadCaller('true');
-    await createCaller(ctxFor({ id: 1 }, { 'user-agent': 'Mozilla/5.0' })).probe.keyed();
-    await createCaller(ctxFor(null, { 'user-agent': 'Mozilla/5.0' })).probe.keyed();
-    await createCaller(ctxFor(null, { 'user-agent': 'Mozilla/5.0' })).probe.keyed();
+    await createCaller(ctxFor({ id: 1 }, { 'user-agent': 'Mozilla/5.0' })).probe.counted();
+    await createCaller(ctxFor(null, { 'user-agent': 'Mozilla/5.0' })).probe.counted();
+    await createCaller(ctxFor(null, { 'user-agent': 'Mozilla/5.0' })).probe.counted();
     await createCaller(
       ctxFor(null, { 'user-agent': 'Mozilla/5.0' }, { apiKeyId: 7 })
-    ).probe.keyed();
+    ).probe.counted();
     await expect(
-      createCaller(ctxFor({ id: 2 }, { 'user-agent': 'Mozilla/5.0' })).probe.fail()
+      createCaller(ctxFor({ id: 2 }, { 'user-agent': 'Mozilla/5.0' })).probe.countedFail()
     ).rejects.toThrow('boom');
 
     const calls = Object.fromEntries(
@@ -142,10 +147,10 @@ describe('publicProcedure records caller-class seconds only when TRPC_CALLER_MET
         return [`${l.path} ${l.caller}`, r.value];
       })
     );
-    expect(calls['probe.keyed session']).toBe(1);
-    expect(calls['probe.keyed anon_browser']).toBe(2);
-    expect(calls['probe.keyed api_key']).toBe(1);
-    expect(calls['probe.fail session']).toBe(1);
+    expect(calls['probe.counted session']).toBe(1);
+    expect(calls['probe.counted anon_browser']).toBe(2);
+    expect(calls['probe.counted api_key']).toBe(1);
+    expect(calls['probe.countedFail session']).toBe(1);
     expect(await instrumentationRegistry.metrics()).toContain(`# TYPE ${CALLS} counter`);
   });
 
