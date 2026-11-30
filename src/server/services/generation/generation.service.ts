@@ -1,4 +1,5 @@
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
   GENERATION_CONFIG_UNAVAILABLE_MESSAGE,
   GenerationConfigUnavailableError,
@@ -538,7 +539,7 @@ async function getMediaGenerationData({
 }): Promise<GenerationData> {
   const visible = await assertImageVisibleToViewer({
     id,
-    userId: user?.id,
+    userId: ownerOrModeratorViewer(mediaViewer)?.id,
     isModerator: user?.isModerator,
   });
   const showMedia = await viewerCanSeeImageMedia(mediaViewer, visible);

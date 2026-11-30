@@ -305,6 +305,8 @@ export type RemixAppCaller = {
   /** The request's domain colour is green: no mature output, no mature tier. */
   isGreenDomain: boolean;
   isApiCaller: boolean;
+  /** `credentialViews(ctx).asOwner`: whether the caller reads its own unpublished or private images. */
+  ownerView: boolean;
   track?: unknown;
 };
 
@@ -340,7 +342,7 @@ export const viewerOf = (caller: Pick<RemixAppCaller, 'isGreenDomain' | 'user'>)
 function assertVisible(imageId: number, caller: RemixAppCaller, confirmBlockOnPrimary: boolean) {
   return assertImageVisibleToViewer({
     id: imageId,
-    userId: caller.user.id,
+    userId: caller.ownerView ? caller.user.id : undefined,
     isModerator: caller.user.isModerator,
     confirmBlockOnPrimary,
   });
@@ -575,12 +577,12 @@ async function quoteBuiltRun(
  */
 async function resolveTeamRemix(
   imageId: number,
-  caller: Pick<RemixAppCaller, 'user'>,
+  caller: Pick<RemixAppCaller, 'user' | 'ownerView'>,
   { onPrimary }: { onPrimary: boolean }
 ) {
   const { userId: ownerId } = await assertImageVisibleToViewer({
     id: imageId,
-    userId: caller.user.id,
+    userId: caller.ownerView ? caller.user.id : undefined,
     isModerator: caller.user.isModerator,
     confirmBlockOnPrimary: onPrimary,
   });

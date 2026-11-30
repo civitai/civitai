@@ -204,7 +204,7 @@ describe('getGenerationData - image visibility', () => {
     await getGenerationData({
       query: { type, id: 1, generation: false },
       user: otherUser as SessionUser,
-      mediaViewer: {} as never,
+      mediaViewer: { user: otherUser } as never,
     });
     expect(assertImageVisibleToViewer).toHaveBeenCalledTimes(1);
     expect(assertImageVisibleToViewer).toHaveBeenCalledWith({

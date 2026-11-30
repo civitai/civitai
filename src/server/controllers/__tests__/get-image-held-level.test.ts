@@ -165,7 +165,34 @@ describe('getImageHandler, the image page', () => {
       cache: null,
     } as unknown as HandlerCtx;
     await getImageHandler({ input: { id: 1 }, ctx });
-    expect(image).toHaveBeenCalledWith(expect.objectContaining({ ownerSeesHeld: false }));
+    expect(image).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: undefined, ownerSeesHeld: false })
+    );
+  });
+
+  it('reads a scoped API key as no one, so its owner gets no private or unpublished image', async () => {
+    image.mockResolvedValueOnce({
+      id: 1,
+      postId: null,
+      url: 'media-key',
+      nsfwLevel: 1,
+      metadata: null,
+      user: { id: UPLOADER },
+    });
+    const ctx = {
+      user: { id: UPLOADER },
+      tokenScope: TokenScope.MediaRead,
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      features: { canViewNsfw: true },
+      req: { headers: {} },
+      cache: null,
+    } as unknown as HandlerCtx;
+    await getImageHandler({ input: { id: 1 }, ctx });
+    expect(image).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: undefined, ownerSeesHeld: false })
+    );
   });
 });
 

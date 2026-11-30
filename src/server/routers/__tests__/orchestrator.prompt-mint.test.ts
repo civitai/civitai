@@ -51,7 +51,7 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
 const OWNER = 10;
 const VIEWER = 20;
 
-const caller = (userId = VIEWER) =>
+const caller = (userId = VIEWER, credential: object = {}) =>
   orchestratorRouter.createCaller({
     user: {
       id: userId,
@@ -67,10 +67,11 @@ const caller = (userId = VIEWER) =>
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
     apiKeyId: null,
+    ...credential,
   } as never);
 
-const mint = (userId = VIEWER, imageId = 1) =>
-  caller(userId)
+const mint = (userId = VIEWER, imageId = 1, credential: object = {}) =>
+  caller(userId, credential)
     .mintPromptProvenance({ imageId })
     .then(
       (result) => ({ ok: true as const, token: result.provenance }),
@@ -182,6 +183,17 @@ describe('orchestrator.mintPromptProvenance', () => {
     await seed({ post: { '"publishedAt"': 'NULL' } });
 
     expect((await mint(OWNER)).ok).toBe(true);
+  });
+
+  it("refuses the owner's unpublished image on a scoped AI-services key", async () => {
+    await seed({ post: { '"publishedAt"': 'NULL' } });
+    const key = { apiKeyId: 7, apiKeyType: 'User', subject: { type: 'apiKey', id: 7 } };
+
+    expect(await mint(OWNER, 1, { ...key, tokenScope: TokenScope.AIServicesRead })).toEqual({
+      ok: false,
+      code: 'NOT_FOUND',
+    });
+    expect((await mint(OWNER, 1, { ...key, tokenScope: TokenScope.Full })).ok).toBe(true);
   });
 
   const refusals: [string, Parameters<typeof seed>[0]][] = [
