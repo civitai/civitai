@@ -31,7 +31,12 @@ export const UPLOAD_BYTES_DEADLINE_MS = 1_500;
 const CONCURRENCY = 4;
 /** Bounds the reads one call makes. */
 const MAX_READS = 16;
-const MARKER_TTL_SECONDS = 24 * 60 * 60;
+/**
+ * A passed key usually gets its Image row within minutes, and the row skip covers it from then, so
+ * its marker is kept short to bound Redis memory. The others are kept a day.
+ */
+const markerTtlSeconds = (outcome: UploadBytesOutcome) =>
+  outcome === 'passed' ? 60 * 60 : 24 * 60 * 60;
 const MARKER_DEADLINE_MS = 300;
 const MEMO_TTL_MS = 10 * 60 * 1000;
 const MEMO_MAX = 5_000;
@@ -55,6 +60,7 @@ const markerKey = (key: string) =>
 /** Keys this process checked recently, so the two checks one save runs read the store once. */
 const recent = new Map<string, number>();
 
+/** Claimed before the read, so a key whose read failed is also skipped here until the memo expires. */
 function claimRecent(key: string, now: number) {
   const at = recent.get(key);
   if (at !== undefined && now - at < MEMO_TTL_MS) return false;
@@ -297,7 +303,7 @@ async function keysWithRows(keys: string[]) {
 async function mark(key: string, outcome: UploadBytesOutcome, etag: string | null) {
   try {
     await withDeadline(
-      redis.set(markerKey(key), `${outcome}:${etag ?? ''}`, { EX: MARKER_TTL_SECONDS }),
+      redis.set(markerKey(key), `${outcome}:${etag ?? ''}`, { EX: markerTtlSeconds(outcome) }),
       MARKER_DEADLINE_MS
     );
   } catch {

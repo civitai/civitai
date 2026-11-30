@@ -181,7 +181,7 @@ describe('upload bytes check', () => {
     expect(redisMock.redis.set).toHaveBeenCalledWith(
       expect.stringContaining(key),
       'passed:"etag-1"',
-      { EX: 24 * 60 * 60 }
+      { EX: 60 * 60 }
     );
 
     // Another process: the marker it finds answers for it.
@@ -191,6 +191,24 @@ describe('upload bytes check', () => {
       { key, outcome: 'skipped_seen' },
     ]);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a marker an hour for a passed key and a day for one that did not pass', async () => {
+    const keys = [stored(media.png), stored(Buffer.from('<html>')), stored(ftyp('qt  ', []))];
+
+    await checkUploadBytes({ keys, site: 'test' });
+
+    const ttls = new Map(
+      redisMock.redis.set.mock.calls.map(([, value, options]) => [
+        String(value).split(':')[0],
+        (options as { EX: number }).EX,
+      ])
+    );
+    expect(Object.fromEntries(ttls)).toEqual({
+      passed: 60 * 60,
+      mismatched: 24 * 60 * 60,
+      other_container: 24 * 60 * 60,
+    });
   });
 
   it('reads nothing when called with a transaction client', async () => {
