@@ -1572,6 +1572,26 @@ describe("bounty image reads give a scoped key no owner's view", () => {
     expect(await ids(scopedKey)).toEqual([]);
   });
 
+  it("keeps the owner's own minor-flagged mature image off a scoped key in the feed", async () => {
+    const minorMature = {
+      ...ownImage,
+      id: 42,
+      minor: true,
+      nsfwLevel: NsfwLevel.R,
+      nsfwLefel: NsfwLevel.R,
+    };
+    mockImagesForBounties.mockResolvedValue({ 9: [minorMature] });
+    const ids = async (ctx: object) => {
+      const { items } = await getInfiniteBountiesHandler({
+        input: { limit: 10, period: 'AllTime', sort: 'Newest' } as never,
+        ctx: ctx as never,
+      });
+      return ((items[0]?.images ?? []) as { id: number }[]).map((i) => i.id);
+    };
+    expect(await ids(session)).toEqual([42]);
+    expect(await ids(scopedKey)).toEqual([]);
+  });
+
   it("tells only the owner's view that the bounty is flagged and appealable", async () => {
     const { TEXT_SCAN_FLAGS_KEY } = await import('~/server/services/text-scan/flag-snapshot');
     dbMock.dbRead.bounty.findUnique.mockResolvedValue({
