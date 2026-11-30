@@ -866,6 +866,32 @@ describe('pickWinnersForChallenge — a user’s representative comes from the l
     expect(recapCreators).toEqual([...new Set(recapCreators)]);
   });
 
+  it("refills a withheld place with that user's next entry in ladder order, and recaps only it", async () => {
+    mockJudgeRow('pairwise-ladder');
+    mockScoredRows([...FIELD, { imageId: 6, userId: 100, username: 'alice', aesthetic: 1 }]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]); // winner cooldown
+    // alice's ladder-best (1) is withheld after ranking; her next (4) ranks above bob's 5.
+    answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+    rankAs([1, 4, 2, 5, 6]);
+    mockSelectWinners.mockResolvedValue([
+      { userId: 100, imageId: 1, reason: 'first' },
+      { userId: 200, imageId: 2, reason: 'second' },
+    ]);
+    recapOnly();
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(
+      mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.imageId, row.place])
+    ).toEqual([
+      [200, 2, 1],
+      [100, 4, 2],
+    ]);
+    // The recap pool holds alice once: the placed entry, not her other sendable one (6).
+    const pool = mockGenerateWinners.mock.calls.at(-1)![0].entries as { creatorId: number }[];
+    expect(pool.filter((entry) => entry.creatorId === 100)).toHaveLength(1);
+  });
+
   it('leaves legacy deduping before the ranking, by absolute score, exactly as it was', async () => {
     mockResolveJudgingEngine.mockResolvedValue({
       ...engine,

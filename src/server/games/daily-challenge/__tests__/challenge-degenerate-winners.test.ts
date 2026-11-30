@@ -200,12 +200,16 @@ function mockChallengeJudgeRow(source: string) {
   ]);
 }
 
-function mockJudgedEntryRows(rows: Array<{ imageId: number; userId: number; username: string }>) {
+function mockJudgedEntryRows(
+  rows: Array<{ imageId: number; userId: number; username: string; score?: number }>
+) {
   mockDbReadQueryRaw.mockResolvedValueOnce(
-    rows.map((row) => ({
+    rows.map(({ score, ...row }) => ({
       ...row,
       note: JSON.stringify({
-        score: { theme: 10, aesthetic: 8, humor: 8, wittiness: 8 },
+        score: score
+          ? { theme: score, aesthetic: score, humor: score, wittiness: score }
+          : { theme: 10, aesthetic: 8, humor: 8, wittiness: 8 },
         summary: `entry by ${row.username}`,
       }),
     }))
@@ -276,6 +280,57 @@ describe('pickWinnersForChallenge degenerate guard', () => {
       ([query]) => Array.isArray(query) && (query as string[]).join('').includes('closeRefusals')
     );
     expect(counted).toBe(true);
+  });
+
+  it("places a sole entrant's next sendable entry when their best is withheld after review", async () => {
+    mockChallengeJudgeRow(ChallengeSource.System);
+    mockJudgedEntryRows([
+      { imageId: 1, userId: 100, username: 'alice', score: 9 },
+      { imageId: 2, userId: 100, username: 'alice', score: 6 },
+    ]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+    answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(mockGenerateWinners).not.toHaveBeenCalled();
+    expect(mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.imageId])).toEqual([
+      [100, 2],
+    ]);
+    expect(mockCreateChallengeWinner).toHaveBeenCalledWith(
+      expect.objectContaining({ place: 1, buzzAwarded: 500 })
+    );
+  });
+
+  it("refills a withheld legacy pick with that entrant's next sendable entry when it ranks next", async () => {
+    mockChallengeJudgeRow(ChallengeSource.System);
+    mockJudgedEntryRows([
+      { imageId: 1, userId: 100, username: 'alice', score: 10 },
+      { imageId: 4, userId: 100, username: 'alice', score: 9 },
+      { imageId: 2, userId: 200, username: 'bob', score: 8 },
+      { imageId: 3, userId: 300, username: 'carol', score: 7 },
+    ]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+    answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+    mockGenerateWinners.mockResolvedValue({
+      process: 'llm',
+      outcome: 'llm-picked',
+      model: 'test-model',
+      usage: {},
+      winners: [
+        { creator: 'bob', creatorId: 200, reason: 'best' },
+        { creator: 'alice', creatorId: 100, reason: 'second' },
+      ],
+    });
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(
+      mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.imageId, row.place])
+    ).toEqual([
+      [200, 2, 1],
+      [100, 4, 2],
+    ]);
   });
 
   it('completes a legacy challenge refunded once its withheld-winner refusals reach the cap', async () => {

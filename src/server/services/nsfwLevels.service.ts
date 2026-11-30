@@ -356,7 +356,10 @@ export async function updatePostNsfwLevels(postIds: number[]): Promise<PostNsfwL
         AND EXISTS (SELECT 1 FROM "Image" i WHERE i."postId" = p.id)
     )
     UPDATE "Post" p
-    SET "nsfwLevel" = next."nsfwLevel"
+    SET "nsfwLevel" = next."nsfwLevel",
+      -- A post published before it was rated is first readable now: stamp it so the post @mention
+      -- read (postMentionsSql) sees it.
+      "updatedAt" = CASE WHEN p."nsfwLevel" = 0 THEN now() ELSE p."updatedAt" END
     FROM next
     WHERE next.id = p.id AND next."nsfwLevel" != p."nsfwLevel"
     RETURNING p.id, next."before", p."nsfwLevel" "after";

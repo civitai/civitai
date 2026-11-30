@@ -98,6 +98,10 @@ import { getCosmeticsForEntity } from '~/server/services/cosmetic.service';
 import { canViewCollectionPost } from '~/server/services/post-collection-visibility';
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
 import {
+  markPostTextVerdictStale,
+  postScannedTextChanged,
+} from '~/server/services/text-scan/post-text-verdict';
+import {
   canViewModelVersion,
   MODEL_VERSION_NOT_FOUND,
   modelVersionVisibilitySelect,
@@ -1270,6 +1274,10 @@ export const updatePost = async ({
     const downed = target
       ? await readDownedVersion(tx, target.modelVersionId, target.ownsModel ? 'share' : false)
       : false;
+    const textBefore =
+      restData.title !== undefined || restData.detail !== undefined
+        ? await tx.post.findUnique({ where: { id }, select: { title: true, detail: true } })
+        : null;
     const updated = await tx.post.update({
       where: { id, userId: !user.isModerator ? user.id : undefined },
       data: {
@@ -1279,6 +1287,8 @@ export const updatePost = async ({
         detail: restData.detail === undefined ? undefined : restData.detail || null,
       },
     });
+    if (textBefore && postScannedTextChanged(textBefore, updated))
+      await markPostTextVerdictStale(tx, id);
     if (publishedAt !== undefined) {
       // Anti-bump guard: publishedAt is immutable once a post has gone
       // public. Allowed transitions: NULL (Draft/Unpublished) -> set, or

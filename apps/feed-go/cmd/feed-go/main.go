@@ -805,10 +805,13 @@ func run(log *slog.Logger) error {
 		}
 		searchDeps.Upstream = cl
 		// FEED_GO_SEARCH_PARITY_FACET_COUNTS: the replay's churn check reads each index's updatedAt from
-		// the same backend, with the same key, as the search calls.
-		if sc.ParityFacetCounts {
-			searchDeps.IndexStamps = cl
+		// the same backend as the search calls, with FEED_GO_SEARCH_METADATA_API_KEY when set, else the
+		// search calls' own key (searchIndexStamper).
+		stamps, err := searchIndexStamper(sc, cl)
+		if err != nil {
+			return err
 		}
+		searchDeps.IndexStamps = stamps
 	}
 	log.Info("site-search backend call", "fast_decode", sc.FastDecode, "accept_br", sc.AcceptBrotli, "http1", sc.HTTP1)
 	if passthrough, err := searchPassthroughSwitch(ctx, cfg, sc, log); err != nil {
@@ -987,7 +990,8 @@ func run(log *slog.Logger) error {
 		"trpc_routes", srv.Parity != nil && srv.Parity.Upstream != nil, "v1_model_routes", srv.Parity != nil && srv.Parity.V1Upstream != nil,
 		"search_route", srv.Parity != nil && srv.Parity.SearchUpstream != nil,
 		"FEED_GO_SEARCH_PARITY_FACET_COUNTS", srv.Parity != nil && srv.Parity.SearchFacetCounts,
-		"search_index_stamps", searchDeps.IndexStamps != nil)
+		"search_index_stamps", searchDeps.IndexStamps != nil,
+		"search_index_stamps_own_key", searchDeps.IndexStamps != nil && sc.MetadataAPIKey != "")
 	// The images route's replays only with FEED_GO_SERVE_PARITY_V1_IMAGES, added to the sampler built
 	// above (built after every route's target is known, so nothing set here is overwritten).
 	if mc.ParityImages && parityImagesTarget != nil {

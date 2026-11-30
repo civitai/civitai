@@ -105,7 +105,7 @@ export const contestCollectionYoutubeUpload = createJob(
               continue;
             }
 
-            // Skipped with no record anywhere; a later run reads it again only while setLastRun
+            // No record is kept for a withheld item; it is re-read each run only while setLastRun
             // stays commented out.
             if (!(await mayLeaveSite(item.imageId))) continue;
 
