@@ -80,8 +80,7 @@ export async function getMetadata(file: File | Blob | Uint8Array | string) {
 
 /**
  * The package's `readMetadata` only accepts image bytes, so tags lifted out of another container
- * (video) go through its parser registry directly — the same detect/parse walk, the same civitai
- * plugin, then the same imageMetaSchema pass as getMetadata().
+ * (video) go through its parser registry directly, with the same civitai plugin.
  */
 function parseMetadataFromTags(tags: Record<string, unknown>) {
   try {

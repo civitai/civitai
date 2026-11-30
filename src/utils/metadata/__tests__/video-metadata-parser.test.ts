@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { getVideoMetadata, VideoMetadataParser } from '~/utils/metadata';
+import { getVideoMetadata, parsePromptMetadata, VideoMetadataParser } from '~/utils/metadata';
+import { detectVideoContainer } from '~/utils/metadata/video-metadata';
 
 const encoder = new TextEncoder();
 
@@ -382,4 +383,86 @@ describe('video upload metadata compatibility', () => {
       expect(meta?.comfy).toBeUndefined();
     }
   );
+});
+
+describe('a full A1111 parameters string through the video path', () => {
+  const parameters = [
+    'masterpiece, 1girl, city street at night, <lora:detail_tweaker:0.6>',
+    'Negative prompt: lowres, bad anatomy, watermark',
+    'Steps: 28, Sampler: DPM++ 2M, Schedule type: Karras, CFG scale: 6.5, Seed: 1234567890, ' +
+      'Size: 832x1216, Model hash: 7f96a1a9ca, Model: ponyDiffusionV6XL, Denoising strength: 0.4, ' +
+      'Clip skip: 2, Hires upscale: 1.5, Hires steps: 12, Hires upscaler: 4x-UltraSharp, ' +
+      'Lora hashes: "detail_tweaker: 3c5ba1a4bd4e", Version: f2.0.1v1.10.1-previous-313-g8a042934',
+  ].join('\n');
+
+  it.each([mp4Fixture, webmFixture])(
+    'matches the pasted-text parse, hires and resources included',
+    async (fixture) => {
+      const meta = await getVideoMetadata(fixture({ parameters }));
+      expect(meta).toEqual(parsePromptMetadata(parameters));
+      expect(meta).toMatchObject({
+        steps: 28,
+        seed: 1234567890,
+        cfgScale: 6.5,
+        width: 832,
+        height: 1216,
+        'Hires upscale': '1.5',
+        'Hires steps': '12',
+        'Hires upscaler': '4x-UltraSharp',
+        hashes: { 'lora:detail_tweaker': '3c5ba1a4bd4e', model: '7f96a1a9ca' },
+        resources: [
+          { type: 'lora', name: 'detail_tweaker', weight: 0.6, hash: '3c5ba1a4bd4e' },
+          { type: 'model', name: 'ponyDiffusionV6XL', hash: '7f96a1a9ca' },
+        ],
+      });
+    }
+  );
+});
+
+describe('detectVideoContainer', () => {
+  const ftyp = (brand: string) =>
+    new Blob([mp4Box('ftyp', concat(encoder.encode(brand), uint32(0), encoder.encode('mif1')))]);
+
+  it.each(['avif', 'avis', 'heic', 'mif1'])(
+    'treats an ftyp with the %s brand as an image',
+    async (brand) => {
+      expect(await detectVideoContainer(ftyp(brand))).toBeUndefined();
+    }
+  );
+
+  it.each(['isom', 'mp42', 'qt  '])('treats an ftyp with the %s brand as mp4', async (brand) => {
+    expect(await detectVideoContainer(ftyp(brand))).toBe('mp4');
+  });
+});
+
+describe('WebM tag walk', () => {
+  const tagsElement = (metadata: Record<string, string>) =>
+    ebmlElement(
+      ebmlIds.tags,
+      ebmlElement(
+        ebmlIds.tag,
+        concat(...Object.entries(metadata).map(([name, value]) => simpleTag(name, value)))
+      )
+    );
+  const cluster = ebmlElement(new Uint8Array([0x1f, 0x43, 0xb6, 0x75]), new Uint8Array([0]));
+
+  it('reads a Tags element written after the clusters', async () => {
+    const clusters = Array.from({ length: 50 }, () => cluster);
+    const segmentPayload = concat(
+      tagsElement({ PROMPT: prompt, WORKFLOW: workflow }),
+      ...clusters,
+      tagsElement({ EXTRAMETADATA: JSON.stringify({ prompt: 'Eclipse override' }) })
+    );
+    const file = new Blob([
+      ebmlElement(ebmlIds.header),
+      ebmlElement(ebmlIds.segment, segmentPayload, 4),
+    ]);
+
+    const parser = await VideoMetadataParser(file);
+    expect(parser.exif).toEqual({
+      prompt,
+      workflow,
+      extraMetadata: { prompt: 'Eclipse override' },
+    });
+  });
 });
