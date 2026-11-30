@@ -229,7 +229,8 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
       if (blocked) throw throwNotFoundError();
     }
 
-    const isOwner = !!user && user.id === bounty.user?.id;
+    const ownerViewer = ownerOrModeratorViewer(ctx);
+    const isOwner = !!ownerViewer && ownerViewer.id === bounty.user?.id;
     const poiFlagged = isOwner && isBountyFlagAppealable(bounty);
     const poiAppeal =
       poiFlagged && user

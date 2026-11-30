@@ -575,7 +575,9 @@ async function getMediaGenerationData({
     showMedia &&
     (await viewerCanSeeSourceMedia(mediaViewer, { id, userId: visible.userId }, rawMeta));
   const storedMeta = showSourceMedia ? rawMeta : withoutMediaReferences(rawMeta);
-  const canSeeHiddenPrompt = !!user && (user.isModerator || user.id === media.userId);
+  const promptViewer = ownerOrModeratorViewer(mediaViewer);
+  const canSeeHiddenPrompt =
+    !!promptViewer && (!!promptViewer.isModerator || promptViewer.id === media.userId);
   const initialMeta =
     media.hideMeta && !canSeeHiddenPrompt ? stripHiddenPrompt(storedMeta) : storedMeta;
   const imageResources = getMetaResources(initialMeta);

@@ -1463,6 +1463,24 @@ describe("bounty image reads give a scoped key no owner's view", () => {
     ],
   ];
 
+  it("tells only the owner's view that the bounty is flagged and appealable", async () => {
+    const { TEXT_SCAN_FLAGS_KEY } = await import('~/server/services/text-scan/flag-snapshot');
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue({
+      id: 9,
+      name: 'B',
+      availability: 'Public',
+      poi: true,
+      user: { id: OWNER },
+      details: null,
+      tags: [],
+      meta: { [TEXT_SCAN_FLAGS_KEY]: { poi: { workflowId: 'wf-1' } } },
+    } as never);
+    const flagged = async (ctx: object) =>
+      (await getBountyHandler({ input: { id: 9 }, ctx: ctx as never })).poiFlagged;
+    expect(await flagged(session)).toBe(true);
+    expect(await flagged(scopedKey)).toBe(false);
+  });
+
   it.each(reads)(
     '%s asks as no owner on a scoped key, and as the owner on a session',
     async (_, read, mock) => {
