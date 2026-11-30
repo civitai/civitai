@@ -8,8 +8,10 @@
  * `--readback` only counts, on `DATABASE_REPLICA_URL`: run it before and after the apply.
  * Without `--apply` the void runs on `DATABASE_URL` inside a transaction that is rolled back, so the
  * numbers it prints are the ones an apply would produce. `--apply` commits only when `--expect` equals
- * the in-scope count it finds, from a clean checkout, and when the control count (open items on an
- * unblocked image) is the same after the void as before it.
+ * the in-scope count it finds, from a clean checkout, and when every check in `voidChecks` passes.
+ * The run is one REPEATABLE READ transaction, so queue traffic during it cannot move the counts; a
+ * moderator writing to an item it is voiding fails it with a serialization error (40001), nothing
+ * written: re-run the dry run, then the apply. `ms` in the report is how long each pass held it.
  *
  * An item with a block majority the sweep has not acted on is left for the sweep (`pendingBlock`).
  * An item a moderator holds is left until the lease ends (`held` in the counts). Re-run the dry run
@@ -25,7 +27,8 @@ import pg from 'pg';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
   readVoidCounts,
-  voidBlockedElsewhere,
+  runBlockedElsewhereVoid,
+  VoidAborted,
   type VoidReadback,
 } from '../src/lib/server/scan-label-void';
 
@@ -48,18 +51,6 @@ function connect(name: string): Kysely<DB> {
     }),
   });
 }
-
-type VoidReport = {
-  mode: 'apply' | 'dry-run';
-  sha: string;
-  at: string;
-  before: VoidReadback;
-  after: VoidReadback;
-  voided: number;
-  done: boolean;
-  checks: Record<string, boolean>;
-  voidedIds: number[];
-};
 
 /** Done only when nothing is left in scope, held on a card, or waiting for the block sweep. */
 const isDone = (c: VoidReadback) => c.inScope === 0 && c.held === 0 && c.pendingBlock === 0;
@@ -102,58 +93,27 @@ async function main() {
   }
 
   const db = connect('DATABASE_URL');
+  const stamp = () => ({ sha, at: new Date().toISOString() });
   try {
-    const report = await db
-      .transaction()
-      .execute(async (trx) => {
-        const before = await readVoidCounts(trx);
-        if (apply && before.inScope !== expected)
-          throw new Error(
-            `in scope is ${before.inScope}, --expect was ${expected}: nothing written`
-          );
-        const voidedIds = await voidBlockedElsewhere(trx);
-        const after = await readVoidCounts(trx);
-        const checks = {
-          voidedAllInScope: voidedIds.length === before.inScope && after.inScope === 0,
-          controlUnchanged: after.control === before.control,
-          pendingBlockUnchanged: after.pendingBlock === before.pendingBlock,
-          openDroppedByVoided: before.open - after.open === voidedIds.length,
-          voidedCountRose: after.voided - before.voided === voidedIds.length,
-        };
-        const report: VoidReport = {
-          mode: apply ? 'apply' : 'dry-run',
-          sha,
-          at: new Date().toISOString(),
-          before,
-          after,
-          voided: voidedIds.length,
-          done: isDone(after),
-          checks,
-          voidedIds,
-        };
-        if (!Object.values(checks).every(Boolean))
-          throw Object.assign(new Error('a check failed: nothing written'), { report });
-        // A dry run rolls the void back by throwing out of the transaction.
-        if (!apply) throw Object.assign(new Error('dry run'), { report, dryRun: true });
-        return report;
-      })
-      .catch((e: Error & { report?: VoidReport; dryRun?: boolean }) => {
-        if (e.dryRun) return e.report;
-        if (e.report) console.log(JSON.stringify(e.report));
-        throw e;
-      });
-    console.log(JSON.stringify(report));
+    const run = await runBlockedElsewhereVoid(db, { apply, expected }).catch((e: Error) => {
+      if (e instanceof VoidAborted && e.report)
+        console.log(JSON.stringify({ ...stamp(), ...e.report, done: isDone(e.report.after) }));
+      throw e;
+    });
+    console.log(JSON.stringify({ ...stamp(), ...run, done: isDone(run.after) }));
     console.error(`[void-blocked-elsewhere] ${apply ? 'COMMITTED' : 'DRY RUN, rolled back'}`);
-    if (report)
-      console.error(
-        `[void-blocked-elsewhere] ${apply ? '' : 'after an apply, '}${doneLine(report.after)}`
-      );
+    console.error(
+      `[void-blocked-elsewhere] ${apply ? '' : 'after an apply, '}${doneLine(run.after)}`
+    );
   } finally {
     await db.destroy();
   }
 }
 
-main().catch((e) => {
-  console.error(`[void-blocked-elsewhere] ${(e as Error).message}`);
+main().catch((e: Error & { code?: string }) => {
+  const code = e.code
+    ? ` (${e.code}${e.code === '40001' ? ': an item changed mid-run, nothing written' : ''})`
+    : '';
+  console.error(`[void-blocked-elsewhere] ${e.message}${code}`);
   process.exit(1);
 });
