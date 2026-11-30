@@ -21,7 +21,6 @@ import type { MigrationMutationOp } from '~/server/services/apps/storage-schema-
 import {
   applyMigrationOps,
   checkStorageMigrations,
-  isFieldDisallowed,
 } from '~/server/services/apps/storage-schema-migrations';
 import type {
   AppStorageCollectionSchema,
@@ -135,24 +134,26 @@ export function isAdditive(
  * those are translated, in their declared order:
  *   - `default` and `rename` mean the same in both: fill a missing field; move a present field to
  *     an absent one.
- *   - `remove`: the store removes only a value the new schema refuses, the proposal's step
- *     unconditionally. They agree where the new schema refuses the field outright (a removed
- *     property), and only there is it translated. A `remove` covering a narrowing of a field the
- *     schema still allows is left out: a body whose value fits is then kept whole, and one whose
- *     value does not fails `@v{n+1}` and is not migrated, which never drops a valid value.
+ *   - `remove` is the proposal's step: delete the field, whatever its value (D5, decided
+ *     unconditional). Every `remove` of the plan is translated, a `remove` covering a narrowing of
+ *     a field the new schema still allows included, so the chain the store serves through
+ *     ({@link applyMajorChain}) and the `x-migrateFrom` the registry adapter publishes are the
+ *     same list, applied the same way.
  *   - `acknowledge` changes nothing (the store refuses a violating document on its next write),
  *     so it has no step: a body that still violates the narrowing fails `@v{n+1}` after the
  *     steps, and the proposal says such a body is not migrated.
+ *
+ * (The in-place migration run does not use these steps: it applies the plan's ops through
+ * `applyMigrationOps`, whose `remove` keeps a value the new schema accepts, because it reaches a
+ * document hours after approve and must not undo a write made under the new schema. The chain
+ * needs no such guard: it is applied only to a body stamped with an older major.)
  */
-export function migrateSteps(
-  ops: readonly MigrationMutationOp[],
-  newSchema: AppStorageCollectionSchema | undefined
-): MigrateStep[] {
+export function migrateSteps(ops: readonly MigrationMutationOp[]): MigrateStep[] {
   const steps: MigrateStep[] = [];
   for (const op of ops) {
     if (op.op === 'default') steps.push({ op: 'default', path: op.path, value: op.value });
     else if (op.op === 'rename') steps.push({ op: 'rename', from: op.from, to: op.to });
-    else if (isFieldDisallowed(newSchema, op.path)) steps.push({ op: 'remove', path: op.path });
+    else steps.push({ op: 'remove', path: op.path });
   }
   return steps;
 }
@@ -239,7 +240,7 @@ export function deriveCollectionMajors(steps: readonly ManifestStep[]): MajorDer
         state.majors[state.majors.length - 1] = now.schema;
       } else {
         state.majors.push(now.schema);
-        state.migrations.push(migrateSteps(planFor(name), now.schema));
+        state.migrations.push(migrateSteps(planFor(name)));
       }
       state.declared = true;
       state.last = now;
@@ -297,11 +298,13 @@ export function currentCollectionMajors(derivation: MajorDerivation): ReadonlyMa
  * `collection`): each major's steps in turn, from `from + 1` through `to`, under that major's
  * schema. Returns a new body; `data` is not changed. `from === to` returns a copy unchanged.
  *
- * The steps are applied with the store's semantics (`applyMigrationOps`): `default` fills only a
- * missing field, `rename` moves only a present field to an absent one, and `remove` deletes only
- * a value the major's schema refuses, which for a translated `remove` (a property that schema no
- * longer allows, {@link migrateSteps}) is every value. So the chain is idempotent per major and
- * never touches a body already in the newer shape.
+ * The steps are the published ones ({@link migrateSteps}), applied as the registry proposal
+ * defines them (`applyMigrationOps` with `remove: 'present'`): `default` fills only a missing
+ * field, `rename` moves only a present field to an absent one, and `remove` deletes the field
+ * whenever it is present (D5). So the chain is idempotent per major. It is NOT a no-op on a body
+ * already in the newer shape (a `remove` of a field the newer schema still allows drops it), so a
+ * caller must pass the major the body was WRITTEN under (`appdata.doc.schema_major`), never a
+ * guess.
  *
  * Forward only. A read path returns a migrated body only where it calls this; any other read
  * returns the stored body.
@@ -325,7 +328,7 @@ export function applyMajorChain(
   let body = structuredClone(data);
   for (let major = from + 1; major <= to; major++) {
     const steps = collection.migrations[major - 1] ?? [];
-    body = applyMigrationOps(body, steps, collection.majors[major - 1]) ?? body;
+    body = applyMigrationOps(body, steps, collection.majors[major - 1], 'present') ?? body;
   }
   return body;
 }

@@ -298,20 +298,6 @@ function fieldSchema(schema: Node, segments: string[]): Node | 'disallowed' {
   return node;
 }
 
-/**
- * Whether `schema` refuses the field `pointer` names outright, whatever its value (it, or an
- * object on its path, is not allowed under `additionalProperties: false`). A `remove` there drops
- * every value, so it equals an unconditional remove; the registry adapter's `x-migrateFrom`
- * relies on that.
- */
-export function isFieldDisallowed(
-  schema: AppStorageCollectionSchema | undefined,
-  pointer: string
-): boolean {
-  if (!schema) return false;
-  return fieldSchema(schema as Node, jsonPointerSegments(pointer)) === 'disallowed';
-}
-
 /** Whether the new schema requires the field `path` names in its parent object. */
 function requiredIn(schema: Node | undefined, path: string): boolean {
   if (!schema) return false;
@@ -786,11 +772,17 @@ function failsNewSchema(
  * IDEMPOTENT: `apply(apply(d)) == apply(d)` — each op's precondition is false in the state it leaves
  * behind, and the parser keeps the ops' fields disjoint so none undoes another. A step that meets a
  * missing parent, or a non-object where an object is expected, does nothing.
+ *
+ * `remove: 'present'` is the registry proposal's step instead (D5): `remove` deletes the field
+ * whenever it is present, whatever its value, and `schema` is not read. The serve-time chain
+ * (`applyMajorChain`) applies steps that way, and only to a body stamped with an older major, so
+ * it never meets a write made under the new schema.
  */
 export function applyMigrationOps(
   data: Record<string, unknown>,
   ops: readonly MigrationMutationOp[],
-  schema: AppStorageCollectionSchema | undefined
+  schema: AppStorageCollectionSchema | undefined,
+  remove: 'refused' | 'present' = 'refused'
 ): Record<string, unknown> | null {
   const doc = structuredClone(data) as Node;
   let changed = false;
@@ -819,8 +811,13 @@ export function applyMigrationOps(
       const segments = jsonPointerSegments(op.path);
       const parent = parentOf(doc, segments);
       const key = segments[segments.length - 1];
-      // The guard that keeps a value written under the new schema (see above).
-      if (parent && Object.hasOwn(parent, key) && failsNewSchema(schema, segments, parent[key])) {
+      // The guard that keeps a value written under the new schema (see above), unless asked for
+      // the proposal's unconditional step.
+      if (
+        parent &&
+        Object.hasOwn(parent, key) &&
+        (remove === 'present' || failsNewSchema(schema, segments, parent[key]))
+      ) {
         delete parent[key];
         changed = true;
       }
