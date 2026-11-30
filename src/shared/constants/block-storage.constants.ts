@@ -258,10 +258,11 @@ export const APP_STORAGE_SCHEMA_PATTERN_FLAGS = 'u';
  *   - `{ op: "erase", path }` — a `remove` whose stored values are also PURGED: it covers what
  *     `remove` covers and runs exactly as `remove` does, and
  *     {@link APP_STORAGE_ERASE_RETENTION_DAYS} days after the version is approved the platform
- *     deletes the field from every production document still stored as it was written before that
- *     approve (`storage-erase-run.service.ts`). A `remove` keeps those values, unserved; an `erase`
- *     is for a field the author must not keep. Refused at submit unless the app is in the erase
- *     cohort (Flipt `app-blocks-storage-erase`).
+ *     deletes the field from the production documents still stored as they were written before
+ *     that approve, except those it cannot place exactly, which it skips and reports
+ *     (`storage-erase-run.service.ts`). A `remove` keeps those values, unserved; an `erase` is for
+ *     a field the author must not keep. Any `erase`, covering or not, is refused at submit and
+ *     approve unless the app is in the erase cohort (Flipt `app-blocks-storage-erase`).
  *   - `{ op: "acknowledge", path, keyword }` — the author accepts that stored documents may
  *     violate this ONE narrowing and are refused on their next write until reshaped. Changes
  *     nothing. ITEMISED: it covers exactly the ONE breaking change whose pointer equals `path`

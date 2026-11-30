@@ -1537,16 +1537,14 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     baseline.approved
   );
   assertStorageMigrationsCover(storageMigrations);
-  // APP STORAGE ERASE — a plan that erases needs erase on for the app (Flipt
-  // `app-blocks-storage-erase`). Approve checks it again. See `storage-erase-run.service.ts`.
+  // APP STORAGE ERASE — a manifest declaring any erase op, covering or not, needs erase on for the
+  // app (Flipt `app-blocks-storage-erase`). Approve checks it again. See
+  // `storage-erase-run.service.ts`.
   {
     const { assertStorageEraseAllowed } = await import(
       '~/server/services/apps/storage-erase-run.service'
     );
-    await assertStorageEraseAllowed({
-      appBlockId: existingApp?.id,
-      plans: storageMigrations.plans,
-    });
+    await assertStorageEraseAllowed({ appBlockId: existingApp?.id, manifest });
   }
 
   // APP STORAGE EXTENSIONS — refused HERE too, before the upload and the review-repo push: an
@@ -4296,10 +4294,7 @@ async function approveRequestUnderClaim(
   const { assertStorageEraseAllowed, reserveStorageEraseRuns } = await import(
     '~/server/services/apps/storage-erase-run.service'
   );
-  await assertStorageEraseAllowed({
-    appBlockId: existingAppBlock?.id,
-    plans: storageMigrations.plans,
-  });
+  await assertStorageEraseAllowed({ appBlockId: existingAppBlock?.id, manifest });
   // APP STORAGE EXTENSIONS — the submit check, again, against the source apps' approved manifests
   // as they are NOW (a source may have changed since submit) and the same approval history. A
   // push-originated request never passed `submitVersion`. Refused before anything is written.

@@ -44,8 +44,9 @@
 // author asked to have deleted, and its own flag is its switch.
 //
 // GATE: the Flipt flag `app-blocks-storage-erase`, per app ({@link isStorageEraseOn}). Off: a
-// version whose plan erases is refused at submit and approve ({@link assertStorageEraseAllowed}),
-// and a due run is not claimed (it waits, and resumes once the flag is on).
+// manifest declaring any `erase` is refused at submit and approve ({@link assertStorageEraseAllowed}),
+// a due run is not claimed, and a claimed run stops before its next page (it waits, and resumes
+// where it stopped once the flag is on).
 
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
@@ -189,16 +190,33 @@ export function eraseNotAvailableRefusal(erasures: ReadonlyMap<string, readonly 
 }
 
 /**
- * THE gate, at submit and at approve: refuses a version whose plan carries an `erase` (one that
- * covers a breaking change; an erase that covers nothing never runs and is only a warning) unless
- * erase is on for the app. A first version has no app yet, and nothing for an op to cover.
+ * Each collection's DECLARED `erase` paths in a manifest, whether or not they cover a breaking
+ * change (an unparseable storage declares none: the validator refuses it on its own).
+ */
+export function declaredErasuresOf(manifest: unknown): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const parsed = parseManifestStorage(manifest, APP_STORAGE_ALL_FEATURES_ON);
+  if (parsed.errors.length > 0) return out;
+  for (const [collection, declared] of parsed.collections) {
+    const paths = (declared.migrations ?? []).flatMap((op) => (op.op === 'erase' ? [op.path] : []));
+    if (paths.length > 0) out.set(collection, paths);
+  }
+  return out;
+}
+
+/**
+ * THE gate, at submit and at approve: refuses a manifest that declares ANY `erase` unless erase is
+ * on for the app. Not only the erases that cover a breaking change (the plan's): one that covers
+ * nothing never runs, but an approve still writes it into the enforced manifest, and code that
+ * cannot parse `erase` (a rollback, a canary, the registry adapter) then refuses the app's whole
+ * storage. A first version has no app to be on for, so any erase in it is refused.
  */
 export async function assertStorageEraseAllowed(args: {
   appBlockId: string | null | undefined;
-  plans: ReadonlyMap<string, readonly MigrationMutationOp[]>;
+  manifest: unknown;
   isOn?: (appBlockId: string) => Promise<boolean>;
 }): Promise<void> {
-  const erasures = erasePlansOf(args.plans);
+  const erasures = declaredErasuresOf(args.manifest);
   if (erasures.size === 0) return;
   const on = args.appBlockId ? await (args.isOn ?? isStorageEraseOn)(args.appBlockId) : false;
   if (!on) throw new Error(eraseNotAvailableRefusal(erasures));
@@ -400,7 +418,8 @@ export function eraseTargetOf(
 }
 
 /**
- * Advance one claimed run for at most `maxPages` pages, persisting after each page. Returns the run
+ * Advance one claimed run for at most `maxPages` pages, persisting after each page. Before each
+ * page the erase flag is read again: off leaves the run `pending` where it stopped. Returns the run
  * as it was left. A transient store state (storage off, unreachable, the `schema_major` column not
  * applied) leaves it `pending` without an attempt; any other page failure counts one attempt, and
  * the {@link STORAGE_ERASE_MAX_ATTEMPTS}th leaves it `failed`.
@@ -411,12 +430,15 @@ export async function advanceStorageEraseRun(
     store?: Pick<DocStoreMaintenance, 'migrateDocuments'>;
     persist: (run: StorageEraseRun, done: boolean) => Promise<void>;
     load?: typeof loadEraseTarget;
+    /** The erase flag, read before EVERY page, so turning it off stops a run within one page. */
+    isOn?: (appBlockId: string) => Promise<boolean>;
     maxPages?: number;
     pageSize?: number;
   }
 ): Promise<StorageEraseRun> {
   const store = deps.store ?? getDocStoreMaintenance();
   const load = deps.load ?? loadEraseTarget;
+  const isOn = deps.isOn ?? isStorageEraseOn;
   const state: StorageEraseRun = { ...run, status: 'running' };
   const finish = async (status: StorageEraseStatus, lastError: string | null, done: boolean) => {
     state.status = status;
@@ -425,6 +447,13 @@ export async function advanceStorageEraseRun(
     return state;
   };
   for (let page = 0; page < (deps.maxPages ?? STORAGE_ERASE_MAX_PAGES); page++) {
+    if (!(await isOn(state.appBlockId))) {
+      return finish(
+        'pending',
+        'paused: erase is off for this app (app-blocks-storage-erase)',
+        false
+      );
+    }
     let target: EraseTarget;
     try {
       target = await load(state);
@@ -531,7 +560,11 @@ function toRun(r: Record<string, unknown>): StorageEraseRun {
   };
 }
 
-/** Take a due run: pending, or running with a stale heartbeat, under the attempt cap. */
+/**
+ * Take a due run: pending, or running with a stale heartbeat, under the attempt cap. Due is checked
+ * again here, not only in the sweep's read: a retried approve can move a run's `due_at` forward
+ * between that read and this claim ({@link reserveStorageEraseRuns}).
+ */
 async function claim(
   publishRequestId: string,
   collection: string
@@ -620,7 +653,7 @@ export async function resumeStorageEraseRuns(
   }
   const isOn = opts.isOn ?? isStorageEraseOn;
   const advance = (run: StorageEraseRun) =>
-    advanceStorageEraseRun(run, { persist: save, store: opts.store, load: opts.load });
+    advanceStorageEraseRun(run, { persist: save, store: opts.store, load: opts.load, isOn });
   let advanced = 0;
   let paused = 0;
   for (const r of rows) {

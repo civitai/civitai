@@ -192,33 +192,66 @@ describe('erasePlansOf', () => {
 });
 
 describe('assertStorageEraseAllowed', () => {
-  const ERASING = new Map([['cards', [{ op: 'erase' as const, path: '/bio' }]]]);
+  const ERASING = {
+    storage: {
+      collections: {
+        cards: { visibility: 'private', migrations: [{ op: 'erase', path: '/bio' }] },
+      },
+    },
+  };
 
-  it('🔴 refuses a plan that erases while erase is off for the app, naming each erased field', async () => {
+  it('🔴 refuses a manifest that erases while erase is off for the app, naming each erased field', async () => {
     const isOn = vi.fn(async () => false);
     await expect(
-      assertStorageEraseAllowed({ appBlockId: 'ab_ERASE_7', plans: ERASING, isOn })
+      assertStorageEraseAllowed({ appBlockId: 'ab_ERASE_7', manifest: ERASING, isOn })
     ).rejects.toThrow(
       '"erase" migration ops are not available for this app yet: storage.collections.cards ("/bio"). Use "remove" instead, which covers the same changes and keeps the stored values unserved.'
     );
     expect(isOn).toHaveBeenCalledWith('ab_ERASE_7');
   });
 
-  it('passes a plan that erases once erase is on for the app', async () => {
+  it('passes a manifest that erases once erase is on for the app', async () => {
     await expect(
       assertStorageEraseAllowed({
         appBlockId: 'ab_ERASE_7',
-        plans: ERASING,
+        manifest: ERASING,
         isOn: async () => true,
       })
     ).resolves.toBeUndefined();
   });
 
-  it('a plan without an erase never reads the flag', async () => {
+  it('🔴 refuses an erase that covers no breaking change too: the manifest would still carry it', async () => {
+    // No earlier version, so the erase covers nothing and is in no plan; it is still declared.
+    const manifest = {
+      storage: {
+        collections: {
+          cards: { visibility: 'private', migrations: [{ op: 'erase', path: '/bio' }] },
+          notes: { visibility: 'private', migrations: [{ op: 'remove', path: '/old' }] },
+        },
+      },
+    };
+    await expect(
+      assertStorageEraseAllowed({
+        appBlockId: 'ab_ERASE_7',
+        manifest,
+        isOn: async () => false,
+      })
+    ).rejects.toThrow(
+      '"erase" migration ops are not available for this app yet: storage.collections.cards ("/bio"). Use "remove" instead, which covers the same changes and keeps the stored values unserved.'
+    );
+  });
+
+  it('a manifest without an erase never reads the flag', async () => {
     const isOn = vi.fn(async () => false);
     await assertStorageEraseAllowed({
       appBlockId: 'ab_ERASE_7',
-      plans: new Map([['cards', [{ op: 'remove' as const, path: '/bio' }]]]),
+      manifest: {
+        storage: {
+          collections: {
+            cards: { visibility: 'private', migrations: [{ op: 'remove', path: '/bio' }] },
+          },
+        },
+      },
       isOn,
     });
     expect(isOn).not.toHaveBeenCalled();
@@ -334,6 +367,8 @@ const run = (over: Partial<StorageEraseRun> = {}): StorageEraseRun => ({
   ...over,
 });
 
+/** Erase on for the app (the run reads the flag before every page). */
+const on = async () => true;
 /** The cases that read the run as returned, not as persisted. */
 const noPersist = async () => undefined;
 
@@ -401,6 +436,7 @@ describe('advanceStorageEraseRun', () => {
     const left = await advanceStorageEraseRun(run(), {
       store,
       load: async () => READY,
+      isOn: on,
       persist: async (r, done) => void persisted.push([{ ...r }, done]),
     });
     expect(calls).toEqual([['ab_ERASE_7', COLLECTION, { after: null, limit: 100, stamped: true }]]);
@@ -434,9 +470,42 @@ describe('advanceStorageEraseRun', () => {
     const left = await advanceStorageEraseRun(run(), {
       store,
       load: async () => READY,
+      isOn: on,
       persist: noPersist,
     });
     expect(left).toMatchObject({ status: 'completed', unchanged: 1, skipped: 0, failures: [] });
+  });
+
+  it('🔴 turning the flag off stops a claimed run before its next page, where it stopped', async () => {
+    const flag = [true, false];
+    const isOn = vi.fn(async () => flag.shift() ?? false);
+    const store = {
+      migrateDocuments: vi.fn(
+        async (): Promise<MigrateDocumentsResult> => ({
+          scanned: 100,
+          migrated: 6,
+          unchanged: 94,
+          failed: 0,
+          invalid: 0,
+          failures: [],
+          next: { scopeUid: 0, key: 'k100' },
+        })
+      ),
+    };
+    const left = await advanceStorageEraseRun(run(), {
+      store,
+      load: async () => READY,
+      isOn,
+      persist: noPersist,
+    });
+    expect(store.migrateDocuments).toHaveBeenCalledTimes(1);
+    expect(isOn).toHaveBeenCalledTimes(2);
+    expect(left).toMatchObject({
+      status: 'pending',
+      erased: 6,
+      cursor: { scopeUid: 0, key: 'k100' },
+      lastError: 'paused: erase is off for this app (app-blocks-storage-erase)',
+    });
   });
 
   it('a run that erased everything it found completes', async () => {
@@ -446,6 +515,7 @@ describe('advanceStorageEraseRun', () => {
     const left = await advanceStorageEraseRun(run(), {
       store,
       load: async () => READY,
+      isOn: on,
       persist: noPersist,
     });
     expect(left).toMatchObject({ status: 'completed', erased: 1, skipped: 0 });
@@ -460,6 +530,7 @@ describe('advanceStorageEraseRun', () => {
       const left = await advanceStorageEraseRun(run({ attempts: 2 }), {
         store,
         load: async () => READY,
+        isOn: on,
         persist: noPersist,
       });
       expect(left).toMatchObject({ status: 'pending', attempts: 2 });
@@ -472,12 +543,14 @@ describe('advanceStorageEraseRun', () => {
       advanceStorageEraseRun(run({ attempts: 1 }), {
         store,
         load: async () => READY,
+        isOn: on,
         persist: noPersist,
       })
     ).rejects.toThrow('boom');
     const left = await advanceStorageEraseRun(run({ attempts: 4 }), {
       store,
       load: async () => READY,
+      isOn: on,
       persist: noPersist,
     });
     expect(left).toMatchObject({
@@ -498,6 +571,7 @@ describe('advanceStorageEraseRun', () => {
       const left = await advanceStorageEraseRun(run(), {
         store,
         load: async () => target,
+        isOn: on,
         persist: noPersist,
       });
       expect([left.status, left.lastError]).toEqual([status, lastError]);

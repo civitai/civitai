@@ -283,6 +283,33 @@ describe('resumeStorageEraseRuns on a real database', () => {
     expect(row).toEqual({ status: 'pending', claim_token: null, touched: true });
   });
 
+  it('🔴 a run whose due time a retried approve moved forward after the sweep read it is not claimed', async () => {
+    await insertRequest('pubreq_M1', 'pending');
+    await insertRun({ request: 'pubreq_M1', dueDaysAgo: 1 });
+    const store = onePage();
+    // The flag read sits between the sweep's read and the claim: the retried approve lands there.
+    const isOn = vi.fn(async () => {
+      await reserveStorageEraseRuns({
+        appBlockId: APP,
+        publishRequestId: 'pubreq_M1',
+        plans: ERASE_BIO,
+      });
+      return true;
+    });
+    expect(await resumeStorageEraseRuns({ store, load: async () => READY, isOn })).toEqual({
+      advanced: 0,
+      paused: 0,
+      tableMissing: false,
+    });
+    expect(store.migrateDocuments).not.toHaveBeenCalled();
+    const [row] = (
+      await db.query<Record<string, unknown>>(
+        `SELECT status, due_at > now() AS future FROM app_storage_erase_runs`
+      )
+    ).rows;
+    expect(row).toEqual({ status: 'pending', future: true });
+  });
+
   it('a running run with a stale heartbeat is re-claimed as a failed attempt; a fresh one is left to its runner', async () => {
     await insertRequest('pubreq_S1');
     await insertRequest('pubreq_S2');

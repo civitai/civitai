@@ -506,11 +506,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // code reads the reindex op as a remove). See `storage-migration-run.service.ts`.
   APP_BLOCKS_STORAGE_INDEX_BACKFILL = 'app-blocks-storage-index-backfill',
   // App Storage ERASE (`storage.collections.<c>.migrations[]` op `erase`): while on for an app, a
-  // version may declare an `erase` that covers a breaking change; approving it records an erase
+  // version may declare an `erase`; approving one that covers a breaking change records an erase
   // run, and 30 days later the `run-storage-erasures` job deletes the erased field from the app's
   // production documents still stored as they were written before that approve. EVALUATED PER APP
-  // (entityId = the app block id, NO context), at submit, at approve and before each purge: off
-  // refuses such a version and pauses every recorded purge (they resume once it is back on).
+  // (entityId = the app block id, NO context), at submit, at approve, and before every page of a
+  // purge: off refuses any version declaring an `erase` (covering or not) and pauses every
+  // recorded purge within one page (they resume where they stopped once it is back on).
   // DEFAULT-OFF — absent or Flipt unreachable reads as off. 🔴 Turn it on only after every pod runs
   // the code that parses `erase`; never roll back past that code once an `erase` is approved (older
   // code cannot parse the enforced manifest, and answers 503 for the app's storage). Needs the
