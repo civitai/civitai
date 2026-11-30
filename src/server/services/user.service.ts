@@ -200,6 +200,7 @@ import {
   HiddenUsers,
 } from '~/server/services/user-preferences.service';
 import { clearUserEngagement } from '~/server/services/user-engagement';
+import { lockUserRow } from '~/server/services/user-row-lock';
 import { createCachedObject, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { bustRatingTotalsCache } from '~/server/services/resourceReview.cache';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
@@ -3170,7 +3171,7 @@ export const toggleBan = async ({
   banActivity?: string;
 }) => {
   // Get user with username for search index deletion
-  const select = { bannedAt: true, meta: true, username: true, email: true } as const;
+  const select = { bannedAt: true, username: true, email: true } as const;
   // The primary decides the direction: a replica behind the last ban or unban would reverse it, or
   // ban twice and run the ban's side effects again.
   const user = await dbWrite.user.findUnique({ where: { id }, select });
@@ -3178,40 +3179,37 @@ export const toggleBan = async ({
   if (onlyBan && user.bannedAt) throw new AlreadyBannedError(id);
   if (setTo === !!user.bannedAt) return unchangedUser(id);
 
-  const userMeta = (user.meta ?? {}) as UserMeta;
   const bannedAt = force ? null : user.bannedAt;
   // Never banned; an unban stays open so a ban from before this guard can still be lifted.
   if (!bannedAt && isFeedbackCaptureOwner(id))
     throw throwBadRequestError(FEEDBACK_CAPTURE_OWNER_REFUSAL);
 
-  const updatedMeta = bannedAt
-    ? {
-        ...(userMeta ?? {}),
-        banDetails: undefined,
-      }
-    : {
-        ...(userMeta ?? {}),
-        banDetails: {
-          reasonCode,
-          detailsInternal,
-          detailsExternal,
-        },
-        tokenRevocation: undefined,
-      };
+  const updatedUser = await dbWrite.$transaction(async (tx) => {
+    // Only the meta comes from under the lock; the direction is the read above.
+    await lockUserRow(tx, id);
+    const locked = await tx.user.findUnique({ where: { id }, select: { meta: true } });
+    if (!locked) throw throwNotFoundError(`No user with id ${id}`);
+    const userMeta = (locked.meta ?? {}) as UserMeta;
+    const meta = bannedAt
+      ? { ...userMeta, banDetails: undefined }
+      : {
+          ...userMeta,
+          banDetails: { reasonCode, detailsInternal, detailsExternal },
+          tokenRevocation: undefined,
+        };
+    const data = { bannedAt: bannedAt ? null : new Date(), meta };
+    if (!onlyBan) return tx.user.update({ where: { id }, data, omit: { subscriptionId: true } });
 
-  const data = { bannedAt: bannedAt ? null : new Date(), meta: updatedMeta };
-  const updatedUser = onlyBan
-    ? await dbWrite.$transaction(async (tx) => {
-        const { count } = await tx.user.updateMany({ where: { id, bannedAt: null }, data });
-        if (!count) throw new AlreadyBannedError(id);
-        if (banActivity) {
-          await tx.modActivity.create({
-            data: { userId, entityType: 'user', entityId: id, activity: banActivity },
-          });
-        }
-        return tx.user.findUniqueOrThrow({ where: { id }, omit: { subscriptionId: true } });
-      })
-    : await updateUserById({ id, data, updateSource: 'toggleBan' });
+    const { count } = await tx.user.updateMany({ where: { id, bannedAt: null }, data });
+    if (!count) throw new AlreadyBannedError(id);
+    if (banActivity) {
+      await tx.modActivity.create({
+        data: { userId, entityType: 'user', entityId: id, activity: banActivity },
+      });
+    }
+    return tx.user.findUniqueOrThrow({ where: { id }, omit: { subscriptionId: true } });
+  });
+  if (!onlyBan) userUpdateCounter?.inc({ location: 'user.service:updateUserById:toggleBan' });
   void syncOwnerEventHats(id);
   void syncEventRosterMember(id);
   void (bannedAt ? onStorySparkPostsRestored : onStorySparkPostsHidden)({ authorId: id });
@@ -3701,6 +3699,7 @@ export const toggleBookmarked = async ({
       ids: [entityId],
       userId,
       isModerator,
+      ownerView: false,
     });
     // Race #2: the collection item is guarded by prod-only partial unique indexes
     // (`CollectionItem_model UNIQUE (collectionId, modelId) WHERE modelId IS NOT NULL`, and the

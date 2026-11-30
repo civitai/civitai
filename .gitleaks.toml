@@ -26,10 +26,11 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "Made-up storage key in a test fixture"
+description = "Made-up storage keys in test fixtures"
 regexTarget = "secret"
 regexes = [
   '''^0b9f5a4e-1d2c-4e3f-8a7b-6c5d4e3f2a1b$''',
+  '''^7a1d5e02-4c3b-4f9e-8d61-0b2e9c7f4a18$''',
 ]
 
 # Credentials passed as a URL query parameter, e.g. example request URLs in

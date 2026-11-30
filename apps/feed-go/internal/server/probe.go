@@ -240,9 +240,9 @@ func (s *Server) probeAsPosts(ctx context.Context, req ProbeRequest, rec *hydrat
 	}
 	freq, user, err := s.prepareViewer(ctx, r)
 	if err != nil {
-		return s.probeViewer(ctx, r, false), err
+		return s.probeViewer(ctx, r, s.ServeCrawlers), err
 	}
-	viewer := feedViewerClass(user, false) // as compute reports it
+	viewer := feedViewerClass(user, s.servesCrawler(r)) // as compute reports it
 	_, err = feed.Serve(ctx, probeDeps(s.Deps, rec), freq)
 	return viewer, err
 }
@@ -277,9 +277,9 @@ func (s *Server) probeModelGetAll(ctx context.Context, req ProbeRequest, rec *hy
 	}
 	mreq, user, err := s.prepareModelGetAllViewer(ctx, r)
 	if err != nil {
-		return s.probeViewer(ctx, r, false), err
+		return s.probeViewer(ctx, r, s.ServeCrawlers), err
 	}
-	viewer := feedViewerClass(user, false) // as computeModelGetAll reports it
+	viewer := feedViewerClass(user, s.servesCrawler(r)) // as computeModelGetAll reports it
 	_, err = modelfeed.Serve(ctx, s.Models, mreq)
 	return viewer, err
 }
@@ -308,8 +308,9 @@ func (s *Server) probeV1Images(ctx context.Context, req ProbeRequest, rec *hydra
 // session is read as the prepare step reads it (Resolver.Resolve, read-only; the probe's credentials
 // are redacted), whatever the step's error, which the probe still returns unchanged. "" (unknown)
 // where serving cannot resolve a viewer either: a verified bot on the procedures that hand one back
-// (crawlerAware false: as-posts, model.getAll), an API credential (bearer-token), a session-cache miss.
-// crawlerAware is image.getInfinite's: a verified crawler is its own class (feedViewerClass).
+// (crawlerAware false: as-posts and model.getAll with ServeCrawlers off), an API credential
+// (bearer-token), a session-cache miss. crawlerAware is image.getInfinite's, and the other two's with
+// ServeCrawlers on: a verified crawler is its own class (feedViewerClass).
 func (s *Server) probeViewer(ctx context.Context, r *http.Request, crawlerAware bool) string {
 	crawler := false
 	if crawlerAware {

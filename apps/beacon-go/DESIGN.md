@@ -211,7 +211,11 @@ of the sample rate (an unsampled feed event writes nothing, so this service writ
 either), and, with `BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS` on as well, `feed` events of sampled
 sessions whose viewer is signed out (the row above with `userId` 0, `memberType` `undefined`,
 `personalHotLead` null, stamped with this service's clock, all of a batch's feed rows in one
-insert; with a session token present but no session, none, as Node drops them). The page routes are
+insert; with a session token present but no session, none, as Node drops them), and, with
+`BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN` on too (which requires
+`BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD`), those of a signed-in viewer (`userId` the user's id,
+`memberType` `tier ?? 'undefined'`, `personalHotLead` the `personal-hot-lead` flag's answer for the
+viewer: §1.1). The page routes are
 a copy of the build's (`internal/beacon/trackbatch_pages.go`, written by gen.ts with Next's own route
 discovery over `src/pages` and `readPageRoutes`'s filter); a page outside the copy falls back. It
 answers every 400 of steps 1-2 itself. Everything else falls back WITH THE WHOLE
@@ -233,13 +237,58 @@ still end `failed` or `dropped` at shutdown (§3), as a Node send can fail:
 | `track-feed-page` | the feed rows sink on, and a sampled feed event's `page` is neither empty nor in the copy of the build's page routes: Node's build may list it (a page added since the copy) or label it `other`; not decidable here |
 | `track-action-unported` | an `Experiment_Exposure` action (its schema reads the experiment registry) |
 | `track-event-invalid` | an element this service's copy of the schema does not accept: Node would drop it, but a value Node has started accepting since the copy was taken would be lost, so Node decides |
-| `track-feed-hot-lead` | the feed rows sink on, and a sampled feed event's viewer is signed in: the row's `personalHotLead` is a per-user `personal-hot-lead` Flipt evaluation over the app's targeting context (its deployment id and the user's onboarding bits among it), which is not reproduced. Known only once the session is read, so it ranks after every reason above and after the session's own |
+| `track-feed-signed-in` | serve mode: the feed rows sink on, a sampled feed event's viewer is signed in, and the signed-in feed rows sink (`BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN`) off; decided before the flag is read, so it is never read. The shadow comparison computes with every sink, so it never counts this one. Known only once the session is read |
+| `track-feed-hot-lead` | the feed rows sink (and, in serve mode, the signed-in one) on, a sampled feed event's viewer is signed in, and `BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD` is off (in serve mode the signed-in sink cannot be on without it, so this is the shadow comparison's): the row's `personalHotLead` is a per-user `personal-hot-lead` Flipt evaluation (§1.1), not made with the switch off. Known only once the session is read, so it and the three below rank after every reason above and after the session's own |
+| `track-feed-hot-lead-context` | the switch on, but the viewer's cached session holds a targeting property `buildFliptContext` reads with a type Node's session does not carry (a boolean property holding a string or a number): Node's `!!value` of it is not reproduced, so the context Node built is not known |
+| `track-feed-hot-lead-deployment-id` | the switch on, but `FLIPT_DEPLOYMENT_ID` is not set here: Node's context carries its own `deploymentId`, which this service cannot see |
+| `track-feed-hot-lead-unknown` | the switch on, and the Flipt server did not answer the evaluation (unreachable, a non-200, an unknown flag, the 250 ms per-read timeout, or the 5 s backoff after a failure). Node answers `false` for each of those or evaluates from its last stored snapshot, so which it holds is not known: Node decides, never a guessed `false` |
 | `disabled` | serve mode with `BEACON_GO_TRACK_BATCH_SERVE` off (§3): every request |
 | `track-queue-full` | serve mode: the batch was computed, but the tracker or the insert queue has room for fewer than its rows (or a client is closing); nothing is queued |
 | `no-writer` | serve mode: the request has rows for a writer the process was not given (a wiring mistake; ping and pulse too); nothing is queued |
 
 When several apply, the first in that order is counted. With the sinks off, the `track-impression`
 and `track-feed` rates are the share of batches carrying one, as before they were ported.
+
+### 1.1 The personal-hot-lead cohort of a signed-in feed row
+
+Node (`src/pages/api/track/batch.ts` `getViewer`, once per batch and only for a sampled session):
+`personalHotLead: user ? await isPersonalHotLeadViewer(user) : null`, where
+`isPersonalHotLeadViewer(user)` (`src/server/services/personal-hot-lead.service.ts`) is
+`isFlipt('personal-hot-lead', String(user.id), buildFliptContext(user))`. `buildFliptContext`
+(`src/server/services/feature-flags.service.ts`, the shared `packages/civitai-flipt/src/context.ts`
+plus the app's `isInCreatorProgram`) builds, for a session user, every value a string: `userId`,
+`isModerator` (`!!`), `tier` (`?? 'free'`), `isLoggedIn` `true`, `isMember` (a non-empty tier other
+than `free`), `isEarlyAdopter`, `appBuilderApproved` (`!!`), `isInCreatorProgram`
+(`Flags.hasFlag(onboarding, 16)`, int32 bitwise) and `deploymentId` (the app's `FLIPT_DEPLOYMENT_ID`,
+when set). Node evaluates in process (`@flipt-io/flipt-client-js`, the wasm engine) against a flag
+snapshot polled every 60 s, caches each answer 10 s per (flag, entity id, context)
+(`FLIPT_EVAL_CACHE_TTL_MS`), and answers `false`, never an error, when the flag is unknown, the
+evaluation throws, or no client has loaded (unless a stored snapshot seeds one).
+
+beacon-go, with `BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD` on: the same entity id and context, built by
+`internal/fliptuser` from the cached session user (`TargetFromSession`, `UserContext`), asked of the
+Flipt server (`POST /evaluate/v1/boolean`, `internal/flipt` `Client.Boolean`, 250 ms) once per batch,
+each answer cached 30 s per (entity id, context) (`fliptuser.UserFlag`, 10 000 entries). Every way the
+two could differ in what they evaluate falls back (the reasons above); what is left is the
+evaluator itself. Parity risks that remain, which the shadow comparison measures
+(`write:feedEvents:personalHotLead` and the direction diffs `hot-lead:go-<x>:node-<y>`):
+
+- **Staleness.** The server answers from current state, Node from a snapshot up to ~70 s old (60 s
+  poll + 10 s cache), this service from an answer up to 30 s old. Around a change to the flag's
+  rules the two disagree for about a minute, in either direction.
+- **Two evaluators.** The server's evaluator is not the wasm engine. The flag is one boolean
+  threshold rollout (`crc32(entityId + flagKey) % 100`) and two segments matched on `isModerator`
+  `eq` and `userId` `isoneof`; Flipt computes both the same way in its server and its engine, but
+  that is not parity-checked here (`packages/civitai-flipt/parity` checks the Go and JS client
+  engines against each other, not the server).
+- **The deployment id.** This service's `FLIPT_DEPLOYMENT_ID` must equal the Node app's; nothing
+  here can check that, and the live rules do not read it.
+
+`internal/fliptuser` is byte-identical with `apps/feed-go/internal/fliptuser` (feed-go evaluates
+the same flag per viewer for `model.getAll`'s personal lead), each copy's `parity_test.go` compares
+the two, and `vectors.json` (written from the real `buildFliptContext` by
+`testdata/golden/flipt-context-gen.ts`) pins both modules' context: `TestNodeVectors` here and
+feed-go's `TestPersonalHotLeadTargetNodeVectors` over its own session reader.
 
 The impression and feed sinks copy their constants too (`internal/beacon/trackbatch_sinks.go`: the
 impression entity types and surfaces, the feed enums and bounds, the point entity types, the scored
@@ -315,6 +364,20 @@ a wider `_FEED` because `_FEED` never writes, and turning it on must never start
 route on and all off, the route serves exactly what step 1 served. The shadow comparison ignores the
 switches: it computes every batch with every ported sink, so it measures the whole port and says per
 batch which switches it would need (§4).
+
+`BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD` (exactly `true`; default off; requires `FLIPT_URL`, and
+`FLIPT_DEPLOYMENT_ID` equal to the Node app's) is read in BOTH modes, because turning it on makes a
+Flipt request per uncached signed-in viewer: on, the shadow comparison computes a signed-in viewer's
+sampled feed rows and compares their `personalHotLead` with Node's (§1.1). It only EVALUATES: it
+never starts a write. Off, every such batch falls back in the shadow comparison
+(`track-feed-hot-lead`), exactly as before the switch existed.
+
+`BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN` (exactly `true`; default off; serve mode only)
+is the switch that WRITES those rows: with the route, `_FEED_ROWS` and `_FEED_HOT_LEAD` on (serve
+mode refuses to start with it on and either of the two off), a signed-in viewer's sampled feed rows
+are inserted with the evaluation's answer. Off, such a batch is proxied whole
+(`track-feed-signed-in`) and the flag is not read. A switch of its own for the same reason as
+`_FEED_ROWS`: turning on the evaluation to shadow it must never start writes.
 
 `BEACON_GO_PING_SERVE_ROLL_DUE` (exactly `true`; default off; serve mode only) answers a ping whose
 session token is due a rolling refresh instead of handing it back (`session-roll-due`, §2): the row

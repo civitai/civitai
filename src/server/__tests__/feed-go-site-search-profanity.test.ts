@@ -12,6 +12,12 @@
  *    where `node` is profane.
  * 3. The generated corpus (src/__tests__/feed-go-profanity-corpus.ts, built the same way in Go) gets
  *    exactly the recorded verdicts from the real filter under three list configurations.
+ * 4. Past ASCII (FEED_GO_SEARCH_PROFANITY_UNICODE): apps/feed-go/internal/profanity/unicode.json is the
+ *    live engine's (both transformer chains on every non-ASCII code point, trim's set, the code points
+ *    toLowerCase takes to ASCII), and every verdict in
+ *    apps/feed-go/testdata/golden/profanity-unicode/cases.json (written by
+ *    apps/feed-go/testdata/golden/gen-profanity-unicode.mjs) is the real filter's or the real
+ *    profaneSearchCheck's. feed-go's unicode_test.go holds Go to the same file.
  *
  * On a mismatch the message carries `GOLDEN-ACTUAL <json>`: the fixture's verdicts are only ever set
  * from this test's output, never from Go's.
@@ -47,6 +53,11 @@ import {
 
 const DATA = join(process.cwd(), 'apps/feed-go/internal/profanity/data.json');
 const FIXTURE = join(process.cwd(), 'apps/feed-go/testdata/profanity/parity.json');
+const UNICODE = join(process.cwd(), 'apps/feed-go/internal/profanity/unicode.json');
+const UNICODE_CASES = join(
+  process.cwd(),
+  'apps/feed-go/testdata/golden/profanity-unicode/cases.json'
+);
 
 type Chain = { map: number[]; collapse: Record<string, number>; default: number };
 type Data = {
@@ -68,14 +79,29 @@ type Case = {
   queries: string[];
   node: 'clean' | 'profane' | null;
   go: 'clean' | 'profane' | 'handback';
+  /** feed-go's verdict with FEED_GO_SEARCH_PROFANITY_UNICODE on, where it differs from `go`. */
+  goUnicode?: 'clean' | 'profane' | 'handback';
 };
 type Fixture = {
   cases: Case[];
   corpus: { count: number; sha256: string; verdicts: Record<string, string> };
 };
 
+type UnicodeTables = {
+  blacklist: [number, number][];
+  whitelist: [number, number][];
+  space: number[];
+  lowerAscii: [number, string][];
+};
+type UnicodeCases = {
+  checks: Case[];
+  corpus: { inputs: string[]; verdicts: Record<string, string> };
+};
+
 const data = JSON.parse(readFileSync(DATA, 'utf8')) as Data;
 const fixture = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Fixture;
+const unicodeTables = JSON.parse(readFileSync(UNICODE, 'utf8')) as UnicodeTables;
+const unicodeCases = JSON.parse(readFileSync(UNICODE_CASES, 'utf8')) as UnicodeCases;
 
 // obscenity keeps these private; the any-term prefilter reads the same ones.
 type Matcher = {
@@ -169,8 +195,11 @@ describe('feed-go site-search profanity parity: the literal cases', () => {
     expect(fixture.cases.length).toBeGreaterThanOrEqual(50);
     for (const verdict of ['clean', 'profane'] as const)
       expect(fixture.cases.filter((c) => c.node === verdict).length).toBeGreaterThanOrEqual(10);
-    for (const c of fixture.cases)
-      if (c.node === 'profane') expect([c.name, c.go]).not.toEqual([c.name, 'clean']);
+    for (const c of [...fixture.cases, ...unicodeCases.checks])
+      if (c.node === 'profane') {
+        expect([c.name, c.go]).not.toEqual([c.name, 'clean']);
+        expect([c.name, c.goUnicode]).not.toEqual([c.name, 'clean']);
+      }
   });
 
   const run = fixture.cases.filter((c) => c.node !== null);
@@ -218,5 +247,154 @@ describe('feed-go site-search profanity parity: the corpus', () => {
     expect(verdicts, `GOLDEN-ACTUAL ${JSON.stringify({ verdicts })}`).toEqual(
       fixture.corpus.verdicts
     );
+  });
+});
+
+// --- 4. past ASCII (FEED_GO_SEARCH_PROFANITY_UNICODE) -----------------------------------------------
+
+const isSurrogate = (cp: number) => cp >= 0xd800 && cp <= 0xdfff;
+
+/**
+ * The chain's per-character map past ASCII, probed as gen-profanity-unicode.mjs probes it: each code
+ * point three times then a NUL, through the real matcher. Also checks each probe's copy count against
+ * the collapse model feed-go applies (data.json's threshold for an ASCII output, `default` otherwise).
+ */
+function probeChain(
+  matcher: Matcher,
+  key: 'blacklistMatcherTransformers' | 'whitelistMatcherTransformers',
+  chain: Chain
+): { changed: [number, number][]; wrong: unknown[] } {
+  const transformers = matcher[key];
+  const threshold = (c: number) =>
+    c < 128 ? chain.collapse[String.fromCharCode(c)] ?? chain.default : chain.default;
+  const COPIES = 3;
+  const changed: [number, number][] = [];
+  // Collected rather than asserted one by one: a million expect() calls would take minutes.
+  const wrong: unknown[] = [];
+  const CHUNK = 0x8000;
+  for (let lo = 0x80; lo <= 0x10ffff; lo += CHUNK) {
+    const probes: { cp: number; start: number }[] = [];
+    let s = '';
+    for (let cp = lo; cp < lo + CHUNK && cp <= 0x10ffff; cp++) {
+      if (isSurrogate(cp)) continue;
+      probes.push({ cp, start: s.length });
+      s += String.fromCodePoint(cp).repeat(COPIES) + '\0';
+    }
+    const [toOrig, out] = matcher.applyTransformers(s, transformers);
+    const outs = new Map<number, number[]>();
+    let p = 0;
+    for (let k = 0; k < out.length; ) {
+      const c = out.codePointAt(k) as number;
+      const orig = toOrig[k];
+      k += c > 0xffff ? 2 : 1;
+      while (p + 1 < probes.length && probes[p + 1].start <= orig) p++;
+      const sep = probes[p].start + (probes[p].cp > 0xffff ? 2 : 1) * COPIES;
+      if (orig === sep) {
+        if (c !== 0) wrong.push({ separatorAfter: probes[p].cp, became: c });
+        continue;
+      }
+      if (!outs.has(p)) outs.set(p, []);
+      outs.get(p)?.push(c);
+    }
+    probes.forEach(({ cp }, i) => {
+      const got = outs.get(i) ?? [];
+      const o = got[0];
+      const t = threshold(o);
+      const want = t < 0 || t === Infinity ? COPIES : Math.min(t, COPIES);
+      // Every copy the same output, and as many as the collapse model keeps.
+      if (got.length !== want || !got.every((c) => c === o)) wrong.push({ cp, got, want });
+      if (o !== cp) changed.push([cp, o]);
+    });
+  }
+  return { changed, wrong };
+}
+
+describe('feed-go profanity unicode.json is the live Node engine', () => {
+  it.each([
+    ['blacklist', 'blacklistMatcherTransformers'],
+    ['whitelist', 'whitelistMatcherTransformers'],
+  ] as const)(
+    'the %s transformer chain on every code point past ASCII',
+    (name, key) => {
+      for (const filter of [
+        createProfanityFilter(),
+        createProfanityFilter({ moderatorBlocklist: managedProfanityEntries(blockedWords).usable }),
+      ]) {
+        const matcher = (filter as unknown as { matcher: Matcher }).matcher;
+        const { changed, wrong } = probeChain(matcher, key, data[name]);
+        expect(wrong.slice(0, 20)).toEqual([]);
+        expect(changed.length, `GOLDEN-ACTUAL ${name} ${changed.length} entries`).toBe(
+          unicodeTables[name].length
+        );
+        expect(changed).toEqual(unicodeTables[name]);
+      }
+    },
+    120_000
+  );
+
+  it("trim's set, which is RegExp \\s without the u flag", () => {
+    const space: number[] = [];
+    const disagree: number[] = [];
+    for (let cu = 0; cu <= 0xffff; cu++) {
+      const ch = String.fromCharCode(cu);
+      if ((ch.trim() === '') !== /\s/.test(ch)) disagree.push(cu);
+      if (ch.trim() === '') space.push(cu);
+    }
+    expect(disagree).toEqual([]);
+    expect(space).toEqual(unicodeTables.space);
+  });
+
+  it('the code points past ASCII toLowerCase takes to ASCII', () => {
+    const lowerAscii: [number, string][] = [];
+    for (let cp = 0x80; cp <= 0x10ffff; cp++) {
+      if (isSurrogate(cp)) continue;
+      const l = String.fromCodePoint(cp).toLowerCase();
+      if (l.length > 0 && /^[\x00-\x7f]*$/.test(l)) lowerAscii.push([cp, l]);
+    }
+    expect(lowerAscii).toEqual(unicodeTables.lowerAscii);
+  });
+});
+
+describe('feed-go site-search profanity parity past ASCII: the golden', () => {
+  it('the corpus gets exactly the recorded verdicts from the real filter', () => {
+    const { inputs } = unicodeCases.corpus;
+    expect(inputs.length).toBeGreaterThan(10000);
+    expect(inputs.filter((t) => !/[^\x00-\x7f]/.test(t))).toEqual([]);
+    const managed = managedProfanityEntries(blockedWords);
+    const configs = {
+      shipped: createProfanityFilter(),
+      emptyAllow: createProfanityFilter({ moderatorWhitelist: [] }),
+      managedShipped: createProfanityFilter({ moderatorBlocklist: managed.usable }),
+    };
+    const verdicts = Object.fromEntries(
+      Object.entries(configs).map(([name, f]) => [
+        name,
+        inputs.map((t) => (f.analyze(t).isProfane ? '1' : '0')).join(''),
+      ])
+    );
+    expect(verdicts, `GOLDEN-ACTUAL ${JSON.stringify({ verdicts })}`).toEqual(
+      unicodeCases.corpus.verdicts
+    );
+  });
+
+  describe('each check through the real profaneSearchCheck', () => {
+    beforeEach(() => {
+      setProfanityListReaderForTests(createProfanityListReader({ readRow: readRow as never }));
+    });
+    afterAll(() => setProfanityListReaderForTests());
+
+    it('exercises both verdicts', () => {
+      for (const verdict of ['clean', 'profane'] as const)
+        expect(unicodeCases.checks.filter((c) => c.node === verdict).length).toBeGreaterThanOrEqual(
+          5
+        );
+    });
+
+    it.each(unicodeCases.checks.map((c) => [c.name, c] as const))('%s', async (_name, c) => {
+      h.flagOn = c.flag === 'on';
+      rows = c.rows;
+      const got = await profaneSearchCheck(c.queries);
+      expect(got, `GOLDEN-ACTUAL ${JSON.stringify({ name: c.name, node: got })}`).toBe(c.node);
+    });
   });
 });

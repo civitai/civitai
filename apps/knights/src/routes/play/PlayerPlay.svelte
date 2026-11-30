@@ -726,9 +726,9 @@
     if (view) return { kind: 'queue-stage' as const, view };
     return { kind: 'clear' as const, daily: shown.daily };
   });
-  // The player's own clock and zone: rendered only in the browser, so the server's zone never shows.
-  // A primitive, so a stats signal that rebuilds `screen` does not move the time while the countdown holds still.
+  // A primitive, so a stats signal that rebuilds `screen` restarts neither the countdown nor the reopening time.
   let pausedSeconds = $derived(screen.kind === 'lockout' ? screen.seconds : null);
+  // The player's own clock and zone: rendered only in the browser, so the server's zone never shows.
   let reopensAt = $state<string | null>(null);
   $effect(() => {
     const seconds = pausedSeconds;
@@ -958,7 +958,7 @@
             many judgments in too short a time.{/if} It says nothing about your accuracy. Rest a little;
           the queue will wait.
         </p>
-        <Countdown seconds={screen.seconds} label="Time until judging resumes" />
+        <Countdown seconds={pausedSeconds ?? 0} label="Time until judging resumes" />
         <p class="muted">
           {#if reopensAt}Voting reopens at {reopensAt}, by itself.{:else}Judging resumes by itself.{/if}
         </p>

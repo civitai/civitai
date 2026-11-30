@@ -294,10 +294,12 @@ func TestServeParityV1ModelsReplayFailures(t *testing.T) {
 	}
 }
 
-// `[id]` with FEED_GO_V1_BEARER_AUTH answers API-credentialed requests: none is ever replayed (the
-// replay would present the credential again), each counted skipped_credential. The two forms the
-// tRPC routes' credential reading does not see (an empty Authorization line; an empty `token` before a
-// non-empty one) are skipped too: the model routes' own, looser reading decides.
+// `[id]` with FEED_GO_V1_BEARER_AUTH answers API-credentialed requests: none carrying an Authorization
+// line is ever replayed (the replay would present the credential again, and withBlockScope reads it),
+// each counted skipped_credential, a `?token=` beside the line included. The one form the tRPC routes'
+// credential reading does not see (an empty Authorization line) is skipped too: the model routes' own,
+// looser reading decides. A `?token=` with no Authorization line is replayed
+// (TestServeParityV1ModelsIDReplaysAQueryToken).
 func TestServeParityV1ModelsNeverReplaysACredential(t *testing.T) {
 	cases := []struct {
 		name, target string
@@ -305,9 +307,9 @@ func TestServeParityV1ModelsNeverReplaysACredential(t *testing.T) {
 	}{
 		{"Bearer key", "/api/v1/models/42", [][2]string{{"Authorization", "Bearer k-read"}}},
 		{"other scheme", "/api/v1/models/42", [][2]string{{"Authorization", "Basic eDp5"}}},
-		{"?token=", "/api/v1/models/42?token=k-unknown", nil},
 		{"empty Authorization line", "/api/v1/models/42", [][2]string{{"Authorization", ""}}},
-		{"empty then a ?token=", "/api/v1/models/42?token=&token=k-unknown", nil},
+		{"Bearer key and a ?token=", "/api/v1/models/42?token=k-unknown", [][2]string{{"Authorization", "Bearer k-read"}}},
+		{"empty Authorization line and a ?token=", "/api/v1/models/42?token=k-unknown", [][2]string{{"Authorization", ""}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -344,6 +346,127 @@ func TestServeParityV1ModelsNeverReplaysACredential(t *testing.T) {
 	s.shadows.Wait()
 	if node.callCount() != 1 || v1ParityOutcome(t, reg, EndpointV1ModelsID, ParityCompared) != 1 {
 		t.Fatalf("control: replays=%d compared=%v, want 1, 1", node.callCount(), v1ParityOutcome(t, reg, EndpointV1ModelsID, ParityCompared))
+	}
+}
+
+// v1DetailCredentialedVary is the Vary PublicEndpoint sets when requestCarriesCallerCredentials reads a
+// credential (CREDENTIALED_VARY); a `?token=` is one (requestCarriesQueryToken).
+const v1DetailCredentialedVary = "Authorization, Cookie"
+
+// `[id]` with FEED_GO_V1_BEARER_AUTH serves a `?token=` with no Authorization line (PublicEndpoint
+// reads no session, withBlockScope only the header: the anonymous body, the credentialed headers). Its
+// answer is replayed WITH the token, once, to the /api/v1 Node app only: the replay's target is the
+// request's own, token included, and it carries no Authorization line of its own. Node's same body and
+// credentialed headers are a match (body and headers) under source="serve-parity"; nothing is
+// skipped_credential. Both spellings Node's requestCarriesQueryToken reads are covered: one value, and
+// an empty value before a non-empty one.
+func TestServeParityV1ModelsIDReplaysAQueryToken(t *testing.T) {
+	for _, target := range []string{
+		"/api/v1/models/42?token=k-unknown",
+		"/api/v1/models/42?token=&token=k-unknown",
+		"/api/v1/models/42?nsfw=true&token=k-read",
+	} {
+		t.Run(target, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			node := restAnswer(http.StatusOK, v1DetailBody, v1DetailCC, v1DetailETag)
+			node.respHdr["Vary"] = v1DetailCredentialedVary
+			s, trpcNode := v1ParitySrv(t, reg, node)
+			s.Resolver, _ = v1BearerResolver(t)
+			s.V1BearerAuth = true
+			w := httptest.NewRecorder()
+			s.ServeV1ModelsIDHTTP(w, v1Request(target, nil))
+			s.shadows.Wait()
+			if w.Code != http.StatusOK || w.Header().Get(ServedByHeader) != ServedByGo || w.Header().Get("Vary") != v1DetailCredentialedVary {
+				t.Fatalf("precondition: code=%d served-by=%q vary=%q, want Go's 200 on the credentialed arm", w.Code, w.Header().Get(ServedByHeader), w.Header().Get("Vary"))
+			}
+			if node.callCount() != 1 || trpcNode.callCount() != 0 {
+				t.Fatalf("replays = %d (v1), %d (tRPC), want 1, 0", node.callCount(), trpcNode.callCount())
+			}
+			if node.urls[0] != target {
+				t.Fatalf("replay url = %q, want the request's own %q (token included)", node.urls[0], target)
+			}
+			if v := node.headers[0].Values("Authorization"); len(v) != 0 {
+				t.Fatalf("replay Authorization = %q, want none", v)
+			}
+			if v := v1ParityOutcome(t, reg, EndpointV1ModelsID, ParitySkippedCredential); v != 0 {
+				t.Fatalf("serve_parity{skipped_credential} = %v, want 0", v)
+			}
+			if v := v1ParityOutcome(t, reg, EndpointV1ModelsID, ParityCompared); v != 1 {
+				t.Fatalf("serve_parity{compared} = %v, want 1 (total %v)", v, v1ParityTotal(t, reg, EndpointV1ModelsID))
+			}
+			if v := compareCount(t, reg, EndpointV1ModelsID, "match", SourceServeParity); v != 1 {
+				t.Fatalf("compare{match,serve-parity} = %v, want 1", v)
+			}
+			if v, _ := metricValue(t, reg, "feed_go_shadow_response_total", map[string]string{"feed_endpoint": EndpointV1ModelsID, "result": "match", SourceLabel: SourceServeParity}); v != 1 {
+				t.Fatalf("response{match,serve-parity} = %v, want 1", v)
+			}
+		})
+	}
+}
+
+// The `?token=` replay compares the headers: a Node answer on the anonymous Vary (what a Node that
+// stopped counting the token as a credential would send) is a header mismatch on `vary`, while the
+// body still matches.
+func TestServeParityV1ModelsIDQueryTokenComparesTheVary(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	node := restAnswer(http.StatusOK, v1DetailBody, v1DetailCC, v1DetailETag) // Vary: Authorization
+	s, _ := v1ParitySrv(t, reg, node)
+	s.Resolver, _ = v1BearerResolver(t)
+	s.V1BearerAuth = true
+	s.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42?token=k-unknown", nil))
+	s.shadows.Wait()
+	if v, _ := metricValue(t, reg, "feed_go_shadow_response_total", map[string]string{"feed_endpoint": EndpointV1ModelsID, "result": "mismatch", SourceLabel: SourceServeParity}); v != 1 {
+		t.Fatalf("response{mismatch,serve-parity} = %v, want 1", v)
+	}
+	if v, _ := metricValue(t, reg, "feed_go_shadow_field_diffs_total", map[string]string{"feed_endpoint": EndpointV1ModelsID, "category": "header:vary", "kind": "value", SourceLabel: SourceServeParity}); v != 1 {
+		t.Fatalf("field_diffs{header:vary,value,serve-parity} = %v, want 1", v)
+	}
+	if v := compareCount(t, reg, EndpointV1ModelsID, "match", SourceServeParity); v != 1 {
+		t.Fatalf("compare{match,serve-parity} = %v, want 1 (the body still matches)", v)
+	}
+}
+
+// parityReplaysQueryToken's set, as a literal ledger: an `[id]` answer of class api-key (the credential
+// decided) to a request with a non-empty `token` query value and no Authorization line. An
+// Authorization line of any value, an empty one included, no non-empty token, another class or no
+// request is no replay; the list and images routes keep their own rules.
+func TestParityReplaysCredentialOnIDQueryToken(t *testing.T) {
+	if V1ViewerAPIKey != "api-key" {
+		t.Fatalf("V1ViewerAPIKey = %q", V1ViewerAPIKey)
+	}
+	req := func(target string, auth ...string) *http.Request {
+		r := v1Request(target, nil)
+		for _, a := range auth {
+			r.Header.Add("Authorization", a)
+		}
+		return r
+	}
+	for _, c := range []struct {
+		name     string
+		endpoint string
+		r        *http.Request
+		class    string
+		want     bool
+	}{
+		{"?token=", EndpointV1ModelsID, req("/api/v1/models/42?token=k"), V1ViewerAPIKey, true},
+		{"empty then a ?token=", EndpointV1ModelsID, req("/api/v1/models/42?token=&token=k"), V1ViewerAPIKey, true},
+		{"Bearer and a ?token=", EndpointV1ModelsID, req("/api/v1/models/42?token=k", "Bearer k"), V1ViewerAPIKey, false},
+		{"empty Authorization and a ?token=", EndpointV1ModelsID, req("/api/v1/models/42?token=k", ""), V1ViewerAPIKey, false},
+		{"Bearer only", EndpointV1ModelsID, req("/api/v1/models/42", "Bearer k"), V1ViewerAPIKey, false},
+		{"empty ?token=", EndpointV1ModelsID, req("/api/v1/models/42?token="), V1ViewerAPIKey, false},
+		{"no credential", EndpointV1ModelsID, req("/api/v1/models/42"), V1ViewerAPIKey, false},
+		{"?token=, credential not decided", EndpointV1ModelsID, req("/api/v1/models/42?token=k"), "", false},
+		{"?token=, another class", EndpointV1ModelsID, req("/api/v1/models/42?token=k"), V1ModelsViewerAPIKeySignedOut, false},
+		{"no request", EndpointV1ModelsID, nil, V1ViewerAPIKey, false},
+		{"the list's ?token= api-key", EndpointV1Models, req("/api/v1/models?token=k"), V1ViewerAPIKey, false},
+		{"images ?token=", EndpointV1Images, req("/api/v1/images?token=k"), V1ImagesViewerAPIKeyAnon, false},
+	} {
+		if got := parityReplaysCredential(c.endpoint, c.r, &computed{viewerClass: c.class}); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	if parityReplaysCredential(EndpointV1ModelsID, req("/api/v1/models/42?token=k"), nil) {
+		t.Error("a nil answer replays")
 	}
 }
 

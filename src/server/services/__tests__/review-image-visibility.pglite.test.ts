@@ -1,4 +1,4 @@
-import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
@@ -117,6 +117,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL UNIQUE, "sourceFileId" int);
     ${serverCopyTablesSql};
+    ${postModelTablesSql};
     CREATE TABLE "Report" (id serial PRIMARY KEY, status text NOT NULL DEFAULT 'Pending');
   `);
   await db.exec(childSafetyCaseTablesSql);
@@ -436,7 +437,12 @@ describe('surfaces a review image is refused on', () => {
       '~/server/services/collection-item-visibility'
     );
     await expect(
-      assertCollectionItemsVisibleToViewer({ itemKey: 'imageId', ids: [IMAGE], userId })
+      assertCollectionItemsVisibleToViewer({
+        itemKey: 'imageId',
+        ids: [IMAGE],
+        userId,
+        ownerView: true,
+      })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 

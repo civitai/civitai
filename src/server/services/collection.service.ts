@@ -1,3 +1,4 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import {
   assertMayLoosenImages,
   assertMayLoosenImagesAs,
@@ -1092,6 +1093,7 @@ export const saveItemInCollections = async ({
     csamReview = false,
     removeFromCollectionIds,
     canAccessUserChallenges,
+    ownerView,
     ...input
   },
 }: {
@@ -1100,6 +1102,8 @@ export const saveItemInCollections = async ({
     isModerator?: boolean;
     csamReview?: boolean;
     canAccessUserChallenges?: boolean;
+    /** `credentialViews(ctx).asOwner`, for the added image's visibility check. */
+    ownerView: boolean;
   };
 }) => {
   // By value, not key presence: `{ modelId: undefined, imageId: 5 }` passes the schema refine.
@@ -1200,6 +1204,7 @@ export const saveItemInCollections = async ({
       ids: [input[itemKey] as number],
       userId,
       isModerator,
+      ownerView,
     });
   }
 
@@ -1582,6 +1587,8 @@ export const upsertCollection = async ({
     isMember?: boolean;
     /** A moderator on a session or a full-access key (`actsAsModerator`). */
     asModerator?: boolean;
+    /** `credentialViews(ctx).asOwner`, for an initial image item's visibility check. */
+    ownerView: boolean;
   };
   /** Who the editor's read showed the cover to, as for getCollectionById; the editor by default. */
   coverViewer?: { id?: number; isModerator?: boolean };
@@ -1600,11 +1607,15 @@ export const upsertCollection = async ({
     write,
     type,
     nsfw,
-    mode,
+    mode: requestedMode,
     metadata,
     tags,
+    ownerView,
     ...collectionItem
   } = input;
+  const coverOwnerId = ownerViewerId(userId, ownerView);
+  // Moderator-only on create and update. System writers that need a mode create the row directly.
+  const mode = isModerator ? requestedMode : undefined;
 
   // `collectionItem.note` is NOT dead. `upsertCollectionInput` merges `collectionItemSchema`, so
   // `note` arrives from the client and reaches `items: { create: { ...collectionItem } }` below.
@@ -1682,7 +1693,6 @@ export const upsertCollection = async ({
     const canConfigure = permission.isOwner || !!isModerator;
     const nextRead = canConfigure ? read : undefined;
     const nextWrite = canConfigure ? write : undefined;
-    const nextMode = canConfigure ? mode : undefined;
 
     const opensSubmissions =
       !!nextWrite &&
@@ -1695,16 +1705,7 @@ export const upsertCollection = async ({
       );
     }
 
-    // nb - if we ever allow a cover image on create, copy this logic below
-    // TODO commenting this out - other users can manage collections
-    // const coverImgId = imageId ?? image?.id;
-    // if (isDefined(coverImgId)) {
-    //   const isImgOwner = await isImageOwner({ userId, isModerator, imageId: coverImgId });
-    //   if (!isImgOwner) {
-    //     throw throwAuthorizationError('Invalid cover image');
-    //   }
-    // }
-
+    // Mirrored by the cover checks in the create path below; edit both.
     const newCoverUrl = !imageId && image && image.id == null ? image.url : undefined;
     if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
 
@@ -1721,7 +1722,7 @@ export const upsertCollection = async ({
           : null;
       if (
         existingCover &&
-        existingCover.userId !== userId &&
+        existingCover.userId !== coverOwnerId &&
         existingCover.id !== currentCollection.image?.id &&
         !isModerator
       )
@@ -1767,7 +1768,7 @@ export const upsertCollection = async ({
           nsfw,
           read: nextRead,
           write: nextWrite,
-          mode: nextMode,
+          mode,
           metadata: pinnedMetadata(
             currentCollection.metadata as CollectionMetadataSchema | null
           ) as Prisma.JsonObject,
@@ -2002,7 +2003,13 @@ export const upsertCollection = async ({
     ['model3dId', collectionItem.model3dId],
   ] as const) {
     if (itemId)
-      await assertCollectionItemsVisibleToViewer({ itemKey, ids: [itemId], userId, isModerator });
+      await assertCollectionItemsVisibleToViewer({
+        itemKey,
+        ids: [itemId],
+        userId,
+        isModerator,
+        ownerView,
+      });
   }
 
   const hasInitialItem = [
@@ -2013,11 +2020,30 @@ export const upsertCollection = async ({
     imageId,
   ].some((id) => id != null);
 
-  // TODO allow cover image
+  // On create `imageId` is the first item, so the cover only ever comes as `image`.
+  const newCoverUrl = image && image.id == null ? image.url : undefined;
+  if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
+  let existingCover: { id: number; userId: number } | null = null;
+  if (image?.id != null) {
+    // primary: a block or ownership change from moments ago must refuse the cover.
+    existingCover = await dbWrite.image.findUnique({
+      where: { id: image.id },
+      select: { id: true, userId: true },
+    });
+  }
+  if (existingCover && existingCover.userId !== coverOwnerId && !isModerator)
+    throw imageUrlUnavailableError();
+  if (existingCover) await assertCollectionCoverAllowed(existingCover.id, asModerator);
+  if (image && !existingCover) {
+    await assertClientImageUrlsUsable({ urls: [image.url], userId });
+    if (image.url !== newCoverUrl)
+      await assertClientKeysIssuedToCaller({ urls: [image.url], userId });
+  }
+
   const collection = await dbWrite.collection.create({
     select: {
       id: true,
-      image: { select: { id: true, url: true } },
+      image: { select: { id: true, url: true, ingestion: true, type: true } },
       name: true,
       description: true,
       read: true,
@@ -2032,10 +2058,28 @@ export const upsertCollection = async ({
       nsfw,
       read,
       write,
-      userId,
+      // The relation form, not `userId`: Prisma takes the nested `image` write only on a checked create.
+      user: { connect: { id: userId } },
       type,
       mode,
       metadata: pinnedMetadata(undefined) as Prisma.JsonObject,
+      image: !image
+        ? undefined
+        : existingCover
+        ? { connect: { id: existingCover.id } }
+        : {
+            create: {
+              ...pickClientImageColumns(image),
+              meta:
+                (sanitizeProvenance(image.meta as Record<string, unknown> | null | undefined) as
+                  | Prisma.JsonObject
+                  | undefined) ?? Prisma.JsonNull,
+              metadata: stripBlockProvenanceMetadata(image.metadata),
+              userId,
+              resources: undefined,
+              id: undefined,
+            },
+          },
       contributors: {
         create: {
           userId,
@@ -2070,6 +2114,14 @@ export const upsertCollection = async ({
 
   await userCollectionCountCache.refresh(userId);
   await bustContestCollectionItemsCache([imageId]);
+
+  if (collection.image && collection.image.ingestion === ImageIngestionStatus.Pending) {
+    enqueueImageIngestion({
+      images: [collection.image as IngestImageInput],
+      name: 'collection-image-ingest',
+      userId,
+    });
+  }
 
   if (shouldScanCollection(null, collection))
     scanEntityInBackground({ entityType: 'Collection', entityId: collection.id });
@@ -2115,9 +2167,11 @@ export const updateCollectionCoverImage = async ({
     isModerator?: boolean;
     /** A moderator on a session or a full-access key (`actsAsModerator`). */
     asModerator?: boolean;
+    /** `credentialViews(ctx).asOwner`: without it the manager is no owner of the image. */
+    ownerView: boolean;
   };
 }) => {
-  const { id, imageId, userId, isModerator, asModerator = false } = input;
+  const { id, imageId, userId, isModerator, asModerator = false, ownerView } = input;
   const permission = await getUserCollectionPermissionsById({
     id,
     userId,
@@ -2130,7 +2184,7 @@ export const updateCollectionCoverImage = async ({
 
   await assertImageVisibleToViewer({
     id: imageId,
-    userId,
+    userId: ownerViewerId(userId, ownerView),
     isModerator,
     confirmBlockOnPrimary: true,
   });
@@ -3006,12 +3060,9 @@ export const setCollectionAiReview = async ({
 }: SetCollectionAiReviewInput) => {
   const collection = await dbRead.collection.findUnique({
     where: { id: collectionId },
-    select: { id: true, mode: true },
+    select: { id: true },
   });
   if (!collection) throw throwNotFoundError('No collection with id ' + collectionId);
-
-  if (aiReview.enabled && collection.mode !== CollectionMode.Contest)
-    throw throwBadRequestError('AI review can only be enabled on Contest collections.');
 
   const key = collectionAiReviewKey(collectionId);
   await dbWrite.keyValue.upsert({
@@ -3878,6 +3929,7 @@ export const bulkSaveItems = async ({
     isModerator,
     csamReview = false,
     canAccessUserChallenges,
+    ownerView,
   },
   permissions,
 }: {
@@ -3886,6 +3938,8 @@ export const bulkSaveItems = async ({
     isModerator?: boolean;
     csamReview?: boolean;
     canAccessUserChallenges?: boolean;
+    /** `credentialViews(ctx).asOwner`, for the added images' visibility check. */
+    ownerView: boolean;
   };
   permissions: CollectionContributorPermissionFlags;
 }) => {
@@ -3907,7 +3961,7 @@ export const bulkSaveItems = async ({
     ['articleId', articleIds],
     ['modelId', modelIds],
   ] as const) {
-    await assertCollectionItemsVisibleToViewer({ itemKey, ids, userId, isModerator });
+    await assertCollectionItemsVisibleToViewer({ itemKey, ids, userId, isModerator, ownerView });
   }
   const inputTags = collection.tags?.filter((t) => !t.filterableOnly);
 

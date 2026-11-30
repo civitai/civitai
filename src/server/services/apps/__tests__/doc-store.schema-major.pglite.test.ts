@@ -6,6 +6,7 @@ import {
   type DocStore,
 } from '~/server/services/apps/doc-store';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
+import { DocStoreMigrationPendingError } from '~/server/services/apps/doc-store.types';
 import {
   createPgliteHarness,
   MIGRATION_SCHEMA_MAJOR_DOWN,
@@ -147,6 +148,45 @@ describe('with the schema_major column applied', () => {
     expect(listed.items).toEqual([written]);
   });
 
+  it('🔴 a stamped migration hands the transform each document’s stamp and last write; a collection with no major keeps every stamp', async () => {
+    const app = freshApp('MAJORSTAMPED');
+    const c = ctx(app, NS_PROD, ALICE);
+    await store.put(c, at(PREFS, 89), 'a', { theme: 'moss', secret: 's1' });
+    await store.put(c, at(PREFS, null), 'b', { theme: 'fern', secret: 's2' });
+    const written = Object.fromEntries(
+      (
+        await h.raw(
+          `SELECT d.key, d.updated_at FROM appdata.doc d WHERE d.app_id = $1 AND d.ns = $2`,
+          [app, NS_PROD]
+        )
+      ).map((r) => [r.key as string, new Date(r.updated_at as string).getTime()])
+    );
+    const seen: Array<[string, number, number | null, boolean]> = [];
+    const result = await createDocStoreMaintenance({ db: h.db }).migrateDocuments(
+      app,
+      PREFS,
+      (data, stamp) => {
+        if (!stamp) throw new Error('no stamp');
+        seen.push([
+          stamp.key,
+          stamp.scopeUid,
+          stamp.schemaMajor,
+          stamp.updatedAt.getTime() === written[stamp.key],
+        ]);
+        const { secret: _secret, ...rest } = data;
+        return rest;
+      },
+      { limit: 10, stamped: true }
+    );
+    expect(seen).toEqual([
+      ['a', ALICE, 89, true],
+      ['b', ALICE, null, true],
+    ]);
+    expect(result).toMatchObject({ scanned: 2, migrated: 2, unchanged: 0, failed: 0 });
+    expect(await stamps(h, app)).toEqual({ a: 89, b: null });
+    expect((await store.get(c, PREFS, 'a'))?.data).toEqual({ theme: 'moss' });
+  });
+
   // Last in this block: it drops the column.
   it('the up migration is idempotent; the rollback drops the column, and a store that had found it fails one write, then writes unstamped', async () => {
     const app = freshApp('MAJORDOWN');
@@ -222,6 +262,21 @@ describe('without the schema_major column', () => {
     const before = h.statements.length;
     await store.put(ctx(app, NS_PROD, ALICE), PREFS, 'k1', { theme: 'moss' });
     expect(h.statements.slice(before).filter((s) => PROBE.test(s.sql))).toEqual([]);
+  });
+
+  it('🔴 a stamped migration refuses before it reads a document', async () => {
+    const app = freshApp('NOMAJORSTAMPED');
+    await createDocStore({ db: h.db }).put(ctx(app, NS_PROD, ALICE), PREFS, 'k1', {
+      theme: 'moss',
+    });
+    const transform = vi.fn(() => null);
+    await expect(
+      createDocStoreMaintenance({ db: h.db }).migrateDocuments(app, PREFS, transform, {
+        limit: 10,
+        stamped: true,
+      })
+    ).rejects.toBeInstanceOf(DocStoreMigrationPendingError);
+    expect(transform).not.toHaveBeenCalled();
   });
 
   it('🔴 applying the migration later starts the stamping within the recheck interval, without a restart', async () => {

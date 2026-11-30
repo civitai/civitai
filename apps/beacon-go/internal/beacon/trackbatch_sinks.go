@@ -1,10 +1,15 @@
 package beacon
 
 import (
+	"context"
 	"math"
 	"regexp"
+	"strconv"
 	"time"
 
+	"github.com/civitai/civitai/apps/beacon-go/internal/auth"
+	"github.com/civitai/civitai/apps/beacon-go/internal/fallback"
+	"github.com/civitai/civitai/apps/beacon-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/beacon-go/internal/jsvalue"
 )
 
@@ -340,23 +345,58 @@ func parseFeedEvent(data jsvalue.Value) (feedEvent, bool) {
 }
 
 // feedViewer is batch.ts's FeedEventViewer: the viewer's id and tier, and the personal-hot-lead
-// cohort (null: signed out).
+// cohort (nil: null, signed out).
 type feedViewer struct {
-	userID     float64
-	memberType string
+	userID          float64
+	memberType      string
+	personalHotLead *bool
 }
 
 // signedOutViewer is getViewer's viewer without a session (and without a session token):
-// `{userId: 0, memberType: 'undefined', personalHotLead: null}`. A signed-in viewer is never
-// answered here (ReasonTrackFeedHotLead).
+// `{userId: 0, memberType: 'undefined', personalHotLead: null}`.
 var signedOutViewer = feedViewer{userID: 0, memberType: "undefined"}
+
+// signedInFeedViewer is getViewer's viewer for a session user: `{userId: user.id, memberType:
+// user.tier ?? 'undefined', personalHotLead: await isPersonalHotLeadViewer(user)}`, where
+// isPersonalHotLeadViewer is isFlipt('personal-hot-lead', String(user.id), buildFliptContext(user))
+// (src/server/services/personal-hot-lead.service.ts). The entity id and context are package
+// fliptuser's (shared with feed-go, pinned to the Node builder's vectors); the answer is the Flipt
+// server's (e.FeedHotLead). Only reached with the signed-in feed rows sink on (Sinks.FeedRowsSignedIn;
+// always in the shadow comparison). Every way that could differ from what Node built or read falls back
+// instead: the evaluation off (ReasonTrackFeedHotLead), a session property of a type Node's session
+// does not carry (ReasonTrackFeedHotLeadContext), no FLIPT_DEPLOYMENT_ID here
+// (ReasonTrackFeedHotLeadDeployment), and a failed read (ReasonTrackFeedHotLeadUnknown), where Node
+// would answer false or read its last snapshot.
+func (e *Engine) signedInFeedViewer(ctx context.Context, user *auth.SessionUser) (feedViewer, error) {
+	if e.FeedHotLead == nil {
+		return feedViewer{}, fallback.New(ReasonTrackFeedHotLead)
+	}
+	target := user.FliptTarget
+	if user.FliptDoubt != "" || target.ID != user.ID {
+		// A user not read from a session (no target), or one whose target names another id, is a
+		// doubt too: never evaluate one viewer's context for another.
+		return feedViewer{}, fallback.Newf(ReasonTrackFeedHotLeadContext, "%s", user.FliptDoubt)
+	}
+	if e.FliptDeploymentID == "" {
+		return feedViewer{}, fallback.New(ReasonTrackFeedHotLeadDeployment)
+	}
+	on, err := e.FeedHotLead.Enabled(ctx, strconv.Itoa(user.ID), fliptuser.UserContext(target, e.FliptDeploymentID))
+	if err != nil {
+		return feedViewer{}, fallback.Newf(ReasonTrackFeedHotLeadUnknown, "%v", err)
+	}
+	memberType := "undefined"
+	if user.TierSet {
+		memberType = user.Tier
+	}
+	return feedViewer{userID: float64(user.ID), memberType: memberType, personalHotLead: &on}, nil
+}
 
 // FeedRowTimeLayout is formatClickhouseDateTime64 (src/server/clickhouse/datetime.ts):
 // `toISOString().slice(0, 23)` with the `T` turned into a space, UTC, milliseconds truncated.
 const FeedRowTimeLayout = "2006-01-02 15:04:05.000"
 
-// row is buildFeedEventRow (src/server/services/feed-events-row.ts) as JSON.stringify writes it, for a
-// signed-out viewer: keys in that order, `personalHotLead` null.
+// row is buildFeedEventRow (src/server/services/feed-events-row.ts) as JSON.stringify writes it: keys
+// in that order, `personalHotLead` the viewer's (`viewer.personalHotLead ?? null`).
 func (ev feedEvent) row(at time.Time, viewer feedViewer) []byte {
 	row := jsvalue.NewObject()
 	row.Set("time", jsvalue.StringValue(at.UTC().Format(FeedRowTimeLayout)))
@@ -394,7 +434,11 @@ func (ev feedEvent) row(at time.Time, viewer feedViewer) []byte {
 		seenIDs = ev.seenIDs
 	}
 	row.Set("seenIds", jsvalue.ArrayValue(seenIDs))
-	row.Set("personalHotLead", jsvalue.NullValue())
+	hotLead := jsvalue.NullValue()
+	if viewer.personalHotLead != nil {
+		hotLead = jsvalue.BoolValue(*viewer.personalHotLead)
+	}
+	row.Set("personalHotLead", hotLead)
 	return jsvalue.Stringify(jsvalue.ObjectValue(row))
 }
 

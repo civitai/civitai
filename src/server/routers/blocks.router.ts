@@ -10660,12 +10660,19 @@ export const blocksRouter = router({
       const { recordPendingFromPush } = await import(
         '~/server/services/blocks/publish-request.service'
       );
+      const { AppDeveloperTermsNotAcceptedError } = await import(
+        '~/shared/constants/app-developer-terms.constants'
+      );
       const { publishRequestId, advisories } = await recordPendingFromPush({
         slug,
         sha,
         appBlockId: block.id,
         manifest: merged,
         version: newVersion,
+      }).catch((err) => {
+        if (err instanceof AppDeveloperTermsNotAcceptedError)
+          throw new TRPCError({ code: 'FORBIDDEN', message: err.message, cause: err });
+        throw err;
       });
 
       return {

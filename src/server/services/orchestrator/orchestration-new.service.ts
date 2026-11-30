@@ -138,7 +138,10 @@ import {
 import { anyTipEligible } from '~/shared/utils/creator-tip';
 import { randomInt, randomUUID } from 'crypto';
 import { MAX_RANDOM_SEED } from '~/shared/constants/generation.constants';
-import { auditPromptServer } from '~/server/services/orchestrator/promptAuditing';
+import {
+  auditPromptServer,
+  type AuditPromptOptions,
+} from '~/server/services/orchestrator/promptAuditing';
 import { isPromptCheckUnavailable } from '~/server/services/orchestrator/prompt-check-unavailable';
 import { createXGuardModerationRequest } from '~/server/services/orchestrator/orchestrator.service';
 import { submitSourceForSurface } from '~/server/services/orchestrator/orchestrator-submit-metrics';
@@ -212,6 +215,8 @@ export type GenerationContext = {
   acknowledgedSoftBlock?: boolean;
   /** Stored as `metadata.remixRun`; user-writable afterwards, like the rest of the metadata. */
   remixRun?: Record<string, unknown>;
+  /** The caller's verdict on the prompt, for the prompt audit. See `AuditPromptOptions.classified`. */
+  classified?: AuditPromptOptions['classified'];
 };
 
 /** Options for submitting a generation */
@@ -1927,6 +1932,7 @@ export async function generateFromGraph({
   acceptBoostRequired,
   inputGate,
   remixRun,
+  classified,
 }: GenerateOptions) {
   const { data, computedKeys } = validateInput(input, externalCtx);
   await assertGraphInputsUsable(data, userId, inputGate);
@@ -1973,6 +1979,7 @@ export async function generateFromGraph({
         sourceImageIds,
         orchestratorToken: token,
         acknowledgedSoftBlock,
+        classified,
         // Observability only — see `~/server/prom/external-moderation.metrics`. Reuses the ONE
         // surface→source mapping that already exists for the submit metric rather than inventing a
         // parallel vocabulary, so the two families can never disagree about which requests are

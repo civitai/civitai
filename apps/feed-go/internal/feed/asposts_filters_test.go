@@ -249,7 +249,10 @@ func TestServeGalleryLevelForViewer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
-		_, _ = Serve(context.Background(), d, Request{Input: in, Viewer: c.viewer})
+		// The fake feed holds no answer: the call falls back, after it is made.
+		if _, err := Serve(context.Background(), d, Request{Input: in, Viewer: c.viewer}); fallback.Reason(err) != "feed-status" {
+			t.Errorf("viewer %+v: err %v, want the feed-status fallback", c.viewer, err)
+		}
 		if len(feed.queries) != 1 || !strings.HasPrefix(feed.queries[0], c.want) {
 			t.Errorf("viewer %+v: feed queries %v, want one starting %s", c.viewer, feed.queries, c.want)
 		}

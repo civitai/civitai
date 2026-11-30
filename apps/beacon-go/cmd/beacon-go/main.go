@@ -25,6 +25,7 @@ import (
 	"github.com/civitai/civitai/apps/beacon-go/internal/beacon"
 	"github.com/civitai/civitai/apps/beacon-go/internal/config"
 	"github.com/civitai/civitai/apps/beacon-go/internal/flipt"
+	"github.com/civitai/civitai/apps/beacon-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/beacon-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/beacon-go/internal/server"
 	"github.com/civitai/civitai/apps/beacon-go/internal/sysredis"
@@ -109,6 +110,27 @@ func feedSampleRate(ctx context.Context, cfg *config.Config, log *slog.Logger) (
 	return rate.Bounds, nil
 }
 
+// feedHotLeadTimeout bounds one personal-hot-lead read on the request path (feed-go's
+// personalHotLeadTimeout): past it the batch falls back (track-feed-hot-lead-unknown), and Node,
+// which answers the fallback, records the row itself.
+const feedHotLeadTimeout = 250 * time.Millisecond
+
+// feedHotLead is the per-viewer `personal-hot-lead` reader (BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD), or
+// nil with the switch off: every sampled feed batch of a signed-in viewer then falls back, as before.
+// The reader only evaluates; serve mode writes the rows only with the signed-in feed rows sink on too.
+func feedHotLead(cfg *config.Config) (beacon.HotLeadReader, error) {
+	if !cfg.TrackBatchFeedHotLead {
+		return nil, nil
+	}
+	c, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptToken, Environment: cfg.FliptEnvironment, Timeout: feedHotLeadTimeout})
+	if err != nil {
+		return nil, err
+	}
+	return fliptuser.NewUserFlag(func(ctx context.Context, entityID string, evalCtx map[string]string) (bool, error) {
+		return c.Boolean(ctx, beacon.PersonalHotLeadFlag, entityID, evalCtx)
+	}), nil
+}
+
 // needsInserts is whether serve mode's sinks write direct ClickHouse inserts: the impressions sink and
 // the feed rows sink do; without the insert writer their batches would fall back as `no-writer`.
 func needsInserts(s beacon.Sinks) bool { return s.Impressions || s.FeedRows }
@@ -184,12 +206,17 @@ func run(log *slog.Logger) error {
 		ModeFor:        cfg.ModeFor,
 	}
 	if cfg.Mode == server.ModeServe {
-		engine.TrackBatchSinks.Impressions, engine.TrackBatchSinks.Feed, engine.TrackBatchSinks.FeedRows = cfg.ServeSinks()
+		s := &engine.TrackBatchSinks
+		s.Impressions, s.Feed, s.FeedRows, s.FeedRowsSignedIn = cfg.ServeSinks()
 		engine.PingServeRollDue = cfg.PingServeRollDue
 	}
 	if engine.FeedSampleRate, err = feedSampleRate(ctx, cfg, log); err != nil {
 		return err
 	}
+	if engine.FeedHotLead, err = feedHotLead(cfg); err != nil {
+		return err
+	}
+	engine.FliptDeploymentID = cfg.FliptDeploymentID
 	srv := &server.Server{
 		Engine:        engine,
 		Mode:          cfg.Mode,
@@ -221,8 +248,9 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("starting", "mode", cfg.Mode, "track_batch_serve", cfg.TrackBatchServe,
 		"track_batch_impressions", engine.TrackBatchSinks.Impressions, "track_batch_feed", engine.TrackBatchSinks.Feed,
-		"track_batch_feed_rows", engine.TrackBatchSinks.FeedRows,
-		"ping_serve_roll_due", engine.PingServeRollDue, "feed_sample_rate", engine.FeedSampleRate != nil)
+		"track_batch_feed_rows", engine.TrackBatchSinks.FeedRows, "track_batch_feed_rows_signed_in", engine.TrackBatchSinks.FeedRowsSignedIn,
+		"ping_serve_roll_due", engine.PingServeRollDue, "feed_sample_rate", engine.FeedSampleRate != nil,
+		"feed_hot_lead", engine.FeedHotLead != nil, "flipt_deployment_id_set", engine.FliptDeploymentID != "")
 
 	servers := append([]*http.Server{internal}, public...)
 	errs := make(chan error, len(servers))

@@ -31,13 +31,21 @@ const { imageRouter } = await import('../image.router');
 
 const OWNER = 10;
 
-function callerFor(canViewNsfw: boolean) {
+const MEDIA_READ_KEY = {
+  tokenScope: TokenScope.MediaRead,
+  apiKeyId: 7,
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 7 },
+};
+
+function callerFor(canViewNsfw: boolean, credential: object = {}) {
   return imageRouter.createCaller({
     user: { id: OWNER, tier: 'free', username: 'owner', muted: false, onboarding: 0xff },
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
     apiKeyId: null,
-    req: { headers: {} },
+    ...credential,
+    req: { headers: { host: 'example.test' } },
     res: { setHeader: () => undefined },
     cache: { edgeTTL: 0 },
     features: { canViewNsfw },
@@ -64,5 +72,21 @@ describe('image.getMyImages request cap', () => {
   it('an uncapped request hands the service every level', async () => {
     await callerFor(true).getMyImages({ mediaTypes: [] });
     expect(servedLevels()).toEqual([...browsingLevels]);
+  });
+});
+
+describe('image.getMyImages credential', () => {
+  it('a MediaRead key is FORBIDDEN and the service is never asked', async () => {
+    await expect(
+      callerFor(true, MEDIA_READ_KEY).getMyImages({ mediaTypes: [] })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockGetMyImages).not.toHaveBeenCalled();
+  });
+
+  it('a full-access key lists the library', async () => {
+    await callerFor(true, { ...MEDIA_READ_KEY, tokenScope: TokenScope.Full }).getMyImages({
+      mediaTypes: [],
+    });
+    expect(mockGetMyImages).toHaveBeenCalledOnce();
   });
 });

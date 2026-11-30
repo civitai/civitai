@@ -3,6 +3,7 @@
   import { invalidateAll } from '$app/navigation';
   import type { SubmitFunction } from '@sveltejs/kit';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
+  import DecisionUnavailable from '$lib/components/triage/DecisionUnavailable.svelte';
   import { untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import ComFaceCard from '$lib/components/ComFaceCard.svelte';
@@ -223,9 +224,8 @@
                     name="ruling"
                     value="dismiss"
                     disabled={pending === row.modelId || needsReason(row) || unsaveable(row)}
-                    title={unsaveable(row)
-                      ? "Keep or Rate NSFW: the model can't be saved as it is."
-                      : undefined}>Dismiss</Button
+                    aria-describedby={unsaveable(row) ? `dismiss-unavailable-${row.modelId}` : undefined}
+                    >Dismiss</Button
                   >
                   {#if canRateNsfw(row)}
                     <ConfirmButton
@@ -241,6 +241,10 @@
                       }}
                     />
                   {/if}
+                <DecisionUnavailable
+                  id="dismiss-unavailable-{row.modelId}"
+                  reasons={[unsaveable(row) ? "Dismiss is off: the model can't be saved as it is. Keep or Rate NSFW." : null]}
+                />
                 </div>
               </form>
               {#if canRateNsfw(row)}

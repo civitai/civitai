@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  keepTrainingDataPrivateOnStudioVersion,
   trainingDataListing,
   trainingDataOnOpenReportSql,
   trainingDataShareRestricted,
@@ -42,13 +43,14 @@ const SCHEMA = `
     "tosViolation" boolean NOT NULL DEFAULT false,
     meta jsonb
   );
-  CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, meta jsonb);
+  CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, meta jsonb, "trainingStatus" text);
   CREATE TABLE "ModelFile" (
     id int PRIMARY KEY,
     "modelVersionId" int NOT NULL,
     type text NOT NULL,
     metadata jsonb,
-    "virusScanResult" text NOT NULL DEFAULT 'Pending'
+    "virusScanResult" text NOT NULL DEFAULT 'Pending',
+    visibility text NOT NULL DEFAULT 'Public'
   );
   CREATE TABLE "Post" (
     id int PRIMARY KEY,
@@ -189,6 +191,19 @@ describe('trainingDataShareRestricted', () => {
     expect(await restricted(PLAIN)).toBe(true);
   });
 
+  it.each(['Paused', 'Denied'])(
+    'a run %s (held for review or denied) cannot share',
+    async (status) => {
+      await db.exec(`UPDATE "ModelVersion" SET "trainingStatus" = '${status}' WHERE id = 101`);
+      expect(await restricted(PLAIN)).toBe(true);
+    }
+  );
+
+  it.each(['Approved', 'InReview', null])('a run in %s can share (control)', async (status) => {
+    await db.query(`UPDATE "ModelVersion" SET "trainingStatus" = $1 WHERE id = 101`, [status]);
+    expect(await restricted(PLAIN)).toBe(false);
+  });
+
   it('fails closed when the check cannot be read', async () => {
     const broken = {
       $queryRaw: async () => {
@@ -235,6 +250,13 @@ describe('trainingDataListing', () => {
     await db.exec(`INSERT INTO "CsamReport" ("userId") VALUES (${PLAIN})`);
     expect(await listedFor(PLAIN)).toEqual([false, true]);
     // The owner and moderators still see it.
+    expect(await listedFor(PLAIN, { viewerManages: true })).toEqual([true, true]);
+  });
+
+  it('a run held for review after sharing unlists the dataset for others, not for the owner or moderators', async () => {
+    await rate(PLAIN, { nsfwLevel: 1 });
+    await db.exec(`UPDATE "ModelVersion" SET "trainingStatus" = 'Paused' WHERE id = 101`);
+    expect(await listedFor(PLAIN)).toEqual([false, true]);
     expect(await listedFor(PLAIN, { viewerManages: true })).toEqual([true, true]);
   });
 
@@ -336,5 +358,71 @@ describe('versionHasStudioDataset', () => {
       `UPDATE "ModelVersion" SET meta = '{"trainingStudioWorkflowId": "wf"}' WHERE id = ${VERSION}`
     );
     expect(await studio()).toBe(true);
+  });
+});
+
+describe('keepTrainingDataPrivateOnStudioVersion', () => {
+  const VERSION = versionOf(PLAIN);
+  const OTHER_VERSION = versionOf(SHARE_ONLY);
+  const executor = {
+    ...client,
+    $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = Prisma.sql(strings, ...values);
+      return (await db.query(sql.text, sql.values)).affectedRows ?? 0;
+    },
+  } as unknown as Pick<Prisma.TransactionClient, '$queryRaw' | '$executeRaw'>;
+  const insert = (id: number, version: number, type: string, metadata: object | null) =>
+    db.query(
+      `INSERT INTO "ModelFile" (id, "modelVersionId", type, metadata, visibility) VALUES ($1, $2, $3, $4, 'Public')`,
+      [id, version, type, metadata === null ? null : JSON.stringify(metadata)]
+    );
+  const visibilities = async () =>
+    (
+      await db.query<{ id: number; visibility: string }>(
+        `SELECT id, visibility FROM "ModelFile" ORDER BY id`
+      )
+    ).rows.map((r) => [r.id, r.visibility]);
+
+  beforeEach(async () => {
+    await insert(9101, VERSION, 'Training Data', { numImages: 3 });
+    await insert(9102, VERSION, 'Training Data', null);
+    await insert(9103, VERSION, 'Model', {});
+    await insert(9104, OTHER_VERSION, 'Training Data', {});
+  });
+
+  it('makes the other training data files on a Studio version Private, and nothing else', async () => {
+    await insert(9100, VERSION, 'Training Data', {
+      selectedEpochUrl: 'x',
+      datasetArchive: { status: 'archived' },
+    });
+    // The marker alone, with no archive the job wrote, does not make a row the Studio dataset.
+    await insert(9105, VERSION, 'Training Data', { selectedEpochUrl: 'y' });
+    await db.exec(
+      `INSERT INTO "ModelFile" (id, "modelVersionId", type, metadata, visibility) VALUES (9106, ${VERSION}, 'Training Data', '{}', 'Private')`
+    );
+
+    expect(await keepTrainingDataPrivateOnStudioVersion(executor, VERSION)).toBe(3);
+    expect(await visibilities()).toEqual([
+      [9100, 'Public'], // the archived Studio dataset row keeps its own rules
+      [9101, 'Private'],
+      [9102, 'Private'],
+      [9103, 'Public'],
+      [9104, 'Public'],
+      [9105, 'Private'],
+      [9106, 'Private'],
+    ]);
+  });
+
+  it('applies on a version of a Studio model with no dataset row', async () => {
+    await db.exec(
+      `UPDATE "Model" SET meta = '{"trainingStudioWorkflowId": "wf"}' WHERE id = ${VERSION}`
+    );
+
+    expect(await keepTrainingDataPrivateOnStudioVersion(executor, VERSION)).toBe(2);
+  });
+
+  it('leaves a version that is not a Studio version alone', async () => {
+    expect(await keepTrainingDataPrivateOnStudioVersion(executor, VERSION)).toBe(0);
+    expect((await visibilities()).every(([, v]) => v === 'Public')).toBe(true);
   });
 });

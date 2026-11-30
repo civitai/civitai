@@ -152,7 +152,8 @@ func TestTrackBatchFeedRowsOrder(t *testing.T) {
 	if !reflect.DeepEqual(tables, []string{"search", "impressions", "feedEvents", "feedEvents"}) || !reflect.DeepEqual(keys, []string{"a", "b"}) {
 		t.Fatalf("tables %v, feed sessions %v", tables, keys)
 	}
-	if out.Sinks != AllSinks || SinksLabel(out.Sinks) != "impressions-feed-rows" || calls.Load() != 1 {
+	// A signed-out viewer's batch never needs the signed-in feed rows sink.
+	if out.Sinks != (Sinks{Impressions: true, Feed: true, FeedRows: true}) || SinksLabel(out.Sinks) != "impressions-feed-rows" || calls.Load() != 1 {
 		t.Fatalf("sinks %+v, %d session reads", out.Sinks, calls.Load())
 	}
 	// Without the tracker the feed rows stay (they are a direct insert), the search row goes.

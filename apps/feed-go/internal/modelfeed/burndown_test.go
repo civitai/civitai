@@ -58,9 +58,8 @@ func TestBurnDownSwitchesOffFallBackAsBefore(t *testing.T) {
 	}
 }
 
-// `pending` stays a fallback with every new switch on: getModelsWithImagesAndModelVersions
-// (model.service.ts:2063) reads a pending request's images with an uncached getImagesForModelVersion
-// call, not ported.
+// `pending` stays a fallback with these switches on: only its own (Ports.Pending, pending_test.go)
+// computes it.
 func TestBurnDownPendingStillFallsBack(t *testing.T) {
 	on := Ports{Query: true, Hidden: true, RecentlyAdded: true}
 	for _, raw := range []string{`{"json":{"pending":true}}`, `{"json":{"pending":true,"hidden":true}}`} {

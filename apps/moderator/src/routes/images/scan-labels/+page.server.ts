@@ -79,8 +79,13 @@ const voteSchema = z
     return { ...rest, choice: { block: true, reason, reasonComment: comment } as VoteChoice };
   });
 
-const REFUSAL: Record<'not-open' | 'already-voted' | 'full' | 'released' | 'not-yours', string> = {
+const REFUSAL: Record<
+  'not-open' | 'already-voted' | 'full' | 'released' | 'not-yours' | 'blocked-elsewhere',
+  string
+> = {
   'not-open': 'Someone else finished this one. Here is the next.',
+  'blocked-elsewhere':
+    'This image was blocked elsewhere and left the queue; your vote was not recorded. Here is the next.',
   'not-yours': 'This card is not held by you. Here is the next.',
   full: 'Your hold on this one ran out and the others took its slots. Here is the next.',
   'already-voted': 'You already voted on this one. Here is the next.',

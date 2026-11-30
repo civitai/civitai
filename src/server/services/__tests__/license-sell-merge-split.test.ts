@@ -377,11 +377,6 @@ describe('sell / sell-merge split in the generated licence', () => {
     const render = form.slice(form.indexOf('<Checkbox.Group'), form.indexOf('</Checkbox.Group>'));
     expect(render).toContain('commercialUseOptions.map(');
     expect(render).not.toMatch(/commercialUseOptions[\s\S]{0,40}?\.(filter|slice)\(/);
-
-    // A name-pinned guard, not a behavioural one: the refine that withheld a member was called
-    // this. The behaviour is covered by the accept-loop in the next case.
-    const schemaSrc = readFileSync(join(__dirname, '../../schema/model.schema.ts'), 'utf8');
-    expect(schemaSrc).not.toMatch(/WITHHELD_COMMERCIAL_USE/);
   });
 
   /**

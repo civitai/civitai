@@ -26,7 +26,9 @@ import (
 // `?token=`, a session cookie) is handed back to Node before anything is computed, as the model list
 // does. With ServeV1ImagesBearer (FEED_GO_V1_IMAGES_SERVE_BEARER) an API credential is decided instead,
 // as getApiAuthSession decides it (computeV1For, auth.Resolver.ImagesCredential; DESIGN.md §13.8.1),
-// and the answer is the key's user's; a session cookie is still handed back.
+// and the answer is the key's user's. With ServeV1ImagesSession (FEED_GO_V1_IMAGES_SERVE_SESSION) a
+// session cookie is read as getServerAuthSession reads it and the answer is that session's (a
+// moderator's is still handed back); off, a session cookie is handed back, a key's request included.
 
 // errV1ImagesOff is the `v1-images-off` fallback: the public images route with ServeV1Images off.
 var errV1ImagesOff = fallback.New("v1-images-off")
@@ -119,7 +121,7 @@ func (s *Server) v1ImagesCompute(serving bool) func(context.Context, *http.Reque
 			return nil, fallback.New("method")
 		}
 		if serving {
-			if err := v1ImagesServeOnly(r); err != nil {
+			if err := v1ImagesServeOnly(r, s.ServeV1ImagesSession); err != nil {
 				return nil, err
 			}
 		}
@@ -189,17 +191,18 @@ func (s *Server) v1Ports() feed.V1Ports {
 //   - a conditional request whose headers fresh reads are not each one ASCII line
 //     (`v1-images-conditional`, v1models.ConditionalUnsupported); every other conditional request is
 //     computed and answered 304 or 200 as Next's fresh decides (notModified);
-//   - a cookie under a session cookie name, valid or not (`v1-images-session-cookie`): the route
-//     serves signed-out callers only, and the cookie also switches PublicEndpoint's headers to the
-//     credentialed arm (`private`, `Vary: Authorization, Cookie`).
+//   - a cookie under a session cookie name, valid or not (`v1-images-session-cookie`), unless session
+//     (ServeV1ImagesSession): the route then serves signed-out callers only. With session the cookie is
+//     read by the port (computeV1For), and the answer carries PublicEndpoint's credentialed arm
+//     (`private`, `Vary: Authorization, Cookie`), which the cookie selects whether or not it resolves.
 //
 // In the shadow these do not drop a sample: the sampler forwards no conditional header, and a sample
 // with a session cookie is computed for the viewer and compared, its headers too.
-func v1ImagesServeOnly(r *http.Request) error {
+func v1ImagesServeOnly(r *http.Request, session bool) error {
 	if v1models.ConditionalUnsupported(r.Header) {
 		return fallback.New("v1-images-conditional")
 	}
-	if v1models.HasSessionCookie(r.Header) {
+	if !session && v1models.HasSessionCookie(r.Header) {
 		return fallback.New("v1-images-session-cookie")
 	}
 	return nil

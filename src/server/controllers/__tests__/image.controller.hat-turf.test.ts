@@ -25,6 +25,9 @@ vi.mock('~/server/services/model.service', () => ({
   getHeldLevelsByPost: async (postIds: number[]) =>
     new Map(postIds.filter((id) => id === 9).map((id) => [id, { level: 1, ownerId: 99 }])),
   isModelGalleryWithheld: async () => false,
+  getGalleryPostIds: async (selector: { postIds?: number[] | null }) => ({
+    postIds: selector.postIds,
+  }),
 }));
 vi.mock('~/server/redis/caches', async (importOriginal) => ({
   ...(await importOriginal<object>()),

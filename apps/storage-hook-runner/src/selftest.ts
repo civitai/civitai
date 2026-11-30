@@ -5,8 +5,8 @@ import type { HookResult } from './result.ts';
 /**
  * Built-in hooks `/readyz` evaluates. Ready means the sandbox loads AND the three behaviours a
  * write path depends on hold right now: an allow, a deny with its reason intact, and an infinite
- * loop stopped by the INTERRUPT HANDLER. They run on a QuickJS instance on the request thread
- * (see /readyz in app.ts), not through the worker pool, so a saturated pool cannot fail them.
+ * loop stopped by the INTERRUPT HANDLER. They run on a self-test worker of their own
+ * (selftest-worker.ts), not through the worker pool, so a saturated pool cannot fail them.
  */
 const INPUT = JSON.stringify({
   op: 'create',

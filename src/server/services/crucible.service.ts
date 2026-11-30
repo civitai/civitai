@@ -124,16 +124,13 @@ import {
 import {
   getAnchorVotesKey,
   getDismissedPairsKey,
+  getJudgeEntryVotesKey,
   getJudgesKey,
   getSysVoteOutcomesKey,
   getVoteOutcomesKey,
   getVotedPairsKey,
 } from '~/server/services/crucible-redis-keys';
-import {
-  getCrucibleJudgingConfig,
-  recordSessionVote,
-  resolveWatchSeconds,
-} from '~/server/services/crucible-judging-session';
+import { resolveWatchSeconds } from '~/server/services/crucible-judging-session';
 import type { RedisKeyTemplateSys, RedisKeyTemplateCache } from '~/server/redis/client';
 import { delIfValue } from '~/server/redis/atomic';
 import {
@@ -3205,10 +3202,6 @@ function getServedPairKey(crucibleId: number, userId: number): RedisKeyTemplateS
   return `${REDIS_SYS_KEYS.CRUCIBLE.SERVED_PAIR}:${crucibleId}:${userId}` as RedisKeyTemplateSys;
 }
 
-function getJudgeEntryVotesKey(crucibleId: number, userId: number): RedisKeyTemplateSys {
-  return `${REDIS_SYS_KEYS.CRUCIBLE.JUDGE_ENTRY_VOTES}:${crucibleId}:${userId}` as RedisKeyTemplateSys;
-}
-
 const JUDGE_KEY_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 /**
@@ -3472,24 +3465,24 @@ export type JudgingPair = {
   watchSeconds: JudgingWatchSeconds;
 } | null;
 
+type EntryForJudge = Omit<EntryForJudging, 'score' | 'userId' | 'user'>;
+
 export type JudgingPairForClient = {
-  left: Omit<EntryForJudging, 'score'>;
-  right: Omit<EntryForJudging, 'score'>;
+  left: EntryForJudge;
+  right: EntryForJudge;
   watchSeconds: JudgingWatchSeconds;
 } | null;
 
 /**
- * An entry's live ELO is the matchmaking input, not something a judge may see while voting.
+ * Judging is blind: a judge sees neither an entry's live ELO (the matchmaking input) nor its creator.
  */
-export const withoutEntryScores = (pair: JudgingPair): JudgingPairForClient => {
+export const blindJudgingPair = (pair: JudgingPair): JudgingPairForClient => {
   if (!pair) return null;
 
-  const project = ({ id, imageId, userId, image, user }: EntryForJudging) => ({
+  const project = ({ id, imageId, image }: EntryForJudging): EntryForJudge => ({
     id,
     imageId,
-    userId,
     image,
-    user,
   });
 
   return { left: project(pair.left), right: project(pair.right), watchSeconds: pair.watchSeconds };
@@ -3969,7 +3962,6 @@ export const getJudgingPair = async ({
   excludeEntryIds,
   skippedPairs = [],
   browsingLevel,
-  judgingSessionId,
   isGreen = false,
   isModerator = false,
   blockedCreatorIds,
@@ -4099,7 +4091,6 @@ export const getJudgingPair = async ({
   const [leftSeconds, rightSeconds] = await resolveWatchSeconds({
     crucibleId,
     userId,
-    sessionId: judgingSessionId,
     minViewSeconds: crucible.minViewSeconds,
     entryIds: [left.id, right.id],
   });
@@ -4132,7 +4123,6 @@ export const submitVote = async ({
   loserEntryId,
   winnerWatchedMs,
   loserWatchedMs,
-  judgingSessionId,
   userId,
   blockedCreatorIds,
 }: SubmitVoteSchema & {
@@ -4180,7 +4170,6 @@ export const submitVote = async ({
   const [winnerSeconds, loserSeconds] = await resolveWatchSeconds({
     crucibleId,
     userId,
-    sessionId: judgingSessionId,
     minViewSeconds: crucible.minViewSeconds,
     entryIds: [winnerEntryId, loserEntryId],
   });
@@ -4311,16 +4300,6 @@ export const submitVote = async ({
     ),
     addJudge(crucibleId, userId),
     incrementUserVoteCount(userId),
-    crucible.minViewSeconds &&
-      getCrucibleJudgingConfig().then(({ sessionIdleSeconds }) =>
-        recordSessionVote({
-          crucibleId,
-          userId,
-          sessionId: judgingSessionId,
-          entryIds: [winnerEntryId, loserEntryId],
-          idleSeconds: sessionIdleSeconds,
-        })
-      ),
   ]);
 
   // Note: Pair was already marked as voted atomically at the start of this function

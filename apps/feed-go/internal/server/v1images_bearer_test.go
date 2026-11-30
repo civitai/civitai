@@ -316,11 +316,11 @@ func TestParityReplaysCredentialOnlyOnImagesKeyAnswers(t *testing.T) {
 		{EndpointV1ModelsID, V1ViewerAPIKey, false},
 		{EndpointAsPosts, V1ViewerAPIKey, false},
 	} {
-		if got := parityReplaysCredential(c.endpoint, &computed{viewerClass: c.class}); got != c.want {
+		if got := parityReplaysCredential(c.endpoint, nil, &computed{viewerClass: c.class}); got != c.want {
 			t.Errorf("%s / %q: %v, want %v", c.endpoint, c.class, got, c.want)
 		}
 	}
-	if parityReplaysCredential(EndpointV1Images, nil) {
+	if parityReplaysCredential(EndpointV1Images, nil, nil) {
 		t.Error("a nil answer replays")
 	}
 	if !strings.HasPrefix(V1ImagesViewerAPIKeyScoped, V1ViewerAPIKey) {

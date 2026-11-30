@@ -1,8 +1,3 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createTRPCClient, type TRPCLink } from '@trpc/client';
-import { createTRPCReact } from '@trpc/react-query';
-import { observable } from '@trpc/server/observable';
-import { useState, type ReactNode } from 'react';
 import { beforeEach, describe, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { ChatList } from '~/components/Chat/ChatList';
@@ -13,10 +8,10 @@ import { SignalProvider } from '~/components/Signals/SignalsProvider';
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import { trpc } from '~/utils/trpc';
-import type { AppRouter } from '~/server/routers';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 
 /**
  * "Mark all read" on the chat list. Real list components, real `~/utils/trpc` hooks and cache;
@@ -56,48 +51,24 @@ const io = {
   marks: 0,
 };
 
-const link: TRPCLink<AppRouter> =
-  () =>
-  ({ op }) =>
-    observable((observer) => {
-      const answer = (): unknown => {
-        switch (op.path) {
-          case 'chat.getAllByUser':
-            return [CHAT];
-          case 'chat.getUnreadCount':
-            return io.unread;
-          case 'chat.getUserSettings':
-            return { muteSounds: false, replaceBadWords: false };
-          case 'chat.markAllAsRead': {
-            io.marks++;
-            const changed = io.changed;
-            io.unread = [];
-            return changed;
-          }
-          default:
-            return undefined;
-        }
-      };
-      const data = answer();
-      // An unscripted procedure never answers rather than resolving empty.
-      if (data === undefined) return;
-      observer.next({ result: { type: 'data', data } });
-      observer.complete();
-    });
-
-const { Provider: TRPCProvider } = createTRPCReact<AppRouter>();
-
-function Network({ children }: { children: ReactNode }) {
-  const [queryClient] = useState(
-    () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  );
-  const [client] = useState(() => createTRPCClient<AppRouter>({ links: [link] }));
-  return (
-    <TRPCProvider client={client} queryClient={queryClient}>
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    </TRPCProvider>
-  );
-}
+const answer = (path: string): unknown => {
+  switch (path) {
+    case 'chat.getAllByUser':
+      return [CHAT];
+    case 'chat.getUnreadCount':
+      return io.unread;
+    case 'chat.getUserSettings':
+      return { muteSounds: false, replaceBadWords: false };
+    case 'chat.markAllAsRead': {
+      io.marks++;
+      const changed = io.changed;
+      io.unread = [];
+      return changed;
+    }
+    default:
+      return undefined;
+  }
+};
 
 // The header ChatButton keeps getUnreadCount subscribed whenever the panel is open.
 function HeaderBadge() {
@@ -136,7 +107,7 @@ describe.each(variants)('$name mark all read', ({ List, label, role, menu }) => 
 
   async function markAllReadFrom(count: number) {
     renderWithProviders(
-      <Network>
+      <ScriptedTrpcNetwork answer={answer}>
         <FeatureFlagsProvider flags={{} as FeatureAccess}>
           <FixedSessionProvider user={{ id: ME, username: 'me' }}>
             <BrowserSettingsProvider>
@@ -149,7 +120,7 @@ describe.each(variants)('$name mark all read', ({ List, label, role, menu }) => 
             </BrowserSettingsProvider>
           </FixedSessionProvider>
         </FeatureFlagsProvider>
-      </Network>
+      </ScriptedTrpcNetwork>
     );
     await openMenu();
     await expect.element(page.getByRole(role, { name: `${label} (${count})` })).toBeVisible();

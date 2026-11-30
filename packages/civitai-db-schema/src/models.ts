@@ -2456,6 +2456,15 @@ export interface AppBlockBuildAttempt {
   createdAt: Date;
 }
 
+export interface AppBlockPush {
+  id: bigint;
+  slug: string;
+  beforeSha: string | null;
+  afterSha: string;
+  pusherUserId: number | null;
+  createdAt: Date;
+}
+
 export interface AppAssistantSessionLink {
   id: number;
   userId: number;

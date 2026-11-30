@@ -32,15 +32,57 @@ const (
 	V1ModelsAuthedOnly Kind = "v1-models-authed-only"
 	// V1ModelsPageLimit: the 429 of `/api/v1/models`' paging guard. FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT.
 	V1ModelsPageLimit Kind = "v1-models-page-limit"
+	// V1ModelsInputInvalid: the 400 `/api/v1/models` answers a query its schema rejects (`{ error:
+	// ZodError }`, right after the authedOnly 401). Marked only for the issue kinds whose own switch is
+	// on (v1models.Config: FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM, _ANSWER_SORT, _ANSWER_INPUT_BOOL,
+	// _ANSWER_IDS, _ANSWER_QUERY).
+	V1ModelsInputInvalid Kind = "v1-models-input-invalid"
+	// V1ModelsQueryPage: the 400 `/api/v1/models` answers a text query with `page` (`Cannot use page
+	// param with query search`). FEED_GO_V1_MODELS_ANSWER_QUERY.
+	V1ModelsQueryPage Kind = "v1-models-query-page"
+	// V1ModelsRecentlyAdded: the 400 getModelsRaw throws for `sort=Recently Added` without a collection,
+	// as handleEndpointError writes it. FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED.
+	V1ModelsRecentlyAdded Kind = "v1-models-recently-added"
+	// V1ModelsUserNotFound: the 404 getModelsRaw throws for a `username` neither the replica nor the
+	// primary has a user for, as handleEndpointError writes it. Not decided by the request alone (both
+	// databases are read). FEED_GO_V1_MODELS_SERVE_USERNAME_MISS.
+	V1ModelsUserNotFound Kind = "v1-models-user-not-found"
 	// V1ImagesPageLimit: the 429 of `/api/v1/images`' paging guard. FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT.
 	V1ImagesPageLimit Kind = "v1-images-page-limit"
 	// V1ImagesFeedRefused: the 400 `/api/v1/images` answers a query the feed service refuses (a feed
 	// cursor it cannot continue, a sort it does not serve, an offset past its bound, a cursor it cannot
 	// read). FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED.
 	V1ImagesFeedRefused Kind = "v1-images-feed-refused"
+	// V1ImagesInputInvalid: the 400 `/api/v1/images` answers a query its schema rejects (`{ error:
+	// ZodError }`, before anything else is read). Marked only for the issue kinds whose own switch is
+	// on (feed.V1Ports: FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT,
+	// _ANSWER_BASE_MODELS).
+	V1ImagesInputInvalid Kind = "v1-images-input-invalid"
+	// V1ImagesCursor: the 400 `/api/v1/images` answers a cursor that is neither the feed's own nor an
+	// offset in range (runImageSearch's assertFeedOffsetCursor). FEED_GO_V1_IMAGES_ANSWER_CURSOR.
+	V1ImagesCursor Kind = "v1-images-cursor"
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"
+	// GetAllInputPage: the tRPC BAD_REQUEST model.getAll answers an input naming `page` (its input
+	// schema's `page: z.never()`), whose message is the ZodError's (Answer.TRPCMessage).
+	// FEED_GO_GETALL_SERVE_INPUT_PAGE.
+	GetAllInputPage Kind = "getall-input-page"
+	// GetAllInputNull: the tRPC BAD_REQUEST model.getAll answers an input whose only schema issue is a
+	// JSON null on a key that refuses it (Answer.TRPCMessage, the ZodError's). FEED_GO_GETALL_NULL_PARITY.
+	GetAllInputNull Kind = "getall-input-null"
+	// InfiniteNoInput: the 400 image.getInfinite answers a GET with no `input` (tRPC passes `undefined`
+	// to getInfiniteImagesSchema, whose ZodError is the message). FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE.
+	InfiniteNoInput Kind = "infinite-no-input"
+	// SearchProfanity: the 422 `/api/search/*` answers on the SFW site to a search its profanity check
+	// refuses (src/pages/api/search/[...path].ts, after the rate limit). Not decided by the request
+	// alone: the verdict reads the moderators' lists (internal/profanity), and only a `profane`
+	// verdict carries it. FEED_GO_SEARCH_SERVE_PROFANITY.
+	SearchProfanity Kind = "search-profanity"
+	// SearchMethod: `/api/search/*` (MixedAuthEndpoint, ['POST']) to a method other than POST: the CORS
+	// preflight's 200 to OPTIONS, the wrapper's 405 to anything else, both before the handler (and so
+	// before its API policy and Cache-Control). FEED_GO_SEARCH_ANSWER_METHOD.
+	SearchMethod Kind = "search-method"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -48,10 +90,16 @@ const (
 	// PageLimitBody is both REST paging guards' 429 (src/pages/api/v1/models/index.ts and
 	// src/pages/api/v1/images/index.ts: "Enforce new paging limit").
 	PageLimitBody = `{"error":"You've requested too many pages, please use cursors instead"}`
+	// QueryPageBody is `/api/v1/models`' 400 to a text query with `page`.
+	QueryPageBody = `{"error":"Cannot use page param with query search. Use cursor-based pagination."}`
 	// UnauthorizedBody is `/api/v1/models`' authedOnlyOptions 401.
 	UnauthorizedBody = `{"error":"Unauthorized"}`
 	// MethodNotAllowedBody is MixedAuthEndpoint's 405 (src/server/utils/endpoint-helpers.ts).
 	MethodNotAllowedBody = `{"error":"Method not allowed"}`
+	// SearchRefusedBody is the site-search profanity refusal's 422 (src/pages/api/search/[...path].ts,
+	// `code` SEARCH_REFUSED_CODE). Held to the real handler through
+	// testdata/golden/site-search-refusal/refused.json.
+	SearchRefusedBody = `{"message":"This search is not allowed.","code":"search_refused","type":"invalid_request"}`
 )
 
 // Answer is the response, as the Node route writes it, less the headers every answer of that route
@@ -70,6 +118,11 @@ type Answer struct {
 	// Preflight: the CORS preflight answer (addCorsHeaders' OPTIONS arm): Access-Control-Max-Age, and
 	// no ETag (`end()` is not res.send, so Next computes none).
 	Preflight bool
+	// TRPCCode and TRPCMessage are a tRPC answer's error key (e.g. BAD_REQUEST) and message, for a kind
+	// whose error the request decides (GetAllInputPage); the route writes the error envelope of them
+	// at Status. Empty for every other kind.
+	TRPCCode    string
+	TRPCMessage string
 }
 
 // Error is a fallback (Fallback) whose Node answer is Answer.

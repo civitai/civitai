@@ -256,7 +256,7 @@ describe('the My apps grid', () => {
     const getApps = page.getByRole('link', { name: 'Get apps', exact: true });
     await expect.element(getApps).toBeVisible();
     expect(getApps.element().getAttribute('href')).toBe('/apps/store');
-    // Its visible label is the one piece of text in the grid.
+    // The link's only text is its visible label.
     expect((getApps.element() as HTMLElement).innerText.trim()).toBe('Get apps');
     const grid = page.getByTestId('apps-home-grid').element();
     expect(grid.lastElementChild?.contains(getApps.element())).toBe(true);
@@ -630,20 +630,84 @@ describe('the tile menu', () => {
       expect(page.getByRole('menu').elements()).toHaveLength(1);
     });
 
-    test('🔴 after a long-press menu closes, the same tile launches again on click and on Enter', async () => {
+    /** Dispatch a cancelable `touchend` on `el` and report whether a handler cancelled it. */
+    function touchEndWasPrevented(el: Element) {
+      const ev = new TouchEvent('touchend', { bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    }
+
+    test("🔴 the release of a fired long-press cancels its touchend; a quick tap's does not", async () => {
       renderWithProviders(<AppsHomeBody />);
       await expect.element(appLink('Prompt Lab')).toBeVisible();
       const a = launch('Prompt Lab');
+      // Quick tap: no press fired, so the touchend (and the click it leads to) goes through.
+      touch(a, 'pointerdown');
+      touch(a, 'pointerup');
+      expect(touchEndWasPrevented(a)).toBe(false);
+      // Held: the press fires, and cancelling its touchend is what stops a real device's click.
       touch(a, 'pointerdown');
       await expect.element(page.getByRole('menu')).toBeVisible();
       touch(a, 'pointerup');
-      // Close the menu without any click reaching the tile (Escape), then launch by keyboard.
-      await userEvent.keyboard('{Escape}');
-      await expect.poll(() => page.getByRole('menu').elements()).toHaveLength(0);
-      a.focus();
-      expect(await activationWasSuppressed(() => userEvent.keyboard('{Enter}'))).toBe(false);
-      // And by click.
-      expect(clickWasSuppressed(a)).toBe(false);
+      expect(touchEndWasPrevented(a)).toBe(true);
+    });
+
+    describe('after a long-press, the tile launches again', () => {
+      // Fake setTimeout only, installed AFTER the press fired on real timers, and never advanced
+      // past the hook's 600ms self-clear: so in the first test only the menu's close can
+      // re-enable the tile. (`expect.poll`/`expect.element` keep vitest's real timers.)
+      const freezeTimers = () =>
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: false });
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      async function longPressPromptLab() {
+        renderWithProviders(<AppsHomeBody />);
+        await expect.element(appLink('Prompt Lab')).toBeVisible();
+        const a = launch('Prompt Lab');
+        touch(a, 'pointerdown');
+        await expect.element(page.getByRole('menu')).toBeVisible();
+        freezeTimers();
+        touch(a, 'pointerup');
+        return a;
+      }
+
+      /** Long-press, then close the menu without any click reaching the tile, clock frozen. */
+      async function longPressThenCloseMenu() {
+        const a = await longPressPromptLab();
+        // Escape closes it; the 300ms lets the menu's exit transition run, well under the
+        // 600ms self-clear, so that timer cannot be what re-enables the tile.
+        await userEvent.keyboard('{Escape}');
+        await vi.advanceTimersByTimeAsync(300);
+        await expect.poll(() => page.getByRole('menu').elements()).toHaveLength(0);
+        return a;
+      }
+
+      test('🔴 once its menu closes, with the clock frozen: Enter launches', async () => {
+        const a = await longPressThenCloseMenu();
+        a.focus();
+        expect(await activationWasSuppressed(() => userEvent.keyboard('{Enter}'))).toBe(false);
+      });
+
+      test('🔴 once its menu closes, with the clock frozen: a click launches', async () => {
+        const a = await longPressThenCloseMenu();
+        // No Enter first: a swallowed activation would consume the guard and hide its state.
+        expect(clickWasSuppressed(a)).toBe(false);
+      });
+
+      test('control: with no menu close, once the 600ms click window passes', async () => {
+        const a = await longPressPromptLab();
+        // Still inside the window, the guard is armed (read through touchend, which, unlike a
+        // swallowed click, does not consume it).
+        expect(touchEndWasPrevented(a)).toBe(true);
+        await vi.advanceTimersByTimeAsync(700);
+        // The menu never closed, so only the window's expiry can have cleared the guard.
+        expect(page.getByRole('menu').elements()).toHaveLength(1);
+        expect(touchEndWasPrevented(a)).toBe(false);
+        a.focus();
+        expect(await activationWasSuppressed(() => userEvent.keyboard('{Enter}'))).toBe(false);
+      });
     });
 
     test('a quick tap launches (no menu, click not cancelled); a drag (scroll) never opens it', async () => {

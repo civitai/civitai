@@ -185,6 +185,59 @@ describe('vote gate windows', () => {
   });
 });
 
+describe('vote gate day window follows the UTC day', () => {
+  const HOUR = 60 * MINUTE;
+  const nextMidnight = new Date(24 * HOUR);
+
+  it('ends a day-limit cooldown at the next UTC midnight, not 24 hours after the trip', async () => {
+    const { gate, at, clock } = setup(limitsOf(1000, 600, 2));
+    clock.now = 4 * HOUR;
+    for (let i = 0; i < 2; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+
+    expect(await gate.guard(7, at(), async () => 'ok')).toEqual({
+      status: 'limited',
+      until: nextMidnight,
+      tripped: true,
+      windowSeconds: 86400,
+    });
+    clock.now = 24 * HOUR - 1;
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ status: 'limited' });
+    clock.now = 24 * HOUR;
+    expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+  });
+
+  it("starts each UTC day's count from zero", async () => {
+    const { gate, at, clock } = setup(limitsOf(1000, 600, 2));
+    clock.now = 23 * HOUR + 30 * MINUTE;
+    for (let i = 0; i < 2; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+
+    clock.now = 24 * HOUR + 30_000;
+    for (let i = 0; i < 2; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ tripped: true });
+  });
+
+  it("does not refuse a vote at 00:00:30 on yesterday's trip or a day counter left from before", async () => {
+    const { gate, at, clock, seed } = setup(limitsOf(1000, 600, 2));
+    // A trip late in the day, and an undated day counter at its max, as an earlier release kept it.
+    clock.now = 23 * HOUR + 59 * MINUTE;
+    for (let i = 0; i < 3; i++) await gate.guard(7, at(), async () => 'ok');
+    seed('knights:vote-limit:{7}:w86400', '2', 24 * HOUR);
+
+    clock.now = 24 * HOUR + 30_000;
+    expect(await gate.cooldown(7, at())).toBeNull();
+    expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+  });
+
+  it('CONTROL: an hour-limit cooldown that runs past midnight keeps its full hour', async () => {
+    const { gate, at, clock } = setup(limitsOf(1000, 2, 3000));
+    clock.now = 23 * HOUR + 30 * MINUTE;
+    for (let i = 0; i < 3; i++) await gate.guard(7, at(), async () => 'ok');
+    expect((await gate.cooldown(7, at()))?.until ?? null).toEqual(
+      new Date(24 * HOUR + 30 * MINUTE)
+    );
+  });
+});
+
 describe('vote gate freeze', () => {
   it('extends a running cooldown but never shortens it', async () => {
     const { gate, at, seed, pttl } = setup();

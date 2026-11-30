@@ -65,6 +65,9 @@ const LEDGER = {
     wipeAccount: 'exempt',
     purgeApp: 'exempt',
     migrateDocuments: 'exempt',
+    // The stamp backfill: sets `schema_major` server-side, never a body; and its count.
+    stampUnstampedDocuments: 'exempt',
+    hasUnstampedDocuments: 'read',
     // What is left of the rollout step 4 tooling: its run records (read) and their retention.
     listMaintRuns: 'read',
     purgeDump: 'read',

@@ -83,7 +83,6 @@ const BASELINE: Counts = {
   'src/server/events/points/hooks.ts': 7,
   'src/server/events/turf/turf.service.ts': 1,
   'src/server/games/daily-challenge/challenge-entry-gate.ts': 1,
-  'src/server/games/daily-challenge/challenge-helpers.ts': 1,
   'src/server/games/daily-challenge/challenge-nsfw-escalation.ts': 1,
   'src/server/integrations/discord.ts': 2,
   'src/server/jobs/apply-discord-roles.ts': 3,

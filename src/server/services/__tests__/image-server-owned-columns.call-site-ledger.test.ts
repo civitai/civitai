@@ -153,11 +153,12 @@ const INSERT_SITE_LEDGER: Record<string, InsertSite> = {
         ' if (owned !== new Set(linkIds).size) throw throwAuthorizationError();',
     ],
   },
-  // An existing cover is connected by id; the `create` branch writes client columns only.
+  // An existing cover is connected by id; the `create` branches (update and create) write client
+  // columns only.
   'src/server/services/collection.service.ts#upsertCollection': {
-    sites: 1,
-    spreads: ['pickClientImageColumns(image)'],
-    serverColumns: ['id: undefined'],
+    sites: 2,
+    spreads: ['pickClientImageColumns(image)', 'pickClientImageColumns(image)'],
+    serverColumns: ['id: undefined', 'id: undefined'],
     guards: [COLLECTION_MANAGE_GUARD],
   },
   // Only reached when the client sent no `id`, so `where` is always `-1`.
@@ -383,9 +384,9 @@ const CONNECT_EXISTING_LEDGER: Record<
     dealCopy?: DealCopy;
   }
 > = {
-  // Covers `imageId` and `image.id` alike.
+  // Covers `imageId` and `image.id` alike, on update and on create.
   'src/server/services/collection.service.ts#upsertCollection': {
-    sites: 1,
+    sites: 2,
     guard: COLLECTION_MANAGE_GUARD,
     decides: 'collection-manager',
     dealCopy: 'assertCollectionCoverAllowed(existingCover.id,',
@@ -502,10 +503,6 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['coverImageId: input.coverImageId'],
     decision: 'server-derived',
   },
-  'src/server/games/daily-challenge/challenge-helpers.ts#createChallengeWinner': {
-    writes: ['imageId: input.imageId'],
-    decision: 'server-derived',
-  },
   // The New Order final-ratings settle SQL: a ClickHouse JOIN condition, not an assignment.
   'src/server/games/new-order/final-ratings-sql.ts#<module>': {
     writes: [
@@ -561,10 +558,6 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     decision: 'server-derived',
   },
   'src/server/routers/comics.router.ts#replacePanelImage': {
-    writes: ['imageId: image.id'],
-    decision: 'server-derived',
-  },
-  'src/server/routers/comics.router.ts#selectPanelImage': {
     writes: ['imageId: image.id'],
     decision: 'server-derived',
   },
@@ -816,9 +809,20 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
   string,
   { writes: string[]; decision: FkDecision; dealCopy?: DealCopy }
 > = {
+  // Each winner's entry, picked by the completion run from the challenge's own judged entries.
+  'src/server/games/daily-challenge/challenge-helpers.ts#createChallengeWinners': {
+    writes: ['ChallengeWinner.imageId'],
+    decision: 'server-derived',
+  },
   // The day's flag images, which the event job picked; no client names them.
   'src/server/events/turf/flag-day.ts#swapFlagDay': {
     writes: ['CollectionItem.imageId', 'CollectionItem.imageId'],
+    decision: 'server-derived',
+  },
+  // The slot claim clears it, the attach sets the Image this request just made, and the restore
+  // puts back the panel's own stored id; no client names any of them.
+  'src/server/routers/comics.router.ts#selectPanelImage': {
+    writes: ['ComicPanel.imageId', 'ComicPanel.imageId', 'ComicPanel.imageId'],
     decision: 'server-derived',
   },
   'src/server/services/creator-service-deal-file.service.ts#deleteScanCopies': {

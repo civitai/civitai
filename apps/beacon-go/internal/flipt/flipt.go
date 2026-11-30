@@ -1,4 +1,4 @@
-// Package flipt reads the one Flipt value beacon-go needs: the `feed-events-sample-rate` variant
+// Package flipt reads the Flipt values beacon-go needs. The background one is the `feed-events-sample-rate` variant
 // (FEED_EVENTS_SAMPLE_RATE_FLAG, src/server/services/feed-events.service.ts), which decides which
 // browser sessions the feed events recorder keeps. Node reads it with getFliptVariantDetailSync(flag)
 // for the global entity and no context, and turns it into a rate with parseSampleRate when it
@@ -11,6 +11,10 @@
 // whose rules match every entity, which is how this dial is used (one variant whose key is the rate).
 // A segment rule on it would not be parity-checked here. What a failed read does is Rate's choice:
 // this service never guesses a rate, it falls back to Node (beacon.ReasonTrackFeedSampleRate).
+//
+// The per-viewer one is a boolean flag evaluated for one entity id and context (Client.Boolean, POST
+// /evaluate/v1/boolean), behind a fliptuser.UserFlag cache: the `personal-hot-lead` cohort of a
+// signed-in feed row (beacon.Engine.FeedHotLead).
 package flipt
 
 import (
@@ -48,9 +52,10 @@ type Config struct {
 	HTTP    *http.Client // nil: a dedicated client
 }
 
-// Client evaluates variant flags. Safe for concurrent use.
+// Client evaluates flags. Safe for concurrent use.
 type Client struct {
-	endpoint string
+	endpoint string // the variant evaluation
+	boolean  string // the boolean evaluation
 	token    string
 	env      string
 	timeout  time.Duration
@@ -76,9 +81,11 @@ func New(cfg Config) (*Client, error) {
 	if hc == nil {
 		hc = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 	}
-	return &Client{endpoint: strings.TrimRight(cfg.URL, "/") + "/evaluate/v1/variant", token: cfg.ClientToken, env: env, timeout: timeout, http: hc}, nil
+	base := strings.TrimRight(cfg.URL, "/")
+	return &Client{endpoint: base + "/evaluate/v1/variant", boolean: base + "/evaluate/v1/boolean", token: cfg.ClientToken, env: env, timeout: timeout, http: hc}, nil
 }
 
+// variantRequest is the body of either evaluation (variant and boolean take the same one).
 type variantRequest struct {
 	NamespaceKey string            `json:"namespaceKey"`
 	FlagKey      string            `json:"flagKey"`
@@ -90,15 +97,50 @@ type variantRequest struct {
 // variant key it picked. Anything but a 200 whose body carries a boolean `match` is an error; a 404
 // whose body is Flipt's not-found error for this flag is ErrFlagNotFound.
 func (c *Client) Variant(ctx context.Context, flag string) (match bool, variantKey string, err error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	body, err := json.Marshal(variantRequest{NamespaceKey: "default", FlagKey: flag, EntityID: GlobalEntityID, Context: map[string]string{}})
-	if err != nil {
+	var out struct {
+		Match      *bool  `json:"match"`
+		VariantKey string `json:"variantKey"`
+	}
+	if err := c.evaluate(ctx, c.endpoint, flag, GlobalEntityID, nil, &out); err != nil {
 		return false, "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	if out.Match == nil {
+		return false, "", fmt.Errorf("flipt: %s: no match field", flag)
+	}
+	return *out.Match, out.VariantKey, nil
+}
+
+// Boolean evaluates a boolean flag for entityID with evalCtx (nil: an empty context), as Node's
+// isFlipt(flag, entityId, context) asks: whether it is enabled. Anything but a 200 whose body carries
+// a boolean `enabled` is an error; a 404 whose body is Flipt's not-found error for this flag is
+// ErrFlagNotFound. One request per call: fliptuser.UserFlag caches the answers.
+func (c *Client) Boolean(ctx context.Context, flag, entityID string, evalCtx map[string]string) (bool, error) {
+	var out struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := c.evaluate(ctx, c.boolean, flag, entityID, evalCtx, &out); err != nil {
+		return false, err
+	}
+	if out.Enabled == nil {
+		return false, fmt.Errorf("flipt: %s: no enabled field", flag)
+	}
+	return *out.Enabled, nil
+}
+
+// evaluate POSTs one evaluation request to endpoint and decodes a 200's body into out.
+func (c *Client) evaluate(ctx context.Context, endpoint, flag, entityID string, evalCtx map[string]string, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	if evalCtx == nil {
+		evalCtx = map[string]string{}
+	}
+	body, err := json.Marshal(variantRequest{NamespaceKey: "default", FlagKey: flag, EntityID: entityID, Context: evalCtx})
 	if err != nil {
-		return false, "", err
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -112,27 +154,20 @@ func (c *Client) Variant(ctx context.Context, flag string) (match bool, variantK
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return false, "", fmt.Errorf("flipt: %w", err)
+		return fmt.Errorf("flipt: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound && flagNotFound(resp.Body, flag) {
-		return false, "", fmt.Errorf("flipt: %s: %w", flag, ErrFlagNotFound)
+		return fmt.Errorf("flipt: %s: %w", flag, ErrFlagNotFound)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return false, "", fmt.Errorf("flipt: %s: http %d", flag, resp.StatusCode)
+		return fmt.Errorf("flipt: %s: http %d", flag, resp.StatusCode)
 	}
-	var out struct {
-		Match      *bool  `json:"match"`
-		VariantKey string `json:"variantKey"`
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out); err != nil {
+		return fmt.Errorf("flipt: %s: %w", flag, err)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
-		return false, "", fmt.Errorf("flipt: %s: %w", flag, err)
-	}
-	if out.Match == nil {
-		return false, "", fmt.Errorf("flipt: %s: no match field", flag)
-	}
-	return *out.Match, out.VariantKey, nil
+	return nil
 }
 
 // flagNotFound reads a 404's body: whether it is Flipt's error for a missing flag, a JSON object whose

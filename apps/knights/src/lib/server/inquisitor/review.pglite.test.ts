@@ -10,6 +10,7 @@ import {
   SKILL_CHECK_GATE_UNREADABLE,
 } from '../../../test/pglite-kysely';
 import { lockImage, seedImage } from '../../../test/seed';
+import { servableSafetyCases } from '../../../test/skill-check-exclusions';
 import {
   applyPendingResolutions,
   ensureVotePartitions,
@@ -562,6 +563,12 @@ describe('excluding reviews', () => {
   const permanent: [string, () => Promise<unknown>][] = [
     ['a moderator ruled on the image', () => lockImage(pg, 1, { reason: 'Moderator', level: 4 })],
     ['the image was blocked', () => pg.query(`UPDATE "Image" SET ingestion='Blocked' WHERE id=1`)],
+    ...servableSafetyCases(() => pg).map(([label, flag]): [string, () => Promise<unknown>] => [
+      label.includes('blockedFor')
+        ? `the image has ${label}, and the review's hasBlockMarker`
+        : `the image has ${label}`,
+      () => flag(1),
+    ]),
     [
       'the image moved off the consensus',
       () => lockImage(pg, 1, { reason: KNIGHTS_VOTE_NSFW_LEVEL_REASON, level: 8 }),

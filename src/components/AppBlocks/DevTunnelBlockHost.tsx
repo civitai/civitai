@@ -29,6 +29,7 @@ export type DevTunnelBlockHostProps = Omit<DevTunnelFrame, 'iframeSrc' | 'host' 
    * `PageBlockHostProps.onRefreshEntryUrl`.
    */
   refreshEntryUrl?: () => Promise<string>;
+  chromeActions?: ReactNode;
 };
 
 /** The caller's own app, running from its dev tunnel inside the real page host. */
@@ -47,6 +48,7 @@ export function DevTunnelBlockHost({
   tokenErrorFallback,
   onGuestReloaded,
   refreshEntryUrl,
+  chromeActions,
 }: DevTunnelBlockHostProps) {
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
@@ -175,6 +177,7 @@ export function DevTunnelBlockHost({
       // viewer has BOTH flags; see `PageBlockHostProps.canOpenPage`.
       canOpenPage={!!(features.appBlocks && features.appBlocksPages)}
       fit={fit}
+      chromeActions={chromeActions}
     />
   );
 }

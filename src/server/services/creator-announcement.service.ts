@@ -26,12 +26,7 @@ import { createKeyedTtlMemo } from '~/server/utils/ttl-memoize';
 import { isDefined } from '~/utils/type-guards';
 import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
 import { DomainColor, UserEngagementType } from '~/shared/utils/prisma/enums';
-import {
-  isImageServable,
-  isServableLevel,
-  isServableLevelOrOwnUnrated,
-  isUploaderId,
-} from '~/server/common/image-visibility';
+import { isImageShownAtLevels, isUploaderId } from '~/server/common/image-visibility';
 import { blockLeavesMedia } from '~/server/common/image-block-marker';
 
 // Two-arg classed form, as free-placement uses: the one-arg form shares an int4 keyspace
@@ -100,10 +95,7 @@ function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
 ) {
   if (!cover) return null;
   if (
-    !(viewerId === undefined
-      ? isServableLevel(cover.nsfwLevel, servableLevels)
-      : isServableLevelOrOwnUnrated(cover, servableLevels, viewerId)) ||
-    !isImageServable(cover, viewerId) ||
+    !isImageShownAtLevels(cover, viewerId, servableLevels) ||
     !blockLeavesMedia(cover, isUploaderId(viewerId) ? viewerId : undefined)
   )
     return null;

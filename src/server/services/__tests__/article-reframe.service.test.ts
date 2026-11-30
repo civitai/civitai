@@ -69,6 +69,7 @@ const caller = {
   features: {},
   isGreenDomain: false,
   isApiCaller: false,
+  ownerView: true,
 } as unknown as RemixAppCaller;
 
 const source = {

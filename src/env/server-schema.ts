@@ -645,12 +645,19 @@ export const serverSchema = z
     AXIOM_ORG_ID: z.string().optional(),
     AXIOM_DATASTREAM: z.string().optional(),
     SEARCH_HOST: z.url().optional(),
+    // Server-only address of SEARCH_HOST's backend for the server's Meilisearch client, which falls
+    // back to SEARCH_HOST when it does not answer. Same backend, same key. Unset = SEARCH_HOST only.
+    SEARCH_CLIENT_INTERNAL_HOST: z.url().optional(),
     SEARCH_API_KEY: z.string().optional(),
     // Search-only Meilisearch key (value + uid). With `siteSearchProxy` on, /api/search queries with
     // it (unset = SEARCH_API_KEY); off, it signs per-viewer browser search tokens (unset = browsers
     // search through /api/search).
     SEARCH_TOKEN_API_KEY: z.string().optional(),
     SEARCH_TOKEN_API_KEY_UID: z.string().optional(),
+    // Server-only address of the search backend for /api/search's own calls, for a deployment where
+    // the server can reach it more directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST. Same
+    // backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.
+    SEARCH_INTERNAL_HOST: z.url().optional(),
     // The search service in front of Qdrant, behind semantic image search. Unset = the search page errors.
     SEARCH_SERVICE_URL: z.url().optional(),
     SEARCH_SERVICE_TOKEN: z.string().optional(),

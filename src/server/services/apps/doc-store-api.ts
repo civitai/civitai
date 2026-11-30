@@ -98,7 +98,11 @@ import {
 import { gateHook } from '~/server/services/apps/doc-store-hook';
 import { assertOwnedModelVersions } from '~/server/services/apps/doc-store-ownership';
 import { validateDocAgainstCollectionSchema } from '~/server/services/apps/doc-store-schema';
-import { resolveSchemaMajor } from '~/server/services/apps/doc-store-schema-major';
+import {
+  resolveSchemaMajor,
+  resolveServedChain,
+} from '~/server/services/apps/doc-store-schema-major';
+import { isServeTimeOn, serveAtCurrentMajor } from '~/server/services/apps/storage-serve-time';
 import type {
   DocAuthor,
   DocCollection,
@@ -156,6 +160,7 @@ import {
 } from '~/server/utils/shared-storage-rate-limit';
 import {
   APP_STORAGE_COLLECTION_NAME_RE,
+  APP_STORAGE_ENABLED_FEATURES,
   APP_STORAGE_PUBLISH_SCOPE,
   collectionNeedsPublishScope,
   type DeclaredStorageCollection,
@@ -698,7 +703,11 @@ async function presentDoc(doc: DocRecord, decl: DeclaredStorageCollection, signe
  * document's empty compatibility fields (`PresentedDoc`), nothing refuses a declaration without
  * them.
  */
-function presentDeclaration(decl: DeclaredStorageCollection, open: boolean) {
+function presentDeclaration(
+  decl: DeclaredStorageCollection,
+  open: boolean,
+  extensionsEnabled: boolean
+) {
   return {
     kind: decl.kind,
     visibility: decl.visibility,
@@ -706,6 +715,12 @@ function presentDeclaration(decl: DeclaredStorageCollection, open: boolean) {
     indexes: Object.fromEntries(decl.indexes),
     showAuthor: decl.showAuthor,
     ...(decl.keyedBy ? { keyedBy: decl.keyedBy, open } : {}),
+    // An extension collection names its base (source blockId + collection); the SDK's
+    // `extended()` reads this key. Gated on the `extensions` switch: turning it off is the
+    // rollback lever, and the collection then serves as a plain private one.
+    ...(extensionsEnabled && decl.extends
+      ? { extends: { from: decl.extends.from, collection: decl.extends.collection } }
+      : {}),
   };
 }
 
@@ -743,9 +758,42 @@ async function withSchemaMajor(access: StorageAccess, coll: DocCollection): Prom
 }
 
 /**
+ * Whether reads of these documents are served at the current major (`storage-serve-time.ts`):
+ * production only, and `app-blocks-storage-serve-time` on for the app whose documents they are
+ * (the SOURCE app through an import, whose access this is).
+ */
+async function serveTimeOn(access: StorageAccess): Promise<boolean> {
+  return access.ctx.ns === PUBLISHED_NS && (await isServeTimeOn(access.ctx.appId));
+}
+
+/**
+ * `coll` for a read: while serve-time reads are on, with the store's `serve` (each body carried
+ * from its stamp to the collection's current major), from the SAME cached derivation the write
+ * stamp comes from (`resolveServedChain`). A chain that cannot be derived leaves the read as stored
+ * (the resolver logs why); it never refuses it.
+ */
+async function servedCollection(
+  access: StorageAccess,
+  coll: DocCollection
+): Promise<DocCollection> {
+  if (!(await serveTimeOn(access))) return coll;
+  const chain = await resolveServedChain({
+    appBlockId: access.ctx.appId,
+    head: access.enforcedManifest,
+    collection: coll.name,
+  });
+  if (!chain) return coll;
+  return {
+    ...coll,
+    serve: serveAtCurrentMajor(chain, { appBlockId: access.ctx.appId, collection: coll.name }),
+  };
+}
+
+/**
  * The indexes of the listed app's collections a reindex run is still building
- * (`buildingIndexesFor`); null outside the production namespace or while
- * `app-blocks-storage-index-backfill` is off for the listed (SOURCE, through an import) app. A
+ * (`buildingIndexesFor`); null outside the production namespace or while both
+ * `app-blocks-storage-index-backfill` and `app-blocks-storage-serve-time` are off for the listed
+ * (SOURCE, through an import) app. A
  * failed read is a retryable 503, never "ready".
  */
 async function buildingIndexes(
@@ -756,7 +804,9 @@ async function buildingIndexes(
   const { buildingIndexesFor, isIndexBackfillOn } = await import(
     '~/server/services/apps/storage-migration-run.service'
   );
-  if (!(await isIndexBackfillOn(ctx.appId))) return null;
+  // A serve-time app's approve reserves reindex runs for indexes its migrations moved
+  // (`serveTimeRunPlan`), so their building state is served whatever the backfill flag says.
+  if (!(await isIndexBackfillOn(ctx.appId)) && !(await isServeTimeOn(ctx.appId))) return null;
   return docStoreDependency(buildingIndexesFor(ctx.appId, collection));
 }
 
@@ -1156,7 +1206,8 @@ async function run(
   requested: OperationRoute,
   access: StorageAccess,
   store: DocStore,
-  via: AppStorageVia
+  via: AppStorageVia,
+  extensionsEnabled: boolean
 ): Promise<Reply> {
   const { ctx } = access;
   const ok = (body: unknown, status = 200): Reply => ({ status, body });
@@ -1200,7 +1251,8 @@ async function run(
             {
               ...presentDeclaration(
                 decl,
-                decl.keyedBy ? await isViewerKeyedWritable(ctx, name) : false
+                decl.keyedBy ? await isViewerKeyedWritable(ctx, name) : false,
+                extensionsEnabled
               ),
               ...(building
                 ? {
@@ -1272,9 +1324,10 @@ async function run(
     case 'list': {
       const query = parseListQuery(req, decl);
       const building = listUsesIndex(query) ? await buildingIndexes(ctx, coll.name) : null;
+      const served = await servedCollection(access, coll);
       const result = await store.list(
         ctx,
-        building ? { ...coll, buildingIndexes: building.get(coll.name) ?? new Set() } : coll,
+        building ? { ...served, buildingIndexes: building.get(coll.name) ?? new Set() } : served,
         query
       );
       return ok({
@@ -1283,13 +1336,13 @@ async function run(
       });
     }
     case 'get': {
-      const doc = await store.get(ctx, coll, route.key);
+      const doc = await store.get(ctx, await servedCollection(access, coll), route.key);
       if (!doc) throw new DocStoreError('not_found', 'document not found');
       return ok(await presentDoc(doc, decl, signedIn));
     }
     case 'getMany': {
       const { keys } = parseBody(getManyBody, body);
-      const docs = await store.getMany(ctx, coll, keys);
+      const docs = await store.getMany(ctx, await servedCollection(access, coll), keys);
       return ok({ items: await presentDocs(docs, decl, signedIn) });
     }
     case 'create':
@@ -1320,10 +1373,13 @@ async function run(
       // so a refusal spends no scan. Its pass pins the store write to the version it was shown.
       const writeOp = route.op;
       const writeKey = route.op === 'put' || route.op === 'delete' ? route.key : undefined;
-      const decide = () =>
+      // A hooked collection's `before` is read through `coll`: while serve-time reads are on, it is
+      // the SERVED body, the shape `after` and the client use (a renamed field is under its new
+      // name in all three). Off, or with no hook, `coll` as it is.
+      const decide = async () =>
         gateHook({
           access,
-          coll,
+          coll: decl.hook ? await servedCollection(access, coll) : coll,
           store,
           op: writeOp,
           key: writeKey,
@@ -1400,7 +1456,12 @@ async function run(
       // create always writes a new key, so it is never unchanged.
       if (putIn && route.op === 'put' && (await isUnchangedWriteFree(req))) {
         await charge('write', access, req);
-        const stored = await store.putIfUnchanged(ctx, coll, route.key, putIn.data, {
+        // While serve-time reads are on, with the major a write stamps: a document stamped with an
+        // older one is not unchanged, so the ordinary write re-stamps it (`putIfUnchanged`).
+        const unchangedColl = (await serveTimeOn(access))
+          ? await withSchemaMajor(access, coll)
+          : coll;
+        const stored = await store.putIfUnchanged(ctx, unchangedColl, route.key, putIn.data, {
           ifVersion: putIn.ifVersion,
         });
         if (stored) {
@@ -1517,6 +1578,11 @@ export type StorageApiDeps = {
    * `501 not_supported_here`, and answers each write's `seq` / `recordId`.
    */
   via?: AppStorageVia;
+  /**
+   * The `extensions` storage feature, which decides whether `info` names an extension
+   * collection's base. Unset: the compile-time switch, `APP_STORAGE_ENABLED_FEATURES.extensions`.
+   */
+  extensionsEnabled?: boolean;
 };
 
 /**
@@ -1580,6 +1646,7 @@ export function createStorageHandler(deps: StorageApiDeps = { store: getDocStore
   const shadow = deps.shadow ?? shadowAppDataList;
   const via = deps.via ?? 'direct';
   const getStore = deps.store ?? getDocStore;
+  const extensionsEnabled = deps.extensionsEnabled ?? APP_STORAGE_ENABLED_FEATURES.extensions;
   return async function storageHandler(req: NextApiRequest, res: NextApiResponse) {
     try {
       const match = servedMatch(
@@ -1666,7 +1733,7 @@ export function createStorageHandler(deps: StorageApiDeps = { store: getDocStore
       // Content levels (`doc-levels.ts`): with the flag on for the app whose documents this
       // reaches, the store gates every shared read on the token's viewer level.
       const gated = await withDocLevelGate(access, claims);
-      const reply = await run(req, body, op, gated, getStore(), via);
+      const reply = await run(req, body, op, gated, getStore(), via, extensionsEnabled);
       res.status(reply.status).json(reply.body);
       if (op.op === 'list' && reply.status === 200) {
         // After the response: the shadow only compares, and nothing it does reaches the caller.

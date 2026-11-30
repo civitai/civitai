@@ -10,6 +10,7 @@ import (
 
 	"github.com/civitai/civitai/apps/beacon-go/internal/authhub"
 	"github.com/civitai/civitai/apps/beacon-go/internal/fallback"
+	"github.com/civitai/civitai/apps/beacon-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/beacon-go/internal/hydrate"
 )
 
@@ -27,6 +28,12 @@ type SessionUser struct {
 	// tier or a null one (the page-view row then carries the literal 'undefined').
 	Tier    string
 	TierSet bool
+
+	// FliptTarget is the session user as buildFliptContext reads it (fliptuser.TargetFromSession), and
+	// FliptDoubt the first targeting property whose type Node's session does not carry ("" when none):
+	// a caller evaluating a per-viewer flag must not evaluate a doubt.
+	FliptTarget fliptuser.Target
+	FliptDoubt  string
 
 	Claims *Claims
 	// CookieName is the cookie the session token was read from.
@@ -224,6 +231,7 @@ func SessionUserFrom(id int, m map[string]any) (*SessionUser, error) {
 		u.Banned = true
 	}
 	u.Memorialized, _ = m["memorialized"].(bool)
+	u.FliptTarget, u.FliptDoubt = fliptuser.TargetFromSession(id, m)
 	switch t := m["tier"].(type) {
 	case nil:
 	case string:

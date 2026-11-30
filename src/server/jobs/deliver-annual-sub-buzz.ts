@@ -1,9 +1,32 @@
+import { Prisma } from '@prisma/client';
 import { chunk } from 'lodash-es';
 import { dbWrite } from '~/server/db/client';
 import { createJob } from './job';
 import dayjs from '~/shared/utils/dayjs';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { createBuzzTransactionMany } from '~/server/services/buzz.service';
+
+/**
+ * The annual members whose monthly Buzz is due on `now`'s day (over `CustomerSubscription cs`,
+ * `Price p`, `Product pr`). A period that started on the 29th-31st is due on the last day of a
+ * shorter month, or those members would get nothing that month. The month is added to `createdAt`
+ * rather than taken off `now`: Postgres clamps both to a month's end, and Feb 28 - 1 month is Jan 28,
+ * which would skip a member created on Jan 29-31 in February. Compared by date: the job runs hourly
+ * and a member has one due day, so a time-of-day test would skip one who joined late in the day.
+ */
+export function annualBuzzDueSql(now = Prisma.sql`NOW()`) {
+  return Prisma.sql`
+    LEAST(
+      EXTRACT(day from "currentPeriodStart"),
+      EXTRACT(day from date_trunc('month', ${now}) + INTERVAL '1 month' - INTERVAL '1 day')
+    ) = EXTRACT(day from ${now})
+    AND ("createdAt" + INTERVAL '1 month')::date <= (${now})::date
+    AND status = 'active'
+    AND "currentPeriodEnd"::date > (${now})::date
+    AND p."interval" = 'year'
+    AND pr.metadata->>'monthlyBuzz' IS NOT NULL
+  `;
+}
 
 export const deliverAnnualSubscriptionBuzz = createJob(
   'deliver-annual-subscription-buzz',
@@ -21,12 +44,7 @@ export const deliverAnnualSubscriptionBuzz = createJob(
       FROM "CustomerSubscription" cs
       JOIN "Product" pr ON pr.id = cs."productId"
       JOIN "Price" p ON p.id =  cs."priceId"
-      WHERE EXTRACT(day from NOW()) = EXTRACT(day from "currentPeriodStart")
-        AND "createdAt" <= NOW() - INTERVAL '1 month'
-        AND status = 'active'
-        AND "currentPeriodEnd"::date > NOW()::date
-        AND p."interval" = 'year'
-        AND pr.metadata->>'monthlyBuzz' IS NOT NULL
+      WHERE ${annualBuzzDueSql()}
     `;
 
     if (!data.length) return;
@@ -70,12 +88,7 @@ export const deliverAnnualSubscriptionBuzz = createJob(
             AND jsonb_typeof(pdl.metadata->'level') != 'undefined'
             AND (pdl.metadata->>'level')::int <= (pr.metadata->>'level')::int
             AND pdl.provider = pr.provider
-        WHERE EXTRACT(day from NOW()) = EXTRACT(day from "currentPeriodStart")
-          AND "createdAt" <= NOW() - INTERVAL '1 month'
-          AND status = 'active'
-          AND "currentPeriodEnd"::date > NOW()::date
-          AND p."interval" = 'year'
-          AND pr.metadata->>'monthlyBuzz' IS NOT NULL
+        WHERE ${annualBuzzDueSql()}
       )
       INSERT INTO "UserCosmetic" ("userId", "cosmeticId", "obtainedAt", "claimKey")
       SELECT DISTINCT

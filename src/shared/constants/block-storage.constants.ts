@@ -255,6 +255,14 @@ export const APP_STORAGE_SCHEMA_PATTERN_FLAGS = 'u';
  *     (`to`'s parent object exists). Covers a removed property.
  *   - `{ op: "remove", path }` — delete the field. Covers a removed property, and any narrowing
  *     at or under a field the new schema does not require.
+ *   - `{ op: "erase", path }` — a `remove` whose stored values are also PURGED: it covers what
+ *     `remove` covers and runs exactly as `remove` does, and
+ *     {@link APP_STORAGE_ERASE_RETENTION_DAYS} days after the version is approved the platform
+ *     deletes the field from the production documents still stored as they were written before
+ *     that approve, except those it cannot place exactly, which it skips and reports
+ *     (`storage-erase-run.service.ts`). A `remove` keeps those values, unserved; an `erase` is for
+ *     a field the author must not keep. Any `erase`, covering or not, is refused at submit and
+ *     approve unless the app is in the erase cohort (Flipt `app-blocks-storage-erase`).
  *   - `{ op: "acknowledge", path, keyword }` — the author accepts that stored documents may
  *     violate this ONE narrowing and are refused on their next write until reshaped. Changes
  *     nothing. ITEMISED: it covers exactly the ONE breaking change whose pointer equals `path`
@@ -267,8 +275,9 @@ export const APP_STORAGE_SCHEMA_PATTERN_FLAGS = 'u';
  * inside another's), so the whole list is too: applying it twice is applying it once, and a
  * re-run is safe. Each op also acts only on a document still in the OLD shape, so it never undoes
  * a write made under the new schema while the run had not reached that document yet: `default`
- * fills only a missing field, `rename` moves only a key the new schema refuses, and `remove`
- * deletes only a value the new schema refuses there (`applyMigrationOps`).
+ * fills only a missing field, `rename` moves only a key the new schema refuses, and `remove` (and
+ * `erase`) deletes only a value the new schema refuses there
+ * (`applyMigrationOps`).
  *
  * SCOPED TO ONE TRANSITION. Only the ops that cover a breaking change of THIS transition (the
  * previous approved version → this one) run; an op that covers nothing is a submit WARNING and
@@ -278,8 +287,19 @@ export const APP_STORAGE_SCHEMA_PATTERN_FLAGS = 'u';
  * A collection REMOVED from the manifest is not refused: its documents are kept and become
  * reachable again if it is declared again. Submit reports it as a warning.
  */
-export const APP_STORAGE_MIGRATION_OPS = ['default', 'rename', 'remove', 'acknowledge'] as const;
+export const APP_STORAGE_MIGRATION_OPS = [
+  'default',
+  'rename',
+  'remove',
+  'erase',
+  'acknowledge',
+] as const;
 export type AppStorageMigrationOpName = (typeof APP_STORAGE_MIGRATION_OPS)[number];
+/**
+ * Days after approve before an `erase` op's stored values are purged: the retention period in which
+ * the values are kept, unserved, before the sweep deletes them.
+ */
+export const APP_STORAGE_ERASE_RETENTION_DAYS = 30;
 /** Most ops one collection's `migrations` may declare. */
 export const APP_STORAGE_MAX_MIGRATION_OPS = 32;
 /**
@@ -342,6 +362,7 @@ export type StorageMigrationOp =
   | { op: 'default'; path: string; value: unknown }
   | { op: 'rename'; from: string; to: string }
   | { op: 'remove'; path: string }
+  | { op: 'erase'; path: string }
   | { op: 'acknowledge'; path: string; keyword: AppStorageAcknowledgeableKeyword };
 
 /** One JSON Pointer segment, escaped (RFC 6901): `~` as `~0`, then `/` as `~1`. */
@@ -429,6 +450,59 @@ export function isStorageHookFileUnderOutputDir(file: string, outputDir: unknown
 }
 
 /**
+ * EXTENSIONS (`extends`) — a PRIVATE collection of this app whose documents extend another app's
+ * collection key for key: the document under key `k` here extends the source's document under
+ * the same key `k`, both read as the same viewer. The join is key identity, so there is no field
+ * to validate or index, and one key gives at most one extension. A reader merges the two on read
+ * (the base wins a property both declare); nothing is merged or stored at rest, and the source is
+ * never written. `from` is the source's blockId and must be covered by a `read` import.
+ *
+ * Every refusal has its own reason ({@link APP_STORAGE_EXTENDS_REASONS}), returned by the submit
+ * routes as `storageExtendsErrors: [{ collection, reason }]` beside the message:
+ *
+ *   - `extends_not_available`      — the `extensions` feature is switched off.
+ *   - `extends_requires_private`   — the collection is not private `docs` without `keyedBy`.
+ *   - `extends_import_missing`     — no import of this manifest covers `(from, collection)`.
+ *   - `extends_import_readwrite`   — the covering import is `readwrite`: an extension never
+ *                                    writes its base, so the import must be `read`.
+ *   - `extends_limit`              — more than {@link APP_STORAGE_MAX_EXTENDS} collections extend.
+ *
+ * and, at submit and approve against the stored manifests (`storage-extends.ts`):
+ *
+ *   - `extends_not_in_cohort`      — the submitter may not add or change an `extends` yet.
+ *   - `extends_base_not_found`     — the source app has no approved version, or its approved
+ *                                    manifest does not declare the collection.
+ *   - `extends_not_exportable`     — the source declares the collection `exportable: false`.
+ *   - `extends_property_collision` — the two schemas declare a top-level property in common.
+ *   - `extends_chain`              — the source collection itself extends another.
+ *   - `extends_immutable`          — an approved version declared this collection with another
+ *                                    `extends`, or none (or this one, and it is now removed).
+ */
+export const APP_STORAGE_EXTENDS_REASONS = [
+  'extends_not_available',
+  'extends_requires_private',
+  'extends_import_missing',
+  'extends_import_readwrite',
+  'extends_limit',
+  'extends_not_in_cohort',
+  'extends_base_not_found',
+  'extends_not_exportable',
+  'extends_property_collision',
+  'extends_chain',
+  'extends_immutable',
+] as const;
+export type AppStorageExtendsReason = (typeof APP_STORAGE_EXTENDS_REASONS)[number];
+/** Most collections of one app that may declare `extends`: a merged read holds 2 streams. */
+export const APP_STORAGE_MAX_EXTENDS = 4;
+const EXTENDS_KEYS = new Set(['from', 'collection']);
+
+/** One declared extension: the source app's blockId and the collection there it extends. */
+export type DeclaredStorageExtends = { from: string; collection: string };
+
+/** One refused `extends`, as the submit routes return it. */
+export type StorageExtendsProblem = { collection: string; reason: AppStorageExtendsReason };
+
+/**
  * Most errors one parse reports; the rest are summarised in one final line. The errors are
  * joined into the submit response, so without a cap a crafted manifest can turn into a
  * multi-megabyte error message.
@@ -444,7 +518,8 @@ export type AppStorageFeature =
   | 'perAuthorWriteBudget'
   | 'hooks'
   | 'registryExport'
-  | 'viewerKeyedDocs';
+  | 'viewerKeyedDocs'
+  | 'extensions';
 
 /**
  * 🔴 THE ONE SWITCH for which declared storage features the platform accepts. Everything
@@ -477,6 +552,14 @@ export type AppStorageFeature =
  *                      and closed when the flag is absent or Flipt cannot be read), and every
  *                      `@me` op needs the derivation secret `APP_STORAGE_VIEWER_KEY_SECRET`
  *                      (`503` while it is unset).
+ *   - `extensions`     — `extends` (a private collection whose documents extend another app's
+ *                      collection, key for key; see {@link APP_STORAGE_EXTENDS_REASONS}). ON: the
+ *                      storage info route names each extension's base (`doc-store-api.ts`), for
+ *                      `@civitai/sdk`'s `extended()`. Who may ADD or CHANGE an `extends` is still
+ *                      gated per author by the Flipt cohort `app-blocks-storage-extensions`
+ *                      (`storage-extends.ts`), default-off and failing closed: that cohort is the
+ *                      rollout lever, and switching this back off is the rollback (submit refuses
+ *                      every `extends` as not available, and info stops naming bases).
  *
  * Flip one only in the same change that ships the runtime behind it: an accepted
  * declaration with nothing behind it reads as a working feature to the author and the
@@ -492,6 +575,7 @@ export const APP_STORAGE_ENABLED_FEATURES: Readonly<Record<AppStorageFeature, bo
     hooks: true,
     registryExport: false,
     viewerKeyedDocs: true,
+    extensions: true,
   });
 
 /**
@@ -548,6 +632,11 @@ export type DeclaredStorageCollection = {
    * client's or the server's ULID, as on any collection. Shared `write: "own"` only.
    */
   keyedBy?: AppStorageKeyedBy;
+  /**
+   * The other app's collection this private collection extends, key for key (see
+   * {@link APP_STORAGE_EXTENDS_REASONS}). Absent: none. Immutable once approved.
+   */
+  extends?: DeclaredStorageExtends;
 };
 
 /** Who a collection may be published to beyond its app: `public` is every registry. */
@@ -589,6 +678,61 @@ export function registryExportDiff(current: unknown, previous: unknown | null): 
   };
 }
 
+/** One extension a version declares, as the moderator is shown it. */
+export type StorageExtensionSummary = {
+  /** This app's collection. */
+  collection: string;
+  /** The source app's blockId. */
+  from: string;
+  /** The source collection it extends. */
+  base: string;
+  /** The access of the import that covers it (`read`; anything else is refused at submit). */
+  access: AppStorageImportAccess | null;
+};
+
+/** The extensions a version declares, against the previous approved version. */
+export type StorageExtensionsDiff = {
+  /** Declared by this version, in manifest order. */
+  extensions: StorageExtensionSummary[];
+  /** Collections extending in this version and not in the previous one. */
+  added: string[];
+  /** Collections extending in the previous version and not in this one. */
+  removed: string[];
+};
+
+/**
+ * Which collections `current` declares as extensions, beside the imports that cover them, and how
+ * that differs from `previous` (`null` for a first version). Read with every phased feature on,
+ * as an approved manifest is, so a moderator is shown the declaration whether or not the feature
+ * is enabled yet. `null` when neither version declares one.
+ */
+export function storageExtensionsDiff(
+  current: unknown,
+  previous: unknown | null
+): StorageExtensionsDiff | null {
+  const of = (manifest: unknown): StorageExtensionSummary[] => {
+    const parsed = parseManifestStorage(manifest, APP_STORAGE_ALL_FEATURES_ON);
+    return [...parsed.collections].flatMap(([collection, c]) =>
+      c.extends
+        ? [
+            {
+              collection,
+              from: c.extends.from,
+              base: c.extends.collection,
+              access: parsed.imports.get(c.extends.from)?.access ?? null,
+            },
+          ]
+        : []
+    );
+  };
+  const now = of(current);
+  const before = previous === null ? [] : of(previous).map((e) => e.collection);
+  const names = now.map((e) => e.collection);
+  const removed = before.filter((n) => !names.includes(n));
+  if (now.length === 0 && removed.length === 0) return null;
+  return { extensions: now, added: names.filter((n) => !before.includes(n)), removed };
+}
+
 /** Whether another app may reach this collection through an import. */
 export function isCollectionExportable(collection: DeclaredStorageCollection): boolean {
   return collection.exportable !== false;
@@ -620,6 +764,11 @@ export type ParsedManifestStorage = {
   collections: DeclaredStorageCollections;
   imports: DeclaredStorageImports;
   errors: string[];
+  /**
+   * The `extends` refusals among `errors`, one per refused collection, with their reasons. Kept
+   * on failure (it is what the submit routes return as `storageExtendsErrors`).
+   */
+  extendsProblems: StorageExtendsProblem[];
 };
 
 const STORAGE_KEYS = new Set(['collections', 'imports']);
@@ -627,6 +776,7 @@ const MIGRATION_OP_KEYS: Record<AppStorageMigrationOpName, ReadonlySet<string>> 
   default: new Set(['op', 'path', 'value']),
   rename: new Set(['op', 'from', 'to']),
   remove: new Set(['op', 'path']),
+  erase: new Set(['op', 'path']),
   acknowledge: new Set(['op', 'path', 'keyword']),
 };
 const IMPORT_KEYS = new Set(['from', 'collections', 'access']);
@@ -648,6 +798,7 @@ const COLLECTION_KEYS = new Set([
   'migrations',
   'hook',
   'keyedBy',
+  'extends',
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -767,7 +918,8 @@ function parseCollection(
   raw: unknown,
   features: Readonly<Record<AppStorageFeature, boolean>>,
   errors: string[],
-  outputDir: unknown
+  outputDir: unknown,
+  extendsProblem: (reason: AppStorageExtendsReason, message: string) => void
 ): DeclaredStorageCollection | null {
   if (!isPlainObject(raw)) {
     errors.push(`${at} must be an object`);
@@ -1060,6 +1212,32 @@ function parseCollection(
     }
   }
 
+  // EXTENSIONS: a private collection of docs, keyed as the base is (so never `keyedBy`). The
+  // import that must cover it is checked across the manifest, in `parse`.
+  let ext: DeclaredStorageExtends | undefined;
+  if (raw.extends !== undefined) {
+    const shape = parseExtendsShape(`${at}.extends`, raw.extends, errors);
+    if (shape) {
+      if (vis !== 'private' || kind === 'log' || raw.keyedBy !== undefined) {
+        extendsProblem(
+          'extends_requires_private',
+          `${at}.extends applies only to a private collection of kind "docs" without keyedBy — an extension holds the viewer's own documents under the base collection's keys`
+        );
+      } else if (!features.extensions) {
+        extendsProblem(
+          'extends_not_available',
+          notYet(
+            `${at}.extends`,
+            "extensions of another app's collection",
+            'remove extends for now'
+          )
+        );
+      } else {
+        ext = shape;
+      }
+    }
+  }
+
   if (errors.length > before) return null;
   const collection: DeclaredStorageCollection = {
     kind,
@@ -1081,7 +1259,39 @@ function parseCollection(
   if (migrations) collection.migrations = migrations;
   if (hook) collection.hook = hook;
   if (keyedBy) collection.keyedBy = keyedBy;
+  if (ext) collection.extends = ext;
   return collection;
+}
+
+/** Parses one collection's `extends` shape: `{ from, collection }`, nothing else. */
+function parseExtendsShape(
+  at: string,
+  raw: unknown,
+  errors: string[]
+): DeclaredStorageExtends | null {
+  if (!isPlainObject(raw)) {
+    errors.push(`${at} must be an object { from, collection }`);
+    return null;
+  }
+  const before = errors.length;
+  for (const key of Object.keys(raw)) {
+    if (!EXTENDS_KEYS.has(key)) {
+      errors.push(`${at}.${boundKey(key)} is not allowed (extends takes only from, collection)`);
+    }
+  }
+  const { from, collection } = raw;
+  if (typeof from !== 'string' || !APP_STORAGE_IMPORT_FROM_RE.test(from)) {
+    errors.push(
+      `${at}.from must be the source app's blockId: 3 to 40 of a-z, 0-9 or -, starting with a letter`
+    );
+  }
+  if (typeof collection !== 'string' || !APP_STORAGE_COLLECTION_NAME_RE.test(collection)) {
+    errors.push(
+      `${at}.collection must be the source collection's name: a letter, then up to 31 of a-z, 0-9 or _`
+    );
+  }
+  if (errors.length > before) return null;
+  return { from: from as string, collection: collection as string };
 }
 
 /**
@@ -1245,7 +1455,7 @@ function parseMigrations(at: string, raw: unknown, errors: string[]): StorageMig
         ops.push({ op, from, to });
         touched.push({ path: from, index }, { path: to, index });
       }
-    } else if (op === 'remove') {
+    } else if (op === 'remove' || op === 'erase') {
       const path = pathOf('path');
       if (errors.length === opBefore && path !== null) {
         ops.push({ op, path });
@@ -1292,7 +1502,7 @@ function parseMigrations(at: string, raw: unknown, errors: string[]): StorageMig
                 a.path
               )} touched by ${at}[${
                 a.index
-              }] — default, rename and remove ops must touch disjoint fields, so re-running them changes nothing`
+              }] — default, rename, remove and erase ops must touch disjoint fields, so re-running them changes nothing`
         );
       }
     }
@@ -1626,8 +1836,9 @@ function parse(
 ): ParsedManifestStorage {
   const collections = new Map<string, DeclaredStorageCollection>();
   const noImports = new Map<string, DeclaredStorageImport>();
+  const extendsProblems: StorageExtendsProblem[] = [];
   if (!isPlainObject(manifest) || manifest.storage === undefined) {
-    return { declared: false, collections, imports: noImports, errors: [] };
+    return { declared: false, collections, imports: noImports, errors: [], extendsProblems };
   }
   const storage = manifest.storage;
   if (!isPlainObject(storage)) {
@@ -1636,9 +1847,14 @@ function parse(
       collections,
       imports: noImports,
       errors: ['storage must be an object'],
+      extendsProblems,
     };
   }
   const errors: string[] = [];
+  const problemFor = (collection: string) => (reason: AppStorageExtendsReason, message: string) => {
+    errors.push(message);
+    extendsProblems.push({ collection, reason });
+  };
   for (const key of Object.keys(storage)) {
     if (!STORAGE_KEYS.has(key)) {
       errors.push(
@@ -1646,11 +1862,19 @@ function parse(
       );
     }
   }
+  const beforeImports = errors.length;
   const imports =
     storage.imports === undefined
       ? noImports
       : parseImports(storage.imports, manifest.blockId, errors);
-  const done = (): ParsedManifestStorage => ({ declared: true, collections, imports, errors });
+  const importsParsed = errors.length === beforeImports;
+  const done = (): ParsedManifestStorage => ({
+    declared: true,
+    collections,
+    imports,
+    errors,
+    extendsProblems,
+  });
   const raw = storage.collections;
   // An app that only reads other apps' data declares no collections of its own.
   if (raw === undefined && storage.imports !== undefined) return done();
@@ -1683,9 +1907,44 @@ function parse(
       raw[name],
       features,
       errors,
-      manifest.outputDir
+      manifest.outputDir,
+      problemFor(name)
     );
     if (collection) collections.set(name, collection);
+  }
+  // CROSS-FIELD: an extension reads its base through a declared `read` import of exactly that
+  // collection. Skipped when the imports are themselves invalid (they have their own errors, and
+  // a refused import is missing from the map).
+  let extending = 0;
+  for (const [name, collection] of collections) {
+    const ext = collection.extends;
+    if (!ext) continue;
+    const at = `storage.collections.${name}.extends`;
+    const problem = problemFor(name);
+    extending++;
+    if (extending > APP_STORAGE_MAX_EXTENDS) {
+      problem(
+        'extends_limit',
+        `${at}: at most ${APP_STORAGE_MAX_EXTENDS} collections may declare extends`
+      );
+    }
+    if (!importsParsed) continue;
+    const covering = imports.get(ext.from);
+    if (!covering || !covering.collections.has(ext.collection)) {
+      problem(
+        'extends_import_missing',
+        `${at} names ${quoteName(ext.from)} collection ${quoteName(
+          ext.collection
+        )}, which no entry of storage.imports covers — import it with access "read"`
+      );
+    } else if (covering.access !== 'read') {
+      problem(
+        'extends_import_readwrite',
+        `${at} names ${quoteName(ext.from)}, which storage.imports declares with access ${quoteName(
+          covering.access
+        )} — an extension never writes its base, so import it with access "read"`
+      );
+    }
   }
   // CROSS-COLLECTION: one hook file may serve several collections, but it has one content, so it
   // has one sha256. Two different pins of one file mean one of them can never verify.
@@ -1741,6 +2000,7 @@ export function parseManifestStorage(
       collections: new Map(),
       imports: new Map(),
       errors,
+      extendsProblems: parsed?.extendsProblems ?? [],
     }),
   });
 }

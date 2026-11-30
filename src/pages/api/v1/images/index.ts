@@ -204,13 +204,13 @@ async function handleImagesRequest(req: NextApiRequest, res: NextApiResponse) {
     if (!withinSfw) res.setHeader('Cache-Control', 'private, no-store');
     if (isRegionRestricted(region)) _browsingLevel = sfwBrowsingLevelsFlag;
     // A minor or SFW-only model's images are served only at its gallery's held level, and a
-    // taken-down model's not at all.
+    // taken-down or owner-only model's not at all.
     if (data.modelId || data.modelVersionId || data.postId) {
       // Loaded on demand: the model service's import graph is large and only this branch needs it.
       const { getHeldGalleryLevel, isModelGalleryWithheld } = await import(
         '~/server/services/model.service'
       );
-      // A taken-down model's images are withheld here from everyone, its owner included.
+      // A taken-down or owner-only model's images are withheld here from everyone, its owner included.
       if (await isModelGalleryWithheld(data)) return ok({ items: [], metadata: {} });
       const heldLevel = await getHeldGalleryLevel(data);
       if (heldLevel !== undefined) {

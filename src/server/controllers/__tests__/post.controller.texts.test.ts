@@ -73,6 +73,22 @@ describe("post.get's storyline text items", () => {
     );
   });
 
+  it("reads as no one on the author's narrow-scope key: no owner view of the post or its texts", async () => {
+    const author = { id: AUTHOR, isModerator: false };
+    const narrowKey = {
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      tokenScope: 1n,
+    };
+    await getPostHandler({ input: { id: POST }, ctx: ctx({ user: author, ...narrowKey }) });
+
+    expect(mocks.getPostDetail).toHaveBeenCalledWith(expect.objectContaining({ user: undefined }));
+    expect(mocks.getPostTextsForViewer).toHaveBeenCalledWith(
+      expect.objectContaining({ seesAll: false })
+    );
+  });
+
   it('returns none with the flag off, without reading them', async () => {
     const result = (await getPostHandler({
       input: { id: POST },

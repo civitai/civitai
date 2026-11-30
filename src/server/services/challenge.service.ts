@@ -17,15 +17,29 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   claimChallengeForCompletion,
+  challengeClaimStillHeld,
+  claimChallengeSettlement,
+  claimChallengeVoidSettlement,
+  completeChallengeIfClaimHeld,
   buildChallengeModerationText,
   closeChallengeCollection,
-  createChallengeWinner,
+  COMPLETION_LIVENESS_MS,
+  createChallengeWinners,
   distributePrizes,
   getChallengeById,
   getChallengeWinners,
   getExistingWinnersForRetry,
+  readCompletionAttempt,
+  releaseCompletionClaim,
   resolveEventContext,
 } from '~/server/games/daily-challenge/challenge-helpers';
+import {
+  CloseRefusedError,
+  closeRefusalCapped,
+  countCloseRefusal,
+  keepSendablePlacements,
+} from '~/server/games/daily-challenge/challenge-sendable-field';
+import { writeFinalRecap } from '~/server/games/daily-challenge/challenge-final-recap';
 import { REVIEW_JOB_NAME } from '~/server/games/daily-challenge/challenge-ladder';
 import { acquireJobLock } from '~/server/jobs/job-lock';
 import { sysRedis } from '~/server/redis/client';
@@ -166,6 +180,7 @@ import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constant
 import { isRestrictedImage, RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 import type { CollectionMetadataSchema } from '~/server/schema/collection.schema';
 import {
+  getImageIdsThatMayLeaveSite,
   hasBlockMarker,
   imageNotRestrictedSql,
   imageNotRestrictedWhere,
@@ -2359,21 +2374,23 @@ export async function deleteChallenge(id: number, { force = false }: { force?: b
       challenge.status === ChallengeStatus.Cancelled)
   ) {
     // If still Scheduled, atomically claim it (Scheduled -> Cancelled) first so a delete racing the
-    // activation job can't refund + delete a now-live challenge: if activation won, count is 0 and
-    // we abort. An already-Cancelled challenge (voided, or a delete retried after its refund threw
-    // mid-way) skips the claim and just re-refunds — so a failed refund is self-healing on retry
-    // rather than stranding the funds.
-    if (challenge.status === ChallengeStatus.Scheduled) {
-      const claimed = await dbWrite.challenge.updateMany({
-        where: { id, status: ChallengeStatus.Scheduled },
-        data: { status: ChallengeStatus.Cancelled },
+    // activation job can't refund + delete a now-live challenge: if activation won, the claim is
+    // lost and we abort. An already-Cancelled challenge (voided, or a delete retried after its
+    // refund threw mid-way) re-claims from Cancelled and re-refunds, so a failed refund self-heals
+    // on retry rather than stranding the funds.
+    const claim = await claimChallengeVoidSettlement(id, { from: [challenge.status] });
+    if (claim === 'paid-out') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'This challenge already paid out its winners, so it cannot be deleted. Contact an admin.',
       });
-      if (claimed.count !== 1) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'This challenge is no longer in a deletable state.',
-        });
-      }
+    }
+    if (claim === 'lost') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'This challenge is no longer in a deletable state.',
+      });
     }
     await refundUserChallengeFunds(id, 'delete');
   }
@@ -2679,6 +2696,14 @@ const log = createLogger('challenge-service', 'blue');
  */
 type EndChallengeResult = { success: true; winnersCount: number; queued: boolean };
 
+// A settlement this run cannot record belongs to another process (the completion job took the
+// challenge over, or already settled it).
+const settlementConflict = () =>
+  new TRPCError({
+    code: 'CONFLICT',
+    message: 'This challenge is already being completed by another process.',
+  });
+
 export async function endChallengeAndPickWinners(challengeId: number): Promise<EndChallengeResult> {
   // Get the challenge
   const challenge = await getChallengeById(challengeId);
@@ -2686,17 +2711,28 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Challenge not found' });
   }
 
+  // A claim older than the liveness floor belongs to a run that died (or a challenge waiting out
+  // its completion backoff): clicking End again retries it now. This is the lever after an outage
+  // or a fix deploy; a younger claim may still be running, so it keeps the message below.
+  let status = challenge.status;
+  if (status === ChallengeStatus.Completing) {
+    const stamp = parseChallengeMetadata(challenge.metadata).completingClaimedAt;
+    const stale = !!stamp && Date.now() - Date.parse(stamp) >= COMPLETION_LIVENESS_MS;
+    if (stale && (await releaseCompletionClaim(challengeId, stamp))) {
+      log('Released a stale completion claim for a moderator retry:', challengeId);
+      status = ChallengeStatus.Active;
+    }
+  }
+
   // Validate status
-  if (challenge.status !== ChallengeStatus.Active) {
+  if (status !== ChallengeStatus.Active) {
     // Completing is the ordinary second click, not a mistake: the moderator ended the challenge,
     // the completion job took it, and they clicked again. Saying "must be Active" reads as a
     // failure they need to do something about, when the truth is that it is already running.
     const message =
-      challenge.status === ChallengeStatus.Completing
+      status === ChallengeStatus.Completing
         ? 'This challenge is already being completed — winners will be posted when it finishes.'
-        : `Cannot end challenge with status "${String(
-            challenge.status
-          )}". Challenge must be Active.`;
+        : `Cannot end challenge with status "${String(status)}". Challenge must be Active.`;
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
   }
 
@@ -2712,13 +2748,35 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
     // challenge early is usually trying to stop something, and entries landing between the click
     // and the next tick would still be reviewed and still become eligible.
     await closeChallengeCollection(challenge);
-    await dbWrite.challenge.update({ where: { id: challengeId }, data: { endsAt: new Date() } });
+    // Only an early end moves the deadline. On a challenge that already ended (a retry) it would
+    // restart the owed-review grace and shift the reconciliation window.
+    if (challenge.endsAt > new Date()) {
+      await dbWrite.challenge.update({ where: { id: challengeId }, data: { endsAt: new Date() } });
+    }
     log(
       'Challenge ended and collection closed; winners queued for the completion job:',
       challengeId
     );
     return { success: true, winnersCount: 0, queued: true };
   }
+
+  // A refund recorded by a completion run that then failed is finished by the next run; winners
+  // picked here would be listed on a refunded challenge and never paid. A close refused up to the
+  // cap is the completion job's to refund the same way, and is never ranked or paid.
+  // primary: this check guards the winner writes below.
+  const recorded = await dbWrite.challenge.findUnique({
+    where: { id: challengeId },
+    select: { metadata: true },
+  });
+  if (
+    parseChallengeMetadata(recorded?.metadata).settlement === 'refund' ||
+    closeRefusalCapped(recorded?.metadata)
+  )
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message:
+        'This challenge is being refunded and will complete with no winners; it cannot be ended with winners.',
+    });
 
   // Atomic claim to prevent concurrent processing
   const claimed = await claimChallengeForCompletion(challengeId);
@@ -2833,17 +2891,25 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
 
       // Legacy only — anything else was queued above, before the claim.
       const judgingEngine = engineForChallenge;
-      const judgedEntries = await getJudgedEntries(
+      // Every entry, even for legacy: it judges only the top cut below, but a place the sendable
+      // filter empties is refilled from further down, and from a user's next entry when their best
+      // is withheld.
+      const judgedField = await getJudgedEntries(
         challenge.collectionId,
         config,
         eventContext,
         challenge.source,
         userCategories,
-        judgingEngine.ranksFullField
-          ? { limit: Infinity, perUserBest: !judgingEngine.dedupesAfterRanking }
-          : undefined
+        { limit: Infinity, perUserBest: false }
       );
+      // Engines that do not dedupe after ranking take one entry per user, the best by score.
+      const judgedEntries =
+        judgingEngine.ranksFullField && judgingEngine.dedupesAfterRanking
+          ? judgedField
+          : bestPerUserInRankOrder(judgedField);
       if (!judgedEntries.length) {
+        if (!(await claimChallengeSettlement({ challengeId, claimedAt: claimed, kind: 'refund' })))
+          throw settlementConflict();
         // Zero-winner completion of a paid user challenge strands its entry fees + initial prize in
         // account 0 (no payout runs below). Reverse the actual charges (mint-safe + idempotent —
         // keyed off real charges) BEFORE marking Completed. No-op for daily/mod/system.
@@ -2854,10 +2920,8 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
             await notifyEntrantsOfCancellation(challenge);
           }
         }
-        await dbWrite.challenge.update({
-          where: { id: challengeId },
-          data: { status: ChallengeStatus.Completed },
-        });
+        if (!(await completeChallengeIfClaimHeld({ challengeId, claimedAt: claimed })))
+          throw settlementConflict();
         log('No judged entries, challenge marked as completed without winners');
         recordChallengeCompleted({ source: challenge.source });
         return { success: true, winnersCount: 0, queued: false };
@@ -2872,12 +2936,35 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         resourceConcept: challengeMetadata.resourceConcept,
         categories: userCategories,
       });
-      const ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      // Counted toward the cap the completion job settles, and ended now so that job takes it once
+      // recovery returns it to Active, rather than at its scheduled end with submissions closed.
+      const refuseEnd = async (error: unknown, message: string): Promise<never> => {
+        if (!(error instanceof CloseRefusedError)) throw error;
+        await countCloseRefusal(challengeId);
+        if (challenge.endsAt > new Date())
+          await dbWrite.challenge.update({
+            where: { id: challengeId },
+            data: { endsAt: new Date() },
+          });
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
+      };
+      let ranked: typeof judgedEntries;
+      try {
+        ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      } catch (error) {
+        return await refuseEnd(
+          error,
+          'No winner may be picked: withheld entries would decide the ranking. The completion job will close this challenge.'
+        );
+      }
       // One entry per user, chosen by the RANKING rather than by the absolute score it replaces.
       // See the same step in daily-challenge-processing.ts; a no-op for legacy.
       const rankedField = judgingEngine.dedupesAfterRanking
         ? bestPerUserInRankOrder(ranked)
         : ranked;
+      // What the sendable filter refills from, in rank order with every entry of each user, so a user
+      // whose best entry is withheld is tried with their next.
+      const refillField = judgingEngine.dedupesAfterRanking ? ranked : judgedField;
       const rankedEntries = rankedField.slice(0, config.finalReviewAmount);
       const engineWinners = await judgingEngine.selectWinners(
         engineContext,
@@ -2885,29 +2972,33 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         challenge.prizes.length
       );
 
-      // Run LLM winner picking
-      log('Sending entries for final judgment');
-      const generated = await generateWinners({
-        theme: challenge.theme || 'Creative Challenge',
-        // Same contract as the job path: when an engine decided the places, the recap writer is
-        // told who won rather than left to pick its own names for the prose.
-        decidedWinners: engineWinners?.map((winner, i) => ({
-          creatorId: winner.userId,
-          creator:
-            rankedField.find((entry) => entry.userId === winner.userId)?.username ?? 'unknown',
-          place: i + 1,
-          reason: winner.reason,
-        })),
-        entries: recapField(rankedField, config.finalReviewAmount, judgingEngine).map((entry) => ({
-          creator: entry.username,
-          creatorId: entry.userId,
-          summary: entry.summary,
-          score: entry.score,
-        })),
-        config: judgingConfig,
-      });
-      process = generated.process;
-      outcome = generated.outcome;
+      const recapEntries = recapField(rankedField, config.finalReviewAmount, judgingEngine);
+      // The judge picks only when the engine did not. Its own prose is never published: the
+      // recap is written after the final sendable filter, below.
+      let picks: Awaited<ReturnType<typeof generateWinners>>['winners'] = [];
+      if (!engineWinners) {
+        log('Sending entries for final judgment');
+        // The judge never sees a withheld entry: its picks' reasons are stored and shown.
+        const sendable = await getImageIdsThatMayLeaveSite(
+          dbWrite,
+          recapEntries.map((entry) => entry.imageId)
+        );
+        const pickPool = recapEntries.filter((entry) => sendable.has(entry.imageId));
+        // Nothing to judge: the final filter below fills the places from the ranking, or refuses.
+        if (pickPool.length) {
+          const generated = await generateWinners({
+            theme: challenge.theme || 'Creative Challenge',
+            entries: pickPool.map((entry) => ({
+              creator: entry.username,
+              creatorId: entry.userId,
+              summary: entry.summary,
+              score: entry.score,
+            })),
+            config: judgingConfig,
+          });
+          picks = generated.winners;
+        }
+      }
 
       if (engineWinners) {
         // The engine picked from the ranked field, so every place already resolves to a real
@@ -2924,7 +3015,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         // 1..n — see `resolveWinnerPicks`. Prize is keyed to the RESOLVED position, not to the
         // pick's index in the judge's array. (Parity with the cron path.)
         const { winners: resolvedWinners, unmatched: unmatchedPicks } = resolveWinnerPicks(
-          generated.winners,
+          picks,
           rankedEntries
         );
         winningEntries = resolvedWinners.map((winner) => ({
@@ -2943,7 +3034,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
             // Resolved, not awarded — the dedupe below can still drop one. (Parity with the cron
             // path.)
             resolvedPlaces: winningEntries.length,
-            pickedPlaces: generated.winners.length,
+            pickedPlaces: picks.length,
           });
           recordChallengeWinnerUnmatchedPick({
             source: challenge.source,
@@ -2980,26 +3071,77 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         });
       }
 
+      // The same fresh read as the completion job: an entry withheld since review is never placed
+      // or paid, and its place goes to the next sendable entrant. A refusal is counted toward the
+      // cap the completion job settles; any other error, a failed read included, pays nothing.
+      let sendablePlacements;
+      try {
+        sendablePlacements = await keepSendablePlacements({
+          engine: 'placements',
+          challengeId,
+          placements: winningEntries,
+          ranked: refillField,
+          fillWhenEmpty: challenge.prizes.length,
+        });
+      } catch (error) {
+        return await refuseEnd(
+          error,
+          'No winner may be placed: every pick was withheld after review. The completion job will close this challenge.'
+        );
+      }
+      winningEntries = sendablePlacements.map((entry) => ({
+        ...entry,
+        prize: challenge.prizes[entry.position - 1]?.buzz ?? 0,
+      }));
+      // The published recap, about exactly these placements, from sendable entries only.
+      ({ process, outcome } = await writeFinalRecap({
+        challengeId,
+        theme: challenge.theme || 'Creative Challenge',
+        config: judgingConfig,
+        final: winningEntries,
+        entries: [
+          ...recapEntries,
+          ...refillField.filter(
+            (entry) =>
+              winningEntries.some((winner) => winner.imageId === entry.imageId) &&
+              !recapEntries.includes(entry)
+          ),
+        ],
+      }));
+
+      // Early exit only: createChallengeWinners, which locks the row on this claim, is the guard
+      // that keeps a revoked run (whose replacement may have refunded) from writing winner rows.
+      if (!(await challengeClaimStillHeld(challengeId, claimed))) throw settlementConflict();
+
       // Create ChallengeWinner records, then pay the placement that is PERSISTED rather than the
       // one just picked. A user already recorded as a winner of this challenge cannot get a second
       // row — (challengeId, userId) is unique, so the insert conflicts and the stored row keeps its
       // original place. Paying the freshly-picked place would key the payout to a different
       // externalTransactionId than the one already settled at the stored place and mint a second
       // prize. (Parity with the cron completion path.)
-      const reconciledEntries: typeof winningEntries = [];
-      for (const entry of winningEntries) {
-        const persisted = await createChallengeWinner({
-          challengeId,
+      // All rows in one write (#3842): no partial podium for a retry to pay as complete.
+      const created = await createChallengeWinners({
+        challengeId,
+        claimedAt: claimed,
+        winners: winningEntries.map((entry) => ({
           userId: entry.userId,
           imageId: entry.imageId!, // always non-null on fresh winner path
           place: entry.position,
           buzzAwarded: entry.prize,
           pointsAwarded: challenge.prizes[entry.position - 1]?.points ?? 0,
           reason: entry.reason ?? undefined,
+        })),
+      });
+      if (!created.written) {
+        if (created.reason === 'claim-lost') throw settlementConflict();
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Another completion run already recorded winners for this challenge.',
         });
-        reconciledEntries.push(reconcileWinnerToPersisted(entry, persisted));
       }
-      winningEntries = reconciledEntries;
+      winningEntries = winningEntries.map((entry, i) =>
+        reconcileWinnerToPersisted(entry, created.persisted[i])
+      );
       log('ChallengeWinner records created');
     }
 
@@ -3009,6 +3151,8 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
     // (challenge-winner-prize-{cid}-{uid}-place-{n}) keeps retries idempotent.
     // Built OUTSIDE the retry closure — see the matching note on the cron path. The builder emits
     // the duplicate-pick counter on its drop branch, and `withRetries` re-invokes up to 4 times.
+    if (!(await claimChallengeSettlement({ challengeId, claimedAt: claimed, kind: 'payout' })))
+      throw settlementConflict();
     const winnerPrizes = buildWinnerPrizes({
       challengeId,
       title: challenge.title,
@@ -3057,20 +3201,20 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
 
     // Set Completed status + store summary (AFTER all prizes distributed)
     const existingMetadata = parseChallengeMetadata(challenge.metadata);
-    await dbWrite.challenge.update({
-      where: { id: challengeId },
-      data: {
-        metadata: {
-          ...existingMetadata,
-          completionSummary: {
-            judgingProcess: process,
-            outcome: outcome,
-            completedAt: new Date().toISOString(),
-          },
+    const completed = await completeChallengeIfClaimHeld({
+      challengeId,
+      claimedAt: claimed,
+      metadata: {
+        ...existingMetadata,
+        settlement: 'payout',
+        completionSummary: {
+          judgingProcess: process,
+          outcome: outcome,
+          completedAt: new Date().toISOString(),
         },
-        status: ChallengeStatus.Completed,
-      },
+      } as unknown as Prisma.InputJsonValue,
     });
+    if (!completed) throw settlementConflict();
     log('Challenge status updated to Completed');
 
     // Economy + funnel telemetry, emitted TOGETHER immediately after the Completed write.
@@ -3134,6 +3278,16 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
   } catch (error) {
     // On failure, challenge stays in 'Completing' for recovery to handle
     log('Error during manual winner picking, challenge stays in Completing for recovery:', error);
+    const err = error as Error;
+    logToAxiom({
+      type: 'error',
+      name: 'challenge-completion',
+      message: err.message,
+      stack: err.stack,
+      challengeId,
+      attempt: await readCompletionAttempt(challengeId),
+      payload: { origin: 'moderator' },
+    });
     throw error;
   }
 }

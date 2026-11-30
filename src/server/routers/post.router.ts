@@ -1,4 +1,4 @@
-import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { credentialViews, isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { dbWrite } from '~/server/db/client';
 import { middleware, moderatorProcedure, protectedProcedure, router } from '~/server/trpc';
@@ -167,7 +167,9 @@ export const postRouter = router({
   getImageIds: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .query(({ ctx, input }) => getPostImageIds({ ...input, user: ctx.user })),
+    .query(({ ctx, input }) =>
+      getPostImageIds({ ...input, user: ctx.user, asOwner: credentialViews(ctx).asOwner })
+    ),
   create: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(postCreateSchema)
@@ -254,7 +256,9 @@ export const postRouter = router({
   getImageMoveTargets: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getImageMoveTargetsSchema)
-    .query(({ ctx, input }) => getImageMoveTargets({ ...input, userId: ctx.user.id })),
+    .query(({ ctx, input }) =>
+      getImageMoveTargets({ ...input, userId: ctx.user.id, asOwner: credentialViews(ctx).asOwner })
+    ),
   moveImages: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(moveImagesToPostSchema)
@@ -300,7 +304,7 @@ export const postRouter = router({
         ...input,
         user: ctx.user,
         servableLevels: requestServableLevels(ctx),
-        ownerSeesHeld: isSessionOrFullUserKey(ctx),
+        asOwner: credentialViews(ctx).asOwner,
       })
     ),
   getPlannerDetail: protectedProcedure

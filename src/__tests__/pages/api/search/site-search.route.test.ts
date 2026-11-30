@@ -5,6 +5,7 @@ import type * as AuthSession from '~/server/auth/get-server-auth-session';
 import type * as FeatureFlags from '~/server/services/feature-flags.service';
 import type * as RegionBlocking from '~/server/utils/region-blocking';
 import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
+import { siteSearchBackendCalls } from '~/server/prom/site-search.metrics';
 import { NsfwLevel } from '~/server/common/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
@@ -352,6 +353,169 @@ describe('search backend unavailable', () => {
     expect(body).toMatchObject({ code: 'search_unavailable', message: 'Search is not configured' });
     expect(retryAfter).toBeUndefined();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('SEARCH_INTERNAL_HOST', () => {
+  it('set, every search call goes to it with the same key, not to the public host', async () => {
+    setEnv({ SEARCH_INTERNAL_HOST: 'http://search-internal.test:7700' });
+    const cases: [string[], string][] = [
+      [['multi-search'], 'http://search-internal.test:7700/multi-search'],
+      [
+        ['indexes', MODELS_SEARCH_INDEX, 'search'],
+        `http://search-internal.test:7700/indexes/${MODELS_SEARCH_INDEX}/search`,
+      ],
+      [
+        ['indexes', MODELS_SEARCH_INDEX, 'facet-search'],
+        `http://search-internal.test:7700/indexes/${MODELS_SEARCH_INDEX}/facet-search`,
+      ],
+    ];
+    for (const [path, url] of cases) {
+      fetchMock.mockClear();
+      const body =
+        path[0] === 'multi-search'
+          ? { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] }
+          : path[2] === 'facet-search'
+          ? { facetName: 'type' }
+          : { q: 'x' };
+      if (path[0] !== 'multi-search')
+        fetchMock.mockResolvedValueOnce(
+          new Response(JSON.stringify(path[2] === 'search' ? { hits: [] } : { facetHits: [] }))
+        );
+      const { status } = await post(path, body);
+      expect(status, path.join('/')).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][0]).toBe(url);
+      expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer server-key');
+    }
+  });
+
+  it('set with no public host, search still works (the server needs only its own)', async () => {
+    setEnv({
+      SEARCH_INTERNAL_HOST: 'http://search-internal.test:7700',
+      NEXT_PUBLIC_SEARCH_HOST: undefined,
+    });
+    const { status } = await post(['multi-search'], {
+      queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }],
+    });
+    expect(status).toBe(200);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://search-internal.test:7700/multi-search');
+  });
+
+  it('unset, calls go to NEXT_PUBLIC_SEARCH_HOST as before', async () => {
+    await post(['multi-search'], { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] });
+    expect(fetchMock.mock.calls[0][0]).toBe('http://search.test/multi-search');
+  });
+});
+
+describe('SEARCH_INTERNAL_HOST fallback to the public host', () => {
+  const INTERNAL = 'http://search-internal.test:7700';
+  const multi = { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] };
+  const ok = () =>
+    new Response(JSON.stringify({ results: [{ indexUid: MODELS_SEARCH_INDEX, hits: [] }] }));
+  const calls = async () =>
+    Object.fromEntries(
+      (await siteSearchBackendCalls.get()).values.map((v) => [
+        `${v.labels.backend}/${v.labels.outcome}`,
+        v.value,
+      ])
+    );
+
+  beforeEach(() => {
+    siteSearchBackendCalls.reset();
+    setEnv({ SEARCH_INTERNAL_HOST: INTERNAL });
+  });
+
+  it('a connection error on the internal host is retried once on the public host', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(ok());
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(200);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+      `${INTERNAL}/multi-search`,
+      'http://search.test/multi-search',
+    ]);
+    expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer server-key');
+    expect(await calls()).toEqual({ 'internal/error': 1, 'public/ok': 1 });
+  });
+
+  it('no response headers from the internal host in 1 s: retried on the public host', async () => {
+    fetchMock
+      .mockImplementationOnce(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) =>
+            init.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          )
+      )
+      .mockResolvedValueOnce(ok());
+    const started = Date.now();
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(200);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(fetchMock.mock.calls[1][0]).toBe('http://search.test/multi-search');
+    expect(await calls()).toEqual({ 'internal/timeout': 1, 'public/ok': 1 });
+  });
+
+  it('an internal 5xx is final: not retried, a 503 as before', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'internal' }), { status: 502 })
+    );
+    const { status, body } = await post(['multi-search'], multi);
+    expect(status).toBe(503);
+    expect(body.code).toBe('search_unavailable');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await calls()).toEqual({ 'internal/failed': 1 });
+  });
+
+  it('both hosts unreachable is a 503 after exactly two calls, internal then public', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(503);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+      `${INTERNAL}/multi-search`,
+      'http://search.test/multi-search',
+    ]);
+    expect(await calls()).toEqual({ 'internal/error': 1, 'public/error': 1 });
+  });
+
+  it('the public retry keeps the full bound: a 1.5 s answer from it is served', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockImplementationOnce(
+        (_url: string, init: RequestInit) =>
+          new Promise((resolve, reject) => {
+            const t = setTimeout(() => resolve(ok()), 1_500);
+            init.signal?.addEventListener('abort', () => {
+              clearTimeout(t);
+              reject(init.signal?.reason);
+            });
+          })
+      );
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(200);
+    expect(await calls()).toEqual({ 'internal/error': 1, 'public/ok': 1 });
+  });
+
+  it('the 1 s bound stops once headers arrive: the signal is not aborted later', async () => {
+    let signal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce(async (_url: string, init: RequestInit) => {
+      signal = init.signal ?? undefined;
+      return ok();
+    });
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(signal?.aborted).toBe(false);
+  });
+
+  it('with no public host there is nothing to fall back to: one call, then a 503', async () => {
+    setEnv({ NEXT_PUBLIC_SEARCH_HOST: undefined });
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(503);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

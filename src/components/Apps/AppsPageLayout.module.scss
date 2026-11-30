@@ -70,7 +70,9 @@
    portalled into it). It may shrink, so a long app name truncates rather than wrapping the row. */
 .headerSlot {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: var(--mantine-spacing-xs);
   min-width: 0;
   flex-shrink: 1;
 }
@@ -86,6 +88,17 @@
 
   .workspaceSubtitle {
     display: none;
+  }
+
+  /* …and the header is ONE row: the title, Chat | Preview and the app switcher share it, so the
+     title drops to a compact size and the row's gap tightens. The title keeps its 44px target. */
+  .workspaceHeaderRow {
+    gap: var(--mantine-spacing-xs);
+  }
+
+  .workspaceTitle h2 {
+    font-size: var(--mantine-h4-font-size);
+    line-height: var(--mantine-h4-line-height);
   }
 }
 

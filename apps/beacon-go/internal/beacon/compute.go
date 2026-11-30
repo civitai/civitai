@@ -86,7 +86,8 @@ type Engine struct {
 	ModeFor func(host string) (mode string, legacyRead bool)
 	Now     func() time.Time
 	// TrackBatchSinks are the optional /api/track/batch sinks Compute answers (serve mode:
-	// BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS / _FEED / _FEED_ROWS, all default off). A batch
+	// BEACON_GO_TRACK_BATCH_SERVE_IMPRESSIONS / _FEED / _FEED_ROWS / _FEED_ROWS_SIGNED_IN, all default
+	// off). A batch
 	// carrying an event of a sink that is off falls back whole. The shadow comparison uses AllSinks
 	// (ComputeShadow).
 	TrackBatchSinks Sinks
@@ -104,6 +105,19 @@ type Engine struct {
 	// cookies, so the viewer's next Node request rolls it (as feed-go leaves it). Off, and always in
 	// the shadow comparison, the request falls back as before.
 	PingServeRollDue bool
+	// FeedHotLead is BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD (default off): the `personal-hot-lead` flag
+	// read per signed-in viewer (fliptuser.UserFlag over the Flipt server's boolean evaluation), so a
+	// sampled feed row of a signed-in viewer carries its cohort as isPersonalHotLeadViewer would. Nil:
+	// every such batch falls back (ReasonTrackFeedHotLead in the shadow comparison), exactly as before
+	// the switch existed. On, the shadow comparison evaluates (its row's `personalHotLead` is compared
+	// with Node's). It never starts a write by itself: serve mode writes those rows only with the
+	// signed-in feed rows sink on too (TrackBatchSinks.FeedRowsSignedIn,
+	// BEACON_GO_TRACK_BATCH_SERVE_FEED_ROWS_SIGNED_IN, which requires this switch); without it such a
+	// batch falls back there (ReasonTrackFeedSignedIn) and the flag is not read.
+	FeedHotLead HotLeadReader
+	// FliptDeploymentID is FLIPT_DEPLOYMENT_ID, the `deploymentId` property Node's buildFliptContext
+	// adds from its own env. Empty: a signed-in feed row falls back (ReasonTrackFeedHotLeadDeployment).
+	FliptDeploymentID string
 }
 
 func (e *Engine) now() time.Time {

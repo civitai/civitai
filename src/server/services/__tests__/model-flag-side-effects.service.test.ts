@@ -510,6 +510,18 @@ describe('applyModelFlagSideEffects — gallery browsing-level cache bust', () =
 
     expect(mockRedisDel).toHaveBeenCalledWith(['model:gallery-settings:42']);
   });
+
+  it.each([
+    ['tag refresh', mockModelTagRefresh],
+    ['search enqueue', mockModelsQueueUpdate],
+  ])('drops a new hold from the cache even when the %s throws', async (_step, step) => {
+    step.mockRejectedValueOnce(new Error('down'));
+    await expect(
+      applyModelFlagSideEffects({ before: baseBefore, after: { ...baseAfter, minor: true } })
+    ).rejects.toThrow('down');
+
+    expect(mockRedisDel).toHaveBeenCalledWith(['model:gallery-settings:42']);
+  });
 });
 
 describe('applyModelFlagSideEffects — public API edge cache', () => {

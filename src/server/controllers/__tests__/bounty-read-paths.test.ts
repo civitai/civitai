@@ -144,7 +144,7 @@ const {
   submitBountyEntryHandler,
 } = await import('../bountyEntry.controller');
 // canViewNsfw: true, so the domain applies no browsing-level cap.
-const uncapped = { features: { canViewNsfw: true } };
+const uncapped = { features: { canViewNsfw: true }, req: { headers: { host: 'example.test' } } };
 const stranger = { user: { id: 6 }, ...uncapped } as never;
 
 beforeEach(() => {
@@ -376,8 +376,15 @@ describe('bounty detail and feed visibility', () => {
 
 describe('bounty images on a capped site', () => {
   const OWNER = 5;
-  const signedInSfw = { user: { id: 6 }, features: { canViewNsfw: false } };
-  const signedOut = { features: { canViewNsfw: false } };
+  const signedInSfw = {
+    user: { id: 6 },
+    features: { canViewNsfw: false },
+    req: { headers: { host: 'example.test' } },
+  };
+  const signedOut = {
+    features: { canViewNsfw: false },
+    req: { headers: { host: 'example.test' } },
+  };
   const image = (id: number, nsfwLevel: number, entityId = 0) => ({
     id,
     entityId,
@@ -493,8 +500,22 @@ describe('bounty images on a capped site', () => {
   });
 
   it.each([
-    ['the owner', { user: { id: OWNER }, features: { canViewNsfw: false } }],
-    ['a moderator', { user: { id: 77, isModerator: true }, features: { canViewNsfw: false } }],
+    [
+      'the owner',
+      {
+        user: { id: OWNER },
+        features: { canViewNsfw: false },
+        req: { headers: { host: 'example.test' } },
+      },
+    ],
+    [
+      'a moderator',
+      {
+        user: { id: 77, isModerator: true },
+        features: { canViewNsfw: false },
+        req: { headers: { host: 'example.test' } },
+      },
+    ],
   ])('the detail page caps %s like any other viewer', async (_l, ctx) => {
     expect(await detail(ctx)).toEqual([10]);
   });
@@ -514,7 +535,11 @@ describe('bounty images on a capped site', () => {
 
   it('entry detail caps the entry owner like any other viewer', async () => {
     mockImagesByEntity.mockResolvedValue([image(30, NsfwLevel.PG, 3), image(31, NsfwLevel.X, 3)]);
-    const ctx = { user: { id: OWNER }, features: { canViewNsfw: false } };
+    const ctx = {
+      user: { id: OWNER },
+      features: { canViewNsfw: false },
+      req: { headers: { host: 'example.test' } },
+    };
     const entry = await getBountyEntryHandler({ input: { id: 3 }, ctx: ctx as never });
     expect(ids(entry.images)).toEqual([30]);
   });
@@ -1212,7 +1237,7 @@ describe("bounty entry images and the owner's view", () => {
     );
     await call(scopedKey);
     expect(mockImagesByEntity).toHaveBeenLastCalledWith(
-      expect.objectContaining({ userId: OWNER, ownerSeesHeld: false })
+      expect.objectContaining({ userId: undefined, ownerSeesHeld: false })
     );
   });
 });
@@ -1223,6 +1248,9 @@ describe("bounty entry images and the owner's view, against the real image query
   const OWNER = 5;
   const CLEAN = 101;
   const HELD = 106;
+  // The uploader's own images that only an owner's view opens.
+  const UNSCANNED = 107;
+  const IN_REVIEW = 108;
   const session = { user: { id: OWNER }, ...uncapped } as never;
   const scopedKey = {
     user: { id: OWNER },
@@ -1252,7 +1280,10 @@ describe("bounty entry images and the owner's view, against the real image query
       CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
       CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
       INSERT INTO "Image" (id, "needsReview", index) VALUES (${CLEAN}, NULL, 0), (${HELD}, 'csam', 1);
-      INSERT INTO "ImageConnection" VALUES (${CLEAN}, 3, 'BountyEntry'), (${HELD}, 3, 'BountyEntry');
+      INSERT INTO "Image" (id, ingestion, index) VALUES (${UNSCANNED}, 'Pending', 2);
+      INSERT INTO "Image" (id, "needsReview", index) VALUES (${IN_REVIEW}, 'poi', 3);
+      INSERT INTO "ImageConnection" VALUES (${CLEAN}, 3, 'BountyEntry'), (${HELD}, 3, 'BountyEntry'),
+        (${UNSCANNED}, 3, 'BountyEntry'), (${IN_REVIEW}, 3, 'BountyEntry');
     `);
   });
   afterAll(() => pg.close());
@@ -1290,10 +1321,10 @@ describe("bounty entry images and the owner's view, against the real image query
     ['getBountyEntry', entryIdsFor],
     ['getBountyEntries', entriesIdsFor],
   ] as const)('%s', (_name, imageIds) => {
-    it('shows the held image to its uploader on a session', async () => {
-      expect(await imageIds(session)).toEqual([CLEAN, HELD]);
+    it('shows the held, unscanned and in-review images to their uploader on a session', async () => {
+      expect(await imageIds(session)).toEqual([CLEAN, HELD, UNSCANNED, IN_REVIEW]);
     });
-    it('keeps it from its uploader on a MediaRead-scoped key', async () => {
+    it('keeps them from their uploader on a MediaRead-scoped key', async () => {
       expect(await imageIds(scopedKey)).toEqual([CLEAN]);
     });
     it('keeps it from another signed-in user', async () => {
@@ -1372,4 +1403,244 @@ describe('who the bounty reads treat as a held-media viewer', () => {
       expect.objectContaining({ seesReportListed: sees, ownerSeesReportListed: !credential })
     );
   });
+});
+
+describe("bounty image reads give a scoped key no owner's view", () => {
+  const OWNER = 5;
+  const session = { user: { id: OWNER }, ...uncapped };
+  const scopedKey = {
+    ...session,
+    tokenScope: TokenScope.MediaRead,
+    apiKeyId: 7,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 7 },
+  };
+  const ownImage = {
+    id: 40,
+    entityId: 9,
+    userId: OWNER,
+    nsfwLevel: 1,
+    nsfwLefel: 1,
+    tags: [],
+    poi: true,
+    needsReview: 'poi',
+    blockedFor: null,
+    ingestion: 'Scanned',
+  };
+  const askedAs = (mock: ReturnType<typeof vi.fn>) =>
+    (mock.mock.calls[0] as unknown as [{ userId?: number }])[0].userId;
+
+  beforeEach(() => {
+    mockAssert.mockResolvedValue(undefined);
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue({
+      id: 9,
+      name: 'B',
+      availability: 'Public',
+      poi: false,
+      user: { id: OWNER },
+      details: null,
+      tags: [],
+      meta: {},
+    } as never);
+    dbMock.dbRead.bounty.findMany.mockResolvedValue([
+      { id: 9, name: 'B', nsfw: false, nsfwLevel: 1, tags: [], user: { id: OWNER } },
+    ] as never);
+    mockGetEntries.mockResolvedValue([{ id: 3, user: { id: OWNER } }] as never);
+  });
+
+  const reads: Array<[string, (ctx: object) => Promise<unknown>, ReturnType<typeof vi.fn>]> = [
+    [
+      'the bounty page',
+      (ctx) => getBountyHandler({ input: { id: 9 }, ctx: ctx as never }),
+      mockBountyImages,
+    ],
+    [
+      'the bounty feed',
+      (ctx) =>
+        getInfiniteBountiesHandler({
+          input: { limit: 10, period: 'AllTime', sort: 'Newest' } as never,
+          ctx: ctx as never,
+        }),
+      mockImagesForBounties,
+    ],
+    [
+      'the entry list',
+      (ctx) => getBountyEntriesHandler({ input: { id: 9 } as never, ctx: ctx as never }),
+      mockImagesByEntity,
+    ],
+    [
+      'an entry',
+      (ctx) => getBountyEntryHandler({ input: { id: 3 }, ctx: ctx as never }),
+      mockImagesByEntity,
+    ],
+  ];
+
+  it("opens the owner's Private bounty only to the owner's view", async () => {
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue({
+      id: 9,
+      name: 'B',
+      availability: 'Private',
+      poi: false,
+      user: { id: OWNER },
+      details: null,
+      tags: [],
+      meta: {},
+    } as never);
+    await expect(
+      getBountyHandler({ input: { id: 9 }, ctx: session as never })
+    ).resolves.toBeTruthy();
+    await expect(
+      getBountyHandler({ input: { id: 9 }, ctx: scopedKey as never })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it.each([
+    ['the entry list', (ctx: never) => getBountyEntriesHandler({ input: { id: 9 } as never, ctx })],
+    ['the benefactors', (ctx: never) => getBountyBenefactorsHandler({ input: { id: 9 }, ctx })],
+    ['an entry', (ctx: never) => getBountyEntryHandler({ input: { id: 3 }, ctx })],
+    [
+      'the entry files',
+      (ctx: never) => getBountyEntryFilteredFilesHandler({ input: { id: 3 }, ctx }),
+    ],
+  ] as const)('%s checks bounty visibility as no owner on a scoped key', async (_, read) => {
+    await read(scopedKey as never);
+    expect(mockAssert).toHaveBeenLastCalledWith(expect.anything(), undefined);
+    await read(session as never);
+    expect(mockAssert).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: OWNER })
+    );
+  });
+
+  it.each([
+    ['an entry', (ctx: never) => getBountyEntryHandler({ input: { id: 3 }, ctx })],
+    [
+      'the entry files',
+      (ctx: never) => getBountyEntryFilteredFilesHandler({ input: { id: 3 }, ctx }),
+    ],
+  ] as const)("%s reads the entry's files as no owner on a scoped key", async (_, read) => {
+    // The caller's own id stays for a benefactor's paid unlock; only the owner view is dropped.
+    await read(scopedKey as never);
+    expect(mockGetEntryFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: OWNER, ownerView: false })
+    );
+    await read(session as never);
+    expect(mockGetEntryFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: OWNER, ownerView: true })
+    );
+  });
+
+  it.each([
+    [
+      'the bounty page',
+      async (ctx: object) => {
+        mockBountyImages.mockResolvedValue([ownImage]);
+        return (await getBountyHandler({ input: { id: 9 }, ctx: ctx as never })).images;
+      },
+    ],
+    [
+      'the bounty feed',
+      async (ctx: object) => {
+        mockImagesForBounties.mockResolvedValue({ 9: [ownImage] });
+        const { items } = await getInfiniteBountiesHandler({
+          input: { limit: 10, period: 'AllTime', sort: 'Newest' } as never,
+          ctx: ctx as never,
+        });
+        return items[0]?.images ?? [];
+      },
+    ],
+  ] as const)("%s strips the owner's moderation fields on a scoped key", async (_, images) => {
+    const [onSession] = (await images(session)) as Record<string, unknown>[];
+    expect(onSession).toMatchObject({ poi: true, needsReview: 'poi', ingestion: 'Scanned' });
+    const [onKey] = (await images(scopedKey)) as Record<string, unknown>[];
+    expect(onKey).toBeDefined();
+    for (const field of ['poi', 'needsReview', 'blockedFor', 'ingestion'])
+      expect(onKey).not.toHaveProperty(field);
+  });
+
+  it("keeps the owner's own minor-flagged mature image off a scoped key", async () => {
+    const minorMature = {
+      ...ownImage,
+      id: 41,
+      minor: true,
+      nsfwLevel: NsfwLevel.R,
+      nsfwLefel: NsfwLevel.R,
+    };
+    mockBountyImages.mockResolvedValue([minorMature]);
+    const ids = async (ctx: object) =>
+      (
+        (await getBountyHandler({ input: { id: 9 }, ctx: ctx as never })).images as { id: number }[]
+      ).map((i) => i.id);
+    expect(await ids(session)).toEqual([41]);
+    expect(await ids(scopedKey)).toEqual([]);
+  });
+
+  it("keeps the owner's own minor-flagged mature image off a scoped key in the feed", async () => {
+    const minorMature = {
+      ...ownImage,
+      id: 42,
+      minor: true,
+      nsfwLevel: NsfwLevel.R,
+      nsfwLefel: NsfwLevel.R,
+    };
+    mockImagesForBounties.mockResolvedValue({ 9: [minorMature] });
+    const ids = async (ctx: object) => {
+      const { items } = await getInfiniteBountiesHandler({
+        input: { limit: 10, period: 'AllTime', sort: 'Newest' } as never,
+        ctx: ctx as never,
+      });
+      return ((items[0]?.images ?? []) as { id: number }[]).map((i) => i.id);
+    };
+    expect(await ids(session)).toEqual([42]);
+    expect(await ids(scopedKey)).toEqual([]);
+  });
+
+  it("lists the owner's Private bounties in the feed only with the owner's view", async () => {
+    const privateOr = async (ctx: object) => {
+      dbMock.dbRead.bounty.findMany.mockClear();
+      await getInfiniteBountiesHandler({
+        input: { limit: 10, period: 'AllTime', sort: 'Newest' } as never,
+        ctx: ctx as never,
+      });
+      const { where } = dbMock.dbRead.bounty.findMany.mock.calls[0][0] as {
+        where: { AND: unknown[] };
+      };
+      return where.AND.find((c) => JSON.stringify(c).includes('"not":"Private"'));
+    };
+    expect(await privateOr(session)).toEqual({
+      OR: [{ availability: { not: 'Private' } }, { userId: OWNER }],
+    });
+    expect(await privateOr(scopedKey)).toEqual({
+      OR: [{ availability: { not: 'Private' } }],
+    });
+  });
+
+  it("tells only the owner's view that the bounty is flagged and appealable", async () => {
+    const { TEXT_SCAN_FLAGS_KEY } = await import('~/server/services/text-scan/flag-snapshot');
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue({
+      id: 9,
+      name: 'B',
+      availability: 'Public',
+      poi: true,
+      user: { id: OWNER },
+      details: null,
+      tags: [],
+      meta: { [TEXT_SCAN_FLAGS_KEY]: { poi: { workflowId: 'wf-1' } } },
+    } as never);
+    const flagged = async (ctx: object) =>
+      (await getBountyHandler({ input: { id: 9 }, ctx: ctx as never })).poiFlagged;
+    expect(await flagged(session)).toBe(true);
+    expect(await flagged(scopedKey)).toBe(false);
+  });
+
+  it.each(reads)(
+    '%s asks as no owner on a scoped key, and as the owner on a session',
+    async (_, read, mock) => {
+      await read(scopedKey);
+      expect(askedAs(mock)).toBeUndefined();
+      mock.mockClear();
+      await read(session);
+      expect(askedAs(mock)).toBe(OWNER);
+    }
+  );
 });

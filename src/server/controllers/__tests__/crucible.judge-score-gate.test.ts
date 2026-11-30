@@ -37,7 +37,6 @@ const voteInput = {
   crucibleId: 1,
   winnerEntryId: 2,
   loserEntryId: 3,
-  judgingSessionId: 'session',
 } as Parameters<typeof submitVoteHandler>[0]['input'];
 const pairInput = { crucibleId: 1, browsingLevel: 1 } as Parameters<
   typeof getJudgingPairHandler
@@ -135,5 +134,31 @@ describe('crucible judging requires a creator score', () => {
     expect(dbMock.dbRead.user.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 7 } })
     );
+  });
+});
+
+describe('the judging pair a judge is served', () => {
+  const entry = (id: number, userId: number) => ({
+    id,
+    imageId: id * 10,
+    userId,
+    score: 1500 + id,
+    image: { id: id * 10, url: `img-${id}`, type: 'image', width: 512, height: 512, nsfwLevel: 1 },
+    user: { id: userId, username: `creator-${userId}`, deletedAt: null, image: `avatar-${userId}` },
+  });
+
+  it('carries each entry and its image, and nothing that names or ranks its creator', async () => {
+    withScore(CRUCIBLE_JUDGE_MIN_CREATOR_SCORE);
+    const watchSeconds = { left: null, right: 3 };
+    getJudgingPair.mockResolvedValue({ left: entry(2, 41), right: entry(3, 42), watchSeconds });
+
+    const served = await getJudgingPairHandler({ input: pairInput, ctx: ctxFor() });
+
+    expect(served).toEqual({
+      left: { id: 2, imageId: 20, image: entry(2, 41).image },
+      right: { id: 3, imageId: 30, image: entry(3, 42).image },
+      watchSeconds,
+    });
+    expect(JSON.stringify(served)).not.toMatch(/creator-|avatar-|"userId"|"score"/);
   });
 });

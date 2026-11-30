@@ -654,7 +654,6 @@ export function AppsHomeBody() {
             <GetAppsTile index={0} />
           </TileGrid>
         ) : tiles.length === 0 ? (
-          // Empty only when BOTH sources are: nothing from the server AND no local recents.
           // A failed load with nothing to show still offers the store.
           myApps.isError ? (
             <TileGrid testId="apps-home-grid">

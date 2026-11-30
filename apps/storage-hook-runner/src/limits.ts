@@ -127,5 +127,8 @@ export const REMIX_DEFAULT_MAX_PER_APP = 4;
 export const RESPAWN_BASE_MS = 100;
 export const RESPAWN_MAX_MS = 30_000;
 
+/** A /readyz self-test that has not answered in this long reports not ready. */
+export const SELF_TEST_DEADLINE_MS = 5_000;
+
 /** /healthz fails once the pool has had no ready worker for this long. */
 export const DEAD_AFTER_MS = 30_000;
