@@ -26,6 +26,11 @@ type GalleryStore struct {
 	Cache  redis.UniversalClient // cache cluster: the gallery-settings keys
 	Prefix string
 	DB     Querier // read replica
+	// PostModelVisibility is FEED_GO_POST_MODEL_VISIBILITY (default off): Withheld also withholds an
+	// owner-only (`poi`) model's gallery from everyone but its owner, and image.getInfinite's request
+	// naming posts asks PostWithheld for the posts' authors (canViewPostOnModel). Off, Withheld reads
+	// and decides taken-down models only, as before that rule was ported, and PostWithheld is never asked.
+	PostModelVisibility bool
 }
 
 // Settings returns a model's gallery settings, nil for "none". A key that Node would rebuild (absent,

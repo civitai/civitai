@@ -203,6 +203,13 @@ type Config struct {
 	// row (its hold only, never written back), as the Node rebuild decides it, instead of the
 	// `gallery-settings-miss` fallback. Needs FEED_GO_COMPUTE_MISSES (otherwise the miss falls back).
 	InfiniteServeGallerySettingsMiss bool
+	// PostModelVisibility is FEED_GO_POST_MODEL_VISIBILITY (default off): the model-gallery gates of
+	// image.getInfinite, image.getImagesAsPostsInfinite and GET /api/v1/images also withhold an
+	// owner-only (`poi`) model's images from everyone but its owner, and a post's author still sees
+	// their post's images on it (feed.GalleryStore.PostModelVisibility, canViewPostOnModel). Off, the
+	// gates withhold taken-down models only, as before that rule was ported. Turn it on only once the
+	// web build that applies the same rule is live.
+	PostModelVisibility bool
 	// V1ImagesServeGallerySettingsMiss is FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS (default off):
 	// on `GET /api/v1/images`, answer a model gallery-settings key absent from the cache as Node's
 	// rebuild decides its hold (feed.HoldComputingGallery over hydrate.Sources.GalleryHolds: from the
@@ -578,6 +585,7 @@ func Load() (*Config, error) {
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
 		InfiniteServeGallerySettingsMiss: boolEnv("FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", false),
+		PostModelVisibility:              boolEnv("FEED_GO_POST_MODEL_VISIBILITY", false),
 		V1ImagesServeGallerySettingsMiss: boolEnv("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", false),
 
 		InfiniteServeInputPostIDs: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", false),

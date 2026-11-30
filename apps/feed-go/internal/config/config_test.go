@@ -396,6 +396,27 @@ func TestLoadInfiniteGallerySettingsMissDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_POST_MODEL_VISIBILITY is off unless set, and neither the routes' switches nor
+// image.getInfinite's gallery settings-miss port turns it on.
+func TestLoadPostModelVisibilityDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for _, k := range []string{"FEED_GO_SERVE_INFINITE", "FEED_GO_SERVE_V1_IMAGES", "FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS"} {
+		t.Setenv(k, "true")
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_POST_MODEL_VISIBILITY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.PostModelVisibility != want {
+			t.Errorf("FEED_GO_POST_MODEL_VISIBILITY=%q -> %v, want %v", in, c.PostModelVisibility, want)
+		}
+	}
+}
+
 // FEED_GO_INFINITE_SERVE_SHOWCASE_MISS is off unless set, and neither FEED_GO_SERVE_INFINITE nor
 // FEED_GO_COMPUTE_MISSES turns it on.
 func TestLoadInfiniteShowcaseMissDefaultsOff(t *testing.T) {

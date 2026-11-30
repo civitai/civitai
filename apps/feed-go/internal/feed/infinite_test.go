@@ -340,6 +340,20 @@ func newInfFixture(t *testing.T) *infFixture {
 			}
 			return testkit.NewRows([]string{"userId", "mode", "poi"}, out...), nil
 		}},
+		// FEED_GO_POST_MODEL_VISIBILITY off: the taken-down read alone, as before the owner-only rule.
+		{Match: `SELECT "userId", mode::text FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
+			var out [][]any
+			for _, id := range args[0].([]int) {
+				if mode, ok := f.models[id]; ok {
+					var m any
+					if mode != "" {
+						m = mode
+					}
+					out = append(out, []any{1, m})
+				}
+			}
+			return testkit.NewRows([]string{"userId", "mode"}, out...), nil
+		}},
 		{Match: `SELECT p."userId", m."userId", m.mode::text, m.poi`, Rows: func(args []any) (*testkit.Rows, error) {
 			sources := f.deps.Sources.(*fakeV1Sources)
 			var out [][]any
@@ -366,7 +380,7 @@ func newInfFixture(t *testing.T) *infFixture {
 		Deps: &Deps{
 			DB:       db,
 			Hydrator: f.hydrator,
-			Gallery:  &GalleryStore{Cache: f.cache, DB: db},
+			Gallery:  &GalleryStore{Cache: f.cache, DB: db, PostModelVisibility: true}, // off: post_model_visibility_test.go
 			Addons:   &AddonSource{Sys: sys},
 			Feed:     f.feed,
 			Config:   Config{ImageIndexFeed: true},

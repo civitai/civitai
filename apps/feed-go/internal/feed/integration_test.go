@@ -605,6 +605,7 @@ func TestIntegrationGallerySettings(t *testing.T) {
 
 func TestIntegrationGalleryVersionModelAndWithheld(t *testing.T) {
 	g, _, pool := integGallery(t)
+	g.PostModelVisibility = true // FEED_GO_POST_MODEL_VISIBILITY; off: the cases after PostWithheld's
 	integtest.Exec(t, pool, `DELETE FROM "ModelVersion" WHERE id BETWEEN 2102700 AND 2102799;
 		DELETE FROM "Model" WHERE id BETWEEN 2102800 AND 2102899;
 		DELETE FROM "Post" WHERE id BETWEEN 2102700 AND 2102799;
@@ -662,6 +663,30 @@ func TestIntegrationGalleryVersionModelAndWithheld(t *testing.T) {
 		got, err := g.PostWithheld(ctx, c.posts, c.viewer)
 		if err != nil || got != c.want {
 			t.Fatalf("post withheld(%v, %d) = %v, %v; want %v", c.posts, c.viewer, got, err, c.want)
+		}
+	}
+
+	// FEED_GO_POST_MODEL_VISIBILITY off: only a taken-down model the viewer does not own is withheld,
+	// as before the owner-only rule; the owner-only model's gallery is served to anyone.
+	off := *g
+	off.PostModelVisibility = false
+	offCases := []struct {
+		models []int
+		viewer int
+		want   bool
+	}{
+		{[]int{2102804}, 0, false},
+		{[]int{2102804}, 2102902, false},
+		{[]int{2102802, 2102804}, 2102902, false},
+		{[]int{2102804}, 2102904, false},
+		{[]int{2102801}, 0, true},
+		{[]int{2102804, 2102801}, 2102902, true},
+		{[]int{2102801}, 2102901, false}, // the taken-down model's owner
+	}
+	for _, c := range offCases {
+		got, err := off.Withheld(ctx, c.models, c.viewer)
+		if err != nil || got != c.want {
+			t.Fatalf("switch off: withheld(%v, %d) = %v, %v; want %v", c.models, c.viewer, got, err, c.want)
 		}
 	}
 }

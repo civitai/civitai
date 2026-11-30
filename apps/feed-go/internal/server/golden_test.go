@@ -2040,7 +2040,7 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 		DB:       db,
 		Cache:    queryCache,
 		Hydrator: sources,
-		Gallery:  &feed.GalleryStore{Cache: cache, DB: db},
+		Gallery:  &feed.GalleryStore{Cache: cache, DB: db, PostModelVisibility: true}, // as gen.mjs's isModelGalleryWithheld
 		Addons:   &feed.AddonSource{Sys: sys},
 		Feed:     &feedsvc.Client{BaseURL: feedSrv.URL, HTTP: feedSrv.Client()},
 		Blocked:  blocked,
