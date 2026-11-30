@@ -46,3 +46,12 @@ var zodNullMessages = map[string]string{
 	"user":                  "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"user\"\n    ],\n    \"message\": \"Invalid input: expected string, received null\"\n  }\n]",
 	"username":              "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"username\"\n    ],\n    \"message\": \"Invalid input: expected string, received null\"\n  }\n]",
 }
+
+// zodNullAccepted are the keys whose null the schema accepts (it preprocesses or transforms it).
+var zodNullAccepted = map[string]bool{
+	"allowCommercialUse": true,
+	"ids":                true,
+	"limit":              true,
+	"modelVersionIds":    true,
+	"rating":             true,
+}

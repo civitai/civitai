@@ -114,12 +114,6 @@ func pageIssueMessage(v any) (string, bool) {
 		"    \"message\": \"Invalid input: expected never, received " + typ + "\"\n  }\n]", true
 }
 
-// nullAccepted are the keys whose null getAllModelsInputSchema accepts (each preprocesses or
-// transforms it: allowCommercialUse to undefined, limit and rating through Number to 0, ids and
-// modelVersionIds through commaDelimitedNumberArray to []); a null on any other schema key is a
-// schema issue (testdata/golden/model-getall-zod/null.json).
-var nullAccepted = map[string]bool{"allowCommercialUse": true, "limit": true, "rating": true, "ids": true, "modelVersionIds": true}
-
 // nullAnswer is the input with Ports.NullParity on: nil when no schema key the schema refuses null
 // on holds one. Otherwise the app answers the tRPC BAD_REQUEST of its ZodError, written here
 // (nodeanswer.GetAllInputNull, on the `input-invalid` fallback) only when that null is certainly the
@@ -134,7 +128,7 @@ func nullAnswer(m map[string]any) error {
 	nulls := 0
 	for k, v := range m {
 		// `page` is its own (Ports.Page, or the input-page hand-back).
-		if v == nil && k != "page" && modelsSchema.Has(k) && !nullAccepted[k] {
+		if v == nil && k != "page" && modelsSchema.Has(k) && !zodNullAccepted[k] {
 			key = k
 			nulls++
 		}

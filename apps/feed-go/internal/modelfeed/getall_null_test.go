@@ -114,6 +114,8 @@ func TestNullParityHandsBackWhatItCannotDecide(t *testing.T) {
 		`{"json":{"tag":null,"rating":"x"}}`,
 		`{"json":{"tag":null,"page":2}}`,
 		`{"json":{"tag":null,"constructor":1}}`,
+		`{"json":{"tag":null,"query":"x"}}`, // an unsupported key beside: its port is off
+		`{"json":{"tag":null,"rating":null,"modelVersionIds":null}}`,
 	} {
 		_, err := parseWith(t, raw, Ports{NullParity: true, Page: true})
 		if _, ok := nodeanswer.From(err); ok || err == nil {
