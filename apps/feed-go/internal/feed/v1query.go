@@ -82,6 +82,29 @@ type V1Ports struct {
 	// WithTags is FEED_GO_V1_IMAGES_SERVE_WITH_TAGS: answer `withTags=true` (each image's tags) instead
 	// of the `v1-with-tags` fallback.
 	WithTags bool
+	// RepeatedFilters is FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS: read a repeated `tags`, `ids` or
+	// `baseModels` as the schema reads req.query's array (each element one part: no comma split, a
+	// baseModels element not trimmed) instead of the `v1-input-duplicate` fallback. Each filter is
+	// still behind its own switch (Tags, BaseModels; `ids` has none).
+	RepeatedFilters bool
+	// UnmappedSorts is FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS: read `Random` and `Recently Added`
+	// (ImageSort values the feed does not serve) instead of the `v1-sort` fallback, so the feed mapper
+	// refuses them as the app's does; the legacy path falls back `v1-sort-legacy`.
+	UnmappedSorts bool
+	// AnswerRepeatedKey, AnswerInputBool, AnswerSort and AnswerBaseModels are
+	// FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT and _ANSWER_BASE_MODELS:
+	// mark the route's 400 (v1InvalidAnswer) for one kind of schema issue each, instead of its
+	// fallback (`v1-input-duplicate`, `v1-input-bool`, `v1-sort`, `v1-base-models`).
+	AnswerRepeatedKey bool
+	AnswerInputBool   bool
+	AnswerSort        bool
+	AnswerBaseModels  bool
+}
+
+// AnswersInput reports whether any schema-issue answer is on (nodeanswer.V1ImagesInputInvalid is
+// marked only then).
+func (p V1Ports) AnswersInput() bool {
+	return p.AnswerRepeatedKey || p.AnswerInputBool || p.AnswerSort || p.AnswerBaseModels
 }
 
 // Legacy is runImageSearch's useLegacyMethod on this route (`postOrder` is the posts route's only):

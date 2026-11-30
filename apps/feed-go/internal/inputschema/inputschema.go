@@ -137,6 +137,38 @@ func (s *Schema) DefaultInt(key string) int {
 	return v
 }
 
+// ImagesIssues are imagesEndpointSchema's own issue objects for the inputs feed-go answers the route's
+// 400 to (schemas.json `imagesEndpointIssues`, projected by scripts/feed-go-input-schemas.ts), each
+// the JSON text zod's issue serializes to (JSON.stringify's bytes, keys in zod's order).
+type ImagesIssues struct {
+	// Order is the schema's keys in declaration order: zod reports one key's issues after another's
+	// in this order.
+	Order []string `json:"order"`
+	// Repeated is, per key that rejects an array, its issue for a repeated query key.
+	Repeated map[string]json.RawMessage `json:"repeated"`
+	// Invalid is, per key whose rejection names no value (an enum, a booleanString, `nsfw`), its issue
+	// for a string it rejects.
+	Invalid map[string]json.RawMessage `json:"invalid"`
+	// Item is, per array-of-enum key, its issue for an element that is none of the values, at index 0.
+	Item map[string]json.RawMessage `json:"item"`
+}
+
+// GetImagesIssues returns the embedded ImagesIssues; it panics when schemas.json holds none (a
+// regenerated file that dropped them fails at startup: the parser reads them from a package-level
+// var).
+func GetImagesIssues() *ImagesIssues {
+	var raw struct {
+		Issues *ImagesIssues `json:"imagesEndpointIssues"`
+	}
+	if err := json.Unmarshal(schemasJSON, &raw); err != nil {
+		panic("inputschema: schemas.json: " + err.Error())
+	}
+	if raw.Issues == nil || len(raw.Issues.Order) == 0 || len(raw.Issues.Repeated) == 0 {
+		panic("inputschema: schemas.json has no imagesEndpointIssues")
+	}
+	return raw.Issues
+}
+
 func (s *Schema) decodeDefault(key string, dst any) {
 	raw, ok := s.defaults[key]
 	if !ok {
