@@ -21,19 +21,17 @@ import {
 import { Popover } from '~/components/MantineOverlays';
 import React, { useMemo, useState } from 'react';
 import { trpc } from '~/utils/trpc';
-import {
-  Form,
-  InputInlineSocialLinkInput,
-  InputProfileImageUpload,
-  InputSimpleImageUpload,
-  InputText,
-  InputTextArea,
-  useForm,
-  InputSelect,
-  InputCosmeticSelect,
-  InputChipGroup,
-  InputRTE,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputInlineSocialLinkInput } from '~/libs/form/inputs/InputInlineSocialLinkInput';
+import { InputProfileImageUpload } from '~/libs/form/inputs/InputProfileImageUpload';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputCosmeticSelect } from '~/libs/form/inputs/InputCosmeticSelect';
+import { InputChipGroup } from '~/libs/form/inputs/InputChipGroup';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
 import { useFormContext } from 'react-hook-form';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';

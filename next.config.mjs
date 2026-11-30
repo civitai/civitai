@@ -331,7 +331,6 @@ export default defineNextConfig(
       // both vitest projects stayed green; only a real build renders the provider.
       optimizePackageImports: [
         '@civitai/orchestration-client',
-        './src/libs/form',
         'lodash-es',
         '@tabler/icons-react',
         '@headlessui/react',

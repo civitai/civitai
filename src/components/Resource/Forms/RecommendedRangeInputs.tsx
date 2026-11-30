@@ -1,6 +1,6 @@
 import { Group } from '@mantine/core';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { InputNumber } from '~/libs/form';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
 
 type Props = {
   /** The form path of the range object, e.g. `settings.turbo.steps`. */
