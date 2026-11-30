@@ -191,6 +191,30 @@ describe('createCollectionMajorsResolver: the served chain', () => {
     expect(readApproved).toHaveBeenCalledTimes(1);
   });
 
+  it('🔴 the whole derivation (the record export) comes from the same cached read', async () => {
+    const readApproved = vi.fn(async () => history());
+    const majors = createCollectionMajorsResolver({ readApproved });
+    expect(await majors.schemaMajor({ appBlockId: APP, head: HEAD, collection: 'cards' })).toBe(2);
+    const d = await majors.derivation({ appBlockId: APP, head: HEAD });
+    expect(d.collections.get('cards')?.majors).toEqual([R1, R2]);
+    expect(d.stepMajors.get('pubreq_r1')).toEqual(
+      new Map([
+        ['cards', 1],
+        ['notes', 1],
+      ])
+    );
+    expect(readApproved).toHaveBeenCalledTimes(1);
+  });
+
+  it('the whole derivation rejects when the history cannot be read (the export fails loudly)', async () => {
+    const majors = createCollectionMajorsResolver({
+      readApproved: vi.fn<ReadApproved>().mockRejectedValue(new Error('primary blip')),
+    });
+    await expect(majors.derivation({ appBlockId: APP, head: HEAD })).rejects.toThrow(
+      'primary blip'
+    );
+  });
+
   it('an undeclared collection, no head and a failed read have no chain (served as stored)', async () => {
     const onError = vi.fn();
     const majors = createCollectionMajorsResolver({

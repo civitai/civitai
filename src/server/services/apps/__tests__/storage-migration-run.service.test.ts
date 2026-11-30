@@ -8,8 +8,12 @@ vi.mock('~/server/services/apps/doc-store-maintenance.instance', () => ({
 
 import type { DocStoreMaintenance, MigrateDocumentsResult } from '~/server/services/apps/doc-store';
 import { DocStoreError } from '~/server/services/apps/doc-store.types';
+import type { DocServe } from '~/server/services/apps/doc-store.types';
 import type { StorageMigrationRun } from '~/server/services/apps/storage-migration-run.service';
-import { advanceStorageMigrationRun } from '~/server/services/apps/storage-migration-run.service';
+import {
+  advanceStorageMigrationRun,
+  serveTimeRunPlan,
+} from '~/server/services/apps/storage-migration-run.service';
 
 /**
  * The run loop (`advanceStorageMigrationRun`) over a scripted store: what it persists after each
@@ -284,6 +288,103 @@ describe('advanceStorageMigrationRun', () => {
       'pending',
       0,
       'primary unreachable',
+    ]);
+  });
+});
+
+describe('a serve-time app’s run (app-blocks-storage-serve-time on)', () => {
+  const SERVE: DocServe = { body: (data) => ({ ...data, carried: true }) };
+
+  it('🔴 is a reindex only: the transform rewrites nothing, and the store derives index rows from the served body', async () => {
+    const seen: { transformed: unknown; opts: unknown }[] = [];
+    const store = {
+      migrateDocuments: vi.fn(
+        async (_app: string, _coll: unknown, transform: (d: object) => unknown, opts: unknown) => {
+          seen.push({ transformed: transform({ legacy: 1, keep: 2 }), opts });
+          return page({ scanned: 3, unchanged: 3 });
+        }
+      ),
+    } as unknown as DocStoreMaintenance;
+    const servedFor = vi.fn(async () => SERVE);
+    const left = await advanceStorageMigrationRun(run(), {
+      store,
+      load: async () => ({
+        collection: COLLECTION as never,
+        superseded: false,
+        head: { manifest: { m: 1 }, revision: null },
+      }),
+      served: servedFor,
+      persist: async () => undefined,
+    });
+    expect(seen).toEqual([
+      { transformed: null, opts: { after: null, limit: 100, reindex: true, served: SERVE } },
+    ]);
+    expect(servedFor).toHaveBeenCalledWith(expect.objectContaining({ appBlockId: 'ab_RUN1' }), {
+      manifest: { m: 1 },
+      revision: null,
+    });
+    expect(left).toMatchObject({ status: 'completed', migrated: 0, unchanged: 3 });
+  });
+
+  it('control: with the flag off the declared ops run as before', async () => {
+    const { store, calls } = scripted([page({ scanned: 1, migrated: 1 })]);
+    await advanceStorageMigrationRun(run(), {
+      store,
+      load: live,
+      served: async () => null,
+      persist: async () => undefined,
+    });
+    expect(calls).toEqual([{ after: null, limit: 100 }]);
+  });
+});
+
+describe('serveTimeRunPlan', () => {
+  const next = {
+    storage: {
+      collections: {
+        cards: {
+          visibility: 'shared',
+          write: 'own',
+          indexes: { title: 'string', 'meta.rank': 'number', status: 'string' },
+        },
+        notes: { visibility: 'private', indexes: { topic: 'string' } },
+        plain: { visibility: 'private' },
+      },
+    },
+  };
+
+  it('🔴 reserves no data run, and a reindex for the indexes the plan moves (the field, a parent or a child)', () => {
+    const out = serveTimeRunPlan({
+      plans: new Map([
+        [
+          'cards',
+          [
+            { op: 'rename' as const, from: '/name', to: '/title' },
+            { op: 'default' as const, path: '/meta', value: {} },
+          ],
+        ],
+        ['notes', [{ op: 'remove' as const, path: '/legacy' }]],
+        ['plain', [{ op: 'remove' as const, path: '/x' }]],
+      ]),
+      reindex: new Map(),
+      next,
+    });
+    expect([...out.plans]).toEqual([]);
+    expect([...out.reindex]).toEqual([['cards', { op: 'reindex', build: ['meta.rank', 'title'] }]]);
+  });
+
+  it('merges with the index rebuilds planned anyway', () => {
+    const out = serveTimeRunPlan({
+      plans: new Map([['cards', [{ op: 'remove' as const, path: '/status' }]]]),
+      reindex: new Map([
+        ['cards', { op: 'reindex' as const, build: ['title'] }],
+        ['notes', { op: 'reindex' as const, build: ['topic'] }],
+      ]),
+      next,
+    });
+    expect([...out.reindex]).toEqual([
+      ['cards', { op: 'reindex', build: ['status', 'title'] }],
+      ['notes', { op: 'reindex', build: ['topic'] }],
     ]);
   });
 });

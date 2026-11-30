@@ -64,11 +64,14 @@ import {
   TRANSIENT_STORE_CODES,
 } from '~/server/services/apps/storage-run-shared';
 import { getDocStoreMaintenance } from '~/server/services/apps/doc-store-maintenance.instance';
+import type { EnforcedManifest } from '~/server/services/apps/doc-store-schema-major';
 import {
   enforcedManifestOf,
   resolveSchemaMajor,
+  resolveServedChain,
 } from '~/server/services/apps/doc-store-schema-major';
-import type { DocCollection } from '~/server/services/apps/doc-store.types';
+import type { DocCollection, DocServe } from '~/server/services/apps/doc-store.types';
+import { isServeTimeOn, serveAtCurrentMajor } from '~/server/services/apps/storage-serve-time';
 import { isDocStoreError } from '~/server/services/apps/doc-store.types';
 import type { MigrationMutationOp } from '~/server/services/apps/storage-schema-migrations';
 import {
@@ -77,6 +80,7 @@ import {
 } from '~/server/services/apps/storage-schema-migrations';
 import {
   APP_STORAGE_ALL_FEATURES_ON,
+  jsonPointerSegments,
   parseManifestStorage,
 } from '~/shared/constants/block-storage.constants';
 
@@ -558,7 +562,13 @@ async function save(run: StorageMigrationRun, done: boolean): Promise<void> {
  */
 async function loadTarget(
   run: Pick<StorageMigrationRun, 'publishRequestId' | 'collection' | 'appBlockId'>
-): Promise<{ collection: DocCollection | null; superseded: boolean; awaitingApproval?: boolean }> {
+): Promise<{
+  collection: DocCollection | null;
+  superseded: boolean;
+  awaitingApproval?: boolean;
+  /** The enforced manifest the collection's major was derived against. */
+  head?: EnforcedManifest;
+}> {
   const request = await dbWrite.appBlockPublishRequest.findUnique({
     where: { id: run.publishRequestId },
     select: { slug: true, manifest: true, status: true },
@@ -593,12 +603,43 @@ async function loadTarget(
     where: { id: run.appBlockId },
     select: { manifest: true, updatedAt: true },
   });
+  const enforced = enforcedManifestOf(head);
   const schemaMajor = await resolveSchemaMajor({
     appBlockId: run.appBlockId,
-    head: enforcedManifestOf(head),
+    head: enforced,
     collection: run.collection,
   });
-  return { collection: { name: run.collection, config, schemaMajor }, superseded: false };
+  return {
+    collection: { name: run.collection, config, schemaMajor },
+    superseded: false,
+    head: enforced,
+  };
+}
+
+/** Serves a body as stored: a serve-time run whose chain cannot be derived reindexes from it. */
+const AS_STORED: DocServe = { body: (data) => data };
+
+/**
+ * SERVE TIME (`app-blocks-storage-serve-time` on for the run's app): how the run serves each
+ * document's body, else null. A serve-time app's documents are never rewritten in place, so its
+ * run, whatever ops it was reserved with (one reserved before the flag, and held, included), runs
+ * as a REINDEX ONLY: every document's index rows are re-derived from its served body, and its
+ * stored body, version and stamp are left as they are. Reindex-only rather than superseded: a run
+ * reserved for a rename or default of an indexed field is exactly the one whose index rows the
+ * served body changes.
+ */
+async function servedForRun(
+  run: Pick<StorageMigrationRun, 'appBlockId' | 'collection'>,
+  head: EnforcedManifest | undefined
+): Promise<DocServe | null> {
+  if (!(await isServeTimeOn(run.appBlockId))) return null;
+  const chain = await resolveServedChain({
+    appBlockId: run.appBlockId,
+    head,
+    collection: run.collection,
+  });
+  if (!chain) return AS_STORED;
+  return serveAtCurrentMajor(chain, { appBlockId: run.appBlockId, collection: run.collection });
 }
 
 /**
@@ -613,12 +654,15 @@ export async function advanceStorageMigrationRun(
     store?: DocStoreMaintenance;
     persist: (run: StorageMigrationRun, done: boolean) => Promise<void>;
     load?: typeof loadTarget;
+    /** Read before every page ({@link servedForRun}). */
+    served?: typeof servedForRun;
     maxPages?: number;
     pageSize?: number;
   }
 ): Promise<StorageMigrationRun> {
   const store = deps.store ?? getDocStoreMaintenance();
   const load = deps.load ?? loadTarget;
+  const servedFor = deps.served ?? servedForRun;
   const maxPages = deps.maxPages ?? STORAGE_MIGRATION_MAX_PAGES;
   const state: StorageMigrationRun = { ...run, status: 'running' };
   for (let page = 0; page < maxPages; page++) {
@@ -651,16 +695,24 @@ export async function advanceStorageMigrationRun(
     const collection = target.collection;
     let result;
     try {
-      result = await store.migrateDocuments(
-        state.appBlockId,
-        target.collection,
-        (data) => applyMigrationOps(data, state.ops, collection.config.schema),
-        {
-          after: state.cursor,
-          limit: deps.pageSize ?? STORAGE_MIGRATION_PAGE,
-          ...(state.reindex ? { reindex: true } : {}),
-        }
-      );
+      const served = await servedFor(state, target.head);
+      result = served
+        ? await store.migrateDocuments(state.appBlockId, collection, () => null, {
+            after: state.cursor,
+            limit: deps.pageSize ?? STORAGE_MIGRATION_PAGE,
+            reindex: true,
+            served,
+          })
+        : await store.migrateDocuments(
+            state.appBlockId,
+            collection,
+            (data) => applyMigrationOps(data, state.ops, collection.config.schema),
+            {
+              after: state.cursor,
+              limit: deps.pageSize ?? STORAGE_MIGRATION_PAGE,
+              ...(state.reindex ? { reindex: true } : {}),
+            }
+          );
     } catch (err) {
       const message = err instanceof Error ? err.message.slice(0, 500) : String(err);
       // Transient, or ours (the store switched off, unreachable, lock contention): not this run's
@@ -730,6 +782,50 @@ export function isStorageMigrationHeld(appBlockId: string): Promise<boolean> {
 /** Whether reindex runs are on for this app (`app-blocks-storage-index-backfill`); off = as before. */
 export function isIndexBackfillOn(appBlockId: string): Promise<boolean> {
   return isAppFlagOn('APP_BLOCKS_STORAGE_INDEX_BACKFILL', appBlockId);
+}
+
+/** The JSON Pointers a migration op reads or writes. */
+function opPaths(op: MigrationMutationOp): string[] {
+  return op.op === 'rename' ? [op.from, op.to] : [op.path];
+}
+
+/** Whether an index (a dot path) and an op's pointer name the same field, a parent or a child. */
+function indexTouchedBy(index: string, pointer: string): boolean {
+  const a = index.split('.');
+  const b = jsonPointerSegments(pointer);
+  const n = Math.min(a.length, b.length);
+  return a.slice(0, n).every((seg, i) => seg === b[i]);
+}
+
+/**
+ * THE runs an approve reserves for a SERVE-TIME app (`app-blocks-storage-serve-time` on): no data
+ * run, ever (`plans` empty: the platform never rewrites a stored body), and a reindex run for each
+ * collection whose plan touches a declared index of `next` (a rename to or from it, a default or
+ * remove of it, its parent or a child), building those indexes, merged with `reindex` (the index
+ * rebuilds planned anyway). Served reads carry old-shape bodies through the chain, and the reindex
+ * gives those documents index rows from the served body (`servedForRun`), so a filter or sort on a
+ * renamed or defaulted index finds them.
+ */
+export function serveTimeRunPlan(args: {
+  plans: ReadonlyMap<string, readonly MigrationMutationOp[]>;
+  reindex: ReadonlyMap<string, ReindexOp>;
+  next: unknown;
+}): {
+  plans: ReadonlyMap<string, readonly MigrationMutationOp[]>;
+  reindex: Map<string, ReindexOp>;
+} {
+  const declared = parseManifestStorage(args.next, APP_STORAGE_ALL_FEATURES_ON).collections;
+  const reindex = new Map(args.reindex);
+  for (const [collection, ops] of args.plans) {
+    const indexes = [...(declared.get(collection)?.indexes.keys() ?? [])];
+    const touched = indexes.filter((index) =>
+      ops.some((op) => opPaths(op).some((p) => indexTouchedBy(index, p)))
+    );
+    if (touched.length === 0) continue;
+    const build = new Set([...(reindex.get(collection)?.build ?? []), ...touched]);
+    reindex.set(collection, { op: 'reindex', build: [...build].sort() });
+  }
+  return { plans: new Map(), reindex };
 }
 
 /**
@@ -876,7 +972,9 @@ export async function runStorageMigrationsForRequest(
   collections: readonly string[],
   appBlockId: string
 ): Promise<{ held: boolean }> {
-  if (await isStorageMigrationHeld(appBlockId)) {
+  // A serve-time app's runs never rewrite a document (`servedForRun`), so the hold, which exists to
+  // keep originals from being overwritten, does not park them.
+  if ((await isStorageMigrationHeld(appBlockId)) && !(await isServeTimeOn(appBlockId))) {
     try {
       await raw().$queryRaw`
         UPDATE "app_storage_migration_runs"

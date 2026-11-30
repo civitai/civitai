@@ -6355,6 +6355,14 @@ describe('an index a reindex run is building (app-blocks-storage-index-backfill)
     ]);
   });
 
+  it('🔴 serve time on (backfill off): the building index is refused as with backfill on', async () => {
+    const { A, list, info } = await seeded();
+    h.serveTimeApps.add(A.id);
+    const r = await list({ sort: 'rank' });
+    expect([r.status, (r.body as { code?: string }).code]).toEqual([409, 'index_building']);
+    expect((await info()).indexStates).toEqual({ phase: 'ready', rank: 'building' });
+  });
+
   it('🔴 flag off: the same list is served as before, and info carries no index states', async () => {
     const { list, info } = await seeded();
     const r = await list({ sort: 'rank' });

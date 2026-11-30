@@ -359,7 +359,6 @@ export async function loadEraseTarget(
       where: { id: run.appBlockId },
       select: { manifest: true, updatedAt: true },
     }),
-    // The approved history from the primary, the stamps' own read.
     readApprovedHistory(run.appBlockId),
   ]);
   const enforced = enforcedManifestOf(head);
@@ -373,7 +372,6 @@ export function eraseTargetOf(
   approved: readonly { id: string; manifest: unknown; reviewedAt: Date | null }[],
   head: EnforcedManifest
 ): EraseTarget {
-  // The approved history as of the enforced manifest's revision: the stamps' own derivation.
   const steps = manifestHistoryAsOf(approved, head);
   const derivation = deriveCollectionMajors(steps);
   const majors = derivation.collections.get(run.collection);

@@ -98,6 +98,80 @@ vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOri
   assertListingOwnerAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
 }));
 
+/**
+ * App Storage SERVE TIME at approve (`app-blocks-storage-serve-time`, per app): a serve-time app's
+ * approve reserves no data run, only a reindex of the indexes its migrations move
+ * (`serveTimeRunPlan`, pinned on the service). These pin that `approveRequest` reserves that.
+ */
+describe('approveRequest — App Storage serve time', () => {
+  const SERVE_APP = 'ab_server_7309';
+  const cardsOf = (stars: number, migrations?: unknown[]) => ({
+    blockId: SLUG,
+    version: '1.0.0',
+    name: 'Card Server',
+    contentRating: 'g',
+    scopes: ['apps:storage'],
+    storage: {
+      collections: {
+        cards: {
+          visibility: 'private',
+          indexes: { stars: 'number' },
+          schema: { type: 'object', properties: { stars: { type: 'integer', maximum: stars } } },
+          ...(migrations ? { migrations } : {}),
+        },
+      },
+    },
+  });
+  /** `stars` capped 10 → 5, its old values removed. */
+  const NARROWING = cardsOf(5, [{ op: 'remove', path: '/stars' }]);
+  let serveOn = false;
+
+  /** The ops of each migration run approve reserved, by collection. */
+  const reservedRuns = () =>
+    (dbMock.dbWrite.$queryRaw.mock.calls as unknown[][])
+      .filter(([strings]) =>
+        (strings as string[]).join('?').includes('INSERT INTO "app_storage_migration_runs"')
+      )
+      .map(([, , , collections, ops]) =>
+        Object.fromEntries(
+          (collections as string[]).map((c, i) => [c, JSON.parse((ops as string[])[i])])
+        )
+      );
+
+  beforeEach(async () => {
+    serveOn = false;
+    h.isFlipt.mockImplementation(async (flag: string, entityId?: string) =>
+      flag === 'app-blocks-storage-serve-time' ? serveOn && entityId === SERVE_APP : false
+    );
+    dbMock.dbRead.appBlock.findFirst.mockResolvedValue({
+      id: SERVE_APP,
+      appId: 'appblk-server',
+      repoUrl: null,
+      trustTier: 'unverified',
+      app: { allowedScopes: 0n, allowedOrigins: [], userId: SUBMITTER },
+    });
+    const approved = { ...cardsOf(10), version: '0.9.0' };
+    dbMock.dbWrite.appBlock.findFirst.mockResolvedValue({ id: SERVE_APP, manifest: approved });
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+      { id: 'pubreq_prev', manifest: approved },
+    ]);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
+    await setBundle({ 'block.manifest.json': '{}' });
+    pendingRequest({ manifest: NARROWING, files: [] });
+  });
+
+  it('control: serve time off, the data run is reserved with its ops', async () => {
+    await rejection(approve());
+    expect(reservedRuns()).toEqual([{ cards: [{ op: 'remove', path: '/stars' }] }]);
+  });
+
+  it('🔴 serve time on: no data run, only a reindex of the moved index', async () => {
+    serveOn = true;
+    await rejection(approve());
+    expect(reservedRuns()).toEqual([{ cards: [{ op: 'reindex', build: ['stars'] }] }]);
+  });
+});
+
 const { approveRequest } = await import('~/server/services/blocks/publish-request.service');
 const { commitFiles } = await import('~/server/services/blocks/forgejo.service');
 

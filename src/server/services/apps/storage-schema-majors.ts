@@ -313,8 +313,8 @@ export function revisionTime(revision: string | null): number | null {
  * every approval.
  *
  * Why the cut is exact: approve writes a version's `reviewedAt` and then, in the same transaction,
- * the `app_blocks` row (`finaliseOnsiteApprove`); the new manifest itself was written earlier
- * (approve step 3). So every approval the enforced manifest came after has `reviewedAt <=
+ * the `app_blocks` row (`finaliseOnsiteApprove`); the new manifest itself was written earlier,
+ * by `approveRequest`'s own `app_blocks` write. So every approval the enforced manifest came after has `reviewedAt <=
  * updated_at`, and any later one has `reviewedAt` after it. Without the cut, a manifest read just
  * before an approve and a history read just after it put the newer version BEFORE the enforced
  * one, which then reads as a revert and mints a major that does not exist. The cut compares two

@@ -39,14 +39,7 @@ import type {
   ViewerRecordCursor,
 } from '~/server/services/apps/doc-store';
 import { DOC_STORE_BOUNDS } from '~/server/services/apps/doc-store.types';
-import {
-  enforcedManifestOf,
-  readApprovedHistory,
-} from '~/server/services/apps/doc-store-schema-major';
-import {
-  deriveCollectionMajors,
-  manifestHistoryAsOf,
-} from '~/server/services/apps/storage-schema-majors';
+import { collectionMajors } from '~/server/services/apps/doc-store-schema-major';
 import {
   APP_STORAGE_ALL_FEATURES_ON,
   APP_STORAGE_ENABLED_FEATURES,
@@ -240,15 +233,12 @@ function appRecordExportLookup(): AppRecordExportAppLookup {
       select: { blockId: true, manifest: true, updatedAt: true },
     });
     if (!block) return null;
-    // The approved history as of the block's revision, from the primary: the derivation the
-    // stamps and the served bodies use (`manifestHistoryAsOf`), so a replica that lags an approve
-    // cannot merge two majors here.
-    const derivation = deriveCollectionMajors(
-      manifestHistoryAsOf(await readApprovedHistory(appBlockId), {
-        manifest: block.manifest,
-        revision: enforcedManifestOf(block)?.revision ?? null,
-      })
-    );
+    // The derivation the stamps and the served bodies use, from their per-revision cache (the
+    // approved history from the primary, as of the block's revision).
+    const derivation = await collectionMajors.derivation({
+      appBlockId,
+      head: { manifest: block.manifest, revision: block.updatedAt?.toISOString() ?? null },
+    });
     const published = exportedCollections(block.manifest, APP_STORAGE_ENABLED_FEATURES);
     const collections = parseManifestStorage(
       block.manifest,

@@ -4270,6 +4270,7 @@ async function approveRequestUnderClaim(
       isIndexBackfillOn,
       planIndexRebuilds,
       reindexHistory,
+      serveTimeRunPlan,
     },
   ] = await Promise.all([
     import('~/server/services/apps/storage-schema-migrations'),
@@ -4318,6 +4319,16 @@ async function approveRequestUnderClaim(
           await reindexHistory(existingAppBlock.id)
         )
       : new Map();
+  // APP STORAGE SERVE TIME (flag `app-blocks-storage-serve-time`, per app): no data run is ever
+  // reserved, only reindex runs (`serveTimeRunPlan`): stored bodies are carried at read time.
+  // Off: the plan as computed. The erase reservation below keeps the full plan either way.
+  const storageRuns =
+    existingAppBlock &&
+    (await (
+      await import('~/server/services/apps/storage-serve-time')
+    ).isServeTimeOn(existingAppBlock.id))
+      ? serveTimeRunPlan({ plans: storageMigrations.plans, reindex: indexRebuilds, next: manifest })
+      : { plans: storageMigrations.plans, reindex: indexRebuilds };
 
   // APP STORAGE PERMISSION HOOKS — the submit pin, again, against the bytes this approve will
   // ship: the stored bundle, or for a push-originated request the repo at the reviewed sha (which
@@ -4434,8 +4445,8 @@ async function approveRequestUnderClaim(
       appBlockId: existingAppBlock.id,
       publishRequestId: request.id,
       manifest,
-      plans: storageMigrations.plans,
-      reindex: indexRebuilds,
+      plans: storageRuns.plans,
+      reindex: storageRuns.reindex,
     });
   }
 
@@ -5590,7 +5601,7 @@ async function approveRequestUnderClaim(
   // production documents. Recorded synchronously, run in the background, resumed by the
   // `run-storage-migrations` job. LOG-AND-CONTINUE: never fails an approve whose code is
   // committed (`startStorageMigrationsOnApprove` never rejects).
-  if (storageMigrations.plans.size > 0 || indexRebuilds.size > 0) {
+  if (storageRuns.plans.size > 0 || storageRuns.reindex.size > 0) {
     try {
       const { startStorageMigrationsOnApprove } = await import(
         '~/server/services/apps/storage-migration-run.service'
@@ -5598,8 +5609,8 @@ async function approveRequestUnderClaim(
       await startStorageMigrationsOnApprove({
         publishRequestId: request.id,
         appBlockId,
-        plans: storageMigrations.plans,
-        reindex: indexRebuilds,
+        plans: storageRuns.plans,
+        reindex: storageRuns.reindex,
       });
     } catch (err) {
       // eslint-disable-next-line no-console

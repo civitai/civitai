@@ -1,8 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createDocStore, type DocStore } from '~/server/services/apps/doc-store';
+import {
+  createDocStore,
+  createDocStoreMaintenance,
+  type DocStore,
+} from '~/server/services/apps/doc-store';
 import type { DocCollection, DocServe } from '~/server/services/apps/doc-store.types';
 import { createPgliteHarness, type Harness } from './doc-store.harness';
-import { BOARD, ctx, freshApp, NS_PROD, PREFS } from './doc-store.functional';
+import { BOARD, ctx, decl, freshApp, NS_PROD, PREFS } from './doc-store.functional';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -103,6 +107,47 @@ describe('with the schema_major column applied', () => {
       { key: 'k3', data: { theme: 'moss' }, version: 1 },
       { key: 'k7', data: { theme: 'fern' }, version: 1 },
       { key: 'knull', data: { theme: 'ivy' }, version: 1 },
+    ]);
+  });
+
+  it('🔴 a served reindex derives index rows from the served body, and rewrites nothing', async () => {
+    const app = freshApp('SERVEREINDEX');
+    const c = ctx(app, NS_PROD, ALICE);
+    // Stored @3 as {name}; served at the current major as {title} (a rename of an indexed field).
+    const CARDS: DocCollection = {
+      name: 'cards',
+      config: decl({ visibility: 'private', indexes: { title: 'string' } }),
+    };
+    await store.put(c, at(CARDS, 3), 'old', { name: 'Sage' });
+    await store.put(c, at(CARDS, 7), 'new', { title: 'Fern' });
+    const RENAME: DocServe = {
+      body: (data, stamp) => {
+        if (stamp !== 3) return data;
+        const { name, ...rest } = data;
+        return { ...rest, title: name };
+      },
+    };
+    const byTitle = async (title: string) =>
+      (await store.list(c, CARDS, { where: { title } })).items.map((d) => d.key);
+    // Control: the stored body has no `title`, so the filter misses the old-shape document.
+    expect(await byTitle('Sage')).toEqual([]);
+
+    const result = await createDocStoreMaintenance({ db: h.db }).migrateDocuments(
+      app,
+      CARDS,
+      () => null,
+      { reindex: true, served: RENAME, limit: 10 }
+    );
+    expect(result).toMatchObject({ scanned: 2, migrated: 0, unchanged: 2, failed: 0 });
+    expect(await byTitle('Sage')).toEqual(['old']);
+    expect(await byTitle('Fern')).toEqual(['new']);
+    const rows = await h.raw(
+      `SELECT d.key, d.data, d.version, d.schema_major FROM appdata.doc d WHERE d.app_id = $1 ORDER BY d.key`,
+      [app]
+    );
+    expect(rows).toEqual([
+      { key: 'new', data: { title: 'Fern' }, version: 1, schema_major: 7 },
+      { key: 'old', data: { name: 'Sage' }, version: 1, schema_major: 3 },
     ]);
   });
 
