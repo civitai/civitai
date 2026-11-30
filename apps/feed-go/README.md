@@ -176,7 +176,11 @@ Node answers with the body any caller gets is computed here, and every other one
 its own reason (DESIGN.md §16.10). The public list does so with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`
 on (default off; needs `FEED_GO_BEARER_AUTH` and `FEED_GO_SERVE_V1_MODELS`): a key Node searches for
 signed out is answered here, and a full-scope key, a principal-cache miss and every other shape fall
-back with its own reason (DESIGN.md §16.12). A list request
+back with its own reason (DESIGN.md §16.12). A list session cookie is handed back
+(`v1-models-session-cookie`) unless `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` is on (default off; needs
+`FEED_GO_SERVE_V1_MODELS`): then a cookie that resolves to nobody is answered here with the signed-out
+body, and a user (`v1-models-session`) or a banned user (`v1-models-session-banned`) is handed back
+(DESIGN.md §16.13; `feed_go_v1_models_list_session_total` splits them). A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
 only with `FEED_GO_V1_MODELS_SERVE_QUERY` on (default off: `v1-models-query`; DESIGN.md §16.11); a
