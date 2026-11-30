@@ -6,6 +6,7 @@ import { getBaseUrl } from '~/server/utils/url-helpers';
 export {
   emailTheme,
   emailAccents,
+  emailFontStack,
   renderEmailSummary,
   renderEmailCallout,
   EMAIL_PREHEADER_CLASS,

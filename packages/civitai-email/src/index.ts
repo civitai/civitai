@@ -60,6 +60,7 @@ export {
   renderEmailCallout,
   emailTheme,
   emailAccents,
+  emailFontStack,
   EMAIL_PREHEADER_CLASS,
   EMAIL_MUTED_CLASS,
   EMAIL_DECORATION_CLASSES,
