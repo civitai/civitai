@@ -301,7 +301,7 @@ image(8007, 7007);
 image(8008, 7009, { minor: true });
 image(8009, 7010, {
   type: 'video',
-  metadata: { width: 1280, height: 720, duration: 45, thumbnailId: 8909 },
+  metadata: { width: 1280, height: 720, duration: 75, thumbnailId: 8909 },
 });
 // Three videos whose cached thumbnails are not servable: one marked under a block that refuses its
 // owner the media, one cached before either field existed, one marked under a hold that leaves its
@@ -2500,7 +2500,7 @@ const getStillUrl = (src, options) => getEdgeUrl(src, { ...options, original: fa
 function getSkipValue({ type, metadata }) {
   if (!metadata || typeof metadata.height !== 'number' || typeof metadata.width !== 'number') return undefined;
   if (type !== 'video' || !metadata.duration) return undefined;
-  return metadata.duration > 30 ? metadata.thumbnailFrame ?? 4 : undefined;
+  return metadata.duration > 60 ? metadata.thumbnailFrame ?? 4 : undefined;
 }
 function getPublicVideoThumbnail({ image, customThumbnail, browsingLevel }) {
   if (image.type !== 'video') return null;

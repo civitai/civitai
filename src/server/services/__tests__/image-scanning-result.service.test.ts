@@ -10,7 +10,6 @@ const pipeline = vi.hoisted(() => ({
   extractFailedSteps: vi.fn(),
   loadImageForScan: vi.fn(),
   logPerceptualHashMatch: vi.fn(),
-  logVideoFrameLimit: vi.fn(),
   markImageScanError: vi.fn(),
   readJobFailureReason: vi.fn(),
   resolveScanOutcome: vi.fn(),

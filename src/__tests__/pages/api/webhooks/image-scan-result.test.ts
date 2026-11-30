@@ -470,26 +470,6 @@ describe('image-scan-result webhook - pipeline tests', () => {
     expect(written.some((tag: any) => tag.imageId === 9 && tag.tagId === 999)).toBe(true);
   });
 
-  it('logs a legacy video scan that hit the frame limit', async () => {
-    await processImageScanWorkflow({
-      workflowId: 'legacy-video-at-the-limit',
-      status: 'succeeded',
-      imageId: 47,
-      steps: [
-        {
-          $type: 'videoFrameExtraction',
-          output: { frames: Array.from({ length: 500 }, (_, i) => ({ url: `frame-${i}` })) },
-        },
-        { $type: 'wdTagging', output: { tags: { 'some-tag': 0.9 }, rating: { general: 0.9 } } },
-        { $type: 'mediaRating', output: { nsfwLevel: 'pg', isBlocked: false } },
-      ] as any,
-    }).catch(() => undefined);
-
-    expect(
-      mockLogToAxiom.mock.calls.filter(([entry]: any) => entry?.name === 'video-scan-frame-limit')
-    ).toEqual([[expect.objectContaining({ imageId: 47, frames: 500 }), 'webhooks']]);
-  });
-
   describe('a throw while the image is still Pending', () => {
     const scanSteps = (tag: string) =>
       [
@@ -1083,34 +1063,6 @@ describe('image-scan-result webhook - pipeline tests', () => {
         .filter((data: any) => data.imageId === 45);
       expect(sent).toEqual([expect.objectContaining({ ingestion: ImageIngestionStatus.Blocked })]);
       expect(sent[0].blockedFor).toBeUndefined();
-    });
-
-    it.each([
-      [500, true],
-      [499, false],
-    ])('logs a video scan that hit the frame limit (%i frames: %s)', async (count, logged) => {
-      const extracted = Array.from({ length: count }, (_, i) => ({ url: `frame-${i}` }));
-      await deliver(46, [
-        {
-          $type: 'videoFrameExtraction',
-          name: 'videoFrames',
-          status: 'succeeded',
-          output: { frames: extracted },
-        },
-        {
-          $type: 'repeat',
-          status: 'succeeded',
-          input: { template: { $type: 'imageScanning' } },
-          output: { steps: [scanStep(scanOutput())] },
-        },
-      ]);
-
-      const limitLogs = mockLogToAxiom.mock.calls.filter(
-        ([entry]: any) => entry?.name === 'video-scan-frame-limit'
-      );
-      expect(limitLogs).toEqual(
-        logged ? [[expect.objectContaining({ imageId: 46, frames: 500 }), 'webhooks']] : []
-      );
     });
 
     it('rates a video by its riskiest frame', async () => {

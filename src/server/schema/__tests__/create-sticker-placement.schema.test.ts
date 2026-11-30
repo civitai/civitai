@@ -89,6 +89,6 @@ describe('auto-tracking a sticker on a video', () => {
     });
 
   it('starts anywhere in the longest video the site accepts', () => {
-    expect(start(479_000).success).toBe(true);
+    expect(start(899_000).success).toBe(true);
   });
 });

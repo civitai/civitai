@@ -16,7 +16,6 @@ import {
   extractFailedSteps,
   loadImageForScan,
   logPerceptualHashMatch,
-  logVideoFrameLimit,
   markImageScanError,
   readJobFailureReason,
   resolveScanOutcome,
@@ -257,8 +256,6 @@ export async function processImageScanningWorkflow({
     });
     return;
   }
-
-  logVideoFrameLimit({ steps, workflowId, imageId, log: IMAGE_SCANNING_LOG });
 
   let scan: ReturnType<typeof parseImageScanningSteps>;
   try {

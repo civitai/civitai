@@ -1,4 +1,3 @@
-import { videoScanMaxFrames } from '~/server/common/constants';
 import type {
   MediaHashStep,
   MediaHashStepTemplate,
@@ -207,12 +206,7 @@ export async function createImageIngestionRequest({
             name: 'videoFrames',
             metadata,
             priority,
-            input: {
-              videoUrl: mediaUrl,
-              frameRate: 1,
-              uniqueThreshold: 0.9,
-              maxFrames: videoScanMaxFrames,
-            },
+            input: { videoUrl: mediaUrl, frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 },
           },
           ...imageScanSteps({
             mediaUrl: { $ref: 'frame', path: 'url' },
