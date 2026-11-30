@@ -52,6 +52,8 @@ const { acceptCrucibleEntry, revokeCrucibleEntry, sweepAcceptedCrucibleEntries }
 );
 const { crucibleTeamAwardSubscriber } = await import('~/server/events/crucible-team-award');
 const { loadTeamAwards } = await import('~/server/events/scoring/team-awards');
+const { themeVerdictKey } = await import('~/server/services/crucible-theme-review-config');
+const { REDIS_SYS_KEYS } = await import('~/server/redis/client');
 
 const RALLY = 7;
 const UNTAGGED = 8;
@@ -241,6 +243,32 @@ describe('team points for accepted crucible entrants', () => {
       expect(await acceptCrucibleEntry(unchecked)).toBe(false);
       expect(await acceptCrucibleEntry(retrying)).toBe(false);
     } finally {
+      await db.query(`UPDATE "Crucible" SET "startingImageMode" = NULL WHERE id = $1`, [RALLY]);
+    }
+  });
+
+  it('accepts a theme-reviewed enforce crucible entry only once both checks are done with it', async () => {
+    await db.query(`UPDATE "Crucible" SET "startingImageMode" = 'enforce' WHERE id = $1`, [RALLY]);
+    const review = { theme: 'cake', judgeId: 1, mode: 'enforce' };
+    redisMock.sysRedis.get.mockImplementation((async (key: string) =>
+      key === REDIS_SYS_KEYS.SYSTEM.CRUCIBLE_THEME_REVIEW
+        ? JSON.stringify({ crucibles: { [RALLY]: review } })
+        : null) as never);
+    try {
+      await enter(1);
+      await enter(2);
+      await enter(3);
+      await db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'pass' WHERE id IN (1, 2)`);
+      const verdicts = new Map([
+        ['1', JSON.stringify({ done: true })],
+        ['3', JSON.stringify({ done: true })],
+      ]);
+      hashes.set(themeVerdictKey(RALLY), verdicts);
+
+      expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 1 });
+      expect(ledger.map((r) => r.sourceId)).toEqual(['crucibleEntry:1']);
+    } finally {
+      redisMock.sysRedis.get.mockReset();
       await db.query(`UPDATE "Crucible" SET "startingImageMode" = NULL WHERE id = $1`, [RALLY]);
     }
   });

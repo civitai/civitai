@@ -96,6 +96,7 @@ const input = (overrides: Record<string, unknown> = {}) =>
     prizePositions: { '1': 70, '2': 30 },
     duration: 24,
     seededPrizePool: 0,
+    startingImageMode: 'flag',
     ...overrides,
   } as Parameters<typeof createCrucible>[0]);
 

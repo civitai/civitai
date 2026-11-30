@@ -36,7 +36,6 @@ const MAX_CHECKS_PER_RUN = 40;
 const CHECK_CONCURRENCY = 4;
 const CHECK_IMAGE_WIDTH = 512;
 
-
 export const STARTING_IMAGE_REMOVAL_REASON = "Doesn't edit one of this crucible's starting images";
 const NO_USABLE_REASON = 'No usable starting images.';
 
@@ -164,11 +163,12 @@ async function judge(
   model: AIModel,
   entryUrl: string,
   startingImages: StartingImage[],
-  perImage: boolean
+  perImage: boolean,
+  complete: typeof getCompletionWithUsage
 ): Promise<Judgement> {
   const total = { promptTokens: 0, completionTokens: 0, buzzCost: 0 };
   const ask = async (images: StartingImage[]) => {
-    const { content, usage } = await getCompletionWithUsage<StartingImageCheckReply>(
+    const { content, usage } = await complete<StartingImageCheckReply>(
       model,
       buildMessages(entryUrl, images),
       2
@@ -223,16 +223,18 @@ export type StartingImageCheck = {
  * The preset's judges on one entry. An external judge never sees an image rated above PG-13 or
  * unrated: such an entry is decided by the self-hosted judge, and no external judge records.
  */
-async function checkEntry(
+export async function checkEntry(
   entry: PendingEntry,
-  startingImages: StartingImage[]
+  startingImages: StartingImage[],
+  complete: typeof getCompletionWithUsage = getCompletionWithUsage
 ): Promise<StartingImageCheck> {
   const preset = await getJudgePreset();
   const { decider, recorders } = pickStartingImageJudges(preset, [
     entry.image!.nsfwLevel,
     ...startingImages.map((image) => image.nsfwLevel),
   ]);
-  const run = (model: AIModel) => judge(model, entry.image!.url, startingImages, preset.perImage);
+  const run = (model: AIModel) =>
+    judge(model, entry.image!.url, startingImages, preset.perImage, complete);
   const [decision, ...recorded] = await Promise.allSettled([decider, ...recorders].map(run));
   if (decision.status === 'rejected') throw decision.reason;
   return {

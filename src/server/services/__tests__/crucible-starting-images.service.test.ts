@@ -90,6 +90,97 @@ describe('setCrucibleStartingImages', () => {
   });
 });
 
+describe('setCrucibleStartingImages, choosing the images', () => {
+  const OTHER = 77;
+  /** Image rows as the database holds them: who uploaded each, and how it is rated. */
+  const stored = (rows: Record<number, Record<string, unknown>>) => {
+    const row = (id: number) => ({
+      id,
+      userId: OWNER,
+      url: `u-${id}`,
+      type: 'image',
+      width: 1,
+      height: 1,
+      nsfwLevel: 1,
+      ingestion: 'Scanned',
+      needsReview: null,
+      tosViolation: false,
+      minor: false,
+      poi: false,
+      acceptableMinor: false,
+      blockedFor: null,
+      modelRestricted: false,
+      ...rows[id],
+    });
+    dbMock.dbRead.image.findUnique.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: number };
+    }) => (rows[where.id] ? row(where.id) : null)) as never);
+    dbMock.dbWrite.image.findUnique.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: number };
+    }) => (rows[where.id] ? row(where.id) : null)) as never);
+    dbMock.dbWrite.image.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: { in: number[] } };
+    }) => where.id.in.filter((id) => rows[id]).map(row)) as never);
+  };
+  const saved = () =>
+    dbMock.dbWrite.imageConnection.createMany.mock.calls
+      .at(-1)?.[0]
+      .data.map((c: { imageId: number }) => c.imageId);
+
+  beforeEach(() => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('pending'));
+  });
+
+  it("saves the creator's own images, once each, and an upload still being scanned", async () => {
+    stored({ 1: {}, 2: { ingestion: 'Pending', nsfwLevel: 0 } });
+    await expect(set({ images: picked(1, 2, 1) })).resolves.toEqual({
+      imageIds: [1, 2],
+      mode: 'flag',
+    });
+    expect(saved()).toEqual([1, 2]);
+  });
+
+  it("refuses a creator another user's image, and lets a moderator pick it", async () => {
+    stored({ 1: { userId: OTHER } });
+    await expect(set({ images: picked(1) })).rejects.toThrow('your own images');
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+
+    await expect(set({ images: picked(1) }, MOD)).resolves.toMatchObject({ imageIds: [1] });
+  });
+
+  it.each([
+    ["rated outside the crucible's levels", { nsfwLevel: 4 }, 'outside this crucible'],
+    ['that is a video', { type: 'video' }, 'not videos'],
+    ['that the remix engines refuse', { minor: true }, 'may depict a minor'],
+  ])('refuses an image %s', async (_, overrides, message) => {
+    stored({ 1: {}, 2: overrides });
+    await expect(set({ images: picked(1, 2) })).rejects.toThrow(message);
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('lets a moderator resave a running enforce crucible with the same images', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('running', 'enforce'));
+    dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([
+      { entityId: 7, image: { id: 1 } },
+      { entityId: 7, image: { id: 2 } },
+    ]);
+    stored({ 1: {}, 2: {} });
+    await expect(set({ images: picked(2, 1, 2), mode: 'enforce' }, MOD)).rejects.toThrow(
+      'not start removing'
+    );
+    await expect(set({ images: picked(2, 1, 2), mode: 'flag' }, MOD)).resolves.toMatchObject({
+      imageIds: [2, 1],
+    });
+  });
+});
+
 describe('getCrucibleStartingImagesForViewer', () => {
   const image = (id: number, nsfwLevel: number, extra: Record<string, unknown> = {}) => ({
     id,

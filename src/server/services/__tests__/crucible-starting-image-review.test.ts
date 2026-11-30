@@ -4,18 +4,22 @@ import type * as FliptClient from '~/server/flipt/client';
 import type { StartingImage } from '~/server/services/crucible-starting-image-rules';
 
 const isFlipt = vi.fn();
+const getFliptVariant = vi.fn();
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt,
+  getFliptVariant,
 }));
 
 const {
+  checkEntry,
   pickStartingImageJudges,
   runCrucibleStartingImageReview,
   STARTING_IMAGE_JUDGE_PRESETS,
   STARTING_IMAGE_REMOVAL_REASON,
   startingImageVerdict,
 } = await import('~/server/services/crucible-starting-image-review');
+const { MAX_UNSCORED_ATTEMPTS } = await import('~/server/services/crucible-theme-review-config');
 const { isUsableStartingImage, startingImagesNsfwLevel } = await import(
   '~/server/services/crucible-starting-image-rules'
 );
@@ -100,6 +104,7 @@ const written = () => dbMock.dbWrite.crucibleEntry.updateMany.mock.calls.map(([a
 beforeEach(() => {
   vi.clearAllMocks();
   isFlipt.mockResolvedValue(true);
+  getFliptVariant.mockResolvedValue(null);
 });
 
 describe('startingImageVerdict', () => {
@@ -291,5 +296,127 @@ describe('runCrucibleStartingImageReview', () => {
       expect.objectContaining({ referenceVerdict: 'pass' }),
       expect.objectContaining({ referenceVerdict: 'pass' }),
     ]);
+  });
+
+  it('reports a crucible with no usable starting image only once across runs', async () => {
+    setUp({ mode: 'enforce', starting: [image(9, { tosViolation: true })] });
+    // An entry already passed for want of one: the crucible was reported then.
+    dbMock.dbRead.crucibleEntry.count.mockResolvedValue(1);
+    const report = vi.fn();
+    await runCrucibleStartingImageReview({ check: answer(MISS), report });
+    expect(report).not.toHaveBeenCalled();
+    expect(written()).toEqual([expect.objectContaining({ referenceVerdict: 'pass' })]);
+  });
+
+  it('stops asking about an entry once its tries are used up', async () => {
+    setUp({ mode: 'enforce' });
+    await runCrucibleStartingImageReview({ check: answer(EDITS_S2) });
+    const [[{ where }]] = dbMock.dbRead.crucibleEntry.findMany.mock.calls;
+    expect(where.AND).toContainEqual({ referenceAttempts: { lt: MAX_UNSCORED_ATTEMPTS } });
+  });
+});
+
+describe('checkEntry', () => {
+  const QWEN = STARTING_IMAGE_JUDGE_PRESETS.qwen.decide;
+  const LUNA = STARTING_IMAGE_JUDGE_PRESETS.luna.decide;
+  /** The completion call: replies by model, and records which images each call carried. */
+  const completion = (replies: Record<string, (call: number) => Record<string, unknown>>) => {
+    const calls: { model: string; images: number }[] = [];
+    const complete = vi.fn(async (model: string, messages: { content: unknown[] }[]) => {
+      // One image_url for the entry, then one per starting image.
+      calls.push({ model, images: messages[0].content.length - 2 });
+      const reply = replies[model];
+      if (!reply) throw new Error(`no reply for ${model}`);
+      return {
+        content: reply(calls.filter((c) => c.model === model).length),
+        usage: { promptTokens: 100, completionTokens: 10 },
+      };
+    });
+    return { complete, calls };
+  };
+  const pendingEntry = (nsfwLevel = PG) => ({
+    ...entry(1),
+    image: { ...entry(1).image, nsfwLevel },
+  });
+
+  it('sends an R entry to the self-hosted judge even when the preset decides with an external one', async () => {
+    getFliptVariant.mockResolvedValue('luna+qwen');
+    const { complete, calls } = completion({ [QWEN]: () => EDITS_S2 });
+
+    const result = await checkEntry(
+      pendingEntry(R),
+      [image(41022), image(41077)],
+      complete as never
+    );
+
+    expect(calls.map((c) => c.model)).toEqual([QWEN]);
+    expect(result.decision).toMatchObject({
+      model: QWEN,
+      verdict: { verdict: 'pass', matchedImageId: 41077 },
+      promptTokens: 100,
+      completionTokens: 10,
+    });
+    expect(result.recorded).toEqual([]);
+  });
+
+  it('lets the external judge decide a PG call and records the self-hosted one beside it', async () => {
+    getFliptVariant.mockResolvedValue('luna+qwen');
+    const { complete } = completion({ [LUNA]: () => EDITS_S2, [QWEN]: () => MISS });
+
+    const result = await checkEntry(
+      pendingEntry(),
+      [image(41022), image(41077)],
+      complete as never
+    );
+
+    expect(result.decision).toMatchObject({ model: LUNA, verdict: { verdict: 'pass' } });
+    expect(result.recorded).toEqual([
+      expect.objectContaining({ model: QWEN, verdict: { verdict: 'fail' } }),
+    ]);
+  });
+
+  it('keeps the decision when a recording judge fails, noting its error', async () => {
+    getFliptVariant.mockResolvedValue('luna+qwen');
+    const { complete } = completion({ [LUNA]: () => EDITS_S2 });
+
+    const result = await checkEntry(
+      pendingEntry(),
+      [image(41022), image(41077)],
+      complete as never
+    );
+
+    expect(result.decision.verdict.verdict).toBe('pass');
+    expect(result.recorded).toEqual([{ model: QWEN, error: `no reply for ${QWEN}` }]);
+  });
+
+  it('asks per image until one passes, naming that image', async () => {
+    getFliptVariant.mockResolvedValue('qwen-per-image');
+    const { complete, calls } = completion({
+      [QWEN]: (n) => (n === 2 ? { verdict: 'qualifies', matched: 'S1' } : MISS),
+    });
+
+    const result = await checkEntry(
+      pendingEntry(),
+      [image(1), image(2), image(3)],
+      complete as never
+    );
+
+    expect(calls).toEqual([
+      { model: QWEN, images: 1 },
+      { model: QWEN, images: 1 },
+    ]);
+    expect(result.decision.verdict).toEqual({ verdict: 'pass', matchedImageId: 2 });
+    expect(result.decision.promptTokens).toBe(200);
+  });
+
+  it('per image, keeps one unreadable answer from turning a miss into a fail', async () => {
+    getFliptVariant.mockResolvedValue('qwen-per-image');
+    const { complete } = completion({
+      [QWEN]: (n) => (n === 1 ? { verdict: 'maybe' } : MISS),
+    });
+
+    const result = await checkEntry(pendingEntry(), [image(1), image(2)], complete as never);
+
+    expect(result.decision.verdict.verdict).toBe('unscored');
   });
 });

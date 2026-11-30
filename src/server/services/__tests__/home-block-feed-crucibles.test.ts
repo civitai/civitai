@@ -213,6 +213,16 @@ describe('Feed home block, crucibles entity', () => {
     expect(await listedIds({ eventTag: 'halloween', browsingLevel: 'sfw' })).toEqual([1]);
   });
 
+  it('hides a crucible none of whose usable starting images fit the viewer, and keeps one with none', async () => {
+    serve([
+      row(1),
+      row(2, { startingImageNsfwLevel: NsfwLevel.R }),
+      row(3, { startingImageNsfwLevel: NsfwLevel.PG | NsfwLevel.R }),
+    ]);
+
+    expect(await listedIds({ eventTag: 'halloween' })).toEqual([3, 1]);
+  });
+
   // On the green site the crucible list also hides crucibles open to adult entries, whatever their
   // cover; the shared entry is keyed per domain, so the block must ask for that.
   it('leaves out a crucible open to adult entries on the green site only', async () => {
