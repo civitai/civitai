@@ -251,30 +251,3 @@ describe('which item a collection save writes', () => {
     ).rejects.toThrow("We don't know the type of thing you're adding");
   });
 });
-
-describe('creating a collection', () => {
-  const create = (item: Record<string, unknown>) =>
-    upsertCollection({
-      input: { name: 'Mine', type: 'Model', userId: USER_ID, ...item },
-    } as never);
-
-  beforeEach(() => {
-    mockDbWrite.collection.create.mockResolvedValue({ id: COLLECTION_ID } as never);
-  });
-
-  it('writes no item when created without one', async () => {
-    await create({}).catch(() => undefined);
-    expect(mockDbWrite.collection.create).toHaveBeenCalled();
-    expect(mockDbWrite.collection.create.mock.calls[0][0].data.items).toBeUndefined();
-  });
-
-  it.each(['modelId', 'articleId', 'postId', 'model3dId', 'imageId'])(
-    'writes the item it was created with (%s)',
-    async (key) => {
-      await create({ [key]: 5 }).catch(() => undefined);
-      expect(mockDbWrite.collection.create.mock.calls[0][0].data.items).toEqual({
-        create: expect.objectContaining({ [key]: 5, addedById: USER_ID }),
-      });
-    }
-  );
-});

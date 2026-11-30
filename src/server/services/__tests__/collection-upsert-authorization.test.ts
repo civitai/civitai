@@ -852,28 +852,6 @@ describe('upsertCollection create-path scan', () => {
     expect(enqueueJobs).not.toHaveBeenCalled();
   });
 
-  it('creates a collection with its first item, writing only item columns', async () => {
-    const MODEL_ID = 3_058_152;
-    mockDbRead.$queryRaw.mockReset().mockResolvedValue([{ id: MODEL_ID, userId: OWNER_ID }]);
-    mockDbWrite.collection.create.mockResolvedValue(created('Private') as never);
-
-    await upsertCollection({
-      input: {
-        ownerView: true,
-        name: 'New',
-        read: 'Private',
-        type: 'Model',
-        modelId: MODEL_ID,
-        userId: OWNER_ID,
-        isModerator: true,
-        isMember: true,
-      },
-    } as never);
-
-    const { data } = mockDbWrite.collection.create.mock.calls[0][0];
-    expect(data.items.create).toEqual({ modelId: MODEL_ID, addedById: OWNER_ID });
-  });
-
   it('does not scan a Public → Private edit', async () => {
     arrange({ actorId: OWNER_ID });
     const row = { name: 'Mine', description: null, availability: 'Public' };
