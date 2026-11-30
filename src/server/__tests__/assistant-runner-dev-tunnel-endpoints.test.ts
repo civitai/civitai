@@ -360,7 +360,7 @@ describe('POST dev-tunnel/start', () => {
       },
     });
     expect(status).toBe(200);
-    expect(sessionRecord(json!.sessionId).declaredBuzzBudget).toBe(3210);
+    expect(sessionRecord(json!.sessionId as string).declaredBuzzBudget).toBe(3210);
   });
 
   it('refuses with the gate’s own status and code when an App Assistant gate refuses the user', async () => {
