@@ -116,11 +116,8 @@ export async function voidChallenge(
 
   log('Voiding challenge:', challengeId);
 
-  // Claim Active/Scheduled -> Cancelled BEFORE refunding (a retry of a failed refund re-claims from
-  // Cancelled). The claim stops two concurrent voids from both refunding, and a void from refunding a
-  // pool the completion cron is claiming to pay to winners, which would mint. It records the refund
-  // settlement and is refused once a payout is recorded. A lost claim means another void or a
-  // completion moved the row: do not refund.
+  // Claim before refunding: two concurrent voids, or a void racing the completion payout, would
+  // otherwise both move money.
   const claim = await claimChallengeVoidSettlement(challengeId, {
     from:
       challenge.status === ChallengeStatus.Cancelled

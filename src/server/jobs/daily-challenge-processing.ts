@@ -1823,19 +1823,22 @@ export async function pickWinnersForChallenge(
 
       // 3. Get judged entries + LLM judgment
       const judgingEngine = await resolveJudgingEngine(challengeJudgeRow?.judgingEngine);
-      const judgedEntries = await getJudgedEntries(
+      // Every entry, even for legacy: it judges only the top cut below, but a place the sendable
+      // filter empties is refilled from further down, and from a user's next entry when their best
+      // is withheld.
+      const judgedField = await getJudgedEntries(
         currentChallenge.collectionId,
         config,
         eventContext,
         challengeJudgeRow?.source ?? ChallengeSource.System,
         userCategories,
-        // The whole field, even for legacy: it judges only the top cut below, but a place the
-        // sendable filter empties is refilled from further down.
-        {
-          limit: Infinity,
-          perUserBest: judgingEngine.ranksFullField ? !judgingEngine.dedupesAfterRanking : true,
-        }
+        { limit: Infinity, perUserBest: false }
       );
+      // Legacy ranks one entry per user, its best by score, as it always has.
+      const judgedEntries =
+        judgingEngine.ranksFullField && judgingEngine.dedupesAfterRanking
+          ? judgedField
+          : bestPerUserInRankOrder(judgedField);
       const completeWithNoWinners = async () => {
         if (
           !(await claimChallengeSettlement({
@@ -1962,6 +1965,9 @@ export async function pickWinnersForChallenge(
       const rankedField = judgingEngine.dedupesAfterRanking
         ? bestPerUserInRankOrder(ranked)
         : ranked;
+      // What the sendable filter refills from, in rank order with every entry of each user, so a user
+      // whose best entry is withheld is tried with their next.
+      const refillField = judgingEngine.dedupesAfterRanking ? ranked : judgedField;
       // Cut to finalReviewAmount AFTER ranking, not before: the engine ranks the whole field, and
       // only then is it meaningful to say which entries are the top N. The full ranking still goes
       // to `selectWinners`, which draws its own shortlist and would otherwise be capped below its
@@ -1979,13 +1985,18 @@ export async function pickWinnersForChallenge(
 
         const prize = currentChallenge.prizes[0]?.buzz ?? 0;
         const soleWinnerReason = SOLE_WINNER_REASON;
-        // A sole entry withheld since ranking is never placed or paid.
-        if (!(await placeSendable([{ ...soleEntry, position: 1, reason: soleWinnerReason }], [])))
-          return;
+        // A sole entry withheld since ranking is never placed or paid; the entrant's next sendable
+        // entry takes the place.
+        const [placed] =
+          (await placeSendable(
+            [{ ...soleEntry, position: 1, reason: soleWinnerReason }],
+            refillField
+          )) ?? [];
+        if (!placed) return;
         winningEntries = [
           {
-            userId: soleEntry.userId,
-            imageId: soleEntry.imageId,
+            userId: placed.userId,
+            imageId: placed.imageId,
             position: 1,
             prize,
             reason: soleWinnerReason,
@@ -2005,8 +2016,8 @@ export async function pickWinnersForChallenge(
           claimedAt,
           winners: [
             {
-              userId: soleEntry.userId,
-              imageId: soleEntry.imageId,
+              userId: placed.userId,
+              imageId: placed.imageId,
               place: 1,
               buzzAwarded: prize,
               pointsAwarded: currentChallenge.prizes[0]?.points ?? 0,
@@ -2151,7 +2162,7 @@ export async function pickWinnersForChallenge(
         // withheld since ranking is dropped, and its place goes to the next sendable entrant.
         const sendablePlacements = await placeSendable(
           winningEntries,
-          rankedField,
+          refillField,
           currentChallenge.prizes.length
         );
         if (!sendablePlacements) return;
@@ -2168,9 +2179,9 @@ export async function pickWinnersForChallenge(
           final: winningEntries,
           entries: [
             ...recapEntries,
-            ...rankedField.filter(
+            ...refillField.filter(
               (entry) =>
-                winningEntries.some((winner) => winner.userId === entry.userId) &&
+                winningEntries.some((winner) => winner.imageId === entry.imageId) &&
                 !recapEntries.includes(entry)
             ),
           ],

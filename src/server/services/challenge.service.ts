@@ -2891,19 +2891,22 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
 
       // Legacy only — anything else was queued above, before the claim.
       const judgingEngine = engineForChallenge;
-      const judgedEntries = await getJudgedEntries(
+      // Every entry, even for legacy: it judges only the top cut below, but a place the sendable
+      // filter empties is refilled from further down, and from a user's next entry when their best
+      // is withheld.
+      const judgedField = await getJudgedEntries(
         challenge.collectionId,
         config,
         eventContext,
         challenge.source,
         userCategories,
-        // The whole field, even for legacy: it judges only the top cut below, but a place the
-        // sendable filter empties is refilled from further down.
-        {
-          limit: Infinity,
-          perUserBest: judgingEngine.ranksFullField ? !judgingEngine.dedupesAfterRanking : true,
-        }
+        { limit: Infinity, perUserBest: false }
       );
+      // Legacy ranks one entry per user, its best by score, as it always has.
+      const judgedEntries =
+        judgingEngine.ranksFullField && judgingEngine.dedupesAfterRanking
+          ? judgedField
+          : bestPerUserInRankOrder(judgedField);
       if (!judgedEntries.length) {
         if (!(await claimChallengeSettlement({ challengeId, claimedAt: claimed, kind: 'refund' })))
           throw settlementConflict();
@@ -2959,6 +2962,9 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
       const rankedField = judgingEngine.dedupesAfterRanking
         ? bestPerUserInRankOrder(ranked)
         : ranked;
+      // What the sendable filter refills from, in rank order with every entry of each user, so a user
+      // whose best entry is withheld is tried with their next.
+      const refillField = judgingEngine.dedupesAfterRanking ? ranked : judgedField;
       const rankedEntries = rankedField.slice(0, config.finalReviewAmount);
       const engineWinners = await judgingEngine.selectWinners(
         engineContext,
@@ -3074,7 +3080,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
           engine: 'placements',
           challengeId,
           placements: winningEntries,
-          ranked: rankedField,
+          ranked: refillField,
           fillWhenEmpty: challenge.prizes.length,
         });
       } catch (error) {
@@ -3095,9 +3101,9 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         final: winningEntries,
         entries: [
           ...recapEntries,
-          ...rankedField.filter(
+          ...refillField.filter(
             (entry) =>
-              winningEntries.some((winner) => winner.userId === entry.userId) &&
+              winningEntries.some((winner) => winner.imageId === entry.imageId) &&
               !recapEntries.includes(entry)
           ),
         ],
