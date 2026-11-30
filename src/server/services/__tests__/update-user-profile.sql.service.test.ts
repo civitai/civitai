@@ -390,3 +390,53 @@ describe('updateUserProfile — links', () => {
     });
   });
 });
+
+// The redesigned customizer can no longer edit the legacy announcement, only remove it, and the
+// profile keeps rendering it until it is migrated: this save is the owner's only way to take it down.
+describe('updateUserProfile — removing the legacy profile announcement', () => {
+  const addedAt = new Date('2026-01-01T00:00:00Z');
+  const written = () => (tx.userProfile.update.mock.calls[0] as any[])[0].data;
+
+  beforeEach(() => {
+    mockDb.user.findUniqueOrThrow.mockResolvedValue({
+      id: USER_ID,
+      meta: {},
+      settings: {},
+      publicSettings: {},
+      cosmetics: [],
+      profile: {
+        userId: USER_ID,
+        message: 'old banner',
+        messageAddedAt: addedAt,
+        sfwMessage: 'old sfw banner',
+        sfwMessageAddedAt: addedAt,
+        coverImage: null,
+      },
+    });
+  });
+
+  it('nulls both variants and both stamps', async () => {
+    await updateUserProfile({
+      userId: USER_ID,
+      sessionUserId: USER_ID,
+      message: null,
+      sfwMessage: null,
+    } as never);
+
+    expect(written()).toMatchObject({
+      message: null,
+      messageAddedAt: null,
+      sfwMessage: null,
+      sfwMessageAddedAt: null,
+    });
+  });
+
+  it('leaves the announcement and its stamps alone when the save omits it (control)', async () => {
+    await updateUserProfile({ userId: USER_ID, sessionUserId: USER_ID, bio: 'b' } as never);
+
+    expect(written().message).toBeUndefined();
+    expect(written().messageAddedAt).toBeUndefined();
+    expect(written().sfwMessage).toBeUndefined();
+    expect(written().sfwMessageAddedAt).toBeUndefined();
+  });
+});
