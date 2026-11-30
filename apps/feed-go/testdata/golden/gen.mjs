@@ -1804,15 +1804,50 @@ function getHeldGalleryLevel(selector) {
   }
   return held;
 }
-function isModelGalleryWithheld(selector, viewerId) {
-  const modelIds = resolveImageModelIds(selector);
-  if (!modelIds) return true;
-  if (!modelIds.size) return false;
+function anyModelWithheld(modelIds, viewerId) {
   return [...modelIds].some(
     (id) =>
       (MODELS[id].mode === 'TakenDown' && MODELS[id].userId !== viewerId) ||
       (MODELS[id].poi && !(viewerId > 0 && MODELS[id].userId === viewerId))
   );
+}
+/** getWithheldPostIds (model.service.ts): the posts' read; one not found is withheld. No fixture
+ *  model is owner-only, so a post's author never exempts it. */
+function getWithheldPostIds(postIds, viewerId) {
+  const withheld = new Set(postIds);
+  for (const id of postIds) {
+    const post = POSTS[id];
+    if (!post) continue;
+    const model = post.modelVersionId ? MODELS[VERSIONS[post.modelVersionId]] : undefined;
+    if (!model || !(model.mode === 'TakenDown' && model.userId !== viewerId)) withheld.delete(id);
+  }
+  return withheld;
+}
+function isModelGalleryWithheld(selector, viewerId) {
+  const modelIds = resolveImageModelIds(selector);
+  if (!modelIds) return true;
+  if (!anyModelWithheld(modelIds, viewerId)) return false;
+  const postIds = [...new Set([...(selector.postIds ?? []), selector.postId])].filter(Boolean);
+  if (!viewerId || !postIds.length) return true;
+  const galleryIds = resolveImageModelIds({ ...selector, postId: null, postIds: null });
+  if (!galleryIds || anyModelWithheld(galleryIds, viewerId)) return true;
+  return getWithheldPostIds(postIds, viewerId).size > 0;
+}
+/** getGalleryPostIds (model.service.ts): a listed post withheld from the viewer is dropped, not the
+ *  page. Null when nothing may be served. */
+function getGalleryPostIds(selector, viewerId) {
+  const listed = [...new Set(selector.postIds ?? [])];
+  if (!listed.length) return isModelGalleryWithheld(selector, viewerId) ? null : { postIds: selector.postIds };
+  if (isModelGalleryWithheld({ ...selector, postIds: null }, viewerId)) return null;
+  // A listed post not found yet could be on any model: only the post read can clear it.
+  const listedPosts = cacheFetch(K.postVersion, listed);
+  if (listed.every((id) => listedPosts[id])) {
+    const listedModelIds = resolveImageModelIds({ postIds: listed });
+    if (listedModelIds && !anyModelWithheld(listedModelIds, viewerId)) return { postIds: selector.postIds };
+  }
+  const withheld = getWithheldPostIds(listed, viewerId);
+  const postIds = listed.filter((id) => !withheld.has(id));
+  return postIds.length ? { postIds } : null;
 }
 
 function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
@@ -1823,8 +1858,9 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
   const moderatorView = !!user?.isModerator;
   const modelGallerySettings = input.modelId ? gallerySettingsOf(input.modelId) : null;
   const heldLevel = moderatorView ? undefined : getHeldGalleryLevel(input);
-  const withheld = moderatorView ? false : isModelGalleryWithheld(input, user?.id);
-  if (withheld) return { nextCursor: undefined, items: [] };
+  const gallery = moderatorView ? { postIds: input.postIds } : getGalleryPostIds(input, user?.id);
+  if (!gallery) return { nextCursor: undefined, items: [] };
+  input = { ...input, postIds: gallery.postIds ?? undefined };
   if (heldLevel !== undefined) {
     const browsingLevel = intersection(input.browsingLevel, heldLevel);
     if (!browsingLevel) return { nextCursor: undefined, items: [] };
@@ -2381,8 +2417,9 @@ function infiniteHandler({ input, ctx }) {
   const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresImageDbPath(scopedInput));
   const moderatorView = !!user?.isModerator;
   const heldLevel = moderatorView ? undefined : getHeldGalleryLevel(scopedInput);
-  const withheld = moderatorView ? false : isModelGalleryWithheld(scopedInput, user?.id);
-  if (withheld) return { items: [], nextCursor: undefined };
+  const gallery = moderatorView ? { postIds: scopedInput.postIds } : getGalleryPostIds(scopedInput, user?.id);
+  if (!gallery) return { items: [], nextCursor: undefined };
+  scopedInput = { ...scopedInput, postIds: gallery.postIds ?? undefined };
   if (heldLevel !== undefined) {
     const browsingLevel = intersection(scopedInput.browsingLevel, heldLevel);
     if (!browsingLevel) return { items: [], nextCursor: undefined };
@@ -3895,14 +3932,23 @@ const INFINITE = [
   },
   {
     name: 'post-ids-taken-down-stranger',
-    description: '`postIds` naming a post on a taken-down model (7401 on 5003) read by someone else: the gallery is withheld, the handler’s empty page.',
+    description: '`postIds` naming a post on a taken-down model (7401 on 5003) beside two live ones (7101, 7201), read by someone else: the withheld post is dropped from the list, the live posts’ images served.',
     goConfig: { servePostIds: true },
     viewer: 1003,
     host: HOST.blue,
-    input: { postIds: [7401, 7101], sort: 'Newest', browsingLevel: 31, limit: 10 },
+    input: { postIds: [7401, 7101, 7201], sort: 'Newest', browsingLevel: 31, limit: 10 },
+    alsoPosts: [7401],
+  },
+  {
+    name: 'post-ids-all-taken-down-stranger',
+    description: '`postIds` naming only a post on a taken-down model, read by someone else: every listed post is withheld, the handler’s empty page.',
+    goConfig: { servePostIds: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { postIds: [7401], sort: 'Newest', browsingLevel: 31, limit: 10 },
     // The rows only: their per-image caches would be read by no Node answer (the harness's cold-metrics
     // runs require a held metric hash to be read).
-    alsoPosts: [7401, 7101],
+    alsoPosts: [7401],
   },
   {
     name: 'post-ids-taken-down-owner',

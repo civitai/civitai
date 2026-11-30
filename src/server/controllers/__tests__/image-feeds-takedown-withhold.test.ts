@@ -81,6 +81,8 @@ const ownerOnly: Record<number, boolean> = { 3: true };
 // Post 300 (on model 3) is another user's; every other post is OWNER's.
 const AUTHOR = 77;
 const postAuthors: Record<number, number> = { 300: AUTHOR };
+// Posts the replica does not have yet.
+const replicaMissing = new Set<number>();
 
 type User = { id: number; isModerator?: boolean };
 const ctx = (user?: User, subject?: unknown) =>
@@ -185,22 +187,29 @@ beforeEach(() => {
       poi: ownerOnly[id] ?? false,
     }))) as never);
   dbMock.dbRead.resourceReview.findMany.mockResolvedValue([] as never);
+  replicaMissing.clear();
   dbMock.dbRead.post.findMany.mockImplementation((async ({
     where,
   }: {
     where: { id: { in: number[] } };
   }) =>
-    where.id.in.map((id) => {
-      const modelId = id / 100;
-      return {
-        id,
-        modelVersionId: id / 10,
-        userId: postAuthors[id] ?? OWNER,
-        modelVersion: {
-          model: { userId: OWNER, mode: modes[modelId] ?? null, poi: ownerOnly[modelId] ?? false },
-        },
-      };
-    })) as never);
+    where.id.in
+      .filter((id) => !replicaMissing.has(id))
+      .map((id) => {
+        const modelId = id / 100;
+        return {
+          id,
+          modelVersionId: id / 10,
+          userId: postAuthors[id] ?? OWNER,
+          modelVersion: {
+            model: {
+              userId: OWNER,
+              mode: modes[modelId] ?? null,
+              poi: ownerOnly[modelId] ?? false,
+            },
+          },
+        };
+      })) as never);
   dbMock.dbRead.resourceReview.findUnique.mockImplementation((async ({
     where,
   }: {
@@ -298,6 +307,122 @@ describe("the author of a post on another's owner-only model", () => {
         ? []
         : where.id.in.map((id) => ({ id, modelVersionId: id / 10 }))) as never);
     expect(await isModelGalleryWithheld({ postId: 300 }, AUTHOR)).toBe(true);
+  });
+});
+
+// Post 100 is on the taken-down model, 300 on the owner-only one (by AUTHOR); 200 and 400 are on
+// unrestricted models.
+describe('a request listing posts, some withheld from the viewer', () => {
+  type Page = { postIds?: number[]; cursor?: number };
+  const listSurfaces = [
+    [
+      'image.getInfinite',
+      async (postIds: number[], user?: User, subject?: unknown, cursor?: number) => {
+        await getInfiniteImagesHandler({
+          input: feedInput({ postIds, cursor }),
+          ctx: ctx(user, subject),
+        });
+        return (fetches.mock.calls as unknown as [Page][]).map(([q]) => q);
+      },
+    ],
+    [
+      'image.getImagesAsPostsInfinite',
+      async (postIds: number[], user?: User, subject?: unknown, cursor?: number) => {
+        await getImagesAsPostsInfiniteHandler({
+          input: feedInput({ postIds, cursor }),
+          ctx: ctx(user, subject),
+        });
+        return (fetches.mock.calls as unknown as [Page][]).map(([q]) => q);
+      },
+    ],
+    [
+      'post.getInfinite',
+      async (postIds: number[], user?: User, subject?: unknown, cursor?: number) => {
+        await getPostsInfiniteHandler({
+          input: feedInput({ ids: postIds, cursor }),
+          ctx: ctx(user, subject),
+        });
+        return (posts.mock.calls as unknown as [Page & { ids?: number[] }][]).map(([q]) => {
+          const { ids, ...rest } = q;
+          return { ...rest, postIds: ids };
+        });
+      },
+    ],
+  ] as const;
+  const stranger = { id: 99 };
+
+  describe.each(listSurfaces)('%s', (_name, run) => {
+    it.each([
+      ['taken-down', 100],
+      ['owner-only', 300],
+    ])('serves the visible posts and drops the one on a %s model', async (_kind, withheld) => {
+      const queries = await run([200, withheld, 400], stranger);
+      expect(queries.map((q) => q.postIds)).toEqual([[200, 400]]);
+    });
+
+    it('serves a signed-out visitor the visible posts too', async () => {
+      const queries = await run([200, 300, 400]);
+      expect(queries.map((q) => q.postIds)).toEqual([[200, 400]]);
+    });
+
+    it("drops a taken-down model's post for a signed-out visitor and serves the rest", async () => {
+      const queries = await run([200, 100, 400]);
+      expect(queries.map((q) => q.postIds)).toEqual([[200, 400]]);
+    });
+
+    it('serves an empty page when every listed post is withheld', async () => {
+      const queries = await run([100, 300], stranger);
+      expect(queries).toEqual([]);
+    });
+
+    it("drops the author's own post on another's owner-only model behind an app's key", async () => {
+      const queries = await run([300, 200], { id: AUTHOR }, { type: 'oauth' });
+      expect(queries.map((q) => q.postIds)).toEqual([[200]]);
+    });
+
+    it('narrows the same request differently for two viewers', async () => {
+      const [author] = await run([300, 200], { id: AUTHOR });
+      vi.clearAllMocks();
+      const [other] = await run([300, 200], stranger);
+      expect(author.postIds).toEqual([300, 200]);
+      expect(other.postIds).toEqual([200]);
+    });
+
+    it('serves the whole list to the owner, a moderator and the posts unchanged otherwise', async () => {
+      for (const user of [{ id: OWNER }, { id: 7, isModerator: true }]) {
+        vi.clearAllMocks();
+        const [query] = await run([100, 200, 300], user);
+        expect(query.postIds).toEqual([100, 200, 300]);
+      }
+      vi.clearAllMocks();
+      const [query] = await run([200, 400], stranger);
+      expect(query.postIds).toEqual([200, 400]);
+    });
+
+    it('narrows every page alike, passing the cursor through', async () => {
+      const [first] = await run([200, 100, 400], stranger);
+      vi.clearAllMocks();
+      const [next] = await run([200, 100, 400], stranger, undefined, 12345);
+      expect(next).toMatchObject({ postIds: first.postIds, cursor: 12345 });
+    });
+
+    // Its model is unknown, so it may be on any: withheld even when no other listed post is.
+    it.each([
+      ['beside a withheld post', [100, 200, 500]],
+      ['beside only visible posts', [200, 500]],
+    ])('drops a listed post the replica does not have yet, %s', async (_case, postIds) => {
+      replicaMissing.add(500);
+      const queries = await run(postIds, stranger);
+      expect(queries.map((q) => q.postIds)).toEqual([[200]]);
+    });
+  });
+
+  it('still withholds the whole request when it also names a withheld model', async () => {
+    await getInfiniteImagesHandler({
+      input: feedInput({ modelId: 1, postIds: [200] }),
+      ctx: ctx(stranger),
+    });
+    expect(fetches).not.toHaveBeenCalled();
   });
 });
 

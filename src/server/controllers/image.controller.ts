@@ -67,6 +67,7 @@ import { buildSearchActor } from '~/server/meilisearch/client';
 import {
   getGallerySettingsByModelId,
   getHeldGalleryLevel,
+  getGalleryPostIds,
   isModelGalleryWithheld,
   getHeldLevelsByPost,
   holdShowcaseImages,
@@ -401,6 +402,10 @@ const galleryOwnerId = (ctx: Context) =>
 const isGalleryWithheldFrom = (ctx: Context, input: Parameters<typeof isModelGalleryWithheld>[0]) =>
   actsAsModerator(ctx) ? false : isModelGalleryWithheld(input, galleryOwnerId(ctx));
 
+/** The `postIds` this viewer may be served for the request, or null for none (see `getGalleryPostIds`). */
+const galleryPostIdsFor = async (ctx: Context, input: Parameters<typeof getGalleryPostIds>[0]) =>
+  actsAsModerator(ctx) ? { postIds: input.postIds } : getGalleryPostIds(input, galleryOwnerId(ctx));
+
 export const getImagesForModelVersionHandler = async ({
   input,
   ctx,
@@ -590,11 +595,12 @@ export const getInfiniteImagesHandler = async ({
     // A minor or SFW-only model's images are served only at its gallery's held level, and a
     // taken-down model's only to its owner, except to moderators, who must see what they may need
     // to remove.
-    const [heldLevel, withheld] = await Promise.all([
+    const [heldLevel, gallery] = await Promise.all([
       actsAsModerator(ctx) ? undefined : getHeldGalleryLevel(scopedInput),
-      isGalleryWithheldFrom(ctx, scopedInput),
+      galleryPostIdsFor(ctx, scopedInput),
     ]);
-    if (withheld) return { items: [], nextCursor: undefined };
+    if (!gallery) return { items: [], nextCursor: undefined };
+    scopedInput = { ...scopedInput, postIds: gallery.postIds ?? undefined };
     if (heldLevel !== undefined) {
       const browsingLevel = Flags.intersection(scopedInput.browsingLevel, heldLevel);
       // The fetches read 0 as their default level, not as none, so an empty intersection is an empty page.
@@ -817,12 +823,13 @@ export const getImagesAsPostsInfiniteHandler = async ({
     // A minor or SFW-only model's gallery serves only its held level, whatever level is asked for:
     // the page, the pinned posts and the sponsored post alike. Moderators see it whole.
     // A taken-down model's gallery is its owner's alone.
-    const [modelGallerySettings, heldLevel, withheld] = await Promise.all([
+    const [modelGallerySettings, heldLevel, gallery] = await Promise.all([
       input.modelId ? getGallerySettingsByModelId({ id: input.modelId }) : null,
       actsAsModerator(ctx) ? undefined : getHeldGalleryLevel(input),
-      isGalleryWithheldFrom(ctx, input),
+      galleryPostIdsFor(ctx, input),
     ]);
-    if (withheld) return { nextCursor: undefined, items: [] };
+    if (!gallery) return { nextCursor: undefined, items: [] };
+    input = { ...input, postIds: gallery.postIds ?? undefined };
     if (heldLevel !== undefined) {
       const browsingLevel = Flags.intersection(input.browsingLevel, heldLevel);
       // The fetches below read 0 as their default level, not as none, so an empty intersection is an

@@ -196,48 +196,46 @@ func (g *GalleryStore) VersionModel(ctx context.Context, versionID int) (int, er
 	return modelID, rows.Err()
 }
 
-// PostWithheld is isModelGalleryWithheld's post read: a listed post on a taken-down model the viewer
-// does not own, or on an owner-only model the viewer neither owns nor wrote the post for
-// (canViewPostOnModel). A post the replica does not have yet withholds. A viewerID <= 0 owns nothing.
-func (g *GalleryStore) PostWithheld(ctx context.Context, postIDs []int, viewerID int) (bool, error) {
-	if len(postIDs) == 0 {
-		return false, nil
+// WithheldPosts is getWithheldPostIds: of the named posts, those on a taken-down model the viewer does
+// not own, or on an owner-only model the viewer neither owns nor wrote the post for
+// (canViewPostOnModel). A post the replica does not have yet is withheld too. A viewerID <= 0 owns
+// nothing.
+func (g *GalleryStore) WithheldPosts(ctx context.Context, postIDs []int, viewerID int) (map[int]bool, error) {
+	withheld := make(map[int]bool, len(postIDs))
+	for _, id := range hydrate.Unique(postIDs) {
+		withheld[id] = true
 	}
-	rows, err := g.DB.Query(ctx, `SELECT p."userId", m."userId", m.mode::text, m.poi
+	if len(withheld) == 0 {
+		return withheld, nil
+	}
+	rows, err := g.DB.Query(ctx, `SELECT p.id, p."userId", m."userId", m.mode::text, m.poi
 		FROM "Post" p
 		LEFT JOIN "ModelVersion" mv ON mv.id = p."modelVersionId"
 		LEFT JOIN "Model" m ON m.id = mv."modelId"
 		WHERE p.id = ANY($1::int[])`, postIDs)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer rows.Close()
-	found := 0
-	withheld := false
+	signedIn := viewerID > 0
 	for rows.Next() {
-		found++
-		var authorID int
+		var postID, authorID int
 		var ownerID *int
 		var mode *string
 		var poi *bool
-		if err := rows.Scan(&authorID, &ownerID, &mode, &poi); err != nil {
-			return false, err
+		if err := rows.Scan(&postID, &authorID, &ownerID, &mode, &poi); err != nil {
+			return nil, err
 		}
-		if ownerID == nil {
-			continue // on no model
-		}
-		signedIn := viewerID > 0
-		if mode != nil && *mode == "TakenDown" && *ownerID != viewerID {
-			withheld = true
-		}
-		if poi != nil && *poi && (!signedIn || (*ownerID != viewerID && authorID != viewerID)) {
-			withheld = true
+		takenDown := ownerID != nil && mode != nil && *mode == "TakenDown" && *ownerID != viewerID
+		hidden := ownerID != nil && poi != nil && *poi && (!signedIn || (*ownerID != viewerID && authorID != viewerID))
+		if !takenDown && !hidden {
+			delete(withheld, postID)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return false, err
+		return nil, err
 	}
-	return withheld || found < len(hydrate.Unique(postIDs)), nil
+	return withheld, nil
 }
 
 // Withheld is isModelGalleryWithheld for resolved model ids: a taken-down or owner-only model

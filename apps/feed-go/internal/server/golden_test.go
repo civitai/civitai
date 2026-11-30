@@ -1726,28 +1726,28 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 			}
 			return testkit.NewRows([]string{"imageId", "modelVersionId"}, rows...), nil
 		}},
-		// GalleryStore.PostWithheld: each found post's author and model. The fixtures record no post
+		// GalleryStore.WithheldPosts: each found post's author and model. The fixtures record no post
 		// authors, so every post reads as written by user 0, whom no viewer is.
-		{Match: `SELECT p."userId", m."userId", m.mode::text, m.poi`, Rows: func(args []any) (*testkit.Rows, error) {
+		{Match: `SELECT p.id, p."userId", m."userId", m.mode::text, m.poi`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any
 			for _, p := range db.Posts {
 				if !goldenHas(goldenInts(args[0]), p.ID) {
 					continue
 				}
-				row := []any{0, nil, nil, nil}
+				row := []any{p.ID, 0, nil, nil, nil}
 				for _, v := range db.ModelVersions {
 					if p.ModelVersionID == nil || v.ID != *p.ModelVersionID {
 						continue
 					}
 					for _, m := range db.Models {
 						if m.ID == v.ModelID {
-							row = []any{0, m.UserID, goldenPtr(m.Mode), m.Poi}
+							row = []any{p.ID, 0, m.UserID, goldenPtr(m.Mode), m.Poi}
 						}
 					}
 				}
 				rows = append(rows, row)
 			}
-			return testkit.NewRows([]string{"authorId", "userId", "mode", "poi"}, rows...), nil
+			return testkit.NewRows([]string{"id", "authorId", "userId", "mode", "poi"}, rows...), nil
 		}},
 		{Match: `SELECT id, "modelVersionId" FROM "Post"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any

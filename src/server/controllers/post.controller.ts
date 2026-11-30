@@ -60,7 +60,7 @@ import { closeAppealsDeletedByOwner } from '~/server/services/report.service';
 import { isDefined } from '~/utils/type-guards';
 import { dbRead, dbWrite } from '../db/client';
 import { dbReadFallbackCounter } from '~/server/prom/client';
-import { getHeldGalleryLevel, isModelGalleryWithheld } from '~/server/services/model.service';
+import { getGalleryPostIds, getHeldGalleryLevel } from '~/server/services/model.service';
 import { Flags } from '~/shared/utils/flags';
 import type { GetByIdInput } from './../schema/base.schema';
 import type {
@@ -107,13 +107,11 @@ export const getPostsInfiniteHandler = async ({
     const views = credentialViews(ctx);
     const moderator = views.asModerator;
     const ownerId = ownerViewerId(ctx.user?.id, views.asOwner);
-    const [heldLevel, withheld] = moderator
-      ? [undefined, false]
-      : await Promise.all([
-          getHeldGalleryLevel(selector),
-          isModelGalleryWithheld(selector, ownerId),
-        ]);
-    if (withheld) return { items: [], nextCursor: undefined };
+    const [heldLevel, gallery] = moderator
+      ? [undefined, { postIds: input.ids }]
+      : await Promise.all([getHeldGalleryLevel(selector), getGalleryPostIds(selector, ownerId)]);
+    if (!gallery) return { items: [], nextCursor: undefined };
+    input = { ...input, ids: gallery.postIds ?? undefined };
     if (heldLevel !== undefined) {
       const browsingLevel = Flags.intersection(input.browsingLevel, heldLevel);
       // An empty intersection is an empty page; passed on, the feed would read 0 as the public level.

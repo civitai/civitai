@@ -6835,22 +6835,58 @@ export async function isModelGalleryWithheld(selector: ImageModelSelector, viewe
   if (!viewerId || !postIds.length) return true;
   const galleryIds = await resolveImageModelIds({ ...selector, postId: null, postIds: null });
   if (!galleryIds || (await anyModelWithheld(galleryIds, viewerId))) return true;
+  return (await getWithheldPostIds(postIds, viewerId)).size > 0;
+}
+
+/**
+ * `isModelGalleryWithheld` for a request that may list posts, dropping a listed post withheld from
+ * the viewer (`getWithheldPostIds`) instead of withholding the whole request. Null when nothing may
+ * be served: the request is withheld, or so is every post it lists. Otherwise the `postIds` to serve
+ * it with, the list unchanged when nothing is dropped. Moderators are the caller's to exempt.
+ */
+export async function getGalleryPostIds(selector: ImageModelSelector, viewerId?: number) {
+  const listed = uniq(selector.postIds ?? []);
+  if (!listed.length)
+    return (await isModelGalleryWithheld(selector, viewerId))
+      ? null
+      : { postIds: selector.postIds };
+  if (await isModelGalleryWithheld({ ...selector, postIds: null }, viewerId)) return null;
+  // A listed post not found yet could be on any model: only the post read below can clear it.
+  const listedPosts = await postVersionCache().fetch(listed);
+  if (listed.every((id) => listedPosts[id])) {
+    const listedModelIds = await resolveImageModelIds({ postIds: listed });
+    if (listedModelIds && !(await anyModelWithheld(listedModelIds, viewerId)))
+      return { postIds: selector.postIds };
+  }
+  const withheld = await getWithheldPostIds(listed, viewerId);
+  const postIds = listed.filter((id) => !withheld.has(id));
+  return postIds.length ? { postIds } : null;
+}
+
+/**
+ * Of the named posts, those whose images are withheld from the viewer: on a taken-down model they do
+ * not own, or on an owner-only model they neither own nor wrote the post for (`canViewPostOnModel`).
+ * A post the replica does not have yet cannot show its author, so it is withheld too.
+ */
+async function getWithheldPostIds(postIds: number[], viewerId?: number) {
   const posts = await dbRead.post.findMany({
     where: { id: { in: postIds } },
     select: {
+      id: true,
       userId: true,
       modelVersion: { select: { model: { select: { userId: true, mode: true, poi: true } } } },
     },
   });
-  // A post the replica does not have yet cannot show its author: fail closed.
-  if (posts.length < postIds.length) return true;
-  return posts.some(({ userId, modelVersion }) => {
+  const withheld = new Set(postIds);
+  for (const { id, userId, modelVersion } of posts) {
     const model = modelVersion?.model;
-    return (
-      !!model &&
-      (isTakenDownFrom(model, viewerId) || !canViewPostOnModel(model, userId, { id: viewerId }))
-    );
-  });
+    if (
+      !model ||
+      (!isTakenDownFrom(model, viewerId) && canViewPostOnModel(model, userId, { id: viewerId }))
+    )
+      withheld.delete(id);
+  }
+  return withheld;
 }
 
 async function anyModelWithheld(modelIds: Set<number>, viewerId?: number) {

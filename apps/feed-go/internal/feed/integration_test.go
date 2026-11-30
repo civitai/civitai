@@ -647,21 +647,29 @@ func TestIntegrationGalleryVersionModelAndWithheld(t *testing.T) {
 	postCases := []struct {
 		posts  []int
 		viewer int
-		want   bool
+		want   []int
 	}{
-		{[]int{2102714}, 2102911, false}, // the author, on an owner-only model
-		{[]int{2102714}, 2102904, false}, // the model owner
-		{[]int{2102714}, 2102999, true},
-		{[]int{2102714}, 0, true},
-		{[]int{2102711}, 2102911, true}, // taken down: the author is not exempt
-		{[]int{2102712, 2102719}, 2102999, false},
-		{[]int{2102712, 2102798}, 2102999, true}, // one not on the replica
-		{nil, 0, false},
+		{[]int{2102714}, 2102911, nil}, // the author, on an owner-only model
+		{[]int{2102714}, 2102904, nil}, // the model owner
+		{[]int{2102714}, 2102999, []int{2102714}},
+		{[]int{2102714}, 0, []int{2102714}},
+		{[]int{2102711}, 2102911, []int{2102711}}, // taken down: the author is not exempt
+		{[]int{2102712, 2102719}, 2102999, nil},
+		{[]int{2102712, 2102798}, 2102999, []int{2102798}}, // one not on the replica
+		{[]int{2102711, 2102712, 2102714, 2102719}, 2102999, []int{2102711, 2102714}},
+		{nil, 0, nil},
 	}
 	for _, c := range postCases {
-		got, err := g.PostWithheld(ctx, c.posts, c.viewer)
-		if err != nil || got != c.want {
-			t.Fatalf("post withheld(%v, %d) = %v, %v; want %v", c.posts, c.viewer, got, err, c.want)
+		got, err := g.WithheldPosts(ctx, c.posts, c.viewer)
+		if err != nil {
+			t.Fatalf("withheld posts(%v, %d): %v", c.posts, c.viewer, err)
+		}
+		want := map[int]bool{}
+		for _, id := range c.want {
+			want[id] = true
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("withheld posts(%v, %d) = %v; want %v", c.posts, c.viewer, got, want)
 		}
 	}
 }
