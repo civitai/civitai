@@ -370,6 +370,7 @@
       },
       "queries": ["café"],
       "go": "handback",
+      "goUnicode": "clean",
       "node": "clean"
     },
     {
@@ -382,6 +383,7 @@
       },
       "queries": ["pørn"],
       "go": "handback",
+      "goUnicode": "profane",
       "node": "profane"
     },
     {
@@ -394,6 +396,7 @@
       },
       "queries": ["ｐｏｒｎ"],
       "go": "handback",
+      "goUnicode": "profane",
       "node": "profane"
     },
     {
@@ -406,6 +409,7 @@
       },
       "queries": ["cat", "naïve"],
       "go": "handback",
+      "goUnicode": "clean",
       "node": "clean"
     },
     {
@@ -485,6 +489,7 @@
       },
       "queries": ["fuku"],
       "go": "profane",
+      "goUnicode": "clean",
       "node": "clean"
     },
     {
@@ -755,6 +760,7 @@
       },
       "queries": ["cat"],
       "go": "handback",
+      "goUnicode": "handback",
       "node": "clean"
     }
   ],

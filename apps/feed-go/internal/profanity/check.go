@@ -71,18 +71,20 @@ type Result struct {
 // Unproven reasons.
 const (
 	ReasonUnconfigured = "unconfigured" // no checker, no cache client or no flag
-	ReasonText         = "text"         // a query outside ASCII (ErrUnproven)
+	ReasonText         = "text"         // a query outside ASCII, Unicode off (ErrUnproven)
+	ReasonTextInvalid  = "text-invalid" // Unicode on: a query with invalid UTF-8 or U+FFFD
 	ReasonTextLength   = "text-length"  // a query longer than MaxQueryBytes
 	ReasonFlag         = "flag"         // the flag's state is not known
 	ReasonListMiss     = "list-miss"    // a row's cache key is absent (Node reads the database)
 	ReasonListRead     = "list-read"    // the cache read failed
 	ReasonListShape    = "list-shape"   // the cached value is not a BlocklistDTO of strings
 	ReasonListBuild    = "list-build"   // the lists do not build (or hold a non-ASCII block entry)
+	ReasonListUnicode  = "list-unicode" // Unicode on: non-ASCII text, and an allow entry outside ASCII
 )
 
 // UnprovenReasons are every Unproven reason, for seeding.
-var UnprovenReasons = []string{ReasonUnconfigured, ReasonText, ReasonTextLength, ReasonFlag,
-	ReasonListMiss, ReasonListRead, ReasonListShape, ReasonListBuild}
+var UnprovenReasons = []string{ReasonUnconfigured, ReasonText, ReasonTextInvalid, ReasonTextLength, ReasonFlag,
+	ReasonListMiss, ReasonListRead, ReasonListShape, ReasonListBuild, ReasonListUnicode}
 
 // MaxQueryBytes bounds the text one query may carry for the check to run here: the check is a regexp
 // scan per term, so a longer text is handed back rather than scanned (Node scans it).
@@ -103,6 +105,9 @@ type Checker struct {
 	Now    func() time.Time
 	// Verdicts is NewMetrics' counter (nil: not counted).
 	Verdicts *prometheus.CounterVec
+	// Unicode is FEED_GO_SEARCH_PROFANITY_UNICODE: decide text past ASCII too (Filter.ProfaneUnicode,
+	// JavaScript's trim on each query). Off, any query with a byte past ASCII is Unproven (`text`).
+	Unicode bool
 
 	mu     sync.Mutex
 	shared map[bool]sharedRead // by flag state
