@@ -35,7 +35,7 @@ func TestListCredential(t *testing.T) {
 		// The header, read as `header.split(' ')[1]`.
 		{"a ReadOnly key", list, [][2]string{authz("Bearer k-read")}, ListKeyScoped, "", 1},
 		{"a key short of MODEL_VIEW_SCOPE (MediaRead only)", list, [][2]string{authz("Bearer k-images")}, ListKeyScoped, "", 1},
-		{"a moderator's ReadOnly key: withModeratorRightsFor withholds the flag", list, [][2]string{authz("Bearer k-mod")}, ListKeyScoped, "", 1},
+		{"a moderator's ReadOnly key: decided from the key alone (the user is not read)", list, [][2]string{authz("Bearer k-mod")}, ListKeyScoped, "", 1},
 		{"a full-scope System key: not isFullScopeUserKey", list, [][2]string{authz("Bearer k-system")}, ListKeyScoped, "", 1},
 		{"a client-credentials key: no session", list, [][2]string{authz("Bearer k-cc")}, ListKeyScoped, "", 1},
 		{"a runner key: no session", list, [][2]string{authz("Bearer k-runner")}, ListKeyScoped, "", 1},
@@ -48,7 +48,7 @@ func TestListCredential(t *testing.T) {
 		{"a lastUsedAt write due", list, [][2]string{authz("Bearer k-due")}, ListKeyOther, "bearer-last-used", 1},
 		{"a revocation tombstone", list, [][2]string{authz("Bearer k-revoked")}, ListKeyOther, "bearer-key-revoked", 1},
 		{"an OAuth client's entry", list, [][2]string{authz("Bearer k-oauth")}, ListKeyOther, "bearer-key-uncacheable", 1},
-		{"the system user's key (id -1, keeps moderator rights)", list, [][2]string{authz("Bearer k-system-user")}, ListKeyOther, "bearer-key-cache-shape", 1},
+		{"the system user's key (id -1, the one user withholdsModerator keeps moderator rights for): the moderator guard", list, [][2]string{authz("Bearer k-system-user")}, ListKeyOther, "bearer-key-cache-shape", 1},
 		{"a provider token", list, [][2]string{authz("Bearer github:x")}, ListKeyOther, "v1-models-key-provider", 0},
 		{"the orchestrator service token", list, [][2]string{authz("Bearer orch-service-token")}, ListKeyOther, "v1-models-key-service", 0},
 		{"the scheme alone: no token", list, [][2]string{authz("Bearer")}, ListKeyOther, "v1-models-key-none", 0},

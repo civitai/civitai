@@ -4371,8 +4371,12 @@ request decided here by key class: `full` (a cached full-scope personal key), `s
 cached key with no write due: served, unless an own list), `miss` (no principal-cache entry), `other`
 (every other shape). Seeded at 0 for each class. Every hand-back also counts under its reason on
 `feed_go_fallback_total`. The reasons this adds are not seeded (they cannot fire with the switch
-off), as §16.10's are not. The parity sampler never replays a credentialed answer
-(`skipped_credential`).
+off), as §16.10's are not. The serve-side parity sampler (§7.2) replays an answered key's list
+answer with its credential, to the same Node app a hand-back reaches (`parityReplaysCredential`,
+viewer class `api-key-signed-out`): Node's own reading of the key is what the signed-out body is held
+to, so a key Node starts searching as its user shows as a body difference. An answered key had no
+`lastUsedAt` write due, so the replay's own read writes nothing new. `[id]`'s credentialed answers
+stay `skipped_credential`.
 
 **Serving it.** Credentialed list requests reach this service only once the deployment's credential
 bypass stops sending them to the Node app; until then the switch changes nothing observable.

@@ -239,6 +239,11 @@ func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*compu
 // carried an API credential and was computed (V1BearerAuth).
 const V1ViewerAPIKey = "api-key"
 
+// V1ModelsViewerAPIKeySignedOut is the viewer class of a public list answer to an API key Node
+// searches for signed out (v1ListCredential): the one class of a list answer the serve-side parity
+// sampler replays with its credential (parityReplaysCredential).
+const V1ModelsViewerAPIKeySignedOut = "api-key-signed-out" //nolint:gosec // G101: a metric label value, not a credential
+
 type credentialDecidedKey struct{}
 
 // credentialDecided reports whether v1DetailCredential already decided the `[id]` request's
