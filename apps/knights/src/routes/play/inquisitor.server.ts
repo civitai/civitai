@@ -61,9 +61,10 @@ async function assertModerator(locals: App.Locals) {
 /** What `/play` shows a moderator: the next review with its sidebar, and their stats. */
 export async function inquisitorView(moderatorId: number) {
   const now = queueDeps.now();
+  const { poolCap } = await skillChecks();
   const [review, stats] = await Promise.all([
-    nextReview(db, { moderatorId, now }),
-    moderatorStats(db, { moderatorId, now }),
+    nextReview(db, { moderatorId, now, poolCap }),
+    moderatorStats(db, { moderatorId, now, poolCap }),
   ]);
   return {
     mode: 'inquisitor' as const,

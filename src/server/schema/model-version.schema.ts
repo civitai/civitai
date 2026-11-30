@@ -97,6 +97,7 @@ export const trainingDetailsBaseModelsMageFlow = ['mageflow'] as const;
 export const trainingDetailsBaseModelsIdeogram4 = ['ideogram4'] as const;
 export const trainingDetailsBaseModelsMossImage = ['mossimage_base', 'mossimage_sft'] as const;
 export const trainingDetailsBaseModelsFlux3Klein = ['flux3klein'] as const;
+export const trainingDetailsBaseModelsNoobAI = ['noobai_eps', 'noobai_vpred'] as const;
 export const trainingDetailsBaseModelsAcestep15 = ['acestep_15'] as const;
 export const trainingDetailsBaseModelsAcestep15Xl = [
   'acestep_15_xl_base',
@@ -124,6 +125,7 @@ const trainingDetailsBaseModelsImage = [
   ...trainingDetailsBaseModelsIdeogram4,
   ...trainingDetailsBaseModelsMossImage,
   ...trainingDetailsBaseModelsFlux3Klein,
+  ...trainingDetailsBaseModelsNoobAI,
   ...trainingDetailsBaseModelsMiniMaxH3Image,
 ] as const;
 const trainingDetailsBaseModelsVideo = [
