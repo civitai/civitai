@@ -22,7 +22,9 @@
  * binds stored bytes, and a write of that body back is refused `too_large`.
  *
  * A body the erase purge rewrote keeps its stamp with the erased field gone, and is served exactly
- * as the unpurged body would be: the erasing major's step is a `remove` of that field.
+ * as the unpurged body would be: the erasing major's step is a `remove` of that field. A body that
+ * holds the erased value under an older path (an earlier major renamed it) is not purged but
+ * reported (`moved_by_chain`), and the chain still hides it from every served read.
  *
  * Moderation tooling reads the stored body (`SQL_MOD_GET`), never this.
  */
@@ -31,7 +33,7 @@ import { docJsonBytes } from '~/server/services/apps/doc-store';
 import type { ServedChain } from '~/server/services/apps/doc-store-schema-major';
 import type { DocServe } from '~/server/services/apps/doc-store.types';
 import { DOC_STORE_BOUNDS } from '~/server/services/apps/doc-store.types';
-import { isAppFlagOn } from '~/server/services/apps/storage-run-shared';
+import { isAppFlagOn, readAppFlag } from '~/server/services/apps/storage-run-shared';
 import { applyMajorChain } from '~/server/services/apps/storage-schema-majors';
 import { createKeyedLogThrottle } from '~/server/utils/keyed-log-throttle';
 
@@ -139,7 +141,19 @@ export function createServeAtCurrentMajor(deps: {
 /** The production serve, logging to Axiom. */
 export const serveAtCurrentMajor = createServeAtCurrentMajor({});
 
-/** Whether reads of an app's production documents are served (`app-blocks-storage-serve-time`). */
+/**
+ * Whether reads of an app's production documents are served (`app-blocks-storage-serve-time`).
+ * FAIL-SAFE for reads: unreadable answers false, and the read serves the stored body.
+ */
 export function isServeTimeOn(appBlockId: string): Promise<boolean> {
   return isAppFlagOn('APP_BLOCKS_STORAGE_SERVE_TIME', appBlockId);
+}
+
+/**
+ * The same flag read FAIL-CLOSED (`readAppFlag`), for the decisions that would otherwise rewrite
+ * stored bodies in place: approve's data plan and a run's data ops. null: could not be read, so
+ * neither is taken.
+ */
+export function readServeTime(appBlockId: string): Promise<boolean | null> {
+  return readAppFlag('APP_BLOCKS_STORAGE_SERVE_TIME', appBlockId);
 }

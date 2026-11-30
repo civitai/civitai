@@ -58,9 +58,11 @@ import type {
   MigrateStep,
 } from '~/server/services/apps/storage-schema-majors';
 import {
+  currentCollectionMajors,
   deriveCollectionMajors,
   manifestHistoryAsOf,
 } from '~/server/services/apps/storage-schema-majors';
+import { readServeTime, serveAtCurrentMajor } from '~/server/services/apps/storage-serve-time';
 import type { MigrationMutationOp } from '~/server/services/apps/storage-schema-migrations';
 import { applyMigrationOps } from '~/server/services/apps/storage-schema-migrations';
 import {
@@ -282,6 +284,26 @@ function holds(data: Record<string, unknown>, path: string): boolean {
 }
 
 /**
+ * `data` (stored under major `from`; null: not known, so every major from 2) with the chain's
+ * renames and removes of majors `from + 1` to `erasingMajor - 1` applied: where the stored values
+ * stand once the erasing major's step runs. Defaults are left out: a value one fills is the
+ * author's, never stored.
+ */
+function movedTo(
+  data: Record<string, unknown>,
+  migrations: CollectionMajors['migrations'],
+  from: number | null,
+  erasingMajor: number
+): Record<string, unknown> {
+  let body = data;
+  for (let major = (from ?? 1) + 1; major < erasingMajor; major++) {
+    const moves = (migrations[major - 1] ?? []).filter((step) => step.op !== 'default');
+    body = applyMigrationOps(body, moves as MigrationMutationOp[], undefined, 'present') ?? body;
+  }
+  return body;
+}
+
+/**
  * THE per-document rule (see WHICH DOCUMENTS and WHERE THE VALUE IS above): the body with every
  * erased field deleted that this document must lose, or null when it loses none. Each erased field
  * the document holds but must keep for now is reported through `onSkip`.
@@ -300,8 +322,22 @@ export function eraseFromDocument(args: {
   const { data, stamp, erasingMajor } = args;
   const major = stamp.schemaMajor !== null && stamp.schemaMajor >= 1 ? stamp.schemaMajor : null;
   const erase: MigrationMutationOp[] = [];
+  let moved: Record<string, unknown> | undefined;
   for (const path of args.paths) {
-    if (!holds(data, path)) continue;
+    if (!holds(data, path)) {
+      // Not at the erased path in the stored body, but an earlier major's rename may carry a stored
+      // value there: that value is kept under its older path, so it is reported, never kept
+      // silently. Not deleted under the older path: a rename moves only when its target is absent,
+      // so the older path can also be a value the chain still serves as it is.
+      const placed =
+        (major !== null && major < erasingMajor) ||
+        (major === null && stamp.updatedAt.getTime() <= args.recordedAt.getTime());
+      if (placed) {
+        moved ??= movedTo(data, args.migrations, major, erasingMajor);
+        if (holds(moved, path)) args.onSkip('moved_by_chain');
+      }
+      continue;
+    }
     if (major !== null && major >= erasingMajor) {
       args.onSkip('restamped_holding');
     } else if (major === null && stamp.updatedAt.getTime() > args.recordedAt.getTime()) {
@@ -321,7 +357,14 @@ export function eraseFromDocument(args: {
 
 /** What a run needs to purge: the collection to page, and its majors. */
 export type EraseTarget =
-  | { kind: 'ready'; collection: DocCollection; majors: CollectionMajors; erasingMajor: number }
+  | {
+      kind: 'ready';
+      collection: DocCollection;
+      majors: CollectionMajors;
+      erasingMajor: number;
+      /** The collection's current major (undefined: the enforced manifest no longer declares it). */
+      currentMajor?: number;
+    }
   | { kind: 'awaiting_approval' }
   /** Its due time moved forward since it was claimed (a retried approve). */
   | { kind: 'not_due' }
@@ -401,11 +444,13 @@ export function eraseTargetOf(
   if (!declaration) {
     return { kind: 'failed', reason: `no approved manifest declares collection ${run.collection}` };
   }
+  const currentMajor = currentCollectionMajors(derivation).get(run.collection);
   return {
     kind: 'ready',
     collection: { name: run.collection, config: declaration },
     majors,
     erasingMajor,
+    ...(currentMajor !== undefined ? { currentMajor } : {}),
   };
 }
 
@@ -424,6 +469,12 @@ export async function advanceStorageEraseRun(
     load?: typeof loadEraseTarget;
     /** The erase flag, read before EVERY page, so turning it off stops a run within one page. */
     isOn?: (appBlockId: string) => Promise<boolean>;
+    /**
+     * Serve time for the app, read fail-closed before every page: on, the purge derives a
+     * rewritten document's index rows from its served body, as the served reindex built them;
+     * unreadable, the run waits.
+     */
+    serveTime?: (appBlockId: string) => Promise<boolean | null>;
     maxPages?: number;
     pageSize?: number;
   }
@@ -431,6 +482,7 @@ export async function advanceStorageEraseRun(
   const store = deps.store ?? getDocStoreMaintenance();
   const load = deps.load ?? loadEraseTarget;
   const isOn = deps.isOn ?? isStorageEraseOn;
+  const serveTime = deps.serveTime ?? readServeTime;
   const state: StorageEraseRun = { ...run, status: 'running' };
   const finish = async (status: StorageEraseStatus, lastError: string | null, done: boolean) => {
     state.status = status;
@@ -471,6 +523,21 @@ export async function advanceStorageEraseRun(
       ready = target;
     }
     const current = ready;
+    const served = await serveTime(state.appBlockId);
+    if (served === null) {
+      return finish('pending', 'paused: app-blocks-storage-serve-time could not be read', false);
+    }
+    const serve =
+      served && current.currentMajor !== undefined
+        ? serveAtCurrentMajor(
+            {
+              current: current.currentMajor,
+              majors: current.majors.majors,
+              migrations: current.majors.migrations,
+            },
+            { appBlockId: state.appBlockId, collection: current.collection.name }
+          )
+        : undefined;
 
     // Skips of this page, by document: the store retries a document once on a lock timeout, and a
     // retried document must not count twice.
@@ -494,7 +561,12 @@ export async function advanceStorageEraseRun(
             onSkip: (code) => skips.set(id, { scopeUid: stamp.scopeUid, key: stamp.key, code }),
           });
         },
-        { after: state.cursor, limit: deps.pageSize ?? STORAGE_ERASE_PAGE, stamped: true }
+        {
+          after: state.cursor,
+          limit: deps.pageSize ?? STORAGE_ERASE_PAGE,
+          stamped: true,
+          ...(serve ? { served: serve } : {}),
+        }
       );
     } catch (err) {
       const message = err instanceof Error ? err.message.slice(0, 500) : String(err);

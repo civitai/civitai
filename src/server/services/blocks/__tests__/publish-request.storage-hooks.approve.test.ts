@@ -34,6 +34,8 @@ vi.mock('~/shared/constants/block-storage.constants', async (importOriginal) => 
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt: h.isFlipt,
+  // The fail-closed reads answer as `isFlipt` does here; a case returns null for "unreadable".
+  readFliptBoolean: (flag: string, entityId?: string) => h.isFlipt(flag, entityId),
 }));
 vi.mock('~/server/auth/session-client', () => ({
   getHubSession: vi.fn(async () => null),
@@ -124,7 +126,7 @@ describe('approveRequest — App Storage serve time', () => {
   });
   /** `stars` capped 10 → 5, its old values removed. */
   const NARROWING = cardsOf(5, [{ op: 'remove', path: '/stars' }]);
-  let serveOn = false;
+  let serveOn: boolean | null = false;
 
   /** The ops of each migration run approve reserved, by collection. */
   const reservedRuns = () =>
@@ -141,7 +143,11 @@ describe('approveRequest — App Storage serve time', () => {
   beforeEach(async () => {
     serveOn = false;
     h.isFlipt.mockImplementation(async (flag: string, entityId?: string) =>
-      flag === 'app-blocks-storage-serve-time' ? serveOn && entityId === SERVE_APP : false
+      flag === 'app-blocks-storage-serve-time'
+        ? serveOn === null
+          ? null
+          : serveOn && entityId === SERVE_APP
+        : false
     );
     dbMock.dbRead.appBlock.findFirst.mockResolvedValue({
       id: SERVE_APP,
@@ -163,6 +169,16 @@ describe('approveRequest — App Storage serve time', () => {
   it('control: serve time off, the data run is reserved with its ops', async () => {
     await rejection(approve());
     expect(reservedRuns()).toEqual([{ cards: [{ op: 'remove', path: '/stars' }] }]);
+  });
+
+  it('🔴 serve time unreadable: refused before anything is written, and no run is reserved', async () => {
+    serveOn = null;
+    const err = await rejection(approve());
+    expect(err?.message).toBe(
+      'App Storage could not decide how to migrate the stored documents of this version (a platform setting could not be read). Nothing was changed; approve again in a minute.'
+    );
+    expect(reservedRuns()).toEqual([]);
+    expectNothingShipped();
   });
 
   it('🔴 serve time on: no data run, only a reindex of the moved index', async () => {

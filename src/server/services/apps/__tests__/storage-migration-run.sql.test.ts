@@ -18,6 +18,8 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClientModule>()),
   isFlipt: (flag: string, entityId?: string, context?: unknown) =>
     mockIsFlipt(flag, entityId, context),
+  // The fail-closed reads (`readAppFlag`) answer as the same flags do (context `{}`, as Flipt's).
+  readFliptBoolean: (flag: string, entityId?: string) => mockIsFlipt(flag, entityId, undefined),
 }));
 
 /** The one case that reaches a page sets this; every other case never does. */

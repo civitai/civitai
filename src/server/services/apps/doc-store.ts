@@ -3288,10 +3288,11 @@ function buildDocStore(deps: DocStoreDeps) {
    * it the page refuses with {@link DocStoreMigrationPendingError} before any document is read.
    * Pass `coll` without a `schemaMajor` to leave each rewritten document's stamp as it was.
    *
-   * `opts.served` (with `opts.reindex`; a serve-time app's run, `storage-serve-time.ts`): an
-   * unchanged document's index rows are derived from its SERVED body (`served.body` of the stored
-   * body and its stamp, read under the same lock), so an index on a renamed or defaulted field
-   * finds a document stored in the old shape. Without the `schema_major` column there are no
+   * `opts.served` (a serve-time app, `storage-serve-time.ts`): every document's index rows, an
+   * unchanged one's (with `opts.reindex`) and a rewritten one's (the erase purge), are derived from
+   * its SERVED body (`served.body` of the body and its stamp, read under the same lock), so an index
+   * on a renamed or defaulted field finds a document stored in the old shape; `invalid` counts the
+   * served bodies that do not match the schema. Without the `schema_major` column there are no
    * stamps, and every body is served as stored.
    */
   async function migrateDocuments(
@@ -3395,19 +3396,32 @@ function buildDocStore(deps: DocStoreDeps) {
               // not part of what any reader or feed is sent); its index rows are re-derived
               // under the declared indexes, so an added index gains them and a removed one
               // loses them.
-              const stored = indexRowsForStored(
-                coll,
-                opts.served ? servedData(row, opts.served) : before
-              );
+              const indexed = opts.served ? servedData(row, opts.served) : before;
+              const stored = indexRowsForStored(coll, indexed);
               await c.query(SQL_SYNC_INDEX, [...base, ...indexRowParams(stored.rows)]);
               return {
                 changed: false,
-                invalid: stillInvalid(before),
+                invalid: stillInvalid(indexed),
                 refusedIndex: stored.refused[0],
               };
             }
             const json = serializeData(next);
-            const indexRows = indexRowsFor(coll, next);
+            // Served (a serve-time app): the rewritten body's index rows are its SERVED body's, at
+            // the stamp it keeps (or the major this rewrite stamps), as the served reindex built
+            // them; a value the declared type refuses gets no row rather than failing the rewrite.
+            const servedNext = opts.served
+              ? servedData(
+                  {
+                    data: next,
+                    schema_major:
+                      coll.schemaMajor !== undefined ? coll.schemaMajor : row.schema_major,
+                  },
+                  opts.served
+                )
+              : next;
+            const indexRows = opts.served
+              ? indexRowsForStored(coll, servedNext).rows
+              : indexRowsFor(coll, next);
             const res = await c.query(SQL_MIGRATE_DOC, [...base, json]);
             const delta = Number(res.rows[0].size_bytes) - Number(row.size_bytes);
             const owner = migrationOwner(scope, row);
@@ -3426,7 +3440,7 @@ function buildDocStore(deps: DocStoreDeps) {
                   }
             );
             await stampWrittenDoc(c, ctx, coll, scope, key, seq);
-            return { changed: true, invalid: stillInvalid(next) };
+            return { changed: true, invalid: stillInvalid(servedNext) };
           });
         // A lock wait that timed out (a burst of writes to this app) is retried once; the
         // transform is idempotent, so a second pass over a document is safe.

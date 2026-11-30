@@ -1,4 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
+
+/** Serve time, read fail-closed by the purge before every page: off unless a case sets it. */
+const serveFlag = vi.hoisted(() => ({ value: false as boolean | null }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  readFliptBoolean: async (flag: string) =>
+    flag === 'app-blocks-storage-serve-time' ? serveFlag.value : null,
+}));
 import type { MigrateDocumentsResult, MigrationDocStamp } from '~/server/services/apps/doc-store';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
 import {
@@ -68,6 +77,38 @@ function decide(
 }
 
 describe('eraseFromDocument', () => {
+  it('🔴 a value an earlier major renamed INTO the erased field, still stored under its older path, is reported moved_by_chain, never kept silently', () => {
+    expect(
+      decide(
+        { old: 'secret', title: 'Reed' },
+        { schemaMajor: 1, updatedAt: AFTER },
+        RENAMED_THEN_ERASED
+      )
+    ).toEqual({ out: null, skips: ['moved_by_chain'] });
+    // Unstamped and written before the run was recorded: the same.
+    expect(
+      decide({ old: 'secret' }, { schemaMajor: null, updatedAt: BEFORE }, RENAMED_THEN_ERASED)
+    ).toEqual({ out: null, skips: ['moved_by_chain'] });
+  });
+
+  it('control: a body holding neither path, or one the rename does not reach, loses nothing and reports nothing', () => {
+    expect(
+      decide({ title: 'Reed' }, { schemaMajor: 1, updatedAt: AFTER }, RENAMED_THEN_ERASED)
+    ).toEqual({ out: null, skips: [] });
+    // Stamped at major 2 the rename is behind it: `old` is not the erased field there.
+    expect(
+      decide({ old: 'kept' }, { schemaMajor: 2, updatedAt: AFTER }, RENAMED_THEN_ERASED)
+    ).toEqual({ out: null, skips: [] });
+    // A default fills the erased path with the author's value, never a stored one.
+    expect(
+      decide({ title: 'Reed' }, { schemaMajor: 1, updatedAt: AFTER }, [
+        null,
+        [{ op: 'default', path: '/bio', value: 'x' }],
+        [{ op: 'remove', path: '/bio' }],
+      ])
+    ).toEqual({ out: null, skips: [] });
+  });
+
   it('🔴 deletes the erased field from a body stamped just below the erasing major, whatever its value', () => {
     expect(
       decide(
@@ -446,6 +487,48 @@ function scriptedStore(docs: Doc[], retryKey?: string) {
 }
 
 describe('advanceStorageEraseRun', () => {
+  it('🔴 serve time on: the purge derives index rows from the served body at the current major', async () => {
+    serveFlag.value = true;
+    try {
+      const { store, calls } = scriptedStore([
+        { key: 'k1', data: { bio: 'Long' }, stamp: { schemaMajor: 1, updatedAt: BEFORE } },
+      ]);
+      await advanceStorageEraseRun(run(), {
+        store,
+        load: async () => ({ ...READY, currentMajor: 2 }),
+        isOn: on,
+        persist: noPersist,
+      });
+      const opts = calls[0][2] as { served?: { body: (d: object, s: number) => object } };
+      expect(Object.keys(opts).sort()).toEqual(['after', 'limit', 'served', 'stamped']);
+      // At major 2 the chain removes `bio`: the served body is what the index rows come from.
+      expect(opts.served?.body({ bio: 'x', title: 'Reed' }, 1)).toEqual({ title: 'Reed' });
+    } finally {
+      serveFlag.value = false;
+    }
+  });
+
+  it('🔴 serve time unreadable: the purge pauses before the page, pending, no attempt', async () => {
+    serveFlag.value = null;
+    try {
+      const { store, calls } = scriptedStore([]);
+      const left = await advanceStorageEraseRun(run(), {
+        store,
+        load: async () => READY,
+        isOn: on,
+        persist: noPersist,
+      });
+      expect(calls).toEqual([]);
+      expect(left).toMatchObject({
+        status: 'pending',
+        lastError: 'paused: app-blocks-storage-serve-time could not be read',
+        attempts: 0,
+      });
+    } finally {
+      serveFlag.value = false;
+    }
+  });
+
   it('🔴 pages stamped, under a collection with no major, and counts each skipped document once', async () => {
     const { store, calls } = scriptedStore(
       [

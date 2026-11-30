@@ -4321,14 +4321,22 @@ async function approveRequestUnderClaim(
       : new Map();
   // APP STORAGE SERVE TIME (flag `app-blocks-storage-serve-time`, per app): no data run is ever
   // reserved, only reindex runs (`serveTimeRunPlan`): stored bodies are carried at read time.
-  // Off: the plan as computed. The erase reservation below keeps the full plan either way.
-  const storageRuns =
-    existingAppBlock &&
-    (await (
-      await import('~/server/services/apps/storage-serve-time')
-    ).isServeTimeOn(existingAppBlock.id))
-      ? serveTimeRunPlan({ plans: storageMigrations.plans, reindex: indexRebuilds, next: manifest })
-      : { plans: storageMigrations.plans, reindex: indexRebuilds };
+  // Off: the plan as computed. Read FAIL-CLOSED: when the flag cannot be read, a version whose plan
+  // would rewrite stored documents is refused (approve again), never reserved as a data run. The
+  // erase reservation below keeps the full plan either way.
+  const serveTime = existingAppBlock
+    ? await (
+        await import('~/server/services/apps/storage-serve-time')
+      ).readServeTime(existingAppBlock.id)
+    : false;
+  if (serveTime === null && storageMigrations.plans.size > 0) {
+    throw new Error(
+      'App Storage could not decide how to migrate the stored documents of this version (a platform setting could not be read). Nothing was changed; approve again in a minute.'
+    );
+  }
+  const storageRuns = serveTime
+    ? serveTimeRunPlan({ plans: storageMigrations.plans, reindex: indexRebuilds, next: manifest })
+    : { plans: storageMigrations.plans, reindex: indexRebuilds };
 
   // APP STORAGE PERMISSION HOOKS — the submit pin, again, against the bytes this approve will
   // ship: the stored bundle, or for a push-originated request the repo at the reviewed sha (which

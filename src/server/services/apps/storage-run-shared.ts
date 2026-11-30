@@ -38,3 +38,20 @@ export async function isAppFlagOn(
     return false;
   }
 }
+
+/**
+ * A per-app Flipt flag read FAIL-CLOSED: true or false when Flipt answered, null when it could not
+ * be read (unreachable with no snapshot, an unknown key, an error). For a decision that must not
+ * default to "off": a null is never read as either answer.
+ */
+export async function readAppFlag(
+  flag: 'APP_BLOCKS_STORAGE_MIGRATION_HOLD' | 'APP_BLOCKS_STORAGE_SERVE_TIME',
+  appBlockId: string
+): Promise<boolean | null> {
+  try {
+    const { FLIPT_FEATURE_FLAGS, readFliptBoolean } = await import('~/server/flipt/client');
+    return (await readFliptBoolean(FLIPT_FEATURE_FLAGS[flag], appBlockId)) ?? null;
+  } catch {
+    return null;
+  }
+}
