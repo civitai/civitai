@@ -862,10 +862,18 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       WHERE pem."entityType" = 'Post' AND pem."entityId" = p.id AND pem.status = 'Succeeded'
       AND pem."updatedAt" <= now() - interval '1 minute'
       )
-      AND NOT EXISTS (
-      SELECT 1 FROM "TextScanHold" pth
-      WHERE pth."entityType" = 'Post' AND pth."entityId" = p.id AND pth.label = 'csam'
-      AND pth.status IN ('Pending', 'Confirmed')
+      AND NOT (
+      EXISTS (SELECT 1 FROM "TextScanHold" qh
+      WHERE qh."entityType" = 'Post' AND qh."entityId" = p."id"
+      AND (qh.label = 'csam' AND qh.status IN ('Pending', 'Confirmed')))
+      OR EXISTS (SELECT 1 FROM "EntityModeration" qm
+      WHERE qm."entityType" = 'Post' AND qm."entityId" = p."id"
+      AND qm."status" = 'Succeeded' AND 'csam' = ANY(qm."triggeredLabels")
+      AND NOT EXISTS (SELECT 1 FROM "TextScanHold" qd
+      WHERE qd."entityType" = 'Post' AND qd."entityId" = p."id"
+      AND qd."label" = 'csam' AND qd."status" = 'Dismissed'
+      AND qd."textHash" = qm."result"->>'textHash'
+      AND qd."meta"->>'decision' IS DISTINCT FROM 'superseded'))
       )
       AND u."bannedAt" IS NULL
       AND NOT u.muted

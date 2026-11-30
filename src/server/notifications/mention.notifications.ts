@@ -18,6 +18,7 @@ import {
   v3ThreadDetails,
   withIndefiniteArticle,
 } from '~/server/notifications/comment.notifications';
+import { csamQueueHeldText } from '@civitai/shared/held-url';
 import { postModelVisibleToColumnSql } from '~/server/utils/poi-model-visibility';
 
 /**
@@ -127,27 +128,22 @@ export const articleMentionsSql = (lastSent: string) => `
           AND u."bannedAt" IS NULL
           AND NOT u.muted`;
 
+// The callback writes the verdict before any csam hold; a verdict counts once it is this old.
 const POST_VERDICT_SETTLE = '1 minute';
 
 /**
- * The post's title and description have a text-scan verdict and no csam hold is open on them, as
- * the article reader waits for `ingestion = 'Scanned'`. An edit to that text marks the verdict
- * Pending in its own transaction (`markPostTextVerdictStale`).
- *
- * The callback writes the verdict row before any csam hold, so a verdict counts only once it is
- * `POST_VERDICT_SETTLE` old. The stamp (`stampPostTextVerdict`) lands after it, which brings the
- * post back into the lookback.
+ * The post's title and description have a text-scan verdict and are not held for the csam queue
+ * (`csamQueueHeldText`: a live hold, or a csam verdict no moderator dismissed, since the verdict is
+ * recorded before its hold), as the article reader waits for `ingestion = 'Scanned'`. An edit to
+ * that text marks the verdict Pending in its own transaction (`markPostTextVerdictStale`), and the
+ * verdict's callback stamps `updatedAt` (`stampPostTextVerdict`) to bring the post back into the read.
  */
 const postTextScannedAndNotHeld = (p: string) => `EXISTS (
             SELECT 1 FROM "EntityModeration" pem
             WHERE pem."entityType" = 'Post' AND pem."entityId" = ${p}.id AND pem.status = 'Succeeded'
               AND pem."updatedAt" <= now() - interval '${POST_VERDICT_SETTLE}'
           )
-          AND NOT EXISTS (
-            SELECT 1 FROM "TextScanHold" pth
-            WHERE pth."entityType" = 'Post' AND pth."entityId" = ${p}.id AND pth.label = 'csam'
-              AND pth.status IN ('Pending', 'Confirmed')
-          )`;
+          AND NOT ${csamQueueHeldText('Post', `${p}."id"`)}`;
 
 export const POST_MENTION_CAP = 10;
 export const POST_MENTION_EDIT_WINDOW = '30 days';
@@ -185,8 +181,7 @@ export const postMentionsSql = (lastSent: string) => `
             AND ${postModelVisibleToColumnSql('p', 'ru.id')}`,
         })}
         ) pm
-        -- Matches "Post_mention_scan_idx" exactly (expression and partial predicate), or this is a
-        -- seq scan of every post each run.
+        -- Expression and predicate must match "Post_mention_scan_idx" exactly, or the planner skips it.
         WHERE ${POST_TOUCHED_AT} > ${since(lastSent)}
           AND p."publishedAt" IS NOT NULL
           AND p.detail LIKE '%"mention:%'

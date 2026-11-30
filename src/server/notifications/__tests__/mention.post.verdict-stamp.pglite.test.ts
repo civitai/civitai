@@ -32,7 +32,11 @@ beforeAll(async () => {
     CREATE TABLE "EntityModeration" (
       "entityType" text, "entityId" int, status text, "updatedAt" timestamp(3)
     );
-    CREATE TABLE "TextScanHold" ("entityType" text, "entityId" int, label text, status text);
+    CREATE TABLE "TextScanHold" (
+      "entityType" text, "entityId" int, label text, status text, "textHash" text, meta jsonb
+    );
+    ALTER TABLE "EntityModeration" ADD COLUMN "triggeredLabels" text[] NOT NULL DEFAULT '{}',
+      ADD COLUMN result jsonb;
     CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int NOT NULL, poi boolean NOT NULL DEFAULT false);
     CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL);
     CREATE TABLE "UserEngagement" ("userId" int, "targetUserId" int, type text);

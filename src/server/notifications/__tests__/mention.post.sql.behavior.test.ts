@@ -35,9 +35,12 @@ beforeAll(async () => {
     CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int NOT NULL, poi boolean NOT NULL DEFAULT false);
     CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL);
     CREATE TABLE "EntityModeration" (
-      "entityType" text, "entityId" int, status text, "updatedAt" timestamp(3)
+      "entityType" text, "entityId" int, status text, "updatedAt" timestamp(3),
+      "triggeredLabels" text[] NOT NULL DEFAULT '{}', result jsonb
     );
-    CREATE TABLE "TextScanHold" ("entityType" text, "entityId" int, label text, status text);
+    CREATE TABLE "TextScanHold" (
+      "entityType" text, "entityId" int, label text, status text, "textHash" text, meta jsonb
+    );
     CREATE TABLE "UserEngagement" ("userId" int, "targetUserId" int, type text);
     CREATE TABLE "UserNotificationSettings" ("userId" int, type text);
   `);
@@ -54,10 +57,11 @@ beforeEach(async () => {
 const mention = (id: number) =>
   `<span data-type="mention" data-id="mention:${id}" data-label="u${id}">@u${id}</span>`;
 
-/** The post's text-scan verdict, recorded `ago`. */
-const verdict = (postId: number, status = 'Succeeded', ago = '10 minutes') =>
+/** The post's text-scan verdict. */
+const verdict = (postId: number, status = 'Succeeded', labels = '{}', ago = '10 minutes') =>
   db.exec(
-    `INSERT INTO "EntityModeration" VALUES ('Post', ${postId}, '${status}', now() - interval '${ago}')`
+    `INSERT INTO "EntityModeration" ("entityType", "entityId", status, "updatedAt", "triggeredLabels", result)
+     VALUES ('Post', ${postId}, '${status}', now() - interval '${ago}', '${labels}', '{"textHash":"t1"}')`
   );
 
 /** A live public post by AUTHOR, published just after LAST_SENT and scanned, naming `ids`. */
@@ -121,16 +125,31 @@ describe('post @mentions', () => {
     expect(await recipients()).toEqual([]);
   });
 
-  it('a verdict only counts once it has settled, so a csam hold written after it is seen', async () => {
+  it('a verdict only counts once it has settled', async () => {
     await post([2], {}, false);
-    await verdict(1, 'Succeeded', '10 seconds');
+    await verdict(1, 'Succeeded', '{}', '10 seconds');
     expect(await recipients()).toEqual([]);
+  });
+
+  it('a csam verdict whose hold is not written yet notifies nobody', async () => {
+    await post([2], {}, false);
+    await verdict(1, 'Succeeded', '{csam}');
+    expect(await recipients()).toEqual([]);
+  });
+
+  it('a csam verdict a moderator dismissed for this text no longer holds it back', async () => {
+    await post([2], {}, false);
+    await verdict(1, 'Succeeded', '{csam}');
+    await db.exec(`INSERT INTO "TextScanHold" VALUES ('Post', 1, 'csam', 'Dismissed', 't1', '{}')`);
+    expect(await recipients()).toEqual([2]);
   });
 
   it.each(['Pending', 'Confirmed'])(
     'a %s csam hold on the post notifies nobody',
     async (status) => {
-      await db.exec(`INSERT INTO "TextScanHold" VALUES ('Post', 1, 'csam', '${status}')`);
+      await db.exec(
+        `INSERT INTO "TextScanHold" VALUES ('Post', 1, 'csam', '${status}', 't1', '{}')`
+      );
       await post([2]);
       expect(await recipients()).toEqual([]);
     }
@@ -138,7 +157,8 @@ describe('post @mentions', () => {
 
   it('a dismissed csam hold, or a hold on another label, does not hold it back', async () => {
     await db.exec(`
-      INSERT INTO "TextScanHold" VALUES ('Post', 1, 'csam', 'Dismissed'), ('Post', 1, 'nsfw', 'Pending');
+      INSERT INTO "TextScanHold" VALUES
+        ('Post', 1, 'csam', 'Dismissed', 't1', '{}'), ('Post', 1, 'nsfw', 'Pending', 't1', '{}');
     `);
     await post([2]);
     expect(await recipients()).toEqual([2]);

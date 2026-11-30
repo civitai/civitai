@@ -120,7 +120,11 @@ describe('an edit to a scanned, published post', () => {
       CREATE TABLE "EntityModeration" (
         "entityType" text, "entityId" int, status text, "updatedAt" timestamp(3)
       );
-      CREATE TABLE "TextScanHold" ("entityType" text, "entityId" int, label text, status text);
+      CREATE TABLE "TextScanHold" (
+        "entityType" text, "entityId" int, label text, status text, "textHash" text, meta jsonb
+      );
+      ALTER TABLE "EntityModeration" ADD COLUMN "triggeredLabels" text[] NOT NULL DEFAULT '{}',
+        ADD COLUMN result jsonb, ADD COLUMN "workflowId" text;
       CREATE TABLE "UserEngagement" ("userId" int, "targetUserId" int, type text);
       CREATE TABLE "UserNotificationSettings" ("userId" int, type text);
     `);
@@ -131,7 +135,8 @@ describe('an edit to a scanned, published post', () => {
       TRUNCATE "EntityModeration";
       UPDATE "Post" SET "publishedAt" = now() - interval '1 day', detail = '<p>hello</p>',
         "updatedAt" = now() - interval '1 day' WHERE id = 5;
-      INSERT INTO "EntityModeration" VALUES ('Post', 5, 'Succeeded', now() - interval '1 day');
+      INSERT INTO "EntityModeration" ("entityType", "entityId", status, "updatedAt", "workflowId")
+      VALUES ('Post', 5, 'Succeeded', now() - interval '1 day', 'wf-old');
     `);
     dbMock.dbWrite.$executeRaw.mockImplementation((async (
       strings: TemplateStringsArray,
@@ -161,6 +166,40 @@ describe('an edit to a scanned, published post', () => {
 
   it('a mention added by the edit is not sent under the old verdict', async () => {
     await updatePost({ id: 5, user: owner, detail: `<p>hello ${mention}</p>` });
+    expect(await recipients()).toEqual([]);
+  });
+
+  it("the old text's workflow cannot settle the row again after the edit", async () => {
+    const { recordTextScanSuccess } = await import('~/server/services/text-scan/record');
+    // Prisma's updateMany as recordTextScanSuccess calls it: matched on the workflow (or its marker).
+    dbMock.dbWrite.entityModeration.updateMany.mockImplementation((async ({
+      where,
+      data,
+    }: {
+      where: { entityType: string; entityId: number; workflowId: string | { in: string[] } };
+      data: { status: string };
+    }) => {
+      const ids = typeof where.workflowId === 'string' ? [where.workflowId] : where.workflowId.in;
+      const { affectedRows } = await pg.db.query(
+        `UPDATE "EntityModeration" SET status = $1
+         WHERE "entityType" = $2 AND "entityId" = $3 AND "workflowId" = ANY($4)`,
+        [data.status, where.entityType, where.entityId, ids]
+      );
+      return { count: affectedRows ?? 0 };
+    }) as never);
+    await updatePost({ id: 5, user: owner, detail: `<p>hello ${mention}</p>` });
+
+    const recorded = await recordTextScanSuccess({
+      entityType: 'Post',
+      entityId: 5,
+      workflowId: 'wf-old',
+      outcome: { triggeredLabels: [] },
+      output: {},
+      promptIds: {},
+      model: 'm',
+    } as never);
+
+    expect(recorded).toBe(false);
     expect(await recipients()).toEqual([]);
   });
 

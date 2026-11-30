@@ -13,10 +13,10 @@ export function postScannedTextChanged(before: PostText, after: PostText) {
 /**
  * Marks the post's verdict Pending in the edit's own transaction, so the old verdict never vouches
  * for the new text, even when the background rescan never runs (the retry cron picks the row up
- * after its Pending timeout).
+ * after its Pending timeout). Clearing the workflow makes a late callback for the old text stale.
  */
 export async function markPostTextVerdictStale(tx: Prisma.TransactionClient, postId: number) {
   await tx.$executeRaw`
-    UPDATE "EntityModeration" SET status = 'Pending', "updatedAt" = now()
+    UPDATE "EntityModeration" SET status = 'Pending', "workflowId" = NULL, "updatedAt" = now()
     WHERE "entityType" = 'Post' AND "entityId" = ${postId} AND status = 'Succeeded'`;
 }
