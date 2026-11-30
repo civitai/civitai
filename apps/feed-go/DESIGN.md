@@ -3722,7 +3722,7 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | Area | Ported | Falls back (reason) |
 |---|---|---|
 | Query | every key above except those on the right; an empty `query` (falsy: the database path); a truthy `query`, the text search (§16.11); `tag` (ASCII); unknown keys ignored and kept for `nextPage` (a key named after an `Object.prototype` member, `__proto__`, `constructor`, `toString`, …, is no ordinary unknown key in Node's `req.query`: it falls back as `v1-models-prototype-key`, ahead of the 401/429 answered here, with `FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK` on, default off; `/api/v1/images` does the same, §5.1) | a repeated `query`, or a truthy one with no search backend or (serving) `FEED_GO_V1_MODELS_SERVE_QUERY` off (`v1-models-query`), a text query with `page` (Node's 400), a cursor other than decimal digits or an empty `baseModels` value (each `v1-models-query` too), a text search the search guard did not make (`v1-models-query`), invalid UTF-8 (`v1-models-query-encoding`), a failed search (`v1-models-query-search-failed`), a non-ASCII `tag` or a blocked list holding a non-ASCII name (`v1-models-tag`: Go's lowercasing of such text is not always JS's `toLowerCase`), no cached blocked list (`blocked-tags-*`), every other schema key (`v1-models-<key>`: `tagname`, `supportsGeneration`, `checkpointType`, …), a signed-out `favorites`/`hidden` (`v1-models-authed-only`), `limit=0` or over 100 (`v1-models-limit`), the 429 (`v1-models-page-limit`), a Recently Added or unknown sort (`v1-models-sort`), a value `Number()` or zod reads otherwise (`v1-models-input-*`), a cursor Node answers with a 400 or reads through JS's Date parser (`v1-models-cursor`) |
-| Viewer | the list signed out, and with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` a public list request whose API key Node searches as signed out (§16.12), and with `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` a public list request whose session cookie resolves to nobody (§16.13); `[id]` always (it reads no session), and with `FEED_GO_V1_BEARER_AUTH` an API credential on `[id]` that Node answers with the same body (§16.10) | a list session (`v1-models-session`; a banned one, with `FEED_GO_V1_MODELS_SERVE_SESSION_ANON`, `v1-models-session-banned`); API credentials (`bearer-token`; on `[id]` with `FEED_GO_V1_BEARER_AUTH`, the cases of §16.10; on the public list with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, those of §16.12) |
+| Viewer | the list signed out, and with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` a public list request whose API key Node searches as signed out (§16.12), and with `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` a public list request whose session cookie resolves to nobody (§16.13), and with `FEED_GO_V1_MODELS_SERVE_SIGNED_IN` a signed-in session's or full-scope key's user as the viewer (§16.14); `[id]` always (it reads no session), and with `FEED_GO_V1_BEARER_AUTH` an API credential on `[id]` that Node answers with the same body (§16.10) | a list session (`v1-models-session`; a banned one, with `FEED_GO_V1_MODELS_SERVE_SESSION_ANON`, `v1-models-session-banned`); API credentials (`bearer-token`; on `[id]` with `FEED_GO_V1_BEARER_AUTH`, the cases of §16.10; on the public list with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, those of §16.12) |
 | Statement | all four FROM forms, every sort but Recently Added, both cursor forms, the period bound, types, base models, username, `tag` (the blocked-name empty page, the Tag lookup, its `EXISTS`), ids, earlyAccess, archived, the addons' POI/minor/tag clauses | a username the replica does not hold (`v1-models-username-miss`) |
 | Caches | every hit; the paid-access and metric-privacy misses (their lookups are plain replica reads); a tag-name miss with `FEED_GO_COMPUTE_MISSES` (tagCache's lookup, §16.7); the showcase images and their tag ids read exactly as model.getAll reads them (`hydrate.Sources.VersionImages`, §16.7); with `FEED_GO_COMPUTE_MISSES`, in a shadow sample always and on a public request (either route) each behind its own switch (§16.7): a model-data miss (`FEED_GO_V1_MODELS_SERVE_DATA_MISS`), a model-tags miss (`FEED_GO_V1_MODELS_SERVE_TAGS_MISS`), a stale tag name (`FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE`), a version-showcase miss Node's fetch looks up (`FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS`, §16.9), a version-files miss or stale entry (`FEED_GO_V1_MODELS_SERVE_FILES_MISS`) | each of those four with its switch off or the miss computation off (`v1-models-data-miss`, `v1-models-tags-miss`, `v1-models-tag-name-stale`, `v1-models-showcase-miss`), a lag-flagged model-data miss where model-data is not written back (`v1-models-data-miss`), a files miss with its switch off (`v1-models-files-miss`), a membership miss (`v1-models-membership-miss`), a tag-name miss with `FEED_GO_COMPUTE_MISSES` off, a showcase-images or image-tag-ids miss with it off (`model-images-miss`, `tag-ids-miss`; a failed lookup is `<reason>-failed`), a stale files entry with its switch off (`v1-models-files-stale`), a gallery-settings key Node would rebuild (`gallery-settings-miss`), a held model whose settings carry no level; where one of those misses is a cache GET that failed (not `redis.Nil`: a transport failure, a shard down), that cache's own read-failure reason instead (`v1-models-data-read-failed`, `v1-models-tags-read-failed`, `v1-models-tag-name-read-failed`, `v1-models-files-read-failed`, `v1-models-membership-read-failed`), so a read failure is never counted as a content miss |
 | Curated showcases | an uncurated version (§16.9) | a curated version (`v1-models-curated-showcase`), a showcase entry the cache does not hold without the miss computation (`v1-models-showcase-miss`; with it, a replica lookup: a row is curated, a failed read `v1-models-showcase-miss-failed`), an uncurated entry past the cache's hour (`v1-models-showcase-stale`); a failed showcase cache GET or a failed lag-flag read (with the computation) is `v1-models-showcase-miss-failed` too |
@@ -4442,7 +4442,7 @@ before the port, with the resolver the tRPC routes use (`v1ListSession`, `auth.R
 | The cookie resolves to | Node | Here |
 |---|---|---|
 | nobody: a token that does not verify here (see below on keys), a revoked one, the moderation account's, a memorialized account's (not impersonated), or no cookie under the names the host reads | the signed-out body, credentialed headers | answered: the signed-out body (the port reads the recorded resolution, `auth.WithResolved`, not the cookie again), the credentialed headers |
-| a user | searches as the user (own-content carve-outs, file preferences, metric privacy) | `v1-models-session` (not ported) |
+| a user | searches as the user (own-content carve-outs, file preferences, metric privacy) | `v1-models-session`; with `FEED_GO_V1_MODELS_SERVE_SIGNED_IN`, answered as that viewer or handed back under a narrower reason (§16.14) |
 | a banned user | 403 (`whenBanned: 'refuse'`) | `v1-models-session-banned` |
 | a resolve this service does not decide (`session-cache-miss`, `revocation-unconfirmed`, ...) | either | that reason |
 
@@ -4464,6 +4464,63 @@ switch off.
 
 **Serving it.** Session-cookie list requests reach this service only where the deployment routes them
 here; until then the switch changes nothing observable.
+
+### 16.14 Signed-in callers on the list (`FEED_GO_V1_MODELS_SERVE_SIGNED_IN`, default off)
+
+Off, a session cookie that resolves to a user is `v1-models-session` (§16.13) and a full-scope personal
+key is `v1-models-key-full` (§16.12), as before the switch existed. On (it needs
+`FEED_GO_SERVE_V1_MODELS` and at least one of `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` and
+`FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, the two reads whose signed-in callers it answers: startup refuses
+it otherwise), the PUBLIC list answers such a caller for that user as the viewer Node's handler
+searches as (`searchViewer`: the session's user, or a full-scope personal key's). It reuses the tRPC
+routes' viewer machinery: the session resolver (`auth.Resolver.Resolve`) for the cookie, and for the
+key `getBearerTokenUser`'s read of the key's user (`auth.Resolver.keyUser`, the same `session:data2`
+entry), through `auth.Resolver.ListCredentialViewer`, which reads the principal exactly once, as
+`ListCredential` does (the `lastUsedAt` behaviour is unchanged). The shadow is unchanged.
+
+**What a signed-in viewer changes on Node's list** (non-moderator; a moderator is handed back):
+
+| # | Node (file:line) | What the viewer changes | Here |
+|---|---|---|---|
+| 1 | `src/pages/api/v1/models/index.ts:84-85` | the browsing level is `nsfw`'s and the region's, **not** the user's saved level or `showNsfw` | the same level as signed out (nothing to port) |
+| 2 | `index.ts:57`, `:73-76`, `:104-108`, `:251-262` (`searchViewer`) | `favorites`/`hidden`/`followed`: the handler's `CollectionsRead` 401, the favourites collection, the user's own lists | handed back: `v1-models-signed-in-own-list` (session), `v1-models-key-own-list` (key) |
+| 3 | `index.ts:257-260`, `src/server/services/model.service.ts:1035`, `:1154-1161`, `:1275`, `src/server/services/blocked-browsing-tags.service.ts` (`resolveBrowsingSettingsAddons` moderator bypass) | a moderator searches with statuses, Private models, unrated models and no addon exclusions | handed back: `v1-models-signed-in-moderator` |
+| 4 | `model.service.ts:859-860` | `(poi = false OR mm."userId" = <viewer>)`: the viewer's own POI models | `v1models.RawQuery` binds the viewer |
+| 5 | `model.service.ts:862-867` | `(minor = false OR mm."userId" = <viewer>)` where the addons set `disableMinor` | the same clause |
+| 6 | `model.service.ts:869-876`, `:1590-1596` | `(NOT EXISTS (<excluded tag>) OR m."userId" = <viewer>)`; the transform still drops an excluded-tag model, the viewer's own included | the same clause, the same transform |
+| 7 | `blocked-browsing-tags.service.ts:55-63` (`isOwnScoped`) | a `username` filter naming the viewer keeps the addon tag exclusions off | handed back: `v1-models-signed-in-own-username` (also for a viewer whose username is not ASCII, with any `username` filter) |
+| 8 | `model.service.ts:7436-7440`, `blocked-browsing-tags.service.ts:178` | the showcase filter passes the viewer's own images | `v1models.viewerShowcaseFilter` |
+| 9 | `model.service.ts:7470-7480`, `:7526-7546` | metric privacy: the viewer's own models show their hidden downloads and tips, and their owner is no membership candidate | `versionParts.isOwner` |
+| 10 | `src/server/services/model-search.service.ts:356`, `:379`; `src/server/utils/model-helpers.ts:68-75` | each version's primary file is picked with `{ ...defaults, ...user.filePreferences }` | `v1models.FilePreferences` over the session entry's `filePreferences` (`auth.SessionUser.FilePreferences`); a value whose spread or `===` is not reproduced exactly (not an object; a scored key not a string): `v1-models-signed-in-file-preferences` |
+| 11 | `model.service.ts:847-857` (`modelNotWithheldSql`), `:7413` | none: the list passes `includeWithheld` | nothing to port |
+| 12 | `src/server/utils/endpoint-helpers.ts:856-864` | the credentialed headers (as for any cookie or key); a banned session is Node's 403 | unchanged (`v1-models-session-banned`); a banned or memorialized user's full key stands for no session: the signed-out body, as Node answers it |
+| 13 | `index.ts:126` | a signed-in caller is not shadow-sampled | the serve-side parity replay covers it (below) |
+| 14 | hidden preferences | none: this route reads no hidden-preferences cache; hidden tags, users and models reach it only as query keys (`excludedTagIds`, `excludedUserIds`, `excludedModelIds`), unported for every caller | unchanged (`v1-models-excluded*`) |
+
+A session-entry read that misses or fails keeps its own reason (`session-cache-miss`,
+`session-cache-cleared`, `session-id-mismatch`, `bearer-user-shape`, `bearer-system-account`). Known
+divergence, shared with the tRPC routes (§9): Node may roll a resolved session's cookie (a `Set-Cookie`
+on the answer); this service never sets one, so the caller's next Node request rolls it, and a
+serve-parity replay that Node rolled reads as a `set-cookie` header difference (the body is compared
+apart).
+
+**Measurement.** `feed_go_v1_models_list_session_total` gains `signed-in` (a non-banned user with the
+switch on: answered, or handed back under a `v1-models-signed-in-*` reason; `resolved` is then never
+counted). `feed_go_v1_models_list_key_total` gains `full-viewer` (a full key whose user was read) and
+`full-no-session` (a banned or memorialized user's full key: answered signed out); with the switch on,
+`full` is a full key whose user was not read here. All seeded at 0. The new reasons are not seeded:
+they cannot fire with the switch off.
+
+**Parity.** Every signed-in answer is replayed by the serve-side parity sampler (§7.2,
+`FEED_GO_SERVE_PARITY_SAMPLE_RATE`) to the Node app a hand-back reaches: a session's answer with the
+request's own cookies (a cookie is no API credential, so it was never `skipped_credential`), a full
+key's answer with its key (`parityReplaysCredential`, viewer class `full-key-user`; the served read had
+no `lastUsedAt` write due, so the replay writes nothing new). Node then searches as the same user, so
+any viewer-dependent difference reads as a `serve-parity` mismatch on `feed_go_shadow_compare_total`
+before any ramp.
+
+**Serving it.** Signed-in list requests reach this service only where the deployment routes them here;
+until then the switch changes nothing observable.
 
 ## 17. `model.getAssociatedResourcesCardData` (tRPC, shadow only)
 

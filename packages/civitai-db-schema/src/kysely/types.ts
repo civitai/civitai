@@ -3007,6 +3007,7 @@ export type Crucible = {
   takenDownById: number | null;
   takedownReason: string | null;
   takedownRefundsCreator: Generated<boolean>;
+  bannerAbove: Generated<boolean>;
 };
 export type CrucibleEngagement = {
   userId: number;

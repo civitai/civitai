@@ -66,9 +66,8 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
   PublicEndpoint: (handler: unknown) => handler,
 }));
 
-const { DIGEST_CURSOR_KEY, DIGEST_ITEM_LIMIT, runMissedNotificationDigest } = await import(
-  '~/server/services/notification-digest.service'
-);
+const { DIGEST_CURSOR_KEY, DIGEST_EXCLUDED_TYPES, DIGEST_ITEM_LIMIT, runMissedNotificationDigest } =
+  await import('~/server/services/notification-digest.service');
 const { getEmailUnsubscribeUrl } = await import('~/server/services/notification-email.service');
 const { MISSED_DIGEST_EMAIL_TYPE } = await import('~/server/notifications/missed-digest.constants');
 const { DIGEST_EVENTS_TABLE, getDigestClickUrl, verifyDigestClick } = await import(
@@ -111,9 +110,9 @@ const USERS: Array<[number, string | null, boolean, boolean, boolean]> = [
 // been sent one since; the "start floor" cases below delete these rows to start from a fresh enable.
 const STARTED_AT = '2026-11-08 12:00:00';
 
-const item = (id: number, message: string) => ({
+const item = (id: number, message: string, type = 'system-message') => ({
   id,
-  type: 'system-message',
+  type,
   category: 'Other' as const,
   details: { message, url: `/images/${id}` },
   createdAt: daysAgo(1),
@@ -282,7 +281,67 @@ describe('who gets the weekly digest', () => {
     expect(asked.find((u) => u.userId === 9)!.since).toEqual(daysAgo(6.5));
     const excluded = (h.unseen.mock.calls[0]![0] as UnseenNotificationsInput).excludeTypes;
     expect(excluded).toContain('service-deal-requested');
-    expect(excluded).not.toContain('system-message');
+    expect(excluded).toEqual(expect.arrayContaining(DIGEST_EXCLUDED_TYPES));
+    expect(excluded).toContain('system-message');
+  });
+
+  describe('account activity only', () => {
+    // The notifications app leaves out the asked-for types from the list and the count alike.
+    const serve = (rows: UnseenNotifications[]) =>
+      h.unseen.mockImplementation(async ({ users, excludeTypes }: UnseenNotificationsInput) => {
+        const asked = new Set(users.map((u) => u.userId));
+        return rows
+          .filter((u) => asked.has(u.userId))
+          .map((u) => {
+            const items = u.items.filter((i) => !(excludeTypes ?? []).includes(i.type));
+            return { ...u, items, total: u.total - (u.items.length - items.length) };
+          })
+          .filter((u) => u.total > 0);
+      });
+    const promo = (type: string) => item(1, 'Something new on Civitai', type);
+    const follow = () => ({
+      ...item(2, 'unused', 'followed-by'),
+      details: { username: 'SampleFollower' },
+    });
+    const forUser1 = (items: UnseenNotifications['items']): UnseenNotifications => ({
+      userId: 1,
+      total: items.length,
+      floor: false,
+      items,
+    });
+
+    // Written out, not read from the constant: a type dropped from it must fail here.
+    const NOT_ACCOUNT_ACTIVITY = [
+      'civitai-features',
+      'system-announcement',
+      'system-message',
+      'join-community',
+      'event-reminder',
+    ];
+    it.each(NOT_ACCOUNT_ACTIVITY)(
+      'a user whose only unseen item is %s gets no digest',
+      async (type) => {
+        serve([forUser1([promo(type)])]);
+        await run();
+        expect(mailedTo()).not.toContain('one@example.com');
+      }
+    );
+
+    it('positive control: a user whose only unseen item is account activity gets a digest', async () => {
+      serve([forUser1([follow()])]);
+      await run();
+      expect(mailedTo()).toContain('one@example.com');
+    });
+
+    it('lists and counts only the account item when an excluded one sits beside it', async () => {
+      serve([forUser1([promo('civitai-features'), follow()])]);
+      await run();
+      const { html, text } = mailFor('one@example.com');
+      expect(html).toContain('SampleFollower has followed you!');
+      expect(html).not.toContain('Something new on Civitai');
+      expect(text).toContain("You have 1 notification on Civitai you haven't seen.");
+      expect(text).not.toContain('and 1 more');
+    });
   });
 
   it('skips users outside the flag rollout before asking about them', async () => {

@@ -477,6 +477,7 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
             user: crucible.user,
             image: crucible.image,
             heroImage: crucible.heroImage,
+            bannerAbove: crucible.bannerAbove,
             _count: crucible._count,
             paidEntryCount,
             entrantCount: crucible.entrantCount,

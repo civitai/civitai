@@ -42,17 +42,15 @@ import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
-import {
-  Form,
-  InputCheckbox,
-  InputCreatableMultiSelect,
-  InputDatePicker,
-  InputMultiSelect,
-  InputRTE,
-  InputSelect,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputCreatableMultiSelect } from '~/libs/form/inputs/InputCreatableMultiSelect';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { TextInputWrapper } from '~/libs/form/components/TextInputWrapper';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';

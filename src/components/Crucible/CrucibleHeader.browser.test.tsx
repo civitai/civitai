@@ -52,6 +52,7 @@ const crucible = (rawEntries: number): CrucibleHeaderData => ({
   user: { id: 1, username: 'host', deletedAt: null, image: null } as never,
   image: null,
   heroImage: null,
+  bannerAbove: false,
   _count: { entries: rawEntries },
   paidEntryCount: 0,
   entrantCount: 0,

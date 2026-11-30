@@ -31,6 +31,9 @@ type shapeOptions struct {
 	// listing is the list's trainingDataListing (`file.visibility === Public && listed(file)`); `[id]`
 	// applies its own to the shaped body (withListableTrainingData), so it lists every Public file here.
 	listing *trainingDataFilter
+	// filePreferences is the list viewer's merged file preferences (ListViewer.FilePreferences), which
+	// pick each version's primary file; nil for the defaults (`[id]`, and a signed-out list caller).
+	filePreferences map[string]string
 }
 
 // creatorObject is `{ username, image: publicAvatarUrl(user, level) }`.
@@ -128,14 +131,28 @@ func (f fileView) nameFile() nameFile {
 // primaryFile is getPrimaryFile with the default preferences (format SafeTensor, size pruned, fp
 // fp16, quantType Q4_K_M): the highest score, ties broken by serving precision within one type.
 func primaryFile(files []fileView) int {
+	return primaryFileFor(files, nil)
+}
+
+// defaultFilePreferences is defaultFilePreferences.metadata (src/server/utils/model-helpers.ts).
+var defaultFilePreferences = map[string]string{"format": "SafeTensor", "size": "pruned", "fp": "fp16", "quantType": "Q4_K_M"}
+
+// preferenceWeights is preferenceWeight: the only metadata keys getPrimaryFile scores.
+var preferenceWeights = []struct {
+	key string
+	w   float64
+}{{"format", 100}, {"size", 10}, {"fp", 1}, {"quantType", 0.5}}
+
+// primaryFileFor is getPrimaryFile(files, { metadata: preferred }): preferred is the merged
+// preferences (FilePreferences), nil for the defaults (a signed-out caller's `user?.filePreferences`).
+func primaryFileFor(files []fileView, preferred map[string]string) int {
 	if len(files) == 0 {
 		return -1
 	}
-	preferred := map[string]string{"format": "SafeTensor", "size": "pruned", "fp": "fp16", "quantType": "Q4_K_M"}
-	weights := []struct {
-		key string
-		w   float64
-	}{{"format", 100}, {"size", 10}, {"fp", 1}, {"quantType", 0.5}}
+	if preferred == nil {
+		preferred = defaultFilePreferences
+	}
+	weights := preferenceWeights
 	score := func(f fileView) float64 {
 		s := 1000.0
 		// Object.entries(metadata): every published key toApiModelFile set, undefined ones included
@@ -292,7 +309,7 @@ func shapeVersion(v superjson.Object, model nameModel, mode string, o shapeOptio
 			files = append(files, viewFile(obj))
 		}
 	}
-	pi := primaryFile(files)
+	pi := primaryFileFor(files, o.filePreferences)
 	if pi < 0 {
 		return nil, nil
 	}

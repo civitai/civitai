@@ -396,6 +396,15 @@ type Server struct {
 	// headers, instead of handing every one back (`v1-models-session-cookie`). A resolved user is still
 	// handed back. The shadow is unaffected. Off, the route behaves exactly as before it existed.
 	V1ListAnonSessions bool
+	// V1ListSignedIn is FEED_GO_V1_MODELS_SERVE_SIGNED_IN (default off; needs FEED_GO_SERVE_V1_MODELS
+	// and FEED_GO_V1_MODELS_SERVE_SESSION_ANON or FEED_GO_V1_MODELS_SERVE_CREDENTIAL): on the PUBLIC
+	// `GET /api/v1/models` route, a session cookie V1ListAnonSessions resolves to a non-banned user, and
+	// a full-scope personal key V1ModelsServeCredential reads, are answered for that user as the viewer
+	// (v1models.ListViewer; DESIGN.md §16.14) instead of handed back (`v1-models-session`,
+	// `v1-models-key-full`). A moderator, a query naming an own list and file preferences not read here
+	// are still handed back, each under its own `v1-models-signed-in-*` reason. The shadow is
+	// unaffected. Off, the route behaves exactly as before it existed.
+	V1ListSignedIn bool
 	// V1ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off; needs FEED_GO_BEARER_AUTH): a
 	// `/api/v1/images` SHADOW sample carrying an API credential (its description, never the key) is
 	// computed for the viewer the key stands for (auth.Resolver.ImagesCredential; DESIGN.md §13.8.1)
