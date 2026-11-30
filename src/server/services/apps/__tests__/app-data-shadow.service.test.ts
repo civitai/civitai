@@ -26,6 +26,8 @@ type Call = { url: string; headers: Record<string, string>; timeoutMs: number };
 let calls: Call[];
 let flagCalls: [string, string][];
 let flag: boolean;
+let carried: boolean;
+let carriedCalls: string[];
 let config: AppDataShadowConfig;
 let random: number;
 let major: () => Promise<number | null>;
@@ -37,6 +39,10 @@ function makeShadow() {
     enabled: async (appBlockId, blockId) => {
       flagCalls.push([appBlockId, blockId]);
       return flag;
+    },
+    carried: async (appBlockId) => {
+      carriedCalls.push(appBlockId);
+      return carried;
     },
     config: () => config,
     random: () => random,
@@ -116,6 +122,8 @@ beforeEach(async () => {
   flagCalls = [];
   logs = [];
   flag = true;
+  carried = false;
+  carriedCalls = [];
   random = 0;
   config = { url: BASE, sample: 1, maxInFlight: 4, timeoutMs: 1700 };
   major = async () => 3;
@@ -125,6 +133,19 @@ beforeEach(async () => {
 });
 
 describe('which lists are shadowed', () => {
+  it('🔴 an app served at the current major (serve-time on): no shadow call, and nothing is counted', async () => {
+    carried = true;
+    await makeShadow().shadow(input());
+    expect(carriedCalls).toEqual(['apb_bench01']);
+    expect(calls).toEqual([]);
+    expect(await moved()).toEqual([]);
+    // Control: the same list from an app served as stored is asked and compared.
+    carried = false;
+    await makeShadow().shadow(input());
+    expect(calls).toHaveLength(1);
+    expect(await moved()).toEqual(expect.arrayContaining(['requests_total{compared}:1']));
+  });
+
   it('🔴 flag off: no shadow call, and nothing is counted', async () => {
     flag = false;
     await makeShadow().shadow(input());
@@ -459,6 +480,7 @@ describe('🔴 a failing shadow never touches the served answer', () => {
       enabled: async () => {
         throw new Error('flipt down');
       },
+      carried: async () => false,
       config: () => config,
       random: () => 0,
       fetch: async () => registryAnswer([R1])(),
@@ -468,6 +490,7 @@ describe('🔴 a failing shadow never touches the served answer', () => {
     await expect(throwing.shadow(input())).resolves.toBeUndefined();
     const badConfig = createAppDataShadow({
       enabled: async () => true,
+      carried: async () => false,
       config: () => {
         throw new Error('env unreadable');
       },

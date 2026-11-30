@@ -11,6 +11,7 @@ import {
 import { storedSourceImageIds } from '~/server/utils/source-image-ids';
 import { ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { imageVisibilityConditions } from '~/server/services/image-visibility.service';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import {
   credentialViews,
@@ -212,7 +213,10 @@ export async function viewerCanSeeSourceMedia(
     WHERE ${Prisma.join(
       [
         Prisma.sql`i.id IN (${Prisma.join(sourceIds)})`,
-        ...imageVisibilityConditions({ userId: ctx.user?.id, isModerator: actsAsModerator(ctx) }),
+        ...imageVisibilityConditions({
+          userId: ownerOrModeratorViewer(ctx)?.id,
+          isModerator: actsAsModerator(ctx),
+        }),
       ],
       ' AND '
     )}

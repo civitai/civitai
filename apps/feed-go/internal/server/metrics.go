@@ -43,12 +43,31 @@ type Metrics struct {
 	// ServeParity counts the serve-side parity sampler's replays by outcome (feed_go_serve_parity_total:
 	// endpoint, outcome: ServeParityOutcomes).
 	ServeParity *prometheus.CounterVec
+	// SearchParityIndexReads counts the index stamp reads of the site-search replay's churn check, one
+	// per index read (feed_go_search_parity_index_reads_total: feed_endpoint site-search, phase before | after, result ok | error | forbidden (a 401/403: the key lacks the read);
+	// FEED_GO_SEARCH_PARITY_FACET_COUNTS, serveparity_search.go).
+	SearchParityIndexReads *prometheus.CounterVec
+	// SearchParityChurn counts the site-search replays whose only difference is a churnable count over
+	// the same hits (searchChurnable), by the churn check's verdict (feed_go_search_parity_churn_total:
+	// feed_endpoint site-search, verdict moved, counted facet_counts; unmoved and unread, counted membership).
+	SearchParityChurn *prometheus.CounterVec
 
 	// ShadowViewer counts the body comparison results of the endpoints whose answer reports a viewer
 	// class (model-associated: modelfeed.ViewerClasses; the tRPC feeds: FeedViewerClasses), so a serve
 	// gate can require samples per class (endpoint, viewer, result: ShadowResults' values). Seeded for
 	// each class's match result.
 	ShadowViewer *prometheus.CounterVec
+	// SSRShadowResults, SSRShadowDiffs, SSRShadowResponse and SSRShadowViewer are the same four
+	// comparisons for the shadow samples the Node app posts of its page prefetches
+	// (ShadowRequest.Source ShadowSourceSSR: feed_go_ssr_shadow_compare_total,
+	// feed_go_ssr_shadow_field_diffs_total, feed_go_ssr_shadow_response_total,
+	// feed_go_ssr_shadow_compare_viewer_total). Families of their own, so every series of the shadow
+	// families, and every sum over them (the recorded parity ratios, the canary gates), counts the
+	// /api/trpc samples alone, as before page prefetches were sampled. Created on first use.
+	SSRShadowResults  *prometheus.CounterVec // endpoint, result
+	SSRShadowDiffs    *prometheus.CounterVec // endpoint, category, kind
+	SSRShadowResponse *prometheus.CounterVec // endpoint, result
+	SSRShadowViewer   *prometheus.CounterVec // endpoint, viewer, result
 
 	// ShadowResponse counts the header comparison of each compared sample, beside the body's
 	// ShadowResults (endpoint, result: match|mismatch|uncompared).
@@ -116,6 +135,10 @@ type Metrics struct {
 	// CacheWrites counts the cache writes of write-back (feed_go_cache_writes_total: cache, result:
 	// written | nx_lost | error), per key. Seeded only for the written-back caches (SeedCacheWrites).
 	CacheWrites *prometheus.CounterVec
+	// BearerLastUsed counts the due API-key lastUsedAt writes (feed_go_bearer_last_used_total: result,
+	// auth.LastUsedResults) with FEED_GO_BEARER_LAST_USED_WRITE. Not per endpoint: a key is resolved
+	// before any endpoint's compute. Seeded only with the switch on (SeedBearerLastUsed).
+	BearerLastUsed *prometheus.CounterVec
 	// SearchRejected counts the text searches of GET /api/v1/models the search guard did not make
 	// (feed_go_search_rejected_total: why = open | busy; v1models.MeiliClient.OnReject). Each is a
 	// `v1-models-query` fallback too, which alone would not tell it from the switch being off.
@@ -146,6 +169,22 @@ type Metrics struct {
 	// 503 here (feed.WithFeedRetry), by outcome (feed_go_feed_retry_total: endpoint, outcome, one of
 	// feed.RetryOutcomes). Seeded on the infinite route.
 	FeedRetry *prometheus.CounterVec
+	// ParityLongRefused counts the FEED_GO_NODE_TIMEOUT_PARITY and FEED_GO_V1_NODE_TIMEOUT_PARITY
+	// computations that reached the request budget with every long slot taken
+	// (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT) and so ended as the `deadline` fallback, as without the
+	// switch (Server.parityLongSlot). Seeded on the four routes they cover.
+	ParityLongRefused *prometheus.CounterVec
+	// V1ModelsListKey counts the public `GET /api/v1/models` requests carrying an API credential that
+	// V1ModelsServeCredential decided, by key class (feed_go_v1_models_list_key_total: endpoint,
+	// class: auth.ListKeyClasses), served or handed back alike, so the share Node searches for signed
+	// out can be read off the traffic this service receives. Seeded on the list for every class.
+	V1ModelsListKey *prometheus.CounterVec
+	// TRPCEntry counts requests reaching a public tRPC route by how they entered (TRPCEntryLabel):
+	// entry is trpc-go (the ingress path rewrite turned /api/trpc-go/<procedure> into it, so X-Replaced-Path is
+	// set) or node-path (the request came on /api/trpc/<procedure> itself: the edge route, signed out,
+	// or its cookie twin, signed in); session is cookie when the request names a session cookie
+	// (v1models.HasSessionCookie), else none. Counted before anything else runs, served or not.
+	TRPCEntry *prometheus.CounterVec
 	// MetricsFullWait counts the image.getImagesAsPostsInfinite metrics lookups continued to Node's
 	// budget under FEED_GO_AS_POSTS_METRICS_FULL_WAIT (hydrate.MissCompute.MetricsFullWait), by outcome
 	// (feed_go_metrics_full_wait_total: feed_endpoint, outcome, one of hydrate.FullWaitOutcomes). Only
@@ -176,6 +215,19 @@ func (m *Metrics) ObserveCacheWrite(cache, result string, n int) {
 	m.CacheWrites.WithLabelValues(cache, result).Add(float64(n))
 }
 
+// ObserveBearerLastUsed is auth.APIKeys' OnLastUsed.
+func (m *Metrics) ObserveBearerLastUsed(result string) {
+	m.BearerLastUsed.WithLabelValues(result).Inc()
+}
+
+// SeedBearerLastUsed creates the lastUsedAt write counter's series for every result, so a process with
+// the write on that has made none reads 0 rather than an absent series.
+func (m *Metrics) SeedBearerLastUsed() {
+	for _, r := range auth.LastUsedResults {
+		m.BearerLastUsed.WithLabelValues(r)
+	}
+}
+
 // SeedCacheWrites creates the write counter's series of caches (the written-back ones) for every
 // result, so a write-back cache that has written nothing, or lost no race, reads 0 rather than an
 // absent series.
@@ -195,7 +247,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m := &Metrics{
 		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_requests_total",
-			Help: "Requests by mode (serve|shadow) and outcome (served|served_empty|served_cached|fallback|error|region_blocked|feed_unavailable|not_found|fixed_answer).",
+			Help: "Requests by mode (serve|shadow|ssr) and outcome (served|served_empty|served_cached|fallback|error|region_blocked|feed_unavailable|not_found|fixed_answer; ssr also bad_request).",
 		}, []string{EndpointLabel, "mode", "outcome"}),
 		Fallbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_fallback_total",
@@ -222,6 +274,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_eval_capture_rows_dropped_total",
 			Help: "Eval capture rows the ClickHouse writers dropped, by table (samples | cases) and reason (queue_full, marshal, http_4xx, http_5xx, http_other, transport, shutdown).",
 		}, []string{"table", "reason"}),
+		SearchParityIndexReads: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_search_parity_index_reads_total",
+			Help: "Search index updatedAt reads of the site-search serve-parity churn check (FEED_GO_SEARCH_PARITY_FACET_COUNTS), one per index, by phase (before: just before the served request's backend call, on a sampled request; after: once Node answered a replay whose only difference is a churnable count) and result (ok | error | forbidden: a 401 or 403, the key may not read index metadata, so the check never reads a stamp).",
+		}, []string{EndpointLabel, "phase", "result"}),
+		SearchParityChurn: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_search_parity_churn_total",
+			Help: "Site-search serve-parity replays whose only difference is a count over the same hits that index churn can explain, by verdict of the index updatedAt check (FEED_GO_SEARCH_PARITY_FACET_COUNTS): moved (every index the request read moved between the two reads: result facet_counts), unmoved (one did not: membership), unread (a read was not taken or failed: membership).",
+		}, []string{EndpointLabel, "verdict"}),
 		ServeParity: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_serve_parity_total",
 			Help: "Serve-side parity replays (a served answer re-asked of the Node app after the response), by outcome: compared, dropped_queue, skipped_bulkhead, skipped_credential, skipped_closing, upstream_error, upstream_status, timeout, bad_body.",
@@ -300,6 +360,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_cache_writes_total",
 			Help: "Cache writes of write-back (FEED_GO_CACHE_WRITEBACK), per key, by cache and result: written, nx_lost (a SET NX found the key filled by another writer since the read; nothing written) or error (the write failed). Series exist only for the written-back caches.",
 		}, []string{"cache", "result"}),
+		BearerLastUsed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_bearer_last_used_total",
+			Help: "Due API-key lastUsedAt writes (FEED_GO_BEARER_LAST_USED_WRITE), by result: written (the row updated), failed (the update failed or matched no row; the hour's claim released), nx_lost (another request, here or in the app, holds the hour's claim: no write) or busy (too many writes in flight: handed back unclaimed, bearer-last-used-busy).",
+		}, []string{"result"}),
 		SearchRejected: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_search_rejected_total",
 			Help: "Text searches (GET /api/v1/models `query`) not made, by why: open (the search circuit is open, or its half-open trial is in flight) or busy (the per-process concurrency cap is reached). Each is handed back to the app as a v1-models-query fallback.",
@@ -328,6 +392,18 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_feed_unavailable_total",
 			Help: "image.getInfinite 503s written here for a failed feed-service call (outcome feed_unavailable), by the fallback they replace: reason feed-unavailable (the call failed; detail is the error's class: deadline, timeout, conn_refused, conn_reset, dns, net_*, eof, json, other, ...) or feed-status (the feed answered a 5xx; detail is the status). A value outside those sets is other.",
 		}, []string{EndpointLabel, "reason", "detail"}),
+		TRPCEntry: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_trpc_entry_total",
+			Help: "Requests reaching a public tRPC route, by endpoint, entry (trpc-go: rewritten from /api/trpc-go/<procedure>, X-Replaced-Path set; node-path: sent on /api/trpc/<procedure>) and session (cookie: names a session cookie; none). Counted on arrival, whatever the outcome; it sees only the requests the ingress split sends to this service, never the Node share of a weighted route.",
+		}, []string{EndpointLabel, "entry", "session"}),
+		V1ModelsListKey: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_models_list_key_total",
+			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back). Counted whatever the outcome.",
+		}, []string{EndpointLabel, "class"}),
+		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_parity_long_refused_total",
+			Help: "FEED_GO_NODE_TIMEOUT_PARITY (image.getInfinite, model.getAll) and FEED_GO_V1_NODE_TIMEOUT_PARITY (GET /api/v1/models, GET /api/v1/images) computations that reached the request budget with every long slot of the pod taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT), and so ended as the deadline fallback, as without the switch.",
+		}, []string{EndpointLabel}),
 		FeedRetry: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_feed_retry_total",
 			Help: "image.getInfinite feed-service calls that failed as the app's 503 with FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE on, by what became of the one retry: recovered (the second call answered 200), failed (it failed again: the 503), other (another answer, handled as before), handed_back (too little of the request budget left for a whole call: handed back, the app's call is the retry), short_recovered (less than a whole call left, so a short second call was made with the time left under FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME, and it answered 200), short_handed_back (that short call failed too: handed back as before).",
@@ -371,6 +447,23 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m.ParityResults = shadowResults.MustCurryWith(prometheus.Labels{SourceLabel: SourceServeParity})
 	m.ParityDiffs = shadowDiffs.MustCurryWith(prometheus.Labels{SourceLabel: SourceServeParity})
 	m.ParityResponse = shadowResponse.MustCurryWith(prometheus.Labels{SourceLabel: SourceServeParity})
+	m.SSRShadowResults = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "feed_go_ssr_shadow_compare_total",
+		Help: "Body comparisons of the shadow samples the Node app posts of its page prefetches (source ssr), by result (feed_go_shadow_compare_total's values). Not in feed_go_shadow_compare_total.",
+	}, []string{EndpointLabel, "result"})
+	m.SSRShadowDiffs = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "feed_go_ssr_shadow_field_diffs_total",
+		Help: "Differing paths found by the page-prefetch shadow comparisons (source ssr), by path category and kind. Not in feed_go_shadow_field_diffs_total.",
+	}, []string{EndpointLabel, "category", "kind"})
+	m.SSRShadowResponse = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "feed_go_ssr_shadow_response_total",
+		Help: "Header comparisons of the page-prefetch shadow samples (source ssr; a prefetch has no response headers, so uncompared). Not in feed_go_shadow_response_total.",
+	}, []string{EndpointLabel, "result"})
+	m.SSRShadowViewer = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "feed_go_ssr_shadow_compare_viewer_total",
+		Help: "feed_go_ssr_shadow_compare_total by the sample's viewer class (anon, crawler, banned, user, moderator). Not in feed_go_shadow_compare_viewer_total.",
+	}, []string{EndpointLabel, "viewer", "result"})
+	reg.MustRegister(m.SSRShadowResults, m.SSRShadowDiffs, m.SSRShadowResponse, m.SSRShadowViewer)
 	m.seedOutcomes()
 	m.seedServeParity()
 	m.seedEvalCapture()
@@ -435,16 +528,29 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}
 	}
 	reg.MustRegister(m.ShadowViewer, m.ShadowResponseViewer)
-	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
+	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.SearchParityIndexReads, m.SearchParityChurn, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait)
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.BearerLastUsed, m.Errors, serveInFlight, m.SearchRejected,
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey)
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
+		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
+			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
+				m.TRPCEntry.WithLabelValues(e, entry, sess)
+			}
+		}
+	}
 	for _, o := range hydrate.FullWaitOutcomes {
 		m.MetricsFullWait.WithLabelValues(EndpointAsPosts, o)
 	}
 	for _, o := range feed.RetryOutcomes {
 		m.FeedRetry.WithLabelValues(EndpointInfinite, o)
+	}
+	for _, e := range []string{EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images} {
+		m.ParityLongRefused.WithLabelValues(e)
+	}
+	for _, c := range auth.ListKeyClasses {
+		m.V1ModelsListKey.WithLabelValues(EndpointV1Models, c)
 	}
 	for _, s := range []string{"host", "shared"} {
 		m.SessionCookieSlot.WithLabelValues(s)
@@ -460,6 +566,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 
 // ShadowResultValues are the `result` values of feed_go_shadow_compare_total: the classifiers' match,
 // fields, order and membership, the trivial and cached matches, and the compare path's own outcomes.
+// A site-search serve-parity replay can also count `facet_counts` (SearchFacetCountsResult, with
+// FEED_GO_SEARCH_PARITY_FACET_COUNTS on and the request's indexes moved): no shadow sample can, so it
+// is seeded under source="serve-parity" only (parityResults).
 var ShadowResultValues = []string{"match", "match_empty", "match_cached", "fields", "order", "membership", "unsupported", "deadline", "go_error", "bad_request"}
 
 // RequestOutcomes are the `outcome` values of feed_go_requests_total. region_blocked
@@ -468,8 +577,10 @@ var ShadowResultValues = []string{"match", "match_empty", "match_cached", "field
 // (OutcomeFeedUnavailable) is, the same way, the app's 503 written here on image.getInfinite for a
 // failed feed-service call. not_found (OutcomeNotFound) is, the same way, Node's 404 written here on
 // GET /api/v1/models/{id} for a model the statement finds no row for. fixed_answer
-// (OutcomeFixedAnswer) is, the same way, a response the Node app gives on the request alone written
-// here (a 405, a CORS preflight, a 401, a paging 429, a refused feed cursor's 400; fixed_answer.go).
+// (OutcomeFixedAnswer) is, the same way, a fixed Node response written here without computing an
+// answer: one the request alone decides (a 405, a CORS preflight, a 401, a paging 429, a refused feed
+// cursor's 400; fixed_answer.go), and on site search the profanity refusal's 422, whose verdict also
+// reads the moderators' lists (writeSearchRefusal).
 var RequestOutcomes = []string{"served", "served_empty", "served_cached", "fallback", "error", OutcomeRegionBlocked, OutcomeFeedUnavailable, OutcomeNotFound, OutcomeFixedAnswer}
 
 // computeFallbackReasons are the fallback reasons every compute can end in, whatever its endpoint
@@ -492,6 +603,9 @@ var computeFallbackReasons = []string{"deadline", "canceled", "panic"}
 func RequestFallbackReasons() map[string][]string {
 	// Every public route: the API request policy (apiRequestPolicy) and a method other than GET.
 	policy := []string{"method", "region-blocked", "crawler-user-agent"}
+	// The tRPC feed routes' policy (trpcRequestPolicy): with ServeCrawlers on, a crawler request only
+	// the app reads exactly.
+	trpcPolicy := sortedUnion(policy, []string{"crawler-unreadable"})
 	// The tRPC routes resolve a bearer credential (auth.bearerToken, resolveBearer).
 	bearer := []string{"bearer-malformed", "bearer-multiple-headers", "bearer-query-token"}
 	// The images input (feed.parseInput), on both image procedures.
@@ -502,13 +616,13 @@ func RequestFallbackReasons() map[string][]string {
 	// Both REST model routes: preflight's credential check, the conditional request, the host.
 	v1 := []string{"bearer-token", "v1-models-conditional", "v1-models-host"}
 
-	asPosts := sortedUnion(policy, bearer, imagesInput, []string{"verified-bot", "input-include-no-cosmetics"},
+	asPosts := sortedUnion(trpcPolicy, bearer, imagesInput, []string{"verified-bot", "input-include-no-cosmetics"},
 		prefixed("input-", feed.UnsupportedInputKeys()))
-	infinite := sortedUnion(policy, bearer, imagesInput, []string{
+	infinite := sortedUnion(trpcPolicy, bearer, imagesInput, []string{
 		"input-collectionTagId", "ids-not-int4", "collection-id", "collection-tag-id",
 		"infinite-user-zero", "prioritized-cursor", "collection-random-cursor", "collection-random-post-id",
 	}, prefixed("input-", feed.InfiniteUnsupportedInputKeys()))
-	modelGetAll := sortedUnion(policy, bearer, []string{
+	modelGetAll := sortedUnion(trpcPolicy, bearer, []string{
 		"verified-bot", "input-envelope", "input-invalid", "input-unknown-key", "input-ids",
 		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
 		"input-published-range",
@@ -518,6 +632,9 @@ func RequestFallbackReasons() map[string][]string {
 		"v1-models-query", "v1-models-limit", "v1-models-input-number", "v1-models-sort",
 		"v1-models-input-enum", "v1-models-input-duplicate", "v1-models-input-bool", "v1-models-ids",
 		"v1-models-page-limit", "v1-models-cursor",
+		// The input ports' narrower reasons (each only with its switch on).
+		"v1-models-input-enum-array", "v1-models-ids-number", "v1-models-query-cursor",
+		"v1-models-sort-recently-added-query",
 	}, prefixed("v1-models-", v1models.UnportedFallbackKeys()))
 	v1ModelsID := sortedUnion(policy, v1, []string{"v1-models-origin", "v1-models-path", "v1-models-id"})
 	// The REST images route: preflight's credential check, its serve-only checks, and feed.ParseV1 /
@@ -532,11 +649,13 @@ func RequestFallbackReasons() map[string][]string {
 	})
 	// The site-search route (sitesearch.go): its region block (no user-agent check: the path is not
 	// bot-aware), the method, the credential form, the path, the etag query, the body, the indexes, the
-	// address the rate limit keys on, and the profanity refusal civitai.com applies to any text.
+	// address the rate limit keys on, and the profanity refusal civitai.com applies to any text; with
+	// FEED_GO_SEARCH_ANSWER_METHOD on, the method hand-backs it cannot answer (searchMethod).
 	search := sortedUnion([]string{
 		"method", "region-blocked", "bearer-token", "search-path", "search-etag", "search-content-type",
 		"search-body-size", "search-input", "search-input-invalid", "search-input-duplicate",
 		"input-unknown-key", "search-index", "search-rate-limit-ip", "search-profanity",
+		"search-method-method", "search-method-path", "search-method-body", "search-method-conditional",
 	})
 	return map[string][]string{
 		EndpointAsPosts:     asPosts,
@@ -594,8 +713,8 @@ func outcomeReachable(endpoint, mode, outcome string) bool {
 	case OutcomeNotFound:
 		return mode == "serve" && endpoint == EndpointV1ModelsID
 	case OutcomeFixedAnswer:
-		// Every public route but site search, which writes none.
-		return mode == "serve" && endpoint != EndpointSearch
+		// Every public route (site search's is the profanity refusal, FEED_GO_SEARCH_SERVE_PROFANITY).
+		return mode == "serve"
 	}
 	return true
 }
@@ -667,8 +786,9 @@ func (m *Metrics) seedOutcomes() {
 var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch}
 
 // ErrorModes are the `mode` values of feed_go_errors_total: a compute error on the public route, in a
-// shadow sample or in a Go-first probe, and a fallback-proxy error.
-var ErrorModes = []string{"serve", "shadow", "probe", "proxy"}
+// shadow sample, in a Go-first probe or on the SSR serve endpoint (ModeSSR), and a fallback-proxy
+// error.
+var ErrorModes = []string{"serve", "shadow", "probe", "proxy", ModeSSR}
 
 // EndpointUnknown is feed_go_errors_total's feed_endpoint for an error under no known endpoint (a
 // proxied path no public route names).

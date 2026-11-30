@@ -425,9 +425,9 @@ func (s *Sources) VersionImages(ctx context.Context, versionIDs []int) (map[int]
 				list = append(list, m)
 			}
 		}
-		// The appendFn drops the images the minor content rule restricts before it reads their tags,
-		// on every read, for every viewer (an entry cached before the lookup left them out holds them).
-		// The same read drops the images at no selectable level.
+		// The appendFn drops the images the minor content rule restricts and those at no selectable
+		// level before it reads their tags, on every read, for every viewer (an entry cached before the
+		// lookup left them out holds them).
 		list = WithSelectableLevel(WithoutMinorMatureImages(list, ObjectField), ObjectField)
 		for _, m := range list {
 			if iid, ok := Int(ObjectField(m, "id")); ok {

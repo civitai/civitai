@@ -13,6 +13,7 @@ import { trackLikenessRequests } from '~/server/services/moderator.service';
 import { mapToViolationType, tosReasonUserMessage } from '~/server/common/tos-reasons';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
+import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
 import { getUserFollows, imageTagsCache } from '~/server/redis/caches';
 import { reportAcceptedReward } from '~/server/rewards';
 import type { GetByIdInput } from '~/server/schema/base.schema';
@@ -66,6 +67,7 @@ import { buildSearchActor } from '~/server/meilisearch/client';
 import {
   getGallerySettingsByModelId,
   getHeldGalleryLevel,
+  getGalleryPostIds,
   isModelGalleryWithheld,
   getHeldLevelsByPost,
   holdShowcaseImages,
@@ -105,6 +107,7 @@ import {
   credentialViews,
   isSessionOrFullUserKey,
 } from '~/server/services/oauth/enforce-token-scope';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { Flags } from '~/shared/utils/flags';
 import {
   BlockImageReason,
@@ -399,6 +402,10 @@ const galleryOwnerId = (ctx: Context) =>
 const isGalleryWithheldFrom = (ctx: Context, input: Parameters<typeof isModelGalleryWithheld>[0]) =>
   actsAsModerator(ctx) ? false : isModelGalleryWithheld(input, galleryOwnerId(ctx));
 
+/** The `postIds` this viewer may be served for the request, or null for none (see `getGalleryPostIds`). */
+const galleryPostIdsFor = async (ctx: Context, input: Parameters<typeof getGalleryPostIds>[0]) =>
+  actsAsModerator(ctx) ? { postIds: input.postIds } : getGalleryPostIds(input, galleryOwnerId(ctx));
+
 export const getImagesForModelVersionHandler = async ({
   input,
   ctx,
@@ -409,10 +416,22 @@ export const getImagesForModelVersionHandler = async ({
   if (await isGalleryWithheldFrom(ctx, { modelVersionId: input.id })) return {};
   const [byVersion, version] = await Promise.all([
     getImagesForModelVersionCache([input.id]),
-    dbRead.modelVersion.findUnique({
-      where: { id: input.id },
-      select: { modelId: true, model: { select: { userId: true, minor: true, sfwOnly: true } } },
-    }),
+    dbRead.modelVersion
+      .findUnique({
+        where: { id: input.id },
+        select: { modelId: true, model: { select: { userId: true, minor: true, sfwOnly: true } } },
+      })
+      .then(async (row) => {
+        if (!row) return row;
+        // A just-written hold is read from the primary while the replica may not have it yet.
+        const db = await getDbWithoutLag('model', row.modelId);
+        if (db === dbRead) return row;
+        const model = await db.model.findUnique({
+          where: { id: row.modelId },
+          select: { userId: true, minor: true, sfwOnly: true },
+        });
+        return model ? { ...row, model } : row;
+      }),
   ]);
   // A minor or SFW-only model's showcase is held at its gallery level, as in the gallery.
   const wholeShowcase =
@@ -576,11 +595,12 @@ export const getInfiniteImagesHandler = async ({
     // A minor or SFW-only model's images are served only at its gallery's held level, and a
     // taken-down model's only to its owner, except to moderators, who must see what they may need
     // to remove.
-    const [heldLevel, withheld] = await Promise.all([
+    const [heldLevel, gallery] = await Promise.all([
       actsAsModerator(ctx) ? undefined : getHeldGalleryLevel(scopedInput),
-      isGalleryWithheldFrom(ctx, scopedInput),
+      galleryPostIdsFor(ctx, scopedInput),
     ]);
-    if (withheld) return { items: [], nextCursor: undefined };
+    if (!gallery) return { items: [], nextCursor: undefined };
+    scopedInput = { ...scopedInput, postIds: gallery.postIds ?? undefined };
     if (heldLevel !== undefined) {
       const browsingLevel = Flags.intersection(scopedInput.browsingLevel, heldLevel);
       // The fetches read 0 as their default level, not as none, so an empty intersection is an empty page.
@@ -803,12 +823,13 @@ export const getImagesAsPostsInfiniteHandler = async ({
     // A minor or SFW-only model's gallery serves only its held level, whatever level is asked for:
     // the page, the pinned posts and the sponsored post alike. Moderators see it whole.
     // A taken-down model's gallery is its owner's alone.
-    const [modelGallerySettings, heldLevel, withheld] = await Promise.all([
+    const [modelGallerySettings, heldLevel, gallery] = await Promise.all([
       input.modelId ? getGallerySettingsByModelId({ id: input.modelId }) : null,
       actsAsModerator(ctx) ? undefined : getHeldGalleryLevel(input),
-      isGalleryWithheldFrom(ctx, input),
+      galleryPostIdsFor(ctx, input),
     ]);
-    if (withheld) return { nextCursor: undefined, items: [] };
+    if (!gallery) return { nextCursor: undefined, items: [] };
+    input = { ...input, postIds: gallery.postIds ?? undefined };
     if (heldLevel !== undefined) {
       const browsingLevel = Flags.intersection(input.browsingLevel, heldLevel);
       // The fetches below read 0 as their default level, not as none, so an empty intersection is an
@@ -1193,10 +1214,11 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
   try {
     const ownerBlockedMedia = !!ctx.features?.ownerBlockedMedia;
     // `ownerCsamMarked` is read by `ownerMediaAllowed` and is not part of the response.
+    const ownerViewerId = ownerOrModeratorViewer(ctx)?.id;
     const [{ ownerCsamMarked, ...image }, eventDecorations] = await Promise.all([
       getImage({
         ...input,
-        userId: ctx.user?.id,
+        userId: ownerViewerId,
         isModerator: ctx.user?.isModerator,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         shownReviewImageLevels: shownReviewImageLevelsFor(ctx),
@@ -1221,7 +1243,7 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
     ]);
     // Told only to the owner, and only for a review they can already see.
     const deleteAfterReview =
-      ctx.user?.id === image.user.id && (await imagesPendingDeletion([image.id])).has(image.id);
+      ownerViewerId === image.user.id && (await imagesPendingDeletion([image.id])).has(image.id);
     const result = {
       ...image,
       eventDecoration: eventDecorations[image.id] ?? null,
@@ -1318,6 +1340,7 @@ export const getImageResourcesHandler = async ({
     const { resources, visibleSignedOut } = await getImageResources({
       ...input,
       viewer: ctx.user,
+      ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
     });
     // The edge cache replays this body to every caller of the URL, signed in or not, so an image
@@ -1377,7 +1400,8 @@ export const getImageContestCollectionDetailsHandler = async ({
   ctx: Context;
 }) => {
   try {
-    const userId = ctx.user?.id;
+    // A scoped key is no owner here: no rejection reasons, own scores or permission bypass.
+    const userId = ownerOrModeratorViewer(ctx)?.id;
     const isModerator = ctx.user?.isModerator;
     // An image the viewer may not open gets the same answer as an id with no contest entries.
     const image = await assertImageVisibleToViewer({

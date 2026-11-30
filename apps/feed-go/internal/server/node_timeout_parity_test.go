@@ -31,20 +31,27 @@ func TestNodeTimeoutParityLiterals(t *testing.T) {
 	if NodeParityBudget != 90*time.Second {
 		t.Errorf("NodeParityBudget = %v, want 90s", NodeParityBudget)
 	}
+	// The listener's write deadline follows either parity switch: FEED_GO_NODE_TIMEOUT_PARITY (the tRPC
+	// routes) and FEED_GO_V1_NODE_TIMEOUT_PARITY (the REST routes) each put a route under 90 s.
 	for _, c := range []struct {
-		budget time.Duration
-		parity bool
-		want   time.Duration
+		budget     time.Duration
+		parity, v1 bool
+		want       time.Duration
 	}{
-		{0, false, 6 * time.Second},
-		{2 * time.Second, false, 2 * time.Second},
-		{0, true, 90 * time.Second},
-		{2 * time.Second, true, 90 * time.Second},
-		{120 * time.Second, true, 120 * time.Second},
-		{120 * time.Second, false, 120 * time.Second},
+		{0, false, false, 6 * time.Second},
+		{2 * time.Second, false, false, 2 * time.Second},
+		{0, true, false, 90 * time.Second},
+		{2 * time.Second, true, false, 90 * time.Second},
+		{120 * time.Second, true, false, 120 * time.Second},
+		{120 * time.Second, false, false, 120 * time.Second},
+		{0, false, true, 90 * time.Second},
+		{2 * time.Second, false, true, 90 * time.Second},
+		{120 * time.Second, false, true, 120 * time.Second},
+		{0, true, true, 90 * time.Second},
 	} {
-		if got := ListenerBudget(c.budget, c.parity); got != c.want {
-			t.Errorf("ListenerBudget(%v, %v) = %v, want %v", c.budget, c.parity, got, c.want)
+		s := &Server{RequestBudget: c.budget, NodeTimeoutParity: c.parity, V1NodeTimeoutParity: c.v1}
+		if got := s.ListenerBudget(); got != c.want {
+			t.Errorf("ListenerBudget(budget %v, parity %v, v1 %v) = %v, want %v", c.budget, c.parity, c.v1, got, c.want)
 		}
 	}
 }
@@ -342,4 +349,88 @@ func TestNodeTimeoutParityBudget(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The long slots under the parity budget, on a fake clock: with one long slot per pod, two
+// model.getAll computes of 8 s started together both reach the 6 s request budget; the first to get
+// there takes the slot and is served at 8 s, the other is the `deadline` fallback at 6 s (as without
+// the switch) and counted on feed_go_parity_long_refused_total. Once the first is done its slot is
+// free again: a third 8 s compute is served. A compute under 6 s never needs a long slot.
+func TestNodeTimeoutParityLongSlots(t *testing.T) {
+	if DefaultParityLongInFlight != 4 {
+		t.Errorf("DefaultParityLongInFlight = %d, want 4", DefaultParityLongInFlight)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		s, proxied, _ := serveModelsServer(reg, true, nil)
+		s.NodeTimeoutParity = true
+		s.ParityLongInFlight = 1
+		work := func(d time.Duration) func(context.Context, *http.Request) (*computed, error) {
+			return func(ctx context.Context, _ *http.Request) (*computed, error) {
+				select {
+				case <-time.After(d):
+					return &computed{payload: []byte(modelsEnvelope)}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+		}
+		s.computeModelsFn = work(8 * time.Second)
+		start := time.Now()
+		type res struct {
+			code    int
+			elapsed time.Duration
+		}
+		out := make(chan res, 2)
+		for range 2 {
+			go func() {
+				w := httptest.NewRecorder()
+				s.ServeModelGetAllHTTP(w, modelsServeRequest("https://site.example"))
+				out <- res{w.Code, time.Since(start)}
+			}()
+		}
+		got := []res{<-out, <-out}
+		if got[0].elapsed > got[1].elapsed {
+			got[0], got[1] = got[1], got[0]
+		}
+		if got[0] != (res{http.StatusTeapot, 6 * time.Second}) || got[1] != (res{http.StatusOK, 8 * time.Second}) {
+			t.Errorf("two 8s computes with one long slot: %+v, want the deadline fallback at 6s and a 200 at 8s", got)
+		}
+		if *proxied != 1 {
+			t.Errorf("proxied %d, want 1", *proxied)
+		}
+		if v, _ := metricValue(t, reg, "feed_go_parity_long_refused_total", map[string]string{"feed_endpoint": EndpointModelGetAll}); v != 1 {
+			t.Errorf("feed_go_parity_long_refused_total = %v, want 1", v)
+		}
+		if v, _ := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": EndpointModelGetAll, "mode": "serve", "reason": "deadline"}); v != 1 {
+			t.Errorf("fallback{model-getall,deadline} = %v, want 1", v)
+		}
+		if s.parityLongInFlight.Load() != 0 {
+			t.Errorf("long slots held after both ended: %d, want 0", s.parityLongInFlight.Load())
+		}
+		w := httptest.NewRecorder()
+		s.ServeModelGetAllHTTP(w, modelsServeRequest("https://site.example"))
+		if w.Code != http.StatusOK {
+			t.Errorf("a third 8s compute after the slot was freed: %d, want 200", w.Code)
+		}
+		s.computeModelsFn = work(5 * time.Second)
+		s.ParityLongInFlight = 1
+		s.parityLongInFlight.Store(1) // every long slot taken
+		w = httptest.NewRecorder()
+		s.ServeModelGetAllHTTP(w, modelsServeRequest("https://site.example"))
+		if w.Code != http.StatusOK {
+			t.Errorf("a 5s compute with no long slot free: %d, want 200 (it never needs one)", w.Code)
+		}
+		s.parityLongInFlight.Store(0)
+		// A compute that panics after taking its long slot gives it back.
+		s.computeModelsFn = func(context.Context, *http.Request) (*computed, error) {
+			time.Sleep(7 * time.Second)
+			panic("boom")
+		}
+		w = httptest.NewRecorder()
+		s.ServeModelGetAllHTTP(w, modelsServeRequest("https://site.example"))
+		if s.parityLongInFlight.Load() != 0 {
+			t.Errorf("long slots held after a panicking compute: %d, want 0", s.parityLongInFlight.Load())
+		}
+	})
 }

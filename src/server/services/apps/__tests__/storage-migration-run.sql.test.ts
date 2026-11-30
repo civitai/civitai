@@ -8,14 +8,18 @@ import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type * as FliptClientModule from '~/server/flipt/client';
 
 /** App block ids the operator hold flag resolves ON for (entityId = the app block id). */
-const { heldApps, mockIsFlipt } = vi.hoisted(() => ({
+const { heldApps, serveTimeApps, mockIsFlipt } = vi.hoisted(() => ({
   heldApps: new Set<string>(),
+  /** App block ids `app-blocks-storage-serve-time` resolves ON for. */
+  serveTimeApps: new Set<string>(),
   mockIsFlipt: vi.fn<(flag: string, entityId?: string, context?: unknown) => Promise<boolean>>(),
 }));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClientModule>()),
   isFlipt: (flag: string, entityId?: string, context?: unknown) =>
     mockIsFlipt(flag, entityId, context),
+  // The fail-closed reads (`readAppFlag`) answer as the same flags do (context `{}`, as Flipt's).
+  readFliptBoolean: (flag: string, entityId?: string) => mockIsFlipt(flag, entityId, undefined),
 }));
 
 /** The one case that reaches a page sets this; every other case never does. */
@@ -142,14 +146,15 @@ afterAll(async () => {
 beforeEach(async () => {
   vi.clearAllMocks();
   heldApps.clear();
+  serveTimeApps.clear();
   // Only the hold flag, for exactly the held app block ids, with no context: a wrong flag key or a
-  // wrong entity id reads as not held.
+  // wrong entity id reads as not held. The serve-time flag likewise, for its own set.
   mockIsFlipt.mockImplementation(
     async (flag, entityId, context) =>
-      flag === 'app-blocks-storage-migration-hold' &&
       context === undefined &&
       entityId !== undefined &&
-      heldApps.has(entityId)
+      ((flag === 'app-blocks-storage-migration-hold' && heldApps.has(entityId)) ||
+        (flag === 'app-blocks-storage-serve-time' && serveTimeApps.has(entityId)))
   );
   await db.exec(`DELETE FROM app_storage_migration_runs; DELETE FROM app_block_publish_requests;`);
   const pg = pgliteRaw(db);
@@ -414,6 +419,32 @@ describe('the operator hold (app-blocks-storage-migration-hold) on a real databa
     const [row] = await rows();
     expect(typeof row.claim_token).toBe('string');
     expect(dbMock.dbWrite.appBlockPublishRequest.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it('🔴 a serve-time app’s run is not parked by the hold (it never rewrites a document): the job claims it', async () => {
+    await insertRequest('pubreq_S', RUN_MANIFEST);
+    await insertRun({
+      request: 'pubreq_S',
+      collection: 'cards',
+      status: 'pending',
+      attempts: 0,
+      heartbeatMinutesAgo: 30,
+    });
+    heldApps.add(APP);
+    serveTimeApps.add(APP);
+    // The request reads as pending, so the claimed run waits (one claim, one save, no page).
+    dbMock.dbWrite.appBlockPublishRequest.findUnique.mockResolvedValue({
+      slug: SLUG,
+      manifest: RUN_MANIFEST,
+      status: 'pending',
+    });
+    expect(await resumeStorageMigrationRuns()).toEqual({
+      advanced: 1,
+      held: 0,
+      tableMissing: false,
+    });
+    const [row] = await rows();
+    expect(typeof row.claim_token).toBe('string');
   });
 
   it('🔴 approve of a held app: the start at approve does not claim the reserved run, and a conflicting approve is refused while it is held', async () => {

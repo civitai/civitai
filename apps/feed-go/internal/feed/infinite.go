@@ -92,8 +92,8 @@ type InfiniteInput struct {
 	// Hat is a truthy Hat Turf sort or Show filter (hatSort, hatTurfMine, hatTurfExpired, hideTurfHats,
 	// hideWornHats; read only with InfinitePorts.HatTurfIgnored, otherwise one falls back as
 	// `infinite-hat-turf`). The handler strips them all (and `hatTeams`) from the input; they act only
-	// for a signed-in viewer's unscoped feed (ServeInfinite falls back there), and make the answer
-	// viewer-scoped (never edge-cached).
+	// for a signed-in viewer's unscoped feed while a turf event runs (ServeInfinite falls back there),
+	// and make the answer viewer-scoped (never edge-cached).
 	Hat bool
 	// HubExcludedSources is `hubExcludedSources` (read only with InfinitePorts.HubID): the sources the
 	// viewer switched off for the session, a subtraction from what HubID resolves to. Entries whose
@@ -129,6 +129,11 @@ type InfinitePorts struct {
 	// scoped feed: getHatTurfFeedEvent is never asked), as the feed without them. Off, and for a
 	// signed-in viewer's unscoped feed, it is the `infinite-hat-turf` fallback.
 	HatTurfIgnored bool
+	// HatTurf is FEED_GO_INFINITE_SERVE_HAT_TURF: with HatTurfIgnored on (without it the keys fall back
+	// at parse), a Hat Turf sort or Show filter on a signed-in viewer's main feed is answered as the
+	// feed without them while no turf event can be running (turfEventMayRun), when no viewer plays and
+	// Node strips them too. While one can, and off, it is the `infinite-hat-turf` fallback.
+	HatTurf bool
 	// ShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS: a carousel version's showcase miss that
 	// Node's fetch looks up (a bust's debounce marker, or a lag-flagged version, on the primary) is
 	// decided as Node decides it (hydrate.Sources.VersionShowcaseReadThrough). Off, it is the
@@ -202,7 +207,8 @@ var infiniteAbsentKeys = func() map[string]bool {
 // are on and getHatTurfFeedEvent finds a live event (read from the event engine, per viewer), then
 // pages from the turf rank or drops images by turfHiddenIds; none of that is read here. A request
 // carrying one falls back whatever the flags say, unless InfinitePorts.HatTurfIgnored serves the cases
-// where Node never asks (ServeInfinite). `hatTeams` only narrows a hat sort, so it is ignored alone.
+// where Node never asks (ServeInfinite), and InfinitePorts.HatTurf those where no turf event can be
+// running (hat_turf.go). `hatTeams` only narrows a hat sort, so it is ignored alone.
 var hatKeys = []string{"hatSort", "hatTurfMine", "hatTurfExpired", "hideTurfHats", "hideWornHats"}
 
 // hatSorts is HAT_SORTS (src/shared/constants/hat-turf-feed.constants.ts).
@@ -951,6 +957,87 @@ func (d *InfiniteDeps) hubDeps() hubDeps {
 	return hubDeps{hubs: hubs, models: d.Sources, holds: d.holdGallery()}
 }
 
+// postGalleryWithheld is getGalleryPostIds past its first read: it drops the listed posts withheld
+// from the viewer from in.PostIDs, and reports withheld when none is left. Mutates in.
+func postGalleryWithheld(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, viewerID int) (bool, error) {
+	if in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 {
+		if withheld, err := singleGalleryWithheld(ctx, d, in, viewerID); err != nil || withheld {
+			return true, err
+		}
+	}
+	if len(in.PostIDs) == 0 {
+		return false, nil
+	}
+	listed := hydrate.Unique(in.PostIDs)
+	// A listed post not found yet could be on any model: only WithheldPosts can clear it.
+	found, err := postsFound(ctx, d, listed)
+	if err != nil {
+		return true, err
+	}
+	if found {
+		modelIDs, _, err := resolveImageModelIDs(ctx, d.Sources, 0, 0, 0, listed)
+		if err != nil {
+			return true, err
+		}
+		if withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewerID); err != nil || !withheld {
+			return err != nil, err
+		}
+	}
+	held, err := d.Gallery.WithheldPosts(ctx, listed, viewerID)
+	if err != nil {
+		return true, err
+	}
+	visible := make([]int, 0, len(listed))
+	for _, id := range listed {
+		if !held[id] {
+			visible = append(visible, id)
+		}
+	}
+	in.PostIDs = visible
+	return len(visible) == 0, nil
+}
+
+func postsFound(ctx context.Context, d *InfiniteDeps, postIDs []int) (bool, error) {
+	if len(postIDs) == 0 {
+		return true, nil
+	}
+	posts, err := d.Sources.PostVersions(ctx, postIDs)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range postIDs {
+		if _, ok := posts[id]; !ok {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// singleGalleryWithheld is isModelGalleryWithheld for the request's single selectors (model, version,
+// post): the author of the post sees its images on another's owner-only model; the model's own
+// gallery stays its owner's.
+func singleGalleryWithheld(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, viewerID int) (bool, error) {
+	modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID, nil)
+	if err != nil || !ok {
+		return true, err
+	}
+	if withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewerID); err != nil || !withheld {
+		return err != nil, err
+	}
+	if viewerID <= 0 || in.PostID == 0 {
+		return true, nil
+	}
+	galleryIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, 0, nil)
+	if err != nil || !ok {
+		return true, err
+	}
+	if withheld, err := d.Gallery.Withheld(ctx, galleryIDs, viewerID); err != nil || withheld {
+		return true, err
+	}
+	held, err := d.Gallery.WithheldPosts(ctx, []int{in.PostID}, viewerID)
+	return err != nil || len(held) > 0, err
+}
+
 // holdGallery is the gallery the hold gates read (heldLevels, heldByPost): the store, computing an
 // absent gallery-settings key's hold when Ports.GallerySettingsMiss is on and GalleryHolds is set.
 func (d *InfiniteDeps) holdGallery() V1Gallery {
@@ -1018,10 +1105,15 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	} else {
 		in = in.withPublishedOnlyScoped(0)
 	}
-	if in.Hat && req.Viewer != nil && !in.scopedFeed() {
+	now := clock.Now()
+	if d.Now != nil {
+		now = d.Now()
+	}
+	if in.Hat && req.Viewer != nil && !in.scopedFeed() && (!d.Ports.HatTurf || turfEventMayRun(now)) {
 		// `turfEvent`: hat keys on a signed-in viewer's main feed ask the hat-turf flags and the event
 		// engine (getHatTurfFeedEvent) whether the viewer plays, neither read here. Signed out (or
-		// banned) or on a scoped feed Node never asks, and serves the feed without the keys.
+		// banned) or on a scoped feed Node never asks, and serves the feed without the keys; with
+		// Ports.HatTurf, neither does it while no turf event can be running (hat_turf.go).
 		return nil, fallback.New("infinite-hat-turf")
 	}
 	// A hub is only expressible on the feed path, so it pins it whatever the flag says (parseHub has
@@ -1029,10 +1121,6 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	useIndex := in.HubID != 0 || (d.Config.ImageIndexFeed && !in.dbPath())
 	if useIndex && d.Feed == nil {
 		return nil, fallback.New("index-feed-unconfigured")
-	}
-	now := clock.Now()
-	if d.Now != nil {
-		now = d.Now()
 	}
 	var viewer Viewer
 	viewerUsername := ""
@@ -1042,7 +1130,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	}
 	level, _ := in.ApplyDomainCap(req.Cap, viewer.IsModerator)
 
-	// The gallery gates (moderators are exempt from both): a taken-down model's images only to its
+	// The gallery gates (moderators are exempt from both): a taken-down or owner-only model's images only to its
 	// owner, a minor or SFW-only model's only at its held level.
 	if !viewer.IsModerator && (in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 || len(in.PostIDs) > 0) {
 		modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID, in.PostIDs)
@@ -1055,6 +1143,19 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewer.ID)
 		if err != nil {
 			return nil, err
+		}
+		listFound, err := postsFound(ctx, d, hydrate.Unique(in.PostIDs))
+		if err != nil {
+			return nil, err
+		}
+		if (withheld || !listFound) && (in.PostID != 0 || len(in.PostIDs) > 0) {
+			// Narrow a copy: the request's own input must stay as sent.
+			cp := *in
+			in = &cp
+			withheld, err = postGalleryWithheld(ctx, d, in, viewer.ID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if withheld {
 			return infiniteEmpty(), nil
@@ -1080,7 +1181,8 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	// getAllImagesUncaptured: a level made only of unselectable bits is an empty page too.
+	// getAllImagesUncaptured (the Postgres path only): a sent level made only of unselectable bits
+	// is an empty page too; the index path asks the feed at it.
 	if allBlocked || (!useIndex && level != 0 && browsing.OnlySelectable(level) == 0) {
 		// getAllImagesIndex's / getAllImagesUncaptured's own `{ nextCursor: undefined, items: [] }`;
 		// the Postgres arm's caller stamps its source on it.

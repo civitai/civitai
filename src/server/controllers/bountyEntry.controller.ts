@@ -1,4 +1,8 @@
-import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import {
+  credentialViews,
+  isSessionOrFullUserKey,
+  ownerOrModeratorViewer,
+} from '~/server/auth/full-user-credential';
 import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
 import type { GetByIdInput } from '../schema/base.schema';
@@ -45,7 +49,7 @@ export const getBountyEntryHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ entryId: input.id }, ctx.user);
+    await assertBountyVisible({ entryId: input.id }, ownerOrModeratorViewer(ctx));
     const entry = await getEntryById({
       input,
       select: {
@@ -82,7 +86,7 @@ export const getBountyEntryHandler = async ({
         type: 'BountyEntry',
         include: ['tags'],
         isModerator: ctx.user?.isModerator,
-        userId: ctx.user?.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         seesReportListed: seesReportListed(ctx),
         imagesPerId: canEdit ? constants.bounties.maxEntryImagesForEdit : 10,
@@ -93,6 +97,7 @@ export const getBountyEntryHandler = async ({
       id: entry.id,
       userId: ctx.user?.id,
       isModerator: ctx.user?.isModerator,
+      ownerView: credentialViews(ctx).asOwner,
     });
 
     const awardedTotal = await getBountyEntryEarnedBuzz({ ids: [entry.id] });
@@ -265,11 +270,12 @@ export const getBountyEntryFilteredFilesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ entryId: input.id }, ctx.user);
+    await assertBountyVisible({ entryId: input.id }, ownerOrModeratorViewer(ctx));
     const files = await getBountyEntryFilteredFiles({
       ...input,
       userId: ctx.user?.id,
       isModerator: ctx.user?.isModerator,
+      ownerView: credentialViews(ctx).asOwner,
     });
 
     return files;

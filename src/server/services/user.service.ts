@@ -3699,6 +3699,7 @@ export const toggleBookmarked = async ({
       ids: [entityId],
       userId,
       isModerator,
+      ownerView: false,
     });
     // Race #2: the collection item is guarded by prod-only partial unique indexes
     // (`CollectionItem_model UNIQUE (collectionId, modelId) WHERE modelId IS NOT NULL`, and the

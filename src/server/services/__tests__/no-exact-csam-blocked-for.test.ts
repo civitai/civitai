@@ -56,6 +56,8 @@ const ALLOWED: Record<string, number> = {
   'src/server/jobs/csam-blocklist-self-heal.ts': 1,
   // A moderator count of unusual block reasons: a list naming CSAM is worth their look.
   'apps/moderator/src/lib/server/moderation-board.service.ts': 1,
+  // A test fixture's write of the reason.
+  'apps/knights/src/test/skill-check-exclusions.ts': 1,
 };
 
 function walk(dir: string, out: string[] = []): string[] {

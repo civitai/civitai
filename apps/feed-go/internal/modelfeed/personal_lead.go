@@ -25,8 +25,8 @@ import (
 // non-empty `query` and a truthy `hidden` are checked, for when their ports read them (otherwise
 // ParseWith falls back on each).
 //
-// Temporary: it exists for the model-getall-personal-hot-lead fallback until the experiment is
-// decided (DESIGN.md §15.2.3).
+// It gates the model-getall-personal-hot-lead fallback, and the ports that answer those pages
+// instead (later pages, page 1: DESIGN.md §15.2.3).
 func (in *Input) PersonalHotLeadEligible() bool {
 	return in.Sort == SortHot &&
 		in.Username == "" && in.User == "" && in.CollectionID == 0 && !in.Favorites && !in.Archived &&
@@ -36,7 +36,8 @@ func (in *Input) PersonalHotLeadEligible() bool {
 // The personal Hot lead on a later page (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR, DESIGN.md §15.2.3).
 const (
 	// ReasonPersonalHotLead is a viewer the flag is on for, on a page this service does not serve for
-	// them (page 1, which carries the lead; every page while the cursor-page switch is off).
+	// them: page 1 while FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 is off (and, with it on, a shadow
+	// sample whose lead is not cached); every later page while the cursor-page switch is off.
 	ReasonPersonalHotLead = "model-getall-personal-hot-lead"
 	// ReasonPersonalLeadReadFailed is a later page whose cached lead could not be read (no reader, or a
 	// Redis error): Node answers its own read's failure with no exclusion, which this side cannot tell
@@ -66,8 +67,9 @@ type PersonalLeads interface {
 	LeadIDs(ctx context.Context, userID, browsingLevel int) ([]int, error)
 }
 
-// PackedPersonalLeads reads getPersonalLeadModelIds' cache, read-only: this service never computes a
-// lead (page 1 falls back), so it never writes one.
+// PackedPersonalLeads is getPersonalLeadModelIds' cache. A later page only reads it (LeadIDs); page 1
+// with FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 on also writes the lead it computes (WriteLead,
+// personal_lead_page1.go), as Node's page 1 does.
 type PackedPersonalLeads struct {
 	Redis  redis.UniversalClient
 	Prefix string

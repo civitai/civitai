@@ -41,6 +41,12 @@ type V1Models struct {
 	// (`bearer-token`); the list is unaffected. It reads keys with the tRPC routes' key resolver, so it
 	// needs FEED_GO_BEARER_AUTH (Validate).
 	BearerAuth bool
+	// ServeCredential is FEED_GO_V1_MODELS_SERVE_CREDENTIAL (default off): the PUBLIC
+	// `GET /api/v1/models` route decides an API credential (an Authorization header or a `?token=`) as
+	// MixedAuthEndpoint does and answers the keys Node searches for signed out (DESIGN.md §16.12),
+	// instead of handing every one back (`bearer-token`). Needs FEED_GO_BEARER_AUTH (the key resolver)
+	// and FEED_GO_SERVE_V1_MODELS (the public route computes nothing without it) (Validate).
+	ServeCredential bool
 	// ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off): a `GET /api/v1/images` SHADOW
 	// sample carrying an API credential (the Node sampler's description of it, never the key:
 	// FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS there) is computed for the viewer the key stands for
@@ -50,6 +56,11 @@ type V1Models struct {
 	// route answers a request carrying an API credential the same way instead of handing it back
 	// `bearer-token`. Needs FEED_GO_BEARER_AUTH and FEED_GO_SERVE_V1_IMAGES (Validate).
 	ImagesServeBearer bool
+	// ImagesServeSession is FEED_GO_V1_IMAGES_SERVE_SESSION (default off): the PUBLIC `/api/v1/images`
+	// route answers a request carrying a session cookie for the session read from it (DESIGN.md
+	// §13.8.2) instead of handing it back (`v1-images-session-cookie`); a moderator's session is still
+	// handed back. Needs FEED_GO_SERVE_V1_IMAGES (Validate).
+	ImagesServeSession bool
 	// ParityImages is FEED_GO_SERVE_PARITY_V1_IMAGES (default off): the serve-side parity sampler
 	// (FEED_GO_SERVE_PARITY_SAMPLE_RATE) also replays answers the public `/api/v1/images` route served,
 	// to ImagesFallbackURL, its API-key answers included (DESIGN.md §7.2). Off, that route is never
@@ -129,6 +140,17 @@ type V1Models struct {
 	// falling back (`v1-models-paidAccess`) on
 	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
 	ServePaidAccess bool
+	// ServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `GET /api/v1/models/{id}`
+	// request with an Origin is answered here, with withBlockScope's CORS for the block-app allow-list
+	// decided as the app decides it (v1models.BlockOrigins; DESIGN.md §16.8), instead of falling back
+	// (`v1-models-origin`). It reads the app's own BlockAllowedOrigins, AppsDomain and PreviewDomain,
+	// which must each be set, as on the app (ValidateOrigin). It changes nothing while Serve is off.
+	ServeOrigin bool
+	// BlockAllowedOrigins, AppsDomain and PreviewDomain are the app's BLOCK_ALLOWED_ORIGINS, APPS_DOMAIN
+	// and APP_ASSISTANT_PREVIEW_DOMAIN; each *Set reports whether the variable is set at all (to "" or
+	// a value), which ServeOrigin requires. AppsDomain is the app's default (civit.ai) when unset.
+	BlockAllowedOrigins, AppsDomain, PreviewDomain          string
+	BlockAllowedOriginsSet, AppsDomainSet, PreviewDomainSet bool
 	// ServeSupportsGeneration is FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION (default off): a
 	// `GET /api/v1/models` request with `supportsGeneration` is computed (getModelsRaw's
 	// GenerationCoverage clause over the `generation-coverage-next` column, runModelSearch's
@@ -151,6 +173,19 @@ type V1Models struct {
 	// back (a shadow sample writes nothing, so it then keeps the fallback). Needs FEED_GO_COMPUTE_MISSES
 	// (ValidateMisses).
 	ServeMembershipMiss bool
+	// The list's input answers and ports (v1models.Config: AnswerInputEnum and the rest), each default
+	// off, each its own: FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM (`v1-models-input-enum`),
+	// _ANSWER_SORT (`v1-models-sort`), _ANSWER_SORT_RECENTLY_ADDED (`v1-models-sort`: Recently Added),
+	// _ANSWER_INPUT_BOOL (`v1-models-input-bool`), _ANSWER_IDS (`v1-models-ids`), _ANSWER_QUERY and
+	// _SERVE_QUERY_CURSOR (`v1-models-query`). They read nothing.
+	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
+	ServeQueryCursor                                                                              bool
+	// ServeUsernameMiss is FEED_GO_V1_MODELS_SERVE_USERNAME_MISS (default off): a list `username` the
+	// replica has no user for is looked up on the primary, as getModelsRaw does, and answered from it
+	// (getModelsRaw's 404 when the primary has none either) instead of falling back
+	// (`v1-models-username-miss`). It reads the primary the miss computation opens, so it needs
+	// FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK that opens the primary (ValidateUsernameMiss).
+	ServeUsernameMiss bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -163,29 +198,50 @@ func LoadV1Models() V1Models {
 		// The images route's own upstream (never FallbackURL's).
 		ImagesFallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_IMAGES_FALLBACK_URL")),
 		BearerAuth:        boolEnv("FEED_GO_V1_BEARER_AUTH", false),
+		// The list's API credentials, on the public route.
+		ServeCredential:   boolEnv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", false),
 		ImagesBearerAuth:  boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
 		ImagesServeBearer: boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
-		ParityImages:      boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
-		ServeQuery:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY", false),
-		SearchHost:        strings.TrimSpace(os.Getenv("SEARCH_HOST")),
-		SearchAPIKey:      os.Getenv("SEARCH_API_KEY"),
-		SearchTimeout:     2500 * time.Millisecond,
-		ServeDataMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_DATA_MISS", false),
-		ServeTagsMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_TAGS_MISS", false),
-		ServeTagNameStale: boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE", false),
-		ServeShowcaseMiss: boolEnv("FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS", false),
-		ServeFilesMiss:    boolEnv("FEED_GO_V1_MODELS_SERVE_FILES_MISS", false),
-		ServeFilename:     boolEnv("FEED_GO_V1_MODELS_SERVE_FILENAME", false),
-		AnswerNotFound:    boolEnv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", false),
+		// The images route's session cookies.
+		ImagesServeSession: boolEnv("FEED_GO_V1_IMAGES_SERVE_SESSION", false),
+		ParityImages:       boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
+		ServeQuery:         boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY", false),
+		SearchHost:         strings.TrimSpace(os.Getenv("SEARCH_HOST")),
+		SearchAPIKey:       os.Getenv("SEARCH_API_KEY"),
+		SearchTimeout:      2500 * time.Millisecond,
+		ServeDataMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_DATA_MISS", false),
+		ServeTagsMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_TAGS_MISS", false),
+		ServeTagNameStale:  boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE", false),
+		ServeShowcaseMiss:  boolEnv("FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS", false),
+		ServeFilesMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_FILES_MISS", false),
+		ServeFilename:      boolEnv("FEED_GO_V1_MODELS_SERVE_FILENAME", false),
+		AnswerNotFound:     boolEnv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", false),
+		ServeOrigin:        boolEnv("FEED_GO_V1_MODELS_SERVE_ORIGIN", false),
 		// The list filters and the two misses served behind their own switches.
 		ServeAllowCommercialUse:  boolEnv("FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE", false),
 		ServePaidAccess:          boolEnv("FEED_GO_V1_MODELS_SERVE_PAID_ACCESS", false),
 		ServeSupportsGeneration:  boolEnv("FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION", false),
 		ServeGallerySettingsMiss: boolEnv("FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS", false),
 		ServeMembershipMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS", false),
+		// The list's input answers and ports.
+		AnswerInputEnum:         boolEnv("FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM", false),
+		AnswerSort:              boolEnv("FEED_GO_V1_MODELS_ANSWER_SORT", false),
+		AnswerSortRecentlyAdded: boolEnv("FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED", false),
+		AnswerInputBool:         boolEnv("FEED_GO_V1_MODELS_ANSWER_INPUT_BOOL", false),
+		AnswerIDs:               boolEnv("FEED_GO_V1_MODELS_ANSWER_IDS", false),
+		AnswerQuery:             boolEnv("FEED_GO_V1_MODELS_ANSWER_QUERY", false),
+		ServeQueryCursor:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR", false),
+		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}
+	c.BlockAllowedOrigins, c.BlockAllowedOriginsSet = os.LookupEnv("BLOCK_ALLOWED_ORIGINS")
+	c.AppsDomain, c.AppsDomainSet = os.LookupEnv("APPS_DOMAIN")
+	if !c.AppsDomainSet {
+		// The app's schema default (`z.string().default('civit.ai')`).
+		c.AppsDomain = "civit.ai"
+	}
+	c.PreviewDomain, c.PreviewDomainSet = os.LookupEnv("APP_ASSISTANT_PREVIEW_DOMAIN")
 	if ms, err := strconv.Atoi(strings.TrimSpace(os.Getenv("MEILI_CALL_TIMEOUT_MS"))); err == nil && ms > 0 {
 		c.SearchTimeout = time.Duration(ms) * time.Millisecond
 	}
@@ -204,7 +260,9 @@ func LoadV1Models() V1Models {
 // FEED_GO_V1_BEARER_AUTH without bearerAuth (FEED_GO_BEARER_AUTH, Config.BearerAuth): with no key
 // resolver every key would fall back anyway, so the setting would claim what it cannot do. The same
 // holds for FEED_GO_V1_IMAGES_BEARER_AUTH and FEED_GO_V1_IMAGES_SERVE_BEARER, and the latter is also
-// refused without FEED_GO_SERVE_V1_IMAGES (the public route computes nothing then).
+// refused without FEED_GO_SERVE_V1_IMAGES (the public route computes nothing then), as is
+// FEED_GO_V1_IMAGES_SERVE_SESSION. FEED_GO_V1_MODELS_SERVE_CREDENTIAL is refused without
+// FEED_GO_BEARER_AUTH or without FEED_GO_SERVE_V1_MODELS.
 func (c V1Models) Validate(bearerAuth bool) error {
 	if c.Serve && c.FallbackURL == "" {
 		return errors.New("FEED_GO_SERVE_V1_MODELS is on without FEED_GO_V1_FALLBACK_URL: the public model routes need the Node app that serves /api/v1 for their fallbacks")
@@ -218,6 +276,12 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	if c.BearerAuth && !bearerAuth {
 		return errors.New("FEED_GO_V1_BEARER_AUTH is on without FEED_GO_BEARER_AUTH: GET /api/v1/models/{id} reads API keys with the key resolver that switch turns on")
 	}
+	if c.ServeCredential && !bearerAuth {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_CREDENTIAL is on without FEED_GO_BEARER_AUTH: GET /api/v1/models reads API keys with the key resolver that switch turns on")
+	}
+	if c.ServeCredential && !c.Serve {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_CREDENTIAL is on without FEED_GO_SERVE_V1_MODELS: the public model routes compute nothing, so it would answer no API key")
+	}
 	if c.ImagesBearerAuth && !bearerAuth {
 		return errors.New("FEED_GO_V1_IMAGES_BEARER_AUTH is on without FEED_GO_BEARER_AUTH: GET /api/v1/images reads API keys with the key resolver that switch turns on")
 	}
@@ -229,6 +293,32 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.ImagesServeBearer && !c.ServeImages {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_BEARER is on without FEED_GO_SERVE_V1_IMAGES: the public images route computes nothing, so it would answer no API key")
+	}
+	if c.ImagesServeSession && !c.ServeImages {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_SESSION is on without FEED_GO_SERVE_V1_IMAGES: the public images route computes nothing, so it would answer no session")
+	}
+	return nil
+}
+
+// ValidateOrigin refuses FEED_GO_V1_MODELS_SERVE_ORIGIN unless BLOCK_ALLOWED_ORIGINS, APPS_DOMAIN and
+// APP_ASSISTANT_PREVIEW_DOMAIN are each set (to "" where the app has none): the decision reads the
+// app's values, and an unset one here where the app sets it would answer an origin the app allows as
+// one it does not, so each must be mirrored explicitly.
+func (c V1Models) ValidateOrigin() error {
+	if !c.ServeOrigin {
+		return nil
+	}
+	for _, v := range []struct {
+		set  bool
+		name string
+	}{
+		{c.BlockAllowedOriginsSet, "BLOCK_ALLOWED_ORIGINS"},
+		{c.AppsDomainSet, "APPS_DOMAIN"},
+		{c.PreviewDomainSet, "APP_ASSISTANT_PREVIEW_DOMAIN"},
+	} {
+		if !v.set {
+			return errors.New("FEED_GO_V1_MODELS_SERVE_ORIGIN is on without " + v.name + ": GET /api/v1/models/{id} decides an Origin with the app's own value, so set it as the app has it (\"\" for none)")
+		}
 	}
 	return nil
 }
@@ -256,6 +346,17 @@ func (c V1Models) ValidateMisses(computeMisses bool) error {
 		if sw.on {
 			return errors.New(sw.name + " is on without FEED_GO_COMPUTE_MISSES: that miss on the v1 model routes is computed by the miss computation that switch turns on")
 		}
+	}
+	return nil
+}
+
+// ValidateUsernameMiss refuses FEED_GO_V1_MODELS_SERVE_USERNAME_MISS unless the primary is open
+// (primaryOpen: FEED_GO_COMPUTE_MISSES on and a FEED_GO_CACHE_WRITEBACK cache that reads the primary,
+// which is when the process opens DATABASE_URL): without it every username miss would fall back
+// anyway, so the setting would claim what it cannot do.
+func (c V1Models) ValidateUsernameMiss(primaryOpen bool) error {
+	if c.ServeUsernameMiss && !primaryOpen {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
 	}
 	return nil
 }

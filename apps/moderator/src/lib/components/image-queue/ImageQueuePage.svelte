@@ -16,7 +16,7 @@
   import QueueSelectionBar from './QueueSelectionBar.svelte';
   import ReviewActions from './ReviewActions.svelte';
   import AppealActions from './AppealActions.svelte';
-  import { WITHHELD_REFUSED } from '$lib/held-media';
+  import { WITHHELD_REFUSED, withheldAppealsNote } from '$lib/held-media';
   import type { RulingDraft } from '$lib/components/RulingForm.svelte';
   import type { ResolutionVerdict } from '@civitai/shared/resolution-reasons';
   import PromptHighlight from '$lib/components/PromptHighlight.svelte';
@@ -486,6 +486,11 @@
     {/snippet}
   </ImageQueueGrid>
 {:else if data.kind === 'appeal'}
+  {#if data.withheldCount > 0}
+    <p class="mb-3 text-sm text-dark-2" data-testid="appeals-withheld-count">
+      {withheldAppealsNote(data.withheldCount)}
+    </p>
+  {/if}
   <ImageQueueGrid
     items={data.items}
     civitaiUrl={data.civitaiUrl}

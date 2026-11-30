@@ -57,6 +57,9 @@ const (
 	// serviceTokenScope is the one scope the level streams' service token asks for: the adapter's
 	// service tokens must grant AppsRead (auth.jwt.ts).
 	serviceTokenScope = "AppsRead"
+	// stallWaiters bounds the reads that wait at once on a private stream that has not reached Live
+	// after a read gave up on it (session.Options.StallWaiters): past it, a read is refused `stalled`.
+	stallWaiters = 16
 )
 
 func main() {
@@ -167,7 +170,9 @@ func run(log *slog.Logger) error {
 			Floor:       func(outcome string) { m.FloorReopens.WithLabelValues(outcome).Inc() },
 			Overlaid:    func(kind string) { m.Overlays.WithLabelValues(kind).Inc() },
 			// The private feed judges the viewer's region too (WRITES-DESIGN.md, "Region").
-			Region: cfg.ForwardRegion,
+			Region:       cfg.ForwardRegion,
+			StallWaiters: stallWaiters,
+			OpenStage:    m.ObserveStreamOpen,
 		})
 		srv.Streams = mgr
 		if cfg.SharedReads {

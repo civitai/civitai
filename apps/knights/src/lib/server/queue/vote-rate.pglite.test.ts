@@ -103,3 +103,52 @@ describe('vote pacing', () => {
     expect(await voteLockUntil(db, 2, at(5), LIMITS)).toBeNull();
   });
 });
+
+describe('vote pacing on the day limit', () => {
+  const DAY: VoteLimit[] = [{ windowSeconds: 86400, max: 3 }];
+  const MIDNIGHT = new Date('2026-12-16T00:00:00Z');
+  const utcAt = (iso: string) => new Date(`2026-12-${iso}Z`);
+
+  it('locks a player who reaches the day limit until the next UTC midnight', async () => {
+    for (let i = 0; i < 3; i++) await vote(utcAt(`15T04:00:0${i}`), {}, DAY);
+
+    expect(await vote(utcAt('15T04:00:10'), {}, DAY)).toEqual({
+      status: 'limited',
+      until: MIDNIGHT,
+    });
+    expect(await voteLockUntil(db, 1, utcAt('15T23:59:59'), DAY)).toEqual(MIDNIGHT);
+  });
+
+  it('lets them vote again from midnight, though their votes are not yet 24 hours old', async () => {
+    for (let i = 0; i < 3; i++) await vote(utcAt(`15T04:00:0${i}`), {}, DAY);
+
+    expect(await voteLockUntil(db, 1, MIDNIGHT, DAY)).toBeNull();
+    expect((await vote(utcAt('16T00:00:30'), {}, DAY)).status).toBe('recorded');
+  });
+
+  it("counts only the current UTC day's votes", async () => {
+    for (let i = 0; i < 2; i++) await vote(utcAt(`15T23:50:0${i}`), {}, DAY);
+    for (let i = 0; i < 3; i++) {
+      expect((await vote(utcAt(`16T00:10:0${i}`), {}, DAY)).status).toBe('recorded');
+    }
+    expect(await vote(utcAt('16T00:10:10'), {}, DAY)).toEqual({
+      status: 'limited',
+      until: new Date('2026-12-17T00:00:00Z'),
+    });
+  });
+
+  it('counts a vote cast exactly at midnight toward the new day', async () => {
+    for (let i = 0; i < 3; i++) await vote(MIDNIGHT, {}, DAY);
+
+    expect(await voteLockUntil(db, 1, utcAt('16T00:00:01'), DAY)).toEqual(
+      new Date('2026-12-17T00:00:00Z')
+    );
+  });
+
+  it('CONTROL: an hour limit still slides, across midnight too', async () => {
+    const HOUR: VoteLimit[] = [{ windowSeconds: 3600, max: 3 }];
+    for (let i = 0; i < 3; i++) await vote(utcAt(`15T23:30:0${i}`), {}, HOUR);
+
+    expect(await voteLockUntil(db, 1, utcAt('16T00:00:30'), HOUR)).toEqual(utcAt('16T00:30:00'));
+  });
+});

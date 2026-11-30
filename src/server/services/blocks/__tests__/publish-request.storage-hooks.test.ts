@@ -659,6 +659,8 @@ describe('staff platform updates', () => {
       reason: 'Fix the deprecated SDK call',
       by: 'CivitaiOfficial (App Assistant)',
       paths: ['src/a.ts'],
+      commitSha: PU_UPDATE_SHA,
+      baseCommitSha: PU_BASE_SHA,
     },
   ];
   const PU_RECORD = (via: 'override' | 'push') => ({
@@ -1142,6 +1144,62 @@ describe('submitVersion — App Storage extensions', () => {
     await expect(submitExtending()).resolves.toBeDefined();
     expect(sourceLookups()).toEqual([{ blockId: { in: ['notes-app'] }, status: 'approved' }]);
     expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+  });
+
+  // A pushed commit never passes `submitVersion`: the push path runs the same check, gated on the
+  // PUSHER (the actor who introduced the `extends`), not the owner the row is filed under.
+  describe('recordPendingFromPush', () => {
+    const pushExtending = (pusherUserId: number | null) =>
+      recordPendingFromPush({
+        slug: SLUG,
+        sha: '89abcdef0123456789abcdef0123456789abcdef',
+        appBlockId: EXISTING_APP,
+        manifest: {
+          blockId: SLUG,
+          version: '2.0.0',
+          ...EXTRA,
+          storage: {
+            collections: { cards: { visibility: 'private' }, notes: NOTES },
+            imports: IMPORTS,
+          },
+        },
+        version: '2.0.0',
+        pusherUserId,
+      });
+    /** The extensions cohort holds exactly these users. */
+    const cohort = (...ids: number[]) =>
+      h.isFlipt.mockImplementation(async (_flag: string, entityId: string) =>
+        ids.map(String).includes(entityId)
+      );
+
+    it('🔴 refuses a pushed extension from a pusher outside the cohort, though the owner is in it, recording nothing', async () => {
+      cohort(AUTHOR);
+      const err = await rejection(pushExtending(PUSHER));
+      expect(err?.name).toBe('StorageExtendsRefusal');
+      expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_in_cohort' }]);
+      expect(h.isFlipt).toHaveBeenCalledWith(
+        'app-blocks-storage-extensions',
+        String(PUSHER),
+        expect.anything()
+      );
+      expect(h.getSessionUserById).not.toHaveBeenCalledWith(AUTHOR);
+      expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
+      expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('🔴 refuses a pushed extension when the pusher does not resolve to a user (fails closed)', async () => {
+      const err = await rejection(pushExtending(null));
+      expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_in_cohort' }]);
+      expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('records a pushed extension from a pusher in the cohort, the owner outside it', async () => {
+      cohort(PUSHER);
+      const res = await pushExtending(PUSHER);
+      expect(res.publishRequestId).toMatch(/^pubreq_/);
+      expect(sourceLookups()).toEqual([{ blockId: { in: ['notes-app'] }, status: 'approved' }]);
+      expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('an app whose approved version already extends the source', () => {

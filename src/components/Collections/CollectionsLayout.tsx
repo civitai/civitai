@@ -28,6 +28,21 @@ import { useEffect, useRef, useState } from 'react';
 import classes from './CollectionsLayout.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
+function CreateCollectionButton() {
+  return (
+    <Button
+      onClick={() => {
+        openDialog(() => import('~/components/Collections/CollectionEditModal'));
+      }}
+      variant="subtle"
+      size="compact-sm"
+      rightSection={<IconPlus size={14} />}
+    >
+      Create
+    </Button>
+  );
+}
+
 const MyCollectionsDrawer = ({ autoOpen = false }: { autoOpen?: boolean }) => {
   const [drawerOpen, { open, close, toggle }] = useDisclosure();
   // Once per mount, so closing the drawer does not re-open it on the next render.
@@ -64,6 +79,7 @@ const MyCollectionsDrawer = ({ autoOpen = false }: { autoOpen?: boolean }) => {
               Collections
             </Text>
             <CollectionInvitesButton />
+            <CreateCollectionButton />
           </Group>
         }
         classNames={{ header: classes.drawerHeader, body: 'px-0' }}
@@ -151,16 +167,7 @@ const CollectionsLayout = ({
                   <Text fw={500}>Collections</Text>
                   <Group gap={4} wrap="nowrap">
                     <CollectionInvitesButton />
-                    <Button
-                      onClick={() => {
-                        openDialog(() => import('~/components/Collections/CollectionEditModal'));
-                      }}
-                      variant="subtle"
-                      size="compact-sm"
-                      rightSection={<IconPlus size={14} />}
-                    >
-                      Create
-                    </Button>
+                    <CreateCollectionButton />
                   </Group>
                 </Group>
               </Card.Section>

@@ -376,6 +376,7 @@ func TestServeSearchProfanityCheck(t *testing.T) {
 		rows               searchRows
 		flag               searchFlag
 		nilChecker         bool
+		unicode            bool // FEED_GO_SEARCH_PROFANITY_UNICODE
 		verdict, why       string
 	}{
 		{name: "clean", body: `{"q":"cat"}`, rows: noRow, flag: searchFlag{off: true}, verdict: "clean"},
@@ -383,6 +384,11 @@ func TestServeSearchProfanityCheck(t *testing.T) {
 		{name: "profane", body: `{"q":"ass"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, verdict: "profane"},
 		{name: "profane in one query of two", body: `{"queries":[{"indexUid":"tools_v2","q":"cat"},{"indexUid":"tools_v2","q":"ass"}]}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, verdict: "profane"},
 		{name: "non-ASCII", body: `{"q":"café"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, verdict: "unproven", why: profanity.ReasonText},
+		{name: "non-ASCII, unicode: clean", body: `{"q":"café"}`, rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "clean"},
+		{name: "full-width, unicode: profane", body: `{"q":"\uff50\uff4f\uff52\uff4e"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "profane"},
+		{name: "Unicode spaces only, unicode: no text", body: `{"q":"\u3000\u00a0"}`, rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "clean"},
+		{name: "U+FFFD, unicode: unproven", body: `{"q":"p\ufffdrn"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "unproven", why: profanity.ReasonTextInvalid},
+		{name: "lone surrogate escape, unicode: unproven", body: `{"q":"p\ud800rn"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "unproven", why: profanity.ReasonTextInvalid},
 		{name: "list not cached", body: `{"q":"cat"}`, reason: "search-profanity", rows: searchRows{}, flag: searchFlag{off: true}, verdict: "unproven", why: profanity.ReasonListMiss},
 		{name: "flag unknown", body: `{"q":"cat"}`, reason: "search-profanity", rows: noRow, verdict: "unproven", why: profanity.ReasonFlag},
 		{name: "whitespace only, no checker", body: `{"q":" \t"}`, nilChecker: true, verdict: "clean"},
@@ -394,7 +400,7 @@ func TestServeSearchProfanityCheck(t *testing.T) {
 		if c.nilChecker {
 			s.SearchProfanity = nil
 		} else {
-			s.SearchProfanity = &profanity.Checker{Data: data, Redis: c.rows, Flag: c.flag, Verdicts: counts}
+			s.SearchProfanity = &profanity.Checker{Data: data, Redis: c.rows, Flag: c.flag, Verdicts: counts, Unicode: c.unicode}
 		}
 		r := searchRequest(searchToolsPath, c.body, nil)
 		if strings.Contains(c.body, "queries") {
@@ -426,11 +432,11 @@ func TestSearchProfanityOnlyOnTheSFWSite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.searchProfane(context.Background(), true, "red", req) {
-		t.Fatal("red host: refused")
+	if v := s.searchProfanityVerdict(context.Background(), true, "red", req); v != profanity.Clean {
+		t.Fatalf("red host: %s, want clean (the check does not run)", v)
 	}
-	if !s.searchProfane(context.Background(), true, "green", req) {
-		t.Fatal("green host, no lists: not refused")
+	if v := s.searchProfanityVerdict(context.Background(), true, "green", req); v != profanity.Unproven {
+		t.Fatalf("green host, no lists: %s, want unproven", v)
 	}
 	if got := testutil.ToFloat64(counts.WithLabelValues("serve", "unproven", profanity.ReasonUnconfigured)); got != 1 {
 		t.Fatalf("counted %v, want only the green check", got)

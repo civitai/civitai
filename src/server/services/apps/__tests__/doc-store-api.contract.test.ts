@@ -65,6 +65,8 @@ const h = vi.hoisted(() => ({
   unchangedWritesApps: new Set<string>(),
   /** The app ids `app-blocks-storage-index-backfill` is on for; none unless a case sets it. */
   indexBackfillApps: new Set<string>(),
+  /** The app ids `app-blocks-storage-serve-time` is on for; none unless a case sets it. */
+  serveTimeApps: new Set<string>(),
   /** The viewer-keyed switch (`app-blocks-storage-viewer-keyed-open`), by collection: absent is closed. */
   vkOpen: new Map<string, boolean>(),
   isFlipt: undefined as unknown as ReturnType<
@@ -85,6 +87,9 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
     if (flag === ENFORCE_FLAG) return h.moderationMode === 'enforce';
     if (flag === DOC_LEVELS_FLAG) return h.docLevels;
     if (flag === UNCHANGED_WRITES_FLAG) return h.unchangedWritesApps.has(entityId ?? '');
+    if (flag === 'app-blocks-storage-serve-time') {
+      return context === undefined && h.serveTimeApps.has(entityId ?? '');
+    }
     if (flag === 'app-blocks-storage-index-backfill') {
       return context === undefined && h.indexBackfillApps.has(entityId ?? '');
     }
@@ -759,6 +764,7 @@ beforeEach(() => {
   h.moderationMode = 'enforce';
   h.docLevels = false;
   h.indexBackfillApps = new Set();
+  h.serveTimeApps = new Set();
   h.ch.capture = false;
   h.ch.inserts = [];
   h.users.clear();
@@ -1138,7 +1144,7 @@ describe('namespaces per token kind', () => {
 
     beforeEach(() => {
       // Any app's history is the one above, so a write that WERE stamped would carry a major.
-      dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(
+      dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
         async ({ where }: { where: { appBlockId: string } }) => historyOf(where.appBlockId)
       );
     });
@@ -1223,6 +1229,188 @@ describe('namespaces per token kind', () => {
       ).toBe(200);
       expect(await majorOf(pubreq.id, ns, 'k1')).toEqual([97]);
     });
+  });
+});
+
+describe('serve-time reads (app-blocks-storage-serve-time): a stored body served at the current major', () => {
+  // `prefs` @v1 {name, keep} (closed) → @v2 {title, keep} by a rename, at the enforced manifest.
+  // `notes` had a schema at @v1 and lost it at the enforced manifest: @v2, no steps.
+  const R1 = {
+    type: 'object',
+    additionalProperties: false,
+    properties: { name: { type: 'string' }, keep: { type: 'number' } },
+  };
+  const R2 = {
+    type: 'object',
+    additionalProperties: false,
+    properties: { title: { type: 'string' }, keep: { type: 'number' } },
+  };
+  const collections = contract.storage.collections as Record<string, object>;
+  const V1 = {
+    ...MANIFEST,
+    storage: {
+      collections: {
+        ...collections,
+        prefs: { visibility: 'private', schema: R1 },
+        notes: { ...collections.notes, schema: { type: 'object' } },
+      },
+    },
+  };
+  const HEAD = {
+    ...MANIFEST,
+    storage: {
+      collections: {
+        ...collections,
+        prefs: {
+          visibility: 'private',
+          schema: R2,
+          migrations: [{ op: 'rename', from: '/name', to: '/title' }],
+        },
+      },
+    },
+  };
+  const V1_BODY = { name: 'Sage', keep: 31 };
+  const V2_BODY = { title: 'Sage', keep: 31 };
+
+  beforeEach(() => {
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
+      async ({ where }: { where: { appBlockId: string } }) => [
+        {
+          id: `pubreq_${where.appBlockId}_v1`,
+          manifest: V1,
+          reviewedAt: new Date('2026-10-01T00:00:00Z'),
+        },
+      ]
+    );
+  });
+
+  /** A document written under @v1, as a write before the rename stamped it. */
+  async function seedV1(
+    appId: string,
+    uid: number,
+    coll: string,
+    key: string,
+    data: object,
+    ns = 'prod'
+  ) {
+    const config = parseManifestStorage(V1).collections.get(coll);
+    if (!config) throw new Error(`V1 does not declare ${coll}`);
+    await liveStore.put(
+      { appId, ns, viewerUid: uid },
+      { name: coll, config, schemaMajor: 1 },
+      key,
+      data as Record<string, unknown>
+    );
+  }
+  const stored = async (appId: string, key: string) =>
+    harness.raw(
+      `SELECT d.data, d.version, d.schema_major FROM appdata.doc d WHERE d.app_id = $1 AND d.ns = 'prod' AND d.key = $2`,
+      [appId, key]
+    );
+
+  it('control: the history and the enforced manifest parse, so the derivation replays them', () => {
+    expect(parseManifestStorage(V1).errors).toEqual([]);
+    expect(parseManifestStorage(HEAD).errors).toEqual([]);
+  });
+
+  it('🔴 with the flag on, get, getMany and list serve a @v1 body at @v2; off, as stored', async () => {
+    const { A } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'prefs', 'k1', V1_BODY);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const reads = async () => {
+      const get = await call({ token: t, method: 'GET', path: '/prefs/k1' });
+      const many = await call({
+        token: t,
+        method: 'POST',
+        path: '/_get/prefs',
+        body: { keys: ['k1'] },
+      });
+      const list = await call({ token: t, method: 'GET', path: '/prefs' });
+      return [get, many, list].map((r) => r.status === 200 && r.body);
+    };
+
+    const off = await reads();
+    expect(off[0]).toMatchObject({ key: 'k1', data: V1_BODY });
+    expect(off[1]).toMatchObject({ items: [{ key: 'k1', data: V1_BODY }] });
+    expect(off[2]).toMatchObject({ items: [{ key: 'k1', data: V1_BODY }] });
+
+    h.serveTimeApps = new Set([A.id]);
+    const [get, many, list] = await reads();
+    expect(get).toMatchObject({ key: 'k1', data: V2_BODY, version: 1 });
+    expect(many).toMatchObject({ items: [{ key: 'k1', data: V2_BODY }] });
+    expect(list).toMatchObject({ items: [{ key: 'k1', data: V2_BODY }] });
+    // Served, never rewritten.
+    expect(await stored(A.id, 'k1')).toEqual([{ data: V1_BODY, version: 1, schema_major: 1 }]);
+  });
+
+  it('🔴 the flag is read for the app whose documents these are (the production namespace only)', async () => {
+    const { A, B } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'prefs', 'k1', V1_BODY);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    h.serveTimeApps = new Set([B.id]);
+    const before = h.isFlipt.mock.calls.length;
+    const r = await call({ token: t, method: 'GET', path: '/prefs/k1' });
+    expect(r.body).toMatchObject({ data: V1_BODY });
+    const entities = h.isFlipt.mock.calls
+      .slice(before)
+      .filter(([flag]) => flag === 'app-blocks-storage-serve-time')
+      .map(([, entityId]) => entityId);
+    expect(entities).toEqual([A.id]);
+  });
+
+  it('🔴 a development namespace is never served, even with the flag on and a stamp present', async () => {
+    const { A } = freshApps('approved', HEAD);
+    const ns = `dev:${VIEWER_IDS.v2}`;
+    // A dev write is never stamped; the stamp is set here so a served read WOULD carry the body.
+    await seedV1(A.id, VIEWER_IDS.v2, 'prefs', 'k1', V1_BODY, ns);
+    h.serveTimeApps = new Set([A.id]);
+    const dev = await mintDevReal(A, VIEWER_IDS.v2, contract.defaultScopes);
+    const r = await call({ token: dev, method: 'GET', path: '/prefs/k1' });
+    expect(r.body).toMatchObject({ data: V1_BODY });
+    // Control: the same body, stamped the same, in production is served.
+    await seedV1(A.id, VIEWER_IDS.v2, 'prefs', 'k1', V1_BODY);
+    const prod = await mint({ app: A, uid: VIEWER_IDS.v2, scopes: contract.defaultScopes });
+    expect((await call({ token: prod, method: 'GET', path: '/prefs/k1' })).body).toMatchObject({
+      data: V2_BODY,
+    });
+  });
+
+  it('invariant guard: a stamp above the current major (a late hold restored the prior manifest) is served as stored, never a 500', async () => {
+    const { A } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'prefs', 'k1', V1_BODY);
+    await harness.raw(
+      `UPDATE appdata.doc d SET schema_major = 9 WHERE d.app_id = $1 AND d.ns = 'prod' AND d.key = 'k1'`,
+      [A.id]
+    );
+    h.serveTimeApps = new Set([A.id]);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const get = await call({ token: t, method: 'GET', path: '/prefs/k1' });
+    expect([get.status, get.body]).toEqual([200, expect.objectContaining({ data: V1_BODY })]);
+    const list = await call({ token: t, method: 'GET', path: '/prefs' });
+    expect([list.status, list.body]).toEqual([
+      200,
+      expect.objectContaining({ items: [expect.objectContaining({ data: V1_BODY })] }),
+    ]);
+  });
+
+  it('🔴 with the flag on, an unchanged shared put of a document stamped with an older major is written, so it is re-stamped', async () => {
+    const { A } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'notes', 'n1', { t: 1 });
+    h.unchangedWritesApps = new Set([A.id]);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const put = () =>
+      call({ token: t, method: 'PUT', path: '/notes/n1', body: { data: { t: 1 } } });
+
+    // Flag off: unchanged, nothing written (as before serve time).
+    expect((await put()).status).toBe(200);
+    expect(await stored(A.id, 'n1')).toEqual([{ data: { t: 1 }, version: 1, schema_major: 1 }]);
+
+    h.serveTimeApps = new Set([A.id]);
+    expect((await put()).status).toBe(200);
+    expect(await stored(A.id, 'n1')).toEqual([{ data: { t: 1 }, version: 2, schema_major: 2 }]);
+    // Now at its own stamp, the next identical put is unchanged again.
+    expect((await put()).status).toBe(200);
+    expect(await stored(A.id, 'n1')).toEqual([{ data: { t: 1 }, version: 2, schema_major: 2 }]);
   });
 });
 
@@ -4413,7 +4601,7 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
       ...consumer.storage.collections.notes,
       schema: { type: 'object' },
     };
-    dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
       async ({ where }: { where: { appBlockId: string } }) =>
         where.appBlockId === S.id
           ? [
@@ -4449,6 +4637,59 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
       `SELECT d.app_id, d.schema_major FROM appdata.doc d WHERE d.key = 'own-stamp'`
     );
     expect(own).toEqual([{ app_id: C.id, schema_major: 1 }]);
+  });
+
+  it("🔴 a read through an import is served at the SOURCE app's current major, under the SOURCE app's flag", async () => {
+    const { S, C } = importApps();
+    const closed = (properties: Record<string, unknown>) => ({
+      type: 'object',
+      additionalProperties: false,
+      properties,
+    });
+    const R1 = closed({ name: { type: 'string' }, keep: { type: 'number' } });
+    const R2 = closed({ title: { type: 'string' }, keep: { type: 'number' } });
+    const source = S.manifest as { storage: { collections: Record<string, object> } };
+    const sourceV1 = {
+      ...(S.manifest as object),
+      storage: {
+        collections: {
+          ...source.storage.collections,
+          notes: { visibility: 'private', schema: R1 },
+        },
+      },
+    };
+    source.storage.collections.notes = {
+      visibility: 'private',
+      schema: R2,
+      migrations: [{ op: 'rename', from: '/name', to: '/title' }],
+    };
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
+      async ({ where }: { where: { appBlockId: string } }) =>
+        where.appBlockId === S.id
+          ? [{ id: `pubreq_${S.id}_v1`, manifest: sourceV1, reviewedAt: new Date('2026-10-01') }]
+          : []
+    );
+    const config = parseManifestStorage(sourceV1).collections.get('notes');
+    if (!config) throw new Error('sourceV1 does not declare notes');
+    await liveStore.put(
+      { appId: S.id, ns: 'prod', viewerUid: VIEWER_IDS.v1 },
+      { name: 'notes', config, schemaMajor: 1 },
+      'n-served',
+      { name: 'Sage', keep: 37 }
+    );
+    await grant(VIEWER_IDS.v1, C, S);
+    const c = await as(C, VIEWER_IDS.v1);
+    const read = () =>
+      call({ token: c, method: 'GET', path: '/notes/n-served', query: { from: S.blockId } });
+
+    // The CONSUMER's flag does not serve the source's documents.
+    h.serveTimeApps = new Set([C.id]);
+    expect((await read()).body).toMatchObject({ data: { name: 'Sage', keep: 37 } });
+
+    h.serveTimeApps = new Set([S.id]);
+    const served = await read();
+    expect(served.status).toBe(200);
+    expect(served.body).toMatchObject({ key: 'n-served', data: { title: 'Sage', keep: 37 } });
   });
 });
 
@@ -6114,6 +6355,14 @@ describe('an index a reindex run is building (app-blocks-storage-index-backfill)
     ]);
   });
 
+  it('🔴 serve time on (backfill off): the building index is refused as with backfill on', async () => {
+    const { A, list, info } = await seeded();
+    h.serveTimeApps.add(A.id);
+    const r = await list({ sort: 'rank' });
+    expect([r.status, (r.body as { code?: string }).code]).toEqual([409, 'index_building']);
+    expect((await info()).indexStates).toEqual({ phase: 'ready', rank: 'building' });
+  });
+
   it('🔴 flag off: the same list is served as before, and info carries no index states', async () => {
     const { list, info } = await seeded();
     const r = await list({ sort: 'rank' });
@@ -6124,8 +6373,8 @@ describe('an index a reindex run is building (app-blocks-storage-index-backfill)
 
 // ---------------------------------------------------------------------------
 // EXTENSIONS in info: while the `extensions` switch is on, a collection declared with `extends`
-// names its base, so `@civitai/sdk`'s `extended()` can refuse a collection that is not one; off
-// (the compile-time default, and the rollback lever), info names none. The base's blockId and
+// names its base, so `@civitai/sdk`'s `extended()` can refuse a collection that is not one (on is
+// the compile-time default); off (the rollback lever), info names none. The base's blockId and
 // collection name are distinct from every other string in the fixture.
 // ---------------------------------------------------------------------------
 
@@ -6201,7 +6450,7 @@ describe('info: an extension collection names its base only while extensions are
     expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
   });
 
-  it('switch OFF (the compile-time default, through the real route): no extends key, though the manifest declares one', async () => {
+  it('switch ON (the compile-time default, through the real route): carries extends on the extension only', async () => {
     const app = freshApps('approved', EXT_MANIFEST).A;
     const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
     const collections = collectionsOf(await call({ token: t, method: 'GET', path: '' }));
@@ -6210,12 +6459,13 @@ describe('info: an extension collection names its base only while extensions are
       visibility: 'private',
       indexes: { stars: 'number' },
       showAuthor: false,
+      extends: { from: 'ext-base-app-41', collection: 'ledger_rows' },
     });
-    expect(Object.keys(collections.annotations).sort()).toEqual(PLAIN_KEYS);
+    expect(Object.keys(collections.annotations).sort()).toEqual(['extends', ...PLAIN_KEYS]);
     expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
   });
 
-  it('switch OFF passed explicitly: no extends key either', async () => {
+  it('switch OFF passed explicitly (the rollback): no extends key, though the manifest declares one', async () => {
     const app = freshApps('approved', EXT_MANIFEST).A;
     const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
     const collections = collectionsOf(
@@ -6227,6 +6477,13 @@ describe('info: an extension collection names its base only while extensions are
         path: '',
       })
     );
+    expect(collections.annotations).toEqual({
+      kind: 'docs',
+      visibility: 'private',
+      indexes: { stars: 'number' },
+      showAuthor: false,
+    });
     expect(Object.keys(collections.annotations).sort()).toEqual(PLAIN_KEYS);
+    expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
   });
 });

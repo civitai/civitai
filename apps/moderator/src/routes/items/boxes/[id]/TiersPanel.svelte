@@ -1,6 +1,7 @@
 <script lang="ts">
   import { IconArrowDown, IconArrowUp, IconTrash } from '@tabler/icons-svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
+  import DecisionUnavailable from '$lib/components/triage/DecisionUnavailable.svelte';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import { TIER_KEY_PATTERN, type BoxDraft } from '$lib/mystery-box';
 
@@ -80,14 +81,19 @@
               size="icon"
               variant="ghost"
               aria-label="Remove tier"
-              title={contentCount(tier.key) ? 'Move or remove its contents first' : 'Remove tier'}
+              title="Remove tier"
               disabled={contentCount(tier.key) > 0}
+              aria-describedby={contentCount(tier.key) ? `tier-remove-unavailable-${i}` : undefined}
               onclick={() => draft.tiers.splice(i, 1)}
             >
               <IconTrash size={16} />
             </Button>
           </div>
         </div>
+        <DecisionUnavailable
+          id="tier-remove-unavailable-{i}"
+          reasons={[contentCount(tier.key) ? 'Move or remove its contents before removing this tier.' : null]}
+        />
       {/each}
     </div>
     <p class="mt-2 text-xs text-dark-2">Percentages are for a buyer with something left in every tier.</p>

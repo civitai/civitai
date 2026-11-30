@@ -31,6 +31,8 @@ export function isSessionOrFullUserKey(ctx: BearerCredential & { apiKeyId?: numb
   return !presentedBearer || isFullScopeUserKey(ctx);
 }
 
+export type CredentialViews = ReturnType<typeof credentialViews>;
+
 /**
  * The views a request may read content with: a moderator's only for a moderator, and the owner's
  * only on a session or a full-access key. A scoped key or an app token gets neither. The image,
@@ -53,6 +55,15 @@ export function ownerOrModeratorViewer<T extends { isModerator?: boolean | null 
 ): T | undefined {
   if (!ctx.user) return undefined;
   return ctx.user.isModerator || isSessionOrFullUserKey(ctx) ? ctx.user : undefined;
+}
+
+/**
+ * The owner id an ownership check reads, for a caller holding the user and the request's
+ * `credentialViews(ctx).asOwner` rather than the request itself: without the owner's view the
+ * user is no owner. Callers with the request use `ownerOrModeratorViewer(ctx)?.id`.
+ */
+export function ownerViewerId(userId: number | undefined, ownerView: boolean) {
+  return ownerView ? userId : undefined;
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   BlockManifestValidator,
   type AppContext,
 } from '~/server/services/block-manifest-validator.service';
+import { recordAppBlockPush } from '~/server/services/blocks/app-block-push-ledger.service';
 import { userIdForForgejoUsername } from '~/server/services/blocks/dev-git-access.service';
 import { approveCommitRequestId } from '~/server/services/blocks/approve-provenance';
 import {
@@ -298,6 +299,26 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     return;
   }
 
+  // Every push is recorded before any refusal below: a refused commit stays on main, and the next
+  // request filed for this app is checked against everyone who pushed (app-block-push-ledger).
+  try {
+    await recordAppBlockPush({
+      slug,
+      beforeSha: payload.before ?? null,
+      afterSha: sha,
+      pusherUserId: userIdForForgejoUsername(payload.pusher?.login ?? payload.pusher?.username),
+    });
+  } catch (e) {
+    notifyModsOfWebhookFailure({
+      slug,
+      sha,
+      stage: 'record-push',
+      details: `could not record the push: ${String(e).slice(0, 200)}`,
+    });
+    res.status(500).json({ error: 'Could not record the push' });
+    return;
+  }
+
   // SECURITY (no trust-on-push): `approveRequest` is the ONLY path that may
   // ship new iframe code to a live block. When a moderator approves a publish
   // request it commits the reviewed bundle to civitai-apps/<slug>, stamps the
@@ -540,6 +561,20 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
         description: e.message.slice(0, 240),
       });
       res.status(400).json({ error: 'Storage hook refused', storageHookErrors: e.problems });
+      return;
+    }
+    // A refused extension (outside the extensions cohort, or an approved `extends` changed) is the
+    // author's to fix too.
+    const { isStorageExtendsRefusal } = await import('~/server/services/apps/storage-extends');
+    if (isStorageExtendsRefusal(e)) {
+      await setCommitStatusSafe({
+        slug,
+        sha,
+        state: 'failure',
+        context: 'civitai/manifest-validation',
+        description: e.message.slice(0, 240),
+      });
+      res.status(400).json({ error: 'Storage extends refused', storageExtendsErrors: e.problems });
       return;
     }
     if (e instanceof AppDeveloperTermsNotAcceptedError) {

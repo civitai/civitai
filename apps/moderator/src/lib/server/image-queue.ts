@@ -176,7 +176,7 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
   }
 
   if (view === 'appeals') {
-    const { items, nextCursor } = await getAppealImageQueue({
+    const { items, withheldCount, nextCursor } = await getAppealImageQueue({
       browsingLevel: level,
       cursor,
       limit,
@@ -188,7 +188,7 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
         ? { ...item, model3d: null, approvedAppeal: withheldApprovedAppeal(item.approvedAppeal) }
         : item
     );
-    return { ...base, view, kind: 'appeal' as const, items: cards, nextCursor };
+    return { ...base, view, kind: 'appeal' as const, items: cards, withheldCount, nextCursor };
   }
 
   if (view === 'minor' || view === 'remixSource') {

@@ -1,3 +1,4 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { ilikeContains } from '~/server/utils/ilike';
 import { deletePostRows, type DeleteActor } from '@civitai/db-queries/content-deletion';
 import { postsWithDeleteQueued } from '@civitai/db-queries/pending-deletes';
@@ -36,7 +37,8 @@ import {
   readPostDetailViaKysely,
   readPostDetailViaPrisma,
 } from '~/server/services/hot-reads-6.reads';
-import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
+import { canViewPoiModel, postModelVisibleSql } from '~/server/utils/poi-model-visibility';
+import { postDetailReader } from '~/server/services/post-detail-visibility';
 import {
   getDbWithoutLag,
   getKyselyWithoutLag,
@@ -96,6 +98,10 @@ import {
 import { getCosmeticsForEntity } from '~/server/services/cosmetic.service';
 import { canViewCollectionPost } from '~/server/services/post-collection-visibility';
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
+import {
+  markPostTextVerdictStale,
+  postScannedTextChanged,
+} from '~/server/services/text-scan/post-text-verdict';
 import {
   canViewModelVersion,
   MODEL_VERSION_NOT_FOUND,
@@ -398,10 +404,17 @@ export const getPostsInfinite = async ({
         user && { ...user, isModerator, id: ownerId ?? null }
       )
     )
+      // Must stay before the cache read: this feed caches the owner's view under a stranger's statement.
       return { items: [] };
 
     AND.push(Prisma.sql`p."modelVersionId" = ${modelVersionId}`);
     cacheTags.push(`posts-modelVersion:${modelVersionId}`);
+  }
+
+  // Moderators and an author on their own profile skip this. The clause names no viewer, so the
+  // statement stays shareable in the query cache.
+  if (!modelVersionId && !isModerator && !isOwnerRequest) {
+    AND.push(postModelVisibleSql('p'));
   }
 
   const canSeeUnpublished = canSeePostDrafts({ isOwnerRequest, isModerator, targetUser });
@@ -838,9 +851,19 @@ export const getPostEditDetail = async ({
   servableLevels,
   ownerSeesHeld,
   asModerator,
-}: PostEditInput) => {
-  const post = await getPostDetail({ id, user });
-  if (post.user.id !== user.id && !user.isModerator) throw throwAuthorizationError();
+}: PostEditInput & {
+  /**
+   * The request carries the owner's view (`credentialViews().asOwner`): without it a non-moderator
+   * is refused; with it the user's own held images show.
+   */
+  ownerSeesHeld: boolean;
+}) => {
+  const post = await getPostDetail({
+    id,
+    user: postDetailReader(user, { asOwner: ownerSeesHeld, asModerator: !!user.isModerator }),
+  });
+  if (!user.isModerator && !(ownerSeesHeld && post.user.id === user.id))
+    throw throwAuthorizationError();
   const [editImages, texts] = await Promise.all([
     getPostEditImages({ id, user, servableLevels, ownerSeesHeld, asModerator }),
     getPostEditTexts(id),
@@ -1012,13 +1035,23 @@ export const getPostEditImages = async ({
   return combinePostEditImageData(images, user, asModerator);
 };
 
-export const getPostImageIds = async ({ id, user }: GetByIdInput & { user: SessionUser }) => {
+export const getPostImageIds = async ({
+  id,
+  user,
+  asOwner,
+}: GetByIdInput & {
+  user: SessionUser;
+  /** `credentialViews(ctx).asOwner`: a narrow-scope key gets no unpublished post of its own. */
+  asOwner: boolean;
+}) => {
   const images = await dbRead.image.findMany({
     where: {
       postId: id,
       post: user.isModerator
         ? undefined
-        : { OR: [{ publishedAt: { lte: new Date() } }, { userId: user.id }] },
+        : {
+            OR: [{ publishedAt: { lte: new Date() } }, ...(asOwner ? [{ userId: user.id }] : [])],
+          },
     },
     select: { id: true },
   });
@@ -1242,6 +1275,10 @@ export const updatePost = async ({
     const downed = target
       ? await readDownedVersion(tx, target.modelVersionId, target.ownsModel ? 'share' : false)
       : false;
+    const textBefore =
+      restData.title !== undefined || restData.detail !== undefined
+        ? await tx.post.findUnique({ where: { id }, select: { title: true, detail: true } })
+        : null;
     const updated = await tx.post.update({
       where: { id, userId: !user.isModerator ? user.id : undefined },
       data: {
@@ -1251,6 +1288,8 @@ export const updatePost = async ({
         detail: restData.detail === undefined ? undefined : restData.detail || null,
       },
     });
+    if (textBefore && postScannedTextChanged(textBefore, updated))
+      await markPostTextVerdictStale(tx, id);
     if (publishedAt !== undefined) {
       // Anti-bump guard: publishedAt is immutable once a post has gone
       // public. Allowed transitions: NULL (Draft/Unpublished) -> set, or
@@ -2522,9 +2561,16 @@ export const getPostResourceCovers = async ({
   id,
   user,
   browsingLevel,
-}: GetByIdInput & { user: SessionUser; browsingLevel: number }) => {
+  asOwner,
+}: GetByIdInput & {
+  user: SessionUser;
+  browsingLevel: number;
+  /** `credentialViews(ctx).asOwner`: a narrow-scope key gets no owner's covers. */
+  asOwner: boolean;
+}) => {
   const post = await dbRead.post.findUnique({ where: { id }, select: { userId: true } });
-  if (!post || (post.userId !== user.id && !user.isModerator)) throw throwAuthorizationError();
+  if (!post || (!(asOwner && post.userId === user.id) && !user.isModerator))
+    throw throwAuthorizationError();
 
   const resources = await readPostResourceRows(id);
   const versionIds = [
@@ -2676,7 +2722,7 @@ export const getPostContestCollectionDetails = async ({
     ? [
         ...(await getImageIdsVisibleToViewer({
           ids: images.map((i) => i.id),
-          userId: ownerView ? userId : undefined,
+          userId: ownerViewerId(userId, ownerView),
           isModerator,
         })),
       ]

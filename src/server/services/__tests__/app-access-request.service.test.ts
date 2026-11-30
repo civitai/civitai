@@ -469,6 +469,8 @@ describe('submitAppAccessRequest — app-access-auto-approve', () => {
       { id: again.id, status: 'pending', whatToBuild: MIRA_IDEA_AGAIN },
     ]);
     expect(await isApproved(mira)).toBe(false);
+    // The approved insert and its audit row commit together, so a lost race leaves neither.
+    expect(await auditRows()).toEqual([]);
     // The only session bust is the decline's own; the submit granted nothing.
     expect(refreshSession).toHaveBeenCalledTimes(1);
   });

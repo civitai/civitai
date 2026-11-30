@@ -2443,3 +2443,91 @@ describe('createFeedGoShadow — POST /api/search/*', () => {
     expect(h.outcomes).toEqual(['skipped_status', 'skipped_no_capture']);
   });
 });
+
+describe('sampleSsrPrefetch (a page prefetch posted as an infinite sample)', () => {
+  const ssrReq = {
+    headers: {
+      host: 'civitai.com',
+      cookie: 'a=1; __Secure-civ-token=tok',
+      'x-civitai-verified-bot': 'bingbot',
+    },
+    query: {},
+  };
+  const value = { items: [{ id: 3, at: new Date(Date.UTC(2026, 0, 2)), gone: undefined }] };
+  const infReq = request({ query: { trpc: 'image.getInfinite', input: INPUT } });
+
+  it('posts {input, headers, node, source: ssr} to the infinite compare path, Node value as superjson', async () => {
+    // The rate draw is the caller's: a random of 0.99 against FEED_GO_SHADOW_SAMPLE_RATE 0 still posts.
+    const h = harness({ config: { rate: 0 }, random: 0.99, infinite: true });
+    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 0.25)).toBe(true);
+    expect(h.fetchMock).not.toHaveBeenCalled(); // encoded off the request path
+    await h.flush();
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = h.fetchMock.mock.calls[0];
+    expect(url).toBe(INF_URL);
+    const body = JSON.parse(String(init.body));
+    expect(body).toEqual({
+      input: INPUT,
+      headers: {
+        host: 'civitai.com',
+        cookie: '__Secure-civ-token=tok',
+        'x-civitai-verified-bot': 'bingbot',
+      },
+      node: JSON.parse(JSON.stringify(superjson.serialize(value))),
+      sampleRate: 0.25,
+      source: 'ssr',
+    });
+    expect(h.outcomes).toEqual(['sent']);
+    expect(h.endpoints).toEqual(['infinite']);
+    expect(h.shadow.inFlight()).toBe(0);
+  });
+
+  it('honours the feed-go-shadow-infinite kill flag', async () => {
+    const h = harness({ infinite: false });
+    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(false);
+    await h.flush();
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(h.outcomes).toEqual([]);
+  });
+
+  it('an /api/trpc infinite sample carries no source', async () => {
+    const h = harness({ infinite: true });
+    serve(h, infReq);
+    await h.flush();
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(h.fetchMock.mock.calls[0][1].body))).not.toHaveProperty('source');
+  });
+
+  it('has a per-second bucket of its own: neither source drains the other', async () => {
+    const h = harness({ infinite: true, config: { maxPerSecond: 1 } });
+    // The /api/trpc sampler spends its one token for this second...
+    expect(h.shadow.begin(infReq)).toBeDefined();
+    expect(h.shadow.begin(infReq)).toBeUndefined();
+    expect(h.outcomes).toEqual(['dropped_rate_limit']);
+    // ...and a page-prefetch sample still has its own, once.
+    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(true);
+    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(false);
+    expect(h.outcomes).toEqual(['dropped_rate_limit', 'dropped_rate_limit']);
+  });
+
+  it('is bounded by the in-flight cap, and never posts a credentialed request or without a URL', async () => {
+    const full = harness({ infinite: true, config: { maxInFlight: 1 } });
+    expect(full.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(true);
+    expect(full.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(false);
+    expect(full.outcomes).toEqual(['dropped_overload']);
+
+    const h = harness({ infinite: true });
+    const bearer = { ...ssrReq, headers: { ...ssrReq.headers, authorization: 'Bearer k' } };
+    expect(h.shadow.sampleSsrPrefetch(bearer, INPUT, value, 1)).toBe(false);
+    expect(h.shadow.sampleSsrPrefetch({ ...ssrReq, query: { token: 'k' } }, INPUT, value, 1)).toBe(
+      false
+    );
+    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 0)).toBe(false);
+    const noUrl = harness({ infinite: true, config: { infiniteUrl: undefined } });
+    expect(noUrl.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(false);
+    await h.flush();
+    await noUrl.flush();
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(noUrl.fetchMock).not.toHaveBeenCalled();
+  });
+});

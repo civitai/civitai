@@ -112,7 +112,11 @@ describe('home: the Inquisitor', () => {
       status: null,
       recap: null,
     });
-    expect(moderatorStats).toHaveBeenCalledWith(expect.anything(), { moderatorId: 7, now: NOW });
+    expect(moderatorStats).toHaveBeenCalledWith(expect.anything(), {
+      moderatorId: 7,
+      now: NOW,
+      poolCap: 500,
+    });
     expect(getPlayerStatus).not.toHaveBeenCalled();
     expect(findRecap).not.toHaveBeenCalled();
   });

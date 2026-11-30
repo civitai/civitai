@@ -10,6 +10,7 @@ import { railFor } from '$lib/server/rail-runtime';
 import { consented, requireMember } from '$lib/server/membership';
 import { dismissWhatsNew, readNotices, recordConsent } from '$lib/server/seen';
 import { seenStore } from '$lib/server/seen-runtime';
+import { skillChecks } from '$lib/server/skill-check/runtime';
 import { isReturningPlayer, whatsNewCopy } from '$lib/whats-new';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -34,8 +35,12 @@ export const load: PageServerLoad = async ({ locals }) => {
       whatsNew: null,
       needsConsent: false,
       inquisitor: {
-        stats: await optional('inquisitor stats', () =>
-          moderatorStats(db, { moderatorId: locals.user.id, now: queueDeps.now() })
+        stats: await optional('inquisitor stats', async () =>
+          moderatorStats(db, {
+            moderatorId: locals.user.id,
+            now: queueDeps.now(),
+            poolCap: (await skillChecks()).poolCap,
+          })
         ),
       },
     };

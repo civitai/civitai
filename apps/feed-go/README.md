@@ -23,13 +23,14 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 |                                   | `GET /api/trpc/model.getAll`                           | computed only with `FEED_GO_SERVE_MODEL_GETALL=true` (default off: proxied to the Node app as the `model-getall-off` fallback; DESIGN.md §15.8) |
 |                                   | `GET /api/trpc/image.getInfinite`                      | computed only with `FEED_GO_SERVE_INFINITE=true` (default off: proxied to the Node app as the `infinite-off` fallback; DESIGN.md §14.8); a collection's Random sort only with `FEED_GO_INFINITE_SERVE_SORT_RANDOM=true` too (default off, §14.9) |
 |                                   | `GET /api/v1/models`, `GET /api/v1/models/{id}`        | mounted only with `FEED_GO_V1_FALLBACK_URL`; computed only with `FEED_GO_SERVE_V1_MODELS=true` (default off: proxied as `v1-models-off`; §16.8) |
-|                                   | `GET /api/v1/images`                                   | mounted only with `FEED_GO_V1_IMAGES_FALLBACK_URL`, its one fallback upstream; computed only with `FEED_GO_SERVE_V1_IMAGES=true` (default off: proxied as `v1-images-off`; §13.8); an `imageId` only with `FEED_GO_V1_IMAGES_SERVE_IMAGE_ID=true` too, a `modelId` without a version only with `FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY=true` too, `tags` / `baseModels` / `withTags=true` only with `FEED_GO_V1_IMAGES_SERVE_TAGS` / `FEED_GO_V1_IMAGES_SERVE_BASE_MODELS` / `FEED_GO_V1_IMAGES_SERVE_WITH_TAGS=true` too (§13.2.2) (each default off, §13.2.1; the model one reads its page per version of the model, so its cost is the page's, §13.2.1 Cost); a query key outside the schema is the `input-unknown-key` fallback unless `FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS=true` (default off: then ignored and kept in `nextPage`, v1-models' policy, §5.1) |
+|                                   | `GET /api/v1/images`                                   | mounted only with `FEED_GO_V1_IMAGES_FALLBACK_URL`, its one fallback upstream; computed only with `FEED_GO_SERVE_V1_IMAGES=true` (default off: proxied as `v1-images-off`; §13.8); an `imageId` only with `FEED_GO_V1_IMAGES_SERVE_IMAGE_ID=true` too, a `modelId` without a version only with `FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY=true` too, `tags` / `baseModels` / `withTags=true` only with `FEED_GO_V1_IMAGES_SERVE_TAGS` / `FEED_GO_V1_IMAGES_SERVE_BASE_MODELS` / `FEED_GO_V1_IMAGES_SERVE_WITH_TAGS=true` too (§13.2.2) (each default off, §13.2.1; the model one reads its page per version of the model, so its cost is the page's, §13.2.1 Cost); a query key outside the schema is the `input-unknown-key` fallback unless `FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS=true` (default off: then ignored and kept in `nextPage`, v1-models' policy, §5.1); a repeated `tags` / `ids` / `baseModels` only with `FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS=true`, `sort=Random` / `Recently Added` handed to the feed mapper only with `FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS=true`, and the schema's and the cursor's 400s only with `FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY` / `_INPUT_BOOL` / `_SORT` / `_BASE_MODELS` / `_CURSOR=true` (each default off, DESIGN.md §6.3) |
 | `FEED_GO_INTERNAL_ADDR` (`:9090`) | `GET /healthz`                                         | liveness (200 while the process runs, draining included)                                                                                        |
 |                                   | `GET /readyz`                                          | readiness: 503 from SIGTERM on, for `FEED_GO_SHUTDOWN_DELAY_MS` (default 10 s) before the listeners close (DESIGN.md §6.1 Shutdown)           |
 |                                   | `GET /metrics`                                         | Prometheus (`feed_go_*`, Go runtime, process CPU)                                                                                               |
 |                                   | `POST /internal/shadow/image.getImagesAsPostsInfinite` | shadow comparison (DESIGN.md §7)                                                                                                                |
 |                                   | `POST /internal/shadow/api/v1/images`                  | shadow comparison of the REST images endpoint, body and response headers (DESIGN.md §13)                                                        |
-|                                   | `POST /internal/shadow/image.getInfinite`              | shadow comparison of `image.getInfinite` (DESIGN.md §14)                                                                                        |
+|                                   | `POST /internal/shadow/image.getInfinite`              | shadow comparison of `image.getInfinite` (DESIGN.md §14); a sample with `"source": "ssr"` (a page prefetch) is counted in the `feed_go_ssr_shadow_*` families instead (§14.12) |
+|                                   | `POST /internal/serve/image.getInfinite`               | SSR serve: a page prefetch (the shadow sample's body) answered with the superjson envelope, or handed back with its reason; no switch here, the Node app's flag gates it: `FEED_GO_SERVE_INFINITE` off does not stop it (DESIGN.md §14.12) |
 |                                   | `POST /internal/shadow/model.getAll`                   | shadow comparison of `model.getAll` (DESIGN.md §15)                                                                                             |
 |                                   | `POST /internal/shadow/api/v1/models`, `…/models/id`   | shadow comparison of the REST model endpoints, body and response headers (DESIGN.md §16)                                                        |
 |                                   | `GET /debug/pprof/…`                                   | `net/http/pprof`, only with `FEED_GO_PPROF=true` (default off; DESIGN.md §10.2)                                                                 |
@@ -46,10 +47,18 @@ request budget leaves no time for that retry, the request is still handed back (
 `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then a short second call
 is made first with the time left, when at least 500 ms is (`short_recovered`), and a failure of it is
 handed back as before (`short_handed_back`; DESIGN.md §14.11). With
+`FEED_GO_SERVE_CRAWLERS=true` (default off) the three tRPC feed routes decide a crawler user agent's
+verified-crawler header as the app does (the user agent, the client address, the crawlers' published
+ranges) and compute a verified crawler's answer, instead of handing it to the app
+(`crawler-user-agent`); a crawler request only the app reads exactly falls back as
+`crawler-unreadable` (DESIGN.md §6.2). With
 `FEED_GO_NODE_TIMEOUT_PARITY=true` (default off) the two routes time out as the app's procedures do:
 `image.getInfinite` makes the app's one 5 s feed call and answers its failure with the 503, never
 retried or handed back for time, and `image.getInfinite` and `model.getAll` compute under a 90 s
-budget instead of the request budget (DESIGN.md §14.11). An
+budget instead of the request budget (DESIGN.md §14.11); with
+`FEED_GO_V1_NODE_TIMEOUT_PARITY=true` (default off) the `GET /api/v1/models` list and
+`GET /api/v1/images` compute under that 90 s budget too, as the app's handlers have no request
+deadline (DESIGN.md §14.11). An
 `image.getImagesAsPostsInfinite` page whose stats another process is still computing falls back
 (`metrics-miss-failed`) after the 500 ms lock wait, unless `FEED_GO_AS_POSTS_METRICS_FULL_WAIT=true`
 (default off): then it waits to the app's own 3 s budget and answers as the app does, an image whose
@@ -61,7 +70,8 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
 `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
-`FEED_GO_TRPC_ANSWER_ORIGIN`; outcome `fixed_answer`; DESIGN.md §6.3).
+`FEED_GO_TRPC_ANSWER_ORIGIN`, and image.getInfinite's 400 to a GET with no input,
+`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3).
 
 Every answer on the public routes carries `X-Feed-Go-Served`: `go` when this service computed it
 (or answered the error itself), `node` when it was proxied to the Node app, including the proxy's own 502. The browser's shadow compare (`src/utils/faro/shadowCompare.ts`) reads it, so a proxied answer,
@@ -163,19 +173,35 @@ fails startup. The kill is the switch: off, every request there is proxied (DESI
 routes hand every API credential to the Node app (`bearer-token`); `GET /api/v1/models/{id}` stops
 doing so with `FEED_GO_V1_BEARER_AUTH` on (default off; needs `FEED_GO_BEARER_AUTH`): a credential
 Node answers with the body any caller gets is computed here, and every other one falls back with
-its own reason (DESIGN.md §16.10). The list keeps every API credential a fallback. A list request
+its own reason (DESIGN.md §16.10). The public list does so with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`
+on (default off; needs `FEED_GO_BEARER_AUTH` and `FEED_GO_SERVE_V1_MODELS`): a key Node searches for
+signed out is answered here, and a full-scope key, a principal-cache miss and every other shape fall
+back with its own reason (DESIGN.md §16.12). A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
 only with `FEED_GO_V1_MODELS_SERVE_QUERY` on (default off: `v1-models-query`; DESIGN.md §16.11); a
 search the breaker or the 4-call cap rejects is handed back as `v1-models-query`. A
 `GET /api/v1/models/{id}` request for a model the statement finds no row for is answered with Node's
 404 here only with `FEED_GO_V1_MODELS_ANSWER_NOT_FOUND` on (default off: `v1-models-not-found`;
-outcome `not_found`; DESIGN.md §16.8). Credentialed
+outcome `not_found`; DESIGN.md §16.8). A `GET /api/v1/models/{id}` request with an `Origin` is
+answered here, with the app's block-app CORS decision (`BLOCK_ALLOWED_ORIGINS`, the OauthClient
+allowed origins, `APPS_DOMAIN`, `APP_ASSISTANT_PREVIEW_DOMAIN`), only with
+`FEED_GO_V1_MODELS_SERVE_ORIGIN` on (default off: `v1-models-origin`; DESIGN.md §16.8). Credentialed
 requests reach this service only once the deployment's routing sends them here: the bypass that
 sends them to the Node app is narrowed to the list path (not removed) when `[id]` serves them. The
 REST endpoint's shadow also needs
 `NEXT_PUBLIC_IMAGE_LOCATION` (the same edge URL prefix the Node app publishes); it builds
 `metadata.nextPage` as the production Node app does (`https://<host>`).
+
+The site search's serve-side parity replay (`POST /api/search/*`, under
+`FEED_GO_SERVE_PARITY_SAMPLE_RATE`) counts a replay whose only difference is a count over the same
+hits as `membership`. With `FEED_GO_SEARCH_PARITY_FACET_COUNTS=true` (default off) such a replay is
+`facet_counts` instead only when every index the request read moved between a read of its
+`updatedAt` just before the served backend call and one after Node's answer (the search backend's own
+host, read with `FEED_GO_SEARCH_METADATA_API_KEY` when set, else the search key; a key without the
+backend's `indexes.get` action counts `result="forbidden"`; `feed_go_search_parity_index_reads_total`, `feed_go_search_parity_churn_total`); a
+failed read, an index that did not move, a zero-hit query, a facet search, and a facet value or count
+on one side only stay `membership` (DESIGN.md §18.6).
 
 Every `feed_go_*` series carries `feed_endpoint` (`as-posts` | `v1-images` | `infinite` |
 `model-getall` | `v1-models` | `v1-models-id` | `model-associated`), so parity and CPU per call read per endpoint (DESIGN.md §10, §13, §14, §15). The Node
@@ -195,12 +221,24 @@ DESIGN.md §15.2.8), and `publishedFrom` / `publishedTo` only behind
 reading the tier under the app's own `TIER_METADATA_KEY`. A later page (a cursor) of the Hot feed of a
 viewer the `personal-hot-lead` flag is on for is computed only with
 `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR` (default off: the `model-getall-personal-hot-lead` fallback;
-DESIGN.md §15.2.3), with the viewer's cached lead excluded; page 1 always falls back. A text `query`, `hidden` and Recently Added
+DESIGN.md §15.2.3), with the viewer's cached lead excluded; their page 1 only with
+`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` (default off: the same fallback), led by the viewer's lead
+(the cached entry, else computed under Node's 150 ms budget and cached for the later pages). A text `query`, `hidden` and Recently Added
 beside a collection are computed only behind `FEED_GO_GETALL_SERVE_INPUT_QUERY`,
 `FEED_GO_GETALL_SERVE_INPUT_HIDDEN` and `FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED` (each default off:
 the `input-query`, `input-hidden`, `model-sort-recently-added` fallbacks; DESIGN.md §15.2.10–§15.2.12),
 and a gallery-settings miss on the showcase hold only with `FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS`
-(default off: the `gallery-settings-miss` fallback; DESIGN.md §15.2.13). `image.getInfinite`'s
+(default off: the `gallery-settings-miss` fallback; DESIGN.md §15.2.13). `supportsGeneration`,
+`isFeatured` and `availability` are computed only behind `FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION`,
+`FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED` and `FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY` (each default
+off: the `input-supportsGeneration`, `input-isFeatured`, `input-availability` fallbacks; DESIGN.md
+§15.2.14–§15.2.16); a request naming `page` is answered with the app's ZodError 400 only behind
+`FEED_GO_GETALL_SERVE_INPUT_PAGE` (default off: the `input-page` fallback; DESIGN.md §15.2.17), and an
+input key outside the schema is read as zod strips it only behind
+`FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY` (default off: the `input-unknown-key` fallback; DESIGN.md
+§15.2.18). `pending` is computed only behind `FEED_GO_GETALL_SERVE_INPUT_PENDING` (default off: the
+`input-pending` fallback; DESIGN.md §15.2.19). A JSON null is read as the app's schema reads it only
+behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §15.2.20). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a
@@ -209,7 +247,9 @@ user-composed hub, read with the `user-hubs` flag per viewer from `FLIPT_URL`) o
 collection item's judge score is answered only behind `FEED_GO_INFINITE_SERVE_JUDGE_SCORE` (default
 off: the `collection-judge-score` fallback; DESIGN.md §14.2.4), and the Hat Turf keys where the app
 ignores them (no session user, or a scoped feed) only behind `FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED`
-(default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5). On the model page's carousel
+(default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5), and with it a signed-in viewer's
+main feed carrying them while no turf event can be running only behind
+`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
 or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)
 only behind `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` (default off: the `prioritized-showcase-miss`

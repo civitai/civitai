@@ -11,6 +11,7 @@ import {
   allBrowsingLevelsFlag,
   nsfwBrowsingLevelsArray,
   nsfwBrowsingLevelsFlag,
+  sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
@@ -191,6 +192,41 @@ export const scanKeepsRowSql = (alias = 'i') => {
   )`;
 };
 
+/**
+ * Whether an image may be sent off Civitai (to a third-party service or a webhook subscriber).
+ * Stricter than what the site serves: scanned and rated, no block, no ToS violation, and no
+ * review flag of any kind. Unlike `imageNotRestrictedSql`, it has no owner override; only the
+ * image's own state relaxes it.
+ */
+export const imageMayLeaveSiteSql = (alias = 'i') => {
+  const t = Prisma.raw(`"${alias}"`);
+  return Prisma.sql`(
+    NOT ${hasBlockMarkerSql(alias)}
+    AND ${t}."needsReview" IS NULL
+    AND ${t}."ingestion" = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"
+    AND ${t}."nsfwLevel" <> 0
+    AND ${t}."tosViolation" = FALSE
+  )`;
+};
+
+type RawQueryClient = {
+  $queryRaw: <T>(query: Prisma.Sql) => Prisma.PrismaPromise<T>;
+};
+
+/**
+ * Of `ids`, the images that may leave Civitai now (`imageMayLeaveSiteSql`). Pass the primary:
+ * this is the last check before a send, so a replica's lag would let a fresh block through.
+ * Throws when the read fails; the caller sends nothing then.
+ */
+export async function getImageIdsThatMayLeaveSite(db: RawQueryClient, ids: number[]) {
+  if (!ids.length) return new Set<number>();
+  const rows = await db.$queryRaw<{ id: number }[]>(Prisma.sql`
+    SELECT i.id FROM "Image" i
+    WHERE i.id = ANY(${ids}::int[]) AND ${imageMayLeaveSiteSql()}
+  `);
+  return new Set(rows.map((row) => row.id));
+}
+
 // Blocked is a ToS removal; NotFound has no media behind the row.
 const ingestionStatesModRatingCannotOverride: ImageIngestionStatus[] = [
   ImageIngestionStatus.Blocked,
@@ -330,6 +366,8 @@ const COVER_EXCLUDED_LEVELS = [0, NsfwLevel.Blocked];
 export type CoverMinorRule = 'strict' | 'minorContent';
 
 type CoverCoreImage = {
+  ingestion: ImageIngestionStatus | string;
+  blockedFor: string | null;
   needsReview: string | null;
   tosViolation: boolean;
   acceptableMinor: boolean;
@@ -338,10 +376,11 @@ type CoverCoreImage = {
 };
 
 /**
- * The checks every cover passes, whoever is shown it. `coverCoreSql` and `isCoverCore` are its
- * twins: change all three together.
+ * The checks every cover passes, whoever is shown it, including no block marker. `coverCoreSql`
+ * and `isCoverCore` are its twins: change all three together.
  */
 export const coverCoreWhere = (minor: CoverMinorRule): Prisma.ImageWhereInput[] => [
+  noBlockMarkerWhere(),
   { needsReview: null },
   { tosViolation: false },
   { acceptableMinor: false },
@@ -351,7 +390,8 @@ export const coverCoreWhere = (minor: CoverMinorRule): Prisma.ImageWhereInput[] 
 
 /** `coverCoreWhere` as SQL over `"Image" i`. */
 export const coverCoreSql = (minor: CoverMinorRule) => Prisma.sql`(
-  i."needsReview" IS NULL
+  NOT ${hasBlockMarkerSql()}
+  AND i."needsReview" IS NULL
   AND i."tosViolation" = FALSE
   AND i."acceptableMinor" = FALSE
   AND i."nsfwLevel" NOT IN (${Prisma.join(COVER_EXCLUDED_LEVELS)})
@@ -367,11 +407,12 @@ export const coverCoreSql = (minor: CoverMinorRule) => Prisma.sql`(
 
 /** `coverCoreWhere` over an image already read. */
 export const isCoverCore = (image: CoverCoreImage, minor: CoverMinorRule) =>
+  // An unrated (NULL) level fails, as NOT IN does in SQL.
+  image.nsfwLevel != null &&
+  !hasBlockMarker({ ...image, nsfwLevel: image.nsfwLevel }) &&
   image.needsReview === null &&
   image.tosViolation === false &&
   image.acceptableMinor === false &&
-  // An unrated (NULL) level fails, as NOT IN does in SQL.
-  image.nsfwLevel != null &&
   !COVER_EXCLUDED_LEVELS.includes(image.nsfwLevel) &&
   (minor === 'strict'
     ? image.minor === false
@@ -423,6 +464,34 @@ export const isImageNotRestricted = (image: RestrictableImage, viewerId?: number
 export const isImageServable = (image: RestrictableImage, viewerId?: number | null) =>
   isImageNotRestricted(image, viewerId) &&
   (image.nsfwLevel !== NsfwLevel.Blocked || (isUploaderId(viewerId) && image.userId === viewerId));
+
+/**
+ * On green only a rated safe level is shown; an unrated or unknown one is not. An exact match, not
+ * `hasSafeBrowsingLevel`: a value carrying a safe bit beside a mature one (PG|R) stays withheld.
+ */
+export const isLevelShownOnDomain = (level: number | null | undefined, isGreen: boolean) =>
+  !isGreen || (!!level && isServableLevel(level, sfwBrowsingLevelsFlag));
+
+/**
+ * `isImageServable`, held to `levels`, what the request's domain may be sent. The uploader also
+ * sees their own unrated image; nobody sees one rated outside `levels`, the uploader included.
+ */
+export const isImageShownAtLevels = (
+  image: RestrictableImage,
+  viewerId: number | null | undefined,
+  levels: number
+) =>
+  isImageServable(image, viewerId) &&
+  (isUploaderId(viewerId)
+    ? isServableLevelOrOwnUnrated(image, levels, viewerId)
+    : isServableLevel(image.nsfwLevel, levels));
+
+/** `isImageShownAtLevels` for a comics read: on green its safe levels, elsewhere every level. */
+export const isImageShownToViewer = (
+  image: RestrictableImage,
+  viewerId: number | null | undefined,
+  isGreen: boolean
+) => isImageShownAtLevels(image, viewerId, isGreen ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag);
 
 /** `row` with its image at `key` set to null when `viewerId` may not see it. */
 export function withServableImage<

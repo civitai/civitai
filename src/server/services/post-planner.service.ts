@@ -108,18 +108,25 @@ export async function getScheduledPosts({
   to,
   modelVersionId,
   tag,
-  ownerSeesHeld = false,
+  asOwner,
 }: {
   user: SessionUser;
   /** `requestServableLevels(ctx)`: the cover and count hold to it, as the editor does. */
   servableLevels: number;
-  /** The request carries the owner's view (`credentialViews`): the user's own held images count. */
-  ownerSeesHeld?: boolean;
+  /** `credentialViews(ctx).asOwner`: a narrow-scope key gets no calendar; the owner's held images count. */
+  asOwner: boolean;
   from: Date;
   to: Date;
   modelVersionId?: number;
   tag?: string;
 }): Promise<ScheduledRange> {
+  if (!asOwner)
+    return {
+      posts: [],
+      dailyLimit: await getDailyPostLimit(user),
+      minGapMinutes: POST_BATCH_MIN_GAP_MINUTES,
+      truncated: false,
+    };
   const rows = await dbRead.$queryRaw<ScheduledPostRow[]>`
     SELECT
       p.id,
@@ -144,7 +151,7 @@ export async function getScheduledPosts({
         COUNT(*) OVER () AS count
       FROM "Image" i
       WHERE i."postId" = p.id AND ${servableLevelSql(servableLevels)}
-        AND ${notHeldForReviewSql(ownerSeesHeld ? user.id : undefined)}
+        AND ${notHeldForReviewSql(user.id)}
       ORDER BY ${ownerMediaAllowedSql()} DESC, i.index ASC NULLS LAST, i.id ASC
       LIMIT 1
     ) cover ON TRUE

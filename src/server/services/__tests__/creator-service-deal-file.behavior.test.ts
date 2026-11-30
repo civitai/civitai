@@ -302,7 +302,8 @@ beforeAll(async () => {
     CREATE TABLE IF NOT EXISTS "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp,
       availability text DEFAULT 'Public', "collectionId" int, "modelVersionId" int, "model3dId" int);
     CREATE TABLE IF NOT EXISTS "Model3D" (id int PRIMARY KEY, "userId" int, status text, "deletedAt" timestamp);
-    CREATE TABLE IF NOT EXISTS "Model" (id int PRIMARY KEY, mode text, minor boolean, "sfwOnly" boolean, "gallerySettings" jsonb);
+    CREATE TABLE IF NOT EXISTS "Model" (id int PRIMARY KEY, mode text, minor boolean, "sfwOnly" boolean, "gallerySettings" jsonb,
+      poi boolean NOT NULL DEFAULT false, "userId" int);
     CREATE TABLE IF NOT EXISTS "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL);
     CREATE TABLE IF NOT EXISTS "Article" (id int PRIMARY KEY, "coverId" int, status text, "publishedAt" timestamp,
       ingestion text, "bannerId" int, availability text DEFAULT 'Public', "userId" int);

@@ -645,6 +645,9 @@ export const serverSchema = z
     AXIOM_ORG_ID: z.string().optional(),
     AXIOM_DATASTREAM: z.string().optional(),
     SEARCH_HOST: z.url().optional(),
+    // Server-only address of SEARCH_HOST's backend for the server's Meilisearch client, which falls
+    // back to SEARCH_HOST when it does not answer. Same backend, same key. Unset = SEARCH_HOST only.
+    SEARCH_CLIENT_INTERNAL_HOST: z.url().optional(),
     SEARCH_API_KEY: z.string().optional(),
     // Search-only Meilisearch key (value + uid). With `siteSearchProxy` on, /api/search queries with
     // it (unset = SEARCH_API_KEY); off, it signs per-viewer browser search tokens (unset = browsers

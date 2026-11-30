@@ -226,6 +226,11 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	if err != nil {
 		return nil, err
 	}
+	if in.Sort == SortRecentlyAdded {
+		// getModelsRaw's first statement, ahead of every lookup (ParseList read it only with
+		// AnswerSortRecentlyAdded, and only without a text query).
+		return nil, ErrSortRecentlyAdded()
+	}
 	level := browsing.PublicLevels
 	if in.Nsfw {
 		level = browsing.AllLevels
@@ -234,24 +239,33 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		level = browsing.SFWLevels
 	}
 	// The text search runs before getModelsRaw (resolveModelSearchIds): its ids are the page, its
-	// lookahead the cursor, whatever the statement then returns.
+	// lookahead the cursor. Hits the statement drops are refilled from the next offset (refill).
 	var text *textPage
 	if in.Text != "" {
-		if text, err = d.searchPage(ctx, in, level); err != nil {
+		if text, err = d.searchPage(ctx, in, level, in.TextOffset, in.Limit); err != nil {
 			return nil, err
 		}
 	}
 	// enforceBlockedBrowsingTagsForModels, ahead of every lookup in getModelsRaw: a blocked tag name
 	// is an empty page (`{ items: [] }`, no cursor but the text search's), with no statement and no
-	// username read.
+	// username read. Each refill round finds it empty too.
 	blocked, err := d.tagBlocked(ctx, in.Tag)
 	if err != nil {
 		return nil, err
 	}
 	if blocked {
-		return listAnswer(in, nil, text.cursorOr(""), origin, path), nil
+		for round := 1; text != nil; round++ {
+			cursor := text.cursor
+			if text, err = d.refill(ctx, in, level, text, 0, round); err != nil {
+				return nil, err
+			}
+			if text == nil {
+				return listAnswer(in, nil, cursor, origin, path), nil
+			}
+		}
+		return listAnswer(in, nil, "", origin, path), nil
 	}
-	target := 0
+	target, userMissing := 0, false
 	if in.Username != "" {
 		if users == nil {
 			return nil, fallback.New("v1-models-username-miss")
@@ -261,8 +275,22 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			return nil, err
 		}
 		if !ok {
-			// Node reads the primary next, then answers 404: neither is reached here.
-			return nil, fallback.New("v1-models-username-miss")
+			// Node reads the primary next (dbWrite), then answers 404: read here only with
+			// ServeUsernameMiss and the primary open.
+			if !d.Config.ServeUsernameMiss || d.Primary == nil {
+				return nil, fallback.New("v1-models-username-miss")
+			}
+			if id, ok, err = hydrate.UserIDByUsername(ctx, d.Primary, in.Username); err != nil {
+				return nil, err
+			}
+			if !ok {
+				if in.Text != "" {
+					// getModelsRaw may search again before its user lookup (its own `query` branch):
+					// not ported.
+					return nil, fallback.New("v1-models-username-miss-query")
+				}
+				userMissing = true
+			}
 		}
 		target = id
 	}
@@ -279,6 +307,10 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			tagID = &id
 		}
 	}
+	if userMissing {
+		// getModelsRaw's throwNotFoundError, after its tag lookup.
+		return nil, ErrUserNotFound()
+	}
 	raw := RawInput{
 		Take: in.Limit, Cursor: in.Cursor, Archived: in.Archived, DisablePoi: true, TargetUserID: target, TagID: tagID,
 		Types: in.Types, BaseModels: in.BaseModels, Sort: in.Sort, Period: in.Period, PeriodMode: in.PeriodMode,
@@ -286,30 +318,54 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
 		misses: d.misses(req.Serving),
 	}
-	if text != nil {
-		if len(text.ids) == 0 {
-			// No hit is no result (runModelSearch's noTextMatches): Node's statement then carries no
-			// id clause and its rows are discarded, so it is not sent here.
-			return listAnswer(in, nil, text.cursor, origin, path), nil
+	if text == nil {
+		shaped, cursor, err := d.listPage(ctx, req, in, raw, level, origin, nil)
+		if err != nil {
+			return nil, err
 		}
-		// `ids: searchIds`, no cursor and no skip: the search's offset is the page.
-		raw.IDs, raw.Cursor = text.ids, ""
+		return listAnswer(in, shaped, cursor, origin, path), nil
 	}
+	shaped := []any{}
+	for round := 1; ; round++ {
+		if len(text.ids) > 0 {
+			// No hit is no result (runModelSearch's noTextMatches): Node's statement then carries no
+			// id clause and its rows are discarded, so it is not sent here. Otherwise `ids:
+			// searchIds`, no cursor and no skip: the search's offset is the page.
+			raw.IDs, raw.Cursor = text.ids, ""
+			page, _, err := d.listPage(ctx, req, in, raw, level, origin, text.ids)
+			if err != nil {
+				return nil, err
+			}
+			shaped = append(shaped, page...)
+		}
+		cursor := text.cursor
+		if text, err = d.refill(ctx, in, level, text, len(shaped), round); err != nil {
+			return nil, err
+		}
+		if text == nil {
+			return listAnswer(in, shaped, cursor, origin, path), nil
+		}
+	}
+}
+
+// listPage is one getModelsWithVersions read of raw, shaped (runModelSearch after its search). With
+// searchIDs, the items keep the search's order and the statement's cursor is dropped.
+func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw RawInput, level int, origin string, searchIDs []int) ([]any, string, error) {
 	res, err := d.getModelsWithVersions(ctx, withVersionsInput{
 		raw: raw,
 		// hidePrivateModels is `!ids && !username`: the search's ids are an array, even empty.
 		hidePrivate: raw.IDs == nil && in.Username == "",
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	items := res.items
 	cursor := res.nextCursor
-	if text != nil {
+	if searchIDs != nil {
 		// The search's order, not the statement's (getModelsWithVersions re-sorts): each hit the
 		// statement returned, in hit order; a hit it did not return is left out.
-		items = inSearchOrder(text.ids, items)
-		cursor = text.cursor
+		items = inSearchOrder(searchIDs, items)
+		cursor = ""
 	}
 	// runModelSearch's trainingDataListing over every item's versions (all their files, before the
 	// shaper's own filters).
@@ -319,7 +375,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	}
 	listing, err := d.trainingDataListing(ctx, versions, listingRequest{host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	opts := shapeOptions{
 		level: level, downloadBase: origin, nsfwImagePassthrough: in.Nsfw && !req.RegionRestricted,
@@ -330,11 +386,27 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	for _, it := range items {
 		o, err := shapeModel(it, opts)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		shaped = append(shaped, o)
 	}
-	return listAnswer(in, shaped, cursor, origin, path), nil
+	return shaped, cursor, nil
+}
+
+// textSearchRounds is the most searches one text-search page makes: the handler's TEXT_SEARCH_ROUNDS.
+const textSearchRounds = 3
+
+// refill is the handler's next text-search round: the hits after text's, enough to fill the page
+// from have items, or nil when the page is done (no more hits, full, or round is the last).
+func (d *Deps) refill(ctx context.Context, in *ListInput, level int, text *textPage, have, round int) (*textPage, error) {
+	if text.cursor == "" || have >= in.Limit || round >= textSearchRounds {
+		return nil, nil
+	}
+	offset, err := strconv.Atoi(text.cursor)
+	if err != nil {
+		return nil, err
+	}
+	return d.searchPage(ctx, in, level, offset, in.Limit-have)
 }
 
 // textPage is resolveModelSearchIds' answer: the page's ids in the index's order, and the next
@@ -344,20 +416,15 @@ type textPage struct {
 	cursor string
 }
 
-func (t *textPage) cursorOr(def string) string {
-	if t == nil {
-		return def
-	}
-	return t.cursor
-}
-
-// searchPage runs the request's text search. A failed search falls back
+// searchPage runs the request's text search for limit hits from offset. A failed search falls back
 // (`v1-models-query-search-failed`): Node makes its own call and answers it (a 503 on a brownout). A
 // search the guard rejected (ErrSearchRejected: the circuit open, the concurrency cap reached) was
 // never made: it is handed back at once as an unanswered text query (`v1-models-query`), counted on
 // its own by the guard's OnReject.
-func (d *Deps) searchPage(ctx context.Context, in *ListInput, level int) (*textPage, error) {
-	hits, err := d.Search.SearchModelIDs(ctx, searchRequest(in, level, d.Config.CoverageNext))
+func (d *Deps) searchPage(ctx context.Context, in *ListInput, level, offset, limit int) (*textPage, error) {
+	at := *in
+	at.TextOffset, at.Limit = offset, limit
+	hits, err := d.Search.SearchModelIDs(ctx, searchRequest(&at, level, d.Config.CoverageNext))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -368,9 +435,9 @@ func (d *Deps) searchPage(ctx context.Context, in *ListInput, level int) (*textP
 		return nil, fallback.New("v1-models-query-search-failed")
 	}
 	page := &textPage{ids: hits}
-	if len(hits) > in.Limit {
-		page.ids = hits[:in.Limit]
-		page.cursor = strconv.Itoa(in.TextOffset + in.Limit)
+	if len(hits) > limit {
+		page.ids = hits[:limit]
+		page.cursor = strconv.Itoa(offset + limit)
 	}
 	return page, nil
 }

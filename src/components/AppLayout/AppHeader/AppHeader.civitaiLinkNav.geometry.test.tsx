@@ -35,7 +35,7 @@ vi.mock('~/components/Notifications/NotificationBell', () => ({ NotificationBell
 vi.mock('~/components/ResourceLoad/resource-load.utils', () => ({ ResourceLoadDrain: () => null }));
 vi.mock('~/components/Resource/UploadTracker', () => ({ UploadTracker: () => null }));
 vi.mock('~/components/SupportButton/SupportButton', () => ({ SupportButton: () => null }));
-vi.mock('~/components/AppLayout/AppHeader/UserMenu', () => ({ UserMenu: () => null }));
+vi.mock('~/components/AppLayout/AppHeader/UserMenuSwitch', () => ({ UserMenu: () => null }));
 vi.mock('~/components/AppLayout/AppHeader/CreateMenu', () => ({ CreateMenu: () => null }));
 vi.mock('~/components/Alerts/YellowBuzzMigrationNotice', () => ({
   YellowBuzzMigrationNotice: ({ children }: { children: React.ReactNode }) => <>{children}</>,

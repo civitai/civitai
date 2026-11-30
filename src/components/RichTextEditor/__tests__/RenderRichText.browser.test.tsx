@@ -12,7 +12,11 @@ import { tiptapExtensions } from '~/shared/tiptap/extensions';
 // which this scaffold provides.
 vi.mock('~/components/RenderHtml/RenderHtml', async (importOriginal) => ({
   ...(await importOriginal<typeof RenderHtmlModule>()),
-  RenderHtml: ({ html }: { html: string }) => <div data-testid="fallback">{html}</div>,
+  RenderHtml: ({ html, className }: { html: string; className?: string }) => (
+    <div data-testid="fallback" className={className}>
+      {html}
+    </div>
+  ),
 }));
 
 const { RenderRichText, renderExtensions } = await import(
@@ -78,6 +82,18 @@ describe('RenderRichText', () => {
     );
 
     await expect.element(page.getByTestId('fallback')).toHaveTextContent('the original body');
+  });
+
+  test("the fallback keeps the caller's className, so an article keeps its typography", async () => {
+    renderWithProviders(
+      <RenderRichText
+        content={unknownNode}
+        fallbackHtml="<p>the original body</p>"
+        className="articleBody"
+      />
+    );
+
+    await expect.element(page.getByTestId('fallback')).toHaveClass('articleBody');
   });
 
   test('renders nothing rather than throwing when there is no fallback', async () => {

@@ -202,6 +202,7 @@ export function liveDocStreamReadDeps(): DocStreamReadDeps {
             status: true,
             contentRating: true,
             manifest: true,
+            updatedAt: true,
             appListing: { select: { contentRating: true } },
           },
         }),
@@ -266,6 +267,7 @@ export function liveCatalogReadDeps({
           status: true,
           contentRating: true,
           manifest: true,
+          updatedAt: true,
         },
       }),
 
