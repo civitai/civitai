@@ -150,7 +150,9 @@ func writeV1Models(w http.ResponseWriter, c *computed, is304 bool) {
 // tells them apart): the request checks of v1ModelsPreflight (on `[id]` with V1BearerAuth, only its
 // method check), then, serving only, those of v1ModelsServeOnly; on `[id]` with V1BearerAuth, the
 // credential decision (v1DetailCredential, DESIGN.md §16.10), and on the public list with
-// V1ModelsServeCredential a credentialed request's (v1ListCredential, §16.12); the port (computeV1Models / computeV1ModelsID); then the body as JSON.stringify
+// V1ModelsServeCredential a credentialed request's (v1ListCredential, §16.12), and with
+// V1ListAnonSessions a session cookie's on a request with no API credential (v1ListSession,
+// §16.13); the port (computeV1Models / computeV1ModelsID); then the body as JSON.stringify
 // writes it (v1models.NodeBody) and the headers Node sends with it (v1models.ResponseHeaders).
 // Serving, a not-found `[id]` is answered with Node's 404 when the port knows Node's statement finds
 // no row (c.absent, FEED_GO_V1_MODELS_ANSWER_NOT_FOUND), and falls back (`v1-models-not-found`)
@@ -179,6 +181,9 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		// V1ModelsServeCredential, the public list only: a credentialed request is decided below
 		// (v1ListCredential) instead of preflight's `bearer-token`.
 		listKey := serving && !detail && s.V1ModelsServeCredential && carriesListCredential(r)
+		// V1ListAnonSessions, the public list only: a session cookie on a request carrying no API
+		// credential is read below (v1ListSession) instead of the serve-only `v1-models-session-cookie`.
+		listSession := serving && !detail && s.V1ListAnonSessions && !carriesListCredential(r) && v1models.HasSessionCookie(r.Header)
 		if !bearer && !listKey {
 			if err := v1ModelsPreflight(r); err != nil {
 				return nil, err
@@ -189,7 +194,7 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		blockCORS := false
 		if serving {
 			var err error
-			if blockCORS, err = s.v1ModelsServeOnly(ctx, r, detail); err != nil {
+			if blockCORS, err = s.v1ModelsServeOnly(ctx, r, detail, listSession); err != nil {
 				return nil, err
 			}
 		}
@@ -199,6 +204,15 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 			// and 429 Node writes only after MixedAuthEndpoint resolved the session.
 			var err error
 			if ctx, err = s.v1ListCredential(ctx, r); err != nil {
+				return nil, err
+			}
+		}
+		if listSession {
+			// After the serve-only checks (an `etag` query and a conditional request this service does not
+			// decide still fall back first) and before the port, whose 400s and 429 Node writes only after
+			// MixedAuthEndpoint resolved the session (and refused a banned one).
+			var err error
+			if ctx, err = s.v1ListSession(ctx, r); err != nil {
 				return nil, err
 			}
 		}
@@ -305,8 +319,10 @@ func v1ModelsPreflight(r *http.Request) error {
 //     conditional request is computed and answered 304 or 200 as Next's fresh decides (notModified);
 //   - the list: a cookie under a session cookie name (`v1-models-session-cookie`): the list serves
 //     signed-out callers only, and the cookie, valid or not, also switches Node's cache headers to the
-//     credentialed arm; an `etag` query value (`v1-models-etag`): MixedAuthEndpoint checks it against
-//     the database and may add X-Expires;
+//     credentialed arm. With listSession (FEED_GO_V1_MODELS_SERVE_SESSION_ANON, a request carrying no
+//     API credential) the cookie is read instead (v1ListSession), and the headers are computed on the
+//     credentialed arm (v1models.CarriesCallerCredentials); an `etag` query value (`v1-models-etag`):
+//     MixedAuthEndpoint checks it against the database and may add X-Expires;
 //   - `[id]`: an Origin header (`v1-models-origin`): withBlockScope adds its CORS headers for an
 //     origin on the block-app allow-list, which is read from the database. With
 //     FEED_GO_V1_MODELS_SERVE_ORIGIN on, that allow-list is decided here instead (s.BlockOrigins,
@@ -316,7 +332,7 @@ func v1ModelsPreflight(r *http.Request) error {
 //
 // In the shadow these do not drop a sample: of them the sampler forwards only the session cookie and
 // the query, and such a list sample is computed and compared (v1ModelsHeadersUnknown for its headers).
-func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail bool) (blockCORS bool, err error) {
+func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail, listSession bool) (blockCORS bool, err error) {
 	if v1models.ConditionalUnsupported(r.Header) {
 		return false, fallback.New("v1-models-conditional")
 	}
@@ -333,7 +349,7 @@ func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail 
 		}
 		return s.BlockOrigins.Allowed(ctx, origins)
 	}
-	if v1models.HasSessionCookie(r.Header) {
+	if !listSession && v1models.HasSessionCookie(r.Header) {
 		return false, fallback.New("v1-models-session-cookie")
 	}
 	if etagChecked(r) {

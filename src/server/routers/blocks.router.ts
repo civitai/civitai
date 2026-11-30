@@ -232,6 +232,7 @@ import {
 } from '~/shared/constants/block-reaction.constants';
 import { persistBlockUploadImageSchema } from '~/server/schema/blocks/block-image-upload.schema';
 import { devTunnelStartSchema } from '~/server/schema/blocks/dev-tunnel.schema';
+import { estimateBudgetFields, exceedsBuzzBudget } from '~/server/services/blocks/estimate-budget';
 import { BlockRegistry } from '~/server/services/block-registry.service';
 import {
   emptyRevenue,
@@ -2878,6 +2879,9 @@ export const blocksRouter = router({
           // unsubmitted-spend flag. An old CLI omits this → read-only session.
           declaredScopes: input.declaredScopes,
           ...(input.declaredAuth ? { declaredAuth: input.declaredAuth } : {}),
+          // The local manifest's `page.buzzBudgetPerGen`: the unsubmitted app's dev-token
+          // DEFAULT budget, dropped at write unless a positive integer, clamped at the mint.
+          declaredBuzzBudget: input.declaredBuzzBudget,
         });
       } catch (err) {
         throw new TRPCError({
@@ -4044,7 +4048,7 @@ export const blocksRouter = router({
     // The scan dimension of `problems` (blocked / still-scanning media), batched over every
     // listing the page reports on, as /apps/mine reads it.
     const { loadListingAssetScansBatch } = await import(
-      '~/server/services/blocks/app-listing-assets.service'
+      '~/server/services/blocks/listing-asset-scans'
     );
     const problemListings = [
       ...new Map(
@@ -14161,14 +14165,23 @@ async function estimatePassThroughStepWorkflow(opts: {
     ? await grantConfirmedStepQuote({ claims, body, userId, quote })
     : null;
 
+  // The submit's own ceiling, compared with the submit's own budget
+  // (`submitPassThroughStepWorkflow`, `pricesAuthorFee: false`). A granted `stepQuote`
+  // is the confirmable path that may run a job above the budget, so it is not flagged.
+  const total = Math.max(body.maxBuzz, quotedBuzz ?? body.maxBuzz);
+  const budgetFields = stepQuote
+    ? {}
+    : estimateBudgetFields(total, blockPerCallBudget(claims, { pricesAuthorFee: false }));
+
   return {
     snapshot: {
       // Non-empty sentinel: the SDK's inbound validator drops empty-workflowId
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total: Math.max(body.maxBuzz, quotedBuzz ?? body.maxBuzz) },
+      cost: { total },
       ...(stepQuote ? { stepQuote } : {}),
+      ...budgetFields,
     },
   };
 }
@@ -14419,7 +14432,10 @@ async function submitPassThroughStepWorkflow(opts: {
   // viewer confirms, named by `quoteId` and charged by
   // `submitConfirmedPassThroughStepWorkflow`, never by this function.
   const perCallBudget = blockPerCallBudget(claims, { pricesAuthorFee: false });
-  if (ceiling > perCallBudget) {
+  // `exceedsBuzzBudget` is the predicate the estimate's `overBudget` uses. Its `<= 0`
+  // clause changes nothing here: `ceiling >= maxBuzz >= 1` (schema), so with no budget the
+  // `ceiling > perCallBudget` half already refuses.
+  if (exceedsBuzzBudget(ceiling, perCallBudget)) {
     return {
       snapshot: {
         workflowId: 'failed',
@@ -15000,6 +15016,12 @@ async function estimateMultiStepWorkflow(opts: {
   // One local feeds both the sum and `cost.authorFee`, so they cannot disagree.
   const shownAuthorFeeBuzz = authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0;
   const shownBuzz = quote.quotedBuzz + shownAuthorFeeBuzz;
+  // The submit's static gate: the whole workflow, fee included, against the workflow
+  // ceiling (`submitMultiStepWorkflow`, `pricesAuthorFee: true`). No confirmable path.
+  const workflowCeiling = multiStepWorkflowCeiling(
+    blockPerCallBudget(claims, { pricesAuthorFee: true }),
+    prepared.steps.length
+  );
 
   return {
     snapshot: {
@@ -15008,6 +15030,7 @@ async function estimateMultiStepWorkflow(opts: {
       workflowId: 'wf_estimate',
       status: 'pending' as const,
       cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz },
+      ...estimateBudgetFields(shownBuzz, workflowCeiling),
     },
   };
 }
@@ -15111,7 +15134,9 @@ async function submitMultiStepWorkflow(opts: {
   // (1) STATIC pre-submit gate: the whole workflow, fee included, must fit under
   // the ceiling. A zero ceiling refuses everything — without that clause an
   // unquoted workflow would reserve 0 against a ceiling of 0 and pass.
-  if (workflowCeiling <= 0 || reserveBuzz > workflowCeiling) {
+  // `exceedsBuzzBudget` (the estimate's `overBudget` predicate) is exactly
+  // `workflowCeiling <= 0 || reserveBuzz > workflowCeiling`.
+  if (exceedsBuzzBudget(reserveBuzz, workflowCeiling)) {
     return {
       snapshot: {
         workflowId: 'failed',

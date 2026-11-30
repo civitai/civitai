@@ -384,6 +384,60 @@ func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 	return flipt.NewUserFlag(fc, server.UserHubsFlag), nil
 }
 
+// lastUsedMaxConns bounds the pool the lastUsedAt writes use (auth.MaxLastUsedInFlight bounds the
+// writes themselves; a write waits for a connection inside its own timeout).
+const lastUsedMaxConns = 2
+
+// lastUsedOn is whether run() opens the lastUsedAt write pool: FEED_GO_BEARER_LAST_USED_WRITE on, and
+// never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and a
+// frozen now must never be written as a key's lastUsedAt.
+func lastUsedOn(cfg *config.Config) bool {
+	return cfg.BearerLastUsedWrite && !cfg.Eval.Mode && cfg.Eval.Now.IsZero()
+}
+
+// wireLastUsed hands k the lastUsedAt writer w and its counter (seeded at 0 for every result) when
+// lastUsedOn holds and both exist, and reports whether it did. Otherwise a due write falls back
+// (`bearer-last-used`).
+func wireLastUsed(cfg *config.Config, k *auth.APIKeys, w auth.Execer, metrics *server.Metrics) bool {
+	if !lastUsedOn(cfg) || k == nil || w == nil {
+		return false
+	}
+	k.LastUsed = w
+	k.OnLastUsed = metrics.ObserveBearerLastUsed
+	metrics.SeedBearerLastUsed()
+	return true
+}
+
+// keyMissFillOn is whether apiKeys wires the principal-cache miss fill: FEED_GO_BEARER_KEY_MISS_FILL
+// on, and never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and
+// a fill would read the primary and write the app's live cache at a frozen now.
+func keyMissFillOn(cfg *config.Config) bool {
+	return cfg.BearerKeyMissFill && !cfg.Eval.Mode && cfg.Eval.Now.IsZero()
+}
+
+// apiKeys is the resolver's API-key reader: nil with FEED_GO_BEARER_AUTH off (every API credential
+// falls back). With keyMissFillOn it answers a principal-cache miss from primary (Load refuses the
+// switch unless the primary is open), at most cfg.BearerKeyMissFillConcurrency at once, counted under
+// auth.APIKeyPrincipalCache on the cache miss and write families, whose series are seeded only then,
+// so a fill that has read or written nothing reads 0 and a process with the switch off shows none.
+func apiKeys(cfg *config.Config, packed *hydrate.PackedReader, primary hydrate.Querier, metrics *server.Metrics) *auth.APIKeys {
+	if !cfg.BearerAuth {
+		return nil
+	}
+	k := &auth.APIKeys{Cache: packed, Secret: cfg.APIKeySecret, OrchestratorToken: cfg.OrchestratorServiceToken}
+	if keyMissFillOn(cfg) && primary != nil {
+		k.Primary = primary
+		k.MaxFills = cfg.BearerKeyMissFillConcurrency
+		k.Observe = metrics.ObserveCacheMiss
+		k.ObserveWrite = metrics.ObserveCacheWrite
+		metrics.SeedCacheWrites([]string{auth.APIKeyPrincipalCache})
+		for _, r := range []string{"computed", "error"} {
+			metrics.CacheMisses.WithLabelValues(auth.APIKeyPrincipalCache, r)
+		}
+	}
+	return k
+}
+
 // opensPrimary is whether run() opens the primary pool (DATABASE_URL): only with the miss computation
 // on and a written-back cache whose lookup reads the primary (hydrate.PrimaryCaches). A replica-only
 // allowlist (e.g. metrics,tag-ids) never opens it.
@@ -564,13 +618,13 @@ func run(log *slog.Logger) error {
 		resolver.Hub = &authhub.Client{Issuer: cfg.AuthIssuer, JWKSURI: cfg.AuthJWKSURI, InternalURL: cfg.AuthHubInternalURL}
 	}
 	log.Info("session hub fetch", "FEED_GO_SESSION_HUB_FETCH", cfg.SessionHubFetch, "AUTH_HUB_INTERNAL_URL_set", cfg.AuthHubInternalURL != "")
-	if cfg.BearerAuth {
-		// API keys resolved from the app's principal cache (DESIGN.md §4.2); off, every one falls back.
-		resolver.APIKeys = &auth.APIKeys{Cache: packed, Secret: cfg.APIKeySecret, OrchestratorToken: cfg.OrchestratorServiceToken}
-	}
+	// API keys resolved from the app's principal cache (DESIGN.md §4.2); off, every one falls back.
+	resolver.APIKeys = apiKeys(cfg, packed, primary, metrics)
 	// The secrets themselves are never logged: only whether each is set.
 	log.Info("api keys", "FEED_GO_BEARER_AUTH", cfg.BearerAuth, "NEXTAUTH_SECRET_set", strings.TrimSpace(cfg.APIKeySecret) != "",
-		"ORCHESTRATOR_SERVICE_TOKEN_set", strings.TrimSpace(cfg.OrchestratorServiceToken) != "")
+		"ORCHESTRATOR_SERVICE_TOKEN_set", strings.TrimSpace(cfg.OrchestratorServiceToken) != "",
+		"FEED_GO_BEARER_KEY_MISS_FILL", cfg.BearerKeyMissFill, "key_miss_fill_active", resolver.APIKeys != nil && resolver.APIKeys.Primary != nil,
+		"FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", cfg.BearerKeyMissFillConcurrency, "eval_mode", cfg.Eval.Mode)
 	deps := &feed.Deps{
 		DB:       pool,
 		Cache:    &feed.QueryCache{Redis: cache, Prefix: cfg.CacheKeyPrefix, Enabled: cfg.ImageQueryCache},
@@ -587,6 +641,27 @@ func run(log *slog.Logger) error {
 			CompletionConcurrency:   cfg.CompletionConcurrency,
 		},
 	}
+	// The hourly API-key lastUsedAt write (FEED_GO_BEARER_LAST_USED_WRITE), through its own pool.
+	var lastUsed auth.Execer
+	if lastUsedOn(cfg) && resolver.APIKeys != nil {
+		lastUsedCfg, err := dbpool.Config(cfg.APIKeyWriteDatabaseURL, dbpool.Settings{MaxConns: lastUsedMaxConns})
+		if err != nil {
+			return err
+		}
+		if tp != nil {
+			lastUsedCfg.ConnConfig.Tracer = tracing.PgxTracer{Tracer: tp.Tracer}
+		}
+		lastUsedPool, err := pgxpool.NewWithConfig(ctx, lastUsedCfg)
+		if err != nil {
+			return err
+		}
+		defer lastUsedPool.Close()
+		// Deferred after the close, so it runs first: the writes in flight finish before the pool closes.
+		defer resolver.APIKeys.WaitLastUsed()
+		lastUsed = lastUsedPool
+	}
+	log.Info("api key lastUsedAt write", "FEED_GO_BEARER_LAST_USED_WRITE", cfg.BearerLastUsedWrite,
+		"active", wireLastUsed(cfg, resolver.APIKeys, lastUsed, metrics), "eval_mode", cfg.Eval.Mode)
 	// Without FEED_SERVICE_URL the Node app answers from Postgres (feedPrimaryAvailable() false: local
 	// development only); with the index flag mirrored on, those requests fall back here instead.
 	if cfg.FeedServiceURL != "" {
@@ -846,6 +921,19 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Error("flag not read; every hubId request falls back", "flag", server.UserHubsFlag, "err", err)
 	}
+	fallbackSet := map[string]bool{
+		"FEED_GO_FALLBACK_URL":           cfg.FallbackURL != "",
+		"FEED_GO_V1_FALLBACK_URL":        mc.FallbackURL != "",
+		"FEED_GO_V1_IMAGES_FALLBACK_URL": mc.ImagesFallbackURL != "",
+		"FEED_GO_SEARCH_FALLBACK_URL":    sc.FallbackURL != "",
+	}
+	if err := server.CheckHandBackOff(cfg.HandBackOff, func(env string) bool { return fallbackSet[env] }); err != nil {
+		return err
+	}
+	if len(cfg.HandBackOff) > 0 {
+		log.Warn("hand-back off: these public routes answer a request they do not compute with a 503, never the Node app",
+			"FEED_GO_HANDBACK_OFF", cfg.HandBackOff)
+	}
 	srv := &server.Server{
 		Version:          version,
 		Resolver:         resolver,
@@ -861,10 +949,12 @@ func run(log *slog.Logger) error {
 		// FLIPT_DEPLOYMENT_ID, the targeting property Node's buildFliptContext adds.
 		FliptDeploymentID: cfg.FliptDeploymentID,
 		ServeInfinite:     cfg.ServeInfinite,
-		WriteDevalue:      cfg.WriteDevalue,
-		Hosts:             cfg.Hosts,
-		HostPrimaries:     cfg.HostPrimaries,
-		RegionRules:       cfg.RegionRules,
+		// FEED_GO_HANDBACK_OFF: routes whose unanswered requests are this service's 503, never proxied.
+		HandBackOff:   cfg.HandBackOff,
+		WriteDevalue:  cfg.WriteDevalue,
+		Hosts:         cfg.Hosts,
+		HostPrimaries: cfg.HostPrimaries,
+		RegionRules:   cfg.RegionRules,
 		// REGION_BLOCK_CONFIG, else the app's default list (apipolicy.json).
 		RegionBlockRules: cfg.RegionBlockRules,
 		// FEED_GO_ANSWER_REGION_BLOCKED: the app's 451 written here instead of handed back.
@@ -914,6 +1004,8 @@ func run(log *slog.Logger) error {
 		V1BearerAuth:        mc.BearerAuth,
 		// FEED_GO_V1_MODELS_SERVE_CREDENTIAL: the list's API credentials on the public route.
 		V1ModelsServeCredential: mc.ServeCredential,
+		// FEED_GO_V1_MODELS_SERVE_SESSION_ANON: the list's session cookies that resolve to nobody.
+		V1ListAnonSessions: mc.ServeSessionAnon,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,
@@ -1069,7 +1161,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
-		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin)
+		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin, "FEED_GO_V1_MODELS_SERVE_CREDENTIAL", mc.ServeCredential,
+		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,

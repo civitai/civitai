@@ -72,7 +72,9 @@ func sampleKeyHash(desc string) (string, bool) {
 // with getSessionFromBearerToken, which may write the key's `lastUsedAt` (and reads the primary on a
 // key the principal cache does not hold) and then, for a personal or system key, hands the request to
 // PublicEndpoint whatever the user. So such a bearer is answered only when its principal-cache entry
-// is read here as getSessionFromBearerToken would read it with no write due (readPrincipal).
+// is read here as getSessionFromBearerToken would read it with no write due (readPrincipal; with
+// FEED_GO_BEARER_KEY_MISS_FILL a miss is read from the primary and filled first, as the app does; with
+// FEED_GO_BEARER_LAST_USED_WRITE a due write is made here, as the app makes it, and answered).
 //
 // A hub OAuth token (an app block's own client) is the one bearer withBlockScope turns into block
 // claims: getSessionFromBearerToken gives it an `oauth` subject only when its ApiKey row has a
@@ -91,7 +93,7 @@ func (r *Resolver) DetailCredential(ctx context.Context, req *http.Request) erro
 		if !ok {
 			return fallback.New("bearer-sample-credential")
 		}
-		_, err := r.APIKeys.readPrincipal(ctx, hash, r.APIKeys.now())
+		_, err := r.APIKeys.readPrincipal(withSampleRead(ctx), hash, r.APIKeys.now())
 		return err
 	}
 	if r.APIKeys == nil || credentialsRedacted(ctx) {
@@ -139,7 +141,8 @@ const (
 	// ListKeyScoped: a principal-cache hit for any other key (answered signed out, unless the query
 	// names one of the caller's own lists).
 	ListKeyScoped = "scoped"
-	// ListKeyMiss: the principal cache holds no entry for the key (Node reads the primary).
+	// ListKeyMiss: the principal cache holds no entry for the key (Node reads the primary), and with
+	// FEED_GO_BEARER_KEY_MISS_FILL the primary read found no row or failed.
 	ListKeyMiss = "miss"
 	// ListKeyOther: everything else: no bearer at all, a provider or service token, a malformed or
 	// repeated credential, and a cached entry Node would not answer from the cache (revoked, expiring,
@@ -181,7 +184,9 @@ var ListKeyClasses = []string{ListKeyFull, ListKeyScoped, ListKeyMiss, ListKeyOt
 // A `?token=` equal to the webhook token is no bearer to Node (resolveSession then reads the cookies),
 // and this service does not hold that secret. It needs none: a principal-cache hit proves the value is
 // an API key, and for a key that is not full-scope Node's answer is the signed-out body either way; a
-// miss falls back. Nothing is written and nothing logged: no principal-cache fill, no lastUsedAt.
+// miss falls back. Nothing is logged, and nothing written but a miss's principal-cache fill with
+// FEED_GO_BEARER_KEY_MISS_FILL (readPrincipal; a filled key is then classed as a hit) and a due
+// lastUsedAt with FEED_GO_BEARER_LAST_USED_WRITE (as getSessionFromBearerToken writes it).
 func (r *Resolver) ListCredential(ctx context.Context, req *http.Request) (class string, err error) {
 	if r == nil || r.APIKeys == nil || credentialsRedacted(ctx) {
 		return ListKeyOther, fallback.New("bearer-token")
@@ -206,7 +211,8 @@ func (r *Resolver) ListCredential(ctx context.Context, req *http.Request) (class
 	}
 	apiKey, err := k.readPrincipal(ctx, SecretHash(key, k.Secret), k.now())
 	if err != nil {
-		if fallback.Reason(err) == "bearer-key-cache-miss" {
+		switch fallback.Reason(err) {
+		case "bearer-key-cache-miss", "bearer-key-unknown", "bearer-key-miss-failed":
 			return ListKeyMiss, err
 		}
 		return ListKeyOther, err

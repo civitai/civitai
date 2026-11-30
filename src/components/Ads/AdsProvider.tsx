@@ -27,6 +27,9 @@ declare global {
   }
 }
 
+let sparteoTagLoaded = false;
+const GATED_RELOAD_KEY = 'civitai:gated-reload';
+
 const adEngineLoaders = {
   production: 'https://cdn.snigelweb.com/adengine/civitai.com/loader.js',
   staging: 'https://staging-cdn.snigelweb.com/adengine/civitai.com/loader.js',
@@ -226,15 +229,35 @@ export function AdsProvider({
     };
   }, []);
 
+  // A client-only `<Gated>` sets `gateBlocked` in a layout effect below this provider, after this
+  // render; waiting one commit keeps the tag off a page it gates.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+
+  const gatedPage = (gated || gateBlocked) && !useDirectAds;
+  const sparteoTagEnabled = mounted && adsEnabled && !useDirectAds && !gatedPage;
   const pageType = router.pathname.split('/')[1] || 'home';
   const path = router.asPath.split('?')[0];
 
+  // A loaded tag keeps running across client-side navigation, so a gated page reached that way
+  // reloads without it. Once per path: a page gated only after its data loads would otherwise loop.
+  useEffect(() => {
+    if (!gatedPage || !sparteoTagLoaded) return;
+    try {
+      if (sessionStorage.getItem(GATED_RELOAD_KEY) === path) return;
+      sessionStorage.setItem(GATED_RELOAD_KEY, path);
+    } catch {
+      return;
+    }
+    window.location.reload();
+  }, [gatedPage, path]);
+
   // Sparteo asks a single-page app to push `_vars` on every route change.
   useEffect(() => {
-    if (!adsEnabled || useDirectAds) return;
+    if (!sparteoTagEnabled) return;
     window._hbdbrk = window._hbdbrk || [];
     window._hbdbrk.push(['_vars', { page_type: pageType }]);
-  }, [adsEnabled, useDirectAds, pageType, path]);
+  }, [sparteoTagEnabled, pageType, path]);
 
   return (
     <AdsContext.Provider
@@ -299,7 +322,7 @@ export function AdsProvider({
         />
       )}
       {/* Sparteo, which replaces Snigel, serves nothing from this tag until it activates the site. */}
-      {adsEnabled && !useDirectAds && <SparteoTag />}
+      {sparteoTagEnabled && <SparteoTag onLoad={() => (sparteoTagLoaded = true)} />}
       {/* Client-gated: the engine is resolved from sessionStorage, which SSR can't see. */}
       <IsClient>
         {adEngine === 'staging' && (

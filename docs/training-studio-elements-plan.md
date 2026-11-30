@@ -145,3 +145,31 @@ Shared components render either version (`StickySummary`, `ServiceStatusBanner`,
 which picks `AppHeader` or `AppHeaderElements`).
 While both copies exist, a fix to a redesigned screen goes into both. The cleanup slice deletes the old
 copies, the context and the flag.
+
+## Audit: Studio-only UI still under the flag (2026-11-30)
+
+Every screen has an Elements copy, but the shared components those copies import are mostly single
+files. This lists what the flagged UI still renders with `@civitai/ui` or hand-written markup where the
+kit (or a `studio-*` element) has an equivalent. Intentional exceptions recorded above (the tag
+filter's datalist input, links that open a new tab, the hidden file inputs, the loss graph's chart)
+are left out.
+
+Still to convert:
+
+| Component | Used by (Elements path) | Today | Kit / Studio target |
+|---|---|---|---|
+| `routes/TrainingFlow.svelte` (unfinished-draft banner) | the flow shell, step 1 | `@civitai/ui` `Button` for Discard/Resume, unflagged (the Exit button beside it is already flagged) | `civitai-button` |
+| `lib/components/BlueFirstToggle.svelte` | `ReviewStepElements`, and `BlueFirstNote` on every flagged spend screen when the host locks the paid account | `@civitai/ui` `Checkbox` | `civitai-checkbox`, as `AppHeaderElements` does; its string `label` drops the blue-coloured "Blue" |
+| `routes/TagEditor.svelte` | `DataStepElements`, `LabelEditorModalElements` | `@civitai/ui` `Textarea` + `Button`, hand-written tag chips with a native remove button | `civitai-textarea`, `civitai-button`; chips onto `civitai-badge` or a Studio chip element. The keydown commit, Firefox auto-height (`bind:ref`) and blur-commit need re-checking against the shadow-root field. |
+| `lib/components/ReviewStatusPanel.svelte` | `RunDetailElements` | `@civitai/ui` `Button` (support link, new tab), hand-written panel | `civitai-card`; the link stays an `<a>` styled like a kit button (no `target` on `civitai-button`). |
+| `routes/RepeatsStepper.svelte` | `DataStepElements`, `LabelEditorModalElements` | hand-written −/number/+ stepper | `civitai-number-input` (integers only, so its keystroke write-back is harmless) |
+| `lib/components/RunStateBadge.svelte` | `MyTrainingsElements`, `RunDetailElements` | hand-written pill with per-state Tailwind (`RUN_STATE_BADGE`) | `civitai-badge` (`light`, `color` from `info`/`success`/`warning`/`error`); the badge has no dot, so the pulsing training dot stays in the default slot or goes |
+| `lib/components/RatingBadge.svelte` | `RunDetailElements`, `EditPairCardElements`, `LabelEditorModalElements` | hand-written pill | `civitai-badge` |
+| `lib/components/SampleViewer.svelte` | `RunDetailElements` | native close / zoom / copy-prompt buttons (the loader is already flagged) | `studio-icon-button` |
+| `lib/components/TrainingTrace.svelte`, `SampleImage.svelte` | `RunDetailElements` | hand-written panel and tile chrome | `civitai-card` / `civitai-media-card`, decided with the run page's remaining chrome |
+| `lib/components/BlueFirstNote.svelte` | Select, Review, run page, Create dialog | plain text | no kit equivalent needed; it is copy (its toggle is listed above) |
+
+`GradientTile` and `SampleGrid` have no kit equivalent and only draw placeholders. `HelpTip` is used by
+the old copies only. The `studio-*` elements (`studio-chip-group`, `studio-icon-button`,
+`studio-popover`) are Studio-owned by design (see Goal); moving any of them into `@civitai/components`
+is a kit change, made in `civitai/civitai-app-starters`, not here.

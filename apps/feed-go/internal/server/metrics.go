@@ -135,6 +135,10 @@ type Metrics struct {
 	// CacheWrites counts the cache writes of write-back (feed_go_cache_writes_total: cache, result:
 	// written | nx_lost | error), per key. Seeded only for the written-back caches (SeedCacheWrites).
 	CacheWrites *prometheus.CounterVec
+	// BearerLastUsed counts the due API-key lastUsedAt writes (feed_go_bearer_last_used_total: result,
+	// auth.LastUsedResults) with FEED_GO_BEARER_LAST_USED_WRITE. Not per endpoint: a key is resolved
+	// before any endpoint's compute. Seeded only with the switch on (SeedBearerLastUsed).
+	BearerLastUsed *prometheus.CounterVec
 	// SearchRejected counts the text searches of GET /api/v1/models the search guard did not make
 	// (feed_go_search_rejected_total: why = open | busy; v1models.MeiliClient.OnReject). Each is a
 	// `v1-models-query` fallback too, which alone would not tell it from the switch being off.
@@ -175,6 +179,12 @@ type Metrics struct {
 	// class: auth.ListKeyClasses), served or handed back alike, so the share Node searches for signed
 	// out can be read off the traffic this service receives. Seeded on the list for every class.
 	V1ModelsListKey *prometheus.CounterVec
+	// V1ModelsListSession counts the public `GET /api/v1/models` requests whose session cookie
+	// V1ListAnonSessions read, by what the cookie resolved to (feed_go_v1_models_list_session_total:
+	// endpoint, class: V1ModelsListSessionClasses), served or handed back alike, so the share a signed-in
+	// port would answer can be read off the traffic this service receives. Seeded on the list for every
+	// class; 0 with the switch off (nothing is resolved then).
+	V1ModelsListSession *prometheus.CounterVec
 	// TRPCEntry counts requests reaching a public tRPC route by how they entered (TRPCEntryLabel):
 	// entry is trpc-go (the ingress path rewrite turned /api/trpc-go/<procedure> into it, so X-Replaced-Path is
 	// set) or node-path (the request came on /api/trpc/<procedure> itself: the edge route, signed out,
@@ -209,6 +219,19 @@ func (m *Metrics) ObserveCacheMiss(cache, result string, n int) {
 // ObserveCacheWrite is hydrate.MissCompute's ObserveWrite.
 func (m *Metrics) ObserveCacheWrite(cache, result string, n int) {
 	m.CacheWrites.WithLabelValues(cache, result).Add(float64(n))
+}
+
+// ObserveBearerLastUsed is auth.APIKeys' OnLastUsed.
+func (m *Metrics) ObserveBearerLastUsed(result string) {
+	m.BearerLastUsed.WithLabelValues(result).Inc()
+}
+
+// SeedBearerLastUsed creates the lastUsedAt write counter's series for every result, so a process with
+// the write on that has made none reads 0 rather than an absent series.
+func (m *Metrics) SeedBearerLastUsed() {
+	for _, r := range auth.LastUsedResults {
+		m.BearerLastUsed.WithLabelValues(r)
+	}
 }
 
 // SeedCacheWrites creates the write counter's series of caches (the written-back ones) for every
@@ -343,6 +366,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_cache_writes_total",
 			Help: "Cache writes of write-back (FEED_GO_CACHE_WRITEBACK), per key, by cache and result: written, nx_lost (a SET NX found the key filled by another writer since the read; nothing written) or error (the write failed). Series exist only for the written-back caches.",
 		}, []string{"cache", "result"}),
+		BearerLastUsed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_bearer_last_used_total",
+			Help: "Due API-key lastUsedAt writes (FEED_GO_BEARER_LAST_USED_WRITE), by result: written (the row updated), failed (the update failed or matched no row; the hour's claim released), nx_lost (another request, here or in the app, holds the hour's claim: no write) or busy (too many writes in flight: handed back unclaimed, bearer-last-used-busy).",
+		}, []string{"result"}),
 		SearchRejected: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_search_rejected_total",
 			Help: "Text searches (GET /api/v1/models `query`) not made, by why: open (the search circuit is open, or its half-open trial is in flight) or busy (the per-process concurrency cap is reached). Each is handed back to the app as a v1-models-query fallback.",
@@ -378,6 +405,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		V1ModelsListKey: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_key_total",
 			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back). Counted whatever the outcome.",
+		}, []string{EndpointLabel, "class"}),
+		V1ModelsListSession: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_models_list_session_total",
+			Help: "Public GET /api/v1/models requests carrying a session cookie and no API credential, read with FEED_GO_V1_MODELS_SERVE_SESSION_ANON on, by what the cookie resolved to: unresolved (nobody: a token that does not verify, a revoked one, the moderation account's, a memorialized account's, or no cookie under the host's names: answered signed out), resolved (a user: handed back v1-models-session), banned (a banned user: handed back v1-models-session-banned, the app answers 403), error (the resolve fell back, e.g. a session-cache miss: handed back under its own reason). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "class"}),
 		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_parity_long_refused_total",
@@ -510,8 +541,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.SearchParityIndexReads, m.SearchParityChurn, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey)
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.BearerLastUsed, m.Errors, serveInFlight, m.SearchRejected,
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -530,6 +561,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, c := range auth.ListKeyClasses {
 		m.V1ModelsListKey.WithLabelValues(EndpointV1Models, c)
+	}
+	for _, c := range V1ModelsListSessionClasses {
+		m.V1ModelsListSession.WithLabelValues(EndpointV1Models, c)
 	}
 	for _, s := range []string{"host", "shared"} {
 		m.SessionCookieSlot.WithLabelValues(s)

@@ -295,13 +295,13 @@ vi.mock('~/components/FollowUserButton/FollowUserButton', () => ({
 vi.mock('~/components/Buzz/TipBuzzButton', () => ({
   TipBuzzButton: () => <div data-testid="mock-tip-button" />,
 }));
-// `UserAvatar` requires a `ContentSettingsProvider` that the shared component-setup
+// `UserAvatarBase` requires a `ContentSettingsProvider` that the shared component-setup
 // does not mount. Stubbed to the ONE thing this suite reads from it: the username it
 // was handed. 🔴 That username comes from `CreatorCard`'s `user.getCreator` RESULT,
 // not from the listing DTO — which is precisely why the stub still lets the creator
 // test prove the fetch path is wired rather than just that a box rendered.
-vi.mock('~/components/UserAvatar/UserAvatar', () => ({
-  UserAvatar: ({ user }: { user?: { username?: string | null } }) => (
+vi.mock('~/components/UserAvatar/UserAvatarBase', () => ({
+  UserAvatarBase: ({ user }: { user?: { username?: string | null } }) => (
     <div data-testid="mock-user-avatar">{user?.username ?? ''}</div>
   ),
   UserProfileLink: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,

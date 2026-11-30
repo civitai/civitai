@@ -272,6 +272,60 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil
 }
 
+// The classes of feed_go_v1_models_list_session_total (v1ListSession): what a public list request's
+// session cookie resolved to. Bounded, and never the user.
+const (
+	// V1ModelsListSessionUnresolved: nobody (Resolve's nil): answered signed out.
+	V1ModelsListSessionUnresolved = "unresolved"
+	// V1ModelsListSessionResolved: a user who is not banned: handed back (`v1-models-session`).
+	V1ModelsListSessionResolved = "resolved"
+	// V1ModelsListSessionBanned: a banned user: handed back (`v1-models-session-banned`).
+	V1ModelsListSessionBanned = "banned"
+	// V1ModelsListSessionError: the resolve fell back (its own reason): handed back.
+	V1ModelsListSessionError = "error"
+)
+
+// V1ModelsListSessionClasses are v1ListSession's classes, in the order the counter is seeded.
+var V1ModelsListSessionClasses = []string{V1ModelsListSessionUnresolved, V1ModelsListSessionResolved, V1ModelsListSessionBanned, V1ModelsListSessionError}
+
+// v1ListSession decides a public list request's session cookie (V1ListAnonSessions; DESIGN.md
+// §16.13) as MixedAuthEndpoint does, and counts what it resolved to
+// (feed_go_v1_models_list_session_total). Called only for a request that names a session cookie and
+// carries no API credential (carriesListCredential), so Resolve reads the cookie as
+// getServerAuthSession reads it (resolveSession: no bearer, so the hub cookie). nil, with the returned
+// context holding the signed-out resolution (auth.WithResolved: the port's own Resolve reads it, not the
+// cookie again), means Node answers the request with the signed-out body: getApiAuthSession returns
+// null and the handler searches with no viewer. A user falls back `v1-models-session` (the viewer
+// reaches the search: not ported), a banned user `v1-models-session-banned` (getApiAuthSession's
+// whenBanned 'refuse': Node answers 403), and a failed resolve under its own reason.
+func (s *Server) v1ListSession(ctx context.Context, r *http.Request) (context.Context, error) {
+	var (
+		user *auth.SessionUser
+		err  error
+	)
+	if s.Resolver == nil {
+		err = fallback.New("v1-models-unconfigured")
+	} else {
+		user, err = s.Resolver.Resolve(ctx, r)
+	}
+	class := V1ModelsListSessionUnresolved
+	switch {
+	case err != nil:
+		class = V1ModelsListSessionError
+	case user != nil && user.Banned:
+		class = V1ModelsListSessionBanned
+		err = fallback.New("v1-models-session-banned")
+	case user != nil:
+		class = V1ModelsListSessionResolved
+		err = fallback.New("v1-models-session")
+	}
+	s.Metrics.V1ModelsListSession.WithLabelValues(EndpointV1Models, class).Inc()
+	if err != nil {
+		return ctx, err
+	}
+	return auth.WithResolved(ctx, nil, nil), nil
+}
+
 type listSignedOutKey struct{}
 
 // listSignedOut reports whether v1ListCredential decided the list request's API credential as one

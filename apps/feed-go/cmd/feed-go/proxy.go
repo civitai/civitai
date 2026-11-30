@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/propagation"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/server"
 )
 
 // fallbackIdleTimeout is how long the fallback proxy keeps an idle connection to the Node app. It must
@@ -44,7 +46,8 @@ var forwardingHeaders = []string{"Forwarded", "X-Forwarded-Host", "X-Forwarded-P
 //   - the inbound forwarding headers are passed through, except one the inbound Connection header
 //     names (it is hop-by-hop);
 //   - the client address is appended to the inbound X-Forwarded-For chain (not SetXForwarded, which
-//     would also overwrite X-Forwarded-Host/-Proto with this hop's own values).
+//     would also overwrite X-Forwarded-Host/-Proto with this hop's own values);
+//   - server.NoHandbackHeader is never forwarded.
 //
 // ReverseProxy itself sends an empty User-Agent when the inbound request has none.
 //
@@ -63,6 +66,9 @@ func fallbackProxy(target *url.URL, idle time.Duration, onError func(r *http.Req
 		// The target has no query of its own; a target query would be dropped.
 		pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 		pr.Out.Host = pr.In.Host
+		// Never sent upstream: it marks a request as never to be handed back, which only this service
+		// reads, and a request carrying it is never handed back at all (server.handBackOff).
+		pr.Out.Header.Del(server.NoHandbackHeader)
 		hop := connectionTokens(pr.In.Header)
 		for _, h := range forwardingHeaders {
 			if v, ok := pr.In.Header[h]; ok && !hop[h] {

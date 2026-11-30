@@ -55,6 +55,7 @@ import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon
 import { ReadOnlyAlert } from '~/components/ReadOnlyAlert/ReadOnlyAlert';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import classes from './AddToCollectionModal.module.scss';
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 
 const SHOWCASE_COLLECTION_MODAL_ID = 'set-showcase-collection';
 
@@ -591,7 +592,7 @@ function NewCollectionForm({
   ...props
 }: Props & { onSubmit: VoidFunction; onBack: VoidFunction; defaultName?: string }) {
   const currentUser = useCurrentUser();
-  const isMember = !!currentUser?.tier && currentUser.tier !== 'free';
+  const isMember = isMemberSessionTier(currentUser?.tier);
   const form = useForm({
     schema: upsertCollectionInput,
     defaultValues: {

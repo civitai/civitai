@@ -787,6 +787,12 @@ describe('ads on a shell boot', () => {
     const googletag = { cmd: { push: googletagPush } };
     (window as unknown as { googletag: unknown }).googletag = googletag;
     (globalThis as unknown as { googletag: unknown }).googletag = googletag;
+    // The Sparteo tag waits for the CMP; outside GDPR its answer is "doesn't apply".
+    window.__tcfapi = (_c: string, _v: number, cb: (data: unknown, ok: boolean) => void) =>
+      cb({ eventStatus: 'tcloaded', gdprApplies: false, listenerId: 1 }, true);
+  });
+  afterEach(() => {
+    delete (window as { __tcfapi?: unknown }).__tcfapi;
   });
 
   it('an R-rated image: no ad script and no googletag call before the verdict, and never a slot', async () => {
@@ -806,6 +812,7 @@ describe('ads on a shell boot', () => {
     // which is also what shows the googletag spy can see a call.
     expect(adScripts).toContain('ad-cleanup');
     expect(googletagPush).toHaveBeenCalled();
+    expect(adScripts).not.toContain('sparteo-tag');
   });
 
   it('control: a PG image enables ads once its verdict arrives, and not before', async () => {
@@ -819,7 +826,7 @@ describe('ads on a shell boot', () => {
 
     expect(last()).toMatchObject({ shellReady: true, adsGated: false });
     expect(adsEnabledCommits[adsEnabledCommits.length - 1]).toBe(true);
-    expect(adScripts).toContain('ad-cleanup');
+    expect(adScripts).toEqual(expect.arrayContaining(['ad-cleanup', 'sparteo-tag']));
   });
 });
 

@@ -25,6 +25,7 @@ import {
 import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { getTrustedClientIp } from '~/server/utils/client-ip';
 import { BlockRegistry } from '~/server/services/block-registry.service';
+import { resolveDevPreviewMintGrant } from '~/server/services/blocks/dev-preview-mint.service';
 import { BLOCK_TOKEN_MINT_RATE_LIMIT } from '~/server/common/block-token-mint-rate-limit';
 import { BlockTokenService } from '~/server/services/block-token.service';
 import { resolveAppDataInit } from '~/server/services/apps/app-data-writes-routing';
@@ -53,7 +54,6 @@ import {
   getGrantedScopes,
   partitionByConsent,
   consentGatedScopes,
-  CONSENT_SPEND_SCOPE,
 } from '~/server/services/blocks/scope-grant.service';
 import {
   isAppTokenRefusedError,
@@ -70,6 +70,7 @@ import {
   resolveDevBuzzBudget,
   signDevScopedPageToken,
   signPrivateRunPageToken,
+  withoutSpendScope,
 } from '~/server/services/blocks/dev-scoped-mint.service';
 import type { SessionUser } from '~/types/session';
 import {
@@ -234,11 +235,6 @@ const PER_IP_RATE_LIMIT_MAX = 120;
 /** `scopes` minus the whole `isAppStorageScope` family, legacy scopes included. */
 function withoutDocumentStoreScopes(scopes: readonly string[]): string[] {
   return scopes.filter((s) => !isAppStorageScope(s));
-}
-
-/** A restricted account keeps its read scopes; only spend is withheld. */
-function withoutSpendScope(scopes: readonly string[]): string[] {
-  return scopes.filter((s) => s !== CONSENT_SPEND_SCOPE);
 }
 
 function projectClientCtx(slotContext: Record<string, unknown>): Record<string, unknown> {
@@ -578,29 +574,27 @@ async function tryDevTunnelScopedMint(args: {
     user: sessionUser,
   });
 
-  // OWNERSHIP + ANTI-SHADOW resolve (any refusal → the same bare null → 404). The
-  // resolver is the SINGLE scope authority: `app.scopes` is the clamped granted set
-  // for BOTH the pending (own submission → server-read manifest) and brand-new
-  // (session-declared, flag-gated) cases — so this JWT and the SSR `declaredScopes`
-  // derive from the same function and can NEVER diverge. A resolved approved/owned
-  // row (real appBlockId, status !== 'ephemeral') fails closed here.
-  const app = await BlockRegistry.resolveDevPageBlockForAuthor(slug, userId, {
-    db: 'write',
-    sessionGrantedScopes: tunnel?.grantedScopes,
+  // OWNERSHIP + ANTI-SHADOW resolve, SCOPES and BUDGET in ONE call (any refusal → the
+  // same bare null → 404). The resolver is the SINGLE scope authority: `app.scopes` is
+  // the clamped granted set for BOTH the pending (own submission → server-read manifest)
+  // and brand-new (session-declared, flag-gated) cases — so this JWT and the SSR
+  // `declaredScopes` derive from the same function and can NEVER diverge. The budget is
+  // the app's declared `page.buzzBudgetPerGen` from that same source, clamped to the dev
+  // cap. A resolved approved/owned row (status !== 'ephemeral') fails closed. See
+  // `resolveDevPreviewMintGrant`.
+  const grant = await resolveDevPreviewMintGrant({
+    slug,
+    userId,
+    tunnel,
     unsubmittedSpendAllowed,
+    muted: !!userRow.muted,
   });
-  if (!app || app.status !== 'ephemeral') return 'continue';
+  if (!grant) return 'continue';
+  const { app, granted, buzzBudget } = grant;
 
   // Belt-and-suspenders: the page slot must be a real page slot (the caller
   // already validated this, but the dev branch re-asserts before signing).
   if (!isPageSlot(slotId)) return 'continue';
-
-  // Re-clamp idempotently as defense-in-depth over the resolver's output (the
-  // authority boundary re-enforces the tunnel allowlist even if the stored/returned
-  // set were ever tampered). Never re-adds a stripped scope — the source lacks it.
-  const clamped = clampTunnelDeclaredScopes(app.scopes);
-  const granted = userRow.muted ? withoutSpendScope(clamped) : clamped;
-  const buzzBudget = resolveDevBuzzBudget(granted);
 
   const wantsOauth = tunnel?.declaredAuth ? tunnel.declaredAuth === 'oauth' : app.auth === 'oauth';
   const oauth =
@@ -644,6 +638,10 @@ async function tryDevTunnelScopedMint(args: {
     sessionId: tunnel?.sessionId,
     scopes: granted,
     spendGranted: granted.includes('ai:write:budgeted'),
+    // The per-call budget granted, now the app's own declaration (up to the dev cap)
+    // rather than always the flat default: the one spend input this grant took from
+    // the author.
+    buzzBudget,
     kind: oauth ? 'oauth' : 'block',
   };
   req.log?.info('app-blocks.dev-tunnel.mint', mintAudit);

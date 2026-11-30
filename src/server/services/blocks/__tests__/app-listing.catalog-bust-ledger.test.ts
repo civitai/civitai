@@ -604,7 +604,7 @@ const EXEMPT: Record<string, string> = {
   'src/server/services/blocks/app-ownership-transfer.service.ts::acceptTransfer':
     'writes only `userId`; the cached statement never reads ownership and no sort or ' +
     'filter keys on it (same argument `claimListing` makes for its own inert bust).',
-  'src/server/services/blocks/offsite-listing.service.ts::beginListingRevision':
+  'src/server/services/blocks/listing-revision.service.ts::beginListingRevision':
     "mints a shadow at `status:'draft'` with `revisionOfId` set — excluded twice over by " +
     'the approved-only and `revision_of_id IS NULL` filters.',
   'src/server/services/blocks/offsite-listing.service.ts::closeTerminalListing':

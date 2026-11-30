@@ -619,13 +619,13 @@ the Node app unchanged, with the reason on `feed_go_fallback_total`.
 | 4 | A key containing `:` (a provider download token) is no session, without a lookup (`bearer-token.ts:77`) | signed out |
 | 5 | The orchestrator service token is no session, without a lookup (`bearer-token.ts:80`, `orchestrator-service-token.ts:13-18`) | signed out, compared as digests against `ORCHESTRATOR_SERVICE_TOKEN` |
 | 6 | The row is found by `generateSecretHash(key.trim())`, SHA-512 hex of key + `NEXTAUTH_SECRET` (`bearer-token.ts:81`, `packages/civitai-auth/src/secret-hash.ts:24`) | the same hash (`NEXTAUTH_SECRET`; unset → `bearer-unconfigured`); a key with a byte outside printable ASCII → `bearer-malformed` (Node reads the header as latin-1 and trims Unicode space) |
-| 7 | The row comes from the principal cache when it holds a live entry, else from the PRIMARY database (`bearer-token.ts:88-117`; `api-key-principal-cache.ts:115-137`) | the cache only: absent, a read error or an undecodable value → `bearer-key-cache-miss` (an unknown key is always this: the cache holds only known keys) |
+| 7 | The row comes from the principal cache when it holds a live entry, else from the PRIMARY database (`bearer-token.ts:88-117`; `api-key-principal-cache.ts:115-137`) | the cache; absent, a read error or an undecodable value → `bearer-key-cache-miss`. With `FEED_GO_BEARER_KEY_MISS_FILL` an ABSENT entry is read from the primary with the app's own `findFirst` (`internal/auth/bearer.go` `sqlAPIKeyByHash`), cached as `cacheApiKey` caches it (SET NX, PXAT lookup start + 30 s or the key's `expiresAt` if sooner, the same msgpack bytes), and decided as a hit; no row → `bearer-key-unknown` (the app answers no session; handed back, nothing cached), an uncacheable row → `bearer-key-uncacheable`, a failed read → `bearer-key-miss-failed`. A read error is not filled (the app's `fill: false`), nor is a shadow or probe sample's key hash |
 | 8 | A revocation tombstone `{revoked: true}` reads the primary (`api-key-principal-cache.ts:129`) | `bearer-key-revoked` |
 | 9 | Only a key with `clientId === null` and type `User` or `System` is served from the cache; anything else (OAuth `Access` tokens, `Refresh`, a missing `clientId`) reads the primary (`api-key-principal-cache.ts:87-92,133`; allow-list `bearer-token.ts:96`) | `bearer-key-uncacheable` |
 | 10 | An entry is live while `expiresAt` is null or not before now; else the primary, which also refuses an expired key (`api-key-principal-cache.ts:94-95,133`; `bearer-token.ts:97`) | live only with at least 5 s to spare (`BearerClockMargin`: the app's pod reads its own clock); else `bearer-key-expiry` |
 | 11 | The scope is `BigInt(tokenScopeWide ?? tokenScope)` (`packages/civitai-auth/src/token-scope.ts:184`) | the same; a value `BigInt` would not read as an integer → `bearer-key-cache-shape` |
 | 12 | A key holding a client-credentials-only bit (`AppStoreCatalogWrite`, `DownloadLink`) is no session on these routes (`bearer-token.ts:120`) | signed out |
-| 13 | `lastUsedAt` is written (fire-and-forget) when the cached value is null or more than an hour old (`bearer-token.ts:125-130`, `api-key-principal-cache.ts:200-216`) | `bearer-last-used`: this service writes no row. Within the hour (minus the 5 s margin) the app writes nothing either |
+| 13 | `lastUsedAt` is written (fire-and-forget) when the cached value is null or more than an hour old (`bearer-token.ts:125-130`, `api-key-principal-cache.ts:200-216`) | `bearer-last-used`: this service writes no row. Within the hour (minus the 5 s margin) the app writes nothing either. With `FEED_GO_BEARER_LAST_USED_WRITE` the write is made here as the app makes it (the claim `caches:api-key-last-used:<id>` SET NX EX 3600, a Redis error counting as claimed; then `UPDATE "ApiKey" SET "lastUsedAt" = now WHERE "id" = id` in the background; a failed update, or none matched, releases the claim) and the request is answered, as the app answers whether or not the write lands. The app's rule applies as written (no margin): on either side of the hour the answer is the same, and the shared claim keeps one write per key per hour. Still `bearer-last-used` on a shadow or probe sample and for a `lastUsedAt` that is neither a Date nor null; `bearer-last-used-busy` with `auth.MaxLastUsedInFlight` writes already running (nothing claimed) |
 | 14 | The user is the shared session cache entry `session:data2:<userId>`, else the auth hub (`bearer-token.ts:40`, `packages/civitai-auth/src/session-client.ts:192-196`) | the §4 session read: a miss `session-cache-miss`, a cleared entry `session-cache-cleared`, another id `session-id-mismatch` |
 | 15 | A banned user (`bannedAt` truthy) is no session (`bearer-token.ts:47`) | signed out (so, unlike a banned cookie session, the response is public, as the app's `cacheable` is) |
 | 16 | The moderation account, by id or username, is no session (`bearer-token.ts:48`) | signed out |
@@ -634,14 +634,33 @@ the Node app unchanged, with the reason on `feed_go_fallback_total`.
 | 19 | Only a full-scope (`tokenScope === Full`) personal `User` key with no OAuth client gives a cookie session's views: moderator rights (`withModeratorRightsFor`), the owner and moderator feed views (`credentialViews`, `moderatorView`, `galleryOwnerId`) and the per-procedure scope pass (`enforceTokenScope`) (`full-user-credential.ts:18-24,39-46,63-71`; `enforce-token-scope.ts:130`; `createContext.ts:94`) | served as that user, moderator flag kept; any other key (a `System` key, a scoped key, Full plus an opt-in bit) → `bearer-scoped-key`, because the ported feeds do not model a viewer without the owner view |
 | 20 | A key that resolved to a session is accepted from any origin (`createContext.ts:45-46`) and is not edge-cacheable (`createContext.ts:60`) | the same (§4, origin) |
 
-Signed-in answers carry no public cache headers, as for a cookie session. Nothing is written: no
-principal-cache fill (the app fills it on its next read), no `lastUsedAt`, no claim key.
+Signed-in answers carry no public cache headers, as for a cookie session. Nothing is written but the
+principal-cache fill of a miss with `FEED_GO_BEARER_KEY_MISS_FILL` (rule 7; off, the app fills it on
+its next read) and the hourly `lastUsedAt` claim and write with `FEED_GO_BEARER_LAST_USED_WRITE`
+(rule 13; off, the request falls back). With both on, a key filled from the primary is decided as a
+hit, so its due `lastUsedAt` write is made too, as the app makes it after `cacheApiKey`.
+
+**`FEED_GO_BEARER_KEY_MISS_FILL`** (default off). Needs `FEED_GO_BEARER_AUTH` and the primary open
+(`FEED_GO_COMPUTE_MISSES` and a primary-reading `FEED_GO_CACHE_WRITEBACK` cache); Load refuses it
+otherwise. The read is on the primary, never the replica: the app reads `dbWrite`, and its revocation
+argument (a tombstone outlasts every refill that read the old row, because that read began before the
+revoke committed) holds only for a read that sees every committed revoke; a lagging replica could
+also miss a key created moments ago. Concurrent misses of one key share one read and one write
+(singleflight), bounded together by 1 s; a request joining a read that began before a revoke
+committed can get the old row (bounded by the revoke's commit-to-tombstone time and that 1 s). At
+most `FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY` (default 2) fills run at once per process, since they
+share the primary pool with the write-back caches' miss reads: a miss past it reads nothing and
+falls back (`bearer-key-cache-miss`). Eval mode and a frozen clock never wire the fill. Counted as `feed_go_cache_miss_total{cache="api-key-principal"}`
+(`computed`, `error`) and `feed_go_cache_writes_total{cache="api-key-principal"}` (`written`, `nx_lost`,
+`error`), seeded only with the switch on. Neither the key nor its hash is logged.
 
 **What still falls back, and why.**
-- A key the principal cache does not hold: the app reads the primary database. The cache keeps a key
-  for 30 s after the app last read it, so a key in steady use is mostly held; a cold one is not.
-- The hourly `lastUsedAt` write, a system account's write key, OAuth tokens (never cached), and every
-  scoped key (rule 19).
+- A key the principal cache does not hold, with `FEED_GO_BEARER_KEY_MISS_FILL` off: the app reads the
+  primary database. The cache keeps a key for 30 s after the app last read it, so a key in steady use
+  is mostly held; a cold one is not. With the switch on, only a key the primary does not know
+  (`bearer-key-unknown`) or a failed read (`bearer-key-miss-failed`) still falls back here.
+- The hourly `lastUsedAt` write (unless `FEED_GO_BEARER_LAST_USED_WRITE`, rule 13), a system account's
+  write key, OAuth tokens (never cached), and every scoped key (rule 19).
 - `?token=` (the webhook token), several `Authorization` header lines (Node keeps the first, a proxy in
   between may not), and a key with a byte outside printable ASCII.
 - `/api/v1/images` and `/api/v1/models` keep every API credential a `bearer-token` fallback
@@ -650,6 +669,14 @@ principal-cache fill (the app fills it on its next read), no `lastUsedAt`, no cl
   (§16.10), with this resolver's principal-cache read.
 - Shadow and probe samples: the sampler forwards `authorization: present`, never the key, so a sample's
   API credential stays `bearer-token` (`auth.WithRedactedCredentials`).
+
+**`FEED_GO_BEARER_LAST_USED_WRITE`** (default off; rule 13). Writes through its own pool
+(`FEED_GO_API_KEY_WRITE_DATABASE_URL`, 2 connections): the primary login `DATABASE_URL` names is
+read-only, so the write needs a login allowed exactly `UPDATE ("lastUsedAt")` and `SELECT ("id")` on
+`"ApiKey"`. Load refuses the switch without `FEED_GO_BEARER_AUTH` or that URL; eval mode never wires
+it. Each write is bounded by 3 s and detached from the request; a draining shutdown waits for the
+writes in flight before closing the pool. Counted on `feed_go_bearer_last_used_total{result}` (written,
+failed, nx_lost, busy), seeded only with the switch on.
 
 **Residual, stated.** `ORCHESTRATOR_SERVICE_TOKEN` must be the app's value: unset here while set in the
 app, that token would be looked up as an ordinary key (rule 5). It is not an issued API key, so the
@@ -2586,7 +2613,7 @@ Outside every such event's window no viewer plays, whatever the flags, the live 
 viewer's settings say, so Node strips the hat keys and serves the feed without them, and so does this
 port, with no read: the answer is the HatTurfIgnored one.
 
-The window is the Node registry's turf events (`events` in `src/server/events/index.ts`; today only
+The window is the Node registry's turf events (`events` in `src/server/events/registered-events.ts`; today only
 `birthday2026`, 2026-11-01T00:00Z to 2026-12-01T00:00Z), mirrored in `internal/feed/hat_turf.go` and
 read back from the TypeScript source by `TestTurfEventsMirrorNode`, which fails when an event gains or
 loses a `turf` config, a date moves, `PLAYER_TTL_MS` changes or `isRunning` is rewritten. It is
@@ -3695,7 +3722,7 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | Area | Ported | Falls back (reason) |
 |---|---|---|
 | Query | every key above except those on the right; an empty `query` (falsy: the database path); a truthy `query`, the text search (§16.11); `tag` (ASCII); unknown keys ignored and kept for `nextPage` (a key named after an `Object.prototype` member, `__proto__`, `constructor`, `toString`, …, is no ordinary unknown key in Node's `req.query`: it falls back as `v1-models-prototype-key`, ahead of the 401/429 answered here, with `FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK` on, default off; `/api/v1/images` does the same, §5.1) | a repeated `query`, or a truthy one with no search backend or (serving) `FEED_GO_V1_MODELS_SERVE_QUERY` off (`v1-models-query`), a text query with `page` (Node's 400), a cursor other than decimal digits or an empty `baseModels` value (each `v1-models-query` too), a text search the search guard did not make (`v1-models-query`), invalid UTF-8 (`v1-models-query-encoding`), a failed search (`v1-models-query-search-failed`), a non-ASCII `tag` or a blocked list holding a non-ASCII name (`v1-models-tag`: Go's lowercasing of such text is not always JS's `toLowerCase`), no cached blocked list (`blocked-tags-*`), every other schema key (`v1-models-<key>`: `tagname`, `supportsGeneration`, `checkpointType`, …), a signed-out `favorites`/`hidden` (`v1-models-authed-only`), `limit=0` or over 100 (`v1-models-limit`), the 429 (`v1-models-page-limit`), a Recently Added or unknown sort (`v1-models-sort`), a value `Number()` or zod reads otherwise (`v1-models-input-*`), a cursor Node answers with a 400 or reads through JS's Date parser (`v1-models-cursor`) |
-| Viewer | the list signed out, and with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` a public list request whose API key Node searches as signed out (§16.12); `[id]` always (it reads no session), and with `FEED_GO_V1_BEARER_AUTH` an API credential on `[id]` that Node answers with the same body (§16.10) | a list session (`v1-models-session`); API credentials (`bearer-token`; on `[id]` with `FEED_GO_V1_BEARER_AUTH`, the cases of §16.10; on the public list with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, those of §16.12) |
+| Viewer | the list signed out, and with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` a public list request whose API key Node searches as signed out (§16.12), and with `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` a public list request whose session cookie resolves to nobody (§16.13); `[id]` always (it reads no session), and with `FEED_GO_V1_BEARER_AUTH` an API credential on `[id]` that Node answers with the same body (§16.10) | a list session (`v1-models-session`; a banned one, with `FEED_GO_V1_MODELS_SERVE_SESSION_ANON`, `v1-models-session-banned`); API credentials (`bearer-token`; on `[id]` with `FEED_GO_V1_BEARER_AUTH`, the cases of §16.10; on the public list with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, those of §16.12) |
 | Statement | all four FROM forms, every sort but Recently Added, both cursor forms, the period bound, types, base models, username, `tag` (the blocked-name empty page, the Tag lookup, its `EXISTS`), ids, earlyAccess, archived, the addons' POI/minor/tag clauses | a username the replica does not hold (`v1-models-username-miss`) |
 | Caches | every hit; the paid-access and metric-privacy misses (their lookups are plain replica reads); a tag-name miss with `FEED_GO_COMPUTE_MISSES` (tagCache's lookup, §16.7); the showcase images and their tag ids read exactly as model.getAll reads them (`hydrate.Sources.VersionImages`, §16.7); with `FEED_GO_COMPUTE_MISSES`, in a shadow sample always and on a public request (either route) each behind its own switch (§16.7): a model-data miss (`FEED_GO_V1_MODELS_SERVE_DATA_MISS`), a model-tags miss (`FEED_GO_V1_MODELS_SERVE_TAGS_MISS`), a stale tag name (`FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE`), a version-showcase miss Node's fetch looks up (`FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS`, §16.9), a version-files miss or stale entry (`FEED_GO_V1_MODELS_SERVE_FILES_MISS`) | each of those four with its switch off or the miss computation off (`v1-models-data-miss`, `v1-models-tags-miss`, `v1-models-tag-name-stale`, `v1-models-showcase-miss`), a lag-flagged model-data miss where model-data is not written back (`v1-models-data-miss`), a files miss with its switch off (`v1-models-files-miss`), a membership miss (`v1-models-membership-miss`), a tag-name miss with `FEED_GO_COMPUTE_MISSES` off, a showcase-images or image-tag-ids miss with it off (`model-images-miss`, `tag-ids-miss`; a failed lookup is `<reason>-failed`), a stale files entry with its switch off (`v1-models-files-stale`), a gallery-settings key Node would rebuild (`gallery-settings-miss`), a held model whose settings carry no level; where one of those misses is a cache GET that failed (not `redis.Nil`: a transport failure, a shard down), that cache's own read-failure reason instead (`v1-models-data-read-failed`, `v1-models-tags-read-failed`, `v1-models-tag-name-read-failed`, `v1-models-files-read-failed`, `v1-models-membership-read-failed`), so a read failure is never counted as a content miss |
 | Curated showcases | an uncurated version (§16.9) | a curated version (`v1-models-curated-showcase`), a showcase entry the cache does not hold without the miss computation (`v1-models-showcase-miss`; with it, a replica lookup: a row is curated, a failed read `v1-models-showcase-miss-failed`), an uncurated entry past the cache's hour (`v1-models-showcase-stale`); a failed showcase cache GET or a failed lag-flag read (with the computation) is `v1-models-showcase-miss-failed` too |
@@ -3940,7 +3967,8 @@ deployment config. Every answer carries `X-Feed-Go-Served` (`go` or `node`), as 
    lines, and JS reads non-ASCII text by rules not ported; every other conditional request is
    answered here, below); on the list, a cookie under
    any session cookie name, the legacy next-auth one included, valid or not
-   (`v1-models-session-cookie`: the list serves signed-out callers only) and an `etag` query value
+   (`v1-models-session-cookie`: the list serves signed-out callers only; read instead, on a request
+   carrying no API credential, with `FEED_GO_V1_MODELS_SERVE_SESSION_ANON`, §16.13) and an `etag` query value
    (`v1-models-etag`: MixedAuthEndpoint checks it against the database and may add X-Expires); on
    `[id]`, an `Origin` header (`v1-models-origin`: withBlockScope adds its CORS headers for an origin
    on the block-app allow-list, which lives in the database; decided here instead with
@@ -4392,6 +4420,50 @@ to, so a key Node starts searching as its user shows as a body difference. An an
 
 **Serving it.** Credentialed list requests reach this service only once the deployment's credential
 bypass stops sending them to the Node app; until then the switch changes nothing observable.
+
+### 16.13 Session cookies on the list that resolve to nobody (`FEED_GO_V1_MODELS_SERVE_SESSION_ANON`, default off)
+
+`GET /api/v1/models` is a `MixedAuthEndpoint` (`src/server/utils/endpoint-helpers.ts`): it sets the
+credentialed `Vary` and `Cache-Control` for any request naming a session cookie, valid or not
+(`requestCarriesCallerCredentials`), then reads the session with `getApiAuthSession({ whenBanned:
+'refuse' })` (`src/server/auth/api-auth-session.ts`) and hands the handler its user, or none. With no
+API credential, `resolveSession` (`src/server/auth/get-server-auth-session.ts`) reads the hub cookie
+(`getHubSession`, whose failure is caught as no session); a cookie that does not resolve writes no
+`Set-Cookie` (only a resolved hub session may roll its cookie). So a cookie that resolves to nobody
+gets exactly the signed-out body, on the credentialed headers.
+
+Off, every session cookie on the public list is handed back before anything is computed
+(`v1-models-session-cookie`, §16.8). On (needs `FEED_GO_SERVE_V1_MODELS`; refused at startup
+otherwise), a public list request that names a session cookie and carries no API credential
+(`carriesListCredential`: any Authorization line, or a non-empty `token` query value) is read after the
+serve-only checks (an `etag` query and an undecided conditional request still fall back first) and
+before the port, with the resolver the tRPC routes use (`v1ListSession`, `auth.Resolver.Resolve`):
+
+| The cookie resolves to | Node | Here |
+|---|---|---|
+| nobody: a token that does not verify here (see below on keys), a revoked one, the moderation account's, a memorialized account's (not impersonated), or no cookie under the names the host reads | the signed-out body, credentialed headers | answered: the signed-out body (the port reads the recorded resolution, `auth.WithResolved`, not the cookie again), the credentialed headers |
+| a user | searches as the user (own-content carve-outs, file preferences, metric privacy) | `v1-models-session` (not ported) |
+| a banned user | 403 (`whenBanned: 'refuse'`) | `v1-models-session-banned` |
+| a resolve this service does not decide (`session-cache-miss`, `revocation-unconfirmed`, ...) | either | that reason |
+
+Known divergence, shared with the tRPC routes: tokens verify against this service's own JWKS copy. During a
+signing-key rotation, or a JWKS fetch failure on this pod only, a token Node still verifies reads as nobody
+here, so a signed-in caller gets the signed-out list (private headers, never another viewer's data) where Node
+answers as the user; the serve-side parity replay shows it as a body difference.
+
+A request carrying an API credential is decided as before (§16.12 with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`
+on; otherwise `bearer-token`): Node reads the key and never the cookie. The shadow is unaffected.
+
+**Measurement.** `feed_go_v1_models_list_session_total{feed_endpoint="v1-models", class}` counts every
+request read here, by what its cookie resolved to: `unresolved` (served), `resolved`, `banned`, `error`
+(each handed back). Seeded at 0 for each class; it stays 0 with the switch off (nothing is read then).
+`resolved` plus `banned` size a signed-in list port. A served answer is replayed by the serve-side
+parity sampler (§7.2) like any other, with the request's own cookies, so a cookie Node reads as a user
+shows as a body difference. `v1-models-session-banned` is not seeded (§10): it cannot fire with the
+switch off.
+
+**Serving it.** Session-cookie list requests reach this service only where the deployment routes them
+here; until then the switch changes nothing observable.
 
 ## 17. `model.getAssociatedResourcesCardData` (tRPC, shadow only)
 
@@ -5398,3 +5470,93 @@ Tests (`importtempo_test.go`): realistic synthetic rows with canaries in a `toke
 `sessionId` input key, a `token` query pair, a search text, a signed-in username and line-level
 cookie, authorization, address and agent fields, none of which reaches a case or the insert body,
 beside a positive control of what must; signatures are their shapes' hashes; K at three values.
+
+## 20. Deleting a route's Node implementation: hand-back off (`FEED_GO_HANDBACK_OFF`, default empty)
+
+The way out of the split state. While a route's Node implementation exists, every request this
+service does not answer on that route is handed back to it (`handBack`, through the route's
+`FEED_GO_*_FALLBACK_URL` upstream). Once that implementation is deleted, a hand-back has nowhere to go,
+and the app's replacement for the route (a thin forwarder, below) would only send it back here: a
+loop. So deletion turns the route's hand-back off.
+
+**The switch.** `FEED_GO_HANDBACK_OFF` is a comma-separated list of public route endpoint labels
+(`as-posts`, `model-getall`, `infinite`, `v1-images`, `v1-models`, `v1-models-id`, `site-search`);
+an unknown label fails startup, and so does a listed route whose fallback URL is unset. 🔴 A
+hand-back-off route still needs its `FEED_GO_*_FALLBACK_URL` (`FEED_GO_FALLBACK_URL` for the tRPC
+routes, `FEED_GO_V1_FALLBACK_URL`, `FEED_GO_V1_IMAGES_FALLBACK_URL`, `FEED_GO_SEARCH_FALLBACK_URL`):
+it decides that the route is mounted at all (`publicRoutes`; without it a REST route is the mux's 404
+and a tRPC route answers its own `INTERNAL_SERVER_ERROR` before any hand-back), and it is never
+dialled once the route is listed. For a listed route, every request that would be handed back is answered
+here instead with an explicit 503 (`handback_off.go`), and nothing is proxied:
+
+- tRPC: the tRPC error envelope of `SERVICE_UNAVAILABLE` (HTTP 503) for one unbatched query, in the
+  request's write format, after the `next.config.mjs` headers, as the route writes its other errors;
+- REST: `{"error":"This service is temporarily unavailable — please retry."}` under the JSON
+  Content-Type, with the `next.config.mjs` headers, `Access-Control-Allow-Origin: *`, `Cache-Control:
+  no-store` and `Retry-After: 2`;
+- both carry `X-Feed-Go-Served: go` and the fallback reason in `X-Feed-Go-Handback-Reason` (`error`
+  for a compute error). Never a 404.
+
+It is decided in one place, `handBack`, which every public route's hand-back passes through
+(`TestHandBackOffCoversEveryPublicRoute` drives every route `publicRoutes` mounts through it). The
+fallback is counted exactly as before (`serveFallback` runs first, unchanged): `feed_go_fallback_total`
+and `feed_go_requests_total{outcome="fallback"|"error"}` keep counting it, so the hand-back share a
+route's deletion clock reads is continuous across the switch. A request whose client has gone
+(`canceled`) is written nothing, as before. Eval mode keeps its own stub (599) whatever the switch says.
+
+**The bound.** A route's Node implementation is deleted (and the route listed) only after its
+hand-backs and Node-direct calls stay under 0.1% for 7 days, so the 503s are bounded by that share.
+Every route-deletion PR must also name each cache key the Node implementation rebuilds on a miss and
+keep a writer for it, or the share rises once Node no longer fills it.
+
+**The per-request header.** `X-Feed-Go-No-Handback` (any non-empty value) turns one request's hand-back
+off, whatever the switch says: the same 503. The app's forwarder sends it on every request, so a
+request it forwarded is never sent back to it even before the route is listed. A client sending it
+itself can only turn its own request's hand-back into this 503: it reads nothing else and grants
+nothing. The fallback proxy never forwards it (`fallbackProxy`).
+
+**The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; nothing calls it yet). For the callers
+that reach the app directly once its implementation is gone (a batched tRPC call, a page's in-process
+SSR call, an API host), the route's handler forwards to this service's PUBLIC route
+(`FEED_GO_PUBLIC_URL`, the public listener as the app reaches it), with the no-hand-back header:
+
+- REST: the original request (method, path, query, the parsed body re-serialized, every header but
+  the hop-by-hop ones and `Accept-Encoding`, the credential included), and the answer's status,
+  headers and body written back as they are;
+- tRPC: `GET /api/trpc/<procedure>?input=<superjson input>` (and the original `?token=`, if any) with
+  the original credential, session cookies, host, region, client-address, user-agent,
+  verified-crawler, Origin and Referer headers; a result is returned decoded, an error envelope
+  thrown as a `TRPCError` with the same code;
+- an answer without `X-Feed-Go-Served` (the mux's 404 of a release without the route), a timeout, a
+  failed call or the URL unset is the app's own 503, never a 404.
+
+**What this service sees through the forwarder.** The public route applies its own origin, region,
+crawler and credential policy to a forwarded request, from its headers, as to any other request. They
+reach it as the app received them, with no new trust here:
+
+- the original `Host` is sent: the forwarder uses `node:http`, which sends the Host header it is given
+  (fetch replaces it with the connection's; measured on the app's Node version);
+- `Origin`, `Referer`, `Cookie`, `Authorization`, `User-Agent`, `cf-connecting-ip`, `x-forwarded-for`,
+  `cf-ipcountry`, `cf-region-code`, `x-isuk` and the verified-crawler header are copied verbatim;
+- this service reads the client address and the region only from those headers
+  (`apipolicy.ClientIP`, `edgeClientIP`, `countryOf`), never from the connection, so a forwarded
+  request is read exactly as the original would have been, and a public client can make it read
+  nothing it could not already send it directly. No forwarded-host or forwarded-address header is
+  trusted, on any path or listener.
+
+The one value the forwarder supplies itself is a tRPC call's `Origin` when the original request carries
+neither Origin nor Referer: a page's in-process SSR call, which the app's own origin check never
+applies to. It is the request's own site, `https://<host>`; the origin allow-list holds every
+configured server domain (`config.AllowedOriginHosts`), so the request's own host passes it.
+
+**Timeouts.** The forwarder waits for this service's budget for the route plus 1 s: 7 s on the request
+budget, 91 s for the four routes that may run under `NodeParityBudget` (`model.getAll`,
+`image.getInfinite`, `/api/v1/images`, the `/api/v1/models` list), so this service's own budget ends a
+call first.
+
+**Deploy order.** A release of this service containing the switch and the header must be live before
+any route-deletion PR merges; the switch is then set for the route in the same rollout that removes its
+Node implementation.
+
+**Counted as public traffic.** A forwarded request is a public request here: it is counted under
+`mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).

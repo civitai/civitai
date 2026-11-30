@@ -165,6 +165,7 @@ describe('buildAssistantSystemPrompt', () => {
         '- The user knows each sandbox as one of their apps: say "your app", never "sandbox".',
         '- If create_app fails, do not call it again in the same reply: tell the user what its message says to do.',
         "- Price a generation with estimatedCost(estimate) from @civitai/sdk where the installed version exports it; otherwise an estimate is priced when its status is not 'failed' and cost.total is a number (0 is a price), and that number is the price. A priced estimate comes back 'pending', not 'succeeded': never require 'succeeded'. The price is a bare number of Buzz: write the word Buzz once beside it (`${price} Buzz`), never also inside a helper that formats it, or the app shows \"104 Buzz Buzz\".",
+        OVER_BUDGET_RULE_TEXT,
         NATIVE_DIALOG_RULE_TEXT,
         "- Civitai data (models, images, creators, their stats) comes from the public API through app.site from @civitai/sdk, for example app.site.get('models', { query: { query, types: 'LORA', sort: 'Most Downloaded', limit: 24 } }); its routes are listed at https://developer.civitai.com/site/reference.md. Never invent data in place of real data the user asked for. If they need data neither gives, tell them before you build and let them choose: an app using what is available, or clearly labelled sample data (then set_checklist with data: 'sample', and a visible \"Sample data\" label at the top of the app). The preview check has no internet, so a real-data app shows its loading or error state there: that is expected, not a reason to use sample data.",
         BUZZ_TRANSACTIONS_RULE_TEXT,
@@ -178,6 +179,10 @@ describe('buildAssistantSystemPrompt', () => {
     );
   });
 });
+
+// The whole sentence: an app offered Spend for a job its submit was certain to refuse for budget.
+const OVER_BUDGET_RULE_TEXT =
+  '- When an estimate has overBudget: true, Spend would be refused: its cost.total is over the Buzz limit the job is judged against (its budget field). Show that inline beside the price, and do not offer to spend on it.';
 
 // The whole sentence: an app asked for Buzz approval with window.confirm, which a block frame skips.
 const NATIVE_DIALOG_RULE_TEXT =
@@ -253,7 +258,10 @@ describe('pricing an estimate', () => {
     'the %s system prompt (subagents: %s) tells the assistant how',
     (runner, subagents) => {
       const lines = assistantSystemPrompt(runner, subagents)('BUILT-IN RULES').split('\n');
-      expect(lines.filter((line) => line.includes('estimate'))).toEqual([ESTIMATE_RULE]);
+      expect(lines.filter((line) => line.includes('estimate'))).toEqual([
+        ESTIMATE_RULE,
+        OVER_BUDGET_RULE_TEXT,
+      ]);
     }
   );
 });

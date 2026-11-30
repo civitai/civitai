@@ -8,7 +8,7 @@ import { NextLink } from '~/components/NextLink/NextLink';
 import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { FollowUserButton } from '~/components/FollowUserButton/FollowUserButton';
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
-import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
+import { UserAvatarBase } from '~/components/UserAvatar/UserAvatarBase';
 import { constants } from '~/server/common/constants';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import { formatDate } from '~/utils/date-helpers';
@@ -60,7 +60,7 @@ export function CreatorCard({
       <Card.Section>
         <Stack gap="xs" p="xs">
           <Group align="center" justify="space-between">
-            <UserAvatar
+            <UserAvatarBase
               size="sm"
               avatarProps={{ size: 32 }}
               user={creator}
@@ -70,7 +70,6 @@ export function CreatorCard({
               }
               withUsername
               linkToProfile
-              withHoverCard={false}
               withShowcaseHat
             />
             {withActions && (
