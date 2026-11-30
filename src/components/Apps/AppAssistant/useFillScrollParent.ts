@@ -7,9 +7,16 @@ const PROBE_HEIGHT_PX = 20000;
  * whatever follows it, so the page does not scroll however tall the title band is.
  * Writes `--assistant-fill-height` on the element; the stylesheet supplies the fallback.
  *
- * What the rest of the scroller needs is measured with the element stretched far past the viewport:
- * `scrollHeight` clamps to the scroller's own height once content is shorter than it, and that slack
- * would count as content below the element and stop it from growing back.
+ * What the rest of the scroller needs is measured with a probe far past the viewport: `scrollHeight`
+ * clamps to the scroller's own height once content is shorter than it, and that slack would count as
+ * content below the element and stop it from growing back.
+ *
+ * The probe is a bottom MARGIN, never the element's own height. Measuring runs after every render,
+ * and stretching the element stretched every scroller inside it (the chat's thread) for one forced
+ * layout: their content then fit, the browser clamped their `scrollTop` to 0, and putting the height
+ * back did not undo it. So any re-render of the page (opening the app switcher) threw the chat back to
+ * its first message. A margin moves the scroller's content end the same 20000px while the element,
+ * and everything inside it, keeps its size.
  */
 export function useFillScrollParent<T extends HTMLElement>() {
   const ref = useRef<T | null>(null);
@@ -20,8 +27,12 @@ export function useFillScrollParent<T extends HTMLElement>() {
     const node = ref.current;
     const parent = node?.closest<HTMLElement>('.scroll-area');
     if (!node || !parent) return;
-    node.style.setProperty('--assistant-fill-height', `${PROBE_HEIGHT_PX}px`);
-    const used = parent.scrollHeight - node.getBoundingClientRect().height;
+    // On top of any margin it already has, so the probe adds exactly PROBE_HEIGHT_PX.
+    const margin = node.style.marginBottom;
+    const own = parseFloat(getComputedStyle(node).marginBottom) || 0;
+    node.style.marginBottom = `${own + PROBE_HEIGHT_PX}px`;
+    const used = parent.scrollHeight - PROBE_HEIGHT_PX - node.getBoundingClientRect().height;
+    node.style.marginBottom = margin;
     const height = Math.floor(parent.clientHeight - used);
     node.style.setProperty('--assistant-fill-height', `${height}px`);
 

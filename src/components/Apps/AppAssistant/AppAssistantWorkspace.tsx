@@ -354,7 +354,6 @@ export function AppAssistantWorkspace({
   const active = apps.find((s) => s.name === activeName) ?? null;
   const [session, setSession] = useState<PreviewSession | null>(null);
   const [tab, setTab] = useState<'chat' | 'preview'>('chat');
-  const shownTab = session ? tab : 'chat';
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherTitleId = useId();
   const chatRef = useRef<CivitaiChat | null>(null);
@@ -513,6 +512,9 @@ export function AppAssistantWorkspace({
   // The app (its key) whose restart is in flight: one at a time per app, so another app's is not held up.
   const restarting = useRef<string | null>(null);
   const probedApp = useRef<string | null>(null);
+  // The open app was seen paused on this page (its name): when it runs again it is looked at afresh,
+  // and a preview found then leaves the user on the tab they are on (they pressed Start in the chat).
+  const resumedApp = useRef<string | null>(null);
   // A preview the server runner started has no id here: it is hidden, and civitai lets it idle out.
   const stopPreview = useCallback(() => {
     const current = live.current.session;
@@ -521,8 +523,11 @@ export function AppAssistantWorkspace({
     setSession(null);
     if (current.sessionId) stopRef.current({ sessionId: current.sessionId }).catch(() => undefined);
   }, []);
-  /** Shows a preview that (re)started: the first one of an app moves a phone to the Preview tab. */
-  const showPreview = useCallback((next: PreviewSession | null) => {
+  /**
+   * Shows a preview that (re)started: the first one of an app moves a phone to the Preview tab,
+   * unless `stay` (one found after the user started the app from the chat: they stay on the chat).
+   */
+  const showPreview = useCallback((next: PreviewSession | null, { stay = false } = {}) => {
     live.current.session = next;
     setSession(next);
     if (next) {
@@ -530,7 +535,7 @@ export function AppAssistantWorkspace({
       setPreviewable(true);
     }
     // A reconnect (the tunnel dropped) leaves the user on the tab they chose.
-    if (next && !previewShown.current) {
+    if (next && !previewShown.current && !stay) {
       previewShown.current = true;
       setTab('preview');
     }
@@ -1024,22 +1029,35 @@ export function AppAssistantWorkspace({
     if (activeName && sandboxes.list.isSuccess && !active) setActiveName(null);
   }, [activeName, active, sandboxes.list.isSuccess]);
   // The Restart preview offer and its progress belong to the open app; a paused app has no preview.
+  // Another app opens on the Chat tab: the last app's Preview tab is not carried onto its pane.
   useEffect(() => {
     setNoLivePreview(false);
     setPreviewable(false);
     setRestart(IDLE_RESTART);
+    setTab('chat');
   }, [activeName]);
   useEffect(() => {
     if (active?.state === 'suspended' || revoked) setNoLivePreview(false);
-  }, [active?.state, revoked]);
-  // On the server runner, once per app opened (on a visit, or from the switcher) and seen running: a
-  // live preview of it is shown at once; none (or no answer) offers Restart preview. civitai lists a
-  // tunnel until its idle window ends even when its sandbox side is gone, so a listed one can still
-  // fail to load: the pane then offers Restart preview too (`AppAssistantPreview`).
+    // Paused, its preview is gone: once it runs again (Start, or any other start) it is looked for
+    // again, rather than the page keeping what it found before the pause.
+    if (active?.state === 'suspended') {
+      // Its preview is gone and the user is on the chat, where Start is: they stay there once it runs.
+      setTab('chat');
+      resumedApp.current = active.name;
+      if (probedApp.current === active.name) probedApp.current = null;
+    }
+  }, [active?.state, active?.name, revoked]);
+  // On the server runner, once per app opened (on a visit, or from the switcher) and seen running, and
+  // again each time it runs after a pause: a live preview of it is shown at once; none (or no answer)
+  // offers Restart preview. civitai lists a tunnel until its idle window ends even when its sandbox
+  // side is gone, so a listed one can still fail to load: the pane then offers Restart preview too
+  // (`AppAssistantPreview`).
   const runningApp = remoteRunner && canPreview && active?.state === 'running' ? active : null;
   useEffect(() => {
     if (!runningApp || probedApp.current === runningApp.name) return;
     probedApp.current = runningApp.name;
+    const stay = resumedApp.current === runningApp.name;
+    resumedApp.current = null;
     if (live.current.session) return;
     const { name, app } = runningApp;
     const blockId = isAppBlockId(app) ? app : null;
@@ -1053,14 +1071,17 @@ export function AppAssistantWorkspace({
       // Unless the user moved on, or a reply showed one meanwhile.
       if (live.current.active?.name !== name || live.current.session) return;
       if (frame && blockId)
-        return showPreview({
-          blockId,
-          // A direct preview's session host is a bearer credential: framed, never kept here (the
-          // assistant's instructions read this session).
-          host: 'host' in frame && frame.transport !== 'direct' ? frame.host ?? '' : '',
-          sessionId: null,
-          view: ++runnerViews.current,
-        });
+        return showPreview(
+          {
+            blockId,
+            // A direct preview's session host is a bearer credential: framed, never kept here (the
+            // assistant's instructions read this session).
+            host: 'host' in frame && frame.transport !== 'direct' ? frame.host ?? '' : '',
+            sessionId: null,
+            view: ++runnerViews.current,
+          },
+          { stay }
+        );
       // None live: Restart preview only for an app built far enough to have had one. No clear
       // answer (`null`) offers it, as before this check.
       const built = await (appBuiltRef.current?.(app) ?? Promise.resolve(null)).catch(() => null);
@@ -1100,10 +1121,11 @@ export function AppAssistantWorkspace({
         : undefined,
     [remoteRunner, canPreview, previewable, restartPreview, restart]
   );
-  // Beside the chat on a wide screen; a phone's Chat/Preview switch still waits for a preview. With
-  // no live preview it shows only to offer Restart preview, for an app that had one: an app never
-  // built has no pane, and the chat takes the full width.
+  // Beside the chat on a wide screen, behind the Chat/Preview switch on a phone. With no live preview
+  // it shows only to offer Restart preview, for an app that had one: an app never built has no pane,
+  // and the chat takes the full width.
   const paneShown = !!session || (!!previewRestart && noLivePreview);
+  const shownTab = paneShown ? tab : 'chat';
   // A visit opens the app worked on last, once, without starting it: starting pauses the running one.
   // Not on a visit for a fork: the fork opens its own app, and this effect, running in the same
   // commit with the pre-fork `activeName`, would otherwise open the recent app over it.
@@ -1772,11 +1794,12 @@ export function AppAssistantWorkspace({
     </Popover>
   ) : null;
   /**
-   * Chat | Preview, on the narrow layout once there is a preview. In the page's title row it is a
-   * small control (the header is one row on a phone: title, this, the app switcher); in place, a
-   * full-width one. Its labels stay 44px targets either way.
+   * Chat | Preview, on the narrow layout whenever there is a preview pane: a live preview, or the
+   * pane offering Restart preview (on a phone it is reachable only through this). In the page's
+   * title row it is a small control (the header is one row on a phone: title, this, the app
+   * switcher); in place, a full-width one. Its labels stay 44px targets either way.
    */
-  const tabs = session ? (
+  const tabs = paneShown ? (
     <SegmentedControl
       className={clsx('shrink-0 md:hidden', headerSlot && 'p-0.5')}
       fullWidth={!headerSlot}
