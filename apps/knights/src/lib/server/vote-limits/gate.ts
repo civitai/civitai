@@ -1,6 +1,5 @@
 import { REDIS_TIMEOUT_MS, within } from '../redis-timeout';
-import { nextDayStart, utcDay } from '../daily/days';
-import { DAY_WINDOW_SECONDS, type VoteLimit } from '../queue/vote-rate';
+import { DAY_WINDOW_SECONDS, utcDayWindow, type VoteLimit } from '../queue/vote-rate';
 
 /** The Redis commands the gate uses; the shared cache client and the test double both fit. */
 export type GateClient = {
@@ -53,8 +52,8 @@ const COOLDOWN_MS: Record<number, number> = {
  */
 function windowArgs(windowSeconds: number, now: Date) {
   if (windowSeconds === DAY_WINDOW_SECONDS) {
-    const day = utcDay(now);
-    const left = nextDayStart(day).getTime() - now.getTime();
+    const { day, end } = utcDayWindow(now);
+    const left = end.getTime() - now.getTime();
     return { part: `w${windowSeconds}:${day}`, lengthMs: left + MINUTE_MS, cooldownMs: left };
   }
   return {
@@ -70,9 +69,9 @@ const keyOf = (userId: number, part: string) => `knights:vote-limit:{${userId}}:
 /**
  * The whole check in one atomic step, so no interleaving of requests (or a command that fails halfway) can leave a counter
  * without its expiry or shorten a cooldown. KEYS: cooldown, in-flight slot, then one counter per window. ARGV: slot cap,
- * slot ttl, then per window how long its counter lives, its max, the cooldown a trip sets and its length, the label a trip
- * records (all ms). Returns {0, 0} entered, {1, ms}
- * limited for `ms` by a running cooldown, {3, ms} limited for `ms` by a window this vote tripped, {2, 0} too many in flight.
+ * slot ttl, then four values per window, in this order (times in ms): how long its counter lives, its max, the cooldown a trip
+ * sets, and the window's own length, which a trip records as its label. Returns {0, 0} entered, {1, ms} limited for `ms` by
+ * a running cooldown, {3, ms} limited for `ms` by a window this vote tripped, {2, 0} too many in flight.
  * A limited answer's third value is the cooldown key's value: the length (ms) of the window that set it, or 0 when unknown.
  * Keep both scripts Lua 5.1-compatible: Redis runs 5.1 but the wasmoon test engine is 5.4, so tests cannot catch a 5.4-only construct.
  */
