@@ -128,12 +128,6 @@ export type AttentionEditResult = {
  * offsets. Returns the new text + selection range, or `null` when the
  * keystroke is a no-op (cursor in whitespace with no surrounding token,
  * malformed weight, etc.).
- *
- * Extracted from `keyupEditAttention` so the same algorithm can drive both
- * the textarea-based `InputPrompt` and the Tiptap-based `InputPromptSnippets`
- * — the latter has no `selectionStart`/`value` setters to mutate, so the
- * editor wrapper does its own char-offset ↔ ProseMirror-position mapping
- * around this function.
  */
 export function editPromptAttentionRange(
   text: string,
@@ -240,37 +234,6 @@ export function editPromptAttentionRange(
   }
 
   return { text, selectionStart, selectionEnd };
-}
-
-/**
- * Textarea wrapper around `editPromptAttentionRange`. Reads the current
- * value + selection from the target, runs the algorithm, and writes the
- * result back including the new selection range. Returns the new text
- * (matching the legacy contract used by `InputPrompt`).
- */
-export function keyupEditAttention(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-  const target = event.target as HTMLTextAreaElement;
-  if (!(event.metaKey || event.ctrlKey)) return;
-
-  const isPlus = event.key == 'ArrowUp';
-  const isMinus = event.key == 'ArrowDown';
-  if (!isPlus && !isMinus) return;
-
-  const result = editPromptAttentionRange(
-    target.value,
-    target.selectionStart,
-    target.selectionEnd,
-    isPlus
-  );
-  if (!result) return;
-
-  event.preventDefault();
-  target.focus();
-  target.value = result.text;
-  target.selectionStart = result.selectionStart;
-  target.selectionEnd = result.selectionEnd;
-
-  return result.text;
 }
 
 // const workflowDefinitionKey = 'workflow-definition';
