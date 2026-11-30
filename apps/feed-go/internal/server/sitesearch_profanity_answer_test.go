@@ -170,20 +170,21 @@ func TestServeSearchProfanityOffHandsBack(t *testing.T) {
 // With the switch on, everything but a proven refusal under the rate limit is handed back as before:
 // an unproven verdict (`search-profanity`), a spent window (Node answers its 429 first:
 // `search-rate-limited`, the charge refunded), a client address the window cannot key
-// (`search-rate-limit-ip`), and a conditional request (Next may answer the refusal's ETag 304).
-// A clean query is served, and the mature site never runs the check.
+// (`search-rate-limit-ip`), and a conditional request whose headers v1models.Fresh does not decide as
+// Next's fresh does (a repeated line). A clean query is served, and the mature site never runs the
+// check.
 func TestServeSearchProfanityOnHandsBackTheRest(t *testing.T) {
 	fx := loadSearchRefusal(t)
 	for _, c := range []struct {
 		name, body, host, reason string // reason "": served 200
 		headers                  map[string]string
+		repeated                 string // a header sent on two lines
 		spent                    bool
 	}{
 		{name: "unproven: non-ASCII", body: `{"q":"café"}`, host: fx.Request.Host, reason: "search-profanity"},
 		{name: "profane, the window spent", body: fx.Request.Body, host: fx.Request.Host, reason: "search-rate-limited", spent: true},
 		{name: "profane, no usable address", body: fx.Request.Body, host: fx.Request.Host, reason: "search-rate-limit-ip", headers: map[string]string{"Cf-Connecting-Ip": "fe80::1%eth0"}},
-		{name: "profane, If-None-Match", body: fx.Request.Body, host: fx.Request.Host, reason: "search-profanity", headers: map[string]string{"If-None-Match": `"x"`}},
-		{name: "profane, If-Modified-Since", body: fx.Request.Body, host: fx.Request.Host, reason: "search-profanity", headers: map[string]string{"If-Modified-Since": "Sat, 28 Nov 2026 00:00:00 GMT"}},
+		{name: "profane, If-None-Match on two lines", body: fx.Request.Body, host: fx.Request.Host, reason: "search-profanity", repeated: "If-None-Match"},
 		{name: "clean", body: `{"q":"cat"}`, host: fx.Request.Host},
 		{name: "profane text on the mature site", body: fx.Request.Body, host: "red.example.test"},
 	} {
@@ -195,6 +196,10 @@ func TestServeSearchProfanityOnHandsBackTheRest(t *testing.T) {
 		}
 		r := searchRequest(fx.Request.Path, c.body, c.headers)
 		r.Host = c.host
+		if c.repeated != "" {
+			r.Header.Add(c.repeated, `"a"`)
+			r.Header.Add(c.repeated, `"b"`)
+		}
 		w := httptest.NewRecorder()
 		PublicMux(s).ServeHTTP(w, r)
 		if fixedCount(t, reg, EndpointSearch) != 0 {
@@ -218,6 +223,49 @@ func TestServeSearchProfanityOnHandsBackTheRest(t *testing.T) {
 		}
 		if got := rate.charged(); got != wantCharged {
 			t.Errorf("%s: charged %d, want %d", c.name, got, wantCharged)
+		}
+	}
+}
+
+// A conditional refused request is answered as Next answers it (sendEtagResponse after the handler's
+// res.status(422).json): the refusal's ETag satisfied (If-None-Match naming it, weak or not, or `*`)
+// is the 304 with no body and the route's headers; any other If-None-Match, an If-Modified-Since
+// (Next passes no Last-Modified) or a no-cache request is the 422. Each counted once in its window
+// and as a fixed answer.
+func TestServeSearchProfanityConditional(t *testing.T) {
+	fx := loadSearchRefusal(t)
+	etag := v1models.ETag([]byte(fx.Body))
+	for _, c := range []struct {
+		name    string
+		headers map[string]string
+		code    int
+	}{
+		{name: "If-None-Match, the ETag", headers: map[string]string{"If-None-Match": etag}, code: http.StatusNotModified},
+		{name: "If-None-Match, weak", headers: map[string]string{"If-None-Match": "W/" + etag}, code: http.StatusNotModified},
+		{name: "If-None-Match, one of a list", headers: map[string]string{"If-None-Match": `"x", ` + etag}, code: http.StatusNotModified},
+		{name: "If-None-Match *", headers: map[string]string{"If-None-Match": "*"}, code: http.StatusNotModified},
+		{name: "If-None-Match, another", headers: map[string]string{"If-None-Match": `"x"`}, code: fx.Status},
+		{name: "the ETag, no-cache", headers: map[string]string{"If-None-Match": etag, "Cache-Control": "no-cache"}, code: fx.Status},
+		{name: "If-Modified-Since", headers: map[string]string{"If-Modified-Since": "Sat, 28 Nov 2026 00:00:00 GMT"}, code: fx.Status},
+	} {
+		reg := prometheus.NewRegistry()
+		s, up, rate, node, _ := profaneSearchServer(t, reg, true)
+		r := searchRequest(fx.Request.Path, fx.Request.Body, c.headers)
+		r.Host = fx.Request.Host
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, r)
+		if w.Code != c.code || node.calls != 0 || len(up.calls) != 0 {
+			t.Errorf("%s: code %d node %d backend %d, want %d answered here", c.name, w.Code, node.calls, len(up.calls), c.code)
+		}
+		wantBody := fx.Body
+		if c.code == http.StatusNotModified {
+			wantBody = ""
+		}
+		if w.Body.String() != wantBody || w.Header().Get("ETag") != etag || w.Header().Get("Cache-Control") != fx.CacheControl || w.Header().Get("Vary") != "Authorization" {
+			t.Errorf("%s: body %q ETag %q Cache-Control %q Vary %q", c.name, w.Body.String(), w.Header().Get("ETag"), w.Header().Get("Cache-Control"), w.Header().Get("Vary"))
+		}
+		if fixedCount(t, reg, EndpointSearch) != 1 || rate.charged() != 1 {
+			t.Errorf("%s: fixed %v charged %d, want 1 and 1", c.name, fixedCount(t, reg, EndpointSearch), rate.charged())
 		}
 	}
 }

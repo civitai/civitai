@@ -499,7 +499,8 @@ var ShadowResultValues = []string{"match", "match_empty", "match_cached", "field
 // failed feed-service call. not_found (OutcomeNotFound) is, the same way, Node's 404 written here on
 // GET /api/v1/models/{id} for a model the statement finds no row for. fixed_answer
 // (OutcomeFixedAnswer) is, the same way, a response the Node app gives on the request alone written
-// here (a 405, a CORS preflight, a 401, a paging 429, a refused feed cursor's 400; fixed_answer.go).
+// here (a 405, a CORS preflight, a 401, a paging 429, a refused feed cursor's 400; fixed_answer.go;
+// on site search, the profanity refusal's 422).
 var RequestOutcomes = []string{"served", "served_empty", "served_cached", "fallback", "error", OutcomeRegionBlocked, OutcomeFeedUnavailable, OutcomeNotFound, OutcomeFixedAnswer}
 
 // computeFallbackReasons are the fallback reasons every compute can end in, whatever its endpoint
@@ -627,8 +628,8 @@ func outcomeReachable(endpoint, mode, outcome string) bool {
 	case OutcomeNotFound:
 		return mode == "serve" && endpoint == EndpointV1ModelsID
 	case OutcomeFixedAnswer:
-		// Every public route but site search, which writes none.
-		return mode == "serve" && endpoint != EndpointSearch
+		// Every public route (site search's is the profanity refusal, FEED_GO_SEARCH_SERVE_PROFANITY).
+		return mode == "serve"
 	}
 	return true
 }

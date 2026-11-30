@@ -32,7 +32,7 @@ import (
 
 // OutcomeFixedAnswer is the feed_go_requests_total outcome of a public request answered here with a
 // fixed Node answer: neither `served` (nothing was computed) nor `fallback` (nothing went to the app).
-// Serve mode, every public route but site search.
+// Serve mode, every public route (site search's is the profanity refusal, writeSearchRefusal).
 const OutcomeFixedAnswer = "fixed_answer"
 
 // attrFixedAnswer is the span attribute naming which fixed answer was written (nodeanswer.Kind).
