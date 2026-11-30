@@ -2,6 +2,7 @@ package v1models
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"regexp"
 	"strconv"
@@ -79,7 +80,11 @@ type BlockOriginsConfig struct {
 type BlockOrigins struct {
 	// read returns the OauthClient allowedOrigins entries (ReadOauthClientOrigins).
 	read func(context.Context) ([]string, error)
-	now  func() time.Time
+	// Log, when set, records why a read left the allow-list unknown (a failed read, or how many
+	// entries were not normalized here): at most once per read, so once per blockOriginRetry or
+	// BlockOriginCacheTTL. Never an entry's value.
+	Log *slog.Logger
+	now func() time.Time
 
 	env        map[string]bool
 	envUnknown int
@@ -241,16 +246,26 @@ func (b *BlockOrigins) readList(ctx context.Context) (map[string]bool, time.Dura
 	defer cancel()
 	entries, err := b.read(ctx)
 	if err != nil {
+		if b.Log != nil {
+			b.Log.Warn("OauthClient allowedOrigins read failed: [id] requests with an Origin fall back (v1-models-origin-list)", "error_class", fallback.Class(err))
+		}
 		return nil, blockOriginRetry, errOriginList
 	}
 	set := maps.Clone(b.env)
+	unknown := 0
 	for _, o := range entries {
 		switch norm, p := normalizeOrigin(o); p {
 		case originParsed:
 			set[norm] = true
 		case originUnknown:
-			return nil, BlockOriginCacheTTL, errOriginList
+			unknown++
 		}
+	}
+	if unknown > 0 {
+		if b.Log != nil {
+			b.Log.Warn("OauthClient allowedOrigins holds entries not normalized here: [id] requests with an Origin fall back (v1-models-origin-list)", "entries", unknown)
+		}
+		return nil, BlockOriginCacheTTL, errOriginList
 	}
 	return set, BlockOriginCacheTTL, nil
 }
@@ -291,6 +306,14 @@ func normalizeOrigin(raw string) (string, originParse) {
 	s := strings.TrimFunc(raw, func(r rune) bool { return r <= 0x20 })
 	if strings.ContainsAny(s, "\t\n\r") {
 		return "", originUnknown
+	}
+	// Any byte outside ASCII: WHATWG maps a non-ASCII host through IDNA (and the app reads a header's
+	// bytes as latin1), while strings.ToLower below folds some runes to ASCII (U+0130 to `i`, U+212A to
+	// `k`), so such a value would be read as an ASCII origin the app does not see.
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return "", originUnknown
+		}
 	}
 	if !originSchemeRe.MatchString(s) {
 		return "", originInvalid

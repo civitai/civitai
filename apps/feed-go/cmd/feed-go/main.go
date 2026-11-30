@@ -735,6 +735,7 @@ func run(log *slog.Logger) error {
 		blockOrigins = v1models.NewBlockOrigins(v1models.BlockOriginsConfig{
 			AllowedOrigins: mc.BlockAllowedOrigins, AppsDomain: mc.AppsDomain, PreviewDomain: mc.PreviewDomain,
 		}, v1models.ReadOauthClientOrigins(pool), nil)
+		blockOrigins.Log = log
 		if n := blockOrigins.EnvUnknown(); n > 0 {
 			log.Warn("BLOCK_ALLOWED_ORIGINS holds entries not normalized here: every [id] request with an Origin falls back (v1-models-origin-list)", "entries", n)
 		}

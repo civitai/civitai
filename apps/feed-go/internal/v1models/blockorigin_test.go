@@ -58,6 +58,14 @@ func TestNormalizeOrigin(t *testing.T) {
 		{"https://a.b.", "", originUnknown},
 		{"https://app.exa\tmple.com", "", originUnknown},
 		{"https://app.éxample.com", "", originUnknown},
+		// Any non-ASCII byte is not decided here. node gives "https://xn--ai-sub" and
+		// "https://xn--ai-sub.example" for the U+0130 pair (strings.ToLower would read "ai"),
+		// "https://kiwi.example" for the Kelvin sign, and null for a leading U+FEFF (which an env
+		// entry loses to JS trim first).
+		{"https://A\u0130", "", originUnknown},
+		{"https://a\u0130.example", "", originUnknown},
+		{"https://\u212Aiwi.example", "", originUnknown},
+		{"\ufeffhttps://app.example.com", "", originUnknown},
 		{"file://host/x", "", originUnknown},
 		{"https://", "", originUnknown},
 	} {
