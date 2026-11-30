@@ -1564,6 +1564,7 @@ export const getMyDraftModelsHandler = async ({
     const results = await getDraftModelsByUserId({
       ...input,
       userId,
+      ownerView: isSessionOrFullUserKey(ctx),
       // NOTE: `_count: { select: { modelVersions: true } }` is intentionally NOT
       // selected here. Prisma compiles that per-row aggregate into a LEFT JOIN
       // against a subquery that GROUPs the ENTIRE ModelVersion table (Postgres

@@ -23,7 +23,7 @@ const USER = {
   isModerator: false,
 };
 const SCOPED_KEY = {
-  tokenScope: TokenScope.UserRead,
+  tokenScope: TokenScope.UserRead | TokenScope.SocialWrite,
   apiKeyId: 5,
   apiKeyType: 'User',
   subject: { type: 'apiKey', id: 5 },
@@ -53,6 +53,8 @@ const READS: Record<string, (c: Ctx) => Promise<unknown>> = {
     reportRouter.createCaller(c).getLatestAppeal({ entityId: 1, entityType: 'Image' }),
   'report.getLockReviewState': (c) => reportRouter.createCaller(c).getLockReviewState({ id: 1 }),
   'report.getSiteAppealState': (c) => reportRouter.createCaller(c).getSiteAppealState(),
+  'report.submitSiteAppeal': (c) =>
+    reportRouter.createCaller(c).submitSiteAppeal({ message: 'x'.repeat(40) } as never),
   'creatorJourney.getMyRemovedImages': (c) =>
     creatorJourneyRouter.createCaller(c).getMyRemovedImages(),
 };

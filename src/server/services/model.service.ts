@@ -5855,13 +5855,22 @@ export const getDraftModelsByUserId = async <TSelect extends Prisma.ModelSelect>
   select,
   page,
   limit = DEFAULT_PAGE_SIZE,
+  ownerView,
 }: GetAllSchema & {
   userId: number;
   select: TSelect;
+  /** Without it (a scoped key), models a moderator took down are left out. */
+  ownerView: boolean;
 }) => {
   const { take, skip } = getPagination(limit, page);
   const where: Prisma.ModelFindManyArgs['where'] = {
     userId,
+    ...(!ownerView && {
+      AND: [
+        { status: { not: ModelStatus.UnpublishedViolation } },
+        { OR: [{ mode: null }, { mode: { not: ModelModifier.TakenDown } }] },
+      ],
+    }),
     OR: [
       {
         status: { notIn: [ModelStatus.Published, ModelStatus.Deleted] },

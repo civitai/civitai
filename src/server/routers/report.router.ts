@@ -73,6 +73,7 @@ export const reportRouter = router({
     .query(({ ctx }) => getSiteAppealState({ user: ctx.user })),
   submitSiteAppeal: restrictedAccountAppealProcedure
     .meta({ requiredScope: TokenScope.SocialWrite })
+    .use(ownerViewOnly)
     .input(submitSiteAppealSchema)
     .use(rateLimit({ limit: 5, period: CacheTTL.day }, undefined, { onlyCountSuccess: true }))
     .mutation(({ input, ctx }) => submitSiteAppeal({ user: ctx.user, input })),
