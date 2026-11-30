@@ -327,6 +327,14 @@ export enum FLIPT_FEATURE_FLAGS {
   // is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the in-flight cap with
   // FEED_GO_SHADOW, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_GET_ALL = 'feed-go-shadow-model-getall',
+  // The model and post pages' getServerSideProps ask feed-go's internal SSR serve endpoint for
+  // their `image.getInfinite` prefetch and seed the dehydrated state with its answer, running Node's
+  // resolver only when feed-go hands the request back, times out or fails. DEFAULT-OFF: `isFliptSync`
+  // returns null for an unknown flag or an uninitialized client, which keeps Node's resolver.
+  // Evaluated per request (user id, or one of a fixed set of anonymous buckets) so a percentage
+  // rollout splits traffic; the only serving gate (also needs FEED_GO_SHADOW_URL on the pool).
+  // See `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_INFINITE = 'feed-go-ssr-prefetch-infinite',
   // The store grid's and the public REST list's reads of the app store's listings read model
   // (app-index-go `GET /listings`). Variant: `shadow` (serve the database, compare off the response
   // path) | `serve` (serve the read model where it can answer, the database otherwise); any other
@@ -505,6 +513,22 @@ export enum FLIPT_FEATURE_FLAGS {
   // runs the code that reads it; never roll back past that code while a reindex run is open (older
   // code reads the reindex op as a remove). See `storage-migration-run.service.ts`.
   APP_BLOCKS_STORAGE_INDEX_BACKFILL = 'app-blocks-storage-index-backfill',
+  // App Storage ERASE (migration op `erase`). EVALUATED PER APP (entityId = the app block id, NO
+  // context). DEFAULT-OFF: absent or Flipt unreachable reads as off. 🔴 Enable only after every pod
+  // parses `erase`, and never roll back past that code once an `erase` is approved. Needs the
+  // hand-applied migration `20271213120000_app_storage_erase_runs`. Everything else (what off
+  // refuses and pauses): `storage-erase-run.service.ts`.
+  APP_BLOCKS_STORAGE_ERASE = 'app-blocks-storage-erase',
+  // App Storage SERVE-TIME MIGRATIONS (`storage-serve-time.ts`). Evaluated per app by the SOURCE
+  // app block id (NO context). 🔴 The key must exist in flag state before this code serves traffic.
+  // 🔴 One-way per app. 🔴 Never roll back past this code once the migration hold is lifted.
+  APP_BLOCKS_STORAGE_SERVE_TIME = 'app-blocks-storage-serve-time',
+  // App Storage STAMP BACKFILL. EVALUATED PER APP (entityId = the app block id, NO context), read
+  // fail-closed: absent, off or unreadable runs nothing. On, the `run-storage-stamp-backfill` job
+  // stamps the app's unstamped production documents with the major inferred from their last write
+  // (`storage-stamp-backfill.service.ts`); `app-blocks-storage-serve-time` goes on only after.
+  // Needs the hand-applied table `app_storage_stamp_backfill_runs`.
+  APP_BLOCKS_STORAGE_STAMP_BACKFILL = 'app-blocks-storage-stamp-backfill',
   // A shared document PUT that would change no stored row is free of the shared-write budget:
   // when the body's content hash and index rows equal the stored document's (the caller's own,
   // visible, at the version any `ifVersion` names), the route answers with the stored document

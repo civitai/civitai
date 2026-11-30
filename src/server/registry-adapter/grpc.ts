@@ -27,7 +27,8 @@
  *     `invalid_token`, before the stream or at the token's expiry / revocation after it; a user
  *     whose ratings changed mid-stream gets OUT_OF_RANGE / `cursor_expired`.
  *   - A subscription over a cap on open subscriptions (`limits.ts`) is UNAVAILABLE /
- *     `unavailable`, before the stream.
+ *     `unavailable`, before the stream. One this source can never serve (rule 4) is `end` before
+ *     the caps and the token are checked.
  *   - A consumer that leaves the call's buffer full for `SLOW_CONSUMER_MS` is ended at once with
  *     an RST_STREAM that clients read as `RESOURCE_EXHAUSTED`, the status of `slow_consumer`
  *     (a status in trailers would queue behind what it never reads; `resetSlowConsumer`).
@@ -67,6 +68,7 @@ import {
   jsonObjectOrUndefined,
   subscribeRequest,
 } from '~/server/registry-adapter/protocol';
+import type { NeverServedBinding } from '~/server/registry-adapter/never-served';
 import type { PolicyEnforcer } from '~/server/registry-adapter/policy-enforce';
 import { decidePrincipal } from '~/server/registry-adapter/policy-enforce';
 import type { PolicyShadow } from '~/server/registry-adapter/policy-shadow';
@@ -82,6 +84,7 @@ import {
   SLOW_CONSUMER_MS,
   createSubscriber,
   drained,
+  neverServed,
 } from '~/server/registry-adapter/subscription';
 
 /** The spec's proto block, unchanged but for the `syntax` line it needs to parse. */
@@ -461,6 +464,8 @@ export function createGrpcServer(
     regionRestricted?: (origin: RequestOrigin) => boolean;
     /** As for HTTP: called with one line per subscription once its token is accepted. */
     onRegion?: (line: string) => void;
+    /** As for HTTP: each request answered `end` before the caps and the token. */
+    onNeverServed?: (binding: NeverServedBinding, schema: string) => void;
     /** As for HTTP: the content-policy shadow comparison (`policy-shadow.ts`). */
     policyShadow?: PolicyShadow;
     /** As for HTTP: content-policy enforcement (`policy-enforce.ts`). */
@@ -488,6 +493,11 @@ export function createGrpcServer(
             filter: r.filter,
             meta: r.meta,
           });
+          // Before the caps and the token: see neverServed.
+          if (neverServed(adapter, request)) {
+            opts.onNeverServed?.('grpc', request.schema);
+            return await sink.send({ type: 'end' });
+          }
           const origin = originOf(call, request.meta);
           // The total and per-address caps before the token is verified; per token once it is.
           slot = opts.limiter?.acquire(clientAddress(origin));

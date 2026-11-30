@@ -146,8 +146,8 @@ func ServeV1(ctx context.Context, d *V1Deps, req V1Request) (*V1Answer, error) {
 	if req.RegionRestricted {
 		level = browsing.SFWLevels
 	}
-	// A minor or SFW-only model's images are served only at its gallery's held level, and a taken-down
-	// model's not at all (its owner and moderators included, on this route).
+	// A minor or SFW-only model's images are served only at its gallery's held level, and a taken-down or
+	// owner-only model's not at all (its owner and moderators included, on this route).
 	if in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 {
 		modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID, nil)
 		if err != nil {
@@ -426,6 +426,11 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 // the feed path. Unlike the feed's hydrate, an empty page is an answer here (getAllImages does no read
 // rescue), and a statement timeout is an empty page, as Node answers it on this path.
 func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, viewerUsername string, sessionUser, level int, usingPaging bool) (*v1Result, error) {
+	if !v1Sorts[in.Sort] {
+		// An ImageSort the feed does not serve (V1Ports.UnmappedSorts): getAllImages' own ordering of it
+		// is not ported.
+		return nil, fallback.New("v1-sort-legacy")
+	}
 	cursor := 0
 	if in.Cursor != "" {
 		// getCursor binds a single-field sort's cursor as one integer (parseCursor); a cursor that is

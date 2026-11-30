@@ -187,7 +187,7 @@ const VIEWER_SCOPED = [
     why: 'its count must match the gallery that count opens',
   },
   {
-    file: ['..', '..', 'UserAvatar', 'UserAvatar.tsx'],
+    file: ['..', '..', 'UserAvatar', 'UserAvatarBase.tsx'],
     why: 'a profile picture belongs to its owner, not to the page it appears on',
   },
   {

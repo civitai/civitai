@@ -12,6 +12,10 @@ export const RETRACTED_REFUSED =
  *  moderator. Names no reason. */
 export const WITHHELD_REFUSED = 'Not ruled on here. Ask a lead.';
 
+/** Above the appeals queue: how many appeals on this page are withheld from this moderator. */
+export const withheldAppealsNote = (count: number) =>
+  `${count} ${count === 1 ? 'appeal here needs' : 'appeals here need'} a lead to review.`;
+
 /** What a tile shows when the route has no file to serve for this image by its own facts
  *  (`moderatorMediaUnavailable`). */
 export const RETRACTED_UNAVAILABLE =

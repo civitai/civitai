@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AppListingRating from '~/server/services/blocks/app-listing-rating';
 import type * as AppAccess from '~/server/services/blocks/app-access.service';
-import type * as OffsiteListing from '~/server/services/blocks/offsite-listing.service';
+import type * as ListingRevision from '~/server/services/blocks/listing-revision.service';
 import type * as AppListingService from '~/server/services/blocks/app-listing.service';
 
 const { recordRatingChange, beginListingRevision, bust, access } = vi.hoisted(() => ({
@@ -18,8 +18,8 @@ vi.mock('~/server/services/blocks/app-listing-rating', async (importOriginal) =>
   ...(await importOriginal<typeof AppListingRating>()),
   recordListingRatingChangeAfterCommit: (...a: unknown[]) => recordRatingChange(...a),
 }));
-vi.mock('~/server/services/blocks/offsite-listing.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof OffsiteListing>()),
+vi.mock('~/server/services/blocks/listing-revision.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof ListingRevision>()),
   beginListingRevision: (...a: unknown[]) => beginListingRevision(...a),
 }));
 vi.mock('~/server/services/blocks/app-access.service', async (importOriginal) => ({

@@ -196,8 +196,9 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   ['keyedBy with counters', shared({ keyedBy: 'viewer', counters: ['plays'] }), false],
   ['keyedBy with an empty marks list', shared({ keyedBy: 'viewer', marks: [] }), false],
   ['imports only', imports(imp()), true],
-  // Extensions: private docs only; the covering import and the limit are parser-only (below).
-  ['extends with a read import', { ...priv({ extends: EXT }), ...imports(imp()) }, true, true],
+  // Extensions: private docs only; the covering import and the limit are parser-only (below). Not
+  // phased: `extensions` is on in production.
+  ['extends with a read import', { ...priv({ extends: EXT }), ...imports(imp()) }, true],
   ['extends on a shared collection', { ...shared({ extends: EXT }), ...imports(imp()) }, false],
   ['extends on a log collection', { ...priv({ kind: 'log', extends: EXT }), ...imports(imp()) }, false],
   ['extends without collection', { ...priv({ extends: { from: 'notes-app' } }), ...imports(imp()) }, false],
@@ -228,6 +229,7 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
         { op: 'default', path: '/status', value: 'draft' },
         { op: 'rename', from: '/name', to: '/title' },
         { op: 'remove', path: '/legacy' },
+        { op: 'erase', path: '/secret' },
         { op: 'acknowledge', path: '/stars', keyword: 'maximum' },
         { op: 'acknowledge', path: '/tags', keyword: 'maxItems' },
         { op: 'acknowledge', path: '', keyword: 'additionalProperties' },

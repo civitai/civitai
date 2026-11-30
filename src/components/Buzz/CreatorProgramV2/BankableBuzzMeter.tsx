@@ -13,12 +13,15 @@ export function BankableBuzzMeter({
   balance,
   bankableRemaining,
   capRemaining,
+  paidToOthers = 0,
   onOpenInfo,
 }: {
   balance: number;
   bankableRemaining: number;
   /** `null` when nothing can be banked at all: no active membership, or no cap. */
   capRemaining: number | null;
+  /** Buzz paid to other users since the cutover, already taken off `bankableRemaining`. */
+  paidToOthers?: number;
   onOpenInfo: () => void;
 }) {
   const { bankableNow, overCap, notBankable, limitedBy } = getBankableBreakdown({
@@ -48,7 +51,7 @@ export function BankableBuzzMeter({
       label: 'Not bankable',
       value: notBankable,
       color: 'gray.6',
-      description: `Generation compensation, rewards, bought Buzz, and Buzz matched by what you paid other users since ${cutover}. It is still yours to spend.`,
+      description: `Generation compensation, rewards, bought Buzz, and Buzz matched by what you paid other users since ${cutover}. Spending on generation or training comes out of this part first. It is still yours to spend.`,
     },
   ].filter((segment) => segment.value > 0);
   const held = bankableNow + overCap + notBankable;
@@ -104,6 +107,17 @@ export function BankableBuzzMeter({
             ))}
           </ul>
         </>
+      )}
+
+      {paidToOthers > 0 && (
+        <p className="text-xs">
+          You&apos;ve paid other users{' '}
+          <span className="inline-flex items-center font-bold">
+            <CurrencyIcon currency={Currency.BUZZ} size={12} />
+            {numberWithCommas(paidToOthers)}
+          </span>{' '}
+          since {cutover}. That much is taken off your bankable Buzz, whichever Buzz you paid with.
+        </p>
       )}
 
       <p className="text-xs">

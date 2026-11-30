@@ -209,3 +209,17 @@ describe('Featured Models home block shows PG only', () => {
     expect(redisMock.redis.del.mock.calls.map(([key]) => key)).toContain(readKey);
   });
 });
+
+// civitai/civitai#11015: a scoped key reads the featured models without the owner's view.
+describe('Featured Models home block and the owner view', () => {
+  it.each([true, false])('passes asOwner %s through as ownerView', async (asOwner) => {
+    state.items = [model(1, [{ id: 11, nsfwLevel: PG }])];
+    await getHomeBlockData({
+      input: { limit: 56 },
+      homeBlock: featuredBlock,
+      asOwner,
+    } as Parameters<typeof getHomeBlockData>[0]);
+    const [args] = getModelsWithImagesAndModelVersionsMock.mock.calls.at(-1) as unknown[];
+    expect(args).toMatchObject({ ownerView: asOwner });
+  });
+});

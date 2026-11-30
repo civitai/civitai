@@ -652,6 +652,36 @@ func TestAStreamShortOfLiveIsGivenUpAndRESTAnswersInTime(t *testing.T) {
 	}
 }
 
+// A STALLED STREAM MAKES A READ WITH NO FALLBACK WAIT, AND ONE WITH A FALLBACK NOT. With
+// APP_DATA_WRITES on, a read is cut over (no REST): after the stall its next read waits out its own
+// live wait (`not_live`) rather than being refused at once (`stalled`), so a stream slower to warm up
+// than one live wait can still answer it. The site's shadow read (RegistryOnlyHeader) has its own
+// answer, `source: none`, and is still refused at once.
+func TestAStalledStreamMakesACutOverReadWaitAndTheShadowReadNot(t *testing.T) {
+	s := newStack(t, true, session.Options{StallWaiters: 4})
+	base, _ := url.Parse(newFakeWriteSite(t, 0).srv.URL)
+	s.srv.Writes = &writes.Forwarder{Site: base, Key: []byte("api-test-signing-key-0123456789-abc"), Timeout: 2 * time.Second, Metrics: s.m}
+	s.h = s.srv.Handler()
+	s.reg.stall["civitai_slowwarm"] = true
+
+	for i, what := range []string{"the read that stalls the stream", "the read after the stall"} {
+		start := time.Now()
+		g := s.get(t, notesPath, "civitai_slowwarm")
+		took := time.Since(start)
+		if g.status != 503 || !strings.Contains(g.body, `"not_live"`) {
+			t.Fatalf("%s: %d %s, want 503 not_live", what, g.status, g.body)
+		}
+		if took < 300*time.Millisecond {
+			t.Fatalf("🔴 %s (%d) answered after %v, before its live wait (300ms): it did not wait", what, i, took)
+		}
+	}
+	start := time.Now()
+	g := s.getRegistryOnly(t, notesPath, "civitai_slowwarm", "1")
+	if took := time.Since(start); g.status != 200 || g.ans.Source != "none" || g.ans.Reason != "stalled" || took >= 300*time.Millisecond {
+		t.Fatalf("the shadow read: %d %s after %v, want source none, reason stalled, at once", g.status, g.body, took)
+	}
+}
+
 func TestARequestDeadlineEndsAStuckRESTRead(t *testing.T) {
 	s := newStack(t, false, session.Options{})
 	s.srv.Deadline = 50 * time.Millisecond

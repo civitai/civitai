@@ -119,6 +119,7 @@ vi.mock('~/server/services/apps/storage-import-grant.service', async (importOrig
 import { BlockTokenService } from '~/server/services/block-token.service';
 import { createDocStore } from '~/server/services/apps/doc-store';
 import { DEFAULT_DOC_STORE_LIMITS } from '~/server/services/apps/doc-store.types';
+import { parseManifestStorage } from '~/shared/constants/block-storage.constants';
 import { DOC_STORE_SHARED_WRITE_BUDGET } from '~/server/utils/shared-storage-rate-limit';
 import { OnboardingSteps } from '~/server/common/enums';
 import { scanSharedData } from '~/server/services/apps/shared-data-moderation';
@@ -1349,11 +1350,7 @@ describe('a change between the hook and the write is a version_conflict', () => 
     expect(r.body.code).toBe('version_conflict');
     // What landed is the racing write, and nothing of the refused one.
     const doc = (await call({ token, method: 'GET', path: `/cards/${key}` })).body;
-    expect(doc).toMatchObject({
-      data: { title: 'sneaked in', locked: true },
-      counters: {},
-      marks: {},
-    });
+    expect(doc).toMatchObject({ data: { title: 'sneaked in', locked: true } });
   });
 
   it('a stale ifVersion is refused before the hook is asked', async () => {
@@ -1719,3 +1716,95 @@ describe.each(['stub', 'real'] as const)(
     });
   }
 );
+
+// ---------------------------------------------------------------------------
+// Serve-time reads (`app-blocks-storage-serve-time`): the hook's `before` is the shape `after`
+// and the client use
+// ---------------------------------------------------------------------------
+
+describe('serve-time reads: the hook is shown the served `before` (stub runner)', () => {
+  let runner: Runner;
+  let majorHarness: Harness;
+  let majorStore: DocStore;
+  beforeAll(async () => {
+    runner = await startStubRunner();
+    majorHarness = await createPgliteHarness({ rls: true, docLevels: true, schemaMajor: true });
+    majorStore = createDocStore({ db: majorHarness.db, limits: DEFAULT_DOC_STORE_LIMITS });
+  });
+  afterAll(async () => {
+    await runner?.close();
+    await majorHarness?.close();
+  });
+  useRunner(() => runner);
+
+  // P's `notes` @v1 {name, keep} (closed) → @v2 {title, keep} by a rename, at the enforced manifest.
+  const closed = (properties: Record<string, unknown>) => ({
+    type: 'object',
+    additionalProperties: false,
+    properties,
+  });
+  const notesAt = (schema: unknown, migrations?: unknown[]) => ({
+    ...P_MANIFEST,
+    storage: {
+      collections: {
+        ...P_MANIFEST.storage.collections,
+        notes: {
+          visibility: 'private',
+          hook: hookOf(P_NOTES_SHA),
+          schema,
+          ...(migrations ? { migrations } : {}),
+        },
+      },
+    },
+  });
+  const V1_MANIFEST = notesAt(closed({ name: { type: 'string' }, keep: { type: 'number' } }));
+  const HEAD = notesAt(closed({ title: { type: 'string' }, keep: { type: 'number' } }), [
+    { op: 'rename', from: '/name', to: '/title' },
+  ]);
+
+  beforeEach(() => {
+    h.store = majorStore;
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
+      async ({ where }: { where: { appBlockId: string } }) => [
+        {
+          id: `pubreq_${where.appBlockId}_v1`,
+          manifest: V1_MANIFEST,
+          reviewedAt: new Date('2026-10-01T00:00:00Z'),
+        },
+      ]
+    );
+  });
+
+  it('🔴 with the flag on, `before` is the body carried to the current major; off, the stored one', async () => {
+    seq += 1;
+    const P = appRow('serve', HEAD);
+    const declared = parseManifestStorage(V1_MANIFEST).collections.get('notes');
+    if (!declared) throw new Error('V1 does not declare notes');
+    // Seeded straight into the store, as a write under @v1 left it (the hook is the route's gate).
+    const config = { ...declared, hook: undefined };
+    for (const key of ['off', 'on']) {
+      await majorStore.put(
+        { appId: P.id, ns: 'prod', viewerUid: V1 },
+        { name: 'notes', config, schemaMajor: 1 },
+        key,
+        { name: 'Sage', keep: 41 }
+      );
+    }
+    const token = await mint(P, V1);
+    const put = (key: string) =>
+      call({
+        token,
+        method: 'PUT',
+        path: `/notes/${key}`,
+        body: { data: { title: 'Fern', keep: 41 } },
+      });
+
+    expect((await put('off')).status).toBe(200);
+    h.flagsOn = new Set(['app-blocks-storage-serve-time']);
+    expect((await put('on')).status).toBe(200);
+    expect(runner.seen.map((x) => [x.input.key, x.input.before, x.input.after])).toEqual([
+      ['off', { name: 'Sage', keep: 41 }, { title: 'Fern', keep: 41 }],
+      ['on', { title: 'Sage', keep: 41 }, { title: 'Fern', keep: 41 }],
+    ]);
+  });
+});

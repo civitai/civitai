@@ -619,6 +619,7 @@ const BankBuzzCard = () => {
             balance={meterBalance}
             bankableRemaining={banked.bankable.remaining}
             capRemaining={meterCapRemaining}
+            paidToOthers={banked.bankable.spent}
             onOpenInfo={() => dialogStore.trigger({ component: CreatorProgramCapsInfoModal })}
           />
         )}

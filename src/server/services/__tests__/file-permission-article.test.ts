@@ -7,8 +7,8 @@ const STRANGER = 20;
 const MOD = 30;
 const FILE = { url: 'u', name: 'n', metadata: {}, entityId: 7, entityType: 'Article' };
 
-type Viewer = { userId?: number; isModerator?: boolean };
-const read = (viewer: Viewer) => getFileWithPermission({ fileId: 1, ...viewer });
+type Viewer = { userId?: number; isModerator?: boolean; ownerView?: boolean };
+const read = (viewer: Viewer) => getFileWithPermission({ fileId: 1, ownerView: true, ...viewer });
 const article = (row: { availability: string; userId: number } | null) =>
   dbMock.dbRead.article.findUnique.mockResolvedValue(row as never);
 
@@ -31,6 +31,11 @@ describe('getFileWithPermission for an article', () => {
   ])('case 2 %s', async (_, viewer) => {
     article({ availability: 'Private', userId: OWNER });
     expect(await read(viewer)).toEqual(FILE);
+  });
+
+  it("refuses the owner's Private article file without the owner's view (a scoped key)", async () => {
+    article({ availability: 'Private', userId: OWNER });
+    expect(await read({ userId: OWNER, ownerView: false })).toBeNull();
   });
 
   it('case 3', async () => {

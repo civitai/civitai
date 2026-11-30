@@ -14,6 +14,7 @@ package inputschema
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 )
@@ -135,6 +136,70 @@ func (s *Schema) DefaultInt(key string) int {
 	var v int
 	s.decodeDefault(key, &v)
 	return v
+}
+
+// Issues are one endpoint schema's own issue objects for the inputs feed-go answers the route's 400 to
+// (schemas.json `imagesEndpointIssues` and `modelsEndpointIssues`, projected by
+// scripts/feed-go-input-schemas.ts), each the JSON text zod's issue serializes to (JSON.stringify's
+// bytes, keys in zod's order).
+type Issues struct {
+	// Order is the schema's keys in declaration order: zod reports one key's issues after another's
+	// in this order.
+	Order []string `json:"order"`
+	// Repeated is, per key that rejects an array, its issue for a repeated query key.
+	Repeated map[string]json.RawMessage `json:"repeated"`
+	// Invalid is, per key whose rejection names no value (an enum, a booleanString, `nsfw`), its issue
+	// for a string it rejects.
+	Invalid map[string]json.RawMessage `json:"invalid"`
+	// Item is, per array key, its issue for an element it rejects, at index 0.
+	Item map[string]json.RawMessage `json:"item"`
+}
+
+// ImagesIssues are imagesEndpointSchema's Issues (`GET /api/v1/images`).
+type ImagesIssues = Issues
+
+// GetImagesIssues returns the embedded imagesEndpointSchema Issues; it panics when schemas.json holds
+// none (a regenerated file that dropped them fails at startup: the parser reads them from a
+// package-level var).
+func GetImagesIssues() *ImagesIssues {
+	return mustIssues("imagesEndpointIssues")
+}
+
+// GetModelsIssues returns the embedded modelsEndpointSchema Issues (`GET /api/v1/models`), panicking
+// as GetImagesIssues does.
+func GetModelsIssues() *Issues {
+	return mustIssues("modelsEndpointIssues")
+}
+
+func mustIssues(field string) *Issues {
+	issues, err := decodeIssues(schemasJSON, field)
+	if err != nil {
+		panic("inputschema: " + err.Error())
+	}
+	return issues
+}
+
+// decodeImagesIssues reads `imagesEndpointIssues` out of a schemas.json text.
+func decodeImagesIssues(b []byte) (*ImagesIssues, error) {
+	return decodeIssues(b, "imagesEndpointIssues")
+}
+
+// decodeIssues reads the Issues under field out of a schemas.json text.
+func decodeIssues(b []byte, field string) (*Issues, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("schemas.json: %w", err)
+	}
+	var issues *Issues
+	if r, ok := raw[field]; ok {
+		if err := json.Unmarshal(r, &issues); err != nil {
+			return nil, fmt.Errorf("schemas.json %s: %w", field, err)
+		}
+	}
+	if issues == nil || len(issues.Order) == 0 || len(issues.Repeated) == 0 {
+		return nil, errors.New("schemas.json has no " + field)
+	}
+	return issues, nil
 }
 
 func (s *Schema) decodeDefault(key string, dst any) {

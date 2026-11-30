@@ -1,4 +1,5 @@
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
   GENERATION_CONFIG_UNAVAILABLE_MESSAGE,
   GenerationConfigUnavailableError,
@@ -538,7 +539,7 @@ async function getMediaGenerationData({
 }): Promise<GenerationData> {
   const visible = await assertImageVisibleToViewer({
     id,
-    userId: user?.id,
+    userId: ownerOrModeratorViewer(mediaViewer)?.id,
     isModerator: user?.isModerator,
   });
   const showMedia = await viewerCanSeeImageMedia(mediaViewer, visible);
@@ -574,7 +575,9 @@ async function getMediaGenerationData({
     showMedia &&
     (await viewerCanSeeSourceMedia(mediaViewer, { id, userId: visible.userId }, rawMeta));
   const storedMeta = showSourceMedia ? rawMeta : withoutMediaReferences(rawMeta);
-  const canSeeHiddenPrompt = !!user && (user.isModerator || user.id === media.userId);
+  const promptViewer = ownerOrModeratorViewer(mediaViewer);
+  const canSeeHiddenPrompt =
+    !!promptViewer && (!!promptViewer.isModerator || promptViewer.id === media.userId);
   const initialMeta =
     media.hideMeta && !canSeeHiddenPrompt ? stripHiddenPrompt(storedMeta) : storedMeta;
   const imageResources = getMetaResources(initialMeta);

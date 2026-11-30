@@ -31,10 +31,12 @@ export {
   deriveCollectionMajors,
   isAdditive,
   manifestHistory,
+  manifestHistoryAsOf,
   migrateSteps,
 } from '~/server/services/apps/storage-schema-majors';
 export type {
   CollectionMajors,
+  EnforcedManifest,
   MajorDerivation,
   ManifestStep,
   MigrateStep,

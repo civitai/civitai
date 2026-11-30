@@ -89,6 +89,19 @@ describe('the chapter 1 page of a storyline', () => {
     expect(dropzoneInputs()).toHaveLength(0);
   });
 
+  test('an owner with a chapter 1 draft is sent to it, with no upload the server would refuse', async () => {
+    mocks.storyline = {
+      data: { ...emptyStoryline, firstChapterDraftPostId: 900 },
+      isLoading: false,
+    };
+    renderCreateFlow();
+
+    await expect
+      .element(page.getByRole('link', { name: 'Continue your chapter 1 draft' }))
+      .toHaveAttribute('href', '/posts/900/edit');
+    expect(dropzoneInputs()).toHaveLength(0);
+  });
+
   test('is held back while the storyline loads, so no upload starts against an unknown chapter 1', async () => {
     mocks.storyline = { data: undefined, isLoading: true };
     renderCreateFlow();

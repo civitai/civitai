@@ -50,7 +50,10 @@
  *                                  token's `act.sub`; comma- or space-separated) whose users'
  *                                  tokens may read authorized PRIVATE document streams
  *                                  (`private-feed.ts`). Unset or empty, the default: no private
- *                                  stream exists, and every document stream is public
+ *                                  stream exists, and every document stream is public. Set, each
+ *                                  private stream's time to live by step is served on /metrics
+ *                                  (REGISTRY_ADAPTER_METRICS_PORT), and a slow one logs its steps
+ *                                  (`private-feed-timing.ts`)
  *   REGISTRY_ADAPTER_LISTING_RELAYS
  *                                  the relays (OAuth client ids, a token's `act.sub`; comma- or
  *                                  space-separated) whose subscriptions may read the `store-listing@v1`
@@ -131,6 +134,10 @@ import {
   liveViewerDocSource,
 } from '~/server/registry-adapter/private-feed.live';
 import {
+  createPrivateFeedTimingMetrics,
+  privateFeedTiming,
+} from '~/server/registry-adapter/private-feed-timing';
+import {
   createViewerFeed,
   parseViewerStreamMaxRecords,
   viewerStreamsOn,
@@ -162,6 +169,10 @@ import {
   createSubscriptionLimiter,
   subscriptionLimitsFromEnv,
 } from '~/server/registry-adapter/limits';
+import {
+  createNeverServedMetrics,
+  reportNeverServed,
+} from '~/server/registry-adapter/never-served';
 import { startPolicy } from '~/server/registry-adapter/policy-enforce';
 import { DEFAULT_METRICS_PORT, createMetricsServer } from '~/server/registry-adapter/policy-shadow';
 import { createRegistryServer, keepAliveTimeoutFromEnv } from '~/server/registry-adapter/serve';
@@ -243,7 +254,14 @@ function main() {
     enforce: policyEnforce,
     registry: policyRegistry,
   } = startPolicy(process.env);
-  const auth = { verifyToken, resource, limiter, onRegion, policyShadow, policyEnforce };
+  const auth = {
+    verifyToken,
+    resource,
+    limiter,
+    onRegion,
+    policyShadow,
+    policyEnforce,
+  };
 
   const listingRelays = parseListingRelays(process.env.REGISTRY_ADAPTER_LISTING_RELAYS);
   const listings = listingRelays.size > 0;
@@ -253,10 +271,16 @@ function main() {
       : 'registry-adapter: listing stream off (REGISTRY_ADAPTER_LISTING_RELAYS unset)'
   );
   const served = servedSchemas({ listings });
-  // The listing stream's cap counter and the level streams' fill gauges, on the policy shadow's
-  // /metrics when it is on, else on one /metrics of their own (REGISTRY_ADAPTER_METRICS_PORT),
-  // only while either of them is on.
+  // The listing stream's cap counter, the level streams' fill gauges and the private streams' step
+  // timings, on the policy shadow's /metrics when it is on, else on one /metrics of their own
+  // (REGISTRY_ADAPTER_METRICS_PORT), only while any of them is on.
   const metricsRegistry = policyRegistry ?? new Registry();
+  // Requests answered `end` before the caps and the token: counted on /metrics whenever it is
+  // served, and logged at most once a minute per binding (`never-served.ts`).
+  const onNeverServed = reportNeverServed({
+    counter: createNeverServedMetrics(metricsRegistry).neverServed,
+    log: (line) => console.log('registry-adapter:', line),
+  });
   let metricsServed = !!policyRegistry;
   const serveMetrics = (what: string) => {
     if (metricsServed) return;
@@ -328,6 +352,14 @@ function main() {
       ? `registry-adapter: private streams ON for relays: ${[...privateRelays].join(', ')}`
       : 'registry-adapter: private streams off (REGISTRY_ADAPTER_PRIVATE_RELAYS unset)'
   );
+  // Each private subscription's time to live, by step, on /metrics; a slow one logs its steps.
+  let privateTiming: ReturnType<typeof privateFeedTiming> | undefined;
+  if (privateRelays.size > 0) {
+    privateTiming = privateFeedTiming(createPrivateFeedTimingMetrics(metricsRegistry), (line) =>
+      console.warn(line)
+    );
+    serveMetrics('private feed timing');
+  }
   const privateDocs =
     privateRelays.size > 0
       ? createPrivateDocFeed({
@@ -345,6 +377,7 @@ function main() {
           pollMs,
           sleep: abortableSleep,
           onError,
+          timing: privateTiming,
         })
       : undefined;
   // The bound is read only while the allowlist names a client: a bad value cannot stop the
@@ -412,12 +445,13 @@ function main() {
   const server = createRegistryServer(adapter, {
     onError,
     ...auth,
+    onNeverServed,
     keepAliveTimeoutMs: keepAliveTimeoutFromEnv(process.env),
   });
   server.listen(port, () =>
     console.log(`registry-adapter: ${REGISTRY_NAMESPACE} serving ${served.join(', ')} on :${port}`)
   );
-  const grpcServer = createGrpcServer(adapter, { onError, ...auth });
+  const grpcServer = createGrpcServer(adapter, { onError, ...auth, onNeverServed });
   listenGrpc(grpcServer, grpcPort).then(
     (bound) => console.log(`registry-adapter: gRPC on :${bound}`),
     (err: unknown) => {

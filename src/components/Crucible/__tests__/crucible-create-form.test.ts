@@ -304,6 +304,7 @@ describe('crucible edit', () => {
     allowedBaseModels: ['MiniMax H3'],
     image: cover,
     heroImage: { url: '9b2d4f6a-1c3e-4a5b-8d7f-0e1a2b3c4d5e', width: null, height: null },
+    bannerAbove: false,
   };
   const initial = crucibleToFormValues(crucible);
   const allFields = getCrucibleEditableFields({ canEditAll: true, canEditContentLevels: true });
@@ -347,6 +348,21 @@ describe('crucible edit', () => {
         editableFields: fixingRunning,
       })
     ).toEqual({ maxTotalEntries: 500 });
+  });
+
+  it("lets the host change the banner layout once it's running, and reads the stored one back", () => {
+    const whileActive = getCrucibleEditableFields({
+      canEditAll: false,
+      canEditContentLevels: false,
+    });
+    expect(
+      getCrucibleUpdateChanges({
+        initial,
+        values: { ...initial, bannerAbove: true },
+        editableFields: whileActive,
+      })
+    ).toEqual({ bannerAbove: true });
+    expect(crucibleToFormValues({ ...crucible, bannerAbove: true }).bannerAbove).toBe(true);
   });
 
   it('does not let the late-entry shares change once the crucible has started', () => {

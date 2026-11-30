@@ -6,6 +6,7 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import type { ModelTextModerationOutcome } from '~/server/prom/model-moderation.metrics';
 import type { ModelMeta, RestrictedNsfwVerdict } from '~/server/schema/model.schema';
+import { bustModelGallerySettings } from '~/server/services/creator-gallery-hidden-users.service';
 import { enqueueJobs } from '~/server/services/job-queue.service';
 import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { trackModActivity } from '~/server/services/moderator.service';
@@ -129,6 +130,8 @@ export async function applySystemModelNsfwFlag({
   // The origin-side public response cache keys off browsing level and is otherwise only
   // busted by `upsertModel`.
   await bustPublicModelResponseCache(model.id);
+  // The flip clears sfwOnly, which the cached gallery hold carries.
+  await bustModelGallerySettings([model.id]);
 
   await new Tracker()
     .entityChanges(
@@ -400,13 +403,15 @@ export async function applyComFaceHeldVerdict(
   };
 }
 
-/** Sends the notices `applyComFaceHeldVerdict` returned, after the transaction commits. Never throws:
- *  the rating has already landed. */
+/** Sends the notices `applyComFaceHeldVerdict` returned, after the transaction commits, and drops
+ *  the cached gallery hold of each model it flipped (the flip clears sfwOnly). Never throws: the
+ *  rating has already landed. */
 export async function notifyComFaceHeldVerdictApplied(
   notices: (NotifyTextScanRatingRaisedArgs | null)[]
 ) {
   for (const notice of notices) {
     if (!notice) continue;
+    await bustModelGallerySettings([notice.entityId]).catch(() => null);
     await notifyTextScanRatingRaised(notice).catch((error: Error) =>
       logToAxiom({
         name: 'text-scan',
@@ -510,6 +515,8 @@ export async function applyHeldVerdictLeavingPrivate(db: RawDb, modelId: number)
 /** The level and the public cache, after `applyHeldVerdictLeavingPrivate` committed. The write it
  *  follows has committed, so a failure is queued for the nsfw-level job and logged, not thrown. */
 export async function finishHeldVerdictApply(modelId: number) {
+  // The flip clears sfwOnly, which the cached gallery hold carries.
+  await bustModelGallerySettings([modelId]).catch(() => null);
   await updateModelNsfwLevels([modelId])
     .then(() => bustPublicModelResponseCache(modelId))
     .catch(async (error: Error) => {

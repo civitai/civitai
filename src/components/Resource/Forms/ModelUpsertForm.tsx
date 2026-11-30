@@ -39,19 +39,17 @@ import {
 } from '~/components/Resource/Forms/metric-privacy-hints';
 import { MetricPrivacyControls } from '~/components/Resource/Forms/MetricPrivacyControls';
 import { getMetricVisibilityChoices } from '~/server/utils/model-metric-privacy';
-import {
-  Form,
-  InputCheckbox,
-  InputChipGroup,
-  InputMultiSelect,
-  InputRadioGroup,
-  InputRTE,
-  InputSegmentedControl,
-  InputSelect,
-  InputTags,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputChipGroup } from '~/libs/form/inputs/InputChipGroup';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputRadioGroup } from '~/libs/form/inputs/InputRadioGroup';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSegmentedControl } from '~/libs/form/inputs/InputSegmentedControl';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputTags } from '~/libs/form/inputs/InputTags';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { TagSort } from '~/server/common/enums';
 import type { ModelMeta, ModelUpsertInput } from '~/server/schema/model.schema';
@@ -98,9 +96,12 @@ const schema = modelUpsertSchema
     // request is sent. The server schema never sees the reference, no BlurbReference row is
     // written, and the words are left frozen as ordinary text: the control renders, the chip
     // inserts, and the feature silently does nothing on this surface alone.
-    description: getSanitizedStringSchema({ allowBlurbs: true }).refine((data) => {
-      return data && data.length > 0 && data !== '<p></p>';
-    }, 'Cannot be empty'),
+    description: getSanitizedStringSchema({ allowBlurbs: true, allowTables: true }).refine(
+      (data) => {
+        return data && data.length > 0 && data !== '<p></p>';
+      },
+      'Cannot be empty'
+    ),
     poi: z.string().refine((data) => !!data.length, 'Required'),
     attestation: z.boolean().refine((data) => !!data, 'Required'),
   })
@@ -513,6 +514,7 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
       label="Description"
       description="Tell us what your model does"
       includeControls={[
+        'markdown',
         'heading',
         'formatting',
         'list',

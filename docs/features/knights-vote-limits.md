@@ -12,7 +12,8 @@ check and form validation, so only real vote attempts count. Moderators are neve
 - In flight: at most `IN_FLIGHT_CAP` (3) votes at once per player. The slot is freed in `finally`; one that is never freed (a check that timed
   out and was abandoned, a crashed request) expires 30 s after it was taken. Over the cap is a 429 marked `busy` (no lockout): the page sends votes one at a time from a queue (`createSerialQueue`, `routes/play/optimistic.ts`) and resends a busy vote after 0.4 s, 1.2 s and 3 s, so only a script reaches the cap. A reached limit is a 429 with `lockoutSeconds` and a message naming the limit (below).
 - Windows: a counter per minute, hour and day, each with its expiry set inside the script. Tripping one sets the old game's fixed cooldown:
-  minute 10 min, hour 1 h, day 24 h. While it runs every vote is refused before the vote transaction starts, answered from the cooldown alone (no ledger read).
+  minute 10 min, hour 1 h. The day window is the UTC day the gold cap uses: its counter key carries the date, and tripping it
+  pauses until the next UTC midnight. While it runs every vote is refused before the vote transaction starts, answered from the cooldown alone (no ledger read).
 - `/play`, `/play/next` and every pace refusal (429) answer one end. `lockoutFor` (`runtime.ts`, `voteLockout` in `lockout.ts`) takes the
   latest of the cooldown's remaining TTL, the ledger's `voteLock` and, for a refusal, the end it was refused with; a refusal by the
   ledger or by a window tripping now goes through it. A refusal during a running cooldown answers that cooldown, which already holds the
@@ -26,8 +27,9 @@ check and form validation, so only real vote attempts count. Moderators are neve
   window whose end was frozen in (`voteLock` reports it). `votePause` / `pauseFor` return it with the end. The `/play` panel and the 429
   message then say "the per-minute / hourly / daily vote limit", and the panel shows the local time voting reopens. The caps themselves
   are never shown. A cooldown set before this (value `1`) or a pause nothing can label keeps the generic pace copy.
-- When a pause ends the ledger window still holds `max - 1` votes, so the next vote can start a new, shorter one: the sliding limit as
-  configured.
+- When a minute or hour pause ends the ledger window still holds `max - 1` votes, so the next vote can start a new, shorter one: the
+  sliding limit as configured. The ledger counts the day window from UTC midnight (`windowSpan`, `queue/vote-rate.ts`), so a day pause
+  ends at the next one.
 - Limits: the original game's sysRedis key `new-order:config` (`{ perMinute, perHour, perDay }`, tuned by moderators), cached 60 s in
   `config.ts`. A missing, unreadable or invalid value keeps `VOTE_LIMITS` (`queue/vote-rate.ts`).
 - Redis down or silent: the gate is skipped (with a 5 s breaker, so votes do not each wait on it) and the ledger check decides. Failing votes

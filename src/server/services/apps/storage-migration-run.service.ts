@@ -30,7 +30,10 @@
 // app's runs: a reserved run stays `pending`, so it keeps counting as open for the approve gate (an
 // approve touching its collection is refused, saying the run is held), it gains no attempt and the
 // cap cleanup leaves it alone; a held run left `running` by a dead runner goes back to `pending`. Turning the flag off lets the job's next run take it. Absent, off or unreachable: nothing
-// is held. It exists to make the approve gate observable while a run is open.
+// is held here, but a page that would apply data ops reads it again fail-closed
+// ({@link decideRunPage}). It exists to keep stored originals from being overwritten in place
+// while serve-time migrations roll out; a serve-time app's runs never overwrite, so it does not
+// park them.
 //
 // FORKS need nothing here: a fork writes its parent's collections in the PARENT's app, under the
 // parent's schema, so the parent's run migrates the fork's documents too.
@@ -54,12 +57,30 @@ import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import type { DocStoreMaintenance, MigrationCursor } from '~/server/services/apps/doc-store';
+import {
+  FAILURE_SAMPLES_KEPT,
+  isAppFlagOn,
+  readAppFlag,
+  STORAGE_RUN_MAX_ATTEMPTS,
+  STORAGE_RUN_MAX_PAGES,
+  STORAGE_RUN_PAGE,
+  STORAGE_RUN_STALE_MINUTES,
+  TRANSIENT_STORE_CODES,
+} from '~/server/services/apps/storage-run-shared';
 import { getDocStoreMaintenance } from '~/server/services/apps/doc-store-maintenance.instance';
+import type { EnforcedManifest } from '~/server/services/apps/doc-store-schema-major';
 import {
   enforcedManifestOf,
+  collectionMajors,
   resolveSchemaMajor,
 } from '~/server/services/apps/doc-store-schema-major';
-import type { DocCollection } from '~/server/services/apps/doc-store.types';
+import type { DocCollection, DocServe } from '~/server/services/apps/doc-store.types';
+import {
+  isServeTimeOn,
+  readServeTime,
+  serveAtCurrentMajor,
+} from '~/server/services/apps/storage-serve-time';
+import { currentCollectionMajors } from '~/server/services/apps/storage-schema-majors';
 import { isDocStoreError } from '~/server/services/apps/doc-store.types';
 import type { MigrationMutationOp } from '~/server/services/apps/storage-schema-migrations';
 import {
@@ -68,15 +89,16 @@ import {
 } from '~/server/services/apps/storage-schema-migrations';
 import {
   APP_STORAGE_ALL_FEATURES_ON,
+  jsonPointerSegments,
   parseManifestStorage,
 } from '~/shared/constants/block-storage.constants';
 
 /** Documents per page (one `migrateDocuments` call). */
-export const STORAGE_MIGRATION_PAGE = 100;
+export const STORAGE_MIGRATION_PAGE = STORAGE_RUN_PAGE;
 /** Pages one invocation runs at most before it hands the rest to the next job run. */
-export const STORAGE_MIGRATION_MAX_PAGES = 50;
+export const STORAGE_MIGRATION_MAX_PAGES = STORAGE_RUN_MAX_PAGES;
 /** A `running` row whose heartbeat is older than this is taken to be abandoned and re-claimed. */
-export const STORAGE_MIGRATION_STALE_MINUTES = 15;
+export const STORAGE_MIGRATION_STALE_MINUTES = STORAGE_RUN_STALE_MINUTES;
 /**
  * The staleness bound as SQL, inlined (`Prisma.raw`): `make_interval` has only int4 overloads and
  * Prisma binds a number as int8, so a bound `${n}` fails every call.
@@ -100,13 +122,9 @@ const REINDEX_DELAY_PASSED = Prisma.raw(
   `NOT ("ops" @> '[{"op":"reindex"}]'::jsonb AND "created_at" > CURRENT_TIMESTAMP - make_interval(mins => ${REINDEX_START_DELAY_MINUTES}))`
 );
 /** Consecutive failed attempts after which a run is `failed` and the job stops picking it. */
-export const STORAGE_MIGRATION_MAX_ATTEMPTS = 5;
+export const STORAGE_MIGRATION_MAX_ATTEMPTS = STORAGE_RUN_MAX_ATTEMPTS;
 /** Approved manifests read for a re-declared collection's baseline (newest first). */
 export const STORAGE_MIGRATION_HISTORY = 50;
-/** Store error codes that are transient or the platform's own state: never counted as an attempt. */
-const TRANSIENT_STORE_CODES = ['storage_disabled', 'service_unavailable', 'rate_limited'] as const;
-/** Failed documents kept on the row, across pages. */
-const FAILURE_SAMPLES_KEPT = 20;
 
 /**
  * The reindex op a run's `ops` carries beside its migration ops: rebuild every document's index
@@ -553,7 +571,13 @@ async function save(run: StorageMigrationRun, done: boolean): Promise<void> {
  */
 async function loadTarget(
   run: Pick<StorageMigrationRun, 'publishRequestId' | 'collection' | 'appBlockId'>
-): Promise<{ collection: DocCollection | null; superseded: boolean; awaitingApproval?: boolean }> {
+): Promise<{
+  collection: DocCollection | null;
+  superseded: boolean;
+  awaitingApproval?: boolean;
+  /** The enforced manifest the collection's major was derived against. */
+  head?: EnforcedManifest;
+}> {
   const request = await dbWrite.appBlockPublishRequest.findUnique({
     where: { id: run.publishRequestId },
     select: { slug: true, manifest: true, status: true },
@@ -588,12 +612,66 @@ async function loadTarget(
     where: { id: run.appBlockId },
     select: { manifest: true, updatedAt: true },
   });
+  const enforced = enforcedManifestOf(head);
   const schemaMajor = await resolveSchemaMajor({
     appBlockId: run.appBlockId,
-    head: enforcedManifestOf(head),
+    head: enforced,
     collection: run.collection,
   });
-  return { collection: { name: run.collection, config, schemaMajor }, superseded: false };
+  return {
+    collection: { name: run.collection, config, schemaMajor },
+    superseded: false,
+    head: enforced,
+  };
+}
+
+/** Serves a body as stored: a serve-time run of a collection with no chain reindexes from it. */
+const AS_STORED: DocServe = { body: (data) => data };
+
+/** What one page of a run does ({@link decideRunPage}). */
+export type RunPageMode =
+  | { mode: 'serve'; served: DocServe }
+  | { mode: 'data' }
+  | { mode: 'wait'; reason: string };
+
+/**
+ * THE per-page decision of a run, read again before every page. A derivation failure must throw,
+ * never reindex from the stored shape and complete. A run claimed past the hold must not apply
+ * data ops.
+ */
+export async function decideRunPage(
+  run: Pick<StorageMigrationRun, 'appBlockId' | 'collection'>,
+  head: EnforcedManifest | undefined
+): Promise<RunPageMode> {
+  const serveTime = await readServeTime(run.appBlockId);
+  if (serveTime === null) {
+    return { mode: 'wait', reason: 'app-blocks-storage-serve-time could not be read' };
+  }
+  if (serveTime) {
+    if (!head) return { mode: 'serve', served: AS_STORED };
+    const derivation = await collectionMajors.derivation({ appBlockId: run.appBlockId, head });
+    const current = currentCollectionMajors(derivation).get(run.collection);
+    const majors = derivation.collections.get(run.collection);
+    if (current === undefined || !majors) return { mode: 'serve', served: AS_STORED };
+    return {
+      mode: 'serve',
+      served: serveAtCurrentMajor(
+        { current, majors: majors.majors, migrations: majors.migrations },
+        { appBlockId: run.appBlockId, collection: run.collection }
+      ),
+    };
+  }
+  const held = await readAppFlag('APP_BLOCKS_STORAGE_MIGRATION_HOLD', run.appBlockId);
+  if (held !== false) {
+    return {
+      mode: 'wait',
+      reason:
+        held === null
+          ? 'app-blocks-storage-migration-hold could not be read'
+          : 'held by app-blocks-storage-migration-hold',
+    };
+  }
+  return { mode: 'data' };
 }
 
 /**
@@ -608,12 +686,15 @@ export async function advanceStorageMigrationRun(
     store?: DocStoreMaintenance;
     persist: (run: StorageMigrationRun, done: boolean) => Promise<void>;
     load?: typeof loadTarget;
+    /** Read before every page ({@link decideRunPage}). */
+    decide?: typeof decideRunPage;
     maxPages?: number;
     pageSize?: number;
   }
 ): Promise<StorageMigrationRun> {
   const store = deps.store ?? getDocStoreMaintenance();
   const load = deps.load ?? loadTarget;
+  const decide = deps.decide ?? decideRunPage;
   const maxPages = deps.maxPages ?? STORAGE_MIGRATION_MAX_PAGES;
   const state: StorageMigrationRun = { ...run, status: 'running' };
   for (let page = 0; page < maxPages; page++) {
@@ -646,16 +727,31 @@ export async function advanceStorageMigrationRun(
     const collection = target.collection;
     let result;
     try {
-      result = await store.migrateDocuments(
-        state.appBlockId,
-        target.collection,
-        (data) => applyMigrationOps(data, state.ops, collection.config.schema),
-        {
-          after: state.cursor,
-          limit: deps.pageSize ?? STORAGE_MIGRATION_PAGE,
-          ...(state.reindex ? { reindex: true } : {}),
-        }
-      );
+      const page = await decide(state, target.head);
+      if (page.mode === 'wait') {
+        state.status = 'pending';
+        state.lastError = `waiting: ${page.reason}`;
+        await deps.persist(state, false);
+        return state;
+      }
+      result =
+        page.mode === 'serve'
+          ? await store.migrateDocuments(state.appBlockId, collection, () => null, {
+              after: state.cursor,
+              limit: deps.pageSize ?? STORAGE_MIGRATION_PAGE,
+              reindex: true,
+              served: page.served,
+            })
+          : await store.migrateDocuments(
+              state.appBlockId,
+              collection,
+              (data) => applyMigrationOps(data, state.ops, collection.config.schema),
+              {
+                after: state.cursor,
+                limit: deps.pageSize ?? STORAGE_MIGRATION_PAGE,
+                ...(state.reindex ? { reindex: true } : {}),
+              }
+            );
     } catch (err) {
       const message = err instanceof Error ? err.message.slice(0, 500) : String(err);
       // Transient, or ours (the store switched off, unreachable, lock contention): not this run's
@@ -717,22 +813,6 @@ function summary(run: StorageMigrationRun) {
   };
 }
 
-/**
- * A per-app Flipt flag (entityId = the app block id, no context). Never rejects: absent, off,
- * unreachable or an error reads as off.
- */
-async function isAppFlagOn(
-  flag: 'APP_BLOCKS_STORAGE_MIGRATION_HOLD' | 'APP_BLOCKS_STORAGE_INDEX_BACKFILL',
-  appBlockId: string
-): Promise<boolean> {
-  try {
-    const { FLIPT_FEATURE_FLAGS, isFlipt } = await import('~/server/flipt/client');
-    return (await isFlipt(FLIPT_FEATURE_FLAGS[flag], appBlockId)) === true;
-  } catch {
-    return false;
-  }
-}
-
 /** Whether the operator holds this app's migration runs (`app-blocks-storage-migration-hold`). */
 export function isStorageMigrationHeld(appBlockId: string): Promise<boolean> {
   return isAppFlagOn('APP_BLOCKS_STORAGE_MIGRATION_HOLD', appBlockId);
@@ -741,6 +821,45 @@ export function isStorageMigrationHeld(appBlockId: string): Promise<boolean> {
 /** Whether reindex runs are on for this app (`app-blocks-storage-index-backfill`); off = as before. */
 export function isIndexBackfillOn(appBlockId: string): Promise<boolean> {
   return isAppFlagOn('APP_BLOCKS_STORAGE_INDEX_BACKFILL', appBlockId);
+}
+
+/** The JSON Pointers a migration op reads or writes. */
+function opPaths(op: MigrationMutationOp): string[] {
+  return op.op === 'rename' ? [op.from, op.to] : [op.path];
+}
+
+/** Whether an index (a dot path) and an op's pointer name the same field, a parent or a child. */
+function indexTouchedBy(index: string, pointer: string): boolean {
+  const a = index.split('.');
+  const b = jsonPointerSegments(pointer);
+  const n = Math.min(a.length, b.length);
+  return a.slice(0, n).every((seg, i) => seg === b[i]);
+}
+
+/**
+ * No data run under serve time; reindex runs only for collections whose plan touches a declared
+ * index, because served bodies change those index rows.
+ */
+export function serveTimeRunPlan(args: {
+  plans: ReadonlyMap<string, readonly MigrationMutationOp[]>;
+  reindex: ReadonlyMap<string, ReindexOp>;
+  next: unknown;
+}): {
+  plans: ReadonlyMap<string, readonly MigrationMutationOp[]>;
+  reindex: Map<string, ReindexOp>;
+} {
+  const declared = parseManifestStorage(args.next, APP_STORAGE_ALL_FEATURES_ON).collections;
+  const reindex = new Map(args.reindex);
+  for (const [collection, ops] of args.plans) {
+    const indexes = [...(declared.get(collection)?.indexes.keys() ?? [])];
+    const touched = indexes.filter((index) =>
+      ops.some((op) => opPaths(op).some((p) => indexTouchedBy(index, p)))
+    );
+    if (touched.length === 0) continue;
+    const build = new Set([...(reindex.get(collection)?.build ?? []), ...touched]);
+    reindex.set(collection, { op: 'reindex', build: [...build].sort() });
+  }
+  return { plans: new Map(), reindex };
 }
 
 /**
@@ -887,7 +1006,9 @@ export async function runStorageMigrationsForRequest(
   collections: readonly string[],
   appBlockId: string
 ): Promise<{ held: boolean }> {
-  if (await isStorageMigrationHeld(appBlockId)) {
+  // A serve-time app's runs never rewrite a document (`decideRunPage`), so the hold (see OPERATOR
+  // HOLD) does not park them; a page that would apply data ops reads the hold again itself.
+  if ((await isStorageMigrationHeld(appBlockId)) && !(await isServeTimeOn(appBlockId))) {
     try {
       await raw().$queryRaw`
         UPDATE "app_storage_migration_runs"

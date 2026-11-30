@@ -85,7 +85,7 @@ describe('upload checks before sending', () => {
       uploadRefusal('Final', { name: 'clip.mp4', type: 'video/mp4', size: videoMax + 1 })
     ).toBe(SERVICE_FINAL_VIDEO_TOO_LARGE);
     expect(uploadRefusal('Final', { name: 'README', type: '', size: 10 })).toMatch(/\(none\)/);
-    // Not "use a .zip": a PDF inside one is refused too.
+    // Not "use a .zip": a PDF inside one is refused too (civitai/civitai#10571).
     expect(
       uploadRefusal('Final', { name: 'Brief.PDF', type: 'application/pdf', size: MB })
     ).toMatch(/PDF files can't be delivered/);

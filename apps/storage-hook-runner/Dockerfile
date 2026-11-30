@@ -26,7 +26,7 @@ COPY apps/storage-hook-runner/package.json ./apps/storage-hook-runner/package.js
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @civitai/storage-hook-runner-app... --ignore-scripts
 
-##### build — tsup bundle → apps/storage-hook-runner/dist/{server,worker}.js ##########
+##### build — tsup bundle → apps/storage-hook-runner/dist/{server,worker,selftest-worker}.js ##########
 FROM deps AS build
 WORKDIR /app
 COPY apps/storage-hook-runner ./apps/storage-hook-runner

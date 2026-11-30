@@ -1,3 +1,4 @@
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
 import { readCollectionForViewer } from '~/server/services/collection-viewer';
 import { omit } from 'lodash-es';
@@ -331,6 +332,7 @@ export const saveItemHandler = async ({
         isModerator: user.isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        ownerView: credentialViews(ctx).asOwner,
       },
     });
 
@@ -414,6 +416,7 @@ export const bulkSaveItemsHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        ownerView: credentialViews(ctx).asOwner,
       },
       permissions,
     });
@@ -451,7 +454,8 @@ export const upsertCollectionHandler = async ({
         userId: user.id,
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
-        isMember: !!user.tier && user.tier !== 'free',
+        isMember: isMemberSessionTier(user.tier),
+        ownerView: credentialViews(ctx).asOwner,
       },
       // Read without the owner's view, the editor saw a hidden cover as none; an image: null keeps it.
       coverViewer: credentialViews(ctx).asOwner ? undefined : {},
@@ -503,6 +507,7 @@ export const updateCollectionCoverImageHandler = async ({
         userId: user.id,
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
+        ownerView: credentialViews(ctx).asOwner,
       },
     });
 
@@ -778,6 +783,7 @@ export const addSimpleImagePostHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        ownerView: credentialViews(ctx).asOwner,
       },
       permissions,
     });

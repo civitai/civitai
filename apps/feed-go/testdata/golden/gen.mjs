@@ -1804,11 +1804,50 @@ function getHeldGalleryLevel(selector) {
   }
   return held;
 }
+function anyModelWithheld(modelIds, viewerId) {
+  return [...modelIds].some(
+    (id) =>
+      (MODELS[id].mode === 'TakenDown' && MODELS[id].userId !== viewerId) ||
+      (MODELS[id].poi && !(viewerId > 0 && MODELS[id].userId === viewerId))
+  );
+}
+/** getWithheldPostIds (model.service.ts): the posts' read; one not found is withheld. No fixture
+ *  model is owner-only, so a post's author never exempts it. */
+function getWithheldPostIds(postIds, viewerId) {
+  const withheld = new Set(postIds);
+  for (const id of postIds) {
+    const post = POSTS[id];
+    if (!post) continue;
+    const model = post.modelVersionId ? MODELS[VERSIONS[post.modelVersionId]] : undefined;
+    if (!model || !(model.mode === 'TakenDown' && model.userId !== viewerId)) withheld.delete(id);
+  }
+  return withheld;
+}
 function isModelGalleryWithheld(selector, viewerId) {
   const modelIds = resolveImageModelIds(selector);
   if (!modelIds) return true;
-  if (!modelIds.size) return false;
-  return [...modelIds].some((id) => MODELS[id].mode === 'TakenDown' && MODELS[id].userId !== viewerId);
+  if (!anyModelWithheld(modelIds, viewerId)) return false;
+  const postIds = [...new Set([...(selector.postIds ?? []), selector.postId])].filter(Boolean);
+  if (!viewerId || !postIds.length) return true;
+  const galleryIds = resolveImageModelIds({ ...selector, postId: null, postIds: null });
+  if (!galleryIds || anyModelWithheld(galleryIds, viewerId)) return true;
+  return getWithheldPostIds(postIds, viewerId).size > 0;
+}
+/** getGalleryPostIds (model.service.ts): a listed post withheld from the viewer is dropped, not the
+ *  page. Null when nothing may be served. */
+function getGalleryPostIds(selector, viewerId) {
+  const listed = [...new Set(selector.postIds ?? [])];
+  if (!listed.length) return isModelGalleryWithheld(selector, viewerId) ? null : { postIds: selector.postIds };
+  if (isModelGalleryWithheld({ ...selector, postIds: null }, viewerId)) return null;
+  // A listed post not found yet could be on any model: only the post read can clear it.
+  const listedPosts = cacheFetch(K.postVersion, listed);
+  if (listed.every((id) => listedPosts[id])) {
+    const listedModelIds = resolveImageModelIds({ postIds: listed });
+    if (listedModelIds && !anyModelWithheld(listedModelIds, viewerId)) return { postIds: selector.postIds };
+  }
+  const withheld = getWithheldPostIds(listed, viewerId);
+  const postIds = listed.filter((id) => !withheld.has(id));
+  return postIds.length ? { postIds } : null;
 }
 
 function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
@@ -1819,8 +1858,9 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
   const moderatorView = !!user?.isModerator;
   const modelGallerySettings = input.modelId ? gallerySettingsOf(input.modelId) : null;
   const heldLevel = moderatorView ? undefined : getHeldGalleryLevel(input);
-  const withheld = moderatorView ? false : isModelGalleryWithheld(input, user?.id);
-  if (withheld) return { nextCursor: undefined, items: [] };
+  const gallery = moderatorView ? { postIds: input.postIds } : getGalleryPostIds(input, user?.id);
+  if (!gallery) return { nextCursor: undefined, items: [] };
+  input = { ...input, postIds: gallery.postIds ?? undefined };
   if (heldLevel !== undefined) {
     const browsingLevel = intersection(input.browsingLevel, heldLevel);
     if (!browsingLevel) return { nextCursor: undefined, items: [] };
@@ -2346,11 +2386,20 @@ function withoutHeldFromViewer(user, images) {
   });
 }
 
-/** getInfiniteImagesHandler (image.controller.ts) with Hat Turf only where it reads nothing (no session
- *  user, or a scoped feed: `turfEvent` is null and the hat keys are stripped; a signed-in viewer's main
- *  feed asks the flags and the event engine, which is not modelled: such a fixture is a fallback); then
- *  withSharedFeedUsers, which changes no decoded value (one shared `user` object per
- *  creator is a superjson referential equality, not a different value). */
+/** The registered events with a `turf` config (src/server/events/registered-events.ts `events`; birthday2026's
+ *  startDate / endDate are BIRTHDAY_2026_STARTS_AT / _ENDS_AT, src/shared/constants/birthday2026.constants.ts). */
+const TURF_EVENTS = [{ name: 'birthday2026', start: new Date('2026-11-01T00:00:00.000Z'), end: new Date('2026-12-01T00:00:00.000Z') }];
+
+/** Whether getHatTurfFeedEvent (src/server/events/turf/turf-feed.ts) can find an event at `now`: only
+ *  one that isRunning (turf.service.ts: mode not 'off', startDate <= now < endDate). With none, it is
+ *  null for every viewer, whatever the flags, the live override or the viewer's settings say. */
+const turfEventRunning = (now) => TURF_EVENTS.some((e) => now >= e.start && now < e.end);
+
+/** getInfiniteImagesHandler (image.controller.ts) with Hat Turf only where `turfEvent` is null: no
+ *  session user, a scoped feed, or no turf event running at NOW (the hat keys are stripped). A
+ *  signed-in viewer's main feed while one runs asks the flags and the event engine, which is not
+ *  modelled: such a fixture is a fallback. Then withSharedFeedUsers, which changes no decoded value
+ *  (one shared `user` object per creator is a superjson referential equality, not a different value). */
 function infiniteHandler({ input, ctx }) {
   const { user, features } = ctx;
   // `hubId` is a plain feed input behind the `userHubs` feature: refused (UNAUTHORIZED) while it is off.
@@ -2362,14 +2411,15 @@ function infiniteHandler({ input, ctx }) {
     unhatted.publishedOnly && unhatted.userId && unhatted.userId !== user?.id
       ? { ...unhatted, publishedOnly: undefined }
       : unhatted;
-  if ((hatSort || hatTurfMine || hatTurfExpired || hideTurfHats || hideWornHats) && !isScopedImageFeed(scopedInput) && user?.id)
-    throw new Error('getHatTurfFeedEvent for a signed-in viewer is not modelled: declare the fixture a fallback');
+  if ((hatSort || hatTurfMine || hatTurfExpired || hideTurfHats || hideWornHats) && !isScopedImageFeed(scopedInput) && user?.id && turfEventRunning(NOW))
+    throw new Error('getHatTurfFeedEvent for a signed-in viewer while a turf event runs is not modelled: declare the fixture a fallback');
   // A hub is only expressible on the feed service, so it pins the feed path whatever the flag says.
   const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresImageDbPath(scopedInput));
   const moderatorView = !!user?.isModerator;
   const heldLevel = moderatorView ? undefined : getHeldGalleryLevel(scopedInput);
-  const withheld = moderatorView ? false : isModelGalleryWithheld(scopedInput, user?.id);
-  if (withheld) return { items: [], nextCursor: undefined };
+  const gallery = moderatorView ? { postIds: scopedInput.postIds } : getGalleryPostIds(scopedInput, user?.id);
+  if (!gallery) return { items: [], nextCursor: undefined };
+  scopedInput = { ...scopedInput, postIds: gallery.postIds ?? undefined };
   if (heldLevel !== undefined) {
     const browsingLevel = intersection(scopedInput.browsingLevel, heldLevel);
     if (!browsingLevel) return { items: [], nextCursor: undefined };
@@ -3389,6 +3439,30 @@ const INFINITE = [
       'levels=1%2C2%2C4%2C8%2C16&excludedTags=9911%2C9901&versionIds=6001&excludeMinor=1&excludePoi=1&viewerId=1003&sort=newest&limit=3': { body: { items: [8001, 8007, 8006], ...fc('1718000000000', '8006') } },
     },
   },
+  // FEED_GO_INFINITE_SERVE_HAT_TURF: a signed-in viewer's main feed while no turf event runs (NOW is
+  // before birthday2026's start), when Node strips the hat keys for every viewer.
+  {
+    name: 'hat-turf-signed-in-sort-no-event',
+    description: 'A Hat Turf sort with its teams on a signed-in viewer’s main feed while no turf event runs: getHatTurfFeedEvent finds none, so the handler strips the keys and serves the global feed; viewer-scoped.',
+    goConfig: { serveHatTurfIgnored: true, serveHatTurf: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { hatSort: 'most', hatTeams: ['Pink'], sort: 'Newest', browsingLevel: 31, limit: 10 },
+    replies: {
+      'levels=1%2C2%2C4%2C8%2C16&excludedTags=9911%2C9901&excludeMinor=1&excludePoi=1&viewerId=1003&sort=newest&limit=10': { body: { items: [8204, 8007, 8006, 8004, 8002, 8001] } },
+    },
+  },
+  {
+    name: 'hat-turf-signed-in-show-filters-no-event',
+    description: 'Every Show filter and the own-hats chips on a signed-in viewer’s main feed while no turf event runs: no hat is read or hidden, the global feed is served as without them.',
+    goConfig: { serveHatTurfIgnored: true, serveHatTurf: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { hatTurfMine: true, hatTurfExpired: true, hideTurfHats: true, hideWornHats: true, sort: 'Newest', browsingLevel: 31, limit: 10 },
+    replies: {
+      'levels=1%2C2%2C4%2C8%2C16&excludedTags=9911%2C9901&excludeMinor=1&excludePoi=1&viewerId=1003&sort=newest&limit=10': { body: { items: [8204, 8007, 8006, 8004, 8002, 8001] } },
+    },
+  },
   {
     name: 'collection-judge-score-served',
     description: 'FEED_GO_INFINITE_SERVE_JUDGE_SCORE on, collection 9103: each item’s parseJudgeScore: 8202’s score, 8203’s in JS key order (2, 10, then as written) with 7.5 and 10, 8204’s empty score object, 8201’s null.',
@@ -3858,14 +3932,23 @@ const INFINITE = [
   },
   {
     name: 'post-ids-taken-down-stranger',
-    description: '`postIds` naming a post on a taken-down model (7401 on 5003) read by someone else: the gallery is withheld, the handler’s empty page.',
+    description: '`postIds` naming a post on a taken-down model (7401 on 5003) beside two live ones (7101, 7201), read by someone else: the withheld post is dropped from the list, the live posts’ images served.',
     goConfig: { servePostIds: true },
     viewer: 1003,
     host: HOST.blue,
-    input: { postIds: [7401, 7101], sort: 'Newest', browsingLevel: 31, limit: 10 },
+    input: { postIds: [7401, 7101, 7201], sort: 'Newest', browsingLevel: 31, limit: 10 },
+    alsoPosts: [7401],
+  },
+  {
+    name: 'post-ids-all-taken-down-stranger',
+    description: '`postIds` naming only a post on a taken-down model, read by someone else: every listed post is withheld, the handler’s empty page.',
+    goConfig: { servePostIds: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { postIds: [7401], sort: 'Newest', browsingLevel: 31, limit: 10 },
     // The rows only: their per-image caches would be read by no Node answer (the harness's cold-metrics
     // runs require a held metric hash to be read).
-    alsoPosts: [7401, 7101],
+    alsoPosts: [7401],
   },
   {
     name: 'post-ids-taken-down-owner',
@@ -4281,9 +4364,29 @@ const INFINITE = [
   },
   {
     name: 'fallback-hat-turf-signed-in-switch-on',
-    description: 'FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED on, a Show filter on a signed-in viewer’s main feed: Node asks the hat-turf flags and the event engine whether the viewer plays; not read here.',
+    description: 'FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED on and FEED_GO_INFINITE_SERVE_HAT_TURF off, a Show filter on a signed-in viewer’s main feed: Node asks the hat-turf flags and the event engine whether the viewer plays; handed back.',
     goConfig: { serveHatTurfIgnored: true },
     fallback: 'infinite-hat-turf',
+    viewer: 1003,
+    host: HOST.blue,
+    input: { hideTurfHats: true, browsingLevel: 31, limit: 10 },
+  },
+  {
+    name: 'fallback-hat-turf-signed-in-event-running',
+    description: 'FEED_GO_INFINITE_SERVE_HAT_TURF on, a Hat Turf sort on a signed-in viewer’s main feed while birthday2026 runs: whether the viewer plays reads per-viewer flags and the event engine; not read here.',
+    goConfig: { serveHatTurfIgnored: true, serveHatTurf: true },
+    fallback: 'infinite-hat-turf',
+    now: new Date('2026-11-17T09:30:00.000Z'),
+    viewer: 1003,
+    host: HOST.blue,
+    input: { hatSort: 'fewest', browsingLevel: 31, limit: 10 },
+  },
+  {
+    name: 'fallback-hat-turf-signed-in-just-ended',
+    description: 'FEED_GO_INFINITE_SERVE_HAT_TURF on, a Show filter 3 minutes after birthday2026 ended: a Node server may still hold the viewer’s event from its player cache (60 s) and the clocks may differ (5 min), so it still hands back.',
+    goConfig: { serveHatTurfIgnored: true, serveHatTurf: true },
+    fallback: 'infinite-hat-turf',
+    now: new Date('2026-12-01T00:03:00.000Z'),
     viewer: 1003,
     host: HOST.blue,
     input: { hideTurfHats: true, browsingLevel: 31, limit: 10 },
@@ -4307,7 +4410,7 @@ const INFINITE = [
   },
   {
     name: 'fallback-hat-turf-sort',
-    description: 'A Hat Turf sort: Node reads the event engine and the turf rank; not ported.',
+    description: 'A Hat Turf sort on a signed-in main feed with both Hat Turf switches off: handed back.',
     fallback: 'infinite-hat-turf',
     viewer: 1003,
     host: HOST.blue,
@@ -5087,6 +5190,8 @@ function emitInfinite() {
   resetDevalueDir('infinite');
   for (const spec of INFINITE) {
     newTrace(spec.name, spec);
+    // A spec's own instant is only for a fallback: the mirror computes every answer at NOW.
+    if (spec.now && !spec.fallback) throw new Error(`${spec.name}: \`now\` is only for a fallback fixture`);
     const nodeFlags = { ...FLAGS_ON, ...(spec.nodeFlags ?? {}) };
     const goConfig = { ...GO_ON, ...(spec.goConfig ?? {}), decorationEvents: spec.events ?? [], frameCacheNegative: FRAME_CACHE_NEGATIVE };
     let expect;
@@ -5126,7 +5231,7 @@ function emitInfinite() {
     writeFixture(dir, spec.name, {
       name: spec.name,
       description: spec.description,
-      now: NOW.toISOString(),
+      now: (spec.now ?? NOW).toISOString(),
       config: goConfig,
       request: {
         input: JSON.stringify(superjson.serialize(spec.input)),

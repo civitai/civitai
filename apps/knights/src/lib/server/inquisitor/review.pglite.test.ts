@@ -10,6 +10,7 @@ import {
   SKILL_CHECK_GATE_UNREADABLE,
 } from '../../../test/pglite-kysely';
 import { lockImage, seedImage } from '../../../test/seed';
+import { servableSafetyCases } from '../../../test/skill-check-exclusions';
 import {
   applyPendingResolutions,
   ensureVotePartitions,
@@ -23,6 +24,7 @@ import {
   sendToInquisitor,
   sweepMissingReviews,
 } from './review.service';
+import { addSkillCheck } from '../skill-check/pool';
 import { moderatorStats } from './context';
 import { OverrideWriteError } from './override-error';
 
@@ -209,6 +211,78 @@ describe('serving reviews to moderators', () => {
     await reviewed(1, { owner: MOD_A });
     expect(await nextReview(db, { moderatorId: MOD_A })).toBeNull();
     expect(await nextReview(db, { moderatorId: MOD_B })).not.toBeNull();
+  });
+});
+
+// The policy: docs/features/knights-inquisitor.md, "Two votes".
+describe('balancing the pool by level', () => {
+  /** An active mod-confirmed check at `answer` on a fresh image. */
+  const pooled = (imageId: number, answer: string) =>
+    seedImage(pg, imageId).then(() =>
+      db.transaction().execute((trx) => addSkillCheck(trx, { imageId, answer, cap: 500, now: NOW }))
+    );
+
+  it('serves the level furthest below its share of the pool, never one already at its share', async () => {
+    // poolCap 10: a share of 2 per level.
+    await pooled(101, '1');
+    await pooled(102, '1');
+    await pooled(103, '4');
+    await reviewed(1, { value: '1', level: 1 });
+    const r = await reviewed(2, { value: '4', level: 4 });
+    const xxx = await reviewed(3, { value: '16', level: 16 });
+
+    expect(reviewIdOf(await nextReview(db, { moderatorId: MOD_A, poolCap: 10 }))).toBe(xxx);
+    await vote(xxx, MOD_A, '16');
+    // XXX now has a pair under way, so R and XXX each need one more; R comes first in level order.
+    expect(reviewIdOf(await nextReview(db, { moderatorId: MOD_A, poolCap: 10 }))).toBe(r);
+    await vote(r, MOD_A, '4');
+    expect(await nextReview(db, { moderatorId: MOD_A, poolCap: 10 })).toBeNull();
+  });
+
+  it('finishes a pair only on a level still under its share, and serves nothing once every level is full', async () => {
+    // poolCap 5: a share of 1 per level.
+    await pooled(101, '4');
+    const fullLevel = await reviewed(1, { value: '4', level: 4 });
+    const openLevel = await reviewed(2, { value: '8', level: 8 });
+    await vote(fullLevel, MOD_B, '4');
+    await vote(openLevel, MOD_B, '8');
+
+    expect(reviewIdOf(await nextReview(db, { moderatorId: MOD_A, poolCap: 5 }))).toBe(openLevel);
+    expect(await vote(openLevel, MOD_A, '8')).toMatchObject({ status: 'confirmed' });
+    for (const [id, answer] of [
+      [102, '1'],
+      [103, '2'],
+      [104, '16'],
+    ] as const)
+      await pooled(id, answer);
+    await reviewed(3, { value: '1', level: 1 });
+
+    expect(await nextReview(db, { moderatorId: MOD_A, poolCap: 5 })).toBeNull();
+    expect(await moderatorStats(db, { moderatorId: MOD_A, now: NOW, poolCap: 5 })).toMatchObject({
+      waiting: 0,
+    });
+  });
+
+  it("counts as waiting only the reviews the levels' shares still need", async () => {
+    // poolCap 10: a share of 2 per level. Five PG reviews, but PG needs only two.
+    for (const id of [1, 2, 3, 4, 5]) await reviewed(id, { value: '1', level: 1 });
+    const half = await reviewed(6, { value: '4', level: 4 });
+    await vote(half, MOD_B, '4');
+
+    expect(await moderatorStats(db, { moderatorId: MOD_A, now: NOW, poolCap: 10 })).toMatchObject({
+      waiting: 3,
+    });
+  });
+
+  it('counts no more pairs to finish on a level than it is short', async () => {
+    // poolCap 10: a share of 2 per level. X holds one check, so three half-voted X reviews finish at most one.
+    await pooled(101, '8');
+    for (const id of [1, 2, 3])
+      await vote(await reviewed(id, { value: '8', level: 8 }), MOD_B, '8');
+
+    expect(await moderatorStats(db, { moderatorId: MOD_A, now: NOW, poolCap: 10 })).toMatchObject({
+      waiting: 1,
+    });
   });
 });
 
@@ -562,6 +636,12 @@ describe('excluding reviews', () => {
   const permanent: [string, () => Promise<unknown>][] = [
     ['a moderator ruled on the image', () => lockImage(pg, 1, { reason: 'Moderator', level: 4 })],
     ['the image was blocked', () => pg.query(`UPDATE "Image" SET ingestion='Blocked' WHERE id=1`)],
+    ...servableSafetyCases(() => pg).map(([label, flag]): [string, () => Promise<unknown>] => [
+      label.includes('blockedFor')
+        ? `the image has ${label}, and the review's hasBlockMarker`
+        : `the image has ${label}`,
+      () => flag(1),
+    ]),
     [
       'the image moved off the consensus',
       () => lockImage(pg, 1, { reason: KNIGHTS_VOTE_NSFW_LEVEL_REASON, level: 8 }),

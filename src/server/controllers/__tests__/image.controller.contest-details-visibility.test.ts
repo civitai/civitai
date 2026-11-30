@@ -119,6 +119,27 @@ describe('getImageContestCollectionDetailsHandler', () => {
     );
   });
 
+  it('asks the entry read as no owner on a scoped key, and as the viewer on a session', async () => {
+    // With no viewer id the entry read applies the read-permission filter and returns no
+    // rejection reasons or own scores (contest-collection-rejection-visibility.test.ts).
+    mocks.assertImageVisibleToViewer.mockResolvedValue({ id: IMAGE_ID, userId: 321 });
+    const scoped = {
+      user: VIEWER,
+      apiKeyId: 5,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 5 },
+      tokenScope: TokenScope.MediaRead,
+    } as unknown as HandlerCtx;
+    await getImageContestCollectionDetailsHandler({ input: { id: IMAGE_ID }, ctx: scoped });
+    expect(mocks.getImageContestCollectionDetails).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: undefined })
+    );
+    await getImageContestCollectionDetailsHandler({ input: { id: IMAGE_ID }, ctx: ctx(VIEWER) });
+    expect(mocks.getImageContestCollectionDetails).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: VIEWER.id })
+    );
+  });
+
   it('an error other than not-found is not swallowed into an empty answer', async () => {
     mocks.assertImageVisibleToViewer.mockRejectedValue(
       new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'db down' })

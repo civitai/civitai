@@ -430,6 +430,14 @@ export type AppBlockPublishRequest = {
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 };
+export type AppBlockPush = {
+  id: Generated<string>;
+  slug: string;
+  before_sha: string | null;
+  after_sha: string;
+  pusher_user_id: number | null;
+  created_at: Generated<Timestamp>;
+};
 export type AppBlockUploadBatch = {
   id: Generated<number>;
   user_id: number;
@@ -2999,6 +3007,7 @@ export type Crucible = {
   takenDownById: number | null;
   takedownReason: string | null;
   takedownRefundsCreator: Generated<boolean>;
+  bannerAbove: Generated<boolean>;
 };
 export type CrucibleEngagement = {
   userId: number;
@@ -3975,6 +3984,19 @@ export type KnightsHarvestCursor = {
   lastActivityId: Generated<number>;
   updatedAt: Timestamp;
 };
+export type KnightsImagePull = {
+  id: Generated<number>;
+  imageId: number;
+  itemId: number;
+  reason: string;
+  reportId: number | null;
+  filing: Generated<string>;
+  attempts: Generated<number>;
+  lastAttemptAt: Timestamp | null;
+  createdAt: Generated<Timestamp>;
+  resolvedAt: Timestamp | null;
+  resolvedBy: number | null;
+};
 export type KnightsInquisitorReview = {
   id: Generated<number>;
   queueItemId: number;
@@ -4050,6 +4072,22 @@ export type KnightsQuestion = {
   threshold: Generated<number>;
   active: Generated<boolean>;
   createdAt: Generated<Timestamp>;
+};
+export type KnightsQuestionReport = {
+  id: Generated<string>;
+  playerId: number;
+  itemId: number;
+  reason: string;
+  questionKey: string;
+  imageId: number;
+  createdAt: Generated<Timestamp>;
+  resolvedAt: Timestamp | null;
+  resolvedBy: number | null;
+  counted: Generated<boolean>;
+  /**
+   * The player's optional note, trimmed; at most 500 characters (a CHECK in the migration).
+   */
+  note: string | null;
 };
 export type KnightsQueueItem = {
   id: Generated<number>;
@@ -7177,6 +7215,7 @@ export type DB = {
   app_assistant_session_links: AppAssistantSessionLink;
   app_block_build_attempts: AppBlockBuildAttempt;
   app_block_publish_requests: AppBlockPublishRequest;
+  app_block_pushes: AppBlockPush;
   app_block_upload_batches: AppBlockUploadBatch;
   app_blocks: AppBlock;
   app_collaborators: AppCollaborator;
@@ -7402,6 +7441,7 @@ export type DB = {
   KnightsApprenticeAnswer: KnightsApprenticeAnswer;
   KnightsGoldConversion: KnightsGoldConversion;
   KnightsHarvestCursor: KnightsHarvestCursor;
+  KnightsImagePull: KnightsImagePull;
   KnightsInquisitorReview: KnightsInquisitorReview;
   KnightsInquisitorVote: KnightsInquisitorVote;
   KnightsLegacyPlayerDay: KnightsLegacyPlayerDay;
@@ -7409,6 +7449,7 @@ export type DB = {
   KnightsPlayer: KnightsPlayer;
   KnightsPlayerDay: KnightsPlayerDay;
   KnightsQuestion: KnightsQuestion;
+  KnightsQuestionReport: KnightsQuestionReport;
   KnightsQueueItem: KnightsQueueItem;
   KnightsReferenceImage: KnightsReferenceImage;
   KnightsShopItem: KnightsShopItem;

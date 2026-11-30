@@ -6,6 +6,7 @@ import type * as ReviewAutodeployService from '~/server/services/blocks/review-a
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import type * as FliptClient from '~/server/flipt/client';
+import type * as CivitaiAuth from '@civitai/auth';
 
 /**
  * `submitVersion`, through the real pipeline and the REAL BlockManifestValidator:
@@ -52,17 +53,46 @@ vi.mock('~/server/services/blocks/review-autodeploy.service', async (importOrigi
   onNewPendingSubmission: (...a: unknown[]) => followUps.onNewPendingSubmission(...a),
 }));
 
-// Flipt is a process boundary: only App Assistant session tracing is answered here (off unless a
-// case turns it on); every other flag evaluates as it does with no Flipt.
+// Flipt is a process boundary: only App Assistant session tracing (off unless a case turns it on)
+// and the storage-extensions author cohort (off, as it ships, unless a case turns it on; each
+// evaluation's entityId recorded) are answered here; every other flag evaluates as it does with
+// no Flipt.
 const tracing = vi.hoisted(() => ({ on: false }));
+const extCohort = vi.hoisted(() => ({ on: false, entityIds: [] as unknown[] }));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const actual = await importOriginal<typeof FliptClient>();
   return {
     ...actual,
-    isFlipt: (flag: string, ...rest: unknown[]) =>
-      flag === 'app-assistant-tracing'
-        ? Promise.resolve(tracing.on)
-        : (actual.isFlipt as (...a: unknown[]) => Promise<boolean>)(flag, ...rest),
+    isFlipt: (flag: string, ...rest: unknown[]) => {
+      if (flag === 'app-assistant-tracing') return Promise.resolve(tracing.on);
+      if (flag === 'app-blocks-storage-extensions') {
+        extCohort.entityIds.push(rest[0]);
+        return Promise.resolve(extCohort.on);
+      }
+      return (actual.isFlipt as (...a: unknown[]) => Promise<boolean>)(flag, ...rest);
+    },
+  };
+});
+
+// The auth hub is a process boundary: the cohort check resolves the submitter by id through it.
+vi.mock('@civitai/auth', async (importOriginal) => {
+  const actual = await importOriginal<typeof CivitaiAuth>();
+  return {
+    ...actual,
+    createSessionClient: () =>
+      new Proxy(
+        {
+          getSessionUserById: async (id: number) => ({
+            id,
+            username: `u${id}`,
+            isModerator: false,
+          }),
+        },
+        {
+          get: (target, key) =>
+            key in target ? target[key as 'getSessionUserById'] : vi.fn(async () => null),
+        }
+      ),
   };
 });
 
@@ -118,6 +148,8 @@ beforeEach(() => {
   followUps.onNewPendingSubmission.mockReset();
   followUps.onNewPendingSubmission.mockResolvedValue(undefined);
   tracing.on = false;
+  extCohort.on = false;
+  extCohort.entityIds = [];
 });
 
 describe('submitVersion — deep manifest validation at submit', () => {
@@ -239,6 +271,62 @@ describe('submitVersion — deep manifest validation at submit', () => {
     expect((err as InstanceType<typeof ManifestValidationRefusal>).errors).toContain(
       'sandbox token "allow-popups" is not allowed for trustTier=unverified'
     );
+    expect(db.createPublishRequest).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 🔴 THE SAFETY PROPERTY OF THE `extensions` SWITCH BEING ON: with the author cohort
+ * `app-blocks-storage-extensions` off (as it ships), a submit that adds an `extends` is refused
+ * `extends_not_in_cohort`, for every author, before anything is stored. Through the real submit
+ * path: the real validator and parser, the PRODUCTION switch (nothing here replaces it), the real
+ * extensions check and cohort lookup; only Flipt and the auth hub answer. With the switch off this
+ * refusal is `extends_not_available` instead, from the validator.
+ */
+describe('submitVersion — an extension with the extensions cohort off', () => {
+  const SUBMITTER = 6607;
+  const EXTENDING = {
+    ...VALID,
+    scopes: ['apps:storage', 'apps:storage:import'],
+    scopeJustifications: { 'apps:storage:import': 'Reads your notes in Notes to annotate them' },
+    storage: {
+      collections: {
+        notes: { visibility: 'private', extends: { from: 'notes-app', collection: 'records' } },
+      },
+      imports: [{ from: 'notes-app', collections: ['records'], access: 'read' }],
+    },
+  };
+  const submitExtending = async () =>
+    submitVersion({
+      bundleBuffer: await bundle(EXTENDING),
+      submittedByUserId: SUBMITTER,
+      submitterIsModerator: false,
+    }).then(
+      () => null,
+      (e: unknown) => e as Error & { problems?: unknown }
+    );
+
+  it('🔴 refuses it extends_not_in_cohort, on the submitter, before anything is stored', async () => {
+    const err = await submitExtending();
+    expect(err?.name).toBe('StorageExtendsRefusal');
+    expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_in_cohort' }]);
+    expect(err?.message).toBe(
+      'storage extends: storage.collections.notes.extends is new or changed since the approved version, and adding or changing an extension is not enabled for this account yet — extensions are in a limited rollout; remove extends'
+    );
+    // The cohort was asked, about this submitter: the refusal is the flag's, not a failed lookup.
+    expect(extCohort.entityIds).toEqual([String(SUBMITTER)]);
+    expect(db.createPublishRequest).not.toHaveBeenCalled();
+    expect(storage.commitFiles).not.toHaveBeenCalled();
+  });
+
+  // Control: the same submit from an author in the cohort passes the cohort gate and is judged
+  // against its source app (none is approved here), so the refusal above is the cohort's.
+  it('CONTROL: with the cohort on, the same submit moves on to the source check', async () => {
+    extCohort.on = true;
+    const err = await submitExtending();
+    expect(err?.name).toBe('StorageExtendsRefusal');
+    expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_base_not_found' }]);
+    expect(extCohort.entityIds).toEqual([String(SUBMITTER)]);
     expect(db.createPublishRequest).not.toHaveBeenCalled();
   });
 });
@@ -807,5 +895,112 @@ describe('submitVersion — a staff submit on the owner’s behalf (platform upd
     ).data;
     expect(data.fileSummary).not.toHaveProperty('onBehalf');
     await settleFollowUps();
+  });
+});
+
+describe('submitVersion — the storage SDK floor (a hard refusal, override or not)', () => {
+  /** A storage app: one private collection. */
+  const STORAGE_APP = {
+    ...VALID,
+    scopes: ['apps:storage'],
+    storage: { collections: { prefs: { visibility: 'private' } } },
+  };
+  const OWN_ACCENT = { 'src/index.css': '.app { --civitai-color-primary: #7c3aed; }' };
+  /** Distinct from the storage minimum (0.33.0) and from CIVITAI_SDK_FLOOR. */
+  const OLD_SDK = '0.32.4';
+  const npmLock = (sdk: string | null) =>
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages:
+        sdk === null
+          ? { 'node_modules/left-pad': { version: '1.3.0' } }
+          : {
+              'node_modules/@civitai/sdk': { version: sdk },
+            },
+    });
+  const OVERRIDE = [{ package: '@civitai/sdk', installed: OLD_SDK, minimum: CIVITAI_SDK_FLOOR }];
+  const submit = async (
+    manifest: Record<string, unknown>,
+    files: Record<string, string>,
+    override = true
+  ) =>
+    submitVersion({
+      bundleBuffer: await bundle(manifest, { ...OWN_ACCENT, ...files }),
+      submittedByUserId: 1,
+      submitterIsModerator: false,
+      ...(override ? { sdkFloorOverride: OVERRIDE } : {}),
+    }).then(
+      async (r) => {
+        await settleFollowUps();
+        return { queued: r.slug };
+      },
+      (e: unknown) => ({ refused: e as Error })
+    );
+
+  it('🔴 a storage app on @civitai/sdk below 0.33 is refused even with the override, before anything is stored', async () => {
+    const out = await submit(STORAGE_APP, { 'package-lock.json': npmLock(OLD_SDK) });
+    expect('refused' in out && out.refused.name).toBe('StorageSdkFloorRefusal');
+    expect('refused' in out && out.refused.message).toBe(
+      'This app declares storage and its package-lock.json installs @civitai/sdk 0.32.4. ' +
+        'Upgrade to @civitai/sdk 0.33.0 or later (npm install @civitai/sdk@latest) and resubmit: ' +
+        'App Storage document replies no longer carry the legacy counters, marks and viewer ' +
+        'fields, and @civitai/sdk older than 0.33.0 refuses every document without them. ' +
+        '--allow-outdated-sdk does not apply to apps that declare storage.'
+    );
+    expect(storage.commitFiles).not.toHaveBeenCalled();
+    expect(db.createPublishRequest).not.toHaveBeenCalled();
+  });
+
+  it('🔴 the same, without the override, and through a pnpm lockfile (named in the refusal)', async () => {
+    const pnpmLock = [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  .:',
+      '    dependencies:',
+      "      '@civitai/sdk':",
+      '        specifier: ^0.29.0',
+      '        version: 0.29.1',
+      '',
+    ].join('\n');
+    const out = await submit(
+      { ...STORAGE_APP, buildCommand: 'pnpm run build', outputDir: 'dist' },
+      { 'package.json': '{}', 'pnpm-lock.yaml': pnpmLock },
+      false
+    );
+    expect('refused' in out && out.refused.message).toMatch(
+      /^This app declares storage and its pnpm-lock\.yaml installs @civitai\/sdk 0\.29\.1\. Upgrade to @civitai\/sdk 0\.33\.0 or later \(pnpm add @civitai\/sdk@latest\)/
+    );
+    expect(db.createPublishRequest).not.toHaveBeenCalled();
+  });
+
+  it('a storage app on exactly 0.33.0 is queued (the boundary)', async () => {
+    expect(await submit(STORAGE_APP, { 'package-lock.json': npmLock('0.33.0') })).toEqual({
+      queued: 'my-app',
+    });
+    expect(db.createPublishRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('an app WITHOUT storage on an old SDK, with the override, is still queued, the override recorded', async () => {
+    expect(await submit(VALID, { 'package-lock.json': npmLock(OLD_SDK) })).toEqual({
+      queued: 'my-app',
+    });
+    const data = (
+      db.createPublishRequest.mock.calls[0]![0] as unknown as {
+        data: { fileSummary: { sdkFloor?: { override: unknown } } };
+      }
+    ).data;
+    expect(data.fileSummary.sdkFloor?.override).toEqual(OVERRIDE);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['no lockfile (an SDK from a CDN, or none)', {}],
+    [
+      'a lockfile that does not name @civitai/sdk (its own storage client)',
+      { 'package-lock.json': npmLock(null) },
+    ],
+    ['an unreadable lockfile', { 'package-lock.json': 'not json at all' }],
+  ])('a storage app with no detectable @civitai/sdk is queued: %s', async (_case, files) => {
+    expect(await submit(STORAGE_APP, files, false)).toEqual({ queued: 'my-app' });
+    expect(db.createPublishRequest).toHaveBeenCalledTimes(1);
   });
 });

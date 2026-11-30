@@ -511,6 +511,20 @@ describe("kind:'workflow' ESTIMATE", () => {
     }
   );
 
+  // The submit's gate is the whole workflow, fee included, against BUDGET per step × 3 steps
+  // (111): a 200 quote is one that submit refuses, so the estimate says so.
+  it('flags a workflow priced over its ceiling, with the ceiling it was judged against', async () => {
+    whatifCost = { total: 200, base: 60 };
+    const { snapshot } = await estimate();
+    expect(snapshot).toEqual({
+      workflowId: 'wf_estimate',
+      status: 'pending',
+      cost: { total: 200 + FEE, authorFee: FEE },
+      overBudget: true,
+      budget: CEILING,
+    });
+  });
+
   it('a quote of ZERO is a price, not a missing quote', async () => {
     whatifCost = { total: 0, base: 0 };
     const { snapshot } = await estimate();

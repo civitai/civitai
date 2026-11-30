@@ -1,5 +1,5 @@
 import { getEdgeUrl } from '~/client-utils/edge-url';
-import { imageNotRestrictedSql } from '~/server/common/image-visibility';
+import { imageMayLeaveSiteSql, imageNotRestrictedSql } from '~/server/common/image-visibility';
 import {
   reportListedImageSql,
   SIGNED_OUT_REPORT_LISTED,
@@ -19,7 +19,7 @@ export const dailyChallengeWebhooks = createWebhookProcessor({
         SELECT
           a.id,
           a.title as name,
-          (SELECT i."url" FROM "Image" i WHERE i."id" = a."coverId" AND ${imageNotRestrictedSql()} AND ${reportListedImageSql(
+          (SELECT i."url" FROM "Image" i WHERE i."id" = a."coverId" AND ${imageNotRestrictedSql()} AND ${imageMayLeaveSiteSql()} AND ${reportListedImageSql(
         SIGNED_OUT_REPORT_LISTED
       )}) as "coverUrl"
         FROM "CollectionItem" ci
@@ -50,7 +50,7 @@ export const dailyChallengeWebhooks = createWebhookProcessor({
         SELECT
           a.id,
           a.title as name,
-          (SELECT i."url" FROM "Image" i WHERE i."id" = a."coverId" AND ${imageNotRestrictedSql()} AND ${reportListedImageSql(
+          (SELECT i."url" FROM "Image" i WHERE i."id" = a."coverId" AND ${imageNotRestrictedSql()} AND ${imageMayLeaveSiteSql()} AND ${reportListedImageSql(
         SIGNED_OUT_REPORT_LISTED
       )}) as "coverUrl"
         FROM "CollectionItem" ci
@@ -81,7 +81,7 @@ export const dailyChallengeWebhooks = createWebhookProcessor({
         SELECT
           a.id,
           a.title as name,
-          (SELECT i."url" FROM "Image" i WHERE i."id" = a."coverId" AND ${imageNotRestrictedSql()} AND ${reportListedImageSql(
+          (SELECT i."url" FROM "Image" i WHERE i."id" = a."coverId" AND ${imageNotRestrictedSql()} AND ${imageMayLeaveSiteSql()} AND ${reportListedImageSql(
         SIGNED_OUT_REPORT_LISTED
       )}) as "coverUrl"
         FROM "CollectionItem" ci

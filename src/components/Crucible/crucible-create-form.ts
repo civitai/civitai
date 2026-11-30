@@ -93,6 +93,7 @@ export const crucibleCreateFormSchema = z.object({
   prizePositions: z.record(z.string(), z.number()),
   coverImage: crucibleImageSchema.nullish(),
   heroImage: crucibleImageSchema.nullish(),
+  bannerAbove: z.boolean(),
   step: z.number().int().min(1).max(CRUCIBLE_CREATE_STEP_COUNT),
 });
 export type CrucibleCreateFormValues = z.infer<typeof crucibleCreateFormSchema>;
@@ -114,6 +115,7 @@ export const crucibleCreateDefaultValues: CrucibleCreateFormValues = {
   prizePositions: { ...CRUCIBLE_DEFAULT_PRIZE_POSITIONS },
   coverImage: null,
   heroImage: null,
+  bannerAbove: false,
   step: 1,
 };
 
@@ -140,6 +142,7 @@ export const crucibleCreateDraftSchema = crucibleCreateFormSchema.extend({
   prizePositions: shape.prizePositions.catch({ ...CRUCIBLE_DEFAULT_PRIZE_POSITIONS }),
   coverImage: shape.coverImage.catch(null),
   heroImage: shape.heroImage.catch(null),
+  bannerAbove: shape.bannerAbove.catch(false),
   step: shape.step.catch(1),
 });
 
@@ -247,6 +250,7 @@ export function toCrucibleSubmitValues(values: CrucibleCreateFormValues) {
     description: values.description?.trim() || undefined,
     coverImage: values.coverImage ?? undefined,
     heroImage: values.heroImage ?? undefined,
+    bannerAbove: values.bannerAbove,
     nsfwLevel: values.nsfwLevel,
     contentType: values.contentType,
     entryFee: values.entryFee,
@@ -289,6 +293,7 @@ export type CrucibleEditSource = {
   allowedBaseModels: string[];
   image: CrucibleImageRow;
   heroImage: CrucibleImageRow;
+  bannerAbove: boolean;
 };
 
 const toFormImage = (image: CrucibleImageRow) =>
@@ -335,6 +340,7 @@ export function crucibleToFormValues(crucible: CrucibleEditSource): CrucibleCrea
     prizePositions: toPrizePositionsRecord(crucible.prizePositions),
     coverImage: toFormImage(crucible.image),
     heroImage: toFormImage(crucible.heroImage),
+    bannerAbove: crucible.bannerAbove,
     step: 1,
   };
 }
@@ -345,6 +351,7 @@ export type CrucibleUpdateChanges = {
   description?: string | null;
   coverImage?: CrucibleImageSchema;
   heroImage?: CrucibleImageSchema | null;
+  bannerAbove?: boolean;
   nsfwLevel?: number;
   contentType?: CrucibleContentType;
   entryFee?: number;
@@ -369,6 +376,7 @@ export const CRUCIBLE_EDITABLE_FIELDS = [
   'description',
   'coverImage',
   'heroImage',
+  'bannerAbove',
   'nsfwLevel',
   'contentType',
   'entryFee',
@@ -392,6 +400,7 @@ export const CRUCIBLE_EDITABLE_WHILE_ACTIVE = [
   'description',
   'coverImage',
   'heroImage',
+  'bannerAbove',
 ] as const satisfies readonly CrucibleEditableField[];
 
 const CRUCIBLE_EDITABLE_BY_MODERATOR_WHILE_RUNNING = [

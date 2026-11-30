@@ -15,7 +15,7 @@ import {
 } from '@mantine/core';
 import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
-import { UserAvatar, UserProfileLink } from '~/components/UserAvatar/UserAvatar';
+import { UserAvatarBase, UserProfileLink } from '~/components/UserAvatar/UserAvatarBase';
 import { constants, creatorCardStatsDefaults } from '~/server/common/constants';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import { formatDate } from '~/utils/date-helpers';
@@ -145,7 +145,6 @@ const CreatorCardSimpleContent = ({
           <EdgeMedia2
             src={backgroundImage.data.url}
             type={backgroundImage.data.type ?? 'image'}
-            anim={true}
             width={450}
             wrapperProps={{
               style: {
@@ -204,7 +203,7 @@ const CreatorCardSimpleContent = ({
                   <UserProfileLink user={creator} linkToProfile>
                     <Group wrap="nowrap">
                       <Box className={classes.avatar}>
-                        <UserAvatar
+                        <UserAvatarBase
                           size="lg"
                           avatarProps={{
                             size: 60,
@@ -214,7 +213,6 @@ const CreatorCardSimpleContent = ({
                             },
                           }}
                           user={creatorWithCosmetics}
-                          withHoverCard={false}
                           withShowcaseHat
                         />
                       </Box>

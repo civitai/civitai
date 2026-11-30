@@ -978,6 +978,55 @@ describe('the preview opens by itself once the dev server starts', () => {
     ]);
   });
 
+  // The preview's per-generation budget is the app's own declaration: civitai has no manifest for
+  // an app the assistant has not submitted, so without this every preview ran at civitai's flat
+  // default and refused a job the app declared a budget for. 3210 is no constant of either side.
+  it('passes the manifest’s page.buzzBudgetPerGen as declaredBuzzBudget', async () => {
+    fake.add('my-app');
+    fake.tools.set('read_file', (args) =>
+      args.path === 'my-app/block.manifest.json'
+        ? JSON.stringify({
+            path: args.path,
+            size: 90,
+            truncated: false,
+            content: JSON.stringify({
+              blockId: 'my-app',
+              scopes: ['ai:write:budgeted'],
+              page: { buzzBudgetPerGen: 3210 },
+            }),
+          })
+        : 'export {}'
+    );
+    const { tools } = await open();
+    await startDevServer(tools.tools);
+    expect(tunnels.started).toEqual([
+      {
+        blockId: 'my-app',
+        sshPublicKey: FAKE_TUNNEL_PUBLIC_KEY,
+        declaredScopes: ['ai:write:budgeted'],
+        declaredBuzzBudget: 3210,
+      },
+    ]);
+  });
+
+  it.each([
+    [3210, 3210],
+    [12.5, undefined],
+    [0, undefined],
+    ['3210', undefined],
+  ])('start_preview sends declared_buzz_budget %j as %j', async (given, sent) => {
+    fake.add('my-app');
+    const { tools } = await open();
+    await call(tools.tools, 'start_preview', { declared_buzz_budget: given });
+    expect(tunnels.started).toEqual([
+      {
+        blockId: 'my-app',
+        sshPublicKey: FAKE_TUNNEL_PUBLIC_KEY,
+        ...(sent === undefined ? {} : { declaredBuzzBudget: sent }),
+      },
+    ]);
+  });
+
   it('a manifest answered as bare text (not read_file’s envelope) is not read: the app’s own key', async () => {
     fake.add('my-app');
     fake.tools.set('read_file', () =>
@@ -1165,6 +1214,16 @@ describe('direct preview (civitai serves it with no tunnel)', () => {
       if (tunnels.kept.length < target) await new Promise((r) => setTimeout(r, 10));
     }
   }
+
+  // A session already open for the preview id keeps the budget it was opened with, so a start that
+  // declares one ends it first, as one declaring scopes does, and the open writes it anew.
+  it('a start declaring a budget ends the app’s session first and opens with it', async () => {
+    directApp();
+    const { tools } = await open();
+    await call(tools.tools, 'start_preview', { declared_buzz_budget: 3210 });
+    expect(tunnels.blockStops).toEqual(['my-app']);
+    expect(tunnels.opens).toEqual([{ blockId: 'my-app', previewId: ID, declaredBuzzBudget: 3210 }]);
+  });
 
   it('opens through preview/open with the sandbox’s preview id, and takes no tunnel step', async () => {
     directApp();

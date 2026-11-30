@@ -6,10 +6,10 @@ import (
 	"strings"
 )
 
-// ErrUnproven is a text this port has not proven it judges as Node does: one with a byte outside
-// ASCII. obscenity iterates code points, maps Unicode confusables, indexes UTF-16 code units, and
-// JavaScript's toLowerCase, trim and `\s` are Unicode-aware; none of that is ported, so such a text is
-// never called clean (the caller hands it back).
+// ErrUnproven is a text Profane does not judge: one with a byte outside ASCII. obscenity iterates code
+// points, maps Unicode confusables, indexes UTF-16 code units, and JavaScript's toLowerCase, trim and
+// `\s` are Unicode-aware; ProfaneUnicode (unicode.go, FEED_GO_SEARCH_PROFANITY_UNICODE) ports that,
+// Profane does not, so to it such a text is never clean (the caller hands it back).
 var ErrUnproven = errors.New("profanity: text outside what the port has proven (non-ASCII)")
 
 // chain is one of the matcher's transformer chains over ASCII: the simple per-character maps folded
@@ -20,6 +20,7 @@ var ErrUnproven = errors.New("profanity: text outside what the port has proven (
 type chain struct {
 	char      [128]byte
 	threshold [128]int
+	def       int // the threshold of every character past ASCII (data.json's `default`)
 }
 
 // apply is RegExpMatcher.applyTransformers on ASCII text: the transformed text and, for each of its
@@ -62,13 +63,23 @@ type Filter struct {
 	whitelistSet map[string]struct{}
 	blacklist    *chain
 	whitelist    *chain
+
+	// The allow entries outside ASCII, which Build drops (see there). allowNonASCII: there was one,
+	// so ProfaneUnicode hands non-ASCII text back. allowLowered: those JavaScript lower-cases to
+	// ASCII (unicode.json's lowerAscii; the Kelvin sign), lower-cased and minus every word, the
+	// allow-set entries ProfaneUnicode adds back for ASCII text.
+	allowNonASCII bool
+	allowLowered  map[string]struct{}
+	uni           *unicodeTables
 }
 
 // Build is `new SimpleProfanityFilter({ moderatorBlocklist: blocked, moderatorWhitelist: allowed })`.
 // A nil list is the shipped one, and only the shipped block list adds obscenity's English dataset.
 // An error is a list the obscenity parser refuses, or one this port cannot read as Node does (a
 // non-ASCII block entry): the caller hands back. A non-ASCII ALLOW entry is dropped instead: an allow
-// entry only ever excuses a match, so dropping one can only refuse more.
+// entry only ever excuses a match, so dropping one can only refuse more. ProfaneUnicode does better:
+// it adds back the ones JavaScript lower-cases to ASCII for ASCII text, and hands non-ASCII text back
+// whenever there was one.
 func Build(d *Data, blocked, allowed []string) (*Filter, error) {
 	shipped := blocked == nil
 	if shipped {
@@ -82,15 +93,18 @@ func Build(d *Data, blocked, allowed []string) (*Filter, error) {
 	if allowed == nil {
 		allowed = d.WhitelistWords
 	}
-	var whitelist []string
+	var whitelist, nonASCII []string
 	for _, w := range allowed {
 		if isASCII(w) {
 			whitelist = append(whitelist, w)
+		} else {
+			nonASCII = append(nonASCII, w)
 		}
 	}
 	words := nsfwWords(blocked)
 
-	f := &Filter{whitelistSet: map[string]struct{}{}, blacklist: &d.blacklist, whitelist: &d.whitelist}
+	f := &Filter{whitelistSet: map[string]struct{}{}, blacklist: &d.blacklist, whitelist: &d.whitelist,
+		allowNonASCII: len(nonASCII) > 0, allowLowered: map[string]struct{}{}, uni: d.uni}
 	add := func(raw string) error {
 		pt, err := parsePattern(raw)
 		if err != nil {
@@ -143,6 +157,13 @@ func Build(d *Data, blocked, allowed []string) (*Filter, error) {
 			}
 		}
 	}
+	for _, a := range nonASCII {
+		if la, ok := d.uni.lowerToASCII(a); ok {
+			if _, bad := profane[la]; !bad {
+				f.allowLowered[la] = struct{}{}
+			}
+		}
+	}
 	for _, t := range f.whitelisted {
 		if t == "" {
 			return nil, errPattern // RegExpMatcher refuses an empty whitelisted term
@@ -157,6 +178,11 @@ func (f *Filter) Profane(text string) (bool, error) {
 	if !isASCII(text) {
 		return false, ErrUnproven
 	}
+	return f.profaneASCII(text, nil), nil
+}
+
+// profaneASCII is Profane on ASCII text, the allow set widened by extra.
+func (f *Filter) profaneASCII(text string, extra map[string]struct{}) bool {
 	type interval struct{ lo, hi int }
 	var intervals []interval
 	wt, wmap := f.whitelist.apply(text)
@@ -186,14 +212,17 @@ func (f *Filter) Profane(text string) (bool, error) {
 			if covered {
 				continue
 			}
-			word := extractFullWord(text, start, end+1)
-			if _, ok := f.whitelistSet[asciiLower(jsTrim(word))]; ok {
+			word := asciiLower(jsTrim(extractFullWord(text, start, end+1)))
+			if _, ok := f.whitelistSet[word]; ok {
 				continue
 			}
-			return true, nil
+			if _, ok := extra[word]; ok {
+				continue
+			}
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 // extractFullWord widens [start, end) to the word around it: up to the characters `/[\s\W]/` matches,

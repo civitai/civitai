@@ -1,5 +1,5 @@
 import { REDIS_TIMEOUT_MS, within } from '../redis-timeout';
-import type { VoteLimit } from '../queue/vote-rate';
+import { windowSpan, type VoteLimit } from '../queue/vote-rate';
 
 /** The Redis commands the gate uses; the shared cache client and the test double both fit. */
 export type GateClient = {
@@ -44,8 +44,24 @@ const MINUTE_MS = 60_000;
 const COOLDOWN_MS: Record<number, number> = {
   60: 10 * MINUTE_MS,
   3600: 60 * MINUTE_MS,
-  86400: 24 * 60 * MINUTE_MS,
 };
+
+/**
+ * A window's counter key part, how long the counter lives and the cooldown a trip sets (ms). The day window counts one UTC
+ * day under that day's key, and a trip of it lasts until the next UTC midnight, when the gold cap resets.
+ */
+function windowArgs(windowSeconds: number, now: Date) {
+  const { day, endOf } = windowSpan(windowSeconds, now);
+  if (day) {
+    const left = endOf(now).getTime() - now.getTime();
+    return { part: `w${windowSeconds}:${day}`, lengthMs: left + MINUTE_MS, cooldownMs: left };
+  }
+  return {
+    part: `w${windowSeconds}`,
+    lengthMs: windowSeconds * 1000,
+    cooldownMs: COOLDOWN_MS[windowSeconds] ?? windowSeconds * 1000,
+  };
+}
 
 // `{id}` is a hash tag: one player's keys share a slot, so the script also runs on a cluster.
 const keyOf = (userId: number, part: string) => `knights:vote-limit:{${userId}}:${part}`;
@@ -53,8 +69,9 @@ const keyOf = (userId: number, part: string) => `knights:vote-limit:{${userId}}:
 /**
  * The whole check in one atomic step, so no interleaving of requests (or a command that fails halfway) can leave a counter
  * without its expiry or shorten a cooldown. KEYS: cooldown, in-flight slot, then one counter per window. ARGV: slot cap,
- * slot ttl, then per window its length, its max and the cooldown a trip sets (all ms). Returns {0, 0} entered, {1, ms}
- * limited for `ms` by a running cooldown, {3, ms} limited for `ms` by a window this vote tripped, {2, 0} too many in flight.
+ * slot ttl, then four values per window, in this order (times in ms): how long its counter lives, its max, the cooldown a trip
+ * sets, and the window's own length, which a trip records as its label. Returns {0, 0} entered, {1, ms} limited for `ms` by
+ * a running cooldown, {3, ms} limited for `ms` by a window this vote tripped, {2, 0} too many in flight.
  * A limited answer's third value is the cooldown key's value: the length (ms) of the window that set it, or 0 when unknown.
  * Keep both scripts Lua 5.1-compatible: Redis runs 5.1 but the wasmoon test engine is 5.4, so tests cannot catch a 5.4-only construct.
  */
@@ -69,15 +86,15 @@ if held > tonumber(ARGV[1]) then
 end
 local wanted = 0
 local window = 0
-for i = 1, math.floor((#ARGV - 2) / 3) do
-  local base = 3 + (i - 1) * 3
+for i = 1, math.floor((#ARGV - 2) / 4) do
+  local base = 3 + (i - 1) * 4
   local count = redis.call('INCR', KEYS[2 + i])
   if count == 1 or redis.call('PTTL', KEYS[2 + i]) < 0 then
     redis.call('PEXPIRE', KEYS[2 + i], ARGV[base])
   end
   if wanted == 0 and count > tonumber(ARGV[base + 1]) then
     wanted = tonumber(ARGV[base + 2])
-    window = tonumber(ARGV[base])
+    window = tonumber(ARGV[base + 3])
   end
 end
 if wanted == 0 then return {0, 0} end
@@ -132,20 +149,20 @@ export function createVoteGate({ client, limits, timeoutMs = REDIS_TIMEOUT_MS }:
   async function enterOnce(userId: number, now: Date): Promise<GateEntry> {
     const redis = client();
     const slotKey = keyOf(userId, 'inflight');
-    const found = await limits();
+    const found = (await limits()).map((limit) => ({
+      ...limit,
+      ...windowArgs(limit.windowSeconds, now),
+    }));
     const [code, ms, window] = (await redis.eval(ENTER_SCRIPT, {
-      keys: [
-        keyOf(userId, 'cooldown'),
-        slotKey,
-        ...found.map(({ windowSeconds }) => keyOf(userId, `w${windowSeconds}`)),
-      ],
+      keys: [keyOf(userId, 'cooldown'), slotKey, ...found.map(({ part }) => keyOf(userId, part))],
       arguments: [
         String(IN_FLIGHT_CAP),
         String(IN_FLIGHT_TTL_MS),
-        ...found.flatMap(({ windowSeconds, max }) => [
-          String(windowSeconds * 1000),
+        ...found.flatMap(({ windowSeconds, max, lengthMs, cooldownMs }) => [
+          String(lengthMs),
           String(max),
-          String(COOLDOWN_MS[windowSeconds] ?? windowSeconds * 1000),
+          String(cooldownMs),
+          String(windowSeconds * 1000),
         ]),
       ],
     })) as [number, number, number?];

@@ -5,6 +5,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
+import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
 import {
   bountyImageNsfwLevel,
   getTextRatedBountyLevels,
@@ -210,7 +211,9 @@ function sumReactions(metric: {
 // --- Data fetchers ---
 
 async function fetchModelData(id: number): Promise<EntityData | null> {
-  const model = await dbRead.model.findFirst({
+  // The primary while a just-written minor or sfwOnly hold may not have reached the replica.
+  const db = await getDbWithoutLag('model', id);
+  const model = await db.model.findFirst({
     where: { id, status: 'Published' },
     select: {
       name: true,

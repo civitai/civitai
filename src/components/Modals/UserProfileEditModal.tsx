@@ -21,21 +21,22 @@ import {
 import { Popover } from '~/components/MantineOverlays';
 import React, { useMemo, useState } from 'react';
 import { trpc } from '~/utils/trpc';
-import {
-  Form,
-  InputInlineSocialLinkInput,
-  InputProfileImageUpload,
-  InputSimpleImageUpload,
-  InputText,
-  InputTextArea,
-  useForm,
-  InputSelect,
-  InputCosmeticSelect,
-  InputChipGroup,
-  InputRTE,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputInlineSocialLinkInput } from '~/libs/form/inputs/InputInlineSocialLinkInput';
+import { InputProfileImageUpload } from '~/libs/form/inputs/InputProfileImageUpload';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputCosmeticSelect } from '~/libs/form/inputs/InputCosmeticSelect';
+import { InputChipGroup } from '~/libs/form/inputs/InputChipGroup';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
 import { useFormContext } from 'react-hook-form';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
+import rehypeRaw from 'rehype-raw';
+import remarkGfm from 'remark-gfm';
 import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
 import { CREATOR_STUDIO_URL } from '~/shared/constants/creator-studio.constants';
@@ -817,12 +818,49 @@ export default function UserProfileEditModal() {
         previewWidth={constants.profile.coverImageWidth}
       />
       {redesign ? (
-        <Text size="sm" c="dimmed">
-          Profile announcements are now part of creator announcements.{' '}
-          <Text component="a" href={`${CREATOR_STUDIO_URL}/announcements`} c="blue" inherit>
-            Manage your announcements
+        <Stack gap="xs">
+          <Text size="sm" c="dimmed">
+            Profile announcements are now part of creator announcements.{' '}
+            <Text component="a" href={`${CREATOR_STUDIO_URL}/announcements`} c="blue" inherit>
+              Manage your announcements
+            </Text>
           </Text>
-        </Text>
+          {/* Still rendered on the profile until migrated, so this is the owner's only way to take it down. */}
+          {(!!message || !!sfwMessage) && (
+            <AlertWithIcon icon={<IconInfoCircle />} color="gray" size="sm">
+              <Stack gap={4}>
+                <Text size="sm">
+                  Your old profile announcement still shows on your profile while you have no live
+                  announcement:
+                </Text>
+                {[message, sfwMessage].filter(Boolean).map((text, i) => (
+                  <Text key={i} component="div" size="sm" c="dimmed" lineClamp={3}>
+                    <CustomMarkdown
+                      rehypePlugins={[rehypeRaw, remarkGfm]}
+                      allowedElements={['a', 'p']}
+                      unwrapDisallowed
+                    >
+                      {text}
+                    </CustomMarkdown>
+                  </Text>
+                ))}
+                <Group>
+                  <Button
+                    size="compact-sm"
+                    variant="light"
+                    color="red"
+                    onClick={() => {
+                      form.setValue('message', null, { shouldDirty: true });
+                      form.setValue('sfwMessage', null, { shouldDirty: true });
+                    }}
+                  >
+                    Remove old announcement
+                  </Button>
+                </Group>
+              </Stack>
+            </AlertWithIcon>
+          )}
+        </Stack>
       ) : (
         <InputTextArea
           autosize

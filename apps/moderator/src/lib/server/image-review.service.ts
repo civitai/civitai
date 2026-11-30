@@ -613,7 +613,7 @@ export async function getAppealImageQueue({
   cursor?: number;
   limit: number;
   csamReview: boolean;
-}): Promise<{ items: AppealImageItem[]; nextCursor?: number }> {
+}): Promise<{ items: AppealImageItem[]; withheldCount: number; nextCursor?: number }> {
   const fetched = await dbRead
     .selectFrom('Image as i')
     .innerJoin('User as u', 'u.id', 'i.userId')
@@ -766,5 +766,8 @@ export async function getAppealImageQueue({
     };
     return restricted.has(r.id) ? withheldRow(item) : item;
   });
-  return { items, nextCursor };
+  // Cards a moderator can rule on first, so withheld ones never crowd them off the top of the page.
+  const decidable = items.filter((item) => !item.restricted);
+  const withheld = items.filter((item) => item.restricted);
+  return { items: [...decidable, ...withheld], withheldCount: withheld.length, nextCursor };
 }

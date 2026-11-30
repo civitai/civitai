@@ -2456,6 +2456,15 @@ export interface AppBlockBuildAttempt {
   createdAt: Date;
 }
 
+export interface AppBlockPush {
+  id: bigint;
+  slug: string;
+  beforeSha: string | null;
+  afterSha: string;
+  pusherUserId: number | null;
+  createdAt: Date;
+}
+
 export interface AppAssistantSessionLink {
   id: number;
   userId: number;
@@ -5362,6 +5371,34 @@ export interface KnightsUnsure {
   createdAt: Date;
 }
 
+export interface KnightsQuestionReport {
+  id: bigint;
+  playerId: number;
+  itemId: number;
+  reason: string;
+  questionKey: string;
+  imageId: number;
+  createdAt: Date;
+  resolvedAt: Date | null;
+  resolvedBy: number | null;
+  counted: boolean;
+  note: string | null;
+}
+
+export interface KnightsImagePull {
+  id: number;
+  imageId: number;
+  itemId: number;
+  reason: string;
+  reportId: number | null;
+  filing: string;
+  attempts: number;
+  lastAttemptAt: Date | null;
+  createdAt: Date;
+  resolvedAt: Date | null;
+  resolvedBy: number | null;
+}
+
 export interface KnightsLegacyPlayerDay {
   playerId: number;
   day: Date;
@@ -7581,6 +7618,7 @@ export interface Crucible {
   takenDownById: number | null;
   takedownReason: string | null;
   takedownRefundsCreator: boolean;
+  bannerAbove: boolean;
   entries?: CrucibleEntry[];
   reports?: CrucibleReport[];
   engagements?: CrucibleEngagement[];

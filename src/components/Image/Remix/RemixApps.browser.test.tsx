@@ -49,9 +49,12 @@ vi.mock('~/components/CivitaiWrapped/CivitaiSessionProvider', async (importOrigi
   useOptionalCivitaiSessionContext: () =>
     h.user ? { type: 'authed', ...h.user } : { type: 'unauthed' },
 }));
-vi.mock('~/components/Dialog/triggers/remix-app', () => ({
-  openRemixAppModal: h.openModal,
-  openRemixAppPicker: h.openPicker,
+// The two remix openers, told apart by the dialog name they pass.
+vi.mock('~/components/Dialog/openDialog', () => ({
+  openDialog: (_load: unknown, name: unknown, props: unknown) => {
+    if (name === 'RemixAppModal') h.openModal(props);
+    if (name === 'RemixAppPicker') h.openPicker(props);
+  },
 }));
 vi.mock('~/components/UserSettings/hooks', async (importOriginal) => ({
   ...(await importOriginal<object>()),

@@ -10,7 +10,7 @@ import type * as Metrics from '~/server/metrics';
 import type * as Caches from '~/server/redis/caches';
 import type * as LagHelpers from '~/server/db/db-lag-helpers';
 import type * as CacheHelpers from '~/server/utils/cache-helpers';
-import { moveImagesToPost } from '~/server/services/post-image-move.service';
+import { getImageMoveTargets, moveImagesToPost } from '~/server/services/post-image-move.service';
 import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 
 const mocks = vi.hoisted(() => ({
@@ -449,5 +449,17 @@ describe('moveImagesToPost', () => {
       moveImagesToPost({ imageIds: [100, 101], fromPostId: 1, toPostId: 2, userId: USER })
     ).rejects.toThrow(/your own posts/);
     expect(db.image.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('getImageMoveTargets', () => {
+  it("lists nothing to the author's narrow-scope key, and the author's posts to their session", async () => {
+    const target = { id: 2, title: 'Other', publishedAt: new Date(), imageCount: 1, coverUrl: 'u' };
+    vi.mocked(dbMock.dbRead.$queryRaw).mockResolvedValue([target] as never);
+
+    expect(await getImageMoveTargets({ fromPostId: 1, userId: 5, asOwner: false })).toEqual([]);
+    expect(await getImageMoveTargets({ fromPostId: 1, userId: 5, asOwner: true })).toEqual([
+      target,
+    ]);
   });
 });

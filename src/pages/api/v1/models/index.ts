@@ -44,6 +44,16 @@ export const config = {
   },
 };
 
+/** At most this many searches fill one text-search page (see the handler's query branch). */
+const TEXT_SEARCH_ROUNDS = 3;
+
+/** A failed text search; answered by the outer catch, not handleEndpointError. */
+class TextSearchError extends Error {
+  constructor(readonly error: unknown, readonly transient: boolean) {
+    super('text search failed');
+  }
+}
+
 const authedOnlyOptions: Array<keyof GetAllModelsInput> = ['favorites', 'hidden'];
 
 /**
@@ -116,16 +126,12 @@ async function handler(
   const shadow = user ? undefined : beginFeedGoShadowV1Models(req, 'list');
   publishTrainingDataRulesLive();
 
-  // The query cursor is an opaque numeric OFFSET, not a model id: Meili's order
-  // (relevance, or the caller's sort) is not monotonic in id.
-  let searchIds: number[] = [];
-  let meiliNextCursor: string | undefined;
-  if (query) {
+  const searchHits = async (offset: typeof cursor, take: number) => {
     try {
-      const meili = await resolveModelSearchIds({
-        query,
-        cursor,
-        limit,
+      return await resolveModelSearchIds({
+        query: query as string,
+        cursor: offset,
+        limit: take,
         browsingLevel,
         types: data.types,
         baseModels: data.baseModels,
@@ -135,8 +141,6 @@ async function handler(
         // rank every text search by thumbs-up instead of relevance.
         sort: 'sort' in req.query ? data.sort : undefined,
       });
-      searchIds = meili.searchIds;
-      meiliNextCursor = meili.nextCursor;
     } catch (e) {
       // Transient model-search backend failure → retryable 503. The service
       // now wraps a transient upstream as ModelSearchMeiliTimeoutError; we ALSO
@@ -145,20 +149,12 @@ async function handler(
       // /api/v1/users matches BOTH the wrapped signal and isTransientMeiliError.
       // A non-transient error (malformed filter / auth / real app bug) is NOT
       // matched and rethrows to surface as its real status.
-      if (e instanceof ModelSearchMeiliTimeoutError || isTransientMeiliError(e)) {
-        // Override the public cache headers set by MixedAuthEndpoint —
-        // without this Cloudflare caches the 503 and turns a transient
-        // Meili brownout into a sticky 503 wall for every other
-        // unauthenticated caller with the same query.
-        res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('Retry-After', '2');
-        return res
-          .status(503)
-          .json({ error: 'Model search is temporarily overloaded — please retry.' });
-      }
-      throw e;
+      throw new TextSearchError(
+        e,
+        e instanceof ModelSearchMeiliTimeoutError || isTransientMeiliError(e)
+      );
     }
-  }
+  };
 
   try {
     // The download/nextPage URLs need the request origin; resolve it from the
@@ -168,34 +164,56 @@ async function handler(
     // baseUrl.origin available for runModelSearch's download URLs).
     const baseUrlOrigin = getNextPage({ req }).baseUrl.origin;
 
-    const { items, nextCursor } = await runModelSearch(
-      {
-        ...data,
-        limit,
-        skip: !query ? skip : undefined,
-        cursor: !query ? cursor : undefined,
-        query,
-        queryIds,
-        searchIds,
-        collectionId,
-        primaryFileOnly: data.primaryFileOnly === true,
-      },
-      {
-        // PUBLIC endpoint: pass the existing region/nsfw-derived browsingLevel
-        // UNCHANGED, and mirror the legacy `?nsfw=true` image-filter widening, except where the
-        // region holds the level to SFW.
-        browsingLevel,
-        nsfwImagePassthrough: !!parsedParams.data.nsfw && !isRegionRestricted(region),
-        user: searchViewer(req, user, {
-          ownList: !!data.hidden || !!data.followed || !!data.favorites,
-          privateListing: data.availability === Availability.Private,
-        }),
-        baseUrlOrigin,
-        redCapable: isRedCapableHost(req.headers.host),
-      }
-    );
+    const runPage = (searchIds: number[]) =>
+      runModelSearch(
+        {
+          ...data,
+          limit,
+          skip: !query ? skip : undefined,
+          cursor: !query ? cursor : undefined,
+          query,
+          queryIds,
+          searchIds,
+          collectionId,
+          primaryFileOnly: data.primaryFileOnly === true,
+        },
+        {
+          // PUBLIC endpoint: pass the existing region/nsfw-derived browsingLevel
+          // UNCHANGED, and mirror the legacy `?nsfw=true` image-filter widening, except where the
+          // region holds the level to SFW.
+          browsingLevel,
+          nsfwImagePassthrough: !!parsedParams.data.nsfw && !isRegionRestricted(region),
+          user: searchViewer(req, user, {
+            ownList: !!data.hidden || !!data.followed || !!data.favorites,
+            privateListing: data.availability === Availability.Private,
+          }),
+          baseUrlOrigin,
+          redCapable: isRedCapableHost(req.headers.host),
+        }
+      );
 
-    const effectiveNextCursor = query ? meiliNextCursor : nextCursor;
+    let items: unknown[];
+    let effectiveNextCursor: string | bigint | Date | undefined;
+    if (query) {
+      // The query cursor is an opaque numeric OFFSET into the search hits, not a model id: Meili's
+      // order (relevance, or the caller's sort) is not monotonic in id. Hits the catalog then drops
+      // (unpublished, no public file, POI, …) would leave the page short, or empty with a cursor, so
+      // the next hits are fetched until the page is full, up to TEXT_SEARCH_ROUNDS searches. The
+      // cursor stays just past the last hit consumed.
+      items = [];
+      let offset = cursor;
+      for (let round = 0; round < TEXT_SEARCH_ROUNDS; round++) {
+        const hits = await searchHits(offset, limit - items.length);
+        const page = await runPage(hits.searchIds);
+        items.push(...page.items);
+        effectiveNextCursor = hits.nextCursor;
+        if (!hits.nextCursor || items.length >= limit) break;
+        offset = hits.nextCursor;
+      }
+    } else {
+      ({ items, nextCursor: effectiveNextCursor } = await runPage([]));
+    }
+
     const { nextPage } = getNextPage({ req, nextCursor: effectiveNextCursor });
     const metadata: Metadata = { nextCursor: effectiveNextCursor, nextPage };
     if (usingPaging) {
@@ -207,6 +225,18 @@ async function handler(
     if (shadow) captureFeedGoShadowRest(shadow, body);
     return res.status(200).json(body);
   } catch (e) {
+    if (e instanceof TextSearchError) {
+      if (!e.transient) throw e.error;
+      // Override the public cache headers set by MixedAuthEndpoint —
+      // without this Cloudflare caches the 503 and turns a transient
+      // Meili brownout into a sticky 503 wall for every other
+      // unauthenticated caller with the same query.
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Retry-After', '2');
+      return res
+        .status(503)
+        .json({ error: 'Model search is temporarily overloaded — please retry.' });
+    }
     return handleEndpointError(res, e);
   } finally {
     if (shadow) finishFeedGoShadow(shadow, res.statusCode, res);

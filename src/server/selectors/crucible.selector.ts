@@ -46,6 +46,7 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
   name: true,
   description: true,
   imageId: true,
+  bannerAbove: true,
   nsfwLevel: true,
   contentType: true,
   seededPrizePool: true,

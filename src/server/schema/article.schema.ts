@@ -68,10 +68,10 @@ export const getInfiniteArticlesSchema = infiniteQuerySchema
   .merge(articleWhereSchema);
 
 /** An article body, sanitized on the way in. */
-export const articleContentSchema = getSanitizedStringSchema({ allowBlurbs: true }).refine(
-  (data) => data && data.length > 0 && data !== '<p></p>',
-  'Cannot be empty'
-);
+export const articleContentSchema = getSanitizedStringSchema({
+  allowBlurbs: true,
+  allowTables: true,
+}).refine((data) => data && data.length > 0 && data !== '<p></p>', 'Cannot be empty');
 
 export type UpsertArticleInput = z.infer<typeof upsertArticleInput>;
 export const upsertArticleInput = z.object({
