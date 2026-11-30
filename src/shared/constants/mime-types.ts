@@ -46,7 +46,7 @@ export type IMAGE_MIME_TYPE = (typeof IMAGE_MIME_TYPE)[number];
 export const ENGINE_INPUT_IMAGE_MIME_TYPE = [MIME_TYPES.png, MIME_TYPES.jpeg, MIME_TYPES.webp];
 export const VIDEO_MIME_TYPE = [MIME_TYPES.mp4, MIME_TYPES.webm];
 /**
- * Every content type an image/video upload route may store an object under. Wider than
+ * The content types the image/video upload routes treat as expected; anything else is logged. Wider than
  * IMAGE_MIME_TYPE (which feeds the dropzones) only by GIF and the video types.
  */
 export const UPLOAD_MEDIA_MIME_TYPES: readonly string[] = [

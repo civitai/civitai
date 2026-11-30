@@ -76,6 +76,9 @@ const FIXTURES: Record<string, number[]> = {
   'heic-mif1': ftyp('mif1', 'heic'),
   'mp4-isom': ftyp('isom', 'isom', 'iso2', 'mp41'),
   'mp4-mp42': ftyp('mp42', 'mp41'),
+  // A newer major brand (iso5) with a listed compatible brand: what ffmpeg writes for fragmented MP4.
+  'mp4-iso5-compat-isom': ftyp('iso5', 'iso5', 'iso6', 'mp41'),
+  'mp4-unlisted-brands-only': ftyp('iso5', 'iso6', 'mp71'),
   'mov-qt': ftyp('qt  ', 'qt  '),
   'ftyp-unknown-brand': ftyp('zzzz'),
   webm: [...EBML_HEAD, ...ascii('webm'), ...pad(8, 0)],
@@ -154,6 +157,8 @@ const EXPECTED: Record<string, Row> = {
   'heic-mif1': mediaOnly(null),
   'mp4-isom': mediaOnly('video/mp4'),
   'mp4-mp42': mediaOnly('video/mp4'),
+  'mp4-iso5-compat-isom': mediaOnly('video/mp4'),
+  'mp4-unlisted-brands-only': mediaOnly(null),
   'mov-qt': mediaOnly(null),
   'ftyp-unknown-brand': mediaOnly(null),
   webm: mediaOnly('video/webm'),
@@ -184,6 +189,6 @@ describe('image magic-byte sniffers — characterisation across all three caller
 
   it('the fixture table covers every row the expectation names (no silent drop)', () => {
     expect(Object.keys(FIXTURES).sort()).toEqual(Object.keys(EXPECTED).sort());
-    expect(Object.keys(FIXTURES)).toHaveLength(32);
+    expect(Object.keys(FIXTURES)).toHaveLength(34);
   });
 });

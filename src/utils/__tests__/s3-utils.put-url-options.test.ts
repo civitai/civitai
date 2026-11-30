@@ -1,15 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { S3Client } from '@aws-sdk/client-s3';
-
-vi.mock('~/env/server', () => ({
-  env: new Proxy(
-    {
-      S3_UPLOAD_ENDPOINT: 'https://s3.example',
-      S3_UPLOAD_BUCKET: 'uploads',
-    } as Record<string, unknown>,
-    { get: (target, prop: string) => target[prop] }
-  ),
-}));
 
 import { getCustomPutUrl } from '~/utils/s3-utils';
 

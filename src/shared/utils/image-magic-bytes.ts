@@ -9,8 +9,8 @@
  *     WebP markers matched with the high bit cleared (see `webpFourCcIgnoresHighBit`).
  *   - `sniffSupportedImage` (block image upload): JPEG / PNG / GIF / WebP, 4-byte PNG prefix,
  *     and nothing shorter than 12 bytes.
- * Pinned across all three by `image-sniffer-characterisation.test.ts`.
  *   - `sniffUploadMediaMimeType` (image/video upload routes): every UPLOAD_MEDIA_MIME_TYPES format.
+ * Pinned across all of them by `image-sniffer-characterisation.test.ts`.
  */
 
 export type ImageMagicFormat = 'jpeg' | 'png' | 'gif' | 'webp';
@@ -47,7 +47,11 @@ const EBML_HEADER_SCAN = 64;
 const AVIF_BRANDS = new Set(['avif', 'avis']);
 /** Generic HEIF brands: AVIF only when `avif` is also among the compatible brands. */
 const HEIF_GENERIC_BRANDS = new Set(['mif1', 'msf1']);
-/** Only these major brands count as MP4; any other ftyp (MOV, HEIC, 3GP, ...) is no match. */
+/**
+ * An ftyp counts as MP4 when its major brand or one of its compatible brands is listed: encoders
+ * often put a newer brand (iso5, iso6, mp71) first and list isom/mp42 after it. MOV and HEIC list
+ * none of these.
+ */
 const MP4_BRANDS = new Set(['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'dash', 'M4V ']);
 /** Real ftyp boxes list a handful of brands; the declared box size is the uploader's to set. */
 export const FTYP_MAX_COMPATIBLE_BRANDS = 16;
@@ -103,7 +107,7 @@ function isFormat(b: Uint8Array, format: MediaMagicFormat, opts: ImageSniffOptio
       return isAvif(b);
     case 'mp4': {
       const brands = ftypBrands(b);
-      return !!brands && MP4_BRANDS.has(brands.major);
+      return !!brands && [brands.major, ...brands.compatible].some((x) => MP4_BRANDS.has(x));
     }
     case 'webm':
       return isWebm(b);
