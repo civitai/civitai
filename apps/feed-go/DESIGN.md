@@ -2326,8 +2326,10 @@ session reading, then the port as the shadow runs it:
 
 The shadow is unchanged: it has always computed a cookie sample for its viewer and compared it,
 headers included (classes `user`, `moderator`, `banned`, `anon` of `feed_go_shadow_compare_viewer_total`
-and `feed_go_shadow_response_viewer_total`). A served cookie answer is not replayed by serve-parity
-(`skipped_credential`: `parityReplaysCredential` replays API-key answers only). Known divergence,
+and `feed_go_shadow_response_viewer_total`). With `FEED_GO_SERVE_PARITY_V1_IMAGES` on, a served cookie
+answer IS sampled by serve-parity like any other (only API credentials are skipped,
+`skipped_credential`), and the replay carries the request's Cookie header to the same Node upstream a
+hand-back would reach; Node may roll the session there, which the replay discards. Known divergence,
 the tRPC routes' (§9): Node may roll the session cookie (`maybeRollHubCookie`, a `Set-Cookie` on the
 answer); this service never sets one, so the caller's next Node request rolls it.
 

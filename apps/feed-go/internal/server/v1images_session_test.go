@@ -22,9 +22,9 @@ import (
 // cookie is handed back (`v1-images-session-cookie`) and a session resolved any other way too
 // (`v1-images-session`).
 
-// credentialedCC is PublicEndpoint's PRIVATE_CACHE_CONTROL: the answer to a request carrying a
+// privateCacheControl is PublicEndpoint's PRIVATE_CACHE_CONTROL: the answer to a request carrying a
 // credential, a session cookie included, whether or not it resolves.
-const credentialedCC = "max-age=0, private, no-cache"
+const privateCacheControl = "max-age=0, private, no-cache"
 
 // sessionRequest is a public images request for user 42's page carrying a session cookie, whose
 // session is u (nil: the cookie resolves to nobody) or the fallback err, pre-resolved on its context as
@@ -81,8 +81,8 @@ func TestServeV1ImagesSessionServesTheCookiesViewer(t *testing.T) {
 			if w.Code != http.StatusOK || up.count() != 0 || w.Header().Get(ServedByHeader) != ServedByGo || rec.last() != c.query {
 				t.Fatalf("code %d proxied %d served-by %q feed query %q, want 200 0 go %q", w.Code, up.count(), w.Header().Get(ServedByHeader), rec.last(), c.query)
 			}
-			if cc, vary := w.Header().Get("Cache-Control"), w.Header().Get("Vary"); cc != credentialedCC || vary != "Authorization, Cookie" {
-				t.Fatalf("Cache-Control %q Vary %q, want %q and the credentialed Vary", cc, vary, credentialedCC)
+			if cc, vary := w.Header().Get("Cache-Control"), w.Header().Get("Vary"); cc != privateCacheControl || vary != "Authorization, Cookie" {
+				t.Fatalf("Cache-Control %q Vary %q, want %q and the credentialed Vary", cc, vary, privateCacheControl)
 			}
 		})
 	}
@@ -156,8 +156,8 @@ func TestServeV1ImagesSessionLeavesTheKeyFirst(t *testing.T) {
 			if w.Code != http.StatusOK || up.count() != 0 || rec.last() != c.query {
 				t.Fatalf("code %d proxied %d feed query %q, want 200 0 %q", w.Code, up.count(), rec.last(), c.query)
 			}
-			if w.Header().Get("Cache-Control") != credentialedCC {
-				t.Fatalf("Cache-Control %q, want %q", w.Header().Get("Cache-Control"), credentialedCC)
+			if w.Header().Get("Cache-Control") != privateCacheControl {
+				t.Fatalf("Cache-Control %q, want %q", w.Header().Get("Cache-Control"), privateCacheControl)
 			}
 		})
 	}
@@ -238,7 +238,7 @@ func TestServeV1ImagesGoldenSessions(t *testing.T) {
 			}
 			goldenReport(t, rep, w.Body.Bytes())
 			env.feed.check(t, true)
-			wantCC := credentialedCC
+			wantCC := privateCacheControl
 			if goldenV1NoStore[fx.Name] {
 				wantCC = noStoreCC
 			}
