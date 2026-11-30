@@ -128,12 +128,19 @@ type builtFilter struct {
 // Check is profaneSearchCheck(queries): clean when no query has text once trimmed; profane when any
 // query's text is; Unproven when that is not proven.
 func (c *Checker) Check(ctx context.Context, queries []string) Result {
+	uni := c.unicode()
 	var texts []string
 	for _, q := range queries {
-		if !isASCII(q) {
+		switch {
+		case isASCII(q):
+			if jsTrim(q) == "" {
+				continue
+			}
+		case uni == nil:
 			return Result{Unproven, ReasonText}
-		}
-		if jsTrim(q) == "" {
+		case !unicodeOK(q):
+			return Result{Unproven, ReasonTextInvalid}
+		case uni.trim(q) == "":
 			continue
 		}
 		if len(q) > MaxQueryBytes {
@@ -152,8 +159,17 @@ func (c *Checker) Check(ctx context.Context, queries []string) Result {
 		return Result{Unproven, reason}
 	}
 	for _, t := range texts {
-		bad, err := f.Profane(t)
-		if err != nil {
+		profane := f.Profane
+		if uni != nil {
+			profane = f.ProfaneUnicode
+		}
+		bad, err := profane(t)
+		switch {
+		case errors.Is(err, errTextInvalid):
+			return Result{Unproven, ReasonTextInvalid}
+		case errors.Is(err, errListUnicode):
+			return Result{Unproven, ReasonListUnicode}
+		case err != nil:
 			return Result{Unproven, ReasonText}
 		}
 		if bad {
@@ -161,6 +177,15 @@ func (c *Checker) Check(ctx context.Context, queries []string) Result {
 		}
 	}
 	return Result{Verdict: Clean}
+}
+
+// unicode is the tables Unicode text is decided with, nil while FEED_GO_SEARCH_PROFANITY_UNICODE is
+// off (or the checker has none).
+func (c *Checker) unicode() *unicodeTables {
+	if c == nil || !c.Unicode || c.Data == nil {
+		return nil
+	}
+	return c.Data.uni
 }
 
 func (c *Checker) now() time.Time {

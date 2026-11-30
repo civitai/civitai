@@ -3,8 +3,11 @@ package profanity
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -88,8 +91,11 @@ func parseUnicode(raw []byte) (*unicodeTables, error) {
 func runeMap(pairs [][2]int) (map[rune]rune, error) {
 	m := make(map[rune]rune, len(pairs))
 	for _, p := range pairs {
-		from, to := rune(p[0]), rune(p[1])
-		if from < utf8.RuneSelf || !utf8.ValidRune(from) || !utf8.ValidRune(to) || from == to {
+		if p[0] < utf8.RuneSelf || p[0] > unicode.MaxRune || p[1] < 0 || p[1] > unicode.MaxRune {
+			return nil, fmt.Errorf("%d -> %d", p[0], p[1])
+		}
+		from, to := rune(p[0]), rune(p[1]) //nolint:gosec // G115: both within [0, MaxRune] (checked above)
+		if !utf8.ValidRune(from) || !utf8.ValidRune(to) || from == to {
 			return nil, fmt.Errorf("%d -> %d", p[0], p[1])
 		}
 		if _, dup := m[from]; dup {
@@ -102,7 +108,7 @@ func runeMap(pairs [][2]int) (map[rune]rune, error) {
 
 // isSpace is JavaScript's `\s` (and trim's set) on one code point.
 func (u *unicodeTables) isSpace(r rune) bool {
-	if r < utf8.RuneSelf {
+	if 0 <= r && r < utf8.RuneSelf {
 		return isJSSpace(byte(r))
 	}
 	_, ok := u.space[r]
@@ -134,9 +140,193 @@ func (u *unicodeTables) lowerToASCII(s string) (string, bool) {
 	return b.String(), true
 }
 
-// ProfaneUnicode is `analyze(text).isProfane` on any text. Not implemented yet: every text is
-// ErrUnproven.
-func (f *Filter) ProfaneUnicode(text string) (bool, error) { return false, ErrUnproven }
+// The Unicode verdicts ProfaneUnicode cannot prove.
+var (
+	// errTextInvalid: invalid UTF-8 or U+FFFD. The request reader keeps invalid bytes as they are,
+	// while Node's decoder replaces them, and encoding/json replaces a lone surrogate escape that
+	// JavaScript keeps: a U+FFFD here may be any of them.
+	errTextInvalid = errors.New("profanity: text with invalid UTF-8 or U+FFFD")
+	// errListUnicode: non-ASCII text with an allow entry outside ASCII, which JavaScript lower-cases
+	// and searches for in ways this port does not reproduce.
+	errListUnicode = errors.New("profanity: non-ASCII text with an allow entry outside ASCII")
+)
 
-// profaneUnicode is Profane's algorithm on the text's UTF-16 code units. Not implemented yet.
-func (f *Filter) profaneUnicode(text string) bool { return false }
+// unicodeOK is whether text is one ProfaneUnicode reads: valid UTF-8 with no U+FFFD.
+func unicodeOK(text string) bool {
+	return utf8.ValidString(text) && !strings.ContainsRune(text, utf8.RuneError)
+}
+
+// ProfaneUnicode is `analyze(text).isProfane` on any text, as Profane is on ASCII text: ASCII text
+// through Profane's matcher (its allow set widened by the entries JavaScript lower-cases to ASCII),
+// any other through the code-point matcher below. errTextInvalid and errListUnicode are the texts it
+// cannot prove.
+func (f *Filter) ProfaneUnicode(text string) (bool, error) {
+	if f.uni == nil {
+		return false, ErrUnproven
+	}
+	if isASCII(text) {
+		return f.profaneASCII(text, f.allowLowered), nil
+	}
+	if !unicodeOK(text) {
+		return false, errTextInvalid
+	}
+	if f.allowNonASCII {
+		return false, errListUnicode
+	}
+	return f.profaneUnicode(text), nil
+}
+
+// applyUnicode is RegExpMatcher.applyTransformers on valid UTF-8 text, as apply is on ASCII: the
+// CharacterIterator's code points, each through the per-character maps (the ASCII table, then extra
+// past ASCII) and collapseDuplicates (by output code point), appended as String.fromCodePoint does.
+// The transformed text is returned as one byte per UTF-16 code unit: an ASCII unit as itself, any
+// other as 0x80, which Go's regexp reads as one character (U+FFFD) no ASCII literal matches and no
+// `\b` counts as a word character, exactly what a JavaScript regexp without the `u` flag sees in a
+// code unit past ASCII (the patterns are ASCII: Build refuses any other). With it, for each byte, the
+// UTF-16 index of the input character it came from (both units of an astral output carry it).
+func (c *chain) applyUnicode(text string, extra map[rune]rune) (string, []int) {
+	out := make([]byte, 0, len(text))
+	idx := make([]int, 0, len(text))
+	last := rune(-1)
+	remaining := 0
+	unlimited := false
+	pos := 0
+	for _, r := range text {
+		ch := r
+		if r < utf8.RuneSelf {
+			ch = rune(c.char[r])
+		} else if m, ok := extra[r]; ok {
+			ch = m
+		}
+		var keep bool
+		if ch == last {
+			keep = unlimited || remaining > 0
+			remaining--
+		} else {
+			th := c.def
+			if ch < utf8.RuneSelf {
+				th = c.threshold[ch]
+			}
+			last = ch
+			unlimited = th < 0
+			remaining = th - 1
+			keep = unlimited || th > 0
+		}
+		if keep {
+			switch {
+			case 0 <= ch && ch < utf8.RuneSelf:
+				out = append(out, byte(ch))
+				idx = append(idx, pos)
+			case ch < 0x10000:
+				out = append(out, 0x80)
+				idx = append(idx, pos)
+			default:
+				out = append(out, 0x80, 0x80)
+				idx = append(idx, pos, pos)
+			}
+		}
+		pos += utf16.RuneLen(r)
+	}
+	return string(out), idx
+}
+
+// profaneUnicode is Profane's algorithm on the text's UTF-16 code units, which is what obscenity and
+// SimpleProfanityFilter index: the match and interval ends widened over a surrogate pair, the word
+// around a match widened over the units `/[\s\W]/` does not match (ASCII word characters only: every
+// unit past ASCII is `\W`), and the allow set compared with that word's toLowerCase().trim().
+func (f *Filter) profaneUnicode(text string) bool {
+	units := utf16.Encode([]rune(text))
+	// The inclusive end, moved onto the low half when it is the high half of a pair (getAllMatches,
+	// getWhitelistedIntervals).
+	widen := func(end int) int {
+		if end < len(units)-1 && isHighSurrogate(units[end]) && isLowSurrogate(units[end+1]) {
+			return end + 1
+		}
+		return end
+	}
+	type interval struct{ lo, hi int }
+	var intervals []interval
+	wt, wmap := f.whitelist.applyUnicode(text, f.uni.white)
+	for _, term := range f.whitelisted {
+		// An ASCII term (Build keeps no other) can only match ASCII units: 0x80 is none of its bytes.
+		for lastEnd := 0; lastEnd <= len(wt); {
+			i := strings.Index(wt[lastEnd:], term)
+			if i < 0 {
+				break
+			}
+			start := lastEnd + i
+			intervals = append(intervals, interval{wmap[start], widen(wmap[start+len(term)-1])})
+			lastEnd = start + len(term)
+		}
+	}
+	bt, bmap := f.blacklist.applyUnicode(text, f.uni.black)
+	for _, re := range f.terms {
+		for _, m := range re.FindAllStringIndex(bt, -1) {
+			start, end := bmap[m[0]], widen(bmap[m[1]-1])
+			covered := false
+			for _, iv := range intervals {
+				if iv.lo <= start && end <= iv.hi {
+					covered = true
+					break
+				}
+			}
+			if covered {
+				continue
+			}
+			if f.allowedWord(units, start, end+1) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// allowedWord is isWhitelistedWord(extractFullWord(text, start, end)) on UTF-16 units: the word
+// widened over ASCII word characters, lower-cased, trimmed, and looked up. Every allow-set entry is
+// ASCII here (ProfaneUnicode hands back a list with any other), so a word that is not all ASCII once
+// lower-cased and trimmed is on no entry.
+func (f *Filter) allowedWord(units []uint16, start, end int) bool {
+	for start > 0 && units[start-1] < utf8.RuneSelf && isWordChar(byte(units[start-1])) {
+		start--
+	}
+	for end < len(units) && units[end] < utf8.RuneSelf && isWordChar(byte(units[end])) {
+		end++
+	}
+	var lowered []rune
+	for _, r := range utf16.Decode(units[start:end]) {
+		switch {
+		case 'A' <= r && r <= 'Z':
+			lowered = append(lowered, r+('a'-'A'))
+		case r < utf8.RuneSelf:
+			lowered = append(lowered, r)
+		default:
+			if l, ok := f.uni.lower[r]; ok {
+				lowered = append(lowered, []rune(l)...)
+			} else {
+				lowered = append(lowered, r) // lower-cases outside ASCII (or is a space trim may drop)
+			}
+		}
+	}
+	lo, hi := 0, len(lowered)
+	for lo < hi && f.uni.isSpace(lowered[lo]) {
+		lo++
+	}
+	for hi > lo && f.uni.isSpace(lowered[hi-1]) {
+		hi--
+	}
+	for _, r := range lowered[lo:hi] {
+		if r >= utf8.RuneSelf {
+			return false
+		}
+	}
+	word := string(lowered[lo:hi])
+	if _, ok := f.whitelistSet[word]; ok {
+		return true
+	}
+	_, ok := f.allowLowered[word]
+	return ok
+}
+
+func isHighSurrogate(u uint16) bool { return 0xd800 <= u && u <= 0xdbff }
+func isLowSurrogate(u uint16) bool  { return 0xdc00 <= u && u <= 0xdfff }
