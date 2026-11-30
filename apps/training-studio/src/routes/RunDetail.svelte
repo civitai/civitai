@@ -67,6 +67,7 @@
   import { directDatasetUrl, handoffReuse, isPairDataset, toReuseItems } from '$lib/reuse';
   import { extOfAir } from '$lib/media';
   import { buildDatasetZip, runZipTrigger, saveBlob } from '$lib/dataset-zip';
+  import { plural } from './trainingFlow';
   import { slugify } from '$lib/slug';
   import { RETENTION_DAYS, type EpochArchive } from '$lib/orchestrator-core';
   import { nonBlueSpend } from '$lib/buzz-balance.svelte';
@@ -320,7 +321,7 @@
     downloadError = '';
     try {
       const pad = Math.max(2, String(d.dataset.length).length);
-      const { blob } = await buildDatasetZip(
+      const { blob, failed } = await buildDatasetZip(
         d.dataset.map((item, i) => ({
           // An edit run keeps its control_1/ + main/ layout, which the edit Data step imports as pairs.
           base: item.path?.replace(/\.[^./]+$/, '') ?? String(i + 1).padStart(pad, '0'),
@@ -335,6 +336,8 @@
         return;
       }
       saveBlob(blob, `${slugify(d.name, 'dataset')}-dataset.zip`);
+      if (failed > 0)
+        downloadError = `${plural(failed, 'file')} couldn't be fetched — left out of the zip.`;
     } finally {
       downloading = false;
     }
