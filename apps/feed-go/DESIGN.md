@@ -1377,8 +1377,9 @@ with what Go served (site search: §18.6 "Serve-side parity").
   them). A request with an API credential is never replayed (`skipped_credential`): Node would
   resolve the key's own viewer and scopes again. The credential is read as loosely as any route reads
   it (`parityCredential`): any `Authorization` line, an empty one included, or any non-empty `token`
-  query value; on the model routes only `[id]` with `FEED_GO_V1_BEARER_AUTH` serves such a request
-  at all. A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
+  query value. The exceptions (`parityReplaysCredential`) are the images route's key answers (§13.8.1),
+  the list's answered keys (§16.12), and `[id]`'s answers to a `?token=` with no `Authorization` line
+  (§16.10), each replayed with its credential to the Node app a hand-back reaches. A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
   a 304 without a body, and Go's answer (a 200 or a 304) was computed over the whole body.
 - **Marked.** The replay carries `X-Feed-Go-Parity-Replay: 1` (`ParityReplayHeader`). The Node app
   (`src/server/trpc/feed-go-parity-replay.ts`) then does not shadow-sample it (it would be posted
@@ -4237,9 +4238,20 @@ cache fill `getBearerTokenUser` may trigger (its answer is discarded on this rou
 §4.2's `bearer-multiple-headers`, `bearer-malformed`, `bearer-unconfigured`, `bearer-key-*` and
 `bearer-last-used`. They are not seeded at 0 (§10): they cannot fire while the switch is off.
 
+**Serve-parity.** The Node sampler never mirrors a `?token=` request, so the serve-side parity sampler
+(§7.2) is what measures that form: an `[id]` answer computed with the credential decided (viewer class
+`api-key`) for a request with a non-empty `token` query value (`auth.AnyQueryToken`) and no
+`Authorization` line is replayed with the token, to the `/api/v1` Node app a hand-back reaches
+(`parityReplaysQueryToken`). Node's route reads the token nowhere but `requestCarriesCallerCredentials`
+(`src/server/utils/endpoint-helpers.ts`, via `requestCarriesQueryToken`): `PublicEndpoint` resolves no
+session and `withBlockScope` reads only the `Authorization` header, so the replay causes no key lookup
+and no `lastUsedAt` write, its body is the anonymous one (built from the `id` path parameter only; the
+400 and 404 bodies name the id, never the token), and its headers are the credentialed arm, which the
+replay compares. Any `Authorization` line, an empty one included, keeps the answer `skipped_credential`.
+
 **The shadow.** A sample never carries a key. With `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS=true` on the
 Node app (default off), an `[id]` request whose credential is an Authorization header (a `?token=` is
-still `skipped_credential`: the query string carries it) is sampled with `authorization: present` and
+not sampled: the query string carries it) is sampled with `authorization: present` and
 `x-feed-go-credential` in place of the key (`src/server/trpc/feed-go-shadow-credential.ts`): the bearer
 as `withBlockScope` reads it, described as `none`, `provider` / `service`, `dotted` or
 `key:<generateSecretHash of the bearer>` (the principal cache key, never the key). The list samples
@@ -4375,8 +4387,8 @@ off), as §16.10's are not. The serve-side parity sampler (§7.2) replays an ans
 answer with its credential, to the same Node app a hand-back reaches (`parityReplaysCredential`,
 viewer class `api-key-signed-out`): Node's own reading of the key is what the signed-out body is held
 to, so a key Node starts searching as its user shows as a body difference. An answered key had no
-`lastUsedAt` write due, so the replay's own read writes nothing new. `[id]`'s credentialed answers
-stay `skipped_credential`.
+`lastUsedAt` write due, so the replay's own read writes nothing new. `[id]` replays only its
+`?token=` answers (§16.10, "Serve-parity").
 
 **Serving it.** Credentialed list requests reach this service only once the deployment's credential
 bypass stops sending them to the Node app; until then the switch changes nothing observable.
