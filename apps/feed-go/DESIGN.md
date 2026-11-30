@@ -487,7 +487,8 @@ the authenticated viewer or for nobody.
   request was rewritten from `/api/trpc-go/<procedure>` (the router's path rewrite sets
   `X-Replaced-Path`) and `node-path` when it came on `/api/trpc/<procedure>` itself; `session` is
   `cookie` for any session cookie name (the REST routes' list), else `none`. This separates the
-  signed-out and signed-in Node-path routes' traffic from the transport routes'. Metric only: a client
+  signed-out and signed-in Node-path routes' traffic from the transport routes'. It counts only what a
+  weighted route sends here (its feed-go share), never the share that goes to the Node app. Metric only: a client
   that sends `X-Replaced-Path` itself moves a count, nothing else.
 - The viewer id comes **only** from the `sub` of a session token whose ES256 signature verifies
   against the auth hub's JWKS, with the same checks as `packages/civitai-auth/src/verify.ts`:

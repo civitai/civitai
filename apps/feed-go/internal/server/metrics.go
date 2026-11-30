@@ -356,7 +356,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "reason", "detail"}),
 		TRPCEntry: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_trpc_entry_total",
-			Help: "Requests reaching a public tRPC route, by endpoint, entry (trpc-go: rewritten from /api/trpc-go/<procedure>, X-Replaced-Path set; node-path: sent on /api/trpc/<procedure>) and session (cookie: names a session cookie; none). Counted on arrival, whatever the outcome.",
+			Help: "Requests reaching a public tRPC route, by endpoint, entry (trpc-go: rewritten from /api/trpc-go/<procedure>, X-Replaced-Path set; node-path: sent on /api/trpc/<procedure>) and session (cookie: names a session cookie; none). Counted on arrival, whatever the outcome; it sees only the requests the ingress split sends to this service, never the Node share of a weighted route.",
 		}, []string{EndpointLabel, "entry", "session"}),
 		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_parity_long_refused_total",

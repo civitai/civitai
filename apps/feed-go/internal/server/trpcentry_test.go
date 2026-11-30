@@ -54,6 +54,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 	get("/api/trpc/model.getAll", map[string]string{"Cookie": "__Secure-civ-token=t"})
 	get("/api/trpc/model.getAll", map[string]string{"X-Replaced-Path": "/api/trpc-go/model.getAll"})
 	get("/api/trpc/image.getInfinite", nil)
+	get("/api/trpc/image.getImagesAsPostsInfinite", map[string]string{"X-Replaced-Path": "/api/trpc-go/image.getImagesAsPostsInfinite", "Cookie": "civ-token=t"})
 	get("/api/trpc/model.getById", nil) // unrouted: never counted
 
 	want := []struct {
@@ -64,12 +65,35 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 		{EndpointModelGetAll, "trpc-go", "none", 1},
 		{EndpointModelGetAll, "node-path", "none", 0},
 		{EndpointInfinite, "node-path", "none", 1},
-		{EndpointAsPosts, "node-path", "none", 0},
+		{EndpointAsPosts, "trpc-go", "cookie", 1},
 	}
 	for _, w := range want {
 		v, ok := metricValue(t, reg, "feed_go_trpc_entry_total", map[string]string{"feed_endpoint": w.endpoint, "entry": w.entry, "session": w.session})
 		if !ok || v != w.n {
 			t.Errorf("feed_go_trpc_entry_total{%s,%s,%s} = %v (present %v), want %v", w.endpoint, w.entry, w.session, v, ok, w.n)
 		}
+	}
+	// Every other series is seeded and still 0: the unrouted request counted nowhere.
+	seen := map[string]bool{}
+	for _, w := range want {
+		seen[w.endpoint+"/"+w.entry+"/"+w.session] = true
+	}
+	total := 0.0
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
+		for _, entry := range []string{"trpc-go", "node-path"} {
+			for _, sess := range []string{"cookie", "none"} {
+				v, ok := metricValue(t, reg, "feed_go_trpc_entry_total", map[string]string{"feed_endpoint": e, "entry": entry, "session": sess})
+				if !ok {
+					t.Errorf("feed_go_trpc_entry_total{%s,%s,%s} is not seeded", e, entry, sess)
+				}
+				total += v
+				if !seen[e+"/"+entry+"/"+sess] && v != 0 {
+					t.Errorf("feed_go_trpc_entry_total{%s,%s,%s} = %v, want 0", e, entry, sess, v)
+				}
+			}
+		}
+	}
+	if total != 5 {
+		t.Errorf("feed_go_trpc_entry_total sums to %v over every series, want 5 (the five routed requests)", total)
 	}
 }
