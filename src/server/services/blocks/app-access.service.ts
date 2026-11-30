@@ -1,8 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 
-import { dbRead } from '~/server/db/client';
-// Static: the batched scan read is on the hot path of every `/apps/mine` render, and its
 // module imports no service.
 import { loadListingAssetScansBatch } from '~/server/services/blocks/listing-asset-scans';
 import {
