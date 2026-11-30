@@ -8,9 +8,9 @@ import { AppError } from '~/components/Apps/AppAssistant/YourApps';
  * Just above the chat's message box while the open app is paused: nothing starts it by itself (starting it pauses the
  * one that runs), so the user can, here. Follows the app while it starts, whoever started it.
  *
- * Start always starts on the first tap. That it pauses the running app is the button's description: shown as small
- * text inside the row on a phone, where a tooltip would only appear as the tap already starts it, and as the
- * tooltip (the text visually hidden) on a wider screen.
+ * Start always starts on the first tap. That it pauses the running app is the button's description: small text
+ * inside the row on a narrow screen or any touch screen, where a tooltip would only appear as the tap already starts
+ * it, and the tooltip (the text visually hidden) on a wide screen with a mouse.
  */
 export function PausedAppNotice({
   app,
@@ -68,12 +68,11 @@ export function PausedAppNotice({
             {name !== null && <span className="truncate">{name}</span>}
             {after && <span className="shrink-0 whitespace-pre">{after}</span>}
           </p>
-          {/* Under the state, in the same row: shown on a phone, the tooltip's words on a wider screen. */}
+          {/* Under the state, in the same row: hidden only at md and up with a hovering fine pointer. */}
           {pausesText && (
             <span
               id={pausesId}
-              title={pausesText}
-              className="text-dimmed truncate text-xs leading-4 md:sr-only"
+              className="truncate text-xs leading-4 text-gray-6 dark:text-dark-2 md:[@media(hover:hover)_and_(pointer:fine)]:sr-only"
             >
               {pausesText}
             </span>
@@ -95,7 +94,7 @@ export function PausedAppNotice({
             disabled={!pausesText}
             withArrow
             position="top-end"
-            // Not on touch: there the hint is in the row, and a tap starts at once.
+            // Not on touch: there the hint is shown in the row (at any width), and a tap starts at once.
             events={{ hover: true, focus: true, touch: false }}
           >
             <Button
