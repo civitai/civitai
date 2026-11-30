@@ -468,6 +468,7 @@ const caller = (over: Partial<RemixAppCaller> = {}): RemixAppCaller => ({
   features: { isGreen: false } as RemixAppCaller['features'],
   isGreenDomain: false,
   isApiCaller: false,
+  ownerView: true,
   ...over,
 });
 

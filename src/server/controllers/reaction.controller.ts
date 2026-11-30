@@ -45,7 +45,7 @@ import { loadEvents } from '~/server/events/load-events';
 import { hasEntityAccess } from '~/server/services/common.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
-import { credentialViews } from '~/server/auth/full-user-credential';
+import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { assertCommentActionable } from '~/server/controllers/commentv3.controller';
 import { getJudgingCrucibleIdsForImage } from '~/server/services/crucible.service';
 /**
@@ -249,7 +249,7 @@ export const toggleReactionHandler = async ({
     if (input.entityType === 'image') {
       const viewer = {
         id: input.entityId,
-        userId: ctx.user.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user.isModerator,
       };
       await assertImageVisibleToViewer(viewer).catch(async (error: unknown) => {

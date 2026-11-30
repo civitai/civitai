@@ -239,6 +239,15 @@ describe('image.getDetail visibility', () => {
     expect(await sees(MOD)).toBe(true);
   });
 
+  it.each(HIDDEN)(
+    'an image %s is NOT_FOUND to its owner on a scoped key, and answers on a full key',
+    async (_, state) => {
+      await seed(state);
+      expect(await sees(SELF, 1, keyOf(TokenScope.MediaRead))).toBe(false);
+      expect(await sees(SELF, 1, keyOf(TokenScope.Full))).toBe(true);
+    }
+  );
+
   it.each(['csam', 'minor'])(
     'an image held for %s review answers to its owner and a moderator, and to nobody else',
     async (hold) => {
@@ -294,6 +303,9 @@ describe('image.getDetail on a post on an owner-only model', () => {
     expect(await sees(SELF)).toBe(true);
     expect(await sees({ id: MODEL_OWNER })).toBe(true);
     expect(await sees(MOD)).toBe(true);
+    // The author's and the model owner's view needs a session or a full-access key.
+    expect(await sees(SELF, 1, keyOf(TokenScope.MediaRead))).toBe(false);
+    expect(await sees({ id: MODEL_OWNER }, 1, keyOf(TokenScope.MediaRead))).toBe(false);
   });
 
   it('answers to anyone when the model is not restricted', async () => {
@@ -357,6 +369,8 @@ describe('tag.getVotableTags on an image', () => {
       await seed(state);
       expect(await seesTags(SELF)).toBe(true);
       expect(await seesTags(MOD)).toBe(true);
+      expect(await seesTags(SELF, 1, keyOf(TokenScope.MediaRead))).toBe(false);
+      expect(await seesTags(SELF, 1, keyOf(TokenScope.Full))).toBe(true);
     }
   );
 

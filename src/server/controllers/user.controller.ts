@@ -1172,6 +1172,7 @@ export async function toggleFavoriteHandler({
       ids: [modelId],
       userId,
       isModerator: ctx.user.isModerator,
+      ownerView: false,
     });
 
   // Toggle review (on/off)

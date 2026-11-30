@@ -106,6 +106,7 @@ import {
   credentialViews,
   isSessionOrFullUserKey,
 } from '~/server/services/oauth/enforce-token-scope';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { Flags } from '~/shared/utils/flags';
 import {
   BlockImageReason,
@@ -1206,10 +1207,11 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
   try {
     const ownerBlockedMedia = !!ctx.features?.ownerBlockedMedia;
     // `ownerCsamMarked` is read by `ownerMediaAllowed` and is not part of the response.
+    const ownerViewerId = ownerOrModeratorViewer(ctx)?.id;
     const [{ ownerCsamMarked, ...image }, eventDecorations] = await Promise.all([
       getImage({
         ...input,
-        userId: ctx.user?.id,
+        userId: ownerViewerId,
         isModerator: ctx.user?.isModerator,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         shownReviewImageLevels: shownReviewImageLevelsFor(ctx),
@@ -1234,7 +1236,7 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
     ]);
     // Told only to the owner, and only for a review they can already see.
     const deleteAfterReview =
-      ctx.user?.id === image.user.id && (await imagesPendingDeletion([image.id])).has(image.id);
+      ownerViewerId === image.user.id && (await imagesPendingDeletion([image.id])).has(image.id);
     const result = {
       ...image,
       eventDecoration: eventDecorations[image.id] ?? null,
@@ -1331,6 +1333,7 @@ export const getImageResourcesHandler = async ({
     const { resources, visibleSignedOut } = await getImageResources({
       ...input,
       viewer: ctx.user,
+      ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
     });
     // The edge cache replays this body to every caller of the URL, signed in or not, so an image
@@ -1390,7 +1393,8 @@ export const getImageContestCollectionDetailsHandler = async ({
   ctx: Context;
 }) => {
   try {
-    const userId = ctx.user?.id;
+    // A scoped key is no owner here: no rejection reasons, own scores or permission bypass.
+    const userId = ownerOrModeratorViewer(ctx)?.id;
     const isModerator = ctx.user?.isModerator;
     // An image the viewer may not open gets the same answer as an id with no contest entries.
     const image = await assertImageVisibleToViewer({

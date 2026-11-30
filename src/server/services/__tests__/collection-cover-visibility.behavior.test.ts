@@ -469,11 +469,21 @@ describe('updateCollectionCoverImage', () => {
     imageId: number,
     isModerator = false,
     userId = OWNER,
-    asModerator = isModerator
+    asModerator = isModerator,
+    ownerView = true
   ) =>
     updateCollectionCoverImage({
-      input: { id: COLLECTION, imageId, userId, isModerator, asModerator },
+      input: { id: COLLECTION, imageId, userId, isModerator, asModerator, ownerView },
     });
+
+  it("sets the owner's own postless upload only with the owner's view (a session or full key)", async () => {
+    await expect(setCover(OWNER_UPLOAD, false, OWNER, false, false)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
+    await setCover(OWNER_UPLOAD);
+    expect(dbMock.dbWrite.collection.update).toHaveBeenCalledTimes(1);
+  });
 
   it("refuses the owner's own blocked image, which a moderator may set", async () => {
     await expect(setCover(OWNER_REMOVED)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -534,6 +544,7 @@ describe('updateCollectionCoverImage', () => {
             itemKey: 'imageId',
             ids: [REMOVED],
             userId: OWNER,
+            ownerView: true,
           }),
       ],
     ])(
@@ -549,6 +560,7 @@ describe('updateCollectionCoverImage', () => {
           itemKey: 'imageId',
           ids: [REMOVED],
           userId: OWNER,
+          ownerView: true,
           isModerator: true,
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -560,6 +572,7 @@ describe('updateCollectionCoverImage', () => {
           itemKey: 'imageId',
           ids: [PUBLISHED],
           userId: OWNER,
+          ownerView: true,
         })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
@@ -598,6 +611,7 @@ describe('upsertCollection with no cover sent', () => {
     vi.mocked(dbMock.dbWrite.collection.update).mockResolvedValue({ id: COLLECTION } as never);
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION,
         name: 'renamed',
         image: null,

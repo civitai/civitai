@@ -5125,6 +5125,7 @@ export const upsertModel = async (
             isModerator,
             modelId: id,
             type: 'Model',
+            ownerView: false,
           },
         }).catch((error) =>
           logToAxiom({
@@ -7659,7 +7660,14 @@ async function addModelToShowcaseCollection({
     return;
   }
   const status = await saveItemInCollections({
-    input: { collections: [{ collectionId }], modelId, type: 'Model', userId, isModerator },
+    input: {
+      collections: [{ collectionId }],
+      modelId,
+      type: 'Model',
+      userId,
+      isModerator,
+      ownerView: false,
+    },
   });
   if (status !== 'added') throw refused();
 }

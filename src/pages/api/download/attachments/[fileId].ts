@@ -80,6 +80,7 @@ export default PublicEndpoint(
     const file = await getFileWithPermission({
       fileId,
       userId: user?.id,
+      ownerView: credential.ownerView,
       isModerator: user?.isModerator,
     });
 
