@@ -6400,6 +6400,7 @@ export const getEntityCoverImage = async ({
         WHERE e."entityType" = 'Image'
           AND ${imageVisible}
           AND ${coverRated}
+          AND ${coverNotBlocked}
           AND ${modelNotWithheld}
           AND ${withinHeldGallery}
           AND ${baseModelAllowed}

@@ -789,6 +789,20 @@ describe('a ToS-violating first image on a model, version or post', () => {
       expect(await coverOf(entityType, entityId, viewers[who])).toBe(3531);
     });
   });
+
+  describe('named as an Image cover itself', () => {
+    it.each(['anonymous', 'stranger'] as const)('is not served to a %s viewer', async (who) => {
+      expect(await coverOf('Image', 3531, viewers[who])).toBeNull();
+    });
+
+    it.each(['owner', 'moderator'] as const)('is kept for the %s', async (who) => {
+      expect(await coverOf('Image', 3531, viewers[who])).toBe(3531);
+    });
+
+    it('CONTROL: its clean sibling is served to a stranger', async () => {
+      expect(await coverOf('Image', 3532, viewers.stranger)).toBe(3532);
+    });
+  });
 });
 
 describe('a cover at the Blocked level with no block recorded', () => {
