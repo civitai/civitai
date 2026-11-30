@@ -8,6 +8,7 @@ import { REWORD_OF_META_KEY } from '@civitai/db/knights';
 import { createQueueDb } from '../../../test/pglite-kysely';
 import { seedImage, seedPlayer } from '../../../test/seed';
 import { ensureVotePartitions } from '../queue/queue.service';
+import { RETIRED_WHILE_REPORTED_META_KEY } from './close';
 import { castYesNoVote } from './vote';
 import { parseCsv } from './csv';
 import { importYesNo, importYesNoChunk, toYesNoRows } from './import';
@@ -46,7 +47,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await pg.exec(
-    `TRUNCATE "KnightsQueueItem","KnightsVote","Image","Post","NewOrderPlayer","NewOrderSmite","KnightsPlayerDay" RESTART IDENTITY CASCADE; DELETE FROM "KnightsQuestion" WHERE key LIKE 'knights.yesno.%'`
+    `TRUNCATE "KnightsQueueItem","KnightsQuestionReport","KnightsVote","Image","Post","NewOrderPlayer","NewOrderSmite","KnightsPlayerDay" RESTART IDENTITY CASCADE; DELETE FROM "KnightsQuestion" WHERE key LIKE 'knights.yesno.%'`
   );
 });
 
@@ -383,6 +384,58 @@ describe('importYesNo', () => {
         resolvedAt: null,
         meta: { moderation: { action: 'restored', by: 4 }, caseId: 'c1' },
       });
+    });
+
+    it('leaves the words and image of a question players reported as they are, counted as moderated', async () => {
+      await importYesNo(db, load(line({ id: 'a' })));
+      await pg.exec(`UPDATE "KnightsQueueItem" SET "status"='Reported' WHERE "externalId" = 'a'`);
+
+      const again = await importYesNo(
+        db,
+        load(line({ id: 'a', question: 'Is a cap worn?', image: '11' }))
+      );
+
+      expect(again).toMatchObject({ updated: 0, moderated: 1 });
+      expect((await items())[0]).toMatchObject({
+        status: 'Reported',
+        prompt: 'Is a hat worn?',
+        imageId: 10,
+      });
+    });
+
+    const reportFiveTimes = () =>
+      pg.exec(
+        `UPDATE "KnightsQueueItem" SET "status"='Reported' WHERE "externalId" = 'a';
+         INSERT INTO "KnightsQuestionReport" ("playerId","itemId","reason","questionKey","imageId")
+         SELECT p, id, 'question', "questionKey", "imageId" FROM "KnightsQueueItem", generate_series(1, 5) p`
+      );
+    const openReports = async () =>
+      (await pg.query(`SELECT 1 FROM "KnightsQuestionReport" WHERE "resolvedAt" IS NULL`)).rows
+        .length;
+
+    it('retires a reported question the producer withdrew, keeping its reports for when it is listed again', async () => {
+      await importYesNo(db, load(line({ id: 'a' })));
+      await reportFiveTimes();
+
+      const result = await importYesNo(db, [], { retire: ['a'] });
+
+      expect(result).toMatchObject({ retired: 1 });
+      expect((await items())[0]).toMatchObject({ status: 'Closed', reason: 'retired' });
+      expect(await openReports()).toBe(5);
+    });
+
+    it('brings a reported question the producer withdrew and lists again back as reported, for a moderator', async () => {
+      await importYesNo(db, load(line({ id: 'a' })));
+      await reportFiveTimes();
+      await importYesNo(db, [], { retire: ['a'] });
+
+      const again = await importYesNo(db, load(line({ id: 'a' })));
+
+      expect(again).toMatchObject({ updated: 1 });
+      const [item] = await items();
+      expect(item).toMatchObject({ status: 'Reported', reason: null, resolvedAt: null });
+      expect(item.meta).not.toHaveProperty(RETIRED_WHILE_REPORTED_META_KEY);
+      expect(await openReports()).toBe(5);
     });
 
     it('keeps a moderator-retired question closed and counts it as moderated, not unchanged', async () => {

@@ -897,3 +897,110 @@ describe('submitVersion — a staff submit on the owner’s behalf (platform upd
     await settleFollowUps();
   });
 });
+
+describe('submitVersion — the storage SDK floor (a hard refusal, override or not)', () => {
+  /** A storage app: one private collection. */
+  const STORAGE_APP = {
+    ...VALID,
+    scopes: ['apps:storage'],
+    storage: { collections: { prefs: { visibility: 'private' } } },
+  };
+  const OWN_ACCENT = { 'src/index.css': '.app { --civitai-color-primary: #7c3aed; }' };
+  /** Distinct from the storage minimum (0.33.0) and from CIVITAI_SDK_FLOOR. */
+  const OLD_SDK = '0.32.4';
+  const npmLock = (sdk: string | null) =>
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages:
+        sdk === null
+          ? { 'node_modules/left-pad': { version: '1.3.0' } }
+          : {
+              'node_modules/@civitai/sdk': { version: sdk },
+            },
+    });
+  const OVERRIDE = [{ package: '@civitai/sdk', installed: OLD_SDK, minimum: CIVITAI_SDK_FLOOR }];
+  const submit = async (
+    manifest: Record<string, unknown>,
+    files: Record<string, string>,
+    override = true
+  ) =>
+    submitVersion({
+      bundleBuffer: await bundle(manifest, { ...OWN_ACCENT, ...files }),
+      submittedByUserId: 1,
+      submitterIsModerator: false,
+      ...(override ? { sdkFloorOverride: OVERRIDE } : {}),
+    }).then(
+      async (r) => {
+        await settleFollowUps();
+        return { queued: r.slug };
+      },
+      (e: unknown) => ({ refused: e as Error })
+    );
+
+  it('🔴 a storage app on @civitai/sdk below 0.33 is refused even with the override, before anything is stored', async () => {
+    const out = await submit(STORAGE_APP, { 'package-lock.json': npmLock(OLD_SDK) });
+    expect('refused' in out && out.refused.name).toBe('StorageSdkFloorRefusal');
+    expect('refused' in out && out.refused.message).toBe(
+      'This app declares storage and its package-lock.json installs @civitai/sdk 0.32.4. ' +
+        'Upgrade to @civitai/sdk 0.33.0 or later (npm install @civitai/sdk@latest) and resubmit: ' +
+        'App Storage document replies no longer carry the legacy counters, marks and viewer ' +
+        'fields, and @civitai/sdk older than 0.33.0 refuses every document without them. ' +
+        '--allow-outdated-sdk does not apply to apps that declare storage.'
+    );
+    expect(storage.commitFiles).not.toHaveBeenCalled();
+    expect(db.createPublishRequest).not.toHaveBeenCalled();
+  });
+
+  it('🔴 the same, without the override, and through a pnpm lockfile (named in the refusal)', async () => {
+    const pnpmLock = [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  .:',
+      '    dependencies:',
+      "      '@civitai/sdk':",
+      '        specifier: ^0.29.0',
+      '        version: 0.29.1',
+      '',
+    ].join('\n');
+    const out = await submit(
+      { ...STORAGE_APP, buildCommand: 'pnpm run build', outputDir: 'dist' },
+      { 'package.json': '{}', 'pnpm-lock.yaml': pnpmLock },
+      false
+    );
+    expect('refused' in out && out.refused.message).toMatch(
+      /^This app declares storage and its pnpm-lock\.yaml installs @civitai\/sdk 0\.29\.1\. Upgrade to @civitai\/sdk 0\.33\.0 or later \(pnpm add @civitai\/sdk@latest\)/
+    );
+    expect(db.createPublishRequest).not.toHaveBeenCalled();
+  });
+
+  it('a storage app on exactly 0.33.0 is queued (the boundary)', async () => {
+    expect(await submit(STORAGE_APP, { 'package-lock.json': npmLock('0.33.0') })).toEqual({
+      queued: 'my-app',
+    });
+    expect(db.createPublishRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('an app WITHOUT storage on an old SDK, with the override, is still queued, the override recorded', async () => {
+    expect(await submit(VALID, { 'package-lock.json': npmLock(OLD_SDK) })).toEqual({
+      queued: 'my-app',
+    });
+    const data = (
+      db.createPublishRequest.mock.calls[0]![0] as unknown as {
+        data: { fileSummary: { sdkFloor?: { override: unknown } } };
+      }
+    ).data;
+    expect(data.fileSummary.sdkFloor?.override).toEqual(OVERRIDE);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['no lockfile (an SDK from a CDN, or none)', {}],
+    [
+      'a lockfile that does not name @civitai/sdk (its own storage client)',
+      { 'package-lock.json': npmLock(null) },
+    ],
+    ['an unreadable lockfile', { 'package-lock.json': 'not json at all' }],
+  ])('a storage app with no detectable @civitai/sdk is queued: %s', async (_case, files) => {
+    expect(await submit(STORAGE_APP, files, false)).toEqual({ queued: 'my-app' });
+    expect(db.createPublishRequest).toHaveBeenCalledTimes(1);
+  });
+});

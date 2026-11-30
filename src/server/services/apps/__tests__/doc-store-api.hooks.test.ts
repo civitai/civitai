@@ -1350,11 +1350,7 @@ describe('a change between the hook and the write is a version_conflict', () => 
     expect(r.body.code).toBe('version_conflict');
     // What landed is the racing write, and nothing of the refused one.
     const doc = (await call({ token, method: 'GET', path: `/cards/${key}` })).body;
-    expect(doc).toMatchObject({
-      data: { title: 'sneaked in', locked: true },
-      counters: {},
-      marks: {},
-    });
+    expect(doc).toMatchObject({ data: { title: 'sneaked in', locked: true } });
   });
 
   it('a stale ifVersion is refused before the hook is asked', async () => {
