@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as LagHelpers from '~/server/db/db-lag-helpers';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -47,6 +48,19 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<typeof PostService>()),
   getPostsInfinite: posts,
 }));
+// Models a recent write flagged: getDbWithoutLag routes their reads to the primary.
+const { laggedModels } = vi.hoisted(() => ({ laggedModels: new Set<number>() }));
+vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => {
+  const actual = await importOriginal<typeof LagHelpers>();
+  const { dbMock } = await import('~/__tests__/mocks/db.mock');
+  return {
+    ...actual,
+    getDbWithoutLag: async (...args: Parameters<typeof actual.getDbWithoutLag>) =>
+      args[0] === 'model' && laggedModels.has(Number(args[1]))
+        ? dbMock.dbWrite
+        : actual.getDbWithoutLag(...args),
+  };
+});
 vi.mock('~/server/services/promotion.service', () => ({
   getSponsoredGalleryPost: async () => undefined,
 }));
@@ -495,6 +509,19 @@ describe('image.getImagesForModelVersion viewer filtering', () => {
       expect(
         await run({ user: { id: OWNER }, features: { canViewNsfw: true }, ...scoped }, held)
       ).toEqual([1, 2, 3]);
+    });
+
+    // The replica has not seen the flag yet; the primary has, and the write flagged the model.
+    it('reads a just-flagged hold from the primary', async () => {
+      dbMock.dbWrite.model.findUnique.mockResolvedValue({ userId: OWNER, ...held } as never);
+      const notHeld = { minor: false, sfwOnly: false };
+      expect(await run(uncapped, notHeld)).toEqual([1, 2, 3, 4, 5]);
+      laggedModels.add(10);
+      try {
+        expect(await run(uncapped, notHeld)).toEqual([1, 2, 3]);
+      } finally {
+        laggedModels.delete(10);
+      }
     });
 
     it('serves it whole to the owner and a moderator on a session', async () => {

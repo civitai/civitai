@@ -330,6 +330,8 @@ const COVER_EXCLUDED_LEVELS = [0, NsfwLevel.Blocked];
 export type CoverMinorRule = 'strict' | 'minorContent';
 
 type CoverCoreImage = {
+  ingestion: ImageIngestionStatus | string;
+  blockedFor: string | null;
   needsReview: string | null;
   tosViolation: boolean;
   acceptableMinor: boolean;
@@ -338,10 +340,11 @@ type CoverCoreImage = {
 };
 
 /**
- * The checks every cover passes, whoever is shown it. `coverCoreSql` and `isCoverCore` are its
- * twins: change all three together.
+ * The checks every cover passes, whoever is shown it, including no block marker. `coverCoreSql`
+ * and `isCoverCore` are its twins: change all three together.
  */
 export const coverCoreWhere = (minor: CoverMinorRule): Prisma.ImageWhereInput[] => [
+  noBlockMarkerWhere(),
   { needsReview: null },
   { tosViolation: false },
   { acceptableMinor: false },
@@ -351,7 +354,8 @@ export const coverCoreWhere = (minor: CoverMinorRule): Prisma.ImageWhereInput[] 
 
 /** `coverCoreWhere` as SQL over `"Image" i`. */
 export const coverCoreSql = (minor: CoverMinorRule) => Prisma.sql`(
-  i."needsReview" IS NULL
+  NOT ${hasBlockMarkerSql()}
+  AND i."needsReview" IS NULL
   AND i."tosViolation" = FALSE
   AND i."acceptableMinor" = FALSE
   AND i."nsfwLevel" NOT IN (${Prisma.join(COVER_EXCLUDED_LEVELS)})
@@ -367,11 +371,12 @@ export const coverCoreSql = (minor: CoverMinorRule) => Prisma.sql`(
 
 /** `coverCoreWhere` over an image already read. */
 export const isCoverCore = (image: CoverCoreImage, minor: CoverMinorRule) =>
+  // An unrated (NULL) level fails, as NOT IN does in SQL.
+  image.nsfwLevel != null &&
+  !hasBlockMarker({ ...image, nsfwLevel: image.nsfwLevel }) &&
   image.needsReview === null &&
   image.tosViolation === false &&
   image.acceptableMinor === false &&
-  // An unrated (NULL) level fails, as NOT IN does in SQL.
-  image.nsfwLevel != null &&
   !COVER_EXCLUDED_LEVELS.includes(image.nsfwLevel) &&
   (minor === 'strict'
     ? image.minor === false

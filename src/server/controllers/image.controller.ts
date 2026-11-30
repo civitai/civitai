@@ -13,6 +13,7 @@ import { trackLikenessRequests } from '~/server/services/moderator.service';
 import { mapToViolationType, tosReasonUserMessage } from '~/server/common/tos-reasons';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
+import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
 import { getUserFollows, imageTagsCache } from '~/server/redis/caches';
 import { reportAcceptedReward } from '~/server/rewards';
 import type { GetByIdInput } from '~/server/schema/base.schema';
@@ -409,10 +410,22 @@ export const getImagesForModelVersionHandler = async ({
   if (await isGalleryWithheldFrom(ctx, { modelVersionId: input.id })) return {};
   const [byVersion, version] = await Promise.all([
     getImagesForModelVersionCache([input.id]),
-    dbRead.modelVersion.findUnique({
-      where: { id: input.id },
-      select: { modelId: true, model: { select: { userId: true, minor: true, sfwOnly: true } } },
-    }),
+    dbRead.modelVersion
+      .findUnique({
+        where: { id: input.id },
+        select: { modelId: true, model: { select: { userId: true, minor: true, sfwOnly: true } } },
+      })
+      .then(async (row) => {
+        if (!row) return row;
+        // A just-written hold is read from the primary while the replica may not have it yet.
+        const db = await getDbWithoutLag('model', row.modelId);
+        if (db === dbRead) return row;
+        const model = await db.model.findUnique({
+          where: { id: row.modelId },
+          select: { userId: true, minor: true, sfwOnly: true },
+        });
+        return model ? { ...row, model } : row;
+      }),
   ]);
   // A minor or SFW-only model's showcase is held at its gallery level, as in the gallery.
   const wholeShowcase =

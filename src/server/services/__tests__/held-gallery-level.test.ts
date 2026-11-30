@@ -93,6 +93,7 @@ describe('getHeldGalleryLevel', () => {
 
   it('does not empty a page of posts over one it cannot find', async () => {
     dbMock.dbRead.post.findMany.mockResolvedValueOnce([{ id: 7, modelVersionId: null }] as never);
+    dbMock.dbWrite.post.findMany.mockResolvedValueOnce([] as never);
     expect(await getHeldGalleryLevel({ postIds: [7, 100] })).toBeUndefined();
   });
 
@@ -145,6 +146,7 @@ describe('getHeldGalleryLevel', () => {
 
   it('serves nothing for a post it cannot find', async () => {
     dbMock.dbRead.post.findMany.mockResolvedValueOnce([] as never);
+    dbMock.dbWrite.post.findMany.mockResolvedValueOnce([] as never);
     expect(await getHeldGalleryLevel({ postId: 100 })).toBe(0);
   });
 
@@ -234,6 +236,7 @@ describe('getHeldGalleryLevel', () => {
     const lookup = dbMock.dbRead.post.findMany;
     const found = lookup.getMockImplementation();
     lookup.mockResolvedValueOnce([] as never);
+    dbMock.dbWrite.post.findMany.mockResolvedValueOnce([] as never);
     expect(await getHeldGalleryLevel({ postId: 100 })).toBe(0);
 
     lookup.mockImplementation(found as never);
@@ -263,10 +266,13 @@ describe('getHeldLevelsByPost', () => {
     });
   });
 
-  it('leaves out a post not yet on the replica', async () => {
+  it('holds a post not yet on the replica by the version the primary has it on', async () => {
     dbMock.dbRead.post.findMany.mockResolvedValueOnce([{ id: 100, modelVersionId: 10 }] as never);
 
-    expect([...(await getHeldLevelsByPost([100, 200])).keys()]).toEqual([100]);
+    expect(Object.fromEntries(await getHeldLevelsByPost([100, 200]))).toEqual({
+      100: { level: 1, ownerId: 11 },
+      200: { level: 2, ownerId: 22 },
+    });
   });
 
   it("still holds a post when its model's owner cannot be found", async () => {

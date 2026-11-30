@@ -162,6 +162,10 @@ type Config struct {
 	// model.getAll request with `pending` (the unrated level clause, and the uncached pending image
 	// read from the replica). Off, `pending: true` is the `input-pending` fallback.
 	GetAllServeInputPending bool
+	// GetAllNullParity is FEED_GO_GETALL_NULL_PARITY (default off): read a model.getAll input's JSON
+	// nulls as the app's schema does (a refused one is the app's ZodError 400 where it is the only
+	// issue, else the hand-back; `limit: null` is limit 0). Off, a null reads as an absent key.
+	GetAllNullParity bool
 	// GetAllServeSortRecentlyAdded is FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED (default off): compute a
 	// model.getAll request sorted Recently Added beside a collection (the CollectionItem join). Off, it
 	// is the `model-sort-recently-added` fallback, as it stays without a collection (Node's 400).
@@ -602,6 +606,7 @@ func Load() (*Config, error) {
 		GetAllServeInputPage:               boolEnv("FEED_GO_GETALL_SERVE_INPUT_PAGE", false),
 		GetAllServeInputUnknownKey:         boolEnv("FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", false),
 		GetAllServeInputPending:            boolEnv("FEED_GO_GETALL_SERVE_INPUT_PENDING", false),
+		GetAllNullParity:                   boolEnv("FEED_GO_GETALL_NULL_PARITY", false),
 		GetAllServeSortRecentlyAdded:       boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
 		GetAllServeGallerySettingsMiss:     boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
 		TierMetadataKey:                    tierMetadataKey(),

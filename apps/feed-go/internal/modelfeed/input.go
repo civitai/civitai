@@ -190,6 +190,11 @@ type Ports struct {
 	// level clause and the uncached pending image read). Off, `pending: true` is the `input-pending`
 	// fallback.
 	Pending bool
+	// NullParity is FEED_GO_GETALL_NULL_PARITY: read a JSON null as the schema does. On a key the
+	// schema refuses null on, it is the app's ZodError 400 where that is the input's only issue
+	// (nodeanswer.GetAllInputNull), else the hand-back; `limit: null` is limit 0 (the schema's
+	// `Number(null)`). Off, a null reads as an absent key, as before.
+	NullParity bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -255,6 +260,12 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		// Before every other key: the answer is the schema's, and it is decided on the whole input.
 		return nil, pageAnswer(m)
 	}
+	if p.NullParity {
+		// Before the unsupported keys: a null on any of them is the schema's 400 too.
+		if err := nullAnswer(m); err != nil {
+			return nil, err
+		}
+	}
 	for _, k := range unsupportedKeys {
 		if (k == "ids" && p.IDs) || (k == "followed" && p.Followed) || (k == "newCreators" && p.NewCreators) ||
 			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
@@ -286,6 +297,9 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if in.Limit, err = intIn(v, 0, 100); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "limit", "limit: %v", err)
 		}
+	} else if ok && p.NullParity {
+		// `z.preprocess((val) => Number(val), …)`: Number(null) is 0, a limit of 0.
+		in.Limit = 0
 	}
 	// numericCursor is a cursor sent as a JSON number, read only for Recently Added (below).
 	var numericCursor any
