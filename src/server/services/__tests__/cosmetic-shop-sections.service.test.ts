@@ -156,7 +156,17 @@ describe('getShopSectionsWithItems viewer gating', () => {
     const where = capturedShopItemWhere();
     expect(capturedCosmeticWhere()).toEqual({});
     expect(where.status).toBeUndefined();
-    expect(where.AND).toBeUndefined();
+    expect(where.listed).toBeUndefined();
+  });
+
+  // A section whose items have all expired must drop out for moderators as it
+  // does for everyone, or mods see the shop's dead seasonal sections.
+  it('moderator: expired items are filtered like everyone else', async () => {
+    await getShopSectionsWithItems({ isModerator: true });
+
+    expect(capturedShopItemWhere().AND).toEqual([
+      { OR: [{ availableTo: { gte: expect.any(Date) } }, { availableTo: null }] },
+    ]);
   });
 
   // Prisma DROPS an empty relation filter rather than reading it as "the

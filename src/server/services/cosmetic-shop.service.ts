@@ -1089,19 +1089,16 @@ export const getShopSectionsWithItems = async ({
           ]),
     ],
     archivedAt: null,
+    // Expired items hide for moderators too, so a section whose sale has
+    // ended drops out as empty instead of showing mods a dead shelf.
+    // Under AND rather than a second `OR` key, which would overwrite the
+    // pack branch above and take the block filter with it.
+    AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
     // Creator items in official sections can lose their Published
     // status after being featured (revert/reject), or be delisted by
-    // their creator while staying Published — hide both.
-    ...(isModerator
-      ? {}
-      : {
-          status: CosmeticShopItemStatus.Published,
-          listed: true,
-          // Under AND rather than a second `OR` key, which would
-          // overwrite the pack branch above and take the block filter
-          // with it.
-          AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
-        }),
+    // their creator while staying Published — hide both. Moderators
+    // still see them, to review drafts in place.
+    ...(isModerator ? {} : { status: CosmeticShopItemStatus.Published, listed: true }),
   };
   // Sections that also take every shop item carrying their event tag. Read separately because a
   // tag-only section has no placed items, and the query below otherwise drops it as empty.
