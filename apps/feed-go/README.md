@@ -191,7 +191,8 @@ The site search's serve-side parity replay (`POST /api/search/*`, under
 hits as `membership`. With `FEED_GO_SEARCH_PARITY_FACET_COUNTS=true` (default off) such a replay is
 `facet_counts` instead only when every index the request read moved between a read of its
 `updatedAt` just before the served backend call and one after Node's answer (the search backend's own
-host and key; `feed_go_search_parity_index_reads_total`, `feed_go_search_parity_churn_total`); a
+host, read with `FEED_GO_SEARCH_METADATA_API_KEY` when set, else the search key; a key without the
+backend's `indexes.get` action counts `result="forbidden"`; `feed_go_search_parity_index_reads_total`, `feed_go_search_parity_churn_total`); a
 failed read, an index that did not move, a zero-hit query, a facet search, and a facet value or count
 on one side only stay `membership` (DESIGN.md §18.6).
 
