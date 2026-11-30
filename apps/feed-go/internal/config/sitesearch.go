@@ -37,6 +37,11 @@ type SiteSearch struct {
 	// read moved between the served call and Node's answer (server.ServeParity.SearchFacetCounts,
 	// server.SearchDeps.IndexStamps).
 	ParityFacetCounts bool
+	// ServeProfanity is FEED_GO_SEARCH_SERVE_PROFANITY (default off): on the SFW site, a search the
+	// profanity check refuses (verdict profane) is answered here with the Node app's 422 refusal,
+	// after the rate limit counted it as Node does, instead of handed back (`search-profanity`). An
+	// unproven verdict is handed back either way.
+	ServeProfanity bool
 }
 
 // LoadSiteSearch reads the SiteSearch settings from the environment.
@@ -57,6 +62,7 @@ func LoadSiteSearch() SiteSearch {
 		LeanPassthrough: boolEnv("FEED_GO_SEARCH_LEAN_PASSTHROUGH", false),
 
 		ParityFacetCounts: boolEnv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", false),
+		ServeProfanity:    boolEnv("FEED_GO_SEARCH_SERVE_PROFANITY", false),
 	}
 }
 

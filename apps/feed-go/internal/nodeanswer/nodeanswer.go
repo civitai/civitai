@@ -51,6 +51,11 @@ const (
 	// InfiniteNoInput: the 400 image.getInfinite answers a GET with no `input` (tRPC passes `undefined`
 	// to getInfiniteImagesSchema, whose ZodError is the message). FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE.
 	InfiniteNoInput Kind = "infinite-no-input"
+	// SearchProfanity: the 422 `/api/search/*` answers on the SFW site to a search its profanity check
+	// refuses (src/pages/api/search/[...path].ts, after the rate limit). Not decided by the request
+	// alone: the verdict reads the moderators' lists (internal/profanity), and only a `profane`
+	// verdict carries it. FEED_GO_SEARCH_SERVE_PROFANITY.
+	SearchProfanity Kind = "search-profanity"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -62,6 +67,10 @@ const (
 	UnauthorizedBody = `{"error":"Unauthorized"}`
 	// MethodNotAllowedBody is MixedAuthEndpoint's 405 (src/server/utils/endpoint-helpers.ts).
 	MethodNotAllowedBody = `{"error":"Method not allowed"}`
+	// SearchRefusedBody is the site-search profanity refusal's 422 (src/pages/api/search/[...path].ts,
+	// `code` SEARCH_REFUSED_CODE). Held to the real handler through
+	// testdata/golden/site-search-refusal/refused.json.
+	SearchRefusedBody = `{"message":"This search is not allowed.","code":"search_refused","type":"invalid_request"}`
 )
 
 // Answer is the response, as the Node route writes it, less the headers every answer of that route

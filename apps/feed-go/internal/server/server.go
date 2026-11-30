@@ -394,6 +394,10 @@ type Server struct {
 	// ServeSearch is FEED_GO_SERVE_SEARCH (default off); off, every request on the public
 	// `/api/search/*` route is the search-off fallback.
 	ServeSearch bool
+	// SearchServeProfanity is FEED_GO_SEARCH_SERVE_PROFANITY (default off): on the SFW site a search the
+	// profanity check refuses is answered here with Node's 422 refusal (nodeanswer.SearchProfanity),
+	// once the rate limit counted it; off, it is the `search-profanity` hand-back.
+	SearchServeProfanity bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
