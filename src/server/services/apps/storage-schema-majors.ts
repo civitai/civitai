@@ -303,8 +303,8 @@ export function currentCollectionMajors(derivation: MajorDerivation): ReadonlyMa
  * field, `rename` moves only a present field to an absent one, and `remove` deletes the field
  * whenever it is present (D5). So the chain is idempotent per major. It is NOT a no-op on a body
  * already in the newer shape (a `remove` of a field the newer schema still allows drops it), so a
- * caller must pass the major the body was WRITTEN under (`appdata.doc.schema_major`), never a
- * guess.
+ * caller must pass the major the body was WRITTEN under (the stamp a write of
+ * `DocCollection.schemaMajor` left on the document), never a guess.
  *
  * Forward only. A read path returns a migrated body only where it calls this; any other read
  * returns the stored body.
