@@ -59,6 +59,12 @@ export type GetProfileFolderInput = z.infer<typeof getProfileFolderInput>;
 export const getFolderItemsInput = z.object({ folderId: z.number().int().positive() });
 export type GetFolderItemsInput = z.infer<typeof getFolderItemsInput>;
 
+export const getFoldersForItemInput = z.object({
+  type: z.enum(['Image', 'Model', 'Article']),
+  id: z.number().int().positive(),
+});
+export type GetFoldersForItemInput = z.infer<typeof getFoldersForItemInput>;
+
 /** Stored rows with every row name blanked: the order, grouping and hidden folders stay. */
 export const folderRowsWithoutNames = (rows: unknown): FolderRowSchema[] =>
   ((rows ?? []) as FolderRowSchema[]).map((row) => ({ ...row, name: '' }));

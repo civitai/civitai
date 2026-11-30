@@ -17,7 +17,7 @@ vi.mock('~/server/db/kyselyDb', () => ({
   kyselyWrite: pgliteKysely(() => pg),
 }));
 
-const { getFolderSummaries, getProfileFolder, getFolderItems } = await import(
+const { getFolderSummaries, getProfileFolder, getFolderItems, getFoldersForItem } = await import(
   '~/server/services/profile-folder-reads.service'
 );
 
@@ -153,5 +153,29 @@ describe('getFolderItems', () => {
       { type: 'Model', id: 1, collectionItemId: 1, showcased: false },
     ]);
     expect(await getFolderItems({ folderId: FOLDER, userId: STRANGER })).toEqual([]);
+  });
+});
+
+describe('getFoldersForItem', () => {
+  it("lists only the caller's folders, marking those that hold the item", async () => {
+    await item(7, 'imageId');
+    await pg.query(
+      `INSERT INTO "CollectionItem" (id, "collectionId", "imageId") VALUES (8, $1, 7), (9, $2, 7)`,
+      [PRIVATE_FOLDER, COLLECTION]
+    );
+    await pg.query(
+      `INSERT INTO "CollectionItem" (id, "collectionId", "imageId", status) VALUES (10, $1, 7, 'REJECTED')`,
+      [UNLISTED_FOLDER]
+    );
+    const folders = await getFoldersForItem({ userId: OWNER, type: 'Image', id: 7 });
+    expect(folders.map(({ id, contains }) => ({ id, contains }))).toEqual([
+      { id: UNLISTED_FOLDER, contains: false },
+      { id: PRIVATE_FOLDER, contains: true },
+      { id: FOLDER, contains: true },
+    ]);
+    expect(await getFoldersForItem({ userId: OWNER, type: 'Model', id: 7 })).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: FOLDER, contains: false })])
+    );
+    expect(await getFoldersForItem({ userId: STRANGER, type: 'Image', id: 7 })).toEqual([]);
   });
 });

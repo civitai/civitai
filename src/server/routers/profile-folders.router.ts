@@ -1,6 +1,7 @@
 import {
   createFolderHandler,
   getFolderItemsHandler,
+  getFoldersForItemHandler,
   getProfileFolderHandler,
   getProfileFoldersHandler,
   setFolderRowsHandler,
@@ -9,6 +10,7 @@ import {
 import {
   createFolderInput,
   getFolderItemsInput,
+  getFoldersForItemInput,
   getProfileFolderInput,
   getProfileFoldersInput,
   setFolderRowsInput,
@@ -39,6 +41,11 @@ export const profileFoldersRouter = router({
     .meta({ requiredScope: TokenScope.UserRead })
     .input(getFolderItemsInput)
     .query(getFolderItemsHandler),
+  getForItem: protectedProcedure
+    .use(isFlagProtected('profileFolders'))
+    .meta({ requiredScope: TokenScope.UserRead })
+    .input(getFoldersForItemInput)
+    .query(getFoldersForItemHandler),
   create: guardedProcedure
     .use(isFlagProtected('profileFolders'))
     .meta({ requiredScope: TokenScope.UserWrite })

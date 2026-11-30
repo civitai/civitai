@@ -1,14 +1,27 @@
-import { Button, Center, Loader, SegmentedControl, SimpleGrid, Stack, Text } from '@mantine/core';
-import { IconCheck } from '@tabler/icons-react';
+import {
+  Button,
+  Center,
+  CloseButton,
+  Loader,
+  SegmentedControl,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+} from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
+import { IconCheck, IconSearch } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useState } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { useQueryArticles } from '~/components/Article/article.utils';
 import { useQueryImages } from '~/components/Image/image.utils';
 import { useQueryModels } from '~/components/Model/model.utils';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { ArticleSort, ImageSort, ModelSort } from '~/server/common/enums';
 import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
+import { trpc } from '~/utils/trpc';
 
 type Kind = 'Image' | 'Model' | 'Article';
 
@@ -21,8 +34,8 @@ type Tile = { entityType: Kind; entityId: number; url?: string; type?: MediaType
 
 /**
  * The owner's own images, models and (where offered) articles, newest first, to add to or take off
- * a list with one tap each. Full at the limit: the rest are disabled, never swapped in for an
- * older item.
+ * a list with one tap each, with a search over the kind shown. Full at the limit: the rest are
+ * disabled, never swapped in for an older item.
  */
 export function ShowcaseOwnItemsPicker({
   userId,
@@ -42,6 +55,25 @@ export function ShowcaseOwnItemsPicker({
   fullMessage?: string;
 }) {
   const [kind, setKind] = useState<Kind>(kinds[0]);
+  const [search, setSearch] = useState('');
+  const [query] = useDebouncedValue(search.trim(), 300);
+  const currentUser = useCurrentUser();
+  // getMyImages answers for the signed-in user, so it serves the owner only; it reads the database,
+  // and searches prompts, post titles and post tags.
+  const viewerIsOwner = currentUser?.id === userId;
+  const myImages = trpc.image.getMyImages.useInfiniteQuery(
+    {
+      mediaTypes: [MediaType.image, MediaType.video],
+      publishedOnly: true,
+      limit: 24,
+      query: query || undefined,
+    },
+    {
+      enabled: kind === 'Image' && viewerIsOwner,
+      getNextPageParam: (lastPage) => lastPage.nextCursor,
+      placeholderData: (previous) => previous,
+    }
+  );
   const images = useQueryImages(
     {
       userId,
@@ -51,18 +83,35 @@ export function ShowcaseOwnItemsPicker({
       withMeta: false,
       notPublished: false,
     },
-    { enabled: kind === 'Image', applyHiddenPreferences: false }
+    { enabled: kind === 'Image' && !viewerIsOwner, applyHiddenPreferences: false }
   );
   const models = useQueryModels(
-    { username, sort: ModelSort.Newest, period: MetricTimeframe.AllTime, limit: 24 },
-    { enabled: kind === 'Model' }
+    {
+      username,
+      sort: ModelSort.Newest,
+      period: MetricTimeframe.AllTime,
+      limit: 24,
+      query: query || undefined,
+    },
+    { enabled: kind === 'Model', keepPreviousData: true }
   );
   const articles = useQueryArticles(
-    { username, sort: ArticleSort.Newest, period: MetricTimeframe.AllTime, limit: 24 },
-    { enabled: kind === 'Article', applyHiddenPreferences: false }
+    {
+      username,
+      sort: ArticleSort.Newest,
+      period: MetricTimeframe.AllTime,
+      limit: 24,
+      query: query || undefined,
+    },
+    { enabled: kind === 'Article', applyHiddenPreferences: false, keepPreviousData: true }
   );
 
-  const query = kind === 'Image' ? images : kind === 'Model' ? models : articles;
+  const imageQuery = viewerIsOwner ? myImages : images;
+  const imageRows = viewerIsOwner
+    ? myImages.data?.pages.flatMap((page) => page.items) ?? []
+    : images.images;
+  const active = kind === 'Image' ? imageQuery : kind === 'Model' ? models : articles;
+  const searchable = kind !== 'Image' || viewerIsOwner;
   const tiles: Tile[] =
     kind === 'Article'
       ? articles.articles.map((article) => ({
@@ -73,7 +122,7 @@ export function ShowcaseOwnItemsPicker({
           name: article.title,
         }))
       : kind === 'Image'
-      ? images.images.map((image) => ({
+      ? imageRows.map((image) => ({
           entityType: 'Image',
           entityId: image.id,
           url: image.url,
@@ -101,18 +150,40 @@ export function ShowcaseOwnItemsPicker({
           data={kinds.map((value) => ({ value, label: kindLabels[value] }))}
         />
       )}
+      {searchable && (
+        <TextInput
+          size="xs"
+          placeholder={
+            kind === 'Image'
+              ? 'Search your images by prompt, post title or tag'
+              : kind === 'Model'
+              ? 'Search your models'
+              : 'Search your articles'
+          }
+          leftSection={<IconSearch size={14} />}
+          rightSection={
+            search ? (
+              <CloseButton size="sm" aria-label="Clear search" onClick={() => setSearch('')} />
+            ) : null
+          }
+          value={search}
+          onChange={(event) => setSearch(event.currentTarget.value)}
+        />
+      )}
       {full && (
         <Text size="xs" c="dimmed">
           {fullMessage}
         </Text>
       )}
-      {query.isLoading ? (
+      {active.isLoading ? (
         <Center py="md">
           <Loader size="sm" />
         </Center>
       ) : tiles.length === 0 ? (
         <Text size="sm" c="dimmed" ta="center" py="md">
-          {kind === 'Image'
+          {query && searchable
+            ? `Nothing of yours matches "${query}".`
+            : kind === 'Image'
             ? 'You have no published images yet.'
             : kind === 'Model'
             ? 'You have no models yet.'
@@ -164,12 +235,12 @@ export function ShowcaseOwnItemsPicker({
           })}
         </SimpleGrid>
       )}
-      {query.hasNextPage && (
+      {active.hasNextPage && (
         <Button
           variant="subtle"
           size="compact-sm"
-          onClick={() => query.fetchNextPage()}
-          loading={query.isFetchingNextPage}
+          onClick={() => active.fetchNextPage()}
+          loading={active.isFetchingNextPage}
           className="self-center"
         >
           Show more

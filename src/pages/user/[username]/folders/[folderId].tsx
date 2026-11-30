@@ -1,5 +1,6 @@
 import { Button, Center, Chip, Group, Loader, Stack, Text, Title } from '@mantine/core';
-import { IconChevronLeft, IconLock, IconPencil } from '@tabler/icons-react';
+import { IconChevronLeft, IconPencil } from '@tabler/icons-react';
+import { FolderPrivacyBadges } from '~/components/Profile/Folders/FolderPrivacyBadges';
 import { useRouter } from 'next/router';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
@@ -113,13 +114,10 @@ function UserFolderPage() {
           </Button>
         )}
       </Group>
-      {(folder.description || folder.read !== CollectionReadConfiguration.Public) && (
+      {(folder.description ||
+        (folder.isOwner && folder.read !== CollectionReadConfiguration.Public)) && (
         <Group gap="xs">
-          {folder.read !== CollectionReadConfiguration.Public && (
-            <Text size="xs" c="dimmed" className="flex items-center gap-1">
-              <IconLock size={12} /> {folder.read}
-            </Text>
-          )}
+          {folder.isOwner && <FolderPrivacyBadges read={folder.read} />}
           {folder.description && (
             <Text size="sm" c="dimmed">
               {folder.description}

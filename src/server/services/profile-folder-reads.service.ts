@@ -117,6 +117,46 @@ export async function getProfileFolder({
   return { ...folder, counts: summary?.counts ?? emptyCounts(), isOwner: viewerId === userId };
 }
 
+/** The caller's folders, newest first, each saying whether it holds this item. */
+export async function getFoldersForItem({
+  userId,
+  type,
+  id,
+}: {
+  userId: number;
+  type: FolderItemType;
+  id: number;
+}) {
+  const column = type === 'Model' ? 'modelId' : type === 'Image' ? 'imageId' : 'articleId';
+  // primary: the picker reads back the save it just made.
+  const rows = await kyselyWrite
+    .selectFrom('Collection as c')
+    .leftJoin('CollectionItem as ci', (join) =>
+      join
+        .onRef('ci.collectionId', '=', 'c.id')
+        .on(`ci.${column}`, '=', id)
+        .on('ci.status', '=', 'ACCEPTED')
+    )
+    .select(['c.id', 'c.name', 'c.read', 'ci.id as itemId'])
+    .where('c.userId', '=', userId)
+    .where('c.mode', '=', CollectionMode.Folder)
+    .orderBy('c.id', 'desc')
+    .execute();
+  const folders = new Map<number, { id: number; name: string; read: string; contains: boolean }>();
+  for (const row of rows) {
+    const folder = folders.get(row.id);
+    if (folder) folder.contains ||= row.itemId != null;
+    else
+      folders.set(row.id, {
+        id: row.id,
+        name: row.name,
+        read: row.read,
+        contains: row.itemId != null,
+      });
+  }
+  return [...folders.values()];
+}
+
 /** The owner's folder editor: every item with its collection item id, newest first. */
 export async function getFolderItems({ folderId, userId }: { folderId: number; userId: number }) {
   // primary: the editor reads back its own adds and removes.

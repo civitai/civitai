@@ -126,6 +126,7 @@ import { FirstPublishCard } from '~/components/CreatorJourney/FirstPublishCard';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { AddToShowcaseMenuItem } from '~/components/Profile/AddToShowcaseMenuItem';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 import { AddEventDecorationMenuItem } from '~/components/Decorations/AddEventDecorationMenuItem';
 import { useToggleFavoriteMutation } from '~/components/ResourceReview/resourceReview.utils';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
@@ -1279,6 +1280,7 @@ export default function ModelDetailsV2({
                               }
                             />
                           )}
+                          {isOwner && <AddToFolderMenuItem type="Model" id={model.id} />}
                           {/* The model itself, so its showcase images are not the nearest thing to hat. */}
                           {isCreator && versionImages[0] && (
                             <AddEventDecorationMenuItem

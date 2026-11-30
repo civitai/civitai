@@ -2,6 +2,7 @@ import type { Context, ProtectedContext } from '~/server/createContext';
 import type {
   CreateFolderInput,
   GetFolderItemsInput,
+  GetFoldersForItemInput,
   GetProfileFolderInput,
   GetProfileFoldersInput,
   SetFolderRowsInput,
@@ -10,7 +11,11 @@ import type {
 import { createFolder } from '~/server/services/collection.service';
 import { setItemShowcase } from '~/server/services/profile-folder-showcase.service';
 import { getProfileFolders, setFolderRows } from '~/server/services/profile-folders.service';
-import { getFolderItems, getProfileFolder } from '~/server/services/profile-folder-reads.service';
+import {
+  getFolderItems,
+  getFoldersForItem,
+  getProfileFolder,
+} from '~/server/services/profile-folder-reads.service';
 
 export const createFolderHandler = ({
   input,
@@ -64,3 +69,11 @@ export const getFolderItemsHandler = ({
   input: GetFolderItemsInput;
   ctx: ProtectedContext;
 }) => getFolderItems({ ...input, userId: ctx.user.id });
+
+export const getFoldersForItemHandler = ({
+  input,
+  ctx,
+}: {
+  input: GetFoldersForItemInput;
+  ctx: ProtectedContext;
+}) => getFoldersForItem({ ...input, userId: ctx.user.id });

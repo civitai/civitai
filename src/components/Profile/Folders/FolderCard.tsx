@@ -6,7 +6,6 @@ import {
   IconEye,
   IconEyeOff,
   IconFolder,
-  IconLock,
   IconPencil,
   IconPlus,
   IconTrash,
@@ -27,7 +26,7 @@ import {
   useFolderItems,
 } from '~/components/Profile/Folders/folder.utils';
 import type { ProfileFolder } from '~/server/services/profile-folders.service';
-import { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
+import { FolderPrivacyBadges } from '~/components/Profile/Folders/FolderPrivacyBadges';
 import { FolderThumb } from '~/components/Profile/Folders/FolderThumb';
 
 export type FolderCardActions = {
@@ -117,11 +116,10 @@ export function FolderCard({
               {folder.description}
             </Text>
           )}
-          {isOwner && (folder.read !== CollectionReadConfiguration.Public || folder.hidden) && (
-            <Text size="xs" c="dimmed" className="mt-1 flex items-center gap-1">
-              {folder.hidden ? <IconEyeOff size={12} /> : <IconLock size={12} />}
-              {folder.hidden ? 'Off your profile' : folder.read}
-            </Text>
+          {isOwner && (
+            <div className="mt-1.5">
+              <FolderPrivacyBadges read={folder.read} hidden={folder.hidden} />
+            </div>
           )}
         </div>
         {isOwner && actions && (
