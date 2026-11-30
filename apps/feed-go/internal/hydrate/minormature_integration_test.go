@@ -161,8 +161,9 @@ func TestIntegrationVersionImagesLeaveOutMinorMature(t *testing.T) {
 	}
 }
 
-// The showcase lookup returns the same rows as the site's query.
-func TestIntegrationVersionImagesQueryParity(t *testing.T) {
+// The showcase lookup leaves out the images at the blocked level (32), whatever their ingestion or
+// lock, and keeps the rest.
+func TestIntegrationVersionImagesDropBlockedLevel(t *testing.T) {
 	e := integMissSetup(t)
 	integtest.Exec(t, e.pool, `DELETE FROM "Image" WHERE id BETWEEN 1180900 AND 1180999;
 		DELETE FROM "Post" WHERE id BETWEEN 1180900 AND 1180999;

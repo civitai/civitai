@@ -11,15 +11,11 @@ import {
   setFeedGoTransportEnabled,
   setFeedGoTransportInfiniteEnabled,
   setFeedGoTransportModelGetAllEnabled,
-  setFeedGoTransportSignedOutEnabled,
-  setFeedGoTransportSignedOutInfiniteEnabled,
-  setFeedGoTransportSignedOutModelGetAllEnabled,
 } from '~/utils/trpc-go-transport';
 import {
   SHADOW_COMPARE_PROCEDURES,
   resetShadowCompareSession,
   setClientShadowCompareEnabled,
-  setClientShadowCompareSignedOutEnabled,
 } from '~/utils/trpc-shadow-compare';
 
 /**
@@ -95,14 +91,6 @@ const ERROR_500_BODY = JSON.stringify({
   },
 });
 
-/** The signed-out cohort's three transport flags and its shadow flag, together. */
-function signedOutShadow(enabled: boolean) {
-  setFeedGoTransportSignedOutEnabled(enabled);
-  setFeedGoTransportSignedOutModelGetAllEnabled(enabled);
-  setFeedGoTransportSignedOutInfiniteEnabled(enabled);
-  setClientShadowCompareSignedOutEnabled(enabled);
-}
-
 const gate = () => {
   let open: () => void = () => undefined;
   const promise = new Promise<void>((resolve) => (open = resolve));
@@ -122,7 +110,6 @@ beforeEach(() => {
   setFeedGoTransportModelGetAllEnabled(false);
   setFeedGoTransportInfiniteEnabled(false);
   setClientShadowCompareEnabled(false);
-  signedOutShadow(false);
   resetShadowCompareSession();
   vi.useFakeTimers({ toFake: ['performance'] });
   fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -162,7 +149,6 @@ afterEach(() => {
   setFeedGoTransportModelGetAllEnabled(false);
   setFeedGoTransportInfiniteEnabled(false);
   setClientShadowCompareEnabled(false);
-  signedOutShadow(false);
   resetShadowCompareSession();
   delete (globalThis as { window?: unknown }).window;
   vi.useRealTimers();
@@ -487,8 +473,7 @@ describe('verdicts', () => {
       '{"result":{"data":{"json":{"items":[{"id":4101,"createdAt":"2026-11-20T08:00:00.000Z","user":{"id":9,"cosmetics":[{"id":7}]}},{"id":4102,"createdAt":"2026-11-21T08:00:00.000Z","user":{"id":9,"cosmetics":[{"id":7}]}}],"nextCursor":"n-88"},"meta":{"values":{"items.0.createdAt":["Date"],"items.1.createdAt":["Date"]},"v":1}}}}';
 
     it('a body differing only in referentialEqualities is a match, each side its own byte length', async () => {
-      browser(false);
-      signedOutShadow(true);
+      shadowOn();
       replies.node.body = NODE_WITH_REFEQ;
       replies.go.body = GO_SAME_VALUE;
       await callQuery(INFINITE, INFINITE_INPUT);
@@ -507,7 +492,6 @@ describe('verdicts', () => {
         control_status: '200',
         candidate_status: '200',
         candidate_served_by: 'go',
-        viewer: 'signed_out',
       });
     });
 
@@ -1089,15 +1073,12 @@ describe('a pluggable candidate', () => {
 });
 
 /**
- * The signed-out cohort: a browser rendered as signed out shadows only under its own flags
- * (`clientShadowCompareSignedOut` with that procedure's signed-out transport flag), and its beacon
- * says so (`viewer: 'signed_out'`) and carries both legs' edge-cache verdicts, since a signed-out
- * answer can be a stored copy on either path.
+ * Both legs' edge-cache verdicts ride on the beacon, since either leg can be a stored copy on its
+ * own path.
  */
-describe('signed out', () => {
-  it('shadows under the signed-out flags, beaconing viewer and both cache verdicts', async () => {
-    browser(false);
-    signedOutShadow(true);
+describe('edge-cache verdicts', () => {
+  it('beacons both legs\' cache verdicts', async () => {
+    shadowOn();
     replies.node = { status: 200, body: CONTROL_BODY, cache: 'HIT' };
     replies.go = { status: 200, body: CONTROL_BODY, cache: 'MISS' };
     const outcome = await callQuery(INFINITE, INFINITE_INPUT);
@@ -1111,56 +1092,19 @@ describe('signed out', () => {
       control_status: '200',
       candidate_status: '200',
       candidate_served_by: 'go',
-      viewer: 'signed_out',
       control_cache: 'hit',
       candidate_cache: 'miss',
     });
   });
 
   it('an unknown cache verdict is beaconed as other, an absent one not at all', async () => {
-    browser(false);
-    signedOutShadow(true);
+    shadowOn();
     replies.node = { status: 200, body: CONTROL_BODY, cache: 'SOMETHING-NEW' };
     await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     const { context } = shadowPushes()[0][1];
     expect(context.control_cache).toBe('other');
     expect('candidate_cache' in context).toBe(false);
-    expect(context.viewer).toBe('signed_out');
-  });
-
-  it('the signed-in shadow and transport flags do not shadow a signed-out browser', async () => {
-    browser(false);
-    allTransport(true);
-    setClientShadowCompareEnabled(true);
-    await callQuery(INFINITE, INFINITE_INPUT);
-    await settleAll();
-    expect(shadowPushes()).toHaveLength(0);
-    expect(sent.map((s) => s.leg)).toEqual(['node']);
-  });
-
-  it('the signed-out flags do not shadow a signed-in browser, whose beacon stays as it was', async () => {
-    browser(true);
-    signedOutShadow(true);
-    await callQuery(INFINITE, INFINITE_INPUT);
-    await settleAll();
-    expect(shadowPushes()).toHaveLength(0);
-    expect(sent.map((s) => s.leg)).toEqual(['node']);
-
-    // Positive control: the signed-in flags do shadow it, with no `viewer` on the beacon.
-    shadowOn();
-    await callQuery(INFINITE, INFINITE_INPUT);
-    await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
-    expect('viewer' in shadowPushes()[0][1].context).toBe(false);
-  });
-
-  it('the signed-out transport flag alone (shadow flag off) sends the Go leg only', async () => {
-    browser(false);
-    setFeedGoTransportSignedOutInfiniteEnabled(true);
-    await callQuery(INFINITE, INFINITE_INPUT);
-    await settleAll();
-    expect(shadowPushes()).toHaveLength(0);
-    expect(sent.map((s) => s.leg)).toEqual(['go']);
   });
 });
 
@@ -1186,8 +1130,7 @@ describe('feed-go version', () => {
   });
 
   it('beacons the version of each leg, on a mismatch too', async () => {
-    browser(false);
-    signedOutShadow(true);
+    shadowOn();
     replies.node = { status: 200, body: CONTROL_BODY, cache: 'HIT', version: '0.0.50' };
     replies.go = { status: 200, body: CANDIDATE_BODY, cache: 'MISS', version: '0.0.52-dev' };
     await callQuery(MODELS, MODELS_INPUT);
