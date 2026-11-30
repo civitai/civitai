@@ -13,6 +13,7 @@ export {
   EMAIL_MUTED_CLASS,
   EMAIL_DECORATION_CLASSES,
   EMAIL_ROW_CLASS,
+  EMAIL_DIVIDER_CLASS,
 } from '@civitai/email';
 export type { EmailAccent } from '@civitai/email';
 

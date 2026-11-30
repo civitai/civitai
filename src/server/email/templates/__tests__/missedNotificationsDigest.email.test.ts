@@ -23,7 +23,7 @@ const text = (items: MissedNotificationsDigestItem[]) =>
 const itemTexts = (out: string) =>
   [
     ...out.matchAll(
-      /<tr><td class="em-text" style="padding: 12px 0;[^"]*">(?:<a [^>]*>)?(.*?)(?:<\/a>)?<\/td><\/tr>/g
+      /<tr><td class="em-text(?: em-divider)?" style="padding: 12px 0;[^"]*">(?:<a [^>]*>)?(.*?)(?:<\/a>)?<\/td><\/tr>/g
     ),
   ].map((m) => m[1]);
 
@@ -77,17 +77,23 @@ describe('missed notifications digest: separation between items', () => {
   it('renders each item as a padded table row with a divider above every row but the first', () => {
     const out = html(items);
     expect(out).not.toContain('<li');
-    const cell = (divider: string) =>
-      `<tr><td class="em-text" style="padding: 12px 0;${divider} text-align: left; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji'; font-size: 16px; line-height: 24px; color: #212529; word-break: break-word;">`;
-    const divided = cell(' border-top: 1px solid #dee2e6;');
+    const cell = (classes: string, divider: string) =>
+      `<tr><td class="${classes}" style="padding: 12px 0;${divider} text-align: left; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji'; font-size: 16px; line-height: 24px; color: #212529; word-break: break-word;">`;
+    const divided = cell('em-text em-divider', ' border-top: 1px solid #dee2e6;');
     expect(out).toContain(
       '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 16px 0; border-collapse: collapse;">' +
         `${cell(
+          'em-text',
           ''
         )}<a href="https://civitai.com/models/1" style="color: #1971C2;">First item</a></td></tr>` +
         `${divided}<a href="https://civitai.com/models/2" style="color: #1971C2;">Second item</a></td></tr>` +
         `${divided}Third item</td></tr></table>`
     );
+  });
+
+  it('darkens the dividers in dark mode, as the shell darkens its own', () => {
+    const dark = html(items).match(/@media \(prefers-color-scheme: dark\) \{([^]*?)\n  \}/)![1]!;
+    expect(dark).toContain('.em-divider { border-color: #373A40 !important; }');
   });
 
   it('puts a blank line between items in the plain-text part', () => {

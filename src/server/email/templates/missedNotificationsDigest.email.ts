@@ -1,7 +1,12 @@
 import { escape as escapeHtml } from 'he';
 import { createEmail, type EmailRenderContext } from '~/server/email/templates/base.email';
 import { absoluteUrl, notificationSettingsUrl } from '~/server/email/templates/notification.email';
-import { emailFontStack, emailTheme, simpleEmailWithTemplate } from '~/server/email/templates/util';
+import {
+  EMAIL_DIVIDER_CLASS,
+  emailFontStack,
+  emailTheme,
+  simpleEmailWithTemplate,
+} from '~/server/email/templates/util';
 import {
   MISSED_DIGEST_DISPLAY_NAME,
   MISSED_DIGEST_EMAIL_TYPE,
@@ -85,14 +90,15 @@ export const missedNotificationsDigestEmail = createEmail({
     // A table row per item, not <li> margins: Gmail and Outlook drop or collapse those, so the
     // items ran together. Padding on a cell and a top border between rows survive both. Classic
     // Outlook does not carry the body cell's font into a nested table, so the cell sets its own;
-    // em-text gives it the body's dark-mode colour.
+    // em-text gives it the body's dark-mode colour, and the divider class the dark border.
     const font = emailFontStack.replace(/"/g, "'");
     const rows = data.items
       .map(({ message, url }, i) => {
         const link = absoluteUrl(url);
         const text = escapeHtml(digestItemText(message));
         const divider = i === 0 ? '' : ` border-top: 1px solid ${emailTheme.border};`;
-        return `<tr><td class="em-text" style="padding: 12px 0;${divider} text-align: left; font-family: ${font}; font-size: 16px; line-height: 24px; color: ${
+        const classes = i === 0 ? 'em-text' : `em-text ${EMAIL_DIVIDER_CLASS}`;
+        return `<tr><td class="${classes}" style="padding: 12px 0;${divider} text-align: left; font-family: ${font}; font-size: 16px; line-height: 24px; color: ${
           emailTheme.text
         }; word-break: break-word;">${
           link

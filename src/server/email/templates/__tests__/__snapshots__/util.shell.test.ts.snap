@@ -26,6 +26,7 @@ exports[`simpleEmailWithTemplate > renders the shared shell 1`] = `
     .em-eyebrow { color: #4DABF7 !important; }
     .em-badge, .em-panel { background-color: #2C2E33 !important; border-color: #373A40 !important; }
     .em-callout { background-color: #2C2E33 !important; }
+    .em-divider { border-color: #373A40 !important; }
     .em-page-footer, .em-page-footer a { color: #A6A7AB !important; }
   }
 </style>
