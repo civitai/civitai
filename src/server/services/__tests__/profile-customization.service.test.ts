@@ -259,7 +259,7 @@ describe('getProfileCustomization', () => {
   });
 
   it("uses civitai.com's own colours there and the main ones elsewhere, falling back when unset", async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     stored({ sfwPageTheme: { dark: { color: '#445566' }, sidebar: { color: '#1b2a4a' } } });
     expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
       dark: { color: '#445566' },
