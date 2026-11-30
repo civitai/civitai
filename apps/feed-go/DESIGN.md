@@ -5425,3 +5425,99 @@ Tests (`importtempo_test.go`): realistic synthetic rows with canaries in a `toke
 `sessionId` input key, a `token` query pair, a search text, a signed-in username and line-level
 cookie, authorization, address and agent fields, none of which reaches a case or the insert body,
 beside a positive control of what must; signatures are their shapes' hashes; K at three values.
+
+## 20. The node-proxy endpoints (no switch of their own; nothing calls them yet)
+
+The way out of the split state: once a route's Node implementation is deleted, the Node app still
+receives that route's requests (this service's hand-backs through the route's
+`FEED_GO_*_FALLBACK_URL` upstream, and callers that reach the app directly: a batched tRPC call, a
+page's in-process call, an API host). Its thin handler answers them by asking this service, at an
+internal twin of the public route (`internal/server/node_proxy.go`).
+
+🔴 **Not the public route.** A public route hands a request it does not answer back to the Node app;
+were the app's handler to forward that request to the public route again, the two would pass it back
+and forth forever. The node-proxy endpoints have no upstream at all: each answers, or says it does not
+(a 204 with the reason), and never proxies. One round trip, never a loop.
+
+**Endpoints** (internal listener only; not on an eval pod), one per public route
+(`TestNodeProxyTwinsEveryPublicRoute` holds the two lists to each other):
+
+| Public route | Node-proxy endpoint | `path` in the body |
+|---|---|---|
+| `image.getImagesAsPostsInfinite` | `POST /internal/node-proxy/image.getImagesAsPostsInfinite` | unused |
+| `model.getAll` | `POST /internal/node-proxy/model.getAll` | unused |
+| `image.getInfinite` | `POST /internal/node-proxy/image.getInfinite` | unused |
+| `GET /api/v1/images` | `POST /internal/node-proxy/api/v1/images` | `/api/v1/images` or empty |
+| `GET /api/v1/models` | `POST /internal/node-proxy/api/v1/models` | `/api/v1/models` or empty |
+| `GET /api/v1/models/[id]` | `POST /internal/node-proxy/api/v1/models/id` | the real `/api/v1/models/<id>` |
+| `POST /api/search/*` | `POST /internal/node-proxy/api/search` | the real `/api/search/<...>` |
+
+**Contract.** The body is the shadow sample's (`ShadowRequest`): `input` (the raw tRPC input, the REST
+query string without `?`, or a site search's JSON body as `JSON.stringify` writes it), `path`, and
+`headers` picked as the shadow sampler picks them (`src/server/trpc/feed-go-forwarded-headers.ts`).
+Any other field is ignored (a site search's recorded `upstream` included: a node-proxy search calls
+the backend). The answer:
+
+- **tRPC, answered**: a 200 with `X-Feed-Go-Served: go` and the superjson envelope (`{json, meta}`) of
+  the procedure's result: the SSR serve endpoint's answer (§14.12). No cache header: the app's route
+  writes its own response.
+- **REST, answered**: a 200 with `X-Feed-Go-Served: go`, the answer's own status in
+  `X-Feed-Go-Answer-Status`, the names of the answer's own headers in `X-Feed-Go-Answer-Headers`
+  (sorted, canonical; each written on this response as the public route writes it: CORS, Vary,
+  Cache-Control, ETag, Content-Type, X-Frame-Options), and the answer's body. The answer is the one the
+  public route writes, so its status may be 200, `[id]`'s 404 (§16, `FEED_GO_V1_MODELS_ANSWER_NOT_FOUND`),
+  a fixed answer the public route writes itself under its own switch (§6.3: the REST 4xx answers, site
+  search's 422), or Next's 304.
+- **Handed back**: a 204 with `X-Feed-Go-Served: node` and the reason in `X-Feed-Go-Handback-Reason`
+  (`error` for a compute error). A body that is not a `ShadowRequest`, past 8 MiB, or whose `path` is
+  not the route's is a 400; any method but POST a 405.
+
+**What is computed.** The route's shadow synthetic request, marked node-proxied, computed by the
+route's own compute exactly as its public route runs it (serving): the same port switches, serve-only
+checks and fixed-answer switches, the same budget (`serveBudget`: `NodeParityBudget` under
+`FEED_GO_NODE_TIMEOUT_PARITY` / `FEED_GO_V1_NODE_TIMEOUT_PARITY`), a serve slot from the shared
+`FEED_GO_MAX_IN_FLIGHT` pool (a full pod is the `bulkhead` hand-back). The mark makes it an answered
+request rather than a compared one: `[id]`'s origin cache, the model list's input ports and Training
+Data rules, and model.getAll's personal lead are read as the public route reads them, not as a sample.
+Its headers stay the app's post-policy ones: the verified-crawler header is the app's decision, read as
+on a sample. The internal listener's write deadline (`InternalWriteTimeout`) is below
+`NodeParityBudget`, so each request moves its own to its budget plus 10 s.
+
+**What the public route runs and this does not:**
+
+- the route's serve switch (`FEED_GO_SERVE_*`). 🔴 Off does NOT stop these endpoints: off, the public
+  route hands every request to the app, whose thin handler then asks here; were the switch read here,
+  turning it off would answer every such request with the app's 503. As for the SSR serve endpoint, the
+  app's own wiring is the switch;
+- the browser and API request policy (the tRPC origin check and its API-key acceptance, the region
+  block, the crawler user-agent hand-back and the verified-crawler decision, site search's region
+  check): the app's route ran its own before its handler asked, and a request it blocked never gets
+  here;
+- site search's rate limit: the app's handler counts the request in its own window before it asks,
+  and each request is counted once;
+- the serve-side parity replay (§7.2) and the eval capture (§19): both sample public traffic only;
+- the tRPC fixed answers (the origin 401, the input 400s): the app's own route decides each before its
+  handler runs. A failed `image.getInfinite` feed call is handed back (`feed-unavailable` /
+  `feed-status`), and the app answers it with its own 503.
+
+**API credentials.** The key never reaches this service: the synthetic request carries only the
+credential's presence (`authorization: present`), so an API-key caller is the `bearer-token` hand-back
+on the three tRPC routes, `/api/v1/models` and site search, as on a shadow sample. On `/api/v1/models/[id]`
+(`FEED_GO_V1_BEARER_AUTH`) and `/api/v1/images` (`FEED_GO_V1_IMAGES_SERVE_BEARER`) the shadow sampler's
+credential description (`x-feed-go-credential`: `key:<hash>`, or `provider` / `service` / `none` /
+`dotted`) is read as the key itself would be, so the app sends that description, never the key.
+
+**Metrics.** `mode="node-proxy"` on `feed_go_requests_total` (served, served_empty, served_cached,
+not_found, fixed_answer, fallback, error, bad_request), `feed_go_fallback_total`,
+`feed_go_request_duration_seconds`, `feed_go_errors_total` and `feed_go_search_profanity_total`, and
+`feed_go_panics_total{where="node-proxy"}`: apart from `serve` and `ssr`, so the public routes' figures
+(the Node-deletion clock reads `mode="serve"`) and the page prefetch's absorb none of it. Created on
+first use, not seeded.
+
+**Deploy order.** A feed-go release carrying these endpoints must be live before the app's handler of
+any route asks here: against an older release the endpoint is the mux's 404, which the app's client
+treats as unavailable (its 503), never as the route's own 404.
+
+The app's client is `src/server/trpc/feed-go-node-proxy.ts` (one per route kind: a tRPC helper that
+returns the decoded value or throws `SERVICE_UNAVAILABLE`, and a REST helper that writes the carried
+answer or a 503).

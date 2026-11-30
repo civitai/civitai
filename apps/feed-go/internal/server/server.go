@@ -1307,6 +1307,12 @@ func (s *Server) withinBudget(parent context.Context, where string, budget time.
 
 // ServeHTTP is the public route of the gallery procedure (Procedure).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.serve(w, r, EndpointAsPosts, Procedure, nil, s.asPostsCompute())
+}
+
+// asPostsCompute is the gallery procedure's compute as its public route runs it (the node-proxy
+// endpoint runs the same one): compute, or its test hook, with AsPostsMetricsFullWait's wait.
+func (s *Server) asPostsCompute() func(context.Context, *http.Request) (*computed, error) {
 	fn := s.compute
 	if s.computeFn != nil {
 		fn = s.computeFn
@@ -1317,7 +1323,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return inner(hydrate.WithMetricsFullWait(ctx), r)
 		}
 	}
-	s.serve(w, r, EndpointAsPosts, Procedure, nil, fn)
+	return fn
 }
 
 // errModelGetAllOff is the `model-getall-off` fallback: the public model.getAll route with
@@ -1332,11 +1338,16 @@ func (s *Server) ServeModelGetAllHTTP(w http.ResponseWriter, r *http.Request) {
 	if !s.ServeModelGetAll {
 		off = errModelGetAllOff
 	}
-	fn := s.computeModelGetAll
+	s.serve(w, r, EndpointModelGetAll, ProcedureModelGetAll, off, s.modelGetAllCompute())
+}
+
+// modelGetAllCompute is model.getAll's compute (or its test hook), the public route's and the
+// node-proxy endpoint's alike.
+func (s *Server) modelGetAllCompute() func(context.Context, *http.Request) (*computed, error) {
 	if s.computeModelsFn != nil {
-		fn = s.computeModelsFn
+		return s.computeModelsFn
 	}
-	s.serve(w, r, EndpointModelGetAll, ProcedureModelGetAll, off, fn)
+	return s.computeModelGetAll
 }
 
 // errInfiniteOff is the `infinite-off` fallback: the public image.getInfinite route with
@@ -1351,26 +1362,38 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 	if !s.ServeInfinite {
 		off = errInfiniteOff
 	}
-	fn := s.computeInfinite
+	s.serve(w, s.infiniteRequest(r), EndpointInfinite, ProcedureInfinite, off, s.infiniteCompute())
+}
+
+// infiniteCompute is image.getInfinite's compute (or its test hook): the public route's, the SSR serve
+// endpoint's and the node-proxy endpoint's.
+func (s *Server) infiniteCompute() func(context.Context, *http.Request) (*computed, error) {
 	if s.computeInfiniteFn != nil {
-		fn = s.computeInfiniteFn
+		return s.computeInfiniteFn
 	}
-	// NodeTimeoutParity: one feed call with the client's whole timeout (the computation runs under
-	// NodeParityBudget, so the request's budget never cuts it short), and a failed call the app answers
-	// with its 503 is that 503 here, as serveFromFeed answers it: the app's procedure never calls the
-	// feed a second time, so no retry is made here either, whole or short.
-	if s.AnswerInfiniteFeedUnavailable && !s.NodeTimeoutParity {
-		// The 503 answered here takes away the app's own feed call after a hand-back, so the second call
-		// is made here instead (feed.WithFeedRetry). Off, the hand-back makes it: no retry here.
-		ctx := feed.WithFeedRetry(r.Context(), s.countFeedRetry)
-		if s.AnswerInfiniteFeedUnavailableNoTime {
-			// Less than one whole call left: a short second call with the time left, then the
-			// hand-back as before if it fails too (feed.WithShortRetry). Off, handed back at once.
-			ctx = feed.WithShortRetry(ctx)
-		}
-		r = r.WithContext(ctx)
+	return s.computeInfinite
+}
+
+// infiniteRequest is r as image.getInfinite's public route computes it (the node-proxy endpoint too),
+// with its feed-call retry decided.
+//
+// NodeTimeoutParity: one feed call with the client's whole timeout (the computation runs under
+// NodeParityBudget, so the request's budget never cuts it short), and a failed call the app answers
+// with its 503 is that 503 here, as serveFromFeed answers it: the app's procedure never calls the
+// feed a second time, so no retry is made here either, whole or short.
+func (s *Server) infiniteRequest(r *http.Request) *http.Request {
+	if !s.AnswerInfiniteFeedUnavailable || s.NodeTimeoutParity {
+		return r
 	}
-	s.serve(w, r, EndpointInfinite, ProcedureInfinite, off, fn)
+	// The 503 answered here takes away the app's own feed call after a hand-back, so the second call
+	// is made here instead (feed.WithFeedRetry). Off, the hand-back makes it: no retry here.
+	ctx := feed.WithFeedRetry(r.Context(), s.countFeedRetry)
+	if s.AnswerInfiniteFeedUnavailableNoTime {
+		// Less than one whole call left: a short second call with the time left, then the
+		// hand-back as before if it fails too (feed.WithShortRetry). Off, handed back at once.
+		ctx = feed.WithShortRetry(ctx)
+	}
+	return r.WithContext(ctx)
 }
 
 // bearerOrigin is fn for a request whose Origin the app would refuse unless its API key resolves to a

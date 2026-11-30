@@ -786,9 +786,9 @@ func (m *Metrics) seedOutcomes() {
 var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch}
 
 // ErrorModes are the `mode` values of feed_go_errors_total: a compute error on the public route, in a
-// shadow sample, in a Go-first probe or on the SSR serve endpoint (ModeSSR), and a fallback-proxy
-// error.
-var ErrorModes = []string{"serve", "shadow", "probe", "proxy", ModeSSR}
+// shadow sample, in a Go-first probe, on the SSR serve endpoint (ModeSSR) or on a node-proxy endpoint
+// (ModeNodeProxy), and a fallback-proxy error.
+var ErrorModes = []string{"serve", "shadow", "probe", "proxy", ModeSSR, ModeNodeProxy}
 
 // EndpointUnknown is feed_go_errors_total's feed_endpoint for an error under no known endpoint (a
 // proxied path no public route names).
