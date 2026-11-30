@@ -60,6 +60,7 @@ import {
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { isDefined } from '~/utils/type-guards';
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 
 // An owner without a membership used to get no control here at all, which reads as "this
 // collection can't take submissions" rather than "this is a member feature". The disabled
@@ -101,7 +102,7 @@ function CollectionEditForm({ collectionId }: { collectionId?: number }) {
   const queryUtils = trpc.useUtils();
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
-  const isMember = !!currentUser?.tier && currentUser.tier !== 'free';
+  const isMember = isMemberSessionTier(currentUser?.tier);
 
   const {
     collection,

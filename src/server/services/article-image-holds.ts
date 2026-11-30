@@ -1,4 +1,5 @@
 import type { dbRead } from '~/server/db/client';
+import { keysInText } from '~/server/services/image-url-ownership';
 import { getModelWithheldImageIds } from '~/server/services/collection-cover-visibility';
 import {
   getReportListedHiddenImageIds,
@@ -37,4 +38,38 @@ export async function getPublicWithheldImageIds(
 ) {
   const { withheldByModel, listedHidden } = await getArticleImageHolds({ coverIds: imageIds, db });
   return new Set([...withheldByModel, ...listedHidden]);
+}
+
+/** More unlinked keys than this in one body are all withheld, unlooked-up. */
+export const MAX_BODY_KEY_LOOKUPS = 500;
+
+/**
+ * The keys `contents` name, other than `linkedUrls`, that have an `Image` row, lower-cased: for
+ * `readerArticleBody`, which withholds media naming one of them that the article has no link to.
+ * Keys are read as `namesBodyMedia` reads a source, so every spelling it withholds is looked up. A
+ * body naming more than `MAX_BODY_KEY_LOOKUPS` unlinked keys has all of them returned.
+ */
+export async function getBodyUrlsWithRows(
+  contents: (string | null | undefined)[],
+  linkedUrls: string[],
+  db: Pick<typeof dbRead, 'image'>
+) {
+  const linked = new Set(linkedUrls.map((url) => url.toLowerCase()));
+  const withheld = new Set<string>();
+  const lookup = new Set<string>();
+  for (const content of contents) {
+    if (!content) continue;
+    const keys = keysInText(content).filter((key) => !linked.has(key));
+    for (const key of keys) (keys.length > MAX_BODY_KEY_LOOKUPS ? withheld : lookup).add(key);
+  }
+  // A batch of bodies (the webhook) is looked up a bounded number of keys at a time.
+  const keys = [...lookup];
+  for (let i = 0; i < keys.length; i += MAX_BODY_KEY_LOOKUPS) {
+    const rows = await db.image.findMany({
+      where: { url: { in: keys.slice(i, i + MAX_BODY_KEY_LOOKUPS) } },
+      select: { url: true },
+    });
+    for (const row of rows) withheld.add(row.url.toLowerCase());
+  }
+  return withheld;
 }

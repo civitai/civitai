@@ -1,3 +1,4 @@
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
 import { readCollectionForViewer } from '~/server/services/collection-viewer';
 import { omit } from 'lodash-es';
@@ -456,7 +457,7 @@ export const upsertCollectionHandler = async ({
         userId: user.id,
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
-        isMember: !!user.tier && user.tier !== 'free',
+        isMember: isMemberSessionTier(user.tier),
         canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },
