@@ -313,11 +313,19 @@ describe('CrucibleHeader description Markdown', () => {
   test.each([
     'Theme: neon cities.\n- one image each\n- no upscales\n# Rules & prizes &amp; more',
     '> quoted\n1. first\n---\n`code` <b>bold</b>',
-    'Paths like /models/12 and https://example.com/x still link',
+    'Paths like /models/12 and https://example.com/x in the text',
     'Title\n===\n```\nfence\n```\n[a]: https://example.com/x\n<div>x</div> and <https://example.com/y>',
     'escaped line end \\\nnext',
   ])('reads a description with no Markdown as before: %s', async (text) => {
     const el = await render(text);
     expect(el.textContent).toBe(text);
+  });
+
+  test('still links bare paths and URLs in Markdown text', async () => {
+    const el = await render('**see /models/12** and _https://example.com/x_');
+    expect(Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href'))).toEqual([
+      '/models/12',
+      'https://example.com/x',
+    ]);
   });
 });
