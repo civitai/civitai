@@ -16,10 +16,19 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptrace"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 )
 
 // Limits of the mapper (feed-shadow.service.ts).
@@ -645,9 +654,11 @@ func (c *Client) AttemptTimeout() time.Duration {
 
 // Fetch is `GET <base>/v1/feed?<query>`. A transport error or timeout is an error; a non-2xx status
 // is an Answer with that status and no ids. The request-source headers follow ctx's mode (WithShadow).
-func (c *Client) Fetch(ctx context.Context, query string) (Answer, error) {
+func (c *Client) Fetch(ctx context.Context, query string) (a Answer, err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.AttemptTimeout())
 	defer cancel()
+	ctx, span := startFetchSpan(ctx)
+	defer func() { span.end(err) }()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.BaseURL, "/")+"/v1/feed?"+query, nil)
 	if err != nil {
 		return Answer{}, err
@@ -666,6 +677,7 @@ func (c *Client) Fetch(ctx context.Context, query string) (Answer, error) {
 	if err != nil {
 		return Answer{}, err
 	}
+	span.response(res.StatusCode)
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<16))
@@ -681,7 +693,7 @@ func (c *Client) Fetch(ctx context.Context, query string) (Answer, error) {
 	if err := dec.Decode(&body); err != nil {
 		return Answer{}, fmt.Errorf("feed answer: %w", err)
 	}
-	a := Answer{Status: res.StatusCode, IDs: Ints(body.Items)}
+	a = Answer{Status: res.StatusCode, IDs: Ints(body.Items)}
 	if s, ok := body.NextCursor.(string); ok {
 		a.NextCursor = s
 	}
@@ -707,4 +719,86 @@ func Ints(v []any) []int {
 		out = append(out, int(f))
 	}
 	return out
+}
+
+// The feed-service call's span attributes.
+var (
+	attrMethod     = attribute.Key("http.request.method")
+	attrPath       = attribute.Key("url.path")
+	attrStatus     = attribute.Key("http.response.status_code")
+	attrAttempt    = attribute.Key("feed_go.feed.attempt")
+	attrTimeout    = attribute.Key("feed_go.feed.timeout_ms")
+	attrConnReused = attribute.Key("feed_go.upstream.conn_reused")
+	attrConnWait   = attribute.Key("feed_go.upstream.conn_wait_ms")
+	attrTTFB       = attribute.Key("feed_go.upstream.ttfb_ms")
+	attrErrorType  = attribute.Key("error.type")
+)
+
+// fetchSpan is one feed-service call's client span (`feed-service fetch`) with its connection timings
+// (net/http/httptrace); a no-op on a request that is not sampled.
+type fetchSpan struct {
+	span      trace.Span
+	mu        sync.Mutex
+	start     time.Time
+	getConn   time.Time
+	gotConn   time.Time
+	reused    bool
+	firstByte time.Time
+}
+
+// startFetchSpan starts the call's span under ctx's request span when that is recording (ctx already
+// carries the call's own deadline), and traces the connection through the returned context.
+func startFetchSpan(ctx context.Context) (context.Context, *fetchSpan) {
+	parent := trace.SpanFromContext(ctx)
+	if !parent.IsRecording() {
+		return ctx, nil
+	}
+	f := &fetchSpan{start: time.Now()}
+	kv := []attribute.KeyValue{attrMethod.String(http.MethodGet), attrPath.String("/v1/feed"), attrAttempt.Int(attempt(ctx))}
+	if deadline, ok := ctx.Deadline(); ok {
+		kv = append(kv, attrTimeout.Int64(time.Until(deadline).Milliseconds()))
+	}
+	ctx, f.span = parent.TracerProvider().Tracer(tracing.TracerName).Start(ctx, "feed-service fetch",
+		trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(kv...))
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { f.mu.Lock(); f.getConn = time.Now(); f.mu.Unlock() },
+		GotConn: func(info httptrace.GotConnInfo) {
+			f.mu.Lock()
+			f.gotConn, f.reused = time.Now(), info.Reused
+			f.mu.Unlock()
+		},
+		GotFirstResponseByte: func() { f.mu.Lock(); f.firstByte = time.Now(); f.mu.Unlock() },
+	})
+	return ctx, f
+}
+
+func millis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// response records the status and the connection timings once the headers are in.
+func (f *fetchSpan) response(status int) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	kv := []attribute.KeyValue{attrStatus.Int(status), attrConnReused.Bool(f.reused)}
+	if !f.getConn.IsZero() && !f.gotConn.IsZero() {
+		kv = append(kv, attrConnWait.Float64(millis(f.gotConn.Sub(f.getConn))))
+	}
+	if !f.firstByte.IsZero() {
+		kv = append(kv, attrTTFB.Float64(millis(f.firstByte.Sub(f.start))))
+	}
+	f.span.SetAttributes(kv...)
+}
+
+// end ends the span: a failed call is an error span with its class and error.type, never its text.
+func (f *fetchSpan) end(err error) {
+	if f == nil {
+		return
+	}
+	if err != nil {
+		f.span.SetStatus(codes.Error, fallback.Class(err))
+		f.span.SetAttributes(attrErrorType.String(fallback.Type(err)))
+	}
+	f.span.End()
 }

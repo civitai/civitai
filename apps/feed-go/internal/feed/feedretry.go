@@ -137,7 +137,7 @@ func fetchInfiniteFeed(ctx context.Context, f FeedFetcher, query string, viewer 
 			observe(RetryHandedBack)
 			return ans, unavailable.Fallback
 		}
-		ans, err = fetchInfiniteFeedOnce(ctx, f, query, viewer, limit)
+		ans, err = fetchInfiniteFeedOnce(feedsvc.WithAttempt(ctx, 2), f, query, viewer, limit)
 		var again *UnavailableError
 		switch {
 		case err == nil:
@@ -150,7 +150,7 @@ func fetchInfiniteFeed(ctx context.Context, f FeedFetcher, query string, viewer 
 		}
 		return ans, err
 	}
-	ans, err = fetchInfiniteFeedOnce(ctx, f, query, viewer, 0)
+	ans, err = fetchInfiniteFeedOnce(feedsvc.WithAttempt(ctx, 2), f, query, viewer, 0)
 	switch {
 	case err == nil:
 		observe(RetryRecovered)
