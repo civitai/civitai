@@ -67,6 +67,7 @@ func LoadSiteSearch() SiteSearch {
 
 		ParityFacetCounts: boolEnv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", false),
 		ServeProfanity:    boolEnv("FEED_GO_SEARCH_SERVE_PROFANITY", false),
+		MetadataAPIKey:    strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
 	}
 }
 
