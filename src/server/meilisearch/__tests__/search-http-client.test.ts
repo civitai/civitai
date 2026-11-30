@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MeiliSearch, MeiliSearchApiError } from 'meilisearch';
-import { searchClientConfig } from '~/server/meilisearch/search-http-client';
-import { meiliClientBackendCalls } from '~/server/prom/meili-client.metrics';
+import { createServer } from 'node:net';
+import type { AddressInfo } from 'node:net';
+import { allowConnection } from '~/__tests__/network-guard';
+import * as searchHttpClient from '~/server/meilisearch/search-http-client';
+import * as metrics from '~/server/prom/meili-client.metrics';
+
+const { searchClientConfig } = searchHttpClient;
+const { meiliClientBackendCalls } = metrics;
 
 const INTERNAL = 'http://search-internal.test';
 const PUBLIC = 'http://search.test';
@@ -9,6 +15,7 @@ const API_KEY = 'test-key';
 
 type FetchCall = { url: string; init: RequestInit };
 type Answer = (url: string, init: RequestInit) => Promise<Response>;
+type ProbeResult = 'ok' | 'timeout' | 'error';
 
 const calls: FetchCall[] = [];
 function serve(answer: Answer) {
@@ -45,16 +52,20 @@ function answerAfter(ms: number, init: RequestInit, response: () => Response) {
   });
 }
 
-const never = (_url: string, init: RequestInit) =>
-  answerAfter(60_000, init, () => json({ hits: [] }));
-
-function client({ internalHost = INTERNAL as string | null, timeoutsDisabled = false } = {}) {
+function client({
+  internalHost = INTERNAL as string | null,
+  timeoutsDisabled = false,
+  probe = vi.fn(async (): Promise<ProbeResult> => 'ok'),
+  now = Date.now,
+} = {}) {
   return new MeiliSearch(
     searchClientConfig({
       host: PUBLIC,
       internalHost: internalHost ?? undefined,
       apiKey: API_KEY,
       timeoutsDisabled: () => timeoutsDisabled,
+      probe,
+      now,
     })
   );
 }
@@ -68,6 +79,9 @@ async function count(backend: string, outcome: string) {
 
 const headerOf = (init: RequestInit, name: string) =>
   (init.headers as Record<string, string>)[name];
+
+const enqueued = (taskUid: number) =>
+  json({ taskUid, indexUid: 'models', status: 'enqueued' }, 202);
 
 beforeEach(() => {
   calls.length = 0;
@@ -87,13 +101,49 @@ describe('searchClient with SEARCH_CLIENT_INTERNAL_HOST', () => {
     expect(await count('public', 'ok')).toBe(0);
   });
 
-  it('a search the internal address refuses is resent unchanged to SEARCH_HOST', async () => {
+  // Meilisearch sends headers only once the query is done, so a slow read is a running read:
+  // resending it ran it twice and pushed a 1.5 s read past the 2.5 s call timeout.
+  it('a read that takes 1.5 s on the internal address is sent once and succeeds', async () => {
+    serve(async (_url, init) => answerAfter(1_500, init, () => json({ hits: [{ id: 1 }] })));
+
+    const res = await client().index('models').search('cat');
+
+    expect(res).toEqual({ hits: [{ id: 1 }] });
+    expect(calls.map((c) => c.url)).toEqual([`${INTERNAL}/indexes/models/search`]);
+    expect(await count('internal', 'ok')).toBe(1);
+  });
+
+  it('while the probe fails, requests go straight to SEARCH_HOST', async () => {
+    serve(async () => json({ hits: [] }));
+    const probe = vi.fn(async (): Promise<ProbeResult> => 'timeout');
+    const probeTimeouts = async () =>
+      (await metrics.meiliClientInternalProbes.get()).values.find(
+        (v) => v.labels.result === 'timeout'
+      )?.value ?? 0;
+    const timeoutsBefore = await probeTimeouts();
+
+    const search = client({ probe });
+    await search.index('models').search('cat');
+    await search.index('models').search('dog');
+
+    expect(calls.map((c) => c.url)).toEqual([
+      `${PUBLIC}/indexes/models/search`,
+      `${PUBLIC}/indexes/models/search`,
+    ]);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(await count('public', 'ok')).toBe(2);
+    expect(await probeTimeouts()).toBe(timeoutsBefore + 1);
+  });
+
+  it('a read refused by the internal address is resent unchanged, and the address marked down', async () => {
     serve(async (url) => {
       if (url.startsWith(INTERNAL)) throw refused();
       return json({ hits: [{ id: 3 }] });
     });
+    const probe = vi.fn(async (): Promise<ProbeResult> => 'ok');
+    const search = client({ probe });
 
-    const res = await client().index('models').search('cat', { limit: 5 });
+    const res = await search.index('models').search('cat', { limit: 5 });
 
     expect(res).toEqual({ hits: [{ id: 3 }] });
     const [first, retry] = calls;
@@ -106,11 +156,15 @@ describe('searchClient with SEARCH_CLIENT_INTERNAL_HOST', () => {
     expect(headerOf(retry.init, 'Authorization')).toBe(`Bearer ${API_KEY}`);
     expect(await count('internal', 'error')).toBe(1);
     expect(await count('public', 'ok')).toBe(1);
+
+    await search.index('models').search('dog');
+    expect(calls.map((c) => new URL(c.url).origin)).toEqual([INTERNAL, PUBLIC, PUBLIC]);
+    expect(probe).toHaveBeenCalledTimes(1);
   });
 
   it('a GET keeps its query string on the resend', async () => {
     serve(async (url) => {
-      if (url.startsWith(INTERNAL)) throw reset();
+      if (url.startsWith(INTERNAL)) throw refused();
       return json({ results: [], limit: 5, offset: 0, total: 0 });
     });
 
@@ -126,35 +180,20 @@ describe('searchClient with SEARCH_CLIENT_INTERNAL_HOST', () => {
     expect(calls[1].init.method).toBe('GET');
   });
 
-  it('a read with no response headers within 1 s is resent to SEARCH_HOST', async () => {
-    serve(async (url, init) => (url.startsWith(INTERNAL) ? never(url, init) : json({ hits: [] })));
+  it('a read reset mid-request is not resent', async () => {
+    serve(async () => {
+      throw reset();
+    });
 
-    const started = performance.now();
-    await client().index('models').search('cat');
-    const elapsed = performance.now() - started;
-
-    expect(calls.map((c) => new URL(c.url).origin)).toEqual([INTERNAL, PUBLIC]);
-    expect(elapsed).toBeGreaterThanOrEqual(900);
-    expect(elapsed).toBeLessThan(4_000);
-    expect(await count('internal', 'timeout')).toBe(1);
-    expect(await count('public', 'ok')).toBe(1);
-  });
-
-  it('with the timeouts-off switch thrown, a slow read is waited for, not resent', async () => {
-    serve(async (_url, init) => answerAfter(1_500, init, () => json({ hits: [{ id: 1 }] })));
-
-    const res = await client({ timeoutsDisabled: true }).index('models').search('cat');
-
-    expect(res).toEqual({ hits: [{ id: 1 }] });
+    await expect(client().index('models').search('cat')).rejects.toMatchObject({
+      name: 'MeiliSearchCommunicationError',
+    });
     expect(calls).toHaveLength(1);
+    expect(await count('internal', 'error')).toBe(1);
   });
 
   it('a write answered after 1.5 s is neither cut off nor resent', async () => {
-    serve(async (_url, init) =>
-      answerAfter(1_500, init, () =>
-        json({ taskUid: 1, indexUid: 'models', status: 'enqueued' }, 202)
-      )
-    );
+    serve(async (_url, init) => answerAfter(1_500, init, () => enqueued(1)));
 
     const task = await client()
       .index('models')
@@ -169,7 +208,7 @@ describe('searchClient with SEARCH_CLIENT_INTERNAL_HOST', () => {
   it('a write is resent only when it never left this process', async () => {
     serve(async (url) => {
       if (url.startsWith(INTERNAL)) throw refused();
-      return json({ taskUid: 2, indexUid: 'models', status: 'enqueued' }, 202);
+      return enqueued(2);
     });
     await client()
       .index('models')
@@ -239,18 +278,71 @@ describe('searchClient with SEARCH_CLIENT_INTERNAL_HOST', () => {
     expect(apiError).toMatchObject({ httpStatus: 503, code: 'internal', message: 'down' });
   });
 
-  it('a call the caller aborted is not resent', async () => {
-    serve(never);
+  it('a call the caller aborted is counted canceled and not resent', async () => {
+    // Answers at 300 ms whether or not the signal arrives, so a lost signal fails the assertion.
+    serve(async (_url, init) => answerAfter(300, init, () => json({ hits: [] })));
     const caller = new AbortController();
     setTimeout(() => caller.abort(), 50);
 
-    await expect(
-      client().index('models').search('cat', {}, { signal: caller.signal })
-    ).rejects.toMatchObject({ name: 'MeiliSearchCommunicationError' });
+    const outcome = await client()
+      .index('models')
+      .search('cat', {}, { signal: caller.signal })
+      .then(
+        () => 'resolved',
+        (e: { name?: string }) => e.name
+      );
 
+    expect(outcome).toBe('MeiliSearchCommunicationError');
     expect(calls).toHaveLength(1);
     const { values } = await meiliClientBackendCalls.get();
-    expect(values.map((v) => v.labels)).toEqual([{ backend: 'internal', outcome: 'error' }]);
+    expect(values.map((v) => v.labels)).toEqual([{ backend: 'internal', outcome: 'canceled' }]);
+  });
+
+  it('reuses a probe for 10 s, then re-probes in the background', async () => {
+    serve(async () => json({ hits: [] }));
+    let clock = 1_000_000;
+    const results: ProbeResult[] = ['ok', 'error'];
+    const probe = vi.fn(async () => results.shift() ?? 'error');
+    const search = client({ probe, now: () => clock });
+    const origins = () => calls.map((c) => new URL(c.url).origin);
+
+    await search.index('models').search('a');
+    clock += 9_999;
+    await search.index('models').search('b');
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(origins()).toEqual([INTERNAL, INTERNAL]);
+
+    clock += 1;
+    // This call does not wait for the re-probe, which then marks the address down.
+    await search.index('models').search('c');
+    expect(probe).toHaveBeenCalledTimes(2);
+    await search.index('models').search('d');
+    expect(origins()).toEqual([INTERNAL, INTERNAL, INTERNAL, PUBLIC]);
+  });
+
+  it('with the timeouts-off switch thrown, only SEARCH_HOST is used and nothing is probed', async () => {
+    serve(async () => json({ hits: [{ id: 1 }] }));
+    const probe = vi.fn(async (): Promise<ProbeResult> => 'ok');
+
+    const res = await client({ timeoutsDisabled: true, probe }).index('models').search('cat');
+
+    expect(res).toEqual({ hits: [{ id: 1 }] });
+    expect(calls.map((c) => c.url)).toEqual([`${PUBLIC}/indexes/models/search`]);
+    expect(probe).not.toHaveBeenCalled();
+  });
+});
+
+describe('probeConnect', () => {
+  it('is ok for a listening port and an error once nothing listens there', async () => {
+    const server = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const host = `http://127.0.0.1:${port}`;
+
+    expect(await searchHttpClient.probeConnect(host)).toBe('ok');
+    await new Promise((resolve) => server.close(resolve));
+    allowConnection('127.0.0.1', port);
+    expect(await searchHttpClient.probeConnect(host)).toBe('error');
   });
 });
 

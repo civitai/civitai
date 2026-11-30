@@ -1,21 +1,19 @@
 import type { Config } from 'meilisearch';
 import { httpResponseErrorHandler } from 'meilisearch';
-import { meiliClientBackendCalls } from '~/server/prom/meili-client.metrics';
+import { connect } from 'node:net';
+import type {
+  MeiliClientOutcome,
+  MeiliClientProbeResult,
+} from '~/server/prom/meili-client.metrics';
+import {
+  meiliClientBackendCalls,
+  meiliClientInternalProbes,
+} from '~/server/prom/meili-client.metrics';
 import type { SiteSearchBackend } from '~/server/prom/site-search.metrics';
 import { searchBackendOutcome } from '~/server/prom/site-search.metrics';
 
-/**
- * A read's bound on the internal address's time to response headers. It covers connecting plus
- * the backend's work up to its first byte, so a read that slow runs twice. Writes get none: an
- * upload can take longer than this to be answered, and resending it would enqueue the task twice.
- */
-export const INTERNAL_READ_HEADERS_TIMEOUT_MS = 1_000;
-
-// The POSTs that only read. Every other POST, and every PUT/PATCH/DELETE, is a write.
-const READ_POST_PATHS = [
-  /^multi-search$/,
-  /^indexes\/[^/]+\/(search|facet-search|documents\/fetch)$/,
-];
+export const INTERNAL_PROBE_TIMEOUT_MS = 1_000;
+export const INTERNAL_PROBE_INTERVAL_MS = 10_000;
 
 // Failures before the request left this process, so the backend cannot have acted on it.
 const NOT_SENT_CODES = new Set([
@@ -34,92 +32,119 @@ function sdkBaseUrl(host: string) {
   return new URL(base).toString();
 }
 
-function isRead(method: string, path: string) {
-  if (method === 'GET') return true;
-  const pathname = path.split('?')[0];
-  return method === 'POST' && READ_POST_PATHS.some((pattern) => pattern.test(pathname));
-}
-
 type ErrorWithCode = { code?: unknown; cause?: ErrorWithCode & { errors?: ErrorWithCode[] } };
 
-function wasNotSent(error: unknown) {
+function errorCodes(error: unknown) {
   const e = error as ErrorWithCode | undefined;
-  const codes = [e?.code, e?.cause?.code, ...(e?.cause?.errors ?? []).map((inner) => inner?.code)];
-  return codes.some((code) => typeof code === 'string' && NOT_SENT_CODES.has(code));
+  return [e?.code, e?.cause?.code, ...(e?.cause?.errors ?? []).map((inner) => inner?.code)];
 }
+
+const wasNotSent = (error: unknown) =>
+  errorCodes(error).some((code) => typeof code === 'string' && NOT_SENT_CODES.has(code));
 
 const isResendable = (body: RequestInit['body']) => body == null || typeof body === 'string';
 
-async function attempt(
-  url: string,
-  init: RequestInit,
-  backend: SiteSearchBackend,
-  headersTimeoutMs: number | undefined
-): Promise<Response> {
-  const headersDeadline = new AbortController();
-  const timer =
-    headersTimeoutMs === undefined
-      ? undefined
-      : setTimeout(
-          () => headersDeadline.abort(new DOMException('No response headers', 'TimeoutError')),
-          headersTimeoutMs
-        );
-  const signal = init.signal
-    ? AbortSignal.any([init.signal, headersDeadline.signal])
-    : headersDeadline.signal;
+/**
+ * Whether a TCP connection to `host` opens within `timeoutMs`. The socket is closed at once; only
+ * reachability is checked, since a black-holed connection is the one failure fetch does not report
+ * quickly.
+ */
+export function probeConnect(
+  host: string,
+  timeoutMs = INTERNAL_PROBE_TIMEOUT_MS
+): Promise<MeiliClientProbeResult> {
+  const url = new URL(sdkBaseUrl(host));
+  const port = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
+  return new Promise((resolve) => {
+    const socket = connect({ host: url.hostname.replace(/^\[|\]$/g, ''), port });
+    const done = (result: MeiliClientProbeResult) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(result);
+    };
+    const timer = setTimeout(() => done('timeout'), timeoutMs);
+    socket.once('connect', () => done('ok'));
+    socket.once('error', () => done('error'));
+  });
+}
+
+async function attempt(url: string, init: RequestInit, backend: SiteSearchBackend) {
   try {
-    const res = await fetch(url, { ...init, signal });
+    const res = await fetch(url, init);
     meiliClientBackendCalls.inc({ backend, outcome: searchBackendOutcome(res.status) });
     return res;
   } catch (error) {
-    const timedOut = (error as Error)?.name === 'TimeoutError';
-    meiliClientBackendCalls.inc({ backend, outcome: timedOut ? 'timeout' : 'error' });
+    let outcome: MeiliClientOutcome = 'error';
+    if (init.signal?.aborted) outcome = 'canceled';
+    else if (errorCodes(error).includes('UND_ERR_CONNECT_TIMEOUT')) outcome = 'timeout';
+    meiliClientBackendCalls.inc({ backend, outcome });
     throw error;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
 /**
- * meilisearch-js's `httpClient`: requests go to `internalHost`, and one with no response is resent
- * once to `publicHost`, the same backend. A response of any status is final. A read is resent on
- * any error or after INTERNAL_READ_HEADERS_TIMEOUT_MS without headers, a write only when it never
- * left this process. Never resent once the caller's own signal has aborted. `timeoutsDisabled`
- * (the outbound-fetch-timeouts-off switch) drops the headers bound.
+ * meilisearch-js's `httpClient`: requests go to `internalHost` while its last connect probe
+ * succeeded, and to `publicHost`, the same backend, while it failed. A request whose connection to
+ * the internal address fails before anything is sent is resent once to `publicHost`, and marks
+ * the address down until the next probe. Nothing is resent once sent: Meilisearch answers only
+ * when the work is done, so a slow request is still running. Nor after the caller's own signal
+ * aborted. `timeoutsDisabled` (the outbound-fetch-timeouts-off switch) also turns the internal
+ * address off.
  *
- * The SDK returns an httpClient's result as the parsed body and skips its own status handling, so
- * this does both exactly as the SDK's default fetch path does.
+ * The first request waits for the first probe; later probes run in the background, at most every
+ * INTERNAL_PROBE_INTERVAL_MS. The SDK returns an httpClient's result as the parsed body and skips
+ * its own status handling, so this does both exactly as the SDK's default fetch path does.
  */
 export function createSearchHttpClient({
   internalHost,
   publicHost,
   timeoutsDisabled,
-  readHeadersTimeoutMs = INTERNAL_READ_HEADERS_TIMEOUT_MS,
+  probe = () => probeConnect(internalHost),
+  now = Date.now,
 }: {
   internalHost: string;
   publicHost: string;
   timeoutsDisabled: () => boolean;
-  readHeadersTimeoutMs?: number;
+  probe?: () => Promise<MeiliClientProbeResult>;
+  now?: () => number;
 }) {
   const internalBase = sdkBaseUrl(internalHost);
   const publicBase = sdkBaseUrl(publicHost);
+  let internal: { reachable: boolean; checkedAt: number } | undefined;
+  let probing: Promise<void> | undefined;
+
+  const runProbe = () =>
+    (probing ??= probe()
+      .catch((): MeiliClientProbeResult => 'error')
+      .then((result) => {
+        meiliClientInternalProbes.inc({ result });
+        internal = { reachable: result === 'ok', checkedAt: now() };
+      })
+      .finally(() => {
+        probing = undefined;
+      }));
+
+  async function internalReachable() {
+    if (!internal) await runProbe();
+    else if (now() - internal.checkedAt >= INTERNAL_PROBE_INTERVAL_MS) void runProbe();
+    return internal?.reachable ?? false;
+  }
 
   return async function searchHttpClient(url: string, init: RequestInit = {}): Promise<unknown> {
     const path = url.startsWith(internalBase) ? url.slice(internalBase.length) : undefined;
-    const read = path !== undefined && isRead((init.method ?? 'GET').toUpperCase(), path);
-    const headersTimeoutMs = read && !timeoutsDisabled() ? readHeadersTimeoutMs : undefined;
 
     let res: Response;
-    try {
-      res = await attempt(url, init, 'internal', headersTimeoutMs);
-    } catch (error) {
-      const resend =
-        path !== undefined &&
-        !init.signal?.aborted &&
-        isResendable(init.body) &&
-        (read || wasNotSent(error));
-      if (!resend) throw error;
-      res = await attempt(publicBase + path, init, 'public', undefined);
+    if (path === undefined) res = await attempt(url, init, 'internal');
+    else if (timeoutsDisabled() || !(await internalReachable()))
+      res = await attempt(publicBase + path, init, 'public');
+    else {
+      try {
+        res = await attempt(url, init, 'internal');
+      } catch (error) {
+        if (init.signal?.aborted || !wasNotSent(error) || !isResendable(init.body)) throw error;
+        internal = { reachable: false, checkedAt: now() };
+        res = await attempt(publicBase + path, init, 'public');
+      }
     }
 
     await httpResponseErrorHandler(res);
@@ -135,17 +160,16 @@ export function searchClientConfig({
   host,
   internalHost,
   apiKey,
-  timeoutsDisabled,
+  ...options
 }: {
   host: string;
   internalHost: string | undefined;
   apiKey: string | undefined;
-  timeoutsDisabled: () => boolean;
-}): Config {
+} & Omit<Parameters<typeof createSearchHttpClient>[0], 'internalHost' | 'publicHost'>): Config {
   if (!internalHost) return { host, apiKey };
   return {
     host: internalHost,
     apiKey,
-    httpClient: createSearchHttpClient({ internalHost, publicHost: host, timeoutsDisabled }),
+    httpClient: createSearchHttpClient({ internalHost, publicHost: host, ...options }),
   };
 }
