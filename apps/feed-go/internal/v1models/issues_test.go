@@ -213,7 +213,7 @@ func checkV1ModelsParsed(t *testing.T, q string, in *ListInput, parsed map[strin
 	}
 	var ids []int
 	if vs, ok := parsed["ids"].([]any); ok {
-		ids = []int{}
+		ids = make([]int, 0, len(vs))
 		for _, v := range vs {
 			ids = append(ids, int(v.(float64)))
 		}
@@ -410,6 +410,10 @@ func TestServeListUsernameMiss(t *testing.T) {
 	}
 	if len(primary.Calls) != 1 {
 		t.Errorf("primary read %d times, want 1", len(primary.Calls))
+	}
+	// The user the primary named filters the statement (a lost id would list every user's models).
+	if sql := w.modelStatement(t); !strings.Contains(sql, `mm."userId" = $`) {
+		t.Errorf("a user on the primary: no user clause in:\n%s", sql)
 	}
 	// On neither: the 404, after the tag lookup (getModelsRaw's order).
 	w = newTestWorld()
