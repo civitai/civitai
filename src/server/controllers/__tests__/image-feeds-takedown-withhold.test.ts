@@ -365,6 +365,11 @@ describe('a request listing posts, some withheld from the viewer', () => {
       expect(queries.map((q) => q.postIds)).toEqual([[200, 400]]);
     });
 
+    it("drops a taken-down model's post for a signed-out visitor and serves the rest", async () => {
+      const queries = await run([200, 100, 400]);
+      expect(queries.map((q) => q.postIds)).toEqual([[200, 400]]);
+    });
+
     it('serves an empty page when every listed post is withheld', async () => {
       const queries = await run([100, 300], stranger);
       expect(queries).toEqual([]);

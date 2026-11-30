@@ -724,6 +724,7 @@ func TestServeInfinitePostIDsNarrowsWithheldPosts(t *testing.T) {
 		{"one taken down beside two live", []int{700, 702, 703}, stranger, [][]int{{702, 703}}},
 		{"one owner-only beside two live", []int{702, 704, 703}, stranger, [][]int{{702, 703}}},
 		{"signed out", []int{700, 702, 704, 703}, nil, [][]int{{702, 703}}},
+		{"signed out, a taken-down post", []int{702, 700, 703}, nil, [][]int{{702, 703}}},
 		{"the owner-only post's author", []int{704, 702}, author, [][]int{{704, 702}}},
 		{"a stranger, the same request", []int{704, 702}, stranger, [][]int{{702}}},
 		{"every post withheld", []int{700, 704}, stranger, nil},
