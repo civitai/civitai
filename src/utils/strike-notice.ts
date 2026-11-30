@@ -8,6 +8,6 @@ export function getCreateStrikeNotice(strike: { id: number } | null) {
     issued: false,
     title: 'No strike recorded',
     message:
-      'This user is rate limited for strikes, so nothing was written. Manual Mod Action and Scam strikes are not rate limited.',
+      'This user is rate limited for strikes, so nothing was written. Some reasons are exempt from the limit, so a different reason may go through.',
   };
 }

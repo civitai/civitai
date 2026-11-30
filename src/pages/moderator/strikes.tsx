@@ -722,7 +722,7 @@ function IssueStrikeModal({
 
   const createMutation = trpc.strike.create.useMutation({
     async onSuccess(strike) {
-      // Rate-limited: keep the form open so the moderator can pick an exempt reason.
+      // Rate-limited: keep the form open so the moderator can change the reason.
       const { issued, ...notice } = getCreateStrikeNotice(strike);
       if (!issued) return showWarningNotification(notice);
       showSuccessNotification(notice);
