@@ -190,6 +190,43 @@ describe('with the schema_major column applied', () => {
     ).toMatchObject({ scanned: 1, unchanged: 1, invalid: 1 });
   });
 
+  it('🔴 a served purge of an UNSTAMPED document builds its index rows at the major the restamp gives it', async () => {
+    const app = freshApp('SERVEPURGERESTAMP');
+    const c = ctx(app, NS_PROD, ALICE);
+    const CARDS: DocCollection = {
+      name: 'cards',
+      config: decl({ visibility: 'private', indexes: { title: 'string' } }),
+    };
+    // Stored UNSTAMPED as {name, bio}; @3 serves `name` as `title`, and the restamp infers @3.
+    await store.put(c, CARDS, 'old', { name: 'Sage', bio: 'erase me' });
+    const RENAME: DocServe = {
+      body: (data, stamp) => {
+        if (stamp !== 3) return data;
+        const { name, ...rest } = data;
+        return { ...rest, title: name };
+      },
+    };
+    const purge = (data: Record<string, unknown>) => {
+      if (!('bio' in data)) return null;
+      const { bio: _bio, ...rest } = data;
+      return rest;
+    };
+    const result = await createDocStoreMaintenance({ db: h.db }).migrateDocuments(
+      app,
+      CARDS,
+      purge,
+      { stamped: true, served: RENAME, restamp: () => 3, limit: 10 }
+    );
+    expect(result).toMatchObject({ scanned: 1, migrated: 1, failed: 0 });
+    expect(
+      await h.raw(`SELECT d.data, d.schema_major FROM appdata.doc d WHERE d.app_id = $1`, [app])
+    ).toEqual([{ data: { name: 'Sage' }, schema_major: 3 }]);
+    // Read at @3 it is {title: 'Sage'}; its index row agrees.
+    expect(
+      (await store.list(c, CARDS, { where: { title: 'Sage' } })).items.map((d) => d.key)
+    ).toEqual(['old']);
+  });
+
   it('🔴 a served rewrite (the erase purge) keeps the index rows of the served body', async () => {
     const app = freshApp('SERVEPURGE');
     const c = ctx(app, NS_PROD, ALICE);
@@ -363,6 +400,45 @@ describe('with the schema_major column applied', () => {
       const maint = createDocStoreMaintenance({ db: h.db });
       expect(await maint.hasUnstampedDocuments(freshApp('STAMPEMPTY'), 'prefs')).toBe(false);
     });
+  });
+});
+
+describe('with the unstamped-documents index applied', () => {
+  let h: Harness;
+  let store: DocStore;
+
+  beforeAll(async () => {
+    h = await createPgliteHarness({ rls: true, schemaMajor: true, unstampedIndex: true });
+    store = createDocStore({ db: h.db });
+  });
+  afterAll(async () => {
+    expect(h.violations).toEqual([]);
+    await h?.close();
+  });
+
+  it('control: the partial index exists, on (app_id, ns, coll) where schema_major is null', async () => {
+    const rows = await h.raw(
+      `SELECT indexdef FROM pg_indexes WHERE schemaname = 'appdata' AND indexname = 'doc_unstamped_idx'`
+    );
+    expect(rows).toEqual([
+      {
+        indexdef:
+          'CREATE INDEX doc_unstamped_idx ON appdata.doc USING btree (app_id, ns, coll) WHERE (schema_major IS NULL)',
+      },
+    ]);
+  });
+
+  it('the unstamped check and the sweep read the same with it', async () => {
+    const app = freshApp('STAMPIDX');
+    const c = ctx(app, NS_PROD, ALICE);
+    await store.put(c, at(PREFS, 41), 'stamped', { theme: 'moss' });
+    await store.put(c, PREFS, 'old', { theme: 'fern' });
+    const maint = createDocStoreMaintenance({ db: h.db });
+    expect(await maint.hasUnstampedDocuments(app, 'prefs')).toBe(true);
+    expect(
+      await maint.stampUnstampedDocuments(app, 'prefs', () => ({ major: 43 }), { limit: 10 })
+    ).toMatchObject({ scanned: 1, stamped: 1, next: null });
+    expect(await maint.hasUnstampedDocuments(app, 'prefs')).toBe(false);
   });
 });
 

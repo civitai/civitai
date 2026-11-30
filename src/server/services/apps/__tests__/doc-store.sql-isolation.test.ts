@@ -528,6 +528,8 @@ describe('only the doc-store module touches the appdata tables', () => {
     // The maintenance-run table and its rollback (DDL and policies only).
     'server/services/apps/migrations/20261123120000_appdata_maint_run.down.sql',
     'server/services/apps/migrations/20261123120000_appdata_maint_run.sql',
+    // The partial index of unstamped documents (DDL only; its rollback names only the index).
+    'server/services/apps/migrations/20261130120000_appdata_doc_unstamped_idx.sql',
     // Marks every document of the serve-time app stamped for the approve guard's control case.
     'server/services/blocks/__tests__/publish-request.storage-hooks.approve.test.ts',
     // Sets an item's rating columns directly (no rater yet) for the card-path cases.
