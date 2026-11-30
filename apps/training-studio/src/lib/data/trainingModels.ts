@@ -80,8 +80,9 @@ export interface ModelVersionInfo {
   isNew?: boolean;
   /** Flipt gate for this version alone. Same semantics as `ModelCard.flagKey`. */
   flagKey?: string;
-  /** The engines this version trains on, when not every engine its card offers. A version limited to
-   *  Kohya is offered only under Kohya and only to a viewer with `KOHYA_FLAG_KEY`; a run naming it trains
+  /** Which of the card's selectable engines (AI Toolkit, Kohya) this version may use, when not all of
+   *  them. Unlike `engine`, it picks no training path: it only narrows the engine toggle. A version limited
+   *  to Kohya is offered only under Kohya and only to a viewer with `KOHYA_FLAG_KEY`; a run naming it trains
    *  on Kohya by default, and a submit on any other engine is refused. */
   engines?: TrainingEngine[];
   /** The checkpoint is v-prediction with zero terminal SNR: a Kohya run defaults both settings on. */

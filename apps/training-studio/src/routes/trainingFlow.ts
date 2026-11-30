@@ -779,8 +779,8 @@ export interface LaunchedRun {
 // same cost, so fall back to the SDXL "from" quote when the orchestrator hasn't priced them directly.
 const PRICE_ALIAS: Record<string, string> = { pony: 'sdxl', illustrious: 'sdxl', noobai: 'sdxl' };
 
-/** The orchestrator's "from" quote for a card at the default step budget (Pony/Illustrious fall back to
- *  SDXL). `undefined` when unpriced. */
+/** The orchestrator's "from" quote for a card at the default step budget (a `PRICE_ALIAS` card falls back
+ *  to its alias). `undefined` when unpriced. */
 function cardBaseQuote(prices: Record<string, number>, cardType: string): number | undefined {
   const alias = PRICE_ALIAS[cardType];
   return prices[cardType] ?? (alias ? prices[alias] : undefined);
