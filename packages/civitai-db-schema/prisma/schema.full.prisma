@@ -5379,6 +5379,35 @@ model AppStorageEraseRun {
   @@map("app_storage_erase_runs")
 }
 
+// App Blocks App Storage stamp backfill runs: one per (app block, collection) whose unstamped
+// production documents get the schema major inferred from their last write. RAW SQL ONLY
+// (`storage-stamp-backfill.service.ts`), so the model is stripped from the generated client; the
+// migration `20271230120000_app_storage_stamp_backfill_runs` is applied by hand (with its FK, CHECK
+// and partial index, which live only there) and the service tolerates the table's absence.
+// @no-type
+model AppStorageStampBackfillRun {
+  appBlockId    String    @map("app_block_id")
+  collection    String
+  windowMinutes Int       @map("window_minutes")
+  status        String    @default("pending")
+  cursor        Json?
+  scanned       Int       @default(0)
+  stamped       Int       @default(0)
+  skipped       Int       @default(0)
+  raced         Int       @default(0)
+  failures      Json      @default("[]")
+  lastError     String?   @map("last_error")
+  attempts      Int       @default(0)
+  claimToken    String?   @map("claim_token")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  startedAt     DateTime? @map("started_at") @db.Timestamptz(6)
+  heartbeatAt   DateTime? @map("heartbeat_at") @db.Timestamptz(6)
+  finishedAt    DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@id([appBlockId, collection])
+  @@map("app_storage_stamp_backfill_runs")
+}
+
 // App Blocks App Storage permission hooks: the verified source of each hook file, keyed by its own
 // sha256 (content-addressed, append-only). RAW SQL ONLY (`storage-hooks.ts`), so the model is
 // stripped from the generated client; the migration `20261224120000_app_storage_hook_sources` is

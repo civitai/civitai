@@ -36,6 +36,8 @@ const LEDGER: Record<string, { asOf: number; uncut?: string }> = {
       'a RELEASE reviewed after the block revision (a backfilled W1 request never writes the block row) keeps the collections it had before the cut; schemas and streams use the cut derivation',
   },
   'server/services/apps/storage-erase-run.service.ts': { asOf: 1 },
+  // The stamp backfill: the history as of each document's last write.
+  'server/services/apps/storage-stamp-backfill.service.ts': { asOf: 1 },
 };
 
 function productionFiles(dir: string, out: string[] = []): string[] {

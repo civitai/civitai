@@ -4319,11 +4319,7 @@ async function approveRequestUnderClaim(
           await reindexHistory(existingAppBlock.id)
         )
       : new Map();
-  // APP STORAGE SERVE TIME (flag `app-blocks-storage-serve-time`, per app): no data run is ever
-  // reserved, only reindex runs (`serveTimeRunPlan`): stored bodies are carried at read time.
-  // Off: the plan as computed. Read FAIL-CLOSED: when the flag cannot be read, a version whose plan
-  // would rewrite stored documents is refused (approve again), never reserved as a data run. The
-  // erase reservation below keeps the full plan either way.
+  // APP STORAGE SERVE TIME: the flag is read fail-closed; unreadable refuses a version with a data plan.
   const serveTime = existingAppBlock
     ? await (
         await import('~/server/services/apps/storage-serve-time')
@@ -4333,6 +4329,16 @@ async function approveRequestUnderClaim(
     throw new Error(
       'App Storage could not decide how to migrate the stored documents of this version (a platform setting could not be read). Nothing was changed; approve again in a minute.'
     );
+  }
+  // Under serve time a migrating collection must hold no unstamped document (`assertServeTimeStamped`).
+  if (serveTime && existingAppBlock) {
+    const { assertServeTimeStamped } = await import(
+      '~/server/services/apps/storage-stamp-backfill.service'
+    );
+    await assertServeTimeStamped({
+      appBlockId: existingAppBlock.id,
+      collections: [...storageMigrations.plans.keys()],
+    });
   }
   const storageRuns = serveTime
     ? serveTimeRunPlan({ plans: storageMigrations.plans, reindex: indexRebuilds, next: manifest })

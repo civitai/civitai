@@ -635,19 +635,9 @@ export type RunPageMode =
   | { mode: 'wait'; reason: string };
 
 /**
- * THE per-page decision of a run, read again before EVERY page:
- *   - SERVE TIME on (`app-blocks-storage-serve-time`): a serve-time app's documents are never
- *     rewritten in place, so its run, whatever ops it was reserved with (one reserved before the
- *     flag, and held, included), is a REINDEX ONLY: index rows from each document's served body,
- *     its stored body, version and stamp left as they are. Reindex-only rather than superseded: a
- *     run reserved for a rename or default of an indexed field is exactly the one whose index rows
- *     the served body changes. A chain that cannot be derived (the history read failed) THROWS, so
- *     the page counts an attempt and is retried, never reindexed from the stored shape and
- *     completed; a collection with no chain is served as stored.
- *   - Serve time off: the declared ops run in place, but only while the operator HOLD reads off
- *     too. A run claimed past the hold (serve time was on then) never applies data ops under it.
- *   - Either flag unreadable: WAIT (pending, no attempt). Both are read fail-closed
- *     (`readAppFlag`): an unreachable Flipt never lets a page rewrite in place.
+ * THE per-page decision of a run, read again before every page. A derivation failure must throw,
+ * never reindex from the stored shape and complete. A run claimed past the hold must not apply
+ * data ops.
  */
 export async function decideRunPage(
   run: Pick<StorageMigrationRun, 'appBlockId' | 'collection'>,
@@ -847,13 +837,8 @@ function indexTouchedBy(index: string, pointer: string): boolean {
 }
 
 /**
- * THE runs an approve reserves for a SERVE-TIME app (`app-blocks-storage-serve-time` on): no data
- * run, ever (`plans` empty: the platform never rewrites a stored body), and a reindex run for each
- * collection whose plan touches a declared index of `next` (a rename to or from it, a default or
- * remove of it, its parent or a child), building those indexes, merged with `reindex` (the index
- * rebuilds planned anyway). Served reads carry old-shape bodies through the chain, and the reindex
- * gives those documents index rows from the served body (`decideRunPage`), so a filter or sort on a
- * renamed or defaulted index finds them.
+ * No data run under serve time; reindex runs only for collections whose plan touches a declared
+ * index, because served bodies change those index rows.
  */
 export function serveTimeRunPlan(args: {
   plans: ReadonlyMap<string, readonly MigrationMutationOp[]>;
