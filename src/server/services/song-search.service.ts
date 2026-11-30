@@ -6,6 +6,16 @@ import { getImageIdsVisibleToViewer } from '~/server/services/image-visibility.s
 import { Flags } from '~/shared/utils/flags';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { decreaseDate } from '~/utils/date-helpers';
+import { semanticSearchPrelude, type QueryTracker } from '~/server/services/semantic-query-guard';
+import {
+  auditedTextCandidates,
+  MAX_CANDIDATE_LIMIT,
+  searchServiceSource,
+  viewerExcludedUserIds,
+  type CandidateFilter,
+  type CandidateSource,
+} from '~/server/services/semantic-search-client';
+import type { SessionUser } from '~/types/session';
 
 /** The image feed's period bound (`date_trunc('day', now()) - interval '1 <period>'`). */
 function periodStart(period: Exclude<MetricTimeframe, 'AllTime'>) {
@@ -18,7 +28,77 @@ const SORTS: Record<SearchSongsInput['sort'], string[]> = {
   newest: ['sortAtUnix:desc'],
   mostPlayed: ['playCount:desc', 'sortAtUnix:desc'],
   mostLiked: ['likeCount:desc', 'sortAtUnix:desc'],
+  // Meilisearch's own ranking; without a query, the newest first.
+  relevance: [],
 };
+
+/** How many close text matches lead a relevance search, and how deep the blend pages. */
+const TEXT_HEAD = 100;
+const BLEND_DEPTH = 500;
+
+const searchServiceSongs = searchServiceSource('songs');
+
+/**
+ * Semantic matches for a relevance search, through the query guard every semantic search runs:
+ * the containment clamp, the word verdict and the audited spelling correction. A refusal yields
+ * none; the text matches still stand, as they do without the flag.
+ */
+async function semanticSongIds({
+  input,
+  user,
+  servableLevels,
+  isGreen,
+  track,
+  source,
+  prelude,
+  depth,
+}: {
+  input: SearchSongsInput;
+  user?: SessionUser;
+  servableLevels: number;
+  isGreen: boolean;
+  track?: QueryTracker;
+  source: CandidateSource;
+  prelude: typeof semanticSearchPrelude;
+  depth: number;
+}): Promise<number[]> {
+  const settled = await prelude({
+    index: 'songs_semantic',
+    query: input.query,
+    requestedLevel: input.browsingLevel,
+    user,
+    isGreen,
+    browsingLevelCap: servableLevels,
+    track,
+  });
+  if ('refusedBy' in settled) return [];
+  const nsfwLevels = Flags.instanceToArray(settled.browsingLevel & servableLevels);
+  if (!nsfwLevels.length) return [];
+  const filter: CandidateFilter = {
+    gate: { kind: 'level', nsfwLevels },
+    excludedUserIds: viewerExcludedUserIds(settled.hidden),
+    anyOf: { tagIds: input.tagIds?.length ? input.tagIds : undefined },
+    range:
+      input.period !== MetricTimeframe.AllTime
+        ? { key: 'sortAt', gte: periodStart(input.period).toISOString() }
+        : undefined,
+  };
+  const search = auditedTextCandidates({
+    source,
+    viewer: { isModerator: !!user?.isModerator },
+    text: input.query,
+    filter,
+    audit: (correction) => settled.refusalOf(correction, 'correction'),
+  });
+  const ids: number[] = [];
+  while (ids.length < depth) {
+    const block = await search.candidates(ids.length, MAX_CANDIDATE_LIMIT);
+    ids.push(...block);
+    if (block.length < MAX_CANDIDATE_LIMIT) break;
+  }
+  // A refused correction is judged on the first block, which then comes back empty, as all after.
+  return ids;
+}
 
 /**
  * Song ids matching a text search, in rank order. Per viewer: without the `music` flag (and not a
@@ -31,13 +111,21 @@ export async function searchSongs({
   user,
   ownerView,
   servableLevels,
+  isGreen = false,
+  track,
+  semanticSource = searchServiceSongs,
+  semanticPrelude = semanticSearchPrelude,
 }: {
   input: SearchSongsInput;
-  features: { music?: boolean };
-  user?: { id: number; isModerator?: boolean | null };
+  features: { music?: boolean; songSemanticSearch?: boolean };
+  user?: SessionUser;
   ownerView: boolean;
   /** `requestServableLevels(ctx)`: the levels this request's domain may serve. */
   servableLevels: number;
+  isGreen?: boolean;
+  track?: QueryTracker;
+  semanticSource?: CandidateSource;
+  semanticPrelude?: typeof semanticSearchPrelude;
 }): Promise<{ ids: number[]; nextCursor?: number }> {
   const isModerator = !!user?.isModerator;
   const ownerId = ownerViewerId(user?.id, ownerView);
@@ -58,24 +146,56 @@ export async function searchSongs({
       : []),
     ...(music ? [] : [`userId = ${ownerId}`]),
   ];
+
+  // Relevance with semantic search: close text matches (every query word) first, then semantic
+  // matches, as model search does. Only for `music` viewers; an owner-only search stays textual.
+  if (input.sort === 'relevance' && input.query && music && features.songSemanticSearch) {
+    if (offset >= BLEND_DEPTH) return { ids: [] };
+    const end = offset + input.limit + 1;
+    const text = await withMeili('search', () =>
+      client.index(SONGS_SEARCH_INDEX).search<{ id: number }>(input.query, {
+        limit: TEXT_HEAD,
+        filter,
+        matchingStrategy: 'all',
+        attributesToRetrieve: ['id'],
+      })
+    );
+    const textIds = text.hits.map((hit) => hit.id);
+    const semantic =
+      end > textIds.length
+        ? await semanticSongIds({
+            input,
+            user,
+            servableLevels,
+            isGreen,
+            track,
+            source: semanticSource,
+            prelude: semanticPrelude,
+            depth: Math.min(end, BLEND_DEPTH),
+          })
+        : [];
+    const blended = [...new Set([...textIds, ...semantic])].slice(0, BLEND_DEPTH);
+    return visiblePage(blended.slice(offset, end));
+  }
+
   const result = await withMeili('search', () =>
     client.index(SONGS_SEARCH_INDEX).search<{ id: number }>(input.query, {
       offset,
       limit: input.limit + 1,
       filter,
-      sort: SORTS[input.sort],
+      sort: SORTS[input.sort === 'relevance' && !input.query ? 'newest' : input.sort],
       attributesToRetrieve: ['id'],
     })
   );
-  const hits = result.hits.map((hit) => hit.id);
-  const page = hits.slice(0, input.limit);
-  const nextCursor = hits.length > input.limit ? offset + input.limit : undefined;
-  if (!page.length) return { ids: [], nextCursor };
+  return visiblePage(result.hits.map((hit) => hit.id));
 
-  // A stale document never outlives the song's own visibility.
-  const visible = await getImageIdsVisibleToViewer({ ids: page, userId: ownerId, isModerator });
-  return {
-    ids: page.filter((id) => visible.has(id)),
-    nextCursor,
-  };
+  /** `hits` is one page plus one: the extra only says whether another page follows. */
+  async function visiblePage(hits: number[]) {
+    const page = hits.slice(0, input.limit);
+    const nextCursor = hits.length > input.limit ? offset + input.limit : undefined;
+    if (!page.length) return { ids: [], nextCursor };
+    // A stale document or point never outlives the song's own visibility.
+    const visible = await getImageIdsVisibleToViewer({ ids: page, userId: ownerId, isModerator });
+    return { ids: page.filter((id) => visible.has(id)), nextCursor };
+  }
 }

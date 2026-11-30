@@ -3,6 +3,7 @@ import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { SearchIndexUpdate } from '~/server/search-index/SearchIndexUpdate';
+import { forwardSearchUpdate } from '~/server/search-index/search-outbox-forward';
 
 /**
  * Queues songs for the songs index's next sync, without loading its processor (which reads the
@@ -13,17 +14,18 @@ export async function queueSongSearchUpdate(ids: number[], action: 'update' | 'd
   if (!ids.length) return;
   // Runs after the caller's write has committed: a failure must not fail it. The hourly refresh
   // and the nightly cleanup catch a song this misses.
-  await SearchIndexUpdate.queueUpdate({
-    indexName: SONGS_SEARCH_INDEX,
-    items: [...new Set(ids)].map((id) => ({
-      id,
-      action:
-        action === 'delete'
-          ? SearchIndexUpdateQueueAction.Delete
-          : SearchIndexUpdateQueueAction.Update,
-    })),
-  }).catch((error: Error) =>
-    logToAxiom({ name: 'songs-search-queue', type: 'error', message: error.message })
+  const items = [...new Set(ids)].map((id) => ({
+    id,
+    action:
+      action === 'delete'
+        ? SearchIndexUpdateQueueAction.Delete
+        : SearchIndexUpdateQueueAction.Update,
+  }));
+  // The semantic songs collection hears of the same changes (event-engine's song domain).
+  await forwardSearchUpdate({ entityType: 'Song', items });
+  await SearchIndexUpdate.queueUpdate({ indexName: SONGS_SEARCH_INDEX, items }).catch(
+    (error: Error) =>
+      logToAxiom({ name: 'songs-search-queue', type: 'error', message: error.message })
   );
 }
 

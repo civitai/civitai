@@ -1,0 +1,146 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { NsfwLevel } from '~/server/common/enums';
+import { searchSongsSchema } from '~/server/schema/song-search.schema';
+import type { CandidateSource } from '~/server/services/semantic-search-client';
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { MetricTimeframe } from '~/shared/utils/prisma/enums';
+
+/** Meilisearch, the query guard and the visibility re-read, each answering what a test sets. */
+const h = vi.hoisted(() => ({
+  textHits: [] as number[],
+  meili: [] as { query: string; options: Record<string, unknown> }[],
+  prelude: undefined as unknown,
+  visible: undefined as number[] | undefined,
+}));
+vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  searchClient: {
+    index: () => ({
+      search: async (query: string, options: Record<string, unknown>) => {
+        h.meili.push({ query, options });
+        return { hits: h.textHits.map((id) => ({ id })) };
+      },
+    }),
+  },
+  withMeili: (_backend: string, fn: () => unknown) => fn(),
+}));
+
+import { searchSongs } from '~/server/services/song-search.service';
+
+const noneHidden = { hiddenUsers: [], blockedUsers: [], blockedByUsers: [] };
+const allowed = (browsingLevel: number) => ({
+  browsingLevel,
+  hidden: { ...noneHidden, blockedUsers: [{ id: 99 }] },
+  refusalOf: async () => false,
+});
+
+/** A search-service stand-in: answers `ids` in blocks and records each filter and offset. */
+function semanticSource(ids: number[]) {
+  const calls: Parameters<CandidateSource>[0][] = [];
+  const source: CandidateSource = async (args) => {
+    calls.push(args);
+    return { ids: ids.slice(args.offset, args.offset + args.limit) };
+  };
+  return { source, calls };
+}
+
+const input = searchSongsSchema.parse({ query: 'synthwave about driving', sort: 'relevance' });
+const MOD = { id: 1, isModerator: true } as never;
+
+function search(
+  source: CandidateSource,
+  over: Partial<typeof input> = {},
+  viewer: { music?: boolean; semantic?: boolean; user?: never; servableLevels?: number } = {}
+) {
+  return searchSongs({
+    input: { ...input, ...over },
+    features: { music: viewer.music ?? true, songSemanticSearch: viewer.semantic ?? true },
+    user: viewer.user,
+    ownerView: false,
+    servableLevels: viewer.servableLevels ?? allBrowsingLevelsFlag,
+    semanticSource: source,
+    semanticPrelude: (async () => h.prelude) as never,
+  });
+}
+
+beforeEach(() => {
+  h.textHits = [11, 12];
+  h.meili = [];
+  h.prelude = allowed(NsfwLevel.PG | NsfwLevel.PG13);
+  h.visible = undefined;
+  // The visibility re-read: every song the tests use is visible unless a test says otherwise.
+  dbMock.dbRead.$queryRaw
+    .mockReset()
+    .mockImplementation((async () =>
+      (h.visible ?? [11, 12, 21, 22, 23]).map((id) => ({ id, userId: 5 }))) as never);
+});
+
+describe('relevance search with semantic matches', () => {
+  it('ranks close text matches first, then semantic ones not already shown', async () => {
+    const { source } = semanticSource([12, 21, 22]);
+    const { ids } = await search(source);
+    expect(ids).toEqual([11, 12, 21, 22]);
+    // Close means every query word, in Meilisearch's own order.
+    expect(h.meili[0].options).toMatchObject({ matchingStrategy: 'all' });
+    expect(h.meili[0].options.sort).toBeUndefined();
+  });
+
+  it("searches semantically within the guard's level, the domain's, the genre and the period", async () => {
+    const { source, calls } = semanticSource([21]);
+    await search(
+      source,
+      { tagIds: [40], period: MetricTimeframe.Week },
+      { servableLevels: NsfwLevel.PG }
+    );
+    const filter = calls[0].filter;
+    expect(filter.gate).toEqual({ kind: 'level', nsfwLevels: [NsfwLevel.PG] });
+    expect(filter.anyOf).toEqual({ tagIds: [40] });
+    expect(filter.range?.key).toBe('sortAt');
+    expect(filter.excludedUserIds).toEqual([99]);
+  });
+
+  it('a refused query keeps its text matches and adds no semantic ones', async () => {
+    h.prelude = { refusedBy: 'blocked' };
+    const { source, calls } = semanticSource([21]);
+    expect((await search(source)).ids).toEqual([11, 12]);
+    expect(calls).toEqual([]);
+  });
+
+  it('a refused spelling correction drops the semantic matches', async () => {
+    h.prelude = { ...allowed(NsfwLevel.PG), refusalOf: async () => 'blocked' };
+    const source: CandidateSource = async () => ({ ids: [21], correctedQuery: 'something else' });
+    expect((await search(source)).ids).toEqual([11, 12]);
+  });
+
+  it('drops a semantic match the viewer can no longer open', async () => {
+    h.visible = [11, 12, 22];
+    const { source } = semanticSource([21, 22]);
+    expect((await search(source)).ids).toEqual([11, 12, 22]);
+  });
+
+  it('pages through the blend, and stops at its end', async () => {
+    const { source } = semanticSource([21, 22, 23]);
+    const first = await search(source, { limit: 3 });
+    expect(first).toEqual({ ids: [11, 12, 21], nextCursor: 3 });
+    const second = await search(source, { limit: 3, cursor: 3 });
+    expect(second).toEqual({ ids: [22, 23], nextCursor: undefined });
+  });
+
+  it('stays textual with the flag off, for another sort, without a query, or owner-only', async () => {
+    const { source, calls } = semanticSource([21]);
+    await search(source, {}, { semantic: false });
+    await search(source, { sort: 'newest' });
+    await search(source, { query: '' });
+    await search(source, {}, { music: false, user: { id: 5 } as never });
+    expect(calls).toEqual([]);
+    // Without a query, relevance falls back to the newest first.
+    expect(h.meili[2].options.sort).toEqual(['sortAtUnix:desc']);
+  });
+
+  it('a moderator gets semantic matches without the music flag', async () => {
+    const { source, calls } = semanticSource([21]);
+    await search(source, {}, { music: false, user: MOD });
+    expect(calls).toHaveLength(1);
+  });
+});

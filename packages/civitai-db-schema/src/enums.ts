@@ -1320,6 +1320,7 @@ export const OutboxEntity = {
   Post: 'Post',
   ModelVersion: 'ModelVersion',
   Comic: 'Comic',
+  Song: 'Song',
 } as const;
 
 export type OutboxEntity = (typeof OutboxEntity)[keyof typeof OutboxEntity];
