@@ -12,9 +12,10 @@ const TRACK_LYRICS_ENTITY_TYPE = 'TrackLyrics';
 
 /**
  * Which songs get a point: the image rules (eligibility.ts) on a published, non-private post by an
- * owner who is neither banned nor deleted, rated and not CSAM-flagged. A superset of the site's
- * `songSearchEligibleWhere`: the site re-reads every hit through the viewer's own visibility, so a
- * point this keeps that the site would not is dropped there, never shown.
+ * owner who is neither banned nor deleted, rated and not CSAM-flagged. A superset of the songs
+ * text index's rule (`songSearchEligibleWhere`, src/server/search-index/song-index-eligibility.ts):
+ * the site re-reads every hit through the viewer's own visibility, so a point this keeps that the
+ * site would not is dropped there, never shown.
  */
 export const SONG_ELIGIBLE_SQL = `i.type = 'audio' AND ${eligibleSql('i')}
   AND i."nsfwLevel" != 0

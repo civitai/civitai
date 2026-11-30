@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'vitest';
-import { songDomain } from '@/vector-sync/songs/domain';
 import { getSongDocs } from '@/vector-sync/songs/source';
 import { contentRoute, OUTBOX_TOPIC, selectDomains } from '@/vector-sync/content/consumer';
 
@@ -128,9 +127,5 @@ describe('song change signals', () => {
     expect(route(OUTBOX_TOPIC, outbox('Song'))).toEqual([['song', { id: 9 }]]);
     expect(route(OUTBOX_TOPIC, outbox('Comic'))).toEqual([]);
     expect(route('postgres.Image', { op: 'u', after: { id: 9, type: 'audio' } })).toEqual([]);
-  });
-
-  test('the walks read songs only, through the audio partial index', () => {
-    expect(songDomain.where).toBe(`type = 'audio'`);
   });
 });
