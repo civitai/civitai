@@ -15,7 +15,8 @@
  *     traffic.
  *   - A consumer that keeps the socket's buffer full for {@link SLOW_CONSUMER_MS} is ended with
  *     `slow_consumer`.
- *   - A subscription over a cap on open subscriptions (`limits.ts`) is 503 `unavailable`.
+ *   - A subscription over a cap on open subscriptions (`limits.ts`) is 503 `unavailable`. One
+ *     this source can never serve (rule 4) is `end` before the caps and the token are checked.
  *   - Auth (`auth.ts`): the token is the `Authorization: Bearer` header; without one the request
  *     is anonymous. `invalid_token` before the stream is 401 with its JSON body and a
  *     `WWW-Authenticate: Bearer error=…` header; after, an `error` event, at the token's expiry or
@@ -54,6 +55,7 @@ import {
   SLOW_CONSUMER_MS,
   createSubscriber,
   drained,
+  neverServed,
 } from '~/server/registry-adapter/subscription';
 
 const HEARTBEAT_MS = 15_000;
@@ -264,6 +266,13 @@ export function handleRequest(
         // Optional: a request handed to `handleRequest` directly need not carry a socket.
         remoteAddress: req.socket?.remoteAddress,
       };
+      // A stream that will never exist is `end` (rule 4) before the caps and the token: it holds
+      // no slot, and is the same answer for every caller (`neverServed`).
+      if (neverServed(adapter, request)) {
+        stream = openStream(res, opts.slowConsumerMs ?? SLOW_CONSUMER_MS, false);
+        await stream.sink.send({ type: 'end' });
+        return;
+      }
       // The total and per-address caps before the token is verified; per token once it is.
       slot = opts.limiter?.acquire(clientAddress(origin));
       const restricted = opts.regionRestricted ?? regionRestricted;

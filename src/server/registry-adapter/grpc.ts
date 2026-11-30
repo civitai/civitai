@@ -27,7 +27,8 @@
  *     `invalid_token`, before the stream or at the token's expiry / revocation after it; a user
  *     whose ratings changed mid-stream gets OUT_OF_RANGE / `cursor_expired`.
  *   - A subscription over a cap on open subscriptions (`limits.ts`) is UNAVAILABLE /
- *     `unavailable`, before the stream.
+ *     `unavailable`, before the stream. One this source can never serve (rule 4) is `end` before
+ *     the caps and the token are checked.
  *   - A consumer that leaves the call's buffer full for `SLOW_CONSUMER_MS` is ended at once with
  *     an RST_STREAM that clients read as `RESOURCE_EXHAUSTED`, the status of `slow_consumer`
  *     (a status in trailers would queue behind what it never reads; `resetSlowConsumer`).
@@ -82,6 +83,7 @@ import {
   SLOW_CONSUMER_MS,
   createSubscriber,
   drained,
+  neverServed,
 } from '~/server/registry-adapter/subscription';
 
 /** The spec's proto block, unchanged but for the `syntax` line it needs to parse. */
@@ -488,6 +490,9 @@ export function createGrpcServer(
             filter: r.filter,
             meta: r.meta,
           });
+          // A stream that will never exist is `end` (rule 4) before the caps and the token: it
+          // holds no slot, and is the same answer for every caller (`neverServed`).
+          if (neverServed(adapter, request)) return await sink.send({ type: 'end' });
           const origin = originOf(call, request.meta);
           // The total and per-address caps before the token is verified; per token once it is.
           slot = opts.limiter?.acquire(clientAddress(origin));

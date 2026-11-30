@@ -168,6 +168,63 @@ describe('the HTTP/SSE binding', () => {
   });
 });
 
+// Rule 4: `end` is "this stream will never exist". It holds no cap slot and needs no valid token,
+// so a client asking for a dead stream is told `end`, never 503 or 401.
+describe('🔴 a request this source can never serve is end before the caps and the token', () => {
+  const NEVER: [string, string][] = [
+    ['a schema it does not serve', sub('urn:schema:civitai-schemas:model@v1')],
+    [
+      'urns all of another namespace',
+      sub(
+        APPS,
+        `&urn=${encodeURIComponent('urn:huggingface:black-forest-labs/FLUX.3-dev@a1b2c3d')}`
+      ),
+    ],
+  ];
+
+  async function getWith(query: string, opts: ServeOptions, headers: Record<string, string> = {}) {
+    server = createRegistryServer(adapter(), opts);
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${port}${query}`, { headers });
+    return { status: res.status, text: await res.text() };
+  }
+
+  it.each(NEVER)('%s is end with every cap at zero, and takes no slot', async (_name, query) => {
+    const limiter = createSubscriptionLimiter({ total: 0, perSubject: 0, perAddress: 0 });
+    const acquire = vi.spyOn(limiter, 'acquire');
+    expect(await getWith(query, { limiter })).toEqual({
+      status: 200,
+      text: 'event: end\ndata: {}\n\n',
+    });
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it('POSITIVE CONTROL: the same limiter refuses a request this source serves', async () => {
+    const limiter = createSubscriptionLimiter({ total: 0, perSubject: 0, perAddress: 0 });
+    const res = await getWith(sub(APPS), { limiter });
+    expect([res.status, JSON.parse(res.text).error]).toEqual([503, 'unavailable']);
+  });
+
+  it.each(NEVER)('%s is end with a bad token, which is never verified', async (_name, query) => {
+    const verifyToken = vi.fn<VerifyToken>(async () => null);
+    for (const authorization of ['Bearer not-a-token', 'Basic dXNlcjpwYXNz']) {
+      expect(await getWith(query, { verifyToken }, { authorization })).toEqual({
+        status: 200,
+        text: 'event: end\ndata: {}\n\n',
+      });
+    }
+    expect(verifyToken).not.toHaveBeenCalled();
+  });
+
+  it('POSITIVE CONTROL: the same bad token is 401 on a request this source serves', async () => {
+    const verifyToken = vi.fn<VerifyToken>(async () => null);
+    const res = await getWith(sub(APPS), { verifyToken }, { authorization: 'Bearer not-a-token' });
+    expect([res.status, JSON.parse(res.text).error]).toEqual([401, 'invalid_token']);
+    expect(verifyToken).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('🔴 each HTTP subscription logs its region decision once, and no address', () => {
   afterEach(() => {
     vi.unstubAllEnvs();

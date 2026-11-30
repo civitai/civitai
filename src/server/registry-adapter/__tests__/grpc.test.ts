@@ -250,6 +250,69 @@ describe('the gRPC binding', () => {
   });
 });
 
+// Rule 4: `end` is "this stream will never exist". It holds no cap slot and needs no valid token,
+// so a client asking for a dead stream is told `end`, never UNAVAILABLE or UNAUTHENTICATED.
+describe('🔴 a request this source can never serve is end before the caps and the token', () => {
+  const NEVER: [string, Parameters<typeof viaGrpc>[1]][] = [
+    ['a schema it does not serve', { schema: 'urn:schema:elsewhere.example:model@v1' }],
+    [
+      'urns all of another namespace',
+      { urns: ['urn:huggingface:black-forest-labs/FLUX.3-dev@a1b2c3d'] },
+    ],
+  ];
+  const bearer = (authorization: string) => {
+    const metadata = new grpc.Metadata();
+    metadata.set('authorization', authorization);
+    return metadata;
+  };
+
+  it.each(NEVER)('%s is end with every cap at zero, and takes no slot', async (_name, req) => {
+    const limiter = createSubscriptionLimiter({ total: 0, perSubject: 0, perAddress: 0 });
+    const acquire = vi.spyOn(limiter, 'acquire');
+    const res = await viaGrpc(catalog([[ent('alpha', 'r1')]]), req, undefined, SPEC_PATH, {
+      limiter,
+    });
+    expect(res).toEqual({ events: [{ type: 'end' }] });
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it('POSITIVE CONTROL: the same limiter refuses a request this source serves', async () => {
+    const limiter = createSubscriptionLimiter({ total: 0, perSubject: 0, perAddress: 0 });
+    const res = await viaGrpc(catalog([[ent('alpha', 'r1')]]), {}, undefined, SPEC_PATH, {
+      limiter,
+    });
+    expect(res).toEqual({
+      events: [],
+      error: { code: grpc.status.UNAVAILABLE, reason: 'unavailable' },
+    });
+  });
+
+  it.each(NEVER)('%s is end with a bad token, which is never verified', async (_name, req) => {
+    const verifyToken = vi.fn<VerifyToken>(async () => null);
+    for (const authorization of ['Bearer not-a-token', 'Basic dXNlcjpwYXNz']) {
+      const res = await viaGrpc(catalog([[ent('alpha', 'r1')]]), req, undefined, SPEC_PATH, {
+        verifyToken,
+        metadata: bearer(authorization),
+      });
+      expect(res).toEqual({ events: [{ type: 'end' }] });
+    }
+    expect(verifyToken).not.toHaveBeenCalled();
+  });
+
+  it('POSITIVE CONTROL: the same bad token is UNAUTHENTICATED on a request this source serves', async () => {
+    const verifyToken = vi.fn<VerifyToken>(async () => null);
+    const res = await viaGrpc(catalog([[ent('alpha', 'r1')]]), {}, undefined, SPEC_PATH, {
+      verifyToken,
+      metadata: bearer('Bearer not-a-token'),
+    });
+    expect(res).toEqual({
+      events: [],
+      error: { code: grpc.status.UNAUTHENTICATED, reason: 'invalid_token' },
+    });
+    expect(verifyToken).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('🔴 each gRPC subscription logs its region decision once, and no address', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
