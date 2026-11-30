@@ -952,6 +952,17 @@ describe('additionalResourceCharge', () => {
   });
 });
 
+describe('precision', () => {
+  // The orchestrator prices generation off the precision of the file it will load.
+  it("is the advertised file's, and absent when that file states none", async () => {
+    const precisionOf = async (query: Record<string, string>) =>
+      ((await run([SAFETENSOR, GGUF], query)).body as Body & { precision?: string }).precision;
+
+    expect(await precisionOf({})).toBe(SAFETENSOR.metadata.fp);
+    expect(await precisionOf({ modelFileId: String(GGUF.id) })).toBeUndefined();
+  });
+});
+
 describe('payoutEnabled and tipsEnabled', () => {
   const payouts = async (overrides: Partial<typeof versionRow>) => {
     const { body } = await run([SAFETENSOR], {}, overrides);

@@ -617,7 +617,7 @@ async function handler(
     for (const [i, url] of downloadUrls.entries())
       downloadUrls[i] = url.replace('/api/', '/').replace('civitai.com', 'api.civitai.com');
   }
-  const { format } = targetFile.metadata;
+  const { format, fp: precision } = targetFile.metadata;
 
   // Gate rules decide per generating user, which only the permission check knows: a gated version
   // asks for it (checkPermission), and canGenerate leaves the gate out. The same answer for every
@@ -868,6 +868,7 @@ async function handler(
     hashes: targetFile.hashes,
     downloadUrls: withholdEpochUrl ? [] : downloadUrls, // nullable
     format, // nullable
+    precision, // nullable
     canGenerate,
     isFeatured,
     isPromoted: modelVersion.isPromoted,
