@@ -313,6 +313,64 @@ describe('getImageHandler on a blocked image', () => {
     expect(result.blockedFor).toBe(BlockedReason.AiNotVerified);
   });
 
+  it('withholds a moderation rule from the owner, and keeps it for a moderator', async () => {
+    const rule = { ruleId: 12, ruleReason: 'rule-reason-text' };
+    const row = (): Record<string, unknown> => ({
+      id: 1,
+      postId: null,
+      url: MEDIA,
+      nsfwLevel: NsfwLevel.PG,
+      ingestion: 'Blocked',
+      blockedFor: BlockedReason.Moderated,
+      metadata: { width: 10, ...rule },
+      user: { id: UPLOADER },
+    });
+    const ctx = (user: { id: number; isModerator?: boolean }) =>
+      ({
+        user,
+        features: { canViewNsfw: true },
+        req: { headers: {} },
+        cache: null,
+      } as unknown as HandlerCtx);
+    heldLevels.mockResolvedValue(new Map());
+
+    image.mockResolvedValueOnce(row());
+    const owner = await getImageHandler({ input: { id: 1 }, ctx: ctx({ id: UPLOADER }) });
+    expect(owner.metadata).toEqual({ width: 10 });
+
+    image.mockResolvedValueOnce(row());
+    const mod = await getImageHandler({ input: { id: 1 }, ctx: ctx({ id: 5, isModerator: true }) });
+    expect(mod.metadata).toMatchObject(rule);
+  });
+
+  // `createContext` already drops the flag on a narrow key; this pins the handler's own check.
+  it('gives a moderator on a narrow key no reason', async () => {
+    heldLevels.mockResolvedValue(new Map());
+    image.mockResolvedValueOnce({
+      id: 1,
+      postId: null,
+      url: MEDIA,
+      nsfwLevel: NsfwLevel.PG,
+      ingestion: 'Blocked',
+      blockedFor: BlockedReason.CSAM,
+      needsReview: 'csam',
+      metadata: null,
+      user: { id: UPLOADER },
+    });
+    const ctx = {
+      user: { id: 5, isModerator: true },
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      tokenScope: TokenScope.ModelsRead,
+      features: { canViewNsfw: true },
+      req: { headers: {} },
+      cache: null,
+    } as unknown as HandlerCtx;
+    const result = await getImageHandler({ input: { id: 1 }, ctx });
+    expect(result).toMatchObject({ blockedFor: null, needsReview: 'review' });
+  });
+
   it.each([
     ['their own image', UPLOADER],
     ["another user's image", 5],

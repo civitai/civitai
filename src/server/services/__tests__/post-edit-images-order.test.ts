@@ -88,3 +88,29 @@ describe('getPostEditImages thumbnails', () => {
     expect(images.map((x) => x.thumbnailUrl)).toEqual([expected]);
   });
 });
+
+// Per moderation ruling: the owner learns only that an image is held, or that their appeal is.
+describe('getPostEditImages review holds', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ['the owner, a csam hold', false, 'csam', 'review'],
+    ['the owner, a poi hold', false, 'poi', 'review'],
+    ['the owner, their appeal', false, 'appeal', 'appeal'],
+    ['the owner, no hold', false, null, null],
+    ['a moderator', true, 'csam', 'csam'],
+  ])('%s', async (_label, asModerator, needsReview, expected) => {
+    vi.mocked(dbMock.dbRead.image.findMany).mockResolvedValue([
+      { ...row(7, 0), needsReview },
+    ] as never);
+
+    const images = await getPostEditImages({
+      id: 1,
+      user: { id: 1, isModerator: asModerator } as SessionUser,
+      servableLevels: allBrowsingLevelsFlag,
+      asModerator,
+    });
+
+    expect(images.map((x) => x.needsReview)).toEqual([expected]);
+  });
+});

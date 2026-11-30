@@ -4,6 +4,7 @@ import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { TRPCError } from '@trpc/server';
 import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
+import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
 import { isAppealableImage } from '~/shared/utils/appeal';
 import {
   ImageSort,
@@ -1298,6 +1299,8 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
           ...result,
           blockedFor: ownerVisibleBlockedFor(result.blockedFor),
           needsReview: ownerVisibleNeedsReview(result.needsReview),
+          // Fail closed: a moderation rule's reason is withheld with the block reason.
+          metadata: stripBlockProvenanceMetadata(result.metadata),
           ownerBlock,
         };
     // The CDN does not serve a blocked image; the owner loads it from the owner retracted-media route.
