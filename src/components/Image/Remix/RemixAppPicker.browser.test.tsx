@@ -17,7 +17,6 @@ vi.mock('~/components/Dialog/DialogProvider', async (importOriginal) => ({
 }));
 vi.mock('~/components/Dialog/triggers/remix-app', () => ({
   openRemixAppModal: h.openModal,
-  openRemixAppPicker: vi.fn(),
 }));
 vi.mock('~/components/UserSettings/hooks', async (importOriginal) => ({
   ...(await importOriginal<object>()),
