@@ -692,6 +692,11 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	m.ShadowPhaseSoloWall.WithLabelValues(EndpointAsPosts, "compute", "served").Inc()
 	m.GoFirstDBReads.WithLabelValues(EndpointAsPosts, "basic-users").Inc()
 	m.GoFirstCheckLag.WithLabelValues(EndpointAsPosts).Observe(1)
+	// The page-prefetch shadow families: created on first use, so touched here.
+	m.SSRShadowResults.WithLabelValues(EndpointInfinite, "match").Inc()
+	m.SSRShadowDiffs.WithLabelValues(EndpointInfinite, "c", "value").Inc()
+	m.SSRShadowResponse.WithLabelValues(EndpointInfinite, "uncompared").Inc()
+	m.SSRShadowViewer.WithLabelValues(EndpointInfinite, "crawler", "match").Inc()
 	mfs, err := reg.Gather()
 	if err != nil {
 		t.Fatal(err)
@@ -733,9 +738,11 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// 27: feed_go_shadow_servable_total (seeded on site-search); 28: feed_go_metrics_full_wait_total
 	// (seeded on as-posts); 29: feed_go_parity_long_refused_total (seeded on infinite, model-getall, v1-models and v1-images);
 	// 30, 31: feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (seeded on
-	// site-search).
-	if checked != 31 {
-		t.Fatalf("checked %d per-endpoint families, want 31 (a family was renamed or lost)", checked)
+	// site-search); 32-35: the page-prefetch shadow families feed_go_ssr_shadow_compare_total,
+	// feed_go_ssr_shadow_field_diffs_total, feed_go_ssr_shadow_response_total and
+	// feed_go_ssr_shadow_compare_viewer_total.
+	if checked != 35 {
+		t.Fatalf("checked %d per-endpoint families, want 35 (a family was renamed or lost)", checked)
 	}
 }
 
