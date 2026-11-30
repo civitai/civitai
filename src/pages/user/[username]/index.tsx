@@ -10,9 +10,9 @@ import { useMilestoneLanding } from '~/components/CreatorJourney/useMilestoneLan
 import {
   getAllAvailableProfileSections,
   getShowcaseSectionByKey,
-  ProfileSectionComponent,
   shouldDisplayUserNullState,
 } from '~/components/Profile/profile.utils';
+import { ProfileSectionComponent } from '~/components/Profile/profile-section-components';
 import { CustomShowcaseSection } from '~/components/Profile/Sections/CustomShowcaseSection';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import sectionClasses from '~/components/Profile/ProfileSection.module.css';

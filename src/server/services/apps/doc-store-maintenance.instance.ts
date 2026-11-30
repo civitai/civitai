@@ -7,7 +7,7 @@
 // (`storage-migration-run.service.ts`, which the approve path and `jobs/run-storage-migrations.ts`
 // go through), the erase purge (`storage-erase-run.service.ts`, driven by
 // `jobs/run-storage-erasures.ts`) and the stamp backfill (`storage-stamp-backfill.service.ts`,
-// driven by `jobs/run-storage-stamp-backfill.ts`, which also holds the serve-time approve guard);
+// which also holds the serve-time approve guard, driven by `jobs/run-storage-stamp-backfill.ts`);
 // pinned by `__tests__/doc-store-maintenance.ledger.test.ts`.
 import { appdataDb } from '~/server/db/appdataDb';
 import { logToAxiom } from '~/server/logging/client';
