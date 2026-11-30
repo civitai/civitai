@@ -292,16 +292,14 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       [markVideoReady]
     );
 
-    // Release a removed <video>'s media resources now rather than at garbage collection; a feed
-    // scrolled fast removes them by the dozen. Passive cleanup runs after React has detached the
-    // element, so a still-connected one (StrictMode's simulated unmount) is left playing.
+    // Releases a removed <video>'s media resources now rather than at GC. Passive cleanup runs
+    // after React detaches the element, so isConnected skips StrictMode's simulated unmount.
     useEffect(() => {
       const video = ref.current;
       if (!video) return;
       return () => {
         if (video.isConnected) return;
         video.pause();
-        video.removeAttribute('src');
         video.querySelectorAll('source').forEach((source) => source.remove());
         video.load();
       };

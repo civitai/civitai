@@ -352,7 +352,20 @@ describe('EdgeVideo — scrolled out of a feed', () => {
     await view.unmount();
 
     expect(video.querySelectorAll('source')).toHaveLength(0);
-    expect(video.hasAttribute('src')).toBe(false);
+  });
+
+  test('a new source releases the replaced player', async () => {
+    const view = await renderWithProviders(<EdgeVideo src={SRC} options={{ anim: true }} />);
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+    const first = document.querySelector('video')!;
+
+    await view.rerender(
+      <EdgeVideo src="00000002-0000-4000-8000-000000000000" options={{ anim: true }} />
+    );
+    await vi.waitFor(() => expect(document.querySelector('video')).not.toBe(first));
+
+    expect(first.querySelectorAll('source')).toHaveLength(0);
+    expect(document.querySelector('video')!.querySelectorAll('source').length).toBeGreaterThan(0);
   });
 
   test('a player that stays mounted keeps its source', async () => {
