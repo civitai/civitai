@@ -626,47 +626,6 @@ async function liveApprovedPromotions({
 const pickOne = <T>(items: T[]) =>
   items.length ? items[Math.floor(Math.random() * items.length)] : undefined;
 
-/**
- * The sponsored post for one version's gallery, if any is running. Rotates
- * between overlapping runs per request.
- *
- * The host's gallery settings are deliberately NOT re-applied here: they were
- * checked at purchase and at accept, and the removal lock means a later change
- * does not end an accepted run. Viewer-side filtering still happens when the
- * post's images are fetched.
- */
-export async function getSponsoredGalleryPost({
-  modelId,
-  modelVersionId,
-  features,
-}: {
-  modelId: number;
-  modelVersionId: number;
-  /** The viewer's flags. Taken here so no caller can serve a promotion without the gate. */
-  features: Pick<FeatureAccess, 'creatorPromotions'>;
-}) {
-  if (!features.creatorPromotions) return undefined;
-  const rows = await liveApprovedPromotions({ surface: 'galleryPromotion', modelId });
-  const live = rows.flatMap((row) => {
-    const data = parseGalleryPromotionData(row.data);
-    if (!data || !row.resolvedAt) return [];
-    if (!isPromotionLive({ acceptedAt: row.resolvedAt, ...data })) return [];
-    if (!data.modelVersionIds.includes(modelVersionId)) return [];
-    return [{ placementId: row.id, ...data }];
-  });
-  const picked = pickOne(live);
-  if (!picked) return undefined;
-
-  const servingLevel = await promotionServingLevel(modelId, picked.acceptedLevel);
-  if (!servingLevel) return undefined;
-  return {
-    placementId: picked.placementId,
-    postId: picked.postId,
-    imageIds: picked.imageIds,
-    servingLevel,
-  };
-}
-
 /** The sponsored model card for a model page's Suggested Resources, if any is running. */
 export async function getSponsoredModel({
   modelId,

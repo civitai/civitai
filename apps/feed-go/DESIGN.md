@@ -31,6 +31,10 @@ overwrite ours).
 
 ## 1. What the Node procedure does
 
+> **Deleted** (§20.1): the Node implementation described here is gone; the procedure forwards to this
+> service. This section is the record of what was ported; the code is at
+> `git show 6914abeda8:src/server/controllers/image.controller.ts` (`getImagesAsPostsInfiniteHandler`).
+
 Router `src/server/routers/image.router.ts` (`heavyProcedure`, input `getInfiniteImagesSchema`) →
 handler `getImagesAsPostsInfiniteHandler` (`src/server/controllers/image.controller.ts`) → read path
 `getAllImages` / `getAllImagesIndex` (`src/server/services/image.service.ts`), picked by the
@@ -1023,7 +1027,8 @@ Nothing is served from Go until the comparator says it matches. In shadow mode N
 every request; for a sampled fraction it also sends what it saw and what it answered to this service,
 which computes its own answer and compares.
 
-**Node side (companion PR, flag-gated, default OFF):** after the response is written, for a sampled
+**Node side (removed with Node's implementation, §20.1; recorded here as it ran):** after the
+response was written, for a sampled
 request (a Flipt percentage flag), fire-and-forget a `POST /internal/shadow/image.getImagesAsPostsInfinite`
 to the service's internal port with:
 
@@ -1380,9 +1385,11 @@ The shadow comparison needs Node to serve the request. Once a route is served fr
 user, Node answers only the fallbacks, and the body parity of what Go serves goes dark. The
 serve-side sampler (`internal/server/serveparity.go`) keeps it lit from the Go side: for a sampled
 fraction of the requests this service **served** (`served` / `served_empty`; on `v1-models-id` also
-`served_cached` and `not_found`) on `as-posts`, `infinite`, `model-getall`, `v1-models`,
+`served_cached` and `not_found`) on `infinite`, `model-getall`, `v1-models`,
 `v1-models-id`, `v1-images` (only with `FEED_GO_SERVE_PARITY_V1_IMAGES`) and `site-search`, it replays the same request to the Node app and compares Node's body
-with what Go served (site search: §18.6 "Serve-side parity").
+with what Go served (site search: §18.6 "Serve-side parity"). Not `as-posts`: the Node app's
+implementation of it is deleted (§20.1), so a replay would reach the app's forwarder back to this
+service and compare this service with itself.
 
 - **Off the latency path.** The sample is decided after `trpc.WriteResult` (the model routes: after
   `writeV1Models`); it copies the served superjson envelope (an answer written as devalue keeps its
@@ -5515,7 +5522,8 @@ request it forwarded is never sent back to it even before the route is listed. A
 itself can only turn its own request's hand-back into this 503: it reads nothing else and grants
 nothing. The fallback proxy never forwards it (`fallbackProxy`).
 
-**The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; nothing calls it yet). For the callers
+**The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; `image.getImagesAsPostsInfinite` calls
+it, §20.1). For the callers
 that reach the app directly once its implementation is gone (a batched tRPC call, a page's in-process
 SSR call, an API host), the route's handler forwards to this service's PUBLIC route
 (`FEED_GO_PUBLIC_URL`, the public listener as the app reaches it), with the no-hand-back header:
@@ -5560,3 +5568,24 @@ Node implementation.
 
 **Counted as public traffic.** A forwarded request is a public request here: it is counted under
 `mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).
+
+### 20.1 Deleted: `image.getImagesAsPostsInfinite` (`as-posts`)
+
+The Node app's implementation of the Gallery procedure is deleted. The procedure keeps its input
+schema and middleware and answers through the app's forwarder (`image.router.ts`). With it went:
+
+- the app's shadow sample of it and its Go-first probe POST (`feed-go-shadow.ts`), and this service's
+  shadow endpoint for it (`/internal/shadow/image.getImagesAsPostsInfinite` is no longer mounted;
+  `ShadowHandler` stays, the golden comparison tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2: `ParityEndpoints`);
+- the eval harness's replay of its cases (`internal/evalharness`: `node-deleted`, not replayable).
+
+Kept: this service's Go-first probe endpoint for it (`/internal/probe/image.getImagesAsPostsInfinite`,
+read-only, never calls Node; nothing posts to it any more), and its golden fixtures.
+
+The deploy lists `as-posts` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_FALLBACK_URL` set). The cache keys
+the deleted implementation rebuilt on a miss, and the Node writers that still fill them, are pinned in
+`src/server/__tests__/images-as-posts-node-deleted.ledger.test.ts`: none lost its only writer. A miss
+this service falls back on there (`gallery-settings-miss`; `metrics-miss` without a ClickHouse reader)
+is now a 503 until a surviving Node path fills the key.
+

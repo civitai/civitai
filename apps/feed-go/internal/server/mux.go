@@ -80,8 +80,8 @@ func publicRoutes(s *Server) []publicRoute {
 	return routes
 }
 
-// InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints, the Go-first
-// probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
+// InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
+// mirrored route but image.getImagesAsPostsInfinite), the Go-first probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
 // (`/internal/serve/image.getInfinite`, ssr_serve.go), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
@@ -97,7 +97,8 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 		// routed (config.LoadEval refuses the switches that would feed them).
 		return withPprofRoutes(mux, withPprof)
 	}
-	mux.HandleFunc("/internal/shadow/"+Procedure, s.ShadowHandler)
+	// No shadow endpoint for image.getImagesAsPostsInfinite (Procedure): the Node app's implementation
+	// is deleted, so it has no answer to post here.
 	mux.HandleFunc("/internal/shadow"+V1ImagesPath, s.ShadowV1Handler)
 	mux.HandleFunc("/internal/shadow"+V1ModelsPath, s.ShadowV1ModelsHandler)
 	mux.HandleFunc("/internal/shadow"+V1ModelsPath+"/id", s.ShadowV1ModelsIDHandler)

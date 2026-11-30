@@ -76,9 +76,11 @@ func TestPrepareNotReplayable(t *testing.T) {
 		want string
 	}{
 		{Case{Endpoint: "v1-images"}, "endpoint"},
-		{Case{Endpoint: evalcorpus.EndpointAsPosts, SigText: `{"input":{"$envelope":"invalid"}}`}, "input-not-stored"},
-		{Case{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":{"userId":"$self"}}`}}, "placeholder-unfilled"},
-		{Case{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":"$self`}}, "input-invalid"},
+		// image.getImagesAsPostsInfinite: Node's implementation is deleted, so whatever the case holds.
+		{Case{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":{"limit":20}}`}}, "node-deleted"},
+		{Case{Endpoint: evalcorpus.EndpointInfinite, SigText: `{"input":{"$envelope":"invalid"}}`}, "input-not-stored"},
+		{Case{Endpoint: evalcorpus.EndpointInfinite, Request: evalcapture.StoredRequest{Input: `{"json":{"userId":"$self"}}`}}, "placeholder-unfilled"},
+		{Case{Endpoint: evalcorpus.EndpointInfinite, Request: evalcapture.StoredRequest{Input: `{"json":"$self`}}, "input-invalid"},
 		{Case{Endpoint: evalcorpus.EndpointV1ModelsID}, "path-not-stored"},
 		{Case{Endpoint: evalcorpus.EndpointV1ModelsID, Request: evalcapture.StoredRequest{Path: "/api/v1/models/1", Query: "userId=%24self"}}, "placeholder-unfilled"},
 	} {
