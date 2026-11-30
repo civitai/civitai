@@ -249,10 +249,18 @@ func nearestExplicit(levels []map[string]string, def hidden) hidden {
 	return hidden{resolve("buzz", def.buzz), resolve("downloads", def.downloads), resolve("generations", def.generations)}
 }
 
+// isOwner is getModelsWithVersions' `user.id === viewerId` for a signed-in list viewer (never a
+// moderator here): false signed out.
+func (p *versionParts) isOwner(owner int) bool {
+	return p.viewerID != 0 && owner == p.viewerID
+}
+
 // item assembles one getModelsWithVersions item from a getModelsRaw item and the page's reads.
 func (p *versionParts) item(r *rawItem, coverageNext bool) *item {
 	owner := r.row.UserID
-	member := p.membership[owner]
+	// resolveModelHiddenMetrics / resolveVersionHiddenMetrics: `isOwnerOrModerator || !hasValidMembership`
+	// hides nothing. The viewer is never a moderator here, so isOwner is the viewer owning the model.
+	member := p.membership[owner] && !p.isOwner(owner)
 	defaults := userHidden(p.privacy[owner])
 	modelVis := metricVisibility(r.row.Meta)
 	var modelHidden hidden
