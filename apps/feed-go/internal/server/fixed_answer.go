@@ -79,6 +79,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.Models != nil && s.Models.Config.Ports.NullParity
 	case nodeanswer.InfiniteNoInput:
 		return s.InfiniteServeInputEnvelope
+	case nodeanswer.SearchMethod:
+		return s.SearchAnswerMethod
 	}
 	return false
 }

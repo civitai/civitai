@@ -408,6 +408,11 @@ type Server struct {
 	// profanity check refuses is answered here with Node's 422 refusal (nodeanswer.SearchProfanity),
 	// once the rate limit counted it; off, it is the `search-profanity` hand-back.
 	SearchServeProfanity bool
+	// SearchAnswerMethod is FEED_GO_SEARCH_ANSWER_METHOD (default off): a public `/api/search/*`
+	// request whose method is not POST gets MixedAuthEndpoint's answer here (nodeanswer.SearchMethod:
+	// the preflight's 200, the 405) when the request is one Next answers it to; off, it is the `method`
+	// hand-back.
+	SearchAnswerMethod bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
