@@ -378,13 +378,17 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 		switch fb := fallback.New("v1-sort"); {
 		case v1Sorts[v]:
 			in.Sort = v
-		case v1IssueTexts.imageSorts[v]:
+		case v1UnmappedSorts[v] && v1IssueTexts.imageSorts[v]:
 			// An ImageSort the feed does not serve: the schema takes it, and the feed mapper refuses it
 			// (ServeV1; the legacy path falls back).
 			if !ports.UnmappedSorts {
 				return iss.fail(fb)
 			}
 			in.Sort = v
+		case v1IssueTexts.imageSorts[v]:
+			// Any other ImageSort (one the app adds later): what its feed mapper does with it is not
+			// known here, so it falls back whatever the switches.
+			return iss.fail(fb)
 		case len(v1IssueTexts.imageSorts) > 0 && iss.invalid(v1IssueSort, "sort", fb):
 		default:
 			return iss.fail(fb)
@@ -486,6 +490,10 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	}
 	return in, nil
 }
+
+// v1UnmappedSorts are the ImageSort values the feed mapper refuses (`sort:` in its SORTS table's
+// absence), pinned by name: a sort the app adds later is not assumed to be refused (it falls back).
+var v1UnmappedSorts = map[string]bool{"Random": true, "Recently Added": true}
 
 // v1ArrayKeys are the schema keys whose preprocess keeps req.query's array for a repeated key
 // (commaDelimitedNumberArray, commaDelimitedEnumArray): read with V1Ports.RepeatedFilters.
