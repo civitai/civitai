@@ -5205,6 +5205,10 @@ type CachedImagesForModelVersions = {
   images: ImagesForModelVersions[];
 };
 // eslint-disable-next-line local-rules/no-module-scope-cache -- exported and used by many callers; making it lazy is out of scope here
+/** The images imagesForModelVersionsCache's appendFn keeps on every read, for every viewer. */
+export const isShowcaseCacheImage = (i: { minor?: boolean | null; nsfwLevel: number }) =>
+  !isMinorMatureImage(i) && onlySelectableLevels(i.nsfwLevel) !== 0;
+
 export const imagesForModelVersionsCache = createCachedObject<CachedImagesForModelVersions>({
   key: REDIS_KEYS.CACHES.IMAGES_FOR_MODEL_VERSION,
   idKey: 'modelVersionId',
@@ -5239,10 +5243,7 @@ export const imagesForModelVersionsCache = createCachedObject<CachedImagesForMod
     return records;
   },
   appendFn: async (records, { bypassLocal }) => {
-    for (const entry of records)
-      entry.images = entry.images.filter(
-        (i) => !isMinorMatureImage(i) && onlySelectableLevels(i.nsfwLevel) !== 0
-      );
+    for (const entry of records) entry.images = entry.images.filter(isShowcaseCacheImage);
     const imageIds = [...records].flatMap((x) => x.images.map((i) => i.id));
     // Passed on so the models search index, which fetches with bypassLocal, writes Redis-fresh tag
     // ids into its documents instead of ones this process's L1 may hold from before a tag edit.
