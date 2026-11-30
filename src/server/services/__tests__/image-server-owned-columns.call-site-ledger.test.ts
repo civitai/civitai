@@ -30,6 +30,7 @@ import {
  *     raw `INSERT INTO "Image"`, and nested `create`/`connectOrCreate`/`upsert` under a
  *     relation field typed `Image` — with every value it spreads into the row and every
  *     server-owned column it assigns. A spread of anything but `pickClientImageColumns(…)`
+ *     (or `pickClientStillImageColumns(…)`, the same columns with a song refused)
  *     is how client input reaches a server-owned column, so each one is listed.
  *
  * Plus the `createImage` callers, since `createImage` writes the `postId`/`index` it is given.
@@ -153,20 +154,20 @@ const INSERT_SITE_LEDGER: Record<string, InsertSite> = {
   // columns only.
   'src/server/services/collection.service.ts#upsertCollection': {
     sites: 2,
-    spreads: ['pickClientImageColumns(image)', 'pickClientImageColumns(image)'],
+    spreads: ['pickClientStillImageColumns(image)', 'pickClientStillImageColumns(image)'],
     serverColumns: ['id: undefined', 'id: undefined'],
     guards: [COLLECTION_MANAGE_GUARD],
   },
   // Only reached when the client sent no `id`, so `where` is always `-1`.
   'src/server/services/user-profile.service.ts#updateUserProfile': {
     sites: 1,
-    spreads: ['pickClientImageColumns(image)'],
+    spreads: ['pickClientStillImageColumns(image)'],
     serverColumns: ['id: image.id ?? -1'],
   },
   'src/server/controllers/user.controller.ts#updateUserHandler': {
     sites: 1,
     spreads: [
-      'pickClientImageColumns(newPicture)',
+      'pickClientStillImageColumns(newPicture)',
       'stripBlockProvenanceMetadata(newPicture.metadata)',
     ],
     serverColumns: [],
