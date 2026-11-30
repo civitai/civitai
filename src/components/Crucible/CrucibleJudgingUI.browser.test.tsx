@@ -1588,8 +1588,7 @@ describe('CrucibleJudgingUI — unmuting keeps the saved volume', () => {
   });
 });
 
-// A judge who leaves (a reload, a break) and comes back must not re-watch what they already
-// watched. Keep this: the vote gate was once per visit on purpose, and that was reversed.
+// A judge who leaves (a reload, a break) and comes back does not re-watch what they already watched.
 describe('CrucibleJudgingUI — watch progress survives leaving the page', () => {
   const MEMORY = 'crucible-watch:7:1';
   const OTHER_CRUCIBLE = 'crucible-watch:7:2';

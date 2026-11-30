@@ -149,8 +149,7 @@ afterEach(() => {
 
 const advanceSeconds = (seconds: number) => vi.setSystemTime(Date.now() + seconds * 1000);
 
-// A returning judge does not re-watch a clip in full. This replaced a per-visit session on purpose:
-// do not bring back "leaving and coming back means watching in full again".
+// A returning judge owes only the repeat watch for a clip they have voted on before.
 describe('submitVote — repeat clips across visits', () => {
   it('needs only the repeat watch for a clip voted on in an earlier visit', async () => {
     await vote(10, 20, FULL, FULL);
