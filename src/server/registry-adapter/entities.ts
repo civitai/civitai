@@ -10,8 +10,9 @@ import {
   collectionSchemaDocuments,
   deriveCollectionMajors,
   exportedCollections,
-  manifestHistory,
+  manifestHistoryAsOf,
 } from '~/server/registry-adapter/collection-schema';
+import type { EnforcedManifest } from '~/server/registry-adapter/collection-schema';
 import type { ListingStoreFields } from '~/server/registry-adapter/catalog-source';
 import type { ApprovedRelease } from '~/server/registry-adapter/release';
 import {
@@ -79,6 +80,11 @@ export type CatalogApp = {
     status: string;
     contentRating: string;
     manifest: unknown;
+    /**
+     * `app_blocks.updated_at`: the enforced manifest's revision, which cuts the approved history
+     * (`manifestHistoryAsOf`). Absent or null: no cut.
+     */
+    updatedAt?: Date | null;
   } | null;
   /** Approved publish requests of the block, in review order. */
   approved: Array<{ id: string } & Omit<ApprovedRelease, 'slug'>>;
@@ -94,6 +100,16 @@ export type DocStreamApp = {
   block: CatalogApp['block'];
   approved: CatalogApp['approved'];
 };
+
+/**
+ * A block's enforced manifest and its revision, as `manifestHistoryAsOf` takes them: every
+ * derivation of an app's majors here is the approved history AS OF the block it was read with.
+ */
+export function enforcedManifestOfBlock(
+  block: Pick<NonNullable<CatalogApp['block']>, 'manifest' | 'updatedAt'>
+): EnforcedManifest {
+  return { manifest: block.manifest, revision: block.updatedAt?.toISOString() ?? null };
+}
 
 /**
  * The content rating an app entity publishes: the listing's if known ({@link isKnownRating},
@@ -430,7 +446,7 @@ export function buildEntities(
     const publishable = block !== null && block.status === 'approved';
 
     const derivation = publishable
-      ? deriveCollectionMajors(manifestHistory(app.approved, block.manifest))
+      ? deriveCollectionMajors(manifestHistoryAsOf(app.approved, enforcedManifestOfBlock(block)))
       : null;
 
     const exported = publishable
@@ -439,6 +455,10 @@ export function buildEntities(
     const releases = new Map<string, Entity>();
     if (publishable && derivation) {
       for (const r of app.approved) {
+        // An approval reviewed after the block's revision is not in the history as of it
+        // (`manifestHistoryAsOf`): the block row this read saw predates it, so it is published by
+        // the read that sees that row, never here with no collections.
+        if (!derivation.stepMajors.has(r.id)) continue;
         const skipRelease = (reason: string) =>
           onSkip(`release ${r.id} of ${slug} skipped: ${reason}`);
         const urn = urnOrSkip({ kind: 'release', slug, version: r.version }, skipRelease);

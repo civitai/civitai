@@ -39,10 +39,13 @@ import type {
   ViewerRecordCursor,
 } from '~/server/services/apps/doc-store';
 import { DOC_STORE_BOUNDS } from '~/server/services/apps/doc-store.types';
-import type { ApprovedManifest } from '~/server/services/apps/storage-schema-majors';
+import {
+  enforcedManifestOf,
+  readApprovedHistory,
+} from '~/server/services/apps/doc-store-schema-major';
 import {
   deriveCollectionMajors,
-  manifestHistory,
+  manifestHistoryAsOf,
 } from '~/server/services/apps/storage-schema-majors';
 import {
   APP_STORAGE_ALL_FEATURES_ON,
@@ -225,7 +228,8 @@ const noSchemas: RecordSchemaClaim = () => [];
  * One app as the export reads it, whatever its status (a delisted app's row is kept): the slug is
  * `AppBlock.blockId`, the collections come from its enforced manifest, and the schemas a body
  * claims are the registry feed's (`createClaimer` over the collection's family, derived from the
- * approved history then the enforced manifest, as `doc-streams.ts` derives it), for the
+ * approved history as of the enforced manifest, `manifestHistoryAsOf`, as `doc-streams.ts`
+ * derives it), for the
  * collections the manifest publishes to the registry; any other collection claims none.
  */
 function appRecordExportLookup(): AppRecordExportAppLookup {
@@ -233,14 +237,18 @@ function appRecordExportLookup(): AppRecordExportAppLookup {
   return async (appBlockId) => {
     const block = await dbRead.appBlock.findUnique({
       where: { id: appBlockId },
-      select: { blockId: true, manifest: true },
+      select: { blockId: true, manifest: true, updatedAt: true },
     });
     if (!block) return null;
-    const approved: ApprovedManifest[] = await dbRead.appBlockPublishRequest.findMany({
-      where: { appBlockId, status: 'approved' },
-      select: { id: true, manifest: true, reviewedAt: true },
-    });
-    const derivation = deriveCollectionMajors(manifestHistory(approved, block.manifest));
+    // The approved history as of the block's revision, from the primary: the derivation the
+    // stamps and the served bodies use (`manifestHistoryAsOf`), so a replica that lags an approve
+    // cannot merge two majors here.
+    const derivation = deriveCollectionMajors(
+      manifestHistoryAsOf(await readApprovedHistory(appBlockId), {
+        manifest: block.manifest,
+        revision: enforcedManifestOf(block)?.revision ?? null,
+      })
+    );
     const published = exportedCollections(block.manifest, APP_STORAGE_ENABLED_FEATURES);
     const collections = parseManifestStorage(
       block.manifest,

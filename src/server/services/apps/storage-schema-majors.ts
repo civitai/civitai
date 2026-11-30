@@ -287,6 +287,72 @@ export function manifestHistory(
   ];
 }
 
+/** An app's enforced manifest (`app_blocks.manifest`) and the revision of the row it came from. */
+export type EnforcedManifest = {
+  manifest: unknown;
+  /** `app_blocks.updated_at` as an ISO string; null when unknown, which disables the cut. */
+  revision: string | null;
+};
+
+/** `Date#toISOString`'s shape, what `enforcedManifestOf` writes. */
+const ISO_REVISION = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
+ * A revision as epoch milliseconds; null when there is none or it is not an ISO timestamp. The
+ * shape is checked first: `Date.parse` accepts far more than ISO (it reads `'rev-1'` as a date).
+ */
+export function revisionTime(revision: string | null): number | null {
+  if (revision === null || !ISO_REVISION.test(revision)) return null;
+  const ms = Date.parse(revision);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * The approvals the enforced manifest at `revision` came after: those reviewed at or before it,
+ * and those with no `reviewedAt` (rows from before approve stamped it). An unknown revision keeps
+ * every approval.
+ *
+ * Why the cut is exact: approve writes a version's `reviewedAt` and then, in the same transaction,
+ * the `app_blocks` row (`finaliseOnsiteApprove`); the new manifest itself was written earlier
+ * (approve step 3). So every approval the enforced manifest came after has `reviewedAt <=
+ * updated_at`, and any later one has `reviewedAt` after it. Without the cut, a manifest read just
+ * before an approve and a history read just after it put the newer version BEFORE the enforced
+ * one, which then reads as a revert and mints a major that does not exist. The cut compares two
+ * clocks (each written by the approving process), so it assumes their skew is below the time
+ * between two approvals of one app.
+ */
+export function approvedAsOf(
+  approved: readonly ApprovedManifest[],
+  revision: string | null
+): ApprovedManifest[] {
+  const at = revisionTime(revision);
+  if (at === null) return [...approved];
+  return approved.filter((r) => r.reviewedAt === null || r.reviewedAt.getTime() <= at);
+}
+
+/**
+ * 🔴 THE approved history as of the enforced manifest's revision: the approvals that manifest came
+ * after ({@link approvedAsOf}), in review order, then the manifest itself ({@link
+ * manifestHistory}). Every derivation of the majors a SERVED read or a stamp depends on goes
+ * through here: the write stamp and the serve-time chain (`doc-store-schema-major.ts`), the erase
+ * purge's target (`storage-erase-run.service.ts`), the record export's schema claims
+ * (`doc-store-viewer-usage.service.ts`) and the registry adapter's schemas, releases and document
+ * streams (`registry-adapter/entities.ts`, `registry-adapter/doc-streams.ts`).
+ *
+ * The cut is half of what makes the derivation exact: it drops approvals newer than the head. The
+ * other half is the read, which must not MISS an approval the head came after; the cut cannot
+ * restore one. The site's callers read the history from the primary (`readApprovedHistory` in
+ * `doc-store-schema-major.ts`). The registry adapter has no primary connection: it reads the head
+ * first and the history after it, which is exact only while both reads see one replica's state
+ * (`registry-adapter/catalog-source.ts`).
+ */
+export function manifestHistoryAsOf(
+  approved: readonly ApprovedManifest[],
+  head: EnforcedManifest
+): ManifestStep[] {
+  return manifestHistory(approvedAsOf(approved, head.revision), head.manifest);
+}
+
 /**
  * Each collection the enforced manifest declares, with its current major: the major a document
  * written now is written under. A collection the enforced manifest does not declare (or one whose

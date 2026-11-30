@@ -33,7 +33,11 @@ import type {
   MigrationDocStamp,
 } from '~/server/services/apps/doc-store';
 import { getDocStoreMaintenance } from '~/server/services/apps/doc-store-maintenance.instance';
-import { approvedAsOf, enforcedManifestOf } from '~/server/services/apps/doc-store-schema-major';
+import {
+  approvedAsOf,
+  enforcedManifestOf,
+  readApprovedHistory,
+} from '~/server/services/apps/doc-store-schema-major';
 import {
   FAILURE_SAMPLES_KEPT,
   isAppFlagOn,
@@ -352,11 +356,8 @@ export async function loadEraseTarget(
       where: { id: run.appBlockId },
       select: { manifest: true, updatedAt: true },
     }),
-    // primary: the approved history, for the same reason as the enforced manifest above.
-    dbWrite.appBlockPublishRequest.findMany({
-      where: { appBlockId: run.appBlockId, status: 'approved' },
-      select: { id: true, manifest: true, reviewedAt: true },
-    }),
+    // The approved history from the primary, the stamps' own read.
+    readApprovedHistory(run.appBlockId),
   ]);
   const enforced = enforcedManifestOf(head);
   if (!enforced) return { kind: 'superseded' };

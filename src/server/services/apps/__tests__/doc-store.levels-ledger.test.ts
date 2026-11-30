@@ -43,7 +43,13 @@ const PREDICATE = 'sharedDocLevelVisible(';
 const READS_BODY = /\bd\.data\b|docColumns\(|LEVEL_STREAM_COLUMNS\b/;
 
 /** Read paths to other viewers: each has a `_LEVELS` twin that applies the predicate. */
-const GATED = ['SQL_FEED_DOCS_ALL', 'SQL_FEED_DOCS_SINCE', 'SQL_GET_MANY'];
+const GATED = [
+  'SQL_FEED_DOCS_ALL',
+  'SQL_FEED_DOCS_SINCE',
+  'SQL_GET_MANY',
+  // getMany with each document's stamp: a served read (`DocCollection.serve`).
+  'SQL_GET_MANY_MAJOR',
+];
 /** Statements that read a body but never return a shared document to another viewer. */
 const EXEMPT: Record<string, string> = {
   SQL_STAMP_SEQ: "the write's response: the writer's own document",
@@ -138,6 +144,7 @@ describe('content-level seam ledger', () => {
   it('each gated read path sends its twin when the context carries levels', () => {
     const pairs: Array<[fn: string, plain: string]> = [
       ['getMany', 'SQL_GET_MANY'],
+      ['getMany', 'SQL_GET_MANY_MAJOR'],
       ['feedChanges', 'SQL_FEED_DOCS_SINCE'],
       ['feedDocuments', 'SQL_FEED_DOCS_ALL'],
       ['findSharedByKey', 'SQL_LOOKUP_SHARED_KEY'],

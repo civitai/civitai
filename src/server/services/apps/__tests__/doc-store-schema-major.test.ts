@@ -3,9 +3,11 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import type { ApprovedManifest } from '~/server/services/apps/storage-schema-majors';
 import {
   approvedAsOf,
+  createCollectionMajorsResolver,
   createSchemaMajorResolver,
   enforcedManifestOf,
   resolveSchemaMajor,
+  resolveServedChain,
 } from '~/server/services/apps/doc-store-schema-major';
 
 /**
@@ -65,37 +67,25 @@ describe('createSchemaMajorResolver', () => {
     const readApproved = vi.fn(async () => history);
     const resolve = createSchemaMajorResolver({ readApproved });
 
-    expect(await resolve({ appBlockId: APP, head: head(S1, rev(1)), collection: 'cards' })).toBe(
-      1
-    );
-    expect(await resolve({ appBlockId: APP, head: head(S1, rev(1)), collection: 'cards' })).toBe(
-      1
-    );
+    expect(await resolve({ appBlockId: APP, head: head(S1, rev(1)), collection: 'cards' })).toBe(1);
+    expect(await resolve({ appBlockId: APP, head: head(S1, rev(1)), collection: 'cards' })).toBe(1);
     expect(readApproved).toHaveBeenCalledTimes(1);
 
     // An approve: new history, new enforced manifest, new row revision.
     history = [...history, approved('pubreq_b', S2, 2)];
-    expect(await resolve({ appBlockId: APP, head: head(S2, rev(2)), collection: 'cards' })).toBe(
-      2
-    );
+    expect(await resolve({ appBlockId: APP, head: head(S2, rev(2)), collection: 'cards' })).toBe(2);
     // Rolled back to S1: the manifest equals the first one again, but the revision is new: @v3.
     history = [...history, approved('pubreq_c', S1, 3)];
-    expect(await resolve({ appBlockId: APP, head: head(S1, rev(3)), collection: 'cards' })).toBe(
-      3
-    );
+    expect(await resolve({ appBlockId: APP, head: head(S1, rev(3)), collection: 'cards' })).toBe(3);
     expect(readApproved).toHaveBeenCalledTimes(3);
   });
 
   it('the key is the revision, never the manifest content: an unchanged revision is a hit', async () => {
     const readApproved = vi.fn(async () => [approved('pubreq_a', S1, 1)]);
     const resolve = createSchemaMajorResolver({ readApproved });
-    expect(await resolve({ appBlockId: APP, head: head(S1, rev(9)), collection: 'cards' })).toBe(
-      1
-    );
+    expect(await resolve({ appBlockId: APP, head: head(S1, rev(9)), collection: 'cards' })).toBe(1);
     // A different manifest object under the same revision (as each request reads a new copy).
-    expect(await resolve({ appBlockId: APP, head: head(S2, rev(9)), collection: 'cards' })).toBe(
-      1
-    );
+    expect(await resolve({ appBlockId: APP, head: head(S2, rev(9)), collection: 'cards' })).toBe(1);
     expect(readApproved).toHaveBeenCalledTimes(1);
   });
 
@@ -109,9 +99,7 @@ describe('createSchemaMajorResolver', () => {
         approved('pubreq_c', S1, 3),
       ],
     });
-    expect(await resolve({ appBlockId: APP, head: head(S2, rev(2)), collection: 'cards' })).toBe(
-      2
-    );
+    expect(await resolve({ appBlockId: APP, head: head(S2, rev(2)), collection: 'cards' })).toBe(2);
   });
 
   it('an unknown revision is never cached: every call derives', async () => {
@@ -161,6 +149,70 @@ describe('createSchemaMajorResolver', () => {
   });
 });
 
+describe('createCollectionMajorsResolver: the served chain', () => {
+  // cards @v1 {name, keep} (closed) → @v2 {title, keep} by a rename.
+  const R1 = { ...obj({ name: { type: 'string' }, keep: {} }), additionalProperties: false };
+  const R2 = { ...obj({ title: { type: 'string' }, keep: {} }), additionalProperties: false };
+  const renamed = (schema: unknown, migrations?: unknown[]) => ({
+    blockId: 'fern-board',
+    storage: {
+      collections: {
+        cards: { visibility: 'private', schema, ...(migrations ? { migrations } : {}) },
+        notes: { visibility: 'private' },
+      },
+    },
+  });
+  const HEAD = {
+    manifest: renamed(R2, [{ op: 'rename', from: '/name', to: '/title' }]),
+    revision: rev(20),
+  };
+  const history = (): ApprovedManifest[] => [
+    { id: 'pubreq_r1', manifest: renamed(R1), reviewedAt: new Date(Date.UTC(2026, 9, 3)) },
+  ];
+
+  it('🔴 is the stamp’s own derivation: the current major, every major’s schema and its steps, from ONE history read', async () => {
+    const readApproved = vi.fn(async () => history());
+    const majors = createCollectionMajorsResolver({ readApproved });
+    const args = { appBlockId: APP, head: HEAD, collection: 'cards' };
+    expect(await majors.servedChain(args)).toEqual({
+      current: 2,
+      majors: [R1, R2],
+      migrations: [null, [{ op: 'rename', from: '/name', to: '/title' }]],
+    });
+    expect(await majors.schemaMajor(args)).toBe(2);
+    expect(await majors.servedChain({ ...args, collection: 'notes' })).toEqual({
+      current: 1,
+      majors: [undefined],
+      migrations: [null],
+    });
+    expect(readApproved).toHaveBeenCalledTimes(1);
+  });
+
+  it('an undeclared collection, no head and a failed read have no chain (served as stored)', async () => {
+    const onError = vi.fn();
+    const majors = createCollectionMajorsResolver({
+      readApproved: vi
+        .fn<ReadApproved>()
+        .mockResolvedValueOnce(history())
+        .mockRejectedValueOnce(new Error('primary blip')),
+      onError,
+    });
+    expect(
+      await majors.servedChain({ appBlockId: APP, head: HEAD, collection: 'missing' })
+    ).toBeNull();
+    expect(
+      await majors.servedChain({ appBlockId: APP, head: undefined, collection: 'cards' })
+    ).toBeNull();
+    expect(
+      await majors.servedChain({ appBlockId: OTHER_APP, head: HEAD, collection: 'cards' })
+    ).toBeNull();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'primary blip' }),
+      OTHER_APP
+    );
+  });
+});
+
 describe('approvedAsOf', () => {
   const at = (iso: string) => new Date(iso);
   const rows: ApprovedManifest[] = [
@@ -203,6 +255,27 @@ describe('resolveSchemaMajor', () => {
       where: { appBlockId: app, status: 'approved' },
       select: { id: true, manifest: true, reviewedAt: true },
     });
+    expect(dbMock.dbRead.appBlockPublishRequest.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveServedChain', () => {
+  it('🔴 reads the approved history from the primary, never the replica', async () => {
+    const app = 'ab_MAJOR_SERVE_PRIMARY_7309';
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValueOnce([
+      approved('pubreq_a', S1, 1),
+      approved('pubreq_b', S2, 2),
+    ]);
+    dbMock.dbRead.appBlockPublishRequest.findMany.mockResolvedValueOnce([
+      approved('pubreq_a', S1, 1),
+    ]);
+    const chain = await resolveServedChain({
+      appBlockId: app,
+      head: head(S2),
+      collection: 'cards',
+    });
+    expect(chain?.current).toBe(2);
+    expect(chain?.majors).toEqual([S1, S2]);
     expect(dbMock.dbRead.appBlockPublishRequest.findMany).not.toHaveBeenCalled();
   });
 });

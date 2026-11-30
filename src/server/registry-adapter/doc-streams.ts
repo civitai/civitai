@@ -10,13 +10,13 @@
  *     {@link docStreamResolvers} wires both.
  */
 import type { CatalogApp, DocStreamApp } from '~/server/registry-adapter/entities';
-import { appContentRating } from '~/server/registry-adapter/entities';
+import { appContentRating, enforcedManifestOfBlock } from '~/server/registry-adapter/entities';
 import {
   collectionSchemaDocuments,
   currentCollectionMajors,
   deriveCollectionMajors,
   exportedCollections,
-  manifestHistory,
+  manifestHistoryAsOf,
 } from '~/server/registry-adapter/collection-schema';
 import type {
   CollectionStream,
@@ -221,8 +221,8 @@ export function docStreamResolvers({
 
 /**
  * Every major's schema document of `ref.collection`, `@v1` first, and the collection's CURRENT
- * major, both from ONE derivation of the app's approved releases (in review order) then its
- * enforced manifest: {@link manifestHistory} and {@link currentCollectionMajors}, the rule the
+ * major, both from ONE derivation of the app's approved releases as of its enforced manifest:
+ * {@link manifestHistoryAsOf} and {@link currentCollectionMajors}, the rule the
  * document store stamps a write's `schema_major` with (`doc-store-schema-major.ts`), never a second
  * copy of it. Null when `ref.major` is not minted.
  */
@@ -230,7 +230,9 @@ export function collectionFamily(
   app: DocStreamApp & { block: NonNullable<DocStreamApp['block']> },
   ref: { slug: string; collection: string; major: number }
 ): Pick<CollectionStream, 'family' | 'currentMajor'> | null {
-  const derivation = deriveCollectionMajors(manifestHistory(app.approved, app.block.manifest));
+  const derivation = deriveCollectionMajors(
+    manifestHistoryAsOf(app.approved, enforcedManifestOfBlock(app.block))
+  );
   const majors = derivation.collections.get(ref.collection)?.majors.length ?? 0;
   if (ref.major > majors) return null;
   const familyUrns = new Set(
