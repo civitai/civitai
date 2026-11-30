@@ -388,6 +388,14 @@ type Server struct {
 	// as before it existed. Independent of V1ImagesBearerAuth, so the shadow can read the share before
 	// anything is served.
 	ServeV1ImagesBearer bool
+	// ServeV1ImagesSession is FEED_GO_V1_IMAGES_SERVE_SESSION (default off; needs
+	// FEED_GO_SERVE_V1_IMAGES): the PUBLIC `/api/v1/images` route answers a request carrying a session
+	// cookie for the session the resolver reads from it (signed out for one that does not resolve, the
+	// anonymous body for a banned user, as getApiAuthSession's `whenBanned: 'anonymous'`), instead of
+	// handing it back (`v1-images-session-cookie`, `v1-images-session`). A moderator's session is still
+	// handed back (`v1-images-session-moderator`). Off, the public route behaves as before it existed;
+	// the shadow, which computes every cookie sample, is the same either way.
+	ServeV1ImagesSession bool
 	// V1Fallback serves what the public `/api/v1/models` routes do not (a reverse proxy to the Node app
 	// that answers `/api/v1`, FEED_GO_V1_FALLBACK_URL: a different upstream from Fallback). The routes
 	// are mounted only when it is set.
@@ -809,7 +817,11 @@ func (s *Server) computeV1(ctx context.Context, r *http.Request) (*computed, err
 // computeV1For is computeV1; serving, a request whose session cookie resolves to a user (a banned one
 // included) falls back (`v1-images-session`) instead of being answered for that viewer: the public
 // route serves cookie-less callers only (v1ImagesServeOnly hands a session cookie back first; this
-// holds whatever cookie name the resolver reads).
+// holds whatever cookie name the resolver reads). With ServeV1ImagesSession the session is answered as
+// the shadow answers it (a cookie session reads with a cookie session's views: owner, and moderator
+// for a moderator), except a moderator's (`v1-images-session-moderator`), whose moderator view is not
+// yet measured against Node's in production; a banned user is answered the signed-out body, as
+// `whenBanned: 'anonymous'`.
 //
 // A request carrying an API credential (any Authorization line, any non-empty `token` value: the
 // looser reading of v1ModelsPreflight) falls back `bearer-token` unless the images bearer switch of
@@ -849,7 +861,12 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 			return nil, err
 		}
 		if serving && user != nil {
-			return nil, fallback.New("v1-images-session")
+			if !s.ServeV1ImagesSession {
+				return nil, fallback.New("v1-images-session")
+			}
+			if user.IsModerator && !user.Banned {
+				return nil, fallback.New("v1-images-session-moderator")
+			}
 		}
 	}
 	if serving && r.URL != nil && r.URL.Host != "" {

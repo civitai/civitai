@@ -2183,10 +2183,10 @@ it came. The switch on without `FEED_GO_V1_IMAGES_FALLBACK_URL` fails startup. E
    Authorization header of any value, any non-empty `?token=`). On the public route only
    (`v1ImagesServeOnly`): a conditional request whose `If-None-Match`, `If-Modified-Since` or
    `Cache-Control` is not one ASCII line (`v1-images-conditional`), and a cookie under any session
-   cookie name, valid or not (`v1-images-session-cookie`). **Signed-out callers only:** every
-   credentialed request is handed back to Node, as the model list does; a session the resolver
-   still resolves (any cookie name it reads) falls back too (`v1-images-session`), so a served answer
-   is never one viewer's. An absolute-form request line falls back (`v1-host`: the Host header
+   cookie name, valid or not (`v1-images-session-cookie`). **Signed-out callers only** (by default;
+   §13.8.1 and §13.8.2 lift it per credential): every credentialed request is handed back to Node, as
+   the model list does; a session the resolver still resolves (any cookie name it reads) falls back
+   too (`v1-images-session`), so a served answer is never one viewer's. An absolute-form request line falls back (`v1-host`: the Host header
    `nextPage` is built from is gone).
 4. The port, with every fallback of §13.2 (the query, the shapes not ported, the cache misses Go does
    not compute, the feed service's refusals).
@@ -2269,7 +2269,9 @@ this service does not read, falls back:
 | a scoped key of a moderator (`REST_SCOPE_ENFORCE=enforce` withholds the flag) | `v1-images-key-scoped-moderator` |
 | a system account's write key | `bearer-system-account` |
 
-A session cookie beside a key is still handed back on the public route (`v1-images-session-cookie`).
+A session cookie beside a key is still handed back on the public route (`v1-images-session-cookie`)
+unless `FEED_GO_V1_IMAGES_SERVE_SESSION` is on too (§13.8.2): the key is read first and the cookie
+never, so the answer is the key's either way.
 The headers are PublicEndpoint's credentialed arm (`private`, `Vary: Authorization, Cookie`).
 
 **The shadow.** The Node sampler mirrors a credentialed request only with
@@ -2296,6 +2298,42 @@ app, and its replays can push tRPC ones into `dropped_queue`. Size the rate for 
 The viewer classes are set on every images compare, switches or not, so cookie and signed-out
 images samples are counted per class from this release on (new series only; nothing is answered
 differently).
+
+### 13.8.2 Session cookies (`FEED_GO_V1_IMAGES_SERVE_SESSION`, default off)
+
+Off, the public route hands back every request carrying a session cookie (`v1-images-session-cookie`,
+before anything is computed) and every session resolved any other way (`v1-images-session`), as
+before. On (it needs `FEED_GO_SERVE_V1_IMAGES`, not the key resolver), the cookie is read as the shadow
+reads it and the answer is that session's:
+
+**What Node does.** With no API credential, `getApiAuthSession({ whenBanned: 'anonymous' })` reads the
+cookie through `getServerAuthSession` → `getHubSession` (the shared session cache, the hub on a miss);
+a banned user is `null`, so the route answers as for anyone; `runImageSearch` reads a cookie session
+with a cookie session's views (`credentialViews`: `asOwner`, and `asModerator` for a moderator).
+`PublicEndpoint` puts any request with a session cookie name on its credentialed arm (`private`,
+`Vary: Authorization, Cookie`), whether or not the cookie resolves.
+
+**What is served** (`computeV1For`, `v1ImagesServeOnly`): `auth.Resolver.Resolve`, the tRPC routes'
+session reading, then the port as the shadow runs it:
+
+| Session | Answer |
+|---|---|
+| a user | its page with the owner's view (class `user`) |
+| a cookie that resolves to nobody (unverifiable, revoked, the moderation account) | the signed-out page, credentialed headers (class `anon`) |
+| a banned user (a banned moderator included) | the signed-out page, credentialed headers (class `banned`) |
+| a moderator | handed back, `v1-images-session-moderator`: the moderator view is not yet measured against Node's in production |
+| a session-cache miss the resolver cannot fill, any other resolver fallback | handed back with that reason |
+
+The shadow is unchanged: it has always computed a cookie sample for its viewer and compared it,
+headers included (classes `user`, `moderator`, `banned`, `anon` of `feed_go_shadow_compare_viewer_total`
+and `feed_go_shadow_response_viewer_total`). A served cookie answer is not replayed by serve-parity
+(`skipped_credential`: `parityReplaysCredential` replays API-key answers only). Known divergence,
+the tRPC routes' (§9): Node may roll the session cookie (`maybeRollHubCookie`, a `Set-Cookie` on the
+answer); this service never sets one, so the caller's next Node request rolls it.
+
+**Routing.** The switch decides only what a request that reaches the route gets; routing public
+requests with a session cookie to it is a separate step (as for the keys), and with the switch on and
+no such route nothing more is served.
 
 ## 14. `image.getInfinite` (tRPC, shadow; served only behind `FEED_GO_SERVE_INFINITE`, default off)
 
