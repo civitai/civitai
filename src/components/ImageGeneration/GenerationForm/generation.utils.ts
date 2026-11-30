@@ -15,12 +15,6 @@ import { parseAIR } from '~/utils/string-helpers';
 import { isRawAirResource } from '~/shared/utils/air';
 import { trpc } from '~/utils/trpc';
 import { isImageMetaOnSite } from '~/server/utils/image-onsite';
-import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
-import type { GenerationResource } from '~/shared/types/generation.types';
-import type {
-  ResourceSelectOptions,
-  ResourceSelectSource,
-} from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 
 // export const useGenerationFormStore = create<Partial<GenerateFormModel>>()(
 //   persist(() => ({}), { name: 'generation-form-2', version: 0 })
@@ -332,71 +326,4 @@ export function getStepMeta(step?: {
     ...params,
     civitaiResources,
   });
-}
-
-export function ResourceSelectHandler(options?: ResourceSelectOptions) {
-  const types = [...(options?.resources ?? [])?.map((x) => x.type)];
-  const baseModels = [
-    ...new Set(
-      (options?.resources ?? [])?.flatMap((x) => [
-        ...(x.baseModels ?? []),
-        ...(x.partialSupport ?? []),
-      ])
-    ),
-  ];
-
-  async function select({
-    title,
-    selectSource = 'generation',
-    excludedIds = [],
-  }: {
-    title?: React.ReactNode;
-    selectSource?: ResourceSelectSource;
-    excludedIds?: number[];
-  }) {
-    return new Promise<GenerationResource | void>((res, rej) => {
-      openResourceSelectModal({
-        title,
-        options: { ...options, excludeIds: [...(options?.excludeIds ?? []), ...excludedIds] },
-        selectSource,
-        onClose: () => res(),
-        onSelect: (resource) => {
-          if (
-            selectSource === 'generation' &&
-            !resource.canGenerate &&
-            resource.substitute?.canGenerate
-          ) {
-            res({ ...resource, ...resource.substitute });
-          } else {
-            res(resource);
-          }
-        },
-      });
-    });
-  }
-
-  function hasMatch(data: GenerationResource) {
-    let match = true;
-    if (types.length && !types.includes(data.model.type)) match = false;
-    else if (baseModels.length && !baseModels.includes(data.baseModel)) match = false;
-    return match;
-  }
-
-  function getValues(data: GenerationResource[] | null) {
-    if (!data) return null;
-    return types ? data.filter(hasMatch) : data;
-  }
-
-  function getValue(data: GenerationResource | null) {
-    if (!data) return null;
-    return hasMatch(data) ? data : null;
-  }
-
-  return {
-    types,
-    baseModels,
-    select,
-    getValues,
-    getValue,
-  };
 }

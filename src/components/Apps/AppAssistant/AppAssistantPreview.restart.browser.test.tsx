@@ -86,6 +86,14 @@ describe('AppAssistantPreview — Restart preview on the server runner', () => {
     await expect.element(page.getByRole('alert')).toHaveTextContent(RATE_LIMITED);
   });
 
+  test('while a restart is under way, says the preview is starting, not that it isn’t running', async () => {
+    await renderWithProviders(
+      <AppAssistantPreview canPreview session={null} restart={offer(null, true)} />
+    );
+    await expect.element(page.getByText('Starting the preview…')).toBeInTheDocument();
+    expect(page.getByText('The live preview isn’t running.').elements()).toHaveLength(0);
+  });
+
   test('a frame that falls back (never ready) offers Restart preview; one that recovers takes it away', async () => {
     m.fetchFrame.mockResolvedValue(FRAME);
     await renderWithProviders(

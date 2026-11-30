@@ -12506,6 +12506,84 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
       expect(mockSysRedis.incrBy).toHaveBeenCalledWith(expect.stringMatching(key), 390);
     });
 
+    // The App Assistant preview: the budget its mint now signs from the app's declared
+    // `page.buzzBudgetPerGen` (3210 here), against a Meshy-like step quoted at 1560. The
+    // flat default (1000) refused exactly this job; the control below pins that.
+    it('a dev token minted at a declared 3210 submits a step quoted at 1560', async () => {
+      const budget = resolveDevBuzzBudget(['ai:write:budgeted'], undefined, 3210);
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: budget, dev: true }));
+      happyUser();
+      ptQuoting(1560, 1560);
+      const result = await caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot.error).toBeUndefined();
+      expect(result.snapshot.workflowId).toBe('wf_pt_1');
+      expect(ptRealSubmits()).toHaveLength(1);
+    });
+
+    it('control: at the flat dev default the same 1560 step is refused for budget', async () => {
+      const budget = resolveDevBuzzBudget(['ai:write:budgeted']);
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: budget, dev: true }));
+      happyUser();
+      ptQuoting(1560, 1560);
+      const result = await caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot).toMatchObject({
+        workflowId: 'failed',
+        status: 'failed',
+        error: 'insufficient buzz budget: step ceiling 1560 exceeds budget 1000',
+      });
+      expect(ptRealSubmits()).toHaveLength(0);
+    });
+
+    // The estimate of the same job says, before any Spend, whether that submit will be
+    // refused for budget: 999 and 3210 sit either side of the 1560 quote.
+    it('the estimate flags a 1560 step over a 999 budget, with the budget', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: 999, dev: true }));
+      happyUser();
+      ptQuoting(1560, 1560);
+      const result = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot).toEqual({
+        workflowId: 'wf_estimate',
+        status: 'pending',
+        cost: { total: 1560 },
+        overBudget: true,
+        budget: 999,
+      });
+    });
+
+    // The flag predicts the refusal: at each side of the boundary the estimate's
+    // `overBudget` and the submit's budget refusal must agree. Equal to the budget passes.
+    it.each([
+      [1559, true],
+      [1560, false],
+    ])(
+      'at budget %j a 1560 step: estimate over-budget and submit refused agree (%j)',
+      async (budget, refused) => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: budget, dev: true }));
+        happyUser();
+        ptQuoting(1560, 1560);
+        const estimate = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+        expect(estimate.snapshot.overBudget === true).toBe(refused);
+        const submit = await caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+        expect(
+          submit.snapshot.error ===
+            `insufficient buzz budget: step ceiling 1560 exceeds budget ${budget}`
+        ).toBe(refused);
+        expect(ptRealSubmits()).toHaveLength(refused ? 0 : 1);
+      }
+    );
+
+    it('the estimate does not flag the same step under a 3210 budget', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: 3210, dev: true }));
+      happyUser();
+      ptQuoting(1560, 1560);
+      const result = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot).toEqual({
+        workflowId: 'wf_estimate',
+        status: 'pending',
+        cost: { total: 1560 },
+      });
+    });
+
     it.each(TOKENS)('a %s token is still refused a step quoted above 5000', async (_name, over) => {
       mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: mintedBudget(), ...over }));
       happyUser();

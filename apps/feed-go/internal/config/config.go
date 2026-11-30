@@ -392,6 +392,17 @@ type Config struct {
 	// OrchestratorServiceToken is ORCHESTRATOR_SERVICE_TOKEN (same var as the Node app), which the app
 	// answers as an unknown key without a lookup. Read only with BearerAuth.
 	OrchestratorServiceToken string
+	// BearerKeyMissFill is FEED_GO_BEARER_KEY_MISS_FILL (default off): answer a principal-cache miss as
+	// getSessionFromBearerToken does (auth.APIKeys.Primary): the ApiKey row read from the primary
+	// (DATABASE_URL, the pool the primary-reading write-back caches open), cached with the app's TTL,
+	// encoding and SET NX, then decided as a hit. Off, every miss falls back (`bearer-key-cache-miss`).
+	// Needs FEED_GO_BEARER_AUTH and the primary open (ValidateBearerKeyMissFill), or Load fails. Never
+	// wired in eval mode or with a frozen clock.
+	BearerKeyMissFill bool
+	// BearerKeyMissFillConcurrency is FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY: how many of those fills
+	// one process runs at once (auth.APIKeys.MaxFills; 0, unset or negative = auth.DefaultMaxKeyFills,
+	// 2). A miss past it is not read and falls back (`bearer-key-cache-miss`).
+	BearerKeyMissFillConcurrency int
 
 	// SessionHubFetch is FEED_GO_SESSION_HUB_FETCH (default off): on a session-cache miss for a session
 	// cookie, fetch the session user from the auth hub as the Node app does (auth.Resolver.HubFetch)
@@ -683,6 +694,8 @@ func Load() (*Config, error) {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
 		c.OrchestratorServiceToken = os.Getenv("ORCHESTRATOR_SERVICE_TOKEN")
 	}
+	c.BearerKeyMissFill = boolEnv("FEED_GO_BEARER_KEY_MISS_FILL", false)
+	c.BearerKeyMissFillConcurrency = max(intEnv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", 0), 0)
 	c.Hosts = browsing.HostColors{}
 	c.HostPrimaries = map[string]string{}
 	for _, color := range []string{"green", "blue", "red"} {
@@ -777,6 +790,9 @@ func Load() (*Config, error) {
 		return nil, errors.New("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS needs gallery-settings in FEED_GO_CACHE_WRITEBACK" +
 			" (Node's fallback writes the key; serving without writing would leave it cold for every reader)")
 	}
+	if err := c.ValidateBearerKeyMissFill(); err != nil {
+		return nil, err
+	}
 	if c.RedisURL == "" || c.RedisSysURL == "" {
 		return nil, errors.New("REDIS_URL and REDIS_SYS_URL are both required")
 	}
@@ -790,6 +806,24 @@ func Load() (*Config, error) {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_API_KEY_WRITE_DATABASE_URL")
 	}
 	return c, nil
+}
+
+// ValidateBearerKeyMissFill refuses FEED_GO_BEARER_KEY_MISS_FILL without the key resolver
+// (FEED_GO_BEARER_AUTH) or without the primary open: the process opens DATABASE_URL only with the miss
+// computation (FEED_GO_COMPUTE_MISSES) and a FEED_GO_CACHE_WRITEBACK cache that reads the primary, and
+// the replica will not do (a key created or revoked moments ago must read as the app reads it).
+func (c *Config) ValidateBearerKeyMissFill() error {
+	if !c.BearerKeyMissFill {
+		return nil
+	}
+	if !c.BearerAuth {
+		return errors.New("FEED_GO_BEARER_KEY_MISS_FILL is on without FEED_GO_BEARER_AUTH")
+	}
+	if !c.ComputeMisses || !c.CacheWriteBack.NeedsPrimary() {
+		return errors.New("FEED_GO_BEARER_KEY_MISS_FILL is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES" +
+			" and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
+	}
+	return nil
 }
 
 // CookieNames returns the session cookie names to read on a request to reqHost, in the order the main app

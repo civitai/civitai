@@ -268,3 +268,49 @@ func TestLastUsedDetailCredential(t *testing.T) {
 		t.Fatalf("writes %d, want 1", w.n())
 	}
 }
+
+// Both switches (FEED_GO_BEARER_KEY_MISS_FILL and FEED_GO_BEARER_LAST_USED_WRITE): a cold key whose
+// row's lastUsedAt is due is read from the primary once, filled once, and decided as a hit, so the
+// app's write after cacheApiKey is made too: one claim, one UPDATE of that key's id, and the request
+// answered as the user. Fails if the filled path skips the lastUsedAt decision (the merged code's
+// decidePrincipal without ctx, or the fill bypassing it), which hands back `bearer-last-used` or
+// answers with no write.
+func TestKeyFillThenLastUsedWrite(t *testing.T) {
+	var f *resolveFixture
+	db := &testkit.DB{Routes: []testkit.Route{{Match: `FROM "ApiKey"`, Rows: func([]any) (*testkit.Rows, error) {
+		return testkit.NewRows(keyColumns, []any{7, 45, ScopeFull, nil, f.now.Add(-2 * time.Hour), nil, nil, "User", nil}), nil
+	}}}}
+	var miss, writes *fillCounts
+	f, miss, writes = newFillFixture(t, db)
+	w := &fakeWriter{}
+	counts, mu := map[string]int{}, &sync.Mutex{}
+	f.r.APIKeys.LastUsed = w
+	f.r.APIKeys.OnLastUsed = func(r string) {
+		mu.Lock()
+		defer mu.Unlock()
+		counts[r]++
+	}
+	f.now = time.Date(2026, 11, 30, 13, 0, 0, 456_789_000, time.UTC)
+	checkResolve(t, f.r, request(map[string]string{"Authorization": "Bearer k-cold"}, "/x"), bearerWant{id: 45, key: true})
+	f.r.APIKeys.WaitLastUsed()
+	if len(db.Calls) != 1 || miss.get("api-key-principal/computed") != 1 {
+		t.Fatalf("primary reads %d, counted %v; want one computed read", len(db.Calls), miss.n)
+	}
+	if !f.cache.Has(principalKey("k-cold")) || writes.get("api-key-principal/written") != 1 {
+		t.Fatalf("entry %v, fills %v; want one written", f.cache.Has(principalKey("k-cold")), writes.n)
+	}
+	if v, ok := f.cache.String(claimKey); !ok || string(v) != "1" {
+		t.Fatalf("claim %q (held %v), want `1`", v, ok)
+	}
+	if w.n() != 1 || w.calls[0][0] != sqlTouchLastUsed || w.calls[0][2] != 7 {
+		t.Fatalf("updates %v, want one UPDATE of key 7", w.calls)
+	}
+	if at, ok := w.calls[0][1].(time.Time); !ok || !at.Equal(time.Date(2026, 11, 30, 13, 0, 0, 456_000_000, time.UTC)) {
+		t.Fatalf("lastUsedAt %v, want 2026-11-30T13:00:00.456Z", w.calls[0][1])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if counts[LastUsedWritten] != 1 || len(counts) != 1 {
+		t.Fatalf("counted %v, want one written", counts)
+	}
+}
