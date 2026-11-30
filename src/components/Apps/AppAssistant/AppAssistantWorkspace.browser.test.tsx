@@ -3004,6 +3004,42 @@ describe('AppAssistantWorkspace on a phone, starting a paused app on the server 
     expect(r.pane).toEqual(offered(false));
   });
 
+  test('NEGATIVE CONTROL: an app started some other way after a pause (no Start pressed) starts no preview', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    r.restart.mockResolvedValue({ blockId: 'app-aaaa', host: HOST });
+    const screen = await visit('suspended');
+    // A message, export or submit started it: the reply or task may start its own dev server.
+    m.list = listed('running');
+    screen.rerender(<RunnerWorkspace />);
+    await expect.element(switcher()).toHaveAccessibleName('Switch app: app-aaaa, Running');
+    await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa']]));
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(false)));
+    await settle();
+    expect(r.restart).not.toHaveBeenCalled();
+    expect(m.resume).not.toHaveBeenCalled();
+  });
+
+  test('a preview a reply shows while the start after Start is under way is kept', async () => {
+    const REPLIED = 'dev-99aa88bb77cc66dd.civit.ai';
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const restart = heldRestart();
+    const screen = await visit('suspended');
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(true)));
+    m.chat!.onToolResult!({
+      name: 'start_preview',
+      input: {},
+      output: { shown: true, blockId: 'app-aaaa', host: REPLIED },
+      isError: false,
+    });
+    await vi.waitFor(() => expect(m.previewSession).toMatchObject({ host: REPLIED }));
+    const replied = m.previewSession;
+    restart.answer({ blockId: 'app-aaaa', host: HOST });
+    await settle();
+    expect(m.previewSession).toBe(replied);
+    expect(r.pane).toEqual(offered(false));
+  });
+
   test('a live preview found after Start is shown behind the switch, without leaving the chat', async () => {
     r.probe.mockResolvedValue({ blockId: 'app-aaaa', host: HOST, iframeSrc: `https://${HOST}/` });
     const screen = await visit('suspended');
