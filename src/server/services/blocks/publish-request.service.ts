@@ -1537,6 +1537,15 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     baseline.approved
   );
   assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE ERASE — a manifest declaring any erase op, covering or not, needs erase on for the
+  // app (Flipt `app-blocks-storage-erase`). Approve checks it again. See
+  // `storage-erase-run.service.ts`.
+  {
+    const { assertStorageEraseAllowed } = await import(
+      '~/server/services/apps/storage-erase-run.service'
+    );
+    await assertStorageEraseAllowed({ appBlockId: existingApp?.id, manifest });
+  }
 
   // APP STORAGE EXTENSIONS — refused HERE too, before the upload and the review-repo push: an
   // `extends` added, removed or changed against any approved version; one new or changed from a
@@ -4280,6 +4289,12 @@ async function approveRequestUnderClaim(
     baseline.approved
   );
   assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE ERASE — the submit gate, again (the flag may have changed since submit; a
+  // push-originated request never passed `submitVersion`). Refused before anything is written.
+  const { assertStorageEraseAllowed, reserveStorageEraseRuns } = await import(
+    '~/server/services/apps/storage-erase-run.service'
+  );
+  await assertStorageEraseAllowed({ appBlockId: existingAppBlock?.id, manifest });
   // APP STORAGE EXTENSIONS — the submit check, again, against the source apps' approved manifests
   // as they are NOW (a source may have changed since submit) and the same approval history. A
   // push-originated request never passed `submitVersion`. Refused before anything is written.
@@ -4402,11 +4417,19 @@ async function approveRequestUnderClaim(
   );
 
   // APP STORAGE SCHEMA MIGRATIONS — the approve gate, LAST among the refusals and still before
-  // anything is written (so a refused approve reserves nothing): refused while an earlier run of
-  // the app is unfinished on a collection this version touches, or when a plan could not be
-  // recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
+  // any schema-migration run is written (so a refused approve reserves no migration run):
+  // refused while an earlier run of the app is unfinished on a collection this version touches,
+  // or when a plan could not be recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
   // this approve.
   if (existingAppBlock) {
+    // APP STORAGE ERASE — reserved before the migration reservation, which stays the last refusal.
+    // A refusal after this leaves the erase rows behind; a retried approve re-reserves them, and the
+    // sweep waits while the request is pending. A missing erase-runs table refuses the approve.
+    await reserveStorageEraseRuns({
+      appBlockId: existingAppBlock.id,
+      publishRequestId: request.id,
+      plans: storageMigrations.plans,
+    });
     await reserveStorageMigrationRuns({
       appBlockId: existingAppBlock.id,
       publishRequestId: request.id,

@@ -172,7 +172,7 @@ describe('applyMajorChain', () => {
     expect(() => applyMajorChain(CHAIN, V1_BODY, from, to)).toThrow(RangeError);
   });
 
-  it('🔴 D5: a `remove` is unconditional: it drops a value the newer schema still accepts', () => {
+  it('🔴 a `remove` is unconditional, as the registry migrations proposal defines it: it drops a value the newer schema still accepts', () => {
     // @v1 → @v2 narrows `bio` (maxLength 500 → 100) and covers it with a `remove`. 'Short' fits
     // @v2, and is dropped all the same: the proposal's step, not the in-place run's guard.
     const NARROWED: Pick<CollectionMajors, 'majors' | 'migrations'> = {
@@ -192,7 +192,7 @@ describe('applyMajorChain', () => {
     });
   });
 
-  it('🔴 D5: a derived major carries the `remove` covering a narrowing as a step', () => {
+  it('🔴 a derived major carries the `remove` covering a narrowing as a step (remove is unconditional, as the registry migrations proposal defines it)', () => {
     const d = deriveCollectionMajors([
       {
         id: 'pubreq_a',
@@ -218,6 +218,35 @@ describe('applyMajorChain', () => {
       null,
       [{ op: 'remove', path: '/bio' }],
     ]);
+  });
+
+  it('🔴 an `erase` is served as a `remove` step: the chain and the published steps hide it the same way', () => {
+    const d = deriveCollectionMajors([
+      {
+        id: 'pubreq_a',
+        manifest: manifest({
+          cards: {
+            visibility: 'private',
+            schema: obj({ title: {}, bio: { type: 'string', maxLength: 500 } }),
+          },
+        }),
+      },
+      {
+        id: HEAD_STEP,
+        manifest: manifest({
+          cards: {
+            visibility: 'private',
+            schema: obj({ title: {}, bio: { type: 'string', maxLength: 100 } }),
+            migrations: [{ op: 'erase', path: '/bio' }],
+          },
+        }),
+      },
+    ]);
+    const cards = d.collections.get('cards');
+    expect(cards?.migrations).toEqual([null, [{ op: 'remove', path: '/bio' }]]);
+    expect(applyMajorChain(cards!, { title: 'Reed', bio: 'Short' }, 1, 2)).toEqual({
+      title: 'Reed',
+    });
   });
 
   it('over majors derived from a real history, the minting transition’s ops are the steps', () => {

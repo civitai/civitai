@@ -319,6 +319,46 @@ describe('checkStorageMigrations — coverage', () => {
     expect(check.uncovered.map(at)).toEqual([['/n', 'minimum']]);
   });
 
+  it('🔴 erase covers exactly what remove covers, and is in the plan as an erase', () => {
+    const check = checkStorageMigrations(
+      manifest({ cards: cards(V1) }),
+      manifest({
+        cards: cards(V2, [
+          { op: 'default', path: '/status', value: 'draft' },
+          { op: 'erase', path: '/stars' },
+          { op: 'erase', path: '/legacy' },
+        ]),
+      })
+    );
+    expect(check.uncovered).toEqual([]);
+    expect(check.warnings).toEqual([]);
+    expect([...check.plans]).toEqual([
+      [
+        'cards',
+        [
+          { op: 'default', path: '/status', value: 'draft' },
+          { op: 'erase', path: '/stars' },
+          { op: 'erase', path: '/legacy' },
+        ],
+      ],
+    ]);
+  });
+
+  it('erase, like remove, does not cover a field the new schema requires', () => {
+    const check = checkStorageMigrations(
+      manifest({ cards: cards(obj({ n: { maximum: 10 } })) }),
+      manifest({
+        cards: cards(obj({ n: { maximum: 5 } }, { required: ['n'] }), [
+          { op: 'erase', path: '/n' },
+        ]),
+      })
+    );
+    expect(check.uncovered.map(at)).toEqual([
+      ['/n', 'required'],
+      ['/n', 'maximum'],
+    ]);
+  });
+
   it('remove does not cover a field the new schema requires', () => {
     const check = checkStorageMigrations(
       manifest({ cards: cards(obj({ n: { maximum: 10 } })) }),
@@ -611,6 +651,7 @@ describe('parseManifestStorage — migrations', () => {
       { op: 'default', path: '/status', value: { nested: [1] } },
       { op: 'rename', from: '/name', to: '/title' },
       { op: 'remove', path: '/legacy' },
+      { op: 'erase', path: '/secret' },
       { op: 'acknowledge', path: '/stars', keyword: 'maximum' },
     ];
     const parsed = parseManifestStorage(
@@ -634,7 +675,7 @@ describe('parseManifestStorage — migrations', () => {
     [
       'unknown op',
       [{ op: 'copy' }],
-      'storage.collections.cards.migrations[0].op must be one of default, rename, remove, acknowledge',
+      'storage.collections.cards.migrations[0].op must be one of default, rename, remove, erase, acknowledge',
     ],
     [
       'unknown key',
@@ -682,7 +723,7 @@ describe('parseManifestStorage — migrations', () => {
         { op: 'remove', path: '/b' },
         { op: 'rename', from: '/a', to: '/b' },
       ],
-      'storage.collections.cards.migrations[1] touches "/b", which overlaps "/b" touched by storage.collections.cards.migrations[0] — default, rename and remove ops must touch disjoint fields, so re-running them changes nothing',
+      'storage.collections.cards.migrations[1] touches "/b", which overlaps "/b" touched by storage.collections.cards.migrations[0] — default, rename, remove and erase ops must touch disjoint fields, so re-running them changes nothing',
     ],
     [
       'a mutation op inside another',
@@ -690,7 +731,25 @@ describe('parseManifestStorage — migrations', () => {
         { op: 'remove', path: '/meta' },
         { op: 'default', path: '/meta/x', value: 1 },
       ],
-      'storage.collections.cards.migrations[1] touches "/meta/x", which overlaps "/meta" touched by storage.collections.cards.migrations[0] — default, rename and remove ops must touch disjoint fields, so re-running them changes nothing',
+      'storage.collections.cards.migrations[1] touches "/meta/x", which overlaps "/meta" touched by storage.collections.cards.migrations[0] — default, rename, remove and erase ops must touch disjoint fields, so re-running them changes nothing',
+    ],
+    [
+      'unknown key on an erase',
+      [{ op: 'erase', path: '/a', to: '/b' }],
+      'storage.collections.cards.migrations[0].to is not allowed on a "erase" op',
+    ],
+    [
+      '"*" on an erase',
+      [{ op: 'erase', path: '/tags/*' }],
+      'storage.collections.cards.migrations[0].path must be a JSON pointer to one field of the document\'s data: 1 to 15 non-empty segments such as "/meta/title", no "*" segment (~0 and ~1 escape ~ and /), at most 512 characters',
+    ],
+    [
+      '🔴 an erase overlapping another mutation op',
+      [
+        { op: 'rename', from: '/a', to: '/b' },
+        { op: 'erase', path: '/b/c' },
+      ],
+      'storage.collections.cards.migrations[1] touches "/b/c", which overlaps "/b" touched by storage.collections.cards.migrations[0] — default, rename, remove and erase ops must touch disjoint fields, so re-running them changes nothing',
     ],
     [
       'a rename onto itself',
@@ -866,7 +925,7 @@ describe('applyMigrationOps — never undoes a write made under the new schema',
   });
 });
 
-describe("applyMigrationOps — remove: 'present', the serve-time chain's step (D5)", () => {
+describe("applyMigrationOps — remove: 'present', the serve-time chain's unconditional step (as the registry migrations proposal defines it)", () => {
   const NEW = obj({ stars: { type: 'integer', maximum: 5 }, title: { type: 'string' } });
   const REMOVE = [{ op: 'remove', path: '/stars' }] as const;
 
@@ -896,6 +955,19 @@ describe("applyMigrationOps — remove: 'present', the serve-time chain's step (
         'present'
       )
     ).toEqual({ status: 'live', title: 'n' });
+  });
+});
+
+describe('applyMigrationOps — erase runs as remove', () => {
+  const NEW = obj({ stars: { type: 'integer', maximum: 5 }, title: { type: 'string' } });
+  const ERASE = [{ op: 'erase', path: '/stars' }] as const;
+
+  it('🔴 in the run it deletes only a value the new schema refuses; in the chain, any value', () => {
+    expect(applyMigrationOps({ stars: 9, title: 't' }, ERASE, NEW)).toEqual({ title: 't' });
+    expect(applyMigrationOps({ stars: 4, title: 't' }, ERASE, NEW)).toBeNull();
+    expect(applyMigrationOps({ stars: 4, title: 't' }, ERASE, NEW, 'present')).toEqual({
+      title: 't',
+    });
   });
 });
 

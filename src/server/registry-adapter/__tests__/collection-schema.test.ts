@@ -370,7 +370,7 @@ describe('x-migrateFrom on a new major', () => {
     step('pubreq_b', { cards: coll(AFTER, OPS) }),
   ];
 
-  it('🔴 translates the ops of the minting transition, in order; acknowledge has no step, and a remove covering a narrowing is one (D5)', () => {
+  it('🔴 translates the ops of the minting transition, in order; acknowledge has no step, and a remove covering a narrowing is one (remove is unconditional, as the registry migrations proposal defines it)', () => {
     expect(docOf(MINT, 2)?.['x-migrateFrom']).toEqual({
       schema: V(1),
       steps: [

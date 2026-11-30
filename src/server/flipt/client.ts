@@ -505,6 +505,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // runs the code that reads it; never roll back past that code while a reindex run is open (older
   // code reads the reindex op as a remove). See `storage-migration-run.service.ts`.
   APP_BLOCKS_STORAGE_INDEX_BACKFILL = 'app-blocks-storage-index-backfill',
+  // App Storage ERASE (migration op `erase`). EVALUATED PER APP (entityId = the app block id, NO
+  // context). DEFAULT-OFF: absent or Flipt unreachable reads as off. 🔴 Enable only after every pod
+  // parses `erase`, and never roll back past that code once an `erase` is approved. Needs the
+  // hand-applied migration `20271213120000_app_storage_erase_runs`. Everything else (what off
+  // refuses and pauses): `storage-erase-run.service.ts`.
+  APP_BLOCKS_STORAGE_ERASE = 'app-blocks-storage-erase',
   // A shared document PUT that would change no stored row is free of the shared-write budget:
   // when the body's content hash and index rows equal the stored document's (the caller's own,
   // visible, at the version any `ifVersion` names), the route answers with the stored document

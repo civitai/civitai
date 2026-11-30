@@ -1220,6 +1220,15 @@ const SQL_MIGRATE_LOCK_DOC = `SELECT d.data, d.size_bytes, d.author_uid, d.autho
   FROM appdata.doc d
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int AND d.key = $5
   FOR UPDATE`;
+// The same, also reading the major the body was written under and when it was last written, for a
+// run whose transform decides per document from them (`migrateDocuments`' `stamped`: the erase
+// purge). Only once the manual migration added `schema_major` (`hasSchemaMajorColumn`).
+// $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key
+const SQL_MIGRATE_LOCK_DOC_STAMPED = `SELECT d.data, d.size_bytes, d.author_uid, d.author_kind,
+    d.schema_major, d.updated_at
+  FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int AND d.key = $5
+  FOR UPDATE`;
 // The migrated body. A new version (a client holding the old one gets `version_conflict`), and
 // the last writer is kept: no viewer wrote this. $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key,
 // $6 data
@@ -1821,6 +1830,19 @@ export type ViewerRecordRow = {
 /** Where a schema migration's page of documents ends: the last (key space, key) it read. */
 export type MigrationCursor = { scopeUid: number; key: string };
 
+/**
+ * What a `stamped` migration's transform is told about the document it is handed, read under the
+ * same lock as its body.
+ */
+export type MigrationDocStamp = {
+  scopeUid: number;
+  key: string;
+  /** The major the body was written under; null when not known (`schema_major` is NULL). */
+  schemaMajor: number | null;
+  /** The document's last write. */
+  updatedAt: Date;
+};
+
 /** Failures sampled per page by `migrateDocuments` (the count is always exact). */
 const MIGRATION_FAILURE_SAMPLES = 5;
 
@@ -1893,6 +1915,8 @@ export const PURGE_DUMP_RETENTION_DAYS = 30;
 /** The production namespace: published data, never a developer's dev or a moderator's review namespace. */
 export const PUBLISHED_NS = 'prod';
 
+/** The manual migration that adds `schema_major`. */
+const SCHEMA_MAJOR_MIGRATION = '20261106130000_appdata_doc_schema_major.sql';
 /** Postgres `undefined_column`: what a statement naming `schema_major` gets before the migration. */
 const PG_UNDEFINED_COLUMN = '42703';
 /** How long a store trusts "no `schema_major` column" before probing again. */
@@ -3163,12 +3187,26 @@ function buildDocStore(deps: DocStoreDeps) {
    * still written, as a write that refused it would have left none): the document counts as
    * unchanged and is sampled in `failures` with code `index_value`, but NOT counted in `failed`,
    * so `failed` is exactly the documents whose transaction rolled back.
+   *
+   * `opts.stamped` (the erase purge, `storage-erase-run.service.ts`): the transform is also handed
+   * the document's stamp ({@link MigrationDocStamp}: the major its body was written under, and its
+   * last write), read under the same lock. It needs the hand-applied `schema_major` column: without
+   * it the page refuses with {@link DocStoreMigrationPendingError} before any document is read.
+   * Pass `coll` without a `schemaMajor` to leave each rewritten document's stamp as it was.
    */
   async function migrateDocuments(
     appId: string,
     coll: DocCollection,
-    transform: (data: Record<string, unknown>) => Record<string, unknown> | null,
-    opts: { after?: MigrationCursor | null; limit?: number; reindex?: boolean } = {}
+    transform: (
+      data: Record<string, unknown>,
+      stamp?: MigrationDocStamp
+    ) => Record<string, unknown> | null,
+    opts: {
+      after?: MigrationCursor | null;
+      limit?: number;
+      reindex?: boolean;
+      stamped?: boolean;
+    } = {}
   ): Promise<MigrateDocumentsResult> {
     assertCollection(coll);
     const limit = opts.limit ?? 100;
@@ -3177,6 +3215,12 @@ function buildDocStore(deps: DocStoreDeps) {
     }
     const ctx: DocStoreContext = { appId, ns: PUBLISHED_NS, viewerUid: null };
     const after = opts.after ?? { scopeUid: -1, key: '' };
+    if (opts.stamped && !(await withTx(ctx, (c) => hasSchemaMajorColumn(c, ctx)))) {
+      throw new DocStoreMigrationPendingError(
+        SCHEMA_MAJOR_MIGRATION,
+        `doc-store: a stamped migration needs the schema_major column (apply migration ${SCHEMA_MAJOR_MIGRATION})`
+      );
+    }
     const page = await withTx(ctx, async (c) =>
       (
         await c.query(SQL_MIGRATE_PAGE, [
@@ -3224,10 +3268,25 @@ function buildDocStore(deps: DocStoreDeps) {
       try {
         const migrateOne = () =>
           withTx(ctx, async (c) => {
-            const row = (await c.query(SQL_MIGRATE_LOCK_DOC, base)).rows[0];
+            const row = (
+              await c.query(
+                opts.stamped ? SQL_MIGRATE_LOCK_DOC_STAMPED : SQL_MIGRATE_LOCK_DOC,
+                base
+              )
+            ).rows[0];
             if (!row) return null; // deleted since the page was read
             const before = row.data as Record<string, unknown>;
-            const next = transform(before);
+            const next = opts.stamped
+              ? transform(before, {
+                  scopeUid: scope,
+                  key,
+                  schemaMajor:
+                    row.schema_major === null || row.schema_major === undefined
+                      ? null
+                      : Number(row.schema_major),
+                  updatedAt: new Date(row.updated_at as string | Date),
+                })
+              : transform(before);
             if (next === null) {
               if (!opts.reindex) return { changed: false, invalid: stillInvalid(before) };
               // REINDEX: the body stays as it is (no new version, seq or charge: index rows are
