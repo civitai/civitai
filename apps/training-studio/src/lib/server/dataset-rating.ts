@@ -24,7 +24,9 @@ export const DATASET_RATING_FLAG = 'trainingStudioDatasetRatingV2';
 export const DATASET_RATING_DEADLINE_MS = 30_000;
 /** Rating calls in flight per job. */
 export const DATASET_RATING_CONCURRENCY = 2;
-/** Per user per UTC day, across pods: images sent to the rater, and Review's count requests. */
+/** Per user per UTC day, across pods: images sent to the rater, and Review's count requests.
+ *  The main app enforces its own rolling-24h limit on the rating endpoint ('dataset-rating.daily' in
+ *  src/shared/constants/usage-limits.ts) as a separate backstop; keep that one at least this high. */
 export const DATASET_RATING_DAILY_CALLS = 5000;
 export const DATASET_RATING_DAILY_LOOKUPS = 2000;
 /** Per user per UTC day: dataset files Review reads to see whether they're ready to train. */
