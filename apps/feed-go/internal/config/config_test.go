@@ -1024,9 +1024,17 @@ func TestLoadBearerKeyMissFill(t *testing.T) {
 		t.Fatalf("default: %v, %v; want off", c.BearerKeyMissFill, err)
 	}
 	t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL", "true")
-	if c, err := Load(); err != nil || !c.BearerKeyMissFill {
-		t.Fatalf("on with the resolver and the primary: %v, %v; want on", c, err)
+	if c, err := Load(); err != nil || !c.BearerKeyMissFill || c.BearerKeyMissFillConcurrency != 0 {
+		t.Fatalf("on with the resolver and the primary: %v, %v; want on, the default cap (0)", c, err)
 	}
+	// FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY: read as set; junk or negative is the default (0).
+	for v, want := range map[string]int{"3": 3, "-1": 0, "x": 0} {
+		t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", v)
+		if c, err := Load(); err != nil || c.BearerKeyMissFillConcurrency != want {
+			t.Fatalf("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY=%s: %v, %v; want %d", v, c, err, want)
+		}
+	}
+	t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", "")
 	for _, c := range []struct{ k, v, want string }{
 		{"FEED_GO_BEARER_AUTH", "false", "without FEED_GO_BEARER_AUTH"},
 		{"FEED_GO_COMPUTE_MISSES", "false", "without the primary database open"},

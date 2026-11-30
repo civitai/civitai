@@ -396,8 +396,13 @@ type Config struct {
 	// getSessionFromBearerToken does (auth.APIKeys.Primary): the ApiKey row read from the primary
 	// (DATABASE_URL, the pool the primary-reading write-back caches open), cached with the app's TTL,
 	// encoding and SET NX, then decided as a hit. Off, every miss falls back (`bearer-key-cache-miss`).
-	// Needs FEED_GO_BEARER_AUTH and the primary open (ValidateBearerKeyMissFill), or Load fails.
+	// Needs FEED_GO_BEARER_AUTH and the primary open (ValidateBearerKeyMissFill), or Load fails. Never
+	// wired in eval mode or with a frozen clock.
 	BearerKeyMissFill bool
+	// BearerKeyMissFillConcurrency is FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY: how many of those fills
+	// one process runs at once (auth.APIKeys.MaxFills; 0, unset or negative = auth.DefaultMaxKeyFills,
+	// 2). A miss past it is not read and falls back (`bearer-key-cache-miss`).
+	BearerKeyMissFillConcurrency int
 
 	// SessionHubFetch is FEED_GO_SESSION_HUB_FETCH (default off): on a session-cache miss for a session
 	// cookie, fetch the session user from the auth hub as the Node app does (auth.Resolver.HubFetch)
@@ -678,6 +683,7 @@ func Load() (*Config, error) {
 		c.OrchestratorServiceToken = os.Getenv("ORCHESTRATOR_SERVICE_TOKEN")
 	}
 	c.BearerKeyMissFill = boolEnv("FEED_GO_BEARER_KEY_MISS_FILL", false)
+	c.BearerKeyMissFillConcurrency = max(intEnv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", 0), 0)
 	c.Hosts = browsing.HostColors{}
 	c.HostPrimaries = map[string]string{}
 	for _, color := range []string{"green", "blue", "red"} {

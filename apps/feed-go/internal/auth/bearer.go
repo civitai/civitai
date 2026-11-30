@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -51,9 +52,15 @@ const APIKeyPrincipalTTL = 30 * time.Second
 // service read from the primary: computed, or error) and feed_go_cache_writes_total (its fill).
 const APIKeyPrincipalCache = "api-key-principal" //nolint:gosec // G101: a metric label value, not a credential
 
-// DefaultKeyFillTimeout bounds a principal-cache miss's primary read and entry write together
-// (APIKeys.FillTimeout 0). Past it the request falls back (`bearer-key-miss-failed`).
+// DefaultKeyFillTimeout bounds a principal-cache miss's primary read and entry write together. Past it
+// the request falls back (`bearer-key-miss-failed`).
 const DefaultKeyFillTimeout = time.Second
+
+// DefaultMaxKeyFills is how many principal-cache fills one process runs at once (APIKeys.MaxFills 0):
+// fills share the small primary pool with the write-back caches' miss reads, so a burst of cold keys
+// must not take all of it. A miss past it is not read and falls back (`bearer-key-cache-miss`), as it
+// does with the switch off; a request joining a fill already running for its key takes no slot.
+const DefaultMaxKeyFills = 2
 
 // LastUsedDebounce is API_KEY_LAST_USED_DEBOUNCE_SECONDS: claimLastUsedWrite writes `lastUsedAt` when the
 // cached value is null or older than this.
@@ -106,15 +113,18 @@ type APIKeys struct {
 	// with cacheApiKey's TTL, encoding and SET NX, then decided as a hit. nil: every miss falls back
 	// (`bearer-key-cache-miss`).
 	Primary hydrate.Querier
-	// FillTimeout bounds one miss's primary read and entry write (0 = DefaultKeyFillTimeout).
-	FillTimeout time.Duration
+	// MaxFills bounds the fills running at once (0 = DefaultMaxKeyFills;
+	// FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY).
+	MaxFills int
 	// Observe counts a miss read from the primary (feed_go_cache_miss_total: APIKeyPrincipalCache,
 	// computed | error); ObserveWrite its fill (feed_go_cache_writes_total: written | nx_lost | error).
 	// nil: not counted.
 	Observe, ObserveWrite func(cache, result string, n int)
 
-	// fills shares one primary read per key hash among the requests that miss it at once.
-	fills singleflight.Group
+	// fills shares one primary read per key hash among the requests that miss it at once;
+	// fillsInFlight counts the reads running (MaxFills).
+	fills         singleflight.Group
+	fillsInFlight atomic.Int32
 }
 
 func (k *APIKeys) now() time.Time {
@@ -591,7 +601,9 @@ func (r *apiKeyRow) entry() ([]byte, error) {
 // fillPrincipal answers a principal-cache miss as getSessionFromBearerToken does: the row read from
 // the primary (sqlAPIKeyByHash, at now), cached by cacheApiKey when isCacheableApiKey holds, and the
 // entry returned for readPrincipal to decide as a hit. Concurrent misses of one key share one read and
-// one write (singleflight), run detached from the first caller's cancellation under FillTimeout.
+// one write (singleflight), run detached from the first caller's cancellation under
+// DefaultKeyFillTimeout. With MaxFills fills already running, a new one reads nothing and falls back
+// (`bearer-key-cache-miss`, uncounted: nothing was read).
 //
 //   - no row (an unknown key, an expired one, a type outside the allow-list): `bearer-key-unknown`. The
 //     app answers no session; this service hands it back (each route's answer to a null bearer
@@ -600,12 +612,23 @@ func (r *apiKeyRow) entry() ([]byte, error) {
 //     `bearer-key-uncacheable`, nothing written;
 //   - a failed read: `bearer-key-miss-failed`, nothing written.
 func (k *APIKeys) fillPrincipal(ctx context.Context, hash string, now, started time.Time) ([]byte, error) {
+	// Revoke window: a request joining a read already running gets that read's row, which may be the
+	// row as it stood before a revoke that committed after the read began, where a read of its own
+	// would have found none. It can join only while its cache read still missed, i.e. before the
+	// revoke's tombstone lands, so the window is bounded by the revoke call's commit-to-tombstone time
+	// and by the 1 s read bound (DefaultKeyFillTimeout); the tombstone refuses this fill's SET NX and
+	// answers every request after it.
 	v, err, _ := k.fills.Do(hash, func() (any, error) {
-		timeout := k.FillTimeout
-		if timeout <= 0 {
-			timeout = DefaultKeyFillTimeout
+		limit := k.MaxFills
+		if limit <= 0 {
+			limit = DefaultMaxKeyFills
 		}
-		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		if k.fillsInFlight.Add(1) > int32(limit) { //nolint:gosec // G115: a small configured count
+			k.fillsInFlight.Add(-1)
+			return nil, fallback.New("bearer-key-cache-miss")
+		}
+		defer k.fillsInFlight.Add(-1)
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DefaultKeyFillTimeout)
 		defer cancel()
 		row, err := k.readKeyRow(fctx, hash, now)
 		if err != nil {

@@ -384,18 +384,26 @@ func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 	return flipt.NewUserFlag(fc, server.UserHubsFlag), nil
 }
 
+// keyMissFillOn is whether apiKeys wires the principal-cache miss fill: FEED_GO_BEARER_KEY_MISS_FILL
+// on, and never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and
+// a fill would read the primary and write the app's live cache at a frozen now.
+func keyMissFillOn(cfg *config.Config) bool {
+	return cfg.BearerKeyMissFill && !cfg.Eval.Mode && cfg.Eval.Now.IsZero()
+}
+
 // apiKeys is the resolver's API-key reader: nil with FEED_GO_BEARER_AUTH off (every API credential
-// falls back). With FEED_GO_BEARER_KEY_MISS_FILL on it answers a principal-cache miss from primary
-// (Load refuses the switch unless the primary is open), counted under auth.APIKeyPrincipalCache on the
-// cache miss and write families, whose series are seeded only then, so a fill that has read or
-// written nothing reads 0 and a process with the switch off shows none.
+// falls back). With keyMissFillOn it answers a principal-cache miss from primary (Load refuses the
+// switch unless the primary is open), at most cfg.BearerKeyMissFillConcurrency at once, counted under
+// auth.APIKeyPrincipalCache on the cache miss and write families, whose series are seeded only then,
+// so a fill that has read or written nothing reads 0 and a process with the switch off shows none.
 func apiKeys(cfg *config.Config, packed *hydrate.PackedReader, primary hydrate.Querier, metrics *server.Metrics) *auth.APIKeys {
 	if !cfg.BearerAuth {
 		return nil
 	}
 	k := &auth.APIKeys{Cache: packed, Secret: cfg.APIKeySecret, OrchestratorToken: cfg.OrchestratorServiceToken}
-	if cfg.BearerKeyMissFill && primary != nil {
+	if keyMissFillOn(cfg) && primary != nil {
 		k.Primary = primary
+		k.MaxFills = cfg.BearerKeyMissFillConcurrency
 		k.Observe = metrics.ObserveCacheMiss
 		k.ObserveWrite = metrics.ObserveCacheWrite
 		metrics.SeedCacheWrites([]string{auth.APIKeyPrincipalCache})
@@ -591,7 +599,8 @@ func run(log *slog.Logger) error {
 	// The secrets themselves are never logged: only whether each is set.
 	log.Info("api keys", "FEED_GO_BEARER_AUTH", cfg.BearerAuth, "NEXTAUTH_SECRET_set", strings.TrimSpace(cfg.APIKeySecret) != "",
 		"ORCHESTRATOR_SERVICE_TOKEN_set", strings.TrimSpace(cfg.OrchestratorServiceToken) != "",
-		"FEED_GO_BEARER_KEY_MISS_FILL", resolver.APIKeys != nil && resolver.APIKeys.Primary != nil)
+		"FEED_GO_BEARER_KEY_MISS_FILL", cfg.BearerKeyMissFill, "key_miss_fill_active", resolver.APIKeys != nil && resolver.APIKeys.Primary != nil,
+		"FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", cfg.BearerKeyMissFillConcurrency, "eval_mode", cfg.Eval.Mode)
 	deps := &feed.Deps{
 		DB:       pool,
 		Cache:    &feed.QueryCache{Redis: cache, Prefix: cfg.CacheKeyPrefix, Enabled: cfg.ImageQueryCache},

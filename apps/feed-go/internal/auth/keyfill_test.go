@@ -287,6 +287,63 @@ func TestKeyFillSharesOneRead(t *testing.T) {
 	}
 }
 
+// The fill cap (DefaultMaxKeyFills, 2, with MaxFills unset): with two fills of other keys running, a
+// third cold key reads nothing and hands back `bearer-key-cache-miss`, as with the switch off; once a
+// running fill finishes, its slot is free and the same key is read and filled. Fails if the cap is
+// not enforced (a third read), is not 2, or a slot is never released.
+func TestKeyFillCapHandsBackWithoutAReadWhenFull(t *testing.T) {
+	var f *resolveFixture
+	release := make(chan struct{})
+	held := map[string]bool{nodeHash("k-a"): true, nodeHash("k-b"): true}
+	var reads, blocked atomic.Int32
+	readOf := sync.Map{}
+	db := &testkit.DB{Routes: []testkit.Route{{Match: `FROM "ApiKey"`, Rows: func(a []any) (*testkit.Rows, error) {
+		reads.Add(1)
+		readOf.Store(a[0], true)
+		if held[a[0].(string)] {
+			blocked.Add(1)
+			<-release
+		}
+		return testkit.NewRows(keyColumns, []any{7, 45, ScopeFull, nil, f.now.Add(-time.Minute), nil, nil, "User", nil}), nil
+	}}}}
+	f, _, _ = newFillFixture(t, db)
+	if f.r.APIKeys.MaxFills != 0 {
+		t.Fatalf("fixture MaxFills %d, want unset (the default)", f.r.APIKeys.MaxFills)
+	}
+	var wg sync.WaitGroup
+	ids := make([]int, 2)
+	errs := make([]error, 2)
+	for i, key := range []string{"k-a", "k-b"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			u, err := f.r.Resolve(t.Context(), request(map[string]string{"Authorization": "Bearer " + key}, "/x"))
+			errs[i] = err
+			if u != nil {
+				ids[i] = u.ID
+			}
+		}()
+	}
+	for blocked.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	checkResolve(t, f.r, request(map[string]string{"Authorization": "Bearer k-c"}, "/x"), bearerWant{reason: "bearer-key-cache-miss"})
+	if _, read := readOf.Load(nodeHash("k-c")); read || reads.Load() != 2 || f.cache.Has(principalKey("k-c")) {
+		t.Fatalf("with the cap held: k-c read %v, reads %d, entry %v; want no read and nothing written", read, reads.Load(), f.cache.Has(principalKey("k-c")))
+	}
+	close(release)
+	wg.Wait()
+	for i := range 2 {
+		if errs[i] != nil || ids[i] != 45 {
+			t.Fatalf("held fill %d: user %d, err %v; want 45", i, ids[i], errs[i])
+		}
+	}
+	checkResolve(t, f.r, request(map[string]string{"Authorization": "Bearer k-c"}, "/x"), bearerWant{id: 45, key: true})
+	if reads.Load() != 3 || !f.cache.Has(principalKey("k-c")) {
+		t.Fatalf("after the fills finished: reads %d, entry %v; want k-c read and filled", reads.Load(), f.cache.Has(principalKey("k-c")))
+	}
+}
+
 // Not filled: a cache read that failed (the app then reads without filling, `fill: false`), and a
 // shadow or probe sample's key hash on the [id] and images routes (Node already answered that
 // request; a sample adds no read and no write). Each keeps `bearer-key-cache-miss` and reads nothing.

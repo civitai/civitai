@@ -644,7 +644,11 @@ otherwise. The read is on the primary, never the replica: the app reads `dbWrite
 argument (a tombstone outlasts every refill that read the old row, because that read began before the
 revoke committed) holds only for a read that sees every committed revoke; a lagging replica could
 also miss a key created moments ago. Concurrent misses of one key share one read and one write
-(singleflight), bounded together by 1 s. Counted as `feed_go_cache_miss_total{cache="api-key-principal"}`
+(singleflight), bounded together by 1 s; a request joining a read that began before a revoke
+committed can get the old row (bounded by the revoke's commit-to-tombstone time and that 1 s). At
+most `FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY` (default 2) fills run at once per process, since they
+share the primary pool with the write-back caches' miss reads: a miss past it reads nothing and
+falls back (`bearer-key-cache-miss`). Eval mode and a frozen clock never wire the fill. Counted as `feed_go_cache_miss_total{cache="api-key-principal"}`
 (`computed`, `error`) and `feed_go_cache_writes_total{cache="api-key-principal"}` (`written`, `nx_lost`,
 `error`), seeded only with the switch on. Neither the key nor its hash is logged.
 

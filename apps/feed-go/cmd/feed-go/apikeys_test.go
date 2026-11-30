@@ -3,6 +3,7 @@ package main
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -14,8 +15,9 @@ import (
 
 // What run() hands the resolver for API keys: none with FEED_GO_BEARER_AUTH off; the principal cache
 // alone with it on; the primary and the counters (their api-key-principal series seeded at 0) only
-// with FEED_GO_BEARER_KEY_MISS_FILL on too. Fails if the switch is ignored, if the primary is handed
-// over with the switch off, or if the counters are not wired.
+// with FEED_GO_BEARER_KEY_MISS_FILL on too, outside eval mode and with the wall clock, with the fill
+// cap. Fails if the switch, eval mode or a frozen clock is ignored, if the primary is handed over with
+// the switch off, or if the cap or the counters are not wired.
 func TestAPIKeys(t *testing.T) {
 	packed := &hydrate.PackedReader{Redis: testkit.NewRedis(), Prefix: "ns:"}
 	primary := &testkit.DB{}
@@ -31,9 +33,24 @@ func TestAPIKeys(t *testing.T) {
 	if got := cacheWrites(t, reg); len(got) != 0 {
 		t.Fatalf("switch off seeded %v, want nothing", got)
 	}
-	k = apiKeys(&config.Config{BearerAuth: true, BearerKeyMissFill: true}, packed, primary, m)
-	if k == nil || k.Primary != primary || k.Observe == nil || k.ObserveWrite == nil {
-		t.Fatalf("switch on: %+v, want the primary and both counters", k)
+	evalOn := &config.Config{BearerAuth: true, BearerKeyMissFill: true}
+	evalOn.Eval.Mode = true
+	frozen := &config.Config{BearerAuth: true, BearerKeyMissFill: true}
+	frozen.Eval.Now = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, cfg := range map[string]*config.Config{"eval mode": evalOn, "a frozen clock": frozen} {
+		if k := apiKeys(cfg, packed, primary, m); k == nil || k.Primary != nil || k.Observe != nil || k.ObserveWrite != nil {
+			t.Fatalf("%s: %+v, want the cache alone", name, k)
+		}
+		if got := cacheWrites(t, reg); len(got) != 0 {
+			t.Fatalf("%s seeded %v, want nothing", name, got)
+		}
+	}
+	if keyMissFillOn(evalOn) || keyMissFillOn(frozen) || !keyMissFillOn(&config.Config{BearerKeyMissFill: true}) {
+		t.Fatal("keyMissFillOn must hold exactly with the switch on, outside eval mode and with the wall clock")
+	}
+	k = apiKeys(&config.Config{BearerAuth: true, BearerKeyMissFill: true, BearerKeyMissFillConcurrency: 5}, packed, primary, m)
+	if k == nil || k.Primary != primary || k.Observe == nil || k.ObserveWrite == nil || k.MaxFills != 5 {
+		t.Fatalf("switch on: %+v, want the primary, both counters and the cap 5", k)
 	}
 	want := map[string]float64{"api-key-principal/written": 0, "api-key-principal/nx_lost": 0, "api-key-principal/error": 0}
 	if got := cacheWrites(t, reg); !reflect.DeepEqual(got, want) {
