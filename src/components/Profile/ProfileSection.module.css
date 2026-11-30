@@ -145,8 +145,8 @@
     );
     color: var(--mantine-color-text);
     /* A section's "View all" and the in-section link buttons read as links on a member's card
-       colour. Only these: a blanket rule on subtle buttons also painted every unreacted reaction
-       chip blue. */
+       colour. Not every subtle Button: unreacted reaction chips are gray subtle Buttons and
+       must keep their own colour. */
     & .action :global(.mantine-Button-root[data-variant='subtle']),
     & :global(.mantine-Button-root[data-variant='subtle']).linkButton {
       /* Mantine sets the button colour inline, so only !important reaches it. */

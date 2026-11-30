@@ -13,7 +13,7 @@ const button = (id: string, name: string) =>
   [...root(id).querySelectorAll('button')].find((b) => b.textContent === name)!;
 
 // An unreacted reaction chip is a gray subtle Mantine Button (Reactions.tsx `ReactionBadge`); a reacted
-// one is `light`. The chip stands in here as that variant so the test needs no tRPC or session.
+// one is `light` and not link-coloured by this rule. The chip stands in here as that variant so the test needs no tRPC or session.
 describe('subtle buttons on a redesigned profile panel', () => {
   test('only the section action and marked link buttons turn link-coloured', async () => {
     await renderAtViewport(
@@ -28,7 +28,6 @@ describe('subtle buttons on a redesigned profile panel', () => {
               <Button variant="subtle" color="gray">
                 Unreacted chip
               </Button>
-              <Button variant="light">Reacted chip</Button>
               <Button variant="subtle" className={sectionClasses.linkButton}>
                 Show more
               </Button>
@@ -50,7 +49,7 @@ describe('subtle buttons on a redesigned profile panel', () => {
     const anchor = colorOf(probe);
     probe.remove();
 
-    // Positive control: the intent of the panel rule survives the narrowing.
+    // Positive control: section actions and linkButtons stay link-coloured.
     expect(colorOf(button('panel', 'View all'))).toBe(anchor);
     expect(colorOf(button('panel', 'Show more'))).toBe(anchor);
     // The regression: an unreacted chip is coloured as it is outside a panel, not as a link.
