@@ -103,7 +103,8 @@ func (r *Resolver) ImagesCredential(ctx context.Context, req *http.Request) (Ima
 
 // imagesKey resolves the key whose generateSecretHash is hash: getSessionFromBearerToken on a
 // principal-cache hit with no write due (readPrincipal: a miss, a revocation, an OAuth client's key,
-// an expired or expiring key and a due lastUsedAt write all fall back), getBearerTokenUser (keyUser),
+// an expired or expiring key and a due lastUsedAt write all fall back, the write unless
+// FEED_GO_BEARER_LAST_USED_WRITE makes it here), getBearerTokenUser (keyUser),
 // then applySessionScope and credentialViews:
 //
 //   - a client-credentials or runner token: signed out (getSessionFromBearerToken refuses it);

@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { creatorIsRestricted } from '~/server/services/creator-restriction';
 import {
   CREATOR_BOX_TIERS,
   creatorBoxContentProblem,
@@ -61,16 +62,10 @@ const MYSTERY_PACK_LOCK_CLASS = 0x434d0001;
 
 type Tx = Prisma.TransactionClient;
 
+export { creatorIsRestricted };
+
 export const lockCreator = (tx: Tx, userId: number) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(${MYSTERY_PACK_LOCK_CLASS}::int, ${userId}::int)`;
-
-/** Reads the primary, not the session: a mute or ban the session hasn't seen must still count. */
-export async function creatorIsRestricted(client: Tx, userId: number) {
-  const [user] = await client.$queryRaw<
-    { muted: boolean; bannedAt: Date | null; deletedAt: Date | null }[]
-  >`SELECT muted, "bannedAt", "deletedAt" FROM "User" WHERE id = ${userId}`;
-  return !user || user.muted || !!user.bannedAt || !!user.deletedAt;
-}
 
 export const hasPendingRevision = async (client: Tx, boxId: number) =>
   (

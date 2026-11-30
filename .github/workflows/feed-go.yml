@@ -52,7 +52,7 @@ on:
       - 'apps/beacon-go/testdata/golden/flipt-context-gen.ts'
       - 'src/server/services/feature-flags.service.ts'
       # The Node turf-event registry internal/feed/hat_turf.go mirrors (TestTurfEventsMirrorNode).
-      - 'src/server/events/index.ts'
+      - 'src/server/events/registered-events.ts'
       - 'src/server/events/*.event.ts'
       - 'src/server/events/turf/turf-feed.ts'
       - 'src/server/events/turf/turf.service.ts'
@@ -69,7 +69,7 @@ on:
       - 'apps/beacon-go/testdata/golden/flipt-context-gen.ts'
       - 'src/server/services/feature-flags.service.ts'
       # The Node turf-event registry internal/feed/hat_turf.go mirrors (TestTurfEventsMirrorNode).
-      - 'src/server/events/index.ts'
+      - 'src/server/events/registered-events.ts'
       - 'src/server/events/*.event.ts'
       - 'src/server/events/turf/turf-feed.ts'
       - 'src/server/events/turf/turf.service.ts'

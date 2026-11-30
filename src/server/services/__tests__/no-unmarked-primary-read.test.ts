@@ -150,7 +150,7 @@ const BASELINE: Counts = {
   'src/server/services/blocks/build-attempts.service.ts': 3,
   'src/server/services/blocks/buzz-attribution.service.ts': 1,
   'src/server/services/blocks/live-unpublish.service.ts': 2,
-  'src/server/services/blocks/oauth-consent-sync.service.ts': 1,
+  'src/server/services/blocks/oauth-consent-write.ts': 1,
   'src/server/services/blocks/offsite-listing.service.ts': 7,
   'src/server/services/blocks/private-run-access.service.ts': 1,
   'src/server/services/blocks/publish-request.service.ts': 16,
