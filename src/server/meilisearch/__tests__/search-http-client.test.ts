@@ -320,6 +320,33 @@ describe('searchClient with SEARCH_CLIENT_INTERNAL_HOST', () => {
     expect(origins()).toEqual([INTERNAL, INTERNAL, INTERNAL, PUBLIC]);
   });
 
+  // A black-holed address fails its connect after the caller's deadline, so only the abort shows it.
+  it('re-probes at once when a caller aborts an internal request', async () => {
+    serve(async (url, init) =>
+      url.startsWith(INTERNAL)
+        ? answerAfter(300, init, () => json({ hits: [] }))
+        : json({ hits: [] })
+    );
+    const results: ProbeResult[] = ['ok', 'timeout'];
+    const probe = vi.fn(async () => results.shift() ?? 'timeout');
+    const clock = 1_000_000;
+    const search = client({ probe, now: () => clock });
+    const caller = new AbortController();
+    setTimeout(() => caller.abort(), 50);
+
+    await search
+      .index('models')
+      .search('cat', {}, { signal: caller.signal })
+      .catch(() => undefined);
+    expect(await count('internal', 'canceled')).toBe(1);
+    expect(probe).toHaveBeenCalledTimes(2);
+
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the re-probe settle
+    await search.index('models').search('dog');
+    expect(calls.map((c) => new URL(c.url).origin)).toEqual([INTERNAL, PUBLIC]);
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
   it('with the timeouts-off switch thrown, only SEARCH_HOST is used and nothing is probed', async () => {
     serve(async () => json({ hits: [{ id: 1 }] }));
     const probe = vi.fn(async (): Promise<ProbeResult> => 'ok');

@@ -92,8 +92,9 @@ async function attempt(url: string, init: RequestInit, backend: SiteSearchBacken
  * address off.
  *
  * The first request waits for the first probe; later probes run in the background, at most every
- * INTERNAL_PROBE_INTERVAL_MS. The SDK returns an httpClient's result as the parsed body and skips
- * its own status handling, so this does both exactly as the SDK's default fetch path does.
+ * INTERNAL_PROBE_INTERVAL_MS, or at once after a caller aborts an internal request. The SDK
+ * returns an httpClient's result as the parsed body and skips its own status handling, so this
+ * does both exactly as the SDK's default fetch path does.
  */
 export function createSearchHttpClient({
   internalHost,
@@ -141,7 +142,13 @@ export function createSearchHttpClient({
       try {
         res = await attempt(url, init, 'internal');
       } catch (error) {
-        if (init.signal?.aborted || !wasNotSent(error) || !isResendable(init.body)) throw error;
+        // A black-holed address fails its connect only after the caller's deadline, so an abort
+        // here re-checks the address now instead of waiting out the interval.
+        if (init.signal?.aborted) {
+          void runProbe();
+          throw error;
+        }
+        if (!wasNotSent(error) || !isResendable(init.body)) throw error;
         internal = { reachable: false, checkedAt: now() };
         res = await attempt(publicBase + path, init, 'public');
       }
