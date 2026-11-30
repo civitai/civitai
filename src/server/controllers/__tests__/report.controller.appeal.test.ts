@@ -32,7 +32,10 @@ vi.mock('~/server/services/report.service', async (importOriginal) => ({
   isImageAppealRefused: mockIsImageAppealRefused,
 }));
 
-import { createEntityAppealHandler } from '../report.controller';
+import {
+  APPEAL_REFUSED_WHILE_IMPERSONATING,
+  createEntityAppealHandler,
+} from '../report.controller';
 import { EntityType } from '~/shared/utils/prisma/enums';
 import { IMAGE_NOT_APPEALABLE } from '~/shared/utils/appeal';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -419,5 +422,39 @@ describe('createEntityAppealHandler — an image a CSAM report names', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: IMAGE_NOT_APPEALABLE });
     expect(mockIsImageAppealRefused).toHaveBeenCalledWith({ imageId: 99, userId: 990100013 });
     expect(mockCreateEntityAppeal).not.toHaveBeenCalled();
+  });
+});
+
+// An appeal is the user's own act: a moderator impersonating them must not file one or spend
+// their Buzz on its fee. Keep this refusal ahead of every entity branch.
+describe('createEntityAppealHandler while impersonating', () => {
+  const imageInput = {
+    entityId: 990100031,
+    entityType: EntityType.Image,
+    message: 'Mine.',
+  } as const;
+  const ownImage = { id: 990100031, userId: 990100013, blockedFor: 'moderated', needsReview: null };
+  const impersonated = () =>
+    ({ user: { id: 990100013 }, impersonatedBy: 5, features: { isGreen: false } } as never);
+
+  it.each([
+    ['an image', imageInput],
+    ['a model', baseInput],
+  ])('refuses %s appeal and files nothing', async (_, input) => {
+    mockGetImageById.mockResolvedValue(ownImage);
+    mockModelFindUnique.mockResolvedValue(flaggedModel as never);
+
+    await expect(createEntityAppealHandler({ input, ctx: impersonated() })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: APPEAL_REFUSED_WHILE_IMPERSONATING,
+    });
+    expect(mockCreateEntityAppeal).not.toHaveBeenCalled();
+    expect(mockReopenAppeal).not.toHaveBeenCalled();
+  });
+
+  it('still files the owner’s own image appeal', async () => {
+    mockGetImageById.mockResolvedValue(ownImage);
+    await createEntityAppealHandler({ input: imageInput, ctx: ctxUser() });
+    expect(mockCreateEntityAppeal).toHaveBeenCalledTimes(1);
   });
 });

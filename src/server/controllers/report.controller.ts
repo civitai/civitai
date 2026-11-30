@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import dayjs from '~/shared/utils/dayjs';
 
 import { requiresEmailVerification } from '~/server/common/email-verification-gate';
@@ -139,6 +140,8 @@ async function assertNotAlreadyAppealed({
   if (refusal) throw throwBadRequestError(refusal);
 }
 
+export const APPEAL_REFUSED_WHILE_IMPERSONATING = 'Appeals cannot be filed while impersonating';
+
 export async function createEntityAppealHandler({
   input,
   ctx,
@@ -146,6 +149,8 @@ export async function createEntityAppealHandler({
   input: CreateEntityAppealInput;
   ctx: ProtectedContext;
 }) {
+  // An appeal is the user's own act: a moderator acting as them files none and spends none of their Buzz.
+  assertNotImpersonating(ctx, APPEAL_REFUSED_WHILE_IMPERSONATING);
   const { id: userId } = ctx.user;
   let skipFee = false;
   let context: LockReviewContext | undefined;
