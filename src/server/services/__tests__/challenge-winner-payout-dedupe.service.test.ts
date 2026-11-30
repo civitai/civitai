@@ -780,8 +780,8 @@ describe('endChallengeAndPickWinners — hands a comparison engine to the comple
 
     const places = mockCreateChallengeWinner.mock.calls.map((call) => call[0]);
     expect(places.map((p: { userId: number }) => p.userId)).toEqual([200, 100]);
-    // The whole field, one entry per user, so an emptied place can be refilled from below the cut.
-    expect(mockGetJudgedEntries.mock.calls[0][5]).toEqual({ limit: Infinity, perUserBest: true });
+    // Every entry, so an emptied place can be refilled from below the cut or a user's next entry.
+    expect(mockGetJudgedEntries.mock.calls[0][5]).toEqual({ limit: Infinity, perUserBest: false });
   });
 });
 
@@ -866,6 +866,31 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     expect(paidExternalIds().sort()).toEqual([
       `challenge-winner-prize-${CHALLENGE_ID}-100-place-1`,
       `challenge-winner-prize-${CHALLENGE_ID}-300-place-2`,
+    ]);
+  });
+
+  it("refills a withheld pick with that entrant's next sendable entry when it ranks next", async () => {
+    // alice's best (1) is withheld after review; her second entry (4) outranks carol.
+    mockGetJudgedEntries.mockResolvedValue([
+      { imageId: 1, userId: 100, username: 'alice', summary: 'a1', score: 10 },
+      { imageId: 4, userId: 100, username: 'alice', summary: 'a2', score: 9.5 },
+      { imageId: 2, userId: 200, username: 'bob', summary: 'b', score: 9 },
+      { imageId: 3, userId: 300, username: 'carol', summary: 'c', score: 8 },
+    ]);
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [1] });
+    twoWinners(); // bob first, then alice
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    expect(
+      mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.imageId, row.place])
+    ).toEqual([
+      [200, 2, 1],
+      [100, 4, 2],
+    ]);
+    expect(paidExternalIds().sort()).toEqual([
+      `challenge-winner-prize-${CHALLENGE_ID}-100-place-2`,
+      `challenge-winner-prize-${CHALLENGE_ID}-200-place-1`,
     ]);
   });
 
