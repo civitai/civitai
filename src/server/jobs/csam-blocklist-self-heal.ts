@@ -3,7 +3,6 @@ import {
   CSAM_REPORT_LISTINGS_SQL,
   NEWEST_BLOCKLIST_ROW_SQL,
 } from '@civitai/shared/held-media';
-import { songIdOfCoverSql } from '@civitai/shared/song-csam-hold';
 import { REDACT_LOG_MARKER } from '@civitai/db';
 import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
 import { clickhouse } from '~/server/clickhouse/client';
@@ -235,8 +234,13 @@ export const SONG_HOLD_CAP = 200;
  * A cover removed for CSAM whose song is not under csam review. Held whatever else a moderator did
  * on the song: to show it again, the cover comes off the song.
  */
-const UNHELD_SONG_OF_COVER = `FROM "Image" c JOIN "Image" s ON s.id = ${songIdOfCoverSql('c')}
-  WHERE ${csamInBlockedForSql('c."blockedFor"')} AND c."postId" IS NULL AND s.type = 'audio'
+// Driven from "Track" (one row per song), not "Image": the CSAM test is a comma-list match that no
+// index serves, so starting from "Image" would read the whole table every run. Same pairing as
+// songIdOfCoverSql: the song's own cover, same owner, in no post.
+const UNHELD_SONG_OF_COVER = `FROM "Track" t
+  JOIN "Image" s ON s.id = t."imageId"
+  JOIN "Image" c ON c.id = t."coverImageId" AND c."userId" = s."userId" AND c."postId" IS NULL
+  WHERE ${csamInBlockedForSql('c."blockedFor"')} AND s.type = 'audio'
     AND s."needsReview" IS DISTINCT FROM 'csam'`;
 
 /** One more than the cap, so a run can tell it was capped. */
