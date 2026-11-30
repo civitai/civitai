@@ -1,5 +1,5 @@
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
-import { ownerMediaAllowed } from '~/server/common/image-block-marker';
+import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import {
@@ -3008,7 +3008,7 @@ export async function getArticleScanStatus({
         id: i.id,
         url: mediaUrl(i),
         ingestion: i.ingestion,
-        blockedFor: i.blockedFor,
+        blockedFor: viewerIsModerator ? i.blockedFor : ownerVisibleBlockedFor(i.blockedFor),
         nsfwLevelLocked: i.nsfwLevelLocked,
       })),
       error: errorImages.map((i) => {
