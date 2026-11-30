@@ -48,6 +48,17 @@ export const DIGEST_MIN_GAP_MS = 6 * DAY_MS;
 export const DIGEST_CYCLE_MS = 7 * DAY_MS;
 /** Notifications listed in one email; the rest are "and N more". */
 export const DIGEST_ITEM_LIMIT = 10;
+/**
+ * Types the digest never lists or counts, on top of the types that send their own email: it covers
+ * a user's own account activity only, so announcements, promotions and reminders stay out of it.
+ */
+export const DIGEST_EXCLUDED_TYPES = [
+  'civitai-features',
+  'system-announcement',
+  'system-message',
+  'join-community',
+  'event-reminder',
+];
 /** Users read per main-DB page and per notifications-app call. */
 export const DIGEST_USER_BATCH = 1000;
 /** One run stops after this long, or this many sends; the next scheduled run carries on. */
@@ -392,7 +403,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
               userId: user.id,
               since: new Date(Math.max(windowStart, user.lastSentAt?.getTime() ?? 0)),
             })),
-            excludeTypes: emailNotificationTypeList,
+            excludeTypes: [...emailNotificationTypeList, ...DIGEST_EXCLUDED_TYPES],
             limit: DIGEST_ITEM_LIMIT,
           })
         : [];
