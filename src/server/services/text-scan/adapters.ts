@@ -16,9 +16,21 @@ import { applyRatingFloor, readRatedEntity } from '~/server/services/text-scan/r
  * stamp is what makes that read look at it again.
  */
 export async function stampPostTextVerdict(postId: number) {
-  await dbWrite.$executeRaw`
-    UPDATE "Post" SET "updatedAt" = now()
-    WHERE id = ${postId} AND "publishedAt" IS NOT NULL AND detail LIKE '%"mention:%'`;
+  // Never fails the verdict: a throw here would mark the scan Failed and rescan the post.
+  try {
+    await dbWrite.$executeRaw`
+      UPDATE "Post" SET "updatedAt" = now()
+      WHERE id = ${postId} AND "publishedAt" IS NOT NULL AND detail LIKE '%"mention:%'`;
+  } catch (error) {
+    logToAxiom({
+      name: 'text-scan',
+      type: 'error',
+      message: 'post mention stamp failed',
+      entityType: 'Post',
+      entityId: postId,
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+  }
 }
 
 const applyPostTextScan = withCsamHold('Post', (args) => applyRatingFloor('Post', args));

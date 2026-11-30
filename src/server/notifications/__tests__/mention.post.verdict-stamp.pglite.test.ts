@@ -67,4 +67,17 @@ describe('a post whose text verdict lands after its last write', () => {
 
     expect(await recipients()).toEqual([2]);
   });
+
+  it('a failed stamp does not fail the verdict', async () => {
+    dbMock.dbWrite.$executeRaw.mockRejectedValueOnce(new Error('db down'));
+    await expect(
+      postTextScanAdapter.applyTextScan?.({
+        entityId: 1,
+        workflowId: 'wf',
+        outcome: { triggeredLabels: [] },
+        subject: { userId: 1, fields: [] },
+        textHash: 'h',
+      } as never)
+    ).resolves.not.toThrow();
+  });
 });
