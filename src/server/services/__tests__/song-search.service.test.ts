@@ -1,18 +1,28 @@
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { searchSongsSchema } from '~/server/schema/song-search.schema';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { NsfwLevel } from '~/server/common/enums';
 
 /** A Meilisearch stand-in: records each search and answers the ids it was given. */
 const h = vi.hoisted(() => ({
   hits: [] as number[],
-  calls: [] as { index: string; query: string; options: { filter: string[] } }[],
+  calls: [] as {
+    index: string;
+    query: string;
+    options: { filter: string[]; sort: string[]; offset: number; limit: number };
+  }[],
+  reread: [] as Prisma.Sql[],
 }));
 vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   searchClient: {
     index: (index: string) => ({
-      search: async (query: string, options: { filter: string[] }) => {
+      search: async (
+        query: string,
+        options: { filter: string[]; sort: string[]; offset: number; limit: number }
+      ) => {
         h.calls.push({ index, query, options });
         return { hits: h.hits.map((id) => ({ id })) };
       },
@@ -25,27 +35,35 @@ import { searchSongs } from '~/server/services/song-search.service';
 
 const OWNER = 7;
 const input = searchSongsSchema.parse({ query: 'night drive' });
-const search = (viewer: {
-  music?: boolean;
-  user?: { id: number; isModerator?: boolean };
-  ownerView?: boolean;
-}) =>
+const search = (
+  viewer: {
+    music?: boolean;
+    user?: { id: number; isModerator?: boolean };
+    ownerView?: boolean;
+    servableLevels?: number;
+  },
+  over: Partial<typeof input> = {}
+) =>
   searchSongs({
-    input,
+    input: { ...input, ...over },
     features: { music: viewer.music },
     user: viewer.user,
     ownerView: viewer.ownerView ?? !!viewer.user,
-    servableLevels: allBrowsingLevelsFlag,
+    servableLevels: viewer.servableLevels ?? allBrowsingLevelsFlag,
   });
 
 beforeEach(() => {
   h.hits = [1, 2, 3];
   h.calls = [];
-  // The visibility re-read: every searched song is still visible.
-  dbMock.dbRead.$queryRaw
-    .mockReset()
-    .mockImplementation((async (_s: TemplateStringsArray, ...v: unknown[]) =>
-      h.hits.map((id) => ({ id, userId: OWNER }))) as never);
+  // The visibility re-read: every searched song is still visible. Its statement is kept.
+  h.reread = [];
+  dbMock.dbRead.$queryRaw.mockReset().mockImplementation((async (
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ) => {
+    h.reread.push(Prisma.sql(strings, ...values));
+    return h.hits.map((id) => ({ id, userId: OWNER }));
+  }) as never);
 });
 
 const userFilter = () => h.calls[0]?.options.filter.find((f) => f.startsWith('userId'));
@@ -86,5 +104,53 @@ describe('who gets songs from search', () => {
     dbMock.dbWrite.$queryRaw.mockReset().mockResolvedValue([] as never);
     const { ids } = await search({ music: true, user: { id: 99 } });
     expect(ids).toEqual([1, 3]);
+  });
+});
+
+describe('the songs query', () => {
+  const FLAG = { music: true, user: { id: 99 } };
+
+  it.each([
+    ['newest', ['sortAtUnix:desc']],
+    ['mostPlayed', ['playCount:desc', 'sortAtUnix:desc']],
+    ['mostLiked', ['likeCount:desc', 'sortAtUnix:desc']],
+  ] as const)('sorts %s', async (sort, expected) => {
+    await search(FLAG, { sort });
+    expect(h.calls[0].options.sort).toEqual(expected);
+  });
+
+  it('filters to the genre tags asked for', async () => {
+    await search(FLAG, { tagIds: [5, 6] });
+    expect(h.calls[0].options.filter).toContain('tagIds IN [5,6]');
+  });
+
+  it("keeps to the viewer's level within the domain's", async () => {
+    const PG13 = NsfwLevel.PG | NsfwLevel.PG13;
+    await search(
+      { ...FLAG, servableLevels: PG13 },
+      { browsingLevel: NsfwLevel.PG13 | NsfwLevel.X }
+    );
+    expect(h.calls[0].options.filter).toContain(`nsfwLevel IN [${NsfwLevel.PG13}]`);
+  });
+
+  it('pages by offset, and stops when no more match', async () => {
+    h.hits = [1, 2, 3];
+    const first = await search(FLAG, { limit: 2 });
+    expect(h.calls[0].options).toMatchObject({ offset: 0, limit: 3 });
+    expect(first).toEqual({ ids: [1, 2], nextCursor: 2 });
+
+    h.hits = [3];
+    const second = await search(FLAG, { limit: 2, cursor: 2 });
+    expect(h.calls[1].options.offset).toBe(2);
+    expect(second.nextCursor).toBeUndefined();
+  });
+
+  it('re-reads as the owner for their own songs, and as staff for a moderator', async () => {
+    await search({ user: { id: OWNER } });
+    expect(h.reread[0].values).toContain(OWNER);
+
+    h.reread = [];
+    await search({ user: { id: 99, isModerator: true } });
+    expect(h.reread[0].sql).not.toContain('needsReview');
   });
 });

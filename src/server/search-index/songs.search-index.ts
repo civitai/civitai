@@ -10,7 +10,7 @@ import {
   type SearchIndexPullBatch,
 } from '~/server/search-index/base.search-index';
 import { getImageMetricsObject } from '~/server/services/image.service';
-import { imageVisibilityConditions } from '~/server/services/image-visibility.service';
+import { songSearchEligibleWhere } from '~/server/search-index/song-index-eligibility';
 import type { RawQueryClient } from '~/server/services/profile-picture.sql';
 import { readSongTags } from '~/server/services/tagsOnSong.service';
 import { songLyricsCleanSql } from '~/server/services/track-lyrics.service';
@@ -49,23 +49,6 @@ const onIndexSetup = async ({ indexName }: { indexName: string }) => {
     await index.updateFilterableAttributes(songsFilterableAttributes);
 };
 
-/**
- * Which songs the index holds, as SQL over `"Image" i` LEFT JOINed to `"Post" p`: a scanned song on
- * a published post that a signed-out `music` viewer may open by id (`imageVisibilityConditions`,
- * the rule Rising and the song readers use), whose owner is neither banned nor deleted. Who may
- * search songs at all is decided per viewer at query time (`searchSongs`), not here.
- */
-export const songSearchEligibleWhere = [
-  Prisma.sql`i."type" = 'audio'::"MediaType"`,
-  Prisma.sql`i."ingestion" = 'Scanned'::"ImageIngestionStatus"`,
-  Prisma.sql`i."postId" IS NOT NULL`,
-  ...imageVisibilityConditions({}),
-  Prisma.sql`EXISTS (
-    SELECT 1 FROM "User" u
-    WHERE u.id = i."userId" AND u."bannedAt" IS NULL AND u."deletedAt" IS NULL
-  )`,
-];
-
 type SongRow = {
   id: number;
   userId: number;
@@ -95,9 +78,9 @@ async function pullSongs(db: RawQueryClient, filters: Prisma.Sql[]) {
       NULLIF(btrim(i.metadata->>'title'), '') AS title,
       tr.genre,
       (SELECT t.id FROM "Tag" t WHERE t.name = lower(tr.genre) LIMIT 1) AS "genreTagId",
-      CASE WHEN ${songLyricsCleanSql('i')} THEN tl.text END AS lyrics,
-      CASE WHEN ${songLyricsCleanSql('i')} THEN tl.language END AS "lyricsLanguage",
-      CASE WHEN ${songLyricsCleanSql('i')} THEN tl.source::text END AS "lyricsSource",
+      tl.text AS lyrics,
+      tl.language AS "lyricsLanguage",
+      tl.source::text AS "lyricsSource",
       tr."coverImageId",
       CASE WHEN jsonb_typeof(i.metadata->'duration') = 'number'
         THEN (i.metadata->>'duration')::float END AS duration,
@@ -109,7 +92,8 @@ async function pullSongs(db: RawQueryClient, filters: Prisma.Sql[]) {
     LEFT JOIN "Post" p ON p.id = i."postId"
     LEFT JOIN "User" u ON u.id = i."userId"
     LEFT JOIN "Track" tr ON tr."imageId" = i.id
-    LEFT JOIN "TrackLyrics" tl ON tl."imageId" = i.id
+    -- Lyrics only under their own clean verdict, as the lyrics reader shows them.
+    LEFT JOIN "TrackLyrics" tl ON tl."imageId" = i.id AND ${songLyricsCleanSql('i')}
     WHERE ${Prisma.join(where, ' AND ')}
   `;
 }
@@ -140,13 +124,7 @@ async function transformData(songs: SongRow[]) {
   });
 }
 
-export type SongSearchIndexRecord = Awaited<ReturnType<typeof transformData>>[number];
-
-/** Index records for those of `ids` that are still eligible, in no particular order. */
-export async function getSongSearchRecords(db: RawQueryClient, ids: number[]) {
-  if (!ids.length) return [];
-  return transformData(await pullSongs(db, [Prisma.sql`i.id IN (${Prisma.join(ids)})`]));
-}
+type SongSearchIndexRecord = Awaited<ReturnType<typeof transformData>>[number];
 
 type PulledSongs = { songs: SongRow[]; disqualifiedIds: number[] };
 type TransformedSongs = { records: SongSearchIndexRecord[]; disqualifiedIds: number[] };
@@ -171,7 +149,7 @@ export const pullData = async (
   return { songs, disqualifiedIds };
 };
 
-const pushData = async (
+export const pushData = async (
   { indexName }: SearchIndexContext,
   { records, disqualifiedIds }: TransformedSongs
 ) => {

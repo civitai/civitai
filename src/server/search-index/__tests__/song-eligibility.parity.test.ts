@@ -23,9 +23,23 @@ vi.mock('~/server/redis/queues', async (importOriginal) => ({
   },
 }));
 
+const meili = vi.hoisted(() => ({ cleanup: [] as unknown[] }));
+vi.mock('~/server/meilisearch/util', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  onSearchIndexDocumentsCleanup: async (args: { indexName: string; ids: number[] }) => {
+    meili.cleanup.push({ indexName: args.indexName, ids: args.ids });
+  },
+}));
+vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  updateDocs: async () => undefined,
+}));
+
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { queueSongSearchForImages } from '~/server/search-index/songs-search-queue';
-import { pullData, songSearchEligibleWhere } from '~/server/search-index/songs.search-index';
+import { songSearchEligibleWhere } from '~/server/search-index/song-index-eligibility';
+import { pullData, pushData } from '~/server/search-index/songs.search-index';
+import { CLEANUP_INDEXES } from '~/server/meilisearch/cleanup';
 import { getImageIdsVisibleToViewer } from '~/server/services/image-visibility.service';
 
 const OWNER = 10;
@@ -134,7 +148,19 @@ const SONGS: Song[] = [
     served: true,
     set: `"userId" = ${DELETED}, "postId" = 6`,
   },
+  { id: 15, name: 'lyrics with a pending verdict', indexed: true },
+  { id: 16, name: 'lyrics with no verdict', indexed: true },
 ];
+
+/** Song 1's lyrics are clean; the other lyric-bearing songs have none to show. */
+const LYRICS = `
+  INSERT INTO "TrackLyrics" ("imageId", text) VALUES
+    (1, 'driving at night'), (12, 'blocked words'), (15, 'pending words'), (16, 'unscanned words');
+  INSERT INTO "EntityModeration" VALUES
+    ('TrackLyrics', 1, 'Succeeded', false),
+    ('TrackLyrics', 12, 'Succeeded', true),
+    ('TrackLyrics', 15, 'Pending', false);
+`;
 
 let pg: PGlite;
 let indexed: Set<number>;
@@ -150,6 +176,7 @@ beforeAll(async () => {
         (song.set ? `UPDATE "Image" SET ${song.set} WHERE id = ${song.id};` : '')
     );
   }
+  await pg.exec(LYRICS);
   const raw = pgliteRaw(pg);
   const run = ((s: TemplateStringsArray, ...v: unknown[]) => raw.queryRaw(s, ...v)) as never;
   dbMock.dbRead.$queryRaw.mockImplementation(run);
@@ -197,14 +224,24 @@ describe('songs index sync', () => {
   });
 
   it('lyrics are indexed only under their own clean verdict', async () => {
-    await pg.exec(`
-      INSERT INTO "TrackLyrics" ("imageId", text) VALUES (1, 'driving at night'), (12, 'held words');
-      INSERT INTO "EntityModeration" VALUES ('TrackLyrics', 1, 'Succeeded', false),
-        ('TrackLyrics', 12, 'Succeeded', true);
-    `);
-    const pulled = await pullData(ctx, { type: 'update', ids: [1, 12] });
+    const pulled = await pullData(ctx, { type: 'update', ids: [1, 12, 15, 16] });
     const lyrics = Object.fromEntries(pulled!.songs.map((s) => [s.id, s.lyrics]));
-    expect(lyrics).toEqual({ 1: 'driving at night', 12: null });
+    expect(lyrics).toEqual({ 1: 'driving at night', 12: null, 15: null, 16: null });
+  });
+
+  it("the nightly cleanup keeps exactly the index's songs, and drops a deleted one", async () => {
+    const songs = CLEANUP_INDEXES.find((c) => c.key === 'songs')!;
+    const ids = [...SONGS.map((s) => s.id), 999];
+    const rows = await pgliteRaw(pg).queryRaw<{ id: number }>`
+      SELECT i.id FROM "Image" i WHERE ${songs.where(ids)}
+    `;
+    expect(new Set(rows.map((r) => r.id))).toEqual(indexed);
+  });
+
+  it('a song that stopped qualifying is deleted from the index', async () => {
+    const ctxWithIndex = { indexName: 'songs_v1' } as never;
+    await pushData(ctxWithIndex, { records: [], disqualifiedIds: [4, 8] });
+    expect(meili.cleanup).toEqual([{ indexName: 'songs_v1', ids: [4, 8] }]);
   });
 
   it('the image search hook queues songs only, and a gone row on a delete', async () => {

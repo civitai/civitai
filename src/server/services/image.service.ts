@@ -8337,11 +8337,13 @@ export async function queueImageSearchIndexUpdate({
   ids: number[];
   action: SearchIndexUpdateQueueAction;
 }) {
-  await imagesMetricsSearchIndex.queueUpdate(ids.map((id) => ({ id, action })));
-  // The hourly songs refresh catches a song this misses, so its failure fails nothing else.
-  await queueSongSearchForImages(ids, action).catch((error: Error) =>
-    logToAxiom({ name: 'songs-search-queue', type: 'error', message: error.message })
-  );
+  await Promise.all([
+    imagesMetricsSearchIndex.queueUpdate(ids.map((id) => ({ id, action }))),
+    // A miss is caught by the hourly songs refresh, or the nightly cleanup for a deleted song.
+    queueSongSearchForImages(ids, action).catch((error: Error) =>
+      logToAxiom({ name: 'songs-search-queue', type: 'error', message: error.message })
+    ),
+  ]);
 
   if (action === SearchIndexUpdateQueueAction.Delete) {
     await refreshThumbnailCache(ids);
