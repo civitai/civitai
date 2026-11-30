@@ -83,13 +83,16 @@ Upload only the cleaned file: a withdrawn id is retired only within its own chun
 
 ## Reports (`report.ts`)
 
-On a queue question a player can report the pair beside "Not sure", picking "Problem with the image" or "Problem with the question".
-The reason rides the same `?/skip` action, so a report pays nothing, smites nothing, records no answer and gets the same reply as any
+On a queue question a player can report the pair with the flag button after "Not sure" (or R), picking "Problem with the image" or
+"Problem with the question" (click or 1/2), then optionally adding a note ("Add details (optional)") and sending it (Send or Enter; Esc
+cancels). The reason and note ride the same `?/skip` action, so a report pays nothing, smites nothing, records no answer and gets the same reply as any
 skip; muted players are refused like every other action. Tag review items and Acolyte practice pairs offer no report (a pair is
 graded, as with "Not sure").
 
 - A report is one `KnightsQuestionReport` row per player and item (migration `20271208120000_knights_question_report`, by hand),
-  with the question key and image as a snapshot. The reporter is never dealt that item again (`pickYesNo`), and the report counts as
+  with the question key and image as a snapshot, and the player's optional `note`: trimmed, blank stored as null, at most 500
+  characters (`reportNote` in `lib/report-reasons.ts`; the action answers a longer one 400 before recording anything, and a CHECK in
+  the migration holds the limit too). The reporter is never dealt that item again (`pickYesNo`), and the report counts as
   a question served for the run cadence, like a "Not sure". A report from a player whose vote would not count (held, so weighing
   0, or due a career reset) is stored with `counted` false and does not count toward the threshold.
 - `recordReport` takes the item row lock, as a vote does, and no player lock. When the item's counted, unresolved reports reach the Config
@@ -106,7 +109,8 @@ graded, as with "Not sure").
   image stays pulled; the tick (`fileOpenImagePulls`) retries pending filings, fewest attempts first, each waiting out the
   write-back's backoff, four at a time within a 45 s budget.
 - The import treats a `Reported` item like a moderated one: a changed file row does not rewrite it. A producer withdrawing it closes
-  it as `retired` and resolves its reports.
+  it as `retired`, marked in `meta` (`retiredWhileReported`) with its reports left open; listed again, it comes back as
+  `Reported`, still waiting for a moderator, not `Open`.
 
 ## Moderator cleanup
 
@@ -119,7 +123,8 @@ by text or image. A moderator can:
 - **Restore** a `moderator-retired` question that has no answers. Restore is refused while a reworded copy of it is open (retire the copy first), so a question never has two live versions.
 - **Reword** a question. This always retires it and opens a new item `<producer id>:rN` with `meta.rewordOf`, so answers under a producer
   id are always answers to the producer's wording.
-- Under the **Reported** filter, see each reported question's counted reason counts and reporters and, for an image pull, whether
+- Under the **Reported** filter, see each reported question's counted reason counts and reporters, each with their reason and note
+  (plain text), and, for an image pull, whether
   this question caused it and the main-app report's status with a link to it. **Keep** (refused, as Restore is, when the image can
   no longer be shown) opens the question again and resolves its reports and the pull it caused, so the image's open questions and
   Acolyte pairs are served again; answered questions on it that the stale sweep closed meanwhile stay closed. **Remove** closes it
@@ -252,7 +257,7 @@ and whichever side rules first takes it out of the other's queue. Off unless the
 
 `/judgments` shows the question's words and the answer; it is pending until the question closes, then right, wrong or set aside like
 any rating. The Codex has a short paragraph that says only that an answer is graded against the Order's final answer. Hotkeys, banner and the status line are in `/play`. On a question, Skip is a "Not sure" answer pill (Space, the same `?/skip`
-action: no pay, no smite, plus a `KnightsUnsure` row, best effort), with a Report pill beside it (R, see [Reports](#reports)); ratings keep Skip. An Acolyte's practice pair has no "Not sure": every
+action: no pay, no smite, plus a `KnightsUnsure` row, best effort), with a quiet Report flag after it (R, see [Reports](#reports)); ratings keep Skip. An Acolyte's practice pair has no "Not sure": every
 pair is graded, and abstaining would keep a wrong answer out of the promotion window (`?/apprentice` refuses `unsure` as an answer
 not on offer). A run of questions opens with "Question time" and ends with a "Questions done"
 banner ([motion](knights-motion-and-sound.md)). A hidden check is rolled only on a rating slot, at its own rate

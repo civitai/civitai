@@ -49,7 +49,7 @@
     type PickedItem,
   } from './optimistic';
   import { BLOCKED_ANSWER, BLOCK_REASONS, asksBlockReason, type BlockReason } from '$lib/block-reasons';
-  import { REPORT_REASONS } from '$lib/report-reasons';
+  import { REPORT_NOTE_MAX, REPORT_REASONS } from '$lib/report-reasons';
   import type { ActionData, PageData } from './$types';
   import type { PlayerStatsSignal } from '$lib/server/live/announce';
   import { connectSignals, joinTopic, onSignal, signalsAt } from '$lib/signals';
@@ -104,8 +104,10 @@
   let imageFailed = $derived(!!view && failedItem === view.item.key);
   let reasonItem = $state<string | null>(null);
   let choosingReason = $derived(!!view && reasonItem === view.item.key);
-  // The report picker, for the yes/no question on screen; a picked reason posts the skip with it.
+  // The report picker, for the yes/no question on screen: a reason is selected, then sent with an optional note on the skip.
   let reportItem = $state<string | null>(null);
+  let reportReason = $state<string | null>(null);
+  let reportNote = $state('');
   let choosingReport = $derived(!!view && reportItem === view.item.key);
   let reportable = $derived(yesNo && !!view?.item.reportable);
   // The item on screen that other players settled: it stays up under a card, locked, until the player moves on.
@@ -196,8 +198,13 @@
       return;
     }
     if (choosingReport) {
+      // The note field keeps its own keys; elsewhere a number selects that reason, typing nothing.
+      if ((event.target as HTMLElement | null)?.closest('input')) return;
       const reason = answerForKey([...REPORT_REASONS], event.key);
-      if (reason && !event.ctrlKey && !event.metaKey && !event.altKey) pickReport(reason);
+      if (reason && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        reportReason = reason;
+      }
       return;
     }
     const screen = {
@@ -227,20 +234,24 @@
 
   function openReport() {
     if (submitting || settledOnScreen || questionTimeShowing || imageFailed) return;
+    reportReason = null;
     reportItem = view?.item.key ?? null;
   }
 
-  // Posts the skip with the reason, through its hidden button for that reason, so it moves on the way Not sure does.
-  // The picker hands focus back to the pill that opened it as it closes; a vote leaves no answer focused, so neither does
-  // this. The note says the report went in: the server's reply is a skip's, the same for every item.
-  async function pickReport(reason: string) {
+  // Posts the skip with the reason, through its hidden button for that reason, and the note, so it moves on the way Not
+  // sure does. The picker hands focus back to the button that opened it as it closes; a vote leaves no answer focused, so
+  // neither does this. The cue says the report went in: the server's reply is a skip's, the same for every item.
+  async function pickReport(reason: string, note = '') {
     reportItem = null;
+    reportNote = note;
     await tick();
     const button = skipForm?.querySelector<HTMLButtonElement>(`button[name="report"][value="${reason}"]`);
     if (!button) return;
     if (document.activeElement instanceof HTMLElement && skipForm?.contains(document.activeElement))
       document.activeElement.blur();
+    // The form data is taken as the submit starts, so the note can go at once and Not sure never carries it.
     skipForm?.requestSubmit(button);
+    reportNote = '';
     confirmReport();
   }
 
@@ -1085,6 +1096,7 @@
             {#each REPORT_REASONS as reason (reason.value)}
               <button type="submit" name="report" value={reason.value} hidden tabindex="-1" aria-label={reason.label}></button>
             {/each}
+            <input type="hidden" name="note" value={reportNote} />
           {/if}
           {#if yesNo}
             <!-- Posts the skip action: on a question that is the Not sure answer. -->
@@ -1099,19 +1111,16 @@
             />
             {#if reportable}
               <!-- Opens the report picker; the reason picked posts the skip with it. -->
-              <AnswerPill
-                option={{ value: 'report', label: 'Report' }}
-                index={0}
-                yesNo
-                icon="flag"
-                keyHint="R"
-                hint="Report a problem with the image or the question (R)"
+              <button
+                type="button"
+                class="report"
+                aria-label="Report"
+                title="Report (R)"
                 disabled={submitting || imageFailed || settledOnScreen || questionTimeShowing}
-                onclick={(event) => {
-                  event.preventDefault();
-                  openReport();
-                }}
-              />
+                onclick={openReport}
+              >
+                <Icon name="flag" size={16} />
+              </button>
             {/if}
           {:else}
             <button type="submit" class="quiet" disabled={submitting || settledOnScreen} aria-label="Skip" title="Skip (Space)">
@@ -1131,6 +1140,8 @@
           <BlockReasons
             title="What is the problem?"
             reasons={REPORT_REASONS}
+            noteMax={REPORT_NOTE_MAX}
+            bind:selected={reportReason}
             onpick={pickReport}
             oncancel={() => (reportItem = null)}
           />
@@ -1416,10 +1427,30 @@
     flex: none;
     width: 180px;
   }
-  /* Report sits beside Not sure as a second pill of the same width. */
+  /* Report is a quiet flag after Not sure, smaller than the answers so it does not read as one. */
   .controls.yesno .skip.reportable {
-    gap: 12px;
-    width: 372px;
+    gap: 8px;
+    width: 220px;
+  }
+  .report {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    align-self: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--io-parchment-muted);
+  }
+  .report:hover:not(:disabled) {
+    background: none;
+    color: var(--io-parchment);
+  }
+  .report:disabled {
+    opacity: 0.35;
+    cursor: default;
   }
   .questions-done {
     position: absolute;
@@ -1584,6 +1615,10 @@
     }
     .controls.yesno .skip :global(.key) {
       display: none;
+    }
+    .report {
+      width: 44px;
+      height: 44px;
     }
     .space {
       display: none;

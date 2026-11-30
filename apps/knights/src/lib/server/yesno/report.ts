@@ -8,7 +8,7 @@ import {
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_IMAGE_REPORT_REASON } from '@civitai/shared/new-order';
-import type { ReportReason } from '$lib/report-reasons';
+import { reportNote, type ReportReason } from '$lib/report-reasons';
 import { heldSql } from '../conversion/held';
 import { backoffMinutes } from '../queue/queue.service';
 import { SMITES } from '../smites/config';
@@ -21,6 +21,14 @@ export const IMAGE_GONE = 'image-gone';
 /** Files one main-app Report on the image and returns its id, or `IMAGE_GONE`; a throw leaves the pull to be filed again. */
 export type FileImageReport = (imageId: number) => Promise<number | typeof IMAGE_GONE>;
 export type ReportDeps = { threshold: number; fileReport: FileImageReport };
+export type ReportInput = {
+  playerId: number;
+  itemId: number;
+  reason: ReportReason;
+  /** The player's own words, optional: stored trimmed, blank as none; over `REPORT_NOTE_MAX` refuses the report. */
+  note?: string | null;
+  now: Date;
+};
 
 export type ReportOutcome = {
   /** A new report was stored: false for a repeat, or an item that is not an open player question. */
@@ -43,9 +51,11 @@ const NOTHING: ReportOutcome = { recorded: false, pulled: false, pulledImage: nu
  */
 export async function recordReport(
   db: Kysely<DB>,
-  input: { playerId: number; itemId: number; reason: ReportReason; now: Date },
+  input: ReportInput,
   threshold: number
 ): Promise<ReportOutcome> {
+  const note = reportNote(input.note);
+  if (note === false) return NOTHING;
   return db.transaction().execute(async (trx): Promise<ReportOutcome> => {
     const counted = !(await votesNotCounted(trx, input.playerId));
     const item = await trx
@@ -68,6 +78,7 @@ export async function recordReport(
         playerId: input.playerId,
         itemId: item.id,
         reason: input.reason,
+        note,
         questionKey: item.questionKey,
         imageId: item.imageId,
         createdAt: utc(input.now),
@@ -186,7 +197,7 @@ export async function fileImagePull(
 /** The skip action's report: stored, and an image pull filed, without ever failing the skip. Logged when it cannot be stored. */
 export async function reportYesNo(
   db: Kysely<DB>,
-  input: { playerId: number; itemId: number; reason: ReportReason; now: Date },
+  input: ReportInput,
   deps: () => Promise<ReportDeps>
 ): Promise<ReportOutcome> {
   try {

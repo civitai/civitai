@@ -9003,6 +9003,8 @@ model KnightsQuestionReport {
   resolvedAt  DateTime?
   resolvedBy  Int?
   counted     Boolean   @default(true)
+  /// The player's optional note, trimmed; at most 500 characters (a CHECK in the migration).
+  note        String?
 
   @@unique([playerId, itemId])
   @@index([itemId])

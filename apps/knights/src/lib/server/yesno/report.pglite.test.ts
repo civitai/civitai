@@ -345,3 +345,40 @@ describe('the tick on reported questions', () => {
     expect(await statusOf('b')).toBe('Open');
   });
 });
+
+describe("a report's note", () => {
+  const noteReport = (playerId: number, note: string | null) =>
+    reportYesNo(db, { playerId, itemId: ids.a, reason: 'question', note, now: NOW }, async () => ({
+      threshold: THRESHOLD,
+      fileReport,
+    }));
+  const notes = async () =>
+    (
+      await pg.query<{ playerId: number; note: string | null }>(
+        `SELECT "playerId", note FROM "KnightsQuestionReport" ORDER BY "playerId"`
+      )
+    ).rows;
+
+  it('is stored trimmed, and a blank or missing note as none', async () => {
+    await noteReport(1, '  The answer depends on the crop.  ');
+    await noteReport(2, '   ');
+    await noteReport(3, null);
+    await report(4, 'a', 'question');
+
+    expect(await notes()).toEqual([
+      { playerId: 1, note: 'The answer depends on the crop.' },
+      { playerId: 2, note: null },
+      { playerId: 3, note: null },
+      { playerId: 4, note: null },
+    ]);
+  });
+
+  it('over 500 characters is refused: no report stored, and the player is still dealt the question', async () => {
+    expect((await noteReport(1, 'x'.repeat(501))).recorded).toBe(false);
+    expect(await notes()).toEqual([]);
+    expect(await dealt(1)).toBe(ids.a);
+
+    expect((await noteReport(2, ` ${'x'.repeat(500)} `)).recorded).toBe(true);
+    expect((await notes())[0].note).toHaveLength(500);
+  });
+});

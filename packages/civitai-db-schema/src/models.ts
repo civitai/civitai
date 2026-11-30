@@ -5371,6 +5371,7 @@ export interface KnightsQuestionReport {
   resolvedAt: Date | null;
   resolvedBy: number | null;
   counted: boolean;
+  note: string | null;
 }
 
 export interface KnightsImagePull {

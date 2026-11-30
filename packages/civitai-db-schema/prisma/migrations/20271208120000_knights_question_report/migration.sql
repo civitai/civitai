@@ -1,6 +1,6 @@
 -- Idempotent: applied by hand, possibly more than once.
--- "KnightsQuestionReport": one row per player who reported a yes/no queue question, with the reason they picked. The
--- question key and image are a snapshot. Only "counted" rows count toward pulling the question (a held or reset-pending
+-- "KnightsQuestionReport": one row per player who reported a yes/no queue question, with the reason they picked and
+-- their optional note (trimmed, null when blank, at most 500 characters). The question key and image are a snapshot. Only "counted" rows count toward pulling the question (a held or reset-pending
 -- player's report does not). A moderator's keep or remove, or the import withdrawing the question, sets "resolvedAt".
 -- "KnightsImagePull": an image taken out of every Knights yes/no question and Acolyte pair, at most one open row per
 -- image, until a moderator keeps the question that caused it ("itemId") or returns the image. "reportId" is the
@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS "KnightsQuestionReport" (
   "counted" BOOLEAN NOT NULL DEFAULT true,
   CONSTRAINT "KnightsQuestionReport_reason_check" CHECK ("reason" IN ('image', 'question'))
 );
+-- Its own statement so a table created before the note existed gains it too.
+ALTER TABLE "KnightsQuestionReport" ADD COLUMN IF NOT EXISTS "note" TEXT
+  CONSTRAINT "KnightsQuestionReport_note_check" CHECK (char_length("note") <= 500);
 CREATE UNIQUE INDEX IF NOT EXISTS "KnightsQuestionReport_playerId_itemId_key" ON "KnightsQuestionReport" ("playerId", "itemId");
 CREATE INDEX IF NOT EXISTS "KnightsQuestionReport_itemId_idx" ON "KnightsQuestionReport" ("itemId");
 

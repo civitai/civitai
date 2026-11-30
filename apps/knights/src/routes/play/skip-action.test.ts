@@ -184,7 +184,7 @@ describe('a report, posted on the skip', () => {
 
       expect(reportYesNo).toHaveBeenCalledExactlyOnceWith(
         expect.anything(),
-        { playerId: 7, itemId: 12, reason, now: NOW },
+        { playerId: 7, itemId: 12, reason, note: null, now: NOW },
         expect.any(Function)
       );
       expect(recordUnsure).not.toHaveBeenCalled();
@@ -213,6 +213,29 @@ describe('a report, posted on the skip', () => {
       report: 'image',
     });
     expect(pulled).toEqual(repeat);
+  });
+
+  it("passes the player's note on, trimmed, and refuses one over 500 characters without recording anything", async () => {
+    await skip(sealItem('secret', 7, { kind: 'yesno', id: 12 }), 7, {
+      report: 'question',
+      note: '  Two questions in one.  ',
+    });
+    expect(reportYesNo).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ note: 'Two questions in one.' }),
+      expect.any(Function)
+    );
+
+    reportYesNo.mockClear();
+    expect(
+      await skip(sealItem('secret', 7, { kind: 'yesno', id: 13 }), 7, {
+        report: 'question',
+        note: 'x'.repeat(501),
+      })
+    ).toMatchObject({ status: 400 });
+    expect(reportYesNo).not.toHaveBeenCalled();
+    expect(recordUnsure).not.toHaveBeenCalled();
+    expect((await skippedFor(store.current as never, 7)).yesno).toEqual([12]);
   });
 
   it('takes an unknown reason as a Not sure', async () => {

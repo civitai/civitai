@@ -4071,6 +4071,10 @@ export type KnightsQuestionReport = {
   resolvedAt: Timestamp | null;
   resolvedBy: number | null;
   counted: Generated<boolean>;
+  /**
+   * The player's optional note, trimmed; at most 500 characters (a CHECK in the migration).
+   */
+  note: string | null;
 };
 export type KnightsQueueItem = {
   id: Generated<number>;

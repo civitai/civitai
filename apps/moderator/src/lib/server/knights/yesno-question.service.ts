@@ -55,8 +55,8 @@ export type YesNoQuestionItem = {
 export type Reported = {
   image: number;
   question: number;
-  /** By player id, ascending; `username` is null for an account without one. */
-  reporters: { id: number; username: string | null }[];
+  /** By player id, ascending; `username` is null for an account without one, `note` when the player left none. */
+  reporters: { id: number; username: string | null; reason: string; note: string | null }[];
   /**
    * The image's open pull, if any. `causedHere`: this question's reports pulled it, so keeping this question returns the
    * image; otherwise another question's did. `filing` is 'pending' until Knights filed the main-app report (`reportId`),
@@ -188,7 +188,7 @@ async function reportsOf(items: { id: number; imageId: number }[]): Promise<Map<
     dbWrite
       .selectFrom('KnightsQuestionReport as qr')
       .leftJoin('User as u', 'u.id', 'qr.playerId')
-      .select(['qr.itemId', 'qr.playerId', 'qr.reason', 'u.username'])
+      .select(['qr.itemId', 'qr.playerId', 'qr.reason', 'qr.note', 'u.username'])
       .where(
         'qr.itemId',
         'in',
@@ -219,7 +219,12 @@ async function reportsOf(items: { id: number; imageId: number }[]): Promise<Map<
         item.id,
         {
           ...reasonCounts(mine),
-          reporters: mine.map((r) => ({ id: r.playerId, username: r.username ?? null })),
+          reporters: mine.map((r) => ({
+            id: r.playerId,
+            username: r.username ?? null,
+            reason: r.reason,
+            note: r.note,
+          })),
           pull: pull
             ? {
                 causedHere: pull.itemId === item.id,

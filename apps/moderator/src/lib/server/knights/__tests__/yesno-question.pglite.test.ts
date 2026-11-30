@@ -552,7 +552,10 @@ describe('reported questions', () => {
     await db.query(`INSERT INTO "Report" ("id","status") VALUES (55,'Pending')`);
   });
 
-  it('are listed on their own, with the counted reasons, the reporters and the image pull they caused', async () => {
+  it('are listed on their own, with the counted reasons, each reporter with their reason and note, and the image pull they caused', async () => {
+    await db.query(
+      `UPDATE "KnightsQuestionReport" SET note = 'The sword is a toy.' WHERE "playerId" = 12`
+    );
     const { items, total } = await getYesNoQuestionItems({ page: 1, status: 'reported' });
     expect(total).toBe(2);
     expect(items.map((i) => i.id)).toEqual([2, 1]);
@@ -560,16 +563,16 @@ describe('reported questions', () => {
       image: 2,
       question: 1,
       reporters: [
-        { id: 10, username: 'ten' },
-        { id: 11, username: 'eleven' },
-        { id: 12, username: 'twelve' },
+        { id: 10, username: 'ten', reason: 'image', note: null },
+        { id: 11, username: 'eleven', reason: 'image', note: null },
+        { id: 12, username: 'twelve', reason: 'question', note: 'The sword is a toy.' },
       ],
       pull: { causedHere: true, reportId: 55, reportStatus: 'Pending', filing: 'filed' },
     });
     expect(items[0].reported).toEqual({
       image: 0,
       question: 1,
-      reporters: [{ id: 13, username: null }],
+      reporters: [{ id: 13, username: null, reason: 'question', note: null }],
       pull: null,
     });
   });

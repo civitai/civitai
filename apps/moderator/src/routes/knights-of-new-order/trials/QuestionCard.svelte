@@ -5,6 +5,7 @@
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Textarea } from '@civitai/ui/components/ui/textarea/index.js';
   import { toast } from '@civitai/ui/components/ui/sonner/index.js';
+  import { KNIGHTS_REPORT_REASONS } from '@civitai/shared/new-order';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { imageLookupUrl, userLookupUrl } from '$lib/entity-url';
   import { FormState } from '$lib/form-state.svelte';
@@ -19,6 +20,12 @@
 
   const isOpen = $derived(item.status === 'Open');
   const reported = $derived(item.reported);
+  /** The summary already names a reason every reporter shares; repeat it per reporter only when they differ. */
+  const mixedReasons = $derived(
+    !!reported && new Set(reported.reporters.map((r) => r.reason)).size > 1
+  );
+  const reasonLabel = (reason: string) =>
+    KNIGHTS_REPORT_REASONS.find((r) => r.value === reason)?.label ?? reason;
   const pending = $derived(
     item.voteCount === 0
       ? 'Nobody has answered it yet.'
@@ -114,13 +121,17 @@
     {#if reported}
       <div class="flex flex-col gap-1 rounded-md border border-dark-4 p-3 text-xs text-dark-2" data-testid="question-reports">
         <p class="text-sm text-dark-0">{reportBreakdown(reported)}</p>
-        <p>
-          Reporters:
-          {#each reported.reporters as reporter, index (reporter.id)}{index > 0 ? ', ' : ''}<a
-              href={userLookupUrl(reporter.id)}
-              class={LINK_CLASS}>{reporter.username ?? `User ${reporter.id}`}</a
-            >{/each}
-        </p>
+        <ul class="flex flex-col gap-1" aria-label="Reporters">
+          {#each reported.reporters as reporter (reporter.id)}
+            <li>
+              <a href={userLookupUrl(reporter.id)} class={LINK_CLASS}>{reporter.username ?? `User ${reporter.id}`}</a
+              >{#if mixedReasons}: {reasonLabel(reporter.reason)}{/if}
+              {#if reporter.note}
+                <p class="whitespace-pre-line break-words text-dark-0">{reporter.note}</p>
+              {/if}
+            </li>
+          {/each}
+        </ul>
         {#if reported.pull && !reported.pull.causedHere}
           <p>Another question's reports pulled this image; keeping this question does not return it.</p>
         {:else if reported.pull}
