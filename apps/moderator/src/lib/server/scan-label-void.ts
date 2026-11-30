@@ -137,9 +137,10 @@ export async function readVoidCounts(
 }
 
 /**
- * Takes every open item on a blocked or deleted image out of the queue, one id range per
- * statement: status and reason only. Votes, claims and action fields stay as they are, and a
- * pending block majority or a held card is never taken, so no metric already shown moves.
+ * Takes the open items whose image was blocked outside the queue, or deleted, out of the queue, one
+ * id range per statement: status and reason only. An item the queue blocked itself
+ * (`actionResult = 'blocked'`), a pending block majority and a held card are never taken. Votes,
+ * claims and action fields stay as they are, so no metric already shown moves.
  */
 export async function voidBlockedElsewhere(
   db: Db,
