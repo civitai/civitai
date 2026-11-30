@@ -207,7 +207,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m := &Metrics{
 		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_requests_total",
-			Help: "Requests by mode (serve|shadow) and outcome (served|served_empty|served_cached|fallback|error|region_blocked|feed_unavailable|not_found|fixed_answer).",
+			Help: "Requests by mode (serve|shadow|ssr) and outcome (served|served_empty|served_cached|fallback|error|region_blocked|feed_unavailable|not_found|fixed_answer; ssr also bad_request).",
 		}, []string{EndpointLabel, "mode", "outcome"}),
 		Fallbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_fallback_total",
@@ -702,8 +702,9 @@ func (m *Metrics) seedOutcomes() {
 var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch}
 
 // ErrorModes are the `mode` values of feed_go_errors_total: a compute error on the public route, in a
-// shadow sample or in a Go-first probe, and a fallback-proxy error.
-var ErrorModes = []string{"serve", "shadow", "probe", "proxy"}
+// shadow sample, in a Go-first probe or on the SSR serve endpoint (ModeSSR), and a fallback-proxy
+// error.
+var ErrorModes = []string{"serve", "shadow", "probe", "proxy", ModeSSR}
 
 // EndpointUnknown is feed_go_errors_total's feed_endpoint for an error under no known endpoint (a
 // proxied path no public route names).

@@ -185,6 +185,11 @@ type Config struct {
 	// route (`/api/trpc/image.getInfinite`). Off, every request there is the `infinite-off` fallback,
 	// proxied to the Node app unchanged.
 	ServeInfinite bool
+	// SSRServeInfinite is FEED_GO_SSR_SERVE_INFINITE (default off): answer the internal SSR serve
+	// endpoint `POST /internal/serve/image.getInfinite`, the page prefetch the Node app's
+	// getServerSideProps asks for. Off, every request there is the `ssr-serve-off` hand-back, and the
+	// caller runs its own resolver. Independent of ServeInfinite.
+	SSRServeInfinite bool
 	// InfiniteServeInputPublishedOnly is FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY (default off):
 	// compute an `image.getInfinite` request with `publishedOnly` (feed.InfinitePorts). Off, such a
 	// request is the `input-publishedOnly` fallback, as before the port.
@@ -576,6 +581,7 @@ func Load() (*Config, error) {
 		Pprof:                            boolEnv("FEED_GO_PPROF", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
+		SSRServeInfinite:                 boolEnv("FEED_GO_SSR_SERVE_INFINITE", false),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
 		InfiniteServeGallerySettingsMiss: boolEnv("FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", false),
 		V1ImagesServeGallerySettingsMiss: boolEnv("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", false),

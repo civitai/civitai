@@ -321,6 +321,11 @@ type Server struct {
 	// route. Off, every request there is the `infinite-off` fallback (proxied to the Node app) before
 	// anything is computed or a serve slot taken.
 	ServeInfinite bool
+	// SSRServeInfinite is FEED_GO_SSR_SERVE_INFINITE (default off): answer the internal SSR serve
+	// endpoint `POST /internal/serve/image.getInfinite` (ssr_serve.go), the page prefetch the Node app's
+	// getServerSideProps asks for. Off, every request there is the `ssr-serve-off` hand-back (a 204
+	// telling the caller to run its own resolver). Independent of ServeInfinite.
+	SSRServeInfinite bool
 	// Models serves the `model.getAll` shadow (and the public route, with ServeModelGetAll); nil = every
 	// such sample or request falls back.
 	Models *modelfeed.Deps
@@ -1072,6 +1077,13 @@ func (s *Server) InFlight() int64 { return s.inFlight.Load() }
 // fallback, error, panic, deadline, client gone) by the deferred release. The slot shows on
 // feed_go_serve_in_flight under endpoint, the route holding it.
 func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
+	return s.computeInSlot(r, endpoint, s.serveBudget(endpoint), fn)
+}
+
+// computeInSlot is computeServe under budget: the public routes' serveBudget, or the request budget
+// for the SSR serve endpoint (ssrCompute). A budget past the request budget runs fn in a parity long
+// slot (parityLongSlot).
+func (s *Server) computeInSlot(r *http.Request, endpoint string, budget time.Duration, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
 	if !s.acquireServe() {
 		return nil, errBulkhead
 	}
@@ -1081,7 +1093,6 @@ func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.
 		g.Dec()
 		s.releaseServe()
 	}()
-	budget := s.serveBudget(endpoint)
 	if budget > s.budget() {
 		fn = s.parityLongSlot(endpoint, fn)
 	}

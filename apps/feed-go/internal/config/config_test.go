@@ -332,6 +332,34 @@ func TestLoadServeInfiniteDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SSR_SERVE_INFINITE defaults off, and is its own switch: the public route's does not turn it
+// on, nor it the public route's.
+func TestLoadSSRServeInfiniteDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SSR_SERVE_INFINITE", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.SSRServeInfinite != want {
+			t.Errorf("FEED_GO_SSR_SERVE_INFINITE=%q -> %v, want %v", in, c.SSRServeInfinite, want)
+		}
+	}
+	t.Setenv("FEED_GO_SSR_SERVE_INFINITE", "")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	if c, err := Load(); err != nil || c.SSRServeInfinite || !c.ServeInfinite {
+		t.Fatalf("FEED_GO_SERVE_INFINITE=true alone: SSRServeInfinite=%v ServeInfinite=%v err=%v, want false, true", c.SSRServeInfinite, c.ServeInfinite, err)
+	}
+	t.Setenv("FEED_GO_SSR_SERVE_INFINITE", "true")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "")
+	if c, err := Load(); err != nil || !c.SSRServeInfinite || c.ServeInfinite {
+		t.Fatalf("FEED_GO_SSR_SERVE_INFINITE=true alone: SSRServeInfinite=%v ServeInfinite=%v err=%v, want true, false", c.SSRServeInfinite, c.ServeInfinite, err)
+	}
+}
+
 // FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS defaults off.
 func TestLoadGetAllUserCosmeticsMissDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {

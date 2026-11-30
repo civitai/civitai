@@ -2872,6 +2872,39 @@ nor a fallback.
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time
   switch off alone: the no-time case is handed back again.
 
+### 14.12 The SSR serve endpoint (`FEED_GO_SSR_SERVE_INFINITE`, default off)
+
+Two pages prefetch `image.getInfinite` in their `getServerSideProps` (the model page's carousel and the
+post page's image list) through the server-side helpers, in-process, so none of those calls crosses
+`/api/trpc` and the public route never sees them. `POST /internal/serve/image.getInfinite` on the
+internal listener answers them instead: the Node app posts what the shadow sampler posts for this
+procedure (§14.4: the raw `input` and the forwarded headers, the session cookies only, the
+verified-crawler header the app decided), without Node's answer, and gets one of two answers back:
+
+- **Served**: a 200 with `X-Feed-Go-Served: go` and the superjson envelope (`{json, meta}`) of the
+  procedure's result, exactly what the shadow comparison computes for the same sample. The caller
+  decodes it and seeds its dehydrated state with it.
+- **Handed back**: a 204 with `X-Feed-Go-Served: node` and the fallback reason in
+  `X-Feed-Go-Handback-Reason` (`error` for a compute error). Nothing is proxied: the caller runs its
+  own resolver, as it would have without this endpoint.
+
+The request is the shadow sample's synthetic request (`SyntheticInfiniteRequest`) computed by
+`computeInfinite` with every §14.9 port switch, so what it answers is what the shadow has compared.
+It does not run the public route's browser policy (the origin check, the region block, the crawler
+user-agent hand-back): those belong to the app's `/api/trpc` route, which a page's in-process call
+never passes through either. A verified crawler is the app's own decision (the header the app's
+bot-detection middleware set on the page request), read as on a shadow sample. An API credential is
+the `bearer-token` fallback (the caller forwards only its presence). It takes a serve slot from the
+shared `FEED_GO_MAX_IN_FLIGHT` pool (a full pod is the `bulkhead` hand-back) and runs under the request
+budget, never `NodeParityBudget`: the caller bounds its own wait, and a computation it stopped waiting
+for is cancelled with its request (`canceled`).
+
+Off (the default), the endpoint is mounted and every request is the `ssr-serve-off` hand-back, so a
+caller reads the switch from the reason rather than from a 404. Eval mode does not mount it. Counted
+under `mode="ssr"` on `feed_go_requests_total` (served, served_empty, fallback, error, bad_request),
+`feed_go_fallback_total`, `feed_go_request_duration_seconds` and `feed_go_errors_total`; these series
+are created on first use, not seeded. Rollback: switch off.
+
 ## 15. `model.getAll` (tRPC, shadow; served only behind `FEED_GO_SERVE_MODEL_GETALL`, default off)
 
 The model browse feed (`/models`, a creator's models, a tag's models): `src/server/routers/model.router.ts`

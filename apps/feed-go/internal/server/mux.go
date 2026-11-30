@@ -79,7 +79,8 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints, the Go-first
-// probe endpoint (`/internal/probe/<procedure>`), and — only when
+// probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
+// (`/internal/serve/image.getInfinite`, ssr_serve.go), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
 func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux {
@@ -103,6 +104,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc("/internal/shadow/"+ProcedureAssociated, s.ShadowAssociatedHandler)
 	mux.HandleFunc("/internal/shadow"+SearchPath, s.ShadowSearchHandler)
 	mux.HandleFunc(ProbePathPrefix, s.ProbeHandler)
+	// The SSR serve endpoint (ssr_serve.go): mounted whatever SSRServeInfinite says, so a caller reads
+	// the switch from the `ssr-serve-off` hand-back rather than from a 404.
+	mux.HandleFunc(SSRServePathPrefix+ProcedureInfinite, s.SSRServeInfiniteHandler)
 	return withPprofRoutes(mux, withPprof)
 }
 
