@@ -250,6 +250,74 @@ describe('reserveStorageEraseRuns on a real database', () => {
 });
 
 describe('resumeStorageEraseRuns on a real database', () => {
+  it('🔴 a retried approve that moves the due time after the claim stops the in-flight run before it pages', async () => {
+    // The real target loader over the real request row; the manifests it derives from are mocked
+    // Prisma model reads (the history: v1, then this request narrowing and erasing `bio`).
+    const cards = (maxLength: number, migrations?: unknown[]) => ({
+      storage: {
+        collections: {
+          cards: {
+            visibility: 'private',
+            schema: { type: 'object', properties: { bio: { type: 'string', maxLength } } },
+            ...(migrations ? { migrations } : {}),
+          },
+        },
+      },
+    });
+    const head = cards(100, [{ op: 'erase', path: '/bio' }]);
+    dbMock.dbWrite.appBlockPublishRequest.findUnique.mockImplementation(
+      (async (args: { where: { id: string } }) =>
+        (
+          await db.query(`SELECT status FROM app_block_publish_requests WHERE id = $1`, [
+            args.where.id,
+          ])
+        ).rows[0] ?? null) as never
+    );
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue({
+      manifest: head,
+      updatedAt: new Date(Date.now() + 60_000),
+    } as never);
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+      { id: 'pubreq_V1', manifest: cards(500), reviewedAt: new Date('2026-10-01T00:00:00Z') },
+      { id: 'pubreq_RACE', manifest: head, reviewedAt: new Date() },
+    ] as never);
+
+    await insertRequest('pubreq_RACE', 'pending');
+    await reserveStorageEraseRuns({
+      appBlockId: APP,
+      publishRequestId: 'pubreq_RACE',
+      plans: ERASE_BIO,
+    });
+    await db.query(`UPDATE app_storage_erase_runs SET due_at = now() - interval '1 day'`);
+
+    const store = onePage();
+    let reads = 0;
+    const isOn = vi.fn(async () => {
+      // 1st read: the sweep's, before the claim. 2nd: the claimed run's, before its first page —
+      // where the retried approve commits: it moves the due time and the request is approved.
+      if (++reads === 2) {
+        await reserveStorageEraseRuns({
+          appBlockId: APP,
+          publishRequestId: 'pubreq_RACE',
+          plans: ERASE_BIO,
+        });
+        await db.query(
+          `UPDATE app_block_publish_requests SET status = 'approved' WHERE id = 'pubreq_RACE'`
+        );
+      }
+      return true;
+    });
+    await resumeStorageEraseRuns({ store, isOn });
+    expect(store.migrateDocuments).not.toHaveBeenCalled();
+    const [row] = (
+      await db.query<Record<string, unknown>>(
+        `SELECT status, claim_token, scanned, due_at > now() + interval '29 days' AS full_period
+         FROM app_storage_erase_runs`
+      )
+    ).rows;
+    expect(row).toEqual({ status: 'pending', claim_token: null, scanned: 0, full_period: true });
+  });
+
   it('🔴 claims a due run, pages it, and saves what it did; a run not yet due is not touched', async () => {
     await insertRequest('pubreq_D1');
     await insertRequest('pubreq_D2');

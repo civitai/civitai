@@ -37,6 +37,10 @@ import { approvedAsOf, enforcedManifestOf } from '~/server/services/apps/doc-sto
 import {
   FAILURE_SAMPLES_KEPT,
   isAppFlagOn,
+  STORAGE_MIGRATION_MAX_ATTEMPTS,
+  STORAGE_MIGRATION_MAX_PAGES,
+  STORAGE_MIGRATION_PAGE,
+  STORAGE_MIGRATION_STALE_MINUTES,
   TRANSIENT_STORE_CODES,
 } from '~/server/services/apps/storage-migration-run.service';
 import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
@@ -59,16 +63,18 @@ import {
   parseManifestStorage,
 } from '~/shared/constants/block-storage.constants';
 
+// The paging, attempt and staleness budgets are the migration run's: the same claim machinery over
+// the same store operation.
 /** Documents per page (one `migrateDocuments` call). */
-export const STORAGE_ERASE_PAGE = 100;
+export const STORAGE_ERASE_PAGE = STORAGE_MIGRATION_PAGE;
 /** Pages one row advances at most per invocation. */
-export const STORAGE_ERASE_MAX_PAGES = 50;
-/** Rows the job advances per invocation at most. */
+export const STORAGE_ERASE_MAX_PAGES = STORAGE_MIGRATION_MAX_PAGES;
+/** Rows the job advances per invocation at most (fewer than the migration job's: a purge is rarer). */
 export const STORAGE_ERASE_JOB_BATCH = 5;
 /** Consecutive failed attempts after which a run is `failed` and no longer picked. */
-export const STORAGE_ERASE_MAX_ATTEMPTS = 5;
+export const STORAGE_ERASE_MAX_ATTEMPTS = STORAGE_MIGRATION_MAX_ATTEMPTS;
 /** A `running` row whose heartbeat is older than this is taken to be abandoned and re-claimed. */
-export const STORAGE_ERASE_STALE_MINUTES = 15;
+export const STORAGE_ERASE_STALE_MINUTES = STORAGE_MIGRATION_STALE_MINUTES;
 /** Inlined (`make_interval` has int4 overloads only, and Prisma binds a number as int8). */
 const STALE_INTERVAL = Prisma.raw(`make_interval(mins => ${STORAGE_ERASE_STALE_MINUTES})`);
 const RETENTION_INTERVAL = Prisma.raw(`make_interval(days => ${APP_STORAGE_ERASE_RETENTION_DAYS})`);
@@ -222,7 +228,10 @@ export async function reserveStorageEraseRuns(args: {
         CURRENT_TIMESTAMP + ${RETENTION_INTERVAL}
       FROM unnest(${collections}::text[], ${paths}::text[]) AS p(collection, paths)
       ON CONFLICT ("publish_request_id", "collection") DO UPDATE
-        SET "paths" = EXCLUDED."paths", "due_at" = EXCLUDED."due_at"
+        SET "paths" = EXCLUDED."paths", "due_at" = EXCLUDED."due_at",
+            -- A runner that claimed the run before this approve loses its claim: its next save is
+            -- refused (StorageEraseClaimLost), so it stops after at most the page in flight.
+            "status" = 'pending', "claim_token" = NULL
         WHERE "app_storage_erase_runs"."cursor" IS NULL AND "app_storage_erase_runs"."scanned" = 0
       RETURNING 1
     `;
@@ -307,6 +316,8 @@ export function eraseFromDocument(args: {
 export type EraseTarget =
   | { kind: 'ready'; collection: DocCollection; majors: CollectionMajors; erasingMajor: number }
   | { kind: 'awaiting_approval' }
+  /** Its due time moved forward since it was claimed (a retried approve). */
+  | { kind: 'not_due' }
   | { kind: 'superseded' }
   | { kind: 'failed'; reason: string };
 
@@ -321,13 +332,19 @@ export type EraseTarget =
 export async function loadEraseTarget(
   run: Pick<StorageEraseRun, 'publishRequestId' | 'collection' | 'appBlockId' | 'paths'>
 ): Promise<EraseTarget> {
-  // primary: whether the approve this run was reserved for has committed (a replica can lag it).
-  const request = await dbWrite.appBlockPublishRequest.findUnique({
-    where: { id: run.publishRequestId },
-    select: { status: true },
-  });
+  // primary: whether the approve this run was reserved for has committed (a replica can lag it),
+  // and, in the same read, whether the run is still due: a retried approve that committed after
+  // this run was claimed may have moved `due_at` forward, which the claim alone cannot see.
+  const [request] = (await raw().$queryRaw`
+    SELECT p."status", (r."due_at" <= CURRENT_TIMESTAMP) AS "due"
+    FROM "app_block_publish_requests" p
+    LEFT JOIN "app_storage_erase_runs" r
+      ON r."publish_request_id" = p."id" AND r."collection" = ${run.collection}
+    WHERE p."id" = ${run.publishRequestId}
+  `) as { status: string; due: boolean | null }[];
   if (request?.status === 'pending') return { kind: 'awaiting_approval' };
   if (!request || request.status !== 'approved') return { kind: 'superseded' };
+  if (request.due !== true) return { kind: 'not_due' };
   const [head, approved] = await Promise.all([
     // primary: the enforced manifest and the history the stamps were derived from (EXACT in
     // `doc-store-schema-major.ts`): a lagging replica would merge two majors.
@@ -441,6 +458,9 @@ export async function advanceStorageEraseRun(
         );
       }
       if (target.kind === 'awaiting_approval') return finish('pending', state.lastError, false);
+      if (target.kind === 'not_due') {
+        return finish('pending', 'not due: a retried approve moved its due time', false);
+      }
       if (target.kind === 'superseded') {
         return finish('superseded', 'the publish request was not approved', true);
       }

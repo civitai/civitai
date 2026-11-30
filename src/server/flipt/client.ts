@@ -505,20 +505,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // runs the code that reads it; never roll back past that code while a reindex run is open (older
   // code reads the reindex op as a remove). See `storage-migration-run.service.ts`.
   APP_BLOCKS_STORAGE_INDEX_BACKFILL = 'app-blocks-storage-index-backfill',
-  // App Storage ERASE (`storage.collections.<c>.migrations[]` op `erase`): while on for an app, a
-  // version may declare an `erase`; approving one that covers a breaking change records an erase
-  // run, and APP_STORAGE_ERASE_RETENTION_DAYS later the `run-storage-erasures` job deletes the
-  // erased field from the app's
-  // production documents still stored as they were written before that approve. EVALUATED PER APP
-  // (entityId = the app block id, NO context), at submit, at approve, and before every page of a
-  // purge: off refuses any version declaring an `erase` (covering or not) and pauses every
-  // recorded purge within one page (they resume where they stopped once it is back on).
-  // DEFAULT-OFF — absent or Flipt unreachable reads as off. 🔴 Turn it on only after every pod runs
-  // the code that parses `erase`; never roll back past that code once an `erase` is approved (older
-  // code cannot parse the enforced manifest, and answers 503 for the app's storage). Needs the
-  // hand-applied migration
-  // `20271213120000_app_storage_erase_runs` (approve refuses an erase while it is missing). See
-  // `storage-erase-run.service.ts`.
+  // App Storage ERASE (migration op `erase`). EVALUATED PER APP (entityId = the app block id, NO
+  // context). DEFAULT-OFF: absent or Flipt unreachable reads as off. 🔴 Enable only after every pod
+  // parses `erase`, and never roll back past that code once an `erase` is approved. Needs the
+  // hand-applied migration `20271213120000_app_storage_erase_runs`. Everything else (what off
+  // refuses and pauses): `storage-erase-run.service.ts`.
   APP_BLOCKS_STORAGE_ERASE = 'app-blocks-storage-erase',
   // A shared document PUT that would change no stored row is free of the shared-write budget:
   // when the body's content hash and index rows equal the stored document's (the caller's own,

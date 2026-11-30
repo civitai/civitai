@@ -5347,7 +5347,7 @@ model AppStorageMigrationRun {
 }
 
 // App Blocks App Storage erase runs: one per (approved publish request, collection) whose plan
-// carries an `erase` op; due 30 days after the approve. RAW SQL ONLY (`storage-erase-run.service.ts`),
+// carries an `erase` op; due APP_STORAGE_ERASE_RETENTION_DAYS after the approve. RAW SQL ONLY (`storage-erase-run.service.ts`),
 // so the model is stripped from the generated client; the migration
 // `20271213120000_app_storage_erase_runs` is applied by hand (with its FKs, CHECK and partial index,
 // which live only there) and the service tolerates the table's absence.

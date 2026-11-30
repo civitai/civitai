@@ -5,7 +5,7 @@ import { createJob } from './job';
 /**
  * APP STORAGE ERASE — the retention sweep: claims the erase runs that are due
  * (APP_STORAGE_ERASE_RETENTION_DAYS after their approve) and purges them, a bounded batch per
- * tick (`resumeStorageEraseRuns`). Hourly. FAIL-OPEN: an error is logged and the next tick retries.
+ * tick (`resumeStorageEraseRuns`). FAIL-OPEN: an error is logged and the next tick retries.
  */
 export const runStorageErasuresJob = createJob(
   'run-storage-erasures',
