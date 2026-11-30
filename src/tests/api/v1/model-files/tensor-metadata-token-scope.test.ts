@@ -133,6 +133,7 @@ describe('/api/v1/model-files/[id]/tensor-metadata, the system account', () => {
   );
 });
 
+// civitai/civitai#11015
 describe('/api/v1/model-files/[id]/tensor-metadata, the POI owner view', () => {
   it.each([
     ['a ModelsRead key', key(TokenScope.ModelsRead), false],

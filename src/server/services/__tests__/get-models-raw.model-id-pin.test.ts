@@ -149,6 +149,7 @@ const poiOwner = ({ text, values }: { text: string; values: unknown[] }) => {
   return m ? values[Number(m[1]) - 1] : null;
 };
 
+// civitai/civitai#11015: the owner's POI and taken-down models need the owner view.
 describe('getModelsRaw and POI-flagged models', () => {
   it.each([
     ['a session or full-access key', undefined, 7],

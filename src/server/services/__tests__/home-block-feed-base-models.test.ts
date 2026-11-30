@@ -78,6 +78,7 @@ describe('feed baseModels filter', () => {
     ).toMatchObject({ baseModels: ['MiniMax H3'] });
   });
 
+  // civitai/civitai#11015
   it.each([
     ['a session or full-access key', true],
     ['a scoped key', false],

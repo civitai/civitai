@@ -156,6 +156,7 @@ describe('getDraftModelsByUserId', () => {
     );
   });
 
+  // civitai/civitai#11015
   it("leaves out the owner's taken-down models without the owner view (a scoped key)", async () => {
     await getDraftModelsByUserId({
       userId: USER_ID,

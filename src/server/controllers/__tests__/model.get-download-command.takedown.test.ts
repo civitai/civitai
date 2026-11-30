@@ -276,6 +276,7 @@ describe('model.getDownloadCommand on an unpublished version of a published mode
   });
 });
 
+// civitai/civitai#11015
 describe('model.getDownloadCommand on a POI-flagged model', () => {
   it('gives the owner the command on a session', async () => {
     givenModel({ poi: true });

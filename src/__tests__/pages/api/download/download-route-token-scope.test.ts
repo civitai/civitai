@@ -423,6 +423,7 @@ describe('models/[modelVersionId], a bearer the session layer recorded nothing f
   });
 });
 
+// civitai/civitai#11015
 describe.each(ROUTES)('%s, the POI owner view', (...route) => {
   const poiOwnerView = () => mockGetFileForModelVersion.mock.calls.at(-1)?.[0]?.poiOwnerView;
 

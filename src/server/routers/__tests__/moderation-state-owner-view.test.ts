@@ -5,8 +5,8 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * A user's own appeals and removals go to their session or full-access key only: a key scoped to
- * the procedure (UserRead) is refused before any read, as `image.getMyImages` is. Policy: Justin's
- * option C ruling (civitai/civitai#11015).
+ * the procedure (UserRead) is refused before any read, as `image.getMyImages` is. Policy:
+ * civitai/civitai#11015.
  */
 
 const { reportRouter } = await import('~/server/routers/report.router');

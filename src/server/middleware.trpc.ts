@@ -49,8 +49,9 @@ export async function resolveHiddenPreferenceExclusions(ctx: Pick<Context, 'user
 }
 
 /**
- * FORBIDDEN for a request without the owner's view (`ownerOrModeratorViewer`): the user's own
- * moderation state, such as appeals and removals, goes only to a session or a full-access key.
+ * The user's own moderation state, such as appeals and removals: FORBIDDEN unless
+ * `ownerOrModeratorViewer` resolves a viewer (a session, a full-access key, or a moderator whose
+ * rights the credential kept). Other scoped keys are refused.
  */
 export const OWNER_VIEW_REQUIRED =
   'Reading your moderation state needs a signed-in session or a full-access API key';
