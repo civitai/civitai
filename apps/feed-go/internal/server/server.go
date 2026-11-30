@@ -234,6 +234,9 @@ type Server struct {
 	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
 	// query the feed mapper refuses (`feed-refused`).
 	V1ImagesAnswerFeedRefused bool
+	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
+	// is neither the feed's own nor an offset in range (`v1-cursor`).
+	V1ImagesAnswerCursor bool
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: on the public tRPC routes, the app's 401 to a
 	// request from an origin it does not accept that carries no credential (errOriginFor). Only for a
 	// deployment in front of a production build of the app (a non-production build accepts every

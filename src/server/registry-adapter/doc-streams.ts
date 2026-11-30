@@ -305,7 +305,7 @@ export function composeAdapter(
       if (viewerDocs && isViewerStream(schema)) return viewerDocs.snapshot(schema, ctx);
       if (!isDocStream(schema)) return entities.snapshot(schema, ctx);
       if (levelDocs?.routes(schema, ctx)) return levelDocs.snapshot(schema, ctx);
-      if (privateDocs && (await privateDocs.routes(schema))) {
+      if (privateDocs && (await privateDocs.routes(schema, ctx))) {
         return privateDocs.snapshot(schema, ctx);
       }
       return docs.snapshot(schema, ctx);

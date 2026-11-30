@@ -421,6 +421,11 @@ func (s *Server) records(w http.ResponseWriter, r *http.Request) {
 		reason = "token_not_exchangeable"
 	default:
 		lctx, lcancel := context.WithTimeout(ctx, s.LiveWait)
+		if !cutover {
+			// REST (or the shadow's `source: none`) answers a read a stalled stream cannot: it does not
+			// wait on one (session.WithFallback).
+			lctx = session.WithFallback(lctx)
+		}
 		ents, err := s.view(lctx, &p)
 		lcancel()
 		// An empty answer is not trusted: the origin answers a token it refuses with an empty

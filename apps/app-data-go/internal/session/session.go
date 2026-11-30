@@ -30,9 +30,13 @@
 // only to reads holding that very token. A read is
 // answered from the cache only once the stream has sent `Live` (the snapshot is complete); before
 // that the read waits, bounded by its context, and then gives up so the caller can read REST
-// instead. A stream that has made one read give up is STALLED: later reads do not wait on it (a slow
-// snapshot; DESIGN.md, "No relay stall") and do not count as use,
-// so an idle stall is closed by IdleTTL.
+// instead. A stream that has made one read give up is STALLED (a slow snapshot; DESIGN.md, "No relay
+// stall"): a later read that has another answer (WithFallback: REST, or the shadow's `source: none`)
+// is refused it at once, ErrStalled, and so is every read while StallWaiters reads already wait on the
+// stream (zero StallWaiters: every read). Any other read waits for Live, bounded by its own context,
+// as the read that stalled it did: a stream that is slow to warm up is still answered once it is
+// live, and the reads that may wait on it at once are bounded. Waiting is not use, so a stream that
+// never reaches Live is closed by IdleTTL after it opened.
 //
 // NOT PRIVATE. Only the adapter's private feed is in this service's contract. A stream whose `Live`
 // carries a cursor of any other feed (a shared collection is served by the public feed) is closed
@@ -140,6 +144,31 @@ import (
 	"github.com/civitai/civitai/apps/app-data-go/internal/exchange"
 	"github.com/civitai/civitai/apps/app-data-go/internal/registry"
 	"github.com/civitai/civitai/apps/app-data-go/internal/sign"
+)
+
+type fallbackKey struct{}
+
+// WithFallback is ctx marking its read as one with another answer when the stream has none (REST, or
+// the shadow's `source: none`): a stalled stream refuses it at once rather than make it wait (see
+// the package comment).
+func WithFallback(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fallbackKey{}, true)
+}
+
+func hasFallback(ctx context.Context) bool {
+	v, _ := ctx.Value(fallbackKey{}).(bool)
+	return v
+}
+
+// The `stage` of a stream's open (Options.OpenStage; metrics.OpenStages): the exchange call (a refused
+// or failed one included), each
+// subscription call that returned a stream, the subscription's snapshot (from that call's return to
+// Live, or for a resume to its sync), and the whole open (from the read that opened it to Live).
+const (
+	StageExchange  = "exchange"
+	StageSubscribe = "subscribe"
+	StageSnapshot  = "snapshot"
+	StageTotal     = "total"
 )
 
 // Region is the edge's region header values a viewer's request carried, indexed as
@@ -525,6 +554,13 @@ type Options struct {
 	Snapshots Snapshots
 	// Resumed observes each resume by outcome (Resume*); nil is none.
 	Resumed func(outcome string)
+	// StallWaiters is how many reads may wait at once on a stalled stream (see the package comment);
+	// a read past it, or one WithFallback, is ErrStalled at once. Zero: every read of a stalled
+	// stream is.
+	StallWaiters int
+	// OpenStage observes each stage of a stream's open by how long it took (Stage*); nil is none. A
+	// stream that never reaches Live observes no snapshot and no total.
+	OpenStage func(stage string, d time.Duration)
 }
 
 // Budget caps what several managers hold together: the streams (one adapter subscription each) and
@@ -622,6 +658,7 @@ type session struct {
 	stream   Stream    // the open subscription, once Subscribe returned; closed by end
 	isLive   bool
 	stalled  bool
+	waiters  int // the reads waiting for Live now (bounded by StallWaiters once stalled)
 	ended    bool
 	err      error
 	lastRead time.Time
@@ -995,22 +1032,31 @@ func (m *Manager) read(ctx context.Context, s *session, token string) ([]registr
 		defer s.mu.Unlock()
 		s.lastRead = now()
 		return s.view(now()), nil
-	case s.stalled:
+	case s.stalled && (hasFallback(ctx) || s.waiters >= m.opts.StallWaiters):
 		s.mu.Unlock()
 		return nil, ErrStalled
 	}
+	s.waiters++
 	s.mu.Unlock()
+	// woke: Live, or the stream's end; either is answered by reading the stream again.
+	var woke bool
 	select {
 	case <-s.live:
-		return m.read(ctx, s, token)
+		woke = true
 	case <-s.done:
-		return m.read(ctx, s, token)
+		woke = true
 	case <-ctx.Done():
-		s.mu.Lock()
-		s.stalled = !s.isLive
-		s.mu.Unlock()
-		return nil, ErrNotLive
 	}
+	s.mu.Lock()
+	s.waiters--
+	if !woke {
+		s.stalled = !s.isLive
+	}
+	s.mu.Unlock()
+	if woke {
+		return m.read(ctx, s, token)
+	}
+	return nil, ErrNotLive
 }
 
 // view is what a read is answered: the base, each key holding an overlay answered by it (a delete
@@ -1056,7 +1102,9 @@ func entitySize(e registry.Entity) int {
 
 // follow reads the stream until it ends, applying each event to the cache. It returns why it ended.
 func (m *Manager) follow(ctx context.Context, s *session, token string) (string, error) {
+	began := m.opts.Now()
 	tok, err := m.opts.Exchange(ctx, token)
+	m.observeStage(StageExchange, began)
 	if err != nil {
 		switch {
 		case errors.Is(err, exchange.ErrRefused):
@@ -1097,6 +1145,7 @@ func (m *Manager) stream(ctx context.Context, s *session, token, access, cursor 
 	resuming := cursor != ""
 	var st Stream
 	var err error
+	began := m.opts.Now()
 	switch meta := m.subscribeMeta(token); {
 	case resuming:
 		// restore resumes only with a ResumeSubscriber.
@@ -1116,6 +1165,8 @@ func (m *Manager) stream(ctx context.Context, s *session, token, access, cursor 
 		}
 		return m.classify(err)
 	}
+	m.observeStage(StageSubscribe, began)
+	subscribed := m.opts.Now()
 	defer func() { _ = st.Close() }()
 	// end closes the stream itself, so a stream is never left reading after its session ended,
 	// whether or not the subscriber honours ctx.
@@ -1164,7 +1215,7 @@ func (m *Manager) stream(ctx context.Context, s *session, token, access, cursor 
 			s.observeMeta(ev.Meta)
 			s.complete(ev.Cursor)
 			if !resuming {
-				s.markLive()
+				m.wentLive(s, subscribed)
 			}
 		case registry.Progress:
 			if m.writesOn() && !s.observeHead(ev.Meta) {
@@ -1177,7 +1228,7 @@ func (m *Manager) stream(ctx context.Context, s *session, token, access, cursor 
 				s.mu.Lock()
 				s.resumed = false
 				s.mu.Unlock()
-				s.markLive()
+				m.wentLive(s, subscribed)
 				m.observeResume(ResumeSynced)
 			}
 		case registry.End:
@@ -1409,13 +1460,32 @@ func (s *session) remove(urn, cursor string) {
 	}
 }
 
-func (s *session) markLive() {
+// markLive reports whether this call made s live.
+func (s *session) markLive() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.isLive && !s.ended {
 		s.isLive = true
 		s.stalled = false
 		close(s.live)
+		return true
+	}
+	return false
+}
+
+// wentLive marks s live and, when that made it live, observes its snapshot (from subscribed, the
+// subscription call's return) and its whole open.
+func (m *Manager) wentLive(s *session, subscribed time.Time) {
+	if s.markLive() {
+		m.observeStage(StageSnapshot, subscribed)
+		m.observeStage(StageTotal, s.opened)
+	}
+}
+
+// observeStage observes stage as taking from since to now (Options.OpenStage).
+func (m *Manager) observeStage(stage string, since time.Time) {
+	if m.opts.OpenStage != nil {
+		m.opts.OpenStage(stage, m.opts.Now().Sub(since))
 	}
 }
 

@@ -16,6 +16,7 @@ import { HEAVY_REQUEST_CONCURRENCY, withBulkheadSlotOrBusy } from '~/server/util
 import { trpcProcedureDuration, trpcClientReadCapabilityRequests } from '~/server/prom/client';
 import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
 import { recordTrpcCall } from '~/server/prom/route-traffic.metrics';
+import { recordSsrPrefetchCall } from '~/server/prom/ssr-prefetch-calls.metrics';
 import {
   recordTrpcCaller,
   safeClassifyTrpcCaller,
@@ -317,6 +318,9 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
   // latencies (up to a large share of a procedure Node no longer serves). The slow log still names it.
   const metrics = !isFeedGoParityReplay(ctx.req?.headers);
   if (metrics) recordTrpcCall(ctx.req?.headers, !!ctx.user);
+  // A server-side helper's call (a page's getServerSideProps prefetch): `cache: null` is the same
+  // signal the caller classifier reads as `internal`.
+  if (metrics && ctx.cache === null) recordSsrPrefetchCall(path, ctx);
   const caller =
     metrics && TRPC_CALLER_METRICS_ENABLED
       ? safeClassifyTrpcCaller({

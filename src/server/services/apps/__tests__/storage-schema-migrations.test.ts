@@ -866,6 +866,39 @@ describe('applyMigrationOps — never undoes a write made under the new schema',
   });
 });
 
+describe("applyMigrationOps — remove: 'present', the serve-time chain's step (D5)", () => {
+  const NEW = obj({ stars: { type: 'integer', maximum: 5 }, title: { type: 'string' } });
+  const REMOVE = [{ op: 'remove', path: '/stars' }] as const;
+
+  it('🔴 removes a value the new schema accepts, which the default mode keeps', () => {
+    expect(applyMigrationOps({ stars: 4, title: 't' }, REMOVE, NEW, 'present')).toEqual({
+      title: 't',
+    });
+    expect(applyMigrationOps({ stars: 4, title: 't' }, REMOVE, NEW)).toBeNull();
+  });
+
+  it('🔴 removes without a schema to read', () => {
+    expect(applyMigrationOps({ stars: 4, title: 't' }, REMOVE, undefined, 'present')).toEqual({
+      title: 't',
+    });
+  });
+
+  it('an absent field is still a no-op, and default and rename are unchanged', () => {
+    expect(applyMigrationOps({ title: 't' }, REMOVE, NEW, 'present')).toBeNull();
+    expect(
+      applyMigrationOps(
+        { name: 'n', status: 'live' },
+        [
+          { op: 'default', path: '/status', value: 'draft' },
+          { op: 'rename', from: '/name', to: '/title' },
+        ],
+        NEW,
+        'present'
+      )
+    ).toEqual({ status: 'live', title: 'n' });
+  });
+});
+
 describe('collectionStorageKey — what the approve gate and the runner compare', () => {
   const m = (cards: unknown) => ({ storage: { collections: { cards } } });
   it('ignores key order, and fields outside schema/migrations/visibility/write/exportable', () => {

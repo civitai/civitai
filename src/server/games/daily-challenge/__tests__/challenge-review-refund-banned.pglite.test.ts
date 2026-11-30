@@ -42,10 +42,14 @@ async function seed() {
   await db?.close();
   db = new PGlite();
   await db.exec(`
+    CREATE TYPE "ImageIngestionStatus" AS ENUM
+      ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, meta jsonb);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, "nsfwLevel" int NOT NULL DEFAULT 1,
-      "modelRestricted" boolean NOT NULL DEFAULT false
+      "modelRestricted" boolean NOT NULL DEFAULT false,
+      ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned', "blockedFor" text,
+      "needsReview" text, "tosViolation" boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "CollectionItem" (
       "collectionId" int, "imageId" int, "tagId" int, note text, status text
@@ -133,6 +137,27 @@ it('refunds a clean entrant whose paid entry was restricted by its base model af
   expect(refundedEntries()).not.toContain(challengeReviewRefundTxId(1, 11));
   expect(refundedEntries()).not.toContain(challengeReviewRefundTxId(1, 4));
 });
+
+it.each<[string, string]>([
+  ['flagged for review', `"needsReview" = 'tag'`],
+  ['blocked', `"blockedFor" = 'reason'`],
+  ['not yet scanned', `ingestion = 'Pending'`],
+  ['marked as a ToS violation', `"tosViolation" = true`],
+])(
+  "refunds a clean entrant's paid entry still %s at completion, which the judge never sent",
+  async (_, state) => {
+    await db!.exec(`
+      INSERT INTO "Image" ("id", "userId") VALUES (10, ${CLEAN});
+      UPDATE "Image" SET ${state} WHERE id = 10;
+      INSERT INTO "CollectionItem" VALUES
+        (100, 10, ${REVIEW_ME_TAG}, 'challenge-review-1-10', 'ACCEPTED');
+    `);
+    await refund();
+    expect(refundedEntries()).toContain(challengeReviewRefundTxId(1, 10));
+    // A clean entrant's entry the judge can still send is not refunded.
+    expect(refundedEntries()).not.toContain(challengeReviewRefundTxId(1, 4));
+  }
+);
 
 it("refunds a banned entrant's waiting paid review, for what the purchase cost", async () => {
   expect(await refund()).toEqual([1, 8]);

@@ -2,7 +2,21 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
-dbMock.dbWrite.challenge.updateMany.mockResolvedValue({ count: 1 });
+
+// The delete's settlement claim (claimChallengeVoidSettlement): the conditional UPDATE answers
+// `updated`, and the follow-up read answers the settlement it found.
+function claimAnswers(updated: boolean, settlement: string | null = null) {
+  mockDbWrite.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
+    (strings as unknown as string[]).join('').includes('UPDATE "Challenge"')
+      ? updated
+        ? [{ id: 1 }]
+        : []
+      : [{ settlement }]) as never);
+}
+const claimedFrom = () =>
+  mockDbWrite.$queryRaw.mock.calls
+    .filter(([strings]) => (strings as unknown as string[]).join('').includes('UPDATE "Challenge"'))
+    .map(([, ...values]) => JSON.stringify(values));
 dbMock.dbWrite.challenge.delete.mockResolvedValue(undefined);
 dbMock.dbWrite.collection.delete.mockResolvedValue(undefined);
 
@@ -50,7 +64,7 @@ describe('deleteUserChallenge', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockDbRead.collectionItem.count.mockResolvedValue(0);
-    mockDbWrite.challenge.updateMany.mockResolvedValue({ count: 1 });
+    claimAnswers(true);
     mockDbWrite.$transaction.mockImplementation(async (fn: any) => fn(txClient()));
   });
 
@@ -59,11 +73,9 @@ describe('deleteUserChallenge', () => {
     mockDbWrite.challenge.findUnique.mockResolvedValue(makeChallenge());
     const res = await deleteUserChallenge({ id: 1, userId: OWNER });
     expect(res).toEqual({ success: true });
-    // Atomic claim (Scheduled -> Cancelled) gates the refund.
-    expect(mockDbWrite.challenge.updateMany).toHaveBeenCalledWith({
-      where: { id: 1, status: ChallengeStatus.Scheduled },
-      data: { status: ChallengeStatus.Cancelled },
-    });
+    // Atomic claim (Scheduled -> Cancelled, recording the refund) gates the refund.
+    expect(claimedFrom()).toHaveLength(1);
+    expect(claimedFrom()[0]).toContain(`"${ChallengeStatus.Scheduled}"`);
     expect(mockRefundUserChallengeFunds).toHaveBeenCalledWith(1, 'delete');
     expect(mockDbWrite.challenge.delete).toHaveBeenCalledWith({ where: { id: 1 } });
     expect(mockDbWrite.collection.delete).toHaveBeenCalledWith({ where: { id: 100 } });
@@ -73,9 +85,22 @@ describe('deleteUserChallenge', () => {
     mockDbRead.challenge.findUnique.mockResolvedValue(makeChallenge());
     mockDbWrite.challenge.findUnique.mockResolvedValue(makeChallenge());
     // Another caller (or the activation job) already flipped the row out of Scheduled.
-    mockDbWrite.challenge.updateMany.mockResolvedValue({ count: 0 });
+    claimAnswers(false);
     await expect(deleteUserChallenge({ id: 1, userId: OWNER })).rejects.toThrow(
       /no longer in a deletable state/i
+    );
+    expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
+    expect(mockDbWrite.challenge.delete).not.toHaveBeenCalled();
+  });
+
+  it('refunds and deletes nothing once a completion recorded a payout', async () => {
+    // Cancelled outside a void (the mod cycle webhook) after its completion recorded a payout.
+    const cancelled = makeChallenge({ status: ChallengeStatus.Cancelled });
+    mockDbRead.challenge.findUnique.mockResolvedValue(cancelled);
+    mockDbWrite.challenge.findUnique.mockResolvedValue(cancelled);
+    claimAnswers(false, 'payout');
+    await expect(deleteUserChallenge({ id: 1, userId: OWNER })).rejects.toThrow(
+      /already paid out.*contact an admin/i
     );
     expect(mockRefundUserChallengeFunds).not.toHaveBeenCalled();
     expect(mockDbWrite.challenge.delete).not.toHaveBeenCalled();
@@ -125,8 +150,8 @@ describe('deleteUserChallenge', () => {
     expect(res).toEqual({ success: true });
     // No entry-count gate for Cancelled — collectionItem.count is never consulted.
     expect(mockDbRead.collectionItem.count).not.toHaveBeenCalled();
-    // Already-Cancelled: no Scheduled->Cancelled claim; refund is the idempotent net-zero recovery.
-    expect(mockDbWrite.challenge.updateMany).not.toHaveBeenCalled();
+    // Already-Cancelled: the claim only records the refund; the refund is the idempotent recovery.
+    expect(claimedFrom()[0]).not.toContain(`"${ChallengeStatus.Scheduled}"`);
     expect(mockRefundUserChallengeFunds).toHaveBeenCalledWith(1, 'delete');
     expect(mockDbWrite.challenge.delete).toHaveBeenCalledWith({ where: { id: 1 } });
     expect(mockDbWrite.collection.delete).toHaveBeenCalledWith({ where: { id: 100 } });
@@ -141,7 +166,7 @@ describe('deleteUserChallenge', () => {
 describe('deleteChallenge (direct)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockDbWrite.challenge.updateMany.mockResolvedValue({ count: 1 });
+    claimAnswers(true);
     mockDbWrite.$transaction.mockImplementation(async (fn: any) => fn(txClient()));
   });
 
@@ -150,8 +175,8 @@ describe('deleteChallenge (direct)', () => {
       makeChallenge({ status: ChallengeStatus.Cancelled })
     );
     await deleteChallenge(1);
-    // No claim on an already-Cancelled row (nothing to flip); refund is the idempotent recovery.
-    expect(mockDbWrite.challenge.updateMany).not.toHaveBeenCalled();
+    // An already-Cancelled row only records the refund; the refund is the idempotent recovery.
+    expect(claimedFrom()[0]).not.toContain(`"${ChallengeStatus.Scheduled}"`);
     expect(mockRefundUserChallengeFunds).toHaveBeenCalledWith(1, 'delete');
     expect(mockDbWrite.challenge.delete).toHaveBeenCalledWith({ where: { id: 1 } });
   });
