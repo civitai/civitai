@@ -260,6 +260,12 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		// Before every other key: the answer is the schema's, and it is decided on the whole input.
 		return nil, pageAnswer(m)
 	}
+	if p.NullParity {
+		// Before the unsupported keys: a null on any of them is the schema's 400 too.
+		if err := nullAnswer(m); err != nil {
+			return nil, err
+		}
+	}
 	for _, k := range unsupportedKeys {
 		if (k == "ids" && p.IDs) || (k == "followed" && p.Followed) || (k == "newCreators" && p.NewCreators) ||
 			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
@@ -291,6 +297,9 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if in.Limit, err = intIn(v, 0, 100); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "limit", "limit: %v", err)
 		}
+	} else if ok && p.NullParity {
+		// `z.preprocess((val) => Number(val), …)`: Number(null) is 0, a limit of 0.
+		in.Limit = 0
 	}
 	// numericCursor is a cursor sent as a JSON number, read only for Recently Added (below).
 	var numericCursor any

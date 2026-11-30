@@ -113,3 +113,64 @@ func pageIssueMessage(v any) (string, bool) {
 	return "[\n  {\n    \"expected\": \"never\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"page\"\n    ],\n" +
 		"    \"message\": \"Invalid input: expected never, received " + typ + "\"\n  }\n]", true
 }
+
+// nullAccepted are the keys whose null getAllModelsInputSchema accepts (each preprocesses or
+// transforms it: allowCommercialUse to undefined, limit and rating through Number to 0, ids and
+// modelVersionIds through commaDelimitedNumberArray to []); a null on any other schema key is a
+// schema issue (testdata/golden/model-getall-zod/null.json).
+var nullAccepted = map[string]bool{"allowCommercialUse": true, "limit": true, "rating": true, "ids": true, "modelVersionIds": true}
+
+// nullAnswer is the input with Ports.NullParity on: nil when no schema key the schema refuses null
+// on holds one. Otherwise the app answers the tRPC BAD_REQUEST of its ZodError, written here
+// (nodeanswer.GetAllInputNull, on the `input-invalid` fallback) only when that null is certainly the
+// input's only issue: one such key, whose one-issue message zodNullMessages holds (not an enum's
+// message, not browsingLevel, which the app's applyDomainFeature middleware rewrites before the
+// schema reads it); no `page`; every other key one ParseWith reads and validates, a null the schema
+// accepts on one of those, the tRPC client's own keys, or a key outside the schema zod strips (not an
+// Object.prototype name); and the rest parses with every port off. Anything else is the plain
+// `input-invalid` hand-back.
+func nullAnswer(m map[string]any) error {
+	var key string
+	nulls := 0
+	for k, v := range m {
+		// `page` is its own (Ports.Page, or the input-page hand-back).
+		if v == nil && k != "page" && modelsSchema.Has(k) && !nullAccepted[k] {
+			key = k
+			nulls++
+		}
+	}
+	if nulls == 0 {
+		return nil
+	}
+	plain := fallback.NewfSafe("input-invalid", "null", "a null the schema refuses")
+	msg, ok := zodNullMessages[key]
+	if nulls > 1 || !ok {
+		return plain
+	}
+	rest := make(map[string]any, len(m))
+	for k, v := range m {
+		switch {
+		case k == key:
+			continue
+		case k == "page":
+			return plain
+		case trpcTransportKeys[k]:
+			continue
+		case !modelsSchema.Has(k):
+			if feed.JSObjectPrototypeKey(k) {
+				return plain
+			}
+			continue // stripped by zod
+		case !parsed[k]:
+			return plain
+		}
+		rest[k] = v
+	}
+	if _, err := ParseWith(rest, Ports{}); err != nil {
+		return plain
+	}
+	return nodeanswer.Wrap(plain, nodeanswer.Answer{
+		Kind: nodeanswer.GetAllInputNull, Status: http.StatusBadRequest,
+		TRPCCode: "BAD_REQUEST", TRPCMessage: msg,
+	})
+}
