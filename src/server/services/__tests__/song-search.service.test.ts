@@ -148,6 +148,8 @@ describe('the songs query', () => {
   it('re-reads as the owner for their own songs, and as staff for a moderator', async () => {
     await search({ user: { id: OWNER } });
     expect(h.reread[0].values).toContain(OWNER);
+    // The review-hold clause is the one staff skip: present for the owner, absent for a moderator.
+    expect(h.reread[0].sql).toContain('needsReview');
 
     h.reread = [];
     await search({ user: { id: 99, isModerator: true } });

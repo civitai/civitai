@@ -14,6 +14,8 @@ import { songSearchEligibleWhere } from '~/server/search-index/song-index-eligib
 import type { RawQueryClient } from '~/server/services/profile-picture.sql';
 import { readSongTags } from '~/server/services/tagsOnSong.service';
 import { songLyricsCleanSql } from '~/server/services/track-lyrics.service';
+import { getSongGenreTagIds } from '~/server/services/song-genre.service';
+import type { SongGenre } from '~/shared/constants/song-genres';
 
 const READ_BATCH_SIZE = 1000;
 const MEILISEARCH_DOCUMENT_BATCH_SIZE = 1000;
@@ -37,7 +39,7 @@ const onIndexSetup = async ({ indexName }: { indexName: string }) => {
   const index = await getOrCreateIndex(indexName, { primaryKey: 'id' });
   if (!index) return;
   const settings = await index.getSettings();
-  const same = (a: readonly string[] | undefined, b: readonly string[]) =>
+  const same = (a: readonly string[] | null | undefined, b: readonly string[]) =>
     JSON.stringify([...(a ?? [])].sort()) === JSON.stringify([...b].sort());
   if (JSON.stringify(settings.searchableAttributes) !== JSON.stringify(songsSearchableAttributes))
     await index.updateSearchableAttributes(songsSearchableAttributes);
@@ -55,7 +57,6 @@ type SongRow = {
   username: string | null;
   title: string | null;
   genre: string | null;
-  genreTagId: number | null;
   lyrics: string | null;
   lyricsLanguage: string | null;
   lyricsSource: string | null;
@@ -77,7 +78,6 @@ async function pullSongs(db: RawQueryClient, filters: Prisma.Sql[]) {
       u.username,
       NULLIF(btrim(i.metadata->>'title'), '') AS title,
       tr.genre,
-      (SELECT t.id FROM "Tag" t WHERE t.name = lower(tr.genre) LIMIT 1) AS "genreTagId",
       tl.text AS lyrics,
       tl.language AS "lyricsLanguage",
       tl.source::text AS "lyricsSource",
@@ -101,11 +101,14 @@ async function pullSongs(db: RawQueryClient, filters: Prisma.Sql[]) {
 async function transformData(songs: SongRow[]) {
   if (!songs.length) return [];
   const ids = songs.map((s) => s.id);
-  const [tags, metrics] = await Promise.all([
+  const [tags, metrics, genreTagIds] = await Promise.all([
     readSongTags(ids, dbRead),
     getImageMetricsObject(ids.map((id) => ({ id }))),
+    // The /music genre filter's own mapping, so a filtered search and the index agree.
+    getSongGenreTagIds({ features: { music: true } }),
   ]);
-  return songs.map(({ username, genreTagId, sortAt, publishedAt, ...song }) => {
+  return songs.map(({ username, sortAt, publishedAt, ...song }) => {
+    const genreTagId = song.genre ? genreTagIds[song.genre as SongGenre] : undefined;
     const songTags = tags.get(song.id) ?? [];
     const metric = metrics[song.id];
     return {
@@ -143,7 +146,6 @@ export const pullData = async (
       : Prisma.sql`i.id >= ${batch.startId} AND i.id <= ${batch.endId}`,
   ]);
   const matched = new Set(songs.map((s) => s.id));
-  // Every update re-runs eligibility: a queued song that no longer qualifies leaves the index.
   const disqualifiedIds = batch.type === 'update' ? batch.ids.filter((id) => !matched.has(id)) : [];
   if (!songs.length && !disqualifiedIds.length) return null;
   return { songs, disqualifiedIds };

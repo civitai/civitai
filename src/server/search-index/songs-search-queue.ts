@@ -39,7 +39,6 @@ export async function queueSongSearchForImages(
   const found = new Set(rows.map((r) => r.id));
   const goneIds =
     action === SearchIndexUpdateQueueAction.Delete ? ids.filter((id) => !found.has(id)) : [];
-  // An existing song re-runs eligibility either way: unpublished or held, it leaves the index.
   await queueSongSearchUpdate(songIds);
   await queueSongSearchUpdate(goneIds, 'delete');
 }
