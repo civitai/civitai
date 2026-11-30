@@ -100,6 +100,7 @@ import { dummyJob } from '~/server/jobs/dummy-job';
 import { entityModerationJobs } from '~/server/jobs/entity-moderation';
 import {
   eventEngineDailyReset,
+  eventEngineEndedEventCleanup,
   eventEngineLeaderboardUpdate,
   eventPointsHatReconcile,
   eventRosterReconcile,
@@ -283,6 +284,7 @@ export const jobs: Job[] = [
   rewardsDailyReset,
   ...bountyJobs,
   eventEngineDailyReset,
+  eventEngineEndedEventCleanup,
   eventEngineLeaderboardUpdate,
   eventPointsHatReconcile,
   eventRosterReconcile,
