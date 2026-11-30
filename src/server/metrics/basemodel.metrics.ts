@@ -1,5 +1,5 @@
 import { chunk } from 'lodash-es';
-import { templateHandler } from '~/server/db/db-helpers';
+import { dbKV, templateHandler } from '~/server/db/db-helpers';
 import type { MetricProcessorRunContext } from '~/server/metrics/base.metrics';
 import { createMetricProcessor } from '~/server/metrics/base.metrics';
 import { executeRefresh } from '~/server/metrics/metric-helpers';
@@ -81,6 +81,8 @@ export const baseModelMetrics = createMetricProcessor({
     await bulkInsertBaseModelMetrics(ctx);
     const insertDuration = Date.now() - insertStart;
     log(`insert phase complete (${insertDuration}ms)`);
+
+    await sweepStaleBaseModelRows(ctx);
 
     const totalDuration = Date.now() - jobStart;
     log('========== baseModelMetrics update COMPLETE ==========');
@@ -264,6 +266,36 @@ export async function deleteStaleBaseModelRows(
           AND mv."status" = 'Published'
       )
   `;
+}
+
+const STALE_SWEEP_SLICE = 10_000;
+const STALE_SWEEP_CURSOR_KEY = 'basemodel-metrics:stale-sweep-cursor';
+
+/**
+ * Runs `deleteStaleBaseModelRows` over the next slice of models in the table, so a model is cleaned
+ * even when nothing moves its metrics: versions are relabelled and unpublished on many write paths,
+ * raw SQL among them, and none of them queue this job. The cursor wraps to the start after the last
+ * slice; a missing cursor starts the pass over.
+ */
+export async function sweepStaleBaseModelRows(
+  ctx: Pick<BaseModelMetricContext, 'pg' | 'jobContext'>,
+  sliceSize = STALE_SWEEP_SLICE
+) {
+  const after = Number(await dbKV.get<number>(STALE_SWEEP_CURSOR_KEY, 0)) || 0;
+  const query = await ctx.pg.cancellableQuery<{ modelId: number }>(
+    `-- next slice of models for the stale base model sweep
+    SELECT DISTINCT "modelId" FROM "ModelBaseModelMetric"
+    WHERE "modelId" > $1
+    ORDER BY "modelId"
+    LIMIT $2`,
+    [after, sliceSize]
+  );
+  ctx.jobContext.on('cancel', query.cancel);
+  const ids = (await query.result()).map((r) => r.modelId);
+
+  await deleteStaleBaseModelRows(ctx, ids);
+  await dbKV.set(STALE_SWEEP_CURSOR_KEY, ids.length < sliceSize ? 0 : ids[ids.length - 1]);
+  log(`stale sweep: ${ids.length} models after ${after}`);
 }
 
 async function getVersionStatsForBatch(
