@@ -170,7 +170,7 @@ describe('reserveStorageEraseRuns on a real database', () => {
     expect(await rows()).toEqual([]);
   });
 
-  it('🔴 a retried approve moves a run that has not started to the new due time and keeps its created_at; a started one is left alone', async () => {
+  it('🔴 a retried approve moves a run that has made no progress to the new due time and keeps its created_at; one that paged is left alone', async () => {
     await insertRequest('pubreq_R3', 'pending');
     await reserveStorageEraseRuns({
       appBlockId: APP,
@@ -189,7 +189,7 @@ describe('reserveStorageEraseRuns on a real database', () => {
     expect((await rows()).map((r) => r.due_days)).toEqual([35]);
 
     await db.query(
-      `UPDATE app_storage_erase_runs SET started_at = now(), due_at = due_at - interval '9 days'`
+      `UPDATE app_storage_erase_runs SET started_at = now(), scanned = 3, cursor = '{"scopeUid":0,"key":"k3"}'::jsonb, due_at = due_at - interval '9 days'`
     );
     await reserveStorageEraseRuns({
       appBlockId: APP,
@@ -197,6 +197,37 @@ describe('reserveStorageEraseRuns on a real database', () => {
       plans: ERASE_BIO,
     });
     expect((await rows()).map((r) => r.due_days)).toEqual([26]);
+  });
+
+  it('🔴 a run claimed while its request still awaited approval keeps its full period when the approve is retried', async () => {
+    await insertRequest('pubreq_W1', 'pending');
+    await reserveStorageEraseRuns({
+      appBlockId: APP,
+      publishRequestId: 'pubreq_W1',
+      plans: ERASE_BIO,
+    });
+    // The first approve failed; 30 days on the row is due, and the sweep claims it while the
+    // request is still pending, which leaves it pending again.
+    await db.query(`UPDATE app_storage_erase_runs SET due_at = now() - interval '1 day'`);
+    const store = onePage();
+    await resumeStorageEraseRuns({
+      store,
+      load: async () => ({ kind: 'awaiting_approval' }),
+      isOn: async () => true,
+    });
+    expect(store.migrateDocuments).not.toHaveBeenCalled();
+    // The approve is retried and succeeds: the period runs from it.
+    await reserveStorageEraseRuns({
+      appBlockId: APP,
+      publishRequestId: 'pubreq_W1',
+      plans: ERASE_BIO,
+    });
+    const [row] = (
+      await db.query<Record<string, unknown>>(
+        `SELECT status, due_at > now() + interval '29 days' AS full_period FROM app_storage_erase_runs`
+      )
+    ).rows;
+    expect(row).toEqual({ status: 'pending', full_period: true });
   });
 
   it('🔴 refuses the approve while the table is missing', async () => {

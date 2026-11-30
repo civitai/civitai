@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 import type * as ManifestSubmitValidation from '~/server/services/blocks/manifest-submit-validation';
 // Submit-time deep manifest validation is pinned in publish-request.submitValidation.test.ts;
 // this file's fixtures are not full manifests, so that seam is a no-op here (approve's own
@@ -22,6 +23,13 @@ vi.mock('~/server/services/blocks/manifest-submit-validation', async (importOrig
  */
 
 const s3Send = vi.hoisted(() => vi.fn().mockResolvedValue({}));
+// The erase flag (`app-blocks-storage-erase`), per app: on only for the app ids in this set.
+const eraseOnFor = vi.hoisted(() => new Set<string>());
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: async (flag: string, entityId?: string) =>
+    flag === 'app-blocks-storage-erase' && entityId !== undefined && eraseOnFor.has(entityId),
+}));
 vi.mock('~/utils/bundle-s3', () => ({
   bundleKey: (sha: string) => `bundles/${sha}.zip`,
   getBundleBucket: () => 'bundle-bucket-test',
@@ -96,6 +104,7 @@ async function bundle(version: string, storageDecl: unknown): Promise<Buffer> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  eraseOnFor.clear();
   dbMock.dbRead.appBlock.findFirst.mockResolvedValue({ id: EXISTING_APP, appId: 'appblk-x' });
   dbMock.dbRead.appListing.findFirst.mockResolvedValue(null);
   dbMock.dbRead.appListingPublishRequest.findFirst.mockResolvedValue(null);
@@ -321,5 +330,31 @@ describe('submitVersion — removed marks, counters and write "none"', () => {
     // Positive control: the same first version without the mark passes this gate.
     const without = await refusedFor(VOTES({}));
     expect(without?.message ?? '').not.toContain('were removed');
+  });
+});
+
+describe('submitVersion — App Storage erase', () => {
+  /** V1's `stars` capped 10 → 5 and erased; `status` filled. */
+  const ERASING = storage({
+    schema: V2_SCHEMA,
+    migrations: [
+      { op: 'default', path: '/status', value: 'draft' },
+      { op: 'erase', path: '/stars' },
+    ],
+  });
+
+  it('🔴 refuses a version that erases while erase is off for the app, before anything is inserted', async () => {
+    await expect(submit(ERASING)).rejects.toThrow(
+      '"erase" migration ops are not available for this app yet: storage.collections.cards ("/stars"). Use "remove" instead, which covers the same changes and keeps the stored values unserved.'
+    );
+    expect(s3Send).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('accepts it once erase is on for the app', async () => {
+    eraseOnFor.add(EXISTING_APP);
+    const result = await submit(ERASING);
+    expect(result.storageMigrationWarnings).toEqual([]);
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
   });
 });

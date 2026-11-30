@@ -508,6 +508,27 @@ describe('advanceStorageEraseRun', () => {
     });
   });
 
+  it('loads its target once per claim, however many pages it runs', async () => {
+    const pages: MigrateDocumentsResult[] = [
+      {
+        scanned: 100,
+        migrated: 1,
+        unchanged: 99,
+        failed: 0,
+        invalid: 0,
+        failures: [],
+        next: { scopeUid: 0, key: 'k100' },
+      },
+      { scanned: 3, migrated: 2, unchanged: 1, failed: 0, invalid: 0, failures: [], next: null },
+    ];
+    const store = { migrateDocuments: vi.fn(async () => pages.shift()!) };
+    const load = vi.fn(async () => READY);
+    const left = await advanceStorageEraseRun(run(), { store, load, isOn: on, persist: noPersist });
+    expect(store.migrateDocuments).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(left).toMatchObject({ status: 'completed', scanned: 103, erased: 3 });
+  });
+
   it('a run that erased everything it found completes', async () => {
     const { store } = scriptedStore([
       { key: 'k1', data: { bio: 'Long' }, stamp: { schemaMajor: 1, updatedAt: BEFORE } },

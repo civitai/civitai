@@ -394,6 +394,7 @@ describe("the runner after a later approval (F1: loadTarget supersedes only on a
     lastError: null,
     attempts: 0,
     claimToken: 'claim-1',
+    createdAt: null,
   };
   const page = {
     scanned: 1,

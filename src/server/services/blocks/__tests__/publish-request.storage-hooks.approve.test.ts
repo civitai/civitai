@@ -434,3 +434,84 @@ describe('approveRequest — App Storage extensions', () => {
     });
   });
 });
+
+/**
+ * App Storage ERASE at approve, through this file's harness: the gate (Flipt
+ * `app-blocks-storage-erase`, per app) and the erase-run reservation, both before anything is
+ * written. The rules are pinned on the service (`storage-erase-run.service.test.ts`); these pin
+ * that `approveRequest` calls them.
+ */
+describe('approveRequest — App Storage erase', () => {
+  const ERASE_APP = 'ab_eraser_7301';
+  const cardsOf = (stars: number, migrations?: unknown[]) => ({
+    blockId: SLUG,
+    version: '1.0.0',
+    name: 'Card Eraser',
+    contentRating: 'g',
+    scopes: ['apps:storage'],
+    storage: {
+      collections: {
+        cards: {
+          visibility: 'private',
+          schema: { type: 'object', properties: { stars: { type: 'integer', maximum: stars } } },
+          ...(migrations ? { migrations } : {}),
+        },
+      },
+    },
+  });
+  /** `stars` capped 10 → 5 and erased. */
+  const ERASING = cardsOf(5, [{ op: 'erase', path: '/stars' }]);
+  let eraseOn = false;
+
+  const eraseRunInserts = () =>
+    (dbMock.dbWrite.$queryRaw.mock.calls as unknown[][])
+      .filter(([strings]) =>
+        (strings as string[]).join('?').includes('INSERT INTO "app_storage_erase_runs"')
+      )
+      // The bound values in statement order; the retention interval (an inlined fragment) between.
+      .map(([, requestId, appBlockId, , collections, paths]) => [
+        requestId,
+        appBlockId,
+        collections,
+        paths,
+      ]);
+
+  beforeEach(async () => {
+    eraseOn = false;
+    h.isFlipt.mockImplementation(async (flag: string, entityId?: string) =>
+      flag === 'app-blocks-storage-erase' ? eraseOn && entityId === ERASE_APP : false
+    );
+    dbMock.dbRead.appBlock.findFirst.mockResolvedValue({
+      id: ERASE_APP,
+      appId: 'appblk-eraser',
+      repoUrl: null,
+      trustTier: 'unverified',
+      app: { allowedScopes: 0n, allowedOrigins: [], userId: SUBMITTER },
+    });
+    const approved = { ...cardsOf(10), version: '0.9.0' };
+    dbMock.dbWrite.appBlock.findFirst.mockResolvedValue({ id: ERASE_APP, manifest: approved });
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+      { id: 'pubreq_prev', manifest: approved },
+    ]);
+    await setBundle({ 'block.manifest.json': '{}' });
+    pendingRequest({ manifest: ERASING, files: [] });
+  });
+
+  it('🔴 erase off for the app: refused before anything is written, and no erase run is reserved', async () => {
+    const err = await rejection(approve());
+    expect(err?.message).toBe(
+      '"erase" migration ops are not available for this app yet: storage.collections.cards ("/stars"). Use "remove" instead, which covers the same changes and keeps the stored values unserved.'
+    );
+    expect(eraseRunInserts()).toEqual([]);
+    expectNothingShipped();
+  });
+
+  it('🔴 erase on for the app: the erase run is reserved for the request, collection and path', async () => {
+    eraseOn = true;
+    const err = await rejection(approve());
+    expect(err?.message ?? '').not.toContain('"erase" migration ops are not available');
+    expect(eraseRunInserts()).toEqual([
+      ['pubreq_hooks', ERASE_APP, ['cards'], [JSON.stringify(['/stars'])]],
+    ]);
+  });
+});

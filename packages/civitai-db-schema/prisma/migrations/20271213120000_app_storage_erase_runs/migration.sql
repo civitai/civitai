@@ -1,6 +1,7 @@
 -- App Blocks: App Storage ERASE runs — one row per (approved publish request, collection) whose
--- migration plan carries an `erase` op. Thirty days after the approve, the run deletes the erased
--- fields from the collection's production documents still stored as they were written before it.
+-- migration plan carries an `erase` op. Once the retention period after the approve has passed
+-- (APP_STORAGE_ERASE_RETENTION_DAYS), the run deletes the erased fields from the collection's
+-- production documents still stored as they were written before it.
 --
 -- NOT AUTO-APPLIED: a human runs this file by hand (see CLAUDE.md -> Database) against the MAIN
 -- database (the one `app_block_publish_requests` lives in, like
@@ -20,7 +21,8 @@ CREATE TABLE IF NOT EXISTS "app_storage_erase_runs" (
     "app_block_id" TEXT NOT NULL,
     -- The erased fields: a JSON array of JSON Pointers into a document's data.
     "paths" JSONB NOT NULL,
-    -- When the purge may start: the approve plus the retention period (30 days).
+    -- When the purge may start: the approve plus the retention period
+    -- (APP_STORAGE_ERASE_RETENTION_DAYS, block-storage.constants.ts).
     "due_at" TIMESTAMPTZ(6) NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'pending',
     -- Where the run stopped: the last { scopeUid, key } it read. NULL before the first page.
@@ -37,7 +39,8 @@ CREATE TABLE IF NOT EXISTS "app_storage_erase_runs" (
     -- A sample of the skipped and failed documents: [{ scopeUid, key, code }].
     "failures" JSONB NOT NULL DEFAULT '[]'::jsonb,
     "last_error" TEXT,
-    -- Consecutive failed attempts; at 5 the run is 'failed' and no longer picked.
+    -- Consecutive failed attempts; at STORAGE_ERASE_MAX_ATTEMPTS (storage-erase-run.service.ts)
+    -- the run is 'failed' and no longer picked.
     "attempts" INTEGER NOT NULL DEFAULT 0,
     -- The claim the current runner holds; a save under any other token is refused.
     "claim_token" TEXT,

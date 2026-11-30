@@ -1,5 +1,5 @@
-// App Storage ERASE — the purge behind a migration plan's `erase` op (operator decision D4: an
-// erase op plus a 30-day retention sweep).
+// App Storage ERASE — the purge behind a migration plan's `erase` op: an erase op, and a sweep that
+// deletes its stored values once the retention period after the approve has passed.
 //
 // WHAT AN ERASE IS: a `remove` whose stored values are also deleted. Served, it is a `remove`: it
 // covers the same breaking changes (`migrationOpCovers`), the in-place run applies it as one
@@ -59,6 +59,11 @@ import type {
 } from '~/server/services/apps/doc-store';
 import { getDocStoreMaintenance } from '~/server/services/apps/doc-store-maintenance.instance';
 import { approvedAsOf, enforcedManifestOf } from '~/server/services/apps/doc-store-schema-major';
+import {
+  FAILURE_SAMPLES_KEPT,
+  isAppFlagOn,
+  TRANSIENT_STORE_CODES,
+} from '~/server/services/apps/storage-migration-run.service';
 import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
 import {
@@ -89,13 +94,9 @@ export const STORAGE_ERASE_JOB_BATCH = 5;
 export const STORAGE_ERASE_MAX_ATTEMPTS = 5;
 /** A `running` row whose heartbeat is older than this is taken to be abandoned and re-claimed. */
 export const STORAGE_ERASE_STALE_MINUTES = 15;
-/** Skipped and failed documents kept on the row, across pages. */
-const FAILURE_SAMPLES_KEPT = 20;
 /** Inlined (`make_interval` has int4 overloads only, and Prisma binds a number as int8). */
 const STALE_INTERVAL = Prisma.raw(`make_interval(mins => ${STORAGE_ERASE_STALE_MINUTES})`);
 const RETENTION_INTERVAL = Prisma.raw(`make_interval(days => ${APP_STORAGE_ERASE_RETENTION_DAYS})`);
-/** Store error codes that are transient or the platform's own state: never counted as an attempt. */
-const TRANSIENT_STORE_CODES = ['storage_disabled', 'service_unavailable', 'rate_limited'] as const;
 
 /** Why a document holding an erased field was left as it was. */
 export type EraseSkipCode = 'unknown_major' | 'moved_by_chain';
@@ -170,13 +171,8 @@ export function erasePlansOf(
  * Whether erase is on for this app (`app-blocks-storage-erase`, entityId = the app block id). Never
  * rejects: absent, off, unreachable or an error reads as off.
  */
-export async function isStorageEraseOn(appBlockId: string): Promise<boolean> {
-  try {
-    const { FLIPT_FEATURE_FLAGS, isFlipt } = await import('~/server/flipt/client');
-    return (await isFlipt(FLIPT_FEATURE_FLAGS.APP_BLOCKS_STORAGE_ERASE, appBlockId)) === true;
-  } catch {
-    return false;
-  }
+export function isStorageEraseOn(appBlockId: string): Promise<boolean> {
+  return isAppFlagOn('APP_BLOCKS_STORAGE_ERASE', appBlockId);
 }
 
 /** The refusal of a version whose plan erases, for an app erase is not on for. */
@@ -230,8 +226,10 @@ const TABLE_MISSING_REFUSAL =
  * {@link APP_STORAGE_ERASE_RETENTION_DAYS} days from now, in ONE statement. Called on approve,
  * before the approval is written: a missing table REFUSES the approve (an approved erase with no
  * row would never purge). Idempotent: an approve retried after a failure (the request still pending)
- * moves a run that has not started to the new due time, so the period runs from the approve that
- * held, and keeps its first `created_at`, the earlier and so stricter cut for unstamped documents.
+ * moves a run that has made no progress (no cursor, nothing scanned) to the new due time, so the
+ * period runs from the approve that held, and keeps its first `created_at`, the earlier and so
+ * stricter cut for unstamped documents. Progress, not `started_at`: the sweep claims a due run
+ * whose request is still awaiting approval (which sets `started_at`) and leaves it untouched.
  * A no-op for a plan with no erase.
  */
 export async function reserveStorageEraseRuns(args: {
@@ -252,7 +250,7 @@ export async function reserveStorageEraseRuns(args: {
       FROM unnest(${collections}::text[], ${paths}::text[]) AS p(collection, paths)
       ON CONFLICT ("publish_request_id", "collection") DO UPDATE
         SET "paths" = EXCLUDED."paths", "due_at" = EXCLUDED."due_at"
-        WHERE "app_storage_erase_runs"."started_at" IS NULL
+        WHERE "app_storage_erase_runs"."cursor" IS NULL AND "app_storage_erase_runs"."scanned" = 0
       RETURNING 1
     `;
   } catch (err) {
@@ -446,6 +444,7 @@ export async function advanceStorageEraseRun(
     await deps.persist(state, done);
     return state;
   };
+  let ready: Extract<EraseTarget, { kind: 'ready' }> | undefined;
   for (let page = 0; page < (deps.maxPages ?? STORAGE_ERASE_MAX_PAGES); page++) {
     if (!(await isOn(state.appBlockId))) {
       return finish(
@@ -454,22 +453,27 @@ export async function advanceStorageEraseRun(
         false
       );
     }
-    let target: EraseTarget;
-    try {
-      target = await load(state);
-    } catch (err) {
-      return finish(
-        'pending',
-        err instanceof Error ? err.message.slice(0, 500) : String(err),
-        false
-      );
+    // The target once per claim (a transient error or a lost claim ends this call, and the next
+    // claim loads it again); the flag above, before every page.
+    if (ready === undefined) {
+      let target: EraseTarget;
+      try {
+        target = await load(state);
+      } catch (err) {
+        return finish(
+          'pending',
+          err instanceof Error ? err.message.slice(0, 500) : String(err),
+          false
+        );
+      }
+      if (target.kind === 'awaiting_approval') return finish('pending', state.lastError, false);
+      if (target.kind === 'superseded') {
+        return finish('superseded', 'the publish request was not approved', true);
+      }
+      if (target.kind === 'failed') return finish('failed', target.reason, true);
+      ready = target;
     }
-    if (target.kind === 'awaiting_approval') return finish('pending', state.lastError, false);
-    if (target.kind === 'superseded') {
-      return finish('superseded', 'the publish request was not approved', true);
-    }
-    if (target.kind === 'failed') return finish('failed', target.reason, true);
-    const ready = target;
+    const current = ready;
 
     // Skips of this page, by document: the store retries a document once on a lock timeout, and a
     // retried document must not count twice.
@@ -478,7 +482,7 @@ export async function advanceStorageEraseRun(
     try {
       result = await store.migrateDocuments(
         state.appBlockId,
-        ready.collection,
+        current.collection,
         (data, stamp) => {
           if (!stamp) throw new Error('an erase run pages its documents stamped');
           const id = `${stamp.scopeUid}\u0000${stamp.key}`;
@@ -487,8 +491,8 @@ export async function advanceStorageEraseRun(
             data,
             stamp,
             paths: state.paths,
-            migrations: ready.majors.migrations,
-            erasingMajor: ready.erasingMajor,
+            migrations: current.majors.migrations,
+            erasingMajor: current.erasingMajor,
             recordedAt: state.createdAt,
             onSkip: (code) => skips.set(id, { scopeUid: stamp.scopeUid, key: stamp.key, code }),
           });

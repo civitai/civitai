@@ -295,7 +295,10 @@ export const APP_STORAGE_MIGRATION_OPS = [
   'acknowledge',
 ] as const;
 export type AppStorageMigrationOpName = (typeof APP_STORAGE_MIGRATION_OPS)[number];
-/** Days after approve before an `erase` op's stored values are purged (operator decision D4). */
+/**
+ * Days after approve before an `erase` op's stored values are purged: the retention period in which
+ * the values are kept, unserved, before the sweep deletes them.
+ */
 export const APP_STORAGE_ERASE_RETENTION_DAYS = 30;
 /** Most ops one collection's `migrations` may declare. */
 export const APP_STORAGE_MAX_MIGRATION_OPS = 32;
