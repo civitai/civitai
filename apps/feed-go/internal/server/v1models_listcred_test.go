@@ -279,7 +279,7 @@ func TestServeParityV1ModelsListReplaysAnsweredKeys(t *testing.T) {
 // parityReplaysCredential on the list: exactly the answered-key class; any other class (a signed-out
 // answer, `[id]`'s api-key class) or a nil answer is no credentialed replay. Literal ledger.
 func TestParityReplaysCredentialOnListKeyAnswers(t *testing.T) {
-	if V1ModelsViewerAPIKeySignedOut != "api-key-signed-out" {
+	if V1ModelsViewerAPIKeySignedOut != "api-key-signed-out" { //nolint:gosec // G101: a metric label value, not a credential
 		t.Fatalf("V1ModelsViewerAPIKeySignedOut = %q", V1ModelsViewerAPIKeySignedOut)
 	}
 	for _, c := range []struct {
