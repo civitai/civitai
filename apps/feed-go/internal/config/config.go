@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
@@ -363,6 +364,12 @@ type Config struct {
 	// cookie, fetch the session user from the auth hub as the Node app does (auth.Resolver.HubFetch)
 	// instead of falling back (`session-cache-miss`).
 	SessionHubFetch bool
+	// SessionRollHandback is FEED_GO_SESSION_ROLL_HANDBACK (default off): a session due for Node's
+	// rolling refresh falls back as `session-roll-due` (auth.Resolver.RollHandback).
+	SessionRollHandback bool
+	// SessionUpdateAge is AUTH_SESSION_UPDATE_AGE (seconds; same var as the Node app), read as Node
+	// reads it: a missing, zero, negative or unparsable value is the 24h default.
+	SessionUpdateAge time.Duration
 	// AuthHubInternalURL is AUTH_HUB_INTERNAL_URL (same var as the Node app): where that fetch goes when
 	// set; unset, it goes to the token's issuer (AUTH_JWT_ISSUER).
 	AuthHubInternalURL string
@@ -623,6 +630,8 @@ func Load() (*Config, error) {
 	c.SysReadTimeout = time.Duration(ms) * time.Millisecond
 	c.RevocationMarkerCache = envSwitchOn(os.Getenv("SESSION_REVOCATION_CACHE"))
 	c.SessionHubFetch = boolEnv("FEED_GO_SESSION_HUB_FETCH", false)
+	c.SessionRollHandback = boolEnv("FEED_GO_SESSION_ROLL_HANDBACK", false)
+	c.SessionUpdateAge = sessionUpdateAge(os.Getenv("AUTH_SESSION_UPDATE_AGE"))
 	c.AuthHubInternalURL = os.Getenv("AUTH_HUB_INTERNAL_URL")
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
@@ -994,4 +1003,29 @@ func tierMetadataKey() string {
 		return v
 	}
 	return "tier"
+}
+
+// DefaultSessionUpdateAge is Node's default AUTH_SESSION_UPDATE_AGE (24h).
+const DefaultSessionUpdateAge = 24 * time.Hour
+
+// sessionUpdateAge reads AUTH_SESSION_UPDATE_AGE as `Number(v) || 24 * 60 * 60` does
+// (src/server/auth/session-client.ts) for a decimal value: seconds, fractions allowed; empty, zero or
+// unparsable is the default. A negative value is truthy in JavaScript, so Node keeps it (and rolls
+// every session) and so does this; Infinity never rolls, in both. Not mirrored: JavaScript's hex,
+// binary and octal literals ("0x10"), which read as the default here.
+func sessionUpdateAge(v string) time.Duration {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return DefaultSessionUpdateAge
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	switch {
+	case err != nil || f == 0 || math.IsNaN(f):
+		return DefaultSessionUpdateAge
+	case math.IsInf(f, 1) || f*float64(time.Second) >= math.MaxInt64:
+		return time.Duration(math.MaxInt64)
+	case math.IsInf(f, -1) || f*float64(time.Second) <= math.MinInt64:
+		return time.Duration(math.MinInt64)
+	}
+	return time.Duration(f * float64(time.Second))
 }

@@ -75,6 +75,37 @@ type Resolver struct {
 	// secret (getSessionUserById), a different hub call.
 	HubFetch bool
 	Hub      *authhub.Client
+	// RollHandback is FEED_GO_SESSION_ROLL_HANDBACK (default off): a session whose token is due for
+	// Node's rolling refresh falls back (`session-roll-due`) so Node answers it and re-sets the cookie.
+	// See rollDue.
+	RollHandback bool
+	// RollAfter is AUTH_SESSION_UPDATE_AGE as Node reads it (UPDATE_AGE_MS in
+	// src/server/auth/session-client.ts): the token age at which Node rolls the session.
+	RollAfter time.Duration
+	// CookieMode is sessionCookieMode(host) ("host" | "shared"), for rollSlot; nil reads as "shared".
+	CookieMode func(host string) string
+}
+
+// rollDue reports whether Node would roll this session's cookie on this request:
+// maybeRollHubCookie (src/server/auth/session-client.ts) mints a fresh token once the civ-token's
+// `iat` is at least AUTH_SESSION_UPDATE_AGE old, for a session getHubSession resolved, when the hub
+// origin (AUTH_JWT_ISSUER) is set. Only Node can do that (the hub call and the Set-Cookie), so an
+// answer computed here would leave a client that reaches only this service on a token that is never
+// extended. A missing or zero `iat` is never due, as Node's `!iat` check. Node also rolls only where
+// rollSlot (packages/civitai-auth/src/cookies.ts) names a slot: a token read from the host-only slot
+// always, one from the shared slot only when the site's cookie mode is shared.
+func (r *Resolver) rollDue(claims *Claims, tokenCookie, host string) bool {
+	if !r.RollHandback || r.RollAfter == 0 || r.Verifier == nil || r.Verifier.Issuer == "" {
+		return false
+	}
+	if claims.Iat == nil || *claims.Iat == 0 {
+		return false
+	}
+	if CookieSlot(tokenCookie) != "host" && r.CookieMode != nil && r.CookieMode(host) != "shared" {
+		return false
+	}
+	ageMs := float64(r.Verifier.tokenNow().UnixMilli()) - *claims.Iat*1000
+	return ageMs >= float64(r.RollAfter.Milliseconds())
 }
 
 // ModerationAccountUsername is MODERATION_ACCOUNT_USERNAME (packages/civitai-auth).
@@ -175,6 +206,10 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request) (*SessionUser
 	// Mirrors createSessionClient's confirmElevatedRevocation; the Node path decides.
 	if readFailed && (u.IsModerator || claims.ImpersonatedBy != nil) {
 		return nil, fallback.New("revocation-unconfirmed")
+	}
+	// Node rolls a resolved session's cookie once it is old enough; hand that request to it.
+	if r.rollDue(claims, tokenCookie, req.Host) {
+		return nil, fallback.New("session-roll-due")
 	}
 	if r.OnSlot != nil {
 		r.OnSlot(CookieSlot(tokenCookie))

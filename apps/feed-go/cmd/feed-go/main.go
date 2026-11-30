@@ -554,11 +554,18 @@ func run(log *slog.Logger) error {
 		OnSlot:              func(slot string) { metrics.SessionCookieSlot.WithLabelValues(slot).Inc() },
 		ModerationAccountID: cfg.ModerationAccountID,
 		HubFetch:            cfg.SessionHubFetch,
+		RollHandback:        cfg.SessionRollHandback,
+		RollAfter:           cfg.SessionUpdateAge,
+		CookieMode: func(host string) string {
+			mode, _ := cfg.ModeFor(host)
+			return mode
+		},
 	}
 	if cfg.SessionHubFetch {
 		resolver.Hub = &authhub.Client{Issuer: cfg.AuthIssuer, JWKSURI: cfg.AuthJWKSURI, InternalURL: cfg.AuthHubInternalURL}
 	}
 	log.Info("session hub fetch", "FEED_GO_SESSION_HUB_FETCH", cfg.SessionHubFetch, "AUTH_HUB_INTERNAL_URL_set", cfg.AuthHubInternalURL != "")
+	log.Info("session roll handback", "FEED_GO_SESSION_ROLL_HANDBACK", cfg.SessionRollHandback, "AUTH_SESSION_UPDATE_AGE", cfg.SessionUpdateAge.String())
 	if cfg.BearerAuth {
 		// API keys resolved from the app's principal cache (DESIGN.md §4.2); off, every one falls back.
 		resolver.APIKeys = &auth.APIKeys{Cache: packed, Secret: cfg.APIKeySecret, OrchestratorToken: cfg.OrchestratorServiceToken}

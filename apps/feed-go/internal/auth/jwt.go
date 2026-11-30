@@ -55,11 +55,14 @@ type Claims struct {
 	ImpExp         *float64        `json:"impExp"`
 	Sid            string          `json:"sid"`
 	Iat0           *float64        `json:"iat0"`
-	Iss            string          `json:"iss"`
-	Aud            json.RawMessage `json:"aud"`
-	Exp            *float64        `json:"exp"`
-	Nbf            *float64        `json:"nbf"`
-	Purpose        json.RawMessage `json:"purpose"`
+	// Iat is the token's own issue time in seconds: the age Node's rolling refresh reads
+	// (maybeRollHubCookie, src/server/auth/session-client.ts). Not checked by Verify.
+	Iat     *float64        `json:"iat"`
+	Iss     string          `json:"iss"`
+	Aud     json.RawMessage `json:"aud"`
+	Exp     *float64        `json:"exp"`
+	Nbf     *float64        `json:"nbf"`
+	Purpose json.RawMessage `json:"purpose"`
 }
 
 // UserID returns the numeric user id from `sub`, or 0. Only `sub`: resolveSessionUser

@@ -537,6 +537,18 @@ the authenticated viewer or for nobody.
   written back: the hub fills the cache itself. The code is `internal/authhub`, kept byte-identical
   with beacon-go's copy (its `parity_test.go`). An API key's miss is not fetched (Node's by-id read
   with the service secret is a different call): `session-cache-miss`.
+- Rolling refresh. Node extends a session by minting a fresh token once the civ-token's `iat` is at
+  least `AUTH_SESSION_UPDATE_AGE` old (seconds, default 24h; `maybeRollHubCookie`,
+  `src/server/auth/session-client.ts`), on a request whose session resolved, when the hub origin
+  (`AUTH_JWT_ISSUER`) is set and `rollSlot` names a slot (the host-only slot always, the shared slot
+  in shared cookie mode). Only Node can do that (the hub call and the Set-Cookie). With
+  `FEED_GO_SESSION_ROLL_HANDBACK` on (default off) such a request falls back as `session-roll-due`,
+  so Node answers it and re-sets the cookie; a client that otherwise reaches only this service keeps
+  rolling. Off, the request is answered here and its token is not extended. Once Node's roll succeeds
+  the next request carries a fresh `iat`, so a session hands back about once per update age, plus the
+  requests already in flight; while the hub cannot mint, every request of a due session hands back.
+  The eval harness's static tokens are older than 24h: its feed-go arm needs the same
+  `AUTH_SESSION_UPDATE_AGE` override as its Node arm before this is on there.
 - The shared moderation account (`CIVITAI_MODERATION_USER_ID`, or the reserved username in any casing)
   is never a session, as in `refuseModerationAccountSession`: refused by the token's `sub` before any
   lookup, and again by the resolved user's id or username. Signed out.
