@@ -211,9 +211,9 @@ Its scope is deliberately narrow — `mode IS NULL`, owner is a real user, and e
 `Private` or a non-owner holds elevated permissions. The owner-exclusion matters: owners hold their
 own elevated contributor row, so without it the predicate matches essentially every collection.
 
-**Both gates have to agree on what a member is.** `isMemberUser` reads the owner's tier off the hub
-session, which ranks comped tiers from `UserMembershipOverride` alongside real subscriptions, so the
-reconciler's `active_member` CTE unions that table in too. Reading `CustomerSubscription` alone there
+**Both gates have to agree on what a member is.** `isMemberTier` (`subscriptions.service`) reads
+the owner's tier off the hub session, which ranks comped tiers from `UserMembershipOverride`
+alongside real subscriptions, so the reconciler's `active_member` CTE unions that table in too. Reading `CustomerSubscription` alone there
 let a comped owner invite successfully and then get switched off the same night, with no billing
 state they could act on.
 
