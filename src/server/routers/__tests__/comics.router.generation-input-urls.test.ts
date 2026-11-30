@@ -264,7 +264,7 @@ describe('comics generation inputs the server loads', () => {
 
   it("sends a reference's unblocked images and leaves out a blocked one", async () => {
     dbMock.dbRead.comicReference.findMany.mockResolvedValue([{ id: 5, name: 'A' }]);
-    dbMock.dbRead.comicReference.findUnique.mockResolvedValue({
+    dbMock.dbWrite.comicReference.findUnique.mockResolvedValue({
       name: 'A',
       images: [
         {
@@ -290,7 +290,7 @@ describe('comics generation inputs the server loads', () => {
       { id: 5, name: 'A' },
       { id: 6, name: 'B' },
     ]);
-    dbMock.dbRead.comicReference.findUnique.mockImplementation((async (args: {
+    dbMock.dbWrite.comicReference.findUnique.mockImplementation((async (args: {
       where: { id: number };
     }) =>
       args.where.id === 5
@@ -319,7 +319,7 @@ describe('comics generation inputs the server loads', () => {
         { id: 5, name: 'Alpha' },
         { id: 6, name: 'Beta' },
       ]);
-      dbMock.dbRead.comicReference.findUnique.mockImplementation((async (args: {
+      dbMock.dbWrite.comicReference.findUnique.mockImplementation((async (args: {
         where: { id: number };
       }) => ({
         name: args.where.id === 5 ? 'Alpha' : 'Beta',
@@ -461,7 +461,7 @@ describe('comics generation inputs the server loads', () => {
     expect(dbMock.dbRead.comicReference.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: { in: [5] }, userId: USER_ID } })
     );
-    expect(dbMock.dbRead.comicReference.findUnique).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.comicReference.findUnique).not.toHaveBeenCalled();
   });
 });
 
@@ -486,7 +486,7 @@ describe('stored reference images sent to a generation', () => {
       { id: 5, name: 'A' },
       { id: 6, name: 'B' },
     ]);
-    dbMock.dbRead.comicReference.findUnique.mockImplementation((async (args: {
+    dbMock.dbWrite.comicReference.findUnique.mockImplementation((async (args: {
       where: { id: number };
     }) =>
       args.where.id === 5
