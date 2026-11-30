@@ -45,7 +45,10 @@ export async function isAppFlagOn(
  * default to "off": a null is never read as either answer.
  */
 export async function readAppFlag(
-  flag: 'APP_BLOCKS_STORAGE_MIGRATION_HOLD' | 'APP_BLOCKS_STORAGE_SERVE_TIME',
+  flag:
+    | 'APP_BLOCKS_STORAGE_MIGRATION_HOLD'
+    | 'APP_BLOCKS_STORAGE_SERVE_TIME'
+    | 'APP_BLOCKS_STORAGE_STAMP_BACKFILL',
   appBlockId: string
 ): Promise<boolean | null> {
   try {

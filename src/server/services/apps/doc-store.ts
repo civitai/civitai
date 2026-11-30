@@ -1247,6 +1247,32 @@ const SQL_MIGRATE_PAGE = `SELECT d.scope_uid, d.key, d.author_uid, d.author_kind
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3
     AND (d.scope_uid, d.key) > ($4::int, $5::text COLLATE "C")
   ORDER BY d.scope_uid, d.key LIMIT $6::int`;
+// THE STAMP BACKFILL (`stampUnstampedDocuments`): a page of a collection's unstamped production
+// documents, with the body and the last write each is stamped by inference from. `updated_at` is also read as
+// text, so the stamp statement compares the exact stored value (microseconds), not a JS Date.
+// $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key (the cursor), $6 limit
+const SQL_UNSTAMPED_PAGE = `SELECT d.scope_uid, d.key, d.data, d.updated_at,
+    d.updated_at::text AS updated_at_text
+  FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.schema_major IS NULL
+    AND (d.scope_uid, d.key) > ($4::int, $5::text COLLATE "C")
+  ORDER BY d.scope_uid, d.key LIMIT $6::int`;
+// Stamp ONE document, only while it is still unstamped and unwritten since the page read it (a
+// write stamps itself, and a body written since is not the one the stamp was inferred for). The
+// body, version, seq and `updated_at` are left as they are. $1 app, $2 ns, $3 coll, $4 scope_uid,
+// $5 key, $6 the major, $7 `updated_at` as the page read it (text)
+const SQL_STAMP_UNSTAMPED = `UPDATE appdata.doc d SET schema_major = $6::int
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int AND d.key = $5
+    AND d.schema_major IS NULL AND d.updated_at = $7::timestamptz
+  RETURNING 1`;
+// Whether a collection still holds an unstamped production document (the serve-time approve
+// guard). $1 app, $2 ns, $3 coll
+const SQL_HAS_UNSTAMPED = `SELECT EXISTS (SELECT 1 FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.schema_major IS NULL) AS unstamped`;
+// The same before the `schema_major` column exists: no document is stamped, so any document is.
+const SQL_HAS_ANY_DOC = `SELECT EXISTS (SELECT 1 FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3) AS unstamped`;
+
 // One document with what its migration needs, locked (LOCK ORDER (1)).
 // $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key
 const SQL_MIGRATE_LOCK_DOC = `SELECT d.data, d.size_bytes, d.author_uid, d.author_kind
@@ -1912,6 +1938,23 @@ export type MigrateDocumentsResult = {
    */
   failures: { scopeUid: number; key: string; code: string }[];
   /** The cursor of the next page, or null when there is none. */
+  next: MigrationCursor | null;
+};
+
+/** How the stamp backfill decides one unstamped document: a major, or why it is left NULL. */
+export type StampDecision = { major: number } | { skip: string };
+
+/** What one `stampUnstampedDocuments` page did. */
+export type StampUnstampedResult = {
+  /** Unstamped documents the page read. */
+  scanned: number;
+  /** Stamped with the decided major. */
+  stamped: number;
+  /** Left NULL by the decision (sampled in `failures` with its reason). */
+  skipped: number;
+  /** Written or stamped by someone else since the page read it: left as it now is. */
+  raced: number;
+  failures: { scopeUid: number; key: string; code: string }[];
   next: MigrationCursor | null;
 };
 
@@ -3308,6 +3351,13 @@ function buildDocStore(deps: DocStoreDeps) {
       reindex?: boolean;
       stamped?: boolean;
       served?: DocServe;
+      /**
+       * (with `stamped`) The major a rewritten document that has NO stamp is stamped with, from its
+       * stamp and body as they were before the rewrite; null leaves it unstamped. The erase purge:
+       * its rewrite moves `updated_at` to now, after which the time of the write the body came from
+       * is gone.
+       */
+      restamp?: (stamp: MigrationDocStamp, before: Record<string, unknown>) => number | null;
     } = {}
   ): Promise<MigrateDocumentsResult> {
     assertCollection(coll);
@@ -3439,7 +3489,26 @@ function buildDocStore(deps: DocStoreDeps) {
                     ceiling: scope !== 0 ? 'viewer' : 'author',
                   }
             );
-            await stampWrittenDoc(c, ctx, coll, scope, key, seq);
+            const restamped =
+              opts.restamp && (row.schema_major === null || row.schema_major === undefined)
+                ? opts.restamp(
+                    {
+                      scopeUid: scope,
+                      key,
+                      schemaMajor: null,
+                      updatedAt: new Date(row.updated_at as string | Date),
+                    },
+                    before
+                  )
+                : null;
+            await stampWrittenDoc(
+              c,
+              ctx,
+              restamped !== null ? { ...coll, schemaMajor: restamped } : coll,
+              scope,
+              key,
+              seq
+            );
             return { changed: true, invalid: stillInvalid(servedNext) };
           });
         // A lock wait that timed out (a burst of writes to this app) is retried once; the
@@ -3481,6 +3550,116 @@ function buildDocStore(deps: DocStoreDeps) {
       }
     }
     return result;
+  }
+
+  /**
+   * THE STAMP BACKFILL (`storage-stamp-backfill.service.ts`): one page of a collection's production
+   * documents with no `schema_major`, each stamped with `decide`'s major from its last write, or
+   * left NULL. A stamp never touches the body, version, seq or `updated_at`, and lands only while
+   * the document is still unstamped and unwritten since the page read it (a concurrent write
+   * stamps itself). Needs the hand-applied column: without it the page refuses with
+   * {@link DocStoreMigrationPendingError}. Every key space and hidden documents included.
+   */
+  async function stampUnstampedDocuments(
+    appId: string,
+    collection: string,
+    decide: (doc: {
+      scopeUid: number;
+      key: string;
+      updatedAt: Date;
+      data: Record<string, unknown>;
+    }) => StampDecision | Promise<StampDecision>,
+    opts: { after?: MigrationCursor | null; limit?: number } = {}
+  ): Promise<StampUnstampedResult> {
+    const limit = opts.limit ?? 100;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
+      throw new Error('doc-store: limit must be 1–1000');
+    }
+    const ctx: DocStoreContext = { appId, ns: PUBLISHED_NS, viewerUid: null };
+    const after = opts.after ?? { scopeUid: -1, key: '' };
+    if (!(await withTx(ctx, (c) => hasSchemaMajorColumn(c, ctx)))) {
+      throw new DocStoreMigrationPendingError(
+        SCHEMA_MAJOR_MIGRATION,
+        `doc-store: the stamp backfill needs the schema_major column (apply migration ${SCHEMA_MAJOR_MIGRATION})`
+      );
+    }
+    const page = await withTx(
+      ctx,
+      async (c) =>
+        (
+          await withStampRead(true, () =>
+            c.query(SQL_UNSTAMPED_PAGE, [
+              appId,
+              ctx.ns,
+              collection,
+              after.scopeUid,
+              after.key,
+              limit,
+            ])
+          )
+        ).rows
+    );
+    const result: StampUnstampedResult = {
+      scanned: page.length,
+      stamped: 0,
+      skipped: 0,
+      raced: 0,
+      failures: [],
+      next:
+        page.length < limit
+          ? null
+          : {
+              scopeUid: Number(page[page.length - 1].scope_uid),
+              key: page[page.length - 1].key as string,
+            },
+    };
+    for (const row of page) {
+      const scopeUid = Number(row.scope_uid);
+      const key = row.key as string;
+      const decision = await decide({
+        scopeUid,
+        key,
+        updatedAt: new Date(row.updated_at as string | Date),
+        data: row.data as Record<string, unknown>,
+      });
+      if ('skip' in decision) {
+        result.skipped += 1;
+        if (result.failures.length < MIGRATION_FAILURE_SAMPLES) {
+          result.failures.push({ scopeUid, key, code: decision.skip });
+        }
+        continue;
+      }
+      const res = await withTx(ctx, (c) =>
+        c.query(SQL_STAMP_UNSTAMPED, [
+          appId,
+          ctx.ns,
+          collection,
+          scopeUid,
+          key,
+          decision.major,
+          row.updated_at_text,
+        ])
+      );
+      if (res.rows.length > 0) result.stamped += 1;
+      else result.raced += 1;
+    }
+    return result;
+  }
+
+  /**
+   * Whether a collection still holds a production document with no `schema_major` (the
+   * serve-time approve guard). Before the column exists no document is stamped, so any document
+   * counts.
+   */
+  async function hasUnstampedDocuments(appId: string, coll: string): Promise<boolean> {
+    const ctx: DocStoreContext = { appId, ns: PUBLISHED_NS, viewerUid: null };
+    return withTx(ctx, async (c) => {
+      const column = await hasSchemaMajorColumn(c, ctx);
+      const res = await withStampRead(column, () =>
+        c.query(column ? SQL_HAS_UNSTAMPED : SQL_HAS_ANY_DOC, [appId, ctx.ns, coll])
+      );
+      return res.rows[0]?.unstamped === true;
+    });
   }
 
   // MAINTENANCE RUNS (`appdata.maint_run`): what is left of the rollout step 4 tooling, run in the
@@ -4159,6 +4338,8 @@ function buildDocStore(deps: DocStoreDeps) {
       wipeAccount,
       purgeApp,
       migrateDocuments,
+      stampUnstampedDocuments,
+      hasUnstampedDocuments,
       listMaintRuns,
       purgeDump,
       expireMaintDumps,

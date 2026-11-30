@@ -63,6 +63,7 @@ import {
   manifestHistoryAsOf,
 } from '~/server/services/apps/storage-schema-majors';
 import { readServeTime, serveAtCurrentMajor } from '~/server/services/apps/storage-serve-time';
+import { loadStampInference } from '~/server/services/apps/storage-stamp-backfill.service';
 import type { MigrationMutationOp } from '~/server/services/apps/storage-schema-migrations';
 import { applyMigrationOps } from '~/server/services/apps/storage-schema-migrations';
 import {
@@ -475,6 +476,15 @@ export async function advanceStorageEraseRun(
      * unreadable, the run waits.
      */
     serveTime?: (appBlockId: string) => Promise<boolean | null>;
+    /**
+     * The major a purged document with NO stamp is stamped with, from its last write before the
+     * purge (the stamp backfill's own rule, `createStampInference`): the purge moves `updated_at`
+     * to now, after which that write's time is gone and a later backfill would stamp it too high.
+     */
+    restampFor?: (
+      appBlockId: string,
+      collection: string
+    ) => Promise<(stamp: MigrationDocStamp, before: Record<string, unknown>) => number | null>;
     maxPages?: number;
     pageSize?: number;
   }
@@ -483,6 +493,16 @@ export async function advanceStorageEraseRun(
   const load = deps.load ?? loadEraseTarget;
   const isOn = deps.isOn ?? isStorageEraseOn;
   const serveTime = deps.serveTime ?? readServeTime;
+  const restampFor =
+    deps.restampFor ??
+    (async (appBlockId: string, collection: string) => {
+      const infer = await loadStampInference(appBlockId, collection);
+      return (stamp: MigrationDocStamp, before: Record<string, unknown>) => {
+        const decision = infer({ updatedAt: stamp.updatedAt, data: before });
+        return 'major' in decision ? decision.major : null;
+      };
+    });
+  let restamp: Awaited<ReturnType<typeof restampFor>> | undefined;
   const state: StorageEraseRun = { ...run, status: 'running' };
   const finish = async (status: StorageEraseStatus, lastError: string | null, done: boolean) => {
     state.status = status;
@@ -544,6 +564,7 @@ export async function advanceStorageEraseRun(
     const skips = new Map<string, { scopeUid: number; key: string; code: EraseSkipCode }>();
     let result;
     try {
+      restamp ??= await restampFor(state.appBlockId, current.collection.name);
       result = await store.migrateDocuments(
         state.appBlockId,
         current.collection,
@@ -565,6 +586,7 @@ export async function advanceStorageEraseRun(
           after: state.cursor,
           limit: deps.pageSize ?? STORAGE_ERASE_PAGE,
           stamped: true,
+          restamp,
           ...(serve ? { served: serve } : {}),
         }
       );

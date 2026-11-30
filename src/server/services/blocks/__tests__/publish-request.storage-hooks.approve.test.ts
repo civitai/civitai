@@ -1,8 +1,9 @@
 import { createHash } from 'crypto';
 import JSZip from 'jszip';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as StorageConstants from '~/shared/constants/block-storage.constants';
 import type * as FliptClient from '~/server/flipt/client';
+import type { Harness } from '~/server/services/apps/__tests__/doc-store.harness';
 
 /**
  * App Storage PERMISSION HOOKS — the approve re-check, through the real `approveRequest`.
@@ -24,6 +25,13 @@ const h = vi.hoisted(() => ({
   getSessionUserById: vi.fn(),
   tree: new Map<string, string>(),
   blobs: new Map<string, Buffer>(),
+  /** The document store's database (PGlite), for the serve-time unstamped-documents guard. */
+  appdata: null as unknown,
+}));
+vi.mock('~/server/db/appdataDb', () => ({
+  get appdataDb() {
+    return h.appdata;
+  },
 }));
 
 vi.mock('~/shared/constants/block-storage.constants', async (importOriginal) => {
@@ -186,6 +194,39 @@ describe('approveRequest — App Storage serve time', () => {
     await rejection(approve());
     expect(reservedRuns()).toEqual([{ cards: [{ op: 'reindex', build: ['stars'] }] }]);
   });
+
+  describe('serve time on, a migrated collection still holding an unstamped document (HQ f_a32919dc67ae)', () => {
+    const putCard = async (schemaMajor?: number) => {
+      const { createDocStore } = await import('~/server/services/apps/doc-store');
+      const { parseManifestStorage } = await import('~/shared/constants/block-storage.constants');
+      const config = parseManifestStorage(cardsOf(10)).collections.get('cards');
+      if (!config) throw new Error('cards not declared');
+      await createDocStore({ db: harness.db }).put(
+        { appId: SERVE_APP, ns: 'prod', viewerUid: SUBMITTER },
+        { name: 'cards', config, ...(schemaMajor !== undefined ? { schemaMajor } : {}) },
+        `k-${schemaMajor ?? 'none'}`,
+        { stars: 7 }
+      );
+    };
+
+    it('🔴 refused before anything is written, naming the collection, and no run is reserved', async () => {
+      serveOn = true;
+      await putCard(1);
+      await putCard(undefined);
+      const err = await rejection(approve());
+      expect(err?.message).toBe(
+        'App Storage cannot migrate this version yet: a stamp sweep is pending for storage.collections.cards; approve again once it completes. Nothing was changed.'
+      );
+      expect(reservedRuns()).toEqual([]);
+      expectNothingShipped();
+      // Control: once every document carries a stamp, the same approve reserves its reindex run.
+      await harness.raw(`UPDATE appdata.doc d SET schema_major = 1 WHERE d.app_id = $1`, [
+        SERVE_APP,
+      ]);
+      await rejection(approve());
+      expect(reservedRuns()).toEqual([{ cards: [{ op: 'reindex', build: ['stars'] }] }]);
+    });
+  });
 });
 
 const { approveRequest } = await import('~/server/services/blocks/publish-request.service');
@@ -250,6 +291,20 @@ const sourceInserts = () =>
   (dbMock.dbWrite.$executeRaw.mock.calls as unknown[][])
     .filter(([strings]) => (strings as string[]).join('?').includes('app_storage_hook_sources'))
     .map(([, shas]) => shas);
+
+// The document store's database for the whole file, set before any approve runs: the maintenance
+// instance keeps the database it was first built with. Empty unless a case writes to it.
+let harness: Harness;
+beforeAll(async () => {
+  const { createPgliteHarness } = await import(
+    '~/server/services/apps/__tests__/doc-store.harness'
+  );
+  harness = await createPgliteHarness({ rls: true, schemaMajor: true });
+  h.appdata = harness.db;
+}, 60_000);
+afterAll(async () => {
+  await harness?.close();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();

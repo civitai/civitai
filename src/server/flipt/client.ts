@@ -519,18 +519,16 @@ export enum FLIPT_FEATURE_FLAGS {
   // hand-applied migration `20271213120000_app_storage_erase_runs`. Everything else (what off
   // refuses and pauses): `storage-erase-run.service.ts`.
   APP_BLOCKS_STORAGE_ERASE = 'app-blocks-storage-erase',
-  // App Storage SERVE-TIME MIGRATIONS. EVALUATED PER APP (entityId = the app block id whose
-  // documents are read, the SOURCE app through an import; NO context). On, approve reserves no data
-  // run for the app (reindex runs only), its runs never rewrite a document, and
-  // `app-blocks-storage-migration-hold` no longer parks them; so lift that hold only once this is
-  // on for every app. Reads fail SAFE (unreadable: served as stored); the decisions that would
-  // rewrite in place fail CLOSED (`readServeTime`: unreadable refuses a version with a data plan at
-  // approve, and parks runs). 🔴 So the key must exist in flag state (enabled: false) before this
-  // code serves traffic, or every such approve is refused. 🔴 One-way per app: once an approve ran
-  // under it, stored bodies stay in their old shapes, and turning it off serves them unmigrated.
-  // 🔴 Never roll back past this code once the hold is lifted: older code runs data plans in place.
-  // See `storage-serve-time.ts`.
+  // App Storage SERVE-TIME MIGRATIONS (`storage-serve-time.ts`). Evaluated per app by the SOURCE
+  // app block id (NO context). 🔴 The key must exist in flag state before this code serves traffic.
+  // 🔴 One-way per app. 🔴 Never roll back past this code once the migration hold is lifted.
   APP_BLOCKS_STORAGE_SERVE_TIME = 'app-blocks-storage-serve-time',
+  // App Storage STAMP BACKFILL. EVALUATED PER APP (entityId = the app block id, NO context), read
+  // fail-closed: absent, off or unreadable runs nothing. On, the `run-storage-stamp-backfill` job
+  // stamps the app's unstamped production documents with the major inferred from their last write
+  // (`storage-stamp-backfill.service.ts`); `app-blocks-storage-serve-time` goes on only after.
+  // Needs the hand-applied table `app_storage_stamp_backfill_runs`.
+  APP_BLOCKS_STORAGE_STAMP_BACKFILL = 'app-blocks-storage-stamp-backfill',
   // A shared document PUT that would change no stored row is free of the shared-write budget:
   // when the body's content hash and index rows equal the stored document's (the caller's own,
   // visible, at the version any `ifVersion` names), the route answers with the stored document
