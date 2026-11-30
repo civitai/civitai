@@ -1994,7 +1994,8 @@ export async function pickWinnersForChallenge(
         process = 'Deterministic award: fewer than 2 distinct entrants';
         outcome = 'Sole entrant awarded place 1 without LLM judging';
 
-        // A run whose claim was revoked writes no winner rows: a replacing run may have refunded.
+        // Early exit only: createChallengeWinners, which locks the row on this claim, is the guard
+        // that keeps a revoked run (whose replacement may have refunded) from writing winner rows.
         if (!(await challengeClaimStillHeld(currentChallenge.challengeId, claimedAt))) {
           logClaimLost(currentChallenge.challengeId, 'pre-winner-rows');
           return;
@@ -2175,7 +2176,8 @@ export async function pickWinnersForChallenge(
           ],
         }));
 
-        // A run whose claim was revoked writes no winner rows: a replacing run may have refunded.
+        // Early exit only: createChallengeWinners, which locks the row on this claim, is the guard
+        // that keeps a revoked run (whose replacement may have refunded) from writing winner rows.
         if (!(await challengeClaimStillHeld(currentChallenge.challengeId, claimedAt))) {
           logClaimLost(currentChallenge.challengeId, 'pre-winner-rows');
           return;

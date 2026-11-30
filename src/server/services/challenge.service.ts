@@ -3088,7 +3088,8 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         ],
       }));
 
-      // A run whose claim was revoked writes no winner rows: a replacing run may have refunded.
+      // Early exit only: createChallengeWinners, which locks the row on this claim, is the guard
+      // that keeps a revoked run (whose replacement may have refunded) from writing winner rows.
       if (!(await challengeClaimStillHeld(challengeId, claimed))) throw settlementConflict();
 
       // Create ChallengeWinner records, then pay the placement that is PERSISTED rather than the
