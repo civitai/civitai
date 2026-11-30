@@ -82,8 +82,6 @@ const FILE = {
   hashes: { SHA256: 'A'.repeat(64) },
 };
 
-// The owner's own key scoped to the route: it keeps the owner's access, not the owner's view of a
-// POI flag, which is moderation state.
 const SCOPED_KEY = {
   headers: { authorization: 'Bearer key' },
   context: {

@@ -590,7 +590,13 @@ export const getModelsRaw = async ({
   faceBrowsingLevel,
   coverage,
   includeWithheld,
+  ownerView = true,
 }: {
+  /**
+   * Whether `user` reads their own taken-down and POI models as their owner: a session or a
+   * full-access key (`isSessionOrFullUserKey`). Their own drafts follow `user` either way.
+   */
+  ownerView?: boolean;
   input: Omit<GetAllModelsOutput, 'limit' | 'page'> & {
     take?: number;
     skip?: number;
@@ -795,6 +801,7 @@ export const getModelsRaw = async ({
 
   const userId = sessionUser?.id;
   const isModerator = sessionUser?.isModerator ?? false;
+  const moderationOwnerId = ownerView || isModerator ? userId : undefined;
 
   // Determine which query path to use for base model filtering
   // When using base model metrics, we JOIN ModelBaseModelMetric and use mbm.* for denormalized fields
@@ -849,15 +856,15 @@ export const getModelsRaw = async ({
       modelNotWithheldSql({
         mode: Prisma.sql`${pSql}."mode"`,
         ownerId: Prisma.raw('mm."userId"'),
-        signedIn: !!userId,
-        viewerId: userId,
+        signedIn: !!moderationOwnerId,
+        viewerId: moderationOwnerId,
         isModerator,
       })
     );
   }
 
   if (disablePoi) {
-    AND.push(Prisma.sql`(${pSql}."poi" = false OR mm."userId" = ${userId})`);
+    AND.push(Prisma.sql`(${pSql}."poi" = false OR mm."userId" = ${moderationOwnerId})`);
   }
   if (disableMinor) {
     AND.push(
@@ -2040,6 +2047,7 @@ export const getModelsWithImagesAndModelVersions = async ({
   const { items, isPrivate, nextCursor } = await getModelsRaw({
     input: rawInput,
     user,
+    ownerView: heldViewer ?? true,
     domain,
     include: ['cosmetics'],
     eventDecorationViewer,

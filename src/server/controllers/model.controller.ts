@@ -2165,6 +2165,7 @@ export const getAssociatedResourcesCardDataHandler = async ({
       modelResources?.length > 0
         ? await getModelsRaw({
             user,
+            ownerView: isSessionOrFullUserKey(ctx),
             input: modelInput,
           })
         : { items: [] };

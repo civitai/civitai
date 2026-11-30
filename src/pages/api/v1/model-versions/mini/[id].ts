@@ -310,7 +310,6 @@ async function handler(
     WHERE ${Prisma.join(where, ' AND ')}
   `;
   // Same answer as an unknown id, so the response does not reveal that the version exists.
-  // A POI flag is moderation state: a scoped key does not read its owner's POI model.
   const poiViewer = credential.ownerView || user?.isModerator ? user : undefined;
   if (!modelVersion || !canViewPoiModel(modelVersion.poi, modelVersion.modelUserId, poiViewer))
     return modelNotFound(res);

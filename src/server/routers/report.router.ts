@@ -4,7 +4,7 @@ import {
   getRecentAppealsHandler,
 } from '~/server/controllers/report.controller';
 import { CacheTTL } from '~/server/common/constants';
-import { rateLimit } from '~/server/middleware.trpc';
+import { ownerViewOnly, rateLimit } from '~/server/middleware.trpc';
 import { getByIdSchema } from '~/server/schema/base.schema';
 import {
   createEntityAppealSchema,
@@ -35,20 +35,24 @@ export const reportRouter = router({
   // #region [appeal]
   getRecentAppeals: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
+    .use(ownerViewOnly)
     .input(getRecentAppealsSchema)
     .query(getRecentAppealsHandler),
   getAppealDetails: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
+    .use(ownerViewOnly)
     .input(getByIdSchema)
     .query(({ input, ctx }) =>
       getAppealDetails({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator })
     ),
   getLatestAppeal: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
+    .use(ownerViewOnly)
     .input(getLatestAppealSchema)
     .query(({ input, ctx }) => getLatestAppeal({ ...input, userId: ctx.user.id })),
   getLockReviewState: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
+    .use(ownerViewOnly)
     .input(getByIdSchema)
     .query(({ input, ctx }) =>
       getLockReviewState({

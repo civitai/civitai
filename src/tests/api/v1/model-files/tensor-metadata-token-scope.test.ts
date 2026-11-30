@@ -133,7 +133,6 @@ describe('/api/v1/model-files/[id]/tensor-metadata, the system account', () => {
   );
 });
 
-// A POI flag is moderation state: the owner's ModelsRead key does not read past it.
 describe('/api/v1/model-files/[id]/tensor-metadata, the POI owner view', () => {
   it.each([
     ['a ModelsRead key', key(TokenScope.ModelsRead), false],

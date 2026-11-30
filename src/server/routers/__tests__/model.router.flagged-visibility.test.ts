@@ -64,7 +64,6 @@ const VIEWERS = {
   other: { id: 8, isModerator: false },
   owner: { id: OWNER, isModerator: false },
   moderator: { id: 1, isModerator: true },
-  // The owner on a key scoped to the procedure: a POI flag is moderation state it does not read.
   ownerScopedKey: { id: OWNER, isModerator: false },
 } as const;
 type ViewerKey = keyof typeof VIEWERS;

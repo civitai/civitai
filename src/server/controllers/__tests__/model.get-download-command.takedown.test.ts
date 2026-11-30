@@ -283,7 +283,7 @@ describe('model.getDownloadCommand on a POI-flagged model', () => {
     expect((await call(OWNER))?.commands).toHaveLength(1);
   });
 
-  it("is not found on the owner's scoped key: a POI flag is moderation state", async () => {
+  it("is not found on the owner's scoped key", async () => {
     givenModel({ poi: true });
 
     await expect(call(OWNER, {}, SCOPED_KEY)).rejects.toMatchObject({ code: 'NOT_FOUND' });

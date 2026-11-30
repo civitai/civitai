@@ -152,8 +152,7 @@ import { readModelPoiAndOwnerViaKysely } from '~/server/services/hot-reads-6.rea
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
- * 404s a lookup of a model the viewer may not see. `pick` reads the model id from the input. A POI
- * flag is moderation state, so only a session or full-access key reads its own POI model.
+ * 404s a lookup of a model the viewer may not see. `pick` reads the model id from the input.
  */
 const modelVisibleToViewer = (pick: (input: any) => number | undefined) =>
   middleware(async ({ ctx, next, input }) => {

@@ -423,8 +423,6 @@ describe('models/[modelVersionId], a bearer the session layer recorded nothing f
   });
 });
 
-// A POI flag is moderation state: the owner's key scoped to the route keeps the owner's access to
-// their files, but not the owner's view of the flag.
 describe.each(ROUTES)('%s, the POI owner view', (...route) => {
   const poiOwnerView = () => mockGetFileForModelVersion.mock.calls.at(-1)?.[0]?.poiOwnerView;
 
