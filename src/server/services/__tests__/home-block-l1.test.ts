@@ -110,6 +110,36 @@ const EXPECTED_A = {
 };
 const EXPECTED_B = { ...EXPECTED_A, id: 12, userId: 2, index: 3 };
 
+// The home page reads a system block's clone by its source's id (homeBlockContentId), which is
+// right only while the two reads are one entry. An invariant guard: it held before that change.
+describe('a clone and its system block', () => {
+  const SOURCE = { id: 5, userId: -1, index: 2, sourceId: null };
+  it.each([
+    [HomeBlockType.Leaderboard, {}],
+    [HomeBlockType.Announcement, {}],
+    [HomeBlockType.Feed, {}],
+    [HomeBlockType.FeaturedCollections, {}],
+    [HomeBlockType.CosmeticShop, { cosmeticShopSection: { id: 8 } }],
+  ])('%s: read one shared entry, built once, each with its own row', async (type, metadata) => {
+    const clone = await getHomeBlockCached(
+      { ...ROW_A, type, metadata } as never,
+      undefined,
+      metadata as never,
+      homeBlockSource
+    );
+    const source = await getHomeBlockCached(
+      { ...SOURCE, type, metadata } as never,
+      undefined,
+      metadata as never,
+      homeBlockSource
+    );
+    expect(getHomeBlockData).toHaveBeenCalledTimes(1);
+    const content = { leaderboards: [{ id: 'board-none-1' }], type, metadata };
+    expect(clone).toEqual({ ...content, ...ROW_A });
+    expect(source).toEqual({ ...content, ...SOURCE });
+  });
+});
+
 describe('home-block-server-cache', () => {
   it('off: every call reads the shared Redis entry (the old path)', async () => {
     const out = await serveBothRows();
@@ -580,5 +610,44 @@ describe('hiding an image refreshes the home blocks holding it', () => {
     await expect(writeModeratorBlock([1])).resolves.toBeDefined();
     expect(dbMock.dbRead.$queryRaw).toHaveBeenCalled();
     expect(await ingestionOf(1)).toBe('Blocked');
+  });
+});
+
+// `onTier` is what `home_block_get_total` counts (pinned through getHomeBlockById in
+// home-block-get-counter.test.ts): told once per returning call where the answer came from.
+describe('getHomeBlockCached onTier', () => {
+  async function tiersOf(calls: number, block: object = leaderboard(ROW_A)) {
+    const tiers: string[] = [];
+    for (let i = 0; i < calls; i++)
+      await getHomeBlockCached(block as never, undefined, {}, homeBlockSource, (t) =>
+        tiers.push(t)
+      );
+    return tiers;
+  }
+
+  it('L1 off: a cold call is a miss, the next ones are Redis hits', async () => {
+    expect(await tiersOf(3)).toEqual(['miss', 'redis', 'redis']);
+  });
+
+  it('L1 on: a cold call is a miss, the next ones are L1 hits', async () => {
+    setFlag(true);
+    expect(await tiersOf(3)).toEqual(['miss', 'l1', 'l1']);
+  });
+
+  it('L1 on: an entry already in Redis is a Redis hit first, then L1', async () => {
+    store.set('packed:home-blocks:Leaderboard:5:unscoped', JSON.stringify({ leaderboards: [] }));
+    setFlag(true);
+    expect(await tiersOf(2)).toEqual(['redis', 'l1']);
+  });
+
+  it('a block that builds to nothing is still a miss (built from source, nothing stored)', async () => {
+    getHomeBlockData.mockResolvedValue(null);
+    expect(await tiersOf(2)).toEqual(['miss', 'miss']);
+  });
+
+  it('a row with no identifier reports no_identifier and reads nothing', async () => {
+    const shop = { id: 12, type: HomeBlockType.CosmeticShop, metadata: {} };
+    expect(await tiersOf(1, shop)).toEqual(['no_identifier']);
+    expect(packedGet).not.toHaveBeenCalled();
   });
 });

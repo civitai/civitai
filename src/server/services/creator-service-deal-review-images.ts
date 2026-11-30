@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { dbWrite } from '~/server/db/client';
 import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { createScanImage, readObject } from '~/server/services/creator-service-deal-file.service';
+import { finalCsamHeldSql } from '~/server/services/creator-service-deal-file-held-sql';
 import { liveFile } from '~/server/services/creator-service-deal-file-sql';
 import { dealFinalsClear } from '~/server/services/creator-service-escrow.service';
 import { buildEntryScanCopy } from '~/server/utils/service-deal-preview';
@@ -11,6 +12,10 @@ import {
   SERVICE_DEAL_REVIEW_IMAGE_MAX,
   SERVICE_PREVIEW_MIME_TYPES,
 } from '~/shared/constants/creator-services.constants';
+import {
+  reviewImageLevelSql,
+  reviewImageVisibleSql,
+} from '~/server/services/creator-service-review-image-sql';
 
 /** Still images only: a review's video waits on the streamed video scan copy. */
 const IMAGE_MIMES = Prisma.join(
@@ -21,8 +26,9 @@ const SOURCE_MAX_BYTES = 50 * 1024 * 1024;
 
 /**
  * The finals a buyer may attach to their review, with `r` the review, `d` its deal and `f` the
- * file: a still image of the current round that passed its scans and is still kept, on a deal that
- * was never disputed and whose finals all cleared, of a service whose seller allows review work.
+ * file: a still image of the current round that passed its scans, is still kept and is not held
+ * (`finalCsamHeldSql`), on a deal that was never disputed and whose finals all cleared, of a service
+ * whose seller allows review work.
  */
 const attachable = (userId: number) => Prisma.sql`(
   r."buyerId" = ${userId}::int AND r."hiddenAt" IS NULL
@@ -33,6 +39,7 @@ const attachable = (userId: number) => Prisma.sql`(
   AND f."round" = d."revisionsUsed" AND ${liveFile(Prisma.sql`f`)}
   AND f."status" = 'Ready'::"ServiceDealFileStatus" AND f."scanStatus" = 'Passed'::"ServiceDealFileScanStatus"
   AND f."mimeType" IN (${IMAGE_MIMES}) AND f."size" <= ${SOURCE_MAX_BYTES}
+  AND NOT ${finalCsamHeldSql(Prisma.sql`f."id"`)}
   AND NOT EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri
     WHERE ri."reviewId" = r."id" AND ri."sourceFileId" = f."id")
 )`;
@@ -119,22 +126,6 @@ export async function attachFinalToReview({
   return attached;
 }
 
-/**
- * True in SQL when a review image may be shown at `levels` (the viewer's levels, already limited to
- * what the domain serves), with `i` the image, `r` its review and `d` the deal. It is rated at the
- * deal's level, so an X deal's image that scanned PG is still X.
- */
-export const reviewImageVisibleSql = (
-  levels: number,
-  { includeHidden = false } = {}
-) => Prisma.sql`(
-  (${includeHidden} OR r."hiddenAt" IS NULL) AND i."ingestion" = 'Scanned'::"ImageIngestionStatus" AND NOT i."tosViolation"
-  AND i."needsReview" IS NULL AND NOT i."poi" AND NOT i."minor"
-  AND i."nsfwLevel" BETWEEN 1 AND d."maxNsfwLevel"
-  AND (GREATEST(i."nsfwLevel", d."maxNsfwLevel") & ${levels}::int) <> 0
-  AND EXISTS (SELECT 1 FROM "ServiceOffering" o WHERE o."id" = d."offeringId" AND o."allowReviewWork")
-)`;
-
 /** The shown images of a review, in attach order; `includeHidden` for a moderator. */
 export async function getReviewImages({
   reviewId,
@@ -146,7 +137,7 @@ export async function getReviewImages({
   includeHidden?: boolean;
 }) {
   return dbWrite.$queryRaw<{ id: number; url: string; nsfwLevel: number }[]>`
-    SELECT i."id", i."url", GREATEST(i."nsfwLevel", d."maxNsfwLevel") AS "nsfwLevel"
+    SELECT i."id", i."url", ${reviewImageLevelSql} AS "nsfwLevel"
     FROM "ServiceDealReviewImage" ri
     JOIN "Image" i ON i."id" = ri."imageId"
     JOIN "ServiceDealReview" r ON r."id" = ri."reviewId"

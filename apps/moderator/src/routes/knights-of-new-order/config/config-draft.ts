@@ -61,10 +61,25 @@ export const NUMBER_ROWS: Record<NumberKey, { unit: string; percent?: true; desc
       unit: 'days',
       description: 'A question nobody has answered for this long is closed.',
     },
+    yesNoReportThreshold: {
+      unit: 'players',
+      description:
+        'Players who must report a question before it stops being served to anyone and waits for a moderator in Trials, Questions, Reported.',
+    },
     harvestHiddenCheckShare: {
       unit: '%',
       percent: true,
       description: 'Share of new moderator rulings used as skill checks instead of trials.',
+    },
+    inquisitorMaxOpen: {
+      unit: 'reviews',
+      description:
+        'Open reviews the in-game inquisitor queue keeps. Past it, the oldest ones no moderator has voted on expire, so the queue shows recent images.',
+    },
+    skillCheckPoolCap: {
+      unit: 'checks',
+      description:
+        'Skill checks two moderators confirmed in game that are kept. When full, the oldest is retired as a new one comes in; a lower cap retires down to it at the next confirmed check.',
     },
   };
 
@@ -72,6 +87,15 @@ type ToggleOption = { value: ToggleChoice; label: string };
 
 /** Positive labels, the Knights default first. `on`/`off` are the stored boolean (true/false), whatever the label says. */
 export const TOGGLE_ROWS: Record<ToggleKey, { description: string; options: ToggleOption[] }> = {
+  yesNoPlayerDefault: {
+    description:
+      'Whether players who never touched the questions switch in Knights settings get yes/no questions. Default follows KNIGHTS_YESNO_PLAYER_DEFAULT, which is off unless set to on. A player\'s own choice always wins.',
+    options: [
+      { value: 'default', label: 'Default' },
+      { value: 'on', label: 'On' },
+      { value: 'off', label: 'Off' },
+    ],
+  },
   apprenticeSmites: {
     description: 'Too many wrong answers earn an Acolyte a smite.',
     options: [
@@ -102,6 +126,24 @@ export const TOGGLE_ROWS: Record<ToggleKey, { description: string; options: Togg
       { value: 'default', label: 'Default' },
       { value: 'off', label: 'On' },
       { value: 'on', label: 'Off' },
+    ],
+  },
+  inquisitorQueue: {
+    description:
+      'Moderators review settled ratings in the game on /play, and two agreeing moderators add skill checks served to Acolytes and Knights. Off, no review opens and the mod-confirmed pool is not served.',
+    options: [
+      { value: 'default', label: 'Default' },
+      { value: 'off', label: 'Off' },
+      { value: 'on', label: 'On' },
+    ],
+  },
+  skillCheckServeJudged: {
+    description:
+      'On, a player can be served a mod-confirmed skill check on an image they already judged in the queue or answered as an Acolyte. Never the same check twice.',
+    options: [
+      { value: 'default', label: 'Default' },
+      { value: 'off', label: 'Off' },
+      { value: 'on', label: 'On' },
     ],
   },
   signalsDisabled: {

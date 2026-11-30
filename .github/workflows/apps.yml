@@ -52,6 +52,9 @@ name: App suites
 #       browsing-level bits) and its one-approved-block rule to them.
 #   containers/notification-db/docker-init/**
 #       the DDL apps/notifications' behavioural test builds its database from.
+#   src/shared/remix-apps/__tests__/__goldens__/**
+#       the generated remix modules and dry-run traces apps/storage-hook-runner replays on the real
+#       runner, so a template change runs that check.
 #   package.json
 #       also read directly by apps/assistant-runner's SDK version tests.
 #
@@ -140,6 +143,7 @@ on:
       - 'src/shared/constants/browsingLevel.constants.ts'
       - 'src/server/services/apps/data-read-grant.ts'
       - 'src/server/services/knights/**'
+      - 'src/shared/remix-apps/__tests__/__goldens__/**'
       - 'containers/notification-db/docker-init/**'
   push:
     branches: [main]
@@ -205,6 +209,39 @@ jobs:
       # package, and collects every failure. See its header.
       - name: Typecheck apps
         run: node scripts/ci/typecheck-apps.mjs
+
+  # The creator-studio production build: svelte-check and the app suites don't run vite build's parse; this does.
+  # Placeholder DB URLs only let postbuild analyse import the server modules; nothing connects.
+  creator-studio-build:
+    name: Creator Studio build
+    runs-on: ${{ github.repository == 'civitai/civitai' && vars.CIVITAI_DC_OFF != 'true' && !endsWith(github.actor, '[bot]') && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && 'civitai-dc' || 'ubuntu-latest' }}
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - uses: ./.github/actions/pnpm-store-restore
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/pnpm-store-save
+
+      # `pnpm --filter` exits 0 when the name matches nothing, so the step also asserts the build wrote output.
+      - name: Build creator-studio
+        env:
+          DATABASE_URL: postgres://ci:ci@127.0.0.1:1/ci
+          DATABASE_REPLICA_URL: postgres://ci:ci@127.0.0.1:1/ci
+        run: |
+          rm -rf apps/creator-studio/.svelte-kit/output
+          pnpm --filter @civitai/creator-studio-app build
+          test -d apps/creator-studio/.svelte-kit/output/server
 
   apps:
     # Renaming is safe: neither `main` nor `release` has any required_status_checks (re-verified
@@ -333,7 +370,7 @@ jobs:
           SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           set -f
-          pnpm exec vitest run $VITEST_PROJECT_ARGS --shard="$SHARD/$SHARD_TOTAL" --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/app-unit-report.json"
+          pnpm exec vitest run $VITEST_PROJECT_ARGS --shard="$SHARD/$SHARD_TOTAL" --reporter=default --reporter=json --reporter=github-actions --outputFile="$RUNNER_TEMP/app-unit-report.json"
 
       # For `apps-ledger`. `!cancelled()` so a RED shard still hands over its report: the ledger
       # must account for its files either way. A shard that wrote no report uploads nothing

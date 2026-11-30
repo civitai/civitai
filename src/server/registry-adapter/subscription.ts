@@ -7,7 +7,8 @@
  *   1. a request this source can never serve anything for is answered `end` first (rule 4),
  *      before its filter is compiled and before any cursor state is read or written: a schema
  *      it has no source for (`Adapter.serves`: `end` means never), or `urns` none of which is of
- *      its namespace ({@link servesAnyUrn});
+ *      its namespace ({@link neverServed}). Each binding asks this before its caps and auth too;
+ *      such a stream will never exist, so it holds no slot and needs no valid token;
  *   2. the filter is compiled (`bad_request` for one that is not a schema, or one this source
  *      will not evaluate: rule 6, a filter is applied in full or refused, never ignored, except
  *      that a `pattern` is best-effort on very long values and bodies, see
@@ -31,11 +32,12 @@ import { ANONYMOUS_PRINCIPAL } from '~/server/registry-adapter/auth';
 import { createFilterCompiler } from '~/server/registry-adapter/json-schema';
 import type {
   Adapter,
+  AdapterContext,
   EventMeta,
   StreamEvent,
   SubscribeRequest,
 } from '~/server/registry-adapter/protocol';
-import { ProtocolError, cursorExpired } from '~/server/registry-adapter/protocol';
+import { ProtocolError, StreamEnd, cursorExpired } from '~/server/registry-adapter/protocol';
 import { sha256Hex, sortedKeyJson } from '~/server/registry-adapter/release';
 import { urnNamespace } from '~/server/registry-adapter/urn';
 
@@ -152,7 +154,31 @@ export function servesAnyUrn(urns: readonly string[], namespace: string): boolea
   return urns.length === 0 || urns.some((urn) => urnNamespace(urn) === namespace);
 }
 
-export function createSubscriber(adapter: Adapter) {
+/**
+ * Whether `req` is one this source can never serve anything for (rule 4): a schema it has no
+ * source for (`Adapter.serves`), or `urns` none of which is of its namespace. Such a request is
+ * answered `end` first.
+ *
+ * It reads only the request and the adapter's own setup, never the caller or any data, so the
+ * answer is the same for every caller. Each binding therefore asks it before taking a cap slot
+ * and before verifying a token (`serve.ts`, `grpc.ts`): a stream that will never exist holds no
+ * slot, and a request for one is `end` whatever its token. An anonymous caller gets the same
+ * `end` without a token, so asking first reveals nothing a caller could not already learn.
+ * Each binding reports such a request (`never-served.ts`): counted, and logged at most once a
+ * window.
+ */
+export function neverServed(
+  adapter: Pick<Adapter, 'serves' | 'namespace'>,
+  req: Pick<SubscribeRequest, 'schema' | 'urns'>
+): boolean {
+  return !adapter.serves(req.schema) || !servesAnyUrn(req.urns, adapter.namespace);
+}
+
+export function createSubscriber(
+  adapter: Adapter,
+  /** The binding this subscriber serves (`AdapterContext.binding`); absent is HTTP. */
+  opts: { binding?: AdapterContext['binding'] } = {}
+) {
   const compileFilter = createFilterCompiler();
 
   return async function subscribe(
@@ -162,16 +188,22 @@ export function createSubscriber(adapter: Adapter) {
   ): Promise<void> {
     const { signal } = sink;
     // Before the filter: a request that can never be served is `end` whatever its filter, and
-    // neither check reads any state.
-    if (!adapter.serves(req.schema)) return sink.send({ type: 'end' });
-    if (!servesAnyUrn(req.urns, adapter.namespace)) return sink.send({ type: 'end' });
+    // the check reads no state. Both bindings have asked it already, before the caps and the
+    // token; it is asked again here for a caller of `subscribe` itself.
+    if (neverServed(adapter, req)) return sink.send({ type: 'end' });
     const filter = compileFilter(req.filter);
     const matches = filter ?? (() => true);
     const reader =
       principal.subject !== null && principal.token !== null
         ? { subject: principal.subject, ...principal.token }
         : null;
-    const ctx = { signal, audience: principal.audience, reader };
+    const ctx = {
+      signal,
+      audience: principal.audience,
+      reader,
+      ...(req.meta ? { meta: req.meta } : {}),
+      ...(opts.binding ? { binding: opts.binding } : {}),
+    };
 
     const binding = requestBinding(req, principal.subject);
     const bind = (cursor: string) => bindCursor(cursor, binding);
@@ -184,8 +216,19 @@ export function createSubscriber(adapter: Adapter) {
     // the consumer's cursor keeps up with the position.
     const held = filter && position === undefined ? new Set<string>() : null;
 
+    // An adapter that ends the stream on purpose before anything is sent (`StreamEnd`) is answered
+    // with that `end` alone, its meta included.
+    const ended = (err: unknown) => {
+      if (err instanceof StreamEnd) return sink.send({ type: 'end', meta: err.meta });
+      throw err;
+    };
     if (position === undefined) {
-      const snapshot = await adapter.snapshot(req.schema, ctx);
+      let snapshot: Awaited<ReturnType<Adapter['snapshot']>>;
+      try {
+        snapshot = await adapter.snapshot(req.schema, ctx);
+      } catch (err) {
+        return ended(err);
+      }
       for await (const entity of snapshot.entities) {
         if (signal.aborted) return;
         if (wanted(entity.urn) && matches(entity.body)) {
@@ -197,7 +240,12 @@ export function createSubscriber(adapter: Adapter) {
     }
     // The cursor is checked before `live`: one the source cannot resume from rejects here, and
     // on a resume nothing has been sent yet, so it is answered with its own status.
-    const changes = await adapter.changes(req.schema, position, ctx);
+    let changes: Awaited<ReturnType<Adapter['changes']>>;
+    try {
+      changes = await adapter.changes(req.schema, position, ctx);
+    } catch (err) {
+      return ended(err);
+    }
     if (signal.aborted) return;
     let reported = bind(position);
     await sink.send({
@@ -217,6 +265,10 @@ export function createSubscriber(adapter: Adapter) {
     };
     for await (const change of changes) {
       if (signal.aborted) return;
+      if ('end' in change) {
+        // The adapter ended the stream on purpose, with its reason.
+        return sink.send({ type: 'end', meta: change.end });
+      }
       if ('progress' in change) {
         await progress(change.progress, change.meta);
       } else if ('upsert' in change) {

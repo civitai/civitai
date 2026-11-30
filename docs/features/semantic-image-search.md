@@ -161,6 +161,34 @@ the metrics watcher and never configures the Debezium connector.
 - Image ids collect for `VECTOR_SYNC_DEBOUNCE_MS`, so a burst of tag rows for one image becomes
   one re-read. Offsets are committed only after the Qdrant writes for everything before them
   succeed.
+- Its embed steps time out after `VECTOR_SYNC_EMBED_STEP_TIMEOUT_SECONDS` (default 300, at most
+  1800), not the 30 minutes backfill, reconcile and the other domains use, and an expired or
+  canceled workflow is not re-submitted inside the flush. So a few workflows the orchestrator
+  never picks up hold a flush for about the step timeout, not 30 minutes: the orchestrator
+  expires them, the flush stores what finished, puts the expired images in the **retry set**
+  (the flush log's `requeued`) and commits. `0` restores the 30-minute timeout with in-flush
+  outage re-submits and no re-queueing.
+- The retry set is in Redis (`REDIS_URL`), so it survives a restart: a hash
+  `vector-sync:{retry:<collection>}:queue` of image id to the number of times its workflow
+  expired. Every flush, and every tick with no new events while the set is not empty, takes up
+  to 512 ids from it, so they go again with no new event. An id leaves the set when a flush
+  finishes it (embedded, failed, deleted or skipped). Only an expired workflow counts as an
+  attempt: images that were never submitted (embedding paused) are kept without one. On its 4th
+  expiry an id moves to `vector-sync:{retry:<collection>}:dropped`, a sorted set of id to the
+  time it was dropped (the newest 100k kept), and the flush logs it; so does an id that arrives
+  while the queue already holds 100k. The reconciler finds dropped images as `missing`, and a
+  later event for one starts it afresh. Both keys expire 30 days after their last write.
+- **The trade-off:** the step timeout also limits how long a workflow may run. Embeds take
+  seconds, so only a workflow that waited in the orchestrator's queue for the whole timeout
+  expires, but a slow and healthy one that would have finished after it is expired too. It is
+  re-queued, and paid for again if it had started; one that keeps expiring lands in the dropped
+  set after its 4th try.
+- **Redis failures fail safe.** The retry set is written before the offsets are committed. If
+  that write fails (or takes over 5 s), the flush fails: nothing is committed, its events are
+  retried next tick, and the retry-set ids it took stay queued. A flush with no expired or
+  paused images and nothing taken from the set does not touch Redis, so a Redis outage stops
+  commits only while there is something to re-queue. A failed read of the set only skips the
+  drain for that flush. The consumer does not start without Redis.
 - It embeds only when `VECTOR_SYNC_EMBED_ENABLED` and `CDC_IMAGE_ENABLED` are both on. Block,
   review and scan changes touch only the Image row, so without Image events a blocked image
   would keep its vector. Otherwise it only deletes and updates payloads, and counts what it
@@ -168,10 +196,10 @@ the metrics watcher and never configures the Debezium connector.
 - Embedding is also **paused** while Kafka Connect (`DEBEZIUM_CONNECT_URL`) does not confirm
   that the connector streams `public.Image` and is running, or while the collection has no
   recorded model. It is checked at startup and every minute, and resumes when it passes again,
-  so a Connect blip only pauses it. Images that needed embedding meanwhile are kept (in memory,
-  up to 100k) and embedded on resume, at most 512 per flush so that deletes keep flowing; a
-  restart loses that list, and the reconciler finds them.
-  The health response shows `embedPaused` and `deferred`.
+  so a Connect blip only pauses it. Images that needed embedding meanwhile are kept in the retry
+  set (no attempt counted) and embedded on resume, at most 512 per flush so that deletes keep
+  flowing. The health response shows `embedPaused` and `retrying` (the retry set's size as of
+  the last read or write; null until the first).
 - It writes to Qdrant even with embedding off: it creates the collection, payload indexes and
   alias on startup, and applies deletes and payload updates. Deploy it only once its Qdrant is
   provisioned.
@@ -191,7 +219,9 @@ the metrics watcher and never configures the Debezium connector.
 `public.Image` is not in the connector by default. `CDC_IMAGE_ENABLED=true` adds it to the
 connector's `table.include.list` and to nothing the metrics watcher consumes. Set it first on
 **the metrics watcher**, which manages the connector and creates the topic, and then on the
-vector-sync consumer, which then subscribes to the topic. When it is flipped on the watcher:
+vector-sync consumer, which then subscribes to the topic. (This applies where the watcher has
+`DEBEZIUM_CONNECT_URL` set. A connector configured outside this app is changed there instead; the
+flag then only tells the consumer what to expect.) When it is flipped on the watcher:
 
 - The watcher sees the include list differ on startup and **deletes and recreates the
   connector** under the same name, slot and publication. With

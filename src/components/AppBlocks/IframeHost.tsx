@@ -59,6 +59,7 @@ import { BlockConsentNotice } from './BlockConsentNotice';
 import { openBlockConsentModal } from './openBlockConsentModal';
 import { hideBlock } from './hiddenBlocks';
 import { isPageSlot } from '~/shared/constants/slot-registry';
+import { BLOCK_READY_TIMEOUT_MS } from '~/shared/constants/block-ready.constants';
 import { APP_STORAGE_PUBLISH_SCOPE } from '~/shared/constants/block-storage.constants';
 import { sanitizeAppChromeName } from './appChromeName';
 import { resolveChromeGeometry } from './chromeGeometry';
@@ -72,6 +73,7 @@ import {
 } from './appInAppTelemetry';
 import { sendBlockRender } from './sendBlockRender';
 import { effectiveSandboxIsOpaque, intersectSandbox } from './sandbox';
+import { useAppFrameOriginPolicy } from './useAppFrameOriginPolicy';
 import {
   projectBlockInitContext,
   projectBlockInitMaturity,
@@ -111,6 +113,7 @@ import {
   sharedStorageErrorReply,
   storageErrorMessage,
 } from '~/components/AppBlocks/sharedStorageError';
+import { rateLimitReplyFields } from '~/components/AppBlocks/bridgeRateLimit';
 import {
   BLOCK_STORAGE_READ_OPTS,
   invalidatePrivateStorageReads,
@@ -178,12 +181,14 @@ interface IframeHostProps {
    *  `projectBlockInitMaturity`). Absent → the block falls back to
    *  `maxBrowsingLevel`, i.e. the pre-field behaviour. */
   effectiveBrowsingLevel?: number;
+  /** The mint's `viewerImage`, raw → `BLOCK_INIT.viewer.image` (see
+   *  `projectBlockInitViewerImage`). Absent → the key is absent. */
+  viewerImage?: unknown;
   /** Re-mint the block token after a consent grant so it carries the newly
    *  granted scopes (pushed to the iframe via TOKEN_REFRESH). */
   onConsentGranted?: () => void;
 }
 
-const BLOCK_READY_TIMEOUT_MS = 10_000;
 // If the token never arrives within this window, surface a token_error so the
 // user isn't stuck behind an indefinite skeleton.
 const TOKEN_WAIT_TIMEOUT_MS = 15_000;
@@ -412,6 +417,7 @@ export function AppBlockChrome({
   launchOrigin = 'store',
   getRecentFailures,
   appRoute,
+  actions,
 }: {
   blockInstanceId: string;
   /** The approved AppBlock id of the running app. When present, the ⋯ menu
@@ -470,6 +476,11 @@ export function AppBlockChrome({
   getRecentFailures?: () => AppFeedbackRecentError[];
   /** The app's own route on the page host, attached to a feedback report. */
   appRoute?: string;
+  /**
+   * The mounter's own controls, first in the trailing cluster (before feedback and ⋮).
+   * Host-rendered, never from the app's iframe.
+   */
+  actions?: ReactNode;
 }) {
   // Gate the platform-nav "Review" item with the SAME greppable predicate the
   // /apps/review page + its server gate use (isAppReviewer), so the run-nav
@@ -957,10 +968,11 @@ export function AppBlockChrome({
             onOpenReview={setReviewListingId}
           />
         )}
-        {/* The trailing cluster: the feedback button, then the ⋮ trigger, with a tighter gap
-          than the bar's own so the pair reads as one group of app actions. The button renders
-          its own gates and may be null. */}
+        {/* The trailing cluster: the mounter's actions, the feedback button, then the ⋮ trigger,
+          with a tighter gap than the bar's own so they read as one group of app actions. The
+          feedback button renders its own gates and may be null. */}
         <Group gap={4} wrap="nowrap">
+          {actions}
           {/* Labelled on a wide bar, icon-only below `sm`: the bar-width test the mobile shell
             uses, but WITHOUT the `isPage` term of the local `compact` above. Two different
             questions, so do not unify them: a narrow model sidebar has no shell but is just as
@@ -1269,6 +1281,7 @@ export function IframeHost({
   domain,
   maxBrowsingLevel,
   effectiveBrowsingLevel,
+  viewerImage,
   onConsentGranted,
 }: IframeHostProps) {
   // Treat the slot context as ModelSlotContext when the optional viewer/theme
@@ -1463,11 +1476,26 @@ export function IframeHost({
 
   // The EFFECTIVE sandbox handed to the iframe attribute below. Derive the
   // transport's opaque-origin mode from the SAME string so they can never
-  // drift: unverified (no allow-same-origin) → opaque frame → opaque transport;
-  // internal/verified (has allow-same-origin) → real origin → pinned transport.
+  // drift: no allow-same-origin → opaque frame → opaque transport; a grant from
+  // `mayGrantSameOrigin` (on the BASE src, never the fragment) → real origin →
+  // pinned transport.
+  const frameOriginPolicy = useAppFrameOriginPolicy();
   const effectiveSandbox = useMemo(
-    () => intersectSandbox(install.manifest.iframe?.sandbox, install.trustTier),
-    [install.manifest.iframe?.sandbox, install.trustTier]
+    () =>
+      intersectSandbox(install.manifest.iframe?.sandbox, install.trustTier, {
+        src: baseIframeSrc,
+        appLabel: install.blockId,
+        scopes: install.manifest.scopes,
+        policy: frameOriginPolicy,
+      }),
+    [
+      install.manifest.iframe?.sandbox,
+      install.trustTier,
+      baseIframeSrc,
+      install.blockId,
+      install.manifest.scopes,
+      frameOriginPolicy,
+    ]
   );
   const opaqueOrigin = useMemo(
     () => effectiveSandboxIsOpaque(effectiveSandbox),
@@ -1654,7 +1682,7 @@ export function IframeHost({
     // Contract `viewer` object (null for anon) — the only place viewer
     // id/username/status are exposed to the iframe. Built via the same pure
     // projection module so the allowlist lives in one tested place.
-    viewer: projectBlockInitViewer(context),
+    viewer: projectBlockInitViewer(context, viewerImage),
     theme: activeTheme,
     renderMode: install.renderMode,
     // Advisory maturity signal — server-authoritative values from the mint.
@@ -2604,6 +2632,7 @@ export function IframeHost({
             requestId,
             ok: false,
             error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -2700,6 +2729,7 @@ export function IframeHost({
         send('BUZZ_BALANCE_RESULT', {
           requestId,
           error: err instanceof Error ? err.message : 'unknown',
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -2759,6 +2789,7 @@ export function IframeHost({
             requestId,
             value: null,
             error: storageErrorMessage(err),
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -2791,6 +2822,7 @@ export function IframeHost({
             requestId,
             ok: false,
             error: storageErrorMessage(err),
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -2823,6 +2855,7 @@ export function IframeHost({
             ok: false,
             deleted: false,
             error: storageErrorMessage(err),
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -2872,6 +2905,7 @@ export function IframeHost({
           requestId,
           keys: [],
           error: storageErrorMessage(err),
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -2902,6 +2936,7 @@ export function IframeHost({
           limitBytes: 0,
           limitRows: 0,
           error: storageErrorMessage(err),
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -3000,7 +3035,10 @@ export function IframeHost({
           nextCursor: result.nextCursor,
         });
       } catch (err) {
-        send('SHARED_LIST_RESULT', { requestId, error: storageErrorMessage(err) });
+        send('SHARED_LIST_RESULT', {
+          requestId,
+          ...sharedStorageErrorReply(err),
+        });
       }
     });
     return off;
@@ -3022,7 +3060,10 @@ export function IframeHost({
           );
           send('SHARED_GET_COUNT_RESULT', { requestId, count: result.count });
         } catch (err) {
-          send('SHARED_GET_COUNT_RESULT', { requestId, error: storageErrorMessage(err) });
+          send('SHARED_GET_COUNT_RESULT', {
+            requestId,
+            ...sharedStorageErrorReply(err),
+          });
         }
       }
     );
@@ -3045,7 +3086,10 @@ export function IframeHost({
           );
           send('SHARED_GET_COUNTS_RESULT', { requestId, counts: result.counts });
         } catch (err) {
-          send('SHARED_GET_COUNTS_RESULT', { requestId, error: storageErrorMessage(err) });
+          send('SHARED_GET_COUNTS_RESULT', {
+            requestId,
+            ...sharedStorageErrorReply(err),
+          });
         }
       }
     );
@@ -3221,7 +3265,11 @@ export function IframeHost({
               : null,
           });
         } catch (err) {
-          send('SHARED_GET_RESULT', { requestId, item: null, error: storageErrorMessage(err) });
+          send('SHARED_GET_RESULT', {
+            requestId,
+            item: null,
+            ...sharedStorageErrorReply(err),
+          });
         }
       }
     );
@@ -3366,7 +3414,10 @@ export function IframeHost({
               // FORBIDDEN from the collection services (e.g. a private
               // collection this viewer may not follow) lands here as a message,
               // never as a hang.
-              settlement.reply({ error: err instanceof Error ? err.message : 'unknown' });
+              settlement.reply({
+                error: err instanceof Error ? err.message : 'unknown',
+                ...rateLimitReplyFields(err),
+              });
             }
           },
           // Dismiss (Cancel / X / escape / overlay) = consent DECLINED. Settle
@@ -3435,7 +3486,7 @@ export function IframeHost({
         } catch (err) {
           const error = classifyEntityReactionError(err);
           reviveConsentNoticeOnRefusal(entityReactionRefusedScopes(error));
-          latch.reply({ error });
+          latch.reply({ error, ...rateLimitReplyFields(err) });
         }
       })();
     });
@@ -3484,7 +3535,7 @@ export function IframeHost({
           });
           latch.reply({ result });
         } catch (err) {
-          latch.reply({ error: classifyEntityReactionError(err) });
+          latch.reply({ error: classifyEntityReactionError(err), ...rateLimitReplyFields(err) });
         }
       })();
     });

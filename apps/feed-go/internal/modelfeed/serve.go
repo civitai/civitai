@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,11 +13,14 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
+	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
+	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
 // imagesPerModelSlim is GET_ALL_IMAGES_PER_MODEL_SLIM (src/server/utils/model-getall-images.ts):
@@ -36,9 +40,20 @@ type Sources interface {
 	ModelPage(ctx context.Context, req hydrate.ModelPageRequest) (*hydrate.ModelPage, error)
 	VersionImages(ctx context.Context, versionIDs []int) (map[int][]superjson.Object, error)
 	CreatorMemberships(ctx context.Context, userIDs []int) (map[int]bool, error)
+	// CreatorMembershipsComputed is CreatorMemberships with its misses computed
+	// (hydrate.Sources.CreatorMembershipsComputed), read only with Config.ServeMembershipMiss.
+	CreatorMembershipsComputed(ctx context.Context, userIDs []int) (map[int]bool, error)
 	UserIDByUsername(ctx context.Context, username string) (int, bool, error)
+	// FollowedUserIDs is the ids the user follows, read from the replica (hydrate.Sources).
+	FollowedUserIDs(ctx context.Context, userID int) ([]int, error)
 	// OfficialModels is getOfficialModelIds (hydrate.Sources.OfficialModels).
 	OfficialModels(ctx context.Context) ([]hydrate.OfficialModel, error)
+}
+
+// NewCreatorBoards reads a "new & upcoming" board's creator ids (implemented by
+// *feed.NewCreatorBoards: a fresh cached entry, else a fallback).
+type NewCreatorBoards interface {
+	UserIDs(ctx context.Context, boardID string) ([]int, error)
 }
 
 // Gallery reads the cached gallery settings the showcase hold reads (implemented by
@@ -62,6 +77,21 @@ type Config struct {
 	LoadingOpenToAll bool
 	// VisibleDecorationEvents is FEED_GO_DECORATION_EVENTS (as the image feed reads it).
 	VisibleDecorationEvents map[string]bool
+	// Ports are the input shapes served behind their own switch (ParseWith), all off by default.
+	Ports Ports
+	// ServeUserCosmeticsMiss is FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS (default off): compute an
+	// owner's user-cosmetics miss (hydrate.ModelPageRequest.ComputeUserCosmetics) instead of the
+	// `user-cosmetics-miss` fallback.
+	ServeUserCosmeticsMiss bool
+	// ServeMembershipMiss is FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS (default off): compute an owner's
+	// creator-membership miss (Sources.CreatorMembershipsComputed) instead of the `membership-miss`
+	// fallback.
+	ServeMembershipMiss bool
+	// ServeGallerySettingsMiss is FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS (default off): answer a
+	// gallery-settings key absent from the cache on the showcase hold from the model's row
+	// (Deps.GalleryHolds, feed.HoldComputingGallery), as getShowcaseHeldLevels' rebuild decides the
+	// hold, instead of the `gallery-settings-miss` fallback.
+	ServeGallerySettingsMiss bool
 }
 
 // Deps are model.getAll's collaborators.
@@ -73,8 +103,44 @@ type Deps struct {
 	Addons func(context.Context) []browsing.Addon
 	// Blocked is the blocked browsing tag list, shared with image.getInfinite (one memo, as in Node).
 	Blocked *feed.BlockedTags
-	Config  Config
-	Now     func() time.Time
+	// NewCreators reads the "new & upcoming" boards `newCreators` filters by (nil: such a request
+	// falls back, `new-creators-unconfigured`).
+	NewCreators NewCreatorBoards
+	// PersonalLeads reads a viewer's cached personal Hot lead, which a later page of a flagged viewer's
+	// Hot feed excludes (Request.PersonalLeadCursor; nil: such a page falls back,
+	// ReasonPersonalLeadReadFailed).
+	PersonalLeads PersonalLeads
+	// PersonalLeadPage1 computes and caches a flagged viewer's lead for page 1 of their Hot feed
+	// (Request.PersonalLeadFirstPage; nil: such a page falls back, ReasonPersonalHotLead).
+	PersonalLeadPage1 *PersonalLeadPage1
+	// Search answers the text search (`query`, Ports.Query): the search index the Node app's
+	// searchClient reads. nil = not configured (such a request falls back, `input-query`).
+	Search v1models.ModelSearcher
+	// GalleryHolds computes a gallery-settings miss's hold (Config.ServeGallerySettingsMiss); nil = not
+	// configured (the miss falls back).
+	GalleryHolds feed.GalleryHoldSource
+	// Featured reads the featured list `isFeatured` filters by (Ports.IsFeatured); nil = not
+	// configured (such a request falls back, `featured-models-unconfigured`).
+	Featured FeaturedModels
+	// PendingTags reads a pending request's image tag ids (Ports.Pending, beside excluded tags); nil =
+	// not configured (such a page falls back, `pending-tags-unconfigured`).
+	PendingTags PendingTags
+	Config      Config
+	Now         func() time.Time
+}
+
+// holdGallery is the gallery the showcase hold reads: Gallery, computing an absent gallery-settings
+// key's hold when Config.ServeGallerySettingsMiss is on, GalleryHolds is set and Gallery is the
+// settings store (feed.HoldComputingGallery). Otherwise the miss falls back as it always has.
+func (d *Deps) holdGallery() Gallery {
+	if !d.Config.ServeGallerySettingsMiss || d.GalleryHolds == nil {
+		return d.Gallery
+	}
+	store, ok := d.Gallery.(*feed.GalleryStore)
+	if !ok {
+		return d.Gallery
+	}
+	return feed.HoldComputingGallery(store, d.GalleryHolds)
 }
 
 // Viewer is the session user; nil in a Request when signed out or banned.
@@ -90,6 +156,23 @@ type Request struct {
 	Viewer *Viewer
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
+	// BoardColor is the request's board color (getRequestBoardDomainColor): which "new & upcoming"
+	// board `newCreators` reads.
+	BoardColor string
+	// PersonalLeadCursor: the viewer is one the `personal-hot-lead` flag is on for, on a page of a feed
+	// Node leads (Input.PersonalHotLeadEligible), and FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR is on.
+	// Serve then answers a later page (a cursor) with the viewer's cached lead excluded, as
+	// getPersonalLeadModelIds answers `firstPage: false`; page 1 (no cursor) with this mark falls back
+	// (ReasonPersonalHotLead): page 1 is PersonalLeadFirstPage's.
+	PersonalLeadCursor bool
+	// PersonalLeadFirstPage: the same viewer and feed on page 1 (no cursor), with
+	// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 on. Serve then leads the page with the viewer's lead as
+	// getPersonalLeadModelIds answers `firstPage: true` (personalLeadFirstPage): the cached entry, or one
+	// computed under Node's budget and cached for the later pages.
+	PersonalLeadFirstPage bool
+	// PersonalLeadNoCompute (a shadow sample, which Node has already answered) hands back a page 1 whose
+	// lead is not cached instead of computing and caching one.
+	PersonalLeadNoCompute bool
 }
 
 // Answer is one computed answer.
@@ -103,6 +186,8 @@ type Answer struct {
 // Serve is getModelsInfiniteHandler for the supported subset, then getModelsFeed. The
 // official-checkpoint pin (Hot with a base-model filter) leads the first page only; pinned items do
 // not count towards `limit` and are excluded from every loop page, so a cursor never re-emits them.
+// A flagged viewer's later page (Request.PersonalLeadCursor) also excludes their cached lead; their
+// page 1 (Request.PersonalLeadFirstPage) leads with it, ahead of the official pin, and excludes it.
 func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	in := req.Input
 	level, err := resolveLevel(in, req)
@@ -113,12 +198,13 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 		// A flag in the state production does not run: not ported (DESIGN.md §15.3).
 		return nil, fallback.New("flag-off-state")
 	}
-	now := time.Now()
+	now := clock.Now()
 	if d.Now != nil {
 		now = d.Now()
 	}
 	var pinnedIDs []int
-	if in.Sort == SortHot && len(in.BaseModels) > 0 {
+	// `input.sort === ModelSort.Hot && input.baseModels?.length && !input.query`.
+	if in.Sort == SortHot && len(in.BaseModels) > 0 && in.Query == "" {
 		official, err := d.Sources.OfficialModels(ctx)
 		if err != nil {
 			return nil, err
@@ -129,21 +215,51 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 			}
 		}
 	}
-	var pinned []any
-	loaded := false
-	if len(pinnedIDs) > 0 && in.Cursor == "" {
-		page, err := servePage(ctx, d, in, level, "", req.Viewer, now, pageScope{take: len(pinnedIDs), only: pinnedIDs})
+	officialIDs := pinnedIDs
+	var leadIDs []int
+	switch {
+	case req.PersonalLeadCursor:
+		lead, err := personalLeadExclusion(ctx, d, req, level)
 		if err != nil {
 			return nil, err
 		}
-		pinned, loaded = page.items, page.loaded
+		pinnedIDs = leadFirst(lead, pinnedIDs)
+	case req.PersonalLeadFirstPage:
+		if leadIDs, err = personalLeadFirstPage(ctx, d, req, level); err != nil {
+			return nil, err
+		}
+		pinnedIDs = leadFirst(leadIDs, pinnedIDs)
+	}
+	var pinned []any
+	loaded := false
+	// One board read for the whole request, made where the first page reaches it.
+	board := &newCreatorsRead{color: req.BoardColor}
+	// And one read of the featured list (`isFeatured`).
+	featured := &featuredRead{}
+	if in.Cursor == "" {
+		// Page 1: `fetchPinned(leadIds)`, its items in the lead's own order, then
+		// `fetchPinned(officialIds.filter((id) => !leadIds.includes(id)))` in the query's Hot order.
+		if len(leadIDs) > 0 {
+			page, err := servePage(ctx, d, in, level, "", req.Viewer, now, pageScope{take: len(leadIDs), only: leadIDs, board: board, featured: featured})
+			if err != nil {
+				return nil, err
+			}
+			pinned, loaded = inLeadOrder(page.items, leadIDs), page.loaded
+		}
+		if rest := without(officialIDs, leadIDs); len(rest) > 0 {
+			page, err := servePage(ctx, d, in, level, "", req.Viewer, now, pageScope{take: len(rest), only: rest, board: board, featured: featured})
+			if err != nil {
+				return nil, err
+			}
+			pinned, loaded = append(pinned, page.items...), loaded || page.loaded
+		}
 	}
 	items := make([]any, 0, len(pinned)+in.Limit)
 	var nextCursor any = superjson.Undefined{}
 	cursor := in.Cursor
 	var results []any
 	for loop := 0; len(results) < in.Limit && loop < maxLoops; {
-		page, err := servePage(ctx, d, in, level, cursor, req.Viewer, now, pageScope{take: in.Limit, exclude: pinnedIDs})
+		page, err := servePage(ctx, d, in, level, cursor, req.Viewer, now, pageScope{take: in.Limit, exclude: pinnedIDs, board: board, featured: featured})
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +269,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 			break
 		}
 		cursor = page.next
-		nextCursor = page.next
+		if nextCursor, err = cursorWire(in.Sort, page.next); err != nil {
+			return nil, err
+		}
 		loop++
 	}
 	items = append(append(items, pinned...), results...)
@@ -163,11 +281,72 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	}, nil
 }
 
+// personalLeadExclusion is getPersonalLeadIdsForFeed's answer for a flagged viewer's later page: the
+// lead ids cached for the viewer at the request's resolved level (getModelsInfiniteHandler's
+// input.browsingLevel), which getModelsFeed then excludes from every loop page beside the official
+// pin. A level of 0 is Node's `!browsingLevel`: no lead, nothing read. Page 1 never reaches this read
+// (personalLeadFirstPage answers it, with Request.PersonalLeadFirstPage).
+func personalLeadExclusion(ctx context.Context, d *Deps, req Request, level int) ([]int, error) {
+	if req.Input.Cursor == "" || req.Viewer == nil {
+		return nil, fallback.New(ReasonPersonalHotLead)
+	}
+	if level == 0 {
+		return nil, nil
+	}
+	if d.PersonalLeads == nil {
+		return nil, fallback.New(ReasonPersonalLeadReadFailed)
+	}
+	return d.PersonalLeads.LeadIDs(ctx, req.Viewer.ID, level)
+}
+
+// cursorWire is a page's nextCursor as Node hands it on: the row's cursorId, a CONCAT string for every
+// multi-field sort and, for Recently Added, the bare `ci."id"` column, an int4 node-postgres reads as
+// a JS number (the query selects it as text).
+func cursorWire(sort, next string) (any, error) {
+	if sort != SortRecentlyAdded {
+		return next, nil
+	}
+	n, err := strconv.ParseInt(next, 10, 32)
+	if err != nil {
+		return nil, fallback.Safef("model-cursor", "an item id that is not an int4")
+	}
+	return n, nil
+}
+
 // pageScope is what one getModelsWithImagesAndModelVersions call of getModelsFeed varies: its take
-// (`limit`), and the pin's onlyModelIds / excludeModelIds.
+// (`limit`), and the pin's onlyModelIds / excludeModelIds; board is the request's "new & upcoming"
+// board read, shared by every call.
 type pageScope struct {
 	take          int
 	only, exclude []int
+	board         *newCreatorsRead
+	// featured is the request's read of the featured list (`isFeatured`), shared by every call.
+	featured *featuredRead
+}
+
+// newCreatorsRead is a request's read of its "new & upcoming" board (`newCreators`): getModelsRaw
+// reads it through fetchThroughCache on every call, so every page of a request reads the same fresh
+// entry; here it is read once, on the first page that reaches getModelsRaw's read, and kept for the
+// later pages. A miss, a stale entry or a failed read is the reader's fallback.
+type newCreatorsRead struct {
+	color string // the request's board color (getRequestBoardDomainColor)
+	done  bool
+	ids   []int
+}
+
+func (b *newCreatorsRead) userIDs(ctx context.Context, d *Deps) ([]int, error) {
+	if b.done {
+		return b.ids, nil
+	}
+	if d.NewCreators == nil {
+		return nil, fallback.New("new-creators-unconfigured")
+	}
+	ids, err := d.NewCreators.UserIDs(ctx, feed.NewCreatorModelBoardID(b.color))
+	if err != nil {
+		return nil, err
+	}
+	b.done, b.ids = true, ids
+	return ids, nil
 }
 
 // resolveLevel is resolveRequestBrowsingLevels after applyDomainFeature: a signed-in caller with no
@@ -259,6 +438,8 @@ type feedItem struct {
 
 type paidGate struct {
 	deadline *time.Time
+	// versionIDs are the model's versions behind a live gate (getModelPaidAccessGates' versionIds).
+	versionIDs []int
 }
 
 // rawInput is getModelsRaw's view of the input after enforceBlockedBrowsingTagsForModels.
@@ -290,6 +471,19 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	}
 	raw := resolveAddons(in, level, d.Addons(ctx), viewer)
 
+	// The text search, on every page (getModelsRaw searches on each call), before the tag and creator
+	// lookups: no hit is an empty page with no other read.
+	var searchIDs []int
+	if in.Query != "" && (!in.HasIDs || len(in.IDs) == 0) {
+		var err error
+		if searchIDs, err = d.searchModelIDs(ctx, in.Query, level, scope.take); err != nil {
+			return nil, err
+		}
+		if len(searchIDs) == 0 {
+			return &page{items: []any{}}, nil
+		}
+	}
+
 	tagID := 0
 	if in.Tag != "" {
 		// A name no tag has is 0: no filter.
@@ -311,6 +505,45 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		}
 		targetUserID = id
 	}
+	var follows []int
+	followed := in.Followed && viewerID != 0
+	if followed {
+		// `followed && sessionUser?.id`: the viewer's Follow rows on the replica (Node's dbRead read),
+		// after the creator lookup, as Node orders them.
+		var err error
+		if follows, err = d.Sources.FollowedUserIDs(ctx, viewerID); err != nil {
+			return nil, err
+		}
+	}
+	// `newCreators`: the board of the request's board color, after the follows and before the
+	// collection check, as getModelsRaw orders them. Global per domain, so unlike `followed` it turns
+	// neither hidePrivateModels nor the cache policy.
+	var board []int
+	if in.NewCreators {
+		if scope.board == nil {
+			return nil, fallback.New("new-creators-unconfigured")
+		}
+		var err error
+		if board, err = scope.board.userIDs(ctx, d); err != nil {
+			return nil, err
+		}
+	}
+	// `availability`, after the creator lookup and the boards, before the featured read and the
+	// collection check (getModelsRaw's order): `Private` lists only to the listed creator themself
+	// (`listedUserId === sessionUser.id`) and moderators; anyone else gets Node's
+	// throwAuthorizationError (a 401), handed back.
+	if in.Availability == "Private" && !isMod && (viewerID == 0 || targetUserID != viewerID) {
+		return nil, fallback.New("model-availability-private")
+	}
+	// `isFeatured`: getFeaturedModels, after supportsGeneration (whose coverage audience is the
+	// request's, read nothing here) and before the collection check.
+	var featuredIDs []int
+	if in.IsFeatured {
+		var err error
+		if featuredIDs, err = scope.featured.modelIDs(ctx, d); err != nil {
+			return nil, err
+		}
+	}
 	if in.CollectionID != 0 {
 		// Node checks the collection after the tag/creator lookups (an unknown creator stays a 404)
 		// and before parsing the cursor, on every page of its loop.
@@ -322,6 +555,10 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 			return &page{items: []any{}}, nil
 		}
 	}
+	// `!ids && !username && !user && !followed && !collectionId`: `ids` present at all, `[]` included,
+	// and `followed` signed out too. The page query reads it under Hide Paid (PageQuery.HidePrivate),
+	// the per-row transform for the versions it lists.
+	hidePrivateModels := !in.HasIDs && in.Username == "" && in.User == "" && !in.Followed && in.CollectionID == 0
 	q := PageQuery{
 		Take: scope.take, Cursor: cursor, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
 		IsModerator: isMod, Archived: in.Archived, DisablePoi: raw.disablePoi, DisableMinor: raw.disableMinor,
@@ -330,12 +567,22 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		CheckpointType: in.CheckpointType, AllowCommercialUse: in.AllowCommercialUse,
 		AllowDerivatives: in.AllowDerivatives, AllowDifferentLicense: in.AllowDifferentLicense,
 		AllowNoCredit: in.AllowNoCredit, EarlyAccess: in.EarlyAccess, PaidAccess: in.PaidAccess,
-		HidePaid: in.HidePaid, OnSale: in.OnSale, ExcludedUserIDs: in.ExcludedUserIDs, FileFormats: in.FileFormats,
+		HidePaid: in.HidePaid, HidePrivate: hidePrivateModels, OnSale: in.OnSale, ExcludedUserIDs: in.ExcludedUserIDs, FileFormats: in.FileFormats,
 		CollectionID: in.CollectionID, CollectionTagID: in.CollectionTagID,
 		OnlyModelIDs: scope.only, ExcludeModelIDs: scope.exclude,
+		IDs: in.IDs, Followed: followed, FollowedUserIDs: follows,
+		NewCreators: in.NewCreators, NewCreatorUserIDs: board,
+		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
+		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
+		Pending: in.Pending,
 	}
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
+	}
+	// publishedRangeBounds: the start day's midnight, and the midnight after the end day (both or
+	// neither: ParseWith refuses one end).
+	if !in.PublishedFrom.IsZero() && !in.PublishedTo.IsZero() {
+		q.PublishedGte, q.PublishedLt = in.PublishedFrom, in.PublishedTo.AddDate(0, 0, 1)
 	}
 	stmt, err := q.Build()
 	if err != nil {
@@ -365,8 +612,12 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(safe.Go(func() (err error) {
-		hy, err = d.Sources.ModelPage(gctx, hydrate.ModelPageRequest{
+		pctx, phase := tracing.StartPhase(gctx, tracing.PhaseHydrate)
+		defer phase.End()
+		phase.SetInt(tracing.AttrItems, len(modelIDs))
+		hy, err = d.Sources.ModelPage(pctx, hydrate.ModelPageRequest{
 			OwnerIDs: ownerIDs, ModelIDs: modelIDs, VisibleEvents: d.Config.VisibleDecorationEvents,
+			ComputeUserCosmetics: d.Config.ServeUserCosmeticsMiss,
 		})
 		return
 	}))
@@ -382,15 +633,18 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		rows = rows[:len(rows)-1]
 	}
 	showSfwFace := level != 0 && level&table.Levels.NSFW == 0
-	// `!ids && !username && !user && !followed && !collectionId` (ids and followed fall back).
-	hidePrivateModels := in.Username == "" && in.User == "" && in.CollectionID == 0
+	// The build phase: the per-row transform and finishItems (whose version-image and membership
+	// reads are their own child spans).
+	bctx, phase := tracing.StartPhase(ctx, tracing.PhaseBuild)
+	phase.SetInt(tracing.AttrItems, len(rows))
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {
 		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels); it != nil {
 			items = append(items, it)
 		}
 	}
-	out.items, err = finishItems(ctx, d, in, level, raw, items, hy, viewer, showSfwFace)
+	out.items, err = finishItems(bctx, d, in, level, raw, items, hy, viewer, showSfwFace)
+	phase.End()
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +652,8 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 }
 
 // resolveAddons is applyAddonExclusions over the level the request is served at: the poi and minor
-// switches, and the addon tag exclusions unless the request is scoped to the viewer's own name.
+// switches, and the addon tag exclusions unless the request is scoped to the viewer's own name. A
+// `newCreators` request resolves them under the `newCreators` scope (loadBlockedBrowsingContext).
 func resolveAddons(in *Input, level int, addons []browsing.Addon, viewer *Viewer) rawInput {
 	lv := level
 	if lv == 0 {
@@ -408,7 +663,11 @@ func resolveAddons(in *Input, level int, addons []browsing.Addon, viewer *Viewer
 		lv = browsing.PublicLevels
 	}
 	isMod := viewer != nil && viewer.IsModerator
-	resolved := browsing.ResolveAddons(addons, lv, isMod, "")
+	scope := ""
+	if in.NewCreators {
+		scope = "newCreators"
+	}
+	resolved := browsing.ResolveAddons(addons, lv, isMod, scope)
 	raw := rawInput{
 		disablePoi:   in.DisablePoi || resolved.DisablePoi,
 		disableMinor: in.DisableMinor || resolved.DisableMinor,
@@ -449,10 +708,11 @@ func subtractMonths(t time.Time, n int) time.Time {
 	return time.Date(first.Year(), first.Month(), day, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
 }
 
-// paidAccessGates is getModelPaidAccessGates: per model with a live gate, its latest deadline.
+// paidAccessGates is getModelPaidAccessGates: per model with a live gate, its latest deadline and
+// its gated version ids (the ones Hide Paid drops, buildFeedItem).
 func paidAccessGates(ctx context.Context, db Querier, modelIDs []int) (map[int]*paidGate, error) {
 	rows, err := db.Query(ctx, `
-    SELECT mv."modelId", MAX(pa."endsAt") AS deadline
+    SELECT mv."modelId", MAX(pa."endsAt") AS deadline, array_agg(pa."entityId") AS "versionIds"
     FROM "PaidAccess" pa
     JOIN "ModelVersion" mv ON mv.id = pa."entityId"
     WHERE `+paidAccessLiveSQL+`
@@ -467,10 +727,11 @@ func paidAccessGates(ctx context.Context, db Querier, modelIDs []int) (map[int]*
 	for rows.Next() {
 		var id int
 		var deadline *time.Time
-		if err := rows.Scan(&id, &deadline); err != nil {
+		var versionIDs []int
+		if err := rows.Scan(&id, &deadline, &versionIDs); err != nil {
 			return nil, err
 		}
-		out[id] = &paidGate{deadline: deadline}
+		out[id] = &paidGate{deadline: deadline, versionIDs: versionIDs}
 	}
 	return out, rows.Err()
 }
@@ -502,6 +763,14 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 		if hidePrivate {
 			if a, _ := recField(v, "availability").(string); a != "Public" {
 				continue
+			}
+		}
+		if in.HidePaid {
+			if g := gates[r.ID]; g != nil {
+				id, _ := hydrate.Int(recField(v, "id"))
+				if slices.Contains(g.versionIDs, id) {
+					continue
+				}
 			}
 		}
 		versions = append(versions, v)
@@ -554,7 +823,10 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	if e, ok := hy.Decorations[r.ID]; ok {
 		it.decoration = e
 	}
-	it.gate = gates[r.ID]
+	if !in.HidePaid {
+		// Under Hide Paid the card shows only free versions, so the model-level chip would contradict it.
+		it.gate = gates[r.ID]
+	}
 	it.privacy = parseMetaPrivacy(r.Meta)
 	return it
 }
@@ -693,11 +965,18 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	var levels map[int]int
 	var err error
 	if len(versionIDs) > 0 {
-		if images, err = d.Sources.VersionImages(ctx, versionIDs); err != nil {
+		if in.Pending {
+			// `if (input.pending)`: the uncached getImagesForModelVersion read, its tags only beside
+			// excluded tags (`include: excludedTagIds ? ['tags'] : undefined`).
+			images, err = pendingImages(ctx, d, pendingImageQuery{VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, Level: level}, raw.excluded != nil)
+		} else {
+			images, err = d.Sources.VersionImages(ctx, versionIDs)
+		}
+		if err != nil {
 			return nil, err
 		}
 		if !isMod {
-			if levels, err = showcaseHeldLevels(ctx, d.Gallery, items); err != nil {
+			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
 			}
 			images = holdForViewer(images, items, levels, viewerID)
@@ -710,7 +989,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	}
 	if !isMod && len(covers) > 0 {
 		if levels == nil {
-			if levels, err = showcaseHeldLevels(ctx, d.Gallery, items); err != nil {
+			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
 			}
 		}
@@ -732,7 +1011,11 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	}
 	memberships := map[int]bool{}
 	if len(candidates) > 0 {
-		if memberships, err = d.Sources.CreatorMemberships(ctx, candidates); err != nil {
+		read := d.Sources.CreatorMemberships
+		if d.Config.ServeMembershipMiss {
+			read = d.Sources.CreatorMembershipsComputed
+		}
+		if memberships, err = read(ctx, candidates); err != nil {
 			return nil, err
 		}
 	}

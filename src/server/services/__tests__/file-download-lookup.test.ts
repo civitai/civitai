@@ -552,6 +552,10 @@ describe('serialized downloadUrl → getFileForModelVersion (the pair actually r
   const UNIVERSE = [OWNED_PRIMARY, OWNED_SECOND, LINKED_VAE];
   /** The model the linked VAE version belongs to. */
   let linkedModel: { status: string; mode: string | null } = { status: 'Published', mode: null };
+  /** The linked version's own fields, over a published, public, downloadable version. */
+  let linkedVersion: Record<string, unknown> = {};
+  let linkedModelExtra: Record<string, unknown> = {};
+  let hostLinks: { sourceId: number; resourceId: number; settings: object }[] = [];
 
   const matches = (f: (typeof UNIVERSE)[number], where: Record<string, unknown>) =>
     (where.id === undefined || f.id === where.id) &&
@@ -570,7 +574,21 @@ describe('serialized downloadUrl → getFileForModelVersion (the pair actually r
 
     hasEntityAccessMock.mockResolvedValue([{ hasAccess: true, permissions: 0 }]);
     getPaidAccessMock.mockResolvedValue({});
-    versionRead.mockImplementation(async () => publishedModelVersion({ id: HOST_VERSION_ID }));
+    versionRead.mockImplementation(async (_db: unknown, id: number) =>
+      id === LINKED_VAE_VERSION_ID
+        ? publishedModelVersion({
+            id,
+            ...linkedVersion,
+            model: {
+              ...publishedModelVersion().model,
+              id: 20,
+              userId: 555,
+              ...linkedModel,
+              ...linkedModelExtra,
+            },
+          })
+        : publishedModelVersion({ id: HOST_VERSION_ID })
+    );
     resolveDownloadUrlMock.mockImplementation(async (_id: number, url: string) => ({
       url,
       urlExpiryDate: new Date(),
@@ -579,6 +597,8 @@ describe('serialized downloadUrl → getFileForModelVersion (the pair actually r
     // Stubs that ENFORCE the where clause — this is what makes a
     // mismatched (versionId, fileId) pair come back empty, exactly as in prod.
     linkedModel = { status: 'Published', mode: null };
+    linkedVersion = {};
+    linkedModelExtra = {};
     // The linked version's model state comes back only when the read selects it, as in prod.
     modelFileFindFirst.mockImplementation(async ({ where, select }: any) => {
       const found = UNIVERSE.filter((f) => matches(f, where)).sort((a, b) => a.id - b.id);
@@ -602,15 +622,28 @@ describe('serialized downloadUrl → getFileForModelVersion (the pair actually r
           })
         )
     );
-    // The host version links the VAE version as a component.
-    recommendedResourceFindFirst.mockImplementation(async ({ where }: any) =>
-      where.sourceId === HOST_VERSION_ID
-        ? {
-            resourceId: LINKED_VAE_VERSION_ID,
-            settings: { isLinkedComponent: true, componentType: 'VAE' },
-          }
-        : null
-    );
+    // The host version links the VAE version as a component. The stub applies the JSON-path
+    // filters it is given, as Postgres does.
+    hostLinks = [
+      {
+        sourceId: HOST_VERSION_ID,
+        resourceId: LINKED_VAE_VERSION_ID,
+        settings: { isLinkedComponent: true, componentType: 'VAE' },
+      },
+    ];
+    recommendedResourceFindFirst.mockImplementation(async ({ where }: any) => {
+      const paths: { path: string[]; equals: unknown }[] = [
+        where.settings,
+        ...(where.AND ?? []).map((c: any) => c.settings),
+      ].filter(Boolean);
+      return (
+        hostLinks.find(
+          (r) =>
+            r.sourceId === where.sourceId &&
+            paths.every((p) => (r.settings as Record<string, unknown>)[p.path[0]] === p.equals)
+        ) ?? null
+      );
+    });
   });
 
   /** Parse an emitted URL into the route's handler input (schema at
@@ -696,6 +729,69 @@ describe('serialized downloadUrl → getFileForModelVersion (the pair actually r
       expect(forMod.fileId).toBe(91);
     }
   );
+
+  it("serves a public requester another creator's published linked file through the fallback", async () => {
+    const result = (await getFileForModelVersion({
+      modelVersionId: HOST_VERSION_ID,
+      type: 'VAE',
+      user: PUBLIC_REQUESTER,
+    } as never)) as { status: string; fileId?: number };
+
+    expect(result.status).toBe('success');
+    expect(result.fileId).toBe(LINKED_VAE.id);
+  });
+
+  it('picks the linked component of the requested type when the version links several', async () => {
+    hostLinks.unshift({
+      sourceId: HOST_VERSION_ID,
+      resourceId: 7777,
+      settings: { isLinkedComponent: true, componentType: 'TextEncoder' },
+    });
+
+    const result = (await getFileForModelVersion({
+      modelVersionId: HOST_VERSION_ID,
+      type: 'VAE',
+      user: PUBLIC_REQUESTER,
+    } as never)) as { status: string; fileId?: number };
+
+    expect(result.status).toBe('success');
+    expect(result.fileId).toBe(LINKED_VAE.id);
+  });
+
+  it('answers resolve-failed, not not-found, when the linked file cannot be resolved', async () => {
+    resolveDownloadUrlMock.mockRejectedValue(new Error('storage down'));
+
+    expect(
+      await getFileForModelVersion({
+        modelVersionId: HOST_VERSION_ID,
+        type: 'VAE',
+        user: PUBLIC_REQUESTER,
+      } as never)
+    ).toEqual({ status: 'resolve-failed' });
+  });
+
+  it.each([
+    ['unpublished', () => (linkedVersion = { status: 'Draft' })],
+    ['restricted to its owner', () => (linkedModelExtra = { poi: true })],
+    ['downloads disabled', () => (linkedVersion = { usageControl: 'Generation' })],
+    [
+      'in paid early access',
+      () =>
+        getPaidAccessMock.mockResolvedValue({
+          [LINKED_VAE_VERSION_ID]: {
+            endsAt: new Date(Date.now() + 86_400_000),
+            terms: { download: { price: 100 } },
+          },
+        }),
+    ],
+  ])('the linked fallback serves nothing from a version that is %s', async (_s, gate) => {
+    gate();
+    const vae = { modelVersionId: HOST_VERSION_ID, type: 'VAE' } as const;
+
+    expect(await getFileForModelVersion({ ...vae, user: PUBLIC_REQUESTER } as never)).toEqual({
+      status: 'not-found',
+    });
+  });
 
   it('NEGATIVE CONTROL: the pair the bug emitted (fileId=91 on version 4242) is a 404', async () => {
     // Built by hand, NOT by the helper — this is the URL the unguarded pin

@@ -158,8 +158,11 @@ export const config = {
     ],
 
     // Streamed by the connector but not consumed by the metrics watcher (only by
-    // vector-sync). Adding a table here changes the Debezium publication, and the
-    // watcher recreates the connector on startup, so each entry is opt-in.
+    // vector-sync), so each entry is opt-in. A watcher with DEBEZIUM_CONNECT_URL set
+    // applies this list and recreates the connector on startup. Without it the
+    // connector is configured outside this app, which must list the same tables (and
+    // add them to the publication); the flags then only tell vector-sync processes
+    // which tables to expect.
     cdcOnlyTables: [
       ...(process.env.CDC_IMAGE_ENABLED === 'true' ? ['public.Image'] : []),
       ...(process.env.CDC_MODEL_ENABLED === 'true' ? ['public.Model', 'public.ModelVersion'] : []),
@@ -254,6 +257,11 @@ export const config = {
     embedEnabled: process.env.VECTOR_SYNC_EMBED_ENABLED === 'true',
     // Events for one image arriving within this window collapse into one re-read.
     debounceMs: vectorInt('VECTOR_SYNC_DEBOUNCE_MS', 5000, 0, 600_000),
+    // The image consumer's embed step timeout. A workflow the orchestrator has not finished by then
+    // expires, and its images are re-queued for a later flush instead of re-submitted inside this
+    // one. 0 restores the 30-minute timeout with outage re-submits. Backfill, reconcile and the
+    // other domains always use the 30-minute timeout.
+    embedStepTimeoutSeconds: vectorInt('VECTOR_SYNC_EMBED_STEP_TIMEOUT_SECONDS', 300, 0, 1800),
     qdrantUrl: process.env.QDRANT_URL ?? 'http://localhost:6333',
     qdrantApiKey: process.env.QDRANT_API_KEY || undefined,
     // Writes go to the collection, reads to the alias, so a model migration can fill a new
@@ -281,8 +289,6 @@ export const config = {
     bountyAlias: process.env.VECTOR_BOUNTY_ALIAS ?? 'bounties_semantic',
     videoCollection: process.env.VECTOR_VIDEO_COLLECTION ?? 'videos_wemm2b_256_v1',
     videoAlias: process.env.VECTOR_VIDEO_ALIAS ?? 'videos_semantic',
-    // Each pass reads Image filtered to videos; cheap only once Image_video_id_idx exists.
-    videoRefreshMinutes: vectorInt('VECTOR_VIDEO_REFRESH_MINUTES', 720, 5),
     // Image CDN base the edge URLs are built on (the main app's NEXT_PUBLIC_IMAGE_LOCATION).
     imageLocation: process.env.VECTOR_IMAGE_LOCATION ?? '',
     orchestratorEndpoint: process.env.ORCHESTRATOR_ENDPOINT ?? '',

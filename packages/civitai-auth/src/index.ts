@@ -14,6 +14,7 @@ export type { AuthVerifier, AuthVerifierConfig, AccessTokenJwtVerifierConfig } f
 // Server-side consumer→hub clients (each file's header has the detail). All hub interaction goes through these,
 // so app code never hand-rolls a hub fetch.
 export { createSessionClient } from './session-client'; // token→user + invalidate/refresh
+export { refusesMemorializedSession } from './memorialized';
 export type { SessionClient, SessionClientConfig, SessionResolution } from './session-client';
 export { createDeviceAccountClient } from './device-client'; // multi-account switching (cookie-forwarded)
 export type { DeviceAccountClient, DeviceAccount } from './device-client';
@@ -42,6 +43,7 @@ export {
   spokeCallback,
   spokeAuthorizeUrl,
   spokeReauthResponse,
+  spokeUnavailableResponse,
   spokeSessionCookies,
   isNavigationRequest,
   withSetCookies,
@@ -58,9 +60,12 @@ export type { SpokeSignInEvent, SpokeSignInOptions, SpokeCallbackOptions } from 
 export {
   createRevocationCheck,
   DEFAULT_REVOCATION_READ_TIMEOUT_MS,
+  REVOCATION_RETRY_COOLDOWN_MS,
   revocationReadTimeoutMs,
 } from './revocation-check';
 export type {
+  ElevatedRevocationVerdict,
+  RevocationCheck,
   RevocationCheckCallOptions,
   RevocationCheckConfig,
   RevocationDegradedVerdict,

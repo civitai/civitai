@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/authhub"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 )
@@ -17,10 +18,12 @@ type SessionUser struct {
 	Username    string
 	IsModerator bool
 	Banned      bool
+	// Memorialized is `memorialized === true`: the account's holder has died (refusesMemorializedSession).
+	Memorialized bool
 	// APIKey is set when the viewer came from an API key rather than a session cookie: the app then
 	// accepts the request whatever its Origin (createContext's isBearerAuth).
 	APIKey bool
-	// The Flipt targeting properties buildFliptContext reads off the session user (flipt.TargetUser):
+	// The Flipt targeting properties buildFliptContext reads off the session user (fliptuser.Target):
 	// Tier is `tier` (nil when absent or not a string), IsEarlyAdopter and AppBuilderApproved are
 	// `isEarlyAdopter` / `appBuilderApproved` (true only when the boolean true), Onboarding is
 	// `onboarding` (0 when absent, a string, or not an integer).
@@ -28,6 +31,13 @@ type SessionUser struct {
 	IsEarlyAdopter     bool
 	AppBuilderApproved bool
 	Onboarding         int
+	// BrowsingLevel and ShowNsfw are the saved `browsingLevel` (0 when absent or null) and `showNsfw`
+	// (true only when the boolean true) getServerBrowsingLevel reads off the session user.
+	// BrowsingPrefsUnread is set when either holds a value of another kind (a string, a fraction, a
+	// negative level): JavaScript's truthiness of it is not reproduced, so a reader falls back.
+	BrowsingLevel       int
+	ShowNsfw            bool
+	BrowsingPrefsUnread bool
 
 	// raw is the cached session entry, for the bearer checks that read more of it.
 	raw map[string]any
@@ -57,6 +67,14 @@ type Resolver struct {
 	// APIKeys resolves API keys (FEED_GO_BEARER_AUTH); nil keeps every API credential a `bearer-token`
 	// fallback.
 	APIKeys *APIKeys
+	// HubFetch is FEED_GO_SESSION_HUB_FETCH (default off): on a session-cache miss for a session cookie,
+	// fetch the session user from the auth hub (Hub) as the Node path does, instead of falling back
+	// (`session-cache-miss`). A failed fetch still falls back: `session-hub-invalid` where Node would
+	// resolve the session as invalid, `session-hub-unavailable` where it would be unavailable
+	// (authhub.Reason). An API key's miss is not fetched: Node reads it by user id with the service
+	// secret (getSessionUserById), a different hub call.
+	HubFetch bool
+	Hub      *authhub.Client
 }
 
 // ModerationAccountUsername is MODERATION_ACCOUNT_USERNAME (packages/civitai-auth).
@@ -85,6 +103,15 @@ func IsModerationAccount(id int, username string, configuredID int) bool {
 // account, the request is signed out; the other slot's cookie is not tried, as getHubSession does not
 // try it.
 func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser, error) {
+	u, err := r.resolve(ctx, req)
+	if f, ok := ctx.Value(observerKey{}).(func(*SessionUser, error)); ok {
+		f(u, err)
+	}
+	return u, err
+}
+
+// resolve is Resolve without the observer (WithResolveObserver).
+func (r *Resolver) resolve(ctx context.Context, req *http.Request) (*SessionUser, error) {
 	if m, ok := ctx.Value(resolvedKey{}).(*resolved); ok {
 		return m.user, m.err
 	}
@@ -126,16 +153,28 @@ func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser
 	if IsModerationAccount(claims.UserID(), "", r.ModerationAccountID) {
 		return nil, nil
 	}
-	if r.Revocation != nil && r.Revocation.IsRevoked(ctx, claims) {
-		return nil, nil
+	var readFailed bool
+	if r.Revocation != nil {
+		var revoked bool
+		if revoked, readFailed = r.Revocation.Check(ctx, claims); revoked {
+			return nil, nil
+		}
 	}
-	u, err := r.user(ctx, claims.UserID())
+	u, err := r.sessionUser(ctx, claims, token)
 	if err != nil {
 		return nil, err
 	}
 	// getHubSession: refused by the resolved user's id or username.
 	if IsModerationAccount(u.ID, u.Username, r.ModerationAccountID) {
 		return nil, nil
+	}
+	// refusesMemorializedSession: a moderator's impersonation of a memorialized account still resolves.
+	if u.Memorialized && claims.ImpersonatedBy == nil {
+		return nil, nil
+	}
+	// Mirrors createSessionClient's confirmElevatedRevocation; the Node path decides.
+	if readFailed && (u.IsModerator || claims.ImpersonatedBy != nil) {
+		return nil, fallback.New("revocation-unconfirmed")
 	}
 	if r.OnSlot != nil {
 		r.OnSlot(CookieSlot(tokenCookie))
@@ -144,6 +183,37 @@ func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser
 }
 
 func (r *Resolver) user(ctx context.Context, id int) (*SessionUser, error) {
+	m, ok := r.cachedSession(ctx, id)
+	if !ok {
+		return nil, fallback.New("session-cache-miss")
+	}
+	return SessionUserFrom(id, m)
+}
+
+// sessionUser is user for a session cookie's token: resolveSessionUser
+// (packages/civitai-auth/src/session-client.ts:159-196) fetches a miss (or a failed read) from the hub.
+func (r *Resolver) sessionUser(ctx context.Context, claims *Claims, token string) (*SessionUser, error) {
+	id := claims.UserID()
+	if m, ok := r.cachedSession(ctx, id); ok {
+		return SessionUserFrom(id, m)
+	}
+	if !r.HubFetch || r.Hub == nil {
+		return nil, fallback.New("session-cache-miss")
+	}
+	m, err := r.Hub.Identity(ctx, id, claims.Iss, token)
+	if err != nil {
+		if authhub.Reason(err) == authhub.ReasonInvalid {
+			return nil, fallback.Wrap("session-hub-invalid", err)
+		}
+		return nil, fallback.Wrap("session-hub-unavailable", err)
+	}
+	// The hub's user is read as a cached one, so its id must still be the token's.
+	return SessionUserFrom(id, m)
+}
+
+// cachedSession reads `session:data2:<id>` within SessionReadTimeout; false on a miss, a NotFound entry
+// or a failed read.
+func (r *Resolver) cachedSession(ctx context.Context, id int) (map[string]any, bool) {
 	timeout := r.SessionReadTimeout
 	if timeout == 0 {
 		timeout = 400 * time.Millisecond
@@ -153,10 +223,9 @@ func (r *Resolver) user(ctx context.Context, id int) (*SessionUser, error) {
 	got := r.Sessions.Get(ctx, "session:data2", []int{id}, 0)
 	e, ok := got[id]
 	if !ok || e.NotFound {
-		// The Node path fetches the user from the auth hub here; not ported.
-		return nil, fallback.New("session-cache-miss")
+		return nil, false
 	}
-	return SessionUserFrom(id, e.Value)
+	return e.Value, true
 }
 
 // SessionUserFrom reads a cached session user. An entry carrying `clearedAt` is a cleared session the
@@ -188,7 +257,30 @@ func SessionUserFrom(id int, m map[string]any) (*SessionUser, error) {
 	if b, ok := m["bannedAt"]; ok && b != nil {
 		u.Banned = true
 	}
+	u.Memorialized, _ = m["memorialized"].(bool)
+	readBrowsingPrefs(u, m)
 	return u, nil
+}
+
+// readBrowsingPrefs fills the saved browsing level and showNsfw: a number (not a numeric string) that
+// is a non-negative integer for the level, a boolean for showNsfw; absent or nil reads as unset.
+func readBrowsingPrefs(u *SessionUser, m map[string]any) {
+	if v, ok := m["browsingLevel"]; ok && v != nil {
+		n, isInt := hydrate.Int(v)
+		if _, isStr := v.(string); isStr || !isInt || n < 0 {
+			u.BrowsingPrefsUnread = true
+		} else {
+			u.BrowsingLevel = n
+		}
+	}
+	if v, ok := m["showNsfw"]; ok && v != nil {
+		b, isBool := v.(bool)
+		if !isBool {
+			u.BrowsingPrefsUnread = true
+		} else {
+			u.ShowNsfw = b
+		}
+	}
 }
 
 // FixedCookieNames is a CookieNames that gives the same names for every host.

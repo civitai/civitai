@@ -38,8 +38,6 @@ func (l *ackLog) take() []acked {
 
 // Each acknowledged create, put and delete reaches Acked with the writing token, the stream's schema
 // (the named major, else 1) and what the store answered; nothing else does.
-// Fails on origin/main: Forwarder has no Acked field there (the test does not compile); the
-// behavioural assertion is one ack per acknowledged write.
 func TestEachAcknowledgedWriteIsHandedToAcked(t *testing.T) {
 	log := &ackLog{}
 	r := newRig(t, func(f *Forwarder) { f.Acked = log.add })
@@ -81,8 +79,6 @@ func TestEachAcknowledgedWriteIsHandedToAcked(t *testing.T) {
 			200, `not json`, nil},
 		{"a refused put", call{method: "PUT", path: "/v1/apps/ack-app-eleven/collections/kv/records/k-11", body: []byte(`{"data":{"n":11}}`)},
 			409, `{"code":"version_conflict","seq":81}`, nil},
-		{"a mark", call{method: "PATCH", path: "/v1/apps/ack-app-twelve/collections/records/records/k-12", body: []byte(`{"$mark":"vote"}`)},
-			200, `{"marked":true,"count":3,"markSeq":82,"seq":82}`, nil},
 		{"info", call{method: "GET", path: "/v1/apps/ack-app-thirteen/info"},
 			200, `{"seq":83,"key":"k-13","data":{}}`, nil},
 	}

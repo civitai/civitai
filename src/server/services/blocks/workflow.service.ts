@@ -31,6 +31,12 @@ import {
   type BlockOutputView,
 } from './block-output-mint';
 import { hasRecasedTwin, isRepeatStepType } from './workflow-graph';
+import {
+  BLOCK_STEP_NAME,
+  readBlockWorkflowSteps,
+  resolveBlockWorkflowStep,
+} from './block-workflow-steps';
+import { APP_BLOCK_TAG_PREFIX } from '~/shared/utils/app-block-tags';
 import { safeQuoteReason } from './pass-through-quote-failure';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { dbRead } from '~/server/db/client';
@@ -633,7 +639,7 @@ function labelsFor(
   });
 }
 
-const TERMINAL_SNAPSHOT_STATUSES: ReadonlySet<BlockWorkflowSnapshot['status']> = new Set<
+export const TERMINAL_SNAPSHOT_STATUSES: ReadonlySet<BlockWorkflowSnapshot['status']> = new Set<
   BlockWorkflowSnapshot['status']
 >(['succeeded', 'failed', 'expired', 'canceled']);
 
@@ -757,18 +763,7 @@ function selectWorkflowEta(
   };
 }
 
-/**
- * Where a `kind:'workflow'` submit records the steps it named, on the
- * orchestrator workflow's own `metadata` (the same carrier
- * `WORKFLOW_METADATA_MODEL_SUBSTITUTIONS_KEY` uses, for the same reason: a poll
- * rebuilds the snapshot from a freshly fetched workflow and has no request
- * context). The single-step arms answer "did this bridge submit this step" with
- * one constant step name; N app-named steps cannot, so the list is recorded here.
- *
- * A block cannot write it: workflow metadata is set with the viewer's own
- * orchestrator token, which a block never holds.
- */
-export const WORKFLOW_METADATA_BLOCK_STEPS_KEY = 'blockWorkflowSteps';
+export { WORKFLOW_METADATA_BLOCK_STEPS_KEY } from './block-workflow-steps';
 
 /** One recorded step. `suppressOutput` is stored only when it is set. */
 export type BlockWorkflowStepRecord = { name: string; suppressOutput?: true };
@@ -781,45 +776,6 @@ export function buildBlockWorkflowStepsMetadata(
     name: step.name,
     ...(step.suppressOutput ? { suppressOutput: true as const } : {}),
   }));
-}
-
-/**
- * The recorded steps keyed by name, or `null` when the workflow carries no
- * well-formed record — which is every workflow another kind submitted.
- */
-function readBlockWorkflowSteps(
-  metadata: unknown
-): Map<string, { suppressOutput: boolean }> | null {
-  if (typeof metadata !== 'object' || metadata === null) return null;
-  const raw = (metadata as Record<string, unknown>)[WORKFLOW_METADATA_BLOCK_STEPS_KEY];
-  if (!Array.isArray(raw) || raw.length === 0) return null;
-  const steps = new Map<string, { suppressOutput: boolean }>();
-  for (const entry of raw) {
-    if (typeof entry !== 'object' || entry === null) return null;
-    const { name, suppressOutput } = entry as { name?: unknown; suppressOutput?: unknown };
-    if (typeof name !== 'string' || name.length === 0) return null;
-    steps.set(name, { suppressOutput: suppressOutput === true });
-  }
-  return steps;
-}
-
-/**
- * The recorded step an orchestrator step belongs to: itself, or — for a child a
- * `repeat` step generated, which the orchestrator names `<repeat name>.<n>` — its
- * recorded ancestor. `null` for a step this bridge did not submit.
- *
- * A recorded name can never contain a `.` (`resolveBlockWorkflowGraph` refuses
- * one), so a child name cannot collide with a recorded one.
- */
-function resolveBlockWorkflowStep(
-  submitted: Map<string, { suppressOutput: boolean }>,
-  stepName: unknown
-): { suppressOutput: boolean } | null {
-  if (typeof stepName !== 'string') return null;
-  const own = submitted.get(stepName);
-  if (own) return own;
-  const child = /^([^.]+)((?:\.\d+)+)$/.exec(stepName);
-  return child ? submitted.get(child[1]) ?? null : null;
 }
 
 /** Orchestrator step statuses for which a failure reason is worth reporting. */
@@ -1107,7 +1063,7 @@ function readBlockPublishedModel(workflow: Workflow): BlockPublishedModel | unde
  * from the VERIFIED block token, never client input.
  */
 export function appBlockTag(appId: string): string {
-  return `app-block:${appId}`;
+  return `${APP_BLOCK_TAG_PREFIX}${appId}`;
 }
 
 /**
@@ -1117,7 +1073,7 @@ export function appBlockTag(appId: string): string {
  * this, so they cannot desync.
  */
 export function appBlockInstanceTag(blockInstanceId: string): string {
-  return `app-block:instance:${blockInstanceId}`;
+  return `${APP_BLOCK_TAG_PREFIX}instance:${blockInstanceId}`;
 }
 
 /**
@@ -2103,18 +2059,7 @@ export function buildCustomComfyWorkflowInput(
 /** The step name every block customComfy step carries (queue provenance). */
 export const BLOCK_CUSTOM_COMFY_STEP_NAME = 'block-custom-comfy';
 
-/**
- * Orchestrator step name stamped on BOTH `kind:'step'` arms' submissions.
- *
- * 🔴 IT LIVES HERE, NOT IN `blocks.router`, BECAUSE THE EXTRACTORS READ IT. The
- * pass-through branch of `extractSnapshotStep` / `projectAppWorkflow` keys on
- * it to tell "a step THIS BRIDGE submitted" from "some other step that ended up
- * on the workflow", and a second copy of that literal is how the stamp and the
- * read stop agreeing. `WorkflowStep.name` is a REQUIRED field on the
- * orchestrator's response type, so the value we submit is the value that comes
- * back.
- */
-export const BLOCK_STEP_NAME = 'block-step';
+export { BLOCK_STEP_NAME } from './block-workflow-steps';
 
 // Format a whole-second timeout as the orchestrator's `HH:MM:SS` step-timeout
 // string (WorkflowStep.timeout). 180 → '00:03:00'.

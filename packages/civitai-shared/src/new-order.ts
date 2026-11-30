@@ -54,6 +54,20 @@ export const KNIGHTS_BLOCK_REASONS = [
   { value: 'Other', label: 'Other' },
 ] as const;
 
+/** Why a player reports a yes/no question, in the order the picker lists them. Stored as `KnightsQuestionReport.reason`. */
+export const KNIGHTS_REPORT_REASONS = [
+  { value: 'image', label: 'Problem with the image' },
+  { value: 'question', label: 'Problem with the question' },
+] as const;
+
+export type KnightsReportReason = (typeof KNIGHTS_REPORT_REASONS)[number]['value'];
+
+/** The reason whose majority also pulls the image. */
+export const KNIGHTS_IMAGE_REPORT_REASON: KnightsReportReason = KNIGHTS_REPORT_REASONS[0].value;
+
+export const isKnightsReportReason = (value: unknown): value is KnightsReportReason =>
+  KNIGHTS_REPORT_REASONS.some((reason) => reason.value === value);
+
 /**
  * The Knights v2 image sources switch, stored as JSON under `system:knights-v2-sources` in sysRedis.
  * The main app reads it to decide what to enqueue and the moderator app writes it, so the shape and the
@@ -79,7 +93,7 @@ const isFiniteNumber = (value: unknown): value is number =>
 /**
  * Each Knights game setting the moderator Config page can store, with the environment variable it overrides. A field
  * that is not stored leaves Knights on that variable (or its built-in default). Number ranges match the Knights
- * environment readers (`hidden/config.ts`, `yesno/config.ts`, `trials/config.ts`), so a stored value is never one the environment would refuse.
+ * environment readers (`hidden/config.ts`, `yesno/config.ts`, `trials/config.ts`, `skill-check/config.ts`), so a stored value is never one the environment would refuse.
  */
 export const KNIGHTS_GAME_SETTINGS = {
   hiddenCheckRate: {
@@ -138,6 +152,18 @@ export const KNIGHTS_GAME_SETTINGS = {
     range: 'greater than 0',
     valid: (n: number) => n > 0,
   },
+  yesNoPlayerDefault: {
+    kind: 'toggle',
+    env: 'KNIGHTS_YESNO_PLAYER_DEFAULT',
+    label: 'Questions for players who have not chosen',
+  },
+  yesNoReportThreshold: {
+    kind: 'number',
+    env: 'KNIGHTS_YESNO_REPORT_THRESHOLD',
+    label: 'Reports to pull a question',
+    range: 'a whole number greater than 0',
+    valid: (n: number) => Number.isInteger(n) && n > 0,
+  },
   apprenticeSmites: {
     kind: 'toggle',
     env: 'KNIGHTS_APPRENTICE_SMITES',
@@ -157,6 +183,30 @@ export const KNIGHTS_GAME_SETTINGS = {
     label: 'Rulings used as skill checks',
     range: 'from 0 to 1',
     valid: (n: number) => n >= 0 && n <= 1,
+  },
+  skillCheckPoolCap: {
+    kind: 'number',
+    env: 'KNIGHTS_SKILL_CHECK_POOL_CAP',
+    label: 'Mod-confirmed checks kept',
+    range: 'a whole number greater than 0',
+    valid: (n: number) => Number.isInteger(n) && n > 0,
+  },
+  skillCheckServeJudged: {
+    kind: 'toggle',
+    env: 'KNIGHTS_SKILL_CHECK_SERVE_JUDGED',
+    label: 'Checks on images already seen',
+  },
+  inquisitorQueue: {
+    kind: 'toggle',
+    env: 'KNIGHTS_INQUISITOR_QUEUE',
+    label: 'In-game inquisitor queue',
+  },
+  inquisitorMaxOpen: {
+    kind: 'number',
+    env: 'KNIGHTS_INQUISITOR_MAX_OPEN',
+    label: 'Open inquisitor reviews kept',
+    range: 'a whole number greater than 0',
+    valid: (n: number) => Number.isInteger(n) && n > 0,
   },
 } as const;
 

@@ -155,12 +155,38 @@ describe('creating tag review items', () => {
     ['an image flagged as a real person', `UPDATE "Image" SET poi = true`],
     ['an image flagged for CSAM', `UPDATE "Image" SET "needsReview" = 'csam'`],
     ['an image on a CSAM report', `INSERT INTO "CsamReport" (images) VALUES ('[100]')`],
-    ['an image whose owner is under a legal hold', `INSERT INTO "EvidenceHeldUser" VALUES (5)`],
+    [
+      'an image whose owner is named on a CSAM report',
+      `INSERT INTO "CsamReport" ("userId") VALUES (5)`,
+    ],
     [
       'an image with an open report',
-      `INSERT INTO "Report" (id, status) VALUES (1, 'Processing'); INSERT INTO "ImageReport" VALUES (100, 1)`,
+      `INSERT INTO "Report" (id, status) VALUES (1, 'Processing'); INSERT INTO "ImageReport" ("imageId", "reportId") VALUES (100, 1)`,
     ],
   ])('creates nothing for %s', async (_, change) => {
+    await pg.exec(change);
+    expect(await run()).toMatchObject({ created: 0 });
+    expect(await items()).toEqual([]);
+  });
+
+  // Row 101 is a copy on image 100's stored url: its state withholds 100 from anyone without the CSAM grant.
+  const copy = (needsReview: string, blockedFor: string) =>
+    `INSERT INTO "Post" (id, "publishedAt") VALUES (101, '2020-01-01');
+     INSERT INTO "Image" (id, url, "nsfwLevel", "postId", "pHash", "needsReview", "blockedFor")
+     VALUES (101, 'key-100', 4, 101, 77, ${needsReview}, ${blockedFor})`;
+  it.each([
+    ['in the CSAM queue', copy(`'csam'`, 'NULL')],
+    ['blocked as CSAM', copy('NULL', `'Other,CSAM'`)],
+    [
+      'whose hash is blocked as CSAM',
+      `${copy('NULL', 'NULL')}; INSERT INTO "BlockedImage" (hash, reason) VALUES (77, 'CSAM')`,
+    ],
+    [
+      'with a CSAM vote',
+      `${copy('NULL', 'NULL')}; INSERT INTO "ScanLabelItem" (id, "imageId") VALUES (1, 101);
+       INSERT INTO "ScanLabelVote" ("itemId", "userId", block, reason) VALUES (1, 9, true, 'csam-realistic')`,
+    ],
+  ])('creates nothing for an image on the url of a copy %s', async (_, change) => {
     await pg.exec(change);
     expect(await run()).toMatchObject({ created: 0 });
     expect(await items()).toEqual([]);
@@ -183,6 +209,17 @@ describe('creating tag review items', () => {
     // The walk wrapped back to the start; the next pass finds nothing new.
     await run({ walk, pageSize: 2, pagesPerRun: 1 });
     expect(await items()).toHaveLength(6);
+  });
+
+  it('cuts each page from the flagged rows before checking them, so rows that get no item still use up the page', async () => {
+    await seedImage(pg, 99, { nsfwLevel: X });
+    await flag(99, 12);
+    await flag(99, 13);
+    const walk: TagReviewWalk = { after: null };
+    expect(await run({ walk, pageSize: 2, pagesPerRun: 1 })).toMatchObject({ created: 0 });
+    expect(walk.after).toEqual({ imageId: 99, tagId: 13 });
+    expect(await run({ walk, pageSize: 2, pagesPerRun: 1 })).toMatchObject({ created: 1 });
+    expect(walk.after).toBeNull();
   });
 
   it('leaves the item Open at Paladin however long after creation the escalation runs', async () => {

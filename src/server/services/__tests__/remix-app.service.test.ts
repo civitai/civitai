@@ -167,6 +167,7 @@ const caller = (
   features: { isGreen: false } as RemixAppCaller['features'],
   isGreenDomain: false,
   isApiCaller: false,
+  ownerView: true,
   ...over,
 });
 
@@ -482,6 +483,38 @@ describe('a menu app run → graph input', () => {
     const calls = vi.mocked(assertImageVisibleToViewer).mock.calls.map((c) => c[0]);
     expect(calls[0]).toMatchObject({ id: 19, userId: USER_ID, confirmBlockOnPrimary: true });
     expect(calls[1]).toMatchObject({ id: 19, userId: USER_ID, confirmBlockOnPrimary: false });
+  });
+});
+
+describe("remixApp.quote on the caller's own hidden image", () => {
+  const quoteAs = async (credential: object) => {
+    const { remixAppRouter } = await import('~/server/routers/remix-app.router');
+    return remixAppRouter
+      .createCaller({
+        user: caller().user,
+        acceptableOrigin: true,
+        apiKeyId: null,
+        tokenScope: TokenScope.Full,
+        features: { remixApps: true, trpcFlagGuardPerRequest: true },
+        domain: 'red',
+        req: { headers: {} },
+        res: { setHeader: () => undefined },
+        ...credential,
+      } as never)
+      .quote({ imageId: 41 });
+  };
+
+  it('answers the session, and is NOT_FOUND to an AI-services key of the same user', async () => {
+    addImage(41, { hidden: true });
+    await expect(quoteAs({})).resolves.toBeDefined();
+    await expect(
+      quoteAs({
+        tokenScope: TokenScope.AIServicesRead,
+        apiKeyId: 7,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: 7 },
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
 

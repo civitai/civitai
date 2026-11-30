@@ -45,12 +45,19 @@
   import { browsingLevelLabels } from '@civitai/shared';
   import { serviceReviewReportActionAllowed } from '@civitai/shared/post-text-report';
   import EdgeMedia from '$lib/components/EdgeMedia.svelte';
+  import { RETRACTED_REFUSED } from '$lib/held-media';
   import type { ActionResult } from '@sveltejs/kit';
   import { FormState } from '$lib/form-state.svelte';
   import type { PageData } from './$types';
+  import type { FpCommentState } from '$lib/fp-comment';
+  import FpCommentVisibility from '$lib/components/FpCommentVisibility.svelte';
   import LastWorked from '$lib/components/report-queue/LastWorked.svelte';
 
   let { data }: { data: PageData } = $props();
+
+  // A Feature Pages comment's hide as the action that changed it read it back, over the loaded one.
+  // Kept only while the loaded state is the one it changed: a newer load wins.
+  let fpAfterAction = $state<Record<number, { from: string; state: FpCommentState | null }>>({});
 
   /**
    * A `gone` refusal means the report was deleted underneath the moderator, so the queue reloads and
@@ -73,8 +80,9 @@
   const statusForm = new FormState({
     onSubmit: ({ formData }) =>
       (statusChange = { id: Number(formData.get('id')), status: String(formData.get('status')) }),
-    onSuccess: () => {
-      if (statusChange) toast.success(`Report #${statusChange.id} set to ${statusChange.status}`);
+    onSuccess: (result) => {
+      if (result?.notice) toast.warning(String(result.notice));
+      else if (statusChange) toast.success(`Report #${statusChange.id} set to ${statusChange.status}`);
     },
     reload: true,
     onSettled: reloadIfGone,
@@ -493,6 +501,34 @@
           </div>
         {/if}
 
+        {#if data.type === 'commentV3' && selected.entityId != null && data.fpComments[selected.entityId]}
+          {@const loaded = data.fpComments[selected.entityId]}
+          {@const after = fpAfterAction[selected.entityId]}
+          {@const fp = after && after.from === JSON.stringify(loaded) ? after.state : loaded}
+          <div class="rounded-lg border border-dark-4 bg-dark-6 p-3">
+            <p class="mb-2 text-sm font-medium">Feature Pages comment</p>
+            {#if fp}
+              <!-- Keyed on the report: its outcome message belongs to the report it was made on. -->
+              {#key selected.id}
+                <FpCommentVisibility
+                  commentId={selected.entityId}
+                  {fp}
+                  action="?/fpVisibility"
+                  fields={{ id: selected.id }}
+                  canAct
+                  onchange={(next) =>
+                    (fpAfterAction[selected.entityId!] = {
+                      from: JSON.stringify(loaded),
+                      state: next,
+                    })}
+                />
+              {/key}
+            {:else}
+              <p class="text-sm text-dark-2">This comment no longer exists.</p>
+            {/if}
+          </div>
+        {/if}
+
         {#if data.type === 'storyline'}
           {@const storyline = data.storylines.find((st) => st.id === selected.entityId)}
           <div class="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
@@ -627,7 +663,15 @@
             {#if review.images.length}
               <div class="mb-2 flex flex-wrap gap-2">
                 {#each review.images as image (image.id)}
-                  <EdgeMedia src={image.url} width={200} alt="Review image" class="h-24 w-24 rounded object-cover" />
+                  {#if image.restricted}
+                    <div
+                      class="grid h-24 w-24 place-items-center rounded bg-dark-5 p-1 text-center text-[10px] text-dark-2"
+                    >
+                      {RETRACTED_REFUSED}
+                    </div>
+                  {:else}
+                    <EdgeMedia src={image.url} width={200} alt="Review image" class="h-24 w-24 rounded object-cover" />
+                  {/if}
                 {/each}
               </div>
             {/if}

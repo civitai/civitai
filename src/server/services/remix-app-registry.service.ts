@@ -49,7 +49,8 @@ import {
   userRemixFirstRequest,
   userRemixReplayer,
 } from '~/server/services/remix-app-runner';
-import { validateRemixApp } from '~/shared/remix-apps/validate';
+import { validateRemixApp, type RemixBranchReplayer } from '~/shared/remix-apps/validate';
+import { remixSourceSpec } from '~/shared/remix-apps/spec-source';
 import {
   auditRemixAppSource,
   REMIX_SOURCE_UNREADABLE,
@@ -87,6 +88,7 @@ export type RegisteredRemixApp = {
   replay: RemixReplayer;
   /** A user app's first workflow, in one runner call. */
   firstRequest?: (source: RemixAppSource) => Promise<RemixWorkflowRequest | null>;
+  branches?: RemixBranchReplayer;
   /** A user app's own part of the prompt its next workflow sends, its text answers masked. */
   authorPrompt?: ReturnType<typeof userRemixAuthorPrompt>;
   /** A hash of what it runs: a run started on another shape is not replayed. */
@@ -179,9 +181,11 @@ function register(
   const replay: RemixReplayer =
     'source' in spec
       ? userRemixReplayer(slug, remixBlockId(slug), loadSource)
-      : (source, log) => replayRemixApp(app, source, log);
+      : (source, log, references) => replayRemixApp(app, source, log, references);
   const firstRequest =
     'source' in spec ? userRemixFirstRequest(slug, remixBlockId(slug), loadSource) : undefined;
+  const branches =
+    'source' in spec ? userRemixBranchReplayer(slug, remixBlockId(slug), loadSource) : undefined;
   const authorPrompt =
     'source' in spec ? userRemixAuthorPrompt(slug, remixBlockId(slug), loadSource) : undefined;
   const shape = createHash('sha256').update(runShape(spec)).digest('hex').slice(0, 16);
@@ -193,6 +197,7 @@ function register(
     replay,
     shape,
     ...(firstRequest ? { firstRequest } : {}),
+    ...(branches ? { branches } : {}),
     ...(authorPrompt ? { authorPrompt } : {}),
   };
 }
@@ -301,28 +306,27 @@ async function readRegistryRows(): Promise<RemixAppRow[]> {
   });
 }
 
-const userSources = new Map<string, string>();
-const USER_SOURCES_MAX = 64;
-
-/** The source the registry named for a user app, read when a run needs it. */
+/** The source the registry named for a user app, read when a run needs it. Cached by its sha256. */
 export async function loadUserRemixSource(slug: string, named: string): Promise<string> {
   const sha256 = named.startsWith(SOURCE_REF)
     ? named.slice(SOURCE_REF.length)
     : remixSourceDigest(named);
-  const cached = userSources.get(sha256);
-  if (cached !== undefined) return cached;
-  // primary: an approval a moment ago bumped the registry; a replica may still hold the old row.
-  const row = await dbWrite.appBlock.findUnique({
-    where: { blockId: remixBlockId(slug) },
-    select: { manifest: true },
-  });
-  const source = (row?.manifest as { remix?: { source?: unknown } } | null)?.remix?.source;
-  // Changed since the registry read it: the run waits for the registry to catch up.
-  if (typeof source !== 'string' || remixSourceDigest(source) !== sha256)
-    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: REMIX_APP_UNAVAILABLE });
-  if (userSources.size >= USER_SOURCES_MAX) userSources.delete(userSources.keys().next().value!);
-  userSources.set(sha256, source);
-  return source;
+  return fetchThroughCache(
+    `${REDIS_KEYS.CACHES.REMIX_APP_SOURCE}:${sha256}`,
+    async () => {
+      // primary: an approval a moment ago bumped the registry; a replica may still hold the old row.
+      const row = await dbWrite.appBlock.findUnique({
+        where: { blockId: remixBlockId(slug) },
+        select: { manifest: true },
+      });
+      const source = (row?.manifest as { remix?: { source?: unknown } } | null)?.remix?.source;
+      // Changed since the registry read it: the run waits for the registry to catch up.
+      if (typeof source !== 'string' || remixSourceDigest(source) !== sha256)
+        throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: REMIX_APP_UNAVAILABLE });
+      return source;
+    },
+    { ttl: CacheTTL.day }
+  );
 }
 
 /**
@@ -718,12 +722,16 @@ async function writeUserRemixApp(
 /**
  * A mod's decision on a user app's source, refused unless `sha256` is the source stored now and
  * `seenReview` its review state, so another mod's decision in between is never overturned unseen.
- * An approval may add the mature engine; a rejection also takes the app out of menus.
+ * `shown` is how the queue showed it: a decision made on the spec form is refused unless the stored
+ * bytes are still exactly what their template builds from that spec, so a mod never approves a
+ * form standing in for different code. An approval may add the mature engine; a rejection also
+ * takes the app out of menus.
  */
 export async function reviewUserRemixApp({
   slug,
   sha256,
   seenReview,
+  shown = 'source',
   decision,
   mature = false,
   reason,
@@ -733,6 +741,7 @@ export async function reviewUserRemixApp({
   slug: string;
   sha256: string;
   seenReview: (typeof REMIX_REVIEW_STATES)[number];
+  shown?: 'spec' | 'source';
   decision: 'approved' | 'rejected';
   mature?: boolean;
   reason?: RemixRejectReason;
@@ -747,8 +756,10 @@ export async function reviewUserRemixApp({
   const { row, parsed, manifest: stored, remix } = await readUserRemixApp(slug);
   if (remixReviewHash({ ...stored, remix }) !== sha256 || stored.review !== seenReview)
     throw userAppChanged();
+  // The raw module is always the truth, so only a decision made on the form needs the match.
+  if (shown === 'spec' && !remixSourceSpec(remix.source)) throw userAppChanged();
   // No literal set, no check of what it shows: unreadable code is never approved.
-  if (decision === 'approved' && !remixSourceLiterals(remix.source))
+  if (decision === 'approved' && !(await remixSourceLiterals(remix.source)))
     throw new TRPCError({ code: 'BAD_REQUEST', message: REMIX_SOURCE_UNREADABLE });
   const withMature = decision === 'approved' && mature;
   if (withMature && (await authorHasMinorThemedApp(stored.author?.userId ?? 0)))
@@ -799,7 +810,7 @@ export async function reviewUserRemixApp({
         name: 'remix-app-registry',
         type: 'info',
         message: 'Reviewed a user remix app',
-        payload: { slug, sha256, decision, mature: withMature, reason, moderatorId },
+        payload: { slug, sha256, decision, shown, mature: withMature, reason, moderatorId },
       });
       if (reason === 'minor-themed' && author)
         await holdAuthorMatureApps(author, moderatorId, row.id);
@@ -1196,6 +1207,22 @@ export async function setRemixAppEnabled({
           message: "This author has a minor-themed app, so this one can't run on mature sources",
         });
     const sha256 = remixReviewHash({ ...manifest, remix });
+    // Publish is of the bytes the mod approved: an approval whose hash is not the source now is refused.
+    const approval = manifest.reviewLog?.findLast((entry) => entry.action === 'approved');
+    if (enabled && approval?.sha256 !== sha256)
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: approval
+          ? 'This source is not the one approved. Review it again before enabling it.'
+          : 'Its review log no longer holds the approval. Approve it again before enabling it.',
+      });
+    if (enabled)
+      logToAxiom({
+        name: 'remix-app-registry',
+        type: 'info',
+        message: 'Enabled a user remix app',
+        payload: { slug, sha256, fromSpec: !!remixSourceSpec(remix.source), moderatorId },
+      });
     await writeUserRemixApp(row, {
       status,
       manifest: withReviewLog(manifest, {
@@ -1262,6 +1289,7 @@ export async function listRemixAppsForAdmin() {
             review,
             mature: !!remix.engine.mature,
             source: remix.source,
+            fromSpec: remixSourceSpec(remix.source),
             sha256: remixReviewHash({ ...parsed.data, remix }),
             reviewLog: parsed.data.reviewLog ?? [],
             minorThemed: parsed.data.minorThemed ?? null,

@@ -9,7 +9,7 @@ import {
   submitVersionSchema,
 } from '~/server/schema/blocks/publish-request.schema';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
-import { SUBMIT_RATE_LIMIT, takeSubmitSlot } from '~/server/services/blocks/submit-rate-limit';
+import { sendSubmitRateLimited, takeSubmitSlot } from '~/server/services/blocks/submit-rate-limit';
 import {
   APP_BLOCKS_CLI_KEY_REFUSED,
   checkAppBlocksCliCredential,
@@ -185,7 +185,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   // malformed counter is a 503, never a silent bypass). See `takeSubmitSlot`.
   const keySubject = session.apiKeyId ? `key:${session.apiKeyId}` : `ip:${clientIp(req)}`;
   for (const rateSubject of [`user:${user.id}`, keySubject]) {
-    const slot = await takeSubmitSlot(rateSubject);
+    const slot = await takeSubmitSlot(rateSubject, user);
     if (!slot.ok && slot.reason !== 'limited') {
       req.log?.warn(
         slot.reason === 'unavailable'
@@ -197,14 +197,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       return;
     }
     if (!slot.ok) {
-      const retryAfter = slot.retryAfterSeconds;
-      res.setHeader('Retry-After', String(Math.max(retryAfter, 1)));
-      res.status(429).json({
-        message: 'Rate limit exceeded',
-        retryAfterSeconds: retryAfter,
-        limit: SUBMIT_RATE_LIMIT.max,
-        windowSeconds: SUBMIT_RATE_LIMIT.windowSeconds,
-      });
+      sendSubmitRateLimited(res, slot);
       return;
     }
   }
@@ -245,6 +238,11 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       // stays absent; the service must not invent a value.
       sourceCommit: parsed.data.sourceCommit,
       sourceDirty: parsed.data.sourceDirty,
+      // `--allow-outdated-sdk`: the client's claim, recorded for the moderator (never a gate).
+      sdkFloorOverride: parsed.data.sdkFloorOverride,
+      // `--allow-unmerged-platform-update`: queue a bundle that lacks an unshipped staff platform
+      // update (recorded for the moderator); absent, such a bundle is refused 409.
+      allowUnmergedPlatformUpdate: parsed.data.allowUnmergedPlatformUpdate,
       // GitHub Actions OIDC token: dropped here unless `app-blocks-oidc-verified-submit` is on
       // for this submitter, so with the flag off it is never verified or stored.
       // (The verifier module is loaded only when a token was sent.)
@@ -264,6 +262,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       status: 'pending',
       listing: result.listing ?? null,
       storageMigrationWarnings: result.storageMigrationWarnings ?? [],
+      // Never refuses: notes the developer may act on (`submitAdvisories`), `[]` when none.
+      advisories: result.advisories ?? [],
       // Only when a GitHub Actions token was verified: whether its run was stored.
       ...(result.actionsRunSourceRecorded === undefined
         ? {}
@@ -275,6 +275,15 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     // 400 so the CLI can print them — parity with the session route.
     if (err instanceof AppDeveloperTermsNotAcceptedError) {
       res.status(403).json({ message: err.message });
+      return;
+    }
+    // A bundle that lacks a staff platform update no approved version has shipped, sent without
+    // the override: 409, with each update (id, reason, by, paths) for the client to show.
+    const { isPlatformUpdateMissingRefusal } = await import(
+      '~/server/services/blocks/platform-update-bundle-check'
+    );
+    if (isPlatformUpdateMissingRefusal(err)) {
+      res.status(err.status).json({ message: err.message, code: err.code, details: err.details });
       return;
     }
     // A GitHub Actions OIDC token that failed verification: 400 (fix the pipeline) or 503 (GitHub's
@@ -294,13 +303,18 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       { isStorageMigrationRefusal },
       { isStorageHookRefusal },
       { isManifestValidationRefusal },
+      { isModuleGraphRefusal },
+      { storageExtendsErrorsOf },
     ] = await Promise.all([
       import('~/server/services/apps/storage-schema-migrations'),
       import('~/server/services/apps/storage-hooks'),
       import('~/server/services/blocks/manifest-submit-validation'),
+      import('~/server/services/blocks/bundle-module-graph'),
+      import('~/server/services/apps/storage-extends'),
     ]);
     // A schema-migration refusal also carries the structured list (collection, pointer,
     // keyword, old → new) so a client can show each breaking change.
+    const storageExtendsErrors = storageExtendsErrorsOf(err);
     res.status(400).json({
       message: (err as Error).message,
       ...(isStorageMigrationRefusal(err) ? { storageBreakingChanges: err.breaking } : {}),
@@ -308,6 +322,11 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       ...(isStorageHookRefusal(err) ? { storageHookErrors: err.problems } : {}),
       // A manifest the approve-time validator refuses carries every validator error.
       ...(isManifestValidationRefusal(err) ? { manifestErrors: err.errors } : {}),
+      // A module-graph refusal carries every import that would not load (importer, specifier).
+      ...(isModuleGraphRefusal(err) ? { moduleGraphErrors: err.problems } : {}),
+      // An extension refusal carries one entry per refused `extends` (collection, reason), whether
+      // the manifest validator or the stored-manifest check refused it.
+      ...(storageExtendsErrors ? { storageExtendsErrors } : {}),
     });
   }
 });

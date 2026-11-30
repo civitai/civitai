@@ -10,7 +10,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Client } from 'pg';
 import type { DocStoreClient, DocStoreDb } from '~/server/services/apps/doc-store';
 import {
-  APPDATA_TABLES,
+  APPDATA_SCHEMA_TABLES,
   isAccountWipeStatement,
   isAppPurgeStatement,
   isRaterLookupStatement,
@@ -39,6 +39,11 @@ export const MIGRATION_APP_PURGE_DOWN = path.resolve(
 export const MIGRATION_SCHEMA_MAJOR_UP = path.resolve(
   __dirname,
   '../migrations/20261106130000_appdata_doc_schema_major.sql'
+);
+/** The partial index of unstamped documents (needs the `schema_major` column). */
+export const MIGRATION_UNSTAMPED_IDX = path.resolve(
+  __dirname,
+  '../migrations/20261130120000_appdata_doc_unstamped_idx.sql'
 );
 export const MIGRATION_SCHEMA_MAJOR_DOWN = path.resolve(
   __dirname,
@@ -79,9 +84,10 @@ export const MIGRATION_RECORD_ID_UNIQUE = path.resolve(
   '../migrations/20261119120200_appdata_doc_record_id_unique.sql'
 );
 /**
- * The mark sequence: the `mark_head` table and the `mark_seq` column of `doc_tally`. ON by
- * default, so every suite runs the store as an environment will once it is applied; a suite opts
- * out (`markHead: false`) to run the store as before it is.
+ * The (removed) mark sequence: the `mark_head` table and the `mark_seq` column of `doc_tally`. The
+ * store no longer names either (docs/app-storage-generic-core.md, rollout step 5); it is applied ON
+ * by default only so every suite runs against the schema environments hold until the hand-applied
+ * cleanup drops it. `markHead: false` builds the schema without it.
  */
 export const MIGRATION_MARK_HEAD_UP = path.resolve(
   __dirname,
@@ -90,6 +96,20 @@ export const MIGRATION_MARK_HEAD_UP = path.resolve(
 export const MIGRATION_MARK_HEAD_DOWN = path.resolve(
   __dirname,
   '../migrations/20261122120000_appdata_mark_head.down.sql'
+);
+
+/**
+ * The maintenance-run table (mark migrations and per-collection purges). ON by default, so every
+ * suite runs the store as an environment will once it is applied; a suite opts out
+ * (`maintRun: false`) to run the store as before it is.
+ */
+export const MIGRATION_MAINT_RUN_UP = path.resolve(
+  __dirname,
+  '../migrations/20261123120000_appdata_maint_run.sql'
+);
+export const MIGRATION_MAINT_RUN_DOWN = path.resolve(
+  __dirname,
+  '../migrations/20261123120000_appdata_maint_run.down.sql'
 );
 
 /** The batched backfill of `doc.record_id` (a data script; never applied by the harness). */
@@ -258,6 +278,8 @@ export async function createPgliteHarness(opts: {
   appPurgePolicy?: boolean;
   /** Apply the `doc.schema_major` migration too (default false). */
   schemaMajor?: boolean;
+  /** Apply the unstamped-documents partial index too (needs `schemaMajor`; default false). */
+  unstampedIndex?: boolean;
   /** Apply the content-level columns migration too (default false). */
   docLevels?: boolean;
   /** Apply the rater's rating-id migration too (default false). */
@@ -266,11 +288,14 @@ export async function createPgliteHarness(opts: {
   recordId?: boolean;
   /** Apply the mark-sequence migration too (default true). */
   markHead?: boolean;
+  /** Apply the maintenance-run migration too (default true). */
+  maintRun?: boolean;
 }): Promise<Harness> {
   const pg = new PGlite();
   await pg.exec(readFileSync(MIGRATION_UP, 'utf8'));
   if (opts.appPurgePolicy !== false) await pg.exec(readFileSync(MIGRATION_APP_PURGE_UP, 'utf8'));
   if (opts.schemaMajor) await pg.exec(readFileSync(MIGRATION_SCHEMA_MAJOR_UP, 'utf8'));
+  if (opts.unstampedIndex) await pg.exec(readFileSync(MIGRATION_UNSTAMPED_IDX, 'utf8'));
   if (opts.docLevels) await pg.exec(readFileSync(MIGRATION_DOC_LEVELS_UP, 'utf8'));
   if (opts.docRatingId) await pg.exec(readFileSync(MIGRATION_DOC_RATING_ID_UP, 'utf8'));
   if (opts.recordId !== false) {
@@ -278,9 +303,11 @@ export async function createPgliteHarness(opts: {
     await pg.exec(readFileSync(MIGRATION_RECORD_ID_UNIQUE, 'utf8'));
   }
   if (opts.markHead !== false) await pg.exec(readFileSync(MIGRATION_MARK_HEAD_UP, 'utf8'));
+  if (opts.maintRun !== false) await pg.exec(readFileSync(MIGRATION_MAINT_RUN_UP, 'utf8'));
   if (!opts.rls) {
-    for (const t of APPDATA_TABLES) {
+    for (const t of APPDATA_SCHEMA_TABLES) {
       if (t === 'mark_head' && opts.markHead === false) continue;
+      if (t === 'maint_run' && opts.maintRun === false) continue;
       await pg.exec(`ALTER TABLE appdata.${t} DISABLE ROW LEVEL SECURITY`);
     }
   }
@@ -367,6 +394,8 @@ export async function createRealPgHarness(): Promise<Harness> {
   await su.query(readFileSync(MIGRATION_RECORD_ID_UP, 'utf8'));
   // The mark sequence, as on PGlite: every mark, unmark and increment takes it.
   await su.query(readFileSync(MIGRATION_MARK_HEAD_UP, 'utf8'));
+  // The maintenance-run table, as on PGlite: every mark reads its freeze.
+  await su.query(readFileSync(MIGRATION_MAINT_RUN_UP, 'utf8'));
   const open = new Set<Client>();
   // Ends started by release() and not awaited there. close() waits for them before the FORCE drop:
   // a client still closing when its backend is killed gets a FATAL 57P01 with no 'error' listener,

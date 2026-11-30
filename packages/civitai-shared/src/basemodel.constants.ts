@@ -257,6 +257,7 @@ export const ECO = {
   MiniMaxMusic3: 85,
   YuE2: 87,
   Sonilo: 91,
+  SeedAudio: 103,
 
   // Root ecosystems - 3D Model providers
   // PolyGen has been displaced twice on main merges:
@@ -1015,6 +1016,13 @@ export const ecosystems: EcosystemRecord[] = [
     familyId: 28,
     sortOrder: 308,
   },
+  {
+    id: ECO.SeedAudio,
+    key: 'SeedAudio',
+    displayName: 'Seed Audio',
+    familyId: 12,
+    sortOrder: 309,
+  },
 
   // 3D Model ecosystems
   {
@@ -1062,7 +1070,6 @@ export const ecosystemByKey = new Map(ecosystems.map((e) => [e.key, e]));
 export const MODEL3D_ECOSYSTEM_IDS = new Set<number>([
   ECO.PolyGen,
   ECO.Tripo,
-  ECO.Hunyuan3D,
   ECO.Pixal3D,
   ECO.Trellis2,
 ]);
@@ -1126,8 +1133,6 @@ export const SELF_HOSTED_ECOSYSTEM_KEYS = [
   // MiniMaxMusic3Input
   'MiniMaxMusic3',
   'YuE2',
-  // Hunyuan3dComfyPolyGenInput (3D; Meshy/Tripo are FAL and stay external)
-  'Hunyuan3D',
   // Trellis2ImageTo3dComfyPolyGenInput (3D; Pixal3D + Trellis.2 are modelVersions of trellis2)
   'Pixal3D',
   'Trellis2',
@@ -1429,17 +1434,18 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.YuE2, supportType: 'generation', modelTypes: checkpointOnly },
   { ecosystemId: ECO.YuE2, supportType: 'training', modelTypes: loraOnly },
   { ecosystemId: ECO.Sonilo, supportType: 'generation', modelTypes: checkpointOnly },
+  // Seed Audio - remote (BytePlus API). No Civitai checkpoint, like the 3D providers.
+  { ecosystemId: ECO.SeedAudio, supportType: 'generation', modelTypes: [] },
 
   // PolyGen - remote 3D generator (Meshy via Fal). No Civitai checkpoint/LoRA;
   // entry exists so the unified generator picker can route 3D-Models workflows
   // and the dev-time `getEcosystemSupport` audit in workflows.ts stays clean.
   { ecosystemId: ECO.PolyGen, supportType: 'generation', modelTypes: [] },
 
-  // Tripo / Hunyuan3D - remote 3D generators (Fal / Comfy). Like PolyGen, no
-  // Civitai checkpoint/LoRA; entries exist so the unified generator picker can
-  // route the img2model3d workflow to these ecosystems.
+  // Tripo / Pixal3D / Trellis.2 - remote 3D generators (Fal / Comfy). Like
+  // PolyGen, no Civitai checkpoint/LoRA; entries exist so the unified generator
+  // picker can route the img2model3d workflow to these ecosystems.
   { ecosystemId: ECO.Tripo, supportType: 'generation', modelTypes: [] },
-  { ecosystemId: ECO.Hunyuan3D, supportType: 'generation', modelTypes: [] },
   { ecosystemId: ECO.Pixal3D, supportType: 'generation', modelTypes: [] },
   { ecosystemId: ECO.Trellis2, supportType: 'generation', modelTypes: [] },
 
@@ -2506,6 +2512,7 @@ export const BM = {
   Ming: 108,
   MingLayer: 109,
   Sonilo: 110,
+  SeedAudio: 123,
   Ideogram45: 111,
   Flux3: 112,
   Krea2Turbo: 113,
@@ -4244,6 +4251,17 @@ export const baseModelRecords: BaseModelRecord[] = [
     matureRestricted: ['generation'],
   },
 
+  // Seed Audio (BytePlus) — resource-less, so hidden from the base-model picker like the 3D providers.
+  {
+    id: BM.SeedAudio,
+    name: 'Seed Audio',
+    description: "ByteDance's speech, music and ambience generation model",
+    type: 'audio',
+    ecosystemId: ECO.SeedAudio,
+    licenseId: 23,
+    hidden: true,
+  },
+
   // PolyGen (Meshy via Fal) — remote 3D model generator. Type='image' matches
   // the Upscaler base-model convention for "no Civitai checkpoint" ecosystems
   // (Prisma's MediaType enum has no 'model3d' variant). Hidden from the
@@ -4257,8 +4275,8 @@ export const baseModelRecords: BaseModelRecord[] = [
     licenseId: 52,
     hidden: true,
   },
-  // Tripo / Hunyuan3D — remote image-to-3D generators. Same `type: 'image'`,
-  // resource-less, hidden-from-picker convention as PolyGen above.
+  // Tripo — remote image-to-3D generator. Same `type: 'image'`, resource-less,
+  // hidden-from-picker convention as PolyGen above.
   {
     id: BM.Tripo,
     name: 'Tripo',
@@ -4276,6 +4294,8 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.Hunyuan3D,
     licenseId: 54,
     hidden: true,
+    // Retired from the generator; the record stays so past Hunyuan3D images keep their base model and license.
+    disabled: true,
   },
   {
     id: BM.Pixal3D,

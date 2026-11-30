@@ -2,8 +2,9 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { canAccess, denied, requiresGrant } from '$lib/server/access';
-import { int4Id, parseForm, userIdSchema } from '$lib/server/query';
-import { isInt4Id } from '$lib/server/users.service';
+import { int4Id, jsonField, parseForm, userIdSchema } from '$lib/server/query';
+import { isInt4Id, MAX_INT4 } from '$lib/server/users.service';
+import { setFpCommentVisibility } from '$lib/server/fp-comment-visibility.service';
 import { checkedResolutionReason, resolutionReasonFields } from '$lib/server/resolution-reason';
 import { RETIRED_SECTIONS, isSection } from '../sections';
 import {
@@ -36,7 +37,11 @@ import {
   revokeCreatorScoreGrant,
   setRewardsEligibility,
   deleteAccount,
-  deleteAccountHold,
+  confirmMemorial,
+  getMemorialPanelState,
+  proposeMemorial,
+  reverseMemorial,
+  type MemorialPanelState,
   countReactions,
   removeReactions,
   purgeAllContent,
@@ -50,8 +55,15 @@ import {
   revokeTimedMute,
   toggleModerator,
   updateUserIdentity,
+  setParticipationBan,
 } from '$lib/server/user-actions.service';
 import { resolveUsername } from '$lib/server/user-lookup.service';
+import {
+  MEMORIAL_BASES,
+  MEMORIAL_BASIS_LABELS,
+  MEMORIAL_TRIBUTES_MAX,
+} from '@civitai/shared/memorial';
+import { withheldAccountRefusal } from '$lib/server/retracted-media';
 import {
   boxGrantFields,
   BoxGrantRefused,
@@ -75,7 +87,7 @@ import {
   type CreatorScoreGrantResult,
 } from '$lib/creator-score-grant';
 import { BUZZ_ENTITY_TYPES } from '../enforcement-options';
-import { HOLD_UNKNOWN_REFUSAL, LEGAL_HOLD_REFUSAL, type DeleteHold } from '$lib/legal-hold';
+import { PARTICIPATION_BAN_REASON_MAX } from '$lib/participation-ban';
 
 // The lookup itself lives in the layout so it survives moving between sections; this only validates
 // the slug, so an unknown one 404s rather than rendering the fallback panel.
@@ -85,22 +97,19 @@ export const load: PageServerLoad = async ({ params, url, locals, parent }) => {
   const moved = RETIRED_SECTIONS[params.section];
   if (moved) redirect(307, `/retool/user-lookup/${moved}${url.search}`);
   if (!isSection(params.section)) error(404, 'Unknown section');
-  // Only where the Delete account and Purge buttons render, and only for someone who may press one.
-  let deleteHold: DeleteHold | null = null;
-  if (
-    params.section === 'admin' &&
-    (locals.grants['user.deleteAccount'] || locals.grants['user.purge'])
-  ) {
+  let memorial: MemorialPanelState | null = null;
+  if (params.section === 'admin' && locals.grants['user.memorialize']) {
     const { result } = await parent();
-    if (result) deleteHold = await deleteAccountHold(result.identity.id);
+    if (result) memorial = await getMemorialPanelState(result.identity.id);
   }
-  return { section: params.section, deleteHold };
+  return { section: params.section, memorial };
 };
 
 const NOTE_MAX = 5000;
 
 // Every action's input is a zod parse, per the app standard.
 const accountFail = (message: string) => fail(400, { scope: 'account' as const, error: message });
+const memorialFail = (message: string) => fail(400, { scope: 'memorial' as const, error: message });
 // Separate from `account`: the only renderer of that scope is the panel on Admin, so an identity
 // refusal scoped there is invisible on Basic, where the form actually is.
 const identityFail = (message: string) => fail(400, { scope: 'identity' as const, error: message });
@@ -232,6 +241,21 @@ export const actions: Actions = {
       moderatorId: locals.user.id,
     });
     if (!result.ok) return identityFail(result.error);
+    return { success: true };
+  }),
+
+  setParticipationBan: requiresGrant('user.participation.ban', async ({ request }) => {
+    const input = parseForm(
+      userIdSchema.extend({
+        action: z.enum(['set', 'clear']),
+        reason: z.string().trim().min(1, 'A reason is required.').max(PARTICIPATION_BAN_REASON_MAX),
+      }),
+      await request.formData()
+    );
+    if (typeof input === 'string') return accountFail(input);
+
+    const result = await setParticipationBan(input);
+    if (!result.ok) return accountFail(result.error);
     return { success: true };
   }),
 
@@ -832,6 +856,7 @@ export const actions: Actions = {
         success: true,
         op: input.op,
         affected: result.affected ?? 0,
+        heldIds: result.heldIds ?? [],
         requested: commentIds.length,
       };
     }
@@ -849,6 +874,28 @@ export const actions: Actions = {
     return { success: true };
   }),
 
+  /** Hides or unhides one of the account's Feature Pages comments, bound to the state on screen. */
+  fpVisibility: requiresGrant('user.comments.bulk', async ({ request }) => {
+    const input = parseForm(
+      userIdSchema.extend({
+        commentId: z.coerce.number().int().positive().max(MAX_INT4),
+        hidden: z.enum(['true', 'false']).transform((v) => v === 'true'),
+        seenVersion: z.coerce.number().int().positive().max(MAX_INT4),
+        seenHiddenAt: z.string().optional(),
+      }),
+      await request.formData()
+    );
+    if (typeof input === 'string') return contentFail(input);
+    const result = await setFpCommentVisibility({
+      commentId: input.commentId,
+      authorId: input.userId,
+      hidden: input.hidden,
+      seen: { version: input.seenVersion, hiddenAt: input.seenHiddenAt || null },
+    });
+    if (!result.ok) return contentFail(result.error);
+    return { success: true, fpState: result.state, message: result.message };
+  }),
+
   // The typed-username confirmation is checked SERVER-side as well as in the UI: this is irreversible,
   // and a client-only guard is no guard at all against a double-submit or a forged post.
   purgeContent: requiresGrant('user.purge', async ({ request, locals }) => {
@@ -862,6 +909,8 @@ export const actions: Actions = {
     if (!user) return accountFail('User not found.');
     if (input.confirm !== (user.username ?? String(input.userId)))
       return accountFail('Type the username exactly to confirm the purge.');
+    const withheld = await withheldAccountRefusal(locals.user, input.userId);
+    if (withheld) return fail(403, { scope: 'account' as const, error: withheld });
 
     const result = await purgeAllContent({ userId: input.userId, moderatorId: locals.user.id });
     if (!result.ok) return accountFail(result.error);
@@ -869,7 +918,7 @@ export const actions: Actions = {
   }),
 
   // No confirmation check here: the endpoint owns it, and a second copy would drift from it.
-  deleteAccount: requiresGrant('user.deleteAccount', async ({ request }) => {
+  deleteAccount: requiresGrant('user.deleteAccount', async ({ request, locals }) => {
     const input = parseForm(
       userIdSchema.extend({
         username: z.string().optional(),
@@ -879,10 +928,10 @@ export const actions: Actions = {
       await request.formData()
     );
     if (typeof input === 'string') return accountFail(input);
-    // The endpoint refuses a held account too; this answers before anything is sent.
-    const hold = await deleteAccountHold(input.userId);
-    if (hold === 'held') return accountFail(LEGAL_HOLD_REFUSAL);
-    if (hold !== 'clear') return accountFail(HOLD_UNKNOWN_REFUSAL);
+    if (input.removeImages === 'true') {
+      const withheld = await withheldAccountRefusal(locals.user, input.userId);
+      if (withheld) return fail(403, { scope: 'account' as const, error: withheld });
+    }
 
     const flag = (v: 'true' | 'false' | undefined) => (v === undefined ? undefined : v === 'true');
     const result = await deleteAccount({
@@ -892,6 +941,62 @@ export const actions: Actions = {
       removeImages: flag(input.removeImages),
     });
     if (!result.ok) return accountFail(result.error);
+    return { success: true };
+  }),
+
+  memorialPropose: requiresGrant('user.memorialize', async ({ request, locals }) => {
+    const author = locals.user.username;
+    if (!author) return memorialFail('Your account has no username.');
+    const input = parseForm(
+      userIdSchema.extend({
+        basis: z.enum(MEMORIAL_BASES),
+        note: z.string().trim().min(1, 'Say how the death was confirmed.').max(NOTE_MAX),
+        tributes: jsonField(
+          z
+            .array(
+              z.object({
+                label: z.string().trim().min(1, 'Each tribute needs a label.').max(80),
+                url: z.string().trim().min(1, 'Each tribute needs a link.'),
+              })
+            )
+            .max(MEMORIAL_TRIBUTES_MAX, `At most ${MEMORIAL_TRIBUTES_MAX} tributes.`)
+        ),
+      }),
+      await request.formData()
+    );
+    if (typeof input === 'string') return memorialFail(input);
+
+    // First, so a proposal is never left without its evidence, whatever the endpoint answers.
+    await addUserNote({
+      userId: input.userId,
+      notes: `Memorialization evidence (${MEMORIAL_BASIS_LABELS[input.basis]}): ${input.note}`,
+      author,
+    });
+    const result = await proposeMemorial({
+      userId: input.userId,
+      basis: input.basis,
+      tributes: input.tributes,
+    });
+    if (!result.ok) return memorialFail(result.error);
+    return { success: true };
+  }),
+
+  memorialConfirm: requiresGrant('user.memorialize', async ({ request }) => {
+    const input = parseForm(
+      userIdSchema.extend({ proposedAt: z.string().min(1, 'Reload the page and try again.') }),
+      await request.formData()
+    );
+    if (typeof input === 'string') return memorialFail(input);
+    const result = await confirmMemorial(input.userId, input.proposedAt);
+    if (!result.ok) return memorialFail(result.error);
+    return { success: true, warning: result.warning };
+  }),
+
+  memorialReverse: requiresGrant('user.memorialize', async ({ request }) => {
+    const input = parseForm(userIdSchema, await request.formData());
+    if (typeof input === 'string') return memorialFail(input);
+    const result = await reverseMemorial(input.userId);
+    if (!result.ok) return memorialFail(result.error);
     return { success: true };
   }),
 

@@ -2,6 +2,7 @@ import { Avatar, Box, Center, Skeleton, Stack, Text } from '@mantine/core';
 import { useReducedMotion } from '@mantine/hooks';
 import { useRouter } from 'next/router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { sanitizeAppChromeName } from './appChromeName';
 import { BlockFallback } from './BlockFallback';
 import { failureSnapshot, pollFailureSnapshot } from './failureSnapshot';
@@ -24,6 +25,7 @@ import {
 import type { GuestFrameCounts, GuestFrameEvent } from './devTunnelGuestReload';
 import {
   blockInitFragmentEnabled,
+  blockInitAppData,
   blockInitStorageMode,
   BLOCK_HOST_DEEP_LINK_BASE,
   BLOCK_HOST_SITE_NAVIGATION,
@@ -228,6 +230,7 @@ import {
 } from './saveImageDownload';
 import { env } from '~/env/client';
 import { effectiveSandboxIsOpaque, intersectSandbox } from './sandbox';
+import { useAppFrameOriginPolicy } from './useAppFrameOriginPolicy';
 import { PAGE_SLOT_ID } from '~/shared/constants/slot-registry';
 import { HEADER_HEIGHT_PX } from '~/shared/constants/app-layout.constants';
 import { hostRefusal, navigateDiagnostic } from './appFeedbackDiagnostics';
@@ -242,10 +245,23 @@ import { getBaseModelGroup, getBaseModelsByGroup } from '~/shared/constants/base
 import { deriveScopeFromInstanceId } from '~/server/schema/blocks/attribution.schema';
 import { COARSE_POINTER_QUERY } from '~/utils/phone-layout';
 import { trpc } from '~/utils/trpc';
+import { openRemixAppModal, openRemixDraftModal } from '~/components/Dialog/triggers/remix-app';
+import { userRemixSlugPrefix } from '~/shared/remix-apps/row.schema';
+import {
+  blockTokenSubject,
+  buildRemixSubmitConsentCopy,
+  parseRemixListing,
+  remixCreatorRefusal,
+  remixCreatorRequestId,
+  validateRemixDraft,
+} from './remixCreatorGate';
+import { RemixSubmitConsentBody } from './RemixSubmitConsentBody';
+import { useVersionedFrameSrc } from '~/components/AppBlocks/versionedFrameSrc';
 import {
   sharedStorageErrorReply,
   storageErrorMessage,
 } from '~/components/AppBlocks/sharedStorageError';
+import { rateLimitReplyFields } from '~/components/AppBlocks/bridgeRateLimit';
 import {
   BLOCK_STORAGE_READ_OPTS,
   invalidatePrivateStorageReads,
@@ -671,6 +687,14 @@ export interface PageBlockHostProps {
   /** The `<slug>.civit.ai` bundle URL (manifest.iframe.src), server-resolved. */
   iframeSrc: string;
   /**
+   * The app's current approved version (`AppBlock.currentVersionSha`), for the versioned
+   * frame path (`~/components/AppBlocks/versionedFrameSrc`): with the viewer's
+   * `appBlocksVersionedFramePath` flag on, the frame loads `<iframeSrc>v/<sha>/`. Honoured
+   * only on the `page-run` and `private-run` surfaces, whose `iframeSrc` is the published
+   * root; every other surface keeps its src whatever is passed here.
+   */
+  versionSha?: string | null;
+  /**
    * Told the terminal fallback's reason whenever it changes: a reason once the host gives up on the
    * app (it never became ready in time, its token failed, it reported a fatal error), `null` while it
    * loads or runs (so also after a Retry that recovered). App Assistant's preview offers its Restart
@@ -777,7 +801,14 @@ export interface PageBlockHostProps {
    *  `projectBlockInitMaturity`). Absent → the block falls back to
    *  `maxBrowsingLevel`, i.e. the pre-field behaviour. */
   effectiveBrowsingLevel?: number;
+  /** The app-data service this app's document store moved to, as the token mint decided it
+   *  (server-side, per app). Forwarded as BLOCK_INIT.appData through `blockInitAppData`, which
+   *  drops it on any surface but `page-run`. Absent on every other caller. */
+  appData?: { url: string; slug: string };
   viewer: { id: number; username: string | null } | null;
+  /** The mint's `viewerImage`, raw → `BLOCK_INIT.viewer.image` (see
+   *  `projectBlockInitViewerImage`). Absent on a caller that has no mint value. */
+  viewerImage?: unknown;
   theme: 'light' | 'dark';
   /** Re-mint the page token after a consent grant so it carries the newly
    *  granted scopes (pushed to the iframe via TOKEN_REFRESH). Mirrors
@@ -951,6 +982,7 @@ export interface PageBlockHostProps {
    * Still prefer moving a mounter to `'fill'` over re-tuning this calc.
    */
   fit?: 'viewport' | 'fill';
+  chromeActions?: ReactNode;
 }
 
 export function PageBlockHost({
@@ -960,6 +992,7 @@ export function PageBlockHost({
   blockInstanceId,
   appName,
   iframeSrc,
+  versionSha = null,
   onFallbackChange,
   bootSkeleton,
   surface,
@@ -978,7 +1011,9 @@ export function PageBlockHost({
   domain,
   maxBrowsingLevel,
   effectiveBrowsingLevel,
+  appData,
   viewer,
+  viewerImage,
   theme,
   onConsentGranted,
   onRetryToken,
@@ -991,6 +1026,7 @@ export function PageBlockHost({
   canOpenPage = false,
   launchOrigin = 'store',
   fit = 'viewport',
+  chromeActions,
 }: PageBlockHostProps) {
   const router = useRouter();
   // MOD REVIEW SANDBOX (#2831): the side-effect NACK gate. Side-effecting handlers
@@ -1000,6 +1036,8 @@ export function PageBlockHost({
   // gating on `reviewMode` directly, NOT this. Default (`reviewMode:false`) →
   // reviewNack is false → prod path is byte-identical.
   const reviewNack = reviewMode && !reviewRunForReal;
+  // Optional: some mounters and tests have no flag provider, and then the creator stays off.
+  const features = useOptionalFeatureFlags();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [status, setStatus] = useState<Status>('loading');
   /**
@@ -1371,7 +1409,16 @@ export function PageBlockHost({
   // The entry URL the frame loads: `iframeSrc`, or the fresh one a dev-tunnel Retry obtained
   // through `onRefreshEntryUrl` (see `performRetry`). The fresh one is tied to the `iframeSrc` it
   // replaced, so a parent that hands down a NEW `iframeSrc` always wins over it.
-  const entrySrc = freshEntry && freshEntry.base === iframeSrc ? freshEntry.src : iframeSrc;
+  //
+  // `publishedSrc` is `iframeSrc` at its version path when the versioned frame path applies
+  // (`useVersionedFrameSrc`), else `iframeSrc` itself. 🔴 The dev-tunnel comparison stays on
+  // the PROP `iframeSrc`, because `performRetry` captures `freshEntry.base` from the prop
+  // (`iframeSrcRef`); comparing it with the versioned value would drop every fresh entry.
+  const publishedSrc = useVersionedFrameSrc(
+    iframeSrc,
+    surface === 'page-run' || surface === 'private-run' ? versionSha : null
+  );
+  const entrySrc = freshEntry && freshEntry.base === iframeSrc ? freshEntry.src : publishedSrc;
 
   const expectedOrigin = useMemo(() => {
     try {
@@ -1397,11 +1444,21 @@ export function PageBlockHost({
 
   // The EFFECTIVE sandbox handed to the iframe attribute below. Derive the
   // transport's opaque-origin mode from the SAME string so the two can never
-  // drift: unverified (no allow-same-origin) → opaque frame → opaque transport;
-  // internal/verified (has allow-same-origin) → real origin → pinned transport.
+  // drift: no allow-same-origin → opaque frame → opaque transport; a grant from
+  // `mayGrantSameOrigin` → real origin → pinned transport. Judged on `entrySrc`, the
+  // URL the frame actually loads (the same base `expectedOrigin` is derived from, never
+  // the fragment); a review mount (`reviewMode`) is refused whatever its host.
+  const frameOriginPolicy = useAppFrameOriginPolicy();
   const effectiveSandbox = useMemo(
-    () => intersectSandbox(sandbox, trustTier),
-    [sandbox, trustTier]
+    () =>
+      intersectSandbox(sandbox, trustTier, {
+        src: entrySrc,
+        appLabel: blockId,
+        scopes: declaredScopes,
+        reviewMode: !!reviewMode,
+        policy: frameOriginPolicy,
+      }),
+    [sandbox, trustTier, entrySrc, blockId, declaredScopes, reviewMode, frameOriginPolicy]
   );
   const opaqueOrigin = useMemo(
     () => effectiveSandboxIsOpaque(effectiveSandbox),
@@ -1544,13 +1601,16 @@ export function PageBlockHost({
       // Routing through the SHARED `withSignedInFlag` helper is what makes the
       // two surfaces incapable of drifting: neither host stamps the object by
       // hand. `null` (anonymous) passes through as `null`.
-      viewer: withSignedInFlag(viewer),
+      viewer: withSignedInFlag(viewer, viewerImage),
       theme,
       renderMode: 'iframe',
       // Advisory maturity signal — server-authoritative values from the mint.
       ...projectBlockInitMaturity({ domain, maxBrowsingLevel, effectiveBrowsingLevel }),
       // Keyed on `surface`, never on `grantedScopes` — see BLOCK_HOST_LOCAL_PREVIEW_STORAGE.
       ...blockInitStorageMode(surface),
+      // The mint's per-app decision, forwarded only on `page-run` with a block token; the key is
+      // ABSENT otherwise. See `blockInitAppData`.
+      ...blockInitAppData({ surface, tokenKind, blockId, appData }),
       // Keyed on `surface` too: `blockErrors:v1` only where the host collects non-fatal errors.
       capabilities: pageHostCapabilities(surface),
     }),
@@ -1565,10 +1625,12 @@ export function PageBlockHost({
       grantedScopes,
       token,
       viewer,
+      viewerImage,
       theme,
       domain,
       maxBrowsingLevel,
       effectiveBrowsingLevel,
+      appData,
     ]
   );
   buildInitPayloadRef.current = buildInitPayload;
@@ -2598,6 +2660,9 @@ export function PageBlockHost({
   // MUTATION for the same bearer-token reason as getMyBuzzBalance; requires the
   // `user:read:self` scope server-side.
   const getMyViewerMutation = trpc.blocks.getMyViewer.useMutation();
+  const remixCreatorViewerRef = useRef<number | null>(viewer?.id ?? null);
+  /** SUBMIT_REMIX_APP request ids with a card open. */
+  const openRemixSubmits = useRef(new Set<string>());
   // App generator SUBQUEUE bridges (tag-scoped). queryAppWorkflows reads the
   // calling app's OWN slice of the viewer's generation queue (the SERVER forces
   // the per-app `app-block:<appId>` tag filter — a block can't widen it);
@@ -2930,6 +2995,7 @@ export function PageBlockHost({
           send('APP_WORKFLOWS_RESULT', {
             requestId,
             error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -2976,6 +3042,7 @@ export function PageBlockHost({
           send('CANCEL_APP_WORKFLOW_RESULT', {
             requestId,
             error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -3029,7 +3096,10 @@ export function PageBlockHost({
               });
               reply({ result });
             } catch (err) {
-              reply({ error: err instanceof Error ? err.message : 'unknown' });
+              reply({
+                error: err instanceof Error ? err.message : 'unknown',
+                ...rateLimitReplyFields(err),
+              });
             }
           },
           // Dismiss (Cancel / X / escape) = consent declined → settle the
@@ -3073,6 +3143,7 @@ export function PageBlockHost({
           send('IMAGES_RESULT', {
             requestId,
             error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -3105,6 +3176,7 @@ export function PageBlockHost({
           send('WORKFLOW_MEDIA_RESULT', {
             requestId,
             error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -3149,6 +3221,7 @@ export function PageBlockHost({
         send('BUZZ_BALANCE_RESULT', {
           requestId,
           error: err instanceof Error ? err.message : 'unknown',
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -3191,6 +3264,7 @@ export function PageBlockHost({
           send('BUZZ_TRANSACTIONS_RESULT', {
             requestId,
             error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -3221,6 +3295,7 @@ export function PageBlockHost({
         send('BUZZ_ACCOUNTS_RESULT', {
           requestId,
           error: err instanceof Error ? err.message : 'unknown',
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -3257,6 +3332,7 @@ export function PageBlockHost({
           send('DAILY_COMPENSATION_RESULT', {
             requestId,
             error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -3293,6 +3369,7 @@ export function PageBlockHost({
         send('VIEWER_RESULT', {
           requestId,
           error: err instanceof Error ? err.message : 'unknown',
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -3496,6 +3573,7 @@ export function PageBlockHost({
             requestId,
             value: null,
             error: storageErrorMessage(err),
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -3543,6 +3621,7 @@ export function PageBlockHost({
             requestId,
             ok: false,
             error: storageErrorMessage(err),
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -3591,6 +3670,7 @@ export function PageBlockHost({
             ok: false,
             deleted: false,
             error: storageErrorMessage(err),
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -3655,6 +3735,7 @@ export function PageBlockHost({
           requestId,
           keys: [],
           error: storageErrorMessage(err),
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -3703,6 +3784,7 @@ export function PageBlockHost({
           limitBytes: 0,
           limitRows: 0,
           error: storageErrorMessage(err),
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -3798,7 +3880,10 @@ export function PageBlockHost({
           nextCursor: result.nextCursor,
         });
       } catch (err) {
-        send('SHARED_LIST_RESULT', { requestId, error: storageErrorMessage(err) });
+        send('SHARED_LIST_RESULT', {
+          requestId,
+          ...sharedStorageErrorReply(err),
+        });
       }
     });
     return off;
@@ -3825,7 +3910,10 @@ export function PageBlockHost({
           );
           send('SHARED_GET_COUNT_RESULT', { requestId, count: result.count });
         } catch (err) {
-          send('SHARED_GET_COUNT_RESULT', { requestId, error: storageErrorMessage(err) });
+          send('SHARED_GET_COUNT_RESULT', {
+            requestId,
+            ...sharedStorageErrorReply(err),
+          });
         }
       }
     );
@@ -3853,7 +3941,10 @@ export function PageBlockHost({
           );
           send('SHARED_GET_COUNTS_RESULT', { requestId, counts: result.counts });
         } catch (err) {
-          send('SHARED_GET_COUNTS_RESULT', { requestId, error: storageErrorMessage(err) });
+          send('SHARED_GET_COUNTS_RESULT', {
+            requestId,
+            ...sharedStorageErrorReply(err),
+          });
         }
       }
     );
@@ -4115,7 +4206,11 @@ export function PageBlockHost({
               : null,
           });
         } catch (err) {
-          send('SHARED_GET_RESULT', { requestId, item: null, error: storageErrorMessage(err) });
+          send('SHARED_GET_RESULT', {
+            requestId,
+            item: null,
+            ...sharedStorageErrorReply(err),
+          });
         }
       }
     );
@@ -4322,7 +4417,12 @@ export function PageBlockHost({
           send('SAVE_IMAGE_RESULT', { requestId, ok: true });
         } catch (err) {
           if (unmounted.aborted) return;
-          send('SAVE_IMAGE_RESULT', { requestId, ok: false, error: storageErrorMessage(err) });
+          send('SAVE_IMAGE_RESULT', {
+            requestId,
+            ok: false,
+            error: storageErrorMessage(err),
+            ...rateLimitReplyFields(err),
+          });
         } finally {
           if (holdsZipSlot) saveZipVerifyInFlightRef.current -= 1;
         }
@@ -4371,7 +4471,12 @@ export function PageBlockHost({
         await downloadUrlAsBlob(image.url, sanitizeDownloadFilename(req.filename, image.url));
         send('SAVE_IMAGE_RESULT', { requestId, ok: true });
       } catch (err) {
-        send('SAVE_IMAGE_RESULT', { requestId, ok: false, error: storageErrorMessage(err) });
+        send('SAVE_IMAGE_RESULT', {
+          requestId,
+          ok: false,
+          error: storageErrorMessage(err),
+          ...rateLimitReplyFields(err),
+        });
       } finally {
         // Release the slot on EVERY exit that acquired one (success / refusal /
         // error) so the gate can't leak slots and wedge shut.
@@ -5028,7 +5133,11 @@ export function PageBlockHost({
                 selected ? { requestId, selected } : { requestId, error: MEDIA_UPLOAD_FAILED_ERROR }
               );
             } catch (err) {
-              send('MEDIA_UPLOAD_RESULT', { requestId, error: run.mediaUploadErrorMessage(err) });
+              send('MEDIA_UPLOAD_RESULT', {
+                requestId,
+                error: run.mediaUploadErrorMessage(err),
+                ...rateLimitReplyFields(err),
+              });
             }
           } catch {
             send('MEDIA_UPLOAD_RESULT', { requestId, error: MEDIA_UPLOAD_FAILED_ERROR });
@@ -5119,7 +5228,7 @@ export function PageBlockHost({
           );
         } catch (err) {
           release();
-          reply({ error: mediaUploadBatchStartError(err) });
+          reply({ error: mediaUploadBatchStartError(err), ...rateLimitReplyFields(err) });
           return;
         }
         const { batchId, expiresAt } = started;
@@ -5340,7 +5449,11 @@ export function PageBlockHost({
       } catch (err) {
         // NOT_FOUND / FORBIDDEN (proc) · too-large · parse-failed (fetch/unzip/
         // abort) — a single error discriminant, never a hang.
-        send('WILDCARD_PACK_RESULT', { requestId, error: classifyWildcardPackError(err) });
+        send('WILDCARD_PACK_RESULT', {
+          requestId,
+          error: classifyWildcardPackError(err),
+          ...rateLimitReplyFields(err),
+        });
       } finally {
         // Release the in-flight slot on EVERY exit (success, too-large early
         // return, or error) so the concurrency gate can't leak slots and wedge
@@ -5387,7 +5500,11 @@ export function PageBlockHost({
         }, RESOURCE_FILE_DEADLINE_MS);
         send('RESOURCE_FILE_RESULT', { requestId, file });
       } catch (err) {
-        send('RESOURCE_FILE_RESULT', { requestId, error: classifyResourceFileError(err) });
+        send('RESOURCE_FILE_RESULT', {
+          requestId,
+          error: classifyResourceFileError(err),
+          ...rateLimitReplyFields(err),
+        });
       } finally {
         resourceFileInFlightRef.current -= 1;
       }
@@ -5505,7 +5622,10 @@ export function PageBlockHost({
               // FORBIDDEN from the collection services (e.g. a private
               // collection this viewer may not follow) lands here as a message,
               // never as a hang.
-              settlement.reply({ error: err instanceof Error ? err.message : 'unknown' });
+              settlement.reply({
+                error: err instanceof Error ? err.message : 'unknown',
+                ...rateLimitReplyFields(err),
+              });
             }
           },
           // Dismiss (Cancel / X / escape / overlay) = consent DECLINED. Settle
@@ -5582,7 +5702,7 @@ export function PageBlockHost({
         } catch (err) {
           const error = classifyEntityReactionError(err);
           reviveConsentNoticeOnRefusal(entityReactionRefusedScopes(error));
-          latch.reply({ error });
+          latch.reply({ error, ...rateLimitReplyFields(err) });
         }
       })();
     });
@@ -5632,7 +5752,7 @@ export function PageBlockHost({
           });
           latch.reply({ result });
         } catch (err) {
-          latch.reply({ error: classifyEntityReactionError(err) });
+          latch.reply({ error: classifyEntityReactionError(err), ...rateLimitReplyFields(err) });
         }
       })();
     });
@@ -5693,6 +5813,7 @@ export function PageBlockHost({
           send('GENERATION_SOURCE_PERSISTED', {
             requestId,
             error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
           });
         }
       })();
@@ -5775,7 +5896,10 @@ export function PageBlockHost({
           // here as a legible message rather than a wedged button. The server's
           // refusals are deliberately uniform where they would otherwise be an
           // existence oracle.
-          settlement.reply({ error: err instanceof Error ? err.message : 'unknown' });
+          settlement.reply({
+            error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
+          });
           return;
         }
         if (preview.images.length === 0) {
@@ -5814,7 +5938,10 @@ export function PageBlockHost({
               });
               settlement.reply({ result });
             } catch (err) {
-              settlement.reply({ error: err instanceof Error ? err.message : 'unknown' });
+              settlement.reply({
+                error: err instanceof Error ? err.message : 'unknown',
+                ...rateLimitReplyFields(err),
+              });
             }
           },
           // Dismiss (Cancel / X / escape / overlay) = consent DECLINED. Settle
@@ -5837,6 +5964,203 @@ export function PageBlockHost({
     previewPostFromAppMutation,
     createPostFromAppMutation,
     reportNoToken,
+  ]);
+
+  // ── Remix App Creator (see `remixCreatorGate.ts`) ──
+  useEffect(() => {
+    // The session viewer at confirm time must be the one the card was built for.
+    remixCreatorViewerRef.current = viewer?.id ?? null;
+  }, [viewer]);
+  useEffect(() => {
+    const refusal = () =>
+      remixCreatorRefusal({
+        appId,
+        flagOn: !!features?.remixAppCreator,
+        ready: readGateStatus() === 'ready',
+        signedIn: viewer != null,
+      });
+
+    const offValidate = onMessage<unknown>('VALIDATE_REMIX_SPEC', (raw) => {
+      const requestId = remixCreatorRequestId(raw);
+      if (!requestId) return;
+      const refused = refusal();
+      if (refused) {
+        send('REMIX_SPEC_RESULT', { requestId, error: refused });
+        return;
+      }
+      void validateRemixDraft((raw as { spec?: unknown }).spec).then(
+        (validation) => send('REMIX_SPEC_RESULT', { requestId, on: true, validation }),
+        (err: unknown) =>
+          send('REMIX_SPEC_RESULT', {
+            requestId,
+            error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
+          })
+      );
+    });
+
+    const offPreview = onMessage<unknown>('OPEN_REMIX_PREVIEW', (raw) => {
+      const requestId = remixCreatorRequestId(raw);
+      if (!requestId) return;
+      const refused = refusal();
+      if (refused || !viewer) {
+        send('REMIX_PREVIEW_RESULT', {
+          requestId,
+          error: refused ?? 'sign in to build remix apps',
+        });
+        return;
+      }
+      const { spec, slug, imageId } = raw as { spec?: unknown; slug?: unknown; imageId?: unknown };
+      if (typeof imageId !== 'number' || !Number.isSafeInteger(imageId) || imageId <= 0) {
+        send('REMIX_PREVIEW_RESULT', { requestId, error: 'invalid request' });
+        return;
+      }
+      void (async () => {
+        try {
+          if (typeof slug === 'string') {
+            // A test run: the viewer's own app, as it waits on review, in the unchanged modal.
+            const own = slug.startsWith(userRemixSlugPrefix(viewer.id))
+              ? (await trpcUtils.client.remixApp.list.query()).find((app) => app.slug === slug)
+              : undefined;
+            if (!own) {
+              send('REMIX_PREVIEW_RESULT', { requestId, error: 'invalid request' });
+              return;
+            }
+            openRemixAppModal({ app: { slug, name: own.name, runtime: true }, imageId });
+          } else {
+            const validation = await validateRemixDraft(spec);
+            if (!validation.ok) {
+              send('REMIX_PREVIEW_RESULT', { requestId, error: 'invalid spec' });
+              return;
+            }
+            const image = await trpcUtils.client.image.get.query({ id: imageId });
+            if (!image?.url) {
+              send('REMIX_PREVIEW_RESULT', { requestId, error: 'invalid request' });
+              return;
+            }
+            openRemixDraftModal({
+              listing: { slug: 'draft', name: 'Preview', version: 1 },
+              spec: validation.spec,
+              source: {
+                imageId,
+                url: image.url,
+                width: image.width ?? 1024,
+                height: image.height ?? 1024,
+              },
+            });
+          }
+          send('REMIX_PREVIEW_RESULT', { requestId, opened: true });
+        } catch (err) {
+          send('REMIX_PREVIEW_RESULT', {
+            requestId,
+            error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
+          });
+        }
+      })();
+    });
+
+    const offSubmit = onMessage<unknown>('SUBMIT_REMIX_APP', (raw) => {
+      const requestId = remixCreatorRequestId(raw);
+      if (!requestId) return;
+      // The dialog store drops a second card with an open card's id, which would never answer.
+      if (openRemixSubmits.current.has(requestId)) {
+        send('REMIX_SUBMIT_RESULT', { requestId, error: 'duplicate request' });
+        return;
+      }
+      openRemixSubmits.current.add(requestId);
+      const settlement = createPostSettlement({
+        requestId,
+        emit: (payload) => {
+          openRemixSubmits.current.delete(requestId);
+          send('REMIX_SUBMIT_RESULT', payload);
+        },
+      });
+      const refused = reviewMode ? 'review-mode' : refusal();
+      if (refused || !viewer) {
+        settlement.reply({ error: refused ?? 'sign in to build remix apps' });
+        return;
+      }
+      if (!token || blockTokenSubject(token) !== viewer.id) {
+        settlement.reply({ error: 'no block token' });
+        return;
+      }
+      const listing = parseRemixListing((raw as { listing?: unknown }).listing);
+      if (!listing) {
+        settlement.reply({ error: 'invalid request' });
+        return;
+      }
+      const viewerId = viewer.id;
+      void (async () => {
+        try {
+          const validation = await validateRemixDraft((raw as { spec?: unknown }).spec);
+          if (!validation.ok) {
+            settlement.reply({ error: 'invalid spec' });
+            return;
+          }
+          const existing = await trpcUtils.client.remixApp.list.query();
+          const copy = buildRemixSubmitConsentCopy({
+            appName,
+            viewerId: viewer.id,
+            listing,
+            spec: validation.spec,
+            existingSlugs: existing.map((app) => app.slug),
+          });
+          openConfirm({
+            id: `block-remix-submit-${requestId}`,
+            title: copy.title,
+            message: <RemixSubmitConsentBody copy={copy} />,
+            labels: { confirm: copy.confirmLabel, cancel: 'Cancel' },
+            confirmProps: { color: 'blue' },
+            size: 'lg',
+            onConfirm: async () => {
+              if (remixCreatorViewerRef.current !== viewerId) {
+                settlement.reply({ error: 'no block token' });
+                return;
+              }
+              settlement.markConsented();
+              try {
+                // The module built from the spec the card showed, never one the block sent.
+                // On the viewer's session, after the host confirm.
+                const result = await trpcUtils.client.remixApp.submit.mutate({
+                  ...listing,
+                  source: validation.source,
+                });
+                settlement.reply({ result });
+              } catch (err) {
+                settlement.reply({
+                  error: err instanceof Error ? err.message : 'unknown',
+                  ...rateLimitReplyFields(err),
+                });
+              }
+            },
+            onCancel: settlement.decline,
+          });
+        } catch (err) {
+          settlement.reply({
+            error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
+          });
+        }
+      })();
+    });
+
+    return () => {
+      offValidate();
+      offPreview();
+      offSubmit();
+    };
+  }, [
+    onMessage,
+    send,
+    appId,
+    appName,
+    features?.remixAppCreator,
+    readGateStatus,
+    viewer,
+    token,
+    reviewMode,
+    trpcUtils,
   ]);
 
   // ── RUN_TRAINING → TRAINING_RESULT ─────────────────────────────────────────
@@ -5875,7 +6199,10 @@ export function PageBlockHost({
             quoteId,
           })) as TrainingQuotePreview;
         } catch (err) {
-          settlement.reply({ error: err instanceof Error ? err.message : 'unknown' });
+          settlement.reply({
+            error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
+          });
           return;
         }
         const thumbnails = resolveTrainingConsentThumbnails(preview, trainingUploadsRef.current);
@@ -5931,14 +6258,20 @@ export function PageBlockHost({
                 } catch (err) {
                   if (!reviewMode) reportAppSubmitError(appBlockId, 'training_submit', err);
                   // Never resent: the quote is spent once. See runTrainingGate.ts.
-                  settlement.reply(trainingSubmitReplyFromError(err));
+                  settlement.reply({
+                    ...trainingSubmitReplyFromError(err),
+                    ...rateLimitReplyFields(err),
+                  });
                   return;
                 }
                 if (!reviewMode) reportAppSubmitResult(appBlockId, 'training_submit', result);
                 settlement.reply(trainingSubmitReplyFromResult(result));
                 refreshBuzzCapNotice();
               } catch (err) {
-                settlement.reply({ error: err instanceof Error ? err.message : 'unknown' });
+                settlement.reply({
+                  error: err instanceof Error ? err.message : 'unknown',
+                  ...rateLimitReplyFields(err),
+                });
               }
             },
             onCancel: settlement.decline,
@@ -6034,7 +6367,10 @@ export function PageBlockHost({
             quoteId,
           })) as ConfirmedStepQuotePreview;
         } catch (err) {
-          settlement.reply({ error: err instanceof Error ? err.message : 'unknown' });
+          settlement.reply({
+            error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
+          });
           return;
         }
         // The viewer's own limit binds and the confirm cannot override it: explain,
@@ -6058,7 +6394,7 @@ export function PageBlockHost({
             if (!reviewMode) reportAppSubmitError(appBlockId, 'confirmed_step_submit', err);
             // Never resent: the quote is spent once.
             const failed = trainingSubmitReplyFromError(err);
-            settlement.reply(failed);
+            settlement.reply({ ...failed, ...rateLimitReplyFields(err) });
             if ('error' in failed && failed.error === 'submission-unconfirmed') {
               showUnconfirmedNotice(requestId);
             }
@@ -6098,7 +6434,10 @@ export function PageBlockHost({
             try {
               await submitConsented();
             } catch (err) {
-              settlement.reply({ error: err instanceof Error ? err.message : 'unknown' });
+              settlement.reply({
+                error: err instanceof Error ? err.message : 'unknown',
+                ...rateLimitReplyFields(err),
+              });
             }
             return;
           }
@@ -6160,7 +6499,10 @@ export function PageBlockHost({
                 });
                 await submitConsented();
               } catch (err) {
-                settlement.reply({ error: err instanceof Error ? err.message : 'unknown' });
+                settlement.reply({
+                  error: err instanceof Error ? err.message : 'unknown',
+                  ...rateLimitReplyFields(err),
+                });
               }
             },
             onCancel: settlement.decline,
@@ -6532,6 +6874,7 @@ export function PageBlockHost({
         launchOrigin={launchOrigin}
         getRecentFailures={recentFailures}
         appRoute={subPath ? `/${subPath}` : '/'}
+        actions={chromeActions}
       />
       {/* 🔴 THE MISSING-PERMISSIONS BACKSTOP. Every term of the decision, and the
           incident that motivated it, is in `resolveHostConsentNotice`

@@ -7,21 +7,39 @@ import { ilikeContains } from '~/server/utils/ilike';
 import { countedTopLevelCommentSql } from '~/server/services/comment-count.sql';
 import { TRPCError } from '@trpc/server';
 import { dbRead, dbWrite } from '~/server/db/client';
+import {
+  getReportListedHiddenImageIds,
+  SIGNED_OUT_REPORT_LISTED,
+} from '~/server/services/report-listed-visibility';
 import { bustContestCollectionItemsCache } from '~/server/services/contest-collection-items.cache';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   claimChallengeForCompletion,
+  challengeClaimStillHeld,
+  claimChallengeSettlement,
+  claimChallengeVoidSettlement,
+  completeChallengeIfClaimHeld,
   buildChallengeModerationText,
   closeChallengeCollection,
-  createChallengeWinner,
+  COMPLETION_LIVENESS_MS,
+  createChallengeWinners,
   distributePrizes,
   getChallengeById,
   getChallengeWinners,
   getExistingWinnersForRetry,
+  readCompletionAttempt,
+  releaseCompletionClaim,
   resolveEventContext,
 } from '~/server/games/daily-challenge/challenge-helpers';
+import {
+  CloseRefusedError,
+  closeRefusalCapped,
+  countCloseRefusal,
+  keepSendablePlacements,
+} from '~/server/games/daily-challenge/challenge-sendable-field';
+import { writeFinalRecap } from '~/server/games/daily-challenge/challenge-final-recap';
 import { REVIEW_JOB_NAME } from '~/server/games/daily-challenge/challenge-ladder';
 import { acquireJobLock } from '~/server/jobs/job-lock';
 import { sysRedis } from '~/server/redis/client';
@@ -40,7 +58,6 @@ import {
   recordChallengeScanResult,
   recordChallengeReviewRequested,
   recordChallengeCompleted,
-  recordChallengeVoided,
   recordChallengeDeleted,
   recordChallengePrizePaidBuzz,
   recordChallengeWinnerDuplicatePick,
@@ -91,7 +108,6 @@ import {
   ImageIngestionStatus,
   PoolTrigger,
   PrizeMode,
-  PrizeSourceType,
 } from '~/shared/utils/prisma/enums';
 import { enqueueImageIngestion } from '~/server/services/image.service';
 import { getEligibleModels } from '~/server/services/eligible-models.service';
@@ -102,6 +118,7 @@ import {
   getProfilePicturesForUsers,
 } from '~/server/services/user.service';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
+import { assertNotParticipationBanned } from '~/server/services/participation-ban';
 import { challengeScanGates } from '~/server/services/challenge-visibility.sql';
 import { resolveJudgingCategories } from '~/server/services/challenge-category.service';
 import {
@@ -163,6 +180,7 @@ import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constant
 import { isRestrictedImage, RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 import type { CollectionMetadataSchema } from '~/server/schema/collection.schema';
 import {
+  getImageIdsThatMayLeaveSite,
   hasBlockMarker,
   imageNotRestrictedSql,
   imageNotRestrictedWhere,
@@ -212,13 +230,20 @@ import {
   getTransactionByExternalId,
 } from '~/server/services/buzz.service';
 import { createNotification } from '~/server/services/notification.service';
-import { createPrizes, voidPrizes } from '~/server/services/prize.service';
+import { createPrizes } from '~/server/services/prize.service';
+import {
+  notifyEntrantsOfCancellation,
+  voidChallenge,
+} from '~/server/games/daily-challenge/challenge-void';
+
+export { voidChallenge };
 import { sendChallengeResultsNotification } from '~/server/services/challenge-engagement.service';
 import { withRetries } from '~/utils/errorHandling';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import type { AIModel } from '~/server/services/ai/openrouter';
 import { createLogger } from '~/utils/logging';
 import { isDefined } from '~/utils/type-guards';
+import { assertMayLoosenImages } from '~/server/services/moderator-withheld.service';
 
 /**
  * Get judging config efficiently using cached default judge when possible.
@@ -372,9 +397,29 @@ const challengeCardQuery = Prisma.sql`
     LEFT JOIN "ChallengeJudge" cj ON cj.id = c."judgeId"
     LEFT JOIN "User" ju ON ju.id = cj."userId"`;
 
-// Hydrate card rows with profile pictures/cosmetics and cover images, then shape into
-// ChallengeListItem. `createdBy` is always the real creator; the judge is a separate field. Which
-// of the two is shown as the author is a client concern (see getChallengeDisplayUser).
+/** The challenge covers a card or list may show, as the challenge's own cover read does. */
+async function getChallengeCoverImages(coverImageIds: number[], viewerId: number | undefined) {
+  if (!coverImageIds.length) return [];
+  const [images, listed] = await Promise.all([
+    dbRead.image.findMany({
+      where: {
+        id: { in: coverImageIds },
+        AND: [imageNotRestrictedWhere({ viewerId }), challengeCoverWhere()],
+      },
+      select: imageSelect,
+    }),
+    getReportListedHiddenImageIds(coverImageIds, SIGNED_OUT_REPORT_LISTED),
+  ]);
+  return images.filter((image) => !listed.has(image.id));
+}
+
+/** A cover the editor may not see: its id, so a save keeps it, and nothing that shows it. */
+const withoutCoverSource = <T extends { url: string; hash: string | null }>(image: T): T => ({
+  ...image,
+  url: '',
+  hash: null,
+});
+
 // The site a list is served to. Required wherever cover images go out, so a caller can't skip it.
 type SiteViewer = { isGreen: boolean; viewerId?: number };
 
@@ -389,6 +434,9 @@ function coverWithinSite<
     : cover;
 }
 
+// Hydrate card rows with profile pictures/cosmetics and cover images, then shape into
+// ChallengeListItem. `createdBy` is always the real creator; the judge is a separate field. Which
+// of the two is shown as the author is a client concern (see getChallengeDisplayUser).
 async function mapChallengeRowsToCards(
   items: ChallengeCardRow[],
   site: SiteViewer
@@ -406,13 +454,7 @@ async function mapChallengeRowsToCards(
   ]);
 
   const coverImageIds = items.map((item) => item.coverImageId).filter((id): id is number => !!id);
-  const coverImages = await dbRead.image.findMany({
-    where: {
-      id: { in: coverImageIds },
-      AND: [imageNotRestrictedWhere({ viewerId: site.viewerId }), challengeCoverWhere()],
-    },
-    select: imageSelect,
-  });
+  const coverImages = await getChallengeCoverImages(coverImageIds, site.viewerId);
 
   return items.map((item) => {
     const coverImage = coverWithinSite(
@@ -941,7 +983,10 @@ export async function getInfiniteChallenges(
 async function buildChallengeDetail(
   challenge: NonNullable<Awaited<ReturnType<typeof getChallengeById>>>,
   green?: { isGreen?: boolean; viewerId?: number },
-  { forEdit = false }: { forEdit?: boolean } = {}
+  {
+    forEdit = false,
+    seesReportListed = false,
+  }: { forEdit?: boolean; seesReportListed?: boolean } = {}
 ) {
   const id = challenge.id;
 
@@ -979,27 +1024,36 @@ async function buildChallengeDetail(
   const models = await getEligibleModels(challenge.modelVersionIds);
 
   // Fetch cover image
-  const fetchedCover = challenge.coverImageId
-    ? await dbRead.image.findFirst({
-        where: {
-          id: challenge.coverImageId,
-          // The edit form must round-trip the cover it keeps, or a save would drop it.
-          ...(forEdit
-            ? {}
-            : {
-                AND: [
-                  imageNotRestrictedWhere({ viewerId: green?.viewerId }),
-                  challengeCoverWhere(),
-                ],
-              }),
-        },
-        select: imageSelect,
-      })
-    : null;
-  const coverImage = coverWithinSite(fetchedCover, {
+  const [listedCover, readCover] = await Promise.all([
+    !seesReportListed && challenge.coverImageId
+      ? getReportListedHiddenImageIds([challenge.coverImageId], SIGNED_OUT_REPORT_LISTED)
+      : new Set<number>(),
+    challenge.coverImageId
+      ? dbRead.image.findFirst({
+          where: {
+            id: challenge.coverImageId,
+            // The edit form must round-trip the cover it keeps, or a save would drop it.
+            ...(forEdit
+              ? {}
+              : {
+                  AND: [
+                    imageNotRestrictedWhere({ viewerId: green?.viewerId }),
+                    challengeCoverWhere(),
+                  ],
+                }),
+          },
+          select: imageSelect,
+        })
+      : null,
+  ]);
+  const coverListed = listedCover.size > 0;
+  const fetchedCover = forEdit || !coverListed ? readCover : null;
+  const shownCover = coverWithinSite(fetchedCover, {
     isGreen: green?.isGreen ?? false,
     viewerId: green?.viewerId,
   });
+  // A listed cover keeps its id for the edit form but loses its source.
+  const coverImage = shownCover && coverListed ? withoutCoverSource(shownCover) : shownCover;
 
   // Get winners if challenge is completed
   let winners: ChallengeDetail['winners'] = [];
@@ -1184,12 +1238,16 @@ export async function getChallengeDetail(
  * ones needed for the edit form (judging prompt, theme elements, etc.).
  * Bypasses visibility checks.
  */
-export async function getChallengeForEdit(id: number): Promise<ChallengeDetailForEdit | null> {
+export async function getChallengeForEdit(
+  id: number,
+  { seesReportListed = false }: { seesReportListed?: boolean } = {}
+): Promise<ChallengeDetailForEdit | null> {
   const challenge = await getChallengeById(id);
   if (!challenge) return null;
 
   const { _internal, ...detail } = await buildChallengeDetail(challenge, undefined, {
     forEdit: true,
+    seesReportListed,
   });
   return { ...detail, ..._internal };
 }
@@ -1350,6 +1408,8 @@ export async function upsertChallenge({
       message: 'End date must be after start date',
     });
   }
+
+  if (!id) await assertNotParticipationBanned(userId);
 
   // Resolved before the cover image below: only the create path (no id) needs this, and a
   // misconfigured judge must not leave an orphaned cover Image behind.
@@ -2114,9 +2174,11 @@ export async function scanUserChallenge(challengeId: number): Promise<void> {
 export async function rescanChallenge({
   id,
   moderatorId,
+  csamReview,
 }: {
   id: number;
   moderatorId: number;
+  csamReview: boolean;
 }): Promise<void> {
   // Primary, not the replica: a mod who edits then immediately rescans would otherwise submit the
   // pre-edit text and cache a verdict against content that no longer exists.
@@ -2136,6 +2198,7 @@ export async function rescanChallenge({
 
   let coverRequeued = false;
   if (challenge.coverImageId) {
+    await assertMayLoosenImages([challenge.coverImageId], { csamReview });
     const cover = await dbRead.image.findUnique({
       where: { id: challenge.coverImageId },
       select: { id: true, url: true, type: true, ingestion: true },
@@ -2311,21 +2374,23 @@ export async function deleteChallenge(id: number, { force = false }: { force?: b
       challenge.status === ChallengeStatus.Cancelled)
   ) {
     // If still Scheduled, atomically claim it (Scheduled -> Cancelled) first so a delete racing the
-    // activation job can't refund + delete a now-live challenge: if activation won, count is 0 and
-    // we abort. An already-Cancelled challenge (voided, or a delete retried after its refund threw
-    // mid-way) skips the claim and just re-refunds — so a failed refund is self-healing on retry
-    // rather than stranding the funds.
-    if (challenge.status === ChallengeStatus.Scheduled) {
-      const claimed = await dbWrite.challenge.updateMany({
-        where: { id, status: ChallengeStatus.Scheduled },
-        data: { status: ChallengeStatus.Cancelled },
+    // activation job can't refund + delete a now-live challenge: if activation won, the claim is
+    // lost and we abort. An already-Cancelled challenge (voided, or a delete retried after its
+    // refund threw mid-way) re-claims from Cancelled and re-refunds, so a failed refund self-heals
+    // on retry rather than stranding the funds.
+    const claim = await claimChallengeVoidSettlement(id, { from: [challenge.status] });
+    if (claim === 'paid-out') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'This challenge already paid out its winners, so it cannot be deleted. Contact an admin.',
       });
-      if (claimed.count !== 1) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'This challenge is no longer in a deletable state.',
-        });
-      }
+    }
+    if (claim === 'lost') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'This challenge is no longer in a deletable state.',
+      });
     }
     await refundUserChallengeFunds(id, 'delete');
   }
@@ -2461,6 +2526,8 @@ export async function requestReview(
   userId: number,
   canAccessUserChallenges = false
 ) {
+  await assertNotParticipationBanned(userId);
+
   // 1. Get challenge with reviewCostType + reviewCost
   const challenge = await getChallengeById(challengeId);
   if (!challenge) {
@@ -2629,6 +2696,14 @@ const log = createLogger('challenge-service', 'blue');
  */
 type EndChallengeResult = { success: true; winnersCount: number; queued: boolean };
 
+// A settlement this run cannot record belongs to another process (the completion job took the
+// challenge over, or already settled it).
+const settlementConflict = () =>
+  new TRPCError({
+    code: 'CONFLICT',
+    message: 'This challenge is already being completed by another process.',
+  });
+
 export async function endChallengeAndPickWinners(challengeId: number): Promise<EndChallengeResult> {
   // Get the challenge
   const challenge = await getChallengeById(challengeId);
@@ -2636,17 +2711,28 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Challenge not found' });
   }
 
+  // A claim older than the liveness floor belongs to a run that died (or a challenge waiting out
+  // its completion backoff): clicking End again retries it now. This is the lever after an outage
+  // or a fix deploy; a younger claim may still be running, so it keeps the message below.
+  let status = challenge.status;
+  if (status === ChallengeStatus.Completing) {
+    const stamp = parseChallengeMetadata(challenge.metadata).completingClaimedAt;
+    const stale = !!stamp && Date.now() - Date.parse(stamp) >= COMPLETION_LIVENESS_MS;
+    if (stale && (await releaseCompletionClaim(challengeId, stamp))) {
+      log('Released a stale completion claim for a moderator retry:', challengeId);
+      status = ChallengeStatus.Active;
+    }
+  }
+
   // Validate status
-  if (challenge.status !== ChallengeStatus.Active) {
+  if (status !== ChallengeStatus.Active) {
     // Completing is the ordinary second click, not a mistake: the moderator ended the challenge,
     // the completion job took it, and they clicked again. Saying "must be Active" reads as a
     // failure they need to do something about, when the truth is that it is already running.
     const message =
-      challenge.status === ChallengeStatus.Completing
+      status === ChallengeStatus.Completing
         ? 'This challenge is already being completed — winners will be posted when it finishes.'
-        : `Cannot end challenge with status "${String(
-            challenge.status
-          )}". Challenge must be Active.`;
+        : `Cannot end challenge with status "${String(status)}". Challenge must be Active.`;
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
   }
 
@@ -2662,13 +2748,35 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
     // challenge early is usually trying to stop something, and entries landing between the click
     // and the next tick would still be reviewed and still become eligible.
     await closeChallengeCollection(challenge);
-    await dbWrite.challenge.update({ where: { id: challengeId }, data: { endsAt: new Date() } });
+    // Only an early end moves the deadline. On a challenge that already ended (a retry) it would
+    // restart the owed-review grace and shift the reconciliation window.
+    if (challenge.endsAt > new Date()) {
+      await dbWrite.challenge.update({ where: { id: challengeId }, data: { endsAt: new Date() } });
+    }
     log(
       'Challenge ended and collection closed; winners queued for the completion job:',
       challengeId
     );
     return { success: true, winnersCount: 0, queued: true };
   }
+
+  // A refund recorded by a completion run that then failed is finished by the next run; winners
+  // picked here would be listed on a refunded challenge and never paid. A close refused up to the
+  // cap is the completion job's to refund the same way, and is never ranked or paid.
+  // primary: this check guards the winner writes below.
+  const recorded = await dbWrite.challenge.findUnique({
+    where: { id: challengeId },
+    select: { metadata: true },
+  });
+  if (
+    parseChallengeMetadata(recorded?.metadata).settlement === 'refund' ||
+    closeRefusalCapped(recorded?.metadata)
+  )
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message:
+        'This challenge is being refunded and will complete with no winners; it cannot be ended with winners.',
+    });
 
   // Atomic claim to prevent concurrent processing
   const claimed = await claimChallengeForCompletion(challengeId);
@@ -2783,17 +2891,25 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
 
       // Legacy only — anything else was queued above, before the claim.
       const judgingEngine = engineForChallenge;
-      const judgedEntries = await getJudgedEntries(
+      // Every entry, even for legacy: it judges only the top cut below, but a place the sendable
+      // filter empties is refilled from further down, and from a user's next entry when their best
+      // is withheld.
+      const judgedField = await getJudgedEntries(
         challenge.collectionId,
         config,
         eventContext,
         challenge.source,
         userCategories,
-        judgingEngine.ranksFullField
-          ? { limit: Infinity, perUserBest: !judgingEngine.dedupesAfterRanking }
-          : undefined
+        { limit: Infinity, perUserBest: false }
       );
+      // Engines that do not dedupe after ranking take one entry per user, the best by score.
+      const judgedEntries =
+        judgingEngine.ranksFullField && judgingEngine.dedupesAfterRanking
+          ? judgedField
+          : bestPerUserInRankOrder(judgedField);
       if (!judgedEntries.length) {
+        if (!(await claimChallengeSettlement({ challengeId, claimedAt: claimed, kind: 'refund' })))
+          throw settlementConflict();
         // Zero-winner completion of a paid user challenge strands its entry fees + initial prize in
         // account 0 (no payout runs below). Reverse the actual charges (mint-safe + idempotent —
         // keyed off real charges) BEFORE marking Completed. No-op for daily/mod/system.
@@ -2804,10 +2920,8 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
             await notifyEntrantsOfCancellation(challenge);
           }
         }
-        await dbWrite.challenge.update({
-          where: { id: challengeId },
-          data: { status: ChallengeStatus.Completed },
-        });
+        if (!(await completeChallengeIfClaimHeld({ challengeId, claimedAt: claimed })))
+          throw settlementConflict();
         log('No judged entries, challenge marked as completed without winners');
         recordChallengeCompleted({ source: challenge.source });
         return { success: true, winnersCount: 0, queued: false };
@@ -2822,12 +2936,35 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         resourceConcept: challengeMetadata.resourceConcept,
         categories: userCategories,
       });
-      const ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      // Counted toward the cap the completion job settles, and ended now so that job takes it once
+      // recovery returns it to Active, rather than at its scheduled end with submissions closed.
+      const refuseEnd = async (error: unknown, message: string): Promise<never> => {
+        if (!(error instanceof CloseRefusedError)) throw error;
+        await countCloseRefusal(challengeId);
+        if (challenge.endsAt > new Date())
+          await dbWrite.challenge.update({
+            where: { id: challengeId },
+            data: { endsAt: new Date() },
+          });
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
+      };
+      let ranked: typeof judgedEntries;
+      try {
+        ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      } catch (error) {
+        return await refuseEnd(
+          error,
+          'No winner may be picked: withheld entries would decide the ranking. The completion job will close this challenge.'
+        );
+      }
       // One entry per user, chosen by the RANKING rather than by the absolute score it replaces.
       // See the same step in daily-challenge-processing.ts; a no-op for legacy.
       const rankedField = judgingEngine.dedupesAfterRanking
         ? bestPerUserInRankOrder(ranked)
         : ranked;
+      // What the sendable filter refills from, in rank order with every entry of each user, so a user
+      // whose best entry is withheld is tried with their next.
+      const refillField = judgingEngine.dedupesAfterRanking ? ranked : judgedField;
       const rankedEntries = rankedField.slice(0, config.finalReviewAmount);
       const engineWinners = await judgingEngine.selectWinners(
         engineContext,
@@ -2835,29 +2972,33 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         challenge.prizes.length
       );
 
-      // Run LLM winner picking
-      log('Sending entries for final judgment');
-      const generated = await generateWinners({
-        theme: challenge.theme || 'Creative Challenge',
-        // Same contract as the job path: when an engine decided the places, the recap writer is
-        // told who won rather than left to pick its own names for the prose.
-        decidedWinners: engineWinners?.map((winner, i) => ({
-          creatorId: winner.userId,
-          creator:
-            rankedField.find((entry) => entry.userId === winner.userId)?.username ?? 'unknown',
-          place: i + 1,
-          reason: winner.reason,
-        })),
-        entries: recapField(rankedField, config.finalReviewAmount, judgingEngine).map((entry) => ({
-          creator: entry.username,
-          creatorId: entry.userId,
-          summary: entry.summary,
-          score: entry.score,
-        })),
-        config: judgingConfig,
-      });
-      process = generated.process;
-      outcome = generated.outcome;
+      const recapEntries = recapField(rankedField, config.finalReviewAmount, judgingEngine);
+      // The judge picks only when the engine did not. Its own prose is never published: the
+      // recap is written after the final sendable filter, below.
+      let picks: Awaited<ReturnType<typeof generateWinners>>['winners'] = [];
+      if (!engineWinners) {
+        log('Sending entries for final judgment');
+        // The judge never sees a withheld entry: its picks' reasons are stored and shown.
+        const sendable = await getImageIdsThatMayLeaveSite(
+          dbWrite,
+          recapEntries.map((entry) => entry.imageId)
+        );
+        const pickPool = recapEntries.filter((entry) => sendable.has(entry.imageId));
+        // Nothing to judge: the final filter below fills the places from the ranking, or refuses.
+        if (pickPool.length) {
+          const generated = await generateWinners({
+            theme: challenge.theme || 'Creative Challenge',
+            entries: pickPool.map((entry) => ({
+              creator: entry.username,
+              creatorId: entry.userId,
+              summary: entry.summary,
+              score: entry.score,
+            })),
+            config: judgingConfig,
+          });
+          picks = generated.winners;
+        }
+      }
 
       if (engineWinners) {
         // The engine picked from the ranked field, so every place already resolves to a real
@@ -2874,7 +3015,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         // 1..n — see `resolveWinnerPicks`. Prize is keyed to the RESOLVED position, not to the
         // pick's index in the judge's array. (Parity with the cron path.)
         const { winners: resolvedWinners, unmatched: unmatchedPicks } = resolveWinnerPicks(
-          generated.winners,
+          picks,
           rankedEntries
         );
         winningEntries = resolvedWinners.map((winner) => ({
@@ -2893,7 +3034,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
             // Resolved, not awarded — the dedupe below can still drop one. (Parity with the cron
             // path.)
             resolvedPlaces: winningEntries.length,
-            pickedPlaces: generated.winners.length,
+            pickedPlaces: picks.length,
           });
           recordChallengeWinnerUnmatchedPick({
             source: challenge.source,
@@ -2930,26 +3071,77 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         });
       }
 
+      // The same fresh read as the completion job: an entry withheld since review is never placed
+      // or paid, and its place goes to the next sendable entrant. A refusal is counted toward the
+      // cap the completion job settles; any other error, a failed read included, pays nothing.
+      let sendablePlacements;
+      try {
+        sendablePlacements = await keepSendablePlacements({
+          engine: 'placements',
+          challengeId,
+          placements: winningEntries,
+          ranked: refillField,
+          fillWhenEmpty: challenge.prizes.length,
+        });
+      } catch (error) {
+        return await refuseEnd(
+          error,
+          'No winner may be placed: every pick was withheld after review. The completion job will close this challenge.'
+        );
+      }
+      winningEntries = sendablePlacements.map((entry) => ({
+        ...entry,
+        prize: challenge.prizes[entry.position - 1]?.buzz ?? 0,
+      }));
+      // The published recap, about exactly these placements, from sendable entries only.
+      ({ process, outcome } = await writeFinalRecap({
+        challengeId,
+        theme: challenge.theme || 'Creative Challenge',
+        config: judgingConfig,
+        final: winningEntries,
+        entries: [
+          ...recapEntries,
+          ...refillField.filter(
+            (entry) =>
+              winningEntries.some((winner) => winner.imageId === entry.imageId) &&
+              !recapEntries.includes(entry)
+          ),
+        ],
+      }));
+
+      // Early exit only: createChallengeWinners, which locks the row on this claim, is the guard
+      // that keeps a revoked run (whose replacement may have refunded) from writing winner rows.
+      if (!(await challengeClaimStillHeld(challengeId, claimed))) throw settlementConflict();
+
       // Create ChallengeWinner records, then pay the placement that is PERSISTED rather than the
       // one just picked. A user already recorded as a winner of this challenge cannot get a second
       // row — (challengeId, userId) is unique, so the insert conflicts and the stored row keeps its
       // original place. Paying the freshly-picked place would key the payout to a different
       // externalTransactionId than the one already settled at the stored place and mint a second
       // prize. (Parity with the cron completion path.)
-      const reconciledEntries: typeof winningEntries = [];
-      for (const entry of winningEntries) {
-        const persisted = await createChallengeWinner({
-          challengeId,
+      // All rows in one write (#3842): no partial podium for a retry to pay as complete.
+      const created = await createChallengeWinners({
+        challengeId,
+        claimedAt: claimed,
+        winners: winningEntries.map((entry) => ({
           userId: entry.userId,
           imageId: entry.imageId!, // always non-null on fresh winner path
           place: entry.position,
           buzzAwarded: entry.prize,
           pointsAwarded: challenge.prizes[entry.position - 1]?.points ?? 0,
           reason: entry.reason ?? undefined,
+        })),
+      });
+      if (!created.written) {
+        if (created.reason === 'claim-lost') throw settlementConflict();
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Another completion run already recorded winners for this challenge.',
         });
-        reconciledEntries.push(reconcileWinnerToPersisted(entry, persisted));
       }
-      winningEntries = reconciledEntries;
+      winningEntries = winningEntries.map((entry, i) =>
+        reconcileWinnerToPersisted(entry, created.persisted[i])
+      );
       log('ChallengeWinner records created');
     }
 
@@ -2959,6 +3151,8 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
     // (challenge-winner-prize-{cid}-{uid}-place-{n}) keeps retries idempotent.
     // Built OUTSIDE the retry closure — see the matching note on the cron path. The builder emits
     // the duplicate-pick counter on its drop branch, and `withRetries` re-invokes up to 4 times.
+    if (!(await claimChallengeSettlement({ challengeId, claimedAt: claimed, kind: 'payout' })))
+      throw settlementConflict();
     const winnerPrizes = buildWinnerPrizes({
       challengeId,
       title: challenge.title,
@@ -3007,20 +3201,20 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
 
     // Set Completed status + store summary (AFTER all prizes distributed)
     const existingMetadata = parseChallengeMetadata(challenge.metadata);
-    await dbWrite.challenge.update({
-      where: { id: challengeId },
-      data: {
-        metadata: {
-          ...existingMetadata,
-          completionSummary: {
-            judgingProcess: process,
-            outcome: outcome,
-            completedAt: new Date().toISOString(),
-          },
+    const completed = await completeChallengeIfClaimHeld({
+      challengeId,
+      claimedAt: claimed,
+      metadata: {
+        ...existingMetadata,
+        settlement: 'payout',
+        completionSummary: {
+          judgingProcess: process,
+          outcome: outcome,
+          completedAt: new Date().toISOString(),
         },
-        status: ChallengeStatus.Completed,
-      },
+      } as unknown as Prisma.InputJsonValue,
     });
+    if (!completed) throw settlementConflict();
     log('Challenge status updated to Completed');
 
     // Economy + funnel telemetry, emitted TOGETHER immediately after the Completed write.
@@ -3084,146 +3278,18 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
   } catch (error) {
     // On failure, challenge stays in 'Completing' for recovery to handle
     log('Error during manual winner picking, challenge stays in Completing for recovery:', error);
-    throw error;
-  }
-}
-
-/**
- * Distinct paying entrants for a challenge — owners of images *currently* entered into its
- * collection, excluding the creator. This is an approximation of "who actually got refunded",
- * not an exact match, and the divergence is accepted rather than re-architected to query the
- * buzz ledger: a moderator-added entry has a CollectionItem row despite its fee charge being
- * bypassed, so that user may be notified without having paid; and a paid entry removed from the
- * collection before the void still has its pool fee reversed by `refundUserChallengeFunds`
- * (matched by transaction-id prefix, independent of this query) but won't appear here, so that
- * payer won't be notified. The refund itself is unaffected either way — only this courtesy
- * notification is approximate.
- */
-async function getPayingEntrantUserIds(collectionId: number, createdById: number | null) {
-  const rows = await dbRead.$queryRaw<{ userId: number }[]>`
-    SELECT DISTINCT i."userId"
-    FROM "CollectionItem" ci
-    JOIN "Image" i ON i.id = ci."imageId"
-    WHERE ci."collectionId" = ${collectionId}
-  `;
-  return rows.map((r) => r.userId).filter((userId) => userId !== createdById);
-}
-
-/** Notify every distinct paying entrant that their challenge was cancelled/refunded. Call only
- * after a refund has actually happened (`refundedEntries > 0`) so no-fee/no-entrant/System
- * challenges never fire this. Best-effort: the refund has already succeeded by the time this
- * runs, so a failure here is logged and swallowed rather than propagating and blocking the
- * status flip to Cancelled/Completed. */
-async function notifyEntrantsOfCancellation(challenge: {
-  id: number;
-  title: string;
-  collectionId: number | null;
-  createdById: number | null;
-  entryFee: number;
-}) {
-  if (!challenge.collectionId) return;
-  try {
-    const entrantUserIds = await getPayingEntrantUserIds(
-      challenge.collectionId,
-      challenge.createdById
-    );
-    if (entrantUserIds.length === 0) return;
-
-    await createNotification({
-      type: 'challenge-cancelled',
-      category: NotificationCategory.System,
-      key: `challenge-cancelled:${challenge.id}`,
-      userIds: entrantUserIds,
-      details: {
-        challengeId: challenge.id,
-        challengeTitle: challenge.title,
-        refundedBuzz: getEntryPoolContribution(challenge.entryFee),
-      },
-    });
-    log(`Notified ${entrantUserIds.length} entrants of challenge cancellation`);
-  } catch (err) {
+    const err = error as Error;
     logToAxiom({
       type: 'error',
-      name: 'challenge-cancelled-notification',
-      challengeId: challenge.id,
-      message: (err as Error).message,
+      name: 'challenge-completion',
+      message: err.message,
+      stack: err.stack,
+      challengeId,
+      attempt: await readCompletionAttempt(challengeId),
+      payload: { origin: 'moderator' },
     });
+    throw error;
   }
-}
-
-/**
- * Void/cancel a challenge without picking winners.
- * Closes the collection and marks the challenge as Cancelled.
- */
-export async function voidChallenge(
-  challengeId: number,
-  // Telemetry-only: why the void was triggered. Normalized to a closed set in the metric helper
-  // (moderator|nsfw|activation|other); does not affect behavior.
-  reason: 'moderator' | 'nsfw' | 'activation' | 'other' = 'other'
-) {
-  // Get the challenge
-  const challenge = await getChallengeById(challengeId);
-  if (!challenge) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Challenge not found' });
-  }
-
-  // Validate status. Cancelled is allowed so a void whose refund threw mid-way can be re-run to
-  // finish the (idempotent) refund, rather than stranding the funds.
-  if (
-    challenge.status !== ChallengeStatus.Active &&
-    challenge.status !== ChallengeStatus.Scheduled &&
-    challenge.status !== ChallengeStatus.Cancelled
-  ) {
-    throw new TRPCError({
-      code: 'PRECONDITION_FAILED',
-      message: `Cannot void challenge with status "${String(
-        challenge.status
-      )}". Challenge must be Active, Scheduled, or Cancelled.`,
-    });
-  }
-
-  log('Voiding challenge:', challengeId);
-
-  // Claim the row (Active/Scheduled -> Cancelled) BEFORE refunding, unless it is already Cancelled
-  // (a retry of a prior void whose refund failed — skip the claim and just re-refund idempotently).
-  // The claim stops (a) two concurrent voids from both refunding, and (b) — critically — a void from
-  // refunding a pool the completion cron is simultaneously claiming to pay to winners, which would
-  // mint (the cron's own Active->Completing claim can no longer win once we've flipped to Cancelled).
-  // If the claim is lost, another void or completion advanced the row; do not refund here — a
-  // stranded refund is recovered by re-running void, which lands on the Cancelled branch below.
-  if (challenge.status !== ChallengeStatus.Cancelled) {
-    const claimed = await dbWrite.challenge.updateMany({
-      where: {
-        id: challengeId,
-        status: { in: [ChallengeStatus.Active, ChallengeStatus.Scheduled] },
-      },
-      data: { status: ChallengeStatus.Cancelled },
-    });
-    if (claimed.count !== 1) {
-      log('Void claim lost (completion or a concurrent void won); skipping refund');
-      // `voided: false` so callers can tell "nothing was refunded" from a real void — reporting a
-      // refund that never happened would tell entrants they got their Buzz back.
-      return { success: true, voided: false };
-    }
-    log('Challenge status updated to Cancelled');
-  }
-
-  // A completion that awarded prizes and then failed is reset to Active, so it can still be voided
-  // here; the pool is refunded below, so what it awarded must not also be claimable.
-  await voidPrizes(PrizeSourceType.Challenge, challengeId);
-
-  // Close the collection if exists
-  await closeChallengeCollection(challenge);
-  log('Collection closed');
-
-  const { refundedEntries } = await refundUserChallengeFunds(challengeId, 'void');
-  log(`Refunded ${refundedEntries} entry fees`);
-  if (refundedEntries > 0) {
-    await notifyEntrantsOfCancellation(challenge);
-  }
-
-  recordChallengeVoided({ source: challenge.source, reason });
-  return { success: true, voided: true };
 }
 
 /**
@@ -3398,22 +3464,26 @@ export async function updateChallengeSystemConfig(input: UpdateChallengeConfigIn
 async function getEventCoverImages(
   coverImageIds: (number | null)[],
   site: SiteViewer,
-  { forEdit = false }: { forEdit?: boolean } = {}
+  {
+    forEdit = false,
+    seesReportListed = false,
+  }: { forEdit?: boolean; seesReportListed?: boolean } = {}
 ) {
   const ids = coverImageIds.filter(isDefined);
   if (ids.length === 0) return new Map<number, ChallengeCoverImage>();
-  const images = await dbRead.image.findMany({
-    where: {
-      id: { in: ids },
-      ...(forEdit
-        ? {}
-        : { AND: [imageNotRestrictedWhere({ viewerId: site.viewerId }), challengeCoverWhere()] }),
-    },
-    select: imageSelect,
-  });
+  const [images, listed] = forEdit
+    ? await Promise.all([
+        dbRead.image.findMany({ where: { id: { in: ids } }, select: imageSelect }),
+        seesReportListed
+          ? new Set<number>()
+          : getReportListedHiddenImageIds(ids, SIGNED_OUT_REPORT_LISTED),
+      ])
+    : [await getChallengeCoverImages(ids, site.viewerId), new Set<number>()];
   const map = new Map<number, ChallengeCoverImage>();
-  for (const img of images) {
-    if (!coverWithinSite(img, site)) continue;
+  for (const found of images) {
+    if (!coverWithinSite(found, site)) continue;
+    // As on the challenge edit form: the id round-trips, the source does not.
+    const img = listed.has(found.id) ? withoutCoverSource(found) : found;
     map.set(img.id, {
       id: img.id,
       url: img.url,
@@ -3552,18 +3622,9 @@ export async function getActiveEvents(
   ]);
 
   const coverImageIds = allChallenges.map((c) => c.coverImageId).filter(isDefined);
-  const coverImages =
-    coverImageIds.length > 0
-      ? await dbRead.image
-          .findMany({
-            where: {
-              id: { in: coverImageIds },
-              AND: [imageNotRestrictedWhere({ viewerId: site.viewerId }), challengeCoverWhere()],
-            },
-            select: imageSelect,
-          })
-          .then((imgs) => new Map(imgs.map((img) => [img.id, img])))
-      : new Map();
+  const coverImages = new Map(
+    (await getChallengeCoverImages(coverImageIds, site.viewerId)).map((img) => [img.id, img])
+  );
 
   // Get entry counts for all challenges
   const collectionIds = allChallenges.map((c) => c.collectionId).filter(isDefined);
@@ -3721,7 +3782,10 @@ export async function getChallengeEventById(
 /**
  * Get all challenge events (for moderator management).
  */
-export async function getChallengeEvents(input: GetChallengeEventsInput) {
+export async function getChallengeEvents(
+  input: GetChallengeEventsInput,
+  { seesReportListed = false }: { seesReportListed?: boolean } = {}
+) {
   const where = input.activeOnly ? { active: true, endDate: { gte: new Date() } } : {};
   const events = await dbRead.challengeEvent.findMany({
     where,
@@ -3746,7 +3810,7 @@ export async function getChallengeEvents(input: GetChallengeEventsInput) {
   const coverMap = await getEventCoverImages(
     events.map((e) => e.coverImageId),
     { isGreen: false },
-    { forEdit: true }
+    { forEdit: true, seesReportListed }
   );
   return events.map(({ coverImageId, ...e }) => ({
     ...e,
@@ -4002,7 +4066,9 @@ export async function playgroundGenerateContent(input: PlaygroundGenerateContent
 /**
  * Playground: Review an image with a judge.
  */
-export async function playgroundReviewImage(input: PlaygroundReviewImageInput) {
+export async function playgroundReviewImage(
+  input: PlaygroundReviewImageInput & { csamReview: boolean }
+) {
   const config = await getChallengeConfig();
   const judgeId = input.judgeId ?? config.defaultJudgeId ?? 1;
   let judgingConfig = await getJudgingConfig(judgeId);
@@ -4020,6 +4086,7 @@ export async function playgroundReviewImage(input: PlaygroundReviewImageInput) {
     select: { url: true, user: { select: { username: true } } },
   });
   if (!image) throw new TRPCError({ code: 'NOT_FOUND', message: 'Image not found' });
+  await assertMayLoosenImages([input.imageId], { csamReview: input.csamReview });
 
   const imageUrl = getEdgeUrl(image.url, { width: 1200, name: 'image', optimized: true });
 
@@ -4279,7 +4346,7 @@ export async function getCompletedChallengesWithWinners(
     conditions.push(Prisma.sql`(c.title ILIKE ${searchPattern} OR c.theme ILIKE ${searchPattern})`);
   }
 
-  // Cursor-based pagination: "endsAt:id"
+  // The "endsAt:id" cursor points to the first challenge on the next page.
   if (cursor) {
     const lastColon = cursor.lastIndexOf(':');
     if (lastColon !== -1) {
@@ -4289,7 +4356,7 @@ export async function getCompletedChallengesWithWinners(
       const endsAt = new Date(endsAtStr);
       if (!isNaN(id) && !isNaN(endsAt.getTime())) {
         conditions.push(
-          Prisma.sql`(c."endsAt" < ${endsAt} OR (c."endsAt" = ${endsAt} AND c.id < ${id}))`
+          Prisma.sql`(c."endsAt" < ${endsAt} OR (c."endsAt" = ${endsAt} AND c.id <= ${id}))`
         );
       }
     }
@@ -4468,16 +4535,7 @@ export async function getCompletedChallengesWithWinners(
 
   // Fetch cover images
   const coverImageIds = items.map((item) => item.coverImageId).filter((id): id is number => !!id);
-  const coverImages =
-    coverImageIds.length > 0
-      ? await dbRead.image.findMany({
-          where: {
-            id: { in: coverImageIds },
-            AND: [imageNotRestrictedWhere({ viewerId: currentUserId }), challengeCoverWhere()],
-          },
-          select: imageSelect,
-        })
-      : [];
+  const coverImages = await getChallengeCoverImages(coverImageIds, currentUserId);
 
   // Transform results
   const coverImageMap = new Map(coverImages.map((img) => [img.id, img]));

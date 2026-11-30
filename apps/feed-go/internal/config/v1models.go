@@ -3,12 +3,14 @@ package config
 import (
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// V1Models are the REST model shadows' own settings (DESIGN.md §16.3), read apart from Config so the
-// endpoint's knobs live in one place. The flags they share with model.getAll
+// V1Models are the REST model shadows' own settings (DESIGN.md §16.3), and the public `/api/v1`
+// routes' switches and upstream (the images route's too, DESIGN.md §13.8), read apart from Config so
+// the endpoints' knobs live in one place. The flags they share with model.getAll
 // (`generation-coverage-next`, `base-model-feed-metrics`) are read once, by Load: Config.CoverageNext
 // and Config.BaseModelFeedMetrics.
 type V1Models struct {
@@ -21,10 +23,169 @@ type V1Models struct {
 	// Serve is FEED_GO_SERVE_V1_MODELS (default off): compute `GET /api/v1/models` and
 	// `/api/v1/models/{id}` on the public listener. Off, every request there is proxied to FallbackURL.
 	Serve bool
+	// ServeImages is FEED_GO_SERVE_V1_IMAGES (default off): compute `GET /api/v1/images` on the public
+	// listener. Off, every request there is proxied to FallbackURL (the same upstream: the Node app
+	// that answers `/api/v1`).
+	ServeImages bool
 	// FallbackURL is FEED_GO_V1_FALLBACK_URL: the Node app that answers `/api/v1` today, a different
 	// upstream from FEED_GO_FALLBACK_URL (which answers the tRPC routes). Every fallback of the two
 	// public model routes is proxied to it; unset, the routes are not mounted.
 	FallbackURL string
+	// ImagesFallbackURL is FEED_GO_V1_IMAGES_FALLBACK_URL: the Node app that answers
+	// `/api/v1/images`, every fallback of that route's is proxied to it. REQUIRED for the route: unset,
+	// the route is not mounted (FallbackURL is never used for it: the pool answering /api/v1 need not
+	// be the one answering this, the heaviest REST route), and serving it fails startup.
+	ImagesFallbackURL string
+	// BearerAuth is FEED_GO_V1_BEARER_AUTH (default off): `GET /api/v1/models/{id}` decides an API
+	// credential as the Node route does (DESIGN.md §16.10) instead of falling back on every one
+	// (`bearer-token`); the list is unaffected. It reads keys with the tRPC routes' key resolver, so it
+	// needs FEED_GO_BEARER_AUTH (Validate).
+	BearerAuth bool
+	// ServeCredential is FEED_GO_V1_MODELS_SERVE_CREDENTIAL (default off): the PUBLIC
+	// `GET /api/v1/models` route decides an API credential (an Authorization header or a `?token=`) as
+	// MixedAuthEndpoint does and answers the keys Node searches for signed out (DESIGN.md §16.12),
+	// instead of handing every one back (`bearer-token`). Needs FEED_GO_BEARER_AUTH (the key resolver)
+	// and FEED_GO_SERVE_V1_MODELS (the public route computes nothing without it) (Validate).
+	ServeCredential bool
+	// ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off): a `GET /api/v1/images` SHADOW
+	// sample carrying an API credential (the Node sampler's description of it, never the key:
+	// FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS there) is computed for the viewer the key stands for
+	// (DESIGN.md §13.8.1) instead of falling back `bearer-token`. Needs FEED_GO_BEARER_AUTH (Validate).
+	ImagesBearerAuth bool
+	// ImagesServeBearer is FEED_GO_V1_IMAGES_SERVE_BEARER (default off): the PUBLIC `/api/v1/images`
+	// route answers a request carrying an API credential the same way instead of handing it back
+	// `bearer-token`. Needs FEED_GO_BEARER_AUTH and FEED_GO_SERVE_V1_IMAGES (Validate).
+	ImagesServeBearer bool
+	// ImagesServeSession is FEED_GO_V1_IMAGES_SERVE_SESSION (default off): the PUBLIC `/api/v1/images`
+	// route answers a request carrying a session cookie for the session read from it (DESIGN.md
+	// §13.8.2) instead of handing it back (`v1-images-session-cookie`); a moderator's session is still
+	// handed back. Needs FEED_GO_SERVE_V1_IMAGES (Validate).
+	ImagesServeSession bool
+	// ParityImages is FEED_GO_SERVE_PARITY_V1_IMAGES (default off): the serve-side parity sampler
+	// (FEED_GO_SERVE_PARITY_SAMPLE_RATE) also replays answers the public `/api/v1/images` route served,
+	// to ImagesFallbackURL, its API-key answers included (DESIGN.md §7.2). Off, that route is never
+	// replayed. Needs ImagesFallbackURL (Validate).
+	ParityImages bool
+	// ServeQuery is FEED_GO_V1_MODELS_SERVE_QUERY (default off): a public `GET /api/v1/models` request
+	// with a text `query` is answered here, from the search index the Node app reads (DESIGN.md
+	// §16.11), instead of falling back (`v1-models-query`). Needs SearchHost (Validate).
+	ServeQuery bool
+	// PrototypeKeysFallBack is FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK (default off): a `GET
+	// /api/v1/models` query key named after an Object.prototype member falls back
+	// (`v1-models-prototype-key`) instead of being ignored (v1models.Config.PrototypeKeysFallBack).
+	PrototypeKeysFallBack bool
+	// SearchHost and SearchAPIKey are SEARCH_HOST and SEARCH_API_KEY, the Node app's own search
+	// settings (its `searchClient`); SearchTimeout is MEILI_CALL_TIMEOUT_MS (default 2500 ms), the
+	// bound the Node app puts on each search call (the client here caps it at
+	// v1models.MaxSearchTimeout). With no SearchHost a text query always falls back.
+	SearchHost    string
+	SearchAPIKey  string
+	SearchTimeout time.Duration
+	// CircuitTripThreshold, CircuitWindow and CircuitCooldown are the Node app's search circuit
+	// settings (MEILI_CIRCUIT_TRIP_THRESHOLD, MEILI_CIRCUIT_WINDOW_SECONDS,
+	// MEILI_CIRCUIT_COOLDOWN_SECONDS); 0 (unset, or not a positive integer) = the Node app's default.
+	CircuitTripThreshold int
+	CircuitWindow        time.Duration
+	CircuitCooldown      time.Duration
+	// ServeDataMiss is FEED_GO_V1_MODELS_SERVE_DATA_MISS (default off): on the public
+	// `GET /api/v1/models` and `/api/v1/models/{id}` routes, a model-data cache miss is computed with
+	// the cache's own lookup (written back, and read on the primary for a lag-flagged model, when
+	// FEED_GO_CACHE_WRITEBACK lists model-data) instead of falling back (`v1-models-data-miss`;
+	// DESIGN.md §16.7). A shadow sample computes it whenever FEED_GO_COMPUTE_MISSES is on, this
+	// switch or not. Needs FEED_GO_COMPUTE_MISSES (ValidateMisses).
+	ServeDataMiss bool
+	// ServeTagsMiss is FEED_GO_V1_MODELS_SERVE_TAGS_MISS (default off): on both public model routes,
+	// a model-tags cache miss is computed with modelTagCache's lookup (written back when
+	// FEED_GO_CACHE_WRITEBACK lists model-tags) instead of falling back (`v1-models-tags-miss`). A
+	// shadow sample computes it whenever FEED_GO_COMPUTE_MISSES is on. Needs FEED_GO_COMPUTE_MISSES.
+	ServeTagsMiss bool
+	// ServeTagNameStale is FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE (default off): on both public model
+	// routes, a tag-name (`basic-tags`) entry past its day is named by tagCache's lookup on the
+	// replica, as the Node reader that wins the revalidate lock names it, instead of falling back
+	// (`v1-models-tag-name-stale`). Nothing is written. A shadow sample does so whenever
+	// FEED_GO_COMPUTE_MISSES is on. Needs FEED_GO_COMPUTE_MISSES.
+	ServeTagNameStale bool
+	// ServeShowcaseMiss is FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS (default off): on both public model
+	// routes, a version-showcase miss that is a bust's debounce marker or a lag-flagged version is
+	// decided as Node's lookup decides it (the flagged versions on the primary) instead of falling
+	// back (`v1-models-showcase-miss`). A shadow sample does so whenever FEED_GO_COMPUTE_MISSES is on.
+	// Needs FEED_GO_COMPUTE_MISSES.
+	ServeShowcaseMiss bool
+	// ServeFilesMiss is FEED_GO_V1_MODELS_SERVE_FILES_MISS (default off): on both public model routes,
+	// a version-files miss is computed with filesForModelVersionCache's lookup, and a stale entry
+	// revalidated as Node's fetch revalidates it (written back, under Node's revalidate lock, when
+	// FEED_GO_CACHE_WRITEBACK lists version-files), instead of falling back (`v1-models-files-miss`,
+	// `v1-models-files-stale`). A shadow sample does so whenever FEED_GO_COMPUTE_MISSES is on, writing
+	// nothing. Needs FEED_GO_COMPUTE_MISSES.
+	ServeFilesMiss bool
+	// ServeFilename is FEED_GO_V1_MODELS_SERVE_FILENAME (default off): on both public model routes, a
+	// download file name whose model or version name holds non-ASCII text is named as Node names it
+	// (the Node engine's case folding and trim, internal/v1models/jscanon.json) instead of falling back
+	// (`v1-models-filename`). A shadow sample always does. Reads nothing, so it needs no miss
+	// computation.
+	ServeFilename bool
+	// AnswerNotFound is FEED_GO_V1_MODELS_ANSWER_NOT_FOUND (default off): a public
+	// `GET /api/v1/models/{id}` request for a model the model statement returns no row for, with the
+	// model's lag flag read clean, is answered here with Node's 404 (outcome `not_found`) instead of
+	// falling back (`v1-models-not-found`; DESIGN.md §16.8). A not-found answer Go cannot decide that
+	// way still falls back. It changes nothing while Serve is off.
+	AnswerNotFound bool
+	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a
+	// `GET /api/v1/models` request with `allowCommercialUse` is computed with getModelsRaw's clause
+	// instead of falling back (`v1-models-allowCommercialUse`) on
+	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
+	ServeAllowCommercialUse bool
+	// ServePaidAccess is FEED_GO_V1_MODELS_SERVE_PAID_ACCESS (default off): a `GET /api/v1/models`
+	// request with `paidAccess` is computed with getModelsRaw's permanent paid-access clause instead of
+	// falling back (`v1-models-paidAccess`) on
+	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
+	ServePaidAccess bool
+	// ServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `GET /api/v1/models/{id}`
+	// request with an Origin is answered here, with withBlockScope's CORS for the block-app allow-list
+	// decided as the app decides it (v1models.BlockOrigins; DESIGN.md §16.8), instead of falling back
+	// (`v1-models-origin`). It reads the app's own BlockAllowedOrigins, AppsDomain and PreviewDomain,
+	// which must each be set, as on the app (ValidateOrigin). It changes nothing while Serve is off.
+	ServeOrigin bool
+	// BlockAllowedOrigins, AppsDomain and PreviewDomain are the app's BLOCK_ALLOWED_ORIGINS, APPS_DOMAIN
+	// and APP_ASSISTANT_PREVIEW_DOMAIN; each *Set reports whether the variable is set at all (to "" or
+	// a value), which ServeOrigin requires. AppsDomain is the app's default (civit.ai) when unset.
+	BlockAllowedOrigins, AppsDomain, PreviewDomain          string
+	BlockAllowedOriginsSet, AppsDomainSet, PreviewDomainSet bool
+	// ServeSupportsGeneration is FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION (default off): a
+	// `GET /api/v1/models` request with `supportsGeneration` is computed (getModelsRaw's
+	// GenerationCoverage clause over the `generation-coverage-next` column, runModelSearch's
+	// covered-version filter, the search's canGenerate filter on a text query) instead of falling back
+	// (`v1-models-supportsGeneration`) on
+	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
+	ServeSupportsGeneration bool
+	// ServeGallerySettingsMiss is FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS (default off): on both
+	// public model routes, a minor or SFW-only model's gallery-settings key absent from the cache is held
+	// as Node's rebuild decides (hydrate.Sources.GalleryHolds, image.getInfinite's: the model's row on
+	// the replica, lag-aware; the whole entry written back where FEED_GO_CACHE_WRITEBACK lists
+	// gallery-settings) instead of falling back (`gallery-settings-miss`), in the shadow and served
+	// alike. Needs FEED_GO_COMPUTE_MISSES (ValidateMisses).
+	ServeGallerySettingsMiss bool
+	// ServeMembershipMiss is FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS (default off): on both public
+	// model routes, an owner's creator-membership miss is computed as getValidCreatorMembershipMap
+	// computes it (hydrate.Sources.CreatorMembershipsComputed, model.getAll's; written back where
+	// FEED_GO_CACHE_WRITEBACK lists creator-memberships) instead of falling back
+	// (`v1-models-membership-miss`), in the shadow too, except while creator-memberships is written
+	// back (a shadow sample writes nothing, so it then keeps the fallback). Needs FEED_GO_COMPUTE_MISSES
+	// (ValidateMisses).
+	ServeMembershipMiss bool
+	// The list's input answers and ports (v1models.Config: AnswerInputEnum and the rest), each default
+	// off, each its own: FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM (`v1-models-input-enum`),
+	// _ANSWER_SORT (`v1-models-sort`), _ANSWER_SORT_RECENTLY_ADDED (`v1-models-sort`: Recently Added),
+	// _ANSWER_INPUT_BOOL (`v1-models-input-bool`), _ANSWER_IDS (`v1-models-ids`), _ANSWER_QUERY and
+	// _SERVE_QUERY_CURSOR (`v1-models-query`). They read nothing.
+	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
+	ServeQueryCursor                                                                              bool
+	// ServeUsernameMiss is FEED_GO_V1_MODELS_SERVE_USERNAME_MISS (default off): a list `username` the
+	// replica has no user for is looked up on the primary, as getModelsRaw does, and answered from it
+	// (getModelsRaw's 404 when the primary has none either) instead of falling back
+	// (`v1-models-username-miss`). It reads the primary the miss computation opens, so it needs
+	// FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK that opens the primary (ValidateUsernameMiss).
+	ServeUsernameMiss bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -32,8 +193,61 @@ func LoadV1Models() V1Models {
 	c := V1Models{
 		BaseURL:     os.Getenv("NEXTAUTH_URL"),
 		Serve:       boolEnv("FEED_GO_SERVE_V1_MODELS", false),
+		ServeImages: boolEnv("FEED_GO_SERVE_V1_IMAGES", false),
 		FallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_FALLBACK_URL")),
+		// The images route's own upstream (never FallbackURL's).
+		ImagesFallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_IMAGES_FALLBACK_URL")),
+		BearerAuth:        boolEnv("FEED_GO_V1_BEARER_AUTH", false),
+		// The list's API credentials, on the public route.
+		ServeCredential:   boolEnv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", false),
+		ImagesBearerAuth:  boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
+		ImagesServeBearer: boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
+		// The images route's session cookies.
+		ImagesServeSession: boolEnv("FEED_GO_V1_IMAGES_SERVE_SESSION", false),
+		ParityImages:       boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
+		ServeQuery:         boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY", false),
+		SearchHost:         strings.TrimSpace(os.Getenv("SEARCH_HOST")),
+		SearchAPIKey:       os.Getenv("SEARCH_API_KEY"),
+		SearchTimeout:      2500 * time.Millisecond,
+		ServeDataMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_DATA_MISS", false),
+		ServeTagsMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_TAGS_MISS", false),
+		ServeTagNameStale:  boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE", false),
+		ServeShowcaseMiss:  boolEnv("FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS", false),
+		ServeFilesMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_FILES_MISS", false),
+		ServeFilename:      boolEnv("FEED_GO_V1_MODELS_SERVE_FILENAME", false),
+		AnswerNotFound:     boolEnv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", false),
+		ServeOrigin:        boolEnv("FEED_GO_V1_MODELS_SERVE_ORIGIN", false),
+		// The list filters and the two misses served behind their own switches.
+		ServeAllowCommercialUse:  boolEnv("FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE", false),
+		ServePaidAccess:          boolEnv("FEED_GO_V1_MODELS_SERVE_PAID_ACCESS", false),
+		ServeSupportsGeneration:  boolEnv("FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION", false),
+		ServeGallerySettingsMiss: boolEnv("FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS", false),
+		ServeMembershipMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS", false),
+		// The list's input answers and ports.
+		AnswerInputEnum:         boolEnv("FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM", false),
+		AnswerSort:              boolEnv("FEED_GO_V1_MODELS_ANSWER_SORT", false),
+		AnswerSortRecentlyAdded: boolEnv("FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED", false),
+		AnswerInputBool:         boolEnv("FEED_GO_V1_MODELS_ANSWER_INPUT_BOOL", false),
+		AnswerIDs:               boolEnv("FEED_GO_V1_MODELS_ANSWER_IDS", false),
+		AnswerQuery:             boolEnv("FEED_GO_V1_MODELS_ANSWER_QUERY", false),
+		ServeQueryCursor:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR", false),
+		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
+
+		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}
+	c.BlockAllowedOrigins, c.BlockAllowedOriginsSet = os.LookupEnv("BLOCK_ALLOWED_ORIGINS")
+	c.AppsDomain, c.AppsDomainSet = os.LookupEnv("APPS_DOMAIN")
+	if !c.AppsDomainSet {
+		// The app's schema default (`z.string().default('civit.ai')`).
+		c.AppsDomain = "civit.ai"
+	}
+	c.PreviewDomain, c.PreviewDomainSet = os.LookupEnv("APP_ASSISTANT_PREVIEW_DOMAIN")
+	if ms, err := strconv.Atoi(strings.TrimSpace(os.Getenv("MEILI_CALL_TIMEOUT_MS"))); err == nil && ms > 0 {
+		c.SearchTimeout = time.Duration(ms) * time.Millisecond
+	}
+	c.CircuitTripThreshold = positiveIntEnv("MEILI_CIRCUIT_TRIP_THRESHOLD", 0)
+	c.CircuitWindow = time.Duration(positiveIntEnv("MEILI_CIRCUIT_WINDOW_SECONDS", 0)) * time.Second
+	c.CircuitCooldown = time.Duration(positiveIntEnv("MEILI_CIRCUIT_COOLDOWN_SECONDS", 0)) * time.Second
 	if boolEnv("FEED_GO_MODEL_RESPONSE_CACHE", true) {
 		c.ResponseCacheTTL = 180 * time.Second
 	}
@@ -41,10 +255,108 @@ func LoadV1Models() V1Models {
 }
 
 // Validate refuses a serve switch with nowhere to send its fallbacks: FEED_GO_SERVE_V1_MODELS on
-// without FEED_GO_V1_FALLBACK_URL would leave every request the port does not answer unanswerable.
-func (c V1Models) Validate() error {
+// without FEED_GO_V1_FALLBACK_URL, or FEED_GO_SERVE_V1_IMAGES on without FEED_GO_V1_IMAGES_FALLBACK_URL
+// (its one upstream), would leave every request the port does not answer unanswerable. It also refuses
+// FEED_GO_V1_BEARER_AUTH without bearerAuth (FEED_GO_BEARER_AUTH, Config.BearerAuth): with no key
+// resolver every key would fall back anyway, so the setting would claim what it cannot do. The same
+// holds for FEED_GO_V1_IMAGES_BEARER_AUTH and FEED_GO_V1_IMAGES_SERVE_BEARER, and the latter is also
+// refused without FEED_GO_SERVE_V1_IMAGES (the public route computes nothing then), as is
+// FEED_GO_V1_IMAGES_SERVE_SESSION. FEED_GO_V1_MODELS_SERVE_CREDENTIAL is refused without
+// FEED_GO_BEARER_AUTH or without FEED_GO_SERVE_V1_MODELS.
+func (c V1Models) Validate(bearerAuth bool) error {
 	if c.Serve && c.FallbackURL == "" {
 		return errors.New("FEED_GO_SERVE_V1_MODELS is on without FEED_GO_V1_FALLBACK_URL: the public model routes need the Node app that serves /api/v1 for their fallbacks")
+	}
+	if c.ServeImages && c.ImagesFallbackURL == "" {
+		return errors.New("FEED_GO_SERVE_V1_IMAGES is on without FEED_GO_V1_IMAGES_FALLBACK_URL: the public images route needs the Node app that serves /api/v1/images for its fallbacks (FEED_GO_V1_FALLBACK_URL is never used for it)")
+	}
+	if c.ServeQuery && c.SearchHost == "" {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_QUERY is on without SEARCH_HOST: a text query on GET /api/v1/models reads the search index the Node app reads")
+	}
+	if c.BearerAuth && !bearerAuth {
+		return errors.New("FEED_GO_V1_BEARER_AUTH is on without FEED_GO_BEARER_AUTH: GET /api/v1/models/{id} reads API keys with the key resolver that switch turns on")
+	}
+	if c.ServeCredential && !bearerAuth {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_CREDENTIAL is on without FEED_GO_BEARER_AUTH: GET /api/v1/models reads API keys with the key resolver that switch turns on")
+	}
+	if c.ServeCredential && !c.Serve {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_CREDENTIAL is on without FEED_GO_SERVE_V1_MODELS: the public model routes compute nothing, so it would answer no API key")
+	}
+	if c.ImagesBearerAuth && !bearerAuth {
+		return errors.New("FEED_GO_V1_IMAGES_BEARER_AUTH is on without FEED_GO_BEARER_AUTH: GET /api/v1/images reads API keys with the key resolver that switch turns on")
+	}
+	if c.ImagesServeBearer && !bearerAuth {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_BEARER is on without FEED_GO_BEARER_AUTH: GET /api/v1/images reads API keys with the key resolver that switch turns on")
+	}
+	if c.ParityImages && c.ImagesFallbackURL == "" {
+		return errors.New("FEED_GO_SERVE_PARITY_V1_IMAGES is on without FEED_GO_V1_IMAGES_FALLBACK_URL: an images replay goes to the Node app that route hands back to")
+	}
+	if c.ImagesServeBearer && !c.ServeImages {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_BEARER is on without FEED_GO_SERVE_V1_IMAGES: the public images route computes nothing, so it would answer no API key")
+	}
+	if c.ImagesServeSession && !c.ServeImages {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_SESSION is on without FEED_GO_SERVE_V1_IMAGES: the public images route computes nothing, so it would answer no session")
+	}
+	return nil
+}
+
+// ValidateOrigin refuses FEED_GO_V1_MODELS_SERVE_ORIGIN unless BLOCK_ALLOWED_ORIGINS, APPS_DOMAIN and
+// APP_ASSISTANT_PREVIEW_DOMAIN are each set (to "" where the app has none): the decision reads the
+// app's values, and an unset one here where the app sets it would answer an origin the app allows as
+// one it does not, so each must be mirrored explicitly.
+func (c V1Models) ValidateOrigin() error {
+	if !c.ServeOrigin {
+		return nil
+	}
+	for _, v := range []struct {
+		set  bool
+		name string
+	}{
+		{c.BlockAllowedOriginsSet, "BLOCK_ALLOWED_ORIGINS"},
+		{c.AppsDomainSet, "APPS_DOMAIN"},
+		{c.PreviewDomainSet, "APP_ASSISTANT_PREVIEW_DOMAIN"},
+	} {
+		if !v.set {
+			return errors.New("FEED_GO_V1_MODELS_SERVE_ORIGIN is on without " + v.name + ": GET /api/v1/models/{id} decides an Origin with the app's own value, so set it as the app has it (\"\" for none)")
+		}
+	}
+	return nil
+}
+
+// ValidateMisses refuses any of the v1 models miss switches (FEED_GO_V1_MODELS_SERVE_DATA_MISS,
+// _TAGS_MISS, _TAG_NAME_STALE, _SHOWCASE_MISS, _FILES_MISS, _GALLERY_SETTINGS_MISS, _MEMBERSHIP_MISS) without computeMisses (FEED_GO_COMPUTE_MISSES,
+// Config.ComputeMisses): with no miss computation every such miss would fall back anyway, so the
+// setting would claim what it cannot do.
+func (c V1Models) ValidateMisses(computeMisses bool) error {
+	if computeMisses {
+		return nil
+	}
+	for _, sw := range []struct {
+		on   bool
+		name string
+	}{
+		{c.ServeDataMiss, "FEED_GO_V1_MODELS_SERVE_DATA_MISS"},
+		{c.ServeTagsMiss, "FEED_GO_V1_MODELS_SERVE_TAGS_MISS"},
+		{c.ServeTagNameStale, "FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE"},
+		{c.ServeShowcaseMiss, "FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS"},
+		{c.ServeFilesMiss, "FEED_GO_V1_MODELS_SERVE_FILES_MISS"},
+		{c.ServeGallerySettingsMiss, "FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS"},
+		{c.ServeMembershipMiss, "FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS"},
+	} {
+		if sw.on {
+			return errors.New(sw.name + " is on without FEED_GO_COMPUTE_MISSES: that miss on the v1 model routes is computed by the miss computation that switch turns on")
+		}
+	}
+	return nil
+}
+
+// ValidateUsernameMiss refuses FEED_GO_V1_MODELS_SERVE_USERNAME_MISS unless the primary is open
+// (primaryOpen: FEED_GO_COMPUTE_MISSES on and a FEED_GO_CACHE_WRITEBACK cache that reads the primary,
+// which is when the process opens DATABASE_URL): without it every username miss would fall back
+// anyway, so the setting would claim what it cannot do.
+func (c V1Models) ValidateUsernameMiss(primaryOpen bool) error {
+	if c.ServeUsernameMiss && !primaryOpen {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
 	}
 	return nil
 }

@@ -5,10 +5,12 @@ import type { ModelPayload } from './source';
 /**
  * The search service reads these names (contract agreed with it 2026-11-06); exact-title and
  * quoted-phrase search switch on only once the first two show in the collection's payload_schema.
- * name is also word-indexed, for the search service's all-words name match, and tags is a keyword
- * index for the tag match beside it. username, triggerWords and docHash are stored, never filtered;
+ * name is also prefix-indexed, for the search service's all-words name match: each query word
+ * matches a name word it begins, so "zavychroma" finds "ZavyChromaXL". tags is a keyword index for
+ * the tag match beside it. username, triggerWords and docHash are stored, never filtered;
  * versionIds is only for the live sync's version-delete lookup. A missing index is built on the
- * live collection when the sync starts.
+ * live collection when the sync starts; a changed one is not (Qdrant holds one index per key), so
+ * changing an existing index's params means dropping it on the live collection by hand.
  */
 export const MODEL_COLLECTION: CollectionSpec<ModelPayload> = {
   ...SITE_REPLICATION,
@@ -33,7 +35,7 @@ export const MODEL_COLLECTION: CollectionSpec<ModelPayload> = {
       'name',
       {
         type: 'text',
-        tokenizer: 'word',
+        tokenizer: 'prefix',
         lowercase: true,
         on_disk: true,
         min_token_len: 1,

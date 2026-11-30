@@ -16,6 +16,7 @@ import {
 import { useState } from 'react';
 import type { AdminRow } from '~/components/Moderation/RemixApps/RemixAppsAdmin';
 import { moderatorAppUrl } from '~/components/Moderation/ModeratorLookupMenuItem';
+import { RemixAppSpecView } from '~/components/Moderation/RemixApps/RemixAppSpecView';
 import { moderatorUserLookupPath } from '~/shared/constants/moderator-app';
 import {
   REMIX_REJECT_REASONS,
@@ -25,6 +26,7 @@ import {
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import type { RemixGraphNode } from '~/shared/remix-apps/validate';
+import { REMIX_TEMPLATE_HEADER } from '~/shared/remix-apps/spec-source';
 
 export type SubmittedRow = Extract<AdminRow, { user: unknown }>;
 
@@ -86,6 +88,9 @@ function SubmittedApp({ row, others }: { row: SubmittedRow; others: SubmittedRow
   const dryRun = trpc.remixApp.admin.validate.useMutation({ onError });
   // A dry run of a source other than the one on screen is not shown.
   const run = dryRun.data?.sha256 === seen.sha256 ? dryRun.data : undefined;
+  // Sent with the decision: a decision made on the form is refused unless the stored bytes still match.
+  const shown = seen.fromSpec ? 'spec' : 'source';
+  const [showModule, setShowModule] = useState(false);
   const marked = !!user.minorThemed;
   // The server bars mature on every app of an author with a mark on any of them.
   const authorMarked = marked || others.some((o) => !!o.user.minorThemed);
@@ -97,6 +102,11 @@ function SubmittedApp({ row, others }: { row: SubmittedRow; others: SubmittedRow
           <Title order={4}>{seen.name}</Title>
           <Badge color={REVIEW_COLOR[user.review]}>{user.review}</Badge>
           {marked && <Badge color="red">minor-themed</Badge>}
+          {seen.fromSpec && (
+            <Badge color="teal" variant="light">
+              Remix App Creator · template v{seen.fromSpec.version}
+            </Badge>
+          )}
           <Text size="sm" c="dimmed">
             {row.slug} · icon {seen.icon}
           </Text>
@@ -132,9 +142,35 @@ function SubmittedApp({ row, others }: { row: SubmittedRow; others: SubmittedRow
         </Alert>
       )}
       {seen.description && <Text size="sm">{seen.description}</Text>}
-      <Code block className="max-h-96 overflow-auto">
-        {seen.source}
-      </Code>
+      {seen.fromSpec ? (
+        <>
+          <Text size="xs" c="dimmed">
+            This module is exactly what the Remix App Creator template builds from the spec below,
+            checked on the server against the stored code.
+          </Text>
+          <RemixAppSpecView spec={seen.fromSpec.spec} />
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            className="self-start"
+            onClick={() => setShowModule((v) => !v)}
+          >
+            {showModule ? 'Hide the module' : 'Show the module'}
+          </Button>
+        </>
+      ) : (
+        seen.source.startsWith(REMIX_TEMPLATE_HEADER) && (
+          <Alert color="orange">
+            Hand-edited: this code names the Remix App Creator template but is not what the template
+            builds. Review it as written.
+          </Alert>
+        )
+      )}
+      {(!seen.fromSpec || showModule) && (
+        <Code block className="max-h-96 overflow-auto">
+          {seen.source}
+        </Code>
+      )}
       <Text size="xs" c="dimmed">
         sha256 {seen.sha256}
       </Text>
@@ -207,6 +243,7 @@ function SubmittedApp({ row, others }: { row: SubmittedRow; others: SubmittedRow
                 slug: row.slug,
                 sha256: seen.sha256,
                 seenReview: seen.review,
+                shown,
                 decision: 'rejected',
                 reason,
                 ...(note.trim() ? { note: note.trim() } : {}),
@@ -222,6 +259,7 @@ function SubmittedApp({ row, others }: { row: SubmittedRow; others: SubmittedRow
                 slug: row.slug,
                 sha256: seen.sha256,
                 seenReview: seen.review,
+                shown,
                 decision: 'approved',
                 mature: mature && !authorMarked,
               })

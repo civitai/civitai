@@ -1,4 +1,5 @@
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
   GENERATION_CONFIG_UNAVAILABLE_MESSAGE,
   GenerationConfigUnavailableError,
@@ -69,7 +70,10 @@ import {
 import { getTrainingFileEpochNumberDetails } from '~/server/utils/model-helpers';
 import { getGenerationFile } from '~/server/utils/resource-air';
 import { withSpan } from '~/server/utils/otel-helpers';
-import { canAccessGenerationResource } from '~/server/utils/resource-access';
+import {
+  canAccessGenerationResource,
+  isRestrictedGenerationResource,
+} from '~/server/utils/resource-access';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import type { GenerationResource, GenerationResourceValue } from '~/shared/types/generation.types';
 
@@ -535,7 +539,7 @@ async function getMediaGenerationData({
 }): Promise<GenerationData> {
   const visible = await assertImageVisibleToViewer({
     id,
-    userId: user?.id,
+    userId: ownerOrModeratorViewer(mediaViewer)?.id,
     isModerator: user?.isModerator,
   });
   const showMedia = await viewerCanSeeImageMedia(mediaViewer, visible);
@@ -571,7 +575,9 @@ async function getMediaGenerationData({
     showMedia &&
     (await viewerCanSeeSourceMedia(mediaViewer, { id, userId: visible.userId }, rawMeta));
   const storedMeta = showSourceMedia ? rawMeta : withoutMediaReferences(rawMeta);
-  const canSeeHiddenPrompt = !!user && (user.isModerator || user.id === media.userId);
+  const promptViewer = ownerOrModeratorViewer(mediaViewer);
+  const canSeeHiddenPrompt =
+    !!promptViewer && (!!promptViewer.isModerator || promptViewer.id === media.userId);
   const initialMeta =
     media.hideMeta && !canSeeHiddenPrompt ? stripHiddenPrompt(storedMeta) : storedMeta;
   const imageResources = getMetaResources(initialMeta);
@@ -1502,8 +1508,7 @@ export async function getResourceData(
   ) {
     const isOwnedByUser = !!user.id && user.id === item.model.userId;
     const hasAccess = !!(item.hasAccess || isOwnedByUser || user.isModerator);
-    const isPrivate =
-      item.availability === 'Private' || ['Draft', 'Training'].includes(item.status);
+    const isPrivate = isRestrictedGenerationResource(item);
 
     const coverageAudienceFor = {
       member,

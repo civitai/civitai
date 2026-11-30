@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { dbRead, dbWrite } from '~/server/db/client';
 import {
   publishedArticleSql,
@@ -7,6 +8,7 @@ import {
   publishedPostSql,
 } from '~/server/services/collection-cover-visibility';
 import { assertImagesVisibleToViewer } from '~/server/services/image-visibility.service';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { getHiddenModelIds } from '~/server/services/model-visibility.service';
 import { BlockedByUsers } from '~/server/services/user-preferences.service';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
@@ -51,16 +53,29 @@ export async function assertCollectionItemsVisibleToViewer({
   ids,
   userId,
   isModerator,
+  ownerView,
 }: {
   itemKey: CollectionItemKey;
   ids: number[];
   userId?: number;
   isModerator?: boolean;
+  /**
+   * `credentialViews(ctx).asOwner`: without it an image's owner reads as no one. Images only, so a
+   * caller adding models, posts or articles passes `false`.
+   */
+  ownerView: boolean;
 }) {
   const wanted = [...new Set(ids)];
   if (wanted.length === 0) return;
-  if (itemKey === 'imageId')
-    return assertImagesVisibleToViewer({ ids: wanted, userId, isModerator });
+  if (itemKey === 'imageId') {
+    // After the visibility check, so a refusal never says what an image the viewer can't see is.
+    await assertImagesVisibleToViewer({
+      ids: wanted,
+      userId: ownerViewerId(userId, ownerView),
+      isModerator,
+    });
+    return assertNotDealFileImages(wanted, 'used here');
+  }
 
   const { from, alias, visible } = itemTable(itemKey);
   const viewable = isModerator

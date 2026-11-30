@@ -53,6 +53,9 @@ import {
 } from '~/components/Apps/reviewRelativeTime';
 import { useReviewPreview } from '~/components/Apps/useReviewPreview';
 import { reviewProvenanceLines } from '~/components/Apps/reviewSourceProvenance';
+import { reviewOnBehalfLine } from '~/components/Apps/reviewOnBehalf';
+import { reviewSdkFloorLines } from '~/components/Apps/reviewSdkFloor';
+import { reviewPlatformUpdatesLines } from '~/components/Apps/reviewPlatformUpdates';
 import type { ReviewSourceProvenance } from '~/server/schema/blocks/actions-run-source.schema';
 import { PREVIEW_CHIP_COLORS, previewChipState } from '~/components/Apps/reviewQueueSignals';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
@@ -63,7 +66,10 @@ import {
   type FileLineDiff,
 } from '~/components/Apps/reviewDiffPanels';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import type { RegistryExportDiff } from '~/shared/constants/block-storage.constants';
+import type {
+  RegistryExportDiff,
+  StorageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
 import {
   parseManifestAnalytics,
   type DeclaredEventProperty,
@@ -83,6 +89,12 @@ import {
 } from '~/server/services/blocks/marketplace-categories.constants';
 import { offsiteContentRatingLabel } from '~/shared/constants/browsingLevel.constants';
 import type { FloorAsset } from '~/shared/utils/listing-publish-floor';
+import {
+  bootCheckUnavailable,
+  BOOT_CHECK_UNAVAILABLE_NOTICE,
+  reviewBootCheckSummary,
+  type ReviewBootCheckSummary,
+} from '~/shared/utils/review-boot-check';
 import {
   SCOPE_DESCRIPTIONS,
   SLOT_DESCRIPTIONS,
@@ -113,7 +125,7 @@ export type ManifestDiffSummary = (
       removed: string[];
       changed: Array<{ field: string; from: unknown; to: unknown }>;
     }
-) & { registryExports?: RegistryExportDiff };
+) & { registryExports?: RegistryExportDiff; storageExtensions?: StorageExtensionsDiff };
 
 export type FileSummary = {
   files: Array<{ path: string; sha256: string; sizeBytes: number }>;
@@ -158,6 +170,12 @@ export type ReviewedRequestCommon = {
   approveRating?: { listingId: string; declared: string | null } | null;
   /** Icon / cover the listing this approve publishes lacks; non-empty ⇒ the server refuses Approve. */
   approveFloorMissing?: FloorAsset[];
+  /** The review boot check's result + mode (pending list + single read); null = no check
+   *  recorded. Approve is refused on the app's boot-check hold or on a recorded enforced failure
+   *  (`bootCheckOverrideMissing`); one written override reason passes both. */
+  previewBootCheck?: ReviewBootCheckSummary | null;
+  /** Under a current `enforce` flag, a pending request with no enforced pass ("not run"). */
+  previewBootCheckUnverified?: boolean;
 };
 
 export type PendingRequest = ReviewedRequestCommon;
@@ -370,6 +388,73 @@ export function ReviewSourceProvenanceMeta({
 }
 
 /**
+ * "Submitted by <staff> for <owner>" when Civitai staff filed this request on the owner's behalf
+ * (`reviewOnBehalfLine`). Renders nothing for any other request.
+ */
+export function ReviewOnBehalfMeta({ fileSummary }: { fileSummary: unknown }) {
+  const line = reviewOnBehalfLine(fileSummary);
+  if (!line) return null;
+  return (
+    <Text size="xs" data-testid="apps-review-on-behalf">
+      <Text span size="xs" c="blue">
+        {line.heading}:{' '}
+      </Text>
+      <Text span size="xs">
+        {line.value}
+      </Text>
+    </Text>
+  );
+}
+
+/**
+ * The OUTDATED-SDK lines a submit recorded (`reviewSdkFloorLines`): the bundle lockfile's packages
+ * below the platform minimum, and whether the client submitted past its own check with
+ * `--allow-outdated-sdk`. Renders nothing when the request records neither.
+ */
+export function ReviewSdkFloorMeta({ fileSummary }: { fileSummary: unknown }) {
+  const lines = reviewSdkFloorLines(fileSummary);
+  if (lines.length === 0) return null;
+  return (
+    <Stack gap={2} data-testid="apps-review-sdk-floor">
+      {lines.map((line) => (
+        <Text size="xs" key={line.key} data-review-sdk-floor-line={line.key}>
+          <Text span size="xs" c="orange">
+            {line.heading}:{' '}
+          </Text>
+          <Text span size="xs" ff="monospace">
+            {line.value}
+          </Text>
+        </Text>
+      ))}
+    </Stack>
+  );
+}
+
+/**
+ * The MISSING PLATFORM UPDATES line a submit or push recorded (`reviewPlatformUpdatesLines`): the
+ * staff platform updates, not yet shipped, that this version's files do not contain, and why it was
+ * queued anyway (the submit override, or a git push). Renders nothing when none are recorded.
+ */
+export function ReviewPlatformUpdatesMeta({ fileSummary }: { fileSummary: unknown }) {
+  const lines = reviewPlatformUpdatesLines(fileSummary);
+  if (lines.length === 0) return null;
+  return (
+    <Stack gap={2} data-testid="apps-review-platform-updates">
+      {lines.map((line) => (
+        <Text size="xs" key={line.key} data-review-platform-updates-line={line.key}>
+          <Text span size="xs" c="orange">
+            {line.heading}:{' '}
+          </Text>
+          <Text span size="xs" ff="monospace">
+            {line.value}
+          </Text>
+        </Text>
+      ))}
+    </Stack>
+  );
+}
+
+/**
  * The read-only APPROVED / REJECTED banner for a decided submission — who decided, when,
  * and the notes or reason they left.
  *
@@ -526,6 +611,7 @@ export function ReviewManifestDiffSection({
         <ManifestDiffPreview diff={mds} />
       )}
       {mds.registryExports && <RegistryExportsNotice exports={mds.registryExports} />}
+      {mds.storageExtensions && <StorageExtensionsNotice diff={mds.storageExtensions} />}
     </Stack>
   );
 }
@@ -559,6 +645,48 @@ export function RegistryExportsNotice({ exports }: { exports: RegistryExportDiff
         <Text size="xs" c="dimmed">
           Visible shared documents of these collections become readable by anyone through a
           registry. Private and hidden documents never leave.
+        </Text>
+      </Stack>
+    </Alert>
+  );
+}
+
+/**
+ * The collections this version declares as EXTENSIONS of another app's collection, each beside
+ * the import that covers it — shown on its own because the generic diff only says `storage`
+ * changed, and an extension reads the viewer's data in another app.
+ */
+export function StorageExtensionsNotice({ diff }: { diff: StorageExtensionsDiff }) {
+  return (
+    <Alert color="blue" variant="light" p="xs" title="Extends other apps' data">
+      <Stack gap={4}>
+        {diff.extensions.map((e) => (
+          <Group key={`e:${e.collection}`} gap={6} data-testid="storage-extension">
+            <Code style={{ fontSize: 11 }}>{e.collection}</Code>
+            <Text size="xs">extends</Text>
+            <Code style={{ fontSize: 11 }}>{`${e.from} / ${e.base}`}</Code>
+            <Badge size="xs" color={e.access === 'read' ? 'gray' : 'red'}>
+              {`import: ${e.access ?? 'missing'}`}
+            </Badge>
+            {diff.added.includes(e.collection) && (
+              <Badge size="xs" color="blue">
+                new in this version
+              </Badge>
+            )}
+          </Group>
+        ))}
+        {diff.removed.map((name) => (
+          <Group key={`r:${name}`} gap={6} data-testid="storage-extension-removed">
+            <Code style={{ fontSize: 11 }}>{name}</Code>
+            <Badge size="xs" color="gray">
+              no longer an extension
+            </Badge>
+          </Group>
+        ))}
+        <Text size="xs" c="dimmed">
+          Each is a private collection keyed by the other app&apos;s documents: the app reads the
+          viewer&apos;s documents there through the import, with their consent, and never writes
+          them.
         </Text>
       </Stack>
     </Alert>
@@ -763,7 +891,10 @@ export function OnsiteReviewModalBody({
   return (
     <Stack gap="md">
       <ReviewSubmitterMeta request={request} now={now} />
+      <ReviewOnBehalfMeta fileSummary={request.fileSummary} />
       <ReviewSourceProvenanceMeta provenance={request.sourceProvenance} />
+      <ReviewSdkFloorMeta fileSummary={request.fileSummary} />
+      <ReviewPlatformUpdatesMeta fileSummary={request.fileSummary} />
 
       <ReviewDecisionAlert selection={selection} now={now} />
 
@@ -920,6 +1051,17 @@ function ReviewPreviewPanel({
             data-testid="apps-review-preview-state"
           >
             {chip}
+          </Badge>
+        )}
+        {bootCheckUnavailable(reviewBootCheckSummary(state, detail)) && (
+          <Badge
+            size="sm"
+            variant="light"
+            color="yellow"
+            title={BOOT_CHECK_UNAVAILABLE_NOTICE}
+            data-testid="apps-review-boot-check-unavailable-badge"
+          >
+            Boot check couldn&apos;t run
           </Badge>
         )}
       </Group>

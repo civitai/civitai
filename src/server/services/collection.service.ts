@@ -1,3 +1,9 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
+import {
+  assertMayLoosenImages,
+  assertMayLoosenImagesAs,
+  withheldImageIds,
+} from '~/server/services/moderator-withheld.service';
 import { Prisma } from '@prisma/client';
 import { hasScanWorkflowSql } from '~/server/common/judge-rating';
 import { queueNeverScannedRescan } from '~/server/services/judge-collection-rescan.service';
@@ -28,7 +34,10 @@ import {
   bustContestCollectionItemsCache,
   bustContestCollectionItemsCacheForItems,
 } from '~/server/services/contest-collection-items.cache';
-import { CONTEST_BANNED_MESSAGE, isContestBanned } from '~/server/services/contest-ban';
+import {
+  PARTICIPATION_BANNED_MESSAGE,
+  isParticipationBanned,
+} from '~/server/services/participation-ban';
 import { getEntityOwnerId } from '~/server/services/entity-owner.service';
 import { logToAxiom } from '~/server/logging/client';
 import { queueCollectionMembershipUpdate } from '~/server/services/collection-index-sync';
@@ -112,6 +121,7 @@ import {
   throwInsufficientFundsError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
+import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import {
   allBrowsingLevelsFlag,
   nsfwBrowsingLevelsFlag,
@@ -156,6 +166,7 @@ import {
   isCoverWithinBrowsingLevel,
 } from '~/server/services/collection-cover-visibility';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import {
   JUDGE_RATING_METADATA_KEY,
   stripBlockProvenanceMetadata,
@@ -1079,15 +1090,20 @@ export const saveItemInCollections = async ({
     type,
     userId,
     isModerator,
+    csamReview = false,
     removeFromCollectionIds,
     canAccessUserChallenges,
+    ownerView,
     ...input
   },
 }: {
   input: AddCollectionItemInput & {
     userId: number;
     isModerator?: boolean;
+    csamReview?: boolean;
     canAccessUserChallenges?: boolean;
+    /** `credentialViews(ctx).asOwner`, for the added image's visibility check. */
+    ownerView: boolean;
   };
 }) => {
   // By value, not key presence: `{ modelId: undefined, imageId: 5 }` passes the schema refine.
@@ -1188,8 +1204,21 @@ export const saveItemInCollections = async ({
       ids: [input[itemKey] as number],
       userId,
       isModerator,
+      ownerView,
     });
   }
+
+  // Before the contest gates too: they can charge an entry fee.
+  if (
+    isModerator &&
+    input.imageId != null &&
+    upsertCollectionItems.some(
+      (upsert) =>
+        !unwrittenCollectionIds.has(upsert.collectionId) &&
+        submissionStatus(permissionsMap.get(upsert.collectionId)!) === CollectionItemStatus.ACCEPTED
+    )
+  )
+    await assertMayLoosenImages([input.imageId], { csamReview });
 
   // Check if any contest collections are involved and validate ONCE
   const contestCollections = writableCollections.filter(
@@ -1552,13 +1581,22 @@ export const upsertCollection = async ({
   input,
   coverViewer,
 }: {
-  input: UpsertCollectionInput & { userId: number; isModerator?: boolean; isMember?: boolean };
+  input: UpsertCollectionInput & {
+    userId: number;
+    isModerator?: boolean;
+    isMember?: boolean;
+    /** A moderator on a session or a full-access key (`actsAsModerator`). */
+    asModerator?: boolean;
+    /** `credentialViews(ctx).asOwner`, for an initial image item's visibility check. */
+    ownerView: boolean;
+  };
   /** Who the editor's read showed the cover to, as for getCollectionById; the editor by default. */
   coverViewer?: { id?: number; isModerator?: boolean };
 }) => {
   const {
     userId,
     isModerator,
+    asModerator = false,
     isMember,
     id,
     name,
@@ -1569,11 +1607,15 @@ export const upsertCollection = async ({
     write,
     type,
     nsfw,
-    mode,
+    mode: requestedMode,
     metadata,
     tags,
+    ownerView,
     ...collectionItem
   } = input;
+  const coverOwnerId = ownerViewerId(userId, ownerView);
+  // Moderator-only on create and update. System writers that need a mode create the row directly.
+  const mode = isModerator ? requestedMode : undefined;
 
   // `collectionItem.note` is NOT dead. `upsertCollectionInput` merges `collectionItemSchema`, so
   // `note` arrives from the client and reaches `items: { create: { ...collectionItem } }` below.
@@ -1651,7 +1693,6 @@ export const upsertCollection = async ({
     const canConfigure = permission.isOwner || !!isModerator;
     const nextRead = canConfigure ? read : undefined;
     const nextWrite = canConfigure ? write : undefined;
-    const nextMode = canConfigure ? mode : undefined;
 
     const opensSubmissions =
       !!nextWrite &&
@@ -1664,16 +1705,7 @@ export const upsertCollection = async ({
       );
     }
 
-    // nb - if we ever allow a cover image on create, copy this logic below
-    // TODO commenting this out - other users can manage collections
-    // const coverImgId = imageId ?? image?.id;
-    // if (isDefined(coverImgId)) {
-    //   const isImgOwner = await isImageOwner({ userId, isModerator, imageId: coverImgId });
-    //   if (!isImgOwner) {
-    //     throw throwAuthorizationError('Invalid cover image');
-    //   }
-    // }
-
+    // Mirrored by the cover checks in the create path below; edit both.
     const newCoverUrl = !imageId && image && image.id == null ? image.url : undefined;
     if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
 
@@ -1690,11 +1722,14 @@ export const upsertCollection = async ({
           : null;
       if (
         existingCover &&
-        existingCover.userId !== userId &&
+        existingCover.userId !== coverOwnerId &&
         existingCover.id !== currentCollection.image?.id &&
         !isModerator
       )
         throw imageUrlUnavailableError();
+      if (existingCover && existingCover.id !== currentCollection.image?.id) {
+        await assertCollectionCoverAllowed(existingCover.id, asModerator, tx);
+      }
       if (!imageId && image && !existingCover) {
         await assertClientImageUrlsUsable({ urls: [image.url], userId, db: tx });
         if (image.url !== newCoverUrl)
@@ -1733,7 +1768,7 @@ export const upsertCollection = async ({
           nsfw,
           read: nextRead,
           write: nextWrite,
-          mode: nextMode,
+          mode,
           metadata: pinnedMetadata(
             currentCollection.metadata as CollectionMetadataSchema | null
           ) as Prisma.JsonObject,
@@ -1968,7 +2003,13 @@ export const upsertCollection = async ({
     ['model3dId', collectionItem.model3dId],
   ] as const) {
     if (itemId)
-      await assertCollectionItemsVisibleToViewer({ itemKey, ids: [itemId], userId, isModerator });
+      await assertCollectionItemsVisibleToViewer({
+        itemKey,
+        ids: [itemId],
+        userId,
+        isModerator,
+        ownerView,
+      });
   }
 
   const hasInitialItem = [
@@ -1979,11 +2020,30 @@ export const upsertCollection = async ({
     imageId,
   ].some((id) => id != null);
 
-  // TODO allow cover image
+  // On create `imageId` is the first item, so the cover only ever comes as `image`.
+  const newCoverUrl = image && image.id == null ? image.url : undefined;
+  if (newCoverUrl) await assertClientKeysIssuedToCaller({ urls: [newCoverUrl], userId });
+  let existingCover: { id: number; userId: number } | null = null;
+  if (image?.id != null) {
+    // primary: a block or ownership change from moments ago must refuse the cover.
+    existingCover = await dbWrite.image.findUnique({
+      where: { id: image.id },
+      select: { id: true, userId: true },
+    });
+  }
+  if (existingCover && existingCover.userId !== coverOwnerId && !isModerator)
+    throw imageUrlUnavailableError();
+  if (existingCover) await assertCollectionCoverAllowed(existingCover.id, asModerator);
+  if (image && !existingCover) {
+    await assertClientImageUrlsUsable({ urls: [image.url], userId });
+    if (image.url !== newCoverUrl)
+      await assertClientKeysIssuedToCaller({ urls: [image.url], userId });
+  }
+
   const collection = await dbWrite.collection.create({
     select: {
       id: true,
-      image: { select: { id: true, url: true } },
+      image: { select: { id: true, url: true, ingestion: true, type: true } },
       name: true,
       description: true,
       read: true,
@@ -1998,10 +2058,28 @@ export const upsertCollection = async ({
       nsfw,
       read,
       write,
-      userId,
+      // The relation form, not `userId`: Prisma takes the nested `image` write only on a checked create.
+      user: { connect: { id: userId } },
       type,
       mode,
       metadata: pinnedMetadata(undefined) as Prisma.JsonObject,
+      image: !image
+        ? undefined
+        : existingCover
+        ? { connect: { id: existingCover.id } }
+        : {
+            create: {
+              ...pickClientImageColumns(image),
+              meta:
+                (sanitizeProvenance(image.meta as Record<string, unknown> | null | undefined) as
+                  | Prisma.JsonObject
+                  | undefined) ?? Prisma.JsonNull,
+              metadata: stripBlockProvenanceMetadata(image.metadata),
+              userId,
+              resources: undefined,
+              id: undefined,
+            },
+          },
       contributors: {
         create: {
           userId,
@@ -2037,6 +2115,14 @@ export const upsertCollection = async ({
   await userCollectionCountCache.refresh(userId);
   await bustContestCollectionItemsCache([imageId]);
 
+  if (collection.image && collection.image.ingestion === ImageIngestionStatus.Pending) {
+    enqueueImageIngestion({
+      images: [collection.image as IngestImageInput],
+      name: 'collection-image-ingest',
+      userId,
+    });
+  }
+
   if (shouldScanCollection(null, collection))
     scanEntityInBackground({ entityType: 'Collection', entityId: collection.id });
 
@@ -2050,12 +2136,42 @@ export const upsertCollection = async ({
   return collection;
 };
 
+/**
+ * Refuses an image as a collection cover: a deal file's or review's copy (`assertNotDealFileImages`),
+ * for everyone; and, outside a moderator view (`actsAsModerator`), one whose block refuses its owner
+ * the media (`ownerMediaAllowed`), since the cover serves it. The visibility checks keep an owner's
+ * blocked row, so without this an owner could set their own blocked image as a cover and have it
+ * served.
+ */
+async function assertCollectionCoverAllowed(
+  imageId: number,
+  asModerator: boolean,
+  db: Pick<Prisma.TransactionClient, 'image'> = dbWrite
+) {
+  await assertNotDealFileImages([imageId], 'used here');
+  if (asModerator) return;
+  // primary: a block from moments ago must refuse it.
+  const image = await db.image.findUnique({
+    where: { id: imageId },
+    select: { ingestion: true, blockedFor: true },
+  });
+  if (image && !ownerMediaAllowed(image))
+    throw throwBadRequestError('This image is blocked and cannot be used here.');
+}
+
 export const updateCollectionCoverImage = async ({
   input,
 }: {
-  input: UpdateCollectionCoverImageInput & { userId: number; isModerator?: boolean };
+  input: UpdateCollectionCoverImageInput & {
+    userId: number;
+    isModerator?: boolean;
+    /** A moderator on a session or a full-access key (`actsAsModerator`). */
+    asModerator?: boolean;
+    /** `credentialViews(ctx).asOwner`: without it the manager is no owner of the image. */
+    ownerView: boolean;
+  };
 }) => {
-  const { id, imageId, userId, isModerator } = input;
+  const { id, imageId, userId, isModerator, asModerator = false, ownerView } = input;
   const permission = await getUserCollectionPermissionsById({
     id,
     userId,
@@ -2068,10 +2184,11 @@ export const updateCollectionCoverImage = async ({
 
   await assertImageVisibleToViewer({
     id: imageId,
-    userId,
+    userId: ownerViewerId(userId, ownerView),
     isModerator,
     confirmBlockOnPrimary: true,
   });
+  await assertCollectionCoverAllowed(imageId, asModerator);
 
   const updated = await dbWrite.collection.update({
     select: { id: true, image: { select: { id: true, url: true, ingestion: true, type: true } } },
@@ -2943,12 +3060,9 @@ export const setCollectionAiReview = async ({
 }: SetCollectionAiReviewInput) => {
   const collection = await dbRead.collection.findUnique({
     where: { id: collectionId },
-    select: { id: true, mode: true },
+    select: { id: true },
   });
   if (!collection) throw throwNotFoundError('No collection with id ' + collectionId);
-
-  if (aiReview.enabled && collection.mode !== CollectionMode.Contest)
-    throw throwBadRequestError('AI review can only be enabled on Contest collections.');
 
   const key = collectionAiReviewKey(collectionId);
   await dbWrite.keyValue.upsert({
@@ -2966,10 +3080,12 @@ export const updateCollectionItemsStatus = async ({
   isModerator,
   isSystem,
   rejectionDetail,
+  csamReview = false,
 }: {
   input: UpdateCollectionItemsStatusInput;
   userId: number;
   isModerator?: boolean;
+  csamReview?: boolean;
   /**
    * In-process callers (the AI review job) act as the system user, which holds no contributor row.
    * Never accept this from a tRPC input.
@@ -2982,7 +3098,8 @@ export const updateCollectionItemsStatus = async ({
    */
   rejectionDetail?: string;
 }) => {
-  const { collectionId, collectionItemIds, status, rejectionReason } = input;
+  const { collectionId, status, rejectionReason } = input;
+  let { collectionItemIds } = input;
 
   const isRejection = status === CollectionItemStatus.REJECTED;
   const persistedReason = isRejection ? rejectionReason ?? null : null;
@@ -3013,6 +3130,25 @@ export const updateCollectionItemsStatus = async ({
       throw throwAuthorizationError(
         'You do not have permissions to manage contributor item status.'
       );
+  }
+
+  // Ahead of every write, the rescan an approval queues included.
+  if (status === CollectionItemStatus.ACCEPTED && collectionItemIds.length > 0) {
+    const imageItems = await dbWrite.$queryRaw<{ id: number; imageId: number }[]>`
+      SELECT id, "imageId" FROM "CollectionItem"
+      WHERE "collectionId" = ${collectionId} AND id = ANY(${collectionItemIds}::int[])
+        AND "imageId" IS NOT NULL
+    `;
+    const imageIds = imageItems.map((item) => item.imageId);
+    if (!isSystem) await assertMayLoosenImagesAs(imageIds, { isModerator, csamReview });
+    else {
+      // The AI review accepts the rest and leaves a withheld entry as it is.
+      const withheld = await withheldImageIds(imageIds, { csamReview: false });
+      const withheldItemIds = new Set(
+        imageItems.filter((item) => withheld.has(item.imageId)).map((item) => item.id)
+      );
+      collectionItemIds = collectionItemIds.filter((id) => !withheldItemIds.has(id));
+    }
   }
 
   const collectionMetadata = collection.metadata as CollectionMetadataSchema;
@@ -3339,7 +3475,7 @@ export const validateContestCollectionEntry = async ({
   deferEntryFeeCharge?: boolean;
   canAccessUserChallenges?: boolean;
 }) => {
-  if (await isContestBanned(userId)) throw throwBadRequestError(CONTEST_BANNED_MESSAGE);
+  if (await isParticipationBanned(userId)) throw throwBadRequestError(PARTICIPATION_BANNED_MESSAGE);
 
   // The source=User challenge (if any) that owns this collection. One lookup, reused by the flag
   // gate, the block gate, and the accepting-entries timing gate below — System/Mod (daily) and
@@ -3791,14 +3927,19 @@ export const bulkSaveItems = async ({
     postIds = [],
     tagId,
     isModerator,
+    csamReview = false,
     canAccessUserChallenges,
+    ownerView,
   },
   permissions,
 }: {
   input: BulkSaveCollectionItemsInput & {
     userId: number;
     isModerator?: boolean;
+    csamReview?: boolean;
     canAccessUserChallenges?: boolean;
+    /** `credentialViews(ctx).asOwner`, for the added images' visibility check. */
+    ownerView: boolean;
   };
   permissions: CollectionContributorPermissionFlags;
 }) => {
@@ -3808,13 +3949,19 @@ export const bulkSaveItems = async ({
   });
 
   if (!collection) throw throwNotFoundError('No collection with id ' + collectionId);
+  if (
+    isModerator &&
+    submissionStatus(permissions) === CollectionItemStatus.ACCEPTED &&
+    imageIds.length > 0
+  )
+    await assertMayLoosenImages(imageIds, { csamReview });
   for (const [itemKey, ids] of [
     ['imageId', imageIds],
     ['postId', postIds],
     ['articleId', articleIds],
     ['modelId', modelIds],
   ] as const) {
-    await assertCollectionItemsVisibleToViewer({ itemKey, ids, userId, isModerator });
+    await assertCollectionItemsVisibleToViewer({ itemKey, ids, userId, isModerator, ownerView });
   }
   const inputTags = collection.tags?.filter((t) => !t.filterableOnly);
 
@@ -4459,7 +4606,13 @@ export const setCollectionItemNsfwLevel = async ({
   collectionItemId,
   nsfwLevel,
   userId,
-}: SetCollectionItemNsfwLevelInput & { userId: number }) => {
+  isModerator,
+  csamReview = false,
+}: SetCollectionItemNsfwLevelInput & {
+  userId: number;
+  isModerator?: boolean;
+  csamReview?: boolean;
+}) => {
   const collectionItem = await getCollectionItemById({ id: collectionItemId });
 
   if (!collectionItem) {
@@ -4514,6 +4667,8 @@ export const setCollectionItemNsfwLevel = async ({
   if (image.needsReview != null)
     throw throwBadRequestError('This image is waiting for moderator review.');
   if (scanFailed(image.ingestion)) throw throwBadRequestError(SCAN_FAILED_ERROR);
+  // Both branches can send the image back through the scan.
+  await assertMayLoosenImagesAs([imageId], { isModerator, csamReview });
   if (image.ingestion !== ImageIngestionStatus.Scanned || !image.scanned) {
     const { failed } = await queueNeverScannedRescan(
       [imageId],

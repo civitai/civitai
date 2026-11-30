@@ -1,3 +1,4 @@
+import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -79,6 +80,8 @@ const POST_ITEM_MINOR_R_FIRST = 8046;
 beforeAll(async () => {
   holder.db = new PGlite();
   await holder.db.exec(`
+    CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
     CREATE TABLE "Image" (
       "id"          integer PRIMARY KEY,
       "index"       integer,
@@ -310,6 +313,8 @@ beforeAll(async () => {
       (28, ${POST_ITEM_REMOVED_LEVEL}, 9);
     INSERT INTO "Collection" ("id", "userId")
       SELECT DISTINCT "collectionId", 1 FROM "CollectionItem";
+    ${serverCopyTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
 });
 

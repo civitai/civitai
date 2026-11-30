@@ -2,6 +2,7 @@ package v1models
 
 import (
 	"context"
+	"errors"
 	"math"
 	"time"
 
@@ -18,7 +19,7 @@ const (
 	KeyDataForModel        = "packed:caches:data-for-model-2"
 	KeyModelTags           = "packed:caches:model-tags"
 	KeyBasicTags           = "packed:caches:basic-tags"
-	KeyFilesForVersion     = "packed:caches:files-for-model-version-2"
+	KeyFilesForVersion     = hydrate.KeyVersionFiles
 	KeyPaidAccessVersion   = "packed:caches:paid-access:ModelVersion"
 	KeyMetricPrivacy       = "packed:caches:user-metric-privacy-defaults"
 	KeyMembershipValid     = "packed:caches:creator-membership-valid"
@@ -40,24 +41,136 @@ type modelTag struct {
 	name any
 }
 
+// computeDataMisses answers the ids dataForModelsCache holds no entry for (no key, a bust's debounce
+// marker, an undecodable value) as Node's fetch does: its lookupFn's queries
+// (hydrate.Sources.ComputeModelData). Node's lookup is lag-aware: a model a recent write flagged is
+// read on the primary. So a missed model whose lag flag is set is looked up only where this service
+// reads the primary for it too: a public request (m.write) with model-data written back
+// (FEED_GO_CACHE_WRITEBACK), whose lookup reads the primary for a flagged model (lagAwareDB);
+// anywhere else it still falls back (`v1-models-data-miss`), as does every miss without the miss
+// computation. A flag read that fails (no flag found set) falls back as `v1-models-lag-flag-failed`,
+// and a miss that is a failed cache GET (failed) as `v1-models-data-read-failed` wherever it would
+// otherwise fall back as a miss: a read failure is never reported as a content miss. On a public
+// request the misses Node would write back (writable: no key, or an undecodable value; never a
+// debounce marker or a failed GET) are written, as model.getAll writes them; a shadow sample
+// writes nothing.
+func (d *Deps) computeDataMisses(ctx context.Context, ids []int, entries map[int]hydrate.OrderedEntry, failed map[int]error,
+	writable map[int]bool, m missServe) error {
+	var missed []int
+	for _, id := range ids {
+		if _, ok := entries[id]; !ok {
+			missed = append(missed, id)
+		}
+	}
+	if len(missed) == 0 {
+		return nil
+	}
+	if d.Sources == nil || d.Sources.Compute == nil {
+		return dataMiss(missed, failed)
+	}
+	readsPrimary := m.write && d.Sources.WritesBack(hydrate.MissModelData)
+	flagged, err := d.Sources.ModelLagFlagged(ctx, missed)
+	if flagged && !readsPrimary {
+		return dataMiss(missed, failed)
+	}
+	if err != nil && !flagged {
+		return fallback.Wrap("v1-models-lag-flag-failed", err)
+	}
+	if !m.write {
+		writable = nil
+	}
+	computed, ok, err := d.Sources.ComputeModelData(ctx, missed, writable)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return dataMiss(missed, failed)
+	}
+	for _, id := range missed {
+		if e, ok := computed[id]; ok {
+			entries[id] = e
+		}
+	}
+	return nil
+}
+
+// dataMiss is the fallback for model-data misses: `v1-models-data-read-failed` when any of them is a
+// cache GET that failed (failed, hydrate.OrderedRead.Failed), else `v1-models-data-miss`.
+func dataMiss(missed []int, failed map[int]error) error {
+	if err := firstFailed(missed, failed); err != nil {
+		return fallback.Wrap("v1-models-data-read-failed", err)
+	}
+	return fallback.New("v1-models-data-miss")
+}
+
+// tagsRead is the ids whose model-tags entry modelData reads: those with a model-data entry that is
+// not a notFound marker.
+func tagsRead(ids []int, data map[int]hydrate.OrderedEntry) []int {
+	out := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if e, ok := data[id]; ok && !e.NotFound {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// firstFailed is the read error of the first of ids in failed; nil when none failed. Each content
+// fallback of a cache read asks it over ALL the ids that read answers, not only the id at hand, so a
+// failed GET anywhere in the read wins over a content miss or stale entry, whatever the id order.
+func firstFailed(ids []int, failed map[int]error) error {
+	if len(failed) == 0 {
+		return nil
+	}
+	for _, id := range ids {
+		if err, ok := failed[id]; ok {
+			return err
+		}
+	}
+	return nil
+}
+
 // modelData is dataForModelsCache.fetch with its appendFn: each model's record, its `tags` replaced
-// by modelTagCache's (whose own appendFn names them from tagCache). A model-data or model-tags miss
-// falls back (DESIGN.md §16.7). A tag the tag cache does not hold is named by tagCache's own lookup on
-// the replica with Config.ComputeMisses (FEED_GO_COMPUTE_MISSES), else falls back.
-func (d *Deps) modelData(ctx context.Context, ids []int) (map[int]*modelData, error) {
+// by modelTagCache's (whose own appendFn names them from tagCache). Each miss is computed where m
+// says (missServe; DESIGN.md §16.7), else falls back: a model-data miss (computeDataMisses), a
+// model-tags miss (computeTagsMisses), a stale tag name (named by tagCache's lookup on the replica
+// with m.tagNameStale, as the Node reader that wins the revalidate lock names it). A tag the tag
+// cache does not hold is named by tagCache's own lookup on the replica with Config.ComputeMisses
+// (FEED_GO_COMPUTE_MISSES), else falls back. Where a read would fall back on content (a miss, a
+// stale entry) and any of its GETs failed (hydrate.OrderedRead.Failed), the reason is that cache's
+// `-read-failed` one.
+func (d *Deps) modelData(ctx context.Context, ids []int, m missServe) (map[int]*modelData, error) {
 	ids = hydrate.Unique(ids)
 	b := hydrate.NewBatch()
 	data := d.Packed.QueueOrdered(b, KeyDataForModel, ids, 0)
 	tags := d.Packed.QueueOrdered(b, KeyModelTags, ids, 0)
 	b.Exec(ctx)
 	dataEntries, tagEntries := data.Entries(), tags.Entries()
+	dataFailed, tagsFailed := data.Failed(), tags.Failed()
+	if m.data {
+		if err := d.computeDataMisses(ctx, ids, dataEntries, dataFailed, data.Writable(), m); err != nil {
+			return nil, err
+		}
+	}
+	if m.tags {
+		if err := d.computeTagsMisses(ctx, ids, dataEntries, tagEntries, tagsFailed, tags.Writable(), m); err != nil {
+			return nil, err
+		}
+	}
 	out := make(map[int]*modelData, len(ids))
 	tagIDs := make([]int, 0, len(ids)*4)
 	tagIDsOf := map[int][]int{}
 	for _, id := range ids {
 		e, ok := dataEntries[id]
 		if !ok {
-			return nil, fallback.New("v1-models-data-miss")
+			// Over every id still without an entry (a computed miss has one now), not only this one.
+			var absent []int
+			for _, x := range ids {
+				if _, ok := dataEntries[x]; !ok {
+					absent = append(absent, x)
+				}
+			}
+			return nil, dataMiss(absent, dataFailed)
 		}
 		if e.NotFound {
 			continue
@@ -81,6 +194,9 @@ func (d *Deps) modelData(ctx context.Context, ids []int) (map[int]*modelData, er
 		out[id] = md
 		te, ok := tagEntries[id]
 		if !ok {
+			if err := firstFailed(tagsRead(ids, dataEntries), tagsFailed); err != nil {
+				return nil, fallback.Wrap("v1-models-tags-read-failed", err)
+			}
 			return nil, fallback.New("v1-models-tags-miss")
 		}
 		if te.NotFound {
@@ -103,7 +219,7 @@ func (d *Deps) modelData(ctx context.Context, ids []int) (map[int]*modelData, er
 	tb := hydrate.NewBatch()
 	names := d.Packed.QueueOrdered(tb, KeyBasicTags, tagIDs, ttlDay)
 	tb.Exec(ctx)
-	nameEntries := names.Entries()
+	nameEntries, namesFailed := names.Entries(), names.Failed()
 	tagNames := make(map[int]any, len(tagIDs))
 	var missed []int
 	for _, id := range tagIDs {
@@ -113,6 +229,14 @@ func (d *Deps) modelData(ctx context.Context, ids []int) (map[int]*modelData, er
 			continue
 		}
 		if e.Stale {
+			if m.tagNameStale && d.Config.ComputeMisses {
+				// Revalidated as the Node reader that wins the lock revalidates it: looked up below.
+				missed = append(missed, id)
+				continue
+			}
+			if err := firstFailed(tagIDs, namesFailed); err != nil && !d.Config.ComputeMisses {
+				return nil, fallback.Wrap("v1-models-tag-name-read-failed", err)
+			}
 			return nil, fallback.New("v1-models-tag-name-stale")
 		}
 		if !e.NotFound {
@@ -121,6 +245,9 @@ func (d *Deps) modelData(ctx context.Context, ids []int) (map[int]*modelData, er
 	}
 	if len(missed) > 0 {
 		if !d.Config.ComputeMisses {
+			if err := firstFailed(missed, namesFailed); err != nil {
+				return nil, fallback.Wrap("v1-models-tag-name-read-failed", err)
+			}
 			return nil, fallback.New("v1-models-tag-name-miss")
 		}
 		if err := d.lookupTagNames(ctx, missed, tagNames); err != nil {
@@ -139,6 +266,48 @@ func (d *Deps) modelData(ctx context.Context, ids []int) (map[int]*modelData, er
 		out[modelID].tags = tags
 	}
 	return out, nil
+}
+
+// computeTagsMisses answers the model-tags misses (no key, a debounce marker, an undecodable value)
+// of the models the data cache answered with a record (tagsRead: the ids modelTagCache.fetch is
+// asked for), with modelTagCache's lookup on the replica, as Node's fetch reads it
+// (hydrate.Sources.ComputeModelTags): each model's `{modelId, tagIds}` record, or its notFound marker
+// for a model with no tag. On a public request (m.write) the misses Node would write back are
+// written where FEED_GO_CACHE_WRITEBACK lists model-tags. A failed GET among the asked ids leaves
+// everything uncomputed: modelData then falls back as `v1-models-tags-read-failed`. Without the miss
+// computation nothing is computed (modelData falls back as `v1-models-tags-miss`). The lookup has no
+// ORDER BY (Node's findMany sends none), so a model's tag order is the replica's row order, here as
+// in Node's own lookup.
+func (d *Deps) computeTagsMisses(ctx context.Context, ids []int, dataEntries, tagEntries map[int]hydrate.OrderedEntry,
+	failed map[int]error, writable map[int]bool, m missServe) error {
+	for _, id := range ids {
+		if _, ok := dataEntries[id]; !ok {
+			return nil // a model-data miss left: the request falls back on it, so nothing is looked up
+		}
+	}
+	asked := tagsRead(ids, dataEntries)
+	var missed []int
+	for _, id := range asked {
+		if _, ok := tagEntries[id]; !ok {
+			missed = append(missed, id)
+		}
+	}
+	if len(missed) == 0 || firstFailed(asked, failed) != nil || d.Sources == nil || d.Sources.Compute == nil {
+		return nil
+	}
+	if !m.write {
+		writable = nil
+	}
+	computed, ok, err := d.Sources.ComputeModelTags(ctx, missed, writable)
+	if err != nil || !ok {
+		return err
+	}
+	for _, id := range missed {
+		if e, ok := computed[id]; ok {
+			tagEntries[id] = e
+		}
+	}
+	return nil
 }
 
 // lookupTagNames is tagCache's lookupFn on the replica (dbRead), reduced to the name this endpoint
@@ -283,7 +452,10 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 	// (hydrate.Sources.VersionImages: the appendFn's minor and selectable-level filter and each
 	// image's tag ids; with FEED_GO_COMPUTE_MISSES a miss computed and a stale entry revalidated).
 	g.Go(func(ctx context.Context) (err error) { images, err = d.Sources.VersionImages(ctx, versionIDs); return })
-	g.Go(func(ctx context.Context) (err error) { held, err = d.heldLevels(ctx, flagged); return })
+	g.Go(func(ctx context.Context) (err error) {
+		held, err = d.heldLevels(ctx, flagged, in.misses.gallery)
+		return
+	})
 	g.Go(func(ctx context.Context) (err error) { stats, err = d.versionStats(ctx, modelIDs, versionIDs); return })
 	if err := g.Wait(); err != nil {
 		return nil, err
@@ -312,20 +484,31 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 		}
 		p.images[vid] = imgs
 	}
-	if err := curatedShowcaseGuard(ctx, d.Sources, showcaseRead, listed); err != nil {
+	if err := curatedShowcaseGuard(ctx, d.Sources, showcaseRead, listed, in.misses.showcase); err != nil {
 		return nil, err
 	}
 	p.showsImage = d.showcaseFilter(ctx, in)
 
 	// Files, then the linked VAE versions' primary files.
 	p.files = map[int][]superjson.Object{}
-	fileEntries := filesRead.Entries()
+	fileEntries, filesFailed := filesRead.Entries(), filesRead.Failed()
+	if in.misses.files {
+		if err := d.computeFilesMisses(ctx, versionIDs, fileEntries, filesFailed, filesRead.Writable(), in.misses); err != nil {
+			return nil, err
+		}
+	}
 	for _, vid := range versionIDs {
 		e, ok := fileEntries[vid]
 		if !ok {
+			if err := firstFailed(versionIDs, filesFailed); err != nil {
+				return nil, fallback.Wrap("v1-models-files-read-failed", err)
+			}
 			return nil, fallback.New("v1-models-files-miss")
 		}
 		if e.Stale {
+			if err := firstFailed(versionIDs, filesFailed); err != nil {
+				return nil, fallback.Wrap("v1-models-files-read-failed", err)
+			}
 			return nil, fallback.New("v1-models-files-stale")
 		}
 		if e.NotFound {
@@ -367,17 +550,84 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 	candidates = hydrate.Unique(candidates)
 	p.membership = map[int]bool{}
 	if len(candidates) > 0 {
+		if in.misses.membership && d.Sources != nil && d.Sources.Compute != nil {
+			// getValidCreatorMembershipMap whole: the cached booleans, and every miss (every candidate
+			// after a failed read, as Node's one mGet) from the origin, as model.getAll computes it.
+			vals, err := d.Sources.CreatorMembershipsComputed(ctx, candidates)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range candidates {
+				p.membership[id] = vals[id]
+			}
+			return p, nil
+		}
 		// The value is a packed boolean, not a record (getValidCreatorMembershipMap's own mGet).
-		vals := d.membershipBools(ctx, candidates)
+		vals, failed := d.membershipBools(ctx, candidates)
 		for _, id := range candidates {
 			v, ok := vals[id]
 			if !ok {
+				if err := firstFailed(candidates, failed); err != nil {
+					return nil, fallback.Wrap("v1-models-membership-read-failed", err)
+				}
 				return nil, fallback.New("v1-models-membership-miss")
 			}
 			p.membership[id] = v
 		}
 	}
 	return p, nil
+}
+
+// computeFilesMisses answers the version-files entries the read left unanswered (no key, a bust's
+// debounce marker, an undecodable value) and revalidates the stale ones (past the cache's day,
+// staleWhileRevalidate), as filesForModelVersionCache.fetch does, with its lookup on the replica
+// (hydrate.Sources.ComputeVersionFiles: Node's lookup reads dbRead). On a public request (m.write)
+// with version-files written back, the misses Node would write back are written and each stale entry
+// is revalidated under Node's revalidate lock; a stale entry whose lock another reader holds is
+// served as it is, as Node's lock loser serves it. A failed GET anywhere in the read leaves
+// everything uncomputed (versionParts then falls back as `v1-models-files-read-failed`): a read
+// failure is never answered as a content miss. Without the miss computation nothing is computed.
+func (d *Deps) computeFilesMisses(ctx context.Context, ids []int, entries map[int]hydrate.OrderedEntry, failed map[int]error,
+	writable map[int]bool, m missServe) error {
+	if firstFailed(ids, failed) != nil || d.Sources == nil || d.Sources.Compute == nil {
+		return nil
+	}
+	var missing, stale []int
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		e, ok := entries[id]
+		switch {
+		case !ok:
+			missing = append(missing, id)
+		case e.Stale:
+			stale = append(stale, id)
+		}
+	}
+	if len(missing)+len(stale) == 0 {
+		return nil
+	}
+	if !m.write {
+		writable = nil
+	}
+	computed, ok, err := d.Sources.ComputeVersionFiles(ctx, missing, stale, writable, m.write)
+	if err != nil || !ok {
+		return err
+	}
+	for id, e := range computed {
+		entries[id] = e
+	}
+	for _, id := range stale {
+		if e := entries[id]; e.Stale {
+			// Another reader holds the revalidate lock: served as Node's lock loser serves it.
+			e.Stale = false
+			entries[id] = e
+		}
+	}
+	return nil
 }
 
 // numberOf reads a cached number (an integer or a float) as a float64.
@@ -478,11 +728,12 @@ func truthyJS(v any) bool {
 
 // membershipBools reads the creator-membership-valid values, packed booleans (no record, no
 // cachedAt), in one pipeline. An id absent from the answer is a miss (no key, a read failure, or not
-// a boolean).
-func (d *Deps) membershipBools(ctx context.Context, ids []int) map[int]bool {
-	out := map[int]bool{}
+// a boolean); failed holds the ids whose GET failed other than for redis.Nil, with the error (nil
+// when none did).
+func (d *Deps) membershipBools(ctx context.Context, ids []int) (out map[int]bool, failed map[int]error) {
+	out = map[int]bool{}
 	if d.Packed == nil || d.Packed.Redis == nil || len(ids) == 0 {
-		return out
+		return out, nil
 	}
 	cmds := make([]*redis.StringCmd, len(ids))
 	_, _ = d.Packed.Redis.Pipelined(ctx, func(p redis.Pipeliner) error {
@@ -493,6 +744,13 @@ func (d *Deps) membershipBools(ctx context.Context, ids []int) map[int]bool {
 	})
 	for i, cmd := range cmds {
 		raw, err := cmd.Bytes()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			if failed == nil {
+				failed = map[int]error{}
+			}
+			failed[ids[i]] = err
+			continue
+		}
 		if err != nil || len(raw) == 0 {
 			continue
 		}
@@ -504,20 +762,27 @@ func (d *Deps) membershipBools(ctx context.Context, ids []int) map[int]bool {
 			out[ids[i]] = b
 		}
 	}
-	return out
+	return out, failed
 }
 
 // heldLevels is getShowcaseHeldLevels for models whose flags the row carries: each minor or SFW-only
 // model's level, the cached gallery level when the settings hold it, else the model's limit. A
-// settings key Node would rebuild falls back.
-func (d *Deps) heldLevels(ctx context.Context, flagged []*rawItem) (map[int]int, error) {
+// settings key Node would rebuild falls back, except, with computeMiss (missServe.gallery), an absent
+// key (`gallery-settings-miss`): getGallerySettingsByModelId's rebuild decides its hold
+// (hydrate.Sources.GalleryHolds), a model it finds not held, or none found, at the model's limit.
+func (d *Deps) heldLevels(ctx context.Context, flagged []*rawItem, computeMiss bool) (map[int]int, error) {
 	out := map[int]int{}
+	var missing []int
 	for _, r := range flagged {
 		if d.Gallery == nil {
 			return nil, fallback.New("v1-models-gallery-unconfigured")
 		}
 		s, err := d.Gallery.Settings(ctx, r.row.ID)
 		if err != nil {
+			if computeMiss && fallback.Reason(err) == "gallery-settings-miss" {
+				missing = append(missing, r.row.ID)
+				continue
+			}
 			return nil, err
 		}
 		if s != nil && s.SfwHeld != nil && *s.SfwHeld {
@@ -529,6 +794,20 @@ func (d *Deps) heldLevels(ctx context.Context, flagged []*rawItem) (map[int]int,
 		}
 		// heldGalleryLevel(undefined, flags): the model's limit (minor and SFW-only are both PG|PG-13).
 		out[r.row.ID] = browsing.SFWLevels
+	}
+	if len(missing) > 0 {
+		holds, err := d.Sources.GalleryHolds(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range missing {
+			// `gallery?.sfwHeld ? gallery.level : heldGalleryLevel(undefined, flags)`.
+			if h, ok := holds[id]; ok && h.Held {
+				out[id] = h.Level
+				continue
+			}
+			out[id] = browsing.SFWLevels
+		}
 	}
 	return out, nil
 }
@@ -578,11 +857,18 @@ func (d *Deps) showcaseFilter(ctx context.Context, in RawInput) func(superjson.O
 // so the request falls back unless every listed version (an images entry that is not a notFound
 // marker, Object.keys of Node's answer) is uncurated: a fresh uncurated entry, or, for a version with
 // no usable entry and the miss computation on, no row on the replica (hydrate.Sources.ShowcaseState;
-// a failed query is v1-models-showcase-miss-failed). Not gated on Node's
+// a failed query, a failed cache GET or a failed lag-flag read is v1-models-showcase-miss-failed, never
+// a curation or a miss). With readThrough (missServe.showcase) a miss Node's fetch would look up is
+// decided as Node decides it (hydrate.Sources.ShowcaseStateReadThrough: a debounce marker looked up,
+// a lag-flagged version on the primary). Not gated on Node's
 // `model-version-showcase-serve` flag: off, a fallback here is only a lost answer, never a different
 // one (DESIGN.md §16.9).
-func curatedShowcaseGuard(ctx context.Context, s *hydrate.Sources, r *hydrate.ShowcaseRead, listed []int) error {
-	st, err := s.ShowcaseState(ctx, r, listed)
+func curatedShowcaseGuard(ctx context.Context, s *hydrate.Sources, r *hydrate.ShowcaseRead, listed []int, readThrough bool) error {
+	state := s.ShowcaseState
+	if readThrough {
+		state = s.ShowcaseStateReadThrough
+	}
+	st, err := state(ctx, r, listed)
 	if err != nil {
 		return fallback.Wrap("v1-models-showcase-miss-failed", err)
 	}

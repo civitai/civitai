@@ -5,6 +5,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
+import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
 import {
   bountyImageNsfwLevel,
   getTextRatedBountyLevels,
@@ -20,6 +21,10 @@ import {
   entityImageVisibilityConditions,
 } from '~/server/services/image-visibility.service';
 import { getPostDetailVisibility } from '~/server/services/post-detail-visibility';
+import {
+  getReportListedHiddenImageIds,
+  SIGNED_OUT_REPORT_LISTED,
+} from '~/server/services/report-listed-visibility';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import { removeTags } from '~/utils/string-helpers';
@@ -119,6 +124,7 @@ const ogImageSelect = {
 
 const ogArticleImageSelect = {
   ...ogImageSelect,
+  id: true,
   ingestion: true,
   needsReview: true,
   modelRestricted: true,
@@ -205,7 +211,9 @@ function sumReactions(metric: {
 // --- Data fetchers ---
 
 async function fetchModelData(id: number): Promise<EntityData | null> {
-  const model = await dbRead.model.findFirst({
+  // The primary while a just-written minor or sfwOnly hold may not have reached the replica.
+  const db = await getDbWithoutLag('model', id);
+  const model = await db.model.findFirst({
     where: { id, status: 'Published' },
     select: {
       name: true,
@@ -402,6 +410,12 @@ async function fetchArticleData(id: number): Promise<EntityData | null> {
       .catch(() => null),
   ]);
   if (!article) return null;
+  const listed = await getReportListedHiddenImageIds(
+    [article.coverImage?.id, article.bannerImage?.id].filter(isDefined),
+    SIGNED_OUT_REPORT_LISTED
+  );
+  const shown = (image: typeof article.coverImage) =>
+    image && !listed.has(image.id) ? notFlagged(servableArticleImage(image)) : null;
   // Cover-image NSFW handling is done downstream via getSafeImage() +
   // buildEntityImage(null) — when the cover is NSFW the template renders the
   // LogoPlaceholder instead, while still showing title/content/stats.
@@ -419,12 +433,7 @@ async function fetchArticleData(id: number): Promise<EntityData | null> {
     title: article.title,
     description: cleanDescription(removeSpoilers(article.content ?? '')),
     creator: article.user.username ?? 'Unknown',
-    ...buildEntityImage(
-      getSafeImage(
-        notFlagged(servableArticleImage(article.coverImage)) ??
-          notFlagged(servableArticleImage(article.bannerImage))
-      )
-    ),
+    ...buildEntityImage(getSafeImage(shown(article.coverImage) ?? shown(article.bannerImage))),
     stats,
   };
 }
@@ -584,7 +593,7 @@ async function fetchBountyData(id: number): Promise<EntityData | null> {
       FROM "ImageConnection" ic
       JOIN "Image" i ON i.id = ic."imageId"
       WHERE ic."entityType" = 'Bounty' AND ic."entityId" = ${id}
-        AND ${Prisma.join(entityImageVisibilityConditions({}), ' AND ')}
+        AND ${Prisma.join(entityImageVisibilityConditions({ seesReportListed: false }), ' AND ')}
       LIMIT 1
     `,
   ]);

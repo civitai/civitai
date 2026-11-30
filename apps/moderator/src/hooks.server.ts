@@ -3,6 +3,7 @@ import {
   isNavigationRequest,
   parseCookieHeader,
   spokeReauthResponse,
+  spokeUnavailableResponse,
   withSetCookies,
 } from '@civitai/auth';
 import { civitaiAppUrl } from '$lib/server/civitai-url';
@@ -12,6 +13,8 @@ import { movedViewTarget } from '$lib/moved-pages';
 import { loadPageAccessGrants } from '$lib/server/page-access';
 import { authenticateWebhookToken, type AcceptedCredential } from '$lib/server/webhook-endpoint';
 import { logAxiomError, logToAxiom } from '$lib/server/axiom';
+import { registerEmailSendRecorder } from '$lib/server/emails/send-recorder';
+import { registerEmailLinkTracker } from '$lib/server/emails/link-tracker';
 import {
   batchPathTier,
   reviewBatchesEnabled,
@@ -153,6 +156,10 @@ function logCredentialAttribution(
 // Boot has no session, so no scan can resume here. Releasing this host's dead leases lets runs resume on
 // the next Test sets page load instead of after the lease goes stale.
 export const init: ServerInit = async () => {
+  // Every send this app makes is a send row in the main app's emailEvents, through its internal route.
+  registerEmailSendRecorder();
+  // Its links to the main app go out tracked, signed by the main app (its internal route).
+  registerEmailLinkTracker();
   try {
     const { releaseLeasesAtBoot } = await import('$lib/server/text-scan-tests/deps');
     await releaseLeasesAtBoot();
@@ -213,7 +220,11 @@ export const handle: Handle = async ({ event, resolve }) => {
     });
     return new Response(null, { status: 403, headers: { 'cache-control': 'no-store' } });
   }
-  if (webSession && webSession.status !== 'ok' && webSession.reason === 'unavailable') {
+  if (
+    webSession &&
+    (webSession.status === 'unavailable' ||
+      (webSession.status !== 'ok' && webSession.reason === 'unavailable'))
+  ) {
     // The web session could not be resolved right now, so whether one exists is unknown: answer from
     // neither, and keep the sheet cookie for when it can be.
     return new Response(null, { status: 503, headers: { 'cache-control': 'no-store' } });
@@ -258,6 +269,7 @@ export const handle: Handle = async ({ event, resolve }) => {
       navigation: isNavigationRequest(event.request),
     }));
 
+  if (result.status === 'unavailable') return spokeUnavailableResponse();
   if (result.status === 'login') {
     return new Response(null, { status: 302, headers: { location: result.redirect } });
   }

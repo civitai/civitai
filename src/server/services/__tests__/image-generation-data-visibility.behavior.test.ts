@@ -1,3 +1,4 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -66,6 +67,7 @@ beforeAll(async () => {
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
+    CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "Image" (
       minor boolean DEFAULT false,
       id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
@@ -95,6 +97,9 @@ beforeAll(async () => {
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
       status text NOT NULL
     );
+    ${serverCopyTablesSql};
+    ${postModelTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   // Tagged-template calls, and `managesPostCollection`'s single prebuilt `Prisma.sql` argument.
@@ -174,7 +179,12 @@ function ctxFor(viewer: Viewer, { canViewNsfw = true, crawler = false, scopedTok
     }),
     user: viewer.userId ? { id: viewer.userId, isModerator: viewer.isModerator } : undefined,
     features: { canViewNsfw },
-    req: { headers: crawler ? { 'x-civitai-verified-bot': 'googlebot' } : {} },
+    req: {
+      headers: {
+        host: 'example.test',
+        ...(crawler ? { 'x-civitai-verified-bot': 'googlebot' } : {}),
+      },
+    },
     cache: { edgeTTL: 60, browserTTL: 60, staleWhileRevalidate: 30 },
   } as unknown as MediaViewer & { cache: { edgeTTL: number } };
 }
@@ -878,10 +888,10 @@ describe('imageVisibilityConditions for image.get', () => {
 });
 
 describe('blockedFor on a single-image read', () => {
-  async function visibleTo(viewer: Viewer) {
+  async function visibleTo(viewer: Viewer, ownerKeepsBlockedRow = false) {
     const raw = pgliteRaw(db);
     const where = Prisma.join(
-      [Prisma.sql`i.id = 1`, ...imageVisibilityConditions(viewer)],
+      [Prisma.sql`i.id = 1`, ...imageVisibilityConditions({ ...viewer, ownerKeepsBlockedRow })],
       ' AND '
     );
     const rows =
@@ -898,13 +908,21 @@ describe('blockedFor on a single-image read', () => {
     }
   }
 
-  it.each(['moderated', 'AiNotVerified', 'a prompt audit reason'])(
-    'shows an image blocked for %s only to its owner and moderators',
-    async (reason) => {
+  // civitai/civitai#10505: by default a read serves media, so a block refuses the owner too,
+  // except the metadata hold; a read that strips the media itself keeps the owner the row.
+  it.each([
+    ['moderated', false],
+    ['AiNotVerified', true],
+    ['a prompt audit reason', false],
+  ] as const)(
+    'shows an image blocked for %s to moderators, and to its owner where the rule allows',
+    async (reason, ownerServed) => {
       await seed({ image: { '"blockedFor"': `'${reason}'` } });
       expect(await visibleTo(ANON)).toBe(false);
       expect(await visibleTo(OTHER)).toBe(false);
-      expect(await visibleTo(SELF)).toBe(true);
+      expect(await visibleTo(SELF)).toBe(ownerServed);
+      expect(await visibleTo(SELF, true)).toBe(true);
+      expect(await visibleTo(OTHER, true)).toBe(false);
       expect(await visibleTo(MOD)).toBe(true);
     }
   );

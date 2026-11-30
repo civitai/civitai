@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import type * as FliptClientModule from '~/server/flipt/client';
 import { TRPCError } from '@trpc/server';
 
@@ -209,6 +210,7 @@ import {
   appsModRouter,
   appsSharedRouter,
   assertValidCounterKey,
+  getTopSharedCounters,
   incrementSharedCounter,
   reportSharedRow,
   unvoteSharedRow,
@@ -2440,7 +2442,7 @@ describe('REST entry shape — the six exported write functions carry the full l
     await expect(call()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     // The token string this surface receives is the ONLY credential, so a body
     // that reached the DB before verifying it would be an unauthenticated write.
-    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok_seam');
+    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok_seam', { admitRunner: false });
     expect(mockPool.query).not.toHaveBeenCalled();
     expect(mockPool.connect).not.toHaveBeenCalled();
   });
@@ -3143,7 +3145,139 @@ describe('rate-limit refusals carry machine-readable retry metadata', () => {
       expect((trpcError.cause as { rateLimit?: unknown } | undefined)?.rateLimit).toEqual({
         retryAfterSeconds: RETRY_AFTER,
         retryAt: RETRY_AT,
+        id: 'apps.shared-storage',
+        kind: 'abuse',
       });
     }
   );
+});
+
+describe('shared reads omit orchestrator media links for readers other than the author', () => {
+  const BLOB = 'https://orchestration.civitai.com/v2/consumer/blobs/AbC123.jpeg?sig=x&exp=y';
+  const PUBLIC = 'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/abc/width=450/1.jpeg';
+  const row = (key: string, author: number) => ({
+    key,
+    author_user_id: author,
+    value: { title: 'plain', img: PUBLIC, nested: { pic: BLOB }, [BLOB]: 1 },
+    count: '0',
+    created_at: new Date(),
+    updated_at: new Date(),
+    viewer_voted: false,
+  });
+  const redactedValue = { title: 'plain', img: PUBLIC, nested: { pic: '' } };
+
+  it('list: another author’s value is redacted, the viewer’s own is raw', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims()); // sub user:42
+    mockPool.query.mockResolvedValueOnce({ rows: [row('K2', 7), row('K1', 42)], rowCount: 2 });
+    const out = await caller().list({ blockToken: 't' });
+    expect(out.items.map((i) => i.value)).toEqual([redactedValue, row('K1', 42).value]);
+  });
+
+  it('get: redacted for an anonymous reader', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims({ sub: 'anon' }));
+    mockPool.query.mockResolvedValueOnce({ rows: [row('K1', 42)], rowCount: 1 });
+    const out = await caller().get({ blockToken: 't', key: 'K1' });
+    expect(out.item?.value).toEqual(redactedValue);
+  });
+
+  it('a row keyed by a link is withheld from others, and the list cursor does not carry it', async () => {
+    setEnv({ NEXTAUTH_SECRET: 'x'.repeat(48) });
+    onTestFinished(() => resetEnv());
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({
+      rows: [row('plain-key', 7), row(BLOB.slice(0, 60), 7)],
+      rowCount: 2,
+    });
+    const out = await caller().list({ blockToken: 't', limit: 2 });
+    expect(out.items.map((i) => i.key)).toEqual(['plain-key']);
+    const cursor = out.nextCursor ?? '';
+    expect(cursor).not.toContain('orchestration');
+    expect(Buffer.from(cursor, 'base64').toString('utf8')).not.toContain('orchestration');
+    expect(cursor.startsWith('slc.')).toBe(true);
+    // The sealed cursor still resumes after the withheld key.
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    await caller().list({ blockToken: 't', cursor });
+    const [, params] = mockPool.query.mock.calls.at(-1) as [string, unknown[]];
+    expect(params[1]).toBe(BLOB.slice(0, 60));
+  });
+
+  it('a hand-made cursor or prefix naming orchestrator media reads as an empty page', async () => {
+    const callsBefore = mockPool.query.mock.calls.length;
+    const forged = Buffer.from('orchestration.civitai.com/v2/consumer/blobs/a', 'utf8').toString(
+      'base64'
+    );
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    expect(await caller().list({ blockToken: 't', cursor: forged })).toEqual({ items: [] });
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    expect(
+      await caller().list({ blockToken: 't', prefix: 'orchestration.civitai.com/v2/' })
+    ).toEqual({ items: [] });
+    expect(mockPool.query.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('a sealed cursor does not open in another app', async () => {
+    setEnv({ NEXTAUTH_SECRET: 'x'.repeat(48) });
+    onTestFinished(() => resetEnv());
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({ rows: [row(BLOB.slice(0, 60), 7)], rowCount: 1 });
+    const { nextCursor } = await caller().list({ blockToken: 't', limit: 1 });
+    expect(nextCursor?.startsWith('slc.')).toBe(true);
+    mockDbRead.appBlock.findUnique.mockResolvedValue({ id: 'apb_other', status: 'approved' });
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    const callsBefore = mockPool.query.mock.calls.length;
+    expect(await caller().list({ blockToken: 't', cursor: nextCursor })).toEqual({ items: [] });
+    expect(mockPool.query.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('the author still reads their own link-keyed row', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims()); // sub user:42
+    mockPool.query.mockResolvedValueOnce({ rows: [row(BLOB.slice(0, 60), 42)], rowCount: 1 });
+    const out = await caller().get({ blockToken: 't', key: BLOB.slice(0, 60) });
+    expect(out.item?.key).toBe(BLOB.slice(0, 60));
+  });
+
+  it('get: a row keyed by a link is withheld from another reader', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({ rows: [row(BLOB.slice(0, 60), 7)], rowCount: 1 });
+    expect(await caller().get({ blockToken: 't', key: BLOB.slice(0, 60) })).toEqual({ item: null });
+  });
+
+  it('with no sealing secret, a page ending on a link-keyed row issues no cursor', async () => {
+    setEnv({ NEXTAUTH_SECRET: '' });
+    onTestFinished(() => resetEnv());
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({ rows: [row(BLOB.slice(0, 60), 7)], rowCount: 1 });
+    expect((await caller().list({ blockToken: 't', limit: 1 })).nextCursor).toBeUndefined();
+  });
+
+  it('a hand-made cursor spelling an orchestrator host without punctuation reads as empty', async () => {
+    const callsBefore = mockPool.query.mock.calls.length;
+    const forged = Buffer.from('orchestrationcivitaicomv2consumerblobsa', 'utf8').toString(
+      'base64'
+    );
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    expect(await caller().list({ blockToken: 't', cursor: forged })).toEqual({ items: [] });
+    expect(mockPool.query.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('a plain list cursor is still base64 of the last key', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({ rows: [row('plain-key', 7)], rowCount: 1 });
+    const out = await caller().list({ blockToken: 't', limit: 1 });
+    expect(out.nextCursor).toBe(Buffer.from('plain-key', 'utf8').toString('base64'));
+  });
+
+  it('getTop: a counter key naming a link is withheld from every reader', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({
+      rows: [
+        { key: 'plays:1', count: '5' },
+        { key: 'orchestration.civitai.com/x', count: '3' },
+      ],
+      rowCount: 2,
+    });
+    const out = await getTopSharedCounters('t', '', 10);
+    expect(out).toEqual([{ key: 'plays:1', count: 5 }]);
+  });
 });

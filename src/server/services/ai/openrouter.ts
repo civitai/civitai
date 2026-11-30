@@ -1,5 +1,7 @@
-import { OpenRouter } from '@openrouter/sdk';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { HTTPClient, OpenRouter } from '@openrouter/sdk';
 import type {
+  ChatGenerationParamsProvider,
   ChatMessageToolCall,
   Message,
   SystemMessage,
@@ -17,8 +19,10 @@ export const AI_MODELS = {
   // Primary models for complex tasks
   GPT_4O: 'openai/gpt-4o',
   GPT_4O_MINI: 'openai/gpt-4o-mini',
-  CLAUDE_SONNET: 'anthropic/claude-sonnet-4',
-  CLAUDE_HAIKU: 'anthropic/claude-3-5-haiku',
+  // OpenRouter retires old ids outright: a retired id 404s on every call. Every id here must be
+  // in LIVE_IDS (or KNOWN_ABSENT) in __tests__/openrouter-models.test.ts.
+  CLAUDE_SONNET: 'anthropic/claude-sonnet-5.5',
+  CLAUDE_HAIKU: 'anthropic/claude-haiku-5.5',
 
   KIMI: 'moonshotai/kimi-k2.5',
   // DEAD, not merely deprecated: this id 404s with "Grok 4.1 Fast is deprecated" on every call
@@ -27,7 +31,7 @@ export const AI_MODELS = {
   GROK_4_3: 'x-ai/grok-4.3',
   GPT_5_NANO: 'openai/gpt-5-nano',
   MIMO: 'xiaomi/mimo-v2.5',
-  STEP_FUN: 'stepfun/step-3.5-flash',
+  STEP_FUN: 'stepfun/step-3.7-flash',
   // Pairwise challenge judging (see challenge-judge-routes.ts). QWEN_FLASH refuses adult pairs
   // with data_inspection_failed; GPT_5_6_LUNA is the permissive route those fall back to.
   QWEN_FLASH: 'qwen/qwen3.7-flash',
@@ -40,7 +44,7 @@ export const AI_MODELS = {
 
   // Fallback chains
   VISION_PRIMARY: 'openai/gpt-4o',
-  VISION_FALLBACK: 'anthropic/claude-sonnet-4',
+  VISION_FALLBACK: 'anthropic/claude-sonnet-5.5',
 } as const;
 
 // eslint-disable-next-line @typescript-eslint/ban-types
@@ -56,6 +60,8 @@ export type SimpleMessage = {
   content: string | ContentItem[];
 };
 
+export type OpenRouterProvider = ChatGenerationParamsProvider;
+
 type GetJsonCompletionInput = {
   model?: AIModel;
   messages: SimpleMessage[];
@@ -64,30 +70,14 @@ type GetJsonCompletionInput = {
   retries?: number;
   // Per request. The client has no timeout of its own, so a hung provider call never returns.
   timeoutMs?: number;
+  /** Merged over the default `{ allowFallbacks: true }`, e.g. to pin a provider. */
+  provider?: OpenRouterProvider;
 };
 
 /**
- * `costUsd` is the vendor's OWN reported spend for the call, present only where
- * the transport reports one — see `extractUsage` below, which is the single
- * place that decides. Optional rather than defaulted because absent and `0` are
- * different facts.
- *
- * 🔴 TWO THINGS DO NOT SEE IT, and both are deliberate for now rather than
- * oversights:
- *  - `sumUsage` below does not ADD it. Safe only while nothing that populates it
- *    goes through `sumUsage` — its sole caller is the chat-only
- *    `getJsonCompletionWithUsage` retry path. If a chat transport starts
- *    reporting cost, `sumUsage` must learn to add it.
- *  - `estimateBuzzCost` (`server/games/daily-challenge/generative-content.ts`)
- *    is this repo's pricing function and prices from the hand-maintained
- *    `MODEL_BUZZ_RATES` table, so for a model with no row it returns 0 even when
- *    the authoritative figure is sitting in this very object. That is the exact
- *    failure `server/services/__tests__/no-unpriced-default-model.test.ts`
- *    records (113 challenges recorded spend 0; the vendor bill was the only
- *    signal). Nothing routes a decisions-model call through it today, so this is
- *    a hazard rather than a defect — but a `usage.costUsd ?? table lookup`
- *    preference there would close the class for every transport that reports a
- *    real figure.
+ * `costUsd` is the vendor's own reported spend, present only where the transport
+ * reports one (see `extractUsage` and, for chat, `sendWithCost`). Optional rather
+ * than defaulted because absent and `0` are different facts.
  */
 export type TokenUsage = { promptTokens: number; completionTokens: number; costUsd?: number };
 
@@ -105,13 +95,8 @@ export type TokenUsage = { promptTokens: number; completionTokens: number; costU
  *    (A fourth exists upstream and has no caller yet: the SDK's
  *    `OpenResponsesUsage` spells them `inputTokens` / `outputTokens` + `cost`.)
  *
- * ⚠️ READING `cost` APPLIES TO EVERY CALLER, chat paths included, and the reason that is
- * currently inert is worth keeping written down because it is one vendor flag from false:
- * the SDK's `chat.send` usage is a plain zod object with no `passthrough`, so it STRIPS an
- * unknown `cost` before `extractUsage` ever sees it. OpenRouter's chat API can report one.
- * The moment it survives the parse, `getJsonCompletionWithUsage`'s retry path starts
- * discarding the first call's cost in `sumUsage` — see `TokenUsage` above. A caller that
- * hands this a RAW REST payload instead of an SDK response arms the same thing today.
+ * The SDK's `chat.send` usage schema strips `cost`, so chat paths read it from the raw body
+ * via `sendWithCost` below.
  *
  * `cost` is the vendor's OWN reported spend for the call and becomes `costUsd`.
  * 🔴 `>= 0` and finite, because it is a money input by construction — the same
@@ -143,10 +128,32 @@ export function extractUsage(resp: { usage?: unknown } | null | undefined): Toke
   };
 }
 
+// A total cost only when every attempt reported one; otherwise callers fall back to token pricing.
 function sumUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   return {
     promptTokens: a.promptTokens + b.promptTokens,
     completionTokens: a.completionTokens + b.completionTokens,
+    ...(a.costUsd !== undefined && b.costUsd !== undefined
+      ? { costUsd: a.costUsd + b.costUsd }
+      : {}),
+  };
+}
+
+const rawCost = new AsyncLocalStorage<{ costUsd?: number }>();
+
+/**
+ * Runs one non-streaming chat call and returns its usage with the vendor's `cost` restored.
+ * The response hook in `createOpenRouterClient` reads the raw body inside this context.
+ */
+async function sendWithCost<R extends { usage?: unknown }>(
+  send: () => Promise<R>
+): Promise<{ response: R; usage: TokenUsage }> {
+  const slot: { costUsd?: number } = {};
+  const response = await rawCost.run(slot, send);
+  const usage = extractUsage(response);
+  return {
+    response,
+    usage: slot.costUsd !== undefined ? { ...usage, costUsd: slot.costUsd } : usage,
   };
 }
 
@@ -208,14 +215,18 @@ type CustomOpenRouter = OpenRouter & {
   // every existing `getJsonCompletion<T>()` caller depends on.
   getJsonCompletionWithUsage: <T>(
     params: GetJsonCompletionInput
-  ) => Promise<{ content: T; usage: TokenUsage }>;
+  ) => Promise<{ content: T; usage: TokenUsage; generationId?: string }>;
   // Free-TEXT sibling of getJsonCompletion — a single non-streaming completion
   // that returns the assistant's plain text (NOT parsed as JSON). For grounded
   // Q&A / chat turns where the reply is prose citing evidence, not a JSON object.
-  // Falls back to `message.reasoning` when a reasoning model returns null content.
-  getTextCompletion: (
-    params: GetTextCompletionInput
-  ) => Promise<{ content: string; usage: TokenUsage }>;
+  // `content` is only ever the model's answer (`message.content`), never its
+  // reasoning: a null content returns ''. `finishReason` is the provider's reason
+  // the generation stopped; `'length'` means the reply hit `maxTokens` and is cut.
+  getTextCompletion: (params: GetTextCompletionInput) => Promise<{
+    content: string;
+    usage: TokenUsage;
+    finishReason: string | null;
+  }>;
   runAgentLoop: (params: RunAgentLoopInput) => Promise<AgentLoopResult>;
 };
 
@@ -235,8 +246,19 @@ declare global {
 }
 
 function createOpenRouterClient() {
+  const httpClient = new HTTPClient();
+  httpClient.addHook('response', async (res) => {
+    const slot = rawCost.getStore();
+    if (!slot || !res.ok) return;
+    try {
+      slot.costUsd = extractUsage(await res.clone().json()).costUsd;
+    } catch {
+      // An unreadable body leaves the cost unreported; the SDK surfaces the parse error itself.
+    }
+  });
   const client = new OpenRouter({
     apiKey: env.OPENROUTER_API_KEY,
+    httpClient,
   });
 
   const customClient = client as CustomOpenRouter;
@@ -248,23 +270,26 @@ function createOpenRouterClient() {
     maxTokens = 2048,
     retries = 0,
     timeoutMs,
-  }: GetJsonCompletionInput): Promise<{ content: T; usage: TokenUsage }> => {
+    provider,
+  }: GetJsonCompletionInput): Promise<{ content: T; usage: TokenUsage; generationId?: string }> => {
     const sdkMessages = messages.map(toSDKMessage);
 
-    const response = await client.chat.send(
-      {
-        model,
-        messages: sdkMessages,
-        temperature,
-        maxTokens,
-        responseFormat: { type: 'json_object' },
-        provider: {
-          allowFallbacks: true,
+    const { response, usage } = await sendWithCost(() =>
+      client.chat.send(
+        {
+          model,
+          messages: sdkMessages,
+          temperature,
+          maxTokens,
+          responseFormat: { type: 'json_object' },
+          provider: {
+            allowFallbacks: true,
+            ...provider,
+          },
         },
-      },
-      timeoutMs ? { timeoutMs } : undefined
+        timeoutMs ? { timeoutMs } : undefined
+      )
     );
-    const usage = extractUsage(response);
 
     const content = response.choices?.[0]?.message?.content;
     if (!content || typeof content !== 'string') {
@@ -276,21 +301,22 @@ function createOpenRouterClient() {
           maxTokens,
           retries: retries - 1,
           timeoutMs,
+          provider,
         });
-        return { content: retried.content, usage: sumUsage(usage, retried.usage) };
+        return { ...retried, usage: sumUsage(usage, retried.usage) };
       }
       throw new Error(APP_ERROR_MESSAGES.no_content);
     }
 
     try {
       // Try to parse as JSON directly
-      return { content: JSON.parse(content) as T, usage };
+      return { content: JSON.parse(content) as T, usage, generationId: response.id };
     } catch {
       // Try to extract JSON from markdown code block
       const jsonBlockMatch = content.match(/```json\n(.*?)\n```/s)?.[1];
       if (jsonBlockMatch) {
         try {
-          return { content: JSON.parse(jsonBlockMatch) as T, usage };
+          return { content: JSON.parse(jsonBlockMatch) as T, usage, generationId: response.id };
         } catch {
           // Fall through to retry/error
         }
@@ -304,8 +330,9 @@ function createOpenRouterClient() {
           maxTokens,
           retries: retries - 1,
           timeoutMs,
+          provider,
         });
-        return { content: retried.content, usage: sumUsage(usage, retried.usage) };
+        return { ...retried, usage: sumUsage(usage, retried.usage) };
       }
       // Never the content: a model can be led to repeat the prompts it was sent.
       console.error('Failed to parse JSON from completion', {
@@ -328,25 +355,24 @@ function createOpenRouterClient() {
     temperature = 1,
     maxTokens = 1024,
     signal,
-  }: GetTextCompletionInput): Promise<{ content: string; usage: TokenUsage }> => {
+  }: GetTextCompletionInput) => {
     const sdkMessages = messages.map(toSDKMessage);
-    const response = await client.chat.send(
-      {
-        model,
-        messages: sdkMessages,
-        temperature,
-        maxTokens,
-        provider: { allowFallbacks: true },
-      },
-      signal ? { signal } : undefined
+    const { response, usage } = await sendWithCost(() =>
+      client.chat.send(
+        {
+          model,
+          messages: sdkMessages,
+          temperature,
+          maxTokens,
+          provider: { allowFallbacks: true },
+        },
+        signal ? { signal } : undefined
+      )
     );
-    const usage = extractUsage(response);
-    const message = response.choices?.[0]?.message as
-      | { content?: unknown; reasoning?: unknown }
-      | undefined;
-    const raw = message?.content ?? message?.reasoning ?? '';
-    const content = typeof raw === 'string' ? raw : String(raw ?? '');
-    return { content, usage };
+    const choice = response.choices?.[0];
+    const raw = (choice?.message as { content?: unknown } | undefined)?.content ?? '';
+    const content = typeof raw === 'string' ? raw : String(raw);
+    return { content, usage, finishReason: choice?.finishReason ?? null };
   };
 
   customClient.runAgentLoop = async ({

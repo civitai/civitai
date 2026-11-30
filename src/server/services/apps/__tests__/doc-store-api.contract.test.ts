@@ -63,6 +63,12 @@ const h = vi.hoisted(() => ({
   docLevels: false,
   /** The app ids `app-blocks-storage-unchanged-writes-free` is on for; none unless a case sets it. */
   unchangedWritesApps: new Set<string>(),
+  /** The app ids `app-blocks-storage-index-backfill` is on for; none unless a case sets it. */
+  indexBackfillApps: new Set<string>(),
+  /** The app ids `app-blocks-storage-serve-time` is on for; none unless a case sets it. */
+  serveTimeApps: new Set<string>(),
+  /** The viewer-keyed switch (`app-blocks-storage-viewer-keyed-open`), by collection: absent is closed. */
+  vkOpen: new Map<string, boolean>(),
   isFlipt: undefined as unknown as ReturnType<
     typeof vi.fn<(flag: string, entityId?: string, context?: unknown) => Promise<boolean>>
   >,
@@ -81,6 +87,19 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
     if (flag === ENFORCE_FLAG) return h.moderationMode === 'enforce';
     if (flag === DOC_LEVELS_FLAG) return h.docLevels;
     if (flag === UNCHANGED_WRITES_FLAG) return h.unchangedWritesApps.has(entityId ?? '');
+    if (flag === 'app-blocks-storage-serve-time') {
+      return context === undefined && h.serveTimeApps.has(entityId ?? '');
+    }
+    if (flag === 'app-blocks-storage-index-backfill') {
+      return context === undefined && h.indexBackfillApps.has(entityId ?? '');
+    }
+    // The removed publish routes' old flag, ON: they must be unknown routes whatever it says.
+    if (flag === 'app-blocks-storage-publish') return true;
+    if (flag === 'app-blocks-storage-viewer-keyed-open') {
+      return (
+        h.vkOpen.get((context as { collection?: string } | undefined)?.collection ?? '') ?? false
+      );
+    }
     return real.isFlipt(flag, entityId, context as never);
   });
   return {
@@ -182,6 +201,8 @@ import {
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { createDocStore, createDocStoreMaintenance } from '~/server/services/apps/doc-store';
 import { DEFAULT_DOC_STORE_LIMITS, DocStoreError } from '~/server/services/apps/doc-store.types';
+import type { DocCollection } from '~/server/services/apps/doc-store.types';
+import { envMock } from '~/__tests__/mocks/env.mock';
 import { OnboardingSteps } from '~/server/common/enums';
 import {
   createStorageHandler,
@@ -200,6 +221,7 @@ import {
   signDevScopedPageToken,
 } from '~/server/services/blocks/dev-scoped-mint.service';
 import {
+  APP_STORAGE_ALL_FEATURES_ON,
   APP_STORAGE_COLLECTION_NAME_RE,
   parseManifestStorage,
 } from '~/shared/constants/block-storage.constants';
@@ -741,6 +763,8 @@ beforeEach(() => {
   h.authorEnabled = true;
   h.moderationMode = 'enforce';
   h.docLevels = false;
+  h.indexBackfillApps = new Set();
+  h.serveTimeApps = new Set();
   h.ch.capture = false;
   h.ch.inserts = [];
   h.users.clear();
@@ -776,7 +800,8 @@ describe('the contract file', () => {
     // here until a case reaches it or it is excluded with a reason.
     const UNREACHABLE_IN_PHASE_1: Record<string, string> = {
       service_unavailable: 'the approval read failed; pinned in the REST characterisation table',
-      index_building: 'declared indexes are backfilled inline; nothing raises it yet',
+      index_building:
+        'raised only while a reindex run builds an index (flag app-blocks-storage-index-backfill), which the request table cannot express; the index-building block below',
       cursor_expired: 'change feed, a later phase',
       internal_error: 'an unexpected fault; its own test below',
       resource_not_owned:
@@ -793,6 +818,8 @@ describe('the contract file', () => {
         'raised only on the signed internal route, never the public one; doc-store-api.unchanged-writes.test.ts',
       stale_major:
         'raised only on the signed internal route, never the public one; doc-store-api.unchanged-writes.test.ts',
+      removed:
+        'raised by nothing since the mark, counter and publish routes were removed (rollout step 5): they answer as unknown routes',
     };
     const reachable = Object.keys(STORAGE_ERROR_STATUS).filter(
       (code) => !(code in UNREACHABLE_IN_PHASE_1)
@@ -836,28 +863,36 @@ describe('reserved path segments cannot collide with a collection name or a docu
         expect(APP_STORAGE_COLLECTION_NAME_RE.test(segment), segment).toBe(false);
         expect(matchStorageRoute('GET', [segment])).toBeNull();
       }
+      if (position === 1) {
+        // At the KEY position (`@me`): outside the key alphabet, so never a stored key, and routed
+        // as the viewer's own document instead.
+        expect(DOC_STORE_BOUNDS.key.test(segment), segment).toBe(false);
+        expect(matchStorageRoute('GET', ['c', segment])).toEqual({
+          route: { op: 'getMine', collection: 'c', parent: null },
+        });
+        expect(matchStorageRoute('PUT', ['c', segment, 'p1'])).toEqual({
+          route: { op: 'putMine', collection: 'c', parent: 'p1' },
+        });
+        continue;
+      }
       // As a document KEY (the second segment) every reserved word is a valid key and is
       // parsed as exactly that key, on every document route.
       expect(DOC_STORE_BOUNDS.key.test(segment), segment).toBe(true);
       expect(matchStorageRoute('GET', ['c', segment])).toEqual({
         route: { op: 'get', collection: 'c', key: segment },
       });
-      expect(matchStorageRoute('POST', ['c', segment, 'counters', 'n'])).toEqual({
-        route: { op: 'increment', collection: 'c', key: segment, name: 'n' },
-      });
       // As a COLLECTION, every reserved word the collection alphabet admits is parsed as one.
       if (APP_STORAGE_COLLECTION_NAME_RE.test(segment)) {
         expect(matchStorageRoute('GET', [segment])).toEqual({
           route: { op: 'list', collection: segment },
         });
-        expect(matchStorageRoute('PUT', [segment, segment, 'marks', segment])).toEqual({
-          route: { op: 'mark', collection: segment, key: segment, name: segment },
-        });
       }
     }
   });
 
-  it('live: documents keyed with every reserved word, in collections NAMED like them, are addressable', async () => {
+  // `counters`, `marks`, `_publish` and `_unpublish` were reserved words until the tally and publish
+  // routes were removed (rollout step 5); documents and collections named like them stay addressable.
+  it('live: documents keyed with every once-reserved word, in collections NAMED like them, are addressable', async () => {
     const decl = { visibility: 'shared', write: 'own', marks: ['vote'], counters: ['views'] };
     const { A } = freshApps('approved', {
       scopes: contract.defaultScopes,
@@ -865,7 +900,7 @@ describe('reserved path segments cannot collide with a collection name or a docu
     });
     const token = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
     for (const coll of ['counters', 'marks']) {
-      for (const key of ['_get', 'counters', 'marks']) {
+      for (const key of ['_get', 'counters', 'marks', '_publish']) {
         const put = await call({
           token,
           method: 'PUT',
@@ -875,10 +910,17 @@ describe('reserved path segments cannot collide with a collection name or a docu
         expect(put.status, `${coll}/${key}`).toBe(200);
         const get = await call({ token, method: 'GET', path: `/${coll}/${key}` });
         expect(get.body).toMatchObject({ key, data: { at: `${coll}/${key}` } });
+        // The removed per-tally paths under it are no route at all.
         const mark = await call({ token, method: 'PUT', path: `/${coll}/${key}/marks/vote` });
-        expect(mark.body).toEqual({ marked: true, count: 1 });
+        expect({ status: mark.status, code: (mark.body as { code?: unknown }).code }).toEqual({
+          status: 404,
+          code: 'not_found',
+        });
         const inc = await call({ token, method: 'POST', path: `/${coll}/${key}/counters/views` });
-        expect(inc.body).toEqual({ value: 1 });
+        expect({ status: inc.status, code: (inc.body as { code?: unknown }).code }).toEqual({
+          status: 404,
+          code: 'not_found',
+        });
       }
       const many = await call({
         token,
@@ -969,7 +1011,7 @@ describe('namespaces per token kind', () => {
     ]);
   });
 
-  it('two moderators reviewing ONE request share nothing: private and shared docs, marks, counters', async () => {
+  it('two moderators reviewing ONE request share nothing: private and shared docs, reports', async () => {
     freshApps();
     const pubreq = {
       id: 'pubreq_01JREVIEWTWOMODS00000000',
@@ -983,44 +1025,46 @@ describe('namespaces per token kind', () => {
     const req = (token: string, method: string, path: string, body?: unknown) =>
       call({ token, method, path, body });
 
-    // Moderator 1 writes a private doc, a shared doc, a mark, a counter and a counter-created doc.
+    const posts: DocCollection = {
+      name: 'posts',
+      config: parseManifestStorage(MANIFEST).collections.get('posts')!,
+    };
+    const nsOf = (uid: number) => `rev:${pubreq.id}:${uid}`;
+    const reportAs = (uid: number) =>
+      liveStore.report({ appId: pubreq.id, ns: nsOf(uid), viewerUid: uid }, posts, 'p1');
+
+    // Moderator 1 writes a private doc and two shared docs, and reports one (the report API's
+    // store write, in moderator 1's own namespace).
     expect((await req(m1, 'PUT', '/prefs/k', { data: { who: 1 } })).status).toBe(200);
     expect((await req(m1, 'PUT', '/posts/p1', { data: { status: 'open' } })).status).toBe(200);
-    expect((await req(m1, 'PUT', '/posts/p1/marks/vote')).body).toMatchObject({ count: 1 });
-    expect((await req(m1, 'POST', '/posts/p1/counters/views', { by: 5 })).body).toEqual({
-      value: 5,
-    });
-    expect((await req(m1, 'POST', '/plays/g1/counters/plays', { by: 3 })).body).toEqual({
-      value: 3,
-    });
+    expect((await req(m1, 'PUT', '/notes/g1', { data: { t: 'mine' } })).status).toBe(200);
+    expect(await reportAs(VIEWER_IDS.v1)).toEqual({ added: true });
 
     // Moderator 2 sees none of it.
     expect((await req(m2, 'GET', '/prefs/k')).status).toBe(404);
     expect((await req(m2, 'GET', '/posts/p1')).status).toBe(404);
-    expect((await req(m2, 'GET', '/plays/g1')).status).toBe(404);
+    expect((await req(m2, 'GET', '/notes/g1')).status).toBe(404);
     expect((await req(m2, 'GET', '/posts')).body).toMatchObject({ items: [] });
-    // The same keys are fresh for moderator 2: no `not_author` on moderator 1's shared doc,
-    // and marks and counters start from zero.
+    // The same keys are fresh for moderator 2: no `not_author` on moderator 1's shared doc, and a
+    // report there finds moderator 2's own document, not moderator 1's.
     expect((await req(m2, 'PUT', '/posts/p1', { data: { status: 'closed' } })).body).toMatchObject({
       version: 1,
       author: { kind: 'user', isViewer: true },
     });
-    expect((await req(m2, 'PUT', '/posts/p1/marks/vote')).body).toMatchObject({ count: 1 });
-    expect((await req(m2, 'POST', '/posts/p1/counters/views', { by: 2 })).body).toEqual({
-      value: 2,
-    });
-    expect((await req(m2, 'POST', '/plays/g1/counters/plays', { by: 1 })).body).toEqual({
-      value: 1,
-    });
+    expect(await reportAs(VIEWER_IDS.v2)).toEqual({ added: true });
 
     // …and moderator 1's own data is unchanged by moderator 2's writes.
     expect((await req(m1, 'GET', '/posts/p1')).body).toMatchObject({
       data: { status: 'open' },
       version: 1,
-      counters: { views: 5 },
-      marks: { vote: 1 },
     });
-    expect((await req(m1, 'GET', '/plays/g1')).body).toMatchObject({ counters: { plays: 3 } });
+    expect((await req(m1, 'GET', '/notes/g1')).body).toMatchObject({ data: { t: 'mine' } });
+    expect(
+      await harness.raw(
+        `SELECT ns FROM appdata.doc_mark WHERE app_id = $1 AND name = 'report' ORDER BY ns`,
+        [pubreq.id]
+      )
+    ).toEqual([nsOf(VIEWER_IDS.v1), nsOf(VIEWER_IDS.v2)].sort().map((ns) => ({ ns })));
     expect((await req(m1, 'GET', '/posts')).body).toMatchObject({
       items: [{ key: 'p1', data: { status: 'open' } }],
     });
@@ -1038,15 +1082,7 @@ describe('namespaces per token kind', () => {
     // positive control that every table HAS rows before the purge.
     expect((await req(m1, 'PUT', '/notes/n1', { data: { t: 'x' } })).status).toBe(200);
     expect((await req(m1, 'DELETE', '/notes/n1')).status).toBe(200);
-    const TABLES = [
-      'doc',
-      'doc_index',
-      'doc_tally',
-      'doc_mark',
-      'doc_tomb',
-      'usage_app',
-      'usage_user',
-    ];
+    const TABLES = ['doc', 'doc_index', 'doc_mark', 'doc_tomb', 'usage_app', 'usage_user'];
     const count = async (t: string) =>
       Number(
         (
@@ -1073,9 +1109,8 @@ describe('namespaces per token kind', () => {
 
   describe('schema_major: the major a write is stamped with follows the token kind', () => {
     // Approved history for A: `prefs` gains a schema, then (at the enforced MANIFEST) loses it
-    // again, so it is on @v3; `posts` loses one it had from the start, so it is on @v2; `plays`
-    // never changes (@v1 — and as a `write: 'none'` collection it cannot take a schema at all).
-    // Distinct majors per collection.
+    // again, so it is on @v3; `posts` loses one it had from the start, so it is on @v2; `notes`
+    // never changes (@v1). Distinct majors per collection.
     const withSchema = (names: string[]) => ({
       ...MANIFEST,
       storage: {
@@ -1109,7 +1144,7 @@ describe('namespaces per token kind', () => {
 
     beforeEach(() => {
       // Any app's history is the one above, so a write that WERE stamped would carry a major.
-      dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(
+      dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
         async ({ where }: { where: { appBlockId: string } }) => historyOf(where.appBlockId)
       );
     });
@@ -1123,23 +1158,21 @@ describe('namespaces per token kind', () => {
       }
     });
 
-    it('🔴 a production write stamps the collection’s current major: put, and the counter document a first increment creates', async () => {
+    it('🔴 a production write stamps the collection’s current major: a private put, a shared create and a shared put', async () => {
       const { A } = freshApps();
       const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
       expect(
         (await call({ token: t, method: 'PUT', path: '/prefs/k1', body: { data: { a: 1 } } }))
           .status
       ).toBe(200);
-      expect(
-        (
-          await call({
-            token: t,
-            method: 'POST',
-            path: '/plays/g1/counters/plays',
-            body: { by: 1 },
-          })
-        ).status
-      ).toBe(200);
+      const created = await call({
+        token: t,
+        method: 'POST',
+        path: '/notes',
+        body: { data: { t: 'g1' } },
+      });
+      expect(created.status).toBe(201);
+      const g1 = (created.body as { key: string }).key;
       expect(
         (
           await call({
@@ -1152,7 +1185,7 @@ describe('namespaces per token kind', () => {
       ).toBe(200);
       expect(await majorOf(A.id, 'prod', 'k1')).toEqual([3]);
       expect(await majorOf(A.id, 'prod', 'p1')).toEqual([2]);
-      expect(await majorOf(A.id, 'prod', 'g1')).toEqual([1]);
+      expect(await majorOf(A.id, 'prod', g1)).toEqual([1]);
     });
 
     it('🔴 a dev write never stamps', async () => {
@@ -1163,14 +1196,8 @@ describe('namespaces per token kind', () => {
           .status
       ).toBe(200);
       expect(
-        (
-          await call({
-            token: dev,
-            method: 'POST',
-            path: '/plays/g1/counters/plays',
-            body: { by: 1 },
-          })
-        ).status
+        (await call({ token: dev, method: 'PUT', path: '/notes/g1', body: { data: { t: 1 } } }))
+          .status
       ).toBe(200);
       const ns = `dev:${VIEWER_IDS.v2}`;
       expect(await majorOf(A.id, ns, 'k1')).toEqual([null]);
@@ -1202,6 +1229,188 @@ describe('namespaces per token kind', () => {
       ).toBe(200);
       expect(await majorOf(pubreq.id, ns, 'k1')).toEqual([97]);
     });
+  });
+});
+
+describe('serve-time reads (app-blocks-storage-serve-time): a stored body served at the current major', () => {
+  // `prefs` @v1 {name, keep} (closed) → @v2 {title, keep} by a rename, at the enforced manifest.
+  // `notes` had a schema at @v1 and lost it at the enforced manifest: @v2, no steps.
+  const R1 = {
+    type: 'object',
+    additionalProperties: false,
+    properties: { name: { type: 'string' }, keep: { type: 'number' } },
+  };
+  const R2 = {
+    type: 'object',
+    additionalProperties: false,
+    properties: { title: { type: 'string' }, keep: { type: 'number' } },
+  };
+  const collections = contract.storage.collections as Record<string, object>;
+  const V1 = {
+    ...MANIFEST,
+    storage: {
+      collections: {
+        ...collections,
+        prefs: { visibility: 'private', schema: R1 },
+        notes: { ...collections.notes, schema: { type: 'object' } },
+      },
+    },
+  };
+  const HEAD = {
+    ...MANIFEST,
+    storage: {
+      collections: {
+        ...collections,
+        prefs: {
+          visibility: 'private',
+          schema: R2,
+          migrations: [{ op: 'rename', from: '/name', to: '/title' }],
+        },
+      },
+    },
+  };
+  const V1_BODY = { name: 'Sage', keep: 31 };
+  const V2_BODY = { title: 'Sage', keep: 31 };
+
+  beforeEach(() => {
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
+      async ({ where }: { where: { appBlockId: string } }) => [
+        {
+          id: `pubreq_${where.appBlockId}_v1`,
+          manifest: V1,
+          reviewedAt: new Date('2026-10-01T00:00:00Z'),
+        },
+      ]
+    );
+  });
+
+  /** A document written under @v1, as a write before the rename stamped it. */
+  async function seedV1(
+    appId: string,
+    uid: number,
+    coll: string,
+    key: string,
+    data: object,
+    ns = 'prod'
+  ) {
+    const config = parseManifestStorage(V1).collections.get(coll);
+    if (!config) throw new Error(`V1 does not declare ${coll}`);
+    await liveStore.put(
+      { appId, ns, viewerUid: uid },
+      { name: coll, config, schemaMajor: 1 },
+      key,
+      data as Record<string, unknown>
+    );
+  }
+  const stored = async (appId: string, key: string) =>
+    harness.raw(
+      `SELECT d.data, d.version, d.schema_major FROM appdata.doc d WHERE d.app_id = $1 AND d.ns = 'prod' AND d.key = $2`,
+      [appId, key]
+    );
+
+  it('control: the history and the enforced manifest parse, so the derivation replays them', () => {
+    expect(parseManifestStorage(V1).errors).toEqual([]);
+    expect(parseManifestStorage(HEAD).errors).toEqual([]);
+  });
+
+  it('🔴 with the flag on, get, getMany and list serve a @v1 body at @v2; off, as stored', async () => {
+    const { A } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'prefs', 'k1', V1_BODY);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const reads = async () => {
+      const get = await call({ token: t, method: 'GET', path: '/prefs/k1' });
+      const many = await call({
+        token: t,
+        method: 'POST',
+        path: '/_get/prefs',
+        body: { keys: ['k1'] },
+      });
+      const list = await call({ token: t, method: 'GET', path: '/prefs' });
+      return [get, many, list].map((r) => r.status === 200 && r.body);
+    };
+
+    const off = await reads();
+    expect(off[0]).toMatchObject({ key: 'k1', data: V1_BODY });
+    expect(off[1]).toMatchObject({ items: [{ key: 'k1', data: V1_BODY }] });
+    expect(off[2]).toMatchObject({ items: [{ key: 'k1', data: V1_BODY }] });
+
+    h.serveTimeApps = new Set([A.id]);
+    const [get, many, list] = await reads();
+    expect(get).toMatchObject({ key: 'k1', data: V2_BODY, version: 1 });
+    expect(many).toMatchObject({ items: [{ key: 'k1', data: V2_BODY }] });
+    expect(list).toMatchObject({ items: [{ key: 'k1', data: V2_BODY }] });
+    // Served, never rewritten.
+    expect(await stored(A.id, 'k1')).toEqual([{ data: V1_BODY, version: 1, schema_major: 1 }]);
+  });
+
+  it('🔴 the flag is read for the app whose documents these are (the production namespace only)', async () => {
+    const { A, B } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'prefs', 'k1', V1_BODY);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    h.serveTimeApps = new Set([B.id]);
+    const before = h.isFlipt.mock.calls.length;
+    const r = await call({ token: t, method: 'GET', path: '/prefs/k1' });
+    expect(r.body).toMatchObject({ data: V1_BODY });
+    const entities = h.isFlipt.mock.calls
+      .slice(before)
+      .filter(([flag]) => flag === 'app-blocks-storage-serve-time')
+      .map(([, entityId]) => entityId);
+    expect(entities).toEqual([A.id]);
+  });
+
+  it('🔴 a development namespace is never served, even with the flag on and a stamp present', async () => {
+    const { A } = freshApps('approved', HEAD);
+    const ns = `dev:${VIEWER_IDS.v2}`;
+    // A dev write is never stamped; the stamp is set here so a served read WOULD carry the body.
+    await seedV1(A.id, VIEWER_IDS.v2, 'prefs', 'k1', V1_BODY, ns);
+    h.serveTimeApps = new Set([A.id]);
+    const dev = await mintDevReal(A, VIEWER_IDS.v2, contract.defaultScopes);
+    const r = await call({ token: dev, method: 'GET', path: '/prefs/k1' });
+    expect(r.body).toMatchObject({ data: V1_BODY });
+    // Control: the same body, stamped the same, in production is served.
+    await seedV1(A.id, VIEWER_IDS.v2, 'prefs', 'k1', V1_BODY);
+    const prod = await mint({ app: A, uid: VIEWER_IDS.v2, scopes: contract.defaultScopes });
+    expect((await call({ token: prod, method: 'GET', path: '/prefs/k1' })).body).toMatchObject({
+      data: V2_BODY,
+    });
+  });
+
+  it('invariant guard: a stamp above the current major (a late hold restored the prior manifest) is served as stored, never a 500', async () => {
+    const { A } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'prefs', 'k1', V1_BODY);
+    await harness.raw(
+      `UPDATE appdata.doc d SET schema_major = 9 WHERE d.app_id = $1 AND d.ns = 'prod' AND d.key = 'k1'`,
+      [A.id]
+    );
+    h.serveTimeApps = new Set([A.id]);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const get = await call({ token: t, method: 'GET', path: '/prefs/k1' });
+    expect([get.status, get.body]).toEqual([200, expect.objectContaining({ data: V1_BODY })]);
+    const list = await call({ token: t, method: 'GET', path: '/prefs' });
+    expect([list.status, list.body]).toEqual([
+      200,
+      expect.objectContaining({ items: [expect.objectContaining({ data: V1_BODY })] }),
+    ]);
+  });
+
+  it('🔴 with the flag on, an unchanged shared put of a document stamped with an older major is written, so it is re-stamped', async () => {
+    const { A } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'notes', 'n1', { t: 1 });
+    h.unchangedWritesApps = new Set([A.id]);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const put = () =>
+      call({ token: t, method: 'PUT', path: '/notes/n1', body: { data: { t: 1 } } });
+
+    // Flag off: unchanged, nothing written (as before serve time).
+    expect((await put()).status).toBe(200);
+    expect(await stored(A.id, 'n1')).toEqual([{ data: { t: 1 }, version: 1, schema_major: 1 }]);
+
+    h.serveTimeApps = new Set([A.id]);
+    expect((await put()).status).toBe(200);
+    expect(await stored(A.id, 'n1')).toEqual([{ data: { t: 1 }, version: 2, schema_major: 2 }]);
+    // Now at its own stamp, the next identical put is unchanged again.
+    expect((await put()).status).toBe(200);
+    expect(await stored(A.id, 'n1')).toEqual([{ data: { t: 1 }, version: 2, schema_major: 2 }]);
   });
 });
 
@@ -1406,8 +1615,10 @@ describe('rate limits: separate buckets', () => {
   });
 });
 
-describe('a report cannot be withdrawn: refused at the route before any budget or trust lookup', () => {
-  it('an untrusted viewer gets 400 invalid_request, not 403', async () => {
+// The tally routes were removed (rollout step 5): each is no route at all, answered before any budget
+// or trust lookup. The report mark alias's withdrawal is refused 400 at the same point, as before.
+describe('a removed tally path is no route, before any budget or trust lookup', () => {
+  it('an untrusted viewer gets 404 not_found, not 403, and spends nothing', async () => {
     const { A } = freshApps();
     const author = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
     const newbie = await mint({ app: A, uid: VIEWER_IDS.newbie, scopes: contract.defaultScopes });
@@ -1421,48 +1632,37 @@ describe('a report cannot be withdrawn: refused at the route before any budget o
         })
       ).status
     ).toBe(200);
-    // Positive control: the same viewer IS refused by the trust gate on a mark.
-    expect((await call({ token: newbie, method: 'PUT', path: '/posts/w/marks/vote' })).status).toBe(
-      403
-    );
-    const r = await call({ token: newbie, method: 'DELETE', path: '/posts/w/marks/report' });
-    expect({ status: r.status, code: r.body.code }).toEqual({
+    // Positive control: the same viewer IS refused by the trust gate on a shared write.
+    expect(
+      (
+        await call({
+          token: newbie,
+          method: 'PUT',
+          path: '/posts/n',
+          body: { data: { status: 'open' } },
+        })
+      ).status
+    ).toBe(403);
+    const before = [...kv.keys()].filter((k) => k.includes(':docs-')).length;
+    const evals = lua.calls.length;
+    for (const [method, path] of [
+      ['PUT', '/posts/w/marks/vote'],
+      ['POST', '/posts/w/counters/views'],
+    ] as const) {
+      const r = await call({ token: newbie, method, path });
+      expect({ path, status: r.status, code: (r.body as { code?: unknown }).code }).toEqual({
+        path,
+        status: 404,
+        code: 'not_found',
+      });
+    }
+    const withdraw = await call({ token: newbie, method: 'DELETE', path: '/posts/w/marks/report' });
+    expect({ status: withdraw.status, code: (withdraw.body as { code?: unknown }).code }).toEqual({
       status: 400,
       code: 'invalid_request',
     });
-  });
-
-  it('an exhausted tally budget still gets 400, and a refused withdrawal spends no budget', async () => {
-    const { A } = freshApps();
-    const v1 = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
-    const v2 = await mint({ app: A, uid: VIEWER_IDS.v2, scopes: contract.defaultScopes });
-    await call({ token: v1, method: 'PUT', path: '/posts/w', body: { data: { status: 'open' } } });
-    // v2 withdraws first (refused), then must still have the WHOLE tally budget.
-    const first = await call({ token: v2, method: 'DELETE', path: '/posts/w/marks/report' });
-    expect(first.status).toBe(400);
-    let allowed = 0;
-    for (let i = 0; i < 200; i++) {
-      const r = await call({ token: v2, method: 'PUT', path: '/posts/w/marks/vote' });
-      if (r.status === 429) break;
-      expect(r.status).toBe(200);
-      allowed += 1;
-    }
-    // The bucket's full size, measured on a viewer that never withdrew.
-    const v3 = await mint({ app: A, uid: VIEWER_IDS.v3, scopes: contract.defaultScopes });
-    let control = 0;
-    for (let i = 0; i < 200; i++) {
-      const r = await call({ token: v3, method: 'PUT', path: '/posts/w/marks/vote' });
-      if (r.status === 429) break;
-      control += 1;
-    }
-    expect(control).toBeGreaterThan(1);
-    expect(allowed).toBe(control);
-    // Exhausted now: a withdrawal is still the contract's 400, not a 429.
-    const r = await call({ token: v2, method: 'DELETE', path: '/posts/w/marks/report' });
-    expect({ status: r.status, code: r.body.code }).toEqual({
-      status: 400,
-      code: 'invalid_request',
-    });
+    expect([...kv.keys()].filter((k) => k.includes(':docs-')).length).toBe(before);
+    expect(lua.calls.length).toBe(evals);
   });
 });
 
@@ -1535,12 +1735,10 @@ describe('route faults and CORS', () => {
     }
   );
 
-  it('the preflight from an opaque origin allows PUT, DELETE and PATCH', async () => {
+  it('the preflight from an opaque origin allows PUT and DELETE, and no longer PATCH', async () => {
     const r = await call({ token: null, method: 'OPTIONS', path: '/prefs/k', origin: 'null' });
     expect(r.status).toBe(204);
-    expect(r.headers['access-control-allow-methods']).toBe(
-      'GET, POST, PUT, DELETE, PATCH, OPTIONS'
-    );
+    expect(r.headers['access-control-allow-methods']).toBe('GET, POST, PUT, DELETE, OPTIONS');
   });
 });
 
@@ -1750,7 +1948,12 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
     expect(refused.body).toMatchObject({
       code: 'rate_limited',
       details: { bucket: 'shared-write' },
-      rateLimit: { retryAfterSeconds: expect.any(Number), retryAt: expect.any(String) },
+      rateLimit: {
+        retryAfterSeconds: expect.any(Number),
+        retryAt: expect.any(String),
+        id: 'apps.doc-store',
+        kind: 'abuse',
+      },
     });
   });
 
@@ -1811,7 +2014,7 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
     });
   });
 
-  it('the preflight from an ALLOWLISTED origin allows PUT, DELETE and PATCH too', async () => {
+  it('the preflight from an ALLOWLISTED origin allows PUT and DELETE too', async () => {
     const { _internalsForTests } = await import('~/server/middleware/block-scope.middleware');
     _internalsForTests.resetOriginCache();
     dbMock.dbRead.oauthClient.findMany.mockResolvedValue([
@@ -1825,9 +2028,7 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
     });
     expect(r.status).toBe(204);
     expect(r.headers['access-control-allow-origin']).toBe('https://contract-app.example');
-    expect(r.headers['access-control-allow-methods']).toBe(
-      'GET, POST, PUT, DELETE, PATCH, OPTIONS'
-    );
+    expect(r.headers['access-control-allow-methods']).toBe('GET, POST, PUT, DELETE, OPTIONS');
     _internalsForTests.resetOriginCache();
   });
 
@@ -2176,7 +2377,7 @@ describe('round 1: approved manifests, dot keys, CORS default, failures, deletes
     expect(await harness.raw(`SELECT 1 FROM appdata.doc WHERE app_id = $1`, [A.id])).toEqual([]);
   });
 
-  it('a collection using a deferred feature is refused at the route: no tally charge, no write budget, no moderation scan', async () => {
+  it('a collection using a deferred feature is refused at the route: no rate charge, no write budget, no moderation scan', async () => {
     const { scanSharedData, scanCounterKey } = await import(
       '~/server/services/apps/shared-data-moderation'
     );
@@ -2197,14 +2398,19 @@ describe('round 1: approved manifests, dot keys, CORS default, failures, deletes
     vi.mocked(scanSharedData).mockClear();
     vi.mocked(scanCounterKey).mockClear();
     const evalsBefore = lua.calls.length;
-    const inc = await call({ token: t, method: 'POST', path: '/budgeted/k/counters/n' });
     const put = await call({
       token: t,
       method: 'PUT',
       path: '/budgeted/k',
       body: { data: { t: 'x' } },
     });
-    for (const r of [inc, put]) {
+    const create = await call({
+      token: t,
+      method: 'POST',
+      path: '/budgeted',
+      body: { data: { t: 'x' } },
+    });
+    for (const r of [put, create]) {
       expect(r.status).toBe(400);
       expect(r.body).toMatchObject({
         code: 'invalid_request',
@@ -2285,18 +2491,9 @@ describe('the public write answers carry no store seq or record id', () => {
   afterEach(() => {
     h.unchangedWritesApps = new Set();
   });
-  // A presented document, levels off: exactly these top-level fields.
-  const DOC_FIELDS = [
-    'author',
-    'counters',
-    'createdAt',
-    'data',
-    'key',
-    'marks',
-    'updatedAt',
-    'version',
-    'viewer',
-  ];
+  // A presented document, levels off: exactly these top-level fields (no `counters`, `marks` or
+  // `viewer`: section (a)).
+  const DOC_FIELDS = ['author', 'createdAt', 'data', 'key', 'updatedAt', 'version'];
   const expectPublicDoc = (r: Reply, status: number) => {
     expect(r.status).toBe(status);
     expect(Object.keys(r.body as object).sort()).toEqual(DOC_FIELDS);
@@ -2568,23 +2765,6 @@ describe('ownedModelVersions: a manifest-declared ownership rule on document dat
     expect(r.body).toEqual(refusedBody);
   });
 
-  it('marks and counters never touch data, so they work on a document holding any version', async () => {
-    const { tokenOf } = await setup();
-    const v1 = await tokenOf(VIEWER_IDS.v1);
-    const v2 = await tokenOf(VIEWER_IDS.v2);
-    expect(
-      (await call({ token: v1, method: 'PUT', path: '/picks/k', body: pick(V1_OWN) })).status
-    ).toBe(200);
-    lookups = [];
-    expect((await call({ token: v2, method: 'PUT', path: '/picks/k/marks/vote' })).status).toBe(
-      200
-    );
-    expect(
-      (await call({ token: v2, method: 'POST', path: '/picks/k/counters/views' })).status
-    ).toBe(200);
-    expect(lookups).toEqual([]);
-  });
-
   it("[invariant guard] a collection that does not declare the rule stores another user's version unchecked", async () => {
     const { tokenOf } = await setup();
     const v1 = await tokenOf(VIEWER_IDS.v1);
@@ -2597,82 +2777,6 @@ describe('ownedModelVersions: a manifest-declared ownership rule on document dat
 // ---------------------------------------------------------------------------
 // Shared-data moderation follows the per-app shadow/enforce flags
 // ---------------------------------------------------------------------------
-
-// INVARIANT GUARD (green before the store's marks answered a sequence, and must stay green): the
-// store now answers each mark, unmark and increment's `markSeq`, and a creating increment's `seq`,
-// for the app-data service's internal route. The public route answers none of them.
-describe('the public mark and counter answers carry no mark sequence or seq', () => {
-  it('mark, a repeated mark, unmark, report, an increment, and an increment that creates its document', async () => {
-    const { A } = freshApps();
-    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
-    const other = await mint({ app: A, uid: VIEWER_IDS.v2, scopes: contract.defaultScopes });
-    expect(
-      (await call({ token: t, method: 'PUT', path: '/posts/m1', body: { data: { status: 'a' } } }))
-        .status
-    ).toBe(200);
-    const answers = [
-      await call({ token: t, method: 'PUT', path: '/posts/m1/marks/vote' }),
-      await call({ token: t, method: 'PUT', path: '/posts/m1/marks/vote' }),
-      await call({ token: t, method: 'DELETE', path: '/posts/m1/marks/vote' }),
-      await call({ token: other, method: 'PUT', path: '/posts/m1/marks/report' }),
-      await call({ token: t, method: 'POST', path: '/posts/m1/counters/views' }),
-      await call({ token: t, method: 'POST', path: '/plays/new-one/counters/plays' }),
-    ];
-    expect(answers.map((r) => ({ status: r.status, body: r.body }))).toEqual([
-      { status: 200, body: { marked: true, count: 1 } },
-      { status: 200, body: { marked: true, count: 1 } },
-      { status: 200, body: { marked: false, count: 0 } },
-      { status: 200, body: { marked: true } },
-      { status: 200, body: { value: 1 } },
-      { status: 200, body: { value: 1 } },
-    ]);
-    // Positive control: the store did take a sequence for each of the six.
-    const [mh] = await harness.raw(
-      `SELECT mh.last_mark_seq FROM appdata.mark_head mh WHERE mh.app_id = $1 AND mh.ns = 'prod'`,
-      [A.id]
-    );
-    expect(Number(mh.last_mark_seq)).toBe(6);
-  });
-
-  it('🔴 before the mark-sequence migration is applied, the same calls answer the same bodies', async () => {
-    const absent = await createPgliteHarness({ rls: true, markHead: false });
-    try {
-      h.store = createDocStore({ db: absent.db });
-      const { A } = freshApps();
-      const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
-      const other = await mint({ app: A, uid: VIEWER_IDS.v2, scopes: contract.defaultScopes });
-      expect(
-        (
-          await call({
-            token: t,
-            method: 'PUT',
-            path: '/posts/m1',
-            body: { data: { status: 'a' } },
-          })
-        ).status
-      ).toBe(200);
-      const answers = [
-        await call({ token: t, method: 'PUT', path: '/posts/m1/marks/vote' }),
-        await call({ token: t, method: 'PUT', path: '/posts/m1/marks/vote' }),
-        await call({ token: t, method: 'DELETE', path: '/posts/m1/marks/vote' }),
-        await call({ token: other, method: 'PUT', path: '/posts/m1/marks/report' }),
-        await call({ token: t, method: 'POST', path: '/posts/m1/counters/views' }),
-        await call({ token: t, method: 'POST', path: '/plays/new-one/counters/plays' }),
-      ];
-      expect(answers.map((r) => ({ status: r.status, body: r.body }))).toEqual([
-        { status: 200, body: { marked: true, count: 1 } },
-        { status: 200, body: { marked: true, count: 1 } },
-        { status: 200, body: { marked: false, count: 0 } },
-        { status: 200, body: { marked: true } },
-        { status: 200, body: { value: 1 } },
-        { status: 200, body: { value: 1 } },
-      ]);
-      expect(absent.violations).toEqual([]);
-    } finally {
-      await absent.close();
-    }
-  });
-});
 
 describe('shared-data moderation follows the per-app shadow / enforce flags', () => {
   const HITS_TABLE = 'appBlocksSharedDataHits';
@@ -2747,7 +2851,7 @@ describe('shared-data moderation follows the per-app shadow / enforce flags', ()
       for (const alert of BLOCK_ALERTS) expect(eventNames()).not.toContain(alert);
     });
 
-    it('🔴 REGRESSION: a hit on a create and on a counter-created key is recorded after the write, never refused', async () => {
+    it('🔴 REGRESSION: a hit on a create and on an app-chosen key is recorded after the write, never refused', async () => {
       const { v1 } = await setup('shadow');
       const created = await call({
         token: v1,
@@ -2757,12 +2861,13 @@ describe('shared-data moderation follows the per-app shadow / enforce flags', ()
       });
       expect(created.status).toBe(201);
       const createdKey = (created.body as { key: string }).key;
-      const counted = await call({
+      const keyed = await call({
         token: v1,
-        method: 'POST',
-        path: '/plays/contract-blocked-term/counters/plays',
+        method: 'PUT',
+        path: '/notes/contract-blocked-term',
+        body: { data: { t: 'clean' } },
       });
-      expect(counted.status).toBe(200);
+      expect(keyed.status).toBe(200);
 
       await vi.waitFor(() => expect(rowsOf(HITS_TABLE)).toHaveLength(2));
       expect(rowsOf(HITS_TABLE)).toEqual(
@@ -2776,7 +2881,7 @@ describe('shared-data moderation follows the per-app shadow / enforce flags', ()
           }),
           expect.objectContaining({
             rowKey: 'contract-blocked-term',
-            surface: 'counter',
+            surface: 'update',
             mode: 'shadow',
             blocked: 0,
           }),
@@ -2835,15 +2940,15 @@ describe('shared-data moderation follows the per-app shadow / enforce flags', ()
       expect(key).not.toHaveBeenCalled();
     });
 
-    it('a create or a counter increment that fails in the store schedules no scan', async () => {
+    it('a create or a keyed put that fails in the store schedules no scan', async () => {
       const { v1, data, key } = await setup('shadow');
       h.store = {
         ...liveStore,
         create: async () => {
           throw new Error('store create failed');
         },
-        increment: async () => {
-          throw new Error('store increment failed');
+        put: async () => {
+          throw new Error('store put failed');
         },
       } as DocStore;
       const created = await call({
@@ -2853,12 +2958,13 @@ describe('shared-data moderation follows the per-app shadow / enforce flags', ()
         body: { data: { t: 'contract-blocked-term' } },
       });
       expect(created.status).toBe(500);
-      const counted = await call({
+      const keyed = await call({
         token: v1,
-        method: 'POST',
-        path: '/plays/contract-blocked-term/counters/plays',
+        method: 'PUT',
+        path: '/notes/contract-blocked-term',
+        body: { data: { t: 'clean' } },
       });
-      expect(counted.status).toBe(500);
+      expect(keyed.status).toBe(500);
       await flushImmediates();
       expect(data).not.toHaveBeenCalled();
       expect(key).not.toHaveBeenCalled();
@@ -2887,12 +2993,13 @@ describe('shared-data moderation follows the per-app shadow / enforce flags', ()
         body: { data: { t: 'contract-blocked-term' } },
       });
       expect(put.status).toBe(200);
-      const counted = await call({
+      const keyed = await call({
         token: v1,
-        method: 'POST',
-        path: '/plays/contract-blocked-term/counters/plays',
+        method: 'PUT',
+        path: '/notes/contract-blocked-term',
+        body: { data: { t: 'clean' } },
       });
-      expect(counted.status).toBe(200);
+      expect(keyed.status).toBe(200);
       await flushImmediates();
       expect(data).not.toHaveBeenCalled();
       expect(key).not.toHaveBeenCalled();
@@ -3172,6 +3279,30 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
     } finally {
       h.unchangedWritesApps = new Set();
     }
+  });
+
+  it('a write and a read through an import carry no counters, marks or viewer', async () => {
+    const { S, C } = importApps();
+    await grant(VIEWER_IDS.v1, C, S);
+    grantPublishInSource(VIEWER_IDS.v1, S);
+    const c = await as(C, VIEWER_IDS.v1);
+    const from = { from: S.blockId };
+    const put = await call({
+      token: c,
+      method: 'PUT',
+      path: '/board/i1',
+      query: from,
+      body: { data: { title: 'x' } },
+    });
+    const got = await call({ token: c, method: 'GET', path: '/board/i1', query: from });
+    const legacy = (b: unknown) =>
+      ['counters', 'marks', 'viewer'].filter((k) => k in (b as object));
+    expect([put.status, got.status, (got.body as { data: unknown }).data]).toEqual([
+      200,
+      200,
+      { title: 'x' },
+    ]);
+    expect([legacy(put.body), legacy(got.body)]).toEqual([[], []]);
   });
 
   it('without a grant: 403 consent_required naming the scope and the source', async () => {
@@ -4211,9 +4342,7 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
     }
   });
 
-  // ── Counters and marks on the source's SHARED collections need its publish consent too ────
-
-  it("a tally through a readwrite import needs the viewer's apps:storage:publish in the source", async () => {
+  it('through a readwrite import, a removed tally path is no route, and a write: none source collection stays read-only', async () => {
     seq += 1;
     const app = (label: string, manifest: unknown): AppRow => {
       const r = {
@@ -4231,7 +4360,6 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
       storage: {
         collections: {
           board: { visibility: 'shared', write: 'own', marks: ['vote'] },
-          // `write: "none"`: no viewer authors a document, but a tally is still shared state.
           plays: { visibility: 'shared', write: 'none', counters: ['plays'] },
         },
       },
@@ -4244,7 +4372,6 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
       },
     });
     await grant(VIEWER_IDS.v1, C, S);
-    // A shared document in the source to mark, written by another viewer there.
     const made = await call({
       token: await sourceToken(S, VIEWER_IDS.v2),
       method: 'PUT',
@@ -4253,29 +4380,66 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
     });
     expect(made.status).toBe(200);
     const c = await as(C, VIEWER_IDS.v1);
-    const tallies = [
+    grantPublishInSource(VIEWER_IDS.v1, S);
+    const removed = [
       { method: 'POST', path: '/plays/p1/counters/plays', body: { by: 1 } },
       { method: 'PUT', path: '/board/b1/marks/vote' },
-      { method: 'PUT', path: '/board/b1/marks/report' },
       { method: 'DELETE', path: '/board/b1/marks/vote' },
     ];
-    for (const t of tallies) {
+    for (const t of removed) {
       const r = await call({ token: c, ...t, query: { from: S.blockId } });
-      expect(r.status, `${t.method} ${t.path}`).toBe(403);
-      expect(r.body, `${t.method} ${t.path}`).toMatchObject({
-        code: 'consent_required',
-        details: { scope: PUBLISH_SCOPE, from: S.blockId },
+      expect({
+        at: `${t.method} ${t.path}`,
+        status: r.status,
+        code: (r.body as { code?: unknown }).code,
+      }).toEqual({
+        at: `${t.method} ${t.path}`,
+        status: 404,
+        code: 'not_found',
       });
     }
+    // The report mark alias is the one mark path kept: through the import it files the report in
+    // the SOURCE, as the report API does.
+    const reported = await call({
+      token: c,
+      method: 'PUT',
+      path: '/board/b1/marks/report',
+      query: { from: S.blockId },
+    });
+    expect({ status: reported.status, body: reported.body }).toEqual({
+      status: 200,
+      body: { marked: true },
+    });
+    const reporters = await harness.raw(
+      `SELECT user_id FROM appdata.doc_mark WHERE app_id = $1 AND name = 'report'`,
+      [S.id]
+    );
+    expect(reporters.map((r) => Number(r.user_id))).toEqual([VIEWER_IDS.v1]);
+    // With the source's publish consent held, a document write to its `write: "none"`
+    // collection is still refused: the policy is read-only, never `own`.
+    const none = await call({
+      token: c,
+      method: 'PUT',
+      path: '/plays/p1',
+      body: { data: {} },
+      query: { from: S.blockId },
+    });
+    expect({ status: none.status, code: (none.body as { code?: unknown }).code }).toEqual({
+      status: 403,
+      code: 'write_policy',
+    });
     expect(
       await harness.raw(`SELECT 1 FROM appdata.doc WHERE app_id = $1 AND key = 'p1'`, [S.id])
     ).toEqual([]);
-    // With the viewer's own publish consent in the source, the same tallies land.
-    grantPublishInSource(VIEWER_IDS.v1, S);
-    for (const t of tallies) {
-      const r = await call({ token: c, ...t, query: { from: S.blockId } });
-      expect(r.status, `${t.method} ${t.path}`).toBe(200);
-    }
+    // Control: the same consent lands a write to the source's `own` collection.
+    const own = await call({
+      token: c,
+      method: 'PUT',
+      path: '/board/b2',
+      body: { data: { title: 'mine' } },
+      query: { from: S.blockId },
+    });
+    expect(own.status).toBe(200);
   });
 
   it('a read or a delete through an import never reads the source publish consent', async () => {
@@ -4452,7 +4616,7 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
       ...consumer.storage.collections.notes,
       schema: { type: 'object' },
     };
-    dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
       async ({ where }: { where: { appBlockId: string } }) =>
         where.appBlockId === S.id
           ? [
@@ -4488,6 +4652,59 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
       `SELECT d.app_id, d.schema_major FROM appdata.doc d WHERE d.key = 'own-stamp'`
     );
     expect(own).toEqual([{ app_id: C.id, schema_major: 1 }]);
+  });
+
+  it("🔴 a read through an import is served at the SOURCE app's current major, under the SOURCE app's flag", async () => {
+    const { S, C } = importApps();
+    const closed = (properties: Record<string, unknown>) => ({
+      type: 'object',
+      additionalProperties: false,
+      properties,
+    });
+    const R1 = closed({ name: { type: 'string' }, keep: { type: 'number' } });
+    const R2 = closed({ title: { type: 'string' }, keep: { type: 'number' } });
+    const source = S.manifest as { storage: { collections: Record<string, object> } };
+    const sourceV1 = {
+      ...(S.manifest as object),
+      storage: {
+        collections: {
+          ...source.storage.collections,
+          notes: { visibility: 'private', schema: R1 },
+        },
+      },
+    };
+    source.storage.collections.notes = {
+      visibility: 'private',
+      schema: R2,
+      migrations: [{ op: 'rename', from: '/name', to: '/title' }],
+    };
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
+      async ({ where }: { where: { appBlockId: string } }) =>
+        where.appBlockId === S.id
+          ? [{ id: `pubreq_${S.id}_v1`, manifest: sourceV1, reviewedAt: new Date('2026-10-01') }]
+          : []
+    );
+    const config = parseManifestStorage(sourceV1).collections.get('notes');
+    if (!config) throw new Error('sourceV1 does not declare notes');
+    await liveStore.put(
+      { appId: S.id, ns: 'prod', viewerUid: VIEWER_IDS.v1 },
+      { name: 'notes', config, schemaMajor: 1 },
+      'n-served',
+      { name: 'Sage', keep: 37 }
+    );
+    await grant(VIEWER_IDS.v1, C, S);
+    const c = await as(C, VIEWER_IDS.v1);
+    const read = () =>
+      call({ token: c, method: 'GET', path: '/notes/n-served', query: { from: S.blockId } });
+
+    // The CONSUMER's flag does not serve the source's documents.
+    h.serveTimeApps = new Set([C.id]);
+    expect((await read()).body).toMatchObject({ data: { name: 'Sage', keep: 37 } });
+
+    h.serveTimeApps = new Set([S.id]);
+    const served = await read();
+    expect(served.status).toBe(200);
+    expect(served.body).toMatchObject({ key: 'n-served', data: { title: 'Sage', keep: 37 } });
   });
 });
 
@@ -4610,14 +4827,11 @@ describe('content levels (app-blocks-shared-doc-levels): read gate and read-only
     expect(got.status).toBe(200);
     expect(Object.keys(got.body as object).sort()).toEqual([
       'author',
-      'counters',
       'createdAt',
       'data',
       'key',
-      'marks',
       'updatedAt',
       'version',
-      'viewer',
     ]);
     expect(await stored(A.id, 'p1')).toEqual({ level: null, rating_status: null });
   });
@@ -4954,12 +5168,7 @@ describe('orchestrator media links in shared data are refused in every moderatio
 
   it.each([
     ['a document key', 'PUT', '/posts/orchestration.civitai.com', { data: { caption: 'fine' } }],
-    [
-      'a counter key that creates a document',
-      'POST',
-      '/plays/orchestration.civitai.com/counters/plays',
-      undefined,
-    ],
+    ['a key in another collection', 'PUT', '/notes/orchestration.civitai.com', { data: {} }],
   ] as const)('an orchestrator host as %s is refused', async (_label, method, path, body) => {
     h.moderationMode = 'off';
     const { A } = freshApps();
@@ -5142,5 +5351,1178 @@ describe('the app-data shadow read: handed each list after the response, never a
     });
     expect(hanging.status).toBe(200);
     expect(hanging.body).toEqual(plain.body);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// VIEWER-KEYED DOCUMENTS (docs/app-storage-generic-core.md, "Viewer-keyed documents"): `keyedBy`
+// collections and the `/:c/@me[/:parent]` routes, end to end through this file's harness. The
+// fixtures are pairwise distinct: two viewers whose ids appear nowhere else, parents that are not
+// prefixes of each other, collections whose names match no parent.
+// ---------------------------------------------------------------------------
+
+const VK_SCOPES = ['apps:storage', 'apps:storage:publish'];
+const VK_SECRET = 'viewer-keyed-test-secret-5f0c9a7e2b';
+const VK_OPEN_FLAG = 'app-blocks-storage-viewer-keyed-open';
+const VK_P1 = '01JD3Q8M5Z4X2V7K9C6B1N0RTA';
+const VK_P2 = 'record-two';
+const VK_DIGEST = /^[a-z2-7]{26}$/;
+const VK_MANIFEST = {
+  scopes: VK_SCOPES,
+  storage: {
+    collections: {
+      votes: { visibility: 'shared', write: 'own', keyedBy: 'parent+viewer' },
+      likes: { visibility: 'shared', write: 'own', keyedBy: 'viewer' },
+      records: { visibility: 'shared', write: 'own' },
+      drafts: { visibility: 'private' },
+      plays: { visibility: 'shared', write: 'none', counters: ['plays'] },
+    },
+  },
+};
+type VkDoc = { key: string; data: Record<string, unknown>; version: number };
+
+const vkApp = () => freshApps('approved', VK_MANIFEST).A;
+const vkMint = (app: AppRow, uid: number | null) => mint({ app, uid, scopes: VK_SCOPES });
+const vkCall = (
+  token: string,
+  method: string,
+  segments: string[],
+  opts: { body?: unknown; query?: Record<string, string> } = {}
+) => call({ token, method, path: `/${segments.join('/')}`, body: opts.body, query: opts.query });
+const vkMe = (coll: string, parent?: string) =>
+  parent === undefined ? [coll, '@me'] : [coll, '@me', parent];
+const vkPutMine = (
+  t: string,
+  coll: string,
+  parent: string | undefined,
+  data: object,
+  ifVersion?: number
+) =>
+  vkCall(t, 'PUT', vkMe(coll, parent), {
+    body: ifVersion === undefined ? { data } : { data, ifVersion },
+  });
+const vkGetMine = (t: string, coll: string, parent?: string) =>
+  vkCall(t, 'GET', vkMe(coll, parent));
+const vkDeleteMine = (t: string, coll: string, parent?: string) =>
+  vkCall(t, 'DELETE', vkMe(coll, parent));
+async function vkOk(p: Promise<Reply>, status = 200): Promise<Reply> {
+  const r = await p;
+  expect(r.status, JSON.stringify(r.body)).toBe(status);
+  return r;
+}
+async function vkRefused(p: Promise<Reply>, status: number, code: string, reason?: string) {
+  const r = await p;
+  expect(r.status, JSON.stringify(r.body)).toBe(status);
+  expect(r.body).toMatchObject({ code, ...(reason ? { details: { reason } } : {}) });
+  return r;
+}
+/** Every stored shared row of a collection: key, data, version, author. */
+const vkRows = (app: AppRow, coll: string) =>
+  harness.raw(
+    `SELECT key, data, version::int AS version, author_uid::int AS author_uid
+       FROM appdata.doc WHERE app_id = $1 AND ns = 'prod' AND coll = $2 AND scope_uid = 0
+       ORDER BY key`,
+    [app.id, coll]
+  );
+/** Every (entityId, context) the viewer-keyed switch was evaluated with. */
+const vkOpenEvaluations = () =>
+  h.isFlipt.mock.calls
+    .filter(([flag]) => flag === VK_OPEN_FLAG)
+    .map(([, entityId, context]) => ({ entityId, context }));
+/** Every key handed to the key scan since the case began. */
+async function vkKeyScans(): Promise<string[]> {
+  const m = await import('~/server/services/apps/shared-data-moderation');
+  return vi.mocked(m.scanCounterKey).mock.calls.map((c) => c[0]);
+}
+
+describe('viewer-keyed documents', () => {
+  let VK_V1 = 0;
+  let VK_V2 = 0;
+  beforeEach(async () => {
+    VK_V1 = VIEWER_IDS.v1;
+    VK_V2 = VIEWER_IDS.v2;
+    h.vkOpen = new Map([
+      ['votes', true],
+      ['likes', true],
+    ]);
+    h.isFlipt.mockClear();
+    const m = await import('~/server/services/apps/shared-data-moderation');
+    vi.mocked(m.scanCounterKey).mockClear();
+    envMock.set({ APP_STORAGE_VIEWER_KEY_SECRET: VK_SECRET });
+  });
+  afterEach(() => {
+    h.vkOpen = new Map();
+    envMock.set({ APP_STORAGE_VIEWER_KEY_SECRET: undefined });
+  });
+
+  describe('parent+viewer: one document per viewer per parent', () => {
+    it('🔴 two viewers on one parent get different keys, and neither can touch the other’s', async () => {
+      const A = vkApp();
+      const [t1, t2] = [await vkMint(A, VK_V1), await vkMint(A, VK_V2)];
+      const mine1 = (await vkOk(vkPutMine(t1, 'votes', VK_P1, { value: 1 }))).body as VkDoc;
+      const mine2 = (await vkOk(vkPutMine(t2, 'votes', VK_P1, { value: -1 }))).body as VkDoc;
+      expect(mine1.key.startsWith(`${VK_P1}:`)).toBe(true);
+      expect(mine2.key.startsWith(`${VK_P1}:`)).toBe(true);
+      expect(mine1.key.slice(VK_P1.length + 1)).toMatch(VK_DIGEST);
+      expect(mine2.key.slice(VK_P1.length + 1)).toMatch(VK_DIGEST);
+      expect(mine1.key).not.toBe(mine2.key);
+      // No response carries a numeric user id: the key is a digest of it.
+      for (const uid of [VK_V1, VK_V2])
+        expect(JSON.stringify([mine1, mine2])).not.toContain(String(uid));
+
+      // Each `@me` reaches only its own viewer's document.
+      expect(((await vkOk(vkGetMine(t1, 'votes', VK_P1))).body as VkDoc).data).toEqual({
+        value: 1,
+      });
+      expect(((await vkOk(vkGetMine(t2, 'votes', VK_P1))).body as VkDoc).data).toEqual({
+        value: -1,
+      });
+
+      // Viewer 2 cannot reach viewer 1's document by its key: writes by key are refused outright.
+      await vkRefused(
+        vkCall(t2, 'PUT', ['votes', mine1.key], { body: { data: { value: -1 } } }),
+        400,
+        'invalid_request',
+        'viewer_keyed'
+      );
+      await vkRefused(
+        vkCall(t2, 'DELETE', ['votes', mine1.key]),
+        400,
+        'invalid_request',
+        'viewer_keyed'
+      );
+
+      // Viewer 2 deleting their own leaves viewer 1's.
+      expect((await vkOk(vkDeleteMine(t2, 'votes', VK_P1))).body).toEqual({ deleted: true });
+      await vkRefused(vkGetMine(t2, 'votes', VK_P1), 404, 'not_found');
+      expect(await vkRows(A, 'votes')).toEqual([
+        { key: mine1.key, data: { value: 1 }, version: 1, author_uid: VK_V1 },
+      ]);
+    });
+
+    it('the same viewer and parent address one stable document; ifVersion applies as to a put', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      const first = (await vkOk(vkPutMine(t1, 'votes', VK_P1, { value: 1 }))).body as VkDoc;
+      const again = (await vkOk(vkPutMine(t1, 'votes', VK_P1, { value: 0 }))).body as VkDoc;
+      expect(again.key).toBe(first.key);
+      expect(again.version).toBe(2);
+      // A second token for the same viewer derives the same key.
+      const fresh = (await vkOk(vkGetMine(await vkMint(A, VK_V1), 'votes', VK_P1))).body as VkDoc;
+      expect(fresh).toMatchObject({ key: first.key, data: { value: 0 }, version: 2 });
+      await vkRefused(vkPutMine(t1, 'votes', VK_P1, { value: 1 }, 0), 409, 'version_conflict');
+      // Another parent is another document.
+      const other = (await vkOk(vkPutMine(t1, 'votes', VK_P2, { value: 1 }))).body as VkDoc;
+      expect(other.key.startsWith(`${VK_P2}:`)).toBe(true);
+      expect((await vkRows(A, 'votes')).map((r) => r.key).sort()).toEqual(
+        [first.key, other.key].sort()
+      );
+    });
+
+    it('keyPrefix=<parent>: lists exactly one parent’s documents, author=me the viewer’s own', async () => {
+      const A = vkApp();
+      const [t1, t2] = [await vkMint(A, VK_V1), await vkMint(A, VK_V2)];
+      const a = (await vkOk(vkPutMine(t1, 'votes', VK_P1, { value: 1 }))).body as VkDoc;
+      const b = (await vkOk(vkPutMine(t2, 'votes', VK_P1, { value: 1 }))).body as VkDoc;
+      const c = (await vkOk(vkPutMine(t1, 'votes', VK_P2, { value: -1 }))).body as VkDoc;
+      const keysOf = (r: Reply) => (r.body as { items: VkDoc[] }).items.map((d) => d.key).sort();
+      const byParent = await vkOk(
+        vkCall(await vkMint(A, null), 'GET', ['votes'], { query: { keyPrefix: `${VK_P1}:` } })
+      );
+      expect(keysOf(byParent)).toEqual([a.key, b.key].sort());
+      const minePage = await vkOk(vkCall(t1, 'GET', ['votes'], { query: { author: 'me' } }));
+      expect(keysOf(minePage)).toEqual([a.key, c.key].sort());
+    });
+  });
+
+  describe('the parent grammar: [A-Za-z0-9._-]{1,96}, not only dots', () => {
+    const at96 = `${'a1.B_-'.repeat(16)}`;
+    it.each([
+      ['one character', 'q'],
+      ['a ULID', VK_P1],
+      ['96 characters', at96],
+      ['dots beside other characters', '.a.'],
+    ])('accepted: %s', async (_label, parent) => {
+      const A = vkApp();
+      expect(parent.length).toBeLessThanOrEqual(96);
+      await vkRefused(vkGetMine(await vkMint(A, VK_V1), 'votes', parent), 404, 'not_found');
+    });
+
+    it.each([
+      ['97 characters', `${at96}z`],
+      ['a colon (it would break keyPrefix=<parent>:)', 'a:b'],
+      ['only dots', '..'],
+      ['one dot', '.'],
+      ['a space', 'a b'],
+      ['non-ASCII', 'é'],
+      ['an @', 'a@b'],
+    ])('refused invalid_parent: %s', async (_label, parent) => {
+      const A = vkApp();
+      await vkRefused(
+        vkGetMine(await vkMint(A, VK_V1), 'votes', parent),
+        400,
+        'invalid_request',
+        'invalid_parent'
+      );
+    });
+
+    it('a parent+viewer collection needs a parent; a viewer collection refuses one', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      await vkRefused(vkGetMine(t1, 'votes'), 400, 'invalid_request', 'parent_required');
+      await vkRefused(vkGetMine(t1, 'likes', VK_P1), 400, 'invalid_request', 'parent_not_allowed');
+      await vkRefused(vkGetMine(t1, 'records'), 400, 'invalid_request', 'not_viewer_keyed');
+    });
+  });
+
+  describe('keyedBy viewer: one document per viewer', () => {
+    it('the key is the bare digest, distinct per viewer', async () => {
+      const A = vkApp();
+      const k1 = (
+        (await vkOk(vkPutMine(await vkMint(A, VK_V1), 'likes', undefined, { on: true })))
+          .body as VkDoc
+      ).key;
+      const k2 = (
+        (await vkOk(vkPutMine(await vkMint(A, VK_V2), 'likes', undefined, { on: true })))
+          .body as VkDoc
+      ).key;
+      expect(k1).toMatch(VK_DIGEST);
+      expect(k2).toMatch(VK_DIGEST);
+      expect(k1).not.toBe(k2);
+    });
+  });
+
+  describe('refusals', () => {
+    it('🔴 anonymous: every @me op, reads included, is 401 sign_in_required; reads by key and list stay open', async () => {
+      const A = vkApp();
+      const mine = (await vkOk(vkPutMine(await vkMint(A, VK_V1), 'votes', VK_P1, { value: 1 })))
+        .body as VkDoc;
+      const anon = await vkMint(A, null);
+      for (const r of [
+        vkGetMine(anon, 'votes', VK_P1),
+        vkPutMine(anon, 'votes', VK_P1, { value: 1 }),
+        vkDeleteMine(anon, 'votes', VK_P1),
+        vkGetMine(anon, 'likes'),
+        vkPutMine(anon, 'likes', undefined, { on: true }),
+      ]) {
+        await vkRefused(r, 401, 'sign_in_required');
+      }
+      expect(((await vkOk(vkCall(anon, 'GET', ['votes', mine.key]))).body as VkDoc).key).toBe(
+        mine.key
+      );
+      await vkOk(vkCall(anon, 'GET', ['votes']));
+    });
+
+    it('🔴 a raw-key create, put or delete on a viewer-keyed collection is 400 viewer_keyed; a plain collection is unaffected', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      const raw = `${VK_P1}:${'a'.repeat(26)}`;
+      await vkRefused(
+        vkCall(t1, 'POST', ['votes'], { body: { data: { value: 1 } } }),
+        400,
+        'invalid_request',
+        'viewer_keyed'
+      );
+      await vkRefused(
+        vkCall(t1, 'PUT', ['votes', raw], { body: { data: { value: 1 } } }),
+        400,
+        'invalid_request',
+        'viewer_keyed'
+      );
+      await vkRefused(vkCall(t1, 'DELETE', ['votes', raw]), 400, 'invalid_request', 'viewer_keyed');
+      expect(await vkRows(A, 'votes')).toEqual([]);
+      // Control: the same put on a collection without keyedBy writes.
+      await vkOk(vkCall(t1, 'PUT', ['records', raw], { body: { data: { value: 1 } } }));
+    });
+
+    it('🔴 a declared write:"none" collection is read-only to every viewer document write (write_policy)', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      await vkRefused(vkCall(t1, 'POST', ['plays'], { body: { data: {} } }), 403, 'write_policy');
+      await vkRefused(
+        vkCall(t1, 'PUT', ['plays', 'item-1'], { body: { data: {} } }),
+        403,
+        'write_policy'
+      );
+      await vkRefused(vkCall(t1, 'DELETE', ['plays', 'item-1']), 403, 'write_policy');
+      expect(await vkRows(A, 'plays')).toEqual([]);
+    });
+
+    it('🔴 the derivation secret unset or blank: every @me op answers 503, nothing is written', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      for (const value of [undefined, '   ']) {
+        envMock.set({ APP_STORAGE_VIEWER_KEY_SECRET: value });
+        await vkRefused(vkGetMine(t1, 'votes', VK_P1), 503, 'service_unavailable');
+        await vkRefused(vkPutMine(t1, 'votes', VK_P1, { value: 1 }), 503, 'service_unavailable');
+        await vkRefused(
+          vkPutMine(t1, 'likes', undefined, { on: true }),
+          503,
+          'service_unavailable'
+        );
+        // GET / folds the secret in: with both switches open, neither collection reports open.
+        const unset = (await vkOk(vkCall(t1, 'GET', []))).body as {
+          collections: Record<string, Record<string, unknown>>;
+        };
+        expect([unset.collections.votes.open, unset.collections.likes.open]).toEqual([
+          false,
+          false,
+        ]);
+      }
+      expect(await vkRows(A, 'votes')).toEqual([]);
+      expect(await vkRows(A, 'likes')).toEqual([]);
+      // Positive control: the same calls succeed, and GET / says open, once it is set.
+      envMock.set({ APP_STORAGE_VIEWER_KEY_SECRET: VK_SECRET });
+      await vkOk(vkPutMine(t1, 'votes', VK_P1, { value: 1 }));
+      const info = (await vkOk(vkCall(t1, 'GET', []))).body as {
+        collections: Record<string, Record<string, unknown>>;
+      };
+      expect([info.collections.votes.open, info.collections.likes.open]).toEqual([true, true]);
+    });
+  });
+
+  describe('the per-collection switch', () => {
+    it('🔴 a development namespace is always open: the closed switch is never evaluated there', async () => {
+      h.vkOpen.set('votes', false);
+      const A = vkApp();
+      const dev = await mintDevReal(A, VK_V1, VK_SCOPES);
+      const mine = (await vkOk(vkPutMine(dev, 'votes', VK_P1, { value: 1 }))).body as VkDoc;
+      expect(mine.key.startsWith(`${VK_P1}:`)).toBe(true);
+      await vkOk(vkDeleteMine(dev, 'votes', VK_P1));
+      expect(vkOpenEvaluations()).toEqual([]);
+      // Positive control: the same write with a production token is refused, and evaluated.
+      await vkRefused(
+        vkPutMine(await vkMint(A, VK_V1), 'votes', VK_P1, { value: 1 }),
+        403,
+        'write_policy',
+        'viewer_keyed_closed'
+      );
+      expect(vkOpenEvaluations()).toEqual([{ entityId: A.id, context: { collection: 'votes' } }]);
+    });
+
+    it('🔴 closed: @me writes are 403 write_policy, reads work, and GET / says open: false', async () => {
+      h.vkOpen.set('votes', false);
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      await vkRefused(
+        vkPutMine(t1, 'votes', VK_P1, { value: 1 }),
+        403,
+        'write_policy',
+        'viewer_keyed_closed'
+      );
+      await vkRefused(vkDeleteMine(t1, 'votes', VK_P1), 403, 'write_policy', 'viewer_keyed_closed');
+      await vkRefused(vkGetMine(t1, 'votes', VK_P1), 404, 'not_found');
+      expect(await vkRows(A, 'votes')).toEqual([]);
+      // Evaluated for this app and this collection.
+      expect(vkOpenEvaluations()).toContainEqual({
+        entityId: A.id,
+        context: { collection: 'votes' },
+      });
+
+      const info = (await vkOk(vkCall(t1, 'GET', []))).body as {
+        collections: Record<string, Record<string, unknown>>;
+      };
+      expect(info.collections.votes).toMatchObject({ keyedBy: 'parent+viewer', open: false });
+      expect(info.collections.likes).toMatchObject({ keyedBy: 'viewer', open: true });
+      expect(info.collections.records).not.toHaveProperty('keyedBy');
+      expect(info.collections.records).not.toHaveProperty('open');
+
+      // Another collection's switch is its own: likes is open.
+      await vkOk(vkPutMine(t1, 'likes', undefined, { on: true }));
+      // Opened: the same write lands.
+      h.vkOpen.set('votes', true);
+      await vkOk(vkPutMine(t1, 'votes', VK_P1, { value: 1 }));
+    });
+  });
+
+  describe('platform policies on @me writes', () => {
+    it('🔴 the content scan sees the PARENT, never the derived key', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      await vkOk(vkPutMine(t1, 'votes', VK_P1, { value: 1 }));
+      expect(await vkKeyScans()).toEqual([VK_P1]);
+      // keyedBy viewer has no parent: no key is scanned at all.
+      await vkOk(vkPutMine(t1, 'likes', undefined, { on: true }));
+      expect(await vkKeyScans()).toEqual([VK_P1]);
+      // A blocked parent is refused as a blocked key would be, and nothing is written.
+      const r = await vkRefused(
+        vkPutMine(t1, 'votes', 'contract-blocked-term', { value: 1 }),
+        422,
+        'content_rejected'
+      );
+      expect((r.body as { details: { field: string } }).details.field).toBe('key');
+      expect((await vkRows(A, 'votes')).map((d) => String(d.key).split(':')[0])).toEqual([VK_P1]);
+    });
+
+    it('a blocked body is refused as on any shared put', async () => {
+      const A = vkApp();
+      await vkRefused(
+        vkPutMine(await vkMint(A, VK_V1), 'votes', VK_P1, { text: 'contract-blocked-term' }),
+        422,
+        'content_rejected'
+      );
+      expect(await vkRows(A, 'votes')).toEqual([]);
+    });
+  });
+
+  describe('🔴 no path writes a viewer-keyed collection at a key the client names', () => {
+    it('the route: the removed publish and tally paths are no route on a viewer-keyed collection either', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      const key = `${VK_P1}:${'b'.repeat(26)}`;
+      await vkOk(vkCall(t1, 'PUT', ['drafts', key], { body: { data: { value: 1 } } }));
+      for (const r of [
+        vkCall(t1, 'POST', ['_publish', 'votes'], { body: { from: 'drafts', keys: [key] } }),
+        vkCall(t1, 'POST', ['_unpublish', 'votes'], { body: { keys: [key] } }),
+        vkCall(t1, 'PUT', ['votes', key, 'marks', 'vote']),
+        vkCall(t1, 'POST', ['likes', key, 'counters', 'plays'], { body: { by: 1 } }),
+      ]) {
+        await vkRefused(r, 404, 'not_found');
+      }
+      // The tally PATCH: the path exists, the method does not.
+      const patch = await vkCall(t1, 'PATCH', ['votes', key], { body: { $mark: 'vote' } });
+      expect({
+        status: patch.status,
+        allow: patch.headers.allow,
+        code: (patch.body as { code?: unknown }).code,
+      }).toEqual({
+        status: 405,
+        allow: 'GET, PUT, DELETE',
+        code: 'method_not_allowed',
+      });
+      expect(await vkRows(A, 'votes')).toEqual([]);
+    });
+
+    it('the store: a report stays possible on a viewer-keyed document', async () => {
+      const A = vkApp();
+      const ctx = { appId: A.id, ns: 'prod', viewerUid: VK_V1 };
+      const keyed: DocCollection = {
+        name: 'votes',
+        config: {
+          kind: 'docs',
+          visibility: 'shared',
+          write: 'own',
+          counters: [],
+          marks: [],
+          indexes: new Map(),
+          showAuthor: false,
+          keyedBy: 'parent+viewer',
+        },
+      };
+      const reasonOf = (p: Promise<unknown>) =>
+        p.then(
+          () => 'resolved',
+          (e: { code?: string; details?: { reason?: string } }) => `${e.code}:${e.details?.reason}`
+        );
+      // It passes the collection checks and finds no document.
+      const key = `${VK_P2}:${'c'.repeat(26)}`;
+      expect(await reasonOf(liveStore.report(ctx, keyed, key))).toBe('not_found:undefined');
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Rollout step 5 (docs/app-storage-generic-core.md): marks, counters, their tallies, counter
+// documents and server-side publish are REMOVED. Pinned here:
+//   (a) no document reply carries `counters`, `marks` or `viewer`. `@civitai/sdk` 0.14 through
+//       0.32 refuses such a reply (its `toDocument`, the same code in each of those releases,
+//       ported below as `sdk030ToDocument`), which is why an app that declares storage cannot be
+//       submitted or approved on one (`storage-sdk-floor.ts`). An info reply's collections carry
+//       no `counters` or `marks` either (see (b));
+//   (b) approved manifests that still DECLARE marks, counters or `write: "none"` (the shapes two
+//       approved apps hold) keep parsing and serving: their plain documents work, the
+//       declarations are inert, and `write: "none"` is read-only, never `own`;
+//   (c) every removed route answers exactly as an unknown route does, with no deprecation
+//       header, and writes nothing.
+// ---------------------------------------------------------------------------
+
+/**
+ * A LITERAL PORT of `toDocument` (and the `toCounts` / `toAuthor` / `toDate` it calls) from
+ * `@civitai/sdk` 0.30.1, `dist/doc-store/index.js` (byte-identical in 0.14.0 and 0.32.0; 0.33.0
+ * is the first lenient one): what every app bundle built on 0.14 to 0.32 does with
+ * each document a storage call answers. It throws "malformed" on a reply without `counters` /
+ * `marks` objects of numbers, or without `viewer` (null, or `{ marks: string[] }`). Kept as the
+ * SDK wrote it, so a reply that passes here passes there.
+ */
+function sdk030ToDocument(reply: unknown, op: string): unknown {
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    v != null && typeof v === 'object' && !Array.isArray(v);
+  const fail = (what: string) => new Error(`storage ${op}: ${what}`);
+  const toDate = (value: unknown, field: string) => {
+    const at = typeof value === 'string' ? new Date(value) : new Date(Number.NaN);
+    if (Number.isNaN(at.getTime())) throw fail(`malformed \`${field}\``);
+    return at;
+  };
+  const toAuthor = (value: unknown) => {
+    if (isRecord(value)) {
+      if (value.kind === 'app' || value.kind === 'counter') return { kind: value.kind };
+      if (value.kind === 'user' && typeof value.isViewer === 'boolean') {
+        return { kind: 'user', isViewer: value.isViewer };
+      }
+    }
+    throw fail('malformed `author`');
+  };
+  const toCounts = (value: unknown, field: string) => {
+    if (!isRecord(value) || Object.values(value).some((n) => typeof n !== 'number')) {
+      throw fail(`malformed \`${field}\``);
+    }
+    return { ...value };
+  };
+  if (
+    !isRecord(reply) ||
+    typeof reply.key !== 'string' ||
+    !isRecord(reply.data) ||
+    typeof reply.version !== 'number'
+  ) {
+    throw fail('reply is not a document');
+  }
+  const viewer = reply.viewer;
+  if (
+    viewer !== null &&
+    !(
+      isRecord(viewer) &&
+      Array.isArray(viewer.marks) &&
+      viewer.marks.every((m) => typeof m === 'string')
+    )
+  ) {
+    throw fail('malformed `viewer`');
+  }
+  return {
+    key: reply.key,
+    data: reply.data,
+    version: reply.version,
+    createdAt: toDate(reply.createdAt, 'createdAt'),
+    updatedAt: toDate(reply.updatedAt, 'updatedAt'),
+    author: toAuthor(reply.author),
+    counters: toCounts(reply.counters, 'counters'),
+    marks: toCounts(reply.marks, 'marks'),
+    viewer: viewer === null ? null : { marks: [...(viewer as { marks: string[] }).marks] },
+  };
+}
+
+const GONE_SCOPES = ['apps:storage', 'apps:storage:publish'];
+
+/** A manifest exercising every shape: a private and a shared collection declaring nothing, and
+ *  a shared one that still declares marks and counters. */
+const GONE_MANIFEST = {
+  scopes: GONE_SCOPES,
+  storage: {
+    collections: {
+      prefs: { visibility: 'private' },
+      board: { visibility: 'shared', write: 'own' },
+      posts: { visibility: 'shared', write: 'own', marks: ['vote'], counters: ['views'] },
+    },
+  },
+};
+
+/**
+ * The declarations the two approved apps that still declare removed primitives hold
+ * (docs/app-storage-generic-core.md, "Inventory"): a counter-only `write: "none"` collection
+ * (`plays`, counter `plays`) and a shared collection with a `vote` mark (`picks`). Each beside a
+ * plain collection, as an app's manifest has.
+ */
+const COUNTER_APP_MANIFEST = {
+  scopes: GONE_SCOPES,
+  storage: {
+    collections: {
+      plays: { visibility: 'shared', write: 'none', counters: ['plays'] },
+      saves: { visibility: 'private' },
+    },
+  },
+};
+const MARK_APP_MANIFEST = {
+  scopes: GONE_SCOPES,
+  storage: {
+    collections: {
+      picks: { visibility: 'shared', write: 'own', marks: ['vote'] },
+      prefs: { visibility: 'private' },
+    },
+  },
+};
+
+const goneMint = (app: AppRow, uid: number | null) => mint({ app, uid, scopes: GONE_SCOPES });
+const goneBody = (r: Reply) => r.body as Record<string, unknown>;
+
+async function goneOk(p: Promise<Reply>, status = 200): Promise<Reply> {
+  const r = await p;
+  expect(r.status, JSON.stringify(r.body)).toBe(status);
+  return r;
+}
+
+/** Every row any removed primitive could have written for one app, by table. */
+async function goneTallyRows(app: AppRow) {
+  const count = async (table: string) =>
+    Number(
+      (
+        await harness.raw(`SELECT count(*)::int AS n FROM appdata.${table} WHERE app_id = $1`, [
+          app.id,
+        ])
+      )[0].n
+    );
+  return {
+    doc_tally: await count('doc_tally'),
+    doc_mark: await count('doc_mark'),
+    mark_head: await count('mark_head'),
+  };
+}
+
+const NO_TALLY_ROWS = { doc_tally: 0, doc_mark: 0, mark_head: 0 };
+
+// ---------------------------------------------------------------------------
+// (a) The SDK compatibility fields
+// ---------------------------------------------------------------------------
+
+describe('(a) no document reply carries counters, marks or viewer', () => {
+  const LEGACY = ['counters', 'marks', 'viewer'];
+  /** The legacy keys a reply body carries: `[]` is the contract. */
+  const legacyKeys = (d: unknown) => LEGACY.filter((k) => k in (d as object));
+
+  it('the port of the SDK parse refuses a reply without them (instrument control)', () => {
+    const doc = {
+      key: 'k',
+      data: {},
+      version: 1,
+      createdAt: '2026-11-24T00:00:00.000Z',
+      updatedAt: '2026-11-24T00:00:00.000Z',
+      author: { kind: 'user', isViewer: true },
+    };
+    expect(() => sdk030ToDocument(doc, 'get')).toThrow('malformed `viewer`');
+    expect(() => sdk030ToDocument({ ...doc, viewer: null }, 'get')).toThrow('malformed `counters`');
+    expect(() => sdk030ToDocument({ ...doc, viewer: null, counters: {} }, 'get')).toThrow(
+      'malformed `marks`'
+    );
+    // Positive control: with the three fields empty it parses.
+    expect(
+      sdk030ToDocument({ ...doc, viewer: null, counters: {}, marks: {} }, 'get')
+    ).toMatchObject({ key: 'k', counters: {}, marks: {}, viewer: null });
+  });
+
+  it('create, put, an unchanged put, get, list and get-many (signed in) and an anonymous get carry none of them, on a declaring collection too', async () => {
+    const app = freshApps('approved', GONE_MANIFEST).A;
+    h.unchangedWritesApps = new Set([app.id]);
+    try {
+      const t = await goneMint(app, VIEWER_IDS.v1);
+      const anon = await goneMint(app, null);
+      const put = { token: t, method: 'PUT', path: '/posts/s1', body: { data: { n: 3 } } };
+      const docs: [string, unknown][] = [
+        [
+          'create',
+          goneBody(
+            await goneOk(
+              call({ token: t, method: 'POST', path: '/board', body: { data: {} } }),
+              201
+            )
+          ),
+        ],
+        [
+          'put private',
+          goneBody(
+            await goneOk(call({ token: t, method: 'PUT', path: '/prefs/p1', body: { data: {} } }))
+          ),
+        ],
+        ['put shared', goneBody(await goneOk(call(put)))],
+        ['unchanged put', goneBody(await goneOk(call(put)))],
+        ['get', goneBody(await goneOk(call({ token: t, method: 'GET', path: '/posts/s1' })))],
+        [
+          'get private',
+          goneBody(await goneOk(call({ token: t, method: 'GET', path: '/prefs/p1' }))),
+        ],
+        [
+          'anonymous get',
+          goneBody(await goneOk(call({ token: anon, method: 'GET', path: '/posts/s1' }))),
+        ],
+      ];
+      const list = await goneOk(call({ token: t, method: 'GET', path: '/posts' }));
+      const many = await goneOk(
+        call({ token: t, method: 'POST', path: '/_get/posts', body: { keys: ['s1'] } })
+      );
+      for (const d of goneBody(list).items as unknown[]) docs.push(['list item', d]);
+      for (const d of goneBody(many).items as unknown[]) docs.push(['get-many item', d]);
+      // Every shape answered a document (the list and get-many each held one).
+      expect(docs.map(([op]) => op)).toEqual([
+        'create',
+        'put private',
+        'put shared',
+        'unchanged put',
+        'get',
+        'get private',
+        'anonymous get',
+        'list item',
+        'get-many item',
+      ]);
+      expect(docs.map(([op, d]) => [op, legacyKeys(d)])).toEqual(docs.map(([op]) => [op, []]));
+    } finally {
+      h.unchangedWritesApps = new Set();
+    }
+  });
+
+  it('a viewer-keyed `@me` put and get carry none of them', async () => {
+    h.vkOpen = new Map([['votes', true]]);
+    envMock.set({ APP_STORAGE_VIEWER_KEY_SECRET: VK_SECRET });
+    try {
+      const t = await vkMint(vkApp(), VIEWER_IDS.v1);
+      const put = (await vkOk(vkPutMine(t, 'votes', VK_P1, { value: 1 }))).body;
+      const got = (await vkOk(vkGetMine(t, 'votes', VK_P1))).body;
+      expect([(got as { data: unknown }).data, legacyKeys(put), legacyKeys(got)]).toEqual([
+        { value: 1 },
+        [],
+        [],
+      ]);
+    } finally {
+      h.vkOpen = new Map();
+      envMock.set({ APP_STORAGE_VIEWER_KEY_SECRET: undefined });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (b) Approved manifests that still declare the removed primitives
+// ---------------------------------------------------------------------------
+
+describe('(b) an approved manifest declaring marks, counters or write "none" keeps parsing and serving', () => {
+  it('both manifests parse on the serving path (every feature on), with their declarations kept', () => {
+    for (const manifest of [COUNTER_APP_MANIFEST, MARK_APP_MANIFEST]) {
+      expect(parseManifestStorage(manifest, APP_STORAGE_ALL_FEATURES_ON).errors).toEqual([]);
+    }
+    const plays = parseManifestStorage(
+      COUNTER_APP_MANIFEST,
+      APP_STORAGE_ALL_FEATURES_ON
+    ).collections.get('plays');
+    expect([plays?.write, plays?.counters]).toEqual(['none', ['plays']]);
+  });
+
+  it('the mark app: its plain documents serve, info carries no marks or counters keys, and the declared mark is not a route', async () => {
+    const app = freshApps('approved', MARK_APP_MANIFEST).A;
+    const t = await goneMint(app, VIEWER_IDS.v1);
+    const info = await goneOk(call({ token: t, method: 'GET', path: '' }));
+    const collections = goneBody(info).collections as Record<string, Record<string, unknown>>;
+    // The EXACT key set of a declaration: `counters` and `marks` are gone from info, even on a
+    // collection whose manifest declares a mark (no SDK release reads them there). `toEqual`
+    // alone would also pass a key present as `undefined`, so the keys are pinned separately.
+    expect(collections.picks).toEqual({
+      kind: 'docs',
+      visibility: 'shared',
+      write: 'own',
+      indexes: {},
+      showAuthor: false,
+    });
+    expect(Object.keys(collections.picks).sort()).toEqual([
+      'indexes',
+      'kind',
+      'showAuthor',
+      'visibility',
+      'write',
+    ]);
+    expect(Object.keys(collections.prefs).sort()).toEqual([
+      'indexes',
+      'kind',
+      'showAuthor',
+      'visibility',
+    ]);
+    // Kept at 0, never dropped: every SDK from 0.14 to 0.32 types it as a required number.
+    expect(
+      (goneBody(info).limits as { rate: Record<string, unknown> }).rate.marksAndCountersPerMinute
+    ).toBe(0);
+    const put = await goneOk(
+      call({ token: t, method: 'PUT', path: '/picks/pick-1', body: { data: { choice: 'b' } } })
+    );
+    expect([goneBody(put).key, goneBody(put).data, 'marks' in goneBody(put)]).toEqual([
+      'pick-1',
+      { choice: 'b' },
+      false,
+    ]);
+    await goneOk(call({ token: t, method: 'PUT', path: '/prefs/me', body: { data: { a: 1 } } }));
+    const listed = await goneOk(call({ token: t, method: 'GET', path: '/picks' }));
+    expect((goneBody(listed).items as { key: string }[]).map((d) => d.key)).toEqual(['pick-1']);
+    const vote = await call({ token: t, method: 'PUT', path: '/picks/pick-1/marks/vote' });
+    expect([vote.status, goneBody(vote).code]).toEqual([404, 'not_found']);
+    expect(await goneTallyRows(app)).toEqual(NO_TALLY_ROWS);
+  });
+
+  it('🔴 the counter app: write "none" stays read-only (never own), its private collection serves, and the counter is not a route', async () => {
+    const app = freshApps('approved', COUNTER_APP_MANIFEST).A;
+    const t = await goneMint(app, VIEWER_IDS.v1);
+    const info = await goneOk(call({ token: t, method: 'GET', path: '' }));
+    const plays = (goneBody(info).collections as Record<string, Record<string, unknown>>).plays;
+    expect(plays.write).toBe('none');
+    // A declared counter does not bring `counters` (or `marks`) back into info: the exact key set.
+    expect(Object.keys(plays).sort()).toEqual([
+      'indexes',
+      'kind',
+      'showAuthor',
+      'visibility',
+      'write',
+    ]);
+    for (const [method, path, body] of [
+      ['PUT', '/plays/song-1', { data: { n: 1 } }],
+      ['POST', '/plays', { data: { n: 1 } }],
+      ['DELETE', '/plays/song-1', undefined],
+    ] as const) {
+      const r = await call({ token: t, method, path, body });
+      expect({ method, status: r.status, code: goneBody(r).code }).toEqual({
+        method,
+        status: 403,
+        code: 'write_policy',
+      });
+    }
+    const inc = await call({
+      token: t,
+      method: 'POST',
+      path: '/plays/song-1/counters/plays',
+      body: { by: 1 },
+    });
+    expect([inc.status, goneBody(inc).code]).toEqual([404, 'not_found']);
+    // Reads of the read-only collection answer as an empty collection does.
+    expect(goneBody(await goneOk(call({ token: t, method: 'GET', path: '/plays' }))).items).toEqual(
+      []
+    );
+    const miss = await call({ token: t, method: 'GET', path: '/plays/song-1' });
+    expect([miss.status, goneBody(miss).code]).toEqual([404, 'not_found']);
+    // Control: the app's plain collection takes writes.
+    await goneOk(call({ token: t, method: 'PUT', path: '/saves/s1', body: { data: { a: 1 } } }));
+    expect(
+      Number(
+        (
+          await harness.raw(`SELECT count(*)::int AS n FROM appdata.doc WHERE app_id = $1`, [
+            app.id,
+          ])
+        )[0].n
+      )
+    ).toBe(1);
+    expect(await goneTallyRows(app)).toEqual(NO_TALLY_ROWS);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (c) The removed routes are unknown routes
+// ---------------------------------------------------------------------------
+
+describe('(c) every removed route answers exactly as an unknown route does', () => {
+  it('the per-tally paths, the publish paths and the tally PATCH: the unknown-route answers, no deprecation header, nothing written', async () => {
+    const app = freshApps('approved', GONE_MANIFEST).A;
+    const t = await goneMint(app, VIEWER_IDS.v1);
+    await goneOk(call({ token: t, method: 'PUT', path: '/posts/k1', body: { data: { n: 1 } } }));
+    await goneOk(call({ token: t, method: 'PUT', path: '/prefs/k1', body: { data: { n: 1 } } }));
+    const before = await harness.raw(
+      `SELECT coll, key, version, seq FROM appdata.doc WHERE app_id = $1 ORDER BY coll, key`,
+      [app.id]
+    );
+
+    // The controls: a path that never existed (404), and a method the key path never had (405).
+    const unknownPath = await call({ token: t, method: 'GET', path: '/posts/k1/nothing/here' });
+    expect([unknownPath.status, goneBody(unknownPath)]).toEqual([
+      404,
+      { code: 'not_found', message: 'no such storage route', error: 'no such storage route' },
+    ]);
+    const unknownMethod = await call({ token: t, method: 'POST', path: '/posts/k1' });
+    expect([
+      unknownMethod.status,
+      unknownMethod.headers.allow,
+      goneBody(unknownMethod).code,
+    ]).toEqual([405, 'GET, PUT, DELETE', 'method_not_allowed']);
+
+    const asUnknownPath = [
+      ['POST', '/posts/k1/counters/views', { by: 1 }],
+      ['PUT', '/posts/k1/marks/vote', undefined],
+      ['DELETE', '/posts/k1/marks/vote', undefined],
+      ['POST', '/_publish/posts', { from: 'prefs', keys: ['k1'] }],
+      ['POST', '/_unpublish/posts', { keys: ['k1'] }],
+    ] as const;
+    for (const [method, path, body] of asUnknownPath) {
+      const r = await call({ token: t, method, path, body });
+      expect({ method, path, status: r.status, body: goneBody(r) }).toEqual({
+        method,
+        path,
+        status: unknownPath.status,
+        body: goneBody(unknownPath),
+      });
+      expect([r.headers.deprecation, r.headers.link, r.headers.sunset]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    }
+    const asUnknownMethod = [{ $mark: 'vote' }, { $unmark: 'vote' }, { $inc: { views: 1 } }];
+    for (const body of asUnknownMethod) {
+      const r = await call({ token: t, method: 'PATCH', path: '/posts/k1', body });
+      expect({ body, status: r.status, allow: r.headers.allow, reply: goneBody(r) }).toEqual({
+        body,
+        status: unknownMethod.status,
+        allow: unknownMethod.headers.allow,
+        reply: goneBody(unknownMethod),
+      });
+      expect(r.headers.deprecation).toBeUndefined();
+    }
+
+    // Nothing was written: no tally, mark or mark-head row, and every document as it was.
+    expect(await goneTallyRows(app)).toEqual(NO_TALLY_ROWS);
+    expect(
+      await harness.raw(
+        `SELECT coll, key, version, seq FROM appdata.doc WHERE app_id = $1 ORDER BY coll, key`,
+        [app.id]
+      )
+    ).toEqual(before);
+    expect(before.map((d) => `${d.coll}/${d.key}`)).toEqual(['posts/k1', 'prefs/k1']);
+  });
+
+  it('a list naming a removed parameter is refused like any unknown parameter or undeclared sort', async () => {
+    const app = freshApps('approved', GONE_MANIFEST).A;
+    const t = await goneMint(app, VIEWER_IDS.v1);
+    await goneOk(call({ token: t, method: 'PUT', path: '/posts/k1', body: { data: { n: 1 } } }));
+    const unknownParam = await call({
+      token: t,
+      method: 'GET',
+      path: '/posts',
+      query: { nonsense: 'me' },
+    });
+    expect([unknownParam.status, goneBody(unknownParam).code]).toEqual([400, 'invalid_request']);
+    for (const [name, value] of [
+      ['markedBy', 'me'],
+      ['mark', 'vote'],
+    ] as const) {
+      const r = await call({ token: t, method: 'GET', path: '/posts', query: { [name]: value } });
+      expect({ name, status: r.status, body: goneBody(r) }).toEqual({
+        name,
+        status: 400,
+        body: {
+          code: 'invalid_request',
+          message: `unknown query parameter ${name}`,
+          error: `unknown query parameter ${name}`,
+        },
+      });
+      expect(r.headers.deprecation).toBeUndefined();
+    }
+    for (const sort of ['counter:views', '-counter:views', 'mark:vote', '-mark:vote']) {
+      const r = await call({ token: t, method: 'GET', path: '/posts', query: { sort } });
+      expect({ sort, status: r.status, code: goneBody(r).code }).toEqual({
+        sort,
+        status: 400,
+        code: 'index_not_declared',
+      });
+      expect(r.headers.deprecation).toBeUndefined();
+    }
+  });
+});
+
+describe('an index a reindex run is building (app-blocks-storage-index-backfill)', () => {
+  // The runs table's one read here (`buildingIndexesFor`, raw SQL on the main database) answers
+  // from `runs`; its SQL runs on a real database in `storage-migration-run.sql.test.ts`.
+  let runs: { app: string; collection: string; ops: unknown }[] = [];
+  const IX_MANIFEST = {
+    scopes: contract.defaultScopes,
+    storage: {
+      collections: {
+        cards: { visibility: 'private', indexes: { phase: 'string', rank: 'number' } },
+      },
+    },
+  };
+  const cards: DocCollection = {
+    name: 'cards',
+    config: parseManifestStorage(IX_MANIFEST).collections.get('cards')!,
+  };
+  const keysOf = (r: Reply) => (r.body as { items: { key: string }[] }).items.map((d) => d.key);
+
+  beforeEach(() => {
+    runs = [];
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (!strings.join('?').includes('app_storage_migration_runs')) return [];
+      const [app, collection] = values as [string, string | null];
+      return runs
+        .filter((r) => r.app === app && (collection === null || r.collection === collection))
+        .map((r) => ({ collection: r.collection, ops: r.ops }));
+    }) as never);
+  });
+
+  /** An app with three stored cards and an open reindex run building `rank` on `cards`. */
+  async function seeded() {
+    const { A } = freshApps('approved', IX_MANIFEST);
+    const uid = VIEWER_IDS.v1;
+    const who = { appId: A.id, ns: 'prod', viewerUid: uid };
+    await liveStore.put(who, cards, 'c-1', { phase: 'live', rank: 30 });
+    await liveStore.put(who, cards, 'c-2', { phase: 'shut', rank: 10 });
+    await liveStore.put(who, cards, 'c-3', { phase: 'live', rank: 20 });
+    runs.push({ app: A.id, collection: 'cards', ops: [{ op: 'reindex', build: ['rank'] }] });
+    const token = await mint({ app: A, uid, scopes: contract.defaultScopes });
+    const list = (query: Record<string, string> = {}) =>
+      call({ token, method: 'GET', path: '/cards', query });
+    const info = async () =>
+      (
+        (await call({ token, method: 'GET', path: '' })).body as {
+          collections: Record<string, Record<string, unknown>>;
+        }
+      ).collections.cards;
+    return { A, list, info };
+  }
+
+  it('🔴 flag on: a sort or filter on it answers 409 index_building with Retry-After; ready indexes and key order are served', async () => {
+    const { A, list } = await seeded();
+    h.indexBackfillApps.add(A.id);
+    const queries: Record<string, string>[] = [
+      { sort: 'rank' },
+      { sort: '-rank' },
+      { 'where[rank]': '30' },
+    ];
+    for (const query of queries) {
+      const r = await list(query);
+      expect({
+        query,
+        status: r.status,
+        code: (r.body as { code?: string }).code,
+        retry: r.headers['retry-after'],
+      }).toEqual({ query, status: 409, code: 'index_building', retry: '30' });
+    }
+    const ready = await list({ 'where[phase]': 'live' });
+    expect([ready.status, keysOf(ready)]).toEqual([200, ['c-1', 'c-3']]);
+    const byKey = await list();
+    expect([byKey.status, keysOf(byKey)]).toEqual([200, ['c-1', 'c-2', 'c-3']]);
+    // Once no run builds it, the sort is served over every document.
+    runs = [];
+    const after = await list({ sort: 'rank' });
+    expect([after.status, keysOf(after)]).toEqual([200, ['c-2', 'c-3', 'c-1']]);
+  });
+
+  it('flag on: info reports each declared index building or ready', async () => {
+    const { A, info } = await seeded();
+    h.indexBackfillApps.add(A.id);
+    const got = await info();
+    expect([got.indexes, got.indexStates]).toEqual([
+      { phase: 'string', rank: 'number' },
+      { phase: 'ready', rank: 'building' },
+    ]);
+  });
+
+  it('🔴 serve time on (backfill off): the building index is refused as with backfill on', async () => {
+    const { A, list, info } = await seeded();
+    h.serveTimeApps.add(A.id);
+    const r = await list({ sort: 'rank' });
+    expect([r.status, (r.body as { code?: string }).code]).toEqual([409, 'index_building']);
+    expect((await info()).indexStates).toEqual({ phase: 'ready', rank: 'building' });
+  });
+
+  it('🔴 flag off: the same list is served as before, and info carries no index states', async () => {
+    const { list, info } = await seeded();
+    const r = await list({ sort: 'rank' });
+    expect([r.status, keysOf(r)]).toEqual([200, ['c-2', 'c-3', 'c-1']]);
+    expect(Object.hasOwn(await info(), 'indexStates')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// EXTENSIONS in info: while the `extensions` switch is on, a collection declared with `extends`
+// names its base, so `@civitai/sdk`'s `extended()` can refuse a collection that is not one (on is
+// the compile-time default); off (the rollback lever), info names none. The base's blockId and
+// collection name are distinct from every other string in the fixture.
+// ---------------------------------------------------------------------------
+
+describe('info: an extension collection names its base only while extensions are on', () => {
+  const EXT_SCOPES = ['apps:storage'];
+  const EXT_MANIFEST = {
+    scopes: EXT_SCOPES,
+    storage: {
+      imports: [{ from: 'ext-base-app-41', collections: ['ledger_rows'], access: 'read' }],
+      collections: {
+        annotations: {
+          visibility: 'private',
+          extends: { from: 'ext-base-app-41', collection: 'ledger_rows' },
+          indexes: { stars: 'number' },
+        },
+        scratch: { visibility: 'private' },
+      },
+    },
+  };
+  const PLAIN_KEYS = ['indexes', 'kind', 'showAuthor', 'visibility'];
+  const extClaims = (app: AppRow, uid: number): BlockTokenClaims => {
+    const iat = Math.floor(Date.now() / 1000);
+    return {
+      iss: 'civitai',
+      aud: 'civitai-app-block',
+      sub: `user:${uid}`,
+      iat,
+      exp: iat + 900,
+      jti: 'extends-info-jti-6261',
+      blockId: app.blockId,
+      appId: app.appId,
+      appBlockId: app.id,
+      blockInstanceId: `bki_${app.id}`,
+      ctx: {},
+      scopes: EXT_SCOPES,
+      maxBrowsingLevel: 1,
+    };
+  };
+  const collectionsOf = (r: Reply) => {
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return (r.body as { collections: Record<string, Record<string, unknown>> }).collections;
+  };
+
+  it('the manifest is declared on the serving path (every feature on)', () => {
+    expect(parseManifestStorage(EXT_MANIFEST, APP_STORAGE_ALL_FEATURES_ON).errors).toEqual([]);
+  });
+
+  it('switch ON: carries extends { from, collection } on the extension, and no extends key elsewhere', async () => {
+    const app = freshApps('approved', EXT_MANIFEST).A;
+    const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
+    const collections = collectionsOf(
+      await call({
+        token: t,
+        claims: extClaims(app, VIEWER_IDS.v1),
+        deps: { store: () => h.store, extensionsEnabled: true },
+        method: 'GET',
+        path: '',
+      })
+    );
+    expect(collections.annotations).toEqual({
+      kind: 'docs',
+      visibility: 'private',
+      indexes: { stars: 'number' },
+      showAuthor: false,
+      extends: { from: 'ext-base-app-41', collection: 'ledger_rows' },
+    });
+    // `toEqual` passes a key present as `undefined`, so the key sets are pinned too.
+    expect(Object.keys(collections.annotations).sort()).toEqual(['extends', ...PLAIN_KEYS]);
+    expect(Object.keys(collections.annotations.extends as object).sort()).toEqual([
+      'collection',
+      'from',
+    ]);
+    expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
+  });
+
+  it('switch ON (the compile-time default, through the real route): carries extends on the extension only', async () => {
+    const app = freshApps('approved', EXT_MANIFEST).A;
+    const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
+    const collections = collectionsOf(await call({ token: t, method: 'GET', path: '' }));
+    expect(collections.annotations).toEqual({
+      kind: 'docs',
+      visibility: 'private',
+      indexes: { stars: 'number' },
+      showAuthor: false,
+      extends: { from: 'ext-base-app-41', collection: 'ledger_rows' },
+    });
+    expect(Object.keys(collections.annotations).sort()).toEqual(['extends', ...PLAIN_KEYS]);
+    expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
+  });
+
+  it('switch OFF passed explicitly (the rollback): no extends key, though the manifest declares one', async () => {
+    const app = freshApps('approved', EXT_MANIFEST).A;
+    const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
+    const collections = collectionsOf(
+      await call({
+        token: t,
+        claims: extClaims(app, VIEWER_IDS.v1),
+        deps: { store: () => h.store, extensionsEnabled: false },
+        method: 'GET',
+        path: '',
+      })
+    );
+    expect(collections.annotations).toEqual({
+      kind: 'docs',
+      visibility: 'private',
+      indexes: { stars: 'number' },
+      showAuthor: false,
+    });
+    expect(Object.keys(collections.annotations).sort()).toEqual(PLAIN_KEYS);
+    expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
   });
 });

@@ -17,6 +17,7 @@ import {
   APP_STORAGE_IMPORT_FROM_RE,
   APP_STORAGE_INDEX_PATH_RE,
   APP_STORAGE_INDEX_TYPES,
+  APP_STORAGE_KEYED_BY,
   APP_STORAGE_KINDS,
   APP_STORAGE_LOG_MAX_ENTRIES,
   APP_STORAGE_MAX_COLLECTIONS,
@@ -96,6 +97,7 @@ const imp = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 const imports = (...list: unknown[]) => ({ imports: list });
+const EXT = { from: 'notes-app', collection: 'notes' };
 /** A collection schema nested `levels` deep through `properties` (the schema itself is 1). */
 const deepSchema = (levels: number) => {
   let s: Record<string, unknown> = { type: 'number' };
@@ -175,7 +177,34 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   ],
   ['exportable false', priv({ exportable: false }), true],
   ['exportable true on shared', shared({ exportable: true }), true],
+  // Viewer-keyed documents (docs/app-storage-generic-core.md): shared `own` only. Not phased:
+  // `viewerKeyedDocs` is on in production.
+  ['keyedBy viewer on shared own', shared({ keyedBy: 'viewer' }), true],
+  ['keyedBy parent+viewer on shared own', shared({ keyedBy: 'parent+viewer' }), true],
+  ['keyedBy unknown mode', shared({ keyedBy: 'parent' }), false],
+  ['keyedBy not a string', shared({ keyedBy: true }), false],
+  ['keyedBy on private', priv({ keyedBy: 'viewer' }), false],
+  ['keyedBy with write none', shared({ write: 'none', marks: ['vote'], keyedBy: 'viewer' }), false],
+  ['keyedBy with write anyone', shared({ write: 'anyone', keyedBy: 'viewer' }), false],
+  [
+    'keyedBy with write owner',
+    shared({ write: 'owner', counters: ['plays'], keyedBy: 'viewer' }),
+    false,
+  ],
+  ['keyedBy on a log collection', shared({ kind: 'log', keyedBy: 'viewer' }), false],
+  ['keyedBy with marks', shared({ keyedBy: 'parent+viewer', marks: ['vote'] }), false],
+  ['keyedBy with counters', shared({ keyedBy: 'viewer', counters: ['plays'] }), false],
+  ['keyedBy with an empty marks list', shared({ keyedBy: 'viewer', marks: [] }), false],
   ['imports only', imports(imp()), true],
+  // Extensions: private docs only; the covering import and the limit are parser-only (below). Not
+  // phased: `extensions` is on in production.
+  ['extends with a read import', { ...priv({ extends: EXT }), ...imports(imp()) }, true],
+  ['extends on a shared collection', { ...shared({ extends: EXT }), ...imports(imp()) }, false],
+  ['extends on a log collection', { ...priv({ kind: 'log', extends: EXT }), ...imports(imp()) }, false],
+  ['extends without collection', { ...priv({ extends: { from: 'notes-app' } }), ...imports(imp()) }, false],
+  ['extends with an unknown key', { ...priv({ extends: { ...EXT, via: 'x' } }), ...imports(imp()) }, false],
+  ['extends from with uppercase', { ...priv({ extends: { ...EXT, from: 'Notes-app' } }), ...imports(imp()) }, false],
+  ['extends not an object', { ...priv({ extends: 'notes-app' }), ...imports(imp()) }, false],
   ['imports beside collections', { ...priv(), ...imports(imp({ access: 'readwrite' })) }, true],
   [
     '8 imports, 16 collections, 40-char from',
@@ -200,6 +229,7 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
         { op: 'default', path: '/status', value: 'draft' },
         { op: 'rename', from: '/name', to: '/title' },
         { op: 'remove', path: '/legacy' },
+        { op: 'erase', path: '/secret' },
         { op: 'acknowledge', path: '/stars', keyword: 'maximum' },
         { op: 'acknowledge', path: '/tags', keyword: 'maxItems' },
         { op: 'acknowledge', path: '', keyword: 'additionalProperties' },
@@ -540,6 +570,22 @@ const PARSER_ONLY: Array<[string, unknown]> = [
     'a default value over 4096 bytes',
     priv({ migrations: [{ op: 'default', path: '/a', value: 'v'.repeat(4096) }] }),
   ],
+  // Extensions: the import that covers one is another field of the manifest, and the limit
+  // counts across collections.
+  ['extends with no covering import', priv({ extends: EXT })],
+  ['extends through a readwrite import', { ...priv({ extends: EXT }), ...imports(imp({ access: 'readwrite' })) }],
+  [
+    '5 collections extending',
+    {
+      collections: Object.fromEntries(
+        names(5, 'e').map((n, i) => [
+          n,
+          { visibility: 'private', extends: { from: 'notes-app', collection: `r${i}` } },
+        ])
+      ),
+      ...imports(imp({ collections: names(5, 'r') })),
+    },
+  ],
   // Hooks: one file is compared across collections.
   [
     'one hook file pinned with two sha256s',
@@ -617,6 +663,7 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
     expect(p.registry.enum).toEqual([...APP_STORAGE_REGISTRY_AUDIENCES]);
     expect(p.visibility.enum).toEqual([...APP_STORAGE_VISIBILITIES]);
     expect(p.write.enum).toEqual([...APP_STORAGE_WRITE_POLICIES]);
+    expect(p.keyedBy.enum).toEqual([...APP_STORAGE_KEYED_BY]);
 
     for (const [field, max] of [
       ['counters', APP_STORAGE_MAX_COUNTERS],
@@ -744,11 +791,66 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
     ]);
   });
 
+  it('pins the extends declaration to the exported constants', () => {
+    const collections = (storageSchema.properties as Record<string, SchemaObject>).collections;
+    const collection = Object.values(
+      collections.patternProperties as Record<string, SchemaObject>
+    )[0];
+    const declared = (collection.properties as Record<string, SchemaObject>).extends;
+    expect(declared.$ref).toBe('#/$defs/storageCollectionExtends');
+    const def = schema.$defs.storageCollectionExtends;
+    expect([def.type, def.additionalProperties, def.required]).toEqual([
+      'object',
+      false,
+      ['from', 'collection'],
+    ]);
+    const p = def.properties as Record<string, SchemaObject>;
+    expect(Object.keys(p)).toEqual(['from', 'collection']);
+    expect([p.from.type, p.from.pattern]).toEqual(['string', APP_STORAGE_IMPORT_FROM_RE.source]);
+    expect([p.collection.type, p.collection.pattern]).toEqual([
+      'string',
+      APP_STORAGE_COLLECTION_NAME_RE.source,
+    ]);
+    expect(String(declared.description)).toMatch(/^RESERVED — /);
+  });
+
   it('the evaluator resolves a local $ref and refuses one it cannot resolve', () => {
     const doc = { $defs: { s: { type: 'string' } }, properties: { a: { $ref: '#/$defs/s' } } };
     expect(schemaAccepts(doc, { a: 'x' })).toBe(true);
     expect(schemaAccepts(doc, { a: 1 })).toBe(false);
     expect(() => schemaAccepts({ $ref: '#/$defs/missing' }, 1)).toThrow(/cannot resolve/);
+  });
+
+  // docs/app-storage-generic-core.md, rollout step 5: the tally primitives are removed, and the
+  // published schema says so WITHOUT changing what validates (approved manifests keep them, inert;
+  // submit refuses a new one, `deprecatedPrimitiveErrors`).
+  it('marks counters and marks removed (and write "none" in its description), as annotations only', () => {
+    const collections = (storageSchema.properties as Record<string, SchemaObject>).collections;
+    const collection = Object.values(
+      collections.patternProperties as Record<string, SchemaObject>
+    )[0];
+    const p = collection.properties as Record<string, SchemaObject>;
+    for (const field of ['counters', 'marks'] as const) {
+      expect(p[field].deprecated, field).toBe(true);
+      expect(String(p[field].description), field).toMatch(/^REMOVED — use a viewer-keyed/);
+    }
+    // Not the whole `write` property: "own" is not deprecated, so `none` is deprecated in the
+    // description only (`deprecated` cannot sit on one enum value), and the description must not
+    // also offer it as available.
+    expect(p.write.deprecated).toBeUndefined();
+    const write = String(p.write.description);
+    expect(write).toContain('"none" is REMOVED');
+    expect(write).toContain('READ-ONLY');
+    expect(write).toContain('Use "own" with `keyedBy` (a viewer-keyed collection) instead.');
+    expect(write).not.toContain('Available today: "own" and "none".');
+    // Still accepted by the schema (and the parser, with every feature on, as on replay).
+    for (const storage of [
+      one({ visibility: 'shared', write: 'none', counters: ['plays'] }),
+      shared({ marks: ['vote'], counters: ['views'] }),
+    ]) {
+      expect(schemaAccepts(storageSchema, storage, schema)).toBe(true);
+      expect(parserAccepts(storage)).toBe(true);
+    }
   });
 
   it('the evaluator refuses a keyword it does not implement', () => {

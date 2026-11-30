@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.ts';
@@ -9,6 +10,7 @@ import {
   REMIX_QUARANTINE_MS,
   REMIX_REPLAY_TIMEOUT_MS,
   SIG_HEADER,
+  remixBudgetMs,
 } from '../limits.ts';
 import { createMetrics } from '../metrics.ts';
 import { HookPool } from '../pool.ts';
@@ -484,6 +486,9 @@ it(`gives each of ${1 + MAX_REMIX_BRANCHES} looping replays its own deadline`, a
     expect(all.every((r) => r.cause === 'timeout')).toBe(true);
     // Each replay ran to its own deadline, not one shared by the call.
     expect(elapsedMs).toBeGreaterThanOrEqual((1 + MAX_REMIX_BRANCHES) * REMIX_REPLAY_TIMEOUT_MS);
+    // And the call fits its budget, before the backstop's margin: a heavier prelude or setup
+    // would otherwise push a looping app's dry run into quarantine on the shared pool.
+    expect(elapsedMs).toBeLessThan(remixBudgetMs(1 + MAX_REMIX_BRANCHES));
   } finally {
     await a.close();
     await p.close();
@@ -550,6 +555,61 @@ describe('quarantine after the backstop', () => {
       await p.close();
     }
   });
+});
+
+const IDLE_WORKER = new URL('../test-support/idle-worker.mjs', import.meta.url);
+
+it('a call starved of CPU past its backstop answers 500 and quarantines nothing', async () => {
+  // Its worker never gets the CPU to run the call, as on a pod busy with other work.
+  const p = await HookPool.start({ size: 1, createWorker: () => new Worker(IDLE_WORKER) });
+  const a = buildApp({ secret: SECRET, mode: 'remix', pool: p, metrics: createMetrics() });
+  const body = JSON.stringify({ ...replayBody(PICK_OF_FOUR), appId: 'remix-starved' });
+  const call = () =>
+    a.inject({
+      method: 'POST',
+      url: '/v1/remix/replay',
+      headers: { 'content-type': 'application/json', [SIG_HEADER]: hmac(SECRET, body) },
+      payload: body,
+    });
+  try {
+    const first = await call();
+    expect(first.statusCode).toBe(500);
+    expect(first.json().error).toMatchObject({ code: 'worker_terminated' });
+    expect(first.json().error.tripped).toBeUndefined();
+    expect(p.stats().terminated).toBe(1);
+    // Not quarantined: the next call reaches a worker again.
+    expect((await call()).statusCode).toBe(500);
+    expect(p.stats().terminated).toBe(2);
+  } finally {
+    await a.close();
+    await p.close();
+  }
+});
+
+it('a call queued behind one that trips the quarantine never reaches a worker', async () => {
+  const OUTRUNS = `export default defineRemixApp({ async run() {
+  const a = []; a.length = 2 ** 32 - 1; a.includes(1); return [];
+} });`;
+  const p = await HookPool.start({ size: 1 });
+  const a = buildApp({ secret: SECRET, mode: 'remix', pool: p, metrics: createMetrics() });
+  try {
+    const body = JSON.stringify({ ...replayBody(OUTRUNS), appId: 'remix-queued' });
+    const call = () =>
+      a.inject({
+        method: 'POST',
+        url: '/v1/remix/replay',
+        headers: { 'content-type': 'application/json', [SIG_HEADER]: hmac(SECRET, body) },
+        payload: body,
+      });
+    // One worker: the second call waits in the queue while the first runs.
+    const answers = await Promise.all([call(), call()]);
+    expect(answers.map((res) => res.statusCode)).toEqual([423, 423]);
+    expect(answers.map((res) => res.json().error.tripped)).toEqual([true, false]);
+    expect(p.stats().terminated).toBe(1);
+  } finally {
+    await a.close();
+    await p.close();
+  }
 });
 
 it('counts one trip when calls admitted together all outrun the interrupt', async () => {

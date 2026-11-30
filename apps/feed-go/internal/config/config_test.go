@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -186,6 +187,27 @@ func TestLoadPprofDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SESSION_HUB_FETCH defaults off; AUTH_HUB_INTERNAL_URL is the Node app's variable, read as given.
+func TestLoadSessionHubFetchDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("AUTH_HUB_INTERNAL_URL", "http://hub-internal.example.test:3000")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SESSION_HUB_FETCH", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.SessionHubFetch != want {
+			t.Errorf("FEED_GO_SESSION_HUB_FETCH=%q -> %v, want %v", in, c.SessionHubFetch, want)
+		}
+		if c.AuthHubInternalURL != "http://hub-internal.example.test:3000" {
+			t.Errorf("AuthHubInternalURL = %q", c.AuthHubInternalURL)
+		}
+	}
+}
+
 func TestLoadServeModelGetAllDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)
@@ -198,6 +220,87 @@ func TestLoadServeModelGetAllDefaultsOff(t *testing.T) {
 		}
 		if c.ServeModelGetAll != want {
 			t.Errorf("FEED_GO_SERVE_MODEL_GETALL=%q -> %v, want %v", in, c.ServeModelGetAll, want)
+		}
+	}
+}
+
+func TestLoadGetAllServeHidePaidDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GETALL_SERVE_HIDE_PAID", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GetAllServeHidePaid != want {
+			t.Errorf("FEED_GO_GETALL_SERVE_HIDE_PAID=%q -> %v, want %v", in, c.GetAllServeHidePaid, want)
+		}
+	}
+	// Its own switch: the route's and the other ports' switches do not turn it on.
+	t.Setenv("FEED_GO_GETALL_SERVE_HIDE_PAID", "")
+	t.Setenv("FEED_GO_SERVE_MODEL_GETALL", "true")
+	t.Setenv("FEED_GO_GETALL_SERVE_INPUT_IDS", "true")
+	t.Setenv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", "true")
+	if c, err := Load(); err != nil || c.GetAllServeHidePaid {
+		t.Fatalf("the other switches on: GetAllServeHidePaid=%v err=%v, want false", c.GetAllServeHidePaid, err)
+	}
+}
+
+// The `newCreators` and published-range ports of model.getAll are each their own switch, off by
+// default: no other switch (the route's, another port's) turns one on.
+func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	switches := []struct {
+		env  string
+		read func(*Config) bool
+	}{
+		{"FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", func(c *Config) bool { return c.GetAllServeInputNewCreators }},
+		{"FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", func(c *Config) bool { return c.GetAllServeInputPublishedRange }},
+		{"FEED_GO_GETALL_SERVE_INPUT_QUERY", func(c *Config) bool { return c.GetAllServeInputQuery }},
+		{"FEED_GO_GETALL_SERVE_INPUT_HIDDEN", func(c *Config) bool { return c.GetAllServeInputHidden }},
+		{"FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", func(c *Config) bool { return c.GetAllServeSortRecentlyAdded }},
+		{"FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", func(c *Config) bool { return c.GetAllServeGallerySettingsMiss }},
+		{"FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION", func(c *Config) bool { return c.GetAllServeInputSupportsGeneration }},
+		{"FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED", func(c *Config) bool { return c.GetAllServeInputIsFeatured }},
+		{"FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", func(c *Config) bool { return c.GetAllServeInputAvailability }},
+		{"FEED_GO_GETALL_SERVE_INPUT_PAGE", func(c *Config) bool { return c.GetAllServeInputPage }},
+		{"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", func(c *Config) bool { return c.GetAllServeInputUnknownKey }},
+		{"FEED_GO_GETALL_SERVE_INPUT_PENDING", func(c *Config) bool { return c.GetAllServeInputPending }},
+		{"FEED_GO_GETALL_NULL_PARITY", func(c *Config) bool { return c.GetAllNullParity }},
+	}
+	for _, sw := range switches {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			t.Setenv(sw.env, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := sw.read(c); got != want {
+				t.Errorf("%s=%q -> %v, want %v", sw.env, in, got, want)
+			}
+		}
+		t.Setenv(sw.env, "")
+	}
+	// Each its own switch: the route's, the older ports' and the other's do not turn it on.
+	t.Setenv("FEED_GO_SERVE_MODEL_GETALL", "true")
+	t.Setenv("FEED_GO_GETALL_SERVE_INPUT_IDS", "true")
+	t.Setenv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", "true")
+	t.Setenv("FEED_GO_GETALL_SERVE_HIDE_PAID", "true")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	for i, sw := range switches {
+		for j, other := range switches {
+			if j != i {
+				t.Setenv(other.env, "true")
+			} else {
+				t.Setenv(other.env, "")
+			}
+		}
+		if c, err := Load(); err != nil || sw.read(c) {
+			t.Errorf("every other switch on: %s read %v (err %v), want false", sw.env, c != nil && sw.read(c), err)
 		}
 	}
 }
@@ -226,6 +329,637 @@ func TestLoadServeInfiniteDefaultsOff(t *testing.T) {
 	t.Setenv("FEED_GO_SERVE_MODEL_GETALL", "")
 	if c, err := Load(); err != nil || !c.ServeInfinite || c.ServeModelGetAll {
 		t.Fatalf("FEED_GO_SERVE_INFINITE=true alone: ServeInfinite=%v ServeModelGetAll=%v err=%v, want true, false", c.ServeInfinite, c.ServeModelGetAll, err)
+	}
+}
+
+// FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS defaults off.
+func TestLoadGetAllUserCosmeticsMissDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true} {
+		t.Setenv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GetAllServeUserCosmeticsMiss != want {
+			t.Errorf("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS=%q -> %v, want %v", in, c.GetAllServeUserCosmeticsMiss, want)
+		}
+	}
+}
+
+// FEED_GO_INFINITE_SERVE_SORT_RANDOM is off unless set, and is its own switch: FEED_GO_SERVE_INFINITE
+// does not turn it on, and it does not turn on FEED_GO_SERVE_INFINITE.
+func TestLoadInfiniteServeSortRandomDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeSortRandom != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_SORT_RANDOM=%q -> %v, want %v", in, c.InfiniteServeSortRandom, want)
+		}
+	}
+	t.Setenv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", "")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	if c, err := Load(); err != nil || c.InfiniteServeSortRandom || !c.ServeInfinite {
+		t.Fatalf("FEED_GO_SERVE_INFINITE=true alone: InfiniteServeSortRandom=%v ServeInfinite=%v err=%v, want false, true", c.InfiniteServeSortRandom, c.ServeInfinite, err)
+	}
+	t.Setenv("FEED_GO_SERVE_INFINITE", "")
+	t.Setenv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", "true")
+	if c, err := Load(); err != nil || !c.InfiniteServeSortRandom || c.ServeInfinite {
+		t.Fatalf("FEED_GO_INFINITE_SERVE_SORT_RANDOM=true alone: InfiniteServeSortRandom=%v ServeInfinite=%v err=%v, want true, false", c.InfiniteServeSortRandom, c.ServeInfinite, err)
+	}
+}
+
+// FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS is off unless set, and FEED_GO_SERVE_INFINITE does not
+// turn it on.
+func TestLoadInfiniteGallerySettingsMissDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeGallerySettingsMiss != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS=%q -> %v, want %v", in, c.InfiniteServeGallerySettingsMiss, want)
+		}
+	}
+}
+
+// FEED_GO_INFINITE_SERVE_SHOWCASE_MISS is off unless set, and neither FEED_GO_SERVE_INFINITE nor
+// FEED_GO_COMPUTE_MISSES turns it on.
+func TestLoadInfiniteShowcaseMissDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	t.Setenv("FEED_GO_COMPUTE_MISSES", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeShowcaseMiss != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS=%q -> %v, want %v", in, c.InfiniteServeShowcaseMiss, want)
+		}
+	}
+}
+
+// FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS is off unless set, and neither FEED_GO_SERVE_V1_IMAGES
+// nor the image.getInfinite switch turns it on.
+func TestLoadV1ImagesGallerySettingsMissDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_V1_IMAGES", "true")
+	t.Setenv("FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", "true")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "gallery-settings")
+	t.Setenv("DATABASE_URL", "x://primary")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.V1ImagesServeGallerySettingsMiss != want {
+			t.Errorf("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS=%q -> %v, want %v", in, c.V1ImagesServeGallerySettingsMiss, want)
+		}
+	}
+	// On without the gallery-settings write-back (none, or another cache only) fails startup.
+	t.Setenv("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", "true")
+	for _, wb := range []string{"", "tag-ids,metrics"} {
+		t.Setenv("FEED_GO_CACHE_WRITEBACK", wb)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "needs gallery-settings in FEED_GO_CACHE_WRITEBACK") {
+			t.Errorf("write-back %q: %v, want the needs-write-back error", wb, err)
+		}
+	}
+}
+
+// The model.getAll input ports' switches default off, and each turns on only its own port.
+func TestLoadGetAllInputPortsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.GetAllServeInputIDs || c.GetAllServeInputFollowed {
+		t.Fatalf("unset: ids %v followed %v, want both off", c.GetAllServeInputIDs, c.GetAllServeInputFollowed)
+	}
+	t.Setenv("FEED_GO_GETALL_SERVE_INPUT_IDS", "true")
+	if c, err = Load(); err != nil || !c.GetAllServeInputIDs || c.GetAllServeInputFollowed {
+		t.Fatalf("ids on: ids %v followed %v err %v", c.GetAllServeInputIDs, c.GetAllServeInputFollowed, err)
+	}
+	t.Setenv("FEED_GO_GETALL_SERVE_INPUT_IDS", "")
+	t.Setenv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", "true")
+	if c, err = Load(); err != nil || c.GetAllServeInputIDs || !c.GetAllServeInputFollowed {
+		t.Fatalf("followed on: ids %v followed %v err %v", c.GetAllServeInputIDs, c.GetAllServeInputFollowed, err)
+	}
+}
+
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR is off unless set (a flagged viewer's later Hot page then
+// falls back, as before the port).
+func TestLoadGetAllPersonalLeadCursor(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GetAllServePersonalLeadCursor != want {
+			t.Errorf("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR=%q -> %v, want %v", in, c.GetAllServePersonalLeadCursor, want)
+		}
+	}
+}
+
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 defaults off (page 1 of a flagged viewer's Hot feed falls
+// back, as before the port), turns on only for a true value, and is independent of the later-page
+// switch.
+func TestLoadGetAllPersonalLeadPage1DefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GetAllServePersonalLeadPage1 != want {
+			t.Errorf("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1=%q -> %v, want %v", in, c.GetAllServePersonalLeadPage1, want)
+		}
+		if c.GetAllServePersonalLeadCursor {
+			t.Errorf("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1=%q turned on the later-page switch", in)
+		}
+	}
+}
+
+// FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS defaults off; TIER_METADATA_KEY is the app's own variable,
+// `tier` only when unset (`z.string().default('tier')`): set empty, it is the empty key.
+func TestLoadGetAllMembershipMiss(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true} {
+		t.Setenv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GetAllServeMembershipMiss != want {
+			t.Errorf("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS=%q -> %v, want %v", in, c.GetAllServeMembershipMiss, want)
+		}
+	}
+	for in, want := range map[string]string{"": "", "plan": "plan", "tier": "tier"} {
+		t.Setenv("TIER_METADATA_KEY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.TierMetadataKey != want {
+			t.Errorf("TIER_METADATA_KEY=%q -> %q, want %q", in, c.TierMetadataKey, want)
+		}
+	}
+	t.Setenv("TIER_METADATA_KEY", "restored after the test")
+	if err := os.Unsetenv("TIER_METADATA_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TierMetadataKey != "tier" {
+		t.Errorf("TIER_METADATA_KEY unset -> %q, want tier", c.TierMetadataKey)
+	}
+}
+
+// FEED_GO_ANSWER_REGION_BLOCKED is off unless set: a blocked region is then handed back to the app.
+func TestLoadAnswerRegionBlockedDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_ANSWER_REGION_BLOCKED", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.AnswerRegionBlocked != want {
+			t.Errorf("FEED_GO_ANSWER_REGION_BLOCKED=%q -> %v, want %v", in, c.AnswerRegionBlocked, want)
+		}
+	}
+}
+
+// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE is off unless set (a failed feed call is then handed back
+// to the app), and is its own: FEED_GO_SERVE_INFINITE and FEED_GO_ANSWER_REGION_BLOCKED do not turn
+// it on, nor it them.
+func TestLoadInfiniteAnswerFeedUnavailableDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteAnswerFeedUnavailable != want {
+			t.Errorf("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE=%q -> %v, want %v", in, c.InfiniteAnswerFeedUnavailable, want)
+		}
+	}
+	t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", "")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	t.Setenv("FEED_GO_ANSWER_REGION_BLOCKED", "true")
+	if c, err := Load(); err != nil || c.InfiniteAnswerFeedUnavailable || !c.ServeInfinite || !c.AnswerRegionBlocked {
+		t.Fatalf("the other switches alone: answer=%v ServeInfinite=%v AnswerRegionBlocked=%v err=%v, want false, true, true",
+			c.InfiniteAnswerFeedUnavailable, c.ServeInfinite, c.AnswerRegionBlocked, err)
+	}
+	t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", "true")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "")
+	t.Setenv("FEED_GO_ANSWER_REGION_BLOCKED", "")
+	if c, err := Load(); err != nil || !c.InfiniteAnswerFeedUnavailable || c.ServeInfinite || c.AnswerRegionBlocked {
+		t.Fatalf("the switch alone: answer=%v ServeInfinite=%v AnswerRegionBlocked=%v err=%v, want true, false, false",
+			c.InfiniteAnswerFeedUnavailable, c.ServeInfinite, c.AnswerRegionBlocked, err)
+	}
+}
+
+// The three hand-back switches of this batch are each off unless set, and each its own: setting one
+// turns on neither of the others, nor FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (the no-time switch
+// needs it on to change anything, but does not imply it).
+func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	names := []string{
+		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME",
+		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR",
+		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS",
+	}
+	read := func(c *Config) []bool {
+		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys}
+	}
+	for _, n := range names {
+		t.Setenv(n, "")
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		for i, n := range names {
+			t.Setenv(n, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for j, got := range read(c) {
+				if w := want && i == j; got != w {
+					t.Errorf("%s=%q: %s -> %v, want %v", n, in, names[j], got, w)
+				}
+			}
+			if c.InfiniteAnswerFeedUnavailable {
+				t.Errorf("%s=%q turned on FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", n, in)
+			}
+			t.Setenv(n, "")
+		}
+	}
+}
+
+// FEED_GO_SERVE_CRAWLERS is off unless set true, and turns on nothing else.
+func TestLoadServeCrawlersDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_CRAWLERS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeCrawlers != want {
+			t.Errorf("FEED_GO_SERVE_CRAWLERS=%q -> %v, want %v", in, c.ServeCrawlers, want)
+		}
+		if c.ServeInfinite || c.ServeModelGetAll || c.AnswerRegionBlocked {
+			t.Errorf("FEED_GO_SERVE_CRAWLERS=%q turned on infinite=%v getAll=%v regionBlocked=%v", in, c.ServeInfinite, c.ServeModelGetAll, c.AnswerRegionBlocked)
+		}
+	}
+}
+
+// FEED_GO_NODE_TIMEOUT_PARITY is off unless set, and is its own: it turns on neither
+// FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE nor the no-time switch, and they do not turn it on. It does
+// not change the request budget it overrides on its two routes.
+func TestLoadNodeTimeoutParityDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_NODE_TIMEOUT_PARITY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.NodeTimeoutParity != want {
+			t.Errorf("FEED_GO_NODE_TIMEOUT_PARITY=%q -> %v, want %v", in, c.NodeTimeoutParity, want)
+		}
+		if c.InfiniteAnswerFeedUnavailable || c.InfiniteAnswerFeedUnavailableNoTime {
+			t.Errorf("FEED_GO_NODE_TIMEOUT_PARITY=%q turned on answer=%v noTime=%v", in, c.InfiniteAnswerFeedUnavailable, c.InfiniteAnswerFeedUnavailableNoTime)
+		}
+		if c.RequestBudget != 6*time.Second {
+			t.Errorf("FEED_GO_NODE_TIMEOUT_PARITY=%q: RequestBudget %v, want 6s", in, c.RequestBudget)
+		}
+	}
+	t.Setenv("FEED_GO_NODE_TIMEOUT_PARITY", "")
+	// FEED_GO_NODE_PARITY_LONG_IN_FLIGHT: 4 unless set to a positive number.
+	for in, want := range map[string]int{"": 4, "0": 4, "-2": 4, "junk": 4, "1": 1, "9": 9} {
+		t.Setenv("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.NodeParityLongInFlight != want {
+			t.Errorf("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT=%q -> %d, want %d", in, c.NodeParityLongInFlight, want)
+		}
+	}
+	t.Setenv("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT", "")
+	t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", "true")
+	t.Setenv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", "true")
+	if c, err := Load(); err != nil || c.NodeTimeoutParity {
+		t.Fatalf("the answer switches alone: parity=%v err=%v, want false", c.NodeTimeoutParity, err)
+	}
+}
+
+// FEED_GO_V1_NODE_TIMEOUT_PARITY is off unless set, and is its own: FEED_GO_NODE_TIMEOUT_PARITY does
+// not turn it on, nor it that, and it does not change the request budget it overrides on its routes.
+func TestLoadV1NodeTimeoutParityDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_NODE_TIMEOUT_PARITY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.V1NodeTimeoutParity != want {
+			t.Errorf("FEED_GO_V1_NODE_TIMEOUT_PARITY=%q -> %v, want %v", in, c.V1NodeTimeoutParity, want)
+		}
+		if c.NodeTimeoutParity {
+			t.Errorf("FEED_GO_V1_NODE_TIMEOUT_PARITY=%q turned on FEED_GO_NODE_TIMEOUT_PARITY", in)
+		}
+		if c.RequestBudget != 6*time.Second {
+			t.Errorf("FEED_GO_V1_NODE_TIMEOUT_PARITY=%q: RequestBudget %v, want 6s", in, c.RequestBudget)
+		}
+	}
+	t.Setenv("FEED_GO_V1_NODE_TIMEOUT_PARITY", "")
+	t.Setenv("FEED_GO_NODE_TIMEOUT_PARITY", "true")
+	if c, err := Load(); err != nil || c.V1NodeTimeoutParity {
+		t.Fatalf("FEED_GO_NODE_TIMEOUT_PARITY alone: v1 parity=%v err=%v, want false", c.V1NodeTimeoutParity, err)
+	}
+}
+
+// The publishedOnly port's switch is off unless set, and is its own: FEED_GO_SERVE_INFINITE does not
+// turn it on, and it does not turn on FEED_GO_SERVE_INFINITE.
+func TestLoadInfinitePublishedOnlyPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeInputPublishedOnly != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY=%q -> %v, want %v", in, c.InfiniteServeInputPublishedOnly, want)
+		}
+	}
+	t.Setenv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", "")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	if c, err := Load(); err != nil || c.InfiniteServeInputPublishedOnly || !c.ServeInfinite {
+		t.Fatalf("FEED_GO_SERVE_INFINITE=true alone: port=%v ServeInfinite=%v err=%v, want false, true", c.InfiniteServeInputPublishedOnly, c.ServeInfinite, err)
+	}
+	t.Setenv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", "true")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "")
+	if c, err := Load(); err != nil || !c.InfiniteServeInputPublishedOnly || c.ServeInfinite {
+		t.Fatalf("the port's switch alone: port=%v ServeInfinite=%v err=%v, want true, false", c.InfiniteServeInputPublishedOnly, c.ServeInfinite, err)
+	}
+}
+
+// The postIds port's switch is off unless set, and is its own: FEED_GO_SERVE_INFINITE does not turn
+// it on, and it does not turn on FEED_GO_SERVE_INFINITE.
+func TestLoadInfinitePostIDsPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeInputPostIDs != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS=%q -> %v, want %v", in, c.InfiniteServeInputPostIDs, want)
+		}
+	}
+	t.Setenv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", "")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	if c, err := Load(); err != nil || c.InfiniteServeInputPostIDs || !c.ServeInfinite {
+		t.Fatalf("FEED_GO_SERVE_INFINITE=true alone: port=%v ServeInfinite=%v err=%v, want false, true", c.InfiniteServeInputPostIDs, c.ServeInfinite, err)
+	}
+	t.Setenv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", "true")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "")
+	if c, err := Load(); err != nil || !c.InfiniteServeInputPostIDs || c.ServeInfinite {
+		t.Fatalf("the port's switch alone: port=%v ServeInfinite=%v err=%v, want true, false", c.InfiniteServeInputPostIDs, c.ServeInfinite, err)
+	}
+}
+
+// The hubId port's switch is off unless set, and is its own: FEED_GO_SERVE_INFINITE does not turn it
+// on, and it does not turn on FEED_GO_SERVE_INFINITE.
+func TestLoadInfiniteHubIDPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeInputHubID != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID=%q -> %v, want %v", in, c.InfiniteServeInputHubID, want)
+		}
+	}
+	t.Setenv("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", "")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	if c, err := Load(); err != nil || c.InfiniteServeInputHubID || !c.ServeInfinite {
+		t.Fatalf("FEED_GO_SERVE_INFINITE=true alone: port=%v ServeInfinite=%v err=%v, want false, true", c.InfiniteServeInputHubID, c.ServeInfinite, err)
+	}
+	t.Setenv("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", "true")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "")
+	if c, err := Load(); err != nil || !c.InfiniteServeInputHubID || c.ServeInfinite {
+		t.Fatalf("the port's switch alone: port=%v ServeInfinite=%v err=%v, want true, false", c.InfiniteServeInputHubID, c.ServeInfinite, err)
+	}
+}
+
+// FEED_GO_INFINITE_SERVE_JUDGE_SCORE and FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED are off unless set,
+// each its own switch: neither turns the other (or FEED_GO_SERVE_INFINITE) on.
+func TestLoadInfiniteJudgeScoreAndHatTurfPortsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	read := func(c *Config) [3]bool {
+		return [3]bool{c.InfiniteServeJudgeScore, c.InfiniteServeHatTurfIgnored, c.ServeInfinite}
+	}
+	for _, c := range []struct {
+		judge, hat string
+		want       [3]bool
+	}{
+		{"", "", [3]bool{false, false, false}},
+		{"false", "junk", [3]bool{false, false, false}},
+		{"true", "", [3]bool{true, false, false}},
+		{"", "1", [3]bool{false, true, false}},
+		{"1", "true", [3]bool{true, true, false}},
+	} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", c.judge)
+		t.Setenv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", c.hat)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := read(cfg); got != c.want {
+			t.Errorf("JUDGE_SCORE=%q HAT_TURF_IGNORED=%q -> %v, want %v", c.judge, c.hat, got, c.want)
+		}
+	}
+}
+
+// FEED_GO_INFINITE_SERVE_HAT_TURF is off unless set, and is its own switch: it does not turn on
+// FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED (its companion) or FEED_GO_SERVE_INFINITE, nor they it.
+func TestLoadInfiniteHatTurfPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_INFINITE_SERVE_HAT_TURF", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.InfiniteServeHatTurf != want {
+			t.Errorf("FEED_GO_INFINITE_SERVE_HAT_TURF=%q -> %v, want %v", in, c.InfiniteServeHatTurf, want)
+		}
+		if c.InfiniteServeHatTurfIgnored || c.ServeInfinite {
+			t.Errorf("FEED_GO_INFINITE_SERVE_HAT_TURF=%q turned on ignored=%v serveInfinite=%v", in, c.InfiniteServeHatTurfIgnored, c.ServeInfinite)
+		}
+	}
+	t.Setenv("FEED_GO_INFINITE_SERVE_HAT_TURF", "")
+	t.Setenv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", "true")
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	if c, err := Load(); err != nil || c.InfiniteServeHatTurf {
+		t.Fatalf("the companion switches alone: hatTurf=%v err=%v, want false", c.InfiniteServeHatTurf, err)
+	}
+}
+
+// FEED_GO_V1_IMAGES_SERVE_IMAGE_ID and FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY are off unless set, each its
+// own switch: neither turns the other on.
+func TestLoadV1ImagesLegacyShapesDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", in)
+		t.Setenv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", "")
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.V1ImagesServeImageID != want || c.V1ImagesServeModelOnly {
+			t.Errorf("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID=%q -> image id %v, model only %v; want %v, false", in, c.V1ImagesServeImageID, c.V1ImagesServeModelOnly, want)
+		}
+		t.Setenv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", "")
+		t.Setenv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", in)
+		if c, err = Load(); err != nil {
+			t.Fatal(err)
+		}
+		if c.V1ImagesServeModelOnly != want || c.V1ImagesServeImageID {
+			t.Errorf("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY=%q -> model only %v, image id %v; want %v, false", in, c.V1ImagesServeModelOnly, c.V1ImagesServeImageID, want)
+		}
+	}
+}
+
+// FEED_GO_V1_IMAGES_SERVE_TAGS, _BASE_MODELS and _WITH_TAGS are off unless set, each its own switch:
+// setting one turns on exactly that one.
+func TestLoadV1ImagesFilterShapesDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	keys := []string{"FEED_GO_V1_IMAGES_SERVE_TAGS", "FEED_GO_V1_IMAGES_SERVE_BASE_MODELS", "FEED_GO_V1_IMAGES_SERVE_WITH_TAGS"}
+	read := func(c *Config) [3]bool {
+		return [3]bool{c.V1ImagesServeTags, c.V1ImagesServeBaseModels, c.V1ImagesServeWithTags}
+	}
+	for i, key := range keys {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, k := range keys {
+				t.Setenv(k, "")
+			}
+			t.Setenv(key, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantAll [3]bool
+			wantAll[i] = want
+			if got := read(c); got != wantAll {
+				t.Errorf("%s=%q -> [tags baseModels withTags] = %v, want %v", key, in, got, wantAll)
+			}
+		}
+	}
+}
+
+// The /api/v1/images input ports (FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS, _SERVE_UNMAPPED_SORTS,
+// _ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT, _ANSWER_BASE_MODELS) are off unless set,
+// each its own switch: setting one turns on exactly that one.
+func TestLoadV1ImagesInputPortsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	keys := []string{
+		"FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", "FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS",
+		"FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", "FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL",
+		"FEED_GO_V1_IMAGES_ANSWER_SORT", "FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS",
+	}
+	read := func(c *Config) [6]bool {
+		return [6]bool{
+			c.V1ImagesServeRepeatedFilters, c.V1ImagesServeUnmappedSorts, c.V1ImagesAnswerRepeatedKey,
+			c.V1ImagesAnswerInputBool, c.V1ImagesAnswerSort, c.V1ImagesAnswerBaseModels,
+		}
+	}
+	for i, key := range keys {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, k := range keys {
+				t.Setenv(k, "")
+			}
+			t.Setenv(key, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantAll [6]bool
+			wantAll[i] = want
+			if got := read(c); got != wantAll {
+				t.Errorf("%s=%q -> %v, want %v", key, in, got, wantAll)
+			}
+		}
 	}
 }
 
@@ -272,6 +1006,46 @@ func TestLoadBearerAuth(t *testing.T) {
 			t.Errorf("FEED_GO_BEARER_AUTH=%q -> %v, secret set %v, token set %v; want %v, %v, %v", in, c.BearerAuth,
 				c.APIKeySecret != "", c.OrchestratorServiceToken != "", want, wantSecret != "", wantToken != "")
 		}
+	}
+}
+
+// FEED_GO_BEARER_KEY_MISS_FILL is off by default, and Load refuses it on without the key resolver or
+// without the primary open (the miss computation plus a primary-reading write-back cache).
+func TestLoadBearerKeyMissFill(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("DATABASE_URL", "x://primary")
+	t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL", "")
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_COMPUTE_MISSES", "true")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "model-data")
+	if c, err := Load(); err != nil || c.BearerKeyMissFill {
+		t.Fatalf("default: %v, %v; want off", c.BearerKeyMissFill, err)
+	}
+	t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL", "true")
+	if c, err := Load(); err != nil || !c.BearerKeyMissFill || c.BearerKeyMissFillConcurrency != 0 {
+		t.Fatalf("on with the resolver and the primary: %v, %v; want on, the default cap (0)", c, err)
+	}
+	// FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY: read as set; junk or negative is the default (0).
+	for v, want := range map[string]int{"3": 3, "-1": 0, "x": 0} {
+		t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", v)
+		if c, err := Load(); err != nil || c.BearerKeyMissFillConcurrency != want {
+			t.Fatalf("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY=%s: %v, %v; want %d", v, c, err, want)
+		}
+	}
+	t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", "")
+	for _, c := range []struct{ k, v, want string }{
+		{"FEED_GO_BEARER_AUTH", "false", "without FEED_GO_BEARER_AUTH"},
+		{"FEED_GO_COMPUTE_MISSES", "false", "without the primary database open"},
+		{"FEED_GO_CACHE_WRITEBACK", "metrics,tag-ids", "without the primary database open"},
+	} {
+		t.Run(c.k, func(t *testing.T) {
+			t.Setenv(c.k, c.v)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_BEARER_KEY_MISS_FILL is on "+c.want) {
+				t.Fatalf("%s=%s: %v, want the %q error", c.k, c.v, err, c.want)
+			}
+		})
 	}
 }
 
@@ -355,6 +1129,45 @@ func TestLoadServingLimits(t *testing.T) {
 	}
 }
 
+// FEED_GO_SHUTDOWN_DELAY_MS: unset, negative or junk is the 10 s default; 0 is an explicit "no wait".
+func TestLoadShutdownDelay(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]time.Duration{
+		"": 10 * time.Second, "junk": 10 * time.Second, "-1": 10 * time.Second,
+		"0": 0, "2500": 2500 * time.Millisecond, "30000": 30 * time.Second,
+	} {
+		t.Setenv("FEED_GO_SHUTDOWN_DELAY_MS", in)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ShutdownDelay != want {
+			t.Errorf("FEED_GO_SHUTDOWN_DELAY_MS=%q -> %v, want %v", in, cfg.ShutdownDelay, want)
+		}
+	}
+}
+
+// FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS is off unless set to a true value, and is its own switch:
+// FEED_GO_COMPUTE_MISSES on does not turn it on.
+func TestLoadComputeImageResourcesMiss(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_COMPUTE_MISSES", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "0": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ComputeImageResourcesMiss != want || !c.ComputeMisses {
+			t.Errorf("FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS=%q -> %v (compute misses %v), want %v", in, c.ComputeImageResourcesMiss, c.ComputeMisses, want)
+		}
+	}
+}
+
 // The miss computation is on by default, write-back (no cache) and the frame negative-cache mirror
 // off; a write-back of a cache whose lookup reads the primary needs DATABASE_URL, which is read only
 // then.
@@ -431,6 +1244,7 @@ func TestLoadCacheWriteBackForms(t *testing.T) {
 		{"model-decorations", "model-decorations", true},
 		{"version-images", "version-images", true},
 		{"metrics,model-data", "metrics,model-data", true},
+		{"gallery-settings", "gallery-settings", true},
 		{all, sortedJoin(hydrate.WriteCaches), true},
 	} {
 		t.Setenv("FEED_GO_CACHE_WRITEBACK", c.raw)
@@ -463,6 +1277,11 @@ func TestLoadCacheWriteBackForms(t *testing.T) {
 	t.Setenv("FEED_GO_CACHE_WRITEBACK", "metrics,version-images")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "version-images") {
 		t.Fatalf("version-images without DATABASE_URL: %v, want an error naming it", err)
+	}
+	// The gallery settings' creator hidden users are a primary read (getCreatorGalleryHiddenUserIds fresh).
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "gallery-settings")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "gallery-settings") {
+		t.Fatalf("gallery-settings without DATABASE_URL: %v, want an error naming it", err)
 	}
 }
 
@@ -740,5 +1559,100 @@ func TestCookieNamesPerMode(t *testing.T) {
 				t.Errorf("CookieNames(civitai.com) = %s, want %s", got, c.want)
 			}
 		})
+	}
+}
+
+// FEED_GO_SERVE_PARITY_SAMPLE_RATE: unset is 0 (the serve-side parity sampler off); a rate in [0, 1]
+// is read as is; junk, NaN or out of range is 0, never a rate that replays more than asked.
+func TestServeParityEnv(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for v, want := range map[string]float64{"": 0, "0.005": 0.005, "1": 1, "0": 0, "junk": 0, "-0.1": 0, "1.5": 0, "NaN": 0, "0.25": 0.25} {
+		t.Setenv("FEED_GO_SERVE_PARITY_SAMPLE_RATE", v)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeParityRate != want {
+			t.Errorf("FEED_GO_SERVE_PARITY_SAMPLE_RATE=%q reads %v, want %v", v, c.ServeParityRate, want)
+		}
+	}
+}
+
+// FEED_GO_EVAL_CAPTURE defaults off and then reads none of the store's variables; on, it refuses to
+// start without all three (each one missing in turn), and reads them and the two rates.
+func TestLoadEvalCapture(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	store := map[string]string{
+		"FEED_GO_EVAL_CLICKHOUSE_URL":      "https://store.example.test:8443/evaldb",
+		"FEED_GO_EVAL_CLICKHOUSE_USER":     "writer",
+		"FEED_GO_EVAL_CLICKHOUSE_PASSWORD": "pw",
+	}
+	for k, v := range store {
+		t.Setenv(k, v)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_EVAL_CAPTURE", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.EvalCapture != want {
+			t.Errorf("FEED_GO_EVAL_CAPTURE=%q -> %v, want %v", in, c.EvalCapture, want)
+		}
+		if !want && (c.EvalClickHouseURL != "" || c.EvalClickHouseUser != "" || c.EvalClickHousePassword != "") {
+			t.Errorf("FEED_GO_EVAL_CAPTURE=%q read the store's variables", in)
+		}
+	}
+	t.Setenv("FEED_GO_EVAL_CAPTURE", "true")
+	t.Setenv("FEED_GO_EVAL_CAPTURE_SERVE_RATE", "0.01")
+	t.Setenv("FEED_GO_EVAL_CAPTURE_SHADOW_RATE", "0.25")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.EvalClickHouseURL != store["FEED_GO_EVAL_CLICKHOUSE_URL"] || c.EvalClickHouseUser != "writer" || c.EvalClickHousePassword != "pw" {
+		t.Errorf("store = %q %q %q", c.EvalClickHouseURL, c.EvalClickHouseUser, c.EvalClickHousePassword)
+	}
+	if c.EvalCaptureServeRate != 0.01 || c.EvalCaptureShadowRate != 0.25 {
+		t.Errorf("rates = %v %v, want 0.01 0.25", c.EvalCaptureServeRate, c.EvalCaptureShadowRate)
+	}
+	for missing := range store {
+		t.Run(missing, func(t *testing.T) {
+			t.Setenv(missing, "")
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_EVAL_CAPTURE needs") {
+				t.Errorf("capture on without %s: err %v, want the refusal", missing, err)
+			}
+		})
+	}
+}
+
+// FEED_GO_BEARER_LAST_USED_WRITE is off by default; on, its writer's database URL is read, and Load
+// refuses it without FEED_GO_BEARER_AUTH or without that URL. Off, the URL is never read.
+func TestLoadBearerLastUsedWrite(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://writer")
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "")
+	if c, err := Load(); err != nil || c.BearerLastUsedWrite || c.APIKeyWriteDatabaseURL != "" {
+		t.Fatalf("default: %v, %v; want off, the URL unread", c, err)
+	}
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "true")
+	if c, err := Load(); err != nil || !c.BearerLastUsedWrite || c.APIKeyWriteDatabaseURL != "x://writer" {
+		t.Fatalf("on: %v, %v; want on with the writer's URL", c, err)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "false")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH") {
+		t.Fatalf("without bearer auth: %v, want the refusal", err)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "without FEED_GO_API_KEY_WRITE_DATABASE_URL") {
+		t.Fatalf("without the writer's URL: %v, want the refusal", err)
 	}
 }

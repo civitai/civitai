@@ -1,8 +1,14 @@
+import { Prisma } from '@prisma/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { BlockedReason } from '~/server/common/enums';
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
 import { PRIOR_INGESTION_KEY, PRIOR_NEEDS_REVIEW_KEY } from '~/server/utils/image-removal-mode';
+
+vi.mock('~/server/db/kyselyDb', async () =>
+  (await import('~/__tests__/mocks/no-ledger-kysely')).noLedgerKyselyDb()
+);
 
 /**
  * 🔴 REACHABILITY GUARD for blob retraction.
@@ -276,21 +282,23 @@ function stripKeys(metadata: Record<string, unknown> | null, keys: string[]) {
 
 /** `writeModeratorBlock`, returning the rows it blocked. */
 function moderatorBlock(values: unknown[]) {
-  const [nsfwLevel, kept, reason, ids] = values as [number, string, string, number[]];
+  // The second value is the CSAM test, `csamBlockedSql()`.
+  const [nsfwLevel, , reason, ids] = values as [number, unknown, string, number[]];
   const blocked: { id: number; held: boolean }[] = [];
   for (const row of store.images) {
     if (!ids.includes(row.id)) continue;
     row.ingestion = 'Blocked';
     row.nsfwLevel = nsfwLevel;
-    row.blockedFor = row.blockedFor === kept ? kept : reason;
+    const held = blockedForNamesCsam(row.blockedFor);
+    if (!held) row.blockedFor = reason;
     fireQueueTrigger(row);
-    blocked.push({ id: row.id, held: row.blockedFor === kept });
+    blocked.push({ id: row.id, held });
   }
   return blocked;
 }
 
 function readQuery(strings: TemplateStringsArray, ...values: unknown[]) {
-  // The legal-hold lookup arrives as one `Prisma.sql` value rather than a template.
+  // Some reads arrive as one `Prisma.sql` value rather than a template.
   const sql = Array.isArray(strings)
     ? strings.join('?')
     : (strings as unknown as { sql: string }).sql;
@@ -324,10 +332,6 @@ function readQuery(strings: TemplateStringsArray, ...values: unknown[]) {
       .filter((q) => !ids.includes(q.entityId))
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   }
-
-  // The hold marker's view exists, as on prod, and holds nobody.
-  if (sql.includes('SELECT to_regclass(')) return [{ present: true }];
-  if (sql.includes('FROM "EvidenceHeldUser"')) return [];
 
   // `countPendingAccountDeletionImageRestores` — the read `restoreUser` gates the whole gallery
   // restore on. Its `NOT IN (SELECT unnest(enum_range(...)))` sibling is the unreadable-breadcrumb
@@ -375,17 +379,23 @@ function readQuery(strings: TemplateStringsArray, ...values: unknown[]) {
   return [];
 }
 
-function writeExec(strings: TemplateStringsArray, ...values: unknown[]) {
+function writeExec(strings: TemplateStringsArray, ...values: unknown[]): number {
   const sql = strings.join('?');
 
+  // The marker strip binds its keys as one fragment; read it flattened, as Postgres receives it.
+  if (sql.includes('UPDATE "Image"') && sql.includes('SET "metadata" = "metadata"?')) {
+    const flat = Prisma.sql(strings, ...(values as never[]));
+    return writeExec(flat.strings as unknown as TemplateStringsArray, ...flat.values);
+  }
+
   // `blockImageFromRating`, the orchestrator content-rating block.
-  if (sql.includes('"blockedFor" = CASE WHEN "blockedFor" = ? OR ?')) {
+  if (sql.includes('"blockedFor" = CASE WHEN ? OR ?')) {
     // `strip` is the `withoutGraceMarkersSql()` fragment, bound as one value carrying its two keys.
-    const [, ingestion, nsfwLevel, kept, keepAny, reason, strip, id] = values as [
+    const [, ingestion, nsfwLevel, , keepAny, reason, strip, id] = values as [
       unknown,
       string,
       number,
-      string,
+      unknown,
       boolean,
       string | null,
       { values: string[] },
@@ -395,7 +405,7 @@ function writeExec(strings: TemplateStringsArray, ...values: unknown[]) {
     if (!row) return 0;
     row.ingestion = ingestion;
     row.nsfwLevel = nsfwLevel;
-    if (!keepAny && row.blockedFor !== kept) row.blockedFor = reason;
+    if (!keepAny && !blockedForNamesCsam(row.blockedFor)) row.blockedFor = reason;
     row.metadata = stripKeys(row.metadata, strip.values);
     fireQueueTrigger(row);
     return 1;
@@ -404,9 +414,9 @@ function writeExec(strings: TemplateStringsArray, ...values: unknown[]) {
   // `blockBannedUserImages`, the ban's whole-library block: blocks what is not Blocked, and strips
   // the grace breadcrumbs off every row it matches, including one already Blocked.
   if (sql.includes('UPDATE "Image"') && sql.includes('AND (ingestion <>')) {
-    const [nsfwLevel, kept, reason, strip, userId, presenceKey] = values as [
+    const [nsfwLevel, , reason, strip, userId, presenceKey] = values as [
       number,
-      string,
+      unknown,
       string,
       { values: string[] },
       number,
@@ -421,7 +431,7 @@ function writeExec(strings: TemplateStringsArray, ...values: unknown[]) {
       if (!wasBlocked) {
         row.ingestion = 'Blocked';
         row.nsfwLevel = nsfwLevel;
-        if (row.blockedFor !== kept) row.blockedFor = reason;
+        if (!blockedForNamesCsam(row.blockedFor)) row.blockedFor = reason;
         fireQueueTrigger(row);
       }
       row.metadata = stripKeys(row.metadata, strip.values);
@@ -430,8 +440,8 @@ function writeExec(strings: TemplateStringsArray, ...values: unknown[]) {
     return count;
   }
 
-  // Not the scan verdict's `"blockedFor" = CASE WHEN <raw CSAM test>`, which this fixture does not model.
-  if (sql.includes('"blockedFor" = CASE WHEN "blockedFor" = ? THEN'))
+  // The moderator block, not the scan verdict's CSAM CASE, which this fixture does not model.
+  if (sql.includes(`"blockedFor" = CASE WHEN ? THEN "blockedFor" ELSE ? END`))
     return moderatorBlock(values).length;
 
   if (sql.includes('INSERT INTO "ModActivity"')) {
@@ -668,13 +678,10 @@ describe('who can reach blob retraction, driven through the real block writers',
         skipIngestion: true,
       } as never);
 
-      const created = store.images.find((i) => i.id === 2);
-      // Positive control on the forgery itself. If `createImage` ever starts stripping the key,
-      // this test would go on passing while proving nothing about the job.
-      expect(
-        created?.metadata && PRIOR_INGESTION_KEY in created.metadata,
-        'the upload path no longer stores the forged key — this test can no longer see the attack'
-      ).toBe(true);
+      const created = store.images.find((i) => i.id === 2)!;
+      // The upload strips the key; the job must also ignore one on the stored row, however it got there.
+      expect(created.metadata && PRIOR_INGESTION_KEY in created.metadata).toBeFalsy();
+      created.metadata = { ...(created.metadata ?? {}), [PRIOR_INGESTION_KEY]: forged };
 
       await handleBlockImages({ ids: [2], moderatorId: MOD_ID });
       ageQueuePastRetention();
@@ -695,9 +702,11 @@ describe('who can reach blob retraction, driven through the real block writers',
       userId: SCANNED_USER,
       url: 'key-3/original.jpeg',
       type: 'image',
-      metadata: { [PRIOR_INGESTION_KEY]: 'Scanned', moderatorReviewed: true, review: true },
+      metadata: { moderatorReviewed: true, review: true },
       skipIngestion: true,
     } as never);
+    const created = store.images.find((i) => i.id === 3)!;
+    created.metadata = { ...(created.metadata ?? {}), [PRIOR_INGESTION_KEY]: 'Scanned' };
 
     await blockByScanner(3);
     ageQueuePastRetention();

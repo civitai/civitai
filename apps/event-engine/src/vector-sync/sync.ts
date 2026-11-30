@@ -29,6 +29,8 @@ export type SyncStats = {
   skipped: Record<string, number>;
   /** Ids that needed embedding while it was off; the consumer retries them later. */
   deferredIds?: number[];
+  /** Ids whose workflow expired (EmbedResult.unfinished); the consumer re-queues them. */
+  unfinishedIds?: number[];
 };
 
 export function emptyStats(): SyncStats {
@@ -143,6 +145,7 @@ export async function syncRows(
   // Whatever was not stored as it came (an embedder without onVectors, or a failed early write).
   await store(result.vectors);
   stats.failed = result.failed.length;
+  if (result.unfinished?.length) stats.unfinishedIds = result.unfinished;
 
   // Stored what was paid for; now surface the failure so the caller retries the rest.
   if (result.error) throw result.error;

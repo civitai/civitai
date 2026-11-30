@@ -17,6 +17,7 @@
   import { FILES_PROCESSING_MESSAGE, FilesProcessingError } from '$lib/files-processing';
   import { holdsStart, readinessMessage, type ReadinessView } from './uploadReadiness';
   import { MatureRepriceError } from '$lib/mature-charge';
+  import type { RatingCount } from '$lib/nsfw-rating';
   import { serviceStatus } from '$lib/service-status.svelte';
   import BlueFirstNote from '$lib/components/BlueFirstNote.svelte';
   import BlueFirstToggle from '$lib/components/BlueFirstToggle.svelte';
@@ -100,8 +101,9 @@
     repeated,
     trainsPairs = false,
     matureCount: scannedMature,
+    matureRatings = [],
     readiness = { kind: 'off' },
-    readinessUnusableCount,
+    readinessRemoveCount,
     onCheckReadinessAgain,
     onRemoveFiles,
     onStart,
@@ -130,10 +132,12 @@
     trainsPairs?: boolean;
     /** Trainable images whose upload scan rated them mature (R and up). */
     matureCount: number;
+    /** `matureCount` by rating, when the upload scan's ratings account for it. */
+    matureRatings?: RatingCount[];
     /** Whether every dataset file is ready to train; `off` leaves Start to the other checks. */
     readiness?: ReadinessView;
-    /** How many images or pairs Remove takes out when files can't be used. */
-    readinessUnusableCount?: number;
+    /** How many images or pairs Remove takes out when files can't be used or stay stuck processing. */
+    readinessRemoveCount?: number;
     onCheckReadinessAgain: () => void;
     onRemoveFiles: (blobIds: string[]) => void;
     onStart: (
@@ -222,6 +226,10 @@
   let refusedMature = $state(0);
   const matureCount = $derived(Math.max(scannedMature, refusedMature));
   const mature = $derived(matureCount > 0);
+  // The server's count can include images the upload scan never rated; then no breakdown adds up.
+  const matureBreakdown = $derived(
+    matureRatings.reduce((sum, r) => sum + r.count, 0) === matureCount ? matureRatings : []
+  );
 
 
   const OPTIMIZERS = ['AdamW8Bit', 'Adafactor', 'Prodigy', 'Automagic'];
@@ -583,7 +591,7 @@
   );
   const readinessNote = $derived(
     readinessMessage(readiness, {
-      unusableCount: readinessUnusableCount,
+      removeCount: readinessRemoveCount,
       noun: trainsPairs ? 'pair' : 'file',
     })
   );
@@ -952,13 +960,14 @@
                   oninput={(e: Event) => (prompts[i]!.text = (e.currentTarget as CivitaiTextInput).value)}
                 ></civitai-text-input>
                 {#if prompts.length > 1}
-                  <civitai-action-button
-                    class="shrink-0 self-end"
+                  <studio-icon-button
+                    class="mb-px shrink-0 self-end"
+                    size="lg"
                     label={`Remove prompt ${i + 1}`}
                     onclick={() => removePrompt(i)}
                   >
-                    <span slot="icon"><IconX size={14} stroke={2} /></span>
-                  </civitai-action-button>
+                    <IconX size={16} stroke={2} />
+                  </studio-icon-button>
                 {/if}
               </div>
               {#if imageErrors[p.id]}
@@ -1106,7 +1115,9 @@
         <span class="text-xs leading-snug">
           {matureCount}
           {matureCount === 1 ? 'image in your dataset was' : 'images in your dataset were'} rated
-          <strong>mature</strong> (R or above).
+          <strong>mature</strong>{#if matureBreakdown.length > 0}:
+            {matureBreakdown.map((r) => `${r.count} ${r.label}`).join(', ')}.{:else}
+            (R or above).{/if}
           {#if scannedMature > 0}
             <button type="button" onclick={onShowMature} class="font-semibold text-primary hover:underline">
               See which
@@ -1198,10 +1209,18 @@
         {#if readiness.kind === 'unusable'}
           {@const blobIds = readiness.blobIds}
           <civitai-button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
-            Remove {(readinessUnusableCount ?? blobIds.length) === 1 ? 'it' : 'them'}
+            Remove {(readinessRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
           </civitai-button>
         {:else if readiness.kind === 'slow'}
-          <civitai-button variant="outline" size="sm" onclick={onCheckReadinessAgain}>Check again</civitai-button>
+          {@const blobIds = readiness.blobIds}
+          <div class="flex gap-2">
+            <civitai-button variant="outline" size="sm" onclick={onCheckReadinessAgain}>Check again</civitai-button>
+            {#if blobIds.length > 0}
+              <civitai-button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
+                Remove {(readinessRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
+              </civitai-button>
+            {/if}
+          </div>
         {/if}
       </div>
     {:else if filesProcessing}

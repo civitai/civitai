@@ -2,7 +2,9 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { NsfwLevel } from '~/server/common/enums';
+import { REDIS_KEYS } from '~/server/redis/client';
 
 const { entityChangesMock, checkSfwFaceMock } = vi.hoisted(() => ({
   entityChangesMock: vi.fn(),
@@ -537,6 +539,13 @@ describe('applyModelNsfwTextScan on a model its owner restricted', () => {
   });
 });
 
+/** The models whose cached gallery hold (it carries sfwOnly) was deleted. */
+const galleryBusts = () =>
+  redisMock.redis.del.mock.calls
+    .flatMap(([keys]) => [keys].flat())
+    .filter((key) => String(key).startsWith(`${REDIS_KEYS.MODEL.GALLERY_SETTINGS}:`))
+    .map((key) => Number(String(key).split(':').pop()));
+
 describe('finishHeldVerdictApply', () => {
   const nsfwLevelJob = [{ entityId: 7, entityType: 'Model', type: 'UpdateNsfwLevel' }];
   beforeEach(() => {
@@ -549,6 +558,8 @@ describe('finishHeldVerdictApply', () => {
     await finishHeldVerdictApply(7);
     expect(updateModelNsfwLevels).toHaveBeenCalledWith([7]);
     expect(bustPublicModelResponseCache).toHaveBeenCalledWith(7);
+    // The flip cleared sfwOnly.
+    expect(galleryBusts()).toContain(7);
     expect(enqueueJobs).not.toHaveBeenCalled();
   });
 
@@ -777,6 +788,8 @@ describe('applyComFaceHeldVerdict', () => {
     await expect(notifyComFaceHeldVerdictApplied([notice, null])).resolves.toBeUndefined();
     await notifyComFaceHeldVerdictApplied([notice]);
     expect(createNotification).toHaveBeenCalledTimes(2);
+    // The flip cleared sfwOnly.
+    expect(galleryBusts()).toContain(1);
     expect(createNotification).toHaveBeenLastCalledWith(
       expect.objectContaining({
         userId: 99,

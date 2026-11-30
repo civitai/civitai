@@ -52,3 +52,40 @@ export function conflictedPersistedWinner(input: {
 }): PersistedChallengeWinner {
   return { ...freshPersistedWinner(input), created: false };
 }
+
+/**
+ * Double for `createChallengeWinners` that answers winner by winner through a per-row double, so a
+ * suite that pins the reconcile per winner keeps doing so. Each row gets the challengeId the way the
+ * old single-row helper did. The batch itself (lock, existing-rows check, one statement) is covered
+ * against real SQL in `challenge-completion-recovery.pglite.test.ts`.
+ */
+export function winnersVia(
+  perRow: (input: {
+    challengeId: number;
+    userId: number;
+    imageId: number;
+    place: number;
+    buzzAwarded: number;
+    pointsAwarded: number;
+    reason?: string;
+  }) => unknown
+) {
+  return async ({
+    challengeId,
+    winners,
+  }: {
+    challengeId: number;
+    winners: Array<{
+      userId: number;
+      imageId: number;
+      place: number;
+      buzzAwarded: number;
+      pointsAwarded: number;
+      reason?: string;
+    }>;
+  }) => {
+    const persisted: unknown[] = [];
+    for (const w of winners) persisted.push(await perRow({ challengeId, ...w }));
+    return { written: true as const, persisted: persisted as PersistedChallengeWinner[] };
+  };
+}

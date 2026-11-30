@@ -169,6 +169,8 @@ export type GuardRead = {
   rules: string[];
   mode: string;
   version: string | null;
+  /** Set only when the service refused the text (it served no hits for it). */
+  refused?: true;
 };
 
 export const GUARD_NONE: GuardRead = { outcome: 'none', rules: [], mode: '', version: null };
@@ -184,6 +186,7 @@ export function readGuard(raw: unknown): GuardRead {
     rules: Array.isArray(g.rules) ? g.rules.filter((r): r is string => typeof r === 'string') : [],
     mode: typeof g.mode === 'string' ? g.mode : '',
     version: typeof g.version === 'string' ? g.version : null,
+    ...(g.refused === true ? { refused: true as const } : {}),
   };
 }
 
@@ -328,24 +331,33 @@ export function searchServiceSource(
 // Cap on the matches ranked ahead of the rest of a text search.
 const MAX_FIRST_MATCHES = 200;
 
+/** Reorders the matches ranked first; may drop none and add none. */
+export type OrderMatches = (ids: number[], text: string) => Promise<number[]>;
+
 /**
- * Text candidates with the points `narrow` admits first (in their own similarity order), then the
- * rest of the semantic ranking without them. The matches are fetched once per source and reused
- * for every later block, so make one per request.
+ * Text candidates with the points `narrow` admits first (in their own similarity order, or `order`'s),
+ * then the rest of the semantic ranking without them. The matches are fetched once per source and
+ * reused for every later block, so make one per request.
  */
 function withMatchesFirst(
   source: CandidateSource,
-  narrow: (filter: CandidateFilter, text: string) => CandidateFilter
+  narrow: (filter: CandidateFilter, text: string) => CandidateFilter,
+  { window = MAX_FIRST_MATCHES, order }: { window?: number; order?: OrderMatches } = {}
 ): CandidateSource {
   let matches: ReturnType<CandidateSource> | undefined;
   return async (args) => {
     if (!('text' in args.query) || !args.query.text.trim()) return source(args);
-    matches ??= source({
-      ...args,
-      filter: narrow(args.filter, args.query.text),
-      offset: 0,
-      limit: MAX_FIRST_MATCHES,
-    });
+    const text = args.query.text;
+    matches ??= (async () => {
+      const head = await readInOrder(
+        source,
+        { ...args, filter: narrow(args.filter, text) },
+        window
+      );
+      if (!order || head.ids.length < 2) return head;
+      const ids = await order(head.ids, text).catch(() => head.ids);
+      return { ...head, ids };
+    })();
     const first = await matches;
     const rest = (offset: number, limit: number) =>
       source({
@@ -358,6 +370,87 @@ function withMatchesFirst(
     const head = first.ids.slice(args.offset, args.offset + args.limit);
     const tail = head.length < args.limit ? await rest(0, args.limit - head.length) : undefined;
     return { ...first, ids: [...head, ...(tail?.ids ?? [])] };
+  };
+}
+
+// How many of the closest "more like this" matches a preferred tag can reorder.
+export const PREFER_WINDOW = 500;
+
+/**
+ * The first `total` ids, one block at a time: a range read at once takes a bulkhead slot per block,
+ * and SEMANTIC_SEARCH_CONCURRENCY slots per pod is fewer than a window's blocks.
+ */
+async function readInOrder(
+  source: CandidateSource,
+  args: Parameters<CandidateSource>[0],
+  total: number
+) {
+  let first: Awaited<ReturnType<CandidateSource>> | undefined;
+  const ids: number[] = [];
+  while (ids.length < total) {
+    const limit = Math.min(MAX_CANDIDATE_LIMIT, total - ids.length);
+    const read = await source({ ...args, offset: ids.length, limit });
+    first ??= read;
+    ids.push(...read.ids);
+    // A short block is the end of the ranking.
+    if (read.ids.length < limit) break;
+  }
+  // The first block's correction and guard: the one the viewer audits.
+  return { ...(first ?? { ids: [] }), ids };
+}
+
+/**
+ * "More like this" with the images carrying `tagId` among the closest `PREFER_WINDOW` first (in
+ * similarity order), then the plain ranking without them. A tagged image outside the window is
+ * never pulled in, so the boost reorders the neighbourhood and never widens it. Later pages reuse
+ * the plain ranking's blocks. Matches are fetched once per source, so make one per request.
+ */
+export function withPreferredTagFirst(
+  source: CandidateSource,
+  tagId: number,
+  window = PREFER_WINDOW
+): CandidateSource {
+  let split:
+    | Promise<{
+        matches: number[];
+        others: number[];
+        size: number;
+        plain: Awaited<ReturnType<CandidateSource>>;
+      }>
+    | undefined;
+  return async (args) => {
+    if (!('similarTo' in args.query)) return source(args);
+    split ??= (async () => {
+      const first = await readInOrder(source, args, window);
+      const plain = first.ids;
+      if (!plain.length) return { matches: [], others: [], size: 0, plain: first };
+      const { ids } = await readInOrder(
+        source,
+        {
+          ...args,
+          filter: {
+            ...args.filter,
+            ids: plain,
+            tagIds: [...new Set([...(args.filter.tagIds ?? []), tagId])],
+          },
+        },
+        plain.length
+      );
+      const matched = new Set(ids);
+      // In similarity order, whatever order the matches query returned them in.
+      const matches = plain.filter((id) => matched.has(id));
+      const others = plain.filter((id) => !matched.has(id));
+      return { matches, others, size: plain.length, plain: first };
+    })();
+    const { matches, others, size, plain } = await split;
+    if (!matches.length) return source(args);
+    const head = [...matches, ...others].slice(args.offset, args.offset + args.limit);
+    const past = Math.max(0, args.offset - size);
+    const tail =
+      head.length < args.limit && size === window
+        ? await source({ ...args, offset: window + past, limit: args.limit - head.length })
+        : undefined;
+    return { ...plain, ...tail, ids: [...head, ...(tail?.ids ?? [])] };
   };
 }
 
@@ -378,16 +471,21 @@ export function queryKeywords(text: string) {
 export function withWordMatchesFirst(
   source: CandidateSource,
   key: string,
-  orKeywordKey?: string
+  orKeywordKey?: string,
+  options?: { window?: number; order?: OrderMatches }
 ): CandidateSource {
-  return withMatchesFirst(source, (filter, text) => ({
-    ...filter,
-    allWords: {
-      key,
-      text,
-      ...(orKeywordKey && { orAnyOf: { key: orKeywordKey, values: queryKeywords(text) } }),
-    },
-  }));
+  return withMatchesFirst(
+    source,
+    (filter, text) => ({
+      ...filter,
+      allWords: {
+        key,
+        text,
+        ...(orKeywordKey && { orAnyOf: { key: orKeywordKey, values: queryKeywords(text) } }),
+      },
+    }),
+    options
+  );
 }
 
 /**

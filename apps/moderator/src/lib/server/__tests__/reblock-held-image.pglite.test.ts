@@ -189,7 +189,8 @@ const event = (fields: Record<string, string>) => {
   for (const [k, v] of Object.entries(fields)) form.set(k, v);
   return {
     request: new Request('https://mod.example/reports/image', { method: 'POST', body: form }),
-    locals: { user: { id: 2 }, grants: {} },
+    // A grant holder: the restricted-image refusal is `card-media-access`'s, not this file's.
+    locals: { user: { id: 2, roles: ['moderator:admin'] }, grants: {} },
     getClientAddress: () => '127.0.0.1',
   } as never;
 };
@@ -368,15 +369,15 @@ describe('a bulk block over held and other images', () => {
 
 describe('accepting from a review queue', () => {
   it('does not put an image removed with its block reason kept back live', async () => {
-    await expect(acceptImage({ imageId: HELD, userId: 2 })).rejects.toBeInstanceOf(
-      RemovedImageNotRestorableError
-    );
+    await expect(
+      acceptImage({ csamReview: true, imageId: HELD, userId: 2 })
+    ).rejects.toBeInstanceOf(RemovedImageNotRestorableError);
 
     expect(await row(HELD)).toMatchObject({ ingestion: 'Blocked', blockedFor: 'CSAM' });
   });
 
   it('still puts an image removed for another reason back live', async () => {
-    await acceptImage({ imageId: OTHER_REASON, userId: 2 });
+    await acceptImage({ csamReview: true, imageId: OTHER_REASON, userId: 2 });
 
     expect(await row(OTHER_REASON)).toMatchObject({ ingestion: 'Scanned', blockedFor: null });
   });
@@ -385,14 +386,14 @@ describe('accepting from a review queue', () => {
   // restore the old expectation.
   it('is not overridden by an explicit unblock when the reason is CSAM', async () => {
     await expect(
-      acceptImage({ imageId: HELD, userId: 2, restoreRemoved: true })
+      acceptImage({ csamReview: true, imageId: HELD, userId: 2, restoreRemoved: true })
     ).rejects.toBeInstanceOf(ImageNotRestoredError);
 
     expect(await row(HELD)).toMatchObject({ ingestion: 'Blocked', blockedFor: 'CSAM' });
   });
 
   it('is overridden by an explicit unblock for another reason', async () => {
-    await acceptImage({ imageId: OTHER_REASON, userId: 2, restoreRemoved: true });
+    await acceptImage({ csamReview: true, imageId: OTHER_REASON, userId: 2, restoreRemoved: true });
 
     expect(await row(OTHER_REASON)).toMatchObject({ ingestion: 'Scanned', blockedFor: null });
   });
@@ -951,7 +952,17 @@ describe('a block under the review flag alone, later cleared', () => {
     clickhouseInsert.mockClear();
     csamCheck.live = [{ hash: '103', reason: 'TOS' }];
     try {
-      await acceptImage({ imageId: FLAGGED_LIVE, userId: 2, restoreRemoved: true });
+      // Only the CSAM review clears the flag; an unblock before that is refused.
+      await expect(
+        acceptImage({ csamReview: true, imageId: FLAGGED_LIVE, userId: 2, restoreRemoved: true })
+      ).rejects.toBeInstanceOf(ImageNotRestoredError);
+      await db.exec(`UPDATE "Image" SET "needsReview" = NULL WHERE id = ${FLAGGED_LIVE}`);
+      await acceptImage({
+        csamReview: true,
+        imageId: FLAGGED_LIVE,
+        userId: 2,
+        restoreRemoved: true,
+      });
     } finally {
       csamCheck.live = [];
     }
@@ -961,5 +972,57 @@ describe('a block under the review flag alone, later cleared', () => {
       .filter((a) => a.table === 'blocked_images')
       .flatMap((a) => a.values);
     expect(disabled).toEqual([{ hash: '103', reason: 'TOS', disabled: true }]);
+  });
+});
+
+describe('a queue accept of an image under the CSAM review flag', () => {
+  const acceptOn = (slug: string | undefined, roles: string[]) =>
+    imageQueueActions.accept({
+      ...(event({ imageId: String(FLAGGED_LIVE) }) as object),
+      params: slug ? { slug } : {},
+      locals: { user: { id: 2, roles }, grants: {} },
+    } as never);
+
+  it.each([
+    ['another queue', 'minor', ['moderator:admin']],
+    ['the report page', undefined, ['moderator:admin']],
+  ])('is refused on %s and keeps the flag', async (_, slug, roles) => {
+    expect(await acceptOn(slug, roles)).toMatchObject({ status: expect.any(Number) });
+    expect(await row(FLAGGED_LIVE)).toMatchObject({ needsReview: 'csam' });
+  });
+
+  it('clears the flag on the CSAM queue, for a moderator who holds that review', async () => {
+    await acceptOn('csam', ['moderator:admin']);
+    expect(await row(FLAGGED_LIVE)).toMatchObject({ needsReview: null, ingestion: 'Scanned' });
+  });
+});
+
+describe('setRating on a blocked image', () => {
+  const setRating = (imageIds: number[]) =>
+    imageQueueActions.setRating(event({ imageIds: imageIds.join(','), nsfwLevel: '1' }));
+
+  it('names the block, so the moderator knows to lift it first', async () => {
+    expect(await setRating([HELD])).toMatchObject({
+      status: 409,
+      data: { error: `Image ${HELD} is blocked: lift the block before rating it.` },
+    });
+  });
+
+  it('names the block on a Front Page Audit sweep too', async () => {
+    const { actions } = await import(
+      '../../../routes/retool/front-page-audit/[media]/+page.server'
+    );
+    expect(
+      await actions.setRating!(event({ imageId: String(HELD), nsfwLevel: '1' }))
+    ).toMatchObject({
+      data: { error: `Image ${HELD} is blocked: lift the block before rating it.` },
+    });
+  });
+
+  it('control: an image that is gone keeps the reload message', async () => {
+    expect(await setRating([999])).toMatchObject({
+      status: 400,
+      data: { error: 'Could not set that rating — reload the queue.' },
+    });
   });
 });

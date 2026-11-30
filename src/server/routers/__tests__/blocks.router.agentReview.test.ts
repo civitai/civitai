@@ -27,8 +27,8 @@ const {
   mockIsAgenticEnabled,
   mockIsListingsAgenticEnabled,
   mockGetAgentReport,
+  mockListAgentReports,
   mockStartAgentReview,
-  mockAgentReviewChat,
   mockPreviewRequest,
   mockGetReviewStatus,
   mockMintReviewBlockToken,
@@ -44,8 +44,8 @@ const {
   mockIsAgenticEnabled: vi.fn(),
   mockIsListingsAgenticEnabled: vi.fn(),
   mockGetAgentReport: vi.fn(),
+  mockListAgentReports: vi.fn(),
   mockStartAgentReview: vi.fn(),
-  mockAgentReviewChat: vi.fn(),
   mockPreviewRequest: vi.fn(),
   mockGetReviewStatus: vi.fn(),
   mockMintReviewBlockToken: vi.fn(),
@@ -65,10 +65,10 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
 }));
 vi.mock('~/server/services/blocks/app-review-report.service', () => ({
   getAgentReport: mockGetAgentReport,
+  listAgentReports: mockListAgentReports,
 }));
 vi.mock('~/server/services/blocks/agent-review.service', () => ({
   startAgentReview: mockStartAgentReview,
-  agentReviewChat: mockAgentReviewChat,
 }));
 vi.mock('~/server/services/blocks/publish-request.service', () => ({
   previewRequest: mockPreviewRequest,
@@ -122,6 +122,7 @@ vi.mock('~/server/middleware.trpc', async () => {
 });
 
 import { blocksRouter } from '../blocks.router';
+import { getAgentReviewModelOptions } from '~/server/services/blocks/agent-review-models.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -183,8 +184,10 @@ beforeEach(() => {
   mockGetAgentReport.mockResolvedValue(REPORT);
   mockStartAgentReview.mockReset();
   mockStartAgentReview.mockResolvedValue({ reportId: 'arar_1', status: 'running' });
-  mockAgentReviewChat.mockReset();
-  mockAgentReviewChat.mockResolvedValue({ reply: 'because scope X is used in wallet.js:10' });
+  mockListAgentReports.mockReset();
+  mockListAgentReports.mockResolvedValue([]);
+  getAgentReviewModelOptions.clear();
+  vi.unstubAllGlobals();
 });
 
 describe('blocks.getAgentReview', () => {
@@ -192,7 +195,7 @@ describe('blocks.getAgentReview', () => {
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     const res = await caller.getAgentReview({ publishRequestId: PUBREQ });
     expect(res?.status).toBe('complete');
-    expect(mockGetAgentReport).toHaveBeenCalledWith(PUBREQ);
+    expect(mockGetAgentReport).toHaveBeenCalledWith(PUBREQ, undefined);
   });
 
   it('moderator + flags on, no report: returns null', async () => {
@@ -200,7 +203,7 @@ describe('blocks.getAgentReview', () => {
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     const res = await caller.getAgentReview({ publishRequestId: PUBREQ });
     expect(res).toBeNull();
-    expect(mockGetAgentReport).toHaveBeenCalledWith(PUBREQ);
+    expect(mockGetAgentReport).toHaveBeenCalledWith(PUBREQ, undefined);
   });
 
   it('non-moderator: UNAUTHORIZED, service NOT reached', async () => {
@@ -313,71 +316,10 @@ describe('blocks.startAgentReview — CONFLICT preservation', () => {
   });
 });
 
-describe('blocks.agentReviewChat', () => {
-  const CHAT_INPUT = {
-    publishRequestId: PUBREQ,
-    messages: [{ role: 'user' as const, content: 'why did you flag scope X?' }],
-  };
-
-  it('moderator + flags on: reaches the service with the id + messages, returns the reply', async () => {
-    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
-    const res = await caller.agentReviewChat(CHAT_INPUT);
-    expect(res).toEqual({ reply: 'because scope X is used in wallet.js:10' });
-    expect(mockAgentReviewChat).toHaveBeenCalledWith({
-      publishRequestId: PUBREQ,
-      messages: CHAT_INPUT.messages,
-    });
-  });
-
-  it('non-moderator: UNAUTHORIZED, service NOT reached', async () => {
-    const caller = blocksRouter.createCaller(fakeCtx(normalUser) as never);
-    await expect(caller.agentReviewChat(CHAT_INPUT)).rejects.toBeInstanceOf(TRPCError);
-    expect(mockAgentReviewChat).not.toHaveBeenCalled();
-  });
-
-  it('anonymous: UNAUTHORIZED', async () => {
-    const caller = blocksRouter.createCaller(fakeCtx(undefined) as never);
-    await expect(caller.agentReviewChat(CHAT_INPUT)).rejects.toBeInstanceOf(TRPCError);
-    expect(mockAgentReviewChat).not.toHaveBeenCalled();
-  });
-
-  it('moderator but the agentic-review flag OFF (fail-closed): UNAUTHORIZED (dark)', async () => {
-    mockIsAgenticEnabled.mockResolvedValue(false);
-    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
-    await expect(caller.agentReviewChat(CHAT_INPUT)).rejects.toBeInstanceOf(TRPCError);
-    expect(mockAgentReviewChat).not.toHaveBeenCalled();
-  });
-
-  it('preserves a service PRECONDITION_FAILED (pod not up), not flattened to BAD_REQUEST', async () => {
-    mockAgentReviewChat.mockRejectedValue(
-      new TRPCError({ code: 'PRECONDITION_FAILED', message: 'the review agent is not available' })
-    );
-    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
-    await expect(caller.agentReviewChat(CHAT_INPUT)).rejects.toMatchObject({
-      code: 'PRECONDITION_FAILED',
-    });
-  });
-
-  it('preserves a service BAD_GATEWAY (agent unreachable), not flattened to BAD_REQUEST', async () => {
-    mockAgentReviewChat.mockRejectedValue(
-      new TRPCError({ code: 'BAD_GATEWAY', message: 'the review agent did not respond' })
-    );
-    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
-    await expect(caller.agentReviewChat(CHAT_INPUT)).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
-  });
-
-  it('an opaque (non-TRPC) service error collapses to BAD_REQUEST (no 500 leak)', async () => {
-    mockAgentReviewChat.mockRejectedValue(new Error('kaboom'));
-    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
-    await expect(caller.agentReviewChat(CHAT_INPUT)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-  });
-});
-
 describe('agent review CONNECT lane — gated on its own flag', () => {
   const ALPR = 'alpr_0123456789ABCDEFGHJKMNPQRS';
-  const CHAT = [{ role: 'user' as const, content: 'why offline?' }];
 
-  it('🔴 connect flag OFF (as shipped), on-site flag ON: start, read and chat all refuse; no dispatch', async () => {
+  it('🔴 connect flag OFF (as shipped), on-site flag ON: start and read refuse; no dispatch', async () => {
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     await expect(caller.startAgentReview({ publishRequestId: ALPR })).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
@@ -385,12 +327,8 @@ describe('agent review CONNECT lane — gated on its own flag', () => {
     await expect(caller.getAgentReview({ publishRequestId: ALPR })).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
-    await expect(
-      caller.agentReviewChat({ publishRequestId: ALPR, messages: CHAT })
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(mockStartAgentReview).not.toHaveBeenCalled();
     expect(mockGetAgentReport).not.toHaveBeenCalled();
-    expect(mockAgentReviewChat).not.toHaveBeenCalled();
     // The on-site flag was never the one asked about a connect request.
     expect(mockIsAgenticEnabled).not.toHaveBeenCalled();
   });
@@ -425,5 +363,163 @@ describe('agent review CONNECT lane — gated on its own flag', () => {
       TRPCError
     );
     expect(mockStartAgentReview).not.toHaveBeenCalled();
+  });
+});
+
+describe('agent review — choosing a model and a run', () => {
+  it('startAgentReview forwards a chosen OpenRouter model id to the service', async () => {
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await caller.startAgentReview({ publishRequestId: PUBREQ, model: 'openai/gpt-4o-mini:free' });
+    expect(mockStartAgentReview).toHaveBeenCalledWith({
+      publishRequestId: PUBREQ,
+      modUserId: 1,
+      sections: undefined,
+      model: 'openai/gpt-4o-mini:free',
+    });
+  });
+
+  it.each([
+    ['no vendor', 'gpt-4o'],
+    ['upper case', 'OpenAI/GPT-4o'],
+    ['a space', 'openai/gpt 4o'],
+    ['shell/template characters', 'openai/gpt-4o${HOME}'],
+    ['a quote', 'openai/gpt-4o"'],
+    ['a second slash', 'openai/gpt/4o'],
+    ['too long', `a/${'b'.repeat(127)}`],
+    ['empty', ''],
+  ])('🔴 startAgentReview REFUSES a model id with %s, before the service', async (_why, model) => {
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await expect(
+      caller.startAgentReview({ publishRequestId: PUBREQ, model })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockStartAgentReview).not.toHaveBeenCalled();
+  });
+
+  it('getAgentReview forwards the chosen run id (looked up within the request)', async () => {
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await caller.getAgentReview({ publishRequestId: PUBREQ, reportId: 'arar_old' });
+    expect(mockGetAgentReport).toHaveBeenCalledWith(PUBREQ, 'arar_old');
+  });
+});
+
+describe('blocks.listAgentReviews — gated identically to getAgentReview', () => {
+  const RUNS = [
+    { id: 'arar_2', model: 'openrouter/b/m', status: 'complete', costUsd: 0.02 },
+    { id: 'arar_1', model: 'openrouter/a/m', status: 'failed', costUsd: 0 },
+  ];
+
+  it('moderator + flags on: every run of the request', async () => {
+    mockListAgentReports.mockResolvedValue(RUNS);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await expect(caller.listAgentReviews({ publishRequestId: PUBREQ })).resolves.toEqual(RUNS);
+    expect(mockListAgentReports).toHaveBeenCalledWith(PUBREQ);
+  });
+
+  it('non-moderator: UNAUTHORIZED, service NOT reached', async () => {
+    const caller = blocksRouter.createCaller(fakeCtx(normalUser) as never);
+    await expect(caller.listAgentReviews({ publishRequestId: PUBREQ })).rejects.toBeInstanceOf(
+      TRPCError
+    );
+    expect(mockListAgentReports).not.toHaveBeenCalled();
+  });
+
+  it('anonymous: UNAUTHORIZED', async () => {
+    const caller = blocksRouter.createCaller(fakeCtx(undefined) as never);
+    await expect(caller.listAgentReviews({ publishRequestId: PUBREQ })).rejects.toBeInstanceOf(
+      TRPCError
+    );
+    expect(mockListAgentReports).not.toHaveBeenCalled();
+  });
+
+  it('moderator but the agentic-review flag OFF: UNAUTHORIZED (dark)', async () => {
+    mockIsAgenticEnabled.mockResolvedValue(false);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await expect(caller.listAgentReviews({ publishRequestId: PUBREQ })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockListAgentReports).not.toHaveBeenCalled();
+  });
+
+  it('a connect request with the connect flag OFF: UNAUTHORIZED', async () => {
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await expect(
+      caller.listAgentReviews({ publishRequestId: 'alpr_0123456789ABCDEFGHJKMNPQRS' })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockListAgentReports).not.toHaveBeenCalled();
+  });
+});
+
+describe('blocks.getAgentReviewModels', () => {
+  const MODELS_BODY = {
+    data: [
+      {
+        id: 'anthropic/claude-haiku-4.5',
+        name: 'Anthropic: Claude Haiku 4.5',
+        context_length: 200000,
+        pricing: { prompt: '0.000001', completion: '0.000005' },
+        supported_parameters: ['tools'],
+      },
+      // Above the $5/M input-price ceiling: never offered.
+      {
+        id: 'acme/premium',
+        name: 'Acme: Premium',
+        pricing: { prompt: '0.000015', completion: '0.000075' },
+        supported_parameters: ['tools'],
+      },
+    ],
+  };
+
+  it('moderator + flags on: the tool-capable models within the price ceiling, with their prices', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, status: 200, json: async () => MODELS_BODY }))
+    );
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await expect(caller.getAgentReviewModels({ publishRequestId: PUBREQ })).resolves.toEqual({
+      available: true,
+      models: [
+        {
+          id: 'anthropic/claude-haiku-4.5',
+          name: 'Anthropic: Claude Haiku 4.5',
+          promptPerM: 1,
+          completionPerM: 5,
+        },
+      ],
+    });
+  });
+
+  it('OpenRouter unreachable: answers `available: false` (the field still takes a typed id)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('network down');
+      })
+    );
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await expect(caller.getAgentReviewModels({ publishRequestId: PUBREQ })).resolves.toEqual({
+      available: false,
+      models: [],
+    });
+  });
+
+  it('non-moderator: UNAUTHORIZED, nothing fetched', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const caller = blocksRouter.createCaller(fakeCtx(normalUser) as never);
+    await expect(caller.getAgentReviewModels({ publishRequestId: PUBREQ })).rejects.toBeInstanceOf(
+      TRPCError
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('moderator but the agentic-review flag OFF: UNAUTHORIZED, nothing fetched', async () => {
+    mockIsAgenticEnabled.mockResolvedValue(false);
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await expect(caller.getAgentReviewModels({ publishRequestId: PUBREQ })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

@@ -23,7 +23,7 @@ import {
 } from '~/server/common/enums';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { getStaticContent, resolveTosHash } from '~/server/services/content.service';
-import { LegalHoldError } from '~/server/services/legal-hold.service';
+import { MemorializedAccountError } from '~/server/services/memorial.service';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { readModelVersionIdsViaKysely } from '~/server/services/hot-reads-5.reads';
@@ -51,6 +51,7 @@ import type {
   SetLeaderboardEligibilitySchema,
   SetUserSettingsInput,
   ToggleBanUser,
+  ToggleMuteInput,
   ToggleFavoriteInput,
   ToggleFeatureInput,
   ToggleFollowUserSchema,
@@ -71,6 +72,7 @@ import type {
   StickerCosmetic,
   NamePlateCosmetic,
   ProfileBackgroundCosmetic,
+  SidebarBackgroundCosmetic,
   WithClaimKey,
 } from '~/server/selectors/cosmetic.selector';
 import { simpleUserSelect } from '~/server/selectors/user.selector';
@@ -130,7 +132,6 @@ import {
   splitSettingsPatch,
   toggleBan,
   toggleBookmarked,
-  toggleContestBan,
   toggleFollowUser,
   toggleModelEngagement,
   toggleModelNotify,
@@ -143,6 +144,9 @@ import {
   updateUserById,
   userByReferralCode,
 } from '~/server/services/user.service';
+import { hasModeratorGrant } from '~/server/services/moderator-grants';
+import { isParticipationBanned } from '~/server/services/participation-ban';
+import { setParticipationBan } from '~/server/services/participation-ban.service';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
 import { assertEmailAllowed } from '~/server/services/blocklist.service';
 import { issueEmailVerification } from '~/server/services/email-verification.service';
@@ -165,7 +169,7 @@ import { Flags } from '~/shared/utils/flags';
 import { isSystemAccountMeta } from '@civitai/auth';
 import type { ModelVersionEngagementType } from '~/shared/utils/prisma/enums';
 import { CosmeticType, ModelEngagementType, UserEngagementType } from '~/shared/utils/prisma/enums';
-import { isUUID } from '~/utils/string-helpers';
+import { isUUID, removeTags } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
 import { getUserBuzzBonusAmount } from '../common/user-helpers';
 import { verifyCaptchaToken } from '../recaptcha/client';
@@ -658,6 +662,7 @@ export const updateUserHandler = async ({
     profileDecorationId,
     profileBackgroundId,
     cardDecorationId,
+    sidebarBackgroundId,
     username,
     source,
     landingPage,
@@ -748,6 +753,14 @@ export const updateUserHandler = async ({
     else if (cardDecorationId === null)
       unequipPromises.push(
         unequipCosmeticByType({ userId: id, type: CosmeticType.CardDecoration })
+      );
+
+    // Only the redesigned profile draws a sidebar background, so only its customizer sets one.
+    const sidebarId = ctx.features?.profileRedesign ? sidebarBackgroundId : undefined;
+    if (sidebarId) payloadCosmeticIds.push(sidebarId);
+    else if (sidebarId === null)
+      unequipPromises.push(
+        unequipCosmeticByType({ userId: id, type: CosmeticType.SidebarBackground })
       );
 
     await Promise.all(unequipPromises);
@@ -892,7 +905,7 @@ export const deleteUserHandler = async ({
     return user;
   } catch (error) {
     // The same refusal as a restricted account, so the two cannot be told apart.
-    if (error instanceof LegalHoldError)
+    if (error instanceof MemorializedAccountError)
       throw new TRPCError({ code: 'FORBIDDEN', message: SELF_DELETE_RESTRICTED_MESSAGE });
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -1159,6 +1172,7 @@ export async function toggleFavoriteHandler({
       ids: [modelId],
       userId,
       isModerator: ctx.user.isModerator,
+      ownerView: false,
     });
 
   // Toggle review (on/off)
@@ -1330,14 +1344,17 @@ export const toggleMuteHandler = async ({
   input,
   ctx,
 }: {
-  input: GetByIdInput;
+  input: ToggleMuteInput;
   ctx: ProtectedContext;
 }) => {
   if (!ctx.user.isModerator) throw throwAuthorizationError();
 
-  const { id } = input;
-  const user = await getUserById({ id, select: { muted: true } });
+  const { id, setTo } = input;
+  // The primary decides the direction: a replica behind the last mute or unmute would flip it back.
+  const user = await getUserById({ id, select: { muted: true }, db: dbWrite });
   if (!user) throw throwNotFoundError(`No user with id ${id}`);
+  if (setTo === user.muted)
+    return { id, muted: user.muted, changed: false as const, sessionInvalidated: undefined };
 
   const updatedUser = user.muted
     ? await setUserMuted({ userId: id, muted: false, actorId: ctx.user.id })
@@ -1356,7 +1373,7 @@ export const toggleMuteHandler = async ({
     });
   }
 
-  return updatedUser;
+  return { ...updatedUser, changed: true as const };
 };
 
 export const toggleBanHandler = async ({
@@ -1369,17 +1386,28 @@ export const toggleBanHandler = async ({
   if (!ctx.user.isModerator) throw throwAuthorizationError();
 
   if (input.type === 'contest') {
-    // Only ban the user from contests
-    const updatedUser = await toggleContestBan({ ...input, userId: ctx.user.id });
-    return updatedUser;
+    if (!(await hasModeratorGrant(ctx.user, 'user.participation.ban')))
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message:
+          'Changing a participation ban needs the "user.participation.ban" moderator permission.',
+      });
+    const setTo = input.setTo ?? !(await isParticipationBanned(input.id, dbWrite));
+    return setParticipationBan({
+      userId: input.id,
+      action: setTo ? 'set' : 'clear',
+      reason: removeTags(input.detailsInternal ?? ''),
+      moderatorId: ctx.user.id,
+    });
   }
 
   const updatedUser = await toggleBan({ ...input, userId: ctx.user.id, isModerator: true });
 
-  await ctx.track.userActivity({
-    type: updatedUser.bannedAt ? 'Banned' : 'Unbanned',
-    targetUserId: updatedUser.id,
-  });
+  if (updatedUser.changed)
+    await ctx.track.userActivity({
+      type: updatedUser.bannedAt ? 'Banned' : 'Unbanned',
+      targetUserId: updatedUser.id,
+    });
 
   return updatedUser;
 };
@@ -1484,6 +1512,11 @@ export const getUserCosmeticsHandler = async ({
           acc.sticker.push({ ...sharedData, data: data as StickerCosmetic['data'] });
         else if (type === CosmeticType.CardDecoration)
           acc.cardDecorations.push({ ...sharedData, data: data as CardDecorationCosmetic['data'] });
+        else if (type === CosmeticType.SidebarBackground)
+          acc.sidebarBackgrounds.push({
+            ...sharedData,
+            data: data as SidebarBackgroundCosmetic['data'],
+          });
 
         return acc;
       },
@@ -1495,6 +1528,7 @@ export const getUserCosmeticsHandler = async ({
         contentDecorations: [] as OwnedCosmetic<ContentDecorationCosmetic>[],
         sticker: [] as OwnedCosmetic<StickerCosmetic>[],
         cardDecorations: [] as OwnedCosmetic<CardDecorationCosmetic>[],
+        sidebarBackgrounds: [] as OwnedCosmetic<SidebarBackgroundCosmetic>[],
       }
     );
 

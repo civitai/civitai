@@ -11,6 +11,9 @@ import {
   USERS_SEARCH_INDEX,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
+import { fetchTimeoutsDisabled } from '~/server/utils/fetch-timeout';
+import type { SiteSearchBackend } from '~/server/prom/site-search.metrics';
+import { searchBackendOutcome, siteSearchBackendCalls } from '~/server/prom/site-search.metrics';
 import type {
   SiteFacetSearchInput,
   SiteMultiSearchInput,
@@ -108,10 +111,22 @@ export class SiteSearchError extends Error {
 export type SiteSearchResponse = { status: number; body: unknown; raw?: Buffer };
 
 /**
+ * A search call and the backend's 200 body, as bytes: what the feed-go shadow sampler mirrors so the
+ * Go port can reshape the same answer (apps/feed-go DESIGN.md §18).
+ */
+export type SiteSearchUpstream = { path: string; request: string; response: Buffer };
+
+/**
  * Passthrough is asked for by the caller (the `site-search-passthrough` switch) and granted only
  * where `hitsNeedShaping` says no hit of the response would be changed for this viewer.
+ * `onUpstream`, set only for a request the feed-go shadow sampled, is told the call and the backend's
+ * 200 body; the body is then read as bytes and parsed as `res.json()` parses it, so the answer is
+ * the same either way.
  */
-export type SiteSearchOptions = { passthrough?: boolean };
+export type SiteSearchOptions = {
+  passthrough?: boolean;
+  onUpstream?: (upstream: SiteSearchUpstream) => void;
+};
 
 /**
  * The clauses every query on `indexUid` is held to, on top of whatever the client sends.
@@ -444,6 +459,65 @@ async function readJsonObjectBytes(res: Response): Promise<Buffer | undefined> {
   return bytes;
 }
 
+/** `res.json()`'s parse of bytes already read: UTF-8 (a BOM dropped), JSON.parse; undefined on failure. */
+function parseJsonBytes(bytes: Buffer): unknown {
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The bound on the internal address's time to response headers. Not a connect timeout (fetch has
+ * none): it covers connecting plus the backend's own work up to its first byte, so a query that
+ * slow is retried on the public host, and the backend runs it twice. Cleared once headers arrive,
+ * so it never cuts a body read. Dropped, with the retry it triggers, by the
+ * `outbound-fetch-timeouts-off` switch (fetchTimeoutsDisabled), for a backend slow enough to make
+ * those retries costly.
+ */
+const INTERNAL_HEADERS_TIMEOUT_MS = 1_000;
+
+/** One call to one backend, counted in siteSearchBackendCalls. Throws when no response came. */
+async function fetchSearchBackend(
+  url: string,
+  request: string,
+  apiKey: string | undefined,
+  backend: SiteSearchBackend,
+  headersTimeoutMs?: number
+): Promise<Response> {
+  const headersDeadline = new AbortController();
+  const timer =
+    headersTimeoutMs === undefined || fetchTimeoutsDisabled()
+      ? undefined
+      : setTimeout(
+          () => headersDeadline.abort(new DOMException('No response headers', 'TimeoutError')),
+          headersTimeoutMs
+        );
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
+      body: request,
+      signal: AbortSignal.any([
+        AbortSignal.timeout(SITE_SEARCH_TIMEOUT_MS),
+        headersDeadline.signal,
+      ]),
+    });
+    siteSearchBackendCalls.inc({ backend, outcome: searchBackendOutcome(res.status) });
+    return res;
+  } catch (error) {
+    const timedOut = (error as Error)?.name === 'TimeoutError';
+    siteSearchBackendCalls.inc({ backend, outcome: timedOut ? 'timeout' : 'error' });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * POSTs to Meilisearch with the server's search key. A 4xx that rejects the query is returned
  * as-is so the client can tell a bad filter from an outage. An unreachable, timed-out or 5xx
@@ -454,23 +528,32 @@ async function readJsonObjectBytes(res: Response): Promise<Buffer | undefined> {
 async function postToSearch(
   path: string,
   body: unknown,
-  { passthrough = false }: SiteSearchOptions = {}
+  { passthrough = false, onUpstream }: SiteSearchOptions = {}
 ): Promise<SiteSearchResponse> {
-  const host = env.NEXT_PUBLIC_SEARCH_HOST;
+  const internalHost = env.SEARCH_INTERNAL_HOST;
+  const publicHost = env.NEXT_PUBLIC_SEARCH_HOST;
   const apiKey = env.SEARCH_TOKEN_API_KEY ?? env.SEARCH_API_KEY;
-  if (!host) throw new SiteSearchError(503, 'search_unavailable', 'Search is not configured');
+  if (!internalHost && !publicHost)
+    throw new SiteSearchError(503, 'search_unavailable', 'Search is not configured');
 
+  const request = JSON.stringify(body);
+  const call = (host: string, backend: SiteSearchBackend, headersTimeoutMs?: number) =>
+    fetchSearchBackend(`${host}${path}`, request, apiKey, backend, headersTimeoutMs);
   let res: Response;
   try {
-    res = await fetch(`${host}${path}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(SITE_SEARCH_TIMEOUT_MS),
-    });
+    if (!internalHost) res = await call(publicHost as string, 'public');
+    else if (!publicHost) res = await call(internalHost, 'internal');
+    else {
+      // SEARCH_INTERNAL_HOST is the same backend by a server-only address (browsers keep the public
+      // one). With no response from it inside INTERNAL_HEADERS_TIMEOUT_MS, or any error before one,
+      // the call is retried once on the public host. A response of any status is final: both
+      // addresses reach the same backend, so the public one would answer the same.
+      try {
+        res = await call(internalHost, 'internal', INTERNAL_HEADERS_TIMEOUT_MS);
+      } catch {
+        res = await call(publicHost, 'public');
+      }
+    }
   } catch (error) {
     // The cause can name the search host, so it is logged, never sent.
     logToAxiom({
@@ -486,8 +569,18 @@ async function postToSearch(
   let responseBody: unknown;
   if (passthrough && res.status === 200) {
     const raw = await readJsonObjectBytes(res);
-    if (raw) return { status: 200, body: undefined, raw };
+    if (raw) {
+      onUpstream?.({ path, request, response: raw });
+      return { status: 200, body: undefined, raw };
+    }
     // not a JSON object: falls through to the failure handling below
+  } else if (onUpstream && res.status === 200) {
+    const bytes = await res.arrayBuffer().then(
+      (buffer) => Buffer.from(buffer),
+      () => undefined
+    );
+    responseBody = bytes ? parseJsonBytes(bytes) : undefined;
+    if (bytes && responseBody !== undefined) onUpstream({ path, request, response: bytes });
   } else {
     responseBody = await res.json().catch(() => undefined);
   }
@@ -523,7 +616,7 @@ export async function siteMultiSearch(
   const response = await postToSearch(
     '/multi-search',
     { queries: input.queries.map((query) => withViewer(query.indexUid, query, viewer)) },
-    { passthrough }
+    { passthrough, onUpstream: options.onUpstream }
   );
   if (response.status !== 200 || response.raw) return response;
 
@@ -551,7 +644,10 @@ export async function siteIndexSearch(
   const response = await postToSearch(
     `/indexes/${indexUid}/search`,
     withViewer(indexUid, params, viewer),
-    { passthrough: !!options.passthrough && !hitsNeedShaping(indexUid, viewer) }
+    {
+      passthrough: !!options.passthrough && !hitsNeedShaping(indexUid, viewer),
+      onUpstream: options.onUpstream,
+    }
   );
   if (response.status !== 200 || response.raw) return response;
 
@@ -569,5 +665,6 @@ export async function siteFacetSearch(
   // Facet values carry no hits, so nothing in this response is ever shaped.
   return postToSearch(`/indexes/${indexUid}/facet-search`, withViewer(indexUid, params, viewer), {
     passthrough: !!options.passthrough,
+    onUpstream: options.onUpstream,
   });
 }

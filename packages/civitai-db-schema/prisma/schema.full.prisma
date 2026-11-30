@@ -639,6 +639,7 @@ model User {
   appListingReportsReported          AppListingReport[]         @relation("AppListingReportReporter")
   appListingReportsResolved          AppListingReport[]         @relation("AppListingReportResolver")
   appListingModerationEvents         AppListingModerationEvent[] @relation("AppListingModEventActor")
+  appReviewMessagesAuthored          AppReviewMessage[]          @relation("AppReviewMessageAuthor")
   appSubListingsAuthored             AppSubListing[]             @relation("AppSubListingAuthor")
   appSubListingsModerated            AppSubListing[]             @relation("AppSubListingModerator")
   // App Listing Collaborators — editor seats held / issued, the ownership audit
@@ -1178,9 +1179,9 @@ model Model {
   @@index([updatedAt, id])
 }
 
-/// Every owner a model has had, including its first. Read by the legal hold so a transfer cannot
-/// move data out of it. Append-only (a trigger refuses UPDATE and DELETE); no foreign keys, so rows
-/// outlive the model and user.
+/// Every owner a model has had, including its first. Account restore reads it to find the models
+/// a deleted account handed to the placeholder owner. Append-only (a trigger refuses UPDATE and
+/// DELETE); no foreign keys, so rows outlive the model and user.
 model ModelOwnership {
   id        Int      @id @default(autoincrement())
   modelId   Int
@@ -1951,30 +1952,6 @@ model ComicProjectReport {
   @@index([comicProjectId], type: Hash)
 }
 
-/// A copy of a held author's ResourceReview, written in the same statement as a delete that would
-/// cascade it. Purged once the author's hold ends.
-model HeldResourceReview {
-  /// The original ResourceReview id.
-  id             Int       @id
-  modelId        Int
-  modelVersionId Int
-  userId         Int
-  rating         Int
-  recommended    Boolean
-  details        String?
-  exclude        Boolean
-  nsfw           Boolean
-  tosViolation   Boolean
-  metadata       Json?
-  createdAt      DateTime
-  updatedAt      DateTime
-  heldAt         DateTime  @default(now())
-  /// The holds on the author when it was copied.
-  holdReasons    String[]
-
-  @@index([userId])
-}
-
 model ResourceReview {
   id             Int                      @id @default(autoincrement())
   modelId        Int
@@ -2271,6 +2248,10 @@ model Image {
   scanJobs          Json?
   assignedUser      User?                   @relation("profilePicture")
   sortAt            DateTime                @default(dbgenerated()) // authored by image_post_triggers (set_image_sort_at BEFORE INSERT/UPDATE); no client/DB literal default — keeps the field client-optional while the trigger owns the value
+  // When the row first passed the public feed gates; written only by set_image_sort_at, which adds it
+  // to sortAt within the release cap. Raw SQL only, so Prisma never selects it and code may deploy
+  // before the migration.
+  firstVisibleAt    DateTime? // @no-type
   minor             Boolean                 @default(false)
   poi               Boolean                 @default(false)
   acceptableMinor   Boolean                 @default(false)
@@ -2291,6 +2272,8 @@ model Image {
   connections         ImageConnection[]
   UserProfile         UserProfile[]
   userProfileSfwCover UserProfile[]         @relation("UserProfileSfwCoverImage")
+  userProfileBackground    UserProfile[] @relation("UserProfileBackgroundImage")
+  userProfileSfwBackground UserProfile[] @relation("UserProfileSfwBackgroundImage")
   announcementCovers  Announcement[]        @relation("AnnouncementCover")
   clubCover           Club[]                @relation("coverImage")
   clubHeader          Club[]                @relation("headerImage")
@@ -2999,6 +2982,9 @@ model AppAccessRequest {
   reviewedAt   DateTime?
   reviewedById Int?
   reviewedBy   User?     @relation("AppAccessRequestReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+  /// moderator | system (CHECK `AppAccessRequest_reviewSource_check`). Who decided the row, kept
+  /// apart from `reviewedById`, which a deleted moderator account sets NULL. NULL while pending.
+  reviewSource String?
 
   @@index([userId, createdAt(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
@@ -3546,6 +3532,7 @@ model AppBlockPublishRequest {
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   assistantTrace        AppPublishRequestTrace?
+  reviewMessages        AppReviewMessage[]
 
   @@index([status, submittedAt(sort: Desc)], map: "app_block_publish_requests_queue_idx")  // mod queue
   @@index([appBlockId, submittedAt(sort: Desc)], map: "app_block_publish_requests_app_history_idx")
@@ -3589,6 +3576,22 @@ model AppBlockBuildAttempt {
   @@index([publishRequestId, mode, createdAt(sort: Desc)], map: "app_block_build_attempts_request_idx")
   @@index([mode, slug, sha, createdAt(sort: Desc)], map: "app_block_build_attempts_version_idx")
   @@map("app_block_build_attempts")
+}
+
+/// Who moved civitai-apps/<slug>:main: one row per push the git-push webhook verified, and one per
+/// approve commit. Read by the review-request gate (app-block-push-ledger.service.ts). The unique
+/// index on (slug, before, after, pusher), which makes a webhook redelivery a no-op, is an expression
+/// index and lives only in the migration.
+model AppBlockPush {
+  id           BigInt   @id @default(autoincrement())
+  slug         String
+  beforeSha    String?  @map("before_sha")
+  afterSha     String   @map("after_sha")
+  pusherUserId Int?     @map("pusher_user_id") // null: no dev-<id> login (the platform account); no FK, the ledger outlives accounts
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([slug, id], map: "app_block_pushes_slug_id_idx")
+  @@map("app_block_pushes")
 }
 
 /// App Assistant session tracing: which App Assistant chats worked on which app, for whom. One row
@@ -3647,6 +3650,44 @@ model AppPublishRequestTrace {
   @@index([createdAt], map: "app_publish_request_traces_created_idx")
   @@index([userId], map: "app_publish_request_traces_user_idx")
   @@map("app_publish_request_traces")
+}
+
+/// The conversation on one app review decision: messages between the app's developer side and
+/// Civitai App Review, both directions, on one publish request.
+///
+/// ONE table over BOTH request tables, with a nullable FK to each and a CHECK that exactly one
+/// is set (`num_nonnulls(...) = 1`, in the migration only; Prisma cannot express it). That keeps
+/// one thread shape for an on-site version request (`pubreq_…`) and a store-listing request
+/// (`alpr_…`) while each message keeps real referential integrity and cascades with its request;
+/// a single polymorphic text id could carry no FK at all.
+///
+/// `recipientUserId` is the individual notified when the message was posted, or NULL when it went
+/// to the moderator queue (a developer reply whose reviewer is gone, no longer a moderator, or
+/// was an automated review) or to the developer side (a moderator reply). It records who was
+/// told at the time, so it has no FK: a cascade or SET NULL would rewrite that history, and a
+/// NULL written by a deletion would read as "routed to the queue".
+///
+/// 🔴 APPLIED MANUALLY. The thread reads and writes this table only behind the
+/// `app-review-replies` flag. The one reader outside it is the personal-data export (it reads
+/// every registered table), which reports this file as unavailable until the table exists.
+/// Migration `20271205120000_app_review_messages`.
+model AppReviewMessage {
+  id                      Int                       @id @default(autoincrement())
+  publishRequestId        String?                   @map("publish_request_id")
+  publishRequest          AppBlockPublishRequest?   @relation(fields: [publishRequestId], references: [id], onDelete: Cascade)
+  listingPublishRequestId String?                   @map("listing_publish_request_id")
+  listingPublishRequest   AppListingPublishRequest? @relation(fields: [listingPublishRequestId], references: [id], onDelete: Cascade)
+  authorUserId            Int?                      @map("author_user_id")
+  author                  User?                     @relation("AppReviewMessageAuthor", fields: [authorUserId], references: [id], onDelete: SetNull)
+  authorRole              String                    @map("author_role") // 'developer' | 'moderator' (DB CHECK)
+  body                    String // 1..2000 characters (DB CHECK)
+  recipientUserId         Int?                      @map("recipient_user_id") // who was notified; NULL = the queue or the developer side
+  createdAt               DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([publishRequestId, createdAt], map: "app_review_messages_publish_request_idx")
+  @@index([listingPublishRequestId, createdAt], map: "app_review_messages_listing_request_idx")
+  @@index([authorUserId], map: "app_review_messages_author_idx")
+  @@map("app_review_messages")
 }
 
 /// App Store Listings (W13) — the store-facing record, decoupled from runtime.
@@ -3998,6 +4039,7 @@ model AppListingPublishRequest {
   changelog         String?
   createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  reviewMessages    AppReviewMessage[]
 
   @@index([status, submittedAt(sort: Desc)], map: "app_listing_publish_requests_queue_idx")
   @@index([appListingId, submittedAt(sort: Desc)], map: "app_listing_publish_requests_listing_history_idx")
@@ -5304,6 +5346,67 @@ model AppStorageMigrationRun {
   @@map("app_storage_migration_runs")
 }
 
+// App Blocks App Storage erase runs: one per (approved publish request, collection) whose plan
+// carries an `erase` op; due APP_STORAGE_ERASE_RETENTION_DAYS after the approve. RAW SQL ONLY (`storage-erase-run.service.ts`),
+// so the model is stripped from the generated client; the migration
+// `20271213120000_app_storage_erase_runs` is applied by hand (with its FKs, CHECK and partial index,
+// which live only there) and the service tolerates the table's absence.
+// @no-type
+model AppStorageEraseRun {
+  publishRequestId String    @map("publish_request_id")
+  collection       String
+  appBlockId       String    @map("app_block_id")
+  paths            Json
+  dueAt            DateTime  @map("due_at") @db.Timestamptz(6)
+  status           String    @default("pending")
+  cursor           Json?
+  scanned          Int       @default(0)
+  erased           Int       @default(0)
+  unchanged        Int       @default(0)
+  skipped          Int       @default(0)
+  failed           Int       @default(0)
+  failures         Json      @default("[]")
+  lastError        String?   @map("last_error")
+  attempts         Int       @default(0)
+  claimToken       String?   @map("claim_token")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  startedAt        DateTime? @map("started_at") @db.Timestamptz(6)
+  heartbeatAt      DateTime? @map("heartbeat_at") @db.Timestamptz(6)
+  finishedAt       DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@id([publishRequestId, collection])
+  @@index([appBlockId], map: "app_storage_erase_runs_app_block_idx")
+  @@map("app_storage_erase_runs")
+}
+
+// App Blocks App Storage stamp backfill runs: one per (app block, collection) whose unstamped
+// production documents get the schema major inferred from their last write. RAW SQL ONLY
+// (`storage-stamp-backfill.service.ts`), so the model is stripped from the generated client; the
+// migration `20271230120000_app_storage_stamp_backfill_runs` is applied by hand (with its FK, CHECK
+// and partial index, which live only there) and the service tolerates the table's absence.
+// @no-type
+model AppStorageStampBackfillRun {
+  appBlockId    String    @map("app_block_id")
+  collection    String
+  status        String    @default("pending")
+  cursor        Json?
+  scanned       Int       @default(0)
+  stamped       Int       @default(0)
+  skipped       Int       @default(0)
+  raced         Int       @default(0)
+  failures      Json      @default("[]")
+  lastError     String?   @map("last_error")
+  attempts      Int       @default(0)
+  claimToken    String?   @map("claim_token")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  startedAt     DateTime? @map("started_at") @db.Timestamptz(6)
+  heartbeatAt   DateTime? @map("heartbeat_at") @db.Timestamptz(6)
+  finishedAt    DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@id([appBlockId, collection])
+  @@map("app_storage_stamp_backfill_runs")
+}
+
 // App Blocks App Storage permission hooks: the verified source of each hook file, keyed by its own
 // sha256 (content-addressed, append-only). RAW SQL ONLY (`storage-hooks.ts`), so the model is
 // stripped from the generated client; the migration `20261224120000_app_storage_hook_sources` is
@@ -5340,6 +5443,40 @@ model AppSourceRepo {
   @@index([ownerUserId], map: "app_source_repos_owner_idx")
   @@index([appBlockId], map: "app_source_repos_app_block_idx")
   @@map("app_source_repos")
+}
+
+// App Blocks platform updates: a change Civitai staff pushed to someone else's app, as a branch of
+// its source repo. The row is the proof the update is from staff (commit text is forgeable).
+// RAW SQL ONLY (`app-platform-update.service.ts`), so the model is stripped from the generated
+// client; the migration `20271205140000_app_platform_updates` is applied by hand (with its CHECKs
+// and indexes, which live only there) and the service tolerates the table's absence.
+// @no-type
+model AppPlatformUpdate {
+  id               String    @id // apu_<ULID>
+  appBlockId       String    @map("app_block_id")
+  slug             String
+  staffUserId      Int       @map("staff_user_id")
+  reason           String
+  branch           String
+  baseCommitSha    String    @map("base_commit_sha")
+  commitSha        String    @map("commit_sha")
+  paths            Json
+  touchesManifest  Boolean   @default(false) @map("touches_manifest")
+  seededSourceRepo Boolean   @default(false) @map("seeded_source_repo")
+  status           String    @default("pending")
+  mergeCommitSha   String?   @map("merge_commit_sha")
+  resolvedByUserId Int?      @map("resolved_by_user_id")
+  resolvedAt       DateTime? @map("resolved_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+  // Set at approve: the approved request whose bundle first contained the update (migration
+  // `20271206120000_app_platform_updates_shipped`, applied by hand).
+  shippedInPublishRequestId String?   @map("shipped_in_publish_request_id")
+  shippedAt                 DateTime? @map("shipped_at") @db.Timestamptz(6)
+
+  @@index([appBlockId, status, createdAt(sort: Desc)], map: "app_platform_updates_app_status_idx")
+  @@unique([slug, commitSha], map: "app_platform_updates_slug_commit_idx")
+  @@map("app_platform_updates")
 }
 
 // App hibernate ("Sleeping" apps): one row per sleeping app, per user — the archive of the app's
@@ -5408,8 +5545,89 @@ model OauthConsent {
   // When the user approved "stay connected while you're away" (the OAuth offline grant, flag
   // `oauth-offline-grant`); null = none. No-type for the reason `ApiKey.mintOrigin` gives.
   offlineGrantedAt DateTime? // @no-type
+  // The spend cap for a recipe runner acting on the offline grant, over a rolling period
+  // (`day` | `week` | `month` = 1, 7, 30 days). Both null or both set; null refuses every runner
+  // mint. Separate from `buzzLimit`, the live-session cap. No-type, like `offlineGrantedAt`.
+  offlineBuzzLimit  Int?    // @no-type
+  offlineBuzzPeriod String? // @no-type
 
   @@unique([userId, clientId])
+}
+
+// The one recipe-runner OAuth client bound to a recipe app, written only by Civitai admins. RAW
+// SQL ONLY; CHECKs live in migration `20271204120000_recipe_runner_ledger`, applied by hand.
+// @no-type
+model RunnerClientBinding {
+  runnerClientId  String    @id @map("runner_client_id")
+  appBlockId      String    @unique @map("app_block_id")
+  status          String    @default("active")
+  createdByUserId Int       @map("created_by_user_id")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  suspendedAt     DateTime? @map("suspended_at") @db.Timestamptz(6)
+  suspendedReason String?   @map("suspended_reason")
+
+  @@map("runner_client_bindings")
+}
+
+// What a user authorized a recipe runner to start: one run (`single`) or a capped recurring
+// authorization (`standing`). RAW SQL ONLY; same migration.
+// @no-type
+model RunnerRunAuthorization {
+  id                String    @id
+  userId            Int       @map("user_id")
+  runnerClientId    String    @map("runner_client_id")
+  kind              String
+  runId             String?   @map("run_id")
+  recipeVersionHash String    @map("recipe_version_hash")
+  paramsHash        String    @map("params_hash")
+  maxAmountPerRun   Int       @map("max_amount_per_run")
+  maxRunsPerPeriod  Int?      @map("max_runs_per_period")
+  period            String?
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(6)
+  revokedReason     String?   @map("revoked_reason")
+
+  @@index([userId, runnerClientId], map: "runner_run_authorizations_user_client_idx")
+  @@map("runner_run_authorizations")
+}
+
+// One row per submit attempt of a recipe run; the runner's spend ledger. At most one live
+// attempt per run (partial unique index). RAW SQL ONLY; same migration.
+// @no-type
+model RunnerRunAttempt {
+  attemptId       String    @id @map("attempt_id")
+  runId           String    @map("run_id")
+  attemptNo       Int       @map("attempt_no")
+  userId          Int       @map("user_id")
+  runnerClientId  String    @map("runner_client_id")
+  appBlockId      String    @map("app_block_id")
+  authorizationId String    @map("authorization_id")
+  state           String
+  reservedAmount  Int       @map("reserved_amount")
+  chargedAmount   Int?      @map("charged_amount")
+  workflowId      String?   @map("workflow_id")
+  externalId      String    @map("external_id")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+  settledAt       DateTime? @map("settled_at") @db.Timestamptz(6)
+  /// The Redis legs the attempt holds: key names and amounts only.
+  reservation     Json?
+
+  @@unique([runId, attemptNo])
+  @@index([userId, runnerClientId, createdAt], map: "runner_run_attempts_user_client_created_idx")
+  @@map("runner_run_attempts")
+}
+
+// A refund transaction re-credits a runner attempt at most once. RAW SQL ONLY; same migration.
+// @no-type
+model RunnerRecredit {
+  transactionId String   @id @map("transaction_id")
+  attemptId     String   @map("attempt_id")
+  amount        Int
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("runner_recredits")
 }
 
 /// An emailed sign-in invite from a system app (auth hub POST /api/auth/invite). Only the token's hash is
@@ -5646,6 +5864,76 @@ enum CommentEntityType {
   crucible
   storyline
   postText
+  featurePage
+}
+
+// A data.civitai.com Feature Pages subject (a feature or a feature request) with a comment thread.
+// The integer id is what CommentV3.entityId addresses; the urn is the platform's name for it.
+model FeaturePageTopic {
+  id        Int      @id @default(autoincrement())
+  urn       String   @unique
+  kind      String // feature | request (DB CHECK)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+}
+
+// One row per Feature Pages comment: what the mirror last pushed to the platform, and when it pushes
+// next. No relation to CommentV3, so the row outlives a hard-deleted comment.
+model FeaturePageCommentMirror {
+  commentId      Int       @id
+  userId         Int
+  requestId      String
+  urn            String?
+  goneCause      String? // author | moderator | refused (DB CHECK)
+  version        Int       @default(1)
+  pushedState    String?
+  pushedDigest   String?
+  platformDigest String?
+  // The state and post digest the next push is for, so the dirty pass schedules each change once
+  // and leaves a row in backoff alone until what it should hold changes again.
+  pendingDigest  String?
+  pushAttempts   Int       @default(0)
+  scanAttempts   Int       @default(0)
+  // The scan content hash scanAttempts counts against; a new hash starts the count again.
+  scanHash       String?
+  // The frame requestIds of the last 20 edits applied, so a resent edit changes nothing.
+  editRequestIds String[]  @default([])
+  // Set before the first post is sent: a lost reply leaves it set with no urn.
+  postAttemptedAt DateTime? @db.Timestamptz(6)
+  // Counts text sends after the first post, so each changed body gets its own idempotency key.
+  postSeq        Int       @default(0)
+  // When goneCause was set: the retraction's event time, the same on every retry.
+  goneAt            DateTime? @db.Timestamptz(6)
+  // Since when its feature subject is one the platform does not hold yet: the post waits, uncapped.
+  subjectMissingAt  DateTime? @db.Timestamptz(6)
+  // The text's own event time (post or edit), sent as `at`; flag changes do not move it.
+  contentAt         DateTime  @default(now()) @db.Timestamptz(6)
+  // Set when the platform holds, or is about to be sent, a removal: never cleared.
+  removeWantedAt    DateTime? @db.Timestamptz(6)
+  // Since when a restriction (hide, removal, retraction) is owed to the platform: lease priority and
+  // the alert clock.
+  restrictedAt      DateTime? @db.Timestamptz(6)
+  // The scan's own hide: CommentV3.hiddenAt as the scan set it, the text version it judged and the
+  // report it filed. Any other hide clears scanHiddenAt, so they no longer match the current hide.
+  scanHiddenAt      DateTime? @db.Timestamptz(6)
+  scanHiddenVersion Int?
+  scanHideReportId  Int? // partial index FeaturePageCommentMirror_scanHideReportId_idx (migration only)
+  // The `at` of the last moderator hide sent, and what it was sent for: the scan's hide, a
+  // moderator's here, or one the platform already held (foreign: never lifted from here).
+  modHideSentAt     DateTime? @db.Timestamptz(6)
+  modHideOrigin     String? // scan | moderator | foreign (DB CHECK)
+  // A moderator's lift of a hide: when (taken under the comment's lock), by whom, for which version.
+  liftGrantedAt      DateTime? @db.Timestamptz(6)
+  liftGrantedBy      Int?
+  liftGrantedVersion Int?
+  nextPushAt     DateTime? @db.Timestamptz(6)
+  leaseUntil     DateTime? @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@unique([userId, requestId])
+  @@index([nextPushAt])
+  // Partial indexes, in the migration only: unique urn WHERE urn IS NOT NULL, and nextPushAt WHERE
+  // restrictedAt IS NOT NULL.
 }
 
 // Partitioned by entityType in the database, with the entity FK on each partition. No @relation to
@@ -5964,6 +6252,8 @@ enum CosmeticType {
   ChatTheme
   // A glow around the creator card; its own slot, so it stacks with a badge.
   CardDecoration
+  // Art behind the profile sidebar header (redesign); not the creator card background.
+  SidebarBackground
 }
 
 enum CosmeticSource {
@@ -7393,68 +7683,6 @@ model PersonalDataExport {
   @@index([status])
 }
 
-/// A hold marker on one owner. While a row is active (see `EvidenceHeldUser`), that owner's images
-/// are not deleted by anything. Report rows are written by a trigger on `CsamReport` when a report is
-/// sent; `manual` rows are written by a person. A hold ends at `releaseAt` (or `extendedUntil`, if
-/// later), or when a person releases it; clearing an image's review flag never ends it.
-model EvidenceHold {
-  id              Int       @id @default(autoincrement())
-  userId          Int
-  csamReportId    Int?
-  /// subject | secondary | manual
-  role            String
-  reportSentAt    DateTime?
-  /// NULL holds until released.
-  releaseAt       DateTime?
-  extendedUntil   DateTime?
-  /// Who asked for the extension, and their reference.
-  extensionRequestedBy String?
-  extensionReference   String?
-  reason          String
-  createdAt       DateTime  @default(now())
-  createdById     Int?
-  releasedAt      DateTime?
-  releasedById    Int?
-  releaseReason   String?
-
-  @@index([userId])
-}
-
-/// An image a hold marker kept from deletion. The delete trigger takes it out of its post; `postId`
-/// is the post it was in, and nothing else records it. `prior*` are the image's ingestion, block
-/// reason and nsfwLevel before the trigger blocked it. Purged once no hold covers the owner.
-model EvidenceHoldImage {
-  imageId         Int      @id
-  userId          Int
-  postId          Int?
-  keptAt          DateTime @default(now())
-  priorIngestion  String?
-  priorBlockedFor String?
-  priorNsfwLevel  Int?
-}
-
-/// A held owner's post, copied by a delete trigger when it was deleted; it stands in for the post.
-/// Purged with the owner's `EvidenceHoldImage` rows once no hold covers them.
-model EvidenceHoldPost {
-  postId         Int       @id
-  userId         Int
-  title          String?
-  detail         String?
-  createdAt      DateTime?
-  publishedAt    DateTime?
-  modelVersionId Int?
-  collectionId   Int?
-  metadata       Json?
-  keptAt         DateTime  @default(now())
-}
-
-/// @view
-/// The owners with at least one active `EvidenceHold`.
-model EvidenceHeldUser {
-  userId    Int       @id
-  heldUntil DateTime?
-}
-
 model Link {
   id         Int      @id @default(autoincrement())
   url        String
@@ -8375,6 +8603,8 @@ model ImageRemovalConfirmation {
   /// Which removal path was held, e.g. `moderator.block`, `site.setTosViolation`.
   source           String
   reportIds        Int[]     @default([])
+  /// Moderators whose removal joined this request while Pending; like the requester, they may not confirm it.
+  joinedByIds      Int[]     @default([])
   /// Pending | Confirmed | Declined | Void
   status           String    @default("Pending")
   decidedById      Int?
@@ -8461,6 +8691,8 @@ model ScanLabelClaim {
   userId    Int
   expiresAt DateTime @db.Timestamptz(3)
   token     String?  @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Set when the moderator skipped the card or it was dropped from their queue; it never comes back to them.
+  releasedAt DateTime? @db.Timestamptz(3)
 
   @@id([itemId, userId])
   @@index([userId])
@@ -8762,6 +8994,9 @@ model KnightsQueueItem {
   meta              Json?
   /// Yes/no items only: answers so far; serving finishes questions that are under way first.
   voteCount         Int             @default(0)
+  /// The settled value the label pass has finished with: recorded as its verdict label, or skipped for good (image not
+  /// servable or gone, or refused by the label store too often). Null until then.
+  verdictLabelledValue String?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
 
@@ -8811,6 +9046,69 @@ model KnightsPlayer {
   startAtSeen DateTime?
   /// The player ticked "Don't show this again": the daily recap popup stays closed; the header button still opens it.
   recapPopupOptOut Boolean @default(false)
+  /// The yes/no questions switch in Knights settings. Null follows the default saved on the moderator Config page.
+  yesNoQuestions   Boolean?
+  /// Keys of the preset tag groups the player hides in Knights settings.
+  hiddenTagGroups  String[] @default([])
+}
+
+/// One "Not sure" on a yes/no queue item (`itemId`); the run cadence reads it back. Never a vote. `questionKey` and `imageId`
+/// are a snapshot, so counts outlive items. `yesNoReferenceId` is unused: Acolyte practice pairs are graded and offer no
+/// "Not sure".
+model KnightsUnsure {
+  id               BigInt   @id @default(autoincrement())
+  playerId         Int
+  itemId           Int?
+  yesNoReferenceId Int?
+  questionKey      String
+  imageId          Int
+  createdAt        DateTime @default(now())
+
+  @@unique([playerId, itemId])
+  @@unique([playerId, yesNoReferenceId])
+  @@index([itemId])
+  @@index([yesNoReferenceId])
+}
+
+/// A player's report of a yes/no queue item (`itemId`): `reason` is 'image' or 'question'. Never a vote. `questionKey` and
+/// `imageId` are a snapshot. Only `counted` rows count toward pulling the item (a held or reset-pending player's does not).
+/// A moderator's keep or remove, or the import withdrawing the item, sets `resolvedAt`.
+model KnightsQuestionReport {
+  id          BigInt    @id @default(autoincrement())
+  playerId    Int
+  itemId      Int
+  reason      String
+  questionKey String
+  imageId     Int
+  createdAt   DateTime  @default(now())
+  resolvedAt  DateTime?
+  resolvedBy  Int?
+  counted     Boolean   @default(true)
+  /// The player's optional note, trimmed; at most 500 characters (a CHECK in the migration).
+  note        String?
+
+  @@unique([playerId, itemId])
+  @@index([itemId])
+}
+
+/// An image Knights players reported, out of every yes/no question and Acolyte pair while `resolvedAt` is null (one open
+/// row per image, a partial unique index in the migration), pulled by the reports on `itemId`. `reportId` is the main-app
+/// Report filed for it; `filing` is 'pending', 'filed' or 'not-needed'; `attempts` and `lastAttemptAt` pace retries.
+model KnightsImagePull {
+  id            Int       @id @default(autoincrement())
+  imageId       Int
+  itemId        Int
+  reason        String
+  reportId      Int?
+  filing        String    @default("pending")
+  attempts      Int       @default(0)
+  lastAttemptAt DateTime?
+  createdAt     DateTime  @default(now())
+  resolvedAt    DateTime?
+  resolvedBy    Int?
+
+  @@index([imageId])
+  @@index([itemId])
 }
 
 /// A UTC day on which the player voted in the original Knights game, filled once from its vote history. Counted with
@@ -8870,9 +9168,9 @@ model KnightsReferenceImage {
   id            Int      @id @default(autoincrement())
   imageId       Int      @unique
   questionKey   String   @default("knights.image.nsfwLevel")
-  pool          String // trials | hiddenCheck
+  pool          String // trials | hiddenCheck | skillCheck
   answer        String
-  source        String // core | harvested | agreement
+  source        String // core | harvested | agreement | inquisitor
   explanation   String? // required for core
   status        String   @default("active") // active | retired
   modActivityId Int? // the moderator ruling a harvested item came from
@@ -8884,6 +9182,37 @@ model KnightsReferenceImage {
 
   @@index([pool, status, source])
   @@index([modActivityId])
+}
+
+/// A settled rating item moderators review in game. Two agreeing votes confirm it as a skill check; a split or an excluded review ends there. The queueItemId foreign key (cascade) lives in the migration only, like the other Knights tables.
+model KnightsInquisitorReview {
+  id             Int       @id @default(autoincrement())
+  queueItemId    Int       @unique
+  imageId        Int
+  questionKey    String
+  consensusValue String // the players' settled answer (the item's resolvedValue)
+  status         String    @default("open") // open | confirmed | split | excluded | expired
+  confirmedValue String? // the level both moderators gave, on a confirmed review
+  claimedBy      Int? // the moderator whose closing vote is writing the image level
+  claimExpiresAt DateTime? // that claim's lease
+  createdAt      DateTime  @default(now())
+  closedAt       DateTime?
+  checkedAt      DateTime? // when the tick last checked its image against the safety exclusions
+
+  @@index([status, createdAt])
+  @@index([status, checkedAt])
+  @@index([imageId])
+}
+
+/// One moderator's vote on an inquisitor review. The reviewId foreign key (cascade) lives in the migration only.
+model KnightsInquisitorVote {
+  reviewId    Int
+  moderatorId Int
+  answer      String
+  createdAt   DateTime @default(now())
+
+  @@id([reviewId, moderatorId])
+  @@index([moderatorId, createdAt])
 }
 
 /// An image with a known yes/no answer to one yes/no question (kind `bool`), curated by moderators for grading Acolytes. Never touches Knight+ consensus. The imageId foreign key (cascade) lives in the migration only, like the other Knights tables.
@@ -9929,12 +10258,25 @@ model UserProfile {
   profileSectionsSettings Json      @default("[{\"key\":\"showcase\",\"enabled\":true},{\"key\":\"popularModels\",\"enabled\":true},{\"key\":\"popularArticles\",\"enabled\":true},{\"key\":\"modelsOverview\",\"enabled\":true},{\"key\":\"imagesOverview\",\"enabled\":true},{\"key\":\"recentReviews\",\"enabled\":true}]")
   showcaseItems           Json      @default("[]")
   showcaseSections        Json      @default("[]")
+  // Members-only page customisation (profile redesign). The sfw* image overrides on civitai.com.
+  backgroundImageId       Int?
+  backgroundImage         Image?    @relation("UserProfileBackgroundImage", fields: [backgroundImageId], references: [id], onDelete: SetNull)
+  sfwBackgroundImageId    Int?
+  sfwBackgroundImage      Image?    @relation("UserProfileSfwBackgroundImage", fields: [sfwBackgroundImageId], references: [id], onDelete: SetNull)
+  /// Members-only card colours: { dark?: { color, opacity? }, light?: { color, opacity? } }.
+  /// Light mode falls back to dark when unset. Shape: profilePageThemeSchema.
+  pageTheme               Json?
+  /// Up to three of the owner's own images or models, shown on the About tab. Shape: showcaseItemSchema[].
+  pinnedItems             Json      @default("[]")
+  about                   String?
 
   @@id([userId])
   // Serves the ON DELETE SET NULL referential-integrity trigger for the
   // sfwCoverImage relation. Without it every Image delete sequentially scans this
   // whole table. Prisma does not index relation scalars on its own.
   @@index([sfwCoverImageId])
+  @@index([backgroundImageId])
+  @@index([sfwBackgroundImageId])
 }
 
 /// @view
@@ -10435,6 +10777,7 @@ model ComicPanel {
   @@index([projectId, chapterPosition, position])
   @@index([imageId])
   @@index([status])
+  @@index([workflowId])
 }
 
 model ComicProjectEngagement {
@@ -10503,6 +10846,7 @@ enum StrikeReason {
   ProhibitedContent
   ManualModAction
   Scam
+  Copyright
 }
 
 enum StrikeStatus {
@@ -11760,6 +12104,11 @@ model ServiceOffering {
   sellerAffirmation Json?
   /// The seller lets buyers attach delivered work to their review. Off until the seller opts in.
   allowReviewWork   Boolean               @default(false)
+  /// Questions whose answers add to the price and days; null for a single-price service.
+  requestForm        Json?
+  requestFormVersion Int                   @default(0)
+  /// The least a buyer pays: the price, or the form's cheapest total. Null only on rows saved before request forms.
+  fromPrice          Int?
   /// Counted reviews only (one per distinct buyer, priced and aged per the counting bar). Changed
   /// only in the transaction that publishes or hides a review; the deals job compares them to rows.
   happyCount        Int                   @default(0)
@@ -11815,6 +12164,10 @@ model ServiceDeal {
   licenseAllowResale        Boolean                 @default(false)
   /// When the buyer ticked the license checkbox. Null on a deal whose offering had no license.
   licenseAgreedAt           DateTime?
+  /// The buyer disclosure version (`BUYER_DISCLOSURE_VERSION`) and its lines as the buyer was shown
+  /// them before the hold. Null on a deal made before they were recorded.
+  buyerDisclosureVersion    String?
+  buyerDisclosureLines      String[]
   /// The offering's maxNsfwLevel when requested; never re-read from the offering.
   maxNsfwLevel              Int                     @default(2)
   status                    ServiceDealStatus       @default(Requested)
@@ -11827,6 +12180,9 @@ model ServiceDeal {
   settledAt                 DateTime?
   chatId                    Int?
   requestText               String
+  formVersion               Int?
+  formAnswers               Json?
+  priceBreakdown            Json?
   requestedAt               DateTime                @default(now())
   acceptedAt                DateTime?
   dueAt                     DateTime?
@@ -12046,6 +12402,9 @@ model ServiceDealFile {
   reviewImages   ServiceDealReviewImage[]
 
   @@index([dealId, round, kind])
+  @@index([imageId])
+  // NOTE: the partial index "ServiceDealFile_scanKey_idx" (scanKey WHERE scanKey IS NOT NULL)
+  // lives only in migration 20271206120000_deal_file_copy_indexes: Prisma has no partial indexes.
 }
 
 /// One image inside a Final, scanned on its own. Rows exist only for images; other files in a zip
@@ -12067,8 +12426,13 @@ model ServiceDealFileEntry {
   scanStatus ServiceDealFileScanStatus @default(Pending)
   failReason String?
   createdAt  DateTime                  @default(now())
+  /// Set just before our own delete of the scan copy, so a retry can tell that delete from another.
+  copyDeleteStartedAt DateTime?
 
   @@unique([fileId, entryIndex])
+  @@index([imageId])
+  // NOTE: the partial index "ServiceDealFileEntry_scanKey_idx" (scanKey WHERE scanKey IS NOT NULL)
+  // lives only in migration 20271206120000_deal_file_copy_indexes: Prisma has no partial indexes.
 }
 
 /// One row per movement of Buzz for a deal, modelled on `PlacementTransaction`. A composite FK

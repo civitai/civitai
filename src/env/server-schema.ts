@@ -11,6 +11,7 @@ import {
 } from '~/utils/zod-helpers';
 import { isProd } from './other';
 import { isClusterLocalServiceUrl } from './cluster-local-url';
+import { isPlainHttpsUrl } from './plain-https-url';
 
 // Strict integer env values: digits only, so '', ' 3', '2.5' and '-1' are rejected instead of being
 // coerced (z.coerce turns '' into 0). Mirrors packages/civitai-db/src/env.ts — both schemas are
@@ -415,6 +416,12 @@ export const serverSchema = z
     // per-id populate locks within seconds. Keep it above CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS and
     // the server-side lookup cap. .int().positive() for the same reason as that timeout.
     CLICKHOUSE_METRICS_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+    // Dedicated downloads replica (`~/server/clickhouse/downloads-client`); unset HOST or USERNAME: no client.
+    CLICKHOUSE_DOWNLOADS_HOST: z.string().optional(),
+    CLICKHOUSE_DOWNLOADS_USERNAME: z.string().optional(),
+    CLICKHOUSE_DOWNLOADS_PASSWORD: z.string().optional(),
+    // Must equal the key the replica's address hashes were made with; unset: address branch stays shared.
+    CLICKHOUSE_DOWNLOADS_IP_HASH_KEY: z.string().optional(),
     // OAuth LOGIN provider secrets now live ONLY in the hub (apps/auth) — the spoke fetches the enabled-provider
     // list from GET {hub}/api/auth/providers and never holds login secrets. Discord's creds REMAIN here because
     // the Discord ROLE-CONNECTION integration (src/server/integrations/discord.ts) uses them — that's a separate
@@ -448,6 +455,9 @@ export const serverSchema = z
     S3_IMAGE_CACHE_BUCKET_OLD: z.string().optional(),
     CF_API_TOKEN: z.string().optional(),
     CF_ZONE_ID: z.string().optional(),
+    // Comma list of host=zoneId: the zone of each served host a tag purge reaches. CF_ZONE_ID
+    // stays the zone for civitai.com when it has no entry here.
+    CF_ZONE_IDS: z.string().optional(),
     // The value the edge puts in `x-civ-cf-verified-bot` on a verified crawler's request. Unset or
     // empty: no request is treated as one (`~/server/bot-cache/bot-cache`).
     CF_VERIFIED_BOT_HEADER_SECRET: z.string().optional(),
@@ -457,18 +467,18 @@ export const serverSchema = z
     // Accepted alongside WEBHOOK_TOKEN while callers move to a new value. Unset or blank: only
     // WEBHOOK_TOKEN is accepted (~/server/utils/webhook-token).
     WEBHOOK_TOKEN_PREVIOUS: z.string().optional(),
-    // Also accepted by /api/live, /api/ready and /api/health only, so probes need not carry
-    // WEBHOOK_TOKEN. Unset or blank matches nothing.
+    // Also accepted by /api/live, /api/ready, /api/health, /api/metrics and the event-loop watchdog
+    // port only, so probes and scrapes need not carry WEBHOOK_TOKEN. Unset or blank matches nothing.
     PROBE_TOKEN: z.string().optional(),
     SYSTEM_ACCOUNT_KEY_TOKEN: z.string().optional(),
     // Header token for /api/admin/provider-download-token. Unset: the endpoint refuses everything.
     PROVIDER_DOWNLOAD_TOKEN_ADMIN_TOKEN: z.string().optional(),
     SYSTEM_ACCOUNT_PROFILE_TOKEN: z.string().optional(),
+    // x-admin-token for /api/admin/refresh-sessions and refresh-user-sessions. Unset: both return 404.
+    SESSION_RESET_TOKEN: z.string().optional(),
     // Base URL of the standalone moderator app (apps/moderator). Migrated /moderator/* routes redirect
     // here via the moderator catchall page during the transition.
     MODERATOR_APP_URL: z.url().default('https://moderator.civitai.com'),
-    // Recipients of evidence-hold-expiry-alert. Unset or empty: it logs an error instead of sending.
-    EVIDENCE_HOLD_ALERT_EMAILS: commaDelimitedStringArray().default([]),
     // Server-to-server base for the moderator app, for callers that never hand the URL to a browser.
     // SEPARATE from MODERATOR_APP_URL on purpose: that one also feeds the /moderator/* redirect's
     // Location header, so it must stay publicly resolvable. Optional — unset, moderator-app.service.ts
@@ -635,12 +645,19 @@ export const serverSchema = z
     AXIOM_ORG_ID: z.string().optional(),
     AXIOM_DATASTREAM: z.string().optional(),
     SEARCH_HOST: z.url().optional(),
+    // Server-only address of SEARCH_HOST's backend for the server's Meilisearch client, which falls
+    // back to SEARCH_HOST when it does not answer. Same backend, same key. Unset = SEARCH_HOST only.
+    SEARCH_CLIENT_INTERNAL_HOST: z.url().optional(),
     SEARCH_API_KEY: z.string().optional(),
     // Search-only Meilisearch key (value + uid). With `siteSearchProxy` on, /api/search queries with
     // it (unset = SEARCH_API_KEY); off, it signs per-viewer browser search tokens (unset = browsers
     // search through /api/search).
     SEARCH_TOKEN_API_KEY: z.string().optional(),
     SEARCH_TOKEN_API_KEY_UID: z.string().optional(),
+    // Server-only address of the search backend for /api/search's own calls, for a deployment where
+    // the server can reach it more directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST. Same
+    // backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.
+    SEARCH_INTERNAL_HOST: z.url().optional(),
     // The search service in front of Qdrant, behind semantic image search. Unset = the search page errors.
     SEARCH_SERVICE_URL: z.url().optional(),
     SEARCH_SERVICE_TOKEN: z.string().optional(),
@@ -691,6 +708,16 @@ export const serverSchema = z
       .optional()
       .transform((raw) => (raw !== undefined && isClusterLocalServiceUrl(raw) ? raw : undefined))
       .catch(undefined),
+    // The app-data service's PUBLIC base URL, as an app's frame reaches it: sent to the app as
+    // `BLOCK_INIT.appData.url` when the `app-data-writes-via-service` flag is on for that app
+    // (`app-data-writes-routing.ts`). Unset = never sent, whatever the flag says. Only a plain
+    // https URL with no credentials, query or fragment is taken (the SDK's own rule for that field,
+    // `plain-https-url.ts`); anything else reads as UNSET rather than failing the env parse.
+    APP_DATA_SERVICE_PUBLIC_URL: z
+      .string()
+      .optional()
+      .transform((raw) => (raw !== undefined && isPlainHttpsUrl(raw) ? raw : undefined))
+      .catch(undefined),
     // The fraction (0-1) of eligible lists, of apps the flag is on for, also asked of app-data-go;
     // the most such reads in flight per process (more are dropped, not queued); each read's timeout.
     APP_DATA_SHADOW_SAMPLE: z.coerce.number().min(0).max(1).default(1),
@@ -701,6 +728,16 @@ export const serverSchema = z
     // every path). Set, it must be at least 32 bytes: a shorter value (an empty one included) fails
     // the env parse. It authenticates the caller only; the user's own token is still the authority.
     APP_DATA_WRITES_SIGNING_KEY: z.string().min(32).optional(),
+    // HMAC secret for viewer-keyed document keys (`doc-store-viewer-keyed.ts`), 32+ chars.
+    // Byte-identical in every deployment sharing the database; never rotate.
+    // Unset or blank: an `@me` op that passes its other checks (`keyedBy`, parent, the write
+    // switch, sign-in) answers 503; there is no fallback key.
+    APP_STORAGE_VIEWER_KEY_SECRET: z
+      .string()
+      .refine((value) => value.trim() === '' || value.trim().length >= 32, {
+        message: 'APP_STORAGE_VIEWER_KEY_SECRET must be at least 32 characters',
+      })
+      .optional(),
     // With the `app-listings-read-model` flag at its `serve` variant: how long a store grid or
     // public REST list page waits for the read model before it is read from the database instead.
     APP_LISTINGS_READ_MODEL_SERVE_TIMEOUT_MS: z.coerce
@@ -1504,6 +1541,11 @@ export const serverSchema = z
     // http://<service>.<namespace>.svc.cluster.local:8080. OPTIONAL — when
     // unset, autogeneration is silently skipped (best-effort; never blocks deploy).
     BLOCK_SCREENSHOT_RUNNER_URL: z.string().url().optional(),
+    // Base URL of the App Block review boot-check service, which loads a review preview the way
+    // a host does and reports whether the app sent BLOCK_READY (see review-boot-check.service).
+    // OPTIONAL: when unset, every boot check reads `unavailable` (fail-open) and the review is
+    // never blocked on it. Only read while the `app-blocks-review-boot-check` flag is not off.
+    APP_BLOCK_BOOT_CHECK_URL: z.string().url().optional(),
 
     // App Blocks W1 (publish-request flow). S3-compatible storage for
     // dev-uploaded ZIP bundles. Production points at an in-cluster MinIO

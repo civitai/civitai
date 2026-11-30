@@ -19,6 +19,7 @@ import { blurbFanoutJob } from '~/server/jobs/blurb-fanout';
 import { botAccountDetection } from '~/server/jobs/bot-account-detection';
 import { linkedAccountReview } from '~/server/jobs/linked-account-review';
 import { relabelBuildBatchJob } from '~/server/jobs/relabel-build-batch';
+import { caseTickJob } from '~/server/jobs/case-tick';
 import { feedbackHqSyncJob } from '~/server/jobs/feedback-hq-sync';
 import { pushSubscriptionCleanupJob } from '~/server/jobs/push-subscription-cleanup';
 import { reactionWithdrawalDetection } from '~/server/jobs/reaction-withdrawal-detection';
@@ -54,7 +55,11 @@ import { reapDevTunnelsJob } from '~/server/jobs/reap-dev-tunnels';
 import { sweepStaleAgentReviewsJob } from '~/server/jobs/sweep-stale-agent-reviews';
 import { sweepReviewStorageJob } from '~/server/jobs/sweep-review-storage';
 import { drainReviewPreviewQueueJob } from '~/server/jobs/drain-review-preview-queue';
+import { reconcileLiveUnpublishJob } from '~/server/jobs/reconcile-live-unpublish';
+import { runStorageErasuresJob } from '~/server/jobs/run-storage-erasures';
+import { runStorageStampBackfillJob } from '~/server/jobs/run-storage-stamp-backfill';
 import { runStorageMigrationsJob } from '~/server/jobs/run-storage-migrations';
+import { expireStorageMaintenanceDumpsJob } from '~/server/jobs/expire-storage-maintenance-dumps';
 import { reapDeletedAppStorageJob } from '~/server/jobs/reap-deleted-app-storage';
 import { removeDeletedAccountAppDataJob } from '~/server/jobs/remove-deleted-account-app-data';
 import { sweepHibernationObjectsJob } from '~/server/jobs/sweep-hibernation-objects';
@@ -70,7 +75,6 @@ import { challengeActivationJob } from '~/server/jobs/challenge-activation';
 import { challengeAutoQueueJob } from '~/server/jobs/challenge-auto-queue';
 import { challengeCompletionJob } from '~/server/jobs/challenge-completion';
 import { challengeHealthCheckJob } from '~/server/jobs/challenge-health-check';
-import { evidenceHoldExpiryAlertJob } from '~/server/jobs/evidence-hold-expiry-alert';
 import { revokeUserTokensJob } from '~/server/jobs/revoke-user-tokens';
 import { dailyChallengeJobs } from '~/server/jobs/daily-challenge-processing';
 import { gdprStripeScrubJob } from '~/server/jobs/gdpr-stripe-scrub';
@@ -86,6 +90,10 @@ import {
 import { prepaidMembershipJobs } from '~/server/jobs/prepaid-membership-jobs';
 import { updateCreatorResourceCompensation } from '~/server/jobs/deliver-creator-compensation';
 import { settleBlockAuthorFeesJob } from '~/server/jobs/settle-block-author-fees';
+import {
+  reconcileRunnerAttemptsJob,
+  sweepRunnerAttemptsJob,
+} from '~/server/jobs/recipe-runner-ledger';
 import { deliverLeaderboardCosmetics } from '~/server/jobs/deliver-leaderboard-cosmetics';
 import { deliverPurchasedCosmetics } from '~/server/jobs/deliver-purchased-cosmetics';
 import { dummyJob } from '~/server/jobs/dummy-job';
@@ -100,6 +108,11 @@ import {
 import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
+import {
+  featurePagesMirror,
+  featurePagesReconcile,
+  featurePagesSweep,
+} from '~/server/jobs/feature-pages-mirror';
 import { missedNotificationDigest } from '~/server/jobs/missed-notification-digest';
 import { idempotencyKeyPurge } from '~/server/jobs/idempotency-key-purge';
 import { ingestImages, removeBlockedImages } from '~/server/jobs/image-ingestion';
@@ -237,6 +250,9 @@ export const jobs: Job[] = [
   removeBlockedImages,
   cdnAccessSync,
   cdnAccessReconcile,
+  featurePagesMirror,
+  featurePagesSweep,
+  featurePagesReconcile,
   missedNotificationDigest,
   idempotencyKeyPurge,
   removeReplacedImages,
@@ -308,10 +324,13 @@ export const jobs: Job[] = [
   imagesCreatedEvents,
   updateCreatorResourceCompensation,
   settleBlockAuthorFeesJob,
+  reconcileRunnerAttemptsJob,
+  sweepRunnerAttemptsJob,
   confirmMutes,
   botAccountDetection,
   linkedAccountReview,
   relabelBuildBatchJob,
+  caseTickJob,
   feedbackHqSyncJob,
   reactionWithdrawalDetection,
   bluePaidAccessDetection,
@@ -325,7 +344,11 @@ export const jobs: Job[] = [
   purgeReviewSnapshotsJob,
   sweepReviewStorageJob,
   drainReviewPreviewQueueJob,
+  reconcileLiveUnpublishJob,
   runStorageMigrationsJob,
+  runStorageErasuresJob,
+  runStorageStampBackfillJob,
+  expireStorageMaintenanceDumpsJob,
   reapDeletedAppStorageJob,
   removeDeletedAccountAppDataJob,
   sweepHibernationObjectsJob,
@@ -342,7 +365,6 @@ export const jobs: Job[] = [
   challengeCompletionJob,
   challengeAutoQueueJob,
   challengeHealthCheckJob,
-  evidenceHoldExpiryAlertJob,
   revokeUserTokensJob,
   contestCollectionYoutubeUpload,
   contestCollectionVimeoUpload,

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -21,12 +22,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"github.com/civitai/civitai/apps/app-data-go/internal/api"
+	"github.com/civitai/civitai/apps/app-data-go/internal/cache"
 	"github.com/civitai/civitai/apps/app-data-go/internal/config"
 	"github.com/civitai/civitai/apps/app-data-go/internal/exchange"
 	"github.com/civitai/civitai/apps/app-data-go/internal/metrics"
 	"github.com/civitai/civitai/apps/app-data-go/internal/registry"
 	"github.com/civitai/civitai/apps/app-data-go/internal/rest"
 	"github.com/civitai/civitai/apps/app-data-go/internal/session"
+	"github.com/civitai/civitai/apps/app-data-go/internal/shared"
+	"github.com/civitai/civitai/apps/app-data-go/internal/token"
 	"github.com/civitai/civitai/apps/app-data-go/internal/writes"
 )
 
@@ -43,6 +47,19 @@ const (
 	// overlayMargin is how much longer than one adapter poll an acknowledged write is shown over a
 	// stream that has not caught up with it (WRITES-DESIGN.md: "one poll interval plus 30 s").
 	overlayMargin = 30 * time.Second
+	// levelMaxAge closes a level stream an hour after it opened (a fresh snapshot of the board), and
+	// maxSharedOverlays bounds the acknowledged shared writes held in all.
+	levelMaxAge       = time.Hour
+	maxSharedOverlays = 10_000
+	// signedOutProbesPerApp bounds the signed-out reads of a collection major not yet known to
+	// resolve that run at once per app (package shared, SIGNED-OUT).
+	signedOutProbesPerApp = 2
+	// serviceTokenScope is the one scope the level streams' service token asks for: the adapter's
+	// service tokens must grant AppsRead (auth.jwt.ts).
+	serviceTokenScope = "AppsRead"
+	// stallWaiters bounds the reads that wait at once on a private stream that has not reached Live
+	// after a read gave up on it (session.Options.StallWaiters): past it, a read is refused `stalled`.
+	stallWaiters = 16
 )
 
 func main() {
@@ -67,16 +84,28 @@ func run(log *slog.Logger) error {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
-	var mgr *session.Manager
+	// The private streams' manager, and with the shared reads on the level and per-viewer streams'.
+	var mgr, levels, viewers *session.Manager
+	var overlays *shared.Overlays
+	var sharedReader *shared.Reader
 	var m *metrics.Metrics
 	stats := func() (int, int, int, int) {
-		if mgr == nil {
-			return 0, 0, 0, 0
+		var sum session.Stats
+		for _, mm := range []*session.Manager{mgr, levels, viewers} {
+			if mm == nil {
+				continue
+			}
+			st := mm.Stats()
+			sum.Streams, sum.Live, sum.Records, sum.Bytes = sum.Streams+st.Streams, sum.Live+st.Live, sum.Records+st.Records, sum.Bytes+st.Bytes
 		}
-		st := mgr.Stats()
-		return st.Streams, st.Live, st.Records, st.Bytes
+		return sum.Streams, sum.Live, sum.Records, sum.Bytes
 	}
 	m = metrics.New(reg, stats)
+	// The shared cache (CACHE-DESIGN.md): nil, and nothing wired to it, when APP_DATA_CACHE_URL is unset.
+	store, err := openCache(cfg, m, reg)
+	if err != nil {
+		return err
+	}
 
 	srv := &api.Server{
 		REST: &rest.Client{BaseURL: cfg.RESTURL, MaxRecords: cfg.MaxRecords,
@@ -102,21 +131,37 @@ func run(log *slog.Logger) error {
 		}
 		// One router decides which tokens are exchanged, for the handler and the streams alike. Its
 		// block cache is nil while APP_DATA_BLOCK_EXCHANGE is off: block tokens then read REST only.
-		router := &exchange.Router{User: ex.Exchange}
+		// The user exchange goes through a Guard (exchange.NewRouter): a token the hub refused is not sent
+		// again for a while, and an address presenting many tokens the hub cannot exchange is throttled
+		// before the hub.
+		router, _ := exchange.NewRouter(ex.Exchange, func(o string) { m.UserExchangeGuard.WithLabelValues(o).Inc() })
 		if cfg.BlockExchange {
 			// Each block token is verified against the site's JWKS before it is sent to the hub.
 			router.Blocks = &exchange.BlockCache{Hub: ex.ExchangeBlock, Verify: verifier.Check, Margin: expiryMargin,
-				Observe: m.ObserveBlockExchange(log.With("component", "block-exchange"))}
+				Observe: m.ObserveBlockExchange(log.With("component", "block-exchange"), cfg.Writes)}
 		}
 		srv.Exchangeable = router.Accepts
+		// What a stream's open and its re-check exchange with: the router itself, unless the cache
+		// stands in front of it (cache.Tokens: a hub token's exchange is answered from the cache only
+		// within the re-check window; a re-check always asks the hub).
+		open := cacheHooks{exchange: router.Exchange}
+		if store != nil {
+			open = withCache(store, router, m)
+		}
+		// One budget over every stream this process opens, private, level and per-viewer
+		// (config.DefaultCacheBudgetBytes).
+		budget := session.NewBudget(cfg.MaxSubscriptions, cfg.CacheBudgetBytes)
 		mgr = session.New(session.ClientSubscriber{Client: &registry.Client{
 			BaseURL: cfg.RegistryURL, UserAgent: "app-data-go", HTTP: registry.NewHTTPClient(),
 		}}, session.Options{
 			MaxStreams: cfg.MaxStreams, MaxPerToken: cfg.MaxStreamsPerToken,
 			IdleTTL: cfg.IdleTTL, MaxAge: cfg.MaxAge,
-			MaxRecords: cfg.MaxRecords, MaxBytes: cfg.MaxBytes,
+			MaxRecords: cfg.MaxRecords, MaxBytes: cfg.MaxBytes, MaxOverlayBytes: cfg.MaxOverlayBytes,
+			Budget: budget, Reserve: cfg.PrivateReserve(),
 			Cooldown: streamCooldown, NotPrivateCooldown: notPrivateCooldown,
-			Exchange: router.Exchange, ExpiryMargin: expiryMargin, Recheck: tokenRecheck,
+			Exchange: open.exchange, ExchangeFresh: open.fresh, Forget: open.forget,
+			Snapshots: open.snapshots, Resumed: open.resumed,
+			ExpiryMargin: expiryMargin, Recheck: tokenRecheck,
 			Opened: m.StreamsOpened.Inc,
 			Closed: func(reason string) { m.StreamsClosed.WithLabelValues(reason).Inc() },
 			// Read-your-writes; zero with the writes off, which turns all of it off (session.Options).
@@ -124,11 +169,53 @@ func run(log *slog.Logger) error {
 			ReopenEvery: cfg.AdapterPoll,
 			Floor:       func(outcome string) { m.FloorReopens.WithLabelValues(outcome).Inc() },
 			Overlaid:    func(kind string) { m.Overlays.WithLabelValues(kind).Inc() },
+			// The private feed judges the viewer's region too (WRITES-DESIGN.md, "Region").
+			Region:       cfg.ForwardRegion,
+			StallWaiters: stallWaiters,
+			OpenStage:    m.ObserveStreamOpen,
 		})
 		srv.Streams = mgr
+		if cfg.SharedReads {
+			sub := session.ClientSubscriber{Client: &registry.Client{
+				BaseURL: cfg.RegistryURL, UserAgent: "app-data-go", HTTP: registry.NewHTTPClient(),
+			}}
+			// The level streams run under this service's own token, minted as its service client
+			// (client credentials), whatever subject a read names; one the registry refuses is
+			// re-minted. With no service client every shared read is refused
+			// service_client_unconfigured: never minted as the relay client, which the hub refuses.
+			serviceToken, serviceRefused := serviceSource(ctx, cfg, m, log.With("component", "service-token"))
+			var reader *shared.Reader
+			reader, levels, viewers = shared.NewReader(shared.Build{
+				Sub: sub, Budget: budget,
+				Level:          shared.Bounds{MaxStreams: cfg.LevelMaxStreams, MaxRecords: cfg.LevelMaxRecords, MaxBytes: cfg.LevelMaxBytes},
+				Viewer:         shared.Bounds{MaxStreams: cfg.ViewerMaxStreams, MaxRecords: cfg.ViewerMaxRecords, MaxBytes: cfg.ViewerMaxBytes},
+				ServiceToken:   serviceToken,
+				ServiceRefused: serviceRefused,
+				ForwardRegion:  cfg.ForwardRegion,
+				ViewerExchange: router.Exchange,
+				LevelMaxAge:    levelMaxAge,
+				IdleTTL:        cfg.IdleTTL, MaxAge: cfg.MaxAge, Cooldown: streamCooldown, NotPrivateCooldown: notPrivateCooldown,
+				ExpiryMargin: expiryMargin, Recheck: tokenRecheck, OverlayTTL: overlayTTL(cfg), ReopenEvery: cfg.AdapterPoll,
+				MaxStreamsPerToken: cfg.MaxStreamsPerToken,
+				Opened:             m.StreamsOpened.Inc,
+				Closed:             func(reason string) { m.StreamsClosed.WithLabelValues(reason).Inc() },
+				MaxOverlays:        maxSharedOverlays, MaxOverlayBytes: config.MaxSharedOverlayBytes,
+				ProbesPerApp: signedOutProbesPerApp,
+			})
+			overlays = reader.Overlays
+			srv.Shared = reader
+			sharedReader = reader
+			srv.Anonymous = verifier.CheckAnonymous
+		}
 		go func() {
 			defer close(swept)
-			mgr.Run(ctx, sweepInterval(cfg.IdleTTL))
+			var wg sync.WaitGroup
+			for _, mm := range []*session.Manager{mgr, levels, viewers} {
+				if mm != nil {
+					wg.Go(func() { mm.Run(ctx, sweepInterval(cfg.IdleTTL)) })
+				}
+			}
+			wg.Wait()
 		}()
 	} else {
 		close(swept)
@@ -150,6 +237,9 @@ func run(log *slog.Logger) error {
 		if mgr != nil {
 			fwd.Acked = mgr.Ack
 		}
+		if overlays != nil {
+			fwd.Acked = shared.AckBoth(mgr, sharedReader)
+		}
 		srv.Writes = fwd
 	}
 	// A response may take as long as the slowest request: a read's deadline, or a forward's timeout.
@@ -163,7 +253,9 @@ func run(log *slog.Logger) error {
 		IdleTimeout:       100 * time.Second,
 	}
 	log.Info("app-data-go starting", "addr", cfg.Addr, "registry", cfg.RegistryURL != "", "block_exchange", cfg.BlockExchange,
-		"writes", cfg.Writes, "max_streams", cfg.MaxStreams, "max_streams_per_token", cfg.MaxStreamsPerToken)
+		"writes", cfg.Writes, "shared_reads", cfg.SharedReads, "service_client", cfg.Service != nil, "forward_region", cfg.ForwardRegion, "cache", cfg.Cache != nil,
+		"max_streams", cfg.MaxStreams, "max_streams_per_token", cfg.MaxStreamsPerToken,
+		"max_subscriptions", cfg.MaxSubscriptions, "cache_budget_bytes", cfg.CacheBudgetBytes)
 
 	served := make(chan error, 1)
 	go func() { served <- httpSrv.ListenAndServe() }()
@@ -185,6 +277,76 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// openCache is the shared cache when cfg names one, its series registered on reg; nil otherwise. It
+// connects to nothing: the first operation dials.
+func openCache(cfg *config.Config, m *metrics.Metrics, reg prometheus.Registerer) (*cache.Cache, error) {
+	if cfg.Cache == nil {
+		return nil, nil
+	}
+	resp, err := cache.ParseURL(cfg.Cache.URL)
+	if err != nil {
+		return nil, err // config validated it; never reached
+	}
+	resp.Password = cfg.Cache.Password
+	store, err := cache.New(resp, cfg.Cache.Key, cache.Options{Timeout: cfg.Cache.Timeout,
+		Observe: func(kind cache.Kind, op, outcome string) { m.ObserveCache(string(kind), op, outcome) }})
+	if err != nil {
+		return nil, err // config validated the key's length; never reached
+	}
+	m.EnableCache(reg, store.BreakerOpen)
+	return store, nil
+}
+
+// cacheHooks are the private streams' session.Options that the cache sets; the zero value but
+// exchange is no cache.
+type cacheHooks struct {
+	exchange, fresh func(context.Context, string) (exchange.Token, error)
+	forget          func([32]byte)
+	snapshots       session.Snapshots
+	resumed         func(string)
+}
+
+// withCache puts store in front of router: the hub-token exchange (cache.Tokens), the block
+// exchange's issued tokens (cache.Blocks, with the block exchange on), and the snapshots.
+func withCache(store *cache.Cache, router *exchange.Router, m *metrics.Metrics) cacheHooks {
+	tokens := &cache.Tokens{C: store, Exchange: router.Exchange, Recheck: tokenRecheck, Margin: expiryMargin}
+	h := cacheHooks{exchange: tokens.Open, fresh: tokens.Fresh, forget: tokens.Forget,
+		snapshots: cache.Snapshots{C: store}, resumed: m.ObserveResume}
+	if router.Blocks != nil {
+		router.Blocks.Shared = &cache.Blocks{C: store}
+	}
+	return h
+}
+
+// serviceSource is the level streams' service token and its invalidation, minted as cfg.Service at
+// the relay's token endpoint for the relay's resource, each fetch counted (metrics
+// ServiceTokenFetches); nil, nil without a service client. One token is minted at once in the
+// background, as a start-up self-check: its outcome is logged (never the token), and the token it
+// got is kept for the first level stream.
+func serviceSource(ctx context.Context, cfg *config.Config, m *metrics.Metrics, log *slog.Logger) (func(context.Context) (string, time.Time, error), func()) {
+	if cfg.Service == nil {
+		return nil, nil
+	}
+	svc := token.New(token.Config{URL: cfg.Relay.TokenURL, ClientID: cfg.Service.ClientID,
+		ClientSecret: cfg.Service.ClientSecret, Resource: cfg.Relay.Resource, Scope: serviceTokenScope}, &http.Client{Timeout: exchangeTimeout})
+	svc.OnFetch = m.ObserveServiceTokenFetch
+	go selfCheck(ctx, svc, log)
+	return svc.TokenExpiring, svc.Invalidate
+}
+
+// selfCheck mints the service token once and logs the outcome: never the token, and the error names
+// only the endpoint's status and OAuth error code (token.EndpointError).
+func selfCheck(ctx context.Context, svc *token.Source, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(ctx, exchangeTimeout)
+	defer cancel()
+	if _, err := svc.Token(ctx); err != nil {
+		log.Error("service token self-check failed: shared reads are refused until the hub mints it",
+			"outcome", token.Outcome(err), "err", err)
+		return
+	}
+	log.Info("service token self-check passed", "outcome", token.OutcomeOK)
 }
 
 // overlayTTL is how long an acknowledged write is shown over its stream: zero with the writes off.

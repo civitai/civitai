@@ -8,15 +8,22 @@ div.articleBody {
     font-size: 18px;
   }
 
-  p {
+  // An embedded card keeps feed typography: the article's font size, line height, paragraph spacing
+  // and link underline stop at the embed.
+  [data-type='civitaiEmbed'] {
+    font-size: var(--mantine-font-size-md, 1rem);
+    line-height: var(--mantine-line-height, 1.5);
+  }
+
+  p:where(:not([data-type='civitaiEmbed'] *)) {
     margin: 0 0 1.2em;
   }
 
-  p:last-of-type {
+  p:last-of-type:where(:not([data-type='civitaiEmbed'] *)) {
     margin-bottom: 0;
   }
 
-  p:empty {
+  p:empty:where(:not([data-type='civitaiEmbed'] *)) {
     margin: 0;
     height: 0.6em;
   }
@@ -99,7 +106,7 @@ div.articleBody {
     }
   }
 
-  a {
+  a:where(:not([data-type='civitaiEmbed'] *)) {
     text-decoration: underline;
     text-decoration-thickness: 1px;
     text-underline-offset: 0.2em;
@@ -122,9 +129,10 @@ div.articleBody {
     border-radius: var(--mantine-radius-md);
   }
 
-  // Block only: margin-inline centres a sized image (RichTextEditorComponent.module.scss).
-  img,
-  video {
+  // Block only: margin-inline centres a sized image (RichTextEditorComponent.module.scss). Not inside
+  // a Civitai embed: its cards lay out their own media.
+  img:where(:not([data-type='civitaiEmbed'] *)),
+  video:where(:not([data-type='civitaiEmbed'] *)) {
     margin-block: 1.6em;
     border-radius: var(--mantine-radius-md);
   }

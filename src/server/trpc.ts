@@ -14,7 +14,9 @@ import { OnboardingSteps } from '~/server/common/enums';
 import { withSpan } from '~/server/utils/otel-helpers';
 import { HEAVY_REQUEST_CONCURRENCY, withBulkheadSlotOrBusy } from '~/server/utils/request-bulkhead';
 import { trpcProcedureDuration, trpcClientReadCapabilityRequests } from '~/server/prom/client';
+import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
 import { recordTrpcCall } from '~/server/prom/route-traffic.metrics';
+import { recordSsrPrefetchCall } from '~/server/prom/ssr-prefetch-calls.metrics';
 import {
   recordTrpcCaller,
   safeClassifyTrpcCaller,
@@ -24,7 +26,12 @@ import {
 import { canDecodeDevalueResponse, isWebClient } from '~/server/utils/client-version-saturation';
 import { maybeLogTrpcSlow } from '~/server/logging/trpc-slow-log';
 import { longTaskLabelsArmed, runWithLongTaskLabel } from '~/server/eventloop-longtask';
-import { pyroscopeArmed, withProfileRoute } from '~/server/pyroscope-labels';
+import {
+  pyroscopeArmed,
+  rememberResultRoute,
+  serializedValueRoute,
+  withProfileRoute,
+} from '~/server/pyroscope-labels';
 import { currentSerializeCtx, instrumentSerialize } from '~/server/logging/trpc-serialize-log';
 import { buildTransformer, onDevalueWriteFallback } from '~/shared/utils/trpc-union-transformer';
 import { responseWriteSerialize, responseWritesDevalue } from '~/server/trpc/response-write-format';
@@ -129,11 +136,16 @@ const t = initTRPC
       // uses, so the freeze-instrumentation frame name matches what is ACTUALLY
       // written (superjson vs devalue). The wrappers are pass-through.
       const devalue = responseWritesDevalue();
-      const written = instrumentSerialize(() =>
-        withSpan(`trpc:serialize:${devalue ? 'devalue' : 'superjson'}`, () =>
-          responseWriteSerialize(data)
-        )
-      );
+      const serialize = () =>
+        instrumentSerialize(() =>
+          withSpan(`trpc:serialize:${devalue ? 'devalue' : 'superjson'}`, () =>
+            responseWriteSerialize(data)
+          )
+        );
+      // Pyroscope: a batch serializes its results outside every procedure's label, so the
+      // serialize is labelled with the procedure that produced the value (pyroscope-labels.ts).
+      const profileRoute = pyroscopeArmed ? serializedValueRoute(data) : undefined;
+      const written = profileRoute ? withProfileRoute(profileRoute, serialize) : serialize();
       // feed-go shadow: keeps a reference to what was written for a sampled request (one integer
       // compare when no sample is in flight). See src/server/trpc/feed-go-shadow.ts.
       captureFeedGoShadowResponse(data, written, devalue);
@@ -259,7 +271,9 @@ function runRecordProcedureDuration<T>(
   type: string,
   userId: number | undefined,
   caller: TrpcCallerClass | undefined,
-  next: () => Promise<T>
+  next: () => Promise<T>,
+  /** False for a feed-go parity replay: the procedure metrics count real callers only. */
+  metrics = true
 ): Promise<T> {
   const startedAt = performance.now();
   return next().then(
@@ -273,15 +287,17 @@ function runRecordProcedureDuration<T>(
       // Reuse the single performance.now() delta for BOTH the opt-in histogram and
       // the always-on slow-log — avoids startTimer's separate hrtime capture +
       // Object.assign per procedure. Same histogram semantics (wall-clock seconds).
-      if (TRPC_PROCEDURE_METRICS) trpcProcedureDuration.observe({ path }, durationMs / 1000);
-      if (caller) recordTrpcCaller(path, caller, durationMs / 1000);
+      if (metrics && TRPC_PROCEDURE_METRICS)
+        trpcProcedureDuration.observe({ path }, durationMs / 1000);
+      if (metrics && caller) recordTrpcCaller(path, caller, durationMs / 1000);
       maybeLogTrpcSlow({ path, type, durationMs, ok, errorCode, userId });
       return result;
     },
     (err) => {
       const durationMs = performance.now() - startedAt;
-      if (TRPC_PROCEDURE_METRICS) trpcProcedureDuration.observe({ path }, durationMs / 1000);
-      if (caller) recordTrpcCaller(path, caller, durationMs / 1000);
+      if (metrics && TRPC_PROCEDURE_METRICS)
+        trpcProcedureDuration.observe({ path }, durationMs / 1000);
+      if (metrics && caller) recordTrpcCaller(path, caller, durationMs / 1000);
       maybeLogTrpcSlow({
         path,
         type,
@@ -297,17 +313,25 @@ function runRecordProcedureDuration<T>(
 
 const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
   const userId = ctx.user?.id;
-  recordTrpcCall(ctx.req?.headers, !!ctx.user);
-  const caller = TRPC_CALLER_METRICS_ENABLED
-    ? safeClassifyTrpcCaller({
-        cache: ctx.cache,
-        apiKeyId: ctx.apiKeyId,
-        subject: ctx.subject,
-        user: ctx.user,
-        bannedUser: ctx.bannedUser,
-        userAgent: ctx.req?.headers?.['user-agent'],
-      })
-    : undefined;
+  // feed-go's serve-side parity replay (feed-go-parity-replay.ts) re-asks for an answer feed-go
+  // already served: counted, it would read as Node traffic in the per-procedure call rates and
+  // latencies (up to a large share of a procedure Node no longer serves). The slow log still names it.
+  const metrics = !isFeedGoParityReplay(ctx.req?.headers);
+  if (metrics) recordTrpcCall(ctx.req?.headers, !!ctx.user);
+  // A server-side helper's call (a page's getServerSideProps prefetch): `cache: null` is the same
+  // signal the caller classifier reads as `internal`.
+  if (metrics && ctx.cache === null) recordSsrPrefetchCall(path, ctx);
+  const caller =
+    metrics && TRPC_CALLER_METRICS_ENABLED
+      ? safeClassifyTrpcCaller({
+          cache: ctx.cache,
+          apiKeyId: ctx.apiKeyId,
+          subject: ctx.subject,
+          user: ctx.user,
+          bannedUser: ctx.bannedUser,
+          userAgent: ctx.req?.headers?.['user-agent'],
+        })
+      : undefined;
   // When the long-task LABELS tier is armed, wrap the procedure in an ALS store
   // tagged with its path so a detected synchronous block can be attributed to the
   // running procedure. This costs one AsyncLocalStorage.run() per request — the
@@ -315,12 +339,21 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
   // armed (the disarmed default), the procedure-timing path is a single `.then()`
   // on the existing promise. Independent of TRPC_PROCEDURE_METRICS.
   // Re-label per procedure: the request-level label in [trpc].ts is trpc:batch for batched calls.
+  // The result is remembered under the same route so its serialize, which a batch runs later in
+  // its response stream, carries it too (the transformer above).
   if (longTaskLabelsArmed || pyroscopeArmed) {
-    const run = () => runRecordProcedureDuration(path, type, userId, caller, next);
-    const profiled = pyroscopeArmed ? () => withProfileRoute(`trpc:${path}`, run) : run;
+    const run = () => runRecordProcedureDuration(path, type, userId, caller, next, metrics);
+    const route = `trpc:${path}`;
+    const profiled = pyroscopeArmed
+      ? () =>
+          withProfileRoute(route, run).then((result) => {
+            rememberResultRoute(result, route);
+            return result;
+          })
+      : run;
     return longTaskLabelsArmed ? runWithLongTaskLabel(`trpc:${path}`, profiled) : profiled();
   }
-  return runRecordProcedureDuration(path, type, userId, caller, next);
+  return runRecordProcedureDuration(path, type, userId, caller, next, metrics);
 });
 
 // An unreachable database (or no pooled connection in time) answers a retryable 503 with a generic

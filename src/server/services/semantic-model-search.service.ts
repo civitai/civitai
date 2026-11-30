@@ -1,5 +1,7 @@
 import type { modelFeedQueryOptions } from '~/server/controllers/model.controller';
 import { ModelSort } from '~/server/common/enums';
+import { dbRead } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
 import { semanticSearchStage } from '~/server/metrics/semantic-search.metrics';
 import type { SemanticModelSearchInput } from '~/server/schema/semantic-model-search.schema';
 import { getModelsWithImagesAndModelVersions } from '~/server/services/model.service';
@@ -18,6 +20,7 @@ import {
 import {
   auditedTextCandidates,
   collectPage,
+  MAX_CANDIDATE_LIMIT,
   resolveUserIds,
   searchServiceSource,
   viewerExcludedUserIds,
@@ -30,7 +33,6 @@ import { getBrowsingSettingAddons } from '~/server/services/system-cache';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
 import { Flags } from '~/shared/utils/flags';
-import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import type { SessionUser } from '~/types/session';
 
 const MODEL_COLLECTION = 'models';
@@ -63,8 +65,13 @@ export async function searchSemanticModels({
   onViewerDependent?: () => void;
   candidateSource?: CandidateSource;
 }) {
-  const none = { items: [] as HydratedModel[], nextCursor: undefined, correctedQuery: undefined };
-  const { query, cursor, limit, spellcheck, ...feedFilters } = input;
+  const none = {
+    items: [] as HydratedModel[],
+    nextCursor: undefined,
+    correctedQuery: undefined,
+    refused: false as boolean,
+  };
+  const { query, cursor, limit, spellcheck, searchSort, ...feedFilters } = input;
   let browsingLevel = resolveSemanticBrowsingLevel(
     input.browsingLevel,
     user,
@@ -143,33 +150,48 @@ export async function searchSemanticModels({
   };
   // The index only proposes. The feed's own query, narrowed to the candidates, decides what is
   // shown, so every feed filter, the private-model rule and moderation apply as they do on the feed.
-  // No `query` (it would run Meilisearch) and Newest, the cheapest order: collectPage keeps rank order.
-  const hydrate: Hydrate<HydratedModel> = async (ids) => {
-    const result = await timed(
-      'hydrate',
-      getModelsWithImagesAndModelVersions({
+  // No `query`: it would run Meilisearch.
+  const feedInput = (ids: number[]) => ({
+    ...feedFilters,
+    browsingLevel,
+    excludedUserIds: [
+      ...new Set([...(input.excludedUserIds ?? []), ...viewerExcludedUserIds(hidden)]),
+    ],
+    disablePoi: addons.disablePoi || input.disablePoi,
+    disableMinor: addons.disableMinor || input.disableMinor,
+    limit: ids.length,
+  });
+  const feed = async (args: Parameters<typeof getModelsWithImagesAndModelVersions>[0]) => {
+    const result = await timed('hydrate', getModelsWithImagesAndModelVersions(args));
+    if (result.isPrivate) onViewerDependent?.();
+    return result;
+  };
+  // Best match: Newest is the cheapest order, and collectPage keeps rank order.
+  const hydrate: Hydrate<HydratedModel> = async (ids) =>
+    (
+      await feed({
         ...queryOptions,
-        input: {
-          ...feedFilters,
-          browsingLevel,
-          sort: ModelSort.Newest,
-          period: MetricTimeframe.AllTime,
-          limit: ids.length,
-          excludedUserIds: [
-            ...new Set([...(input.excludedUserIds ?? []), ...viewerExcludedUserIds(hidden)]),
-          ],
-          disablePoi: addons.disablePoi || input.disablePoi,
-          disableMinor: addons.disableMinor || input.disableMinor,
-        },
+        input: { ...feedInput(ids), sort: ModelSort.Newest },
         onlyModelIds: ids,
       })
-    );
-    if (result.isPrivate) onViewerDependent?.();
-    return result.items;
-  };
+    ).items;
 
-  // Name or tag matches first (the `name` word index, the `tags` keyword index), then by meaning.
-  const ranked = withWordMatchesFirst(cachedSource, 'name', 'tags');
+  // Name or tag matches first (the `name` prefix index, the `tags` keyword index), ordered by
+  // byExactNameThenPopularity, then by meaning.
+  const ranked = withWordMatchesFirst(cachedSource, 'name', 'tags', {
+    window: NAME_MATCH_WINDOW,
+    // A failure falls back to similarity order, so it is logged or it would pass unseen.
+    order: (ids, text) =>
+      byExactNameThenPopularity(ids, text).catch((error) => {
+        logToAxiom({
+          type: 'error',
+          name: 'semantic-model-search',
+          message: 'name match order failed',
+          payload: { error: error instanceof Error ? error.message : String(error) },
+        });
+        throw error;
+      }),
+  });
   const search = auditedTextCandidates({
     source: (args) => timed('candidates', ranked(args)),
     viewer,
@@ -178,16 +200,30 @@ export async function searchSemanticModels({
     filter,
     audit: (correction) => refusalOf(correction, 'correction'),
   });
-  const page = await collectPage({
-    candidates: search.candidates,
-    hydrate,
-    offset: cursor ?? 0,
-    limit,
-    // The Hidden view lists exactly these.
-    excluded: input.hidden
-      ? undefined
-      : new Set(hidden.hiddenModels.filter((x) => x.hidden).map((x) => x.id)),
-  });
+  // The Hidden view lists exactly these.
+  const excluded = input.hidden
+    ? undefined
+    : new Set(hidden.hiddenModels.filter((x) => x.hidden).map((x) => x.id));
+
+  const page = searchSort
+    ? await (async () => {
+        const pool = await topCandidates(search.candidates, excluded);
+        if (!pool.length) return { items: [], nextCursor: undefined };
+        const { items, nextCursor } = await feed({
+          ...queryOptions,
+          input: { ...feedInput(pool), sort: searchSort, cursor, limit },
+          onlyModelIds: pool,
+        });
+        return { items, nextCursor };
+      })()
+    : await collectPage({
+        candidates: search.candidates,
+        hydrate,
+        // A keyset cursor from a sorted page means nothing here: start over.
+        offset: typeof cursor === 'number' ? cursor : 0,
+        limit,
+        excluded,
+      });
 
   audit.candidates(search.state.first);
   if (search.state.refused)
@@ -198,4 +234,77 @@ export async function searchSemanticModels({
       async () => search.state.first ?? { ids: [] }
     );
   return audit.done({ ...page, correctedQuery: search.state.correctedQuery }, browsingLevel);
+}
+
+/**
+ * How many name or tag matches are ordered ahead of the rest. A prefix match is broad ("wai" also
+ * holds every "waifu"), so the model people mean can sit past the 200 most similar.
+ */
+const NAME_MATCH_WINDOW = 500;
+
+const normalizeName = (value: string) =>
+  value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+
+/**
+ * The model named exactly the query first, then models whose name has a word starting with each
+ * query word (ahead of tag-only matches), each tier most liked, then most downloaded.
+ */
+async function byExactNameThenPopularity(ids: number[], text: string) {
+  const rows = await dbRead.$queryRaw<
+    { id: number; name: string; thumbsUpCount: number; downloadCount: number }[]
+  >`
+    SELECT m.id, m.name, COALESCE(mm."thumbsUpCount", 0) AS "thumbsUpCount",
+      COALESCE(mm."downloadCount", 0) AS "downloadCount"
+    FROM "Model" m LEFT JOIN "ModelMetric" mm ON mm."modelId" = m.id
+    WHERE m.id = ANY(${ids}::int[])`;
+  const query = normalizeName(text);
+  const queryWords = nameWords(text);
+  const tier = new Map(
+    rows.map((r) => {
+      if (normalizeName(r.name) === query) return [r.id, 2];
+      const words = nameWords(r.name);
+      // A tag match on one common word ("style") must not outrank the model named for the query.
+      return [r.id, queryWords.every((q) => words.some((w) => w.startsWith(q))) ? 1 : 0];
+    })
+  );
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const of = (id: number) => byId.get(id);
+  // Stable: ties keep the service's order.
+  return [...ids].sort(
+    (a, b) =>
+      (tier.get(b) ?? -1) - (tier.get(a) ?? -1) ||
+      (of(b)?.thumbsUpCount ?? -1) - (of(a)?.thumbsUpCount ?? -1) ||
+      (of(b)?.downloadCount ?? -1) - (of(a)?.downloadCount ?? -1)
+  );
+}
+
+/** Words as the `name` index splits them: lowercased, split at anything not a letter or digit. */
+const nameWords = (value: string) =>
+  value
+    .normalize('NFKC')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+/**
+ * How many of the best matches a sort reorders. A sort over the whole ranking would surface
+ * barely related models with high counts; the feed query orders, filters and pages this pool.
+ */
+const SORT_POOL = 500;
+
+/** The first SORT_POOL candidates, less the excluded. */
+async function topCandidates(
+  candidates: (offset: number, limit: number) => Promise<number[]>,
+  excluded: Set<number> | undefined
+) {
+  const pool = new Set<number>();
+  for (let offset = 0; offset < SORT_POOL; ) {
+    const size = Math.min(MAX_CANDIDATE_LIMIT, SORT_POOL - offset);
+    const ids = await candidates(offset, size);
+    for (const id of ids) if (!excluded?.has(id)) pool.add(id);
+    offset += ids.length;
+    // A short block is the end of the ranking.
+    if (ids.length < size) break;
+  }
+  return [...pool];
 }

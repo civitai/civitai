@@ -9,6 +9,10 @@ export type YesNoSettings = {
   maxAgeDays: number;
   /** The moderator tag review source: created, served and written back only when the Config page switched it on. */
   tagReview: boolean;
+  /** Whether a player who never set the questions switch in Knights settings is served yes/no questions. */
+  playerDefault: boolean;
+  /** Distinct players who must report a question before it stops being served to anyone (`report.ts`). */
+  reportThreshold: number;
 };
 
 export const DEFAULT_YESNO: YesNoSettings = {
@@ -16,6 +20,8 @@ export const DEFAULT_YESNO: YesNoSettings = {
   stretch: 8,
   maxAgeDays: 14,
   tagReview: false,
+  playerDefault: false,
+  reportThreshold: 5,
 };
 
 const read = (raw: string | undefined, fallback: number, valid: (n: number) => boolean) => {
@@ -43,5 +49,14 @@ export function yesNoSettings(
       read(env.KNIGHTS_YESNO_MAX_AGE_DAYS, DEFAULT_YESNO.maxAgeDays, (n) => n > 0),
     // No environment fallback: turning it on is the moderators' call, made and audited on the Config page.
     tagReview: stored.modTagReview === true,
+    playerDefault:
+      stored.yesNoPlayerDefault ?? env.KNIGHTS_YESNO_PLAYER_DEFAULT?.trim().toLowerCase() === 'on',
+    reportThreshold:
+      stored.yesNoReportThreshold ??
+      read(
+        env.KNIGHTS_YESNO_REPORT_THRESHOLD,
+        DEFAULT_YESNO.reportThreshold,
+        (n) => Number.isInteger(n) && n > 0
+      ),
   };
 }

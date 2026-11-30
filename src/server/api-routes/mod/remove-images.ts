@@ -6,12 +6,14 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { Tracker } from '~/server/clickhouse/client';
 import { logToAxiom } from '~/server/logging/client';
-import { handleBlockImages } from '~/server/services/image.service';
+import { getOpenImageReportIdsByImage, handleBlockImages } from '~/server/services/image.service';
+import { ReportReason } from '~/shared/utils/prisma/enums';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { getNsfwLevelDeprecatedReverseMapping } from '~/shared/constants/browsingLevel.constants';
 import { Limiter } from '~/server/utils/concurrency-helpers';
 import { ViolationType } from '~/server/common/enums';
 import { heldRemovalSummary, holdRemovals } from '~/server/services/image-removal-hold.service';
+import { trackLikenessRequests } from '~/server/services/moderator.service';
 
 const schema = z.object({
   imageIds: z.array(z.number()).optional(),
@@ -47,8 +49,14 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
     let ids = imageIds;
     let held: ReturnType<typeof heldRemovalSummary> = [];
     if (imageIds?.length && !canConfirmReRemoval) {
+      const reportIds = await getOpenImageReportIdsByImage(imageIds, ReportReason.TOSViolation);
       const hold = await holdRemovals(
-        imageIds.map((imageId) => ({ imageId, violationType, violationDetails })),
+        imageIds.map((imageId) => ({
+          imageId,
+          violationType,
+          violationDetails,
+          reportIds: reportIds.get(imageId) ?? [],
+        })),
         moderatorId ?? 0,
         'api.removeImages'
       );
@@ -59,6 +67,11 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
 
     const tracker = new Tracker(req, res);
     const images = await handleBlockImages({ ids, userId, moderatorId });
+    if (violationType === ViolationType.LikenessRequest)
+      await trackLikenessRequests(
+        moderatorId ?? -1,
+        images.map((image) => image.id)
+      );
     await Limiter({ batchSize: 10000 }).process(images, async (images) => {
       await tracker.images(
         images.map((image) => ({

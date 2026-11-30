@@ -2,11 +2,14 @@ package v1models
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
 // ListInput is modelsEndpointSchema.safeParse(req.query) (src/server/schema/model.schema.ts) for
@@ -28,9 +31,52 @@ type ListInput struct {
 	IDs             []int // nil = absent
 	// Tag is the `tag` filter's name ("" = none: the empty string is falsy to `tagname ?? tag`).
 	Tag string
+	// Text is a truthy `query`: the text search (DESIGN.md §16.11); "" = the database path.
+	Text string
+	// TextOffset is the text search's offset, the `cursor` read as a number (0 = none).
+	TextOffset int
+	// SortNamed: the request names `sort` (`'sort' in req.query`), so the text search sorts by it.
+	SortNamed bool
 	// Query is req.query in Object.keys order, for nextPage.
 	Query []feed.QueryParam
+	// AllowCommercialUse, PaidAccess and SupportsGeneration are read only with their ListPorts switch
+	// (otherwise the key falls back with its `v1-models-<key>` reason). AllowCommercialUse is nil when
+	// absent or a lone empty value (licensingSchema's preprocess: a falsy value is undefined).
+	AllowCommercialUse []string
+	PaidAccess         bool
+	SupportsGeneration bool
 }
+
+// ListPorts are the list filters served behind their own switch (Config.ServeAllowCommercialUse,
+// ServePaidAccess, ServeSupportsGeneration) on a public request, all off by default; a shadow sample
+// reads all three (Deps.ParseList). Off, a request naming the key falls back with its `v1-models-<key>` reason, as before the
+// port.
+type ListPorts struct {
+	AllowCommercialUse, PaidAccess, SupportsGeneration bool
+	// PrototypeKeys is Config.PrototypeKeysFallBack: a key named after an Object.prototype member
+	// falls back (prototypeKey) before any answer the query decides here.
+	PrototypeKeys bool
+	// The input answers and ports, each its Config switch (Config.AnswerInputEnum and the rest;
+	// issues.go): off, the input falls back with the reason it had before.
+	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
+	ServeQueryCursor                                                                              bool
+}
+
+// lifts reports whether the unported key key is read under p.
+func (p ListPorts) lifts(key string) bool {
+	switch key {
+	case "allowCommercialUse":
+		return p.AllowCommercialUse
+	case "paidAccess":
+		return p.PaidAccess
+	case "supportsGeneration":
+		return p.SupportsGeneration
+	}
+	return false
+}
+
+// commercialUses is the CommercialUse enum (packages/civitai-db-schema/src/enums.ts).
+var commercialUses = map[string]bool{"None": true, "Image": true, "RentCivit": true, "Rent": true, "Sell": true, "SellMerge": true}
 
 // ported are the schema keys this port reads. Every other schema key falls back with its own reason;
 // a key outside the schema is ignored, as zod ignores it, and kept for nextPage.
@@ -42,7 +88,7 @@ var ported = map[string]bool{
 
 // unported are the schema's other keys (getAllModelsSchema + userPreferencesSchema + the endpoint's
 // own), each its own fallback reason (`v1-models-<key>`), so the reason label is bounded by the schema.
-// `query` is read apart (textQueryAbsent): only its falsy value is ported.
+// `query` is read apart (textQueryAbsent): a truthy one is the text search (ListInput.Text).
 var unported = map[string]bool{
 	"tagname": true, "user": true, "rating": true, "favorites": true,
 	"hidden": true, "checkpointType": true, "needsReview": true, "paidAccess": true, "hidePaid": true,
@@ -55,7 +101,29 @@ var unported = map[string]bool{
 	"excludedImageIds": true,
 }
 
-var digits = regexp.MustCompile(`^[0-9]{1,10}$`)
+// authedOnly are the unported keys a signed-out caller is refused on (authedOnlyOptions: a 401),
+// checked before unported: their own `v1-models-<key>` reason is never reached.
+var authedOnly = map[string]bool{"favorites": true, "hidden": true}
+
+// UnportedFallbackKeys are the keys whose `v1-models-<key>` fallback ParseList can reach: the unported
+// keys less authedOnly, sorted.
+func UnportedFallbackKeys() []string {
+	out := make([]string, 0, len(unported))
+	for k := range unported {
+		if !authedOnly[k] {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+var (
+	digits = regexp.MustCompile(`^[0-9]{1,10}$`)
+	// offsetDigits is a text search cursor read here: decimal digits Number() reads as the same
+	// integer, short enough that the next offset stays an int4.
+	offsetDigits = regexp.MustCompile(`^[0-9]{1,9}$`)
+)
 
 // zod's stringbool defaults, compared case-insensitively (booleanString on a query string).
 var (
@@ -63,18 +131,39 @@ var (
 	stringboolFalse = map[string]bool{"false": true, "0": true, "no": true, "off": true, "n": true, "disabled": true}
 )
 
-func boolParam(key string, vals []string) (bool, error) {
+// stringbool is zod's stringbool over one query string: its defaults, compared case-insensitively. ok
+// is false for a string it rejects; non-ASCII text is rejected too: JS toLowerCase maps no non-ASCII
+// character onto a letter of these words (U+0130 lowercases to "i̇", two code points), where Go's
+// strings.ToLower would read `dİsabled` as `disabled`.
+func stringbool(s string) (val, ok bool) {
+	if !feed.IsASCII(s) {
+		return false, false
+	}
+	l := strings.ToLower(s)
+	switch {
+	case stringboolTrue[l]:
+		return true, true
+	case stringboolFalse[l]:
+		return false, true
+	}
+	return false, false
+}
+
+// boolParam reads a booleanString key: a repeated key is `v1-models-input-duplicate`, a string the
+// schema rejects `v1-models-input-bool` (recorded as an issue instead, reading false, when c answers
+// it).
+func (c *listIssues) boolParam(key string, vals []string) (bool, error) {
 	if len(vals) != 1 {
 		return false, fallback.New("v1-models-input-duplicate")
 	}
-	l := strings.ToLower(vals[0])
-	switch {
-	case stringboolTrue[l]:
-		return true, nil
-	case stringboolFalse[l]:
+	if b, ok := stringbool(vals[0]); ok {
+		return b, nil
+	}
+	fb := fallback.NewfSafe("v1-models-input-bool", fallback.Token(key), "%s", key)
+	if c.invalid(issueBool, key, fb) {
 		return false, nil
 	}
-	return false, fallback.NewfSafe("v1-models-input-bool", fallback.Token(key), "%s", key)
+	return false, fb
 }
 
 // intParam reads a value Number() turns into a plain integer the same way: decimal digits only.
@@ -120,158 +209,388 @@ func textQueryAbsent(vals []string) bool {
 }
 
 // ParseList parses a `/api/v1/models` query string for a signed-out caller. Every input Node answers
-// with a 400, 401 or 429, and every schema key not ported, falls back.
+// with a 400, 401 or 429, and every schema key not ported, falls back. A truthy `query` is parsed
+// into Text; whether it is answered is the caller's decision (ServeList). It is ParseListWith with
+// every ListPorts switch off.
 func ParseList(raw string) (*ListInput, error) {
+	return ParseListWith(raw, ListPorts{})
+}
+
+// ParseList is ParseListWith for one request: a public one (serving) under the deps' ListPorts switches
+// (a nil d: every switch off), a shadow sample with every list filter read, whatever the switches say:
+// the filters read no cache and write nothing, so the shadow compares them before a switch serves them.
+// The server's own reads of a list query (its early 400 check, the headers' `nsfw`) parse it this way,
+// as ServeList does.
+func (d *Deps) ParseList(raw string, serving bool) (*ListInput, error) {
+	if !serving {
+		var p ListPorts
+		if d != nil {
+			p = d.Config.answerPorts()
+		}
+		p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = true, true, true
+		return ParseListWith(raw, p)
+	}
+	if d == nil {
+		return ParseList(raw)
+	}
+	return ParseListWith(raw, d.Config.listPorts())
+}
+
+// ParseListWith is ParseList with the keys ports lifts read instead of falling back, and the input
+// answers ports turns on (issues.go): a query the schema rejects only in ways an answer switch covers
+// is the route's 400 (nodeanswer.V1ModelsInputInvalid over the first issue's own fallback).
+func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
 	params, err := feed.ParseSearch(raw)
 	if err != nil {
 		return nil, fallback.New("v1-models-query-encoding")
 	}
+	if ports.PrototypeKeys {
+		// First, so no answer built here (the 401, the 429) wins over the app's own reading of it.
+		if err := prototypeKey(params); err != nil {
+			return nil, err
+		}
+	}
+	c := &listIssues{ports: ports}
 	in := &ListInput{Limit: 100, Sort: SortHighestRated, Period: "AllTime", PeriodMode: "published", Query: params}
 	for _, p := range params {
 		switch {
-		case p.Key == "favorites" || p.Key == "hidden":
-			// authedOnlyOptions: a signed-out caller naming either is a 401.
-			return nil, fallback.New("v1-models-authed-only")
+		case authedOnly[p.Key]:
+			// authedOnlyOptions: a signed-out caller naming either is a 401, the handler's first check
+			// (before the schema, so whatever else the query holds), with the wrapper's headers.
+			return nil, nodeanswer.Wrap(fallback.New("v1-models-authed-only"), nodeanswer.Answer{
+				Kind: nodeanswer.V1ModelsAuthedOnly, Status: 401, Body: []byte(nodeanswer.UnauthorizedBody),
+			})
 		case p.Key == "query" && !textQueryAbsent(p.Values):
-			// A text query is the Meilisearch path: not ported.
-			return nil, fallback.New("v1-models-query")
-		case unported[p.Key]:
-			return nil, fallback.New("v1-models-" + p.Key)
+			if len(p.Values) != 1 {
+				// A repeated `query` is an array: the schema answers a 400.
+				fb := fallback.New("v1-models-query")
+				if c.repeated(issueQuery, "query", fb) {
+					continue
+				}
+				return nil, c.fail(fb)
+			}
+			in.Text = p.Values[0]
+		case unported[p.Key] && !ports.lifts(p.Key):
+			return nil, c.fail(fallback.New("v1-models-" + p.Key))
 		}
 	}
 	for _, p := range params {
-		if !ported[p.Key] {
+		if !ported[p.Key] && !ports.lifts(p.Key) {
 			continue
 		}
-		v := p.Values
-		switch p.Key {
-		case "limit":
-			n, err := intParam(v)
-			if err != nil {
-				return nil, err
-			}
-			if n == 0 || n > 100 {
-				// 0 reads one row and never pages (`take ?? 100` vs `take &&`): not ported; > 100 is a 400.
-				return nil, fallback.New("v1-models-limit")
-			}
-			in.Limit = n
-		case "page":
-			n, err := intParam(v)
-			if err != nil {
-				return nil, err
-			}
-			if n < 1 {
-				return nil, fallback.New("v1-models-input-number")
-			}
-			in.Page = n
-		case "cursor":
-			s, err := scalar(v)
-			if err != nil {
-				return nil, err
-			}
-			in.Cursor = s
-		case "sort":
-			s, err := scalar(v)
-			if err != nil {
-				return nil, err
-			}
-			if !sortsPorted[s] {
-				return nil, fallback.New("v1-models-sort")
-			}
-			in.Sort = s
-		case "period":
-			s, err := scalar(v)
-			if err != nil {
-				return nil, err
-			}
-			if !periods[s] {
-				return nil, fallback.New("v1-models-input-enum")
-			}
-			in.Period = s
-		case "periodMode":
-			s, err := scalar(v)
-			if err != nil {
-				return nil, err
-			}
-			if s != "stats" && s != "published" {
-				return nil, fallback.New("v1-models-input-enum")
-			}
-			in.PeriodMode = s
-		case "types":
-			for _, t := range v {
-				if !modelTypes[t] {
-					return nil, fallback.New("v1-models-input-enum")
-				}
-			}
-			in.Types = append([]string{}, v...)
-		case "status":
-			for _, s := range v {
-				if !modelStatuses[s] {
-					return nil, fallback.New("v1-models-input-enum")
-				}
-			}
-			// A signed-out caller is served Published models whatever `status` names.
-		case "baseModels":
-			in.BaseModels = append([]string{}, v...)
-		case "username":
-			s, err := scalar(v)
-			if err != nil {
-				return nil, err
-			}
-			in.Username = postgresSlugify(s)
-		case "nsfw":
-			if in.Nsfw, err = boolParam(p.Key, v); err != nil {
-				return nil, err
-			}
-		case "primaryFileOnly":
-			if in.PrimaryFileOnly, err = boolParam(p.Key, v); err != nil {
-				return nil, err
-			}
-		case "earlyAccess":
-			if in.EarlyAccess, err = boolParam(p.Key, v); err != nil {
-				return nil, err
-			}
-		case "archived":
-			if in.Archived, err = boolParam(p.Key, v); err != nil {
-				return nil, err
-			}
-		case "ids":
-			// commaDelimitedNumberArray: one value is split on commas (trimmed), several are taken as
-			// they are; each must read as a number.
-			parts := v
-			if len(v) == 1 {
-				parts = strings.Split(v[0], ",")
-			}
-			ids := make([]int, 0, len(parts))
-			for _, s := range parts {
-				if len(v) == 1 {
-					s = strings.TrimSpace(s)
-				}
-				if !digits.MatchString(s) {
-					return nil, fallback.New("v1-models-ids")
-				}
-				n, _ := strconv.Atoi(s)
-				ids = append(ids, n)
-			}
-			in.IDs = ids
-		case "tag":
-			s, err := scalar(v)
-			if err != nil {
-				return nil, err
-			}
-			if !feed.IsASCII(s) {
-				// The blocked-name test lowercases the name (`toLowerCase`), whose non-ASCII mappings
-				// Go's tables do not follow exactly.
-				return nil, fallback.New("v1-models-tag")
-			}
-			in.Tag = s
+		if err := c.read(in, p); err != nil {
+			return nil, c.fail(err)
 		}
+	}
+	if len(c.issues) > 0 {
+		// The schema's 400, before the paging guard and anything the handler reads after it.
+		return nil, c.answer(params)
 	}
 	usingPaging := in.Page > 0 && in.Cursor == ""
 	if usingPaging && in.Page*in.Limit > 1000 {
-		return nil, fallback.New("v1-models-page-limit")
+		// The handler's 429, after the schema accepted the query (every key read above as it reads
+		// it) and after it set its own `private, no-store` for a truthy nsfw.
+		a := nodeanswer.Answer{Kind: nodeanswer.V1ModelsPageLimit, Status: 429, Body: []byte(nodeanswer.PageLimitBody)}
+		if in.Nsfw {
+			a.CacheControl = noStoreCacheControl
+		}
+		return nil, nodeanswer.Wrap(fallback.New("v1-models-page-limit"), a)
+	}
+	if in.Text != "" {
+		if err := parseTextSearch(in, ports); err != nil {
+			return nil, err
+		}
+		if in.Sort == SortRecentlyAdded {
+			// The handler searches before getModelsRaw refuses the sort (a failed search is its 503):
+			// not ported.
+			return nil, fallback.New("v1-models-sort-recently-added-query")
+		}
 	}
 	return in, nil
+}
+
+// read reads one schema key the port reads into in; a value the schema rejects is recorded as an
+// issue when its kind is answered (c), and is otherwise the key's fallback.
+func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
+	v := p.Values
+	ports := c.ports
+	var err error
+	switch p.Key {
+	case "limit":
+		n, err := intParam(v)
+		if err != nil {
+			return err
+		}
+		if n == 0 || n > 100 {
+			// 0 reads one row and never pages (`take ?? 100` vs `take &&`): not ported; > 100 is a 400.
+			return fallback.New("v1-models-limit")
+		}
+		in.Limit = n
+	case "page":
+		n, err := intParam(v)
+		if err != nil {
+			return err
+		}
+		if n < 1 {
+			return fallback.New("v1-models-input-number")
+		}
+		in.Page = n
+	case "cursor":
+		s, err := scalar(v)
+		if err != nil {
+			return err
+		}
+		in.Cursor = s
+	case "sort":
+		s, err := scalar(v)
+		if err != nil {
+			return err
+		}
+		switch {
+		case sortsPorted[s], s == SortRecentlyAdded && ports.AnswerSortRecentlyAdded:
+			// Recently Added is answered later: getModelsRaw's 400 (ServeList), or with a text query
+			// its fallback.
+			in.Sort = s
+			in.SortNamed = true
+		case listIssueTexts.rejects("sort", s) && c.invalid(issueSort, "sort", fallback.New("v1-models-sort")):
+		default:
+			return fallback.New("v1-models-sort")
+		}
+	case "period":
+		s, err := scalar(v)
+		if err != nil {
+			return err
+		}
+		if periods[s] {
+			in.Period = s
+		} else if !c.enumIssue("period", s) {
+			return fallback.New("v1-models-input-enum")
+		}
+	case "periodMode":
+		s, err := scalar(v)
+		if err != nil {
+			return err
+		}
+		if s == "stats" || s == "published" {
+			in.PeriodMode = s
+		} else if !c.enumIssue("periodMode", s) {
+			return fallback.New("v1-models-input-enum")
+		}
+	case "types":
+		if err := c.enumList("types", v, modelTypes); err != nil {
+			return err
+		}
+		in.Types = append([]string{}, v...)
+	case "status":
+		// A signed-out caller is served Published models whatever `status` names.
+		if err := c.enumList("status", v, modelStatuses); err != nil {
+			return err
+		}
+	case "baseModels":
+		in.BaseModels = append([]string{}, v...)
+	case "username":
+		s, err := scalar(v)
+		if err != nil {
+			return err
+		}
+		in.Username = postgresSlugify(s)
+	case "nsfw":
+		if in.Nsfw, err = c.boolParam(p.Key, v); err != nil {
+			return err
+		}
+	case "primaryFileOnly":
+		if in.PrimaryFileOnly, err = c.boolParam(p.Key, v); err != nil {
+			return err
+		}
+	case "earlyAccess":
+		if in.EarlyAccess, err = c.boolParam(p.Key, v); err != nil {
+			return err
+		}
+	case "archived":
+		if in.Archived, err = c.boolParam(p.Key, v); err != nil {
+			return err
+		}
+	case "ids":
+		ids, err := c.idsParam(v)
+		if err != nil {
+			return err
+		}
+		in.IDs = ids
+	case "tag":
+		s, err := scalar(v)
+		if err != nil {
+			return err
+		}
+		if !feed.IsASCII(s) {
+			// The blocked-name test lowercases the name (`toLowerCase`), whose non-ASCII mappings
+			// Go's tables do not follow exactly.
+			return fallback.New("v1-models-tag")
+		}
+		in.Tag = s
+	case "allowCommercialUse":
+		// licensingSchema: `z.preprocess((val) => !val ? undefined : Array.isArray(val) ? val : [val],
+		// z.enum(CommercialUse).array())`. A lone empty value is falsy (no filter); a repeated key is an
+		// array taken as it is, so an empty value in it is outside the enum (a 400, at its index).
+		if len(v) == 1 && v[0] == "" {
+			return nil
+		}
+		bad := false
+		for i, u := range v {
+			if commercialUses[u] {
+				continue
+			}
+			if !listIssueTexts.rejects("allowCommercialUse", u) ||
+				!c.item(issueEnum, "allowCommercialUse", i, fallback.New("v1-models-input-enum")) {
+				return fallback.New("v1-models-input-enum")
+			}
+			bad = true
+		}
+		if !bad {
+			in.AllowCommercialUse = append([]string{}, v...)
+		}
+	case "paidAccess":
+		if in.PaidAccess, err = c.boolParam(p.Key, v); err != nil {
+			return err
+		}
+	case "supportsGeneration":
+		if in.SupportsGeneration, err = c.boolParam(p.Key, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// enumIssue records key's rejected-string issue for s when the schema's enum holds no s and enum
+// issues are answered.
+func (c *listIssues) enumIssue(key, s string) bool {
+	return listIssueTexts.rejects(key, s) && c.invalid(issueEnum, key, fallback.New("v1-models-input-enum"))
+}
+
+// enumList reads `types` / `status`: `z.union([z.enum(E), z.enum(E).array()])`. One value outside the
+// enum is the union's issue, which names no value (enumIssue); a repeated key naming one is the array
+// arm's issue listing each bad element, not ported (`v1-models-input-enum-array` with enum issues
+// answered, `v1-models-input-enum` otherwise).
+func (c *listIssues) enumList(key string, v []string, enum map[string]bool) error {
+	for _, s := range v {
+		if enum[s] {
+			continue
+		}
+		if len(v) == 1 && c.enumIssue(key, s) {
+			return nil
+		}
+		if len(v) > 1 && c.ports.AnswerInputEnum {
+			return fallback.New("v1-models-input-enum-array")
+		}
+		return fallback.New("v1-models-input-enum")
+	}
+	return nil
+}
+
+// idsParam reads `ids`: commaDelimitedNumberArray: one value is split on commas (each part trimmed),
+// several are taken as they are, and each is read by Number(). A part of decimal digits is an id. A
+// part Number() reads as NaN is the schema's issue at its index (`v1-models-ids`, answered with
+// AnswerIDs). Any other part (a number that is not plain digits: an empty part's 0, a sign, an
+// exponent, a fraction, Infinity; or non-ASCII text, which JS trims and reads its own way) is not
+// ported: `v1-models-ids-number` with AnswerIDs, `v1-models-ids` otherwise.
+func (c *listIssues) idsParam(v []string) ([]int, error) {
+	parts := v
+	if len(v) == 1 {
+		parts = strings.Split(v[0], ",")
+	}
+	ids := make([]int, 0, len(parts))
+	for i, s := range parts {
+		answering := c.ports.AnswerIDs
+		if answering && !feed.IsASCII(s) {
+			return nil, fallback.New("v1-models-ids-number")
+		}
+		if len(v) == 1 {
+			s = strings.TrimSpace(s)
+		}
+		if digits.MatchString(s) {
+			n, _ := strconv.Atoi(s)
+			ids = append(ids, n)
+			continue
+		}
+		fb := fallback.New("v1-models-ids")
+		if nan, ok := jsNaN(s); ok && nan {
+			if c.item(issueIDs, "ids", i, fb) {
+				continue
+			}
+			return nil, fb
+		}
+		if answering {
+			return nil, fallback.New("v1-models-ids-number")
+		}
+		return nil, fb
+	}
+	return ids, nil
+}
+
+// textDateCursor is a text search cursor keysetCursorSchema may turn into a Date (dayjs strict
+// `YYYY-MM-DDTHH:mm:ss.SSS[Z]`), whose time value Number() then reads: matched loosely, any such
+// shape is left to the app.
+var textDateCursor = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
+
+var negativeInt = regexp.MustCompile(`^-[0-9]+$`)
+
+// parseTextSearch reads what the handler does with a truthy `query`: `query && page` is the
+// handler's 400 (answered with AnswerQuery, the handler's `private, no-store` for a truthy nsfw kept),
+// and the cursor is the search offset (`cursor && Number.isFinite(Number(cursor)) ? Math.max(0,
+// Number(cursor)) : 0`). Read here: a cursor of decimal digits (an empty one is no offset), and with
+// ServeQueryCursor one Number() reads as NaN or as a negative integer (offset 0). Any other cursor
+// Number() reads its own way (a fraction the search refuses, an exponent, a date the cursor schema
+// turns into a Date, non-ASCII text) falls back: `v1-models-query-cursor` with ServeQueryCursor,
+// `v1-models-query` otherwise. A `baseModels` holding an empty value falls back: the schema drops a
+// lone empty value where the statement here would not. Each of these is the one text query reason,
+// `v1-models-query`, unless named above: the request alone decides it.
+func parseTextSearch(in *ListInput, ports ListPorts) error {
+	if !utf8.ValidString(in.Text) {
+		return fallback.New("v1-models-query-encoding")
+	}
+	if in.Page > 0 {
+		fb := fallback.New("v1-models-query")
+		if !ports.AnswerQuery {
+			return fb
+		}
+		a := nodeanswer.Answer{Kind: nodeanswer.V1ModelsQueryPage, Status: 400, Body: []byte(nodeanswer.QueryPageBody)}
+		if in.Nsfw {
+			a.CacheControl = noStoreCacheControl
+		}
+		return nodeanswer.Wrap(fb, a)
+	}
+	if in.Cursor != "" {
+		if err := textOffset(in, ports); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(in.BaseModels, "") {
+		return fallback.New("v1-models-query")
+	}
+	return nil
+}
+
+// textOffset reads a text query's non-empty cursor as the search offset (parseTextSearch).
+func textOffset(in *ListInput, ports ListPorts) error {
+	c := in.Cursor
+	switch {
+	case offsetDigits.MatchString(c):
+		in.TextOffset, _ = strconv.Atoi(c)
+		return nil
+	case !ports.ServeQueryCursor:
+		return fallback.New("v1-models-query")
+	case textDateCursor.MatchString(c):
+		return fallback.New("v1-models-query-cursor")
+	case negativeInt.MatchString(c):
+		// Math.max(0, a negative number).
+		in.TextOffset = 0
+		return nil
+	}
+	if nan, ok := jsNaN(c); ok && nan {
+		// Not finite: offset 0.
+		in.TextOffset = 0
+		return nil
+	}
+	return fallback.New("v1-models-query-cursor")
 }
 
 // ParseID is `/api/v1/models/[id]`'s schema: `z.coerce.number().int().gt(0).lte(INT4_MAX)` over the
@@ -290,4 +609,16 @@ func ParseID(segment string) (int, error) {
 		return 0, fallback.New("v1-models-id")
 	}
 	return int(n), nil
+}
+
+// prototypeKey is the `v1-models-prototype-key` fallback for the first query key named after an
+// Object.prototype member (feed.JSObjectPrototypeKey); nil when there is none. None of those names is a
+// schema key, so without ListPorts.PrototypeKeys they are ignored as unknown keys.
+func prototypeKey(params []feed.QueryParam) error {
+	for _, p := range params {
+		if feed.JSObjectPrototypeKey(p.Key) {
+			return fallback.NewfSafe("v1-models-prototype-key", fallback.Token(p.Key), "%s", p.Key)
+		}
+	}
+	return nil
 }

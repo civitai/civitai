@@ -168,6 +168,92 @@ describe('the HTTP/SSE binding', () => {
   });
 });
 
+// Rule 4: `end` is "this stream will never exist". It holds no cap slot and needs no valid token,
+// so a client asking for a dead stream is told `end`, never 503 or 401.
+describe('🔴 a request this source can never serve is end before the caps and the token', () => {
+  const NEVER: [string, string][] = [
+    ['a schema it does not serve', sub('urn:schema:civitai-schemas:model@v1')],
+    [
+      'urns all of another namespace',
+      sub(
+        APPS,
+        `&urn=${encodeURIComponent('urn:huggingface:black-forest-labs/FLUX.3-dev@a1b2c3d')}`
+      ),
+    ],
+  ];
+
+  async function getWith(query: string, opts: ServeOptions, headers: Record<string, string> = {}) {
+    server = createRegistryServer(adapter(), opts);
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${port}${query}`, { headers });
+    return { status: res.status, text: await res.text() };
+  }
+
+  it.each(NEVER)('%s is end with every cap at zero, and takes no slot', async (_name, query) => {
+    const limiter = createSubscriptionLimiter({ total: 0, perSubject: 0, perAddress: 0 });
+    const acquire = vi.spyOn(limiter, 'acquire');
+    expect(await getWith(query, { limiter })).toEqual({
+      status: 200,
+      text: 'event: end\ndata: {}\n\n',
+    });
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it('POSITIVE CONTROL: the same limiter refuses a request this source serves', async () => {
+    const limiter = createSubscriptionLimiter({ total: 0, perSubject: 0, perAddress: 0 });
+    const res = await getWith(sub(APPS), { limiter });
+    expect([res.status, JSON.parse(res.text).error]).toEqual([503, 'unavailable']);
+  });
+
+  it.each(NEVER)('%s is end with a bad token, which is never verified', async (_name, query) => {
+    const verifyToken = vi.fn<VerifyToken>(async () => null);
+    for (const authorization of ['Bearer not-a-token', 'Basic dXNlcjpwYXNz']) {
+      expect(await getWith(query, { verifyToken }, { authorization })).toEqual({
+        status: 200,
+        text: 'event: end\ndata: {}\n\n',
+      });
+    }
+    expect(verifyToken).not.toHaveBeenCalled();
+  });
+
+  it('POSITIVE CONTROL: the same bad token is 401 on a request this source serves', async () => {
+    const verifyToken = vi.fn<VerifyToken>(async () => null);
+    const res = await getWith(sub(APPS), { verifyToken }, { authorization: 'Bearer not-a-token' });
+    expect([res.status, JSON.parse(res.text).error]).toEqual([401, 'invalid_token']);
+    expect(verifyToken).toHaveBeenCalledTimes(1);
+  });
+
+  // Rule 4/5: urns some of which are this source's may be served later, so the request is not
+  // `end`; it goes on to auth like any other (`servesAnyUrn` is `some`, never `every`).
+  it('🔴 urns mixing this namespace and another are not end: a bad token is 401, verified once', async () => {
+    const verifyToken = vi.fn<VerifyToken>(async () => null);
+    const onNeverServed = vi.fn();
+    const mixed =
+      `&urn=${encodeURIComponent('urn:apps.civitai.com:app/orbit-notes')}` +
+      `&urn=${encodeURIComponent('urn:huggingface:black-forest-labs/FLUX.3-dev@a1b2c3d')}`;
+    const res = await getWith(
+      sub(APPS, mixed),
+      { verifyToken, onNeverServed },
+      { authorization: 'Bearer not-a-token' }
+    );
+    expect([res.status, JSON.parse(res.text).error]).toEqual([401, 'invalid_token']);
+    expect(verifyToken).toHaveBeenCalledTimes(1);
+    expect(onNeverServed).not.toHaveBeenCalled();
+  });
+
+  it('the early end is reported once, with its binding and schema and nothing about the caller', async () => {
+    const reported: unknown[][] = [];
+    const res = await getWith(
+      sub('urn:schema:civitai-schemas:model@v1'),
+      { onNeverServed: (...args) => reported.push(args) },
+      { authorization: 'Bearer tok-5521', 'cf-connecting-ip': '192.0.2.7' }
+    );
+    expect(res.text).toBe('event: end\ndata: {}\n\n');
+    expect(reported).toEqual([['http', 'urn:schema:civitai-schemas:model@v1']]);
+  });
+});
+
 describe('🔴 each HTTP subscription logs its region decision once, and no address', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -350,9 +436,10 @@ describe('🔴 a snapshot slower than the heartbeat', () => {
         out.push('<head>');
         return res;
       },
-      write(chunk: string) {
+      // Event frames arrive as Buffers (serve.ts), errors as strings: recorded as text.
+      write(chunk: string | Buffer) {
         headersSent = true;
-        out.push(chunk);
+        out.push(chunk.toString());
         return true;
       },
       end(chunk?: string) {
@@ -415,7 +502,8 @@ describe('🔴 a consumer that stops reading (rule 8)', () => {
       this.headersSent = true;
       return this;
     }
-    write(chunk: string) {
+    // Event frames arrive as Buffers (serve.ts), errors as strings: recorded as text.
+    write(chunk: string | Buffer) {
       if (this.writableEnded) {
         this.writesAfterEnd++;
         this.emit(
@@ -424,7 +512,7 @@ describe('🔴 a consumer that stops reading (rule 8)', () => {
         );
         return false;
       }
-      this.out.push(chunk);
+      this.out.push(chunk.toString());
       return false;
     }
     end(chunk?: string) {

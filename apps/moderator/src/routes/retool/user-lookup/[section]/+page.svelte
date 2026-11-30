@@ -4,6 +4,8 @@
   import { fetchAccount } from '../user-account';
   import { fetchSignals } from '../signals';
   import AccountActionsPanel from '../AccountActionsPanel.svelte';
+  import ParticipationBanPanel from '../ParticipationBanPanel.svelte';
+  import MemorialPanel from '../MemorialPanel.svelte';
   import { fetchAccountLinks } from '../account-links';
   import AccountHistoryPanel from '../AccountHistoryPanel.svelte';
   import AddressesPanel from '../AddressesPanel.svelte';
@@ -299,8 +301,13 @@
         canBan={!!data.grants['user.ban']}
         canPurge={!!data.grants['user.purge']}
         canDelete={!!data.grants['user.deleteAccount']}
-        deleteHold={data.deleteHold}
       />
+      {#if data.memorial}
+        <MemorialPanel identity={result.identity} panel={data.memorial} />
+      {/if}
+      {#if data.grants['user.participation.ban']}
+        <ParticipationBanPanel userId={result.identity.id} bannedAt={result.identity.contestBannedAt} />
+      {/if}
       {#if data.grants['user.removeReactions']}
         <ReactionErasurePanel userId={result.identity.id} username={result.identity.username} />
       {/if}

@@ -8,12 +8,14 @@ import {
 
 // tRPC caller class: who spends procedure time, by path.
 //
-// One counter, recorded once per procedure call with the same `path` value as the duration
-// histogram (`civitai_app_trpc_procedure_duration_seconds`), so the two join on `path` where
+// Two counters, recorded once per procedure call with the same `path` value as the duration
+// histogram (`civitai_app_trpc_procedure_duration_seconds`), so they join on `path` where
 // TRPC_PROCEDURE_METRICS is also on (the histogram has its own switch):
-//   - `civitai_app_trpc_caller_seconds_total{path,caller}`: wall-clock seconds those calls took.
-// No buckets and no per-call count: the histogram carries the latency shape and the call count by
-// path; this only splits the time by caller class, at one series per (path, caller).
+//   - `civitai_app_trpc_caller_seconds_total{path,caller}`: wall-clock seconds those calls took;
+//   - `civitai_app_trpc_caller_calls_total{path,caller}`: how many calls, exactly, so a caller
+//     class's share of a procedure's calls needs no assumption about its mean duration.
+// No buckets: the histogram carries the latency shape; these split time and calls by caller
+// class, at one series per (path, caller) each.
 
 // CARDINALITY: `caller` takes exactly the five values in TRPC_CALLER_CLASSES, never anything
 // derived from the request. A user agent is matched against a fixed token list and only the
@@ -31,6 +33,7 @@ import {
 // the first one for its pair.
 
 export const TRPC_CALLER_SECONDS_METRIC = PROM_PREFIX + 'trpc_caller_seconds_total';
+export const TRPC_CALLER_CALLS_METRIC = PROM_PREFIX + 'trpc_caller_calls_total';
 
 /** The one switch for this metric, read once at load. The tRPC middleware reads it from here. */
 export const TRPC_CALLER_METRICS_ENABLED = process.env.TRPC_CALLER_METRICS === 'true';
@@ -130,8 +133,9 @@ export function classifyTrpcCaller(input: TrpcCallerInput): TrpcCallerClass {
 
 type CallerLabels = { path: string; caller: TrpcCallerClass };
 
-/** Seconds recorded since the last scrape, for one (path, caller) pair. */
-type Cell = { labels: CallerLabels; seconds: number };
+/** Seconds and calls recorded since the last scrape, for one (path, caller) pair. Each counter's
+ * `collect` drains only its own field, so the two scrape independently. */
+type Cell = { labels: CallerLabels; seconds: number; calls: number };
 
 type Pending = Map<string, Partial<Record<TrpcCallerClass, Cell>>>;
 
@@ -157,6 +161,17 @@ function drainSeconds(this: Counter<'path' | 'caller'>) {
   }
 }
 
+function drainCalls(this: Counter<'path' | 'caller'>) {
+  for (const byCaller of pending.values()) {
+    for (const cell of Object.values(byCaller)) {
+      if (cell && cell.calls > 0) {
+        this.inc(cell.labels, cell.calls);
+        cell.calls = 0;
+      }
+    }
+  }
+}
+
 function registerCounter() {
   registerInstrumentationMetric(
     TRPC_CALLER_SECONDS_METRIC,
@@ -167,6 +182,17 @@ function registerCounter() {
         labelNames: ['path', 'caller'] as const,
         registers: [instrumentationRegistry],
         collect: drainSeconds,
+      })
+  );
+  registerInstrumentationMetric(
+    TRPC_CALLER_CALLS_METRIC,
+    () =>
+      new client.Counter({
+        name: TRPC_CALLER_CALLS_METRIC,
+        help: 'tRPC procedure calls by procedure path and caller class (session, api_key, anon_browser, anon_tool_ua, internal), one per call whatever its outcome. Pairs with civitai_app_trpc_caller_seconds_total on the same labels.',
+        labelNames: ['path', 'caller'] as const,
+        registers: [instrumentationRegistry],
+        collect: drainCalls,
       })
   );
 }
@@ -180,7 +206,7 @@ if (TRPC_CALLER_METRICS_ENABLED) {
   }
 }
 
-/** One call: +`seconds` for (path, caller), exported on the next scrape. Never throws. */
+/** One call: +1 call and +`seconds` for (path, caller), exported on the next scrape. Never throws. */
 export function recordTrpcCaller(path: string, caller: TrpcCallerClass, seconds: number) {
   try {
     let byCaller = pending.get(path);
@@ -190,9 +216,10 @@ export function recordTrpcCaller(path: string, caller: TrpcCallerClass, seconds:
     }
     let cell = byCaller[caller];
     if (!cell) {
-      cell = { labels: { path, caller }, seconds: 0 };
+      cell = { labels: { path, caller }, seconds: 0, calls: 0 };
       byCaller[caller] = cell;
     }
+    cell.calls += 1;
     // A counter rejects a negative or non-finite increment; such a duration is dropped.
     if (seconds > 0 && seconds !== Infinity) cell.seconds += seconds;
   } catch {

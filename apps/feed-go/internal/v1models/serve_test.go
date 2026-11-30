@@ -74,6 +74,9 @@ type testWorld struct {
 	tagIDs       map[string]int // the replica's Tag rows by name (the `tag` filter's lookup)
 	tagNames     []string       // each name the `tag` lookup bound
 	db           *testkit.DB
+	// failKey, when set, is the one cache key whose commands fail with a transport error (one shard
+	// down, testkit.Redis.KeyErr), the rest of every pipeline answering.
+	failKey string
 }
 
 func newTestWorld() *testWorld {
@@ -122,6 +125,14 @@ func (w *testWorld) deps(t *testing.T) *Deps {
 	}
 	for k, v := range w.raw {
 		w.cache.SetString(k, []byte(v))
+	}
+	if key := w.failKey; key != "" {
+		w.cache.KeyErr = func(k string) error {
+			if k == key {
+				return testkit.ErrDown
+			}
+			return nil
+		}
 	}
 	rows := testkit.NewRows
 	db := &testkit.DB{Routes: []testkit.Route{
@@ -385,13 +396,15 @@ func TestServeDetailTagNameMissComputed(t *testing.T) {
 	if _, err := ServeDetail(context.Background(), d, DetailRequest{ID: "5001"}); err != nil || w.tagLookups != 0 {
 		t.Errorf("hit: lookups %d, %v", w.tagLookups, err)
 	}
-	// A stale entry still falls back (Node revalidates it), with or without the flag.
+	// A stale entry falls back on a public request without FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE
+	// (Node revalidates it); a shadow sample names it with the miss computation
+	// (TestServeTagNameStaleNamed).
 	w = newTestWorld()
 	o := w.entries[KeyBasicTags+":11"].(superjson.Object)
 	w.entries[KeyBasicTags+":11"] = append(omit(o, "cachedAt"), superjson.Field{Key: "cachedAt", Val: testNow.Add(-48 * time.Hour)})
 	d = w.deps(t)
 	d.Config.ComputeMisses = true
-	if _, err := ServeDetail(context.Background(), d, DetailRequest{ID: "5001"}); reason(err) != "v1-models-tag-name-stale" {
+	if _, err := ServeDetail(context.Background(), d, DetailRequest{ID: "5001", Serving: true}); reason(err) != "v1-models-tag-name-stale" {
 		t.Errorf("stale: %v", err)
 	}
 }

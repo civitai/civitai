@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
+import type { TrackBatchHandlerDeps } from '~/pages/api/track/batch';
 
 /**
  * Coverage for POST /api/track/batch — the coalesced telemetry beacon that
@@ -17,15 +18,26 @@ import type { NextApiRequest, NextApiResponse } from 'next';
  *  - dev short-circuits to 200 with no insert.
  */
 
-const { mockSearch, mockAction, mockImpressions, mockGetSession, mockInsert, devStore } =
-  vi.hoisted(() => ({
-    mockSearch: vi.fn(),
-    mockAction: vi.fn(),
-    mockImpressions: vi.fn(),
-    mockGetSession: vi.fn(),
-    mockInsert: vi.fn(async () => undefined),
-    devStore: { isDev: false, sessionResolved: true, sessionCookie: false },
-  }));
+const {
+  mockSearch,
+  mockAction,
+  mockImpressions,
+  mockGetSession,
+  mockInsert,
+  mockIsFlipt,
+  mockBeginShadow,
+  devStore,
+} = vi.hoisted(() => ({
+  // The beacon-go shadow sampler's entry point; undefined (not sampled) unless a test says otherwise.
+  mockBeginShadow: vi.fn((..._args: unknown[]): unknown => undefined),
+  mockIsFlipt: vi.fn(async (_flag: string, _entityId?: string) => false),
+  mockSearch: vi.fn(),
+  mockAction: vi.fn(),
+  mockImpressions: vi.fn(),
+  mockGetSession: vi.fn(),
+  mockInsert: vi.fn(async () => undefined),
+  devStore: { isDev: false, sessionResolved: true, sessionCookie: false },
+}));
 
 // PublicEndpoint wraps the handler with CORS/metrics we don't exercise here —
 // pass it through so the route's own logic (origin guard, parse, dispatch) is what's
@@ -62,6 +74,7 @@ vi.mock('~/server/clickhouse/client', () => ({
     }
   },
   clickhouse: { insert: mockInsert },
+  trackerSends: () => true,
 }));
 
 // The beacon writes feed events straight to ClickHouse at the Flipt-set rate; record everything.
@@ -69,6 +82,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   ensureFliptInitialized: async () => undefined,
   getFliptVariantDetailSync: () => ({ match: true, variantKey: '1', segmentKeys: [] }),
+  isFlipt: mockIsFlipt,
 }));
 
 function makeRes() {
@@ -131,9 +145,19 @@ async function importHandler() {
   return (await import('~/pages/api/track/batch')).default;
 }
 
+// The handler with the beacon-go shadow sampler passed in (the default export uses the real one, which
+// is off without its URL and sample rate).
+async function importHandlerWithShadow() {
+  const { createTrackBatchHandler } = await import('~/pages/api/track/batch');
+  return createTrackBatchHandler({
+    beginShadow: mockBeginShadow as unknown as TrackBatchHandlerDeps['beginShadow'],
+  });
+}
+
 describe('POST /api/track/batch', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockIsFlipt.mockReset().mockResolvedValue(false);
     devStore.isDev = false;
     devStore.sessionResolved = true;
     devStore.sessionCookie = false;
@@ -361,6 +385,10 @@ describe('POST /api/track/batch', () => {
       { table: string; values: Record<string, unknown>[] }
     ];
     expect(table).toBe('feedEvents');
+    // Rows must land, untagged, on a table the cohort DDL has not reached yet.
+    expect((mockInsert.mock.calls[0] as unknown as [object])[0]).toMatchObject({
+      clickhouse_settings: { input_format_skip_unknown_fields: 1 },
+    });
     expect(values).toHaveLength(1);
     expect(values[0]).toMatchObject({
       userId: 5,
@@ -417,6 +445,32 @@ describe('POST /api/track/batch', () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
+  it("tags a signed-in viewer's feed rows with the personal-hot-lead flag, evaluated once a batch", async () => {
+    mockGetSession.mockResolvedValue({ user: { id: 5, tier: 'gold' } });
+    mockIsFlipt.mockResolvedValue(true);
+    const load = { event: 'load', sessionKey: 's1', feed: 'models', page: '/models' };
+    const handler = await importHandler();
+    const req = makeReq({
+      origin: 'https://civitai.com',
+      body: [
+        { kind: 'feed', data: load },
+        { kind: 'feed', data: { ...load, event: 'seen', seenIds: [3] } },
+      ],
+    });
+
+    await handler(req as any, makeRes());
+    const { feedEventsRecorder } = await import('~/server/services/feed-events.service');
+    await vi.waitFor(async () => {
+      await feedEventsRecorder().flush();
+      expect(mockInsert).toHaveBeenCalled();
+    });
+    const values = mockInsert.mock.calls.flatMap(
+      (call) => (call as unknown as [{ values: { personalHotLead: unknown }[] }])[0].values
+    );
+    expect(values.map((row) => row.personalHotLead)).toEqual([true, true]);
+    expect(mockIsFlipt.mock.calls).toEqual([['personal-hot-lead', '5', expect.any(Object)]]);
+  });
+
   it('records a signed-out viewer (no session cookie) as userId 0', async () => {
     mockGetSession.mockResolvedValue(null);
     const handler = await importHandler();
@@ -436,8 +490,108 @@ describe('POST /api/track/batch', () => {
       await feedEventsRecorder().flush();
       expect(mockInsert).toHaveBeenCalledTimes(1);
     });
-    const [{ values }] = mockInsert.mock.calls[0] as unknown as [{ values: { userId: number }[] }];
+    const [{ values }] = mockInsert.mock.calls[0] as unknown as [
+      { values: { userId: number; personalHotLead: unknown }[] }
+    ];
     expect(values[0].userId).toBe(0);
+    expect(values[0].personalHotLead).toBeNull();
+    expect(mockIsFlipt).not.toHaveBeenCalled();
+  });
+
+  // The beacon-go shadow sampler (~/server/beacon/beacon-go-shadow, off by default: its own sample
+  // rate and the beacon-go-shadow flag; its gates are pinned in beacon-go-shadow.test.ts). A sampled
+  // request attaches it to the Tracker before any event is dispatched (the rows arrive through
+  // Tracker.onSend) and holds the mirror for every search and action row, the two kinds beacon-go
+  // writes; impression and feed events are not waited for.
+  it('wires a sampled request to the beacon-go shadow: attach first, wait for every sink, capture the feed rows and the hatted count', async () => {
+    const order: string[] = [];
+    const handle = {
+      attach: vi.fn(() => order.push('attach')),
+      waitFor: vi.fn((p: unknown) => order.push(`wait:${String((p as { tag?: string }).tag)}`)),
+      capture: vi.fn(),
+      hattedViews: vi.fn((n: number) => order.push(`hatted:${n}`)),
+    };
+    mockBeginShadow.mockReturnValueOnce(handle);
+    // Signed out (an earlier test leaves a session behind): the feed row's viewer is the anonymous one.
+    mockGetSession.mockResolvedValue(null);
+    const searched = Object.assign(Promise.resolve(true), { tag: 'search' });
+    const acted = Object.assign(Promise.resolve(true), { tag: 'action' });
+    const impressed = Object.assign(Promise.resolve(), { tag: 'impression' });
+    mockSearch.mockImplementationOnce(() => {
+      order.push('search');
+      return searched;
+    });
+    mockAction.mockImplementationOnce(() => {
+      order.push('action');
+      return acted;
+    });
+    mockImpressions.mockImplementationOnce(() => {
+      order.push('impression');
+      return impressed;
+    });
+    const feedEvent = {
+      kind: 'feed' as const,
+      data: { event: 'load', sessionKey: 'shadow-1', feed: 'images', page: '/images' },
+    };
+    const handler = await importHandlerWithShadow();
+    const req = makeReq({
+      origin: 'https://civitai.com',
+      body: [searchEvent, impressionEvent, feedEvent, actionEvent],
+    });
+    const res = makeRes();
+
+    await handler(req as any, res);
+
+    expect(mockBeginShadow).toHaveBeenCalledTimes(1);
+    const [shadowReq, shadowRes, endpoint, sends] = mockBeginShadow.mock.calls[0];
+    expect(shadowReq).toBe(req);
+    expect(shadowRes).toBe(res);
+    expect(endpoint).toBe('track-batch');
+    expect((sends as () => boolean)()).toBe(true);
+    expect(handle.attach).toHaveBeenCalledTimes(1);
+    // The feed event's promise is the recorder's own (untagged); no impression here is hatted.
+    expect(order).toEqual([
+      'attach',
+      'search',
+      'wait:search',
+      'impression',
+      'wait:impression',
+      'wait:undefined',
+      'action',
+      'wait:action',
+      'hatted:0',
+    ]);
+    expect(handle.waitFor).toHaveBeenNthCalledWith(1, searched);
+    expect(handle.waitFor).toHaveBeenNthCalledWith(2, impressed);
+    expect(handle.waitFor).toHaveBeenNthCalledWith(4, acted);
+    expect(mockImpressions).toHaveBeenCalledTimes(1);
+    // The feed row (this file samples every session) reaches the sampler as it is buffered.
+    await handle.waitFor.mock.calls[2][0];
+    expect(handle.capture).toHaveBeenCalledTimes(1);
+    const [table, row] = handle.capture.mock.calls[0] as unknown as [
+      string,
+      Record<string, unknown>
+    ];
+    expect(table).toBe('feedEvents');
+    expect(row).toMatchObject({ event: 'load', sessionKey: 'shadow-1', feed: 'images', userId: 0 });
+    expect(res.status).toHaveBeenCalledWith(200);
+    const { feedEventsRecorder } = await import('~/server/services/feed-events.service');
+    await feedEventsRecorder().flush();
+  });
+
+  it('asks the shadow sampler before the origin guard, and dispatches nothing on a 400', async () => {
+    const handle = { attach: vi.fn(), waitFor: vi.fn() };
+    mockBeginShadow.mockReturnValueOnce(handle);
+    const handler = await importHandlerWithShadow();
+    const req = makeReq({ origin: 'https://evil.example', body: [searchEvent] });
+    const res = makeRes();
+
+    await handler(req as any, res);
+
+    expect(mockBeginShadow).toHaveBeenCalledTimes(1);
+    expect(handle.attach).not.toHaveBeenCalled();
+    expect(handle.waitFor).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(400);
   });
 
   it('short-circuits to 200 in dev without dispatching', async () => {

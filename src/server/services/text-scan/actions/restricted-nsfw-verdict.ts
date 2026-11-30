@@ -7,6 +7,7 @@ import type {
   RestrictedNsfwVerdict,
   RestrictedNsfwVerdictRulingRecord,
 } from '~/server/schema/model.schema';
+import { bustModelGallerySettings } from '~/server/services/creator-gallery-hidden-users.service';
 import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
@@ -150,7 +151,7 @@ export async function resolveRestrictedNsfwVerdict({
   userId: number;
   /** The lead's revision as the moderator's screen showed it: a ruling is refused once the lead, the
    *  model's flags and locks, or the scan shown have changed. */
-  revision?: string;
+  revision: string;
 }) {
   const note = reason?.trim() || null;
   const result = await dbWrite.$transaction(async (tx) => {
@@ -170,7 +171,7 @@ export async function resolveRestrictedNsfwVerdict({
     if (!row || !verdict || typeof verdict !== 'object')
       throw throwBadRequestError('This lead was ruled on meanwhile; reload.');
     // After the lock and before any write, so a refusal keeps the lead as it is.
-    if (revision !== undefined && revision !== (await currentRestrictedLeadRevision(tx, modelId)))
+    if (revision !== (await currentRestrictedLeadRevision(tx, modelId)))
       throw throwBadRequestError('This lead has changed since it was opened; reload.');
 
     const restriction = restrictionOf(row, verdict);
@@ -328,6 +329,8 @@ export async function resolveRestrictedNsfwVerdict({
     }
     await preventReplicationLag('model', modelId).catch(() => null);
     await bustPublicModelResponseCache(modelId).catch(() => null);
+    // The cached gallery hold carries sfwOnly.
+    if (prior.sfwOnly !== next.sfwOnly) await bustModelGallerySettings([modelId]).catch(() => null);
     await new Tracker()
       .entityChanges(
         diffEntityChanges({

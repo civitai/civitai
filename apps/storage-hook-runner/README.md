@@ -20,30 +20,28 @@ missing fields are a 400):
 | `ts`         | integer                                                            | unix seconds, inside the signed body; must be within ±60 s of the runner's clock                                          |
 | `appId`      | string                                                             | the app's blockId                                                                                                         |
 | `collection` | string                                                             |                                                                                                                           |
-| `op`         | `create` \| `put` \| `delete` \| `increment` \| `mark` \| `unmark` |                                                                                                                           |
+| `op`         | `create` \| `put` \| `delete`                                       |                                                                                                                           |
 | `sha256`     | 64 lowercase hex                                                   | must equal sha256 of the UTF-8 bytes of `source`                                                                          |
 | `source`     | string                                                             | the hook module, at most 64 KiB (UTF-8)                                                                                   |
 | `timeoutMs`  | number, optional                                                   | clamped to [1, 500]; default 50                                                                                           |
 | `input`      | object                                                             | the hook's argument, below; `input.op`, `input.collection` and `input.app.blockId` must match `op`, `collection`, `appId` |
 
-`input` (every key present; `null` where there is nothing). A `tally` that is not exactly the
-op's own operator (`$inc` naming one counter, `$mark`, `$unmark`), or one on a document write,
-is a 400 `bad_request`:
+`input` (every key present but `parent`, which only a viewer-keyed collection sends; `null` where
+there is nothing). The tally ops (`increment`, `mark`, `unmark`) were removed from App Storage, so
+`tally` is always `null`; anything else there is a 400 `bad_request`:
 
 ```ts
 {
   op, collection,
   key: string,                       // pre-generated for create
   before: Json | null,               // stored data before the write
-  after: Json | null,                // data after the write (null for delete and tally ops)
-  doc: Record<string, unknown> | null, // stored doc metadata (version, author kind, counters, marks)
-  // the storage API's update operator (PATCH /:coll/:key), whichever route carried it:
-  // { $inc: { <counter>: by } } for increment, { $mark: name } for mark,
-  // { $unmark: name } for unmark; null for create, put and delete
-  tally: { $inc: Record<string, number> } | { $mark: string } | { $unmark: string } | null,
+  after: Json | null,                // data after the write (null for delete)
+  doc: Record<string, unknown> | null, // stored doc metadata (version, author kind; counters and marks always {})
+  tally: null,                       // always null: the tally ops were removed
   viewer: { userId: number },
   app: { blockId: string },
   from: string | null,               // importing app's blockId on an imported write
+  parent?: string | null,            // viewer-keyed collections only: the @me write's parent key
 }
 ```
 
@@ -128,8 +126,11 @@ Signed, timestamped and answered exactly as `/v1/check` is (same header, same `t
 non-2xx codes), except that a call the backstop terminates answers 423 `quarantined`, not 500
 `worker_terminated`, and so does every later call for that `appId` and `sha256` for 10 minutes (see
 "A remix call's backstop" below). Its `error.tripped` is `true` on the one call that started the
-quarantine and `false` on every other refusal of it (cached, or a call admitted alongside that the
-backstop also terminated); a caller counting faults counts only trips. Body (strict):
+quarantine and `false` on every other refusal of it (cached, a call still queued when the
+quarantine started, which never reaches a worker, or a call admitted alongside that the backstop
+also terminated); a caller counting faults counts only trips. A call the backstop terminates
+after its worker used less CPU than the call's budget was starved by other work on the pod, not
+stopped by its own code: it answers 500 `worker_terminated` and quarantines nothing. Body (strict):
 
 | field       | type             | notes                                                                                            |
 | ----------- | ---------------- | ------------------------------------------------------------------------------------------------ |
@@ -169,10 +170,10 @@ caller to refuse.
 One self-contained ES module whose **default export** is a synchronous function:
 
 ```js
-export default function check({ op, before, after, tally }) {
+export default function check({ op, before, after }) {
   if (before && before.locked) return { allow: false, reason: `${op}: card is locked` };
-  if (tally && tally.$inc && Object.values(tally.$inc)[0] > 1)
-    return { allow: false, reason: 'one at a time' };
+  if (after && typeof after.title === 'string' && after.title.length > 80)
+    return { allow: false, reason: 'title too long' };
   return { allow: true };
 }
 ```
@@ -192,7 +193,7 @@ All bounds live in `src/limits.ts`.
 | heap     | 16 MiB                                             | `runtime.setMemoryLimit`                                                                                        |
 | stack    | 256 KiB                                            | `runtime.setMaxStackSize` (see below)                                                                           |
 | time     | `timeoutMs`, [1, 500], default 50, evaluation only (a remix replay: 50, its awaits included) | interrupt handler (uncatchable; `catch`/`finally` cannot resume; a swallowed interrupt still ends as `timeout`) |
-| backstop | `timeoutMs` + 100 ms (a remix call: (50 + 30) ms per replay + 50 ms + 100 ms) | the pool terminates and replaces the worker; answered 500 (a remix call: 423 `quarantined`, and that app's source is refused for 10 minutes) |
+| backstop | `timeoutMs` + 100 ms (a remix call: (50 + 30) ms per replay + 50 ms + 100 ms) | the pool terminates and replaces the worker; answered 500 (a remix call: 423 `quarantined`, and that app's source is refused for 10 minutes, unless the worker used less CPU than the call's budget: then 500 and no quarantine) |
 | per app  | ⌈`MAX_QUEUE` / 4⌉ calls queued plus in flight (remix mode: 4) | the pool; past it that app gets 503 while others proceed                                                        |
 | source   | 64 KiB (a remix app 32 KiB)                        | request validation                                                                                              |
 | body     | 256 KiB                                            | Fastify `bodyLimit`                                                                                             |
@@ -213,7 +214,15 @@ All bounds live in `src/limits.ts`.
   walks the holes inside QuickJS and runs on past any deadline. That call, and every remix call
   for the same `appId` and `sha256` for the next 10 minutes (`REMIX_QUARANTINE_MS`, kept per process), answer
   423 `quarantined`, so one app cannot keep killing workers; the caller says "unavailable right
-  now" for that app.
+  now" for that app. The backstop reads the worker thread's own CPU time on the call
+  (`Worker.cpuUsage()`, which the OS answers even while the thread is stuck in native code): below
+  the call's budget, the wall clock ran out on a busy pod, so the call answers 500
+  `worker_terminated` and nothing is quarantined. The quarantine is checked again when a queued
+  call reaches the front of the queue, so calls queued behind a trip never run.
+- **Releasing a quarantine.** Nothing releases one early: no route, no flag. A quarantined
+  source runs again when its 10 minutes expire, when the pod restarts (the list is in-process), or
+  when the app ships a new source (a new `sha256` starts clean). An app quarantined by mistake is
+  released the same ways.
 - **A remix call gets more.** Every replay gets its own fresh runtime and deadline, and every
   remix call a fresh WebAssembly instance (measured above as the instance-per-call cost), since
   an author sees what their own unreviewed app returns. `Date` and `Math.random` are removed
@@ -261,7 +270,7 @@ answers permission checks.
 | `POST /v1/check` | `PORT` (8080)         | evaluate (mode `check`)                                                                                                                                                                                                                                                                                        |
 | `POST /v1/remix/replay` | `PORT`         | replay (mode `remix`)                                                                                                                                                                                                                                                                                          |
 | `GET /healthz`   | `PORT`                | liveness: 503 once the pool has had no ready worker for 30 s (replacements keep failing), so the pod is restarted                                                                                                                                                                                              |
-| `GET /readyz`    | `PORT`                | at least one worker is ready, and the served route's built-in self-test answers correctly: in check mode the hooks allow, deny and an infinite loop stopped by the interrupt handler; in remix mode an app that finishes over its log and one whose loop the interrupt stops, through the same replay code. The self-test runs on its own QuickJS instance on the request thread, not through the pool, so a saturated pool is still ready; its result is reused for 5 s |
+| `GET /readyz`    | `PORT`                | at least one worker is ready, and the served route's built-in self-test answers correctly: in check mode the hooks allow, deny and an infinite loop stopped by the interrupt handler; in remix mode an app that finishes over its log and one whose loop the interrupt stops, through the same replay code. The self-test runs on a worker thread of its own, not through the pool and not on the request thread, so a saturated pool is still ready and a self-test never holds up a request; a self-test that has not answered in 5 s (`SELF_TEST_DEADLINE_MS`) reports not ready and the next one starts a new worker; its result is reused for 5 s |
 | `GET /metrics`   | `METRICS_PORT` (9091) | Prometheus                                                                                                                                                                                                                                                                                                     |
 
 Metrics:

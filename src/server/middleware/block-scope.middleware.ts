@@ -14,6 +14,8 @@ import {
   type AppBlockEndpoint,
 } from '~/server/metrics/app-block-runtime.metrics';
 import { isAppBlocksRuntimeEnabled } from '~/server/services/app-blocks-flag';
+import { sessionHostDomains, sessionHostKind } from '~/server/services/blocks/dev-tunnel-session';
+import { previewHostHash } from '~/server/services/blocks/preview-session-host';
 import { resolveRestApprovalVerdict } from '~/server/services/blocks/block-approval.service';
 import { BlockRevocation } from '~/server/services/block-revocation.service';
 import {
@@ -36,6 +38,7 @@ import {
   BLOCK_TOKEN_AUDIENCE,
   BLOCK_TOKEN_ISSUER,
   DEV_TOKEN_LIFETIME_SECONDS,
+  RUNNER_TOKEN_LIFETIME_SECONDS,
   getBlockTokenVerificationKeysByKid,
 } from '~/server/services/block-token.service';
 import {
@@ -217,6 +220,18 @@ export interface BlockTokenClaims {
    * an owner, which is the wrong direction for a guard to fail in.
    */
   privateRunAudience?: PrivateRunAudience;
+  /**
+   * `'runner'` on a token minted for a recipe runner acting on a user's offline grant.
+   * Such a token may only submit a workflow: `verifyBlockToken` refuses it unless the
+   * caller opts in with `admitRunner`, and only `submitWorkflow` does.
+   */
+  mintOrigin?: 'runner';
+  /** The recipe run a runner token was minted for; present exactly when `mintOrigin` is. */
+  runId?: string;
+  /** The run authorization a runner token spends under; present exactly when `mintOrigin` is. */
+  authorizationId?: string;
+  /** The single run id or standing trigger id the mint derived `runId` from; likewise. */
+  runKey?: string;
 }
 
 /**
@@ -635,10 +650,13 @@ export interface WithBlockScopeOpts {
    * Opt-in: answer CORS for an OPAQUE-origin caller (`Origin: null`) by echoing
    * `Access-Control-Allow-Origin: null`.
    *
-   * WHY: UNVERIFIED App Blocks are sandboxed WITHOUT `allow-same-origin` (see
-   * `src/components/AppBlocks/sandbox.ts` — only internal/verified tiers get
-   * it), so the iframe runs at an OPAQUE origin and every `fetch` it makes
-   * sends `Origin: null`. `null` can never be in the OauthClient.allowedOrigins
+   * WHY: UNVERIFIED App Blocks are sandboxed WITHOUT `allow-same-origin` unless
+   * the viewer's `appBlocksSameOriginFrames` flag is on (see
+   * `src/components/AppBlocks/sandbox.ts`), so for every other viewer the iframe
+   * runs at an OPAQUE origin and every `fetch` it makes sends `Origin: null`.
+   * (With the flag on it sends its real origin instead, which is allowed only if
+   * the app's OauthClient.allowedOrigins lists it, as publish stamps, or it is a
+   * live preview session host.) `null` can never be in the OauthClient.allowedOrigins
    * allowlist, so a direct (non-bridge) fetch's CORS preflight falls through to
    * the handler and 405s — the in-block resource browser (or collections / tip /
    * shared-storage rail) then can't load. (First hit by the catalog
@@ -832,12 +850,54 @@ export const _internalsForTests = {
   },
 };
 
+// Preview origins. An app running in a dev tunnel (`dev-<hex>.<APPS_DOMAIN>`) or an App Assistant
+// direct preview (a session host under APP_ASSISTANT_PREVIEW_DOMAIN) has its own origin, minted
+// per session, which is never in the allowlist above. Such an origin is allowed while the session
+// it names is live, by an exact lookup of the platform's own session record
+// (`isActiveSessionHost`), never by a domain suffix. As for every other allowed origin, CORS only
+// lets the frame READ the answer: the request still needs a bearer token the middleware verifies,
+// and no credentials header is sent.
+
+async function sessionOriginAllowed(norm: string): Promise<boolean> {
+  let host: string;
+  try {
+    const u = new URL(norm);
+    // A session is only ever served over https on its bare host (no port).
+    if (u.protocol !== 'https:' || u.port) return false;
+    host = u.hostname;
+  } catch {
+    return false;
+  }
+  // `isActiveSessionHost` checks the host's shape before any read, so an arbitrary origin (these
+  // routes also serve browser integrations) costs no Redis call.
+  try {
+    const { isActiveSessionHost } = await import('~/server/services/blocks/dev-tunnel.service');
+    return await isActiveSessionHost(host);
+  } catch {
+    return false;
+  }
+}
+
 async function originAllowed(origin: string | undefined): Promise<boolean> {
   if (!origin) return false;
   const norm = normalizeOrigin(origin);
   if (!norm) return false;
   const set = await getAllowedOriginsAsync();
-  return set.has(norm);
+  if (set.has(norm)) return true;
+  return sessionOriginAllowed(norm);
+}
+
+/**
+ * An origin as a log line may carry it: a direct-preview session host is that session's
+ * credential, so it is logged only as `previewHostHash`; any other origin as it is.
+ */
+function loggableOrigin(origin: string): string {
+  const norm = normalizeOrigin(origin);
+  if (!norm) return origin;
+  const host = new URL(norm).hostname;
+  return sessionHostKind(host, sessionHostDomains()) === 'direct'
+    ? `<preview session ${previewHostHash(host)}>`
+    : origin;
 }
 
 // Bounded LRU of origins we've already warned about, so a flood of unique
@@ -855,15 +915,15 @@ function rememberWarnedOrigin(origin: string) {
 }
 
 // `Retry-After` is not a CORS-safelisted response header; a cross-origin block can't read a
-// 429's wait unless it is exposed. `Deprecation` and `Link` likewise: the document store's
-// deprecated per-tally routes announce themselves with them (`LEGACY_TALLY_HEADERS`), and an SDK
-// can only warn about what it can read.
+// 429's wait unless it is exposed. `Deprecation` and `Link` likewise, so a block route that
+// deprecates itself (RFC 9745) can be read by an SDK.
 const BLOCK_CORS_EXPOSE_HEADERS = 'Retry-After, Deprecation, Link';
 
 /**
  * Sets block-CORS headers when the origin is in the allowlist (union of
  * `BLOCK_ALLOWED_ORIGINS` env CSV + every approved OauthClient's
- * `allowedOrigins[]` — W11 dynamic-lookup landed 2026-05-30).
+ * `allowedOrigins[]` — W11 dynamic-lookup landed 2026-05-30), or when it is the
+ * host of a live dev-tunnel / direct-preview session (`sessionOriginAllowed`).
  *
  * Returns `'handled'` ONLY when we've fully handled the request (block-origin preflight).
  * In every other case — including OPTIONS from origins we don't recognize —
@@ -901,7 +961,8 @@ async function setBlockCors(
 
   // Opaque-origin (`Origin: null`) opt-in — opted-in block endpoints only (see
   // WithBlockScopeOpts.allowOpaqueOrigin). Unverified blocks run sandboxed
-  // without `allow-same-origin` → opaque origin → `Origin: null`, which can
+  // without `allow-same-origin` (unless the viewer's `appBlocksSameOriginFrames`
+  // flag is on) → opaque origin → `Origin: null`, which can
   // never be in the allowlist above. We echo `ACAO: null` ONLY when the
   // endpoint opted in. Allow-Credentials stays omitted (no cookies ride a
   // null-origin request anyway), and the real GET still requires a valid block
@@ -928,7 +989,9 @@ async function setBlockCors(
     if (rememberWarnedOrigin(origin)) {
       // eslint-disable-next-line no-console
       console.warn(
-        `[block-scope] rejected CORS preflight from origin "${origin}" — not in OauthClient.allowedOrigins (cache may be stale up to 60s)`
+        `[block-scope] rejected CORS preflight from origin "${loggableOrigin(
+          origin
+        )}" — not in OauthClient.allowedOrigins and not a live preview session (cache may be stale up to 60s)`
       );
     }
   }
@@ -967,9 +1030,18 @@ const MAX_TOKEN_AGE_DEFAULT_SECONDS = 15 * 60; // 15min — production/all non-d
 // (block-token.service.ts DEV_TOKEN_LIFETIME_SECONDS) so the verify cap can
 // never silently desync from the lifetime the signer actually stamps.
 const MAX_TOKEN_AGE_DEV_SECONDS = DEV_TOKEN_LIFETIME_SECONDS;
+const MAX_TOKEN_AGE_RUNNER_SECONDS = RUNNER_TOKEN_LIFETIME_SECONDS;
 const MAX_TOKEN_AGE_CLOCK_TOLERANCE_SECONDS = 30;
 
-export async function verifyBlockToken(token: string): Promise<BlockTokenClaims | null> {
+export interface VerifyBlockTokenOptions {
+  /** Accept a `mintOrigin: 'runner'` token. Only `submitWorkflow` passes it. */
+  admitRunner?: boolean;
+}
+
+export async function verifyBlockToken(
+  token: string,
+  options: VerifyBlockTokenOptions = {}
+): Promise<BlockTokenClaims | null> {
   // L-VERIFY: require a kid and verify against exactly that one key. The
   // signer (BlockTokenService.sign) has stamped a `kid` (sha256 of the key
   // modulus) on every block token since the first App Blocks commit
@@ -1119,16 +1191,46 @@ export async function verifyBlockToken(token: string): Promise<BlockTokenClaims 
         // (b) Must be a member of the closed set.
         if (!isPrivateRunAudience(claims.privateRunAudience)) return null;
       }
+      if (
+        claims.mintOrigin === undefined &&
+        (claims.runId !== undefined ||
+          claims.authorizationId !== undefined ||
+          claims.runKey !== undefined)
+      ) {
+        return null;
+      }
+      if (claims.mintOrigin !== undefined) {
+        // Runner tokens carry none of the dev/review/private-run/anonymous markers.
+        if (claims.mintOrigin !== 'runner') return null;
+        if (options.admitRunner !== true) return null;
+        if (claims.sub === ANON_SUBJECT) return null;
+        if (typeof claims.runId !== 'string' || claims.runId === '') return null;
+        if (typeof claims.authorizationId !== 'string' || claims.authorizationId === '')
+          return null;
+        if (typeof claims.runKey !== 'string' || claims.runKey === '') return null;
+        if (
+          claims.dev !== undefined ||
+          claims.reviewRunForReal !== undefined ||
+          claims.privateRun !== undefined
+        ) {
+          return null;
+        }
+      }
       // Per-token-type max-age belt (replaces the global maxTokenAge). `exp`
       // already enforced the real lifetime in jwtVerify; this re-checks the age
       // against the type-specific cap so a signer bug emitting a too-long `exp`
       // is still caught. FAIL-SAFE TO THE SHORTER CAP: only an explicit
-      // `dev === true` (validated boolean above) gets the 4h cap; absent /
-      // false / anything-else → the 15min cap.
+      // `dev === true` (validated boolean above) gets the 4h cap and only
+      // `mintOrigin === 'runner'` the runner cap; absent / false / anything-else
+      // → the 15min cap.
       const nowSeconds = Math.floor(Date.now() / 1000);
       const ageSeconds = nowSeconds - claims.iat;
       const ageCapSeconds =
-        claims.dev === true ? MAX_TOKEN_AGE_DEV_SECONDS : MAX_TOKEN_AGE_DEFAULT_SECONDS;
+        claims.dev === true
+          ? MAX_TOKEN_AGE_DEV_SECONDS
+          : claims.mintOrigin === 'runner'
+          ? MAX_TOKEN_AGE_RUNNER_SECONDS
+          : MAX_TOKEN_AGE_DEFAULT_SECONDS;
       if (ageSeconds > ageCapSeconds + MAX_TOKEN_AGE_CLOCK_TOLERANCE_SECONDS) {
         return null;
       }
@@ -1458,6 +1560,7 @@ async function resolveDevTunnelHubClaims(args: {
 
   const {
     clampTunnelDeclaredScopes,
+    parseBuzzBudgetPerGen,
     parseManifestBuzzBudget,
     resolveDevBuzzBudget,
     FORCED_SFW_CEILING,
@@ -1472,9 +1575,11 @@ async function resolveDevTunnelHubClaims(args: {
     credential,
     scopesCoveredByConsent(source, consent.scope)
   );
+  // The budget from the same source as the scopes: the owned app's manifest, else what the
+  // dev-tunnel session declared (the local manifest's `page.buzzBudgetPerGen`).
   const manifestBudget = owned
     ? parseManifestBuzzBudget((owned.manifest as { page?: unknown } | null)?.page)
-    : undefined;
+    : parseBuzzBudgetPerGen(tunnel.declaredBuzzBudget);
   const buzzBudget = resolveDevBuzzBudget(scopes, undefined, manifestBudget);
 
   const iat = Math.floor(Date.now() / 1000);
@@ -2366,6 +2471,10 @@ export const KNOWN_STATIC_ENDPOINT_SEGMENTS = new Set([
   // `/api/v1/blocks/sub-listings/mine` — the caller's own store items.
   'mine',
   'models',
+  // `/api/v1/blocks/moderation/reports` — the report moderation API
+  // (`doc-store-report-api.ts`). Both segments static: the collection, key and import
+  // source ride the POST body.
+  'moderation',
   'poll',
   // `/api/v1/blocks/resource-intent` — the Jev resource-intent primitive. Static:
   // the prompt and every parameter ride the POST body, so there is no `:seg`
@@ -2379,6 +2488,7 @@ export const KNOWN_STATIC_ENDPOINT_SEGMENTS = new Set([
   'query',
   'quota',
   'report',
+  'reports',
   'set',
   'shared-storage',
   // `/api/v1/blocks/storage/…` — the document store, one optional catch-all route. Only

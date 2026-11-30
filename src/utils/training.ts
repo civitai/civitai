@@ -40,6 +40,7 @@ export const studioModelFlagFeatures = {
   'ernie-training': 'ernieTraining',
   'hidream-o1-training': 'hidreamO1Training',
   'anima-training': 'animaTraining',
+  'noobai-training': 'noobaiTraining',
   'minimaxh3-training': 'minimaxh3Training',
   'minimaxh3-image-training': 'minimaxh3ImageTraining',
   'zimage-turbo-training': 'zimageturboTraining',
@@ -290,6 +291,28 @@ export const trainingModelInfo: {
     baseModel: 'Illustrious',
     isNew: false,
     aiToolkit: { ecosystem: 'sdxl' },
+  },
+  // NoobAI trains in the Training Studio only: disabled here, present so its runs publish as NoobAI.
+  // No `aiToolkit`: that would make an SDXL step naming no AIR match this disabled entry and be refused.
+  noobai_eps: {
+    label: 'Eps 1.1',
+    pretty: 'NoobAI Eps',
+    type: 'sdxl',
+    description: 'NoobAI-XL epsilon-prediction 1.1.',
+    air: 'urn:air:sdxl:checkpoint:civitai:833294@1116447',
+    baseModel: 'NoobAI',
+    isNew: true,
+    disabled: true,
+  },
+  noobai_vpred: {
+    label: 'V-Pred 1.0',
+    pretty: 'NoobAI V-Pred',
+    type: 'sdxl',
+    description: 'NoobAI-XL v-prediction 1.0 (Kohya only).',
+    air: 'urn:air:sdxl:checkpoint:civitai:833294@1190596',
+    baseModel: 'NoobAI',
+    isNew: true,
+    disabled: true,
   },
   //
   // sd3_medium: {

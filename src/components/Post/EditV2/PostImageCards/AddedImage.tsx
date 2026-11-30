@@ -42,6 +42,7 @@ import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { openSetBrowsingLevelModal } from '~/components/Dialog/triggers/set-browsing-level';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { WithheldMedia } from '~/components/EdgeMedia/WithheldMedia';
 import { RefreshImageResources } from '~/components/Image/RefreshImageResources/RefreshImageResources';
 import { UnblockImage } from '~/components/Image/UnblockImage/UnblockImage';
 import { ResourceSelectMultiple } from '~/components/ImageGeneration/GenerationForm/ResourceSelectMultiple';
@@ -72,6 +73,7 @@ import { ImageToolsPopover } from '~/components/Post/EditV2/Tools/PostImageTools
 import { VotableTags } from '~/components/VotableTags/VotableTags';
 import { StorylineCaptionSlot } from '~/components/Storyline/editor/StorylineCaptionSlot';
 import { useCurrentUserRequired } from '~/hooks/useCurrentUser';
+import { editorBlockNotice } from '~/shared/utils/image-blocked';
 import {
   DEFAULT_EDGE_IMAGE_WIDTH,
   MAX_MANUAL_CHECKPOINTS_PER_IMAGE,
@@ -242,6 +244,7 @@ export function AddedImage({ image }: { image: PostEditImageDetail }) {
     .filter((data) => data.id !== id && canAddManualResources(data));
 
   const { generation } = useCurrentUserSettings();
+  const viewerIsModerator = !!useCurrentUserRequired().isModerator;
   const advancedMode = generation?.advancedMode ?? false;
 
   const allowedResources = useMemo(() => {
@@ -253,12 +256,11 @@ export function AddedImage({ image }: { image: PostEditImageDetail }) {
   }, [storedImage.nsfwLevel, storedImage.resourceHelper]);
 
   const isPending = ingestion === ImageIngestionStatus.Pending;
-  // const isBlocked = ingestion === ImageIngestionStatus.Blocked;
   const isScanned = ingestion === ImageIngestionStatus.Scanned;
   const isPendingManualAssignment = ingestion === ImageIngestionStatus.PendingManualAssignment;
   const isScanFailed = ingestion === ImageIngestionStatus.Error;
   const isScanNotFound = ingestion === ImageIngestionStatus.NotFound;
-  const isBlocked = false;
+  const { isBlocked } = editorBlockNotice({ ingestion, blockedFor }, viewerIsModerator);
   const isMinor = minor && !needsReview;
   const canAdd = canAddManualResources({ type, meta });
   // #endregion
@@ -874,7 +876,8 @@ function EditDetail() {
                       </div>
                     ))}
                   </div>
-                  {!isBlocked && !('engine' in (image.meta ?? {})) && (
+                  {/* A url-null row is under a moderation block: its meta is not editable. */}
+                  {!isBlocked && image.url !== null && !('engine' in (image.meta ?? {})) && (
                     <div>
                       <Button
                         variant="light"
@@ -931,7 +934,7 @@ function EditDetail() {
                 <h3 className=" text-lg font-semibold leading-none text-dark-7 dark:text-gray-0">
                   Prompt
                 </h3>
-                {!isBlocked && (
+                {!isBlocked && image.url !== null && (
                   <div className="flex gap-1">
                     <Button
                       variant="light"
@@ -1197,7 +1200,7 @@ function EditDetail() {
             {/* #endregion */}
 
             {/* #region [thumbnail] */}
-            {image.type === MediaType.video && (
+            {image.type === MediaType.video && image.url !== null && (
               <CustomCard className="flex flex-col gap-2">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -1394,17 +1397,21 @@ function PostImage() {
           maxWidth: metadata?.width,
         }}
       >
-        <EdgeMedia
-          src={url}
-          width={metadata?.width ?? DEFAULT_EDGE_IMAGE_WIDTH}
-          type={type}
-          // 🔴 PostImageCards renders every image in the post with no virtualisation, and EdgeImage
-          // sets no `loading`, so without this a 16-image post (p90) fetches all of them eagerly.
-          loading="lazy"
-          className={showPreview ? 'rounded-none' : 'rounded-lg'}
-          anim={type === 'video'}
-          html5Controls
-        />
+        {url === null ? (
+          <WithheldMedia className={showPreview ? 'rounded-none' : 'rounded-lg'} />
+        ) : (
+          <EdgeMedia
+            src={url}
+            width={metadata?.width ?? DEFAULT_EDGE_IMAGE_WIDTH}
+            type={type}
+            // PostImageCards renders every image unvirtualised and EdgeImage sets no default
+            // loading; keep lazy.
+            loading="lazy"
+            className={showPreview ? 'rounded-none' : 'rounded-lg'}
+            anim={type === 'video'}
+            html5Controls
+          />
+        )}
       </div>
       <div className="absolute inset-x-0 top-0 z-10 h-12 bg-gradient-to-b from-black opacity-25" />
       {!!nsfwLevel && (
@@ -1444,7 +1451,7 @@ function PostImage() {
                 Edit image
               </Menu.Item>
             )}
-            {!isBlocked && isOwner && image.id > 0 && (
+            {!isBlocked && isOwner && image.id > 0 && image.url !== null && (
               <AddEventDecorationMenuItem
                 entityType={CosmeticEntity.Image}
                 entityId={image.id}
@@ -1537,7 +1544,8 @@ function NsfwLicenseViolationAlert() {
 function TosViolationBanner() {
   const currentUser = useCurrentUserRequired();
   const { image, onDelete, isDeleting } = useAddedImageContext();
-  const { blockedFor, id } = image;
+  const { id } = image;
+  const { reason: blockedFor } = editorBlockNotice(image, !!currentUser.isModerator);
   const { showPreview } = usePostPreviewContext();
   return (
     <Alert

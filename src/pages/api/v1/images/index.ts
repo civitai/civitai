@@ -20,10 +20,12 @@ import {
   captureFeedGoShadowV1Images,
   feedGoV1ShapeClass,
   finishFeedGoShadow,
+  probeFeedGoShadow,
   type FeedGoShadowSample,
   type FeedGoV1ShapeInput,
 } from '~/server/trpc/feed-go-shadow';
 import { recordFeedGoV1Shape } from '~/server/prom/feed-go-shadow.metrics';
+import { apiCredentialDescriptor } from '~/server/trpc/feed-go-shadow-credential';
 import { imagesEndpointSchema } from '~/server/schema/images-endpoint.schema';
 import { getPagination } from '~/server/utils/pagination-helpers';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
@@ -182,7 +184,12 @@ async function handleImagesRequest(req: NextApiRequest, res: NextApiResponse) {
 
     // Timed only for admitted requests (bulkhead 503 returns above, before this).
     endTimer = requestDurationSeconds.startTimer({ route: 'api/v1/images' });
-    shadow = beginFeedGoShadowV1Images(req);
+    // An Authorization credential is mirrored only with FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS on,
+    // described rather than forwarded (`apiCredentialDescriptor`); a `?token=` never.
+    shadow = beginFeedGoShadowV1Images(req, { credential: () => apiCredentialDescriptor(req) });
+    // Go-first probe (its own rate, FEED_GO_GOFIRST_PROBE_V1_IMAGES_SAMPLE_RATE, default 0): started
+    // here, before the gates and the search fill the per-image caches, and never awaited.
+    probeFeedGoShadow(shadow);
 
     // Check if request is from restricted region and override browsing level
     const region = getRegion(req);
@@ -197,13 +204,13 @@ async function handleImagesRequest(req: NextApiRequest, res: NextApiResponse) {
     if (!withinSfw) res.setHeader('Cache-Control', 'private, no-store');
     if (isRegionRestricted(region)) _browsingLevel = sfwBrowsingLevelsFlag;
     // A minor or SFW-only model's images are served only at its gallery's held level, and a
-    // taken-down model's not at all.
+    // taken-down or owner-only model's not at all.
     if (data.modelId || data.modelVersionId || data.postId) {
       // Loaded on demand: the model service's import graph is large and only this branch needs it.
       const { getHeldGalleryLevel, isModelGalleryWithheld } = await import(
         '~/server/services/model.service'
       );
-      // A taken-down model's images are withheld here from everyone, its owner included.
+      // A taken-down or owner-only model's images are withheld here from everyone, its owner included.
       if (await isModelGalleryWithheld(data)) return ok({ items: [], metadata: {} });
       const heldLevel = await getHeldGalleryLevel(data);
       if (heldLevel !== undefined) {

@@ -1,4 +1,5 @@
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
+import { APP_BLOCK_TAG_PREFIX } from '~/shared/utils/app-block-tags';
 import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { assertNoBlockMediaInputs } from '~/server/services/blocks/block-media-input-guard';
 import { isoDatetimeCompat } from '@civitai/shared/iso-datetime-compat';
@@ -24,8 +25,11 @@ import {
 import { env } from '~/env/server';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { FORGEJO_ORG } from '~/server/services/blocks/forgejo.service';
-import { logToAxiom } from '~/server/logging/client';
-import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import {
+  assertCallerCanSpendOnRunningWork,
+  getOrchestratorToken,
+} from '~/server/orchestrator/get-orchestrator-token';
 import {
   BLOCK_CONFIRMED_STEP_MAX_BUZZ_PER_JOB,
   BLOCK_TRAINING_MAX_BUZZ_PER_RUN,
@@ -111,9 +115,18 @@ import {
   checkBlockUploadAppRateLimit,
   checkBlockGenerationSourceUserRateLimit,
   checkBlockUploadedGenerationSourceUserRateLimit,
+  BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS,
   claimBlockStandingSubmitSlot,
 } from '~/server/utils/block-catalog-rate-limit';
 import { withInFlightLimit } from '~/server/utils/in-flight-limit';
+import { usageLimits } from '~/shared/constants/usage-limits';
+import {
+  appRateLimitMeta,
+  BRIDGE_BUCKET_RATE_LIMIT_ID,
+  rateLimitMetaOfServiceError,
+  throwAppRateLimited,
+} from '~/server/utils/app-rate-limit';
+import { throwRateLimited } from '~/server/utils/rate-limit-error';
 import { acquireBlockPollHoldSlot } from '~/server/utils/block-poll-hold-slots';
 import {
   BLOCK_IDEMPOTENCY_KEY_REGEX,
@@ -153,7 +166,7 @@ import {
   placePublishRequestHoldSchema,
   backfillPublishRequestSchema,
   getMyPendingForSlugSchema,
-  agentReviewChatSchema,
+  agentReviewRequestSchema,
   getAgentReviewSchema,
   getPublishRequestDiffSchema,
   getPublishRequestSchema,
@@ -219,6 +232,7 @@ import {
 } from '~/shared/constants/block-reaction.constants';
 import { persistBlockUploadImageSchema } from '~/server/schema/blocks/block-image-upload.schema';
 import { devTunnelStartSchema } from '~/server/schema/blocks/dev-tunnel.schema';
+import { estimateBudgetFields, exceedsBuzzBudget } from '~/server/services/blocks/estimate-budget';
 import { BlockRegistry } from '~/server/services/block-registry.service';
 import {
   emptyRevenue,
@@ -291,6 +305,10 @@ import {
   pendingOutputMessage,
   restrictedOutputMessage,
 } from '~/server/services/blocks/block-output-restriction';
+import {
+  blockViewerImageUserSelect,
+  projectBlockViewerImage,
+} from '~/server/services/blocks/block-viewer-image';
 import {
   resolveBlockOutputRules,
   resolveBlockOutputView,
@@ -380,6 +398,7 @@ import {
 import {
   recordBlockPostSubjectRefusal,
   recordBlockUnlockChargedNotReleased,
+  recordBlockUnlockOutcomeUnknown,
   recordStepPriceCheck,
   type AppBlockPostSurface,
 } from '~/server/metrics/app-block-runtime.metrics';
@@ -419,6 +438,7 @@ import {
 import { getResourceGenerationSupport } from '~/shared/constants/basemodel.constants';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { isAppReviewer } from '~/shared/utils/app-blocks-access';
+import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
 import { BuzzTypes, TransactionType } from '~/shared/constants/buzz.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { effectiveBlockScopes } from '~/shared/constants/block-effective-scopes';
@@ -458,6 +478,7 @@ import {
   buildGenerationContext,
   createWorkflowStepsFromGraphInput,
 } from '~/server/services/orchestrator/orchestration-new.service';
+import { outputRestrictions } from '~/server/services/orchestrator/form-graph/output-restrictions';
 import {
   assertGenerationInputsUsable,
   countAppBlockHostSources,
@@ -482,6 +503,25 @@ import {
 } from '~/server/trpc';
 import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/errorHandling';
 import type { SessionUser } from '~/types/session';
+import { readOnBehalf, staffSubmissionOf } from '~/shared/utils/publish-request-on-behalf';
+import {
+  checkRunnerBinding,
+  runnerSlotsSchema,
+  type RunnerBindingBody,
+} from '~/server/services/blocks/runner-binding';
+import {
+  readRunnerAttemptState,
+  reserveRunnerAttempt,
+  transitionRunnerAttempt,
+  type RunnerAttemptState,
+  type RunnerReservation,
+} from '~/server/services/blocks/runner-ledger.service';
+import {
+  claimRunnerSubmitJti,
+  prepareRunnerSubmit,
+  refuseRunnerSubmit,
+  type RunnerSubmit,
+} from '~/server/services/blocks/runner-submit.service';
 import {
   MEDIA_UPLOAD_BATCH_DISABLED_ERROR,
   MEDIA_UPLOAD_BATCH_MAX_BYTES,
@@ -1101,10 +1141,10 @@ export function authorizeBlockBridgeViewer(
         claims,
         rate.retryAfterSeconds
       );
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: 'Rate limit exceeded, please retry shortly.',
-      });
+      throwAppRateLimited(
+        BRIDGE_BUCKET_RATE_LIMIT_ID[options.rateLimit.bucket],
+        rate.retryAfterSeconds
+      );
     }
     return next({ ctx: { blockViewer } });
   };
@@ -1187,15 +1227,6 @@ function resolveBlockMaturity(claims: { maxBrowsingLevel?: number }): {
     // (SFW, per the App-Blocks product decision) block gets the SFW audit too.
     isGreen: allowMatureContent === false,
   };
-}
-
-/**
- * The maturity fields of a real submit: the token's ceiling, held to PG-13 with mature content
- * refused when a resource's base model restricts mature generation (`capsGenerationOutput`).
- */
-function blockOutputClamp(capOutput: boolean, allowMatureContent: boolean | undefined) {
-  if (capOutput) return { nsfwLevel: 'pg13' as const, allowMatureContent: false };
-  return allowMatureContent === false ? { allowMatureContent: false } : {};
 }
 
 // SECURITY-CRITICAL (W10). A page token has no model binding, so the model-
@@ -1716,6 +1747,12 @@ type BlockBuzzReservation = {
   key: string;
   cap: number;
   consent: { total: number; key: string; cap: number; userId: number; appBlockId: string } | null;
+  /** A recipe runner's attempt in the ledger; `state` is where this submit last moved it. */
+  runner?: RunnerLeg;
+};
+type RunnerLeg = {
+  attemptId: string;
+  state: Extract<RunnerAttemptState, 'reserved' | 'submitting'>;
 };
 
 /**
@@ -1767,6 +1804,121 @@ type BlockBuzzReservation = {
  * REVOKED grant refuses — with the same refund.
  */
 async function reserveBlockBuzzSpendForClaims(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number,
+  runner?: RunnerSubmit
+): Promise<BlockBuzzReservation> {
+  if (claims.mintOrigin !== 'runner') return reservePlatformAndConsentLegs(claims, userId, cost);
+  if (!runner) refuseRunnerSubmit(claims.runId, 'kind');
+  const leg = await reserveRunnerLeg(claims, userId, cost, runner);
+  try {
+    return { ...(await reservePlatformAndConsentLegs(claims, userId, cost)), runner: leg };
+  } catch (e) {
+    await refundRunnerLeg(leg);
+    throw e;
+  }
+}
+
+/**
+ * A runner submit answers with its attempt's ledger state: `runner.state` is authoritative, the
+ * snapshot only informational. A throw before any attempt exists is rethrown. A retry after
+ * `refunded` needs a freshly minted token.
+ */
+async function withRunnerAttempt<T extends object>(runner: RunnerSubmit, submit: () => Promise<T>) {
+  const attempt = async () => {
+    if (!runner.attemptId) return null;
+    const state = await ledgerDb()
+      .then((db) => readRunnerAttemptState(db, runner.attemptId!))
+      .catch(() => null);
+    return { attemptId: runner.attemptId, state };
+  };
+  try {
+    const result = await submit();
+    return { ...result, runner: await attempt() };
+  } catch (e) {
+    if (!runner.attemptId) throw e;
+    // A reason code only: the detail goes to the log, never to the caller.
+    logToAxiom({
+      name: 'runner-submit',
+      type: 'error',
+      payload: { outcome: 'failed', runId: runner.runId, attemptId: runner.attemptId },
+      error: safeError(e),
+    });
+    return {
+      snapshot: { workflowId: 'failed', status: 'failed' as const, error: runnerFailureCode(e) },
+      runner: await attempt(),
+    };
+  }
+}
+
+function runnerFailureCode(e: unknown): string {
+  return e instanceof TRPCError && e.code === 'BAD_REQUEST'
+    ? 'validation failed: the orchestrator refused the workflow'
+    : 'runner submit temporarily unavailable';
+}
+
+/** The primary: the ledger is read and written there only. */
+async function ledgerDb() {
+  return (await import('~/server/db/kyselyDb')).kyselyWrite;
+}
+
+function logRunnerLedgerError(step: string, attemptId: string, error: unknown) {
+  logToAxiom({
+    name: 'runner-ledger',
+    type: 'error',
+    payload: { step, attemptId },
+    error: safeError(error),
+  });
+}
+
+/**
+ * Move the attempt from where this submit left it to `refunded`. True only when this call moved
+ * it; never throws (a failed move leaves the attempt counting against the cap, the safe side).
+ */
+async function refundRunnerLeg(leg: RunnerLeg): Promise<boolean> {
+  try {
+    return await transitionRunnerAttempt(await ledgerDb(), leg.attemptId, leg.state, 'refunded');
+  } catch (error) {
+    logRunnerLedgerError('refund', leg.attemptId, error);
+    return false;
+  }
+}
+
+/**
+ * Reserve the run's attempt in the ledger, the budget authority for runner spend: the offline cap,
+ * the authorization's per-run and per-period limits and one live attempt per run, all under the
+ * consent row lock. Refuses FORBIDDEN; a database error throws SERVICE_UNAVAILABLE.
+ */
+async function reserveRunnerLeg(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number,
+  runner: RunnerSubmit
+): Promise<RunnerLeg> {
+  let result: Awaited<ReturnType<typeof reserveRunnerAttempt>>;
+  try {
+    result = await reserveRunnerAttempt(await ledgerDb(), {
+      userId,
+      clientId: runner.clientId,
+      authorizationId: runner.authorizationId,
+      runKey: runner.runKey,
+      runId: runner.runId,
+      appBlockId: claims.appBlockId,
+      amount: Math.ceil(cost),
+      externalId: composeBlockExternalId(claims.appBlockId, runner.runId),
+      now: new Date(),
+    });
+  } catch (error) {
+    logRunnerLedgerError('reserve', runner.runId, error);
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'runner ledger unavailable' });
+  }
+  if (!result.ok) refuseRunnerSubmit(runner.runId, result.refusal);
+  runner.attemptId = result.attemptId;
+  return { attemptId: result.attemptId, state: 'reserved' };
+}
+
+async function reservePlatformAndConsentLegs(
   claims: BlockTokenClaims,
   userId: number,
   cost: number
@@ -1896,13 +2048,22 @@ async function reserveBlockBuzzSpendForClaims(
  *
  * Best-effort per key, like `refundBlockBuzzSpend`: a lost refund OVER-counts, which
  * makes a cap stricter — the safe direction. Never throws into the caller.
+ *
+ * False when this call did not move the runner attempt to `refunded` (another writer moved it, or
+ * the ledger failed): no Redis leg is refunded then, and the caller refunds no other leg either.
  */
 async function refundBlockBuzzReservation(
   reservation: BlockBuzzReservation,
   cost: number
-): Promise<void> {
+): Promise<boolean> {
+  if (reservation.runner) {
+    // Only the writer that moves the attempt to refunded refunds the Redis legs; a failed move
+    // leaves both counting (the safe side).
+    if (!(await refundRunnerLeg(reservation.runner))) return false;
+  }
   await refundBlockBuzzSpend(reservation.key, cost);
   if (reservation.consent) await refundBlockBuzzSpend(reservation.consent.key, cost);
+  return true;
 }
 
 /** True when the reservation's CONSENT leg exists and its running total is over the
@@ -1979,19 +2140,27 @@ async function checkDailyLimitReadRateLimit(userId: number): Promise<boolean> {
 // fails CLOSED (returns false) on a Redis error.
 const REVIEW_RUN_FOR_REAL_MINT_RATE_LIMIT = { max: 30, windowSeconds: 3600 } as const;
 
-async function checkReviewRunForRealMintRateLimit(userId: number): Promise<boolean> {
+/** Seconds a run-for-real refusal on a store error asks for: the store is down, not the window. */
+const REVIEW_RUN_FOR_REAL_STORE_ERROR_RETRY_SECONDS = 60;
+
+async function checkReviewRunForRealMintRateLimit(
+  userId: number
+): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> {
   const key = `${REDIS_SYS_KEYS.BLOCKS.REVIEW_RUN_FOR_REAL_BUZZ_CAP}:mint-rate:${userId}` as const;
+  const { max, windowSeconds } = REVIEW_RUN_FOR_REAL_MINT_RATE_LIMIT;
   try {
     const count = await sysRedis.incrBy(key, 1);
     if (count === 1) {
-      await sysRedis.expire(key, REVIEW_RUN_FOR_REAL_MINT_RATE_LIMIT.windowSeconds);
+      await sysRedis.expire(key, windowSeconds);
     } else {
       const ttl = await sysRedis.ttl(key);
-      if (ttl < 0) await sysRedis.expire(key, REVIEW_RUN_FOR_REAL_MINT_RATE_LIMIT.windowSeconds);
+      if (ttl < 0) await sysRedis.expire(key, windowSeconds);
     }
-    return count <= REVIEW_RUN_FOR_REAL_MINT_RATE_LIMIT.max;
+    if (count <= max) return { allowed: true };
+    const ttl = await sysRedis.ttl(key).catch(() => windowSeconds);
+    return { allowed: false, retryAfterSeconds: ttl > 0 ? ttl : windowSeconds };
   } catch {
-    return false;
+    return { allowed: false, retryAfterSeconds: REVIEW_RUN_FOR_REAL_STORE_ERROR_RETRY_SECONDS };
   }
 }
 
@@ -2370,18 +2539,24 @@ const UPLOADED_GENERATION_SOURCE_IN_FLIGHT = {
 async function withSourceSaveBounds<T>(
   inFlight: typeof GENERATION_SOURCE_IN_FLIGHT,
   who: { procedure: string; claims: BlockTokenClaims; userId: number },
-  charge: () => Promise<{ allowed: boolean }>,
+  charge: () => Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }>,
   run: () => Promise<T>
 ): Promise<T> {
   return withInFlightLimit(
-    { ...inFlight, userId: who.userId },
+    {
+      ...inFlight,
+      userId: who.userId,
+      // A slot frees when a save in flight finishes, so the retry is a short one.
+      refusalMeta: () => appRateLimitMeta('apps.in-flight', 1),
+    },
     async () => {
       const rate = await charge();
       if (!rate.allowed) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Too many generation sources saved — slow down.',
-        });
+        throwAppRateLimited(
+          'apps.generation-source',
+          rate.retryAfterSeconds,
+          'Too many generation sources saved — slow down.'
+        );
       }
       return run();
     },
@@ -2684,11 +2859,11 @@ export const blocksRouter = router({
       assertNotImpersonating(ctx);
       // The dev-tunnel flag, ownership, and the unsubmitted-app start limit: shared with the
       // server runner's start endpoint (`dev-tunnel-access.service.ts`), one predicate for both.
-      const { authorizeDevTunnelStart } = await import(
+      const { authorizeDevTunnelStart, devTunnelRefusalError } = await import(
         '~/server/services/blocks/dev-tunnel-access.service'
       );
       const gate = await authorizeDevTunnelStart(ctx.user, input.blockId);
-      if (!gate.ok) throw new TRPCError({ code: gate.refusal.code, message: gate.refusal.error });
+      if (!gate.ok) throw devTunnelRefusalError(gate.refusal);
       const { startDevTunnel } = await import('~/server/services/blocks/dev-tunnel.service');
       try {
         return await startDevTunnel({
@@ -2704,6 +2879,9 @@ export const blocksRouter = router({
           // unsubmitted-spend flag. An old CLI omits this → read-only session.
           declaredScopes: input.declaredScopes,
           ...(input.declaredAuth ? { declaredAuth: input.declaredAuth } : {}),
+          // The local manifest's `page.buzzBudgetPerGen`: the unsubmitted app's dev-token
+          // DEFAULT budget, dropped at write unless a positive integer, clamped at the mint.
+          declaredBuzzBudget: input.declaredBuzzBudget,
         });
       } catch (err) {
         throw new TRPCError({
@@ -3147,12 +3325,13 @@ export const blocksRouter = router({
       // account-compromise / runaway-client mint storm). Only the run-for-real
       // path is limited; the ordinary render-only mint is unaffected.
       if (input.runForReal) {
-        const allowed = await checkReviewRunForRealMintRateLimit(ctx.user.id);
-        if (!allowed) {
-          throw new TRPCError({
-            code: 'TOO_MANY_REQUESTS',
-            message: 'run-for-real mint rate limit reached — please wait a moment and retry',
-          });
+        const mintRate = await checkReviewRunForRealMintRateLimit(ctx.user.id);
+        if (!mintRate.allowed) {
+          throwAppRateLimited(
+            'apps.review-token-run-for-real',
+            mintRate.retryAfterSeconds,
+            'run-for-real mint rate limit reached — please wait a moment and retry'
+          );
         }
       }
       const { mintReviewBlockToken } = await import(
@@ -3192,23 +3371,21 @@ export const blocksRouter = router({
    * isAppBlocksAgenticReviewEnabled fail-closes to false and this rejects.
    *
    * CONNECT LANE: an `alpr_` id is an OAuth-connect listing request, gated instead on its own
-   * `app-listings-agentic-review` flag (`isAgentReviewLaneEnabled`), here and on the read and
-   * chat procedures below. Advisory only: no agent-review procedure approves or rejects.
+   * `app-listings-agentic-review` flag (`isAgentReviewLaneEnabled`), here and on the read
+   * procedures below and the review agent chat endpoint
+   * (`/api/mod/apps/review-agent/v1/chat/completions`). Advisory only: none of them approves or
+   * rejects.
    */
   startAgentReview: moderatorProcedure
     .use(enforceAppBlocksFlag)
     .input(startAgentReviewSchema)
     .mutation(async ({ ctx, input }) => {
-      if (!ctx.user?.isModerator) {
-        throw throwAuthorizationError('Agentic review is restricted to civitai team');
-      }
-      // Per lane: the on-site flag for an on-site request, the connect flag for a listing one.
-      const { isAgentReviewLaneEnabled } = await import(
+      // Moderator, then the request's lane flag (on-site or connect): one gate for every
+      // agent-review procedure.
+      const { assertAgentReviewAccess } = await import(
         '~/server/services/blocks/agent-review-lane'
       );
-      if (!(await isAgentReviewLaneEnabled(input.publishRequestId, { user: ctx.user }))) {
-        throw throwAuthorizationError('Agentic review is not enabled');
-      }
+      await assertAgentReviewAccess(ctx.user, input.publishRequestId);
       const { startAgentReview } = await import('~/server/services/blocks/agent-review.service');
       try {
         return await startAgentReview({
@@ -3217,6 +3394,8 @@ export const blocksRouter = router({
           // Optional targeted re-run (one failed analysis instead of all three).
           // `undefined` ⇒ a full run, exactly as before this field existed.
           sections: input.sections,
+          // Optional OpenRouter model for this run. `undefined` ⇒ the agent's default model.
+          model: input.model,
         });
       } catch (err) {
         // Preserve a typed TRPCError's CODE (the service raises CONFLICT — "a
@@ -3245,65 +3424,69 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(getAgentReviewSchema)
     .query(async ({ ctx, input }) => {
-      if (!ctx.user?.isModerator) {
-        throw throwAuthorizationError('Agentic review is restricted to civitai team');
-      }
-      // Per lane: the on-site flag for an on-site request, the connect flag for a listing one.
-      const { isAgentReviewLaneEnabled } = await import(
+      // Moderator, then the request's lane flag (on-site or connect): one gate for every
+      // agent-review procedure.
+      const { assertAgentReviewAccess } = await import(
         '~/server/services/blocks/agent-review-lane'
       );
-      if (!(await isAgentReviewLaneEnabled(input.publishRequestId, { user: ctx.user }))) {
-        throw throwAuthorizationError('Agentic review is not enabled');
-      }
+      await assertAgentReviewAccess(ctx.user, input.publishRequestId);
       const { getAgentReport } = await import('~/server/services/blocks/app-review-report.service');
-      return getAgentReport(input.publishRequestId);
+      // `reportId` (the report picker) is looked up WITHIN this request, so the per-request
+      // gate above still covers it.
+      return getAgentReport(input.publishRequestId, input.reportId);
     }),
 
   /**
-   * AGENTIC MOD CODE-REVIEW (App Blocks P3) — in-modal CHAT. A moderator viewing a
-   * report can ask follow-up questions ("why did you flag scope X", "show the call
-   * site"). Non-streaming request/response (v1); streaming SSE is a follow-up.
-   *
-   * Gated IDENTICALLY to startAgentReview / getAgentReview (moderatorProcedure +
-   * the isModerator belt + enforceAppBlocksFlag + the dedicated mod-only
-   * `app-blocks-agentic-review` flag) so it ships DARK — the flag does not exist
-   * in Flipt yet, so isAppBlocksAgenticReviewEnabled fail-closes to false and this
-   * rejects. The service loads the PERSISTED report and answers as a STATELESS
-   * civitai→LLM completion grounded on that report (no live agent — a `failed`
-   * report is still chattable; only a missing/torn-down review → PRECONDITION_FAILED),
-   * returning `{ reply }`.
+   * AGENTIC MOD CODE-REVIEW — every run of a request, newest first (model, status, times, cost),
+   * for the panel's report picker. Gated IDENTICALLY to getAgentReview.
    */
-  agentReviewChat: moderatorProcedure
+  listAgentReviews: moderatorProcedure
     .use(enforceAppBlocksFlag)
-    .input(agentReviewChatSchema)
-    .mutation(async ({ ctx, input }) => {
-      if (!ctx.user?.isModerator) {
-        throw throwAuthorizationError('Agentic review is restricted to civitai team');
-      }
-      // Per lane: the on-site flag for an on-site request, the connect flag for a listing one.
-      const { isAgentReviewLaneEnabled } = await import(
+    .input(agentReviewRequestSchema)
+    .query(async ({ ctx, input }) => {
+      // Moderator, then the request's lane flag (on-site or connect): one gate for every
+      // agent-review procedure.
+      const { assertAgentReviewAccess } = await import(
         '~/server/services/blocks/agent-review-lane'
       );
-      if (!(await isAgentReviewLaneEnabled(input.publishRequestId, { user: ctx.user }))) {
-        throw throwAuthorizationError('Agentic review is not enabled');
-      }
-      const { agentReviewChat } = await import('~/server/services/blocks/agent-review.service');
+      await assertAgentReviewAccess(ctx.user, input.publishRequestId);
+      const { listAgentReports } = await import(
+        '~/server/services/blocks/app-review-report.service'
+      );
+      return listAgentReports(input.publishRequestId);
+    }),
+
+  /**
+   * AGENTIC MOD CODE-REVIEW — the models a re-run can be dispatched on: OpenRouter's
+   * tool-capable models within the input-price ceiling, with their prices (cached server-side). Gated IDENTICALLY to
+   * startAgentReview, on the request the moderator is reviewing. When OpenRouter cannot be
+   * reached this answers `available: false` rather than failing, so the picker can say so; a
+   * chosen model cannot be priced then, and startAgentReview refuses it (the default still runs).
+   */
+  getAgentReviewModels: moderatorProcedure
+    .use(enforceAppBlocksFlag)
+    .input(agentReviewRequestSchema)
+    .query(async ({ ctx, input }) => {
+      // Moderator, then the request's lane flag (on-site or connect): one gate for every
+      // agent-review procedure.
+      const { assertAgentReviewAccess } = await import(
+        '~/server/services/blocks/agent-review-lane'
+      );
+      await assertAgentReviewAccess(ctx.user, input.publishRequestId);
+      const { getPickableAgentReviewModels } = await import(
+        '~/server/services/blocks/agent-review-models.service'
+      );
       try {
-        return await agentReviewChat({
-          publishRequestId: input.publishRequestId,
-          messages: input.messages,
-        });
+        // Only models within the input-price ceiling (the start refuses the rest anyway).
+        return { available: true, models: await getPickableAgentReviewModels() };
       } catch (err) {
-        // Preserve the service's typed codes (PRECONDITION_FAILED = pod not up;
-        // BAD_GATEWAY = agent unreachable/timeout/non-200) so the client can
-        // render the right inline message; only opaque errors collapse to
-        // BAD_REQUEST. NEVER a 500 leak.
-        if (err instanceof TRPCError) throw err;
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: (err as Error).message,
-          cause: err,
+        logToAxiom({
+          name: 'app-blocks.review.agent-models',
+          type: 'warning',
+          message: 'could not load the OpenRouter model list',
+          error: safeError(err),
         });
+        return { available: false, models: [] };
       }
     }),
 
@@ -3651,11 +3834,15 @@ export const blocksRouter = router({
       } catch (err) {
         if (err instanceof TRPCError) throw err;
         const serviceCode = err instanceof Error ? (err as { code?: unknown }).code : undefined;
+        if (serviceCode === 'RATE_LIMITED') {
+          throwRateLimited(
+            rateLimitMetaOfServiceError(err) ?? appRateLimitMeta('apps.build-retrigger', 60),
+            (err as Error).message
+          );
+        }
         const code =
           serviceCode === 'NOT_FOUND'
             ? 'NOT_FOUND'
-            : serviceCode === 'RATE_LIMITED'
-            ? 'TOO_MANY_REQUESTS'
             : // A build-service outage is OUR fault, not a malformed request —
             // reporting it as a 400 mislabels an incident as user error (and
             // keeps it off the server-fault error board).
@@ -3668,44 +3855,91 @@ export const blocksRouter = router({
 
   /**
    * Developer-facing list: every publish request submitted by the current
-   * viewer, newest first. The /apps/my-submissions page renders this.
+   * viewer, plus every staff submit made on their behalf for an app they own
+   * (labelled by `staffSubmission`), newest first. The /apps/my-submissions page renders this.
    * Returns the rejection reason inline so the dev sees mod feedback
    * without a second round-trip.
    */
   listMyPublishRequests: appDeveloperProcedure.use(enforceAppBlocksFlag).query(async ({ ctx }) => {
     if (!ctx.user) return [];
-    const rows = await dbRead.appBlockPublishRequest.findMany({
-      where: { submittedByUserId: ctx.user.id },
-      orderBy: { submittedAt: 'desc' },
-      take: 100,
-      select: {
-        id: true,
-        appBlockId: true,
-        slug: true,
-        version: true,
-        status: true,
-        submittedAt: true,
-        reviewedAt: true,
-        rejectionReason: true,
-        approvalNotes: true,
-        // Phase 2 build/deploy lifecycle, surfaced on /apps/my-submissions.
-        deployState: true,
-        deployDetail: true,
-        deployUpdatedAt: true,
-        fileSummary: true,
-        manifestDiffSummary: true,
-        appBlock: {
-          select: {
-            id: true,
-            // W13 P4: `hasPage` for the Open-live run-page link (does the manifest
-            // declare a launchable page). PUBLIC subset only — never the raw manifest.
-            manifest: true,
-            contentRating: true,
-            _count: { select: { userSubscriptions: true } },
-          },
+    const viewerId = ctx.user.id;
+    const select = {
+      id: true,
+      appBlockId: true,
+      slug: true,
+      version: true,
+      status: true,
+      submittedAt: true,
+      reviewedAt: true,
+      rejectionReason: true,
+      approvalNotes: true,
+      // Phase 2 build/deploy lifecycle, surfaced on /apps/my-submissions.
+      deployState: true,
+      deployDetail: true,
+      deployUpdatedAt: true,
+      fileSummary: true,
+      manifestDiffSummary: true,
+      appBlock: {
+        select: {
+          id: true,
+          // W13 P4: `hasPage` for the Open-live run-page link (does the manifest
+          // declare a launchable page). PUBLIC subset only — never the raw manifest.
+          manifest: true,
+          contentRating: true,
+          _count: { select: { userSubscriptions: true } },
         },
       },
-    });
+    } as const;
+    // A STAFF SUBMIT ON THE VIEWER'S BEHALF (`fileSummary.onBehalf`): its submitter is the
+    // moderator, but the version is the viewer's app's, so it is listed for them too.
+    // 🔴 Gated on BOTH the app's current owner (the block's OAuth client) and the owner the
+    // request recorded, in the query and again on the rows, so no other app's request can reach
+    // this list.
+    const onBehalfForViewer = async () => {
+      const ownApps = await dbRead.appBlock.findMany({
+        where: { app: { userId: viewerId } },
+        select: { id: true },
+      });
+      const ownAppIds = ownApps.map((b: { id: string }) => b.id);
+      if (ownAppIds.length === 0) return { ownAppIds, rows: [] };
+      const rows = await dbRead.appBlockPublishRequest.findMany({
+        where: {
+          appBlockId: { in: ownAppIds },
+          submittedByUserId: { not: viewerId },
+          fileSummary: { path: ['onBehalf', 'ownerUserId'], equals: viewerId },
+        },
+        orderBy: { submittedAt: 'desc' },
+        take: 100,
+        select,
+      });
+      return { ownAppIds, rows };
+    };
+    const [submitted, onBehalfOfViewer] = await Promise.all([
+      dbRead.appBlockPublishRequest.findMany({
+        where: { submittedByUserId: viewerId },
+        orderBy: { submittedAt: 'desc' },
+        take: 100,
+        select,
+      }),
+      onBehalfForViewer(),
+    ]);
+    const seen = new Set(submitted.map((r: { id: string }) => r.id));
+    const ownAppIds = new Set(onBehalfOfViewer.ownAppIds);
+    const rows = [
+      ...submitted,
+      ...onBehalfOfViewer.rows.filter(
+        (r: { id: string; appBlockId: string | null; fileSummary: unknown }) =>
+          !seen.has(r.id) &&
+          r.appBlockId !== null &&
+          ownAppIds.has(r.appBlockId) &&
+          readOnBehalf(r.fileSummary)?.ownerUserId === viewerId
+      ),
+    ]
+      .sort(
+        (a: { submittedAt: Date }, b: { submittedAt: Date }) =>
+          new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
+      )
+      .slice(0, 100);
     // Flatten _count onto each row so the UI doesn't have to dig through
     // the relation. Pending-first-version + withdrawn-first-version rows
     // have no appBlock (FK is set on approve) — surface null so the UI
@@ -3814,7 +4048,7 @@ export const blocksRouter = router({
     // The scan dimension of `problems` (blocked / still-scanning media), batched over every
     // listing the page reports on, as /apps/mine reads it.
     const { loadListingAssetScansBatch } = await import(
-      '~/server/services/blocks/app-listing-assets.service'
+      '~/server/services/blocks/listing-asset-scans'
     );
     const problemListings = [
       ...new Map(
@@ -3890,6 +4124,9 @@ export const blocksRouter = router({
       const problemsListing = listing ?? (readsDraft(r) ? draftBySlug.get(r.slug) : undefined);
       return {
         ...rest,
+        // 🔴 The author's own view: a review boot check is reduced to a fixed reason, never the
+        // app's own output (`redactDeployDetailForAuthor`, the one author-facing redaction).
+        deployDetail: redactDeployDetailForAuthor(rest.deployDetail),
         modelInstallCount: pinnedCount,
         userSubscriptionCount: totalSubs,
         // The backing on-site listing id (owner unpublish/republish/history target)
@@ -3917,6 +4154,8 @@ export const blocksRouter = router({
         // /apps/run/<slug> vs standalone-origin vs model-slot branching). PUBLIC
         // subset only.
         hasPage: !!toPublicBlockManifest(manifest).hasPage,
+        // A staff submit on the owner's behalf: who filed it, for the "Staff submission" label.
+        staffSubmission: staffSubmissionOf(rest.fileSummary),
       };
     });
   }),
@@ -5098,13 +5337,7 @@ export const blocksRouter = router({
    */
   listAvailable: publicProcedure
     .use(enforceAppBlocksFlag)
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 60,
-        errorMessage: 'Too many marketplace requests — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
     .input(listAvailableSchema)
     .query(async ({ ctx, input }) => {
       if ((ctx as { _appBlocksDisabled?: boolean })._appBlocksDisabled) {
@@ -5156,13 +5389,7 @@ export const blocksRouter = router({
    */
   getAppDetail: publicProcedure
     .use(enforceAppBlocksFlag)
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 60,
-        errorMessage: 'Too many marketplace requests — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
     .input(getAppDetailSchema)
     .query(async ({ ctx, input }) => {
       // Dark-flag fail-closed: while the appBlocks flag is off the middleware
@@ -5222,13 +5449,7 @@ export const blocksRouter = router({
    */
   getFeaturedBlocks: publicProcedure
     .use(enforceAppBlocksFlag)
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 60,
-        errorMessage: 'Too many marketplace requests — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
     .input(getFeaturedBlocksSchema)
     .query(async ({ ctx, input }) => {
       if ((ctx as { _appBlocksDisabled?: boolean })._appBlocksDisabled) {
@@ -5690,6 +5911,8 @@ export const blocksRouter = router({
             status: 'processing' as const,
             // Not an observation: a block keeps its previous snapshot's values.
             throttled: true as const,
+            // The meta a thrown refusal by this limit would carry, so the block can wait it out.
+            rateLimit: appRateLimitMeta('apps.poll', pollRate.retryAfterSeconds),
           },
         };
       }
@@ -6026,6 +6249,8 @@ export const blocksRouter = router({
             status: 'processing' as const,
             // Not an observation: a block keeps its previous snapshot's values.
             throttled: true as const,
+            // The meta a thrown refusal by this limit would carry, so the block can wait it out.
+            rateLimit: appRateLimitMeta('apps.catalog', rate.retryAfterSeconds),
           },
         };
       }
@@ -6177,10 +6402,7 @@ export const blocksRouter = router({
           claims,
           rate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       const token = await getOrchestratorToken(userId, ctx);
       // HOST-FORCED per-app tag — the ONLY tag passed (the input has no `tags`
@@ -6290,10 +6512,7 @@ export const blocksRouter = router({
           claims,
           rate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       // GUARD (a): the durable user+app-block-bound ownership proof. Bound
       // entirely from the verified token — a block can only ever authorize a
@@ -6430,10 +6649,7 @@ export const blocksRouter = router({
           claims,
           rate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.publish', rate.retryAfterSeconds);
       }
       // GUARD (a): durable user+app-bound ownership proof — fail-closed.
       const { blockWorkflowOwnedByAppUser } = await import(
@@ -6572,10 +6788,7 @@ export const blocksRouter = router({
             claims,
             imageRate.retryAfterSeconds
           );
-          throw new TRPCError({
-            code: 'TOO_MANY_REQUESTS',
-            message: 'Rate limit exceeded, please retry shortly.',
-          });
+          throwAppRateLimited('apps.publish', imageRate.retryAfterSeconds);
         }
       }
 
@@ -6637,13 +6850,7 @@ export const blocksRouter = router({
    */
   persistAppUploadImage: protectedProcedure
     .meta({ blockApiKeys: true })
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 3600,
-        errorMessage: 'Too many image uploads — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.image-uploads')))
     .input(
       persistBlockUploadImageSchema
         .pick({ url: true, name: true })
@@ -6669,10 +6876,11 @@ export const blocksRouter = router({
           claims,
           rate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'This app is handling too many uploads right now, please retry shortly.',
-        });
+        throwAppRateLimited(
+          'apps.upload-app',
+          rate.retryAfterSeconds,
+          'This app is handling too many uploads right now, please retry shortly.'
+        );
       }
       const { persistBlockUploadImage } = await import(
         '~/server/services/blocks/block-image-upload.service'
@@ -6713,13 +6921,7 @@ export const blocksRouter = router({
    */
   persistGenerationSource: protectedProcedure
     .meta({ blockApiKeys: true })
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 3600,
-        errorMessage: 'Too many generation sources saved — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.generation-source-saves')))
     .input(
       z.object({
         blockToken: z.string().min(1),
@@ -6780,13 +6982,7 @@ export const blocksRouter = router({
    */
   persistUploadedGenerationSource: protectedProcedure
     .meta({ blockApiKeys: true })
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 3600,
-        errorMessage: 'Too many generation sources saved — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.generation-source-saves')))
     .input(
       z.object({
         blockToken: z.string().min(1),
@@ -6999,10 +7195,7 @@ export const blocksRouter = router({
           claims,
           rate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       const { previewBlockPost } = await import('~/server/services/blocks/block-post.service');
       const { resolveViewerBrowsingLevel } = await import(
@@ -7139,10 +7332,7 @@ export const blocksRouter = router({
           claims,
           postRate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.post', postRate.retryAfterSeconds);
       }
       const appPostRate = await checkBlockPostAppRateLimit(claims.appId);
       if (!appPostRate.allowed) {
@@ -7152,10 +7342,7 @@ export const blocksRouter = router({
           claims,
           appPostRate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.post-app', appPostRate.retryAfterSeconds);
       }
 
       const {
@@ -7268,10 +7455,7 @@ export const blocksRouter = router({
             claims,
             imageRate.retryAfterSeconds
           );
-          throw new TRPCError({
-            code: 'TOO_MANY_REQUESTS',
-            message: 'Rate limit exceeded, please retry shortly.',
-          });
+          throwAppRateLimited('apps.publish', imageRate.retryAfterSeconds);
         }
 
         // ── MATERIALISE fresh workflow outputs OUTSIDE the transaction: each is a
@@ -7542,10 +7726,7 @@ export const blocksRouter = router({
           claims,
           rate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
 
       const ids = [...new Set(input.ids)];
@@ -7652,10 +7833,7 @@ export const blocksRouter = router({
       const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
       if (!rate.allowed) {
         recordBridgeRateLimitRefusal('getImagesByIds', 'catalog', claims, rate.retryAfterSeconds);
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       const { resolveGatedImagesForBlockClaims } = await import(
         '~/server/services/blocks/block-gated-images-read.service'
@@ -7682,10 +7860,7 @@ export const blocksRouter = router({
       const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
       if (!rate.allowed) {
         recordBridgeRateLimitRefusal('getWorkflowMedia', 'catalog', claims, rate.retryAfterSeconds);
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       const { resolveWorkflowMediaForBlockClaims } = await import(
         '~/server/services/blocks/block-media-serving'
@@ -7756,7 +7931,6 @@ export const blocksRouter = router({
       const { deps, unlockService } = await outputUnlockDeps({
         ctx,
         ...auth,
-        showNsfw: !!ctx.user.showNsfw,
         workflowId: input.workflowId,
       });
       return unlockService.previewBlockOutputUnlock(
@@ -7779,7 +7953,6 @@ export const blocksRouter = router({
       const { deps, unlockService } = await outputUnlockDeps({
         ctx,
         ...auth,
-        showNsfw: !!ctx.user.showNsfw,
         workflowId: input.workflowId,
       });
       return unlockService.unlockBlockOutput(
@@ -7873,10 +8046,7 @@ export const blocksRouter = router({
       const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
       if (!rate.allowed) {
         recordBridgeRateLimitRefusal('estimateWorkflow', 'catalog', claims, rate.retryAfterSeconds);
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       // Everything below the limiter — the `kind` dispatch and the txt2img arm —
       // lives in `estimateBlockWorkflowCell`, which `estimateWorkflowBatch` calls
@@ -7959,10 +8129,7 @@ export const blocksRouter = router({
           claims,
           rate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       // Every arm of the single estimate refuses an anonymous subject, so a batch
       // from one is refused whole, before any cell is charged.
@@ -7983,10 +8150,7 @@ export const blocksRouter = router({
           claims,
           cellRate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.estimate-cells', cellRate.retryAfterSeconds);
       }
 
       // 🔴 THE CALL HAS A BUDGET (`BLOCK_ESTIMATE_BATCH_BUDGET_MS`). When it runs out:
@@ -8092,19 +8256,29 @@ export const blocksRouter = router({
         // Charset-restricted (audit 🟢): a UUID-ish alphabet so no control chars /
         // newlines / colons flow into the orchestrator `externalId`.
         idempotencyKey: z.string().regex(BLOCK_IDEMPOTENCY_KEY_REGEX).optional(),
+        /** A recipe runner's per-run values (binding v1); only with a runner token. */
+        runnerSlots: runnerSlotsSchema.optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
+      const claims = await authorizeBlockBridgeToken(input.blockToken, { admitRunner: true });
+      let runner: RunnerSubmit | undefined;
+      if (claims.mintOrigin === 'runner') {
+        runner = await prepareRunnerSubmit({
+          claims,
+          bodyKind: input.body.kind,
+          idempotencyKey: input.idempotencyKey,
+          runnerSlots: input.runnerSlots,
+        });
+      } else if (input.runnerSlots !== undefined) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'runnerSlots needs a runner token' });
+      }
       ctx.blockSubmitTelemetry.appBlockIdLabel = submitFailureAppBlockLabel(claims);
       // Above every `kind` branch: each returns early, and nothing is resolved or reserved yet.
       const rate = await checkBlockSubmitRateLimit(claims.blockInstanceId, claims.sub);
       if (!rate.allowed) {
         recordBridgeRateLimitRefusal('submitWorkflow', 'submit', claims, rate.retryAfterSeconds);
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.submit', rate.retryAfterSeconds);
       }
       const userRate = await checkBlockSubmitUserRateLimit(claims.sub);
       if (!userRate.allowed) {
@@ -8114,10 +8288,7 @@ export const blocksRouter = router({
           claims,
           userRate.retryAfterSeconds
         );
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        throwAppRateLimited('apps.submit-user', userRate.retryAfterSeconds);
       }
       if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
@@ -8143,12 +8314,15 @@ export const blocksRouter = router({
       // below stays byte-identical (we only ADD a branch); after this early
       // return `input.body` narrows to the textToImage member for the rest.
       if (input.body.kind === 'customComfy') {
-        return await submitCustomComfyWorkflow({
-          ctx,
-          claims,
-          body: input.body,
-          idempotencyKey: input.idempotencyKey,
-        });
+        const submit = () =>
+          submitCustomComfyWorkflow({
+            ctx,
+            claims,
+            body: input.body as CustomComfyBody,
+            idempotencyKey: input.idempotencyKey,
+            runner,
+          });
+        return runner ? await withRunnerAttempt(runner, submit) : await submit();
       }
       // App Blocks TRAINING kind — charged against the viewer-CONFIRMED quote the
       // body names, not the token's per-call budget. Its idempotency key is that
@@ -8907,9 +9081,9 @@ export const blocksRouter = router({
             currencies,
             metadata: workflowMetadata,
             // Authoritative maturity clamp on the REAL submit — the orchestrator
-            // rejects mature output when this is false. Token-claim derived, and a base model
-            // that restricts mature generation holds it to PG-13 whatever the token allows.
-            ...blockOutputClamp(capOutput, allowMatureContent),
+            // rejects mature output when this is false. Token-claim derived, and a private
+            // generation or a restricting base model holds it to PG-13 whatever the token allows.
+            ...outputRestrictions(capOutput, allowMatureContent),
             // Idempotency: a retry — the CLIENT's (same key) or `submitWorkflow`'s
             // OWN internal 3× retry of THIS call — collapses to the existing
             // workflow on the orchestrator (dedupe on (userId, externalId)) → no
@@ -9551,7 +9725,14 @@ export const blocksRouter = router({
       // viewer surface to the block as active.
       const user = await dbWrite.user.findUnique({
         where: { id: userId },
-        select: { id: true, username: true, bannedAt: true, muted: true, deletedAt: true },
+        select: {
+          id: true,
+          username: true,
+          bannedAt: true,
+          muted: true,
+          deletedAt: true,
+          ...blockViewerImageUserSelect,
+        },
       });
       if (!user || user.deletedAt) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
@@ -9565,6 +9746,8 @@ export const blocksRouter = router({
         username: user.username,
         // Muted viewers pass through so the block can suppress write UI.
         status: (user.muted ? 'muted' : 'active') as 'active' | 'muted',
+        // The viewer's avatar against this token's output ceiling (mirrors /blocks/me).
+        image: projectBlockViewerImage(user, blockOutputCeilingFromClaims(claims)),
         // Per-call spend cap the block was issued with — surfaced so the block
         // can clamp UI without a second call (mirrors /blocks/me).
         buzzBudget: claims.buzzBudget ?? null,
@@ -10455,15 +10638,16 @@ export const blocksRouter = router({
       // touch block.manifest.json, leaving the app's source untouched.
       // Each edit is a new pending review (and possibly a review build): bound them per user.
       const { takePushReviewSlot } = await import('~/server/services/blocks/submit-rate-limit');
-      const slot = await takePushReviewSlot(`user:${ctx.user!.id}`);
+      const slot = await takePushReviewSlot(`user:${ctx.user!.id}`, ctx.user!);
       if (!slot.ok) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: `Too many manifest edits — try again in ${Math.max(
+        throwAppRateLimited(
+          'apps.push-review',
+          slot.retryAfterSeconds,
+          `Too many manifest edits — try again in ${Math.max(
             Math.ceil(slot.retryAfterSeconds / 60),
             1
-          )} min`,
-        });
+          )} min`
+        );
       }
       const { commitFiles } = await import('~/server/services/blocks/forgejo.service');
       const manifestJson = Buffer.from(JSON.stringify(merged, null, 2) + '\n', 'utf8');
@@ -10480,12 +10664,19 @@ export const blocksRouter = router({
       const { recordPendingFromPush } = await import(
         '~/server/services/blocks/publish-request.service'
       );
-      const { publishRequestId } = await recordPendingFromPush({
+      const { AppDeveloperTermsNotAcceptedError } = await import(
+        '~/shared/constants/app-developer-terms.constants'
+      );
+      const { publishRequestId, advisories } = await recordPendingFromPush({
         slug,
         sha,
         appBlockId: block.id,
         manifest: merged,
         version: newVersion,
+      }).catch((err) => {
+        if (err instanceof AppDeveloperTermsNotAcceptedError)
+          throw new TRPCError({ code: 'FORBIDDEN', message: err.message, cause: err });
+        throw err;
       });
 
       return {
@@ -10494,6 +10685,8 @@ export const blocksRouter = router({
         version: newVersion,
         sha,
         status: 'pending' as const,
+        // Never refuses: e.g. the commit lacks a staff platform update (recorded for the moderator).
+        advisories: advisories ?? [],
       };
     }),
 
@@ -11478,8 +11671,10 @@ async function submitCustomComfyWorkflow(opts: {
   body: CustomComfyBody;
   /** OPTIONAL client idempotency key (item 2, gen half) → orchestrator externalId. */
   idempotencyKey?: string;
+  /** A recipe runner's submit, from `prepareRunnerSubmit`. */
+  runner?: RunnerSubmit;
 }) {
-  const { ctx, claims, body, idempotencyKey } = opts;
+  const { ctx, claims, body, idempotencyKey, runner } = opts;
   // Namespaced idempotency externalId — same shape as the txt2img branch, and like
   // it ALWAYS SET (audit 🔴-1): a server-minted `bls<uuid>` when the block sends no
   // key, so `submitWorkflow`'s own 3× retry of the real submit can never create (and
@@ -11713,6 +11908,39 @@ async function submitCustomComfyWorkflow(opts: {
     };
   }
 
+  if (runner) {
+    // Derived from the request as sent, slot values filled in, so a value that changes the
+    // ceiling or the resources is refused here.
+    const binding = checkRunnerBinding(
+      body as RunnerBindingBody,
+      runner.slots,
+      { ceiling, resources: stepInput.resources },
+      runner.authorized
+    );
+    if (!binding.ok) {
+      logToAxiom({
+        name: 'runner-submit',
+        type: 'info',
+        // The audit record: both derived hashes, never which one differed.
+        payload: {
+          outcome: 'refused',
+          reason: 'runner_binding_mismatch',
+          detail: binding.refusal,
+          runId: runner.runId,
+          authorizationId: runner.authorizationId,
+          recipeVersionHash: binding.derived?.recipeVersionHash ?? null,
+          paramsHash: binding.derived?.paramsHash ?? null,
+        },
+      });
+      refuseRunnerSubmit(runner.runId, 'binding');
+    }
+    // After the binding check, so a mismatched request does not spend the token.
+    const fresh = await claimRunnerSubmitJti(claims.jti).catch(() => {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'runner submit unavailable' });
+    });
+    if (!fresh) refuseRunnerSubmit(runner.runId, 'replay');
+  }
+
   // ── GEN IDEMPOTENCY CLAIM (audit 🔴-1) — same guard as the txt2img path. Taken
   //    BEFORE the cap reservation + orchestrator submit so two CONCURRENT same-key
   //    submits can't BOTH reserve + BOTH charge, and a replay can't double-INCR the
@@ -11720,7 +11948,9 @@ async function submitCustomComfyWorkflow(opts: {
   //    CLOSED on a redis error; a resolved submit FINALIZEs, every non-committed
   //    exit RELEASEs. The orchestrator externalId dedupe stays as a 2nd layer.
   let genClaimKey: string | null = null;
-  if (idempotencyKey) {
+  // Not for a runner: the ledger's one live attempt per run is its idempotency, and a replay
+  // must be refused there rather than answered from cache with no attempt.
+  if (idempotencyKey && !runner) {
     let claim: BlockGenIdempotencyClaim<{ snapshot: ReturnType<typeof snapshotFromWorkflow> }>;
     try {
       claim = await claimGenIdempotency<{ snapshot: ReturnType<typeof snapshotFromWorkflow> }>(
@@ -11751,7 +11981,7 @@ async function submitCustomComfyWorkflow(opts: {
   // The reservation THROWS fail-closed on a redis error; release the claim first.
   let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
   try {
-    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, ceiling);
+    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, ceiling, runner);
   } catch (e) {
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;
@@ -11845,7 +12075,21 @@ async function submitCustomComfyWorkflow(opts: {
   // persisted in the settle record below. This is what makes adding the third
   // reservation safe (it can't over-count the session for the 25h TTL).
   let devSessionReserve: { sessionId: string; cost: number } | null = null;
-  {
+  // The app and dev-session legs are refunded only when the reservation's were (a runner attempt
+  // another writer moved keeps every leg counting).
+  const refundAllLegs = async () => {
+    if (!(await refundBlockBuzzReservation(reservation, ceiling))) return;
+    if (appSpendReserve) {
+      const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
+      await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
+    }
+    if (devSessionReserve) {
+      const { refundDevSessionBuzz } = await import('~/server/services/blocks/dev-tunnel.service');
+      await refundDevSessionBuzz(devSessionReserve.sessionId, devSessionReserve.cost);
+    }
+  };
+  // Not for a runner: a runner run is no dev session, and its attempt row names no such leg.
+  if (!runner) {
     const { getActiveDevTunnel, reserveDevSessionBuzz } = await import(
       '~/server/services/blocks/dev-tunnel.service'
     );
@@ -11861,11 +12105,7 @@ async function submitCustomComfyWorkflow(opts: {
         // above (the session reserve rolled ITSELF back on deny) and the G8
         // per-app reservation (present only for non-dev tokens; a token with
         // `dev !== true` can still have an active dev tunnel). Then fail-snapshot.
-        await refundBlockBuzzReservation(reservation, ceiling);
-        if (appSpendReserve) {
-          const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
-          await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
-        }
+        await refundAllLegs();
         // No money moved → release the idempotency claim so a genuine retry runs.
         if (genClaimKey) await releaseGenIdempotency(genClaimKey);
         return {
@@ -11880,6 +12120,8 @@ async function submitCustomComfyWorkflow(opts: {
           },
         };
       }
+      // Below the deny: refundAllLegs reads this when called, and the deny's reserve already rolled
+      // its session leg back, so an assignment above it would refund that leg twice.
       devSessionReserve = { sessionId: devTunnel.sessionId, cost: Math.ceil(ceiling) };
     }
   }
@@ -11901,6 +12143,33 @@ async function submitCustomComfyWorkflow(opts: {
   // `WorkflowCost.variable` — TRUE when the price is a CAP that may settle lower;
   // the author fee is skipped on one. Same hoist, same reason.
   let realizedPriceIsCap: boolean | null = null;
+  // A runner attempt is sent only by the submit that moves it to `submitting`. Not moved (another
+  // writer moved it, or the ledger failed): never sent.
+  if (reservation.runner) {
+    const { attemptId } = reservation.runner;
+    // The move records the legs just reserved, so the sweeper and reconciler settle from the row.
+    const legs: RunnerReservation = {
+      buzzCapKey,
+      consentBudgetKey: reservation.consent?.key ?? null,
+      appSpendKey: appSpendReserve?.key ?? null,
+      amount: Math.ceil(ceiling),
+    };
+    const moved = await ledgerDb()
+      .then((db) =>
+        transitionRunnerAttempt(db, attemptId, 'reserved', 'submitting', { reservation: legs })
+      )
+      .catch((error: unknown) => {
+        logRunnerLedgerError('submitting', attemptId, error);
+        return false;
+      });
+    if (!moved) {
+      await refundAllLegs();
+      if (genClaimKey) await releaseGenIdempotency(genClaimKey);
+      throw new TRPCError({ code: 'CONFLICT', message: 'runner attempt is no longer reserved' });
+    }
+    reservation.runner.state = 'submitting';
+  }
+
   // Captured just before the orchestrator submit → the server-side proxy for the
   // job's submit instant, so the settle-time wall-clock metric measures
   // submit→terminal-observation (incl. GPU queue-wait). Observability-only.
@@ -11920,11 +12189,13 @@ async function submitCustomComfyWorkflow(opts: {
         tags,
         currencies,
         // Authoritative maturity clamp on the real submit — token-claim derived.
-        ...blockOutputClamp(capOutput, allowMatureContent),
+        ...outputRestrictions(capOutput, allowMatureContent),
         // Idempotency: a retry — the CLIENT's (same key) or `submitWorkflow`'s OWN
         // internal 3× retry of THIS call — collapses to the existing workflow on the
         // orchestrator → no second Buzz charge. Always present.
         externalId: blockExternalId,
+        // Tips are billed on top of the step's runtime and are not in a runner's reservation.
+        ...(runner ? { tips: { civitai: 0, creators: 0 } } : {}),
       },
     });
     snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
@@ -11932,23 +12203,75 @@ async function submitCustomComfyWorkflow(opts: {
     realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
     realizedPriceIsCap = submitted.cost?.variable === true;
   } catch (e) {
-    await refundBlockBuzzReservation(reservation, ceiling);
-    if (appSpendReserve) {
-      const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
-      await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
+    if (reservation.runner && !isDefiniteOrchestratorSubmitRefusal(e)) {
+      // Ambiguous: the orchestrator may have created and charged the workflow. Held, never
+      // refunded: every leg keeps counting until the attempt is resolved by hand.
+      const { attemptId } = reservation.runner;
+      await ledgerDb()
+        .then((db) => transitionRunnerAttempt(db, attemptId, 'submitting', 'unknown'))
+        .catch((error: unknown) => logRunnerLedgerError('unknown', attemptId, error));
+      logToAxiom({
+        name: 'runner-attempt-unknown',
+        type: 'error',
+        payload: { attemptId, runId: runner?.runId },
+        error: safeError(e),
+      });
+      throw e;
     }
-    // F4 — mirror the daily/app refund for the dev-session reservation so a failed
-    // submit doesn't permanently burn the session ceiling. Best-effort; present
-    // only when an active dev tunnel was reserved above.
-    if (devSessionReserve) {
-      const { refundDevSessionBuzz } = await import('~/server/services/blocks/dev-tunnel.service');
-      await refundDevSessionBuzz(devSessionReserve.sessionId, devSessionReserve.cost);
-    }
+    await refundAllLegs();
     // No resolved submit → no money moved; release the idempotency claim so a
     // genuine retry can re-run (orchestrator externalId dedupe still covers a retry
     // that DID create a workflow server-side despite a lost response).
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;
+  }
+
+  if (reservation.runner) {
+    const { attemptId } = reservation.runner;
+    const moved = await ledgerDb()
+      .then((db) =>
+        transitionRunnerAttempt(db, attemptId, 'submitting', 'submitted', {
+          workflowId: snapshot.workflowId,
+        })
+      )
+      .catch((error: unknown) => {
+        logRunnerLedgerError('submitted', attemptId, error);
+        return false;
+      });
+    // Lost to the sweeper, which moved it to `unknown` while the submit was in flight: adopt it.
+    const adopted =
+      !moved &&
+      (await ledgerDb()
+        .then((db) =>
+          transitionRunnerAttempt(db, attemptId, 'unknown', 'submitted', {
+            workflowId: snapshot.workflowId,
+          })
+        )
+        .catch((error: unknown) => {
+          logRunnerLedgerError('adopt', attemptId, error);
+          return false;
+        }));
+    if (moved || adopted) {
+      logToAxiom({
+        name: 'runner-submit',
+        type: 'info',
+        payload: {
+          outcome: 'submitted',
+          runId: runner?.runId,
+          attemptId,
+          workflowId: snapshot.workflowId,
+        },
+      });
+    }
+    // Adopted: alarmed as the sweeper race. Unrecorded (neither move landed): the attempt stays in
+    // its current state and keeps counting.
+    if (!moved) {
+      logToAxiom({
+        name: adopted ? 'runner-attempt-adopted' : 'runner-attempt-unrecorded',
+        type: 'error',
+        payload: { attemptId, workflowId: snapshot.workflowId },
+      });
+    }
   }
 
   // A resolved submit is money-COMMITTED. Cache the terminal result under the
@@ -11964,20 +12287,24 @@ async function submitCustomComfyWorkflow(opts: {
   // included ONLY when a dev tunnel was reserved above (spread) — so a non-dev
   // submit persists the SAME record shape it did before (settle no-ops that leg).
   if (snapshot.workflowId && snapshot.workflowId !== 'failed' && snapshot.workflowId !== 'whatif') {
-    await persistCustomComfySettle({
-      workflowId: snapshot.workflowId,
-      buzzCapKey,
-      // The consent-budget leg, when the viewer set a per-app budget. Absent
-      // otherwise, so the record shape is unchanged for everyone else.
-      consentBudgetKey: reservation.consent?.key ?? null,
-      appSpendKey: appSpendReserve?.key ?? null,
-      ...(devSessionReserve ? { devSessionId: devSessionReserve.sessionId } : {}),
-      ceiling,
-      // Observability-only (per-engine runtime/cost at settle) — never affects the refund.
-      engine,
-      recipe: recipeId,
-      submittedAt,
-    });
+    // No settle record for a runner: the reconciler settles it from the attempt row, so a poll or
+    // cancel of the same workflow (by another of the user's tokens) has nothing to settle.
+    if (!runner) {
+      await persistCustomComfySettle({
+        workflowId: snapshot.workflowId,
+        buzzCapKey,
+        // The consent-budget leg, when the viewer set a per-app budget. Absent
+        // otherwise, so the record shape is unchanged for everyone else.
+        consentBudgetKey: reservation.consent?.key ?? null,
+        appSpendKey: appSpendReserve?.key ?? null,
+        ...(devSessionReserve ? { devSessionId: devSessionReserve.sessionId } : {}),
+        ceiling,
+        // Observability-only (per-engine runtime/cost at settle) — never affects the refund.
+        engine,
+        recipe: recipeId,
+        submittedAt,
+      });
+    }
     // G6 — persistent output queue (best-effort, non-dev). Same posture as
     // txt2img so a customComfy gen rebuilds in listMyWorkflows on reload.
     if (claims.dev !== true) {
@@ -13838,14 +14165,23 @@ async function estimatePassThroughStepWorkflow(opts: {
     ? await grantConfirmedStepQuote({ claims, body, userId, quote })
     : null;
 
+  // The submit's own ceiling, compared with the submit's own budget
+  // (`submitPassThroughStepWorkflow`, `pricesAuthorFee: false`). A granted `stepQuote`
+  // is the confirmable path that may run a job above the budget, so it is not flagged.
+  const total = Math.max(body.maxBuzz, quotedBuzz ?? body.maxBuzz);
+  const budgetFields = stepQuote
+    ? {}
+    : estimateBudgetFields(total, blockPerCallBudget(claims, { pricesAuthorFee: false }));
+
   return {
     snapshot: {
       // Non-empty sentinel: the SDK's inbound validator drops empty-workflowId
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total: Math.max(body.maxBuzz, quotedBuzz ?? body.maxBuzz) },
+      cost: { total },
       ...(stepQuote ? { stepQuote } : {}),
+      ...budgetFields,
     },
   };
 }
@@ -14096,7 +14432,10 @@ async function submitPassThroughStepWorkflow(opts: {
   // viewer confirms, named by `quoteId` and charged by
   // `submitConfirmedPassThroughStepWorkflow`, never by this function.
   const perCallBudget = blockPerCallBudget(claims, { pricesAuthorFee: false });
-  if (ceiling > perCallBudget) {
+  // `exceedsBuzzBudget` is the predicate the estimate's `overBudget` uses. Its `<= 0`
+  // clause changes nothing here: `ceiling >= maxBuzz >= 1` (schema), so with no budget the
+  // `ceiling > perCallBudget` half already refuses.
+  if (exceedsBuzzBudget(ceiling, perCallBudget)) {
     return {
       snapshot: {
         workflowId: 'failed',
@@ -14291,7 +14630,7 @@ async function submitPassThroughStepWorkflow(opts: {
         steps: [orchestratorStep as any],
         tags,
         currencies,
-        ...blockOutputClamp(capOutput, allowMatureContent),
+        ...outputRestrictions(capOutput, allowMatureContent),
         externalId: blockExternalId,
       },
     });
@@ -14677,6 +15016,12 @@ async function estimateMultiStepWorkflow(opts: {
   // One local feeds both the sum and `cost.authorFee`, so they cannot disagree.
   const shownAuthorFeeBuzz = authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0;
   const shownBuzz = quote.quotedBuzz + shownAuthorFeeBuzz;
+  // The submit's static gate: the whole workflow, fee included, against the workflow
+  // ceiling (`submitMultiStepWorkflow`, `pricesAuthorFee: true`). No confirmable path.
+  const workflowCeiling = multiStepWorkflowCeiling(
+    blockPerCallBudget(claims, { pricesAuthorFee: true }),
+    prepared.steps.length
+  );
 
   return {
     snapshot: {
@@ -14685,6 +15030,7 @@ async function estimateMultiStepWorkflow(opts: {
       workflowId: 'wf_estimate',
       status: 'pending' as const,
       cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz },
+      ...estimateBudgetFields(shownBuzz, workflowCeiling),
     },
   };
 }
@@ -14788,7 +15134,9 @@ async function submitMultiStepWorkflow(opts: {
   // (1) STATIC pre-submit gate: the whole workflow, fee included, must fit under
   // the ceiling. A zero ceiling refuses everything — without that clause an
   // unquoted workflow would reserve 0 against a ceiling of 0 and pass.
-  if (workflowCeiling <= 0 || reserveBuzz > workflowCeiling) {
+  // `exceedsBuzzBudget` (the estimate's `overBudget` predicate) is exactly
+  // `workflowCeiling <= 0 || reserveBuzz > workflowCeiling`.
+  if (exceedsBuzzBudget(reserveBuzz, workflowCeiling)) {
     return {
       snapshot: {
         workflowId: 'failed',
@@ -14969,7 +15317,7 @@ async function submitMultiStepWorkflow(opts: {
         steps: orchestratorSteps as any,
         tags,
         currencies,
-        ...blockOutputClamp(capOutput, allowMatureContent),
+        ...outputRestrictions(capOutput, allowMatureContent),
         ...(body.arguments ? { arguments: body.arguments } : {}),
         // Which steps this submit named, so a later poll can tell them from a
         // step the orchestrator added. See `WORKFLOW_METADATA_BLOCK_STEPS_KEY`.
@@ -15338,10 +15686,7 @@ async function previewQuoteGrantFor(
   const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
   if (!rate.allowed) {
     recordBridgeRateLimitRefusal('previewQuoteGrant', 'catalog', claims, rate.retryAfterSeconds);
-    throw new TRPCError({
-      code: 'TOO_MANY_REQUESTS',
-      message: 'Rate limit exceeded, please retry shortly.',
-    });
+    throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
   }
   const binding = {
     userId: auth.userId,
@@ -15450,10 +15795,7 @@ async function consentQuoteGrantFor(
   const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
   if (!rate.allowed) {
     recordBridgeRateLimitRefusal('consentQuoteGrant', 'catalog', claims, rate.retryAfterSeconds);
-    throw new TRPCError({
-      code: 'TOO_MANY_REQUESTS',
-      message: 'Rate limit exceeded, please retry shortly.',
-    });
+    throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
   }
   const { recordQuoteGrantConsent } = await import(
     '~/server/services/blocks/block-quote-grant.service'
@@ -15535,10 +15877,7 @@ async function consentQuoteGrantStandingFor(
       claims,
       rate.retryAfterSeconds
     );
-    throw new TRPCError({
-      code: 'TOO_MANY_REQUESTS',
-      message: 'Rate limit exceeded, please retry shortly.',
-    });
+    throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
   }
   const refuse = (message: string): never => {
     throw new TRPCError({ code: 'FORBIDDEN', message });
@@ -15574,10 +15913,12 @@ async function consentQuoteGrantStandingFor(
   const limit = await scopeGrant.readConsentDailyLimit(auth.userId, claims.appBlockId, quote.total);
   if (!limit || limit.exceeds) refuse('this job does not fit what is left of your daily limit');
   if (!(await rateLimit.claimBlockStandingConsentSlot(auth.userId, claims.appBlockId))) {
-    throw new TRPCError({
-      code: 'TOO_MANY_REQUESTS',
-      message: 'too many jobs without asking in the last minute',
-    });
+    // The claim reads no TTL: the window's length bounds the wait.
+    throwAppRateLimited(
+      'apps.standing-consent',
+      BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS,
+      'too many jobs without asking in the last minute'
+    );
   }
   const updated = await recordStepQuoteStandingConsent(input.quoteId, binding, sessionUserId);
   if (!updated) {
@@ -15617,10 +15958,7 @@ async function authorizeOutputUnlockRequest(blockToken: string, sessionUserId: n
   const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
   if (!rate.allowed) {
     recordBridgeRateLimitRefusal('unlockOutput', 'catalog', claims, rate.retryAfterSeconds);
-    throw new TRPCError({
-      code: 'TOO_MANY_REQUESTS',
-      message: 'Rate limit exceeded, please retry shortly.',
-    });
+    throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
   }
   return { claims, userId };
 }
@@ -15636,14 +15974,9 @@ async function outputUnlockDeps(opts: {
   ctx: Context;
   claims: BlockClaims;
   userId: number;
-  /**
-   * The signed-in viewer's own mature-content setting, from the SESSION (already asserted to be
-   * the token subject). `getBlockSessionUser` does not select it, so it cannot come from there.
-   */
-  showNsfw: boolean;
   workflowId: string;
 }) {
-  const { ctx, claims, userId, showNsfw, workflowId } = opts;
+  const { ctx, claims, userId, workflowId } = opts;
   const [unlockService, { acquireOutputUnlockLock }, orchestration, workflows] = await Promise.all([
     import('~/server/services/blocks/block-output-unlock.service'),
     import('~/server/services/blocks/block-output-unlock-lock'),
@@ -15657,16 +15990,21 @@ async function outputUnlockDeps(opts: {
     assertUnlockAllowed: () =>
       orchestration.assertUnlockAllowed({
         domain: resolveBlockMaturity(claims).isGreen ? 'green' : 'red',
-        showNsfw,
       }),
     assertUnlockReleasesOutput: async () =>
-      orchestration.assertUnlockReleasesOutput({ token: await token(), workflowId }),
-    liftRestriction: async () =>
-      workflows.liftWorkflowMatureRestriction({
+      orchestration.assertUnlockReleasesOutput({
+        token: await token(),
+        workflowId,
+        outsideComicEditor: true,
+      }),
+    liftRestriction: async () => {
+      await assertCallerCanSpendOnRunningWork(userId, ctx.req);
+      return workflows.liftWorkflowMatureRestriction({
         token: await token(),
         workflowId,
         signal: AbortSignal.timeout(unlockService.OUTPUT_UNLOCK_ORCHESTRATOR_TIMEOUT_MS),
-      }),
+      });
+    },
     acquireLock: () => acquireOutputUnlockLock(workflowId),
     warnChargedNotReleased: (entry) => {
       recordBlockUnlockChargedNotReleased(entry.readBackFailed);
@@ -15675,6 +16013,10 @@ async function outputUnlockDeps(opts: {
         name: 'app-block-unlock-charged-not-released',
         details: entry,
       });
+    },
+    warnOutcomeUnknown: (entry) => {
+      recordBlockUnlockOutcomeUnknown();
+      logToAxiom({ type: 'warning', name: 'app-block-unlock-outcome-unknown', details: entry });
     },
   };
   return { deps, unlockService };
@@ -15694,7 +16036,7 @@ type QuotedGrantSubmitPlan = {
   invocation: { step: string; variant: string };
   /** Constant settle labels (metric cardinality). */
   settle: { engine: string; recipe: string };
-  /** Hold the output to PG-13 (`blockOutputClamp`). */
+  /** Hold the output to PG-13 (`outputRestrictions`). */
   capOutput?: boolean;
 };
 
@@ -15829,10 +16171,11 @@ async function submitConfirmedQuoteWorkflow(opts: {
     // would let earlier-consented quotes be bunched. After the quote claim, so the slot is spent
     // on a real attempt; fails closed (a store error refuses), and the quote is used up.
     if (standing && !(await claimBlockStandingSubmitSlot(userId, claims.appBlockId))) {
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: 'too many jobs without asking in the last minute',
-      });
+      throwAppRateLimited(
+        'apps.standing-submit',
+        BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS,
+        'too many jobs without asking in the last minute'
+      );
     }
     if (quote.bodyHash !== (await arm.bodyHash())) {
       throw new TRPCError({
@@ -16014,7 +16357,7 @@ async function submitConfirmedQuoteWorkflow(opts: {
           steps: [plan.step as any],
           tags: plan.tags,
           currencies,
-          ...blockOutputClamp(!!plan.capOutput, allowMatureContent),
+          ...outputRestrictions(!!plan.capOutput, allowMatureContent),
           externalId: blockExternalId,
         },
       });
@@ -16929,7 +17272,7 @@ function buildWorkflowTags(
     // Per-app subqueue tag — the SAME helper `blocks.queryAppWorkflows` filters
     // on, so the STAMP and the READ can never desync (see appBlockTag).
     appBlockTag(claims.appId),
-    `app-block:block:${claims.blockId}`,
+    `${APP_BLOCK_TAG_PREFIX}block:${claims.blockId}`,
     // Per-instance tag — the SAME helper the dev-token publish proof reads
     // (`assertBlockWorkflowTaggedForInstance`).
     appBlockInstanceTag(claims.blockInstanceId),

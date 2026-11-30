@@ -17,6 +17,7 @@
   import { FILES_PROCESSING_MESSAGE, FilesProcessingError } from '$lib/files-processing';
   import { holdsStart, readinessMessage, type ReadinessView } from './uploadReadiness';
   import { MatureRepriceError } from '$lib/mature-charge';
+  import type { RatingCount } from '$lib/nsfw-rating';
   import { serviceStatus } from '$lib/service-status.svelte';
   import BlueFirstNote from '$lib/components/BlueFirstNote.svelte';
   import BlueFirstToggle from '$lib/components/BlueFirstToggle.svelte';
@@ -101,8 +102,9 @@
     repeated,
     trainsPairs = false,
     matureCount: scannedMature,
+    matureRatings = [],
     readiness = { kind: 'off' },
-    readinessUnusableCount,
+    readinessRemoveCount,
     onCheckReadinessAgain,
     onRemoveFiles,
     onStart,
@@ -131,10 +133,12 @@
     trainsPairs?: boolean;
     /** Trainable images whose upload scan rated them mature (R and up). */
     matureCount: number;
+    /** `matureCount` by rating, when the upload scan's ratings account for it. */
+    matureRatings?: RatingCount[];
     /** Whether every dataset file is ready to train; `off` leaves Start to the other checks. */
     readiness?: ReadinessView;
-    /** How many images or pairs Remove takes out when files can't be used. */
-    readinessUnusableCount?: number;
+    /** How many images or pairs Remove takes out when files can't be used or stay stuck processing. */
+    readinessRemoveCount?: number;
     onCheckReadinessAgain: () => void;
     onRemoveFiles: (blobIds: string[]) => void;
     onStart: (
@@ -223,6 +227,10 @@
   let refusedMature = $state(0);
   const matureCount = $derived(Math.max(scannedMature, refusedMature));
   const mature = $derived(matureCount > 0);
+  // The server's count can include images the upload scan never rated; then no breakdown adds up.
+  const matureBreakdown = $derived(
+    matureRatings.reduce((sum, r) => sum + r.count, 0) === matureCount ? matureRatings : []
+  );
 
 
   const OPTIMIZERS = ['AdamW8Bit', 'Adafactor', 'Prodigy', 'Automagic'];
@@ -575,7 +583,7 @@
   );
   const readinessNote = $derived(
     readinessMessage(readiness, {
-      unusableCount: readinessUnusableCount,
+      removeCount: readinessRemoveCount,
       noun: trainsPairs ? 'pair' : 'file',
     })
   );
@@ -1114,7 +1122,9 @@
         <span>
           {matureCount}
           {matureCount === 1 ? 'image in your dataset was' : 'images in your dataset were'} rated
-          <strong>mature</strong> (R or above).
+          <strong>mature</strong>{#if matureBreakdown.length > 0}:
+            {matureBreakdown.map((r) => `${r.count} ${r.label}`).join(', ')}.{:else}
+            (R or above).{/if}
           {#if scannedMature > 0}
             <button type="button" onclick={onShowMature} class="font-semibold text-primary hover:underline">
               See which
@@ -1209,10 +1219,18 @@
         {#if readiness.kind === 'unusable'}
           {@const blobIds = readiness.blobIds}
           <Button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
-            Remove {(readinessUnusableCount ?? blobIds.length) === 1 ? 'it' : 'them'}
+            Remove {(readinessRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
           </Button>
         {:else if readiness.kind === 'slow'}
-          <Button variant="outline" size="sm" onclick={onCheckReadinessAgain}>Check again</Button>
+          {@const blobIds = readiness.blobIds}
+          <div class="flex gap-2">
+            <Button variant="outline" size="sm" onclick={onCheckReadinessAgain}>Check again</Button>
+            {#if blobIds.length > 0}
+              <Button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
+                Remove {(readinessRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
+              </Button>
+            {/if}
+          </div>
         {/if}
       </div>
     {:else if filesProcessing}

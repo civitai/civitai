@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
-	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
-	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
@@ -45,22 +45,19 @@ func (s *Server) ShadowV1ModelsIDHandler(w http.ResponseWriter, r *http.Request)
 	s.shadowHandler(w, r, EndpointV1ModelsID) //nolint:contextcheck // the sample is compared after the 202 is written, on the server's background context: it must outlive the request
 }
 
-// v1ModelsRoute is compare's dispatch for the two model endpoints: the request rebuild, the compute
-// (with the response headers the public route writes, v1ModelsCompute) and the classification (both
-// bodies are plain JSON, compared with shadow.CompareJSON).
+// v1ModelsRoute is compare's dispatch for the two model endpoints: the request rebuild and the compute
+// (with the response headers the public route writes, v1ModelsCompute). How the answers are compared
+// is CompareSelection's.
 func (s *Server) v1ModelsRoute(endpoint string) (
 	build func(context.Context, ShadowRequest) (*http.Request, error),
 	compute func(context.Context, *http.Request) (*computed, error),
-	classify func(*shadow.Report, []byte, []byte) string,
 	ok bool,
 ) {
 	switch endpoint {
-	case EndpointV1Models:
-		return SyntheticV1ModelsRequest, s.v1ModelsCompute(endpoint, false), shadow.ClassifyJSON, true
-	case EndpointV1ModelsID:
-		return SyntheticV1ModelsRequest, s.v1ModelsCompute(endpoint, false), ClassifyV1ModelID, true
+	case EndpointV1Models, EndpointV1ModelsID:
+		return SyntheticV1ModelsRequest, s.v1ModelsCompute(endpoint, false), true
 	}
-	return nil, nil, nil, false
+	return nil, nil, false
 }
 
 // ClassifyV1ModelID classifies a `[id]` comparison: one model, so no order or membership within it —
@@ -78,12 +75,24 @@ func ClassifyV1ModelID(r *shadow.Report, goBody, _ []byte) string {
 	return "fields"
 }
 
+// SampleCredentialHeader is the header a credentialed `[id]` sample carries in place of its key (the
+// Node sampler's FEED_GO_SHADOW_V1_MODELS_CREDENTIALS, src/server/trpc/feed-go-shadow-credential.ts):
+// the credential's description (auth.SampleCredential*). Read off a sample only
+// (SyntheticV1ModelsRequest moves it onto the rebuilt request's context and off its headers), never
+// off a public request's headers.
+const SampleCredentialHeader = "x-feed-go-credential" //nolint:gosec // G101: a header name, not a credential
+
 // SyntheticV1ModelsRequest rebuilds the REST request a v1-models sample describes: its path and raw
 // query string as Node received them, and the forwarded headers. It is marked as a sample
 // (withSampled): its verified-crawler header is the app's own decision, and `[id]` reads the origin
-// cache as a sample does (v1models.NodeBuiltWindow).
+// cache as a sample does (v1models.NodeBuiltWindow). A credential description (SampleCredentialHeader)
+// goes on its context, not its headers.
 func SyntheticV1ModelsRequest(ctx context.Context, req ShadowRequest) (*http.Request, error) {
-	r, err := http.NewRequestWithContext(withSampled(auth.WithRedactedCredentials(ctx)), http.MethodGet, V1ModelsPath, nil)
+	ctx = withSampled(auth.WithRedactedCredentials(ctx))
+	if v, ok := req.Headers[SampleCredentialHeader]; ok {
+		ctx = auth.WithSampleCredential(ctx, v)
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, V1ModelsPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +103,9 @@ func SyntheticV1ModelsRequest(ctx context.Context, req ShadowRequest) (*http.Req
 	r.URL = &url.URL{Path: path, RawQuery: req.Input}
 	r.RequestURI = ""
 	for k, v := range req.Headers {
+		if k == SampleCredentialHeader {
+			continue
+		}
 		r.Header.Set(k, v)
 	}
 	if h := req.Headers["host"]; h != "" {
@@ -119,7 +131,7 @@ func v1ModelsAnswer(ans *v1models.Answer) (*computed, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, cached: ans.Cached, notFound: ans.NotFound}, nil
+	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, cached: ans.Cached, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent}, nil
 }
 
 // sampledRequest reports whether r was rebuilt from a Node sample (withSampled): `[id]` then reads the
@@ -142,11 +154,11 @@ func (s *Server) trainingDataVouch(r *http.Request) (string, *v1models.TrainingD
 }
 
 func (s *Server) regionRestricted(r *http.Request) bool {
-	return browsing.IsRegionRestricted(s.RegionRules, countryOf(r), r.Header.Get("cf-region-code"), time.Now())
+	return regionMatches(s.RegionRules, r)
 }
 
 // computeV1Models answers a REST `/api/v1/models` request (the MixedAuthEndpoint handler) for a
-// signed-out caller; a session or an API credential falls back.
+// signed-out caller; a session or an API credential falls back, whatever V1BearerAuth says.
 func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*computed, error) {
 	if s.V1Models == nil || s.V1Models.Deps == nil {
 		return nil, fallback.New("v1-models-unconfigured")
@@ -155,21 +167,25 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 		return nil, fallback.New("method")
 	}
 	// Parsed before the session: Node answers a 400/401/429 without it.
-	if _, err := v1models.ParseList(r.URL.RawQuery); err != nil {
+	if _, err := s.V1Models.Deps.ParseList(r.URL.RawQuery, !sampledRequest(r)); err != nil {
 		return nil, err
 	}
-	// An API credential falls back (the route's block-scope middleware decides it; DESIGN.md §4.2).
-	if auth.HasAPICredential(r) {
-		return nil, fallback.New("bearer-token")
-	}
-	user, err := s.Resolver.Resolve(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	if user != nil {
-		// The viewer reaches the query (own-content carve-outs), the file preference and the metric
-		// privacy: not ported.
-		return nil, fallback.New("v1-models-session")
+	// With V1ModelsServeCredential the public route already decided the API credential as one Node
+	// searches for signed out (v1ListCredential): its session comes from the key alone, the cookies are
+	// not read. Otherwise an API credential falls back (DESIGN.md §4.2).
+	if !listSignedOut(ctx) {
+		if auth.HasAPICredential(r) {
+			return nil, fallback.New("bearer-token")
+		}
+		user, err := s.Resolver.Resolve(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		if user != nil {
+			// The viewer reaches the query (own-content carve-outs), the file preference and the metric
+			// privacy: not ported.
+			return nil, fallback.New("v1-models-session")
+		}
 	}
 	host, err := v1ModelsHost(r)
 	if err != nil {
@@ -178,7 +194,7 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 	sqlHash, rules := s.trainingDataVouch(r)
 	ans, err := v1models.ServeList(ctx, s.V1Models.Deps, s.V1Models.Users, v1models.ListRequest{
 		Query: r.URL.RawQuery, Path: r.URL.Path, Host: host, RegionRestricted: s.regionRestricted(r),
-		TrainingDataSQL: sqlHash, Rules: rules,
+		TrainingDataSQL: sqlHash, Rules: rules, Serving: !sampledRequest(r),
 	})
 	if err != nil {
 		return nil, err
@@ -187,8 +203,8 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 }
 
 // computeV1ModelsID answers a REST `/api/v1/models/[id]` request (the PublicEndpoint handler: no
-// session is read, so a cookie changes nothing). An API credential falls back: the block-scope
-// middleware decides it.
+// session is read, so a cookie changes nothing). An Authorization header falls back (the block-scope
+// middleware reads it) unless v1DetailCredential already decided it (V1BearerAuth).
 func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*computed, error) {
 	if s.V1Models == nil || s.V1Models.Deps == nil {
 		return nil, fallback.New("v1-models-unconfigured")
@@ -196,7 +212,8 @@ func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*compu
 	if r.Method != http.MethodGet {
 		return nil, fallback.New("method")
 	}
-	if r.Header.Get("authorization") != "" {
+	// With V1BearerAuth the credential was decided before this (auth.Resolver.DetailCredential).
+	if !credentialDecided(ctx) && r.Header.Get("authorization") != "" {
 		return nil, fallback.New("bearer-token")
 	}
 	id, ok := strings.CutPrefix(r.URL.Path, V1ModelsPath+"/")
@@ -216,4 +233,82 @@ func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*compu
 		return nil, err
 	}
 	return v1ModelsAnswer(ans)
+}
+
+// V1ViewerAPIKey is the viewer class (feed_go_shadow_compare_viewer_total) of an `[id]` sample that
+// carried an API credential and was computed (V1BearerAuth).
+const V1ViewerAPIKey = "api-key"
+
+// V1ModelsViewerAPIKeySignedOut is the viewer class of a public list answer to an API key Node
+// searches for signed out (v1ListCredential): the one class of a list answer the serve-side parity
+// sampler replays with its credential (parityReplaysCredential).
+const V1ModelsViewerAPIKeySignedOut = "api-key-signed-out" //nolint:gosec // G101: a metric label value, not a credential
+
+type credentialDecidedKey struct{}
+
+// credentialDecided reports whether v1DetailCredential already decided the `[id]` request's
+// credential: the port then answers it as for any caller.
+func credentialDecided(ctx context.Context) bool {
+	v, _ := ctx.Value(credentialDecidedKey{}).(bool)
+	return v
+}
+
+// v1DetailCredential decides an `[id]` request's credential as the Node route does (V1BearerAuth;
+// auth.Resolver.DetailCredential): nil when Node answers it with the body it gives any caller, else
+// the fallback. The returned context marks the decision for the port; apiKey reports whether the
+// request carried an API credential (an Authorization header of any value, or a `?token=`), for the
+// viewer class. The list never comes here: its credential is v1ListCredential's (public route only).
+func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (context.Context, bool, error) {
+	apiKey := len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery)
+	if s.Resolver == nil {
+		if apiKey {
+			return ctx, apiKey, fallback.New("bearer-token")
+		}
+		return ctx, apiKey, fallback.New("v1-models-unconfigured")
+	}
+	if err := s.Resolver.DetailCredential(ctx, r); err != nil {
+		return ctx, apiKey, err
+	}
+	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil
+}
+
+type listSignedOutKey struct{}
+
+// listSignedOut reports whether v1ListCredential decided the list request's API credential as one
+// Node searches for signed out: the port then answers it with no viewer, without reading a session.
+// Only that function sets it, and only on the public route (V1ModelsServeCredential).
+func listSignedOut(ctx context.Context) bool {
+	v, _ := ctx.Value(listSignedOutKey{}).(bool)
+	return v
+}
+
+// carriesListCredential is the list's credential test, as v1ModelsPreflight reads it: an
+// Authorization line of any value, an empty one included, or any non-empty `token` query value
+// (auth.AnyQueryToken).
+func carriesListCredential(r *http.Request) bool {
+	return len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery)
+}
+
+// v1ListCredential decides a public list request's API credential (V1ModelsServeCredential;
+// auth.Resolver.ListCredential; DESIGN.md §16.12), counting its key class
+// (feed_go_v1_models_list_key_total). nil, with the returned context marked (listSignedOut), means
+// Node answers it with the signed-out body; otherwise the fallback. A key that Node would search as
+// signed out still falls back when the query names one of the caller's own lists
+// (auth.ListOwnListKeys: `v1-models-key-own-list`), whose viewer is the key's user.
+func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context.Context, error) {
+	class, err := s.Resolver.ListCredential(ctx, r)
+	s.Metrics.V1ModelsListKey.WithLabelValues(EndpointV1Models, class).Inc()
+	if err != nil {
+		return ctx, err
+	}
+	params, err := feed.ParseSearch(r.URL.RawQuery)
+	if err != nil {
+		return ctx, fallback.New("v1-models-query-encoding")
+	}
+	for _, p := range params {
+		if slices.Contains(auth.ListOwnListKeys, p.Key) {
+			return ctx, fallback.New("v1-models-key-own-list")
+		}
+	}
+	return context.WithValue(ctx, listSignedOutKey{}, true), nil
 }

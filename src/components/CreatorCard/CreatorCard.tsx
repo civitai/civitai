@@ -5,14 +5,13 @@ import { Tooltip } from '~/components/MantineOverlays';
 import { IconShoppingBag } from '@tabler/icons-react';
 import { ChatUserButton } from '~/components/Chat/ChatUserButton';
 import { NextLink } from '~/components/NextLink/NextLink';
-import { DomainIcon } from '~/components/DomainIcon/DomainIcon';
+import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { FollowUserButton } from '~/components/FollowUserButton/FollowUserButton';
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
-import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
+import { UserAvatarBase } from '~/components/UserAvatar/UserAvatarBase';
 import { constants } from '~/server/common/constants';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import { formatDate } from '~/utils/date-helpers';
-import { getDomainLinkLabel, sortDomainLinks } from '~/utils/domain-link';
 import { trpc } from '~/utils/trpc';
 import { TipBuzzButton } from '../Buzz/TipBuzzButton';
 import { UserStatBadges } from '../UserStatBadges/UserStatBadges';
@@ -61,7 +60,7 @@ export function CreatorCard({
       <Card.Section>
         <Stack gap="xs" p="xs">
           <Group align="center" justify="space-between">
-            <UserAvatar
+            <UserAvatarBase
               size="sm"
               avatarProps={{ size: 32 }}
               user={creator}
@@ -71,12 +70,11 @@ export function CreatorCard({
               }
               withUsername
               linkToProfile
-              withHoverCard={false}
               withShowcaseHat
             />
             {withActions && (
               <Group gap={8} wrap="nowrap">
-                {tipsEnabled && (
+                {tipsEnabled && !isMemorializedCreator(creator) && (
                   <TipBuzzButton
                     toUserId={creator.id}
                     entityId={tipBuzzEntityId}
@@ -85,7 +83,9 @@ export function CreatorCard({
                     size="compact-xs"
                   />
                 )}
-                <ChatUserButton user={creator} label="" size="compact-xs" />
+                {!isMemorializedCreator(creator) && (
+                  <ChatUserButton user={creator} label="" size="compact-xs" />
+                )}
                 <FollowUserButton userId={creator.id} size="compact-xs" />
               </Group>
             )}
@@ -111,19 +111,7 @@ export function CreatorCard({
           py={5}
         >
           <Group gap={4}>
-            {sortDomainLinks(creator.links).map((link, index) => (
-              <LegacyActionIcon
-                key={index}
-                component="a"
-                href={link.url}
-                target="_blank"
-                rel="nofollow noreferrer"
-                size={32}
-                aria-label={getDomainLinkLabel(link)}
-              >
-                <DomainIcon domain={link.domain} size={20} />
-              </LegacyActionIcon>
-            ))}
+            <DomainLinkIcons links={creator.links} size={32} iconSize={20} />
           </Group>
         </Card.Section>
       ) : null}
@@ -176,7 +164,7 @@ export const CreatorCardV2 = ({
                     </LegacyActionIcon>
                   </Tooltip>
                 )}
-                {tipsEnabled && (
+                {tipsEnabled && !isMemorializedCreator(creator) && (
                   <TipBuzzButton
                     toUserId={creator.id}
                     size="xs"
@@ -190,16 +178,18 @@ export const CreatorCardV2 = ({
                     h={32}
                   />
                 )}
-                <ChatUserButton
-                  user={creator}
-                  size="xs"
-                  label=""
-                  radius="xl"
-                  color="gray"
-                  variant="filled"
-                  w={32}
-                  h={32}
-                />
+                {!isMemorializedCreator(creator) && (
+                  <ChatUserButton
+                    user={creator}
+                    size="xs"
+                    label=""
+                    radius="xl"
+                    color="gray"
+                    variant="filled"
+                    w={32}
+                    h={32}
+                  />
+                )}
                 <FollowUserButton
                   userId={creator.id}
                   size="xs"
@@ -214,6 +204,9 @@ export const CreatorCardV2 = ({
     />
   );
 };
+
+const isMemorializedCreator = (creator: object) =>
+  'memorialized' in creator && creator.memorialized === true;
 
 type Props = {
   user: { id: number } & Partial<UserWithCosmetics>;

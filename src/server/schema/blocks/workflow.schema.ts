@@ -25,6 +25,7 @@ import {
   SOURCE_IMAGE_URL_MAX,
 } from '~/server/schema/blocks/civitai-image-url';
 import type { ModelSubstitutionReason } from '~/shared/generation/model-substitution';
+import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 import { BLOCK_ESTIMATE_BATCH_MAX_CELLS } from '~/shared/constants/block-estimate-batch.constants';
 import { aiToolkitTrainingParamsSchema } from '~/server/schema/orchestrator/training.schema';
 import {
@@ -1611,6 +1612,19 @@ export type BlockWorkflowSnapshot = {
    */
   stepQuote?: BlockStepQuote;
   /**
+   * `true` on an ESTIMATE whose submit is certain to be refused for budget: `cost.total`
+   * exceeds the `budget` its submit compares it with (or there is none) and no viewer-confirmed
+   * quote applies (`stepQuote` is absent). The estimate itself stays a priced, pending
+   * snapshot; an app should show this beside the price and not offer to spend. Set by
+   * the pass-through `kind:'step'` and the `kind:'workflow'` estimates; OMITTED when the
+   * job fits. 🔴 WIRE CONTRACT: additive; mirrored by `@civitai/app-sdk` in its own repo.
+   */
+  overBudget?: true;
+  /** The limit `overBudget` was judged against, as its submit's gate computes it: the
+   *  token's per-call budget for a step, the whole-workflow ceiling (per-call × steps,
+   *  bounded) for `kind:'workflow'`. Present only with `overBudget`. */
+  budget?: number;
+  /**
    * Labels for the 3D models (`Model3dBlob`, `type: 'model3d'`) a pass-through step
    * produced. Every one of those urls is ALSO in `imageUrls`, unchanged — this only
    * says which entry is which: `format` is the orchestrator blob's own `format`
@@ -1668,6 +1682,15 @@ export type BlockWorkflowSnapshot = {
    * never carries it. 🔴 WIRE CONTRACT: additive; mirrored by `@civitai/app-sdk`.
    */
   throttled?: true;
+  /**
+   * The retry meta of the rate limit that refused this request: which limit, when to retry
+   * and, for a limit that publishes them, its counts. Present on a `failed` snapshot the host
+   * built from a rate-limited refusal (`failureSnapshot`), and on a `throttled` reply when a
+   * rate limit shed the poll or cancel. Absent on every other snapshot. The same shape as the
+   * `rateLimit` on a bridge error reply. 🔴 WIRE CONTRACT: additive; mirrored by
+   * `@civitai/app-sdk`.
+   */
+  rateLimit?: RateLimitMeta;
 };
 
 /**

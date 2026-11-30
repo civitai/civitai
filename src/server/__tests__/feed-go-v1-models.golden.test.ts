@@ -10,7 +10,8 @@
  * only the I/O answered from the fixture: the model statement (`pgDbRead.cancellableQuery`, whose SQL
  * is captured), the per-id caches' `fetch`, and the small replica reads.
  *
- * It requires the fixture's `expect.body` to be the exact bytes `res.json` writes, and `expect.sql` the
+ * It requires the fixture's `expect.body` to be the exact bytes `res.json` writes, with the status
+ * `expect.status` (200 when absent; the [id] not-found answer is a 404), and `expect.sql` the
  * model statement this code builds (whitespace-normalised text and its values). feed-go's golden
  * harness (apps/feed-go/internal/v1models/golden_test.go) requires the same bytes and the same
  * statement from Go over the same world, so the two are held to each other through the fixture.
@@ -31,6 +32,12 @@
  * trainingDataListing's statement (`dbRead.$queryRaw`) is captured like the model statement and
  * answered from the fixture's `trainingData` rows of the candidate versions; `expect.trainingDataSql`
  * pins it, its text byte for byte (feed-go hashes those exact bytes to detect drift). isRedCapableHost reads SERVER_DOMAIN_RED* from the environment set below.
+ *
+ * A text `query` (resolveModelSearchIds) is answered from the fixture's `search.hits`, the index's hits
+ * from the first call's offset on; its call (the index, the text and the params) is captured and
+ * pinned as `expect.search`, which feed-go's harness requires its own search call to equal. A page the
+ * catalog thinned is refilled from later hits: those calls, and the statements they lead to, are
+ * pinned in order as `expect.refills`.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { Prisma } from '@prisma/client';
@@ -41,6 +48,7 @@ import { generateETag } from 'next/dist/server/lib/etag';
 import type * as BlockScopeMiddleware from '~/server/middleware/block-scope.middleware';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as FliptClient from '~/server/flipt/client';
+import type * as ImageService from '~/server/services/image.service';
 import type * as MeiliClient from '~/server/meilisearch/client';
 import type * as SystemCache from '~/server/services/system-cache';
 import type * as EnvClient from '~/env/client';
@@ -67,6 +75,15 @@ const IMAGE_LOCATION = 'https://image.example.test/golden';
 const BASE_URL = 'https://site.example.test';
 
 type World = Record<string, any>;
+type GoldenSearchCall = { index: string; q: string; params: Record<string, unknown> };
+type GoldenStatement = { text: string; values: unknown };
+/** The searches after the first, and the model and training data statements after the first. */
+type Refills = {
+  search: GoldenSearchCall[];
+  sql: GoldenStatement[];
+  trainingDataSql: GoldenStatement[];
+};
+
 type Fixture = {
   name: string;
   now: string;
@@ -83,9 +100,15 @@ type Fixture = {
   world: World;
   expect: {
     fallback?: string;
+    /** The status the handler answers with; absent = 200. */
+    status?: number;
     body?: string | null;
     sql?: { text: string; values: unknown[] } | null;
     trainingDataSql?: { text: string; values: unknown[] } | null;
+    /** The text search's call (`index.search(q, params)`), when Node made one. */
+    search?: { index: string; q: string; params: Record<string, unknown> } | null;
+    /** The refill rounds after the first search, when Node made any. */
+    refills?: Refills;
   };
 };
 
@@ -108,6 +131,7 @@ const state = vi.hoisted(() => ({
   world: {} as Record<string, any>,
   sql: [] as { text: string; values: unknown[] }[],
   trainingDataSql: [] as { text: string; values: unknown[] }[],
+  search: [] as { index: string; q: string; params: Record<string, unknown> }[],
   // The header cases run the real endpoint wrappers; the body cases pass straight to the handler.
   realWrappers: false,
 }));
@@ -172,18 +196,16 @@ vi.mock('~/server/services/model-file.service', async (importOriginal) => ({
 }));
 
 vi.mock('~/server/services/image.service', async (importOriginal) => {
-  const { onlySelectableLevels } = await import('~/shared/constants/browsingLevel.constants');
+  const original = await importOriginal<typeof ImageService>();
   return {
-    ...(await importOriginal<Record<string, unknown>>()),
+    ...original,
     getImagesForModelVersion: vi.fn(),
-    // imagesForModelVersionsCache with its appendFn: the images at a selectable level, each image's
+    // imagesForModelVersionsCache with its appendFn: the images its own filter keeps, each image's
     // `tags` from tagIdsForImagesCache.
     getImagesForModelVersionCache: vi.fn(async (ids: number[]) => {
       const out = records(state.world.images, ids);
       for (const entry of Object.values(out)) {
-        entry.images = entry.images.filter(
-          (image: { nsfwLevel: number }) => onlySelectableLevels(image.nsfwLevel) !== 0
-        );
+        entry.images = entry.images.filter(original.isShowcaseCacheImage);
         for (const image of entry.images) {
           const t = state.world.imageTags?.[image.id];
           image.tags = t && t !== 'notFound' ? t.tags : [];
@@ -333,9 +355,23 @@ vi.mock('~/server/middleware/block-scope.middleware', async (importOriginal) => 
   };
 });
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (handler: any) => handler }));
+// The text search (resolveModelSearchIds): the call is captured, its params as JSON.stringify sends
+// them (undefined members dropped), and answered with the fixture's `search.hits` from the first
+// call's offset: a call at `offset` gets the `limit` hits from there. A fixture without `search` has
+// no search answer: a call then fails the case.
 vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
   ...(await importOriginal<typeof MeiliClient>()),
-  searchClient: undefined,
+  searchClient: {
+    index: (index: string) => ({
+      search: async (q: string, params: Record<string, unknown>) => {
+        state.search.push({ index, q, params: JSON.parse(JSON.stringify(params)) });
+        const hits = state.world.search?.hits as number[] | undefined;
+        if (!hits) throw new Error('the fixture has no search answer');
+        const at = Number(params.offset ?? 0) - Number(state.search[0].params.offset ?? 0);
+        return { hits: hits.slice(at, at + Number(params.limit)).map((id) => ({ id })) };
+      },
+    }),
+  },
   withMeili: (_op: string, fn: () => unknown) => fn(),
 }));
 vi.mock('~/env/client', async (importOriginal) => {
@@ -405,8 +441,10 @@ const fixtures = loadFixtures();
 
 describe('feed-go /api/v1/models golden fixtures: the real Node answer', () => {
   it('finds the fixtures (a glob that matched nothing would pass every case below)', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(31);
-    expect(fixtures.filter(({ fx }) => !fx.expect.fallback).length).toBeGreaterThanOrEqual(24);
+    expect(fixtures.length).toBeGreaterThanOrEqual(38);
+    expect(fixtures.filter(({ fx }) => !fx.expect.fallback).length).toBeGreaterThanOrEqual(29);
+    // The text search is reached: fixtures whose search call Node makes.
+    expect(fixtures.filter(({ fx }) => fx.expect.search).length).toBeGreaterThanOrEqual(4);
     // The Training Data listing is reached: fixtures whose statement Node sends.
     expect(fixtures.filter(({ fx }) => fx.expect.trainingDataSql).length).toBeGreaterThanOrEqual(5);
   });
@@ -426,21 +464,50 @@ describe('feed-go /api/v1/models golden fixtures: the real Node answer', () => {
             values: jsonValue(state.trainingDataSql[0].values),
           }
         : null;
-      const actual = { status: res.statusCode, body, sql, trainingDataSql };
-      expect(state.sql.length, `${file}: one model statement at most`).toBeLessThanOrEqual(1);
-      expect(
-        state.trainingDataSql.length,
-        `${file}: one training data statement at most`
-      ).toBeLessThanOrEqual(1);
+      const search = state.search[0] ?? null;
+      const refills: Refills | undefined =
+        state.search.length > 1
+          ? {
+              search: state.search.slice(1),
+              sql: state.sql
+                .slice(1)
+                .map((s) => ({ text: normalizeSql(s.text), values: jsonValue(s.values) })),
+              trainingDataSql: state.trainingDataSql
+                .slice(1)
+                .map((s) => ({ text: s.text, values: jsonValue(s.values) })),
+            }
+          : undefined;
+      const actual = { status: res.statusCode, body, sql, trainingDataSql, search, refills };
+      if (!refills) {
+        expect(state.sql.length, `${file}: one model statement at most`).toBeLessThanOrEqual(1);
+        expect(
+          state.trainingDataSql.length,
+          `${file}: one training data statement at most`
+        ).toBeLessThanOrEqual(1);
+      }
       const want = f.expect.trainingDataSql;
       expect(
         actual,
-        `GOLDEN-ACTUAL ${file} ${JSON.stringify({ body, sql, trainingDataSql })}`
+        `GOLDEN-ACTUAL ${file} ${JSON.stringify({
+          status: res.statusCode,
+          body,
+          sql,
+          trainingDataSql,
+          search,
+          ...(refills ? { refills } : {}),
+        })}`
       ).toEqual({
-        status: 200,
+        status: f.expect.status ?? 200,
         body: f.expect.body,
         sql: f.expect.sql ? { ...f.expect.sql, text: normalizeSql(f.expect.sql.text) } : null,
         trainingDataSql: want ?? null,
+        search: f.expect.search ?? null,
+        refills: f.expect.refills
+          ? {
+              ...f.expect.refills,
+              sql: f.expect.refills.sql.map((s) => ({ ...s, text: normalizeSql(s.text) })),
+            }
+          : undefined,
       });
     },
     120_000
@@ -461,6 +528,7 @@ async function runFixture(f: Fixture, extraHeaders: Record<string, string>, real
   state.world = f.world;
   state.sql = [];
   state.trainingDataSql = [];
+  state.search = [];
   state.realWrappers = realWrappers;
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(f.now));
@@ -525,7 +593,8 @@ type HeaderCase = {
   name: string;
   fixture: string;
   request: { headers: Record<string, string> };
-  expect: { headers: Record<string, string> };
+  /** status: the status the route answers with; absent = 200. */
+  expect: { status?: number; headers: Record<string, string> };
 };
 
 const headerCases: { file: string; hc: HeaderCase }[] = readdirSync(HEADER_DIR)
@@ -554,7 +623,7 @@ describe('feed-go /api/v1/models header cases: the real Node response headers', 
       expect(
         { status: res.statusCode, headers },
         `HEADERS-ACTUAL ${file} ${JSON.stringify(headers)}`
-      ).toEqual({ status: 200, headers: hc.expect.headers });
+      ).toEqual({ status: hc.expect.status ?? 200, headers: hc.expect.headers });
     },
     120_000
   );

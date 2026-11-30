@@ -448,6 +448,13 @@ describe('block token exchange — dark by default (empty caller allowlist)', ()
     for (let i = 0; i < 120; i++) expect((await exchange(token)).status).toBe(400);
     const res = await exchange(token);
     expect(res.status).toBe(429);
+    // The house meta, naming the per-IP bucket of failed secret checks: an abuse limit, no counts.
+    expect(res.body.rateLimit).toEqual({
+      retryAfterSeconds: 60,
+      retryAt: expect.any(String),
+      id: 'oauth.token-exchange-ip',
+      kind: 'abuse',
+    });
     expect(refusals()).toHaveLength(120);
   });
 });
@@ -482,6 +489,12 @@ describe('block token exchange — the caller', () => {
     const res = await exchange(token, { caller: OTHER_RELAY });
     expect(res.status).toBe(429);
     expect(res.body.error).toBe('rate_limited');
+    expect(res.body.rateLimit).toEqual({
+      retryAfterSeconds: 60,
+      retryAt: expect.any(String),
+      id: 'oauth.token-exchange',
+      kind: 'abuse',
+    });
     expect(refusals()).toHaveLength(3);
   });
 
@@ -744,6 +757,16 @@ describe('block token exchange — the block token', () => {
     expect(privateRun.status).toBe(400);
     expect(privateRun.body.error).toBe('invalid_grant');
     expect(lastReason()).toBe('block token private run');
+    expect(issued()).toEqual([]);
+  });
+
+  it('refuses a token carrying any mintOrigin', async () => {
+    for (const mintOrigin of ['runner', 'live']) {
+      const res = await exchange(await blockToken({ mintOrigin }));
+      expect(res.status, mintOrigin).toBe(400);
+      expect(res.body.error).toBe('invalid_grant');
+      expect(lastReason()).toBe('block token runner token');
+    }
     expect(issued()).toEqual([]);
   });
 

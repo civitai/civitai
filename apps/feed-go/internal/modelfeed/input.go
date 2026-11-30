@@ -3,7 +3,7 @@
 // getModelsInfiniteHandler / getModelsFeed (src/server/controllers/model.controller.ts) →
 // getModelsWithImagesAndModelVersions → getModelsRaw (src/server/services/model.service.ts), for the
 // request shapes it supports. Every other shape is a fallback (package fallback); the supported set is
-// defined in Parse and grows as parity is proven. See DESIGN.md §15.
+// defined in ParseWith and grows as parity is proven. See DESIGN.md §15.
 package modelfeed
 
 import (
@@ -11,7 +11,10 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/inputschema"
@@ -32,7 +35,8 @@ const (
 )
 
 // knownSorts are the ported sorts. Recently Added (getModelsRaw throws without a collection, and with
-// one it joins CollectionItem to order by the item id, which is not ported) falls back.
+// one it joins CollectionItem to order by the item id) is read only with Ports.RecentlyAdded and a
+// collection (ParseWith); otherwise it falls back.
 var knownSorts = map[string]bool{
 	SortHot: true, SortHighestRated: true, SortMostDownloaded: true, SortMostLiked: true,
 	SortMostDiscussed: true, SortMostCollected: true, SortImageCount: true, SortNewest: true, SortOldest: true,
@@ -42,6 +46,9 @@ var knownPeriods = map[string]bool{"AllTime": true, "Day": true, "Week": true, "
 
 // commercialUses is the CommercialUse enum (packages/civitai-db-schema/src/enums.ts).
 var commercialUses = map[string]bool{"None": true, "Image": true, "RentCivit": true, "Rent": true, "Sell": true, "SellMerge": true}
+
+// availabilities is the Availability enum (packages/civitai-db-schema/src/enums.ts).
+var availabilities = map[string]bool{"Public": true, "Unsearchable": true, "Private": true, "EarlyAccess": true}
 
 // checkpointTypes is the CheckpointType enum.
 var checkpointTypes = map[string]bool{"Trained": true, "Merge": true}
@@ -93,12 +100,107 @@ type Input struct {
 	// Favorites is `favorites` (booleanString, default false). getModelsRaw never reads it; only the
 	// personal Hot lead's eligibility does (PersonalHotLeadEligible).
 	Favorites bool
+	// HasIDs is `ids` present at all (read only with Ports.IDs; otherwise `ids` falls back): after
+	// commaDelimitedNumberArray every present value is an array, `[]` included, and any array turns
+	// getModelsRaw's hidePrivateModels off. IDs is that array; a non-empty one filters the page to
+	// those models (`mm."modelId" IN (…)`), an empty one filters nothing.
+	HasIDs bool
+	IDs    []int
+	// Followed is `followed` (booleanString; read only with Ports.Followed, otherwise a truthy value
+	// falls back): any truthy value turns hidePrivateModels off, and for a signed-in viewer the page is
+	// held to the creators they follow.
+	Followed bool
+	// NewCreators is `newCreators` (booleanString; read only with Ports.NewCreators, otherwise a truthy
+	// value falls back): the page is held to the creators on the request's "new & upcoming" board.
+	NewCreators bool
+	// PublishedFrom / PublishedTo are `publishedFrom` / `publishedTo` (read only with
+	// Ports.PublishedRange, otherwise a non-empty one falls back): each a UTC day (its midnight),
+	// both set or neither (zero).
+	PublishedFrom time.Time
+	PublishedTo   time.Time
+	// Query is `query` (z.string().optional(); read only with Ports.Query, otherwise a non-empty one
+	// falls back): getModelsRaw's text search, which holds the page to the search index's hits.
+	Query string
+	// Hidden is `hidden` (booleanString, default false; read only with Ports.Hidden, otherwise a truthy
+	// value falls back): for a signed-in viewer the page is held to the models they hid.
+	Hidden bool
+	// SupportsGeneration is `supportsGeneration` (booleanString; read only with
+	// Ports.SupportsGeneration, otherwise a truthy value falls back): the page is held to the models
+	// with a GenerationCoverage row the viewer's audience counts as covered.
+	SupportsGeneration bool
+	// IsFeatured is `isFeatured` (z.boolean(); read only with Ports.IsFeatured, otherwise true falls
+	// back): the page is held to the featured models (getFeaturedModels).
+	IsFeatured bool
+	// Availability is `availability` (z.enum(Availability); read only with Ports.Availability,
+	// otherwise a value falls back): "" = absent. Present, the page holds the models of exactly that
+	// availability, in place of the default "not Private" filter.
+	Availability string
+	// Pending is `pending` (z.boolean(); read only with Ports.Pending, otherwise true falls back): for
+	// a moderator or a signed-in viewer the page also holds unrated models (a moderator's any, a
+	// viewer's own), and every pending page reads its images with the uncached pending read.
+	Pending bool
+}
+
+// Ports are the input shapes ported behind their own serve switch, each off by default: off, the
+// shape falls back as it always has (`input-ids`, `input-followed`, `input-newCreators`,
+// `input-publishedFrom`, …), so turning one on is the only way it is ever computed (DESIGN.md
+// §15.2.4, §15.2.8, §15.2.9).
+type Ports struct {
+	// IDs is FEED_GO_GETALL_SERVE_INPUT_IDS: compute a request with `ids`.
+	IDs bool
+	// Followed is FEED_GO_GETALL_SERVE_INPUT_FOLLOWED: compute a request with `followed`.
+	Followed bool
+	// HidePaid is FEED_GO_GETALL_SERVE_HIDE_PAID: compute a request with `hidePaid` true (the
+	// free-version rule, DESIGN.md §15.2.7). Off, it is the `input-hidePaid` fallback.
+	HidePaid bool
+	// NewCreators is FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS: compute a request with `newCreators`.
+	NewCreators bool
+	// PublishedRange is FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE: compute a request with
+	// `publishedFrom` / `publishedTo`.
+	PublishedRange bool
+	// Query is FEED_GO_GETALL_SERVE_INPUT_QUERY: compute a request with a text `query` (the search
+	// index's ids, Deps.Search). Off, it is the `input-query` fallback.
+	Query bool
+	// Hidden is FEED_GO_GETALL_SERVE_INPUT_HIDDEN: compute a request with `hidden`. Off, it is the
+	// `input-hidden` fallback.
+	Hidden bool
+	// RecentlyAdded is FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED: compute the Recently Added sort beside
+	// a collection (the CollectionItem join, ordered by the item id). Off, it is the
+	// `model-sort-recently-added` fallback, as it stays without a collection (Node's 400).
+	RecentlyAdded bool
+	// SupportsGeneration is FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION: compute a request with
+	// `supportsGeneration`. Off, a truthy one is the `input-supportsGeneration` fallback.
+	SupportsGeneration bool
+	// IsFeatured is FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED: compute a request with `isFeatured` (the
+	// featured list's cached entry, Deps.Featured). Off, `isFeatured: true` is the `input-isFeatured`
+	// fallback.
+	IsFeatured bool
+	// Availability is FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY: compute a request with `availability`.
+	// Off, a value is the `input-availability` fallback.
+	Availability bool
+	// Page is FEED_GO_GETALL_SERVE_INPUT_PAGE: answer a request naming `page` with the app's ZodError
+	// 400 (PageRefusal) where that is the schema's only issue. Off, it is the `input-page` fallback.
+	Page bool
+	// UnknownKeys is FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY: read a request carrying a key outside the
+	// schema as zod does, without it (the object schema strips it). A key named after an
+	// Object.prototype member (feed.JSObjectPrototypeKey) still falls back. Off, any such key is the
+	// `input-unknown-key` fallback.
+	UnknownKeys bool
+	// Pending is FEED_GO_GETALL_SERVE_INPUT_PENDING: compute a request with `pending` (the unrated
+	// level clause and the uncached pending image read). Off, `pending: true` is the `input-pending`
+	// fallback.
+	Pending bool
+	// NullParity is FEED_GO_GETALL_NULL_PARITY: read a JSON null as the schema does. On a key the
+	// schema refuses null on, it is the app's ZodError 400 where that is the input's only issue
+	// (nodeanswer.GetAllInputNull), else the hand-back; `limit: null` is limit 0 (the schema's
+	// `Number(null)`). Off, a null reads as an absent key, as before.
+	NullParity bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
 var modelsSchema = inputschema.Get(inputschema.AllModels)
 
-// modelsDefaults are the schema defaults Parse starts from, decoded once at package init.
+// modelsDefaults are the schema defaults ParseWith starts from, decoded once at package init.
 var modelsDefaults = struct{ sort, period, periodMode string }{
 	sort: modelsSchema.DefaultString("sort"), period: modelsSchema.DefaultString("period"),
 	periodMode: modelsSchema.DefaultString("periodMode"),
@@ -108,7 +210,7 @@ var modelsDefaults = struct{ sort, period, periodMode string }{
 // (authedCacheBypassLink, signed in) and `direction` (an infinite query's paging direction).
 var trpcTransportKeys = map[string]bool{"authed": true, "direction": true}
 
-// parsedKeys are the schema keys Parse reads (`favorites` only for PersonalHotLeadEligible: getModelsRaw
+// parsedKeys are the schema keys ParseWith reads (`favorites` only for PersonalHotLeadEligible: getModelsRaw
 // never reads it); ignoredKeys the ones getModelsRaw never reads (rating, excludedModelIds,
 // excludedImageIds, and collectionItemStatus: getModelsRaw
 // builds its collection item filter without `statuses`), as zod's strip and the destructuring leave
@@ -129,9 +231,10 @@ var (
 
 // unsupportedKeys are input keys that change the answer in ways not ported. Present with a truthy
 // value (isEmpty: not null, false, 0, "" or []), they make the request fall back with reason
-// `input-<key>`; `ids` falls back whenever it is present (Parse).
+// `input-<key>`; `ids` falls back whenever it is present unless its port is on (ParseWith).
 var unsupportedKeys = []string{
-	// Meilisearch (`query`), the viewer's engagements and follows, the new-creators board, id lists,
+	// Meilisearch (`query`, ported behind Ports.Query), the viewer's engagements (`hidden`, behind
+	// Ports.Hidden) and follows, the new-creators board, id lists,
 	// moderator filters, drafts and pending images, the coverage filter, the featured list, a
 	// published-date range, an availability filter, page-based paging.
 	"query", "hidden", "followed", "newCreators", "ids", "modelVersionIds", "status",
@@ -139,28 +242,50 @@ var unsupportedKeys = []string{
 	"publishedTo", "poiOnly", "minorOnly", "page",
 }
 
-// Parse validates the decoded input map (trpc.DecodeEnvelope's output). A shape outside the supported
-// subset is a fallback, and so is a value the schema itself rejects (Node answers it with its own
-// BAD_REQUEST, which the sampler never mirrors).
-func Parse(m map[string]any) (*Input, error) {
+// UnsupportedInputKeys are the keys ParseWith falls back on (with every port off) as `input-<key>` (a copy; `ids` among them).
+func UnsupportedInputKeys() []string { return append([]string(nil), unsupportedKeys...) }
+
+// ParseWith validates the decoded input map (trpc.DecodeEnvelope's output), reading the input shapes
+// the ports p switches on instead of falling back on them. A shape outside the supported subset is a
+// fallback, and so is a value the schema itself rejects (Node answers it with its own BAD_REQUEST,
+// which the sampler never mirrors).
+func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	// `ids` changes the answer whenever it is present at all: commaDelimitedNumberArray turns [] into
 	// [], "" into [0] and null into [], and getModelsRaw's hidePrivateModels is `!ids && …`, so even
-	// an empty list shows private models (and "" filters to model 0). None of that is ported.
-	if _, ok := m["ids"]; ok {
+	// an empty list shows private models (and "" filters to model 0). Read only with p.IDs.
+	if _, ok := m["ids"]; ok && !p.IDs {
 		return nil, fallback.New("input-ids")
 	}
+	if _, ok := m["page"]; ok && p.Page {
+		// Before every other key: the answer is the schema's, and it is decided on the whole input.
+		return nil, pageAnswer(m)
+	}
+	if p.NullParity {
+		// Before the unsupported keys: a null on any of them is the schema's 400 too.
+		if err := nullAnswer(m); err != nil {
+			return nil, err
+		}
+	}
 	for _, k := range unsupportedKeys {
+		if (k == "ids" && p.IDs) || (k == "followed" && p.Followed) || (k == "newCreators" && p.NewCreators) ||
+			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
+			(k == "hidden" && p.Hidden) || (k == "supportsGeneration" && p.SupportsGeneration) ||
+			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) ||
+			(k == "pending" && p.Pending) {
+			continue
+		}
 		if v, ok := m[k]; ok && !isEmpty(v) {
 			return nil, fallback.New("input-" + k)
 		}
 	}
-	// After unsupported keys so the reason names the parity gap.
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+	// `page: z.never().optional()` (getAllModelsInputSchema): any value present, a falsy one included,
+	// is Node's 400. A falsy one is not computed either.
+	if _, ok := m["page"]; ok {
+		return nil, fallback.New("input-page")
 	}
-	if k, ok := modelsSchema.Unknown(keys, trpcTransportKeys); ok {
-		return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k)
+	// After unsupported keys so the reason names the parity gap.
+	if err := unknownKeys(m, p.UnknownKeys); err != nil {
+		return nil, err
 	}
 	// The limit is the handler's (`limit = 100`): the schema's is optional, with no default.
 	in := &Input{
@@ -172,27 +297,51 @@ func Parse(m map[string]any) (*Input, error) {
 		if in.Limit, err = intIn(v, 0, 100); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "limit", "limit: %v", err)
 		}
+	} else if ok && p.NullParity {
+		// `z.preprocess((val) => Number(val), …)`: Number(null) is 0, a limit of 0.
+		in.Limit = 0
 	}
+	// numericCursor is a cursor sent as a JSON number, read only for Recently Added (below).
+	var numericCursor any
 	if v, ok := m["cursor"]; ok && v != nil {
 		s, isStr := v.(string)
-		if !isStr {
+		switch {
+		case isStr:
+			in.Cursor = s
+		case p.RecentlyAdded:
+			numericCursor = v
+		default:
 			// A number (or a bigint/Date) is one value for a sort of two or three fields: Node's
 			// parseCursor answers it with a 400.
 			return nil, fallback.New("model-cursor")
 		}
-		in.Cursor = s
 	}
 	if v, ok := m["sort"]; ok && v != nil {
 		s, _ := v.(string)
-		if s == SortRecentlyAdded {
+		switch {
+		case s == SortRecentlyAdded && p.RecentlyAdded:
+			// Read beside a collection only: checked after every schema check, below.
+		case s == SortRecentlyAdded:
 			// With or without a collection: without one Node throws a 400, with one it orders by the
-			// collection item, which is not ported.
+			// collection item, ported only behind p.RecentlyAdded.
 			return nil, fallback.New("model-sort-recently-added")
-		}
-		if !knownSorts[s] {
+		case !knownSorts[s]:
 			return nil, fallback.NewfSafe("input-invalid", "sort", "sort %v", v)
 		}
 		in.Sort = s
+	}
+	if numericCursor != nil {
+		// keysetCursorSchema's number member (an int4 integer from CURSOR_MIN), and parseCursor's scalar
+		// branch: one value, so only a single-field sort (Recently Added's `ci."id" DESC`) reads it.
+		// `if (!cursor)`: 0 is no cursor (the string "0" is one). Kept as its decimal string, which
+		// parseCursor reads as the same integer.
+		n, err := intIn(numericCursor, cursorMin, int4Max)
+		if err != nil || in.Sort != SortRecentlyAdded {
+			return nil, fallback.New("model-cursor")
+		}
+		if n != 0 {
+			in.Cursor = strconv.Itoa(n)
+		}
 	}
 	if v, ok := m["period"]; ok && v != nil {
 		s, _ := v.(string)
@@ -306,8 +455,216 @@ func Parse(m map[string]any) (*Input, error) {
 	if in.CollectionID, in.CollectionTagID, err = collectionKeys(m); err != nil {
 		return nil, err
 	}
+	if v, ok := m["ids"]; ok && p.IDs {
+		in.HasIDs = true
+		if in.IDs, err = commaDelimitedIDs(v); err != nil {
+			return nil, err
+		}
+	}
+	if p.Followed {
+		if in.Followed, err = booleanString(m["followed"]); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "followed", "followed: %v", err)
+		}
+	}
+	// `newCreators: booleanString().optional()`: present, it must be a boolean, a z.stringbool string
+	// or a number; null is the schema's 400 too (optional admits only an absent key).
+	if v, ok := m["newCreators"]; ok && p.NewCreators {
+		if v == nil {
+			return nil, fallback.NewfSafe("input-invalid", "newCreators", "newCreators: null")
+		}
+		if in.NewCreators, err = booleanString(v); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "newCreators", "newCreators: %v", err)
+		}
+	}
+	// `query: z.string().optional()`: present, it must be a string (null is the schema's 400). A U+FFFD
+	// may stand for a lone surrogate the JSON decoder replaced, which Node would send as it came: not
+	// the same search, so it falls back.
+	if v, ok := m["query"]; ok && p.Query {
+		s, isStr := v.(string)
+		if !isStr {
+			return nil, fallback.NewfSafe("input-invalid", "query", "query %T", v)
+		}
+		if strings.ContainsRune(s, utf8.RuneError) {
+			return nil, fallback.New("input-query")
+		}
+		in.Query = s
+	}
+	if p.Hidden {
+		if in.Hidden, err = booleanString(m["hidden"]); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "hidden", "hidden: %v", err)
+		}
+	}
+	// `supportsGeneration: booleanString().optional()`: present, it must be a boolean, a z.stringbool
+	// string or a number (true only for 1); null is the schema's 400 (optional admits only an absent key).
+	if v, ok := m["supportsGeneration"]; ok && p.SupportsGeneration {
+		if v == nil {
+			return nil, fallback.NewfSafe("input-invalid", "supportsGeneration", "supportsGeneration: null")
+		}
+		if in.SupportsGeneration, err = booleanString(v); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "supportsGeneration", "supportsGeneration: %v", err)
+		}
+	}
+	// `isFeatured: z.boolean().optional()`: present, only a JSON boolean (null included is the 400).
+	if v, ok := m["isFeatured"]; ok && p.IsFeatured {
+		b, isBool := v.(bool)
+		if !isBool {
+			return nil, fallback.NewfSafe("input-invalid", "isFeatured", "isFeatured %T", v)
+		}
+		in.IsFeatured = b
+	}
+	// `pending: z.boolean().optional()`: present, only a JSON boolean (null included is the 400).
+	if v, ok := m["pending"]; ok && p.Pending {
+		b, isBool := v.(bool)
+		if !isBool {
+			return nil, fallback.NewfSafe("input-invalid", "pending", "pending %T", v)
+		}
+		in.Pending = b
+	}
+	// `availability: z.enum(Availability).optional()`: present, one of the enum's values (null and ""
+	// are the 400).
+	if v, ok := m["availability"]; ok && p.Availability {
+		s, _ := v.(string)
+		if !availabilities[s] {
+			return nil, fallback.NewfSafe("input-invalid", "availability", "availability %T", v)
+		}
+		in.Availability = s
+	}
+	// getModelsRaw's first throw, after every schema check: Recently Added without a collection is
+	// Node's 400 (`Recently Added sort requires a collectionId`), never answered here.
+	if in.Sort == SortRecentlyAdded && in.CollectionID == 0 {
+		return nil, fallback.New("model-sort-recently-added")
+	}
+	var hasFrom, hasTo bool
+	if p.PublishedRange {
+		if in.PublishedFrom, hasFrom, err = publishedDay(m, "publishedFrom"); err != nil {
+			return nil, err
+		}
+		if in.PublishedTo, hasTo, err = publishedDay(m, "publishedTo"); err != nil {
+			return nil, err
+		}
+		// getModelsRaw's publishedRangeError, a 400 thrown before any read: after every schema check,
+		// which zod makes first.
+		if err := publishedRangeError(in.PublishedFrom, in.PublishedTo, hasFrom, hasTo); err != nil {
+			return nil, err
+		}
+	}
+	// Last, so a value the schema refuses is still input-invalid. Node keeps a gated model that has a
+	// free Published version and shows that version; only the port behind p.HidePaid does too.
+	if in.HidePaid && !p.HidePaid {
+		return nil, fallback.New("input-hidePaid")
+	}
 	return in, nil
 }
+
+// publishedDayPattern is publishedDateSchema's DATE_RE (src/shared/utils/published-range.ts): JS `\d`
+// is ASCII only.
+var publishedDayPattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+
+// publishedRangeMaxDays is PUBLISHED_RANGE_MAX_DAYS.
+const publishedRangeMaxDays = 31
+
+// publishedDay reads `publishedFrom` / `publishedTo` through publishedDateSchema.optional(): absent is
+// no day; present, it must be a string of the form YYYY-MM-DD that names a real UTC calendar day (the
+// schema's `new Date(…T00:00:00.000Z).toISOString()` round trip, which a day past the month's end
+// fails). Anything else, null and "" included, is the schema's 400 (input-invalid). The day is its
+// UTC midnight.
+func publishedDay(m map[string]any, key string) (time.Time, bool, error) {
+	v, ok := m[key]
+	if !ok {
+		return time.Time{}, false, nil
+	}
+	s, isStr := v.(string)
+	if !isStr || !publishedDayPattern.MatchString(s) {
+		return time.Time{}, false, fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v)
+	}
+	t, err := time.Parse(time.DateOnly, s)
+	if err != nil || t.Format(time.DateOnly) != s {
+		return time.Time{}, false, fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %q", key, s)
+	}
+	return t, true, nil
+}
+
+// publishedRangeError is publishedRangeError (published-range.ts): neither end is no range; one end
+// only, an end before the start, or more than PUBLISHED_RANGE_MAX_DAYS between them is Node's 400
+// (`input-published-range`). A day this port cannot carry is that fallback too: year 0 (Postgres has
+// no year 0) and 0001-01-01, which is time.Time's zero, the "no range" the page query reads.
+func publishedRangeError(from, to time.Time, hasFrom, hasTo bool) error {
+	switch {
+	case !hasFrom && !hasTo:
+		return nil
+	case !hasFrom || !hasTo:
+		return fallback.NewfSafe("input-published-range", "one-end", "one end of the published range")
+	case to.Before(from):
+		return fallback.NewfSafe("input-published-range", "reversed", "publishedTo before publishedFrom")
+	case to.Sub(from) > publishedRangeMaxDays*24*time.Hour:
+		return fallback.NewfSafe("input-published-range", "too-wide", "a published range over %d days", publishedRangeMaxDays)
+	case from.IsZero() || from.Year() == 0 || to.Year() == 0:
+		return fallback.NewfSafe("input-published-range", "day-out-of-range", "a published day this port cannot bind")
+	}
+	return nil
+}
+
+// commaDelimitedIDs is `ids` through commaDelimitedNumberArray (src/utils/zod-helpers.ts): a string is
+// split on `,` and each part trimmed (stringToArray), an array is taken as it is, null is [] (the
+// preprocess runs on it: `(null ?? []).map(String)`), and every element then goes through JS
+// `Number` and must be a finite number (`z.number()`, else the schema's 400).
+// Only what Number reads unambiguously is read here: an integer (a JSON integer, or a string of
+// optional ASCII blanks, an optional sign, decimal digits and blanks), and an empty or blank string
+// (0). Any other element (a fraction, an exponent, a hex or other spelling Number accepts, a string
+// Number reads as NaN, another type), and an id outside int4 (Node binds it; no row holds it), is
+// `model-ids`: Node answers those itself, its 400 included.
+func commaDelimitedIDs(v any) ([]int, error) {
+	var elems []any
+	switch t := v.(type) {
+	case nil:
+		return []int{}, nil
+	case string:
+		for _, part := range strings.Split(t, ",") {
+			elems = append(elems, part)
+		}
+	case []any:
+		elems = t
+	default:
+		// A number or an object: stringToArray's `.map` throws in Node.
+		return nil, fallback.Safef("model-ids", "%T", v)
+	}
+	out := make([]int, 0, len(elems))
+	for _, e := range elems {
+		var f float64
+		switch t := e.(type) {
+		case json.Number:
+			n, err := t.Float64()
+			if err != nil {
+				return nil, fallback.Safef("model-ids", "number")
+			}
+			f = n
+		case string:
+			s := strings.Trim(t, " \t\n\r")
+			switch {
+			case s == "":
+				f = 0
+			case plainInteger.MatchString(s):
+				n, err := strconv.ParseFloat(s, 64)
+				if err != nil {
+					return nil, fallback.Safef("model-ids", "string")
+				}
+				f = n
+			default:
+				return nil, fallback.Safef("model-ids", "string")
+			}
+		default:
+			return nil, fallback.Safef("model-ids", "%T", e)
+		}
+		if f != math.Trunc(f) || f < math.MinInt32 || f > math.MaxInt32 {
+			return nil, fallback.Safef("model-ids", "range")
+		}
+		out = append(out, int(f))
+	}
+	return out, nil
+}
+
+// plainInteger is a decimal integer JS Number reads as that integer.
+var plainInteger = regexp.MustCompile(`^[+-]?[0-9]+$`)
 
 // collectionKeys reads `collectionId` and `collectionTagId` (both `z.number().optional()`): a value
 // that is not a number, null included, is the schema's 400 (input-invalid). getModelsRaw tests each

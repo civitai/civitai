@@ -26,6 +26,8 @@ import { Flags } from '~/shared/utils/flags';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { createDebouncer } from '~/utils/debouncer';
 import { TagSort } from '~/server/common/enums';
+import { TagTarget } from '~/shared/utils/prisma/enums';
+import { hiddenTagChipLabel, hiddenTagLabel } from '~/libs/tags';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import classes from './GalleryModerationModal.module.scss';
 import clsx from 'clsx';
@@ -97,11 +99,14 @@ export function HiddenTagsSection({ modelId }: { modelId: number }) {
     query: debouncedSearch.toLowerCase().trim(),
     excludedTagIds: gallerySettings?.hiddenTags.map((x) => x.id),
     sort: TagSort.MostHidden,
+    // Only a tag that can be on an image can hide one from the gallery.
+    entityType: [TagTarget.Image],
+    includeModerationAliases: true,
   });
   const options =
     data?.items
       .filter((x) => !gallerySettings?.hiddenTags.some((y) => y.id === x.id))
-      .map(({ id, name }) => ({ id, value: name })) ?? [];
+      .map(({ id, name }) => ({ id, name, value: hiddenTagLabel(name) })) ?? [];
 
   const hiddenTags = gallerySettings?.hiddenTags ?? [];
 
@@ -128,7 +133,7 @@ export function HiddenTagsSection({ modelId }: { modelId: number }) {
           onOptionSubmit={(value: string) => {
             const item = options.find((o) => o.value === value);
             if (!item) return;
-            handleToggleBlockedTag({ id: item.id, name: item.value });
+            handleToggleBlockedTag({ id: item.id, name: item.name });
             searchInputRef.current?.focus();
           }}
           variant="unstyled"
@@ -154,7 +159,7 @@ export function HiddenTagsSection({ modelId }: { modelId: number }) {
                     </LegacyActionIcon>
                   }
                 >
-                  {tag.name}
+                  {hiddenTagChipLabel(tag.name)}
                 </Badge>
               ))}
             </Group>

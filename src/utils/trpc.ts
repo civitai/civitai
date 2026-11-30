@@ -261,6 +261,8 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
   'event.getTeamScores',
   'event.getWornHat',
   'generation.checkResourcesCoverage',
+  'hatTurf.getComebackPace',
+  'hatTurf.getEventMedia',
   'hatTurf.getFlagRaceForCollection',
   'hatTurf.getFlagRaceTotals',
   'hatTurf.getFlags',
@@ -378,8 +380,7 @@ export function shouldBatch(op: {
  *  - THAT procedure's own flag is on for this user (`feedGoTransport` for
  *    `image.getImagesAsPostsInfinite`, `feedGoTransportModelGetAll` for `model.getAll`,
  *    `feedGoTransportInfinite` for `image.getInfinite`),
- *  - we're in an authenticated browser — signed-out responses are edge-cached under the
- *    `/api/trpc` path, and moving them to another path would trade those hits for origin load,
+ *  - we're in an authenticated browser: a signed-out browser always uses `/api/trpc`,
  *  - it would leave as a GET (`shouldSendQueryAsPost` false): the Go service answers GETs only.
  */
 export function shouldUseGoTransport(op: { type: string; path: string; input: unknown }) {

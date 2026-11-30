@@ -92,7 +92,7 @@ beforeAll(async () => {
     CREATE TABLE "User" (
       id INT PRIMARY KEY, "isModerator" BOOLEAN DEFAULT false,
       "excludeFromLeaderboards" BOOLEAN NOT NULL DEFAULT false,
-      "deletedAt" TIMESTAMP, "bannedAt" TIMESTAMP, "mutedAt" TIMESTAMP
+      "deletedAt" TIMESTAMP, "bannedAt" TIMESTAMP, "mutedAt" TIMESTAMP, meta jsonb
     );
     CREATE TABLE "Leaderboard" (id TEXT PRIMARY KEY, public BOOLEAN NOT NULL);
     CREATE TABLE "LeaderboardResult" (
@@ -119,6 +119,20 @@ describe('moderators are kept off public leaderboards without the exclusion flag
       { userId: PLAIN, position: 1 },
       { userId: PLAIN_LOW, position: 2 },
     ]);
+  });
+
+  it('Postgres boards: a participation-banned account is off the public board, still on a non-public one', async () => {
+    await q(
+      `UPDATE "User" SET meta = '{"contestBanDetails":{"bannedAt":"2026-11-28T00:00:00.000Z"}}' WHERE id = ${PLAIN_LOW}`
+    );
+    try {
+      await pgBoard('public-board');
+      await pgBoard('mod-only-board');
+      expect((await board('public-board')).map((r) => r.userId)).toEqual([PLAIN]);
+      expect((await board('mod-only-board')).map((r) => r.userId)).toContain(PLAIN_LOW);
+    } finally {
+      await q(`UPDATE "User" SET meta = NULL`);
+    }
   });
 
   // The live 'writer' board is this shape: a bare SELECT with no CTE, wrapped by the job.

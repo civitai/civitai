@@ -373,7 +373,7 @@ Real, working features the head moderator doesn't use or doesn't know about. Mig
   - Infra: **Postgres only**
 - [ ] **`/moderator/contests/bans`** — `contests/bans.tsx` — flag: none
   - Procedures: `user.getAll` (query); `user.toggleBan` (mutation)
-  - Services: `user.service.ts` (`getUsers`, `toggleContestBan`, `updateUserById`), `auth/session-invalidation.ts` (`refreshSession`)
+  - Services: `user.service.ts` (`getUsers`, `updateUserById`), `participation-ban.service.ts` (`setParticipationBan`), `auth/session-invalidation.ts` (`refreshSession`)
   - Schemas: `user.schema.ts` (`getAllUsersInput`, `toggleBanUserSchema`)
   - Infra: **Postgres only** (stores `user.meta.contestBanDetails`; session refresh after toggle)
 - [ ] **`/moderator/auctions`** — `auctions.tsx` — flag: `auctionsMod`

@@ -26,8 +26,8 @@ import { createKeyedTtlMemo } from '~/server/utils/ttl-memoize';
 import { isDefined } from '~/utils/type-guards';
 import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
 import { DomainColor, UserEngagementType } from '~/shared/utils/prisma/enums';
-import { isImageServable, isUploaderId } from '~/server/common/image-visibility';
-import { hasBlockMarker } from '~/server/common/image-block-marker';
+import { isImageShownAtLevels, isUploaderId } from '~/server/common/image-visibility';
+import { blockLeavesMedia } from '~/server/common/image-block-marker';
 
 // Two-arg classed form, as free-placement uses: the one-arg form shares an int4 keyspace
 // with `article.service.ts`, which locks on a bare articleId, so a hashed key could collide
@@ -84,14 +84,21 @@ type RawCreatorAnnouncement = {
   } | null;
 };
 
-/** The cover a viewer may see, without the fields only this check reads; its uploader always may. */
+/**
+ * The cover a viewer may see, without the fields only this check reads. Held to `servableLevels`,
+ * what the request's domain may be sent; its uploader alone also gets it while still unrated.
+ */
 function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
   cover: C | null,
-  viewerId: number | undefined
+  viewerId: number | undefined,
+  servableLevels: number
 ) {
   if (!cover) return null;
-  const own = isUploaderId(viewerId) && cover.userId === viewerId;
-  if (!isImageServable(cover, viewerId) || (hasBlockMarker(cover) && !own)) return null;
+  if (
+    !isImageShownAtLevels(cover, viewerId, servableLevels) ||
+    !blockLeavesMedia(cover, isUploaderId(viewerId) ? viewerId : undefined)
+  )
+    return null;
   const { ingestion: _ingestion, blockedFor: _blockedFor, ...rest } = cover;
   return rest;
 }
@@ -102,9 +109,9 @@ function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
  * number and cannot forget the cover, which is the only thing that can be mature.
  */
 const toCreatorAnnouncementDTO =
-  (viewerId: number | undefined) =>
+  (viewerId: number | undefined, servableLevels: number) =>
   <T extends RawCreatorAnnouncement>(announcement: T) => {
-    const cover = servableCover(announcement.cover, viewerId);
+    const cover = servableCover(announcement.cover, viewerId, servableLevels);
     return {
       ...announcement,
       cover,
@@ -156,12 +163,15 @@ export async function getCreatorAnnouncements({
   includeHidden = false,
   domain,
   viewerId,
+  servableLevels,
 }: {
   userId: number;
   limit?: number;
   includeHidden?: boolean;
   domain?: DomainColor;
   viewerId?: number;
+  /** `requestServableLevels(ctx)`: the cover ratings this request may be sent. */
+  servableLevels: number;
 }) {
   const now = new Date();
 
@@ -194,7 +204,7 @@ export async function getCreatorAnnouncements({
   // fan-outs and several KB per row, duplicated across rows that all share one author, for
   // fields nothing reads. The FIELDS are still present so both queries have one DTO shape.
   // If a byline is ever added to the profile, flip this — do not remove the argument.
-  return withAuthorIdentity(announcements.map(toCreatorAnnouncementDTO(viewerId)), {
+  return withAuthorIdentity(announcements.map(toCreatorAnnouncementDTO(viewerId, servableLevels)), {
     hydrate: false,
   });
 }
@@ -394,11 +404,14 @@ export async function getFollowedAnnouncements({
   limit = 20,
   cursor,
   domain,
+  servableLevels,
 }: {
   userId: number;
   limit?: number;
   cursor?: number;
   domain?: DomainColor;
+  /** `requestServableLevels(ctx)`: the cover ratings this request may be sent. */
+  servableLevels: number;
 }) {
   const now = new Date();
 
@@ -414,7 +427,7 @@ export async function getFollowedAnnouncements({
   });
 
   const items = await withAuthorIdentity(
-    announcements.slice(0, limit).map(toCreatorAnnouncementDTO(userId)),
+    announcements.slice(0, limit).map(toCreatorAnnouncementDTO(userId, servableLevels)),
     { hydrate: true }
   );
 

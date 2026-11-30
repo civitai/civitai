@@ -108,14 +108,16 @@ var (
 		"excludedUserIds", "include", "tools", "tags", "techniques",
 	}
 	ignoredKeys = []string{
-		"hatSort", "hatTeams", "hatTurfMine", "hideTurfHats", "hideWornHats", "includePG13",
+		"hatSort", "hatTeams", "hatTurfMine", "hatTurfExpired", "hideTurfHats", "hideWornHats",
+		"includePG13",
 		"remixesOnly", "nonRemixesOnly", "hideAutoResources", "hideManualResources",
 	}
 )
 
 // unsupportedKeys are input keys that change the query in ways not ported yet. Present with a
-// non-empty value, they make the request fall back. `requiringMeta` and `remixOfId` are read only on
-// the feed-service path, where the query mapper refuses them (Input.RequiringMeta / HasRemixOfID).
+// non-empty value, they make the request fall back. `remixOfId` is read only on the feed-service
+// path, where the query mapper refuses it (Input.HasRemixOfID); `requiringMeta` is refused there too,
+// and is getAllImages' clause on every Postgres read (Input.RequiringMeta, ImagesQuery.RequiringMeta).
 var unsupportedKeys = []string{
 	"collectionId", "collectionTagId", "postId", "postIds", "userId", "username", "hubId",
 	"hubExcludedSources", "imageId", "reviewId", "skip", "ids",
@@ -123,6 +125,9 @@ var unsupportedKeys = []string{
 	"pending", "pendingReviewOnly", "poiOnly", "minorOnly", "withTags", "jumpTo", "baseModels",
 	"notPublished", "scheduled", "publishedOnly",
 }
+
+// UnsupportedInputKeys are the keys Parse (the posts gallery) falls back on as `input-<key>` (a copy).
+func UnsupportedInputKeys() []string { return append([]string(nil), unsupportedKeys...) }
 
 var knownSorts = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true, SortNewest: true, SortOldest: true}
 var knownPeriods = map[string]bool{"AllTime": true, "Day": true, "Week": true, "Month": true, "Year": true}

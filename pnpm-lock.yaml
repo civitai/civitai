@@ -95,10 +95,10 @@ importers:
         version: link:packages/civitai-buzz
       '@civitai/components':
         specifier: ^0.13.0
-        version: 0.13.0(@civitai/sdk@0.24.0)
+        version: 0.13.0(@civitai/sdk@0.33.0)
       '@civitai/components-chat':
-        specifier: ^0.35.1
-        version: 0.35.1(@civitai/sdk@0.24.0)(lit@3.3.3)(zod@4.6.7)
+        specifier: ^0.36.2
+        version: 0.36.2(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
       '@civitai/cybertipline-tools':
         specifier: ^0.1.0
         version: 0.1.0(patch_hash=b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846)
@@ -127,8 +127,8 @@ importers:
         specifier: 0.2.8
         version: 0.2.8
       '@civitai/sdk':
-        specifier: ^0.24.0
-        version: 0.24.0
+        specifier: ^0.33.0
+        version: 0.33.0
       '@civitai/shared':
         specifier: workspace:*
         version: link:packages/civitai-shared
@@ -324,6 +324,9 @@ importers:
       '@tiptap/extension-mention':
         specifier: 3.16.0
         version: 3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0)(@tiptap/suggestion@3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0))
+      '@tiptap/extension-table':
+        specifier: 3.16.0
+        version: 3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0)
       '@tiptap/extension-text-align':
         specifier: 3.16.0
         version: 3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))
@@ -905,8 +908,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-app-assistant
       '@civitai/components-chat':
-        specifier: 0.35.0
-        version: 0.35.0(@civitai/sdk@0.24.0)(lit@3.3.3)(zod@4.6.7)
+        specifier: 0.36.0
+        version: 0.36.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
       '@dbos-inc/dbos-sdk':
         specifier: 5.3.0
         version: 5.3.0
@@ -1389,6 +1392,9 @@ importers:
       tw-animate-css:
         specifier: ^1.4.0
         version: 1.4.0
+      undici:
+        specifier: ^7.30.1
+        version: 7.30.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1639,7 +1645,7 @@ importers:
         version: link:../../packages/civitai-buzz
       '@civitai/components':
         specifier: 0.13.0
-        version: 0.13.0(@civitai/sdk@0.24.0)
+        version: 0.13.0(@civitai/sdk@0.33.0)
       '@civitai/db':
         specifier: workspace:*
         version: link:../../packages/civitai-db
@@ -1710,6 +1716,9 @@ importers:
       eslint-plugin-svelte:
         specifier: ^2.46.1
         version: 2.46.1(eslint@8.57.1)(svelte@5.56.3(@typescript-eslint/types@8.60.1))(ts-node@10.9.2(@swc/core@1.15.11(@swc/helpers@0.5.23))(@types/node@20.19.9)(typescript@5.9.3))
+      fake-indexeddb:
+        specifier: ^6.2.8
+        version: 6.2.8
       svelte:
         specifier: ^5.0.0
         version: 5.56.3(@typescript-eslint/types@8.60.1)
@@ -1907,7 +1916,7 @@ importers:
     dependencies:
       '@civitai/components':
         specifier: 0.9.2
-        version: 0.9.2(@civitai/sdk@0.24.0)
+        version: 0.9.2(@civitai/sdk@0.33.0)
       '@civitai/shared':
         specifier: workspace:*
         version: link:../civitai-shared
@@ -1964,6 +1973,9 @@ importers:
       '@civitai/db-schema':
         specifier: workspace:*
         version: link:../civitai-db-schema
+      obscenity:
+        specifier: ^0.4.5
+        version: 0.4.5
       semver:
         specifier: ^7.6.0
         version: 7.8.5
@@ -2513,15 +2525,15 @@ packages:
     resolution: {integrity: sha512-hjWw+5xI7xkFjk6PcteUSMA9Y/BegaY3E8M/clJc/tCz3DNgwVACz2W7wazysrUwn4VuzKtq+9nzF048CrSDEA==}
     engines: {git: '>=2.11.0', node: '>=18.0.0', npm: '>=7.19.0', yarn: '>=1.7.0'}
 
-  '@civitai/components-chat@0.35.0':
-    resolution: {integrity: sha512-VjOCqSvYBNoKd6A86djpi62GSe8CZcThyJT+HHdFjv0XQSAY/yOIyrrUIBgAMmKcYO2AJj1AW1UGehbg2E5TTA==}
+  '@civitai/components-chat@0.36.0':
+    resolution: {integrity: sha512-kPrxtCSSjmX4juXURotNV8qxFvuFwb2IM0TSlE9OO17fNicH92DM20TJs2F8QAr6oKc7aMEKlpJobBX7ZTH8zQ==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/sdk': '>=0.8.0 <1.0.0'
       lit: ^3.3.0
 
-  '@civitai/components-chat@0.35.1':
-    resolution: {integrity: sha512-EgKg+m3Ksg34hBwMYDmk983LBx59yJBKmll9iUL+YrQWLh0ypJiUc9Ekhgf5022adEvhoWtvmC3r12HgxTPorQ==}
+  '@civitai/components-chat@0.36.2':
+    resolution: {integrity: sha512-VbkttG0L24a3K2DU72QypoimCrBN3xgUNzNbDBJbDi6GJG0UFQ4LIFBI7oti7zDpQ0yVCnQ47d+wBYye63T+Rg==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/sdk': '>=0.8.0 <1.0.0'
@@ -2529,6 +2541,15 @@ packages:
 
   '@civitai/components@0.13.0':
     resolution: {integrity: sha512-/xP5upRRy+HPEPFELRmIZHiQ8JpTnm1tqTzRhX58JHACLwT8mB0qAM/EoKQ1dj71uioQf/Kj/s3ljRe+hnK5Og==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      '@civitai/sdk': '>=0.1.0 <1.0.0'
+    peerDependenciesMeta:
+      '@civitai/sdk':
+        optional: true
+
+  '@civitai/components@0.13.1':
+    resolution: {integrity: sha512-nOVtWbX/vp5uQSsiZTnzFOReUglR+LZvZbBgMhHdahCHQ5/ziyGhj7GtFJYcLUx2V/n03M7IPhT3qWGB304OVg==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/sdk': '>=0.1.0 <1.0.0'
@@ -2563,8 +2584,8 @@ packages:
     resolution: {integrity: sha512-VRF+6UIQIXNBDsEBQle3xnAHKVCgT51QB1Bn+lu4aMKPRQOCHj3oJMxleuVO5DsS4gS73/3mnx3knc33JHws/A==}
     engines: {git: '>=2.11.0', node: '>=18.0.0', npm: '>=7.19.0', yarn: '>=1.7.0'}
 
-  '@civitai/sdk@0.24.0':
-    resolution: {integrity: sha512-eoflUOqn82Jpz5fbBCVddCeFe9CH/Z7R48JJ1DfVydvjX4HU858VWfI4jWWuxs4SYdFcqQE2sCASI2v8j+9LTg==}
+  '@civitai/sdk@0.33.0':
+    resolution: {integrity: sha512-L68MIna9An+KynhNQrBrRK1k9fmyxT1zXI/TjbWuVoxGJmjbngitvEHZnl2HA1vjqIcZCTbcF6Qtcf2lMU0euw==}
     engines: {node: '>=20'}
 
   '@civitai/theme@0.5.2':
@@ -5527,6 +5548,12 @@ packages:
     peerDependencies:
       '@tiptap/core': 3.23.4
 
+  '@tiptap/extension-table@3.16.0':
+    resolution: {integrity: sha512-m7h7YdffWxI0lglKUfR+39UD9psOprn/E4qYzjxOSXl1rg8DnP6zi8LF+5X+v32my9WBbizXxVBIdy8AuDWxAw==}
+    peerDependencies:
+      '@tiptap/core': ^3.16.0
+      '@tiptap/pm': ^3.16.0
+
   '@tiptap/extension-text-align@3.16.0':
     resolution: {integrity: sha512-+9mgmd9rSM394/wwBBcxLW9/xzz66j+vUSYMeWcZFC0so/jibu4HcW1lPqKJfQ2F6xAD/xe4cQfckvpdjQaR1Q==}
     peerDependencies:
@@ -7816,6 +7843,10 @@ packages:
   eyes@0.1.8:
     resolution: {integrity: sha512-GipyPsXO1anza0AOZdy69Im7hGFCNB7Y/NGjDlZGJ3GJJLtwNSb2vrzYrTYJRrRloVx7pl+bhUaTB8yiccPvFQ==}
     engines: {node: '> 0.1.90'}
+
+  fake-indexeddb@6.2.8:
+    resolution: {integrity: sha512-mpVW/HLUqwKXJ6F/s0hMgdK1eQfM4ncTHDioNGHWL0WKV3VcZCoZq1NKgboBbAge07aRCO7L48yziKssL59XEQ==}
+    engines: {node: '>=18'}
 
   fast-check@3.23.2:
     resolution: {integrity: sha512-h5+1OzzfCC3Ef7VbtKdcv7zsstUQwUDlYpUTvjeUsJAssPgLn7QzbboPtL5ro04Mq0rPOsMzl7q5hIbRs2wD1A==}
@@ -13544,11 +13575,11 @@ snapshots:
       tslib: 2.8.1
     optional: true
 
-  '@civitai/components-chat@0.35.0(@civitai/sdk@0.24.0)(lit@3.3.3)(zod@4.6.7)':
+  '@civitai/components-chat@0.36.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.77(zod@4.6.7)
-      '@civitai/components': 0.13.0(@civitai/sdk@0.24.0)
-      '@civitai/sdk': 0.24.0
+      '@civitai/components': 0.13.1(@civitai/sdk@0.33.0)
+      '@civitai/sdk': 0.33.0
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
       ai: 6.0.289(zod@4.6.7)
       dompurify: 3.4.17
@@ -13560,11 +13591,11 @@ snapshots:
       - supports-color
       - zod
 
-  '@civitai/components-chat@0.35.1(@civitai/sdk@0.24.0)(lit@3.3.3)(zod@4.6.7)':
+  '@civitai/components-chat@0.36.2(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.77(zod@4.6.7)
-      '@civitai/components': 0.13.0(@civitai/sdk@0.24.0)
-      '@civitai/sdk': 0.24.0
+      '@civitai/components': 0.13.1(@civitai/sdk@0.33.0)
+      '@civitai/sdk': 0.33.0
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
       ai: 6.0.289(zod@4.6.7)
       dompurify: 3.4.17
@@ -13576,19 +13607,26 @@ snapshots:
       - supports-color
       - zod
 
-  '@civitai/components@0.13.0(@civitai/sdk@0.24.0)':
+  '@civitai/components@0.13.0(@civitai/sdk@0.33.0)':
     dependencies:
       '@civitai/theme': 0.5.2
       lit: 3.3.3
     optionalDependencies:
-      '@civitai/sdk': 0.24.0
+      '@civitai/sdk': 0.33.0
 
-  '@civitai/components@0.9.2(@civitai/sdk@0.24.0)':
+  '@civitai/components@0.13.1(@civitai/sdk@0.33.0)':
     dependencies:
       '@civitai/theme': 0.5.2
       lit: 3.3.3
     optionalDependencies:
-      '@civitai/sdk': 0.24.0
+      '@civitai/sdk': 0.33.0
+
+  '@civitai/components@0.9.2(@civitai/sdk@0.33.0)':
+    dependencies:
+      '@civitai/theme': 0.5.2
+      lit: 3.3.3
+    optionalDependencies:
+      '@civitai/sdk': 0.33.0
 
   '@civitai/cybertipline-tools@0.1.0(patch_hash=b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846)':
     dependencies:
@@ -13610,7 +13648,7 @@ snapshots:
       rfc6902: 5.2.0
       tslib: 2.8.1
 
-  '@civitai/sdk@0.24.0':
+  '@civitai/sdk@0.33.0':
     dependencies:
       '@civitai/orchestration-client': 0.2.8
 
@@ -16761,6 +16799,11 @@ snapshots:
     dependencies:
       '@tiptap/core': 3.16.0(@tiptap/pm@3.16.0)
 
+  '@tiptap/extension-table@3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0)':
+    dependencies:
+      '@tiptap/core': 3.16.0(@tiptap/pm@3.16.0)
+      '@tiptap/pm': 3.16.0
+
   '@tiptap/extension-text-align@3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))':
     dependencies:
       '@tiptap/core': 3.16.0(@tiptap/pm@3.16.0)
@@ -19676,6 +19719,8 @@ snapshots:
   extend@3.0.2: {}
 
   eyes@0.1.8: {}
+
+  fake-indexeddb@6.2.8: {}
 
   fast-check@3.23.2:
     dependencies:

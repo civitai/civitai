@@ -83,8 +83,8 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
           flag,
           ...rest
         )) as typeof actual.isFlipt;
-  // The App Blocks source flags' read. Scanned rows answers off, as an unconfigured Flipt
-  // answered through isFlipt before those flags failed closed.
+  // The App Blocks source flags' read; scanned rows is pinned off so these cells stay about the
+  // workflow kind.
   const isFliptSync = ((flag: string, ...rest: unknown[]) =>
     flag === actual.FLIPT_FEATURE_FLAGS.APP_BLOCK_REFUSE_EXTERNAL_SOURCES
       ? flags.refuseExternalApp
@@ -94,6 +94,14 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
           flag,
           ...rest
         )) as typeof actual.isFliptSync;
+  const readFliptBoolean = (async (flag: string, ...rest: unknown[]) =>
+    flag === actual.FLIPT_FEATURE_FLAGS.APP_BLOCK_REFUSE_EXTERNAL_SOURCES ||
+    flag === actual.FLIPT_FEATURE_FLAGS.APP_BLOCK_SOURCE_SCANNED_ROWS
+      ? isFliptSync(flag, ...(rest as []))
+      : (actual.readFliptBoolean as (...a: unknown[]) => Promise<boolean | null>)(
+          flag,
+          ...rest
+        )) as typeof actual.readFliptBoolean;
   const getFliptVariant = ((flag: string, ...rest: unknown[]) =>
     flag === actual.FLIPT_FEATURE_FLAGS.APP_BLOCK_STEP_POSITIONS && flags.stepPositions !== null
       ? Promise.resolve(flags.stepPositions)
@@ -105,6 +113,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
     ...actual,
     isFlipt,
     isFliptSync,
+    readFliptBoolean,
     getFliptVariant,
     ensureFliptInitialized: async () => undefined,
   };
@@ -501,6 +510,20 @@ describe("kind:'workflow' ESTIMATE", () => {
       expect(whatifs()).toHaveLength(1);
     }
   );
+
+  // The submit's gate is the whole workflow, fee included, against BUDGET per step × 3 steps
+  // (111): a 200 quote is one that submit refuses, so the estimate says so.
+  it('flags a workflow priced over its ceiling, with the ceiling it was judged against', async () => {
+    whatifCost = { total: 200, base: 60 };
+    const { snapshot } = await estimate();
+    expect(snapshot).toEqual({
+      workflowId: 'wf_estimate',
+      status: 'pending',
+      cost: { total: 200 + FEE, authorFee: FEE },
+      overBudget: true,
+      budget: CEILING,
+    });
+  });
 
   it('a quote of ZERO is a price, not a missing quote', async () => {
     whatifCost = { total: 0, base: 0 };

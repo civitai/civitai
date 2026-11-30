@@ -68,6 +68,7 @@ import {
   newAppListingReportId,
   newUlid,
 } from '~/server/utils/app-block-ids';
+import { ownerCopyOf } from '~/shared/utils/publish-request-on-behalf';
 
 /**
  * App Store Listings (W13) — P3b OFF-SITE MODERATION service.
@@ -787,6 +788,8 @@ export async function delistListing(opts: {
     // Keyed by the audit event id so each distinct hide (delist→relist→delist)
     // notifies once, without a fresh nonce.
     key: `app-listing-hidden:${eventId}`,
+    // A takedown names the team, never the moderator (see `listMyListingModerationEvents`).
+    attribution: { kind: 'team' },
     details: { slug: listing.slug, name: listing.name, listingId: input.appListingId, reason },
   });
 
@@ -1534,6 +1537,10 @@ const OWNER_HIDDEN_MODERATION_ACTIONS = [
   'storage-doc-unhide',
   'storage-doc-delete',
   'storage-doc-dismiss',
+  // A data migration over every user's documents of one collection: its reason and counts are
+  // the moderators' record, not the owner's.
+  'storage-mark-migration',
+  'storage-collection-purge',
   // Operational records of the offline-access cut after a takedown. Not about a third party,
   // but not the owner's to read either: the failed one's `detail` is a raw error message, and
   // the owner is told about the takedown itself by the `delist` row.
@@ -1860,7 +1867,10 @@ export async function resetOnsiteListingToPending(opts: {
           bundleKey: lastApproved.bundleKey,
           bundleSha256: lastApproved.bundleSha256,
           bundleSizeBytes: lastApproved.bundleSizeBytes,
-          fileSummary: lastApproved.fileSummary as Prisma.InputJsonValue,
+          // The clone is the OWNER's request: a staff on-behalf label on the approved one
+          // (`fileSummary.onBehalf`) does not carry over, but its bytes are still the staff
+          // build, so `stagedFromOnBehalf` keeps its re-approve from shipping the update.
+          fileSummary: ownerCopyOf(lastApproved.fileSummary) as Prisma.InputJsonValue,
           manifestDiffSummary: lastApproved.manifestDiffSummary as Prisma.InputJsonValue,
           forgejoCommitSha: lastApproved.forgejoCommitSha,
           // #4059 — carry the client's provenance CLAIM forward, verbatim.

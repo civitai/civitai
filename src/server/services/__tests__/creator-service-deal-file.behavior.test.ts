@@ -1,3 +1,4 @@
+import { deleteImagesIn } from '~/server/services/__tests__/deal-file-copy.fake';
 import { constants } from '~/server/common/constants';
 import { readFileSync } from 'fs';
 import { SERVICE_PREVIEW_OVER_LEVEL_REASON } from '~/shared/constants/creator-services.constants';
@@ -5,7 +6,7 @@ import { join } from 'path';
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
-import { SERVICES_TERMS_VERSION } from '~/shared/constants/creator-service-terms.constants';
+import { BUYER_DISCLOSURE_VERSION } from '~/shared/constants/creator-service-terms.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -14,7 +15,9 @@ import type * as BuzzService from '~/server/services/buzz.service';
 import type * as ChatService from '~/server/services/chat.service';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as CreatorShop from '~/server/services/creator-shop.service';
+import type * as ImageService from '~/server/services/image.service';
 import type * as VideoPreview from '~/server/services/creator-service-deal-video-preview';
+import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safety-case-tables';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -150,6 +153,9 @@ const MIGRATIONS = [
   '20271120030000_service_license_presets',
   '20271120100000_service_deal_reviewed_happy',
   '20271120100100_service_deal_reviews',
+  '20271125130000_service_deal_buyer_disclosure',
+  '20271128130000_service_request_form',
+  '20271128140100_service_deal_file_entry_copy_delete_started_at',
 ].map((name) =>
   join(process.cwd(), `packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`)
 );
@@ -199,7 +205,8 @@ async function accepted(previewKind = 'Image') {
     expectedDeliveryDays: 3,
     buyerId: BUYER,
     requestText: 'please',
-    disclosureVersion: SERVICES_TERMS_VERSION,
+    disclosureVersion: BUYER_DISCLOSURE_VERSION,
+    disclosureReviewEnabled: false,
     buzzType: 'yellow',
     servableLevels: 31,
     consentLevels: 1,
@@ -263,9 +270,6 @@ beforeAll(async () => {
       "createdAt" timestamp NOT NULL DEFAULT now(), "statusSetAt" timestamp);
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
       "reportSentAt" timestamp, "archivedAt" timestamp);
-    CREATE TABLE "EvidenceHold" ("userId" int NOT NULL, "releasedAt" timestamp);
-    CREATE VIEW "EvidenceHeldUser" AS
-      SELECT "userId" FROM "EvidenceHold" WHERE "releasedAt" IS NULL GROUP BY "userId";
     CREATE TABLE "Appeal" (id serial PRIMARY KEY, "userId" int NOT NULL, status text NOT NULL);
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "entityType" text, "entityId" int, activity text NOT NULL, "createdAt" timestamp(3) NOT NULL DEFAULT now());
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
@@ -274,10 +278,53 @@ beforeAll(async () => {
       "tosViolation" boolean NOT NULL DEFAULT false);
   `);
   for (const migration of MIGRATIONS) await holder.db.exec(readFileSync(migration, 'utf8'));
+  await holder.db.exec(childSafetyCaseTablesSql);
   // The deal holds a party's delete reads.
   await holder.db.exec(`
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "userId" int, ADD COLUMN IF NOT EXISTS "blockedFor" text;
     ALTER TABLE "CsamReport" ADD COLUMN IF NOT EXISTS images jsonb NOT NULL DEFAULT '[]';`);
+  // What the image page's by-id read (getImage) touches beyond the deal tables.
+  await holder.db.exec(`
+    ALTER TABLE "User" ADD COLUMN IF NOT EXISTS image text, ADD COLUMN IF NOT EXISTS "profilePictureId" int,
+      ADD COLUMN IF NOT EXISTS settings jsonb DEFAULT '{}';
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "postId" int, ADD COLUMN IF NOT EXISTS name text,
+      ADD COLUMN IF NOT EXISTS height int, ADD COLUMN IF NOT EXISTS width int, ADD COLUMN IF NOT EXISTS index int,
+      ADD COLUMN IF NOT EXISTS hash text, ADD COLUMN IF NOT EXISTS "hideMeta" boolean DEFAULT false,
+      ADD COLUMN IF NOT EXISTS "createdAt" timestamp DEFAULT now(), ADD COLUMN IF NOT EXISTS "mimeType" text,
+      ADD COLUMN IF NOT EXISTS "scannedAt" timestamp, ADD COLUMN IF NOT EXISTS type text,
+      ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS meta jsonb,
+      ADD COLUMN IF NOT EXISTS "acceptableMinor" boolean NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS "firstVisibleAt" timestamp,
+      ADD COLUMN IF NOT EXISTS "modelRestricted" boolean NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS "scanJobs" jsonb;
+    CREATE TABLE IF NOT EXISTS "ImageReaction" ("imageId" int, "userId" int, reaction text);
+    CREATE TABLE IF NOT EXISTS "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp,
+      availability text DEFAULT 'Public', "collectionId" int, "modelVersionId" int, "model3dId" int);
+    CREATE TABLE IF NOT EXISTS "Model3D" (id int PRIMARY KEY, "userId" int, status text, "deletedAt" timestamp);
+    CREATE TABLE IF NOT EXISTS "Model" (id int PRIMARY KEY, mode text, minor boolean, "sfwOnly" boolean, "gallerySettings" jsonb,
+      poi boolean NOT NULL DEFAULT false, "userId" int);
+    CREATE TABLE IF NOT EXISTS "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL);
+    CREATE TABLE IF NOT EXISTS "Article" (id int PRIMARY KEY, "coverId" int, status text, "publishedAt" timestamp,
+      ingestion text, "bannerId" int, availability text DEFAULT 'Public', "userId" int);
+    CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
+    CREATE TABLE IF NOT EXISTS "CollectionContributor" ("collectionId" int, "userId" int,
+      permissions "CollectionContributorPermission"[]);
+    CREATE TABLE IF NOT EXISTS "Bounty" (id int PRIMARY KEY, "userId" int, availability text DEFAULT 'Public');
+    CREATE TABLE IF NOT EXISTS "BountyEntry" (id int PRIMARY KEY, "bountyId" int NOT NULL, "userId" int);
+    CREATE TABLE IF NOT EXISTS "Crucible" (id int PRIMARY KEY, status text, "endAt" timestamp, "nsfwLevel" int);
+    CREATE TABLE IF NOT EXISTS "CrucibleEntry" (id int PRIMARY KEY, "crucibleId" int, "userId" int, "imageId" int);
+    CREATE TABLE IF NOT EXISTS "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);`);
+  const triggers = readFileSync(
+    join(
+      process.cwd(),
+      'packages/civitai-db-schema/prisma/programmability/image_post_triggers.sql'
+    ),
+    'utf8'
+  );
+  await holder.db.exec(
+    triggers.match(/CREATE OR REPLACE FUNCTION image_sort_at\([\s\S]*?\$\$;/)![0]
+  );
 });
 
 beforeEach(async () => {
@@ -349,7 +396,8 @@ describe('requesting an upload', () => {
           expectedDeliveryDays: 3,
           buyerId: BUYER,
           requestText: 'please',
-          disclosureVersion: SERVICES_TERMS_VERSION,
+          disclosureVersion: BUYER_DISCLOSURE_VERSION,
+          disclosureReviewEnabled: false,
           buzzType: 'yellow',
           servableLevels: 31,
           consentLevels: 1,
@@ -403,6 +451,17 @@ describe('requesting an upload', () => {
     expect(await q(`SELECT 1 FROM "ServiceDealFile"`)).toEqual([]);
     for (const name of ['A.ZIP', 'model.safetensors', 'notes.md'])
       await expect(upload(dealId, { fileName: name })).resolves.toBeTruthy();
+  });
+
+  // Deliverable policy (civitai/civitai#10571): PDFs are not accepted.
+  it('refuses a PDF Final, whatever the case of its extension', async () => {
+    const dealId = await accepted();
+    for (const name of ['brief.pdf', 'Brief.PDF'])
+      await expect(upload(dealId, { fileName: name })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringMatching(/PDF files can't be delivered/),
+      });
+    expect(await q(`SELECT 1 FROM "ServiceDealFile"`)).toEqual([]);
   });
 
   it('holds a preview to image types and size, and not to a service that takes none', async () => {
@@ -1234,15 +1293,17 @@ describe('preview pipeline', () => {
     s3.uploadImageBufferToStore.mockImplementation(async (data: Buffer) => ({
       key: data.equals(SCAN_COPY) ? 'scan-copy-key' : 'derivative-key',
     }));
-    images.createImage.mockImplementation(async ({ url }: { url: string }) => {
-      const [row] = await q<{ id: number }>(`INSERT INTO "Image" (url) VALUES ($1) RETURNING id`, [
-        url,
-      ]);
-      return { id: row.id };
-    });
-    images.deleteImages.mockImplementation(async (ids: number[]) => {
-      await q(`DELETE FROM "Image" WHERE id = ANY($1::int[])`, [ids]);
-    });
+    images.createImage.mockImplementation(
+      async ({ url, userId }: { url: string; userId: number }) => {
+        const [row] = await q<{ id: number }>(
+          `INSERT INTO "Image" (url, "userId") VALUES ($1, $2) RETURNING id`,
+          [url, userId]
+        );
+        return { id: row.id };
+      }
+    );
+    // As deleteImages does: the rows it deleted.
+    images.deleteImages.mockImplementation(deleteImagesIn(holder.db));
   });
 
   const verdict = (ingestion: string, flags = '') =>
@@ -1539,6 +1600,7 @@ describe('preview pipeline', () => {
     expect(images.deleteImages).toHaveBeenCalledWith([imageId], {
       updatePosts: false,
       actor: { system: 'creator-service-deal-file' },
+      onDeleted: expect.any(Function),
     });
     expect(await fileRow(fileId)).toMatchObject({ imageId: null, scanKey: null });
     expect(await q(`SELECT 1 FROM "Image"`)).toEqual([]);
@@ -1553,6 +1615,78 @@ describe('preview pipeline', () => {
     expect(images.deleteImages).not.toHaveBeenCalled();
     expect((await fileRow(fileId)).imageId).not.toBeNull();
     expect(await q(`SELECT 1 FROM "Image"`)).toHaveLength(1);
+  });
+
+  it('keeps the pointer and key of a copy its case kept, so the copy stays refused', async () => {
+    const { fileId } = await waiting();
+    await files.startPreviewScans();
+    await verdict('Scanned');
+    await files.settlePreviewScans();
+    const { imageId, scanKey } = await fileRow(fileId);
+    images.deleteImages.mockResolvedValueOnce([]);
+    expect(await files.deleteScanCopies()).toBe(0);
+    expect(await fileRow(fileId)).toMatchObject({ imageId, scanKey });
+  });
+
+  it('clears the copy behind a full batch of kept ones', async () => {
+    const BATCH = 50;
+    const fileIds: number[] = [];
+    for (let i = 0; i <= BATCH; i++) fileIds.push((await waiting()).fileId);
+    expect(await files.startPreviewScans({ limit: BATCH + 1 })).toBe(BATCH + 1);
+    await verdict('Scanned');
+    await files.settlePreviewScans();
+    const imageIds = await Promise.all(fileIds.map(async (id) => (await fileRow(id)).imageId));
+    const kept = new Set(imageIds.slice(0, BATCH));
+    const realDelete = deleteImagesIn(holder.db);
+    images.deleteImages.mockImplementation(async (ids: number[], options: never) =>
+      kept.has(ids[0]) ? [] : realDelete(ids, options)
+    );
+    expect(await files.deleteScanCopies()).toBe(1);
+    expect(await fileRow(fileIds[BATCH])).toMatchObject({ imageId: null, scanKey: null });
+    expect((await fileRow(fileIds[0])).imageId).toBe(imageIds[0]);
+  });
+
+  it('clears the pointer of a copy whose delete committed before a crash', async () => {
+    const { fileId } = await waiting();
+    await files.startPreviewScans();
+    await verdict('Scanned');
+    await files.settlePreviewScans();
+    images.deleteImages.mockImplementationOnce(async (ids: number[], options: never) => {
+      await deleteImagesIn(holder.db)(ids, options);
+      throw new Error('stopped after the delete');
+    });
+    expect(await files.deleteScanCopies()).toBe(0);
+    expect(await fileRow(fileId)).toMatchObject({ imageId: null, scanKey: null });
+  });
+
+  it('keeps the pointer of a copy removed some other way, and stops walking it', async () => {
+    const { fileId } = await waiting();
+    await files.startPreviewScans();
+    await verdict('Scanned');
+    await files.settlePreviewScans();
+    const { imageId, scanKey } = await fileRow(fileId);
+    await q(`DELETE FROM "Image" WHERE id = $1`, [imageId]);
+    expect(await files.deleteScanCopies()).toBe(0);
+    expect(await files.deleteScanCopies()).toBe(0);
+    expect(await fileRow(fileId)).toMatchObject({ imageId, scanKey });
+    expect(images.deleteImages).not.toHaveBeenCalled();
+  });
+
+  // The copy is hidden by id from the seller too; the file itself comes from the deal route.
+  it('serves the seller their own file through the deal route while its copy is hidden from them', async () => {
+    const { fileId } = await waiting();
+    await files.startPreviewScans();
+    const row = await fileRow(fileId);
+    expect(row.imageId).not.toBeNull();
+    const { getImage } = await vi.importActual<typeof ImageService>(
+      '~/server/services/image.service'
+    );
+    // By id, both as a plain read and as the image page reads it (the review opt-in).
+    for (const shownReviewImageLevels of [undefined, 31])
+      await expect(
+        getImage({ id: row.imageId!, userId: SELLER, shownReviewImageLevels })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await download(fileId, SELLER)).toMatchObject({ key: row.s3Key });
   });
 
   it('keeps the pointer when a delete fails, so the copy is retried', async () => {
@@ -1942,9 +2076,8 @@ describe('video previews', () => {
       ]);
       return { id: row.id };
     });
-    images.deleteImages.mockImplementation(async (ids: number[]) => {
-      await q(`DELETE FROM "Image" WHERE id = ANY($1::int[])`, [ids]);
-    });
+    // As deleteImages does: the rows it deleted.
+    images.deleteImages.mockImplementation(deleteImagesIn(holder.db));
   });
 
   let keys = 0;

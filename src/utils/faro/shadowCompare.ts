@@ -1,5 +1,10 @@
 import { faro } from '@grafana/faro-web-sdk';
-import { firstDiffPath, type ShadowDiff } from '~/utils/faro/shadowCompareDiff';
+import {
+  devalueAnswerDiff,
+  firstDiffPath,
+  withoutReferentialEqualities,
+  type ShadowDiff,
+} from '~/utils/faro/shadowCompareDiff';
 import { GO_TRANSPORT_PROCEDURES, GO_TRANSPORT_URL } from '~/utils/trpc-go-transport';
 import { claimShadowCompareSlot } from '~/utils/trpc-shadow-compare';
 
@@ -7,14 +12,18 @@ import { claimShadowCompareSlot } from '~/utils/trpc-shadow-compare';
  * Client shadow compare: for a query the `clientShadowCompare` cohort sends, the CONTROL leg is the
  * request the app would have sent anyway, and a CANDIDATE leg asks another route the same question
  * at the same moment. The app gets the control leg's response, untouched. Once both settle, one Faro
- * `shadow_compare` measurement says whether the two raw response texts were byte-identical.
+ * `shadow_compare` measurement says whether the two raw response texts were byte-identical, apart
+ * from superjson's `meta.referentialEqualities`, which the Go service never writes
+ * (`withoutReferentialEqualities`). Two devalue answers (`result.data` a devalue string: an answer
+ * that is not edge-cacheable) are compared by their decoded values instead (`devalueAnswerDiff`).
  *
  * Raw text, before any parsing: a transformer round trip can hide a difference a client would see
  * (key order, number formatting, an extra field the parser drops). Both legs start together, so
  * data that changes between two sequential calls does not read as a mismatch.
  *
  * The beacon carries the verdict, the procedure, the candidate's id, both byte lengths, both
- * latencies, both HTTP statuses, who answered the candidate request (`candidate_served_by`), and
+ * latencies, both HTTP statuses, who answered the candidate request (`candidate_served_by`), the
+ * feed-go release that handled each leg (`candidate_go_version`, `control_go_version`), and
  * on a mismatch where the texts first differ as a path of keys and indices. Never a response body, a value from one, the request URL (it carries the input) or
  * an error message.
  */
@@ -39,7 +48,37 @@ export type ShadowLegResponse = {
   fallback?: boolean;
   /** Who answered, as the candidate reports it. Beaconed; keep it to a few fixed values. */
   servedBy?: string;
+  /** The edge cache's verdict on this leg (`edgeCacheStatus`); absent when the edge sent none. */
+  cacheStatus?: string;
+  /** The feed-go release that handled this leg (`goVersion`); absent when feed-go sent none. */
+  goVersion?: string;
 };
+
+/**
+ * The edge cache's verdict header. Each leg's path is its own cache entry, so a leg the edge served
+ * from its cache can be an older stored copy of a feed that has moved since: a compare is evidence
+ * about the Go service only when neither leg was served from the cache. Both legs' verdicts are
+ * beaconed (`control_cache`, `candidate_cache`) for that filter.
+ */
+export const EDGE_CACHE_STATUS_HEADER = 'cf-cache-status';
+
+const EDGE_CACHE_STATUSES = new Set([
+  'hit',
+  'miss',
+  'expired',
+  'stale',
+  'updating',
+  'revalidated',
+  'dynamic',
+  'bypass',
+]);
+
+/** A cache verdict as a fixed low-cardinality value: lowercased, `other` when unknown, `undefined` when absent. */
+export function edgeCacheStatus(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined || value === '') return undefined;
+  const v = value.trim().toLowerCase();
+  return EDGE_CACHE_STATUSES.has(v) ? v : 'other';
+}
 
 /** The control leg's request as it was sent, for a candidate to ask the same question. */
 export type ShadowCandidateRequest = {
@@ -70,6 +109,27 @@ const CONTROL_PATH_PREFIX = /^((?:https?:\/\/[^/?#]+)?)\/api\/trpc\//;
 /** The Go service names who answered each request; only `go` is its own answer. */
 export const GO_SERVED_HEADER = 'x-feed-go-served';
 
+/**
+ * The feed-go release that handled a request, on every answer it writes or hands back. A cache
+ * stores it with the body, so an answer replayed from the edge or the browser still names the
+ * binary that produced it. Beaconed per leg (`candidate_go_version`, `control_go_version`).
+ */
+export const GO_VERSION_HEADER = 'x-feed-go-version';
+
+const GO_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,6}(?:-[0-9A-Za-z.]{1,16})?$/;
+
+/**
+ * A release as a short fixed-shape value: a semver like `0.0.51` or `0.0.51-dev` as sent, `dev`
+ * as sent, `other` for anything else, `undefined` when absent. It does not say whether the answer
+ * was replayed from a cache: the edge's verdict is `cf-cache-status`, and a browser-cache replay
+ * carries the headers it was stored with.
+ */
+export function goVersion(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined || value === '') return undefined;
+  // Fetch's Headers already strips the value's surrounding whitespace.
+  return value === 'dev' || GO_VERSION.test(value) ? value : 'other';
+}
+
 function goServedBy(value: string | null): string {
   if (value === null) return 'absent';
   return value === 'go' || value === 'node' ? value : 'other';
@@ -89,11 +149,15 @@ export const goTransportCandidate: ShadowCandidate = {
     const url = controlUrl.replace(CONTROL_PATH_PREFIX, `$1${GO_TRANSPORT_URL}/`);
     const response = await globalThis.fetch(url, { ...controlInit, signal });
     const servedBy = goServedBy(response.headers.get(GO_SERVED_HEADER));
+    const cacheStatus = edgeCacheStatus(response.headers.get(EDGE_CACHE_STATUS_HEADER));
+    const version = goVersion(response.headers.get(GO_VERSION_HEADER));
     return {
       status: response.status,
       text: await response.text(),
       fallback: servedBy !== 'go',
       servedBy,
+      ...(cacheStatus === undefined ? {} : { cacheStatus }),
+      ...(version === undefined ? {} : { goVersion: version }),
     };
   },
 };
@@ -184,7 +248,17 @@ export function createShadowCompareFetch(options: ShadowCompareFetchOptions): Sh
         try {
           // A clone, so the app's response body is never touched.
           const text = await response.clone().text();
-          return legOf({ status: response.status, text }, now() - start);
+          const cacheStatus = edgeCacheStatus(response.headers?.get(EDGE_CACHE_STATUS_HEADER));
+          const version = goVersion(response.headers?.get(GO_VERSION_HEADER));
+          return legOf(
+            {
+              status: response.status,
+              text,
+              ...(cacheStatus === undefined ? {} : { cacheStatus }),
+              ...(version === undefined ? {} : { goVersion: version }),
+            },
+            now() - start
+          );
         } catch {
           return { ok: false, status: response.status, ms: now() - start };
         }
@@ -250,8 +324,23 @@ async function settle(
   else if (candidate.response.fallback === true) verdict = 'candidate_fallback';
   else if (await sameBytes(controlBytes, candidateBytes)) verdict = 'match';
   else {
-    verdict = 'mismatch';
-    diff = firstDiffPath(control.response.text, candidate.response.text);
+    // Two devalue answers (not edge-cacheable: both writers send devalue) are compared by value.
+    const devalueDiff = devalueAnswerDiff(control.response.text, candidate.response.text);
+    if (devalueDiff === null) verdict = 'match';
+    else if (devalueDiff) {
+      verdict = 'mismatch';
+      diff = devalueDiff;
+    } else {
+      const controlText =
+        withoutReferentialEqualities(control.response.text) ?? control.response.text;
+      const candidateText =
+        withoutReferentialEqualities(candidate.response.text) ?? candidate.response.text;
+      if (controlText === candidateText) verdict = 'match';
+      else {
+        verdict = 'mismatch';
+        diff = firstDiffPath(controlText, candidateText);
+      }
+    }
   }
 
   const push = options.pushMeasurement ?? defaultPushMeasurement();
@@ -275,6 +364,16 @@ async function settle(
   if (candidateStatus !== undefined) context.candidate_status = String(candidateStatus);
   if (candidate.ok && candidate.response.servedBy !== undefined) {
     context.candidate_served_by = candidate.response.servedBy;
+  }
+  if (control.ok && control.response.cacheStatus)
+    context.control_cache = control.response.cacheStatus;
+  if (candidate.ok && candidate.response.cacheStatus) {
+    context.candidate_cache = candidate.response.cacheStatus;
+  }
+  if (control.ok && control.response.goVersion)
+    context.control_go_version = control.response.goVersion;
+  if (candidate.ok && candidate.response.goVersion) {
+    context.candidate_go_version = candidate.response.goVersion;
   }
   if (diff) {
     context.diff_path = diff.path;

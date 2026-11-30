@@ -1,3 +1,4 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -31,6 +32,7 @@ beforeAll(async () => {
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
+    CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL DEFAULT 5, "postId" int, url text NOT NULL,
       type text NOT NULL DEFAULT 'image', "nsfwLevel" int NOT NULL DEFAULT 1,
@@ -76,6 +78,9 @@ beforeAll(async () => {
       (1, ${CLEAN}, 'ACCEPTED'), (1, ${ACCEPTABLE_MINOR}, 'ACCEPTED'), (1, ${HELD}, 'ACCEPTED'),
       (1, ${HIDDEN_META}, 'ACCEPTED'), (1, ${BLOCKED_FOR}, 'ACCEPTED'), (1, ${TOS_VIOLATION}, 'ACCEPTED'),
       (1, ${POSTLESS}, 'ACCEPTED'), (1, ${BY_BANNED}, 'ACCEPTED'), (1, ${BY_DELETED}, 'ACCEPTED');
+    ${serverCopyTablesSql};
+    ${postModelTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);

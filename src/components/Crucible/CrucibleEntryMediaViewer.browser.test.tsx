@@ -11,7 +11,7 @@ vi.mock('~/components/LoginRedirect/LoginRedirect', () => ({
 }));
 vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => ({
   ...(await importOriginal<typeof EdgeMediaModule>()),
-  EdgeMedia2: () => null,
+  EdgeMedia2: () => <span data-testid="entry-media" />,
 }));
 
 const { CrucibleEntryMediaViewer } = await import('~/components/Crucible/CrucibleEntryMediaViewer');
@@ -22,13 +22,14 @@ const media = [1, 2].map((n) => ({
   url: `image-${n}`,
   name: null,
   type: 'image' as const,
+  nsfwLevel: 1,
 }));
 
-function Harness() {
+function Harness({ items = media }: { items?: typeof media }) {
   const [index, setIndex] = useState<number | null>(0);
   return (
     <CrucibleEntryMediaViewer
-      media={media}
+      media={items}
       index={index}
       onIndexChange={setIndex}
       onClose={() => setIndex(null)}
@@ -52,5 +53,23 @@ describe('CrucibleEntryMediaViewer — reporting', () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('2 / 2'));
     report().click();
     expect(openReportModal).toHaveBeenLastCalledWith({ entityType: 'image', entityId: 20 });
+  });
+});
+
+describe('CrucibleEntryMediaViewer — blur', () => {
+  const shown = () => !!document.querySelector('[data-testid="entry-media"]');
+  const viewerOpen = () => !!document.querySelector('[data-testid="crucible-entry-media-viewer"]');
+
+  test('keeps a mature entry blurred, as its card is', async () => {
+    renderWithProviders(<Harness items={media.map((item) => ({ ...item, nsfwLevel: 16 }))} />);
+
+    await vi.waitFor(() => expect(viewerOpen()).toBe(true));
+    expect(shown()).toBe(false);
+  });
+
+  test('shows an entry the viewer would see unblurred', async () => {
+    renderWithProviders(<Harness />);
+
+    await vi.waitFor(() => expect(shown()).toBe(true));
   });
 });

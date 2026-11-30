@@ -454,6 +454,7 @@ export const CommentEntityType = {
   crucible: 'crucible',
   storyline: 'storyline',
   postText: 'postText',
+  featurePage: 'featurePage',
 } as const;
 export type CommentEntityType = (typeof CommentEntityType)[keyof typeof CommentEntityType];
 export const TagEngagementType = {
@@ -478,6 +479,7 @@ export const CosmeticType = {
   Sticker: 'Sticker',
   ChatTheme: 'ChatTheme',
   CardDecoration: 'CardDecoration',
+  SidebarBackground: 'SidebarBackground',
 } as const;
 export type CosmeticType = (typeof CosmeticType)[keyof typeof CosmeticType];
 export const CosmeticSource = {
@@ -982,6 +984,7 @@ export const StrikeReason = {
   ProhibitedContent: 'ProhibitedContent',
   ManualModAction: 'ManualModAction',
   Scam: 'Scam',
+  Copyright: 'Copyright',
 } as const;
 export type StrikeReason = (typeof StrikeReason)[keyof typeof StrikeReason];
 export const StrikeStatus = {

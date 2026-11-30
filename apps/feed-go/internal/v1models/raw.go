@@ -45,8 +45,16 @@ type RawInput struct {
 	PeriodMode       string
 	IDs              []int
 	EarlyAccess      bool
-	BrowsingLevel    int
-	Now              time.Time
+	// AllowCommercialUse, PaidAccess and SupportsGeneration are the list's filters of those names
+	// (ListPorts); CoverageNext is nextCoverageEnabled, the coverage column SupportsGeneration reads.
+	AllowCommercialUse []string
+	PaidAccess         bool
+	SupportsGeneration bool
+	CoverageNext       bool
+	BrowsingLevel      int
+	Now                time.Time
+	// misses: the cache misses computed instead of falling back (Deps.misses).
+	misses missServe
 }
 
 // usesBaseModelMetrics is getModelsRaw's useBaseModelMetrics.
@@ -369,6 +377,9 @@ func RawQuery(in *RawInput) (string, []any, error) {
 		and = append(and, sqlRaw(`(mm."lastVersionAt" >= `).arg(periodStart(in.Now, in.Period)).raw(")"))
 	}
 	and = append(and, sqlRaw(pAlias+`."status" = `).arg("Published").raw(`::"ModelStatus"`))
+	if len(in.AllowCommercialUse) > 0 {
+		and = append(and, sqlRaw(`m."allowCommercialUse" && ARRAY[`).sub(sqlJoinArgs(in.AllowCommercialUse, ",")).raw(`]::"CommercialUse"[]`))
+	}
 	if len(in.IDs) > 0 {
 		and = append(and, sqlRaw(`mm."modelId" IN (`).sub(sqlJoinArgs(in.IDs, ",")).raw(")"))
 	}
@@ -380,7 +391,24 @@ func RawQuery(in *RawInput) (string, []any, error) {
           AND pamv.status = 'Published'::"ModelStatus" AND pa."endsAt" > NOW()
       )`))
 	}
+	if in.PaidAccess {
+		and = append(and, sqlRaw(`EXISTS (
+        SELECT 1 FROM "PaidAccess" pa
+        JOIN "ModelVersion" pamv ON pamv.id = pa."entityId"
+        WHERE pa."entityType" = 'ModelVersion' AND pamv."modelId" = m.id
+          AND pamv.status = 'Published'::"ModelStatus" AND pa."timeframeDays" IS NULL
+      )`))
+	}
 	and = append(and, sqlRaw(pAlias+`."availability" != 'Private'::"Availability"`))
+	if in.SupportsGeneration {
+		// coveredForUserSql for runModelSearch's audience `{ next: nextCoverageEnabled(), member: true }`:
+		// a member reads the one coverage column.
+		col := "covered"
+		if in.CoverageNext {
+			col = "coveredNext"
+		}
+		and = append(and, sqlRaw(`EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."`+col+`")`))
+	}
 
 	order := orderBy(in.Sort, pAlias)
 	cc, err := getCursorClauses(order, in.Cursor)

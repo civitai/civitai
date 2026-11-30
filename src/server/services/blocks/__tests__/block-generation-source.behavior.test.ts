@@ -1,3 +1,4 @@
+import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import sharp from 'sharp';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,6 +45,8 @@ vi.mock('~/server/flipt/client', () => ({
   },
   isFlipt: async (flag: string) => flag === 'app-block-source-scanned-rows' && holder.scannedRows,
   isFliptSync: (flag: string) => flag === 'app-block-source-scanned-rows' && holder.scannedRows,
+  readFliptBoolean: async (flag: string) =>
+    flag === 'app-block-source-scanned-rows' && holder.scannedRows,
   ensureFliptInitialized: async () => undefined,
 }));
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: { $query: async () => [] } }));
@@ -204,6 +207,7 @@ beforeAll(async () => {
   await holder.db.exec(`
     CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp(3),
       availability text NOT NULL DEFAULT 'Public', "tosViolation" boolean NOT NULL DEFAULT false);
+    ${serverCopyTablesSql};
     CREATE TABLE "Image" (
       id int PRIMARY KEY,
       "modelRestricted" boolean NOT NULL DEFAULT false,
@@ -228,7 +232,6 @@ beforeAll(async () => {
     ALTER TABLE "Post" ADD COLUMN IF NOT EXISTS metadata jsonb;
     CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int, meta jsonb);
     CREATE TABLE "Model" (id int PRIMARY KEY, meta jsonb);
-    CREATE TABLE "EvidenceHeldUser" ("userId" int PRIMARY KEY);
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
       images jsonb NOT NULL DEFAULT '[]', "reportSentAt" timestamp(3));
     CREATE TABLE "ImageCdnModeratorDelete" (url text, "userId" int, "imageId" int, "csamReview" boolean NOT NULL DEFAULT false);

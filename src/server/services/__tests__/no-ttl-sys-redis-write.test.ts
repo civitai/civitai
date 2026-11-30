@@ -69,7 +69,6 @@ const BASELINE: Counts = {
   'src/server/services/blocks/submit-rate-limit.ts': 1,
   'src/server/services/collection.service.ts': 2,
   'src/server/services/crucible-entry-accepted.ts': 1,
-  'src/server/services/crucible-judging-session.ts': 2,
   'src/server/services/crucible-theme-review.ts': 1,
   'src/server/services/crucible.service.ts': 5,
   'src/server/services/games/new-order.service.ts': 1,

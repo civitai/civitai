@@ -480,6 +480,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       ) pti ON true
       WHERE NOT (c."entityType" = 'model')
       AND c."deletedAt" IS NULL AND NOT c."tosViolation" AND c."createdAt" > '2026-01-01T00:00:00.000Z'
+      AND c."entityType"::text <> 'featurePage'
       AND c."userId" != pc."userId"
       AND NOT EXISTS (
       SELECT 1 FROM "Article" da
@@ -626,6 +627,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       LIMIT 1
       ) pti ON true
       WHERE c."deletedAt" IS NULL AND NOT c."tosViolation" AND c."createdAt" > '2026-01-01T00:00:00.000Z'
+      AND c."entityType"::text <> 'featurePage'
       AND (NOT (c."entityType" = 'model') OR c."parentId" IS NOT NULL)
       AND NOT EXISTS (
       SELECT 1 FROM "Article" da
@@ -725,6 +727,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND c."tosViolation" = false
       AND c.hidden IS NOT TRUE
       AND c."deletedAt" IS NULL
+      AND c."entityType"::text <> 'featurePage'
       AND c.content LIKE '%"mention:%'
       AND (NOT (c."entityType" = 'model') OR m."userId" > 0)
       AND (c."entityType" <> 'appListing' OR al.slug IS NOT NULL)
@@ -807,9 +810,76 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND a.content LIKE '%"mention:%'
       AND u."bannedAt" IS NULL
       AND NOT u.muted
+      UNION
+      SELECT
+      pm."ownerId",
+      p."userId" "actorId",
+      JSONB_BUILD_OBJECT(
+      'mentionedIn', 'post',
+      'postId', p.id,
+      'postTitle', p.title,
+      'username', u.username
+      ) "details"
+      FROM "Post" p
+      JOIN "User" u ON u.id = p."userId"
+      CROSS JOIN LATERAL (
+      SELECT x.id "ownerId"
+      FROM (
+      SELECT CAST(r.m[1] AS INT) id, MIN(r.ord) first_at
+      FROM regexp_matches(p.detail, '"mention:(\\d+)"', 'g') WITH ORDINALITY r(m, ord)
+      GROUP BY 1
+      ) x
+      JOIN "User" ru ON ru.id = x.id
+      WHERE x.id <> p."userId"
+      AND ru."bannedAt" IS NULL
+      AND ru."deletedAt" IS NULL
+      AND (p."nsfwLevel" & ru."browsingLevel") <> 0
+      AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = ru.id AND type = 'new-mention')
+      AND NOT EXISTS (
+      SELECT 1 FROM "UserEngagement" blk
+      WHERE (blk."userId" = ru.id AND blk."targetUserId" = p."userId" AND blk.type IN ('Block', 'Hide'))
+      OR (blk."userId" = p."userId" AND blk."targetUserId" = ru.id AND blk.type = 'Block')
+      )
+      AND ("p"."userId" = ru.id OR NOT EXISTS (
+      SELECT 1 FROM "ModelVersion" pmv
+      JOIN "Model" pm ON pm.id = pmv."modelId"
+      WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE OR "pm"."userId" = ru.id)
+      ))
+      ORDER BY x.first_at
+      LIMIT 10
+      ) pm
+      WHERE GREATEST(p."publishedAt", p."updatedAt") > '2026-01-01T00:00:00.000Z'::timestamp - interval '5 minutes'
+      AND p."publishedAt" IS NOT NULL
+      AND p.detail LIKE '%"mention:%'
+      AND p."publishedAt" <= now()
+      AND p."publishedAt" > now() - interval '30 days'
+      AND p."nsfwLevel" <> 0
+      AND NOT p."tosViolation"
+      AND NOT p.unlisted
+      AND p.availability <> 'Private'
+      AND EXISTS (
+      SELECT 1 FROM "EntityModeration" pem
+      WHERE pem."entityType" = 'Post' AND pem."entityId" = p.id AND pem.status = 'Succeeded'
+      AND pem."updatedAt" <= now() - interval '1 minute'
+      )
+      AND NOT (
+      EXISTS (SELECT 1 FROM "TextScanHold" qh
+      WHERE qh."entityType" = 'Post' AND qh."entityId" = p."id"
+      AND (qh.label = 'csam' AND qh.status IN ('Pending', 'Confirmed')))
+      OR EXISTS (SELECT 1 FROM "EntityModeration" qm
+      WHERE qm."entityType" = 'Post' AND qm."entityId" = p."id"
+      AND qm."status" = 'Succeeded' AND 'csam' = ANY(qm."triggeredLabels")
+      AND NOT EXISTS (SELECT 1 FROM "TextScanHold" qd
+      WHERE qd."entityType" = 'Post' AND qd."entityId" = p."id"
+      AND qd."label" = 'csam' AND qd."status" = 'Dismissed'
+      AND qd."textHash" = qm."result"->>'textHash'
+      AND qd."meta"->>'decision' IS DISTINCT FROM 'superseded'))
+      )
+      AND u."bannedAt" IS NULL
+      AND NOT u.muted
       )
       SELECT
-      concat('new-mention:user:', case when details->>'mentionedIn' = 'model' then 'model:' when details->>'mentionedIn' = 'article' then 'article:' when details->>'threadType' is not null then 'v2:' else 'v1:' end, coalesce(details->>'commentId', details->>'modelId', details->>'articleId')) "key",
+      concat('new-mention:user:', case when details->>'mentionedIn' = 'model' then 'model:' when details->>'mentionedIn' = 'article' then 'article:' when details->>'mentionedIn' = 'post' then 'post:' when details->>'threadType' is not null then 'v2:' else 'v1:' end, coalesce(details->>'commentId', details->>'modelId', details->>'articleId', details->>'postId')) "key",
       case
       when details->>'mentionedIn' <> 'comment' then null
       when details->>'threadType' is not null then

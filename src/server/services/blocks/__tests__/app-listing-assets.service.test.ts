@@ -7,6 +7,7 @@ import {
   type ListingImageMeta,
 } from '~/server/schema/blocks/app-listing.schema';
 import { NsfwLevel } from '~/server/common/enums';
+import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
 
 /**
  * App Store Listings (W13 P1) — asset pipeline service tests.
@@ -386,6 +387,22 @@ describe('screenshot CRUD', () => {
     const arg = (mockDb.appListingScreenshot.create.mock.calls[0][0] as { data: { order: number } })
       .data;
     expect(arg.order).toBe(3);
+  });
+
+  it("addScreenshot refuses the owner's image when it is a deal file's scan copy", async () => {
+    mockDb.appListing.findUnique.mockResolvedValue(listingRow);
+    mockDb.image.findUnique.mockResolvedValue(validScreenshotImage);
+    const prior = mockDb.$queryRaw.getMockImplementation();
+    mockDb.$queryRaw.mockImplementation(dealCopyCheckFor(500));
+    try {
+      const { addListingScreenshot } = await import('../app-listing-assets.service');
+      await expect(
+        addListingScreenshot({ listingId: 'apl_1', imageId: 500 }, owner)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockDb.appListingScreenshot.create).not.toHaveBeenCalled();
+    } finally {
+      if (prior) mockDb.$queryRaw.mockImplementation(prior);
+    }
   });
 
   it('addScreenshot rejects a non-owner non-mod', async () => {

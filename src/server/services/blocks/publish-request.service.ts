@@ -13,6 +13,7 @@ import {
   type ReviewPreviewState,
   type StoredReviewPreviewState,
 } from '~/shared/constants/app-review-preview.constants';
+import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 import type {
   NewPendingSubmission,
   ReviewPreviewActor,
@@ -54,13 +55,28 @@ import {
   trimManifestStringFields,
 } from '~/server/services/blocks/manifest-normalize';
 import { manifestValidationContext } from '~/server/services/blocks/manifest-submit-validation';
-import type { RegistryExportDiff } from '~/shared/constants/block-storage.constants';
-import { registryExportDiff } from '~/shared/constants/block-storage.constants';
+import type {
+  RegistryExportDiff,
+  StorageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
+import {
+  registryExportDiff,
+  storageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
 // Zero-runtime-graph helper (its ONLY static import is a type; it DYNAMICALLY imports
 // the notifications client in its body). approve/reject call it POST-COMMIT to notify
 // the submitting developer of the moderator decision — best-effort, wrapped in a
 // try/catch at each call site so a notification failure can never fail the decision.
 import { notifyAppBlockSubmitter } from '~/server/services/blocks/app-block-notify';
+import type { AppBlockModerationNotificationDetails } from '~/server/notifications/app-block.notifications';
+import type { AppReviewAttribution } from '~/server/notifications/app-review-attribution';
+import { readOnBehalf } from '~/shared/utils/publish-request-on-behalf';
+// The platform-update RECORD module, not app-platform-update.service: that service imports the
+// source-repo and access services, which reach back here (an import cycle).
+import { supersedePlatformUpdate } from '~/server/services/blocks/app-platform-update.record';
+import { MANIFEST_PATH } from '~/server/services/blocks/app-source-repo.plan';
+import { deterministicBundleZip } from '~/server/services/blocks/bundle-zip';
+import type { dbRead as DbReadClient } from '~/server/db/client';
 import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
 import { isMatureContentRating } from '~/server/utils/server-domain';
 // Pure const (no env/Prisma) — the marketplace category taxonomy + type guard.
@@ -70,6 +86,9 @@ import { isMarketplaceCategory } from '~/server/services/blocks/marketplace-cate
 // AppBlock→AppListing mapper consumes (see the (3b) auto-create block in
 // approveRequest). The mapper VALUE itself is dynamically imported at use.
 import type { SourceAppBlock } from '~/server/services/blocks/app-listing-mapper';
+import type { SourceRepoReadClient } from '~/server/services/blocks/app-listing-source-repo.service';
+import type { SinkCheckSource } from '~/server/services/blocks/shared-html-sink-check.service';
+import type { IssueTrackerReadClient } from '~/server/services/blocks/app-listing-issue-tracker.service';
 import type {
   ActionsRunSource,
   ReviewSourceProvenance,
@@ -84,7 +103,18 @@ import {
   listingFloorNoListingNextStep,
   type FloorAsset,
 } from '~/shared/utils/listing-publish-floor';
+import {
+  bootCheckNotVerified,
+  reviewBootCheckSummary,
+  type ReviewBootCheckMode,
+  type ReviewBootCheckRecord,
+} from '~/shared/utils/review-boot-check';
 import type { ListingProblem } from '~/server/services/blocks/listing-problems';
+import type { Advisory } from '~/server/services/blocks/submit-advisories';
+import type {
+  MissingPlatformUpdate,
+  PlatformUpdatesMissingRecord,
+} from '~/server/services/blocks/platform-update-bundle-check';
 // Pure util (no env/Prisma) — folds a blockId to the appsDb schema slug. Used by
 // the (3c) storage-provision-on-approve block; matches the admin backfill's
 // derivation exactly. The provisioner VALUE is dynamically imported at use so
@@ -111,6 +141,7 @@ import { FORGEJO_REVIEW_ORG } from '~/server/services/blocks/forgejo-orgs';
 import type { BuildAttemptSignals } from '~/shared/constants/app-block-build.constants';
 import type { ReviewStorageCleanupOutcome } from '~/server/metrics/app-block-runtime.metrics';
 import type { ApproveClaim } from '~/server/services/blocks/publish-request-holds.service';
+import { APP_PLATFORM_UPDATE_SENDER } from '~/shared/constants/app-assistant.constants';
 
 // dbRead/dbWrite/newUlid/bundle-s3 are dynamically imported inside the
 // functions that need them so the pure helpers (extract/diff) can be
@@ -189,6 +220,12 @@ export type ManifestDiffSummary = (
    * before it existed.
    */
   registryExports?: RegistryExportDiff;
+  /**
+   * Collections that extend another app's collection (`storage.collections.<c>.extends`), with the
+   * import that covers each, for the reviewer. Present only when this version or the previous one
+   * declares any; absent on rows written before it existed.
+   */
+  storageExtensions?: StorageExtensionsDiff;
 };
 
 /** `submitVersion`'s refusal of a version of an existing app the submitter may not ship. */
@@ -228,6 +265,60 @@ export type SubmitVersionParams = {
    * 🔴 A credential: never logged or echoed.
    */
   githubOidcToken?: string;
+  /**
+   * The packages the client reported submitting below the platform minimum with
+   * `--allow-outdated-sdk` (`sdk-floor.ts`). A claim, recorded beside the server's own lockfile
+   * reading under `fileSummary.sdkFloor`; it changes nothing else.
+   */
+  sdkFloorOverride?: { package: string; installed: string; minimum: string }[];
+  /**
+   * `civitai app submit --allow-unmerged-platform-update`: queue the bundle even when it lacks a
+   * staff platform update no approved version has shipped (`platform-update-bundle-check.ts`).
+   * What it left out is recorded for the moderator under `fileSummary.platformUpdatesMissing`.
+   * Absent or false: such a bundle is refused (`PlatformUpdateMissingRefusal`).
+   */
+  allowUnmergedPlatformUpdate?: boolean;
+  /**
+   * A staff submit on the owner's behalf: its bundle is the approved version plus one update, so
+   * it is never refused for the app's other unshipped updates (recorded as
+   * platformUpdatesMissing with via 'on-behalf'). Its approve ships no update. Moderator only;
+   * passed with onBehalf.
+   */
+  submittedOnBehalf?: boolean;
+  /**
+   * A STAFF SUBMIT ON THE OWNER'S BEHALF of a recorded platform update
+   * (`app-platform-update-submit.service.ts`), the only caller that passes it. The submitter
+   * (`submittedByUserId`) is the moderator; this names the update and the owner it was submitted
+   * for. Stored under `fileSummary.onBehalf` for the review UI ("submitted by <staff> for
+   * <owner>"). Refused unless the submitter is a moderator.
+   */
+  onBehalf?: OnBehalfSubmission;
+};
+
+/**
+ * The refusal of a submit while a STAFF SUBMISSION of a platform update (`fileSummary.onBehalf`)
+ * is pending for the app: the owner cannot withdraw it, so it says what it is and when their own
+ * submit can go through.
+ */
+export function staffPendingSubmitRefusal(slug: string): string {
+  // The owner reads it as from the official sender, never the staff member (operator decision).
+  return (
+    `slug ${slug} has a pending Civitai staff submission of a platform update by ` +
+    `${APP_PLATFORM_UPDATE_SENDER}, under review; your submit can go through once it is ` +
+    `reviewed`
+  );
+}
+
+/** An on-behalf submit whose recorded owner is not the app's owner (or whose app is gone). */
+export const ON_BEHALF_OWNER_MISMATCH =
+  "the app's owner is not the owner this update was submitted for; reload and retry";
+
+/** What `fileSummary.onBehalf` records for a staff submit on the owner's behalf. */
+export type OnBehalfSubmission = {
+  platformUpdateId: string;
+  staffUsername: string | null;
+  ownerUserId: number;
+  ownerUsername: string | null;
 };
 
 export type SubmitVersionResult = {
@@ -258,6 +349,13 @@ export type SubmitVersionResult = {
    * (the manual-apply columns are not there yet). Absent when no token was verified.
    */
   actionsRunSourceRecorded?: boolean;
+  /**
+   * Notes that never refuse or delay the submit: `default-theme` (`submitAdvisories`), when the
+   * bundle reads as Civitai's stock look, and `sdk-below-floor` (`sdk-floor.ts`), one per package
+   * the bundle's lockfile installs below the platform minimum. Empty when there is nothing to
+   * say, or when they could not be worked out in time. Part of the submit API's response (both routes).
+   */
+  advisories: Advisory[];
 };
 
 /**
@@ -285,8 +383,6 @@ export type SubmitListingReadiness = {
   /** Every listing problem, `blocking` and `advisory` (`computeListingProblems`). */
   problems: ListingProblem[];
 };
-
-const MANIFEST_PATH = 'block.manifest.json';
 
 // Diff threshold: fields that exceed N bytes when serialized are summarised
 // rather than embedded verbatim in the diff so manifestDiffSummary stays
@@ -1022,13 +1118,18 @@ export function computeManifestDiff(
   previousManifest: Record<string, unknown> | null
 ): ManifestDiffSummary {
   const exports = registryExportDiff(currentManifest, previousManifest);
-  const registryExports =
-    exports.exported.length > 0 || exports.removed.length > 0 ? { registryExports: exports } : {};
+  const extensions = storageExtensionsDiff(currentManifest, previousManifest);
+  const storageNotices = {
+    ...(exports.exported.length > 0 || exports.removed.length > 0
+      ? { registryExports: exports }
+      : {}),
+    ...(extensions ? { storageExtensions: extensions } : {}),
+  };
   if (previousManifest === null) {
     return {
       kind: 'first-version',
       fields: Object.keys(currentManifest).sort(),
-      ...registryExports,
+      ...storageNotices,
     };
   }
   const allKeys = new Set([...Object.keys(currentManifest), ...Object.keys(previousManifest)]);
@@ -1057,7 +1158,7 @@ export function computeManifestDiff(
   added.sort();
   removed.sort();
   changed.sort((a, b) => a.field.localeCompare(b.field));
-  return { kind: 'update', added, removed, changed, ...registryExports };
+  return { kind: 'update', added, removed, changed, ...storageNotices };
 }
 
 /**
@@ -1129,10 +1230,20 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     sourceCommit,
     sourceDirty,
     githubOidcToken,
+    sdkFloorOverride,
+    onBehalf,
+    allowUnmergedPlatformUpdate,
+    submittedOnBehalf,
   } = params;
+  if ((onBehalf || submittedOnBehalf) && !submitterIsModerator)
+    throw new Error('only a moderator can submit on behalf of an app owner');
 
-  const { assertAcceptedAppDeveloperTerms } = await import('./app-developer-terms.service');
-  await assertAcceptedAppDeveloperTerms(submittedByUserId);
+  // A staff submit on the owner's behalf ships the OWNER's app in the owner's name: their
+  // acceptance is required below (with the editor case), and the moderator's own is not.
+  if (!onBehalf) {
+    const { assertAcceptedAppDeveloperTerms } = await import('./app-developer-terms.service');
+    await assertAcceptedAppDeveloperTerms(submittedByUserId);
+  }
 
   if (bundleBuffer.length > MAX_BUNDLE_SIZE_BYTES) {
     throw new Error(`bundle is ${bundleBuffer.length} bytes (max ${MAX_BUNDLE_SIZE_BYTES})`);
@@ -1199,6 +1310,16 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // known); here we only assert they pass every cap/magic-byte/name gate.
   await extractScreenshots(bundleBuffer);
 
+  // MODULE-GRAPH LINT — REFUSED HERE, before any upload, build or review: a no-build bundle whose
+  // page imports a module the app server would not send as JavaScript (`./main.ts`, `./App.jsx`),
+  // or one it never shipped, loads and never starts. The refusal names the importing file and the
+  // specifier (`ModuleGraphRefusal`, returned as `moduleGraphErrors`). A bundle the platform
+  // builds (a root package.json) ships source and is not linted. See `bundle-module-graph.ts`.
+  {
+    const { assertBundleModuleGraphLoads } = await import('./bundle-module-graph');
+    await assertBundleModuleGraphLoads(bundleBuffer);
+  }
+
   // iframe.src is PLATFORM-OWNED, not developer-authored. The only valid value
   // is the canonical per-app subdomain root (`https://<slug>.<APPS_DOMAIN>/`),
   // so we DERIVE + stamp it here instead of making the developer hand-type a
@@ -1233,7 +1354,10 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   const ownerUserId = existingApp
     ? await resolveAppTermsOwner(existingApp.id, existingApp.app?.userId)
     : undefined;
-  if (typeof ownerUserId === 'number' && ownerUserId !== submittedByUserId) {
+  // On-behalf: the owner the request names must BE the app's owner, whose acceptance is then the
+  // one checked (even when that owner is the submitting moderator, whose own check was skipped).
+  if (onBehalf && ownerUserId !== onBehalf.ownerUserId) throw new Error(ON_BEHALF_OWNER_MISMATCH);
+  if (typeof ownerUserId === 'number' && (ownerUserId !== submittedByUserId || onBehalf)) {
     const { hasAcceptedAppDeveloperTerms } = await import('./app-developer-terms.service');
     if (!(await hasAcceptedAppDeveloperTerms(ownerUserId)))
       throw new AppDeveloperTermsNotAcceptedError(
@@ -1254,7 +1378,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // act on it).
   const conflicting = await dbRead.appBlockPublishRequest.findFirst({
     where: { slug, status: 'pending' },
-    select: { id: true, submittedByUserId: true },
+    // fileSummary: a staff submit on the owner's behalf is named as one in the refusal.
+    select: { id: true, submittedByUserId: true, fileSummary: true },
   });
   if (conflicting) {
     if (conflicting.submittedByUserId === submittedByUserId) {
@@ -1262,6 +1387,9 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
         `you already have a pending submission for slug ${slug} (${conflicting.id}); withdraw it first with \`civitai app withdraw ${conflicting.id}\` before resubmitting`
       );
     }
+    // The owner cannot withdraw a staff submission, so say what it is and when theirs can go in.
+    const staffPending = readOnBehalf(conflicting.fileSummary);
+    if (staffPending) throw new Error(staffPendingSubmitRefusal(slug));
     throw new Error(
       `slug ${slug} already has a pending submission from another user; wait for it to be reviewed before submitting a different bundle`
     );
@@ -1401,9 +1529,40 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   ]);
   const baseline = existingApp
     ? await loadStorageMigrationBaseline({ slug })
-    : { prev: null, history: [] };
-  const storageMigrations = checkStorageMigrations(baseline.prev, manifest, baseline.history);
+    : { prev: null, history: [], approved: [] };
+  const storageMigrations = checkStorageMigrations(
+    baseline.prev,
+    manifest,
+    baseline.history,
+    baseline.approved
+  );
   assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE ERASE — a manifest declaring any erase op, covering or not, needs erase on for the
+  // app (Flipt `app-blocks-storage-erase`). Approve checks it again. See
+  // `storage-erase-run.service.ts`.
+  {
+    const { assertStorageEraseAllowed } = await import(
+      '~/server/services/apps/storage-erase-run.service'
+    );
+    await assertStorageEraseAllowed({ appBlockId: existingApp?.id, manifest });
+  }
+
+  // APP STORAGE EXTENSIONS — refused HERE too, before the upload and the review-repo push: an
+  // `extends` added, removed or changed against any approved version; one new or changed from a
+  // submitter outside the extensions cohort; and one whose source app's CURRENT approved manifest
+  // does not declare the collection, declares it unexportable, makes it an extension itself, or
+  // declares a property its schema also declares. A no-op for a manifest with no `extends` that
+  // no approved version declared either. Approve runs the same check again. See
+  // `storage-extends.ts`.
+  {
+    const { assertStorageExtends } = await import('~/server/services/apps/storage-extends');
+    await assertStorageExtends({
+      manifest,
+      actorUserId: submittedByUserId,
+      prev: baseline.prev,
+      approved: baseline.approved,
+    });
+  }
 
   // 🔴 APP STORAGE PERMISSION HOOKS — refused HERE too, before the upload and the review-repo push:
   // a declared hook needs the hooks feature on, a hook new or changed against the approved manifest
@@ -1420,6 +1579,28 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       readFiles: (paths) => readBundleFiles(bundleBuffer, paths),
     });
   }
+
+  // STAFF PLATFORM UPDATES — refused HERE too, before the upload and the review-repo push: a bundle
+  // of an existing app that lacks a staff update no approved version has shipped, unless the
+  // client sent `allowUnmergedPlatformUpdate` (then what it left out is recorded below for the
+  // moderator). Reads only the paths the updates touch. Off with the flag, or while the manual
+  // migrations are missing. See `platform-update-bundle-check.ts`.
+  const {
+    assertBundleHasPlatformUpdates,
+    platformUpdatesMissingRecord,
+    platformUpdateMissingAdvisories,
+  } = await import('./platform-update-bundle-check');
+  const platformUpdatesVia = submittedOnBehalf === true ? 'on-behalf' : 'override';
+  const platformUpdatesMissing = await assertBundleHasPlatformUpdates({
+    appBlockId: existingApp?.id ?? null,
+    readFiles: (paths) => readBundleFiles(bundleBuffer, paths),
+    allow: allowUnmergedPlatformUpdate === true || submittedOnBehalf === true,
+  });
+  const platformUpdatesRecorded = platformUpdatesMissingRecord(
+    platformUpdatesMissing.missing,
+    platformUpdatesVia,
+    platformUpdatesMissing
+  );
 
   // GITHUB ACTIONS OIDC — verified HERE: after the validation gates above and before the first
   // side effect (the upload), so a refused token leaves nothing behind. The token is present only
@@ -1446,6 +1627,14 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     // another repository is refused 409. No pin is possible while the columns are missing.
     await assertActionsRunRepositoryPinned(dbRead, slug, actionsRunSource);
   }
+
+  // 🔴 THE STORAGE SDK FLOOR: an app that declares storage on `@civitai/sdk` older than 0.33 cannot
+  // parse a document reply, so it is refused here, before anything is stored, whatever
+  // `sdkFloorOverride` says (that override covers only the advisory below). See
+  // `storage-sdk-floor.ts`; approve runs it again.
+  await (
+    await import('./storage-sdk-floor')
+  ).assertStorageSdkFloor(manifest, async () => bundleBuffer);
 
   // Upload bundle to MinIO. PutObject is idempotent on the SHA, so a
   // retry after an upstream error reuses the same key safely.
@@ -1493,6 +1682,14 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     throw new Error(`could not push bundle to review repo: ${(err as Error).message}`);
   }
 
+  // OUTDATED SDK: the server's own lockfile reading (never throws, time-bounded) and the client's
+  // `--allow-outdated-sdk` claim, stored for the moderator under `fileSummary.sdkFloor` (absent
+  // when there is nothing to say). Never refuses. The lockfile read is the one the manifest's
+  // `buildCommand` installs from, chosen as the CLI chooses it. See `sdk-floor.ts`.
+  const { judgeBundleSdkFloor, sdkFloorRecord, sdkFloorAdvisories } = await import('./sdk-floor');
+  const sdkFloor = await judgeBundleSdkFloor(bundleBuffer, manifest.buildCommand);
+  const sdkFloorRecorded = sdkFloorRecord(sdkFloor, sdkFloorOverride);
+
   const publishRequestId = `pubreq_${newUlid()}`;
   try {
     await dbWrite.appBlockPublishRequest.create({
@@ -1506,7 +1703,12 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
         bundleKey: key,
         bundleSha256,
         bundleSizeBytes: BigInt(bundleBuffer.length),
-        fileSummary: fileSummary as object,
+        fileSummary: {
+          ...fileSummary,
+          ...(sdkFloorRecorded ? { sdkFloor: sdkFloorRecorded } : {}),
+          ...(onBehalf ? { onBehalf: { ...onBehalf, staffUserId: submittedByUserId } } : {}),
+          ...(platformUpdatesRecorded ? { platformUpdatesMissing: platformUpdatesRecorded } : {}),
+        } as object,
         manifestDiffSummary: manifestDiffSummary as object,
         status: 'pending',
         // #4059 — the client's UNVERIFIED provenance claim, stored as a claim.
@@ -1567,6 +1769,13 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     await applyForkSessionToFirstPublishRequest({ publishRequestId, slug, submittedByUserId });
   }
 
+  // SHARED-CONTENT HTML SINK CHECK: the review hold, once the request exists (fire-and-forget).
+  scheduleSharedHtmlSinkHold({
+    publishRequestId,
+    manifest,
+    readBundle: async () => bundleBuffer,
+  });
+
   // App Assistant session trace: fired, never awaited, never throws, so a trace that fails or
   // hangs can neither fail nor slow a submit.
   void import('~/server/services/app-assistant/submission-trace.service')
@@ -1589,15 +1798,28 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // submit that didn't reuse an existing orphan draft.
   if (createDraftListing) {
     try {
-      const { buildListingScalarSync } = await import('./app-listing-mapper');
+      const { buildListingScalarSync, buildListingIssueTrackerSync } = await import(
+        './app-listing-mapper'
+      );
+      // The manifest's `repository` / `bugs` links are manifest-governed like name/tagline/
+      // description, so the draft carries them from the start instead of showing both links
+      // empty until approve. Both columns are manual-apply, so each is probed first; a probe
+      // that cannot answer reads as "absent" and the link is simply left for approve's re-sync
+      // to write, rather than failing the draft create.
+      const { sourceRepoAvailable, issueTrackerAvailable } = await probeDraftLinkColumns(
+        dbWrite,
+        slug
+      );
       const scalars = buildListingScalarSync({
         manifest,
         blockId: slug,
         category: typeof manifest.category === 'string' ? manifest.category : null,
+        sourceRepoAvailable,
       });
+      const draftListingId = newAppListingId();
       await dbWrite.appListing.create({
         data: {
-          id: newAppListingId(),
+          id: draftListingId,
           kind: 'onsite',
           status: 'draft',
           slug,
@@ -1605,6 +1827,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
           tagline: scalars.tagline,
           description: scalars.description,
           category: scalars.category,
+          // Absent (not null) when the column is unavailable — see `buildListingScalarSync`.
+          ...(scalars.sourceRepoUrl !== undefined ? { sourceRepoUrl: scalars.sourceRepoUrl } : {}),
           // Seed the maturity rating from the submitted manifest (approve re-syncs it
           // authoritatively from the AppBlock); default SFW so an omitted rating is never
           // mature. Drives the asset NSFW-scan threshold while pending.
@@ -1615,6 +1839,18 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
           userId: submittedByUserId,
         },
       });
+      // `issue_tracker_url` is a no-type column, so it is written by raw SQL after the create,
+      // best-effort (a failed write leaves the link for approve's re-sync).
+      const tracker = buildListingIssueTrackerSync({ manifest, issueTrackerAvailable });
+      if (tracker.write && tracker.value !== null) {
+        const { writeIssueTrackerBestEffort, writeListingIssueTrackerUrl } = await import(
+          './app-listing-issue-tracker.service'
+        );
+        const value = tracker.value;
+        await writeIssueTrackerBestEffort(`submit draft ${slug}`, () =>
+          writeListingIssueTrackerUrl(dbWrite, draftListingId, value)
+        );
+      }
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn(
@@ -1627,12 +1863,18 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     }
   }
 
-  const listing = await submitListingReadiness({
-    slug,
-    submittedByUserId,
-    existingAppBlockId: existingApp?.id ?? null,
-    manifest,
-  });
+  // WARN, NEVER BLOCK: never throws; its bundle read is time-bounded (not its scan: `submitAdvisories`).
+  const [listing, advisories] = await Promise.all([
+    submitListingReadiness({
+      slug,
+      submittedByUserId,
+      existingAppBlockId: existingApp?.id ?? null,
+      manifest,
+    }),
+    import('./submit-advisories')
+      .then(({ submitAdvisories }) => submitAdvisories(bundleBuffer))
+      .catch(() => []),
+  ]);
 
   announceNewPendingRequest({
     publishRequestId,
@@ -1653,6 +1895,15 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     listing,
     storageMigrationWarnings: storageMigrations.warnings,
     ...(actionsRunSourceRecorded === undefined ? {} : { actionsRunSourceRecorded }),
+    advisories: [
+      ...advisories,
+      ...sdkFloorAdvisories(sdkFloor.lockfile, sdkFloor.below),
+      ...platformUpdateMissingAdvisories(
+        platformUpdatesMissing.missing,
+        platformUpdatesVia,
+        platformUpdatesMissing
+      ),
+    ],
   };
 }
 
@@ -1665,6 +1916,39 @@ class ListingFloorRefusal extends Error {
     super(message);
     this.name = 'ListingFloorRefusal';
   }
+}
+
+/**
+ * Which manual-apply link columns the submit-time draft may name. Each probe that THROWS (a
+ * transient fault, not a missing column) reads as `false`: at draft mint an omitted link is
+ * harmless — approve re-syncs both from the manifest — whereas a throw here would cost the
+ * author the whole draft.
+ */
+async function probeDraftLinkColumns(
+  db: SourceRepoReadClient & IssueTrackerReadClient,
+  slug: string
+): Promise<{ sourceRepoAvailable: boolean; issueTrackerAvailable: boolean }> {
+  const [{ isSourceRepoColumnAvailable }, { isIssueTrackerColumnAvailable }] = await Promise.all([
+    import('./app-listing-source-repo.service'),
+    import('./app-listing-issue-tracker.service'),
+  ]);
+  const probe = async (name: string, run: () => Promise<boolean>) => {
+    try {
+      return await run();
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[submitVersion] ${name} column probe failed (slug=${slug}); the draft is minted without ` +
+          `that link and approve writes it: ${err instanceof Error ? err.message : String(err)}`
+      );
+      return false;
+    }
+  };
+  const [sourceRepoAvailable, issueTrackerAvailable] = await Promise.all([
+    probe('source_repo_url', () => isSourceRepoColumnAvailable(db)),
+    probe('issue_tracker_url', () => isIssueTrackerColumnAvailable(db)),
+  ]);
+  return { sourceRepoAvailable, issueTrackerAvailable };
 }
 
 /**
@@ -1695,7 +1979,7 @@ async function submitListingReadiness(args: {
     ] = await Promise.all([
       import('~/server/db/client'),
       import('./listing-problems'),
-      import('./app-listing-assets.service'),
+      import('./listing-asset-scans'),
     ]);
     const select = {
       id: true,
@@ -1757,8 +2041,9 @@ async function submitListingReadiness(args: {
       [{ id: row.id, iconId: row.iconId, coverId: row.coverId }],
       dbWrite
     );
-    // The trust-link nudge. On-site links are manifest-governed and reach the listing only at
-    // approve, so the SUBMITTED manifest is what this submit is about: its `repository` / `bugs`
+    // The trust-link nudge. On-site links are manifest-governed: a NEW draft is minted with them,
+    // but an existing listing (a reused draft, an update) only takes them at approve, so the
+    // SUBMITTED manifest is what this submit is about: its `repository` / `bugs`
     // decide the nudge. The columns are still read, for one thing only — whether each exists
     // here: a link whose column is absent is reported as unknown (no nudge), never as missing.
     const kind = row.kind === 'offsite' ? 'offsite' : 'onsite';
@@ -2220,6 +2505,60 @@ async function readBundleFiles(
 }
 
 /**
+ * The files of an in-memory bundle ZIP the shared-content HTML sink check reads, and whether the
+ * platform builds the bundle (`sinkCheckSourcePaths`, decided from EVERY file path: a built bundle
+ * skips dependencies, build output and tests; an as-shipped one reads every served script and
+ * markup file), under the same per-file + aggregate caps. A cap breach throws.
+ */
+async function readBundleSourceFiles(bundleBuffer: Buffer): Promise<SinkCheckSource> {
+  const { sinkCheckSourcePaths } = await import('./shared-html-sink-check');
+  const zip = await JSZip.loadAsync(bundleBuffer);
+  const entries = new Map(Object.entries(zip.files).filter(([, entry]) => !entry.dir));
+  const { built, paths } = sinkCheckSourcePaths(entries.keys());
+  const files: Array<{ path: string; content: Buffer }> = [];
+  let totalBytes = 0;
+  for (const path of paths) {
+    const entry = entries.get(path);
+    if (!entry) continue;
+    const content = await readZipEntryCapped(entry, {
+      maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
+      remainingTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES - totalBytes,
+      maxTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES,
+      path,
+    });
+    totalBytes += content.length;
+    files.push({ path, content });
+  }
+  return { built, files };
+}
+
+/**
+ * The shared-content HTML sink check's hold for a request just recorded: fired, never awaited,
+ * never throws (`syncSharedHtmlSinkHold`), so it can neither fail nor slow a submission. The
+ * approve runs the check again and places a hold this missed. See `shared-html-sink-check.service.ts`.
+ */
+function scheduleSharedHtmlSinkHold(input: {
+  publishRequestId: string;
+  manifest: unknown;
+  readBundle: () => Promise<Buffer>;
+}): void {
+  void (async () => {
+    // The pure applicability test first: an app that declares no shared storage loads nothing else.
+    const { appRendersSharedContent } = await import('./shared-html-sink-check');
+    if (!appRendersSharedContent(input.manifest)) return;
+    const [{ dbWrite }, { syncSharedHtmlSinkHold }] = await Promise.all([
+      import('~/server/db/client'),
+      import('./shared-html-sink-check.service'),
+    ]);
+    await syncSharedHtmlSinkHold(dbWrite, {
+      publishRequestId: input.publishRequestId,
+      manifest: input.manifest,
+      readSourceFiles: async () => readBundleSourceFiles(await input.readBundle()),
+    });
+  })().catch(() => undefined);
+}
+
+/**
  * The bytes of the named files of the pushed commit `ref` in civitai-apps/<slug> (a path the tree
  * lacks is absent from the map). For the permission-hook pin on the git-push path, which has no
  * bundle: only the hook files are fetched, not the whole tree.
@@ -2289,11 +2628,7 @@ export async function reconstructBundleFromForgejo(slug: string, ref: string): P
   }
 
   // Build an in-memory ZIP — same shape a developer would have uploaded.
-  // `date: new Date(0)` zeroes per-entry timestamps so re-runs with identical
-  // repo state produce an identical bundleSha256 (mirrors backfill).
-  const zip = new JSZip();
-  for (const f of files) zip.file(f.path, f.content, { date: new Date(0) });
-  return Buffer.from(await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+  return deterministicBundleZip(files);
 }
 
 export type ListPendingRequestsOptions = {
@@ -2349,7 +2684,9 @@ export async function computePushDiffSummaries(
 export async function enrichPushRequestRow(
   publishRequestId: string,
   slug: string,
-  ref: string
+  ref: string,
+  /** Recorded at park time (`recordPendingFromPush`) and kept: the diff replaces the summary. */
+  carry: { platformUpdatesMissing?: PlatformUpdatesMissingRecord | null } = {}
 ): Promise<void> {
   try {
     const { fileSummary, manifestDiffSummary, bundleSizeBytes } = await computePushDiffSummaries(
@@ -2360,7 +2697,12 @@ export async function enrichPushRequestRow(
     await dbWrite.appBlockPublishRequest.updateMany({
       where: { id: publishRequestId, status: 'pending' },
       data: {
-        fileSummary: fileSummary as object,
+        fileSummary: {
+          ...fileSummary,
+          ...(carry.platformUpdatesMissing
+            ? { platformUpdatesMissing: carry.platformUpdatesMissing }
+            : {}),
+        } as object,
         manifestDiffSummary: manifestDiffSummary as object,
         bundleSizeBytes: BigInt(bundleSizeBytes),
       },
@@ -2409,7 +2751,7 @@ export async function recordPendingFromPush(args: {
   version: string;
   /** The civitai user who pushed, when the pushing Forgejo account maps to one. */
   pusherUserId?: number | null;
-}): Promise<{ publishRequestId: string }> {
+}): Promise<{ publishRequestId: string; advisories: Advisory[] }> {
   // Single sink for every push-recorded manifest.
   trimManifestStringFields(args.manifest as Record<string, unknown>);
   const [{ dbWrite, dbRead }, { newUlid }] = await Promise.all([
@@ -2443,6 +2785,18 @@ export async function recordPendingFromPush(args: {
   } else {
     await assertAcceptedAppDeveloperTerms(ownerUserId);
   }
+  // A refused push leaves its commit on main, inside this sha's tree: everyone who pushed since the
+  // approved commit must have accepted too.
+  const { assertPushersSinceApprovalAccepted } = await import('./app-block-push-ledger.service');
+  await assertPushersSinceApprovalAccepted({
+    slug: args.slug,
+    sha: args.sha,
+    appBlockId: args.appBlockId,
+    readParents: async (sha) => {
+      const { getCommitParents, FORGEJO_ORG } = await import('./forgejo.service');
+      return getCommitParents(FORGEJO_ORG, args.slug, sha);
+    },
+  });
 
   // APP STORAGE PERMISSION HOOKS — a pushed commit never passes `submitVersion`, so the submit pin
   // runs here, against the files of the pushed sha. A hook new or changed against the approved
@@ -2464,6 +2818,27 @@ export async function recordPendingFromPush(args: {
     });
   }
 
+  // APP STORAGE EXTENSIONS: gate on the PUSHER (who introduced the `extends`), not the row owner;
+  // a pusher that maps to no user fails closed. Refused before anything is recorded. A manifest
+  // declaring none is left to approve, which runs the full check. See `storage-extends.ts`.
+  {
+    const { assertStorageExtends, declaredStorageExtendsCollections } = await import(
+      '~/server/services/apps/storage-extends'
+    );
+    if (declaredStorageExtendsCollections(args.manifest).length > 0) {
+      const { loadStorageMigrationBaseline } = await import(
+        '~/server/services/apps/storage-migration-run.service'
+      );
+      const baseline = await loadStorageMigrationBaseline({ slug: args.slug });
+      await assertStorageExtends({
+        manifest: args.manifest,
+        actorUserId: args.pusherUserId ?? null,
+        prev: baseline.prev,
+        approved: baseline.approved,
+      });
+    }
+  }
+
   // Already captured this exact (slug, sha) as pending? Refresh + done.
   const existingForSha = await dbWrite.appBlockPublishRequest.findFirst({
     where: { slug: args.slug, status: 'pending', forgejoCommitSha: args.sha },
@@ -2474,8 +2849,35 @@ export async function recordPendingFromPush(args: {
       where: { id: existingForSha.id },
       data: { manifest: args.manifest, version: args.version, appBlockId: args.appBlockId },
     });
-    return { publishRequestId: existingForSha.id };
+    return { publishRequestId: existingForSha.id, advisories: [] };
   }
+
+  // STAFF PLATFORM UPDATES — the commit is checked like a bundle (only the paths the updates
+  // touch are read, at the pushed sha) but NEVER refused: it is already in the repo, and a push
+  // has no client to send the override, so refusing would only drop the review request. What it
+  // left out is recorded for the moderator (`via: 'push'`) and returned as an advisory. A check
+  // that fails is logged and records nothing. See `platform-update-bundle-check.ts`.
+  const { checkPlatformUpdates, platformUpdatesMissingRecord, platformUpdateMissingAdvisories } =
+    await import('./platform-update-bundle-check');
+  let pushMissing: MissingPlatformUpdate[] = [];
+  let pushTruncated = false;
+  try {
+    const pushCheck = await checkPlatformUpdates({
+      appBlockId: args.appBlockId,
+      readFiles: (paths) => readForgejoFilesAtRef(args.slug, args.sha, paths),
+    });
+    pushMissing = pushCheck?.missing ?? [];
+    pushTruncated = pushCheck?.truncated === true;
+  } catch (err) {
+    console.warn(
+      `[recordPendingFromPush] platform-update check failed for ${args.slug}@${
+        args.sha
+      }; recorded without it: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  const pushPlatformUpdates = platformUpdatesMissingRecord(pushMissing, 'push', {
+    truncated: pushTruncated,
+  });
 
   // Supersede any OTHER still-pending request for this slug (older sha or a
   // dev submitVersion) so the partial unique index (one pending per slug)
@@ -2528,7 +2930,13 @@ export async function recordPendingFromPush(args: {
         bundleKey: '',
         bundleSha256: '',
         bundleSizeBytes: BigInt(0),
-        fileSummary: { files: [], added: [], removed: [], changed: [] },
+        fileSummary: {
+          files: [],
+          added: [],
+          removed: [],
+          changed: [],
+          ...(pushPlatformUpdates ? { platformUpdatesMissing: pushPlatformUpdates } : {}),
+        },
         manifestDiffSummary: {
           kind: 'first-version' as const,
           fields: Object.keys(args.manifest as Record<string, unknown>).sort(),
@@ -2560,7 +2968,7 @@ export async function recordPendingFromPush(args: {
         select: { id: true },
       }));
     if (!winner) throw err; // index fired but no pending row visible — re-throw
-    return { publishRequestId: winner.id };
+    return { publishRequestId: winner.id, advisories: [] };
   }
 
   // FORK PROVENANCE — same carry as `submitVersion`: the block's own server-written pair onto the
@@ -2573,10 +2981,19 @@ export async function recordPendingFromPush(args: {
     });
   }
 
+  // SHARED-CONTENT HTML SINK CHECK: the review hold, from the pushed sha (fire-and-forget).
+  scheduleSharedHtmlSinkHold({
+    publishRequestId,
+    manifest: args.manifest,
+    readBundle: () => reconstructBundleFromForgejo(args.slug, args.sha),
+  });
+
   // Fire-and-forget: fill in the real diff + bundle size. enrichPushRequestRow
   // has its own try/catch + is scoped to status='pending', so it never gates the
   // park and can't clobber a row that was approved/rejected/superseded.
-  void enrichPushRequestRow(publishRequestId, args.slug, args.sha).catch(() => undefined);
+  void enrichPushRequestRow(publishRequestId, args.slug, args.sha, {
+    platformUpdatesMissing: pushPlatformUpdates,
+  }).catch(() => undefined);
 
   announceNewPendingRequest({
     publishRequestId,
@@ -2587,7 +3004,10 @@ export async function recordPendingFromPush(args: {
     origin: 'push',
   });
 
-  return { publishRequestId };
+  return {
+    publishRequestId,
+    advisories: platformUpdateMissingAdvisories(pushMissing, 'push', { truncated: pushTruncated }),
+  };
 }
 
 // Type-only, so the big store service stays out of this module's runtime graph (the
@@ -3200,6 +3620,16 @@ async function liveListingFingerprints(
   return out;
 }
 
+/** The review boot check's CURRENT rollout mode (off on any read error). */
+async function currentBootCheckMode(): Promise<ReviewBootCheckMode> {
+  try {
+    const { readReviewBootCheckMode } = await import('./review-boot-check.service');
+    return await readReviewBootCheckMode();
+  } catch {
+    return 'off';
+  }
+}
+
 /** The `where` for the on-site PENDING queue — shared by the list and its count. */
 const PENDING_REQUEST_WHERE = { status: 'pending' } as const;
 
@@ -3294,6 +3724,7 @@ export async function listPendingRequests(
     };
   };
   const now = Date.now();
+  const bootCheckMode = await currentBootCheckMode();
   return {
     items: items.map(
       ({
@@ -3315,6 +3746,14 @@ export async function listPendingRequests(
         // The SAME reported state `getReviewStatus` gives the review page (one rule, including
         // #8240's expiry from the build's start), so the queue chip and the page agree.
         previewState: reportedReviewPreviewState(deployState, deployDetail, deployUpdatedAt, now),
+        // The review boot check's result + mode (never the rest of the detail), for the action
+        // bar's notices and the fast lane. Approve itself is refused by the boot-check HOLD.
+        previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
+        // Under a current `enforce` flag: no enforced pass yet ("Boot check not run").
+        previewBootCheckUnverified: bootCheckNotVerified(
+          bootCheckMode,
+          reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail))
+        ),
         // Absent (not null) when the viewer has no agentic surface: the chip is hidden, not
         // "not run". `null` = the surface is on and this request has no report.
         ...(agentSummaries ? { agentReview: withStaleness(r.id) } : {}),
@@ -3629,13 +4068,71 @@ async function approveRequestUnderClaim(
   if (request.status !== 'pending') {
     throw new Error(`cannot approve a request in status ${request.status}`);
   }
-  const { checkHoldsBeforeApprove, claimApprove } = await import('./publish-request-holds.service');
+  // 🔴 THE STORAGE SDK FLOOR, again on the bytes this approve ships: a request queued before the
+  // submit check existed, or through the git-push path (which never runs it), may still install an
+  // `@civitai/sdk` that cannot parse a document reply. Reads the bundle only for a storage app.
+  // See `storage-sdk-floor.ts`.
+  await (
+    await import('./storage-sdk-floor')
+  ).assertStorageSdkFloor(request.manifest, async () => {
+    if (request.bundleKey) return fetchBundleBuffer(request.bundleKey);
+    if (request.forgejoCommitSha)
+      return reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
+    throw new Error(`publish request ${request.id} has neither a bundle nor a commit`);
+  });
+  // 🔴 SHARED-CONTENT HTML SINK CHECK (GATE-2 in `shared-content-safety.ts` rests on it): run
+  // again on the bytes this approve ships, BEFORE the hold check. A finding whose hold the submit
+  // did not place gets it now, and the hold check below refuses it as placed after the review
+  // loaded; a check that cannot run refuses here. A no-op, reading nothing, for an app that
+  // declares no shared storage. See `shared-html-sink-check.service.ts`.
+  if ((await import('./shared-html-sink-check')).appRendersSharedContent(request.manifest)) {
+    const { assertSharedHtmlSinksHeldAtApprove } = await import('./shared-html-sink-check.service');
+    await assertSharedHtmlSinksHeldAtApprove(dbWrite, {
+      publishRequestId: request.id,
+      manifest: request.manifest,
+      readSourceFiles: async () => {
+        if (request.bundleKey)
+          return readBundleSourceFiles(await fetchBundleBuffer(request.bundleKey));
+        if (request.forgejoCommitSha)
+          return readBundleSourceFiles(
+            await reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha)
+          );
+        throw new Error(`publish request ${request.id} has neither a bundle nor a commit`);
+      },
+    });
+  }
+  // 🔴 An enforced review boot check that failed is refused HERE, as a review hold
+  // (`BOOT_CHECK_HOLD_LABEL`, placed by the build watcher): the holds are read from the primary,
+  // and again under the app lock by claimApprove. Not from this row's preview detail, which a
+  // teardown or rebuild replaces.
+  const { checkReviewGatesBeforeApprove, claimApprove } = await import(
+    './publish-request-holds.service'
+  );
   const holdDecision = {
     slug: request.slug,
     overrideReason: params.holdOverrideReason,
     shownHoldIds: params.holdOverrideIds,
   };
-  await checkHoldsBeforeApprove(dbWrite, holdDecision);
+  const { bootCheckOverridden } = await checkReviewGatesBeforeApprove(dbWrite, {
+    ...holdDecision,
+    publishRequestId: request.id,
+  });
+  if (bootCheckOverridden) {
+    // The audit record of approving past a recorded boot-check failure (a hold override is
+    // recorded on the hold itself; this one may have no hold to record it on).
+    // Called through the module (not destructured), so the Axiom-field scan reads it as a call.
+    (await import('~/server/logging/client')).logToAxiom(
+      {
+        name: 'app-blocks.review.boot-check-override',
+        type: 'info',
+        publishRequestId: request.id,
+        slug: request.slug,
+        reviewerUserId: params.reviewerUserId,
+        overrideReason: params.holdOverrideReason ?? null,
+      },
+      'webhooks'
+    );
+  }
   // Captured BEFORE markRequestDeployState below flips deploy_state to a
   // production 'building' value — drives the end-of-flow review teardown.
   const hadReviewPreview =
@@ -3688,10 +4185,11 @@ async function approveRequestUnderClaim(
 
   // A request filed before the owner accepted must not go live.
   // A first version has no app yet, so its submitter is the owner.
-  const termsOwnerUserId =
-    (existingAppBlock &&
-      (await resolveAppTermsOwner(existingAppBlock.id, existingAppBlock.app?.userId))) ??
-    request.submittedByUserId;
+  // The app's owner NOW, which an on-behalf request's owner notification also goes to.
+  const currentOwnerUserId = existingAppBlock
+    ? await resolveAppTermsOwner(existingAppBlock.id, existingAppBlock.app?.userId)
+    : undefined;
+  const termsOwnerUserId = currentOwnerUserId ?? request.submittedByUserId;
   {
     const { hasAcceptedAppDeveloperTerms } = await import('./app-developer-terms.service');
     if (!(await hasAcceptedAppDeveloperTerms(termsOwnerUserId)))
@@ -3786,20 +4284,85 @@ async function approveRequestUnderClaim(
   // before anything is written. The plan is reserved further down (after every other refusal).
   const [
     { assertStorageMigrationsCover, checkStorageMigrations },
-    { reserveStorageMigrationRuns, loadStorageMigrationBaseline },
+    {
+      reserveStorageMigrationRuns,
+      loadStorageMigrationBaseline,
+      isIndexBackfillOn,
+      planIndexRebuilds,
+      reindexHistory,
+      serveTimeRunPlan,
+    },
   ] = await Promise.all([
     import('~/server/services/apps/storage-schema-migrations'),
     import('~/server/services/apps/storage-migration-run.service'),
   ]);
   const baseline = isFirstVersion
-    ? { prev: null, history: [] }
+    ? { prev: null, history: [], approved: [] }
     : await loadStorageMigrationBaseline({
         slug: request.slug,
         excludePublishRequestId: request.id,
         selfManifest: manifest,
       });
-  const storageMigrations = checkStorageMigrations(baseline.prev, manifest, baseline.history);
+  const storageMigrations = checkStorageMigrations(
+    baseline.prev,
+    manifest,
+    baseline.history,
+    baseline.approved
+  );
   assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE ERASE — the submit gate, again (the flag may have changed since submit; a
+  // push-originated request never passed `submitVersion`). Refused before anything is written.
+  const { assertStorageEraseAllowed, reserveStorageEraseRuns } = await import(
+    '~/server/services/apps/storage-erase-run.service'
+  );
+  await assertStorageEraseAllowed({ appBlockId: existingAppBlock?.id, manifest });
+  // APP STORAGE EXTENSIONS — the submit check, again, against the source apps' approved manifests
+  // as they are NOW (a source may have changed since submit) and the same approval history. A
+  // push-originated request never passed `submitVersion`. Refused before anything is written.
+  {
+    const { assertStorageExtends } = await import('~/server/services/apps/storage-extends');
+    await assertStorageExtends({
+      manifest,
+      actorUserId: request.submittedByUserId,
+      prev: baseline.prev,
+      approved: baseline.approved,
+    });
+  }
+  // APP STORAGE REINDEX RUNS (flag `app-blocks-storage-index-backfill`, per app): what to rebuild
+  // is `planIndexRebuilds`; reserved and started with the migration plan. Off: nothing planned.
+  const indexRebuilds =
+    existingAppBlock && (await isIndexBackfillOn(existingAppBlock.id))
+      ? planIndexRebuilds(
+          baseline.prev,
+          manifest,
+          baseline.approved,
+          await reindexHistory(existingAppBlock.id)
+        )
+      : new Map();
+  // APP STORAGE SERVE TIME: the flag is read fail-closed; unreadable refuses a version with a data plan.
+  const serveTime = existingAppBlock
+    ? await (
+        await import('~/server/services/apps/storage-serve-time')
+      ).readServeTime(existingAppBlock.id)
+    : false;
+  if (serveTime === null && storageMigrations.plans.size > 0) {
+    throw new Error(
+      'App Storage could not decide how to migrate the stored documents of this version (a platform setting could not be read). Nothing was changed; approve again in a minute.'
+    );
+  }
+  // Under serve time a migrating collection must hold no unstamped document (`assertServeTimeStamped`).
+  if (serveTime && existingAppBlock) {
+    const { assertServeTimeStamped } = await import(
+      '~/server/services/apps/storage-stamp-backfill.service'
+    );
+    await assertServeTimeStamped({
+      appBlockId: existingAppBlock.id,
+      collections: [...storageMigrations.plans.keys()],
+    });
+  }
+  const storageRuns = serveTime
+    ? serveTimeRunPlan({ plans: storageMigrations.plans, reindex: indexRebuilds, next: manifest })
+    : { plans: storageMigrations.plans, reindex: indexRebuilds };
 
   // APP STORAGE PERMISSION HOOKS — the submit pin, again, against the bytes this approve will
   // ship: the stored bundle, or for a push-originated request the repo at the reviewed sha (which
@@ -3899,16 +4462,25 @@ async function approveRequestUnderClaim(
   );
 
   // APP STORAGE SCHEMA MIGRATIONS — the approve gate, LAST among the refusals and still before
-  // anything is written (so a refused approve reserves nothing): refused while an earlier run of
-  // the app is unfinished on a collection this version touches, or when a plan could not be
-  // recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
+  // any schema-migration run is written (so a refused approve reserves no migration run):
+  // refused while an earlier run of the app is unfinished on a collection this version touches,
+  // or when a plan could not be recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
   // this approve.
   if (existingAppBlock) {
+    // APP STORAGE ERASE — reserved before the migration reservation, which stays the last refusal.
+    // A refusal after this leaves the erase rows behind; a retried approve re-reserves them, and the
+    // sweep waits while the request is pending. A missing erase-runs table refuses the approve.
+    await reserveStorageEraseRuns({
+      appBlockId: existingAppBlock.id,
+      publishRequestId: request.id,
+      plans: storageMigrations.plans,
+    });
     await reserveStorageMigrationRuns({
       appBlockId: existingAppBlock.id,
       publishRequestId: request.id,
       manifest,
-      plans: storageMigrations.plans,
+      plans: storageRuns.plans,
+      reindex: storageRuns.reindex,
     });
   }
 
@@ -4909,6 +5481,24 @@ async function approveRequestUnderClaim(
     message: commitMessage,
     replaceAllFiles: true,
   });
+  // The window the next request's pusher check reads starts here. This commit's webhook records it
+  // too; this write keeps a lost delivery from reading as an unrecorded gap.
+  {
+    const { recordAppBlockPush } = await import('./app-block-push-ledger.service');
+    await recordAppBlockPush({
+      slug: request.slug,
+      beforeSha: null,
+      afterSha: forgejoCommitSha,
+      pusherUserId: null,
+    }).catch((err) =>
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[approveRequest] push ledger row for ${request.slug}@${forgejoCommitSha} not written: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      )
+    );
+  }
 
   // (6) Stamp the approved sha onto the app_blocks row and finalise the
   // publish request. These two writes are the durable proof that THIS sha
@@ -4973,6 +5563,22 @@ async function approveRequestUnderClaim(
     };
   }
 
+  // STAFF PLATFORM UPDATES — this version is going live now (a late hold returned above, leaving
+  // it pending; the re-approve after the hold is cleared runs this): every unshipped update the
+  // approved bytes contain is marked shipped by it, so no later submit is checked for it.
+  // Re-checked here against these bytes; the submit-time answer is not reused. A staff on-behalf
+  // request ships nothing: only an owner's build does. Never throws (a failure leaves the updates
+  // unshipped). See `platform-update-bundle-check.ts`.
+  {
+    const { markShippedPlatformUpdates } = await import('./platform-update-bundle-check');
+    await markShippedPlatformUpdates({
+      appBlockId,
+      publishRequestId: request.id,
+      fileSummary: request.fileSummary,
+      readFiles: (paths) => readBundleFiles(bundleBuffer, paths),
+    });
+  }
+
   // (6a) VERSION TAG — an annotated `v<version>` on the approved commit (or, when that tag
   // already names another commit, `approved-<request id>`; see decideVersionTag). Runs after the
   // approval markers are durable and before the build trigger. LOG-AND-CONTINUE: a tag is a
@@ -5029,7 +5635,7 @@ async function approveRequestUnderClaim(
   // production documents. Recorded synchronously, run in the background, resumed by the
   // `run-storage-migrations` job. LOG-AND-CONTINUE: never fails an approve whose code is
   // committed (`startStorageMigrationsOnApprove` never rejects).
-  if (storageMigrations.plans.size > 0) {
+  if (storageRuns.plans.size > 0 || storageRuns.reindex.size > 0) {
     try {
       const { startStorageMigrationsOnApprove } = await import(
         '~/server/services/apps/storage-migration-run.service'
@@ -5037,7 +5643,8 @@ async function approveRequestUnderClaim(
       await startStorageMigrationsOnApprove({
         publishRequestId: request.id,
         appBlockId,
-        plans: storageMigrations.plans,
+        plans: storageRuns.plans,
+        reindex: storageRuns.reindex,
       });
     } catch (err) {
       // eslint-disable-next-line no-console
@@ -5134,28 +5741,24 @@ async function approveRequestUnderClaim(
   // whole call is wrapped so a notification failure can NEVER fail or roll back the
   // approve — the decision is already durable. Keyed by the request id for
   // idempotency (a re-approve of the same request notifies once).
-  try {
-    await notifyAppBlockSubmitter({
-      type: 'app-block-approved',
-      userId: request.submittedByUserId,
-      key: `app-block-approved:${params.publishRequestId}`,
-      details: {
-        slug: request.slug,
-        name: typeof manifest.name === 'string' ? manifest.name : null,
-        version: request.version,
-        hasPage: manifestDeclaresPage(manifest),
-        mature: isMatureContentRating(
-          typeof manifest.contentRating === 'string' ? manifest.contentRating : null
-        ),
-      },
-    });
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.warn(
-      `[approveRequest] submitter notification failed (id=${params.publishRequestId}); ` +
-        `approve stands: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
+  await notifyReviewOutcome({
+    outcome: 'approved',
+    publishRequestId: params.publishRequestId,
+    submittedByUserId: request.submittedByUserId,
+    fileSummary: request.fileSummary,
+    currentOwnerUserId,
+    attribution: { kind: 'moderator', requestId: params.publishRequestId },
+    details: {
+      slug: request.slug,
+      name: typeof manifest.name === 'string' ? manifest.name : null,
+      version: request.version,
+      approvalNote: params.approvalNotes?.trim() || null,
+      hasPage: manifestDeclaresPage(manifest),
+      mature: isMatureContentRating(
+        typeof manifest.contentRating === 'string' ? manifest.contentRating : null
+      ),
+    },
+  });
 
   // Catalog bust: an onsite approve mints/flips the AppListing to `approved`, i.e. it
   // puts the app INTO the store catalog.
@@ -5294,10 +5897,13 @@ export async function markRequestDeployState(
 /** Typed failure from {@link retriggerBuild}; `code` drives the tRPC mapping. */
 export class RetriggerBuildError extends Error {
   code: string;
-  constructor(code: string, message: string) {
+  /** On a `RATE_LIMITED` refusal: its meta, which `blocks.retriggerBuild` answers with. */
+  readonly rateLimit?: RateLimitMeta;
+  constructor(code: string, message: string, rateLimit?: RateLimitMeta) {
     super(message);
     this.name = 'RetriggerBuildError';
     this.code = code;
+    this.rateLimit = rateLimit;
   }
 }
 
@@ -5548,21 +6154,28 @@ export async function retriggerBuild(params: RetriggerBuildParams): Promise<Retr
 
   // (7) Abuse controls — redis-backed, because the tRPC `rateLimit` middleware
   //     short-circuits for moderators and would be a no-op here.
-  const { acquireRetriggerLock, releaseRetriggerLock, checkRetriggerModeratorQuota } = await import(
-    '~/server/utils/blocks-retrigger-rate-limit'
-  );
+  const {
+    acquireRetriggerLock,
+    releaseRetriggerLock,
+    checkRetriggerModeratorQuota,
+    RETRIGGER_LOCK_TTL_SECONDS,
+  } = await import('~/server/utils/blocks-retrigger-rate-limit');
+  const { appRateLimitMeta } = await import('~/server/utils/app-rate-limit');
   const quota = await checkRetriggerModeratorQuota(params.reviewerUserId);
   if (!quota.allowed) {
     throw new RetriggerBuildError(
       'RATE_LIMITED',
-      `Too many build re-triggers — try again in ${quota.retryAfterSeconds}s.`
+      `Too many build re-triggers — try again in ${quota.retryAfterSeconds}s.`,
+      appRateLimitMeta('apps.build-retrigger', quota.retryAfterSeconds)
     );
   }
   // Single-flight: a double-click must not create two PipelineRuns.
   if (!(await acquireRetriggerLock(request.id))) {
     throw new RetriggerBuildError(
       'RATE_LIMITED',
-      'A re-trigger for this request is already in flight.'
+      'A re-trigger for this request is already in flight.',
+      // The lock lapses by its TTL at the latest.
+      appRateLimitMeta('apps.build-retrigger', RETRIGGER_LOCK_TTL_SECONDS)
     );
   }
 
@@ -5823,6 +6436,12 @@ export type ReviewPreviewDetail = {
    * (APPS_REVIEW_BUILD_ONLY, PR previews): the build is recorded and no preview is served.
    */
   buildOnly?: boolean;
+  /**
+   * The review boot check's result (`~/shared/utils/review-boot-check`), written by the build
+   * watcher when the `app-blocks-review-boot-check` flag is not off. A new build's
+   * `preview-building` write replaces the detail, so a rebuild never inherits an old result.
+   */
+  bootCheck?: ReviewBootCheckRecord;
 };
 
 /** Pack a ReviewPreviewDetail into the deploy_detail string column. */
@@ -6335,10 +6954,9 @@ export async function getReviewStatus(opts: {
 
   let previewUrl: string | undefined;
   if (state === 'preview-live' && opts.modUserId != null && detail.host && detail.url) {
-    const { signReviewAccessToken } = await import('./review-session');
+    const { signReviewAccessToken, withReviewEntryToken } = await import('./review-session');
     const token = signReviewAccessToken({ modUserId: opts.modUserId, host: detail.host });
-    const sep = detail.url.includes('?') ? '&' : '?';
-    previewUrl = `${detail.url}${sep}mr=${encodeURIComponent(token)}`;
+    previewUrl = withReviewEntryToken(detail.url, token);
   }
 
   return {
@@ -6486,6 +7104,9 @@ export async function getReviewRequestById(publishRequestId: string): Promise<{
       sourceDirty: true,
       submittedBy: { select: reviewUserChipSelect },
       reviewedBy: { select: reviewUserChipSelect },
+      // Read only for the boot-check projection below; never returned.
+      deployState: true,
+      deployDetail: true,
     },
   });
   if (!r) return null;
@@ -6495,7 +7116,7 @@ export async function getReviewRequestById(publishRequestId: string): Promise<{
   // Match the list builders' row mapping exactly (bundle bigint → string,
   // Forgejo review-repo deep link, push-row canonical-commit link, and the
   // slug-joined store-listing facts the review surfaces render).
-  const { status, sourceCommit, sourceDirty, ...rest } = r;
+  const { status, sourceCommit, sourceDirty, deployState, deployDetail, ...rest } = r;
   const { readActionsRunSourcesForRender } = await import('./actions-run-source.service');
   const [listingFacts, actionsRuns] = await Promise.all([
     listingFactsForRequests([r as ListingJoinSubject]),
@@ -6505,6 +7126,14 @@ export async function getReviewRequestById(publishRequestId: string): Promise<{
     ...rest,
     ...listingFacts(r.id),
     sourceProvenance: reviewSourceProvenance({ sourceCommit, sourceDirty }, actionsRuns.get(r.id)),
+    // Same projections as listPendingRequests.
+    previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
+    previewBootCheckUnverified:
+      mode === 'pending' &&
+      bootCheckNotVerified(
+        await currentBootCheckMode(),
+        reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail))
+      ),
     bundleSizeBytes: r.bundleSizeBytes.toString(),
     reviewRepoUrl: reviewRepoUrl(r.slug),
     pushCommitUrl:
@@ -7273,12 +7902,18 @@ export async function getPublishRequestScreenshots(opts: {
  * fileSummary), the line diff needs the actual bytes, so this GETs the prior
  * bundle from MinIO (ZIP path) or reconstructs it from Forgejo (push path).
  */
-async function getPreviousApprovedFiles(
+export async function getPreviousApprovedFiles(
   slug: string,
-  excludePublishRequestId?: string
+  excludePublishRequestId?: string,
+  /**
+   * The client the approved row is read from: the replica unless given. A caller that builds on
+   * the approved version (the staff on-behalf submit) passes the primary, so a version approved a
+   * moment ago is not missed.
+   */
+  db?: Pick<typeof DbReadClient, 'appBlockPublishRequest'>
 ): Promise<Array<{ path: string; content: Buffer }> | null> {
-  const { dbRead } = await import('~/server/db/client');
-  const prior = await dbRead.appBlockPublishRequest.findFirst({
+  const client = db ?? (await import('~/server/db/client')).dbRead;
+  const prior = await client.appBlockPublishRequest.findFirst({
     where: {
       slug,
       status: 'approved',
@@ -7313,26 +7948,52 @@ async function getPreviousApprovedFiles(
 export async function getPublishRequestDiff(opts: {
   publishRequestId: string;
 }): Promise<BundleLineDiff> {
+  return diffPendingBundle(opts.publishRequestId, await loadPendingBundle(opts.publishRequestId));
+}
+
+/**
+ * The line diff of a pending bundle already loaded with {@link loadPendingBundle}, so a caller
+ * that also reads the files (the review agent chat) extracts the bundle once.
+ */
+export async function diffPendingBundle(
+  publishRequestId: string,
+  pending: PendingBundle
+): Promise<BundleLineDiff> {
+  // A row with neither bundle pointer is unexpected → no diffable artifact.
+  if (!pending.files) return { files: [], truncated: false };
+  // Diff against the version BEFORE this row (exclude self so re-reviewing an
+  // approved row doesn't compare it to itself → an all-empty diff).
+  const previousFiles = await getPreviousApprovedFiles(pending.slug, publishRequestId);
+  return computeBundleLineDiff(pending.files, previousFiles);
+}
+
+/** Whether a bundle file is binary, by the same rule the line diff elides binaries with. */
+export function isBinaryBundleFile(path: string, content: Buffer): boolean {
+  return isBinaryExtension(path) || looksBinary(content);
+}
+
+export type PendingBundle = {
+  slug: string;
+  files: Array<{ path: string; content: Buffer }> | null;
+};
+
+/**
+ * A publish request's pending bundle, extracted (same caps as the diff, `readZipEntryCapped`).
+ * PUSH-ORIGINATED requests carry an empty bundleKey, so they are reconstructed from Forgejo at
+ * the pushed sha (as approveRequest does). `files` is null for a row with neither pointer.
+ */
+export async function loadPendingBundle(publishRequestId: string): Promise<PendingBundle> {
   const { dbRead } = await import('~/server/db/client');
   const row = await dbRead.appBlockPublishRequest.findUnique({
-    where: { id: opts.publishRequestId },
+    where: { id: publishRequestId },
     select: { bundleKey: true, slug: true, forgejoCommitSha: true },
   });
-  if (!row) throw new Error(`publish request ${opts.publishRequestId} not found`);
-  // PUSH-ORIGINATED requests carry an empty bundleKey — reconstruct from Forgejo
-  // at the pushed sha (as approveRequest / getPublishRequestScreenshots do). A
-  // row with neither pointer is unexpected → no diffable artifact.
-  if (!row.bundleKey && !row.forgejoCommitSha) {
-    return { files: [], truncated: false };
-  }
+  if (!row) throw new Error(`publish request ${publishRequestId} not found`);
+  if (!row.bundleKey && !row.forgejoCommitSha) return { slug: row.slug, files: null };
   const bundleBuffer = row.bundleKey
     ? await fetchBundleBuffer(row.bundleKey)
     : await reconstructBundleFromForgejo(row.slug, row.forgejoCommitSha as string);
-  const currentFiles = await extractBundleFilesFromBuffer(bundleBuffer);
-  // Diff against the version BEFORE this row (exclude self so re-reviewing an
-  // approved row doesn't compare it to itself → an all-empty diff).
-  const previousFiles = await getPreviousApprovedFiles(row.slug, opts.publishRequestId);
-  return computeBundleLineDiff(currentFiles, previousFiles);
+  return { slug: row.slug, files: await extractBundleFilesFromBuffer(bundleBuffer) };
 }
 
 export type RejectRequestParams = {
@@ -7368,12 +8029,25 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
       version: true,
       manifest: true,
       submittedByUserId: true,
+      // A staff on-behalf submit (`fileSummary.onBehalf`) also notifies the app's owner.
+      fileSummary: true,
     },
   });
   if (!row) throw new Error(`publish request ${params.publishRequestId} not found`);
   if (row.status !== 'pending') {
     throw new Error(`cannot reject a request in status ${row.status}`);
   }
+  // A staff on-behalf submit also notifies the app's owner: the owner NOW, read with the decision.
+  const currentOwnerUserId = readOnBehalf(row.fileSummary)
+    ? await currentAppOwner(row.slug).catch((err: unknown) => {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[rejectRequest] current owner not read (id=${params.publishRequestId}); the recorded ` +
+            `owner is notified: ${err instanceof Error ? err.message : String(err)}`
+        );
+        return undefined;
+      })
+    : undefined;
   const hadReviewPreview =
     typeof row.deployState === 'string' && row.deployState.startsWith('preview-');
 
@@ -7450,23 +8124,133 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
     row.manifest && typeof row.manifest === 'object'
       ? (row.manifest as Record<string, unknown>)
       : {};
+  // A rejected STAFF SUBMIT ON THE OWNER'S BEHALF withdraws the platform update it carried, so
+  // the owner's checkout is no longer offered it. Before the notifications, which say whether it
+  // was withdrawn.
+  const onBehalf = readOnBehalf(row.fileSummary);
+  const updateWithdrawn = onBehalf
+    ? await withdrawRejectedPlatformUpdate({
+        platformUpdateId: onBehalf.platformUpdateId,
+        reviewerUserId: params.reviewerUserId,
+        publishRequestId: params.publishRequestId,
+      })
+    : false;
+  await notifyReviewOutcome({
+    outcome: 'rejected',
+    publishRequestId: params.publishRequestId,
+    submittedByUserId: row.submittedByUserId,
+    fileSummary: row.fileSummary,
+    currentOwnerUserId,
+    updateWithdrawn,
+    attribution: { kind: 'moderator', requestId: params.publishRequestId },
+    details: {
+      slug: row.slug,
+      name: typeof rejectManifest.name === 'string' ? rejectManifest.name : null,
+      version: row.version,
+      reason,
+    },
+  });
+}
+
+/**
+ * Withdraws the platform update a rejected on-behalf request carried. `true` when it is withdrawn
+ * (now or already); `false` when it could not be (an approved version shipped it already, or the
+ * table is unavailable).
+ */
+async function withdrawRejectedPlatformUpdate(args: {
+  platformUpdateId: string;
+  reviewerUserId: number;
+  publishRequestId: string;
+}): Promise<boolean> {
   try {
-    await notifyAppBlockSubmitter({
-      type: 'app-block-rejected',
-      userId: row.submittedByUserId,
-      key: `app-block-rejected:${params.publishRequestId}`,
-      details: {
-        slug: row.slug,
-        name: typeof rejectManifest.name === 'string' ? rejectManifest.name : null,
-        version: row.version,
-        reason,
-      },
-    });
+    await supersedePlatformUpdate({ staffUserId: args.reviewerUserId, id: args.platformUpdateId });
+    return true;
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn(
-      `[rejectRequest] submitter notification failed (id=${params.publishRequestId}); ` +
-        `reject stands: ${err instanceof Error ? err.message : String(err)}`
+      `[rejectRequest] platform update ${args.platformUpdateId} not withdrawn ` +
+        `(id=${args.publishRequestId}); reject stands: ` +
+        (err instanceof Error ? err.message : String(err))
     );
+    return false;
   }
+}
+
+/**
+ * The app's owner now, resolved as `submitVersion` and `approveRequest` resolve it
+ * (`AppBlock.app.userId`, through the listing's canonical owner); `undefined` when the app or its
+ * owner is not found.
+ */
+async function currentAppOwner(slug: string): Promise<number | undefined> {
+  const { dbRead } = await import('~/server/db/client');
+  const block = await dbRead.appBlock.findFirst({
+    where: { blockId: slug },
+    select: { id: true, app: { select: { userId: true } } },
+  });
+  if (!block) return undefined;
+  return resolveAppTermsOwner(block.id, block.app?.userId);
+}
+
+/**
+ * Notifies the submitter and, for an on-behalf request, the owner as of the decision, not the one
+ * recorded at submit (ownership may have transferred; the recorded one only when the current was
+ * not read). Best-effort.
+ */
+async function notifyReviewOutcome(args: {
+  outcome: 'approved' | 'rejected';
+  publishRequestId: string;
+  submittedByUserId: number;
+  fileSummary: unknown;
+  /** The app's owner at the decision; `undefined` when it was not read. */
+  currentOwnerUserId: number | undefined;
+  /** A reject only: the platform update the on-behalf request carried was withdrawn. */
+  updateWithdrawn?: boolean;
+  attribution: AppReviewAttribution;
+  details: AppBlockModerationNotificationDetails;
+}): Promise<void> {
+  const fn = args.outcome === 'approved' ? 'approveRequest' : 'rejectRequest';
+  const verb = args.outcome === 'approved' ? 'approve' : 'reject';
+  const send = async (
+    who: string,
+    opts: Parameters<typeof notifyAppBlockSubmitter>[0]
+  ): Promise<void> => {
+    try {
+      await notifyAppBlockSubmitter(opts);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[${fn}] ${who} notification failed (id=${args.publishRequestId}); ` +
+          `${verb} stands: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  };
+
+  const submitterType = args.outcome === 'approved' ? 'app-block-approved' : 'app-block-rejected';
+  await send('submitter', {
+    type: submitterType,
+    userId: args.submittedByUserId,
+    key: `${submitterType}:${args.publishRequestId}`,
+    attribution: args.attribution,
+    details: args.details,
+  });
+
+  const onBehalf = readOnBehalf(args.fileSummary);
+  if (!onBehalf) return;
+  // After an ownership transfer the recorded owner is the former one: only the current is told.
+  const ownerUserId = args.currentOwnerUserId ?? onBehalf.ownerUserId;
+  if (ownerUserId === args.submittedByUserId) return;
+  const ownerType =
+    args.outcome === 'approved' ? 'app-platform-update-approved' : 'app-platform-update-rejected';
+  await send('owner', {
+    type: ownerType,
+    userId: ownerUserId,
+    key: `${ownerType}:${args.publishRequestId}`,
+    attribution: args.attribution,
+    details: {
+      ...args.details,
+      updateId: onBehalf.platformUpdateId,
+      byUsername: onBehalf.staffUsername ?? 'Civitai staff',
+      ...(args.updateWithdrawn ? { updateWithdrawn: true } : {}),
+    },
+  });
 }

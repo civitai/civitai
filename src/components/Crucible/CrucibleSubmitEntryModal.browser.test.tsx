@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 import { CRUCIBLE_ENTRIES_CLOSED_MESSAGE } from '~/shared/constants/crucible.constants';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
@@ -330,13 +331,13 @@ describe('CrucibleSubmitEntryModal — contest ban', () => {
     await select(1);
 
     await vi.waitFor(() =>
-      expect(document.body.textContent).toContain('You are banned from participating in contests')
+      expect(document.body.textContent).toContain(PARTICIPATION_BANNED_MESSAGE)
     );
-    expect(document.body.textContent?.split('banned from participating').length).toBe(2);
+    expect(document.body.textContent?.split(PARTICIPATION_BANNED_MESSAGE).length).toBe(2);
     expect(plainSubmit()?.disabled).toBe(true);
   });
 
-  const BANNED_NOTICE = 'You are banned from participating in contests';
+  const BANNED_NOTICE = PARTICIPATION_BANNED_MESSAGE;
 
   test("shows the notice and will not submit on the session's ban alone, before any image is checked", async () => {
     mocks.user = { id: 42, muted: false, meta: { contestBanDetails: { bannedAt: 'x' } } };

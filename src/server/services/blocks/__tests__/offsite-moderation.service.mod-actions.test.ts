@@ -930,6 +930,8 @@ describe('delistListing', () => {
       expect.objectContaining({
         type: 'app-listing-hidden',
         userId: OWNER,
+        // A takedown names the team, never the moderator.
+        attribution: { kind: 'team' },
         details: expect.objectContaining({ slug: SLUG, reason: GOOD_REASON }),
       })
     );
@@ -2803,6 +2805,8 @@ describe('listMyListingModerationEvents', () => {
           'storage-doc-unhide',
           'storage-doc-delete',
           'storage-doc-dismiss',
+          'storage-mark-migration',
+          'storage-collection-purge',
           'offline-cut',
           'offline-cut-failed',
         ],
@@ -2830,6 +2834,8 @@ describe('listMyListingModerationEvents', () => {
         'storage-doc-unhide',
         'storage-doc-delete',
         'storage-doc-dismiss',
+        'storage-mark-migration',
+        'storage-collection-purge',
         'offline-cut',
         'offline-cut-failed',
       ],

@@ -19,6 +19,7 @@ import { evictHomeBlocks } from './home-blocks';
 import { syncSearchIndex, syncSearchIndexBulk } from './search-index';
 import { parkModelSearchUpdates } from './search-index-park';
 import { logAxiomError, logToAxiom } from './axiom';
+import { recordLikenessRequest } from './mod-activity';
 import { appealResolutionEmail } from './emails/appeal-resolution.email';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
@@ -619,7 +620,7 @@ export async function applyBlockSideEffects(
     violationDetails?: string;
     /** `HELD_IMAGE` as the block wrote it. */
     heldImage?: boolean;
-    /** `blockedFor = 'CSAM'` as the block wrote it: a confirmed CSAM removal. */
+    /** A CSAM block as the block wrote it: a confirmed CSAM removal. */
     removedForCsam?: boolean;
     /** Under the review flag as the block wrote it. */
     underReview?: boolean;
@@ -667,6 +668,7 @@ export async function applyBlockSideEffects(
           // them nothing.
           reason: violationType ? violationUserMessage(violationType) : undefined,
         }),
+    violationType === 'likenessRequest' ? recordLikenessRequest(actorUserId, imageId) : undefined,
     bestEffort('invalidate-existence', imageId, () => invalidateImagesExistence([imageId])),
     bestEffort('visibility', imageId, () => applyVisibilitySideEffects(imageId, img.postId)),
     evictHomeBlocks([imageId]),
@@ -757,6 +759,21 @@ export async function refundAppealFee(appeal: {
   }
 }
 
+/** civitai.com will not show a mature, mixed or unrated image; those, a missing row and a failed read
+ *  are left out, so their links go to .red, which serves every level. */
+async function comServableImageIds(imageIds: number[]): Promise<Set<number>> {
+  try {
+    const rows = await dbRead
+      .selectFrom('Image')
+      .select(['id', 'nsfwLevel'])
+      .where('id', 'in', imageIds)
+      .execute();
+    return new Set(rows.filter((r) => getIsSafeBrowsingLevel(r.nsfwLevel)).map((r) => r.id));
+  } catch {
+    return new Set();
+  }
+}
+
 export async function notifyAppealResolved(input: {
   appeal: { id: number; userId: number };
   entityType?: string;
@@ -768,6 +785,14 @@ export async function notifyAppealResolved(input: {
 }): Promise<void> {
   const entityType = input.entityType ?? 'Image';
   try {
+    // The bell resolves a relative path on its own host, so an image civitai.com does not serve needs
+    // an absolute .red url. A site appeal's copy builds its own link and ignores `url`.
+    const redUrl =
+      entityType === 'Image' &&
+      !input.details?.category &&
+      !(await comServableImageIds([input.entityId])).has(input.entityId)
+        ? `${civitaiLinkUrl()}/images/${input.entityId}`
+        : undefined;
     await getNotifications().createNotification({
       userId: input.appeal.userId,
       type: 'entity-appeal-resolved',
@@ -776,6 +801,7 @@ export async function notifyAppealResolved(input: {
       key: `entity-appeal-resolved:${entityType}:${input.entityId}:${input.appeal.id}`,
       details: {
         ...input.details,
+        ...(redUrl && { url: redUrl }),
         entityType,
         entityId: input.entityId,
         status: input.status,
@@ -793,30 +819,25 @@ export async function emailAppealResolution(input: {
   username: string;
   approved: boolean;
   imageIds: number[];
+  /** The appellant's user id, carried by the email's tracked links. */
+  userId?: number;
 }): Promise<void> {
   if (!input.imageIds.length) return;
   try {
-    // civitai.com will not show a mature, mixed or unrated image; those, a missing row and a failed
-    // read all link to .red.
-    const rows = await dbRead
-      .selectFrom('Image')
-      .select(['id', 'nsfwLevel'])
-      .where('id', 'in', input.imageIds)
-      .execute()
-      .catch(() => []);
-    const comSafe = new Set(
-      rows.filter((r) => getIsSafeBrowsingLevel(r.nsfwLevel)).map((r) => r.id)
-    );
+    const comSafe = await comServableImageIds(input.imageIds);
     const base = (id: number) => (comSafe.has(id) ? civitaiAppUrl() : civitaiLinkUrl());
-    await appealResolutionEmail.send({
-      to: input.to,
-      username: input.username,
-      approved: input.approved,
-      items: input.imageIds.map((id) => ({
-        url: `${base(id)}/images/${id}`,
-        label: `Image #${id}`,
-      })),
-    });
+    await appealResolutionEmail.send(
+      {
+        to: input.to,
+        username: input.username,
+        approved: input.approved,
+        items: input.imageIds.map((id) => ({
+          url: `${base(id)}/images/${id}`,
+          label: `Image #${id}`,
+        })),
+      },
+      { userId: input.userId }
+    );
   } catch (e) {
     console.error('emailAppealResolution failed', {
       imageIds: input.imageIds,

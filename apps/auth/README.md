@@ -17,8 +17,10 @@ Stack mirrors `civitai-advertising`: SvelteKit + **Kysely over `pg`** + `jose` (
   JWT via `@civitai/auth`, set it as the `.civitai.com` cross-subdomain cookie.
 - **JWKS** — `/api/auth/jwks` and `/.well-known/jwks.json` serve the public keys (spokes +
   third-party OIDC RPs verify here).
-- **Cross-root swap** — `/api/auth/sync` mints a short-lived signed swap token for
-  different-root spokes (civitai.red).
+- **Cross-root sign-in** — different-root spokes (civitai.red, localhost against prod) get a
+  short-lived authorization code (auth-code + S256 PKCE) and redeem it server-side at
+  `POST /api/auth/oauth/session` for their own `civ-token`
+  (see `docs/auth/auth-hub-spoke-overview.md` §7).
 
 ## Env
 

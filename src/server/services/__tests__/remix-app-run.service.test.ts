@@ -395,6 +395,7 @@ import { bumpRemixAppRegistry } from '~/server/services/remix-app-registry.servi
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { createHash, createHmac } from 'crypto';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { OnboardingSteps } from '~/server/common/enums';
 import { verifyProvenance } from '~/server/services/orchestrator/remix-provenance';
 import {
@@ -414,9 +415,11 @@ import {
   listRemixApps,
   quoteRemixApps,
   type RemixAppCaller,
+  runtimeSourceOf,
 } from '~/server/services/remix-app.service';
 import { getRemixSourceUrl } from '~/shared/utils/remix-tier';
-import { RemixReplayError, replayRemixApp } from '~/shared/remix-apps/replay';
+import { REMIX_IMAGE_STAND_IN, RemixReplayError, replayRemixApp } from '~/shared/remix-apps/replay';
+import { REMIX_REFERENCE_UNSCANNED } from '~/shared/utils/remix-apps';
 import {
   auditPromptServer,
   classifyPromptServer,
@@ -465,6 +468,7 @@ const caller = (over: Partial<RemixAppCaller> = {}): RemixAppCaller => ({
   features: { isGreen: false } as RemixAppCaller['features'],
   isGreenDomain: false,
   isApiCaller: false,
+  ownerView: true,
   ...over,
 });
 
@@ -520,8 +524,17 @@ beforeEach(() => {
   h.price = 30;
   // No rows yet: the registry serves the seed.
   dbMock.dbWrite.appBlock.findMany.mockResolvedValue([]);
+  // Only the selected columns, as Prisma returns them: a flag the loader stops selecting goes unseen.
   dbMock.dbRead.image.findUnique.mockImplementation(
-    async ({ where }: { where: { id: number } }) => h.images.get(where.id) ?? null
+    async ({ where, select }: { where: { id: number }; select?: Record<string, boolean> }) => {
+      const row = h.images.get(where.id) as Record<string, unknown> | undefined;
+      if (!row || !select) return row ?? null;
+      return Object.fromEntries(
+        Object.keys(select)
+          .filter((k) => select[k])
+          .map((k) => [k, row[k]])
+      );
+    }
   );
   h.submitWorkflow.mockImplementation(
     async ({ body, query }: { body: Record<string, unknown>; query?: { whatif?: boolean } }) => {
@@ -1420,6 +1433,29 @@ describe("an upscale's input size", () => {
       images: [{ width: 1200, height: 800 }],
     });
   });
+
+  describe('a video source is sized as the still the engine gets', () => {
+    const video = { ...row({ width: 3840, height: 2160 }), type: 'video' } as typeof sizedRow;
+
+    it("in a user app's upscale of it", () => {
+      const url = getRemixSourceUrl(video);
+      expect(build({ url, width: 3840, height: 2160 }, video, { userId: 5 })).toMatchObject({
+        shape: 'upscale:2:1800x1013',
+        graphInput: { images: [{ url, width: 1800, height: 1013 }] },
+      });
+    });
+
+    it('in the source the app reads', () => {
+      expect(runtimeSourceOf(video)).toMatchObject({ width: 1800, height: 1013 });
+      // POSITIVE CONTROL: an image source keeps its row's size, and so does a video under the cap.
+      expect(runtimeSourceOf(row({ width: 3840, height: 2160 }))).toMatchObject({
+        width: 3840,
+        height: 2160,
+      });
+      const small = { ...row({ width: 1280, height: 720 }), type: 'video' } as typeof sizedRow;
+      expect(runtimeSourceOf(small)).toMatchObject({ width: 1280, height: 720 });
+    });
+  });
 });
 
 describe('replay', () => {
@@ -1711,6 +1747,211 @@ describe('a row-defined app', () => {
   });
 });
 
+// Policy (civitai/civitai#10375): the reference passes the source's gates, the run takes the tier
+// of its most mature input, and an unscanned reference fails closed.
+describe('an image ask', () => {
+  const REF_ID = 21;
+  const matureEngine = {
+    ecosystem: REMIX_ENGINES.edit.mature.ecosystemKey,
+    versionId: REMIX_ENGINES.edit.mature.modelVersionId,
+  };
+  /** "Put on this jacket": the viewer's own image goes to the edit beside the source, then an upscale. */
+  const row = ({ mature = true }: { mature?: boolean } = {}) => ({
+    id: 'apb_remix_wear_it',
+    blockId: 'remix-wear-it',
+    version: '1.0.0',
+    status: 'remix',
+    featuredOrder: 0,
+    manifest: {
+      kind: 'remix',
+      name: 'Wear it',
+      version: '1.0.0',
+      targets: [{ slotId: 'image.remix' }],
+      remix: {
+        icon: 'pencil',
+        engine: {
+          safe: { ecosystem: 'NanoBanana', versionId: NANO_V2_LITE },
+          ...(mature ? { mature: matureEngine } : {}),
+        },
+        asks: [{ id: 'garment', kind: 'image', prompt: 'Pick the jacket' }],
+        steps: [
+          {
+            kind: 'image',
+            prompt: 'Dress the person in the jacket from the second image.',
+            aspectRatio: 'source',
+            quantity: 1,
+            input: 'source',
+            references: ['garment'],
+          },
+          { kind: 'upscale', scale: 2 },
+        ],
+      },
+    },
+  });
+  const serve = (over?: Parameters<typeof row>[0]) =>
+    dbMock.dbWrite.appBlock.findMany.mockResolvedValue([row(over)] as never);
+  const start = (answers: number[], quote?: number, viewer = caller()) =>
+    startRemixRun({
+      slug: 'wear-it',
+      imageId: SOURCE_ID,
+      nonce: 'nonce-wear',
+      answers,
+      quote,
+      caller: viewer,
+    });
+  const refUrl = () => (h.images.get(REF_ID) as { url: string }).url;
+
+  beforeEach(() => {
+    addImage(SOURCE_ID);
+    addImage(REF_ID, { userId: USER_ID });
+    serve();
+  });
+
+  it('asks for an image, then edits the source with it, priced and signed for both', async () => {
+    expect(await start([])).toMatchObject({
+      status: 'ask',
+      ask: { kind: 'image', prompt: 'Pick the jacket' },
+    });
+    expect(await start([REF_ID])).toMatchObject({ status: 'priced', cost: h.price });
+    expect(submits()).toHaveLength(0);
+
+    await start([REF_ID], h.price);
+    const [edit] = submits();
+    expect(JSON.stringify(edit)).toContain(refUrl());
+    expect(edit.metadata?.remixRun).toMatchObject({ answers: [REF_ID] });
+    expect(verifyProvenance(edit.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID, REF_ID]);
+  });
+
+  it('runs a safe source with a mature reference on the mature engine', async () => {
+    // POSITIVE CONTROL: a safe reference keeps the safe engine.
+    await start([REF_ID], h.price);
+    expect(JSON.stringify(submits()[0])).not.toContain(String(matureEngine.versionId));
+
+    addImage(REF_ID, { userId: USER_ID, nsfwLevel: 8 });
+    await startRemixRun({
+      slug: 'wear-it',
+      imageId: SOURCE_ID,
+      nonce: 'nonce-wear-mature',
+      answers: [REF_ID],
+      quote: h.price,
+      caller: caller(),
+    });
+    expect(JSON.stringify(submits()[1])).toContain(String(matureEngine.versionId));
+  });
+
+  it.each([
+    ['on green', caller({ isGreenDomain: true })],
+    [
+      'for a viewer who hides mature content',
+      caller({ user: { ...caller().user, showNsfw: false } }),
+    ],
+  ])('refuses a mature reference beside a safe source %s', async (_, viewer) => {
+    // POSITIVE CONTROL: the same viewer runs it with a safe reference.
+    expect(await start([REF_ID], undefined, viewer)).toMatchObject({ status: 'priced' });
+    addImage(REF_ID, { userId: USER_ID, nsfwLevel: 8 });
+    await expect(start([REF_ID], undefined, viewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(submits()).toHaveLength(0);
+  });
+
+  it('refuses a mature reference for an app with no mature engine', async () => {
+    serve({ mature: false });
+    addImage(REF_ID, { userId: USER_ID, nsfwLevel: 8 });
+    await expect(start([REF_ID])).rejects.toMatchObject({
+      message: 'Wear it does not run on mature images.',
+    });
+  });
+
+  // Minor and POI refuse on any tier (getEngineRefusal), so on either side of the pair.
+  it.each([
+    ['a minor-flagged reference beside a mature source', { nsfwLevel: 8 }, { minor: true }],
+    ['a mature reference beside a minor-flagged source', { minor: true }, { nsfwLevel: 8 }],
+    ['a reference of a real person', {}, { poi: true }],
+    ['a blocked reference', {}, { blockedFor: 'moderated' }],
+    ['a reference in breach of the terms', {}, { tosViolation: true }],
+    ['a source in breach of the terms', { tosViolation: true }, {}],
+    // A minor is never combined with mature content, whichever input carries which.
+    ['a minor-rated reference beside a mature source', { nsfwLevel: 8 }, { acceptableMinor: true }],
+    ['a minor-rated mature source', { nsfwLevel: 8, acceptableMinor: true }, {}],
+  ])('refuses %s', async (_, source, reference) => {
+    addImage(SOURCE_ID, source);
+    addImage(REF_ID, { userId: USER_ID, ...reference });
+    await expect(start([REF_ID])).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(submits()).toHaveLength(0);
+  });
+
+  it('runs a minor-rated reference beside a safe source on the safe engine', async () => {
+    addImage(REF_ID, { userId: USER_ID, acceptableMinor: true });
+    await start([REF_ID], h.price);
+    expect(submits()).toHaveLength(1);
+    expect(JSON.stringify(submits()[0])).not.toContain(String(matureEngine.versionId));
+  });
+
+  it.each(['Pending', 'Error', null])(
+    'refuses a reference whose scan is %s, never treating it as safe',
+    async (ingestion) => {
+      addImage(REF_ID, { userId: USER_ID, ingestion, nsfwLevel: 0 });
+      await expect(start([REF_ID])).rejects.toMatchObject({
+        message: REMIX_REFERENCE_UNSCANNED,
+      });
+    }
+  );
+
+  // Any pending review refuses use as an input, source or reference (civitai/civitai#10375).
+  it.each([
+    ['a reference', SOURCE_ID, REF_ID],
+    ['a source', REF_ID, SOURCE_ID],
+  ])('refuses %s waiting on a moderation review', async (_, clear, held) => {
+    // POSITIVE CONTROL: with no review pending (null), the same run is priced.
+    addImage(clear, { userId: USER_ID });
+    addImage(held, { userId: USER_ID, needsReview: null });
+    expect(await start([REF_ID])).toMatchObject({ status: 'priced' });
+    addImage(held, { userId: USER_ID, needsReview: 'minor' });
+    await expect(start([REF_ID])).rejects.toMatchObject({ message: /waiting on a review/ });
+    expect(submits()).toHaveLength(0);
+  });
+
+  it("refuses another user's image, a missing one, and the quote's stand-in", async () => {
+    addImage(REF_ID, { userId: USER_ID + 1 });
+    await expect(start([REF_ID])).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(start([REF_ID + 1])).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(start([REMIX_IMAGE_STAND_IN])).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('checks the reference again at each submit: one blocked mid-run refuses the next step', async () => {
+    const { runId } = await start([REF_ID], h.price);
+    finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+    // POSITIVE CONTROL: unblocked, the upscale is priced.
+    expect(await advanceRemixRun({ runId, caller: caller() })).toMatchObject({ status: 'priced' });
+
+    addImage(REF_ID, { userId: USER_ID, blockedFor: 'moderated' });
+    await expect(
+      advanceRemixRun({ runId, quote: h.upscalePrice, caller: caller() })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // Deleted refuses too.
+    h.images.delete(REF_ID);
+    await expect(
+      advanceRemixRun({ runId, quote: h.upscalePrice, caller: caller() })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(submits()).toHaveLength(1);
+  });
+
+  // Only a submit is gated: what the viewer already paid for stays theirs to see and post.
+  it.each([
+    ['blocked', () => addImage(REF_ID, { userId: USER_ID, blockedFor: 'moderated' })],
+    ['deleted', () => h.images.delete(REF_ID)],
+  ])('a finished run stays done after its reference is %s', async (_, change) => {
+    const { runId } = await start([REF_ID], h.price);
+    finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+    await advanceRemixRun({ runId, quote: h.upscalePrice, caller: caller() });
+    finish(submits()[1].id, [blob('big')], { [blob('big')]: 'pg' });
+    change();
+    expect(await advanceRemixRun({ runId, caller: caller() })).toMatchObject({
+      status: 'done',
+      outputs: [{ url: blob('big') }],
+    });
+  });
+});
+
 describe('a user app', () => {
   const OTHER_AUTHOR = 5;
   const userRow = (status = 'remix', author = OTHER_AUTHOR) => ({
@@ -1798,12 +2039,30 @@ describe('a user app', () => {
     // Asks first, so the upscale behind its option is priced at the ask.
     const PRICED_SOURCE =
       "export default defineRemixApp({ async run(ctx) { return []; } }); const t = ['Finish it?', 'up', 'Upscale', 'keep', 'Keep']";
+    /** A choice of `n` options, each leading to an upscale; 13 is past what a run may hold. */
+    const optionsOf = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ value: `o${i}`, label: `Option ${i}` }));
+    const choiceSource = (n: number) =>
+      `export default defineRemixApp({ async run(ctx) { return []; } }); const t = ${JSON.stringify(
+        ['Which?', ...optionsOf(n).flatMap(({ value, label }) => [value, label])]
+      )}`;
+    const choiceApp = (n: number): Pick<RemixApp, 'run'> => ({
+      async run(ctx) {
+        await ctx.ask({ kind: 'choice', prompt: 'Which?', options: optionsOf(n) });
+        const { url } = ctx.source;
+        return (
+          await ctx.workflow({ kind: 'upscale', image: { url, width: 64, height: 48 }, scale: 2 })
+        ).images;
+      },
+    });
     let runner: ReturnType<typeof fakeRemixRunner>;
     beforeEach(() => {
       const source = userRow().manifest.remix.source;
       runner = fakeRemixRunner({
         secret: SECRET,
         apps: {
+          [createHash('sha256').update(choiceSource(12)).digest('hex')]: choiceApp(12),
+          [createHash('sha256').update(choiceSource(13)).digest('hex')]: choiceApp(13),
           [createHash('sha256').update(PRICED_SOURCE).digest('hex')]: {
             async run(ctx) {
               const finishIt = await ctx.ask({
@@ -1857,6 +2116,8 @@ describe('a user app', () => {
       });
       setEnv({ REMIX_RUNNER_URL: 'http://runner', REMIX_RUNNER_SECRET: SECRET });
       vi.stubGlobal('fetch', runner.fetchImpl);
+      // The author-part verdict cache sits on the cache cluster.
+      installFakeCacheRedis();
       dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(matureRow() as never);
       addImage(MATURE_SOURCE, { nsfwLevel: 8 });
     });
@@ -1979,6 +2240,54 @@ describe('a user app', () => {
         expect(sizesOf(h.submitWorkflow.mock.calls.at(-1))).toEqual(expect.arrayContaining(priced));
       });
 
+      it('of a user app prices every option of its ask in one runner call', async () => {
+        const row = shrinksRow();
+        row.manifest.remix.source = PRICED_SOURCE;
+        serve(row);
+        dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(row as never);
+        await bumpRemixAppRegistry();
+        const before = runner.calls.length;
+        await expect(
+          startRemixRun({
+            slug: 'u5-mine',
+            imageId: SOURCE_ID,
+            nonce: 'nonce-priced-once',
+            quote: 30,
+            caller: flagOn(),
+          })
+        ).resolves.toMatchObject({ status: 'ask', prices: { up: expect.any(Number), keep: 0 } });
+        // The replay to the ask, then both options as branches of one call.
+        const made = runner.calls
+          .slice(before)
+          .map((call) => call.input as { branches?: unknown[] });
+        expect(made.map(({ branches }) => branches?.length ?? 0)).toEqual([0, 2]);
+      });
+
+      it.each([
+        [12, 'priced in one call', [0, 12]],
+        [13, 'refused at the ask, so never priced', [0]],
+      ])('of a user app: a choice of %i options is %s', async (n, _, branchCounts) => {
+        const row = shrinksRow();
+        row.manifest.remix.source = choiceSource(n);
+        serve(row);
+        dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(row as never);
+        await bumpRemixAppRegistry();
+        const before = runner.calls.length;
+        const started = startRemixRun({
+          slug: 'u5-mine',
+          imageId: SOURCE_ID,
+          nonce: `nonce-choice-${n}`,
+          quote: 30,
+          caller: flagOn(),
+        });
+        if (n > 12) await expect(started).rejects.toMatchObject({ code: 'CONFLICT' });
+        else await expect(started).resolves.toMatchObject({ status: 'ask' });
+        const made = runner.calls
+          .slice(before)
+          .map((call) => call.input as { branches?: unknown[] });
+        expect(made.map(({ branches }) => branches?.length ?? 0)).toEqual(branchCounts);
+      });
+
       it('of a user app is quoted at the size the host knows, as its run is priced', async () => {
         const { quoteRemixApps } = await import('~/server/services/remix-app.service');
         await quoteRemixApps({ imageId: SOURCE_ID, slug: 'u5-mine', caller: flagOn() });
@@ -1988,18 +2297,20 @@ describe('a user app', () => {
         upscaled('1200x800');
       });
 
-      it('of a user app is refused when it names an output whose size the run never recorded', async () => {
+      it('of a user app is refused, and logged, when it names an output whose size the run never recorded', async () => {
         const { runId } = await startOn(SOURCE_ID);
         const [workflow] = submits();
         finish(workflow.id, [blob('unsized')]);
         sizeBlobs(workflow);
         await expect(advanceRemixRun({ runId, quote: 30, caller: flagOn() })).rejects.toMatchObject(
-          {
-            code: 'BAD_REQUEST',
-            message: 'This upscale names an image of unknown size',
-          }
+          { code: 'PRECONDITION_FAILED', message: 'Upscale unavailable for this image' }
         );
         expect(submits()).toHaveLength(1);
+        expect(
+          vi
+            .mocked(logToAxiom)
+            .mock.calls.filter(([event]) => event.message?.includes('unknown size'))
+        ).toEqual([[expect.objectContaining({ type: 'warning', payload: { app: 'user' } })]]);
       });
     });
 
@@ -2036,6 +2347,8 @@ describe('a user app', () => {
       let shown = false;
       // Adds words of its own after a real answer.
       const SUFFIX_SOURCE = DIVERGING_SOURCE.replace('return []', "return ['suffix']");
+      // Shouts the viewer's answer: a change of case alone.
+      const UPPER_SOURCE = ASKING_SOURCE.replace("' + who", "' + who.toUpperCase()");
       const AUTHOR_PART = 'a portrait of ___';
       const pass = {
         outcome: 'pass',
@@ -2074,6 +2387,9 @@ describe('a user app', () => {
         row.manifest.remix.source = source;
         return row;
       };
+      /** What the classifier was asked, in any order: the two checks run at once. */
+      const judged = () =>
+        new Set(vi.mocked(classifyPromptServer).mock.calls.map(([args]) => args));
       const written = () =>
         dbMock.dbWrite.appBlock.updateMany.mock.calls.map(
           ([args]) =>
@@ -2153,6 +2469,19 @@ describe('a user app', () => {
                 return out.images;
               },
             },
+            [sha(UPPER_SOURCE)]: {
+              async run(ctx) {
+                const who = await ctx.ask({ kind: 'text', prompt: 'Who is it?', maxLength: 40 });
+                const out = await ctx.workflow({
+                  kind: 'image',
+                  prompt: 'a portrait of ' + who.toUpperCase(),
+                  images: [ctx.source],
+                  aspectRatio: 'source',
+                  quantity: 1,
+                });
+                return out.images;
+              },
+            },
             [sha(TWO_SOURCE)]: {
               async run(ctx) {
                 const who = await ctx.ask({ kind: 'text', prompt: 'Who is it?', maxLength: 40 });
@@ -2196,11 +2525,13 @@ describe('a user app', () => {
 
       it("B: judges the author's part alone, and the viewer's audit stays the generator's own on the whole prompt", async () => {
         await expect(runAs(USER_ID)).resolves.toMatchObject({ status: 'running' });
-        // The author's part, then the whole prompt before the viewer's audit.
-        expect(vi.mocked(classifyPromptServer).mock.calls.map(([args]) => args)).toEqual([
-          { prompt: AUTHOR_PART, isGreen: false },
-          { prompt: 'a portrait of Ada', isGreen: false },
-        ]);
+        // The author's part and the whole prompt, both before the viewer's audit.
+        expect(judged()).toEqual(
+          new Set([
+            { prompt: AUTHOR_PART, isGreen: false },
+            { prompt: 'a portrait of Ada', isGreen: false },
+          ])
+        );
         // The viewer's audit: once, on the prompt with their words, as the viewer.
         expect(vi.mocked(auditPromptServer)).toHaveBeenCalledTimes(1);
         expect(vi.mocked(auditPromptServer)).toHaveBeenCalledWith(
@@ -2334,15 +2665,9 @@ describe('a user app', () => {
       });
 
       it("C: a whole prompt that blocks where the author's part and the viewer's words pass is refused, and counted against the app, not the viewer", async () => {
-        stored = rowOf(SUFFIX_SOURCE);
-        await bumpRemixAppRegistry();
         // What the viewer's audit would do with the real prompt: refuse it, and record the viewer.
         vi.mocked(auditPromptServer).mockRejectedValue(refusal());
-        vi.mocked(classifyPromptServer).mockImplementation((async ({
-          prompt,
-        }: {
-          prompt: string;
-        }) => (prompt.endsWith('at dusk') ? blocked('minor_age') : pass)) as never);
+        classify(blocked('minor_age'));
         await expect(runAs(101)).rejects.toMatchObject({
           code: 'BAD_REQUEST',
           message: REMIX_APP_PROMPT_REFUSED,
@@ -2360,7 +2685,173 @@ describe('a user app', () => {
             payload: { slug: 'u5-mine', viewerId: 101, outcome: 'hard', categories: ['minor_age'] },
           }),
         ]);
-        expect(JSON.stringify(events)).not.toContain('at dusk');
+        expect(JSON.stringify(events)).not.toContain('Ada');
+      });
+
+      describe('an app whose real prompt holds text its masked run does not', () => {
+        const atDusk = () =>
+          vi
+            .mocked(classifyPromptServer)
+            .mockImplementation((async ({ prompt }: { prompt: string }) =>
+              prompt.endsWith('at dusk') ? blocked('minor_age') : pass) as never);
+
+        it("B: has the whole prompt judged as its author's off green, and judged fresh for the viewer", async () => {
+          stored = rowOf(SUFFIX_SOURCE);
+          await bumpRemixAppRegistry();
+          await expect(runAs(USER_ID)).resolves.toMatchObject({ status: 'running' });
+          const whole = { prompt: 'a portrait of Ada at dusk', isGreen: false };
+          expect(vi.mocked(classifyPromptServer).mock.calls.map(([args]) => args)).toEqual([
+            whole,
+            whole,
+          ]);
+          // The second run reuses the author's pass, never the viewer's verdict.
+          vi.mocked(classifyPromptServer).mockClear();
+          await expect(runAs(102)).resolves.toMatchObject({ status: 'running' });
+          expect(vi.mocked(classifyPromptServer).mock.calls.map(([args]) => args)).toEqual([whole]);
+        });
+
+        it('C: a fresh block on the whole prompt, past a cached pass, is refused and counts against nobody', async () => {
+          stored = rowOf(SUFFIX_SOURCE);
+          await bumpRemixAppRegistry();
+          await expect(runAs(101)).resolves.toMatchObject({ status: 'running' });
+          atDusk();
+          await expect(runAs(102)).rejects.toMatchObject({
+            code: 'BAD_REQUEST',
+            message: REMIX_APP_PROMPT_REFUSED,
+          });
+          expect(written()).toHaveLength(0);
+          expect(blocks()).toBeUndefined();
+        });
+
+        it('B: a block refuses the run, holds nothing and counts against nobody', async () => {
+          stored = rowOf(SUFFIX_SOURCE);
+          await bumpRemixAppRegistry();
+          vi.mocked(auditPromptServer).mockRejectedValue(refusal());
+          atDusk();
+          await expect(runAs(101)).rejects.toMatchObject({
+            code: 'BAD_REQUEST',
+            message: REMIX_APP_PROMPT_REFUSED,
+          });
+          expect(vi.mocked(auditPromptServer)).not.toHaveBeenCalled();
+          expect(submits()).toHaveLength(0);
+          expect(written()).toHaveLength(0);
+          expect(blocks()).toBeUndefined();
+          // A moderator's signal, naming the app and never the prompt.
+          const warned = vi
+            .mocked(logToAxiom)
+            .mock.calls.map(([event]) => event)
+            .filter((event) => (event.payload as { appBlockId?: string })?.appBlockId);
+          expect(warned).toEqual([
+            expect.objectContaining({
+              type: 'warning',
+              payload: { slug: 'u5-mine', appBlockId: 'remix-u5-mine' },
+            }),
+          ]);
+          expect(JSON.stringify(warned)).not.toContain('dusk');
+        });
+
+        it("B: on green, the author's judgement stays off green and the viewer's stays green's", async () => {
+          stored = rowOf(SUFFIX_SOURCE);
+          await bumpRemixAppRegistry();
+          await expect(runAs(USER_ID, { green: true })).resolves.toMatchObject({
+            status: 'running',
+          });
+          expect(judged()).toEqual(
+            new Set([
+              { prompt: 'a portrait of Ada at dusk', isGreen: false },
+              { prompt: 'a portrait of Ada at dusk', isGreen: true },
+            ])
+          );
+        });
+
+        it('a change of case alone is not such text: the masked part is judged as before', async () => {
+          stored = rowOf(UPPER_SOURCE);
+          await bumpRemixAppRegistry();
+          await expect(runAs(USER_ID)).resolves.toMatchObject({ status: 'running' });
+          expect(judged()).toEqual(
+            new Set([
+              { prompt: AUTHOR_PART, isGreen: false },
+              { prompt: 'a portrait of ADA', isGreen: false },
+            ])
+          );
+        });
+      });
+
+      describe("the author part's verdict", () => {
+        const authorCalls = () =>
+          vi
+            .mocked(classifyPromptServer)
+            .mock.calls.filter(([{ prompt }]) => prompt === AUTHOR_PART);
+
+        it("is judged once per source and text: another viewer's run with other words reuses the pass", async () => {
+          await expect(runAs(101)).resolves.toMatchObject({ status: 'running' });
+          await expect(runAs(102, { who: 'Bea' })).resolves.toMatchObject({ status: 'running' });
+          expect(authorCalls()).toHaveLength(1);
+          // The whole prompt holds the viewer's words: judged on every run.
+          expect(vi.mocked(classifyPromptServer)).toHaveBeenCalledWith({
+            prompt: 'a portrait of Bea',
+            isGreen: false,
+          });
+        });
+
+        it('is not reused across sources', async () => {
+          await expect(runAs(101)).resolves.toMatchObject({ status: 'running' });
+          stored = rowOf(UPPER_SOURCE);
+          await bumpRemixAppRegistry();
+          await expect(runAs(102)).resolves.toMatchObject({ status: 'running' });
+          expect(authorCalls()).toHaveLength(2);
+        });
+
+        it.each([
+          [
+            'a pass the classifier could not vouch for',
+            { ...pass, externalError: { message: 'down' } },
+          ],
+          ['a block', blocked('nsfw_blocklist')],
+        ])('never caches %s: the next run asks the classifier again', async (_, first) => {
+          classify(pass, { author: first });
+          await expect(runAs(101)).rejects.toBeInstanceOf(TRPCError);
+          stored = rowOf();
+          await bumpRemixAppRegistry();
+          classify(pass);
+          await expect(runAs(102)).resolves.toMatchObject({ status: 'running' });
+          expect(authorCalls()).toHaveLength(2);
+        });
+
+        it('never caches a classifier that throws', async () => {
+          let down = true;
+          vi.mocked(classifyPromptServer).mockImplementation((async ({
+            prompt,
+          }: {
+            prompt: string;
+          }) => {
+            if (prompt === AUTHOR_PART && down) {
+              down = false;
+              throw new Error('classifier down');
+            }
+            return pass;
+          }) as never);
+          await expect(runAs(101)).rejects.toMatchObject({ message: REMIX_APP_UNCHECKED });
+          await expect(runAs(102)).resolves.toMatchObject({ status: 'running' });
+          expect(authorCalls()).toHaveLength(2);
+        });
+
+        it('fails closed when the cache cluster is down: judged fresh, never a pass unasked', async () => {
+          redisMock.redis.packed.get.mockRejectedValue(new Error('cache down'));
+          classify(pass, { author: blocked('nsfw_blocklist') });
+          await expect(runAs(101)).rejects.toMatchObject({ message: REMIX_APP_HELD });
+          expect(authorCalls()).toHaveLength(1);
+        });
+      });
+
+      it("hands the whole prompt's verdict to the viewer's audit, so the two cannot disagree", async () => {
+        await expect(runAs(USER_ID)).resolves.toMatchObject({ status: 'running' });
+        expect(vi.mocked(auditPromptServer)).toHaveBeenCalledWith(
+          expect.objectContaining({
+            prompt: 'a portrait of Ada',
+            classified: { prompt: 'a portrait of Ada', isGreen: false, verdict: pass },
+          })
+        );
       });
 
       it('C: a refusal the prompt, judged again, does not repeat never counts', async () => {

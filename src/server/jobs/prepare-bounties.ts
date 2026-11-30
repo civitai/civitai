@@ -288,6 +288,14 @@ async function settleExpiredBounty({
           )
           AND be."userId" IS DISTINCT FROM ${userId}
           AND NOT (be.id = ANY(${blockedEntryIds}::int[]))
+          AND NOT EXISTS (
+            SELECT 1 FROM "UserEngagement" ue
+            WHERE ue.type = 'Block'
+              AND (
+                (ue."userId" = be."userId" AND ue."targetUserId" = ${userId})
+                OR (ue."userId" = ${userId} AND ue."targetUserId" = be."userId")
+              )
+          )
         GROUP BY be.id, be."userId", bes."reactionCountAllTime"
         ORDER BY "awardedUnitAmount" DESC, "reactionCountAllTime" DESC, be.id ASC LIMIT 1
       `;

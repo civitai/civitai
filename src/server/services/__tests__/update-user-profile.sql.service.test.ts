@@ -293,6 +293,89 @@ describe('updateUserProfile — a new cover image', () => {
   });
 });
 
+describe('updateUserProfile — a stored cover whose block refuses its owner the media', () => {
+  const save = (asModerator = false) =>
+    updateUserProfile({
+      userId: USER_ID,
+      sessionUserId: USER_ID,
+      asModerator,
+      bio: 'new bio',
+      // What the edit form sends back for a cover its read withheld.
+      coverImage: null,
+      sfwCoverImage: null,
+    } as never);
+  const written = () => (tx.userProfile.update.mock.calls[0] as any[])[0].data;
+
+  it.each(['tos', 'moderated'])('is kept by a bio-only save (blocked for %s)', async (reason) => {
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      coverImage: { ingestion: 'Blocked', blockedFor: reason },
+      sfwCoverImage: { ingestion: 'Blocked', blockedFor: reason },
+    } as never);
+    await save();
+
+    expect(written().coverImage).toBeUndefined();
+    expect(written().sfwCoverImage).toBeUndefined();
+    expect(written().bio).toBe('new bio');
+  });
+
+  it('is cleared by a moderator, whose read showed it', async () => {
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      coverImage: { ingestion: 'Blocked', blockedFor: 'tos' },
+      sfwCoverImage: null,
+    } as never);
+    await save(true);
+
+    expect(written().coverImage).toEqual({ disconnect: true });
+  });
+
+  it('is cleared when the cover was one the owner could see (control)', async () => {
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      coverImage: { ingestion: 'Scanned', blockedFor: null },
+      sfwCoverImage: { ingestion: 'Blocked', blockedFor: 'AiNotVerified' },
+    } as never);
+    await save();
+
+    expect(written().coverImage).toEqual({ disconnect: true });
+    expect(written().sfwCoverImage).toEqual({ disconnect: true });
+  });
+});
+
+describe('updateUserProfile — a stored page background whose block refuses its owner the media', () => {
+  const save = () =>
+    updateUserProfile({
+      userId: USER_ID,
+      sessionUserId: USER_ID,
+      profileRedesign: true,
+      bio: 'new bio',
+      // What the redesign's form sends back for a background its read withheld.
+      backgroundImage: null,
+      sfwBackgroundImage: null,
+    } as never);
+  const written = () => (tx.userProfile.update.mock.calls[0] as any[])[0].data;
+
+  it('is kept by a bio-only save', async () => {
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      backgroundImage: { ingestion: 'Blocked', blockedFor: 'tos' },
+      sfwBackgroundImage: { ingestion: 'Blocked', blockedFor: 'moderated' },
+    } as never);
+    await save();
+
+    expect(written().backgroundImage).toBeUndefined();
+    expect(written().sfwBackgroundImage).toBeUndefined();
+    expect(written().bio).toBe('new bio');
+  });
+
+  it('is cleared when it was one the owner could see (control)', async () => {
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      backgroundImage: { ingestion: 'Scanned', blockedFor: null },
+      sfwBackgroundImage: null,
+    } as never);
+    await save();
+
+    expect(written().backgroundImage).toEqual({ disconnect: true });
+  });
+});
+
 describe('updateUserProfile — links', () => {
   it('updates an existing link only on the profile being saved', async () => {
     await updateUserProfile({
@@ -305,5 +388,55 @@ describe('updateUserProfile — links', () => {
       where: { id: 990300001, userId: USER_ID },
       data: expect.objectContaining({ userId: USER_ID, url: 'https://example.invalid/a' }),
     });
+  });
+});
+
+// The redesigned customizer can no longer edit the legacy announcement, only remove it, and the
+// profile keeps rendering it until it is migrated: this save is the owner's only way to take it down.
+describe('updateUserProfile — removing the legacy profile announcement', () => {
+  const addedAt = new Date('2026-01-01T00:00:00Z');
+  const written = () => (tx.userProfile.update.mock.calls[0] as any[])[0].data;
+
+  beforeEach(() => {
+    mockDb.user.findUniqueOrThrow.mockResolvedValue({
+      id: USER_ID,
+      meta: {},
+      settings: {},
+      publicSettings: {},
+      cosmetics: [],
+      profile: {
+        userId: USER_ID,
+        message: 'old banner',
+        messageAddedAt: addedAt,
+        sfwMessage: 'old sfw banner',
+        sfwMessageAddedAt: addedAt,
+        coverImage: null,
+      },
+    });
+  });
+
+  it('nulls both variants and both stamps', async () => {
+    await updateUserProfile({
+      userId: USER_ID,
+      sessionUserId: USER_ID,
+      message: null,
+      sfwMessage: null,
+    } as never);
+
+    expect(written()).toMatchObject({
+      message: null,
+      messageAddedAt: null,
+      sfwMessage: null,
+      sfwMessageAddedAt: null,
+    });
+  });
+
+  it('leaves the announcement and its stamps alone when the save omits it (control)', async () => {
+    await updateUserProfile({ userId: USER_ID, sessionUserId: USER_ID, bio: 'b' } as never);
+
+    expect(written().message).toBeUndefined();
+    expect(written().messageAddedAt).toBeUndefined();
+    expect(written().sfwMessage).toBeUndefined();
+    expect(written().sfwMessageAddedAt).toBeUndefined();
   });
 });

@@ -1,16 +1,26 @@
 import { sql } from '@civitai/db/kysely';
+import { KEPT_HIDE_MARKER } from '@civitai/db-queries/pending-deletes';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
+import { csamBlockedForSql } from '@civitai/shared/retracted-media-tier';
 import { REVIEWS_KEPT_WHEN_LIFTED } from '@civitai/shared/image-review-types';
 import {
   GRACE_PRIOR_BLOCKED_FOR_KEY,
   GRACE_PRIOR_INGESTION_KEY,
+  GRACE_PRIOR_KEYS,
   GRACE_PRIOR_NEEDS_REVIEW_KEY,
+  GRACE_PRIOR_NSFW_LEVEL_KEY,
+  GRACE_PRIOR_NSFW_LOCKED_KEY,
   LIFT_KEPT_ACTIVITY,
   LIFT_WHILE_OWNER_DELETED,
 } from '@civitai/shared/account-deletion-grace';
 import { dbRead, dbWrite } from './db';
 import { dropBlockedImageDeleteQueue, restartBlockedImageDeleteClock } from './blocked-image-queue';
-import { insertModActivity, insertModActivityBatch, recordModActivity } from './mod-activity';
+import {
+  insertModActivity,
+  insertModActivityBatch,
+  recordLikenessRequest,
+  recordModActivity,
+} from './mod-activity';
 import { syncSearchIndex } from './search-index';
 import { upsertTagsOnImageNew } from './tags-on-image.service';
 import {
@@ -29,6 +39,7 @@ import { bustProfilePictures } from './profile-picture-cache';
 import { NsfwLevel } from '@civitai/shared';
 import { FLAG_KEPT_THROUGH_BLOCK } from '$lib/image-review';
 import { holdRemovals, type HeldRemoval } from './removal-hold';
+import { assertNotWithheld, notWithheldTarget } from './withheld-write';
 import {
   claimDeferredBlockEffects,
   dropDeferredBlockEffects,
@@ -52,15 +63,15 @@ import type { DB } from '@civitai/db-schema/kysely';
 const NOT_FLAG_ONLY_REMAINING = sql<boolean>`("needsReview" IS DISTINCT FROM ${FLAG_KEPT_THROUGH_BLOCK} OR "ingestion" <> 'Blocked')`;
 
 const BLOCKED_REASON_MODERATED = 'moderated';
-/** The block reason of a CSAM removal; the main app's `csamBlockedSql` reads the same literal. */
-export const BLOCKED_REASON_CSAM = 'CSAM';
+/** Twin of the main app's `csamBlockedSql`. */
+const CSAM_BLOCKED = sql<boolean>`${sql.raw(csamBlockedForSql('"Image"'))}`;
 
 /**
  * Removed for CSAM, or under the review flag and not dismissed from its queue. A block of a held image
  * sends no owner notice and actions no report: for one under review they wait in
  * `ImageDeferredBlockEffect` for the review to close. The main app's twin is `heldImageSql`.
  */
-const HELD_IMAGE = sql<boolean>`("blockedFor" = ${BLOCKED_REASON_CSAM} OR ("needsReview" = ${FLAG_KEPT_THROUGH_BLOCK} AND NOT EXISTS (
+const HELD_IMAGE = sql<boolean>`(${CSAM_BLOCKED} OR ("needsReview" = ${FLAG_KEPT_THROUGH_BLOCK} AND NOT EXISTS (
   SELECT 1 FROM "CsamQueueSetAside" s WHERE s."imageId" = "Image".id AND s.outcome = 'Dismissed'
 )))`;
 
@@ -84,10 +95,12 @@ const OWNER_BANNED = sql<boolean>`EXISTS (SELECT 1 FROM "User" u WHERE u.id = "I
 /** A banned owner's image, blocked for anything but CSAM: a report verdict neither restores it nor blocks it
  *  again, whatever blocked it. The ban's own block skips rows already blocked, so a rule block can be the
  *  only cause on record. */
-const BANNED_OWNER_BLOCKED = sql<boolean>`("ingestion" = 'Blocked' AND "blockedFor" IS DISTINCT FROM ${BLOCKED_REASON_CSAM} AND ${OWNER_BANNED})`;
+const BANNED_OWNER_BLOCKED = sql<boolean>`("ingestion" = 'Blocked' AND NOT ${CSAM_BLOCKED} AND ${OWNER_BANNED})`;
 /** What Remove leaves as it is: a banned owner's grace-blocked image still gets the real block, which
- *  clears the breadcrumbs an account restore reads. */
-const KEPT_BY_REMOVE = sql<boolean>`(${MODERATION_BLOCKED} OR (${BANNED_OWNER_BLOCKED} AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL))`;
+ *  clears the breadcrumbs an account restore reads, and so does an image a kept delete hid, whose
+ *  marker the block drops so the delete's release cannot lift it. */
+const KEPT_BY_REMOVE = sql<boolean>`(NOT COALESCE("metadata" ? ${KEPT_HIDE_MARKER}::text, false)
+  AND (${MODERATION_BLOCKED} OR (${BANNED_OWNER_BLOCKED} AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)))`;
 
 /** `needsReview` for a row a moderator lifts (an unblock or an approved appeal): the review a grace
  *  block recorded, when lifting does not settle it, else none. The main app's `reviewKeptWhenLiftedSql`. */
@@ -101,6 +114,11 @@ END)`;
 /** The image's owner has deleted their account (in its grace period, or not yet purged). */
 const OWNER_DELETED = sql<boolean>`EXISTS (SELECT 1 FROM "User" u WHERE u.id = "Image"."userId" AND u."deletedAt" IS NOT NULL)`;
 
+const MINUS_GRACE_KEYS = sql.join(
+  GRACE_PRIOR_KEYS.map((key) => sql`${key}::text`),
+  sql` - `
+);
+
 /**
  * The grace-block breadcrumbs off `metadata`; a non-object value is left as it is.
  *
@@ -110,7 +128,7 @@ const OWNER_DELETED = sql<boolean>`EXISTS (SELECT 1 FROM "User" u WHERE u.id = "
  */
 const withoutGraceMarkers = (metadata: RawBuilder<unknown>) =>
   sql`(CASE WHEN jsonb_typeof(${metadata}) = 'object'
-    THEN (${metadata}) - ${GRACE_PRIOR_INGESTION_KEY}::text - ${GRACE_PRIOR_BLOCKED_FOR_KEY}::text - ${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text
+    THEN (${metadata}) - ${MINUS_GRACE_KEYS}
     ELSE ${metadata} END)`;
 
 // A lift (approved appeal, accept) while the owner is deleted keeps the row blocked and records the
@@ -126,13 +144,23 @@ const LIFTED_BLOCKED_FOR = sql<
 const LIFTED_INGESTION = sql<
   'Blocked' | 'Scanned'
 >`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.ingestion} ELSE ${RECORDED.ingestion} END)::"ImageIngestionStatus"`;
-const LIFTED_NSFW_LEVEL = sql<number>`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.nsfwLevel}::int ELSE "nsfwLevel" END)`;
+// In the lift statement itself, so a later step that throws can't leave the row half-lifted.
+const LIFTED_NSFW_LEVEL = sql<number>`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.nsfwLevel}::int WHEN "nsfwLevel" = ${NsfwLevel.Blocked} THEN 0 ELSE "nsfwLevel" END)`;
+// update_nsfw_levels_new skips a locked row; the caller recomputes.
+const LIFTED_NSFW_LEVEL_LOCKED = sql<boolean>`(CASE WHEN NOT ${OWNER_DELETED} AND "nsfwLevel" = ${NsfwLevel.Blocked} THEN FALSE ELSE "nsfwLevelLocked" END)`;
 const LIFT_KEPT_BLOCKED = sql<boolean>`(ingestion = ${KEPT.ingestion}::"ImageIngestionStatus")`;
+/** A recorded rating other than Blocked outlives a lift, so a restore still puts back a moderator's lock. */
+const RATING_KEPT_WHEN_LIFTED = sql`(CASE
+  WHEN jsonb_typeof("metadata"->${GRACE_PRIOR_NSFW_LEVEL_KEY}::text) = 'number'
+    AND "metadata"->>${GRACE_PRIOR_NSFW_LEVEL_KEY}::text <> ${String(KEPT.nsfwLevel)}
+  THEN jsonb_build_object(${GRACE_PRIOR_NSFW_LEVEL_KEY}::text, "metadata"->${GRACE_PRIOR_NSFW_LEVEL_KEY}::text,
+    ${GRACE_PRIOR_NSFW_LOCKED_KEY}::text, "metadata"->${GRACE_PRIOR_NSFW_LOCKED_KEY}::text)
+  ELSE '{}'::jsonb END)`;
 /** `metadata` for a lifted row: `stripped`, or while the owner is deleted, that recording the lift. */
 const liftedMetadata = (stripped: RawBuilder<unknown>) => sql`(CASE WHEN ${OWNER_DELETED}
   THEN COALESCE(${stripped}, '{}'::jsonb) || jsonb_build_object(
     ${GRACE_PRIOR_INGESTION_KEY}::text, ${RECORDED.ingestion}::text, ${GRACE_PRIOR_BLOCKED_FOR_KEY}::text, ${RECORDED.blockedFor}::text,
-    ${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text, ${reviewKeptWhenLifted})
+    ${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text, ${reviewKeptWhenLifted}) || ${RATING_KEPT_WHEN_LIFTED}
   ELSE ${stripped} END)`;
 
 const recompute = async (imageId: number) => {
@@ -149,7 +177,7 @@ const recompute = async (imageId: number) => {
 // moderator's decision. This accept's own review row is written after this runs, so it does not
 // count. One out of rescan retries goes to Error instead.
 const IMAGE_RESCAN_RETRY_LIMIT = 9; // the main app's IMAGE_RESCAN_RETRY_LIMIT (image-scan-failure.ts)
-const rescanIfUnrated = async (imageId: number) => {
+const rescanIfUnrated = async (imageId: number, csamReview: boolean) => {
   // Read first: most restores are rated, and need neither the tag check nor the write.
   const image = await dbWrite
     .selectFrom('Image')
@@ -171,6 +199,7 @@ const rescanIfUnrated = async (imageId: number) => {
     .updateTable('Image')
     .set({ ingestion: outOfRetries ? 'Error' : 'Rescan' })
     .where('id', '=', imageId)
+    .where(notWithheldTarget(csamReview))
     .where('ingestion', '=', 'Scanned')
     .where('nsfwLevel', '=', 0)
     .where('blockedFor', 'is', null)
@@ -194,16 +223,6 @@ const rescanIfUnrated = async (imageId: number) => {
     .onConflict((oc) => oc.columns(['entityType', 'entityId', 'type']).doNothing())
     .execute();
 };
-
-// update_nsfw_levels_new skips nsfwLevelLocked rows, so a locked Blocked image would stay hidden after
-// unblock. Zeroes the level and drops the lock; the caller must run recompute afterwards.
-const resetBlockedNsfwLevel = (imageId: number) =>
-  dbWrite
-    .updateTable('Image')
-    .set({ nsfwLevel: 0, nsfwLevelLocked: false })
-    .where('id', '=', imageId)
-    .where('nsfwLevel', '=', NsfwLevel.Blocked)
-    .execute();
 
 // pHash is a signed 64-bit value; the Kysely clients parse INT8 as a float, which rounds it.
 const pHashText = sql<string | null>`"pHash"::text`.as('pHash');
@@ -252,15 +271,7 @@ export class ImageNotFoundError extends Error {
   }
 }
 
-export async function acceptImage({
-  imageId,
-  removeMinorFlag = false,
-  userId,
-  deferAppealEmail = false,
-  restoreRemoved = false,
-  keepModeratorRemoved = false,
-  shownNeedsReview,
-}: {
+type AcceptImageInput = {
   imageId: number;
   removeMinorFlag?: boolean;
   userId: number;
@@ -275,7 +286,36 @@ export async function acceptImage({
   /** The review flag a queue page showed. When given (and this is not a report verdict), an image whose
    *  flag has changed since is not accepted, and this throws `ImageChangedError`. */
   shownNeedsReview?: string | null;
-}): Promise<ClosedAppeal | undefined> {
+  /** The moderator's CSAM grant: an image withheld from them is left as it is, and this throws
+   *  `WithheldImageError`. */
+  csamReview: boolean;
+};
+
+/** Accepts an image. An image under the CSAM review flag is left as it is: only the CSAM review
+ *  clears that flag, through `acceptCsamReviewedImage`. */
+export function acceptImage(input: AcceptImageInput) {
+  return acceptImageUnder(input, false);
+}
+
+/** The CSAM queue's accept, the one path that clears the CSAM review flag. Called only from that
+ *  queue's own view, behind `holdsCsamReview`. */
+export function acceptCsamReviewedImage(input: Omit<AcceptImageInput, 'restoreRemoved'>) {
+  return acceptImageUnder(input, true);
+}
+
+async function acceptImageUnder(
+  {
+    imageId,
+    removeMinorFlag = false,
+    userId,
+    deferAppealEmail = false,
+    restoreRemoved = false,
+    keepModeratorRemoved = false,
+    shownNeedsReview,
+    csamReview,
+  }: AcceptImageInput,
+  clearsCsamReview: boolean
+): Promise<ClosedAppeal | undefined> {
   const readImage = (db: Kysely<DB>) =>
     db
       .selectFrom('Image')
@@ -310,6 +350,7 @@ export async function acceptImage({
       needsReview: LIFTED_NEEDS_REVIEW,
       blockedFor: LIFTED_BLOCKED_FOR,
       nsfwLevel: LIFTED_NSFW_LEVEL,
+      nsfwLevelLocked: LIFTED_NSFW_LEVEL_LOCKED,
       ingestion: LIFTED_INGESTION,
       metadata: liftedMetadata(metadataExpr),
       ...(nr === 'poi' ? { poi: false } : {}),
@@ -320,12 +361,13 @@ export async function acceptImage({
               : sql<boolean>`CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END`,
           }
         : {}),
-      ...(nr && ['minor', 'poi', 'newUser', 'bestiality'].includes(nr)
-        ? { scannedAt: sql`now()` }
-        : {}),
     })
     .where('id', '=', imageId)
-    .where('blockedFor', 'is distinct from', BLOCKED_REASON_CSAM)
+    .where(sql<boolean>`NOT ${CSAM_BLOCKED}`)
+    .where(notWithheldTarget(csamReview))
+    .$if(!clearsCsamReview, (qb) =>
+      qb.where('needsReview', 'is distinct from', FLAG_KEPT_THROUGH_BLOCK)
+    )
     .$if(!restoreRemoved, (qb) => qb.where(NOT_FLAG_ONLY_REMAINING))
     // A stale accept would lift an image whose child-safety case keeps a moderator's pending delete.
     .$if(checksShown, (qb) =>
@@ -350,6 +392,7 @@ export async function acceptImage({
     ])
     .executeTakeFirst();
   if (!updated) {
+    await assertNotWithheld([imageId], csamReview);
     if (checksShown) {
       const now = await dbWrite
         .selectFrom('Image')
@@ -359,8 +402,8 @@ export async function acceptImage({
       if (now && now.needsReview !== shownNeedsReview) throw new ImageChangedError(imageId);
     }
     if (restoreRemoved) throw new ImageNotRestoredError(imageId);
-    if (keepModeratorRemoved) {
-      // An image under the review flag, removed or not and dismissed or not, is the CSAM queue's.
+    // An image under the review flag, removed or not and dismissed or not, is the CSAM queue's.
+    if (keepModeratorRemoved || !clearsCsamReview) {
       const flagged = await dbWrite
         .selectFrom('Image')
         .select('id')
@@ -368,6 +411,8 @@ export async function acceptImage({
         .where('needsReview', '=', FLAG_KEPT_THROUGH_BLOCK)
         .executeTakeFirst();
       if (flagged) throw new CsamReviewImageError(imageId);
+    }
+    if (keepModeratorRemoved) {
       const removed = await dbWrite
         .selectFrom('Image')
         .select(
@@ -387,7 +432,6 @@ export async function acceptImage({
   const restored = !updated.keptBlocked;
   if (restored) {
     await dropBlockedImageDeleteQueue(imageId);
-    await resetBlockedNsfwLevel(imageId);
   } else await restartBlockedImageDeleteClock(imageId);
 
   const reviewTags = await reader
@@ -416,7 +460,7 @@ export async function acceptImage({
     await queueArticlesForCoverImages([imageId]);
     await queueDocumentsForImageMinorChanges({ minorImageIds: [imageId] });
   }
-  if (restored) await rescanIfUnrated(imageId);
+  if (restored) await rescanIfUnrated(imageId, csamReview);
 
   // Only a moderator removal is logged as one, so only its undoing is a restore. A scanner block
   // (`AiNotVerified` in the POI queue) has no removal event to pair with.
@@ -571,8 +615,11 @@ export async function blockImage({
       ])
       .where('id', '=', imageId)
       .executeTakeFirst();
-    if (prior?.removed)
+    if (prior?.removed) {
+      // Removed for another reason: the request still stands, so its copies go.
+      if (violationType === 'likenessRequest') await recordLikenessRequest(userId, imageId);
       return { alreadyRemoved: true, ...(prior.ownerBanned && { unpaid: true as const }) };
+    }
     unpaid = !!prior?.bannedOwnerBlocked;
   }
 
@@ -596,7 +643,7 @@ export async function blockImage({
         >`CASE WHEN "needsReview" = ${FLAG_KEPT_THROUGH_BLOCK} THEN "needsReview" END`,
         ingestion: 'Blocked',
         nsfwLevel: NsfwLevel.Blocked,
-        blockedFor: sql<string>`CASE WHEN "blockedFor" = ${BLOCKED_REASON_CSAM} THEN "blockedFor" ELSE ${BLOCKED_REASON_MODERATED} END`,
+        blockedFor: sql<string>`CASE WHEN ${CSAM_BLOCKED} THEN "blockedFor" ELSE ${BLOCKED_REASON_MODERATED} END`,
         updatedAt: new Date(),
         // Two things happen to `metadata` on a block, and they compose in one expression:
         //   - the account-deletion breadcrumbs come off, always. `jsonb - key` NULL-propagates, so a
@@ -607,8 +654,8 @@ export async function blockImage({
         //     NULL-propagates too and would drop the stamp.
         metadata:
           img.needsReview === 'remixSource'
-            ? sql`(COALESCE("metadata", '{}'::jsonb) - ${GRACE_PRIOR_INGESTION_KEY}::text - ${GRACE_PRIOR_BLOCKED_FOR_KEY}::text - ${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text - 'ruleId' - 'ruleReason') || '{"remixSourceReviewed": true}'::jsonb`
-            : sql`"metadata" - ${GRACE_PRIOR_INGESTION_KEY}::text - ${GRACE_PRIOR_BLOCKED_FOR_KEY}::text - ${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text - 'ruleId' - 'ruleReason'`,
+            ? sql`(COALESCE("metadata", '{}'::jsonb) - ${MINUS_GRACE_KEYS} - 'ruleId' - 'ruleReason') || '{"remixSourceReviewed": true}'::jsonb`
+            : sql`"metadata" - ${MINUS_GRACE_KEYS} - 'ruleId' - 'ruleReason'`,
       })
       .where('id', '=', imageId)
       // Already removed with only the review flag left: blocking again would only notify the uploader a
@@ -632,7 +679,7 @@ export async function blockImage({
         // Read here, not off the replica read above, which may not have the scan's hash yet.
         pHashText,
         HELD_IMAGE.as('held'),
-        sql<boolean>`"blockedFor" = ${BLOCKED_REASON_CSAM}`.as('removedForCsam'),
+        CSAM_BLOCKED.as('removedForCsam'),
         sql<boolean>`"needsReview" = ${FLAG_KEPT_THROUGH_BLOCK}`.as('underReview'),
       ])
       .where('id', '=', imageId)
@@ -661,6 +708,9 @@ export async function blockImage({
   });
   const blockRow = { ...img, pHash: state?.pHash ?? null };
   if (!updated) {
+    // Already removed: the request still stands, so its copies go (applyBlockSideEffects marks a
+    // fresh block).
+    if (violationType === 'likenessRequest') await recordLikenessRequest(userId, imageId);
     // Removed for CSAM already: a re-block repeats only its CSAM entry, which is how a moderator
     // retries one that failed (CSAM_BLOCKLIST_RETRY). A failure again throws as on a first block.
     // A TOS entry is best-effort, with no retry to honour.
@@ -853,7 +903,7 @@ export async function keepPendingAppealFlags(db: Kysely<DB>, imageIds: readonly 
     .where('id', 'in', [...imageIds])
     .where('needsReview', 'is distinct from', FLAG_KEPT_THROUGH_BLOCK)
     // A row holding a CSAM block never takes the appeal flag (main app: keepPendingAppealFlags).
-    .where(sql<boolean>`("blockedFor" = ${BLOCKED_REASON_CSAM}) IS NOT TRUE`)
+    .where(sql<boolean>`NOT ${CSAM_BLOCKED}`)
     .where((eb) =>
       eb.exists(
         eb
@@ -948,6 +998,7 @@ async function runAppealCascade(
         username: appellant.username ?? 'User',
         approved,
         imageIds: [imageId],
+        userId: appeal.userId,
       });
   }
 }
@@ -988,6 +1039,7 @@ export async function sendBulkAppealEmails(
         username: u.username ?? 'User',
         approved,
         imageIds,
+        userId,
       });
   }
 }
@@ -1000,6 +1052,7 @@ export async function resolveImageAppeal({
   internalNotes,
   userId,
   deferAppealEmail = false,
+  csamReview,
 }: {
   imageId: number;
   status: AppealDecision;
@@ -1008,6 +1061,8 @@ export async function resolveImageAppeal({
   internalNotes?: string;
   userId: number;
   deferAppealEmail?: boolean;
+  /** The moderator's CSAM grant: an approval leaves an image withheld from them as it is. */
+  csamReview: boolean;
 }): Promise<ClosedAppeal | undefined> {
   const approved = status === 'Approved';
 
@@ -1052,12 +1107,14 @@ export async function resolveImageAppeal({
         needsReview: LIFTED_NEEDS_REVIEW,
         blockedFor: LIFTED_BLOCKED_FOR,
         nsfwLevel: LIFTED_NSFW_LEVEL,
+        nsfwLevelLocked: LIFTED_NSFW_LEVEL_LOCKED,
         ingestion: LIFTED_INGESTION,
         metadata: liftedMetadata(withoutGraceMarkers(sql`"metadata"`)),
       })
       .where('id', '=', imageId)
       .where('needsReview', 'is distinct from', FLAG_KEPT_THROUGH_BLOCK)
-      .where('blockedFor', 'is distinct from', BLOCKED_REASON_CSAM)
+      .where(sql<boolean>`NOT ${CSAM_BLOCKED}`)
+      .where(notWithheldTarget(csamReview))
       .returning(LIFT_KEPT_BLOCKED.as('keptBlocked'))
       .executeTakeFirst();
     written = !!row;
@@ -1065,9 +1122,8 @@ export async function resolveImageAppeal({
     if (written && !restored) await restartBlockedImageDeleteClock(imageId);
     if (restored) {
       await dropBlockedImageDeleteQueue(imageId);
-      await resetBlockedNsfwLevel(imageId);
       await recompute(imageId);
-      await rescanIfUnrated(imageId);
+      await rescanIfUnrated(imageId, csamReview);
     }
     syncSearchIndex({
       entityType: 'image',

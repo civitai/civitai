@@ -11,17 +11,18 @@ import {
   Text,
   Title,
 } from '@mantine/core';
-import { Menu } from '~/components/MantineOverlays';
+import { Menu, Tooltip } from '~/components/MantineOverlays';
 import {
   IconBuildingStore,
   IconDotsVertical,
   IconExternalLink,
   IconEye,
   IconEyeOff,
+  IconPlus,
   IconShieldLock,
 } from '@tabler/icons-react';
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { chromeRecentAppIconSrc } from '~/components/AppBlocks/chromeRecentAppIconSrc';
@@ -37,6 +38,7 @@ import {
   type RecentApp,
 } from '~/components/Apps/recentlyOpenedAppsStore';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useLongPress } from '~/hooks/useLongPress';
 import { activityTabQuery, isActivityTabVisible } from '~/components/Apps/appsActivityTabs';
 import { getListingDetailHref } from '~/components/Apps/appListingCardView';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -49,16 +51,19 @@ import { canAccessAppsActivity } from '~/shared/utils/app-blocks-access';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
+import styles from './AppsHomeBody.module.scss';
+
 /**
  * `/apps` — the signed-in viewer's "My apps" launcher grid (`listMyApps` merged with this
- * browser's recents by `mergeHomeApps`). The page owns the store-access gate; this body does
- * not re-check it.
+ * browser's recents by `mergeHomeApps`). The page owns the store-access gate: it renders this
+ * body only for a viewer who can open the store, so the "Get apps" entry is unconditional.
+ *
+ * The grid reads like a phone's home screen: icons only, no names under them (a name is the
+ * tile's accessible name and its hover/focus tooltip), the tile's menu on long-press,
+ * right-click, the context-menu key or Shift+F10, and the store as a "Get apps" tile at the end.
  */
 
 const APPS_HOME_SKELETON_TILES = 8;
-export const APPS_HOME_ICON_PX = 60;
-/** A launcher-icon corner radius. */
-const APPS_HOME_ICON_RADIUS = 14;
 const APPS_HOME_UNDO_MS = 8000;
 
 /** The deep link to the viewer's permissions for their apps. */
@@ -67,26 +72,22 @@ export const APPS_HOME_PERMISSIONS_HREF = {
   query: activityTabQuery('permissions'),
 };
 
-/**
- * Fixed-width tiles packed from the left, so two apps sit side by side instead of stretching
- * across the page. 96px tiles with a 16px gap on a phone (three fit at 360px wide), 104px with
- * a 20px gap from `sm`. The name truncates, so a long one cannot widen its column.
- */
+/** The grid; its columns are in `AppsHomeBody.module.scss`. */
 function TileGrid({ children, testId }: { children: ReactNode; testId: string }) {
   return (
-    <div
-      data-testid={testId}
-      className="grid grid-cols-[repeat(auto-fill,96px)] justify-start gap-x-4 gap-y-6 sm:grid-cols-[repeat(auto-fill,104px)] sm:gap-x-5"
-    >
+    <div data-testid={testId} className={styles.grid}>
       {children}
     </div>
   );
 }
 
+/** `--tile-index` drives the staggered mount animation (`.tile` in the stylesheet). */
+const tileIndexStyle = (index: number) => ({ '--tile-index': index } as CSSProperties);
+
 type IconProps = { app: Pick<AppsHomeTileModel, 'name' | 'slug' | 'category'>; src: string | null };
 
 /** The app icon — the same seeded letter avatar the store card and detail page use when an
- *  app has no icon (`listingPlaceholderGradient` + `appInitial`). */
+ *  app has no icon (`listingPlaceholderGradient` + `appInitial`). It fills its grid column. */
 function AppIcon({ app, src }: IconProps) {
   return (
     <Avatar
@@ -95,9 +96,9 @@ function AppIcon({ app, src }: IconProps) {
       // The resolved source, readable even after a failed image load swaps in the monogram.
       data-icon-src={src ?? ''}
       alt=""
-      radius={APPS_HOME_ICON_RADIUS}
-      size={APPS_HOME_ICON_PX}
-      style={{ flexShrink: 0 }}
+      radius="22%"
+      size="100%"
+      className={styles.avatar}
       styles={{
         placeholder: {
           background: listingPlaceholderGradient({
@@ -107,7 +108,7 @@ function AppIcon({ app, src }: IconProps) {
           }),
           color: 'var(--mantine-color-white)',
           fontWeight: 700,
-          fontSize: 24,
+          fontSize: 28,
         },
       }}
     >
@@ -128,81 +129,109 @@ function LiveAppIcon({ app }: { app: IconProps['app'] }) {
 
 export function AppsHomeTile({
   app,
+  index = 0,
   canManagePermissions,
   onLaunchExternal,
   onRemove,
 }: {
   app: AppsHomeTileModel;
+  /** Position in the grid, for the staggered mount animation. */
+  index?: number;
   canManagePermissions: boolean;
   /** Records an off-site launch — following the link leaves the SPA, so this is the only chance. */
   onLaunchExternal?: (recent: RecentApp) => void;
   /** "Remove from My apps". */
   onRemove?: (app: AppsHomeTileModel) => void;
 }) {
-  // The primary click LAUNCHES: an in-site link for a page app, a new tab for an off-site
-  // one. The ⋮ menu is a sibling of the link, never inside it, so the tile nests no controls.
-  // The name is one line, truncated; the full name is the link's `title` (hover) and is in
-  // its accessible name.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const openMenu = () => setMenuOpen(true);
+  const longPress = useLongPress(openMenu);
+  function handleMenuChange(opened: boolean) {
+    setMenuOpen(opened);
+    // A closed menu ends the long-press: the tile must launch on its next click or Enter.
+    if (!opened) longPress.reset();
+  }
+
+  function handleKeyDown(e: KeyboardEvent) {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      openMenu();
+    }
+  }
+
+  // The link's accessible name is the full app name; the tooltip shows it on hover or focus.
+  // The menu is a sibling of the link so the tile nests no controls.
   const launchBody = (
-    <>
-      <div style={{ position: 'relative' }}>
-        {app.iconFromServer ? <AppIcon app={app} src={app.iconUrl} /> : <LiveAppIcon app={app} />}
-        {app.external && (
-          <span
-            aria-hidden
-            data-testid="apps-home-tile-external"
-            className="absolute -bottom-1 -right-1 flex size-5 items-center justify-center rounded-full border border-solid border-gray-3 bg-white text-gray-7 dark:border-dark-4 dark:bg-dark-6 dark:text-dark-0"
-          >
-            <IconExternalLink size={12} />
-          </span>
-        )}
-      </div>
-      <Text
-        size="xs"
-        fw={500}
-        ta="center"
-        truncate="end"
-        w="100%"
-        data-testid="apps-home-tile-name"
-      >
-        {app.name}
-      </Text>
-    </>
-  );
-  const launchClass =
-    'flex w-full min-w-0 flex-col items-center gap-1.5 rounded-lg px-1 py-1.5 hover:bg-gray-0 dark:hover:bg-dark-6';
-  return (
-    <div data-testid="apps-home-tile" data-source={app.source} className="group relative min-w-0">
-      {app.external ? (
-        <Anchor
-          href={app.launchHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          underline="never"
-          c="inherit"
-          title={app.name}
-          aria-label={`Open ${app.name} (opens in a new tab)`}
-          data-testid="apps-home-tile-launch"
-          onClick={() => onLaunchExternal?.(app.recent)}
-          className={launchClass}
+    <span className={styles.icon}>
+      {app.iconFromServer ? <AppIcon app={app} src={app.iconUrl} /> : <LiveAppIcon app={app} />}
+      {app.external && (
+        <span
+          aria-hidden
+          data-testid="apps-home-tile-external"
+          className={`${styles.external} flex size-5 items-center justify-center rounded-full border border-solid border-gray-3 bg-white text-gray-7 dark:border-dark-4 dark:bg-dark-6 dark:text-dark-0`}
         >
-          {launchBody}
-        </Anchor>
-      ) : (
-        <Anchor
-          component={Link}
-          href={app.launchHref}
-          underline="never"
-          c="inherit"
-          title={app.name}
-          aria-label={`Open ${app.name}`}
-          data-testid="apps-home-tile-launch"
-          className={launchClass}
-        >
-          {launchBody}
-        </Anchor>
+          <IconExternalLink size={12} />
+        </span>
       )}
-      <Menu position="bottom-end" withinPortal>
+    </span>
+  );
+  const launch = app.external ? (
+    <Anchor
+      href={app.launchHref}
+      target="_blank"
+      rel="noopener noreferrer"
+      underline="never"
+      c="inherit"
+      aria-label={`${app.name} (opens in a new tab)`}
+      data-testid="apps-home-tile-launch"
+      onClick={() => onLaunchExternal?.(app.recent)}
+      className={styles.launch}
+    >
+      {launchBody}
+    </Anchor>
+  ) : (
+    <Anchor
+      component={Link}
+      href={app.launchHref}
+      underline="never"
+      c="inherit"
+      aria-label={app.name}
+      data-testid="apps-home-tile-launch"
+      className={styles.launch}
+    >
+      {launchBody}
+    </Anchor>
+  );
+
+  return (
+    <div
+      data-testid="apps-home-tile"
+      data-source={app.source}
+      className={styles.tile}
+      style={tileIndexStyle(index)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        openMenu();
+      }}
+      onKeyDown={handleKeyDown}
+      {...longPress.handlers}
+    >
+      <Tooltip
+        label={app.name}
+        openDelay={250}
+        events={{ hover: true, focus: true, touch: false }}
+        disabled={menuOpen}
+        withinPortal
+      >
+        {launch}
+      </Tooltip>
+      <Menu
+        position="bottom-end"
+        withinPortal
+        returnFocus
+        opened={menuOpen}
+        onChange={handleMenuChange}
+      >
         <Menu.Target>
           <ActionIcon
             variant="default"
@@ -210,15 +239,15 @@ export function AppsHomeTile({
             size="sm"
             aria-label={`More options for ${app.name}`}
             data-testid="apps-home-tile-menu"
-            // Revealed on hover and on keyboard focus with a fine pointer; ALWAYS shown on a
-            // touch screen (no hover there), and while its menu is open. It stays in the tab
-            // order throughout, so a keyboard user reaches it right after the launch link.
-            className="absolute right-0 top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 data-[expanded=true]:opacity-100 [@media(hover:none)]:opacity-100"
+            className={styles.menuButton}
           >
             <IconDotsVertical size={14} />
           </ActionIcon>
         </Menu.Target>
         <Menu.Dropdown>
+          <Menu.Label data-testid="apps-home-tile-menu-name" className="max-w-64 truncate">
+            {app.name}
+          </Menu.Label>
           {canManagePermissions && (
             <Menu.Item
               component={Link}
@@ -252,22 +281,31 @@ export function AppsHomeTile({
   );
 }
 
-function BrowseStoreButton({ testId }: { testId: string }) {
+/**
+ * The store entry: the last tile in the grid, a dashed "+" the size of an icon. It is the one
+ * tile with a visible label, because it is not an app and a bare "+" does not say where it goes.
+ */
+function GetAppsTile({ index }: { index: number }) {
   return (
-    <Button
-      component={Link}
-      href={APPS_STORE_HREF}
-      leftSection={<IconBuildingStore size={16} />}
-      data-testid={testId}
+    <div
+      className={styles.tile}
+      style={tileIndexStyle(index)}
+      data-testid="apps-home-get-apps-tile"
     >
-      Browse the store
-    </Button>
+      <Link href={APPS_STORE_HREF} className={styles.launch} data-testid="apps-home-get-apps">
+        <span className={`${styles.icon} ${styles.getApps}`} aria-hidden>
+          <IconPlus size={28} stroke={1.75} />
+        </span>
+        <span className={styles.getAppsLabel}>Get apps</span>
+      </Link>
+    </div>
   );
 }
 
 /**
  * The empty home. `all-removed` — the viewer has apps but removed every one — must not claim
- * "No apps yet"; it says what happened and how they come back (`homeEmptyKind`).
+ * "No apps yet"; it says what happened and how they come back (`homeEmptyKind`). With nothing
+ * else on the page, the store entry is a button here rather than a lone tile.
  */
 function EmptyState({ kind }: { kind: 'no-apps' | 'all-removed' }) {
   return (
@@ -282,7 +320,14 @@ function EmptyState({ kind }: { kind: 'no-apps' | 'all-removed' }) {
             ? 'Apps you open again will come back here.'
             : 'Apps you open, connect or buy show up here, so you can get back to them in one click. Find something to try in the store.'}
         </Text>
-        <BrowseStoreButton testId="apps-home-empty-browse" />
+        <Button
+          component={Link}
+          href={APPS_STORE_HREF}
+          leftSection={<IconPlus size={16} />}
+          data-testid="apps-home-empty-get-apps"
+        >
+          Get apps
+        </Button>
       </Stack>
     </Paper>
   );
@@ -489,25 +534,24 @@ export function AppsHomeBody() {
   // control must not vanish under the user), and restarts in full when they leave. Focus lands
   // on Undo when the bar appears, so a keyboard user's bar stays until they move on.
   const statusRef = useRef<HTMLDivElement>(null);
-  const headingRef = useRef<HTMLHeadingElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [barHovered, setBarHovered] = useState(false);
   const [barFocused, setBarFocused] = useState(false);
   const barPaused = barHovered || barFocused;
-  // Set when the bar closes with focus inside it, so focus goes to the page heading rather
-  // than falling to <body> with the unmounted button.
-  const refocusHeading = useRef(false);
+  // Set when the bar closes with focus inside it, so focus returns to the grid, not <body>.
+  const refocusBody = useRef(false);
 
   /**
    * Close the bar (only if it is showing `onlyFor`, when given); if focus was inside it, hand
-   * focus to the heading once it is gone. The ref write in the updater is idempotent, so a
-   * double-invoked updater is harmless.
+   * focus back to the body once it is gone (`focusBody`). The ref write in the updater is
+   * idempotent, so a double-invoked updater is harmless.
    */
   function closeRemovedBar(onlyFor?: string) {
     const active = typeof document === 'undefined' ? null : document.activeElement;
     const focusInside = !!active && !!statusRef.current?.contains(active);
     setRemoved((prev) => {
       if (!prev || (onlyFor !== undefined && prev.slug !== onlyFor)) return prev;
-      if (focusInside) refocusHeading.current = true;
+      if (focusInside) refocusBody.current = true;
       return null;
     });
   }
@@ -516,11 +560,24 @@ export function AppsHomeBody() {
     if (removed) return;
     setBarHovered(false);
     setBarFocused(false);
-    if (refocusHeading.current) {
-      refocusHeading.current = false;
-      headingRef.current?.focus();
+    if (refocusBody.current) {
+      refocusBody.current = false;
+      focusBody();
     }
   }, [removed]);
+
+  /**
+   * Where focus goes when the removal bar closes under it: the first app tile, else the store
+   * entry (grid tile or empty-state button), else the body itself (`tabIndex={-1}`).
+   */
+  function focusBody() {
+    const root = bodyRef.current;
+    if (!root) return;
+    const target = root.querySelector<HTMLElement>(
+      '[data-testid="apps-home-tile-launch"], [data-testid="apps-home-get-apps"], [data-testid="apps-home-empty-get-apps"]'
+    );
+    (target ?? root).focus();
+  }
 
   useEffect(() => {
     if (!removed || barPaused) return;
@@ -551,90 +608,85 @@ export function AppsHomeBody() {
   );
 
   return (
-    <Stack gap="lg">
-      {/* The heading and the status region share one stack whose gap exists only while the bar
-          shows, so the always-mounted (empty) region adds no space when idle. */}
-      <Stack gap={removed ? 'lg' : 0}>
-        <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-          <Title order={1} size="h2" ref={headingRef} tabIndex={-1}>
-            My apps
-          </Title>
-          <BrowseStoreButton testId="apps-home-browse" />
-        </Group>
-
-        {/* Always mounted, empty when idle, so the removal message is announced. */}
-        <div
-          ref={statusRef}
-          role="status"
-          data-testid="apps-home-removed-status"
-          onMouseEnter={() => setBarHovered(true)}
-          onMouseLeave={() => setBarHovered(false)}
-          onFocus={() => setBarFocused(true)}
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setBarFocused(false);
-          }}
-        >
-          {removed && (
-            <RemovedBar
-              name={removed.name}
-              onUndo={() => void handleUndo()}
-              onDismiss={() => closeRemovedBar()}
-            />
-          )}
-        </div>
-      </Stack>
-
-      {myApps.isError && (
-        <Paper p="lg" radius="md" withBorder data-testid="apps-home-error">
-          <Stack gap="xs" align="flex-start">
-            <Text>We couldn&apos;t load all of your apps.</Text>
-            <Button variant="default" size="xs" onClick={() => void myApps.refetch()}>
-              Try again
-            </Button>
-          </Stack>
-        </Paper>
-      )}
-
-      {myApps.isLoading ? (
-        <TileGrid testId="apps-home-skeleton">
-          {Array.from({ length: APPS_HOME_SKELETON_TILES }, (_, i) => (
-            <Stack key={i} align="center" gap={6}>
-              <Skeleton
-                height={APPS_HOME_ICON_PX}
-                width={APPS_HOME_ICON_PX}
-                radius={APPS_HOME_ICON_RADIUS}
-              />
-              <Skeleton height={10} width="70%" radius="sm" />
-            </Stack>
-          ))}
-        </TileGrid>
-      ) : tiles.length === 0 ? (
-        // Empty only when BOTH sources are: nothing from the server AND no local recents.
-        myApps.isError ? null : (
-          <EmptyState
-            kind={homeEmptyKind({
-              server: myApps.data?.apps ?? [],
-              recents,
-              canOpenPage,
-              hidden,
-              removedSlugsByListingId: myApps.data?.removedSlugsByListingId,
-              removedCount: myApps.data?.removedCount,
-            })}
+    <div ref={bodyRef} tabIndex={-1} className="outline-none">
+      {/* Always mounted, empty when idle, so the removal message is announced. It sits outside
+          the content stack and spaces itself only while the bar shows, so the idle (empty)
+          region adds no gap above the grid. */}
+      <div
+        ref={statusRef}
+        role="status"
+        data-testid="apps-home-removed-status"
+        style={{ marginBottom: removed ? 'var(--mantine-spacing-lg)' : 0 }}
+        onMouseEnter={() => setBarHovered(true)}
+        onMouseLeave={() => setBarHovered(false)}
+        onFocus={() => setBarFocused(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setBarFocused(false);
+        }}
+      >
+        {removed && (
+          <RemovedBar
+            name={removed.name}
+            onUndo={() => void handleUndo()}
+            onDismiss={() => closeRemovedBar()}
           />
-        )
-      ) : (
-        <TileGrid testId="apps-home-grid">
-          {tiles.map((app) => (
-            <AppsHomeTile
-              key={app.key}
-              app={app}
-              canManagePermissions={canManagePermissions}
-              onLaunchExternal={handleLaunchExternal}
-              onRemove={(a) => void handleRemove(a)}
+        )}
+      </div>
+
+      <Stack gap="lg">
+        {myApps.isError && (
+          <Paper p="lg" radius="md" withBorder data-testid="apps-home-error">
+            <Stack gap="xs" align="flex-start">
+              <Text>We couldn&apos;t load all of your apps.</Text>
+              <Button variant="default" size="xs" onClick={() => void myApps.refetch()}>
+                Try again
+              </Button>
+            </Stack>
+          </Paper>
+        )}
+
+        {myApps.isLoading ? (
+          <TileGrid testId="apps-home-skeleton">
+            {Array.from({ length: APPS_HOME_SKELETON_TILES }, (_, i) => (
+              <Skeleton key={i} radius="22%" className={styles.skeleton} />
+            ))}
+            {/* The store stays one tap away while the list loads. */}
+            <GetAppsTile index={0} />
+          </TileGrid>
+        ) : tiles.length === 0 ? (
+          // A failed load with nothing to show still offers the store.
+          myApps.isError ? (
+            <TileGrid testId="apps-home-grid">
+              <GetAppsTile index={0} />
+            </TileGrid>
+          ) : (
+            <EmptyState
+              kind={homeEmptyKind({
+                server: myApps.data?.apps ?? [],
+                recents,
+                canOpenPage,
+                hidden,
+                removedSlugsByListingId: myApps.data?.removedSlugsByListingId,
+                removedCount: myApps.data?.removedCount,
+              })}
             />
-          ))}
-        </TileGrid>
-      )}
-    </Stack>
+          )
+        ) : (
+          <TileGrid testId="apps-home-grid">
+            {tiles.map((app, index) => (
+              <AppsHomeTile
+                key={app.key}
+                app={app}
+                index={index}
+                canManagePermissions={canManagePermissions}
+                onLaunchExternal={handleLaunchExternal}
+                onRemove={(a) => void handleRemove(a)}
+              />
+            ))}
+            <GetAppsTile index={tiles.length} />
+          </TileGrid>
+        )}
+      </Stack>
+    </div>
   );
 }

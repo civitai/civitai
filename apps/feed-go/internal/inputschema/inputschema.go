@@ -14,6 +14,7 @@ package inputschema
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 )
@@ -26,26 +27,34 @@ const (
 	InfiniteImages = "getInfiniteImagesSchema" // image.getImagesAsPostsInfinite, image.getInfinite
 	AllModels      = "getAllModelsSchema"      // model.getAll
 	ImagesEndpoint = "imagesEndpointSchema"    // GET /api/v1/images
+	// POST /api/search/[...path] (siteSearchParamsSchema, siteMultiSearchSchema and its query, and
+	// siteFacetSearchSchema).
+	SiteSearchParams     = "siteSearchParamsSchema"
+	SiteMultiSearch      = "siteMultiSearchSchema"
+	SiteMultiSearchQuery = "siteMultiSearchQuerySchema"
+	SiteFacetSearch      = "siteFacetSearchSchema"
 )
 
-// Schema is one schema's keys and defaults.
+// Schema is one schema's keys, defaults and array-of-enum values.
 type Schema struct {
-	name     string
-	keys     map[string]bool
-	defaults map[string]json.RawMessage
+	name      string
+	keys      map[string]bool
+	defaults  map[string]json.RawMessage
+	itemEnums map[string]map[string]bool
 }
 
 var schemas = map[string]*Schema{}
 
 func init() {
 	var raw map[string]struct {
-		Keys     []string                   `json:"keys"`
-		Defaults map[string]json.RawMessage `json:"defaults"`
+		Keys      []string                   `json:"keys"`
+		Defaults  map[string]json.RawMessage `json:"defaults"`
+		ItemEnums map[string][]string        `json:"itemEnums"`
 	}
 	if err := json.Unmarshal(schemasJSON, &raw); err != nil {
 		panic("inputschema: schemas.json: " + err.Error())
 	}
-	for _, name := range []string{InfiniteImages, AllModels, ImagesEndpoint} {
+	for _, name := range []string{InfiniteImages, AllModels, ImagesEndpoint, SiteSearchParams, SiteMultiSearch, SiteMultiSearchQuery, SiteFacetSearch} {
 		s, ok := raw[name]
 		if !ok || len(s.Keys) == 0 {
 			panic("inputschema: schemas.json has no keys for " + name)
@@ -54,7 +63,15 @@ func init() {
 		for _, k := range s.Keys {
 			keys[k] = true
 		}
-		schemas[name] = &Schema{name: name, keys: keys, defaults: s.Defaults}
+		itemEnums := make(map[string]map[string]bool, len(s.ItemEnums))
+		for k, values := range s.ItemEnums {
+			set := make(map[string]bool, len(values))
+			for _, v := range values {
+				set[v] = true
+			}
+			itemEnums[k] = set
+		}
+		schemas[name] = &Schema{name: name, keys: keys, defaults: s.Defaults, itemEnums: itemEnums}
 	}
 }
 
@@ -92,6 +109,18 @@ func (s *Schema) Unknown(keys []string, extra map[string]bool) (string, bool) {
 	return first, found
 }
 
+// ItemEnum is the set of values an element of key's array may hold, when key parses to an array of an
+// enum (commaDelimitedEnumArray included); it panics when the schema lists none for key, so a
+// regenerated file that dropped the enum fails at startup (the parsers call it from a package-level
+// var). The returned set is shared: callers must not modify it.
+func (s *Schema) ItemEnum(key string) map[string]bool {
+	set, ok := s.itemEnums[key]
+	if !ok || len(set) == 0 {
+		panic(fmt.Sprintf("inputschema: %s has no enum values for %q", s.name, key))
+	}
+	return set
+}
+
 // DefaultString is the schema's default for key; it panics when the schema has no string default
 // there (a regenerated file that dropped it fails this package's tests and every parser's). The
 // parsers call it once, from a package-level var, so the panic is at startup and a request never
@@ -107,6 +136,70 @@ func (s *Schema) DefaultInt(key string) int {
 	var v int
 	s.decodeDefault(key, &v)
 	return v
+}
+
+// Issues are one endpoint schema's own issue objects for the inputs feed-go answers the route's 400 to
+// (schemas.json `imagesEndpointIssues` and `modelsEndpointIssues`, projected by
+// scripts/feed-go-input-schemas.ts), each the JSON text zod's issue serializes to (JSON.stringify's
+// bytes, keys in zod's order).
+type Issues struct {
+	// Order is the schema's keys in declaration order: zod reports one key's issues after another's
+	// in this order.
+	Order []string `json:"order"`
+	// Repeated is, per key that rejects an array, its issue for a repeated query key.
+	Repeated map[string]json.RawMessage `json:"repeated"`
+	// Invalid is, per key whose rejection names no value (an enum, a booleanString, `nsfw`), its issue
+	// for a string it rejects.
+	Invalid map[string]json.RawMessage `json:"invalid"`
+	// Item is, per array key, its issue for an element it rejects, at index 0.
+	Item map[string]json.RawMessage `json:"item"`
+}
+
+// ImagesIssues are imagesEndpointSchema's Issues (`GET /api/v1/images`).
+type ImagesIssues = Issues
+
+// GetImagesIssues returns the embedded imagesEndpointSchema Issues; it panics when schemas.json holds
+// none (a regenerated file that dropped them fails at startup: the parser reads them from a
+// package-level var).
+func GetImagesIssues() *ImagesIssues {
+	return mustIssues("imagesEndpointIssues")
+}
+
+// GetModelsIssues returns the embedded modelsEndpointSchema Issues (`GET /api/v1/models`), panicking
+// as GetImagesIssues does.
+func GetModelsIssues() *Issues {
+	return mustIssues("modelsEndpointIssues")
+}
+
+func mustIssues(field string) *Issues {
+	issues, err := decodeIssues(schemasJSON, field)
+	if err != nil {
+		panic("inputschema: " + err.Error())
+	}
+	return issues
+}
+
+// decodeImagesIssues reads `imagesEndpointIssues` out of a schemas.json text.
+func decodeImagesIssues(b []byte) (*ImagesIssues, error) {
+	return decodeIssues(b, "imagesEndpointIssues")
+}
+
+// decodeIssues reads the Issues under field out of a schemas.json text.
+func decodeIssues(b []byte, field string) (*Issues, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("schemas.json: %w", err)
+	}
+	var issues *Issues
+	if r, ok := raw[field]; ok {
+		if err := json.Unmarshal(r, &issues); err != nil {
+			return nil, fmt.Errorf("schemas.json %s: %w", field, err)
+		}
+	}
+	if issues == nil || len(issues.Order) == 0 || len(issues.Repeated) == 0 {
+		return nil, errors.New("schemas.json has no " + field)
+	}
+	return issues, nil
 }
 
 func (s *Schema) decodeDefault(key string, dst any) {

@@ -1,3 +1,4 @@
+import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { randomUUID } from 'crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { TRPCError } from '@trpc/server';
@@ -30,6 +31,12 @@ vi.mock('~/server/flipt/client', () => ({
     (flag === 'app-block-refuse-external-sources' && holder.refuseExternalApp === true),
   // The App Blocks source flags' read: null is a flag that could not be evaluated.
   isFliptSync: (flag: string) =>
+    flag === 'app-block-source-scanned-rows'
+      ? holder.scannedRows
+      : flag === 'app-block-refuse-external-sources'
+      ? holder.refuseExternalApp
+      : null,
+  readFliptBoolean: async (flag: string) =>
     flag === 'app-block-source-scanned-rows'
       ? holder.scannedRows
       : flag === 'app-block-refuse-external-sources'
@@ -114,17 +121,16 @@ beforeAll(async () => {
       ingestion text NOT NULL DEFAULT 'Scanned', "blockedFor" text, "needsReview" text,
       "tosViolation" boolean NOT NULL DEFAULT false, minor boolean NOT NULL DEFAULT false,
       poi boolean NOT NULL DEFAULT false);
-    CREATE TABLE "EvidenceHoldImage" ("imageId" int PRIMARY KEY, "userId" int NOT NULL);
-    CREATE TABLE "EvidenceHeldUser" ("userId" int PRIMARY KEY);
     CREATE TABLE "CsamReport" (id int PRIMARY KEY, "userId" int, images jsonb NOT NULL DEFAULT '[]');
     CREATE TABLE "Report" (id int PRIMARY KEY, reason text NOT NULL);
     CREATE TABLE "UserReport" ("userId" int NOT NULL, "reportId" int NOT NULL);
+    ${serverCopyTablesSql};
   `);
 });
 
 beforeEach(async () => {
   await holder.db.exec(`
-    TRUNCATE "Post", "Image", "EvidenceHoldImage", "EvidenceHeldUser", "CsamReport", "Report", "UserReport";
+    TRUNCATE "Post", "Image", "CsamReport", "Report", "UserReport", "ServiceDealReviewImage", "ServiceDealFileEntry", "ServiceDealFile";
     INSERT INTO "Post" (id, "publishedAt") VALUES (1, now() - interval '1 day');
   `);
   redis.clear();
@@ -174,6 +180,12 @@ describe('assertGenerationInputUrlsUsable', () => {
     expect(await outcome()).toBe('accepted');
   });
 
+  it("refuses a service review's copy, its buyer's own image included", async () => {
+    await givenImage({ userId: CALLER, postId: null });
+    await holder.db.exec(`INSERT INTO "ServiceDealReviewImage" VALUES (1, 100)`);
+    expect(await outcome()).toBe('refused');
+  });
+
   it.each([
     ['not yet scanned', { ingestion: 'Pending' }],
     ['under review', { needsReview: 'minor' }],
@@ -218,8 +230,6 @@ describe('assertGenerationInputUrlsUsable', () => {
   ])('decides on the image alone, not on records about %s', async (_, owner) => {
     await givenImage({ userId: owner });
     await holder.db.exec(`
-      INSERT INTO "EvidenceHoldImage" ("imageId", "userId") VALUES (100, ${owner});
-      INSERT INTO "EvidenceHeldUser" ("userId") VALUES (${owner});
       INSERT INTO "CsamReport" (id, "userId", images) VALUES (1, ${owner}, '[100]');
     `);
     expect(await outcome()).toBe('accepted');

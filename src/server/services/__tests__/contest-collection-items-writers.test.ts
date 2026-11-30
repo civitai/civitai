@@ -91,11 +91,12 @@ const LEDGER: Record<string, { writes: number; busts: number; why: string }> = {
       'busts the home block cache instead',
   },
   'src/server/games/daily-challenge/challenge-rewards.ts': {
-    writes: 2,
-    busts: 1,
+    writes: 3,
+    busts: 2,
     why:
       `collection-wide REVIEW -> ACCEPTED/REJECTED at challenge end, by predicate: ${TTL}; ` +
-      'refundBannedEntrantReviews clears the tag of the entries it refunded and busts them',
+      'refundBannedEntrantReviews and its flat-rate pass clear the tag of the entries they ' +
+      'refunded and bust them',
   },
   'src/server/jobs/daily-challenge-processing.ts': {
     writes: 3,
@@ -121,6 +122,11 @@ const LEDGER: Record<string, { writes: number; busts: number; why: string }> = {
     writes: 1,
     busts: 0,
     why: 'one-off migration of model likes; model rows only',
+  },
+  'scripts/oneoffs/backfill-liked-models.ts': {
+    writes: 1,
+    busts: 0,
+    why: 'one-off backfill of model likes into Model bookmark collections; model rows only',
   },
   'src/server/api-routes/admin/migrate-likes-models.ts': {
     writes: 1,
