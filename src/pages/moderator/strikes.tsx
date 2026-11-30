@@ -40,6 +40,7 @@ import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { EntityType, StrikeReason, StrikeStatus } from '~/shared/utils/prisma/enums';
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
+import { showCreateStrikeResult } from '~/utils/strike-notice';
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -716,8 +717,9 @@ function IssueStrikeModal({
   }, [reason]);
 
   const createMutation = trpc.strike.create.useMutation({
-    async onSuccess() {
-      showSuccessNotification({ message: 'Strike has been issued' });
+    async onSuccess(strike) {
+      // Rate-limited: keep the form open so the moderator can pick an exempt reason.
+      if (!showCreateStrikeResult(strike)) return;
       await Promise.all([
         queryUtils.strike.getUserStandings.invalidate(),
         queryUtils.strike.getUserHistory.invalidate(),
