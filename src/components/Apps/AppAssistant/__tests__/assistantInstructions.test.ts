@@ -182,7 +182,7 @@ describe('buildAssistantSystemPrompt', () => {
 
 // The whole sentence: an app offered Spend for a job its submit was certain to refuse for budget.
 const OVER_BUDGET_RULE_TEXT =
-  "- When an estimate has overBudget: true, Spend would be refused: its cost.total is over the app's per-generation budget (its budget field). Show that inline beside the price, and do not offer to spend on it.";
+  '- When an estimate has overBudget: true, Spend would be refused: its cost.total is over the Buzz limit the job is judged against (its budget field). Show that inline beside the price, and do not offer to spend on it.';
 
 // The whole sentence: an app asked for Buzz approval with window.confirm, which a block frame skips.
 const NATIVE_DIALOG_RULE_TEXT =

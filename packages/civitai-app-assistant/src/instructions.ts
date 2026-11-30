@@ -189,7 +189,7 @@ const RULES_AFTER_SETUP = [
   // Spelled out as well as named, so it holds on an @civitai/sdk without the helper.
   "- Price a generation with estimatedCost(estimate) from @civitai/sdk where the installed version exports it; otherwise an estimate is priced when its status is not 'failed' and cost.total is a number (0 is a price), and that number is the price. A priced estimate comes back 'pending', not 'succeeded': never require 'succeeded'. The price is a bare number of Buzz: write the word Buzz once beside it (`${price} Buzz`), never also inside a helper that formats it, or the app shows \"104 Buzz Buzz\".",
   // A Spend offered for a job the submit was certain to refuse read as a broken app.
-  "- When an estimate has overBudget: true, Spend would be refused: its cost.total is over the app's per-generation budget (its budget field). Show that inline beside the price, and do not offer to spend on it.",
+  '- When an estimate has overBudget: true, Spend would be refused: its cost.total is over the Buzz limit the job is judged against (its budget field). Show that inline beside the price, and do not offer to spend on it.',
   NATIVE_DIALOG_RULE,
   // A run grepped the SDK README for "models(", found nothing, and shipped invented models as real ones.
   DATA_RULE,

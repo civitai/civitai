@@ -1613,14 +1613,16 @@ export type BlockWorkflowSnapshot = {
   stepQuote?: BlockStepQuote;
   /**
    * `true` on an ESTIMATE whose submit is certain to be refused for budget: `cost.total`
-   * exceeds the token's per-call `budget` (or there is none) and no viewer-confirmed
+   * exceeds the `budget` its submit compares it with (or there is none) and no viewer-confirmed
    * quote applies (`stepQuote` is absent). The estimate itself stays a priced, pending
    * snapshot; an app should show this beside the price and not offer to spend. Set by
    * the pass-through `kind:'step'` and the `kind:'workflow'` estimates; OMITTED when the
    * job fits. 🔴 WIRE CONTRACT: additive; mirrored by `@civitai/app-sdk` in its own repo.
    */
   overBudget?: true;
-  /** The per-call budget `overBudget` was judged against; present only with it. */
+  /** The limit `overBudget` was judged against, as its submit's gate computes it: the
+   *  token's per-call budget for a step, the whole-workflow ceiling (per-call × steps,
+   *  bounded) for `kind:'workflow'`. Present only with `overBudget`. */
   budget?: number;
   /**
    * Labels for the 3D models (`Model3dBlob`, `type: 'model3d'`) a pass-through step
