@@ -327,6 +327,14 @@ export enum FLIPT_FEATURE_FLAGS {
   // is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the in-flight cap with
   // FEED_GO_SHADOW, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_GET_ALL = 'feed-go-shadow-model-getall',
+  // The model and post pages' getServerSideProps ask feed-go's internal SSR serve endpoint for
+  // their `image.getInfinite` prefetch and seed the dehydrated state with its answer, running Node's
+  // resolver only when feed-go hands the request back, times out or fails. DEFAULT-OFF: `isFliptSync`
+  // returns null for an unknown flag or an uninitialized client, which keeps Node's resolver.
+  // Evaluated per request (user id, or one of a fixed set of anonymous buckets) so a percentage
+  // rollout splits traffic; also needs FEED_GO_SHADOW_URL and FEED_GO_SSR_PREFETCH_INFINITE=true.
+  // See `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_INFINITE = 'feed-go-ssr-prefetch-infinite',
   // The store grid's and the public REST list's reads of the app store's listings read model
   // (app-index-go `GET /listings`). Variant: `shadow` (serve the database, compare off the response
   // path) | `serve` (serve the read model where it can answer, the database otherwise); any other

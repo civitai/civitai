@@ -12,7 +12,12 @@ import {
   type FeedGoShadowOutcome,
   type FeedGoV1ShapeClass,
 } from '~/server/prom/feed-go-shadow.metrics';
-import { pickSessionCookies } from '~/server/utils/session-cookies';
+import {
+  FEED_GO_FORWARDED_HEADERS as COPIED_HEADERS,
+  hasApiCredential,
+  headerValue,
+  pickShadowHeaders,
+} from '~/server/trpc/feed-go-forwarded-headers';
 import { trainingDataListingRulesId } from '~/server/services/training-data-restricted.service';
 import { createCachedFlagGate, readFliptSwitch } from '~/server/utils/otel-withspan-gate';
 import { createPerSecondBuckets, envNumber } from '~/server/utils/shadow-sampler';
@@ -122,14 +127,9 @@ export const SHADOW_MAX_TIMEOUT_MS = 10_000;
 export const SHADOW_DEFAULT_MAX_IN_FLIGHT = 8;
 export const SHADOW_DEFAULT_MAX_PER_SECOND = 5;
 
-/** Headers forwarded verbatim when present. */
-const COPIED_HEADERS = [
-  'host',
-  'cf-ipcountry',
-  'cf-region-code',
-  'x-isuk',
-  'x-civitai-verified-bot',
-] as const;
+// The headers forwarded with every sample (and their picking) live in `feed-go-forwarded-headers.ts`,
+// shared with the SSR prefetch; re-exported here for this module's existing importers.
+export { pickShadowHeaders };
 
 /**
  * The response headers mirrored with a sample, for feed-go's status + header comparison
@@ -376,17 +376,6 @@ type ShadowRequestLike = {
   body?: unknown;
 };
 
-function headerValue(v: string | string[] | undefined): string | undefined {
-  if (typeof v === 'string') return v;
-  if (Array.isArray(v)) return v.join(', ');
-  return undefined;
-}
-
-/** Whether the request carries an API credential (a bearer header or `?token=`). */
-function hasApiCredential(req: ShadowRequestLike) {
-  return !!headerValue(req.headers.authorization) || req.query.token !== undefined;
-}
-
 /**
  * Words that mark a query pair's name (or its whole text) as a credential's: feed-go's evalcorpus
  * `credentialWords`, which feed-go applies again and refuses a corpus-only sample on (it is the one
@@ -512,21 +501,6 @@ function leaksSecret(text: string, secrets: readonly string[]) {
  */
 export const SAMPLE_RATE_WINDOW_MS = 60_000;
 export const SAMPLE_RATE_MIN_OBSERVATIONS = 20;
-
-/** The headers feed-go needs, and nothing else (see the module doc). */
-export function pickShadowHeaders(req: ShadowRequestLike): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const name of COPIED_HEADERS) {
-    const v = headerValue(req.headers[name]);
-    if (v) out[name] = v;
-  }
-  const cookie = pickSessionCookies(headerValue(req.headers.cookie));
-  if (cookie) out.cookie = cookie;
-  // feed-go falls back on ANY API credential (bearer header or `?token=`); only presence matters,
-  // so the credential itself is never forwarded.
-  if (hasApiCredential(req)) out.authorization = 'present';
-  return out;
-}
 
 /**
  * What a site-search sample mirrors: the search call and the backend's 200 body
