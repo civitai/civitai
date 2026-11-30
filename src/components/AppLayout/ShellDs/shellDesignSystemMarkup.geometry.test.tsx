@@ -117,7 +117,7 @@ vi.mock('~/components/ResourceLoad/resource-load.utils', () => ({
   ResourceLoadDrain: stub('drain'),
 }));
 vi.mock('~/components/Resource/UploadTracker', () => ({ UploadTracker: stub('upload') }));
-vi.mock('~/components/AppLayout/AppHeader/UserMenu', () => ({ UserMenu: stub('user-menu') }));
+vi.mock('~/components/AppLayout/AppHeader/UserMenuSwitch', () => ({ UserMenu: stub('user-menu') }));
 vi.mock('~/components/AppLayout/AppHeader/CreateMenu', () => ({ CreateMenu: stub('create') }));
 vi.mock('~/components/Alerts/YellowBuzzMigrationNotice', () => ({
   YellowBuzzMigrationNotice: ({ children }: { children: ReactNode }) => <>{children}</>,
