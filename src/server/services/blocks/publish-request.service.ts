@@ -1971,7 +1971,7 @@ async function submitListingReadiness(args: {
     ] = await Promise.all([
       import('~/server/db/client'),
       import('./listing-problems'),
-      import('./app-listing-assets.service'),
+      import('./listing-asset-scans'),
     ]);
     const select = {
       id: true,
