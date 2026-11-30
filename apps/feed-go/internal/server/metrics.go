@@ -498,9 +498,10 @@ var ShadowResultValues = []string{"match", "match_empty", "match_cached", "field
 // (OutcomeFeedUnavailable) is, the same way, the app's 503 written here on image.getInfinite for a
 // failed feed-service call. not_found (OutcomeNotFound) is, the same way, Node's 404 written here on
 // GET /api/v1/models/{id} for a model the statement finds no row for. fixed_answer
-// (OutcomeFixedAnswer) is, the same way, a response the Node app gives on the request alone written
-// here (a 405, a CORS preflight, a 401, a paging 429, a refused feed cursor's 400; fixed_answer.go;
-// on site search, the profanity refusal's 422).
+// (OutcomeFixedAnswer) is, the same way, a fixed Node response written here without computing an
+// answer: one the request alone decides (a 405, a CORS preflight, a 401, a paging 429, a refused feed
+// cursor's 400; fixed_answer.go), and on site search the profanity refusal's 422, whose verdict also
+// reads the moderators' lists (writeSearchRefusal).
 var RequestOutcomes = []string{"served", "served_empty", "served_cached", "fallback", "error", OutcomeRegionBlocked, OutcomeFeedUnavailable, OutcomeNotFound, OutcomeFixedAnswer}
 
 // computeFallbackReasons are the fallback reasons every compute can end in, whatever its endpoint
