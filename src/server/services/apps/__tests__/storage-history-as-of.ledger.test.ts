@@ -10,6 +10,9 @@ import { describe, expect, it } from 'vitest';
  * reads as a revert), and the stamp, the served chain, the erase target, the record export's
  * claims and the registry's schemas would then disagree on what "major 3" is.
  *
+ * The record export (`doc-store-viewer-usage.service.ts`) is not here: it reads the stamp
+ * resolver's cached derivation (`collectionMajors.derivation`), which is.
+ *
  * Static: it reads the source. It pins the RELATIONSHIP, both ways: the set of files that derive
  * majors is exactly the ledger below (a new caller fails until it is added here), and each listed
  * caller makes exactly the ledger's count of `manifestHistoryAsOf(` and `deriveCollectionMajors(`
@@ -26,7 +29,6 @@ const MAJORS_MODULE = 'server/services/apps/storage-schema-majors.ts';
  */
 const LEDGER: Record<string, { asOf: number; uncut?: string }> = {
   'server/services/apps/doc-store-schema-major.ts': { asOf: 1 },
-  'server/services/apps/doc-store-viewer-usage.service.ts': { asOf: 1 },
   'server/registry-adapter/doc-streams.ts': { asOf: 1 },
   'server/registry-adapter/entities.ts': {
     asOf: 1,

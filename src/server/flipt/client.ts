@@ -519,13 +519,17 @@ export enum FLIPT_FEATURE_FLAGS {
   // hand-applied migration `20271213120000_app_storage_erase_runs`. Everything else (what off
   // refuses and pauses): `storage-erase-run.service.ts`.
   APP_BLOCKS_STORAGE_ERASE = 'app-blocks-storage-erase',
-  // App Storage SERVE-TIME MIGRATIONS (reader). EVALUATED PER APP (entityId = the app block id
-  // whose documents are read, the SOURCE app through an import; NO context). DEFAULT-OFF: absent
-  // or Flipt unreachable reads as off, and every read serves the stored body as before. On: a
-  // production get, getMany or list serves each document carried from the major it was stamped
-  // with to the collection's current one (`applyMajorChain`); an unstamped one, or one whose stamp
-  // has no chain, is served as stored. 🔴 While approve still reserves in-place DATA runs for the
-  // app, keep `app-blocks-storage-migration-hold` on for it. See `storage-serve-time.ts`.
+  // App Storage SERVE-TIME MIGRATIONS. EVALUATED PER APP (entityId = the app block id whose
+  // documents are read, the SOURCE app through an import; NO context). On, approve reserves no data
+  // run for the app (reindex runs only), its runs never rewrite a document, and
+  // `app-blocks-storage-migration-hold` no longer parks them; so lift that hold only once this is
+  // on for every app. Reads fail SAFE (unreadable: served as stored); the decisions that would
+  // rewrite in place fail CLOSED (`readServeTime`: unreadable refuses a version with a data plan at
+  // approve, and parks runs). 🔴 So the key must exist in flag state (enabled: false) before this
+  // code serves traffic, or every such approve is refused. 🔴 One-way per app: once an approve ran
+  // under it, stored bodies stay in their old shapes, and turning it off serves them unmigrated.
+  // 🔴 Never roll back past this code once the hold is lifted: older code runs data plans in place.
+  // See `storage-serve-time.ts`.
   APP_BLOCKS_STORAGE_SERVE_TIME = 'app-blocks-storage-serve-time',
   // A shared document PUT that would change no stored row is free of the shared-write budget:
   // when the body's content hash and index rows equal the stored document's (the caller's own,

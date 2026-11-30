@@ -423,6 +423,15 @@ export function classifyPublish(
   return copy.hash === source.hash ? 'unchanged' : 'update';
 }
 
+/**
+ * THE size a document body is bounded by (`DOC_STORE_BOUNDS.docBytes`), of its JSON text: what a
+ * write refuses over the cap (`serializeData`), and what the serve-time reader warns over
+ * (`storage-serve-time.ts`).
+ */
+export function docJsonBytes(json: string): number {
+  return Buffer.byteLength(json, 'utf8');
+}
+
 /** Serialise and bound `data`. Returns the JSON text handed to Postgres. */
 function serializeData(data: unknown): string {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) {
@@ -439,7 +448,7 @@ function serializeData(data: unknown): string {
   // text is at least as long (jsonb adds separator spaces and never shortens a
   // number JS printed), so refusing an over-cap wire size here only saves
   // Postgres the parse; it can never refuse a document the CHECK would admit.
-  if (Buffer.byteLength(json, 'utf8') > B.docBytes) {
+  if (docJsonBytes(json) > B.docBytes) {
     throw new DocStoreError('too_large', `document exceeds ${B.docBytes} bytes`, {
       limit: B.docBytes,
     });
@@ -3278,6 +3287,13 @@ function buildDocStore(deps: DocStoreDeps) {
    * last write), read under the same lock. It needs the hand-applied `schema_major` column: without
    * it the page refuses with {@link DocStoreMigrationPendingError} before any document is read.
    * Pass `coll` without a `schemaMajor` to leave each rewritten document's stamp as it was.
+   *
+   * `opts.served` (a serve-time app, `storage-serve-time.ts`): every document's index rows, an
+   * unchanged one's (with `opts.reindex`) and a rewritten one's (the erase purge), are derived from
+   * its SERVED body (`served.body` of the body and its stamp, read under the same lock), so an index
+   * on a renamed or defaulted field finds a document stored in the old shape; `invalid` counts the
+   * served bodies that do not match the schema. Without the `schema_major` column there are no
+   * stamps, and every body is served as stored.
    */
   async function migrateDocuments(
     appId: string,
@@ -3291,6 +3307,7 @@ function buildDocStore(deps: DocStoreDeps) {
       limit?: number;
       reindex?: boolean;
       stamped?: boolean;
+      served?: DocServe;
     } = {}
   ): Promise<MigrateDocumentsResult> {
     assertCollection(coll);
@@ -3306,6 +3323,10 @@ function buildDocStore(deps: DocStoreDeps) {
         `doc-store: a stamped migration needs the schema_major column (apply migration ${SCHEMA_MAJOR_MIGRATION})`
       );
     }
+    // A served reindex reads each stamp under the lock, once the column exists.
+    const lockStamped =
+      opts.stamped === true ||
+      (opts.served !== undefined && (await withTx(ctx, (c) => hasSchemaMajorColumn(c, ctx))));
     const page = await withTx(ctx, async (c) =>
       (
         await c.query(SQL_MIGRATE_PAGE, [
@@ -3354,10 +3375,7 @@ function buildDocStore(deps: DocStoreDeps) {
         const migrateOne = () =>
           withTx(ctx, async (c) => {
             const row = (
-              await c.query(
-                opts.stamped ? SQL_MIGRATE_LOCK_DOC_STAMPED : SQL_MIGRATE_LOCK_DOC,
-                base
-              )
+              await c.query(lockStamped ? SQL_MIGRATE_LOCK_DOC_STAMPED : SQL_MIGRATE_LOCK_DOC, base)
             ).rows[0];
             if (!row) return null; // deleted since the page was read
             const before = row.data as Record<string, unknown>;
@@ -3378,16 +3396,32 @@ function buildDocStore(deps: DocStoreDeps) {
               // not part of what any reader or feed is sent); its index rows are re-derived
               // under the declared indexes, so an added index gains them and a removed one
               // loses them.
-              const stored = indexRowsForStored(coll, before);
+              const indexed = opts.served ? servedData(row, opts.served) : before;
+              const stored = indexRowsForStored(coll, indexed);
               await c.query(SQL_SYNC_INDEX, [...base, ...indexRowParams(stored.rows)]);
               return {
                 changed: false,
-                invalid: stillInvalid(before),
+                invalid: stillInvalid(indexed),
                 refusedIndex: stored.refused[0],
               };
             }
             const json = serializeData(next);
-            const indexRows = indexRowsFor(coll, next);
+            // Served (a serve-time app): the rewritten body's index rows are its SERVED body's, at
+            // the stamp it keeps (or the major this rewrite stamps), as the served reindex built
+            // them; a value the declared type refuses gets no row rather than failing the rewrite.
+            const servedNext = opts.served
+              ? servedData(
+                  {
+                    data: next,
+                    schema_major:
+                      coll.schemaMajor !== undefined ? coll.schemaMajor : row.schema_major,
+                  },
+                  opts.served
+                )
+              : next;
+            const indexRows = opts.served
+              ? indexRowsForStored(coll, servedNext).rows
+              : indexRowsFor(coll, next);
             const res = await c.query(SQL_MIGRATE_DOC, [...base, json]);
             const delta = Number(res.rows[0].size_bytes) - Number(row.size_bytes);
             const owner = migrationOwner(scope, row);
@@ -3406,7 +3440,7 @@ function buildDocStore(deps: DocStoreDeps) {
                   }
             );
             await stampWrittenDoc(c, ctx, coll, scope, key, seq);
-            return { changed: true, invalid: stillInvalid(next) };
+            return { changed: true, invalid: stillInvalid(servedNext) };
           });
         // A lock wait that timed out (a burst of writes to this app) is retried once; the
         // transform is idempotent, so a second pass over a document is safe.

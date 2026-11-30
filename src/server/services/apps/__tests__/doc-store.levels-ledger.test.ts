@@ -64,7 +64,7 @@ const EXEMPT: Record<string, string> = {
     "the unchanged put's probe columns (content hashes, index-row comparison), never a body",
   SQL_MIGRATE_LOCK_DOC: 'a schema migration rewriting the body server-side; returns nothing',
   SQL_MIGRATE_LOCK_DOC_STAMPED:
-    'the erase purge rewriting the body server-side, with its stamp; returns nothing',
+    'the erase purge rewriting the body, or a serve-time reindex reading it, server-side with its stamp; returns nothing',
   SQL_MOD_GET: 'the moderator tooling: moderators see every document',
   SQL_RATER_UNRATED: 'the rater: read server-side to be rated, never returned to a viewer',
   SQL_RATER_GET: 'the rater: one document read server-side to be rated, never returned to a viewer',

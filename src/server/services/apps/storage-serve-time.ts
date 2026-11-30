@@ -6,35 +6,36 @@
  * the storage route decides when a read is served (`doc-store-api.ts`) and the store applies
  * {@link serveAtCurrentMajor}'s body to each row it reads (`DocCollection.serve`).
  *
- * Forward only: the current major is the newest, so a body is never carried down. An older major
- * serving a newer document is D2 (the registry streams), not this.
+ * Forward only: the current major is the newest, so a body is never carried down.
  *
  * NEVER REFUSES A READ. Every body whose stamp gives no forward chain is served AS STORED, and the
  * anomalous ones are logged:
  *   - unstamped (NULL): written before stamping, or by a write that could not resolve its major.
- *     Served as stored, as every body was before this flag; the backfill stamps them.
+ *     Served as stored, as every body was before this flag, until a backfill stamps it (P2c-2b).
  *   - stamped at the current major: as stored (nothing to carry).
  *   - stamped ABOVE the current major (`stamp_ahead`): a late hold at approve restored the prior
  *     manifest after writes were stamped with the new one. Those bodies were validated against the
  *     newer schema, so as stored is the shape they were written in; `applyMajorChain` would throw.
  *   - a stamp that is no major (`stamp_invalid`, below 1 or not an integer), or a chain that throws
  *     (`chain_failed`): as stored.
- * A body the chain makes larger than a stored document may be (64 KiB) is served and logged
- * (`oversized`): the cap binds stored bytes, and a write of that body back is refused `too_large`.
+ * A carried body over `DOC_STORE_BOUNDS.docBytes` is served and logged (`oversized`): the cap
+ * binds stored bytes, and a write of that body back is refused `too_large`.
  *
- * A body the erase purge (`storage-erase-run.service.ts`) rewrote keeps its stamp with the erased
- * field gone. The chain serves it exactly as it serves the unpurged body: the erasing major's step
- * is a `remove` of that field (a no-op on an absent one), and the purge skips every document whose
- * path an earlier step moved (`moved_by_chain`).
+ * A body the erase purge rewrote keeps its stamp with the erased field gone, and is served exactly
+ * as the unpurged body would be: the erasing major's step is a `remove` of that field. A body that
+ * holds the erased value under an older path (an earlier major renamed it) is not purged but
+ * reported (`moved_by_chain`), and the chain still hides it from every served read.
  *
  * Moderation tooling reads the stored body (`SQL_MOD_GET`), never this.
  */
 import { logToAxiom } from '~/server/logging/client';
+import { docJsonBytes } from '~/server/services/apps/doc-store';
 import type { ServedChain } from '~/server/services/apps/doc-store-schema-major';
 import type { DocServe } from '~/server/services/apps/doc-store.types';
 import { DOC_STORE_BOUNDS } from '~/server/services/apps/doc-store.types';
-import { isAppFlagOn } from '~/server/services/apps/storage-run-shared';
+import { isAppFlagOn, readAppFlag } from '~/server/services/apps/storage-run-shared';
 import { applyMajorChain } from '~/server/services/apps/storage-schema-majors';
+import { createKeyedLogThrottle } from '~/server/utils/keyed-log-throttle';
 
 /** What became of one stored body. */
 export type ServeOutcome =
@@ -45,12 +46,7 @@ export type ServeOutcome =
   | 'stamp_invalid'
   | 'chain_failed';
 
-export type ServedBody = {
-  data: Record<string, unknown>;
-  outcome: ServeOutcome;
-  /** A `migrated` body over the stored-document cap (`DOC_STORE_BOUNDS.docBytes`). */
-  oversized: boolean;
-};
+export type ServedBody = { data: Record<string, unknown>; outcome: ServeOutcome };
 
 /**
  * One stored body at the collection's current major (pure; never throws; `data` is not changed).
@@ -60,22 +56,16 @@ export function servedBody(
   data: Record<string, unknown>,
   stamp: number | null
 ): ServedBody {
-  const asStored = (outcome: ServeOutcome): ServedBody => ({ data, outcome, oversized: false });
+  const asStored = (outcome: ServeOutcome): ServedBody => ({ data, outcome });
   if (stamp === null) return asStored('unstamped');
   if (!Number.isSafeInteger(stamp) || stamp < 1) return asStored('stamp_invalid');
   if (stamp === chain.current) return asStored('current');
   if (stamp > chain.current) return asStored('stamp_ahead');
-  let migrated: Record<string, unknown>;
   try {
-    migrated = applyMajorChain(chain, data, stamp, chain.current);
+    return { data: applyMajorChain(chain, data, stamp, chain.current), outcome: 'migrated' };
   } catch {
     return asStored('chain_failed');
   }
-  return {
-    data: migrated,
-    outcome: 'migrated',
-    oversized: Buffer.byteLength(JSON.stringify(migrated), 'utf8') > DOC_STORE_BOUNDS.docBytes,
-  };
 }
 
 /** Outcomes that are logged: none of them refuses the read. */
@@ -90,7 +80,10 @@ export type ServeLogEvent = {
   event: Exclude<ServeOutcome, 'unstamped' | 'current' | 'migrated'> | 'oversized';
   stamp: number | null;
   current: number;
-  /** Documents with this event since the last line for the same key (this one included). */
+  /**
+   * Documents with this event since the last line for the same key (this one included). Always 1
+   * for `oversized`: a carried body is measured only when its line would be written.
+   */
   count: number;
 };
 
@@ -107,26 +100,24 @@ function defaultLog(e: ServeLogEvent): void {
 
 /**
  * The store's `DocCollection.serve` for one collection read: {@link servedBody} at `chain`, with
- * every anomalous outcome logged, throttled per (app, collection, event).
+ * every anomalous outcome logged, throttled per (app, collection, event). A carried body is sized
+ * (`docJsonBytes`, the write path's measure) only when an `oversized` line would be written.
  */
 export function createServeAtCurrentMajor(deps: {
   log?: (e: ServeLogEvent) => void;
   now?: () => number;
+  /** A carried body's size, in the cap's unit (default `docJsonBytes` of its JSON). */
+  measure?: (data: Record<string, unknown>) => number;
 }) {
   const log = deps.log ?? defaultLog;
   const now = deps.now ?? Date.now;
-  const last = new Map<string, { at: number; count: number }>();
+  const measure = deps.measure ?? ((data) => docJsonBytes(JSON.stringify(data)));
+  const throttle = createKeyedLogThrottle({ windowMs: SERVE_LOG_INTERVAL_MS, maxKeys: 10_000 });
+  const keyOf = (e: Pick<ServeLogEvent, 'appBlockId' | 'collection' | 'event'>) =>
+    `${e.appBlockId}\u0000${e.collection}\u0000${e.event}`;
   const note = (e: Omit<ServeLogEvent, 'count'>) => {
-    const key = `${e.appBlockId}\u0000${e.collection}\u0000${e.event}`;
-    const t = now();
-    const seen = last.get(key);
-    if (seen && t - seen.at < SERVE_LOG_INTERVAL_MS) {
-      seen.count += 1;
-      return;
-    }
-    last.set(key, { at: t, count: 0 });
-    if (last.size > 10_000) last.delete(last.keys().next().value as string);
-    log({ ...e, count: (seen?.count ?? 0) + 1 });
+    const slot = throttle.take(keyOf(e), now());
+    if (slot.log) log({ ...e, count: slot.suppressed + 1 });
   };
   return (chain: ServedChain, at: { appBlockId: string; collection: string }): DocServe => ({
     body(data, stamp) {
@@ -135,7 +126,13 @@ export function createServeAtCurrentMajor(deps: {
       if (LOGGED.has(served.outcome)) {
         note({ ...base, event: served.outcome as ServeLogEvent['event'] });
       }
-      if (served.oversized) note({ ...base, event: 'oversized' });
+      if (
+        served.outcome === 'migrated' &&
+        throttle.due(keyOf({ ...at, event: 'oversized' }), now()) &&
+        measure(served.data) > DOC_STORE_BOUNDS.docBytes
+      ) {
+        note({ ...base, event: 'oversized' });
+      }
       return served.data;
     },
   });
@@ -144,7 +141,19 @@ export function createServeAtCurrentMajor(deps: {
 /** The production serve, logging to Axiom. */
 export const serveAtCurrentMajor = createServeAtCurrentMajor({});
 
-/** Whether reads of an app's production documents are served (`app-blocks-storage-serve-time`). */
+/**
+ * Whether reads of an app's production documents are served (`app-blocks-storage-serve-time`).
+ * FAIL-SAFE for reads: unreadable answers false, and the read serves the stored body.
+ */
 export function isServeTimeOn(appBlockId: string): Promise<boolean> {
   return isAppFlagOn('APP_BLOCKS_STORAGE_SERVE_TIME', appBlockId);
+}
+
+/**
+ * The same flag read FAIL-CLOSED (`readAppFlag`), for the decisions that would otherwise rewrite
+ * stored bodies in place: approve's data plan and a run's data ops. null: could not be read, so
+ * neither is taken.
+ */
+export function readServeTime(appBlockId: string): Promise<boolean | null> {
+  return readAppFlag('APP_BLOCKS_STORAGE_SERVE_TIME', appBlockId);
 }

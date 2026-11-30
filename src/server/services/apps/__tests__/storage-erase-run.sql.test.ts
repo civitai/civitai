@@ -2,6 +2,15 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
+
+/** Serve time, read fail-closed by the purge before every page: off unless a case sets it. */
+const serveFlag = vi.hoisted(() => ({ value: false as boolean | null }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  readFliptBoolean: async (flag: string) =>
+    flag === 'app-blocks-storage-serve-time' ? serveFlag.value : null,
+}));
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type { MigrateDocumentsResult } from '~/server/services/apps/doc-store';

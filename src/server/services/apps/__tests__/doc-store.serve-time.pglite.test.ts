@@ -1,8 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createDocStore, type DocStore } from '~/server/services/apps/doc-store';
+import {
+  createDocStore,
+  createDocStoreMaintenance,
+  type DocStore,
+} from '~/server/services/apps/doc-store';
 import type { DocCollection, DocServe } from '~/server/services/apps/doc-store.types';
 import { createPgliteHarness, type Harness } from './doc-store.harness';
-import { BOARD, ctx, freshApp, NS_PROD, PREFS } from './doc-store.functional';
+import { BOARD, ctx, decl, freshApp, NS_PROD, PREFS } from './doc-store.functional';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -104,6 +108,129 @@ describe('with the schema_major column applied', () => {
       { key: 'k7', data: { theme: 'fern' }, version: 1 },
       { key: 'knull', data: { theme: 'ivy' }, version: 1 },
     ]);
+  });
+
+  it('🔴 a served reindex derives index rows from the served body, and rewrites nothing', async () => {
+    const app = freshApp('SERVEREINDEX');
+    const c = ctx(app, NS_PROD, ALICE);
+    // Stored @3 as {name}; served at the current major as {title} (a rename of an indexed field).
+    const CARDS: DocCollection = {
+      name: 'cards',
+      config: decl({ visibility: 'private', indexes: { title: 'string' } }),
+    };
+    await store.put(c, at(CARDS, 3), 'old', { name: 'Sage' });
+    await store.put(c, at(CARDS, 7), 'new', { title: 'Fern' });
+    const RENAME: DocServe = {
+      body: (data, stamp) => {
+        if (stamp !== 3) return data;
+        const { name, ...rest } = data;
+        return { ...rest, title: name };
+      },
+    };
+    const byTitle = async (title: string) =>
+      (await store.list(c, CARDS, { where: { title } })).items.map((d) => d.key);
+    // Control: the stored body has no `title`, so the filter misses the old-shape document.
+    expect(await byTitle('Sage')).toEqual([]);
+
+    const result = await createDocStoreMaintenance({ db: h.db }).migrateDocuments(
+      app,
+      CARDS,
+      () => null,
+      { reindex: true, served: RENAME, limit: 10 }
+    );
+    expect(result).toMatchObject({ scanned: 2, migrated: 0, unchanged: 2, failed: 0 });
+    expect(await byTitle('Sage')).toEqual(['old']);
+    expect(await byTitle('Fern')).toEqual(['new']);
+    const rows = await h.raw(
+      `SELECT d.key, d.data, d.version, d.schema_major FROM appdata.doc d WHERE d.app_id = $1 ORDER BY d.key`,
+      [app]
+    );
+    expect(rows).toEqual([
+      { key: 'new', data: { title: 'Fern' }, version: 1, schema_major: 7 },
+      { key: 'old', data: { name: 'Sage' }, version: 1, schema_major: 3 },
+    ]);
+  });
+
+  it('🔴 a served reindex counts invalid against the served body, not the stored shape', async () => {
+    const app = freshApp('SERVEINVALID');
+    const c = ctx(app, NS_PROD, ALICE);
+    const OPEN: DocCollection = { name: 'cards', config: decl({ visibility: 'private' }) };
+    // The current schema: closed, `title` only. The stored @3 body has `name`, which it refuses.
+    const CLOSED: DocCollection = {
+      name: 'cards',
+      config: decl({
+        visibility: 'private',
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: { title: { type: 'string' } },
+        },
+      }),
+    };
+    await store.put(c, at(OPEN, 3), 'old', { name: 'Sage' });
+    const RENAME: DocServe = {
+      body: (data, stamp) => {
+        if (stamp !== 3) return data;
+        const { name, ...rest } = data;
+        return { ...rest, title: name };
+      },
+    };
+    const maint = createDocStoreMaintenance({ db: h.db });
+    expect(
+      await maint.migrateDocuments(app, CLOSED, () => null, {
+        reindex: true,
+        served: RENAME,
+        limit: 10,
+      })
+    ).toMatchObject({ scanned: 1, unchanged: 1, invalid: 0 });
+    // Control: the same body reindexed unserved is invalid.
+    expect(
+      await maint.migrateDocuments(app, CLOSED, () => null, { reindex: true, limit: 10 })
+    ).toMatchObject({ scanned: 1, unchanged: 1, invalid: 1 });
+  });
+
+  it('🔴 a served rewrite (the erase purge) keeps the index rows of the served body', async () => {
+    const app = freshApp('SERVEPURGE');
+    const c = ctx(app, NS_PROD, ALICE);
+    const CARDS: DocCollection = {
+      name: 'cards',
+      config: decl({ visibility: 'private', indexes: { title: 'string' } }),
+    };
+    // Stored @3 as {name, bio}; served at the current major with `name` renamed to `title`.
+    await store.put(c, at(CARDS, 3), 'old', { name: 'Sage', bio: 'erase me' });
+    const RENAME: DocServe = {
+      body: (data, stamp) => {
+        if (stamp !== 3) return data;
+        const { name, ...rest } = data;
+        return { ...rest, title: name };
+      },
+    };
+    const maint = createDocStoreMaintenance({ db: h.db });
+    await maint.migrateDocuments(app, CARDS, () => null, {
+      reindex: true,
+      served: RENAME,
+      limit: 10,
+    });
+    const byTitle = async () =>
+      (await store.list(c, CARDS, { where: { title: 'Sage' } })).items.map((d) => d.key);
+    expect(await byTitle()).toEqual(['old']);
+
+    // The purge deletes `bio` from the stored body and keeps the stamp; served, the `title` row stays.
+    const purge = (data: Record<string, unknown>) => {
+      if (!('bio' in data)) return null;
+      const { bio: _bio, ...rest } = data;
+      return rest;
+    };
+    const result = await maint.migrateDocuments(app, CARDS, purge, {
+      stamped: true,
+      served: RENAME,
+      limit: 10,
+    });
+    expect(result).toMatchObject({ scanned: 1, migrated: 1, failed: 0, invalid: 0 });
+    expect(await byTitle()).toEqual(['old']);
+    expect(
+      await h.raw(`SELECT d.data, d.schema_major FROM appdata.doc d WHERE d.app_id = $1`, [app])
+    ).toEqual([{ data: { name: 'Sage' }, schema_major: 3 }]);
   });
 
   it('🔴 an unchanged put given a major is unchanged only when the document carries that stamp', async () => {

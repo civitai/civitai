@@ -9,6 +9,8 @@ import type * as FliptClientModule from '~/server/flipt/client';
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClientModule>()),
   isFlipt: async () => false,
+  // The run's fail-closed reads (serve time, the hold): readable and off.
+  readFliptBoolean: async () => false,
 }));
 
 const {

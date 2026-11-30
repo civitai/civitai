@@ -7,8 +7,8 @@
 // Cached per app, keyed on the enforced manifest's REVISION (`app_blocks.updated_at`, which every
 // write of the row bumps, an approve's manifest write and a rollback's included), so a write
 // normally costs a map lookup and the manifest itself is never serialised or kept: an entry holds
-// only the derivation of the collections the enforced manifest declares (each major's schema and
-// steps, `ServedChain`). Concurrent misses for one revision share a single derivation. A failure
+// only the derivation (each collection's majors and steps) and each declared collection's
+// `ServedChain`. Concurrent misses for one revision share a single derivation. A failure
 // to derive never refuses the write: the major is then `null` (not known), and the error is
 // logged.
 //
@@ -33,6 +33,7 @@ import type {
   ApprovedManifest,
   CollectionMajors,
   EnforcedManifest,
+  MajorDerivation,
 } from '~/server/services/apps/storage-schema-majors';
 import {
   currentCollectionMajors,
@@ -75,13 +76,18 @@ export type CollectionMajorsResolver = {
   schemaMajor: SchemaMajorResolver;
   /** The collection's chain for a served read; null when not known (the read serves as stored). */
   servedChain: ServedChainResolver;
+  /**
+   * The whole derivation for the app at `head` (the record export's schema claims), from the same
+   * cache. Rejects when it cannot be derived.
+   */
+  derivation: (args: { appBlockId: string; head: EnforcedManifest }) => Promise<MajorDerivation>;
 };
 
 /** Apps whose derivation is kept; the oldest is dropped past this. */
 const CACHE_APPS = 1000;
 
-/** One revision's derivation, as kept: only the collections the enforced manifest declares. */
-type Derived = ReadonlyMap<string, ServedChain>;
+/** One revision's derivation, as kept: the derivation, and each declared collection's chain. */
+type Derived = { derivation: MajorDerivation; chains: ReadonlyMap<string, ServedChain> };
 
 export function createCollectionMajorsResolver(deps: {
   /** The app's approved publish requests, any order ({@link readApprovedHistory}). */
@@ -94,12 +100,12 @@ export function createCollectionMajorsResolver(deps: {
   async function derive(appBlockId: string, head: EnforcedManifest): Promise<Derived> {
     const approved = (await deps.readApproved(appBlockId)) ?? [];
     const derivation = deriveCollectionMajors(manifestHistoryAsOf(approved, head));
-    const out = new Map<string, ServedChain>();
+    const chains = new Map<string, ServedChain>();
     for (const [name, current] of currentCollectionMajors(derivation)) {
       const c = derivation.collections.get(name);
-      if (c) out.set(name, { current, majors: c.majors, migrations: c.migrations });
+      if (c) chains.set(name, { current, majors: c.majors, migrations: c.migrations });
     }
-    return out;
+    return { derivation, chains };
   }
 
   function derivedFor(appBlockId: string, head: EnforcedManifest): Promise<Derived> {
@@ -120,7 +126,7 @@ export function createCollectionMajorsResolver(deps: {
   async function chainOf(args: Parameters<SchemaMajorResolver>[0]): Promise<ServedChain | null> {
     if (!args.head) return null;
     try {
-      return (await derivedFor(args.appBlockId, args.head)).get(args.collection) ?? null;
+      return (await derivedFor(args.appBlockId, args.head)).chains.get(args.collection) ?? null;
     } catch (err) {
       deps.onError?.(err, args.appBlockId);
       return null;
@@ -130,6 +136,7 @@ export function createCollectionMajorsResolver(deps: {
   return {
     schemaMajor: async (args) => (await chainOf(args))?.current ?? null,
     servedChain: chainOf,
+    derivation: async ({ appBlockId, head }) => (await derivedFor(appBlockId, head)).derivation,
   };
 }
 

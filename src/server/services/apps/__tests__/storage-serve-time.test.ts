@@ -47,23 +47,20 @@ describe('servedBody', () => {
     expect(servedBody(CHAIN, V1, 1)).toEqual({
       data: { title: 'Fern', stars: 4, status: 'draft' },
       outcome: 'migrated',
-      oversized: false,
     });
     expect(servedBody(CHAIN, { title: 'Moss', stars: 2 }, 2)).toEqual({
       data: { title: 'Moss', stars: 2, status: 'draft' },
       outcome: 'migrated',
-      oversized: false,
     });
   });
 
   it('a body at the current major, and an unstamped one, are served as stored', () => {
     const v3 = { title: 'Ivy', stars: 5, status: 'live' };
-    expect(servedBody(CHAIN, v3, 3)).toEqual({ data: v3, outcome: 'current', oversized: false });
+    expect(servedBody(CHAIN, v3, 3)).toEqual({ data: v3, outcome: 'current' });
     // Unstamped: as stored, the shape every read served before this flag (the backfill stamps it).
     expect(servedBody(CHAIN, V1, null)).toEqual({
       data: V1,
       outcome: 'unstamped',
-      oversized: false,
     });
   });
 
@@ -74,7 +71,6 @@ describe('servedBody', () => {
     expect(servedBody(CHAIN, v4, 4)).toEqual({
       data: v4,
       outcome: 'stamp_ahead',
-      oversized: false,
     });
   });
 
@@ -84,7 +80,6 @@ describe('servedBody', () => {
       expect(servedBody(CHAIN, V1, stamp)).toEqual({
         data: V1,
         outcome: 'stamp_invalid',
-        oversized: false,
       });
     }
   );
@@ -95,7 +90,6 @@ describe('servedBody', () => {
     expect(servedBody(broken, V1, 1)).toEqual({
       data: V1,
       outcome: 'chain_failed',
-      oversized: false,
     });
   });
 
@@ -110,27 +104,11 @@ describe('servedBody', () => {
     servedBody(CHAIN, stored, 1);
     expect(stored).toEqual({ name: 'Fern', legacy: 'x-91', stars: 4 });
   });
-
-  it('🔴 a served body past the 64 KiB stored cap is still served, and flagged', () => {
-    // 65,000 bytes stored, + a 1,000-byte default: over 65,536 only once served.
-    const big: ServedChain = {
-      current: 2,
-      majors: [obj({ blob: {} }), obj({ blob: {}, pad: {} })],
-      migrations: [null, [{ op: 'default', path: '/pad', value: 'p'.repeat(1000) }]],
-    };
-    const stored = { blob: 'b'.repeat(65_000) };
-    const served = servedBody(big, stored, 1);
-    expect(served.outcome).toBe('migrated');
-    expect(served.oversized).toBe(true);
-    expect(Object.keys(served.data)).toEqual(['blob', 'pad']);
-    // Control: the same chain over a small body is not flagged.
-    expect(servedBody(big, { blob: 'b' }, 1).oversized).toBe(false);
-  });
 });
 
-describe('createServeAtCurrentMajor', () => {
-  const AT = { appBlockId: 'ab_SERVE_7301', collection: 'cards' };
+const AT = { appBlockId: 'ab_SERVE_7301', collection: 'cards' };
 
+describe('createServeAtCurrentMajor', () => {
   it('serves the body and logs only the anomalies, at most once a minute per (app, collection, event)', () => {
     const lines: ServeLogEvent[] = [];
     let t = 1_700_000_000_000;
@@ -151,5 +129,41 @@ describe('createServeAtCurrentMajor', () => {
       // The two suppressed in the minute, then this one.
       { ...AT, event: 'stamp_ahead', stamp: 5, current: 3, count: 3 },
     ]);
+  });
+
+  it('🔴 a carried body past the stored cap is served and logged; it is sized only when its line would be written', () => {
+    const lines: ServeLogEvent[] = [];
+    let t = 1_800_000_000_000;
+    let measured = 0;
+    const big: ServedChain = {
+      current: 2,
+      majors: [obj({ blob: {} }), obj({ blob: {}, pad: {} })],
+      migrations: [null, [{ op: 'default', path: '/pad', value: 'p'.repeat(1000) }]],
+    };
+    const serve = createServeAtCurrentMajor({
+      log: (e) => lines.push(e),
+      now: () => t,
+      measure: (data) => {
+        measured += 1;
+        return JSON.stringify(data).length;
+      },
+    })(big, AT);
+    // 65,000 bytes stored, + a 1,000-byte default: over DOC_STORE_BOUNDS.docBytes only once served.
+    const stored = { blob: 'b'.repeat(65_000) };
+    expect(Object.keys(serve.body(stored, 1))).toEqual(['blob', 'pad']);
+    expect(Object.keys(serve.body(stored, 1))).toEqual(['blob', 'pad']);
+    expect(measured).toBe(1);
+    t += SERVE_LOG_INTERVAL_MS;
+    serve.body(stored, 1);
+    expect(measured).toBe(2);
+    expect(lines).toEqual([
+      { ...AT, event: 'oversized', stamp: 1, current: 2, count: 1 },
+      { ...AT, event: 'oversized', stamp: 1, current: 2, count: 1 },
+    ]);
+    // Control: a small carried body is measured and not logged.
+    t += SERVE_LOG_INTERVAL_MS;
+    serve.body({ blob: 'b' }, 1);
+    expect(measured).toBe(3);
+    expect(lines).toHaveLength(2);
   });
 });

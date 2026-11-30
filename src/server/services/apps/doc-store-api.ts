@@ -791,8 +791,9 @@ async function servedCollection(
 
 /**
  * The indexes of the listed app's collections a reindex run is still building
- * (`buildingIndexesFor`); null outside the production namespace or while
- * `app-blocks-storage-index-backfill` is off for the listed (SOURCE, through an import) app. A
+ * (`buildingIndexesFor`); null outside the production namespace or while both
+ * `app-blocks-storage-index-backfill` and `app-blocks-storage-serve-time` are off for the listed
+ * (SOURCE, through an import) app. A
  * failed read is a retryable 503, never "ready".
  */
 async function buildingIndexes(
@@ -803,7 +804,9 @@ async function buildingIndexes(
   const { buildingIndexesFor, isIndexBackfillOn } = await import(
     '~/server/services/apps/storage-migration-run.service'
   );
-  if (!(await isIndexBackfillOn(ctx.appId))) return null;
+  // A serve-time app's approve reserves reindex runs for indexes its migrations moved
+  // (`serveTimeRunPlan`), so their building state is served whatever the backfill flag says.
+  if (!(await isIndexBackfillOn(ctx.appId)) && !(await isServeTimeOn(ctx.appId))) return null;
   return docStoreDependency(buildingIndexesFor(ctx.appId, collection));
 }
 
