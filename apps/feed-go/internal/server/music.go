@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
-	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
+	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 )
 
 // MusicFlag is the `music` feature flag's Flipt key (src/server/services/feature-flags.service.ts).
@@ -21,6 +21,6 @@ func (s *Server) canSeeSongs(ctx context.Context, user *auth.SessionUser, isMode
 	if user == nil || s.Music == nil {
 		return false
 	}
-	on, err := s.Music.Enabled(ctx, strconv.Itoa(user.ID), flipt.UserContext(personalHotLeadTarget(user), s.FliptDeploymentID))
+	on, err := s.Music.Enabled(ctx, strconv.Itoa(user.ID), fliptuser.UserContext(personalHotLeadTarget(user), s.FliptDeploymentID))
 	return err == nil && on
 }

@@ -386,7 +386,7 @@ func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 
 // musicReader reads server.MusicFlag per viewer from FLIPT_URL for the image reads' song rule (nil
 // without it: only moderators see other users' songs, as Node answers when Flipt cannot). Answers are
-// cached per viewer (flipt.UserFlag); a read is bounded as the personal hot lead's is.
+// cached per viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
 func musicReader(cfg *config.Config) (server.UserFlagReader, error) {
 	if cfg.FliptURL == "" {
 		return nil, nil
