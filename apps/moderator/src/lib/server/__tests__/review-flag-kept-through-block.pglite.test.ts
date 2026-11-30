@@ -89,7 +89,7 @@ CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
 CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
-  "type" TEXT,
+  "type" TEXT NOT NULL DEFAULT 'image',
   "needsReview" TEXT,
   "blockedFor" TEXT,
   "ingestion" TEXT,

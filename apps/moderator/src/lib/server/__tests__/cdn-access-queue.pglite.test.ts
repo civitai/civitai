@@ -87,6 +87,7 @@ CREATE TABLE "ModActivity" (
 );
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
+  "type" TEXT NOT NULL DEFAULT 'image',
   "url" TEXT,
   "userId" INTEGER,
   "needsReview" TEXT,
