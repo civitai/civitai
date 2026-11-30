@@ -957,6 +957,7 @@ headers and body bytes, read from the Node source:
 | `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT` | `/api/v1/models` | The paging guard's 429 `{"error":"You've requested too many pages, please use cursors instead"}`, after the schema accepted the query and after the handler set its `private, no-store` for a truthy `nsfw`. |
 | `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT` | `/api/v1/images` | The same 429, before the handler's own Cache-Control, so with the wrapper's. |
 | `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED` | `/api/v1/images` | The 400 for a query the feed mapper refuses (`feed-refused`): a `feed:` cursor is `{"message":"This cursor cannot be continued with these filters"}` whatever the reason; otherwise answerWithoutFeed's text for `sort:` (`Sort "<sort>" is not supported`), the offset bound and an unreadable cursor. handleEndpointError writes a 4xx message as `{"message":…}` under noStore's `no-store, max-age=0`. |
+| `FEED_GO_GETALL_NULL_PARITY` | `model.getAll` | The schema's BAD_REQUEST for an input whose only issue is a JSON null on a key that refuses it, once the viewer resolved (§15.2.20). |
 | `FEED_GO_GETALL_SERVE_INPUT_PAGE` | `model.getAll` | The schema's BAD_REQUEST for an input naming `page` (`page: z.never()`), when that is its only issue and the viewer resolved: the tRPC error envelope whose message is the ZodError's (§15.2.17). |
 | `FEED_GO_TRPC_ANSWER_ORIGIN` | the tRPC routes | isAcceptableOrigin's 401, the tRPC error envelope (`UNAUTHORIZED`, "Please use the public API instead: https://developer.civitai.com/") in the request's write format, with the headers of the feed-unavailable 503 (§14.11). Only a GET, unbatched, carrying no credential at all (no Authorization, no `?token=`, no session cookie), and never with an empty allow-list, nor when an Origin or Referer is one this service may read differently from WHATWG `new URL()` (several lines, a backslash, a byte outside printable ASCII, or a value Go's `url.Parse` refuses, such as a stray `%`): the app may read an allowed host there. The app accepts every origin outside production (`acceptableOrigin = !isProd || …`), so this switch is only for a deployment in front of a production build. |
 | `FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE` | `image.getInfinite` | The 400 to a GET with no `input` query parameter (or an empty one, the `input-envelope` fallback's `no tRPC input`): resolveResponse leaves the call's input `undefined` (nothing is deserialized), getInfiniteImagesSchema rejects it, and the TRPCError's message is zod 4's ZodError message (`JSON.stringify(issues, null, 2)`: one `invalid_type` issue, "Invalid input: expected object, received undefined"); the tRPC error envelope (`BAD_REQUEST`, -32600) in the request's write format, with the origin 401's headers. Pinned against the app's own stack (the repo's schema, zod, @trpc/server's resolveResponse, the app's errorFormatter and writers) in `testdata/golden/zod-errors/infinite-no-input.json`, written by `gen-zod-errors.mjs`. Only an accepted origin (else the 401 comes first), unbatched, a query Go's parser reads as URLSearchParams does (no `;`, no malformed `%` escape: Go drops such a pair, the app keeps it and may serve it), no body and a Content-Type tRPC's JSON handler takes (none, or `application/json…`; form-data and octet-stream are tRPC's own 405, a body Next's parser's 400), and no credential at all (createContext resolves a session, which may write a cookie, and enforceTokenScope reads a key, before the input is parsed). Every other `input-envelope` shape stays handed back: a batch answers an array, and an input that is not a superjson envelope fails in JSON.parse or devalue with the runtime's own message. Other values the schema rejects (`input-invalid`) are handed back too: their ZodError lists every issue in the schema's order, which this service does not reproduce. |
@@ -3362,6 +3363,26 @@ still falls back.
   image then gets `tags` last, from `tagIdsForImagesCache` (misses computed as the version-images
   read computes them), or `undefined` for an image the cache holds none for. The showcase hold, the
   covers and the per-viewer filter then run as on any page.
+
+### 15.2.20 JSON nulls (behind a switch, default off)
+
+`getAllModelsInputSchema` refuses a JSON null on every key but `allowCommercialUse` (preprocessed to
+undefined), `limit` and `rating` (`Number(null)`, 0), `ids` and `modelVersionIds`
+(commaDelimitedNumberArray, `[]`). With `FEED_GO_GETALL_NULL_PARITY` off, this route reads every null
+as an absent key, as it always has: it answers 200 where the app answers 400, and `limit: null` as 100
+models where the app's limit is 0. On (`Ports.NullParity`):
+
+- `limit: null` is limit 0.
+- A null on a key the schema refuses is the app's tRPC BAD_REQUEST, written here as a fixed answer
+  (§6.3, `getall-input-null`, on the `input-invalid` fallback) once the viewer resolved, when that
+  null is certainly the input's only issue: one such key; not `page` (§15.2.17); not `browsingLevel`
+  (the app's applyDomainFeature middleware rewrites the raw level before the schema reads it, so its
+  answer depends on the domain and viewer); not a key whose message names an enum's values (`sort`,
+  `period`, `periodMode`, `types`, `status`, `checkpointType`, `availability`: its text follows the
+  enum); every other key one `ParseWith` validates (a null the schema accepts included), the client's
+  own keys or a stripped unknown key; and the rest parses with every port off. The message is the
+  app's (`modelfeed.zodNullMessages`, generated with `testdata/golden/model-getall-zod/null.json` by
+  `gen-getall-zod.mjs`). Anything else is the plain `input-invalid` hand-back.
 
 ### 15.3 Flags
 

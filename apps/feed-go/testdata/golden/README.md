@@ -225,8 +225,10 @@ The script builds a tRPC router from the app's real `getAllModelsInputSchema` an
 production build (`isDev: false`) and calls it through `@trpc/server`'s own fetch adapter, recording
 what it answers; the devalue body is `devalue.stringify` of the same shape. `internal/modelfeed`'s
 `TestPortPageAnswersTheAppsZodError` and `internal/server`'s `TestModelGetAllPageAnswer` require
-feed-go's answer (FEED_GO_GETALL_SERVE_INPUT_PAGE) to equal it. Regenerate after a zod or tRPC
-upgrade; when a test then fails, the file is right and feed-go is fixed.
+feed-go's answer (FEED_GO_GETALL_SERVE_INPUT_PAGE) to equal it. The same run writes `model-getall-zod/null.json` (a JSON null on each
+schema key, and controls) and `internal/modelfeed/zod_null_messages.go` (the one-issue messages
+feed-go answers with, FEED_GO_GETALL_NULL_PARITY; run `gofmt -w` on it after), held to each other by
+`TestNullParityAnswersTheAppsZodError`. Regenerate after a zod or tRPC upgrade; when a test then fails, the file is right and feed-go is fixed.
 
 ## `site-search/`
 
