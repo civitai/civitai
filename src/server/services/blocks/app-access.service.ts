@@ -1,7 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 
-// module imports no service.
+import { dbRead } from '~/server/db/client';
 import { loadListingAssetScansBatch } from '~/server/services/blocks/listing-asset-scans';
 import {
   isOwnerUnpublishAction,
