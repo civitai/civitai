@@ -57,6 +57,8 @@ type VideoProps = Omit<
   keepPlaying?: boolean;
   /** Never autoplays, whatever the viewport says: mounted for preloading, or another control owns playback. */
   standby?: boolean;
+  /** A click on the video plays it with sound, or pauses it. A silent preview counts as not started. */
+  tapToPlay?: boolean;
 };
 
 type WebkitVideoElement = HTMLVideoElement & { webkitEnterFullscreen?: () => void };
@@ -103,6 +105,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       hoverPlay = true,
       keepPlaying = false,
       standby = false,
+      tapToPlay = false,
       autoPlay,
       onLoad,
       onError,
@@ -236,6 +239,20 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       setMuted(nextMuted);
       onMutedChange?.(nextMuted);
     }, [onMutedChange, setVolume, volume]);
+
+    const handleTapToPlay = useCallback(() => {
+      const video = ref.current;
+      if (!video) return;
+      if (!video.paused && !video.muted) {
+        video.pause();
+        return;
+      }
+      // Taken over from a hover preview too, so the pointer leaving no longer stops it.
+      viewerStartedRef.current = true;
+      if (video.muted) handleToggleMuted();
+      // Some iOS Safari versions return undefined from play() instead of a promise.
+      if (video.paused) video.play()?.catch(() => setAutoplayFailed(true));
+    }, [handleToggleMuted]);
 
     const handleVolumeChange = useCallback(
       (value: number) => {
@@ -451,7 +468,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
           onCanPlay={markVideoReady}
           onLoad={onLoad}
           controls={html5Controls}
-          onClick={handleTogglePlayPause}
+          onClick={tapToPlay ? handleTapToPlay : handleTogglePlayPause}
           onPlaying={() => {
             setIsPlaying(true);
             setAutoplayFailed(false);

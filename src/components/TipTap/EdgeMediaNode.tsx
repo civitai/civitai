@@ -231,7 +231,7 @@ export function EdgeMediaLayoutComponent({ node }: ReactNodeViewProps<HTMLDivEle
         // eslint-disable-next-line jsx-a11y/alt-text, @next/next/no-img-element
         <img src={src} alt={filename} />
       ) : type === 'video' ? (
-        <video playsInline disablePictureInPicture controls preload="metadata">
+        <video playsInline disablePictureInPicture controls loop preload="metadata">
           <source src={src?.replace('.mp4', '.webm')} type="video/webm" />
           <source src={src} type="video/mp4" />
         </video>
@@ -251,7 +251,7 @@ export function EdgeMediaComponent({ url, type, filename, size, align }: SetMedi
       data-align={parseImageAlign(align) ?? undefined}
     />
   ) : type === 'video' ? (
-    <video playsInline disablePictureInPicture controls preload="metadata">
+    <video playsInline disablePictureInPicture controls loop preload="metadata">
       <source src={src?.replace('.mp4', '.webm')} type="video/webm" />
       <source src={src} type="video/mp4" />
     </video>

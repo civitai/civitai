@@ -355,3 +355,24 @@ describe('RenderRichText spoilers', () => {
     await expect.element(page.getByRole('img', { name: 'the ending' })).toBeInTheDocument();
   });
 });
+
+describe('RenderRichText body media', () => {
+  test('a video in the article body loops once played', async () => {
+    renderWithProviders(
+      <RenderRichText
+        content={{
+          type: 'doc',
+          content: [
+            {
+              type: 'media',
+              attrs: { url: '00000001-0000-4000-8000-000000000000', type: 'video' },
+            },
+          ],
+        }}
+      />
+    );
+
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+    expect(document.querySelector('video')?.loop).toBe(true);
+  });
+});

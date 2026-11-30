@@ -196,8 +196,18 @@ vi.mock('~/components/Cards/ModelCard', async () => {
 vi.mock('~/components/Cards/ImageCard', async () => {
   const useMedia = await levelGate();
   return {
-    ImageCard: function ImageCard({ data }: { data: (typeof mocks.rows.image)[number] }) {
-      return <div data-testid="image-card">{useMedia(data.nsfwLevel, data.url)}</div>;
+    ImageCard: function ImageCard({
+      data,
+      playInPlace,
+    }: {
+      data: (typeof mocks.rows.image)[number];
+      playInPlace?: boolean;
+    }) {
+      return (
+        <div data-testid="image-card" data-play-in-place={playInPlace ? 'true' : undefined}>
+          {useMedia(data.nsfwLevel, data.url)}
+        </div>
+      );
     },
   };
 });
@@ -277,6 +287,14 @@ describe('Civitai cards in an article', () => {
       { type: 'model', ids: [1, 4], browsingLevel: NsfwLevel.PG },
       { type: 'image', ids: [7], browsingLevel: NsfwLevel.PG },
     ]);
+  });
+
+  test('an image card in an article plays its video in place', async () => {
+    renderArticle(article([link('image', 7)]));
+
+    await expect
+      .element(page.getByTestId('image-card'))
+      .toHaveAttribute('data-play-in-place', 'true');
   });
 
   test('moving to another article starts its cards fresh', async () => {
