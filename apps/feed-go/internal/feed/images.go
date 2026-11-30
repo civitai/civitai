@@ -433,7 +433,7 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 	// `needsReview` and `metadata` override in place: raw for a moderator, else what a non-moderator may
 	// see of them (#11009). `blockedFor` as well: Node spreads it raw, but the list query leaves a
 	// non-moderator only rows where the two agree (ownerVisibleBlockedFor).
-	var needsReview, metadata, blockedFor any = strOrNil(r.NeedsReview), rawOrNil(r.Metadata), strOrNil(r.BlockedFor)
+	needsReview, metadata, blockedFor := strOrNil(r.NeedsReview), rawOrNil(r.Metadata), strOrNil(r.BlockedFor)
 	if !viewer.IsModerator {
 		needsReview = ownerVisibleNeedsReview(r.NeedsReview)
 		metadata = rawOrNil(stripServerOwnedMetadata(r.Metadata))

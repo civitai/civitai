@@ -102,7 +102,7 @@ func TestServerOwnedMetadataKeysMatchNode(t *testing.T) {
 	constRe := regexp.MustCompile(`(?m)^(?:export )?const (\w+)\s*=\s*'([^']*)'`)
 	arrayRe := regexp.MustCompile(`(?ms)^(?:export )?const (\w+)\s*=\s*\[(.*?)\]`)
 	for _, f := range files {
-		b, err := os.ReadFile(root + f)
+		b, err := os.ReadFile(root + f) //nolint:gosec // G304: a fixed list of this repo's source files
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,7 +140,7 @@ func TestServerOwnedMetadataKeysMatchNode(t *testing.T) {
 	}
 	node := append(resolve("BLOCK_PROVENANCE_METADATA_KEYS", 0), resolve("OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS", 0)...)
 	sort.Strings(node)
-	var goKeys []string
+	goKeys := make([]string, 0, len(serverOwnedMetadataKeys))
 	for k := range serverOwnedMetadataKeys {
 		goKeys = append(goKeys, k)
 	}
