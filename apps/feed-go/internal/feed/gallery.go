@@ -245,11 +245,15 @@ func (g *GalleryStore) PostWithheld(ctx context.Context, postIDs []int, viewerID
 	return withheld || found < len(hydrate.Unique(postIDs)), nil
 }
 
-// Withheld is isModelGalleryWithheld for resolved model ids: a taken-down or owner-only model
-// (canViewPoiModel) the viewer does not own. A viewerID <= 0 owns nothing.
+// Withheld is isModelGalleryWithheld for resolved model ids: a taken-down model the viewer does not
+// own, and with PostModelVisibility an owner-only model (canViewPoiModel) the viewer does not own. A
+// viewerID <= 0 owns nothing.
 func (g *GalleryStore) Withheld(ctx context.Context, modelIDs []int, viewerID int) (bool, error) {
 	if len(modelIDs) == 0 {
 		return false, nil
+	}
+	if !g.PostModelVisibility {
+		return g.takenDownWithheld(ctx, modelIDs, viewerID)
 	}
 	rows, err := g.DB.Query(ctx, `SELECT "userId", mode::text, poi FROM "Model" WHERE id = ANY($1::int[])`, modelIDs)
 	if err != nil {
@@ -267,6 +271,27 @@ func (g *GalleryStore) Withheld(ctx context.Context, modelIDs []int, viewerID in
 			return true, nil
 		}
 		if poi && (viewerID <= 0 || userID != viewerID) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// takenDownWithheld is Withheld with PostModelVisibility off, as before the owner-only rule
+// (feed-go-v0.0.61): a taken-down model the viewer does not own.
+func (g *GalleryStore) takenDownWithheld(ctx context.Context, modelIDs []int, viewerID int) (bool, error) {
+	rows, err := g.DB.Query(ctx, `SELECT "userId", mode::text FROM "Model" WHERE id = ANY($1::int[])`, modelIDs)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var userID int
+		var mode *string
+		if err := rows.Scan(&userID, &mode); err != nil {
+			return false, err
+		}
+		if mode != nil && *mode == "TakenDown" && userID != viewerID {
 			return true, nil
 		}
 	}

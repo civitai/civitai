@@ -146,8 +146,9 @@ func ServeV1(ctx context.Context, d *V1Deps, req V1Request) (*V1Answer, error) {
 	if req.RegionRestricted {
 		level = browsing.SFWLevels
 	}
-	// A minor or SFW-only model's images are served only at its gallery's held level, and a taken-down or
-	// owner-only model's not at all (its owner and moderators included, on this route).
+	// A minor or SFW-only model's images are served only at its gallery's held level, and a taken-down
+	// model's, or with FEED_GO_POST_MODEL_VISIBILITY an owner-only model's, not at all (its owner and
+	// moderators included, on this route).
 	if in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 {
 		modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID, nil)
 		if err != nil {

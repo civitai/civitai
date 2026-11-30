@@ -1062,8 +1062,9 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	}
 	level, _ := in.ApplyDomainCap(req.Cap, viewer.IsModerator)
 
-	// The gallery gates (moderators are exempt from both): a taken-down or owner-only model's images only to its
-	// owner, a minor or SFW-only model's only at its held level.
+	// The gallery gates (moderators are exempt from both): a taken-down model's images, and with
+	// FEED_GO_POST_MODEL_VISIBILITY an owner-only model's, only to its owner; a minor or SFW-only
+	// model's only at its held level.
 	if !viewer.IsModerator && (in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 || len(in.PostIDs) > 0) {
 		modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID, in.PostIDs)
 		if err != nil {
@@ -1076,9 +1077,10 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		if err != nil {
 			return nil, err
 		}
-		if withheld && viewer.ID > 0 && (in.PostID != 0 || len(in.PostIDs) > 0) {
+		if withheld && d.Gallery.PostModelVisibility && viewer.ID > 0 && (in.PostID != 0 || len(in.PostIDs) > 0) {
 			// A post's author still sees its images on another's owner-only model; the model's own
-			// gallery stays its owner's.
+			// gallery stays its owner's (FEED_GO_POST_MODEL_VISIBILITY; off, only a taken-down model
+			// withholds, and its author is not exempt).
 			withheld, err = postGalleryWithheld(ctx, d, in, viewer.ID)
 			if err != nil {
 				return nil, err

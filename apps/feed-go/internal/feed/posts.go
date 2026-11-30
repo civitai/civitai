@@ -197,7 +197,8 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	}
 	browsingLevel, preCap := in.ApplyDomainCap(req.Cap, viewer.IsModerator)
 
-	// Model-gallery gates: settings, the held level of minor / SFW-only models, taken-down and owner-only models.
+	// Model-gallery gates: settings, the held level of minor / SFW-only models, taken-down models, and
+	// owner-only ones with FEED_GO_POST_MODEL_VISIBILITY.
 	var modelIDs []int
 	if in.ModelID != 0 {
 		modelIDs = append(modelIDs, in.ModelID)
