@@ -52,7 +52,7 @@ const { acceptImage, closedAppellants, resolveImageAppeal } = await import(
 const SCHEMA = `
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
 CREATE TABLE "Image" (
-  "id" INTEGER PRIMARY KEY,
+  "id" INTEGER PRIMARY KEY, type text NOT NULL DEFAULT 'image',
   "userId" INTEGER,
   "needsReview" TEXT,
   "blockedFor" TEXT,

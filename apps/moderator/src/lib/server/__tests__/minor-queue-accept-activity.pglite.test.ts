@@ -58,7 +58,8 @@ CREATE TABLE "Image" (
   "poi" BOOLEAN NOT NULL DEFAULT FALSE,
   "scannedAt" TIMESTAMP(3),
   "nsfwLevel" INTEGER NOT NULL DEFAULT 0,
-  "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT FALSE
+  "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT FALSE,
+  type TEXT NOT NULL DEFAULT 'image'
 );
 CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
 CREATE TABLE "JobQueue" ("type" TEXT, "entityType" TEXT, "entityId" INTEGER, "data" JSONB,

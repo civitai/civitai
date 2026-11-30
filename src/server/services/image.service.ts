@@ -2,6 +2,7 @@ import {
   SONGS_UNAVAILABLE_MESSAGE,
   songAllowsRemix,
 } from '~/shared/form-graph/generation/audio/song-metadata';
+import { tagLevelRecomputeSql } from '~/server/utils/tag-level-recompute-sql';
 import { rerateSongOfRatedCover } from '~/server/services/audio-scan/song-rating';
 import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
 import {
@@ -1983,9 +1984,8 @@ export async function updateNsfwLevel(ids: number | number[]) {
   if (!Array.isArray(ids)) ids = [ids];
   ids = [...new Set(ids)]; // dedupe
   if (!ids.length) return;
-  await dbWrite.$executeRawUnsafe(
-    `SELECT update_nsfw_levels_new(ARRAY[${ids.join(',')}]::integer[])`
-  );
+  const recompute = tagLevelRecomputeSql(ids);
+  if (recompute) await dbWrite.$executeRawUnsafe(recompute);
   await refreshImageLevelCaches(ids);
 }
 
