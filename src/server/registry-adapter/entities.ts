@@ -10,9 +10,13 @@ import {
   collectionSchemaDocuments,
   deriveCollectionMajors,
   exportedCollections,
+  manifestHistory,
   manifestHistoryAsOf,
 } from '~/server/registry-adapter/collection-schema';
-import type { EnforcedManifest } from '~/server/registry-adapter/collection-schema';
+import type {
+  EnforcedManifest,
+  MajorDerivation,
+} from '~/server/registry-adapter/collection-schema';
 import type { ListingStoreFields } from '~/server/registry-adapter/catalog-source';
 import type { ApprovedRelease } from '~/server/registry-adapter/release';
 import {
@@ -454,16 +458,25 @@ export function buildEntities(
       : new Set<string>();
     const releases = new Map<string, Entity>();
     if (publishable && derivation) {
+      // A release reviewed AFTER the block's revision is outside the history as of it. That is not
+      // only a read race: a backfilled release (`backfillPublishRequest`) is approved with
+      // `reviewedAt = now()` and never writes the block row, so it stays outside until something
+      // else does. It is still a release, published as it was before the cut: its collections come
+      // from the uncut history, derived only when such a release exists. The schemas and streams
+      // keep the cut derivation.
+      let uncut: MajorDerivation | null = null;
+      const collectionMajorsOf = (id: string): ReadonlyMap<string, number> =>
+        derivation.stepMajors.get(id) ??
+        (uncut ??= deriveCollectionMajors(
+          manifestHistory(app.approved, block.manifest)
+        )).stepMajors.get(id) ??
+        new Map<string, number>();
       for (const r of app.approved) {
-        // An approval reviewed after the block's revision is not in the history as of it
-        // (`manifestHistoryAsOf`): the block row this read saw predates it, so it is published by
-        // the read that sees that row, never here with no collections.
-        if (!derivation.stepMajors.has(r.id)) continue;
         const skipRelease = (reason: string) =>
           onSkip(`release ${r.id} of ${slug} skipped: ${reason}`);
         const urn = urnOrSkip({ kind: 'release', slug, version: r.version }, skipRelease);
         if (urn === null) continue;
-        const collectionUrns = [...(derivation.stepMajors.get(r.id) ?? new Map<string, number>())]
+        const collectionUrns = [...collectionMajorsOf(r.id)]
           .filter(([collection]) => exported.has(collection))
           .map(([collection, major]) => [
             collection,

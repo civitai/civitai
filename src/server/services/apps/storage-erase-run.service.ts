@@ -34,7 +34,6 @@ import type {
 } from '~/server/services/apps/doc-store';
 import { getDocStoreMaintenance } from '~/server/services/apps/doc-store-maintenance.instance';
 import {
-  approvedAsOf,
   enforcedManifestOf,
   readApprovedHistory,
 } from '~/server/services/apps/doc-store-schema-major';
@@ -53,10 +52,14 @@ import {
   DocStoreMigrationPendingError,
   isDocStoreError,
 } from '~/server/services/apps/doc-store.types';
-import type { CollectionMajors, MigrateStep } from '~/server/services/apps/storage-schema-majors';
+import type {
+  CollectionMajors,
+  EnforcedManifest,
+  MigrateStep,
+} from '~/server/services/apps/storage-schema-majors';
 import {
   deriveCollectionMajors,
-  manifestHistory,
+  manifestHistoryAsOf,
 } from '~/server/services/apps/storage-schema-majors';
 import type { MigrationMutationOp } from '~/server/services/apps/storage-schema-migrations';
 import { applyMigrationOps } from '~/server/services/apps/storage-schema-migrations';
@@ -361,16 +364,17 @@ export async function loadEraseTarget(
   ]);
   const enforced = enforcedManifestOf(head);
   if (!enforced) return { kind: 'superseded' };
-  return eraseTargetOf(run, approvedAsOf(approved ?? [], enforced.revision), enforced.manifest);
+  return eraseTargetOf(run, approved ?? [], enforced);
 }
 
 /** {@link loadEraseTarget}'s rule over the history it read (pure). */
 export function eraseTargetOf(
   run: Pick<StorageEraseRun, 'publishRequestId' | 'collection' | 'paths'>,
   approved: readonly { id: string; manifest: unknown; reviewedAt: Date | null }[],
-  head: unknown
+  head: EnforcedManifest
 ): EraseTarget {
-  const steps = manifestHistory(approved, head);
+  // The approved history as of the enforced manifest's revision: the stamps' own derivation.
+  const steps = manifestHistoryAsOf(approved, head);
   const derivation = deriveCollectionMajors(steps);
   const majors = derivation.collections.get(run.collection);
   const erasingMajor = derivation.stepMajors.get(run.publishRequestId)?.get(run.collection);

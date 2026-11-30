@@ -1370,10 +1370,13 @@ async function run(
       // so a refusal spends no scan. Its pass pins the store write to the version it was shown.
       const writeOp = route.op;
       const writeKey = route.op === 'put' || route.op === 'delete' ? route.key : undefined;
-      const decide = () =>
+      // A hooked collection's `before` is read through `coll`: while serve-time reads are on, it is
+      // the SERVED body, the shape `after` and the client use (a renamed field is under its new
+      // name in all three). Off, or with no hook, `coll` as it is.
+      const decide = async () =>
         gateHook({
           access,
-          coll,
+          coll: decl.hook ? await servedCollection(access, coll) : coll,
           store,
           op: writeOp,
           key: writeKey,

@@ -93,11 +93,24 @@ describe('buildEntities: releases as of the block', () => {
       ) ?? []
     ).map((e) => e.urn);
 
-  it('🔴 an approval reviewed after the block’s revision is not published from this read', () => {
-    expect(releaseUrns(day(2, 12))).toEqual([
+  it('🔴 a release reviewed after the block’s revision (a backfilled W1 request) is still published, with the collections it had before the cut', () => {
+    // `backfillPublishRequest` approves with reviewedAt = now() and never writes the block row.
+    const backfilled = catalogApp(day(2, 12));
+    backfilled.approved = [
+      release('pubreq_a', S1, 1),
+      { ...release('pubreq_backfill', S2, 5), version: '1.0.2' },
+    ];
+    const sets = buildEntities([backfilled], { baseUrl: 'https://site.example' });
+    expect((sets.get(APP_RELEASE_SCHEMA) ?? []).map((e) => e.urn)).toEqual([
       'urn:apps.civitai.com:app/fern-board@1.0.1',
       'urn:apps.civitai.com:app/fern-board@1.0.2',
     ]);
+    // The same bodies the uncut history gives (revision unknown: no cut).
+    const uncut = catalogApp(undefined);
+    uncut.approved = backfilled.approved;
+    expect(buildEntities([backfilled], { baseUrl: 'https://site.example' })).toEqual(
+      buildEntities([uncut], { baseUrl: 'https://site.example' })
+    );
   });
 
   it('control: with no revision every approval is a release, as before', () => {

@@ -296,7 +296,7 @@ describe('eraseTargetOf', () => {
     const target = eraseTargetOf(
       { publishRequestId: 'pubreq_E2', collection: 'cards', paths: ['/bio'] },
       HISTORY,
-      V2
+      { manifest: V2, revision: null }
     );
     expect(target.kind).toBe('ready');
     const ready = target as Extract<EraseTarget, { kind: 'ready' }>;
@@ -309,12 +309,28 @@ describe('eraseTargetOf', () => {
     expect(Object.hasOwn(ready.collection, 'schemaMajor')).toBe(false);
   });
 
+  it('🔴 the history is cut at the enforced manifest’s revision (manifestHistoryAsOf)', () => {
+    // E3 was approved after the head was read: counted, V2 → V1 → V2 reads as two extra mints.
+    const later = [
+      ...HISTORY,
+      { id: 'pubreq_E3', manifest: V1, reviewedAt: new Date('2026-10-20T00:00:00.000Z') },
+    ];
+    const target = eraseTargetOf(
+      { publishRequestId: 'pubreq_E2', collection: 'cards', paths: ['/bio'] },
+      later,
+      { manifest: V2, revision: '2026-10-10T00:00:00.000Z' }
+    );
+    expect(target.kind).toBe('ready');
+    const ready = target as Extract<EraseTarget, { kind: 'ready' }>;
+    expect(ready.majors.migrations).toEqual([null, [{ op: 'remove', path: '/bio' }]]);
+  });
+
   it('🔴 fails closed when the erasing major carries no remove step for an erased path', () => {
     expect(
       eraseTargetOf(
         { publishRequestId: 'pubreq_E2', collection: 'cards', paths: ['/email'] },
         HISTORY,
-        V2
+        { manifest: V2, revision: null }
       )
     ).toEqual({
       kind: 'failed',
@@ -327,7 +343,7 @@ describe('eraseTargetOf', () => {
       eraseTargetOf(
         { publishRequestId: 'pubreq_GONE', collection: 'cards', paths: ['/bio'] },
         HISTORY,
-        V2
+        { manifest: V2, revision: null }
       )
     ).toEqual({
       kind: 'failed',

@@ -133,13 +133,6 @@ export function createCollectionMajorsResolver(deps: {
   };
 }
 
-/** {@link createCollectionMajorsResolver}'s stamp half, for a caller that needs only that. */
-export function createSchemaMajorResolver(
-  deps: Parameters<typeof createCollectionMajorsResolver>[0]
-): SchemaMajorResolver {
-  return createCollectionMajorsResolver(deps).schemaMajor;
-}
-
 /**
  * 🔴 An app's approved publish requests from the PRIMARY, whichever database the enforced manifest
  * came from (see EXACT above), as `manifestHistoryAsOf` takes them. The one read of the history

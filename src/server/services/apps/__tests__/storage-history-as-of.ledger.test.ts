@@ -12,24 +12,28 @@ import { describe, expect, it } from 'vitest';
  *
  * Static: it reads the source. It pins the RELATIONSHIP, both ways: the set of files that derive
  * majors is exactly the ledger below (a new caller fails until it is added here), and each listed
- * caller's every `deriveCollectionMajors(` call takes `manifestHistoryAsOf(` directly, unless the
- * ledger exempts it with a reason. The behaviour of the cut is pinned by
+ * caller makes exactly the ledger's count of `manifestHistoryAsOf(` and `deriveCollectionMajors(`
+ * calls, the uncut history (`manifestHistory(`) appearing only where the ledger gives a reason. The behaviour of the cut is pinned by
  * `doc-store-schema-major.test.ts` and `registry-adapter/__tests__/collection-family-as-of.test.ts`.
  */
 
 const SRC = path.resolve(__dirname, '../../../..');
 const MAJORS_MODULE = 'server/services/apps/storage-schema-majors.ts';
 
-/** Every production file that derives majors: `as-of`, or an exemption's reason. */
-const LEDGER: Record<string, 'as-of' | { exempt: string }> = {
-  'server/services/apps/doc-store-schema-major.ts': 'as-of',
-  'server/services/apps/doc-store-viewer-usage.service.ts': 'as-of',
-  'server/registry-adapter/entities.ts': 'as-of',
-  'server/registry-adapter/doc-streams.ts': 'as-of',
-  'server/services/apps/storage-erase-run.service.ts': {
-    exempt:
-      'eraseTargetOf derives over a history its one caller (loadEraseTarget) already cut with approvedAsOf, read from the primary',
+/**
+ * Every production file that derives majors: how many of its `deriveCollectionMajors(` calls take
+ * `manifestHistoryAsOf(` directly, and, where it also replays the UNCUT history, why.
+ */
+const LEDGER: Record<string, { asOf: number; uncut?: string }> = {
+  'server/services/apps/doc-store-schema-major.ts': { asOf: 1 },
+  'server/services/apps/doc-store-viewer-usage.service.ts': { asOf: 1 },
+  'server/registry-adapter/doc-streams.ts': { asOf: 1 },
+  'server/registry-adapter/entities.ts': {
+    asOf: 1,
+    uncut:
+      'a RELEASE reviewed after the block revision (a backfilled W1 request never writes the block row) keeps the collections it had before the cut; schemas and streams use the cut derivation',
   },
+  'server/services/apps/storage-erase-run.service.ts': { asOf: 1 },
 };
 
 function productionFiles(dir: string, out: string[] = []): string[] {
@@ -69,30 +73,14 @@ describe('the approved history as of the revision: one function for every deriva
     expect(deriving).toEqual(Object.keys(LEDGER).sort());
   });
 
-  it.each(Object.entries(LEDGER).filter(([, v]) => v === 'as-of'))(
-    '🔴 %s derives only from manifestHistoryAsOf, never the uncut history',
-    (file) => {
+  it.each(Object.entries(LEDGER))(
+    '🔴 %s derives from manifestHistoryAsOf; the uncut history only where the ledger says why',
+    (file, entry) => {
       const text = files.find((f) => f.file === file)?.text ?? '';
-      const args = [...text.matchAll(/\bderiveCollectionMajors\(\s*([A-Za-z_$][\w$]*)\(/g)].map(
-        (m) => m[1]
-      );
       const calls = text.match(/\bderiveCollectionMajors\(/g)?.length ?? 0;
-      expect(calls).toBeGreaterThan(0);
-      expect(args).toEqual(Array(calls).fill('manifestHistoryAsOf'));
-      expect(text).not.toMatch(/\bmanifestHistory\(/);
+      expect(text.match(/\bmanifestHistoryAsOf\(/g)?.length ?? 0).toBe(entry.asOf);
+      expect(calls).toBe(entry.asOf + (entry.uncut ? 1 : 0));
+      expect(/\bmanifestHistory\(/.test(text)).toBe(entry.uncut !== undefined);
     }
   );
-
-  it('the uncut history is called only where the ledger exempts it', () => {
-    const uncut = files
-      .filter(({ text }) => /\bmanifestHistory\(/.test(text))
-      .map(({ file }) => file)
-      .sort();
-    expect(uncut).toEqual(
-      Object.entries(LEDGER)
-        .filter(([, v]) => v !== 'as-of')
-        .map(([f]) => f)
-        .sort()
-    );
-  });
 });

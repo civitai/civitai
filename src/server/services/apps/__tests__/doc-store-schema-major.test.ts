@@ -4,11 +4,14 @@ import type { ApprovedManifest } from '~/server/services/apps/storage-schema-maj
 import {
   approvedAsOf,
   createCollectionMajorsResolver,
-  createSchemaMajorResolver,
   enforcedManifestOf,
   resolveSchemaMajor,
   resolveServedChain,
 } from '~/server/services/apps/doc-store-schema-major';
+
+/** The stamp half of the production resolver (`collectionMajors.schemaMajor`). */
+const stampResolver = (deps: Parameters<typeof createCollectionMajorsResolver>[0]) =>
+  createCollectionMajorsResolver(deps).schemaMajor;
 
 /**
  * The store-side major resolver: which major a production write is stamped with, when it reads
@@ -16,7 +19,7 @@ import {
  * adapter is `storage-schema-majors.agreement.test.ts`.)
  */
 
-type ReadApproved = Parameters<typeof createSchemaMajorResolver>[0]['readApproved'];
+type ReadApproved = Parameters<typeof createCollectionMajorsResolver>[0]['readApproved'];
 
 const APP = 'ab_MAJOR_6101';
 const OTHER_APP = 'ab_MAJOR_6202';
@@ -44,9 +47,9 @@ const head = (schema: unknown, revision: string | null = rev(20)) => ({
   revision,
 });
 
-describe('createSchemaMajorResolver', () => {
+describe('createCollectionMajorsResolver: the write stamp', () => {
   it('is the collection’s current major; an undeclared collection has none', async () => {
-    const resolve = createSchemaMajorResolver({
+    const resolve = stampResolver({
       readApproved: async () => [approved('pubreq_a', S1, 1), approved('pubreq_b', S2, 2)],
     });
     const h2 = head(S2);
@@ -57,7 +60,7 @@ describe('createSchemaMajorResolver', () => {
 
   it('no enforced manifest: no major, and no history read', async () => {
     const readApproved = vi.fn(async () => [approved('pubreq_a', S1, 1)]);
-    const resolve = createSchemaMajorResolver({ readApproved });
+    const resolve = stampResolver({ readApproved });
     expect(await resolve({ appBlockId: APP, head: undefined, collection: 'cards' })).toBeNull();
     expect(readApproved).not.toHaveBeenCalled();
   });
@@ -65,7 +68,7 @@ describe('createSchemaMajorResolver', () => {
   it('reads the history once per revision, and again when the revision changes (a rollback included)', async () => {
     let history = [approved('pubreq_a', S1, 1)];
     const readApproved = vi.fn(async () => history);
-    const resolve = createSchemaMajorResolver({ readApproved });
+    const resolve = stampResolver({ readApproved });
 
     expect(await resolve({ appBlockId: APP, head: head(S1, rev(1)), collection: 'cards' })).toBe(1);
     expect(await resolve({ appBlockId: APP, head: head(S1, rev(1)), collection: 'cards' })).toBe(1);
@@ -82,7 +85,7 @@ describe('createSchemaMajorResolver', () => {
 
   it('the key is the revision, never the manifest content: an unchanged revision is a hit', async () => {
     const readApproved = vi.fn(async () => [approved('pubreq_a', S1, 1)]);
-    const resolve = createSchemaMajorResolver({ readApproved });
+    const resolve = stampResolver({ readApproved });
     expect(await resolve({ appBlockId: APP, head: head(S1, rev(9)), collection: 'cards' })).toBe(1);
     // A different manifest object under the same revision (as each request reads a new copy).
     expect(await resolve({ appBlockId: APP, head: head(S2, rev(9)), collection: 'cards' })).toBe(1);
@@ -92,7 +95,7 @@ describe('createSchemaMajorResolver', () => {
   it('🔴 an approval reviewed after the revision is not in its history (a manifest read just before an approve)', async () => {
     // The enforced manifest was read at S2 (day 2); the history, read a moment later, already
     // holds the next approval (day 3). Counted, it reads S2 → S1 → S2: two mints that never were.
-    const resolve = createSchemaMajorResolver({
+    const resolve = stampResolver({
       readApproved: async () => [
         approved('pubreq_a', S1, 1),
         approved('pubreq_b', S2, 2),
@@ -104,7 +107,7 @@ describe('createSchemaMajorResolver', () => {
 
   it('an unknown revision is never cached: every call derives', async () => {
     const readApproved = vi.fn(async () => [approved('pubreq_a', S1, 1)]);
-    const resolve = createSchemaMajorResolver({ readApproved });
+    const resolve = stampResolver({ readApproved });
     await resolve({ appBlockId: APP, head: head(S1, null), collection: 'cards' });
     await resolve({ appBlockId: APP, head: head(S1, null), collection: 'cards' });
     expect(readApproved).toHaveBeenCalledTimes(2);
@@ -115,7 +118,7 @@ describe('createSchemaMajorResolver', () => {
     const readApproved = vi.fn(
       () => new Promise<ApprovedManifest[]>((resolve) => (release = resolve))
     );
-    const resolve = createSchemaMajorResolver({ readApproved });
+    const resolve = stampResolver({ readApproved });
     const calls = [1, 2, 3].map(() =>
       resolve({ appBlockId: APP, head: head(S2, rev(4)), collection: 'cards' })
     );
@@ -129,7 +132,7 @@ describe('createSchemaMajorResolver', () => {
     const readApproved = vi.fn(async (appBlockId: string) =>
       appBlockId === APP ? [approved('pubreq_a', S1, 1), approved('pubreq_b', S2, 2)] : []
     );
-    const resolve = createSchemaMajorResolver({ readApproved });
+    const resolve = stampResolver({ readApproved });
     expect(await resolve({ appBlockId: APP, head: head(S2), collection: 'cards' })).toBe(2);
     expect(await resolve({ appBlockId: OTHER_APP, head: head(S2), collection: 'cards' })).toBe(1);
     expect(readApproved.mock.calls.map(([id]) => id)).toEqual([APP, OTHER_APP]);
@@ -141,7 +144,7 @@ describe('createSchemaMajorResolver', () => {
       .fn<ReadApproved>()
       .mockRejectedValueOnce(new Error('replica blip'))
       .mockResolvedValueOnce([approved('pubreq_a', S1, 1)]);
-    const resolve = createSchemaMajorResolver({ readApproved, onError });
+    const resolve = stampResolver({ readApproved, onError });
     expect(await resolve({ appBlockId: APP, head: head(S1), collection: 'cards' })).toBeNull();
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'replica blip' }), APP);
     expect(await resolve({ appBlockId: APP, head: head(S1), collection: 'cards' })).toBe(1);
