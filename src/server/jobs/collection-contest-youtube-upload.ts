@@ -105,7 +105,8 @@ export const contestCollectionYoutubeUpload = createJob(
               continue;
             }
 
-            // No record is kept for a withheld item; it is re-read on every run.
+            // No record is kept for a withheld item; it is re-read each run only while setLastRun
+            // stays commented out.
             if (!(await mayLeaveSite(item.imageId))) continue;
 
             const callbackUrl = `${env.NEXT_PUBLIC_BASE_URL}/api/webhooks/youtube-upload?token=${env.WEBHOOK_TOKEN}`;

@@ -1834,7 +1834,7 @@ export async function pickWinnersForChallenge(
         userCategories,
         { limit: Infinity, perUserBest: false }
       );
-      // Legacy ranks one entry per user, its best by score, as it always has.
+      // Engines that do not dedupe after ranking take one entry per user, the best by score.
       const judgedEntries =
         judgingEngine.ranksFullField && judgingEngine.dedupesAfterRanking
           ? judgedField
