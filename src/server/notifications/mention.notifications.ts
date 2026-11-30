@@ -132,11 +132,8 @@ export const articleMentionsSql = (lastSent: string) => `
 const POST_VERDICT_SETTLE = '1 minute';
 
 /**
- * The post's title and description have a text-scan verdict and are not held for the csam queue
- * (`csamQueueHeldText`: a live hold, or a csam verdict no moderator dismissed, since the verdict is
- * recorded before its hold), as the article reader waits for `ingestion = 'Scanned'`. An edit to
- * that text marks the verdict Pending in its own transaction (`markPostTextVerdictStale`), and the
- * verdict's callback stamps `updatedAt` (`stampPostTextVerdict`) to bring the post back into the read.
+ * A text-scan verdict exists and the post is not held for the csam queue (`csamQueueHeldText`); the
+ * article reader waits on `ingestion = 'Scanned'` instead.
  */
 const postTextScannedAndNotHeld = (p: string) => `EXISTS (
             SELECT 1 FROM "EntityModeration" pem
