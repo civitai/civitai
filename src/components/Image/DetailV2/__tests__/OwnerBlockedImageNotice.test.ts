@@ -219,6 +219,12 @@ describe('OwnerBlockedImageNotice on a row whose reason is withheld', () => {
     expect(state.asked).toEqual([]);
   });
 
+  it('shows the neutral notice on a block held for review, whatever the hold', () => {
+    state.appealState = { data: { canAppeal: true }, isError: false };
+    const held = { blockedFor: null, ownerBlock: { appealable: false }, needsReview: 'review' };
+    expect(render(held)).toBe(IMAGE_REMOVED_TITLE + IMAGE_REMOVED_TEXT);
+  });
+
   it('stops offering the appeal once one is filed', () => {
     state.appealState = { data: { canAppeal: true }, isError: false };
     const filed = { blockedFor: null, ownerBlock: { appealable: true }, needsReview: 'appeal' };

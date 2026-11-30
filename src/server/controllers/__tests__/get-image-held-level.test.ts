@@ -201,7 +201,7 @@ describe('getImageHandler on a blocked image', () => {
   const PREVIEW = 'blocked-blur-hash';
   const VIDEO = 'blocked-video-id';
   function read(
-    row: { ingestion: string; blockedFor: string | null; nsfwLevel?: number },
+    row: { ingestion: string; blockedFor: string | null; nsfwLevel?: number; needsReview?: string },
     user: { id: number; isModerator?: boolean } = { id: UPLOADER }
   ) {
     heldLevels.mockResolvedValue(new Map());
@@ -276,9 +276,31 @@ describe('getImageHandler on a blocked image', () => {
   });
 
   it('gives the owner of a CSAM block the notice with no trace of the reason', async () => {
-    const result = await read({ ingestion: 'Blocked', blockedFor: BlockedReason.CSAM });
-    expect(result).toMatchObject({ blockedFor: null, ownerBlock: { appealable: false } });
+    const result = await read({
+      ingestion: 'Blocked',
+      blockedFor: BlockedReason.CSAM,
+      needsReview: 'csam',
+    });
     expect(JSON.stringify(result).toLowerCase()).not.toContain('csam');
+    expect(result).toMatchObject({
+      blockedFor: null,
+      needsReview: 'review',
+      ownerBlock: { appealable: false },
+    });
+  });
+
+  it.each(['poi', 'minor'])('tells the owner of a %s hold only that it is held', async (hold) => {
+    const result = await read({ ingestion: 'Scanned', blockedFor: null, needsReview: hold });
+    expect(result.needsReview).toBe('review');
+  });
+
+  it('tells the owner their appeal is under review', async () => {
+    const result = await read({
+      ingestion: 'Blocked',
+      blockedFor: BlockedReason.Moderated,
+      needsReview: 'appeal',
+    });
+    expect(result.needsReview).toBe('appeal');
   });
 
   it('withholds the reason from another user and sends them no owner verdict', async () => {
@@ -296,10 +318,10 @@ describe('getImageHandler on a blocked image', () => {
     ["another user's image", 5],
   ])('gives a moderator the raw reason on %s', async (_, id) => {
     const result = await read(
-      { ingestion: 'Blocked', blockedFor: BlockedReason.CSAM },
+      { ingestion: 'Blocked', blockedFor: BlockedReason.CSAM, needsReview: 'csam' },
       { id, isModerator: true }
     );
-    expect(result.blockedFor).toBe(BlockedReason.CSAM);
+    expect(result).toMatchObject({ blockedFor: BlockedReason.CSAM, needsReview: 'csam' });
   });
 });
 

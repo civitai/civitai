@@ -3,6 +3,7 @@ import { assertMayLoosenImagesAs } from '~/server/services/moderator-withheld.se
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { TRPCError } from '@trpc/server';
 import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
+import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
 import { isAppealableImage } from '~/shared/utils/appeal';
 import {
   ImageSort,
@@ -1291,13 +1292,14 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
       ownerViewerId === result.user.id && result.blockedFor
         ? { appealable: isAppealableImage(result) }
         : null;
-    const viewed = {
-      ...result,
-      blockedFor: actsAsModerator(ctx)
-        ? result.blockedFor
-        : ownerVisibleBlockedFor(result.blockedFor),
-      ownerBlock,
-    };
+    const viewed = actsAsModerator(ctx)
+      ? { ...result, ownerBlock }
+      : {
+          ...result,
+          blockedFor: ownerVisibleBlockedFor(result.blockedFor),
+          needsReview: ownerVisibleNeedsReview(result.needsReview),
+          ownerBlock,
+        };
     // The CDN does not serve a blocked image; the owner loads it from the owner retracted-media route.
     if (reviewedBlocks && servable && result.blockedFor != null && !ownerMediaAllowed(result))
       return { ...withoutMedia(viewed), ownerRetractedMedia: true as const };
