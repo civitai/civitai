@@ -12,8 +12,11 @@ import { REASON_PATTERN } from '~/server/prom/feed-go-ssr-prefetch.metrics';
 
 /** What became of one forwarded call. */
 export const FEED_GO_FORWARD_OUTCOMES = [
-  // The Go service answered the route (a result, its own tRPC error, any REST status of its own).
+  // The Go service answered the route with a 200 (or Next's 304 to a conditional request).
   'served',
+  // The Go service answered with another status of its own, no hand-back reason (a route's 4xx such as
+  // `[id]`'s 404 or a fixed answer, the 451, a tRPC error, a 503 without a reason): passed on as is.
+  'go_status',
   // The Go service did not compute it and answered its 503 (`reason`): written or thrown as is.
   'handed_back',
   // An answer that is not the route's (no x-feed-go-served: the mux's 404 of a release without the
@@ -60,8 +63,9 @@ const outcomeCounter = registerInstrumentationMetric(
       name: OUTCOMES,
       help:
         'Calls forwarded to the Go feed service by a route whose Node implementation is deleted, by ' +
-        'route, outcome (served, handed_back, rejected, timeout, error, off) and, for handed_back, the ' +
-        "Go service's reason (other when unreadable; none otherwise). Every outcome but served is a 503.",
+        'route, outcome (served, go_status, handed_back, rejected, timeout, error, off) and, for ' +
+        "handed_back, the Go service's reason (other when unreadable; none otherwise). served is a 200 (or " +
+        '304); go_status passes on the status the Go route wrote; every other outcome is a 503.',
       labelNames: ['route', 'outcome', 'reason'],
       registers: [instrumentationRegistry],
     })

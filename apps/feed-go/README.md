@@ -35,11 +35,14 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 |                                   | `POST /internal/shadow/api/v1/models`, `…/models/id`   | shadow comparison of the REST model endpoints, body and response headers (DESIGN.md §16)                                                        |
 |                                   | `GET /debug/pprof/…`                                   | `net/http/pprof`, only with `FEED_GO_PPROF=true` (default off; DESIGN.md §10.2)                                                                 |
 
-A public route named in `FEED_GO_HANDBACK_OFF` (comma-separated endpoint labels, default empty; set
+A public route named in `FEED_GO_HANDBACK_OFF` (comma-separated endpoint labels: `as-posts`,
+`model-getall`, `infinite`, `v1-images`, `v1-models`, `v1-models-id`, `site-search`; default empty; set
 only once that route's Node implementation is deleted), or one request carrying `X-Feed-Go-No-Handback`,
 never hands back: a request it does not compute is answered here with an explicit 503 (the tRPC error
 envelope, or a REST JSON body) carrying `X-Feed-Go-Served: go` and the reason in
-`X-Feed-Go-Handback-Reason`; the fallback is counted as before (DESIGN.md §20).
+`X-Feed-Go-Handback-Reason`; the fallback is counted as before (DESIGN.md §20). A listed route still
+needs its `FEED_GO_*_FALLBACK_URL` set (startup refuses it otherwise): the URL decides that the route
+is mounted, and it is never dialled once the route is listed.
 
 A request from a blocked region (`REGION_BLOCK_CONFIG`) is handed to the Node app, which answers its
 451, unless `FEED_GO_ANSWER_REGION_BLOCKED=true` (default off): then every public route writes that

@@ -280,6 +280,18 @@ const TRPC_CODES = new Set<string>([
   'CLIENT_CLOSED_REQUEST',
 ]);
 
+/**
+ * The outcome of an answer the Go route wrote (it carries x-feed-go-served): `handed_back` when it names
+ * a hand-back reason (its hand-back-off 503); `served` only for a 200, or Next's 304 to a conditional
+ * request (the 200's body is the client's already); `go_status` for any other status it wrote itself
+ * (a route's own 4xx such as `[id]`'s 404 or a fixed answer, the 451, a tRPC error, a 503 without a
+ * reason). Each is still returned, thrown or written as the Go route wrote it.
+ */
+export function servedOutcome(status: number, reason: string | undefined): ForwardOutcome {
+  if (reason) return 'handed_back';
+  return status === 200 || status === 304 ? 'served' : 'go_status';
+}
+
 export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
   const { config } = deps;
   const send = deps.send ?? nodeSend;
@@ -368,7 +380,7 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
       } catch {
         throw unavailable(procedure, 'rejected');
       }
-      record(procedure, 'served');
+      record(procedure, servedOutcome(sent.res.status, reason), reason);
       return value;
     }
     if (envelope && typeof envelope === 'object' && envelope.error) {
@@ -380,7 +392,7 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
       }
       const code = shape?.data?.code;
       if (typeof code === 'string' && TRPC_CODES.has(code)) {
-        record(procedure, reason ? 'handed_back' : 'served', reason);
+        record(procedure, servedOutcome(sent.res.status, reason), reason);
         throw new TRPCError({
           code: code as TRPCErrorCode,
           message: typeof shape?.message === 'string' ? shape.message : FORWARD_UNAVAILABLE_MESSAGE,
@@ -426,7 +438,7 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
       return writeUnavailable(res);
     }
     const reason = headerValue(sent.res.headers[FEED_GO_HANDBACK_REASON]);
-    record(route, reason ? 'handed_back' : 'served', reason);
+    record(route, servedOutcome(sent.res.status, reason), reason);
     const drop = hopByHop(sent.res.headers);
     for (const [name, value] of Object.entries(sent.res.headers)) {
       const n = name.toLowerCase();

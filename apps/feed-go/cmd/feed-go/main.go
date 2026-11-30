@@ -921,7 +921,13 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Error("flag not read; every hubId request falls back", "flag", server.UserHubsFlag, "err", err)
 	}
-	if err := server.CheckHandBackOff(cfg.HandBackOff); err != nil {
+	fallbackSet := map[string]bool{
+		"FEED_GO_FALLBACK_URL":           cfg.FallbackURL != "",
+		"FEED_GO_V1_FALLBACK_URL":        mc.FallbackURL != "",
+		"FEED_GO_V1_IMAGES_FALLBACK_URL": mc.ImagesFallbackURL != "",
+		"FEED_GO_SEARCH_FALLBACK_URL":    sc.FallbackURL != "",
+	}
+	if err := server.CheckHandBackOff(cfg.HandBackOff, func(env string) bool { return fallbackSet[env] }); err != nil {
 		return err
 	}
 	if len(cfg.HandBackOff) > 0 {

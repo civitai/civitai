@@ -5435,8 +5435,13 @@ and the app's replacement for the route (a thin forwarder, below) would only sen
 loop. So deletion turns the route's hand-back off.
 
 **The switch.** `FEED_GO_HANDBACK_OFF` is a comma-separated list of public route endpoint labels
-(`as-posts`, `model-getall`, `infinite`, `v1-images`, `v1-models`, `v1-models-id`, `search`); an
-unknown label fails startup. For a listed route, every request that would be handed back is answered
+(`as-posts`, `model-getall`, `infinite`, `v1-images`, `v1-models`, `v1-models-id`, `site-search`);
+an unknown label fails startup, and so does a listed route whose fallback URL is unset. 🔴 A
+hand-back-off route still needs its `FEED_GO_*_FALLBACK_URL` (`FEED_GO_FALLBACK_URL` for the tRPC
+routes, `FEED_GO_V1_FALLBACK_URL`, `FEED_GO_V1_IMAGES_FALLBACK_URL`, `FEED_GO_SEARCH_FALLBACK_URL`):
+it decides that the route is mounted at all (`publicRoutes`; without it a REST route is the mux's 404
+and a tRPC route answers its own `INTERNAL_SERVER_ERROR` before any hand-back), and it is never
+dialled once the route is listed. For a listed route, every request that would be handed back is answered
 here instead with an explicit 503 (`handback_off.go`), and nothing is proxied:
 
 - tRPC: the tRPC error envelope of `SERVICE_UNAVAILABLE` (HTTP 503) for one unbatched query, in the

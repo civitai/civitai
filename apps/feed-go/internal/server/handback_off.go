@@ -83,19 +83,48 @@ func writeHandBackOff(w http.ResponseWriter, r *http.Request, endpoint, reason s
 	_, _ = w.Write(handBackOffBody) //nolint:gosec // G705: a constant JSON body, not reflected input
 }
 
+// HandBackOffFallbackEnv is, for each public route's endpoint label, the env var of the fallback upstream
+// whose presence mounts that route (publicRoutes): a REST route is not mounted at all without it, and a
+// tRPC route without FEED_GO_FALLBACK_URL answers its own INTERNAL_SERVER_ERROR before handBack. So a
+// hand-back-off route still needs it set; it is never dialled once the route is listed.
+var HandBackOffFallbackEnv = map[string]string{
+	EndpointAsPosts:     "FEED_GO_FALLBACK_URL",
+	EndpointModelGetAll: "FEED_GO_FALLBACK_URL",
+	EndpointInfinite:    "FEED_GO_FALLBACK_URL",
+	EndpointV1Models:    "FEED_GO_V1_FALLBACK_URL",
+	EndpointV1ModelsID:  "FEED_GO_V1_FALLBACK_URL",
+	EndpointV1Images:    "FEED_GO_V1_IMAGES_FALLBACK_URL",
+	EndpointSearch:      "FEED_GO_SEARCH_FALLBACK_URL",
+}
+
 // CheckHandBackOff refuses a FEED_GO_HANDBACK_OFF naming anything but a public route's endpoint label
-// (ServedEndpoints): a typo would otherwise leave that route handing back, silently.
-func CheckHandBackOff(set map[string]bool) error {
-	var unknown []string
+// (ServedEndpoints), since a typo would otherwise leave that route handing back silently, and one naming
+// a route whose fallback URL is unset (fallbackSet reports whether an env var in
+// HandBackOffFallbackEnv is set), since that route is then unmounted (the mux's 404) or answers its
+// own INTERNAL_SERVER_ERROR, never the hand-back-off 503.
+func CheckHandBackOff(set map[string]bool, fallbackSet func(env string) bool) error {
+	labels := make([]string, 0, len(set))
 	for e := range set {
-		if !slices.Contains(ServedEndpoints, e) {
+		labels = append(labels, e)
+	}
+	sort.Strings(labels)
+	var unknown, unmounted []string
+	for _, e := range labels {
+		env, ok := HandBackOffFallbackEnv[e]
+		switch {
+		case !ok || !slices.Contains(ServedEndpoints, e):
 			unknown = append(unknown, e)
+		case !fallbackSet(env):
+			unmounted = append(unmounted, e+" needs "+env)
 		}
 	}
-	if len(unknown) == 0 {
-		return nil
+	if len(unknown) > 0 {
+		return fmt.Errorf("FEED_GO_HANDBACK_OFF names %s, not among the public routes %s",
+			strings.Join(unknown, ","), strings.Join(ServedEndpoints, ","))
 	}
-	sort.Strings(unknown)
-	return fmt.Errorf("FEED_GO_HANDBACK_OFF names %s, not among the public routes %s",
-		strings.Join(unknown, ","), strings.Join(ServedEndpoints, ","))
+	if len(unmounted) > 0 {
+		return fmt.Errorf("FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): %s",
+			strings.Join(unmounted, "; "))
+	}
+	return nil
 }

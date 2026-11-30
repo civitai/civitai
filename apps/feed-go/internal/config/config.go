@@ -186,7 +186,7 @@ type Config struct {
 	// proxied to the Node app unchanged.
 	ServeInfinite bool
 	// HandBackOff is FEED_GO_HANDBACK_OFF (default empty): a comma-separated list of public route
-	// endpoint labels (as-posts, model-getall, infinite, v1-images, v1-models, v1-models-id, search)
+	// endpoint labels (as-posts, model-getall, infinite, v1-images, v1-models, v1-models-id, site-search)
 	// that no longer hand back to the Node app: a request not answered there is this service's 503
 	// (server.HandBackOff, DESIGN.md §20). Set only once that route's Node implementation is deleted.
 	// An unknown label fails startup (main).

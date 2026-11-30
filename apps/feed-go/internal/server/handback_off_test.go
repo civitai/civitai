@@ -254,16 +254,50 @@ func TestHandBackOffLeavesEvalModeAlone(t *testing.T) {
 	}
 }
 
-// An unknown label in FEED_GO_HANDBACK_OFF fails startup instead of leaving a route handing back.
+// FEED_GO_HANDBACK_OFF fails startup on an unknown label (a procedure name, the old `search`), and on
+// a listed route whose fallback URL is unset: the URL decides that the route is mounted, so without it
+// the route would answer the mux's 404 or its own INTERNAL_SERVER_ERROR, never the hand-back-off 503.
 func TestCheckHandBackOff(t *testing.T) {
-	if err := CheckHandBackOff(map[string]bool{EndpointInfinite: true, EndpointSearch: true}); err != nil {
-		t.Fatalf("known labels: %v", err)
+	all := func(string) bool { return true }
+	without := func(missing string) func(string) bool {
+		return func(env string) bool { return env != missing }
 	}
-	if err := CheckHandBackOff(nil); err != nil {
-		t.Fatalf("empty: %v", err)
+	cases := []struct {
+		name     string
+		labels   []string
+		fallback func(string) bool
+		wantErr  string // "" = accepted
+	}{
+		{"empty", nil, without("FEED_GO_FALLBACK_URL"), ""},
+		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search"}, all, ""},
+		{"a procedure name", []string{"infinite", "image.getInfinite"}, all,
+			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search"},
+		{"search is not a label", []string{"search"}, all,
+			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search"},
+		{"model-associated has no public route", []string{"model-associated"}, all,
+			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search"},
+		{"tRPC without FEED_GO_FALLBACK_URL", []string{"model-getall"}, without("FEED_GO_FALLBACK_URL"),
+			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): model-getall needs FEED_GO_FALLBACK_URL"},
+		{"v1-images without its URL", []string{"v1-images"}, without("FEED_GO_V1_IMAGES_FALLBACK_URL"),
+			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): v1-images needs FEED_GO_V1_IMAGES_FALLBACK_URL"},
+		{"v1-models and [id] without theirs", []string{"v1-models-id", "v1-models", "infinite"}, without("FEED_GO_V1_FALLBACK_URL"),
+			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): v1-models needs FEED_GO_V1_FALLBACK_URL; v1-models-id needs FEED_GO_V1_FALLBACK_URL"},
+		{"site-search without its URL", []string{"site-search"}, without("FEED_GO_SEARCH_FALLBACK_URL"),
+			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): site-search needs FEED_GO_SEARCH_FALLBACK_URL"},
+		{"another route's URL missing", []string{"v1-images"}, without("FEED_GO_SEARCH_FALLBACK_URL"), ""},
 	}
-	err := CheckHandBackOff(map[string]bool{EndpointInfinite: true, "image.getInfinite": true})
-	if err == nil || !strings.Contains(err.Error(), "image.getInfinite") {
-		t.Fatalf("a procedure name instead of a label: %v, want it refused", err)
+	for _, c := range cases {
+		set := map[string]bool{}
+		for _, l := range c.labels {
+			set[l] = true
+		}
+		err := CheckHandBackOff(set, c.fallback)
+		got := ""
+		if err != nil {
+			got = err.Error()
+		}
+		if got != c.wantErr {
+			t.Errorf("%s: error %q, want %q", c.name, got, c.wantErr)
+		}
 	}
 }

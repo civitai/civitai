@@ -23,6 +23,7 @@ import {
   createFeedGoForwarder,
   forwardTimeoutMs,
   nodeSend,
+  servedOutcome,
   readFeedGoForwarderConfig,
 } from '~/server/trpc/feed-go-forwarder';
 
@@ -175,7 +176,7 @@ describe('callTrpc', () => {
     );
     const p = fwd.callTrpc({ procedure: 'image.getInfinite', input: {}, req: browserReq });
     await expect(p).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'bad input' });
-    expect(records).toEqual([['image.getInfinite', 'served', undefined]]);
+    expect(records).toEqual([['image.getInfinite', 'go_status', undefined]]);
   });
 
   it("throws the Go service's hand-back-off 503 as SERVICE_UNAVAILABLE, counted with its reason", async () => {
@@ -313,7 +314,8 @@ describe('serveRest', () => {
       etag: '"i8ghaxzmqqv"',
     });
     expect(String(out.body)).toBe(body);
-    expect(records).toEqual([['v1-models-id', 'served', undefined]]);
+    // A 404 the Go route wrote itself is passed on, but never counted as served.
+    expect(records).toEqual([['v1-models-id', 'go_status', undefined]]);
   });
 
   it("re-serializes a site search's parsed JSON body", async () => {
@@ -385,6 +387,38 @@ describe('serveRest', () => {
         'retry-after': '2',
       });
     }
+  });
+});
+
+describe('outcome', () => {
+  it('counts served only for a 200 (or a 304) without a hand-back reason', () => {
+    const cases: [number, string | undefined, string][] = [
+      [200, undefined, 'served'],
+      [304, undefined, 'served'],
+      [404, undefined, 'go_status'],
+      [400, undefined, 'go_status'],
+      [451, undefined, 'go_status'],
+      // The Go tRPC route's own INTERNAL_SERVER_ERROR 503 (no fallback upstream), no reason.
+      [503, undefined, 'go_status'],
+      [503, 'v1-image-id', 'handed_back'],
+      [200, 'bearer-token', 'handed_back'],
+    ];
+    for (const [status, reason, want] of cases) {
+      expect([status, reason, servedOutcome(status, reason)]).toEqual([status, reason, want]);
+    }
+  });
+
+  it('writes a Go 503 without a reason as it is, counted go_status, not served', async () => {
+    const { fwd, send, records } = harness();
+    send.mockResolvedValueOnce(goAnswer(503, 'unavailable'));
+    const { res, out } = recorder();
+    await fwd.serveRest({
+      route: 'v1-images',
+      req: { url: '/api/v1/images', headers: {}, query: {} },
+      res,
+    });
+    expect(out.status).toBe(503);
+    expect(records).toEqual([['v1-images', 'go_status', undefined]]);
   });
 });
 
