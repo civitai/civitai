@@ -1,6 +1,8 @@
 package v1models
 
 import (
+	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -195,5 +197,39 @@ func TestItemOwnerMetricPrivacy(t *testing.T) {
 		if got := getVal(s, "tippedAmountCount"); got != c.tippedBuzz {
 			t.Errorf("viewer %d: tippedAmountCount %#v, want %#v", c.viewer, got, c.tippedBuzz)
 		}
+	}
+}
+
+// ServeList hands a signed-in viewer to the model statement (serve.go: raw.ViewerID): the viewer's id is
+// bound into the per-viewer clauses (the POI / minor / excluded-tag own-model arms), and signed out it is
+// not bound at all. The id 4242 is no other value this world binds (model 5001, user 1001, version 6001,
+// tag 11), so its presence can only come from the viewer. Without this the unit tests above
+// (TestRawQuerySignedInViewer, TestViewerShowcaseFilter) pass while ServeList never passes the viewer
+// on, and every served signed-in answer silently becomes the signed-out body.
+func TestServeListBindsTheSignedInViewer(t *testing.T) {
+	bound := func(viewer *ListViewer) bool {
+		w := newTestWorld()
+		d := w.deps(t)
+		if _, err := ServeList(context.Background(), d, d.Sources,
+			ListRequest{Path: "/api/v1/models", Host: "site.example.test", Viewer: viewer}); err != nil {
+			t.Fatalf("list (viewer %v): %v (%s)", viewer, err, reason(err))
+		}
+		if len(w.modelArgs) == 0 {
+			t.Fatalf("list (viewer %v): no model statement ran", viewer)
+		}
+		for _, call := range w.modelArgs {
+			for _, a := range call {
+				if fmt.Sprint(a) == "4242" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !bound(&ListViewer{ID: 4242, Username: "viewer_a"}) {
+		t.Error("signed-in viewer 4242: not bound into the model statement")
+	}
+	if bound(nil) {
+		t.Error("signed out: 4242 bound into the model statement")
 	}
 }
