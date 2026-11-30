@@ -649,6 +649,10 @@ async function tryDevTunnelScopedMint(args: {
     sessionId: tunnel?.sessionId,
     scopes: granted,
     spendGranted: granted.includes('ai:write:budgeted'),
+    // The per-call budget granted, now the app's own declaration (up to the dev cap)
+    // rather than always the flat default: the one spend input this grant took from
+    // the author.
+    buzzBudget,
     kind: oauth ? 'oauth' : 'block',
   };
   req.log?.info('app-blocks.dev-tunnel.mint', mintAudit);
