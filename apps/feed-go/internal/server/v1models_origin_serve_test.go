@@ -79,6 +79,19 @@ func TestServeV1ModelsIDOriginServed(t *testing.T) {
 	if n := v1Count(t, reg, EndpointV1ModelsID, "feed_go_requests_total", map[string]string{"outcome": "served"}); n != 7 {
 		t.Errorf("served = %v, want 7", n)
 	}
+	// Node's 404 is written after the same header writes: an accepted origin's carries the header too.
+	compute := s.computeV1ModelsFn
+	s.computeV1ModelsFn = func(context.Context, *http.Request) (*computed, error) {
+		return &computed{payload: []byte(`{"error":"No model with id 42"}`), notFound: true, absent: true}, nil
+	}
+	for origin, want := range map[string]string{"https://block.example.test": exposeHeaders, "https://elsewhere.example": ""} {
+		w := httptest.NewRecorder()
+		s.ServeV1ModelsIDHTTP(w, v1Request("/api/v1/models/42", originHeaders(origin, nil)))
+		if w.Code != http.StatusNotFound || w.Header().Get("Access-Control-Expose-Headers") != want {
+			t.Errorf("404, %s: code=%d Expose=%q, want %q", origin, w.Code, w.Header().Get("Access-Control-Expose-Headers"), want)
+		}
+	}
+	s.computeV1ModelsFn = compute
 	// The list reads no Origin: its answer is unchanged by an allowed one.
 	w = httptest.NewRecorder()
 	s.ServeV1ModelsHTTP(w, v1Request("/api/v1/models?limit=2", originHeaders("https://block.example.test", nil)))

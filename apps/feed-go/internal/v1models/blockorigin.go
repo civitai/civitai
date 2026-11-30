@@ -148,9 +148,36 @@ func ReadOauthClientOrigins(db Querier) func(context.Context) ([]string, error) 
 // Allowed reports whether setBlockCors accepts the request's Origin header values (nil when the
 // request has none), or the fallback that hands the request back when that is not decided here.
 func (b *BlockOrigins) Allowed(ctx context.Context, values []string) (bool, error) {
-	// Not ported yet: every Origin is handed back as before.
-	_, _ = b.allowList, b.sessionShaped
-	return false, fallback.New("v1-models-origin")
+	switch len(values) {
+	case 0:
+		return false, nil
+	case 1:
+	default:
+		// Node joins the lines into one value; not decided here.
+		return false, errOriginUnparsed
+	}
+	if values[0] == "" {
+		// `if (!origin) return false`.
+		return false, nil
+	}
+	norm, p := normalizeOrigin(values[0])
+	switch p {
+	case originInvalid:
+		return false, nil
+	case originUnknown:
+		return false, errOriginUnparsed
+	}
+	set, err := b.allowList(ctx)
+	if err != nil {
+		return false, err
+	}
+	if set[norm] {
+		return true, nil
+	}
+	if b.sessionShaped(norm) {
+		return false, errOriginSession
+	}
+	return false, nil
 }
 
 // sessionShaped is sessionOriginAllowed up to its Redis read: an https origin with no port whose host
@@ -260,8 +287,51 @@ var specialPorts = map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443
 // punycode), a userinfo, a percent-escape, a backslash, a tab or newline, any other byte, or a missing
 // `//` are originUnknown.
 func normalizeOrigin(raw string) (string, originParse) {
-	// Not ported yet.
-	_, _, _ = originSchemeRe, originRe, specialPorts
-	_ = strconv.Itoa
-	return "", originUnknown
+	// The parser strips leading and trailing C0 controls and spaces, and every tab and newline.
+	s := strings.TrimFunc(raw, func(r rune) bool { return r <= 0x20 })
+	if strings.ContainsAny(s, "\t\n\r") {
+		return "", originUnknown
+	}
+	if !originSchemeRe.MatchString(s) {
+		return "", originInvalid
+	}
+	m := originRe.FindStringSubmatch(strings.ToLower(s))
+	if m == nil {
+		return "", originUnknown
+	}
+	scheme, host, port := m[1], m[2], m[3]
+	if scheme == "file" {
+		return "", originUnknown
+	}
+	def, special := specialPorts[scheme]
+	if special {
+		labels := strings.Split(host, ".")
+		last := labels[len(labels)-1]
+		if strings.HasPrefix(last, "0x") || strings.Trim(last, "0123456789") == "" {
+			return "", originUnknown
+		}
+		for _, l := range labels {
+			if strings.HasPrefix(l, "xn--") {
+				return "", originUnknown
+			}
+		}
+	}
+	norm := scheme + "://" + host
+	if port != "" {
+		digits := strings.TrimLeft(port, "0")
+		if len(digits) > 5 {
+			return "", originInvalid
+		}
+		n := 0
+		if digits != "" {
+			n, _ = strconv.Atoi(digits)
+		}
+		if n > 65535 {
+			return "", originInvalid
+		}
+		if !special || n != def {
+			norm += ":" + strconv.Itoa(n)
+		}
+	}
+	return norm, originParsed
 }
