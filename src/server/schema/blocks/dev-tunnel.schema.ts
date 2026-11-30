@@ -20,9 +20,9 @@ export const devTunnelStartFields = {
   declaredAuth: z.enum(['block-token', 'oauth']).optional(),
   // The local manifest's `page.buzzBudgetPerGen`, stored on the session as the dev token's
   // DEFAULT per-call budget for an UNSUBMITTED app (which has no manifest on the server). Like
-  // `declaredScopes`, author-controlled and NOT an authz input: it only raises the default, the
-  // mint clamps it to DEV_BUZZ_BUDGET_CAP, and the per-session and per-user caps still bound
-  // spend. Any finite number is accepted so a manifest typo cannot refuse the whole start; a
+  // `declaredScopes`, author-controlled and NOT an authz input: it REPLACES the flat default
+  // (so a declared 10 lowers the budget to 10, the author's own ceiling), the mint clamps it
+  // to DEV_BUZZ_BUDGET_CAP, and the per-session and per-user caps still bound spend. Any finite number is accepted so a manifest typo cannot refuse the whole start; a
   // value that is not a positive integer is dropped at write (→ the flat default).
   declaredBuzzBudget: z.number().optional(),
 };
