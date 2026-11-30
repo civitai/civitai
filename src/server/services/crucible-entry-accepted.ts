@@ -4,7 +4,11 @@ import { crucibleTeamAwardSubscriber } from '~/server/events/crucible-team-award
 import { logToAxiom } from '~/server/logging/client';
 import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
 import { visibleEntryImageSql } from '~/server/services/crucible-entry-sql';
-import { getCrucibleThemeReviews } from '~/server/services/crucible-theme-review-config';
+import {
+  getCrucibleThemeReviews,
+  getThemeReviewDoneEntryIds,
+  MAX_UNSCORED_ATTEMPTS,
+} from '~/server/services/crucible-theme-review-config';
 import { CrucibleStatus } from '~/shared/utils/prisma/enums';
 
 export type CrucibleEntryRef = { entryId: number; crucibleId: number; userId: number };
@@ -47,6 +51,19 @@ async function crucibleTags(crucibleId: number) {
 const interested = (subscribers: readonly CrucibleEntrySubscriber[], tags: readonly string[]) =>
   subscribers.filter((s) => s.eventTags.some((tag) => tags.includes(tag)));
 
+// An enforce starting-image check holds finalize past `endAt` until its verdicts are in, and the
+// entries it passes in that window are still accepted.
+const stillRunningSql = Prisma.sql`c.status = ${CrucibleStatus.Active}::"CrucibleStatus"
+  AND (c."endAt" > now() OR c."startingImageMode" = 'enforce')`;
+
+/**
+ * An entry an enforce starting-image check has passed, or could not check after its last try. One
+ * it failed is removed before the verdict is written, so it never gets here.
+ */
+const startingImagePassedSql = Prisma.sql`(c."startingImageMode" IS DISTINCT FROM 'enforce'
+  OR ce."referenceVerdict" = 'pass'
+  OR (ce."referenceVerdict" = 'unscored' AND ce."referenceAttempts" >= ${MAX_UNSCORED_ATTEMPTS}))`;
+
 /** Read from the primary, so a withdraw or removal that just committed is seen. */
 async function isStillAcceptable(entryId: number) {
   const [row] = await dbWrite.$queryRaw<{ ok: boolean }[]>`
@@ -55,8 +72,8 @@ async function isStillAcceptable(entryId: number) {
     JOIN "Crucible" c ON c.id = ce."crucibleId"
     JOIN "Image" i ON i.id = ce."imageId"
     WHERE ce.id = ${entryId}
-      AND c.status = ${CrucibleStatus.Active}::"CrucibleStatus"
-      AND c."endAt" > now()
+      AND ${stillRunningSql}
+      AND ${startingImagePassedSql}
       AND ${visibleEntryImageSql(Prisma.sql`c."nsfwLevel"`, 0)}
   `;
   return !!row?.ok;
@@ -151,11 +168,10 @@ export async function revokeCrucibleEntry(
 const MAX_ACCEPTS_PER_SWEEP = 200;
 
 const getTaggedRunningCrucibles = (eventTags: string[]) =>
-  dbRead.$queryRaw<{ id: number; eventTags: string[] }[]>`
-    SELECT c.id, c."eventTags" FROM "Crucible" c
+  dbRead.$queryRaw<{ id: number; eventTags: string[]; startingImageMode: string | null }[]>`
+    SELECT c.id, c."eventTags", c."startingImageMode" FROM "Crucible" c
     WHERE c."eventTags" && ${eventTags}::text[]
-      AND c.status = ${CrucibleStatus.Active}::"CrucibleStatus"
-      AND c."endAt" > now()
+      AND ${stillRunningSql}
   `;
 
 /** One crucible's judgeable entries outside `acceptedIds`, oldest first. */
@@ -167,6 +183,7 @@ const getUnacceptedJudgeableEntries = (crucibleId: number, acceptedIds: number[]
     JOIN "Image" i ON i.id = ce."imageId"
     WHERE c.id = ${crucibleId}
       AND ce.id <> ALL(${acceptedIds}::int[])
+      AND ${startingImagePassedSql}
       AND ${visibleEntryImageSql(Prisma.sql`c."nsfwLevel"`, 0)}
     ORDER BY ce.id
     LIMIT ${limit}
@@ -202,7 +219,8 @@ async function revokeDepartedEntries(
 
 /**
  * Takes back accepted entries that have left the crucible, then accepts the new ones, at most
- * MAX_ACCEPTS_PER_SWEEP in all. Theme-reviewed crucibles are left to the review.
+ * MAX_ACCEPTS_PER_SWEEP in all. Theme-reviewed crucibles are left to the review, except those with an
+ * enforce starting-image check: there an entry is accepted here once both checks are done with it.
  */
 export async function sweepAcceptedCrucibleEntries(
   subscribers: readonly CrucibleEntrySubscriber[] = CRUCIBLE_ENTRY_SUBSCRIBERS
@@ -220,9 +238,14 @@ export async function sweepAcceptedCrucibleEntries(
     const accepted = await sysRedis.hGetAll(acceptedKey(crucible.id));
     const { kept, revoked } = await revokeDepartedEntries(crucible.id, accepted, subscribers);
     result.revoked += revoked;
-    if (!reviews || reviewed.has(crucible.id) || budget <= 0) continue;
+    const enforced = crucible.startingImageMode === 'enforce';
+    if (!reviews || (reviewed.has(crucible.id) && !enforced) || budget <= 0) continue;
 
-    const entries = await getUnacceptedJudgeableEntries(crucible.id, kept, budget);
+    let entries = await getUnacceptedJudgeableEntries(crucible.id, kept, budget);
+    if (reviewed.has(crucible.id)) {
+      const themed = await getThemeReviewDoneEntryIds(crucible.id);
+      entries = entries.filter((entry) => themed.has(entry.entryId));
+    }
     budget -= entries.length;
     for (const entry of entries) {
       try {

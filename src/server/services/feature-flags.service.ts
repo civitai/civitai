@@ -1119,6 +1119,8 @@ const featureFlags = createFeatureFlags({
   //
   // Local dev: `FEATURE_FLAG_CRUCIBLE=public` in `.env`, which bypasses Flipt entirely.
   crucible: { availability: ['mod', 'granted'], fliptKey: 'crucible' },
+  // Who may set a crucible's starting images on create or edit. Moderators by default; Flipt widens it.
+  crucibleStartingImages: { availability: ['mod'], fliptKey: 'crucible-starting-images-ui' },
   // Same Flipt-down fallback and `getFeatureFlags`-only gates as `crucible` above (an outage
   // never widens the audience).
   //

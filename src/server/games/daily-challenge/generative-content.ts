@@ -77,7 +77,7 @@ async function withFallback<T>(
   }
 }
 
-function isCivitaiHostedModel(model: string) {
+export function isCivitaiHostedModel(model: string) {
   return model.startsWith('urn:air:') || model.startsWith('civitai/');
 }
 
@@ -92,8 +92,7 @@ function pickClient(model: string) {
 
 // $/M-token rates (verified 2026-07-13), used only when the call reported no cost of its own. With
 // no reported cost, estimateBuzzCost returns 0 for a model absent here — notably the Civitai-hosted
-// urn:air:* models. The orchestrator does return `usage` for those; it is civitai-llm's
-// ChatCompletionResponse type that omits the field, so it never reaches this file.
+// models, whose tokens are reported but have no rate.
 export const MODEL_BUZZ_RATES: Record<string, { input: number; output: number }> = {
   [AI_MODELS.GPT_6_LUNA]: { input: 0.1, output: 0.5 },
   [AI_MODELS.MIMO]: { input: 0.14, output: 0.28 },
@@ -122,13 +121,7 @@ export function estimateBuzzCost(model: string, usage: TokenUsage): number {
   return usd * 1000;
 }
 
-/**
- * Route a JSON completion to the model's client and normalize the usage shape. Civitai-hosted
- * models (urn:air:*) do report usage; civitai-llm discards it, so the zeros below are this
- * repo's doing rather than the orchestrator's. Harmless only because estimateBuzzCost returns 0
- * for those models anyway (no MODEL_BUZZ_RATES entry) — giving them a rate without first
- * plumbing usage through would silently price every call at zero.
- */
+/** Route a JSON completion to the model's client and normalize the usage shape. */
 export async function getCompletionWithUsage<T>(
   model: AIModel,
   messages: SimpleMessage[],
@@ -137,8 +130,7 @@ export async function getCompletionWithUsage<T>(
 ): Promise<{ content: T; usage: TokenUsage; generationId?: string }> {
   if (isCivitaiHostedModel(model)) {
     if (!civitaiLLM) throw new Error('Civitai LLM not connected');
-    const content = await civitaiLLM.getJsonCompletion<T>({ retries, model, messages });
-    return { content, usage: { promptTokens: 0, completionTokens: 0 } };
+    return civitaiLLM.getJsonCompletionWithUsage<T>({ retries, model, messages });
   }
   if (!openrouter) throw new Error('OpenRouter not connected');
   return openrouter.getJsonCompletionWithUsage<T>({ retries, model, messages, provider });

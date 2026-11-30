@@ -119,9 +119,11 @@ describe('removeCrucibleEntry', () => {
       })
     );
     expect(runningCheck().sql).toBe(
-      'UPDATE "Crucible" SET "prizePool" = "prizePool" - ? WHERE id = ? AND status = ?::"CrucibleStatus" AND ("endAt" IS NULL OR "endAt" > statement_timestamp())'
+      'UPDATE "Crucible" SET "prizePool" = "prizePool" - ? WHERE id = ? AND status = ?::"CrucibleStatus" AND ("endAt" IS NULL OR "endAt" > statement_timestamp() OR ?)'
     );
     expect(runningCheck().values.slice(0, 2)).toEqual([50, 7]);
+    // Only an enforce starting-image check's removal may land after the end.
+    expect(runningCheck().values.at(-1)).toBe(false);
     expect(deleteEntry).toHaveBeenCalledWith({ where: { id: 5 } });
     expect(refundMultiAccountTransaction.mock.invocationCallOrder[0]).toBeLessThan(
       executeRaw.mock.invocationCallOrder[0]

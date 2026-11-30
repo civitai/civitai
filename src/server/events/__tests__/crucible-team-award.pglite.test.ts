@@ -112,10 +112,11 @@ beforeAll(async () => {
     );
     CREATE TABLE "Crucible" (
       id int PRIMARY KEY, status "CrucibleStatus", "endAt" timestamptz, "nsfwLevel" int,
-      "eventTags" text[]
+      "eventTags" text[], "startingImageMode" text
     );
     CREATE TABLE "CrucibleEntry" (
-      id int PRIMARY KEY, "crucibleId" int, "userId" int, "imageId" int
+      id int PRIMARY KEY, "crucibleId" int, "userId" int, "imageId" int,
+      "referenceVerdict" text, "referenceAttempts" int NOT NULL DEFAULT 0
     );
     CREATE TABLE "Cosmetic" (id int PRIMARY KEY, type text, data jsonb);
     CREATE TABLE "UserCosmetic" (
@@ -219,6 +220,35 @@ describe('team points for accepted crucible entrants', () => {
     await db.query('UPDATE "CrucibleEntry" SET "imageId" = NULL WHERE id = 1');
     expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ revoked: 1 });
     expect(await settled()).toBe(0);
+  });
+
+  it("accepts an enforce starting-image crucible's entry once the check has passed it, also after the end", async () => {
+    await db.query(
+      `UPDATE "Crucible" SET "startingImageMode" = 'enforce', "endAt" = now() - interval '1 hour' WHERE id = $1`,
+      [RALLY]
+    );
+    try {
+      const unchecked = await enter(1);
+      await enter(2);
+      await enter(3);
+      const retrying = await enter(4);
+      await db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'pass' WHERE id = 2`);
+      await db.query(
+        `UPDATE "CrucibleEntry" SET "referenceVerdict" = 'unscored', "referenceAttempts" = 3 WHERE id = 3`
+      );
+      await db.query(
+        `UPDATE "CrucibleEntry" SET "referenceVerdict" = 'unscored', "referenceAttempts" = 1 WHERE id = 4`
+      );
+
+      expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 2 });
+      expect(await acceptCrucibleEntry(unchecked)).toBe(false);
+      expect(await acceptCrucibleEntry(retrying)).toBe(false);
+    } finally {
+      await db.query(
+        `UPDATE "Crucible" SET "startingImageMode" = NULL, "endAt" = '2099-01-01' WHERE id = $1`,
+        [RALLY]
+      );
+    }
   });
 
   it('counts a repeated accept of one entry once', async () => {

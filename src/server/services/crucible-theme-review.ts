@@ -10,11 +10,13 @@ import {
   REVIEW_FALLBACK_MODEL,
 } from '~/server/games/daily-challenge/generative-content';
 import { logToAxiom } from '~/server/logging/client';
-import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
+import { sysRedis } from '~/server/redis/client';
 import { acceptCrucibleEntry } from '~/server/services/crucible-entry-accepted';
 import { visibleEntryImageSql } from '~/server/services/crucible-entry-sql';
 import {
   getCrucibleThemeReviews,
+  MAX_UNSCORED_ATTEMPTS,
+  themeVerdictKey,
   type CrucibleThemeReview,
   type ThemeReviewMode,
 } from '~/server/services/crucible-theme-review-config';
@@ -26,17 +28,16 @@ import { CrucibleStatus, ReportReason } from '~/shared/utils/prisma/enums';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { crucibleOwnerRemovalReasons } from '~/utils/crucible-helpers';
 
+export { MAX_UNSCORED_ATTEMPTS };
+
 // A review takes up to ~30s, so this keeps a run inside the job's 5-minute slot.
 const MAX_REVIEWS_PER_RUN = 40;
 const REVIEW_CONCURRENCY = 4;
-// An entry the judge could not score is tried this many times before a person decides.
-export const MAX_UNSCORED_ATTEMPTS = 3;
 const VERDICT_TTL_SECONDS = 60 * 24 * 60 * 60;
 
 const OFF_THEME_REASON = crucibleOwnerRemovalReasons['off-topic'];
 
-const verdictKey = (crucibleId: number) =>
-  `${REDIS_SYS_KEYS.SYSTEM.CRUCIBLE_THEME_REVIEW}:verdicts:${crucibleId}` as const;
+const verdictKey = themeVerdictKey;
 
 export type ThemeReviewEntry = {
   entryId: number;
@@ -47,13 +48,15 @@ export type ThemeReviewEntry = {
   imageId: number;
   url: string;
   username: string | null;
+  startingImageMode: string | null;
 };
 
 /** Image entries of the given running crucibles that judges can see now. */
 export const getThemeReviewEntries = (crucibleIds: number[]) =>
   dbRead.$queryRaw<ThemeReviewEntry[]>`
     SELECT ce.id AS "entryId", c.id AS "crucibleId", ce."userId", c.name AS "crucibleName",
-      c."nsfwLevel" AS "crucibleNsfwLevel", i.id AS "imageId", i.url, u.username
+      c."nsfwLevel" AS "crucibleNsfwLevel", i.id AS "imageId", i.url, u.username,
+      c."startingImageMode"
     FROM "Crucible" c
     JOIN "CrucibleEntry" ce ON ce."crucibleId" = c.id
     JOIN "Image" i ON i.id = ce."imageId"
@@ -185,7 +188,9 @@ async function apply(
         comment: `Entry ${entry.entryId} in crucible ${entry.crucibleId} ("${entry.crucibleName}"), theme "${config.theme}". It stays in and counts; remove it from /crucibles/${entry.crucibleId} if it does not belong, which also takes back what it earned. Review: ${summary}`,
       },
     });
-  } else if (action === 'accepted') {
+  } else if (action === 'accepted' && entry.startingImageMode !== 'enforce') {
+    // An enforce starting-image check may still remove it: the accept sweep accepts it once both
+    // checks are done.
     await acceptCrucibleEntry({
       entryId: entry.entryId,
       crucibleId: entry.crucibleId,

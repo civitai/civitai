@@ -1,0 +1,150 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks';
+
+const { setCrucibleStartingImages } = await import(
+  '~/server/services/crucible-starting-images.service'
+);
+const { getCrucibleStartingImagesForViewer } = await import('~/server/services/crucible.service');
+
+const OWNER = 5;
+const MOD = 9;
+const hour = 60 * 60 * 1000;
+
+const crucible = (
+  state: 'pending' | 'running' | 'ended',
+  startingImageMode: string | null = null
+) => {
+  const now = Date.now();
+  return {
+    userId: OWNER,
+    status: state === 'pending' ? 'Pending' : 'Active',
+    startAt: new Date(state === 'pending' ? now + hour : now - 2 * hour),
+    endAt: new Date(state === 'ended' ? now - hour : now + 2 * hour),
+    nsfwLevel: 1,
+    startingImageMode,
+  };
+};
+
+const picked = (...ids: number[]) => ids.map((id) => ({ id, url: `u-${id}`, width: 1, height: 1 }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  dbMock.dbWrite.$transaction.mockResolvedValue([]);
+  dbMock.dbWrite.crucible.findMany.mockResolvedValue([]);
+  dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([]);
+});
+
+const set = (input: { images: ReturnType<typeof picked>; mode?: string }, userId = OWNER) =>
+  setCrucibleStartingImages({
+    id: 7,
+    mode: 'flag',
+    ...input,
+    userId,
+    isModerator: userId === MOD,
+  } as Parameters<typeof setCrucibleStartingImages>[0]);
+
+describe('setCrucibleStartingImages', () => {
+  it("refuses anyone else's crucible", async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('pending'));
+    await expect(set({ images: [] }, 77)).rejects.toThrow('your own crucible');
+  });
+
+  it('refuses the creator once it has started', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('running'));
+    await expect(set({ images: [] })).rejects.toThrow('once it has started');
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses everyone once it has ended', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('ended', 'flag'));
+    await expect(set({ images: [] }, MOD)).rejects.toThrow('has ended');
+  });
+
+  it('never lets a running crucible start removing entries', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('running', 'flag'));
+    await expect(set({ images: picked(1), mode: 'enforce' }, MOD)).rejects.toThrow(
+      'not start removing'
+    );
+  });
+
+  it("keeps a running enforce crucible's images, so entries judged stay judged", async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('running', 'enforce'));
+    dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([
+      { entityId: 7, image: { id: 1 } },
+      { entityId: 7, image: { id: 2 } },
+    ]);
+    await expect(set({ images: picked(1, 3) }, MOD)).rejects.toThrow("can't change while it runs");
+    await expect(set({ images: [] }, MOD)).rejects.toThrow("can't change while it runs");
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('turns the check off when the images are cleared', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('pending', 'enforce'));
+    await expect(set({ images: [], mode: 'enforce' })).resolves.toEqual({
+      imageIds: [],
+      mode: null,
+    });
+    expect(dbMock.dbWrite.crucible.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { startingImageMode: null } })
+    );
+  });
+});
+
+describe('getCrucibleStartingImagesForViewer', () => {
+  const image = (id: number, nsfwLevel: number, extra: Record<string, unknown> = {}) => ({
+    id,
+    url: `u-${id}`,
+    type: 'image',
+    width: 1,
+    height: 1,
+    nsfwLevel,
+    ingestion: 'Scanned',
+    needsReview: null,
+    tosViolation: false,
+    minor: false,
+    poi: false,
+    acceptableMinor: false,
+    blockedFor: null,
+    modelRestricted: false,
+    ...extra,
+  });
+
+  beforeEach(() => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue({
+      userId: OWNER,
+      nsfwLevel: 1 | 8,
+      textNsfw: false,
+      ingestion: 'Scanned',
+      takenDownAt: null,
+      startingImageMode: 'flag',
+      image: { ingestion: 'Scanned', nsfwLevel: 1, needsReview: null, tosViolation: false },
+    });
+    dbMock.dbRead.imageConnection.findMany.mockResolvedValue([
+      { entityId: 7, image: image(1, 1) },
+      { entityId: 7, image: image(2, 8) },
+      { entityId: 7, image: image(3, 1, { poi: true }) },
+    ]);
+  });
+
+  it("sends only the starting images inside the viewer's level, and counts the rest", async () => {
+    await expect(
+      getCrucibleStartingImagesForViewer({ crucibleId: 7, browsingLevel: 1, userId: 77 })
+    ).resolves.toEqual({ images: [expect.objectContaining({ id: 1 })], hiddenCount: 1 });
+    const x = await getCrucibleStartingImagesForViewer({
+      crucibleId: 7,
+      browsingLevel: 1 | 8,
+      userId: 77,
+    });
+    expect(x.images.map((i) => i.id)).toEqual([1, 2]);
+  });
+
+  it('never sends a mature starting image to a green-site viewer', async () => {
+    const green = await getCrucibleStartingImagesForViewer({
+      crucibleId: 7,
+      browsingLevel: 1 | 8,
+      userId: OWNER,
+      isGreen: true,
+    });
+    expect(green.images.map((i) => i.id)).toEqual([1]);
+  });
+});

@@ -22,6 +22,7 @@ type Row = {
   createdAt: Date;
   nsfwLevel: number;
   textNsfw: boolean;
+  startingImageNsfwLevel: number;
   ingestion: CrucibleIngestionStatus;
   userId: number;
   image: {
@@ -42,6 +43,7 @@ const row = (id: number, overrides: Partial<Row> = {}): Row => ({
   createdAt: new Date(2026, 9, id),
   nsfwLevel: NsfwLevel.PG,
   textNsfw: false,
+  startingImageNsfwLevel: 0,
   ingestion: CrucibleIngestionStatus.Scanned,
   userId: 1,
   takenDownAt: null,
