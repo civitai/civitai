@@ -32,6 +32,8 @@ import { getVideoPosition, recordVideoPosition } from '~/store/video-playback.st
 import { VideoVolumeControl } from '~/components/EdgeMedia/VideoVolumeControl';
 import type { SeamlessVideoHandle } from '~/components/EdgeMedia/seamless-loop/seamless-handle';
 import type { EngineEvent } from '~/components/EdgeMedia/seamless-loop/seamless-loop-engine';
+import { reportSeamlessFallback } from '~/components/EdgeMedia/seamless-loop/seamless-telemetry';
+import type { SeamlessLoopVideoProps } from '~/components/EdgeMedia/seamless-loop/SeamlessLoopVideo';
 
 type VideoProps = Omit<
   React.DetailedHTMLProps<React.VideoHTMLAttributes<HTMLVideoElement>, HTMLVideoElement>,
@@ -93,12 +95,27 @@ const canRunSeamlessPlayer = () =>
   typeof window.AudioDecoder === 'function' &&
   typeof window.AudioWorkletNode === 'function';
 
+/** In production `settle` passes the chunk through; a test swaps it to fail the download. */
+export const seamlessPlayerChunk = { settle: <T,>(chunk: Promise<T>) => chunk };
+
+// next/dynamic renders nothing for a chunk that fails to load, which would leave the slide blank.
+function SeamlessPlayerUnavailable({ onFallback }: SeamlessLoopVideoProps) {
+  useEffect(() => {
+    reportSeamlessFallback('import');
+    onFallback(0);
+  }, [onFallback]);
+  return null;
+}
+
 // Only the detail view uses the player: its code stays off every other page with a video.
-const SeamlessLoopVideo = dynamic(
+const SeamlessLoopVideo = dynamic<SeamlessLoopVideoProps>(
   () =>
-    import('~/components/EdgeMedia/seamless-loop/SeamlessLoopVideo').then(
-      (m) => m.SeamlessLoopVideo
-    ),
+    seamlessPlayerChunk
+      .settle(import('~/components/EdgeMedia/seamless-loop/SeamlessLoopVideo'))
+      .then(
+        (m) => m.SeamlessLoopVideo,
+        () => SeamlessPlayerUnavailable
+      ),
   { ssr: false }
 );
 const SeamlessControlBar = dynamic(

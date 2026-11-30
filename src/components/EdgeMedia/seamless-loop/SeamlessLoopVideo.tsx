@@ -12,7 +12,7 @@ import {
   reportSeamlessStart,
 } from '~/components/EdgeMedia/seamless-loop/seamless-telemetry';
 
-type Props = {
+export type SeamlessLoopVideoProps = {
   url: string;
   /** The stored `metadata.size`: the download's buffer, and the length the response must have. */
   size: number;
@@ -60,7 +60,7 @@ export function SeamlessLoopVideo({
   onDragStart,
   onClick,
   ...callbacks
-}: Props) {
+}: SeamlessLoopVideoProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const proxyRef = useRef<HTMLVideoElement>(null);
   const handleRef = useRef<SeamlessVideoHandle | null>(null);
