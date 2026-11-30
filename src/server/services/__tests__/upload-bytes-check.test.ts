@@ -5,7 +5,11 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
-import { assertClientImageUrlsUsable } from '~/server/services/image-url-ownership';
+import {
+  assertClientImageUrlsUsable,
+  assertClientKeysIssuedToCaller,
+  UNRECORDED_KEYS_ACCEPTED_UNTIL,
+} from '~/server/services/image-url-ownership';
 import {
   checkUploadBytes,
   resetUploadBytesCheckMemo,
@@ -59,7 +63,7 @@ beforeEach(() => {
     S3_IMAGE_B2_ENDPOINT: 'https://store.invalid',
     S3_IMAGE_B2_BUCKET: 'test-bucket',
   });
-  dbMock.dbRead.$queryRaw.mockResolvedValue([]);
+  dbMock.dbRead.image.findMany.mockResolvedValue([]);
   dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
   redisMock.redis.mGet.mockImplementation((async (keys: string[]) =>
     keys.map(() => null)) as never);
@@ -166,7 +170,7 @@ describe('upload bytes check', () => {
 
   it('skips a key that already has an Image row', async () => {
     const key = stored(Buffer.from('<html>'));
-    dbMock.dbRead.$queryRaw.mockResolvedValue([{ url: key }]);
+    dbMock.dbRead.image.findMany.mockResolvedValue([{ url: key }] as never);
 
     const results = await checkUploadBytes({ keys: [key], site: 'test' });
 
@@ -196,6 +200,7 @@ describe('upload bytes check', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  // Pins the marker lifetimes chosen in #11018 to bound Redis memory.
   it('keeps a marker an hour for a passed key and a day for one that did not pass', async () => {
     const keys = [stored(media.png), stored(Buffer.from('<html>')), stored(ftyp('qt  ', []))];
 
@@ -245,6 +250,42 @@ describe('upload bytes check', () => {
       { key: keys[16], outcome: 'skipped_over_cap' },
     ]);
     expect(results.find((r) => r.key === keys[0])).toEqual({ key: keys[0], outcome: 'missing' });
+  });
+
+  it('reads a key the issue check accepts, and nothing for one it refuses', async () => {
+    const CALLER = 7;
+    const before = new Date(UNRECORDED_KEYS_ACCEPTED_UNTIL.getTime() - 1);
+    const after = new Date(UNRECORDED_KEYS_ACCEPTED_UNTIL.getTime() + 1);
+    const issuedTo = new Map<string, number>();
+    redisMock.redis.mGet.mockImplementation((async (keys: string[]) =>
+      keys.map((k) => {
+        const owner = issuedTo.get(k.slice(k.lastIndexOf(':') + 1));
+        return k.includes('upload-key-owner') && owner ? String(owner) : null;
+      })) as never);
+    const issue = (owner?: number) => {
+      const key = stored(Buffer.from('<html>'));
+      if (owner) issuedTo.set(key, owner);
+      return key;
+    };
+    const readsOf = (key: string) => send.mock.calls.filter(([c]) => c.input.Key === key).length;
+    const accepts = async (key: string, now: Date) => {
+      await assertClientKeysIssuedToCaller({ urls: [key], userId: CALLER, now });
+      await vi.waitFor(() => expect(readsOf(key)).toBe(1));
+    };
+    const refuses = async (key: string, now: Date) => {
+      await expect(
+        assertClientKeysIssuedToCaller({ urls: [key], userId: CALLER, now })
+      ).rejects.toThrow();
+      // A check started by the refused call would claim the key, and this one would skip it.
+      expect(await checkUploadBytes({ keys: [key], site: 'test' })).toEqual([
+        { key, outcome: 'mismatched' },
+      ]);
+    };
+
+    await accepts(issue(CALLER), after);
+    await accepts(issue(), before);
+    await refuses(issue(), after);
+    await refuses(issue(8), before);
   });
 
   it('reads nothing when called with a transaction client', async () => {

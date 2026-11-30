@@ -63,7 +63,11 @@ const durationHistogram = registerHistogram({
 const markerKey = (key: string) =>
   `${REDIS_KEYS.SYSTEM.UPLOAD_BYTES_CHECKED}:${key}` as RedisKeyTemplateCache;
 
-/** Keys this process checked recently, so the two checks one save runs read the store once. */
+/**
+ * Keys this process checked recently, so the two checks one save runs read the store once. A claim
+ * taken before the read, not a cached result, so createTtlMemo / createKeyedTtlMemo do not fit, and
+ * the Redis marker is only written once a read finishes.
+ */
 const recent = new Map<string, number>();
 
 /** Claimed before the read, so a key whose read failed is also skipped here until the memo expires. */
@@ -273,9 +277,10 @@ async function markedKeys(keys: string[]) {
 async function keysWithRows(keys: string[]) {
   if (!keys.length) return new Set<string>();
   try {
-    const rows = await dbRead.$queryRaw<{ url: string }[]>`
-      SELECT url FROM "Image" WHERE url = ANY(${keys}::text[])
-    `;
+    const rows = await dbRead.image.findMany({
+      where: { url: { in: keys } },
+      select: { url: true },
+    });
     return new Set((rows ?? []).map((r) => r.url));
   } catch {
     return new Set<string>();
