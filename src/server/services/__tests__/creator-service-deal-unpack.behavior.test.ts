@@ -793,6 +793,15 @@ describe('judging a file by what it is', () => {
     expect(preview.entryCopy.mock.calls[0][0].equals(content)).toBe(true);
   });
 
+  it('reads the head of a Final that is not a zip from storage once', async () => {
+    const dealId = await accepted();
+    await final(dealId, 'notes.txt', Buffer.concat([Buffer.from('BM'), Buffer.alloc(40)]));
+    serveHeads();
+    s3.send.mockClear();
+    expect(await unpack.unpackFinals()).toBe(1);
+    expect(s3.send).toHaveBeenCalledOnce();
+  });
+
   const PK = Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), Buffer.alloc(40)]);
   const BMP = Buffer.concat([Buffer.from('BM'), Buffer.alloc(40)]);
   it.each([
