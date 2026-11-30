@@ -5204,11 +5204,11 @@ type CachedImagesForModelVersions = {
   modelVersionId: number;
   images: ImagesForModelVersions[];
 };
-// eslint-disable-next-line local-rules/no-module-scope-cache -- exported and used by many callers; making it lazy is out of scope here
 /** The images imagesForModelVersionsCache's appendFn keeps on every read, for every viewer. */
 export const isShowcaseCacheImage = (i: { minor?: boolean | null; nsfwLevel: number }) =>
   !isMinorMatureImage(i) && onlySelectableLevels(i.nsfwLevel) !== 0;
 
+// eslint-disable-next-line local-rules/no-module-scope-cache -- exported and used by many callers; making it lazy is out of scope here
 export const imagesForModelVersionsCache = createCachedObject<CachedImagesForModelVersions>({
   key: REDIS_KEYS.CACHES.IMAGES_FOR_MODEL_VERSION,
   idKey: 'modelVersionId',

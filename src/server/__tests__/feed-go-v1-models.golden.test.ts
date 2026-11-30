@@ -48,6 +48,7 @@ import { generateETag } from 'next/dist/server/lib/etag';
 import type * as BlockScopeMiddleware from '~/server/middleware/block-scope.middleware';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as FliptClient from '~/server/flipt/client';
+import type * as ImageService from '~/server/services/image.service';
 import type * as MeiliClient from '~/server/meilisearch/client';
 import type * as SystemCache from '~/server/services/system-cache';
 import type * as EnvClient from '~/env/client';
@@ -195,7 +196,7 @@ vi.mock('~/server/services/model-file.service', async (importOriginal) => ({
 }));
 
 vi.mock('~/server/services/image.service', async (importOriginal) => {
-  const original = await importOriginal<typeof import('~/server/services/image.service')>();
+  const original = await importOriginal<typeof ImageService>();
   return {
     ...original,
     getImagesForModelVersion: vi.fn(),
