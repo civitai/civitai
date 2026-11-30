@@ -79,6 +79,10 @@ const (
 	// alone: the verdict reads the moderators' lists (internal/profanity), and only a `profane`
 	// verdict carries it. FEED_GO_SEARCH_SERVE_PROFANITY.
 	SearchProfanity Kind = "search-profanity"
+	// SearchMethod: `/api/search/*` (MixedAuthEndpoint, ['POST']) to a method other than POST: the CORS
+	// preflight's 200 to OPTIONS, the wrapper's 405 to anything else, both before the handler (and so
+	// before its API policy and Cache-Control). FEED_GO_SEARCH_ANSWER_METHOD.
+	SearchMethod Kind = "search-method"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).

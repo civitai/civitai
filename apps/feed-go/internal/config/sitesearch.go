@@ -52,6 +52,13 @@ type SiteSearch struct {
 	// (`text`). What it cannot prove stays unproven under its own reason. Read by the shadow and the
 	// public route alike.
 	ProfanityUnicode bool
+	// AnswerMethod is FEED_GO_SEARCH_ANSWER_METHOD (default off): a public request whose method is not
+	// POST is answered here as the Node route's wrapper answers it (MixedAuthEndpoint: the CORS
+	// preflight's 200 to OPTIONS, the 405 to any other method) instead of handed back (`method`). A
+	// request Next could answer otherwise (a body its parser reads first, a path that is not this
+	// route's, a conditional request not decided as Next decides it) is handed back under its own
+	// reason.
+	AnswerMethod bool
 }
 
 // LoadSiteSearch reads the SiteSearch settings from the environment.
@@ -74,6 +81,7 @@ func LoadSiteSearch() SiteSearch {
 		ParityFacetCounts: boolEnv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", false),
 		ServeProfanity:    boolEnv("FEED_GO_SEARCH_SERVE_PROFANITY", false),
 		ProfanityUnicode:  boolEnv("FEED_GO_SEARCH_PROFANITY_UNICODE", false),
+		AnswerMethod:      boolEnv("FEED_GO_SEARCH_ANSWER_METHOD", false),
 		MetadataAPIKey:    strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
 	}
 }

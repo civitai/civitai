@@ -616,11 +616,13 @@ func RequestFallbackReasons() map[string][]string {
 	})
 	// The site-search route (sitesearch.go): its region block (no user-agent check: the path is not
 	// bot-aware), the method, the credential form, the path, the etag query, the body, the indexes, the
-	// address the rate limit keys on, and the profanity refusal civitai.com applies to any text.
+	// address the rate limit keys on, and the profanity refusal civitai.com applies to any text; with
+	// FEED_GO_SEARCH_ANSWER_METHOD on, the method hand-backs it cannot answer (searchMethod).
 	search := sortedUnion([]string{
 		"method", "region-blocked", "bearer-token", "search-path", "search-etag", "search-content-type",
 		"search-body-size", "search-input", "search-input-invalid", "search-input-duplicate",
 		"input-unknown-key", "search-index", "search-rate-limit-ip", "search-profanity",
+		"search-method-method", "search-method-path", "search-method-body", "search-method-conditional",
 	})
 	return map[string][]string{
 		EndpointAsPosts:     asPosts,
