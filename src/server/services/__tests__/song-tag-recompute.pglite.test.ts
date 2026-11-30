@@ -38,7 +38,9 @@ beforeAll(async () => {
     INSERT INTO "TagsOnImageDetails" ("imageId", "tagId") VALUES (${PICTURE}, 1), (${SONG}, 1);
   `);
   await db.exec(readFileSync(MIGRATION, 'utf8'));
-  await db.exec(tagLevelRecomputeSql([PICTURE, SONG]));
+  const recompute = tagLevelRecomputeSql([PICTURE, SONG]);
+  if (!recompute) throw new Error('the recompute ran on no image');
+  await db.exec(recompute);
 });
 afterAll(() => db.close());
 
