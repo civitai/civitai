@@ -255,6 +255,21 @@ describe('voidBlockedElsewhere', () => {
     expect(await metrics()).toEqual(before);
   });
 
+  // Small batches put range edges between the seeded items, so an item counted twice or skipped shows.
+  it('counts and voids the same items in batches of any size', async () => {
+    const whole = await readVoidCounts(db, 1_000);
+    for (const size of [1, 2, 5]) expect(await readVoidCounts(db, size)).toEqual(whole);
+
+    expect(await voidBlockedElsewhere(db, 2)).toEqual([
+      ids.blocked,
+      ids.alreadyBlocked,
+      ids.imageMissing,
+      ids.lapsed,
+      ids.released,
+    ]);
+    expect(await readVoidCounts(db, 5)).toMatchObject({ inScope: 0, voided: 5 });
+  });
+
   it('is a no-op the second time', async () => {
     await voidBlockedElsewhere(db);
     expect(await voidBlockedElsewhere(db)).toEqual([]);
