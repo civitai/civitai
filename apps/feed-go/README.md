@@ -54,7 +54,10 @@ ranges) and compute a verified crawler's answer, instead of handing it to the ap
 `FEED_GO_NODE_TIMEOUT_PARITY=true` (default off) the two routes time out as the app's procedures do:
 `image.getInfinite` makes the app's one 5 s feed call and answers its failure with the 503, never
 retried or handed back for time, and `image.getInfinite` and `model.getAll` compute under a 90 s
-budget instead of the request budget (DESIGN.md §14.11). An
+budget instead of the request budget (DESIGN.md §14.11); with
+`FEED_GO_V1_NODE_TIMEOUT_PARITY=true` (default off) the `GET /api/v1/models` list and
+`GET /api/v1/images` compute under that 90 s budget too, as the app's handlers have no request
+deadline (DESIGN.md §14.11). An
 `image.getImagesAsPostsInfinite` page whose stats another process is still computing falls back
 (`metrics-miss-failed`) after the 500 ms lock wait, unless `FEED_GO_AS_POSTS_METRICS_FULL_WAIT=true`
 (default off): then it waits to the app's own 3 s budget and answers as the app does, an image whose

@@ -154,9 +154,10 @@ type Metrics struct {
 	// 503 here (feed.WithFeedRetry), by outcome (feed_go_feed_retry_total: endpoint, outcome, one of
 	// feed.RetryOutcomes). Seeded on the infinite route.
 	FeedRetry *prometheus.CounterVec
-	// ParityLongRefused counts the FEED_GO_NODE_TIMEOUT_PARITY computations that reached the request
-	// budget with every long slot taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT) and so ended as the
-	// `deadline` fallback, as without the switch (Server.parityLongSlot).
+	// ParityLongRefused counts the FEED_GO_NODE_TIMEOUT_PARITY and FEED_GO_V1_NODE_TIMEOUT_PARITY
+	// computations that reached the request budget with every long slot taken
+	// (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT) and so ended as the `deadline` fallback, as without the
+	// switch (Server.parityLongSlot). Seeded on the four routes they cover.
 	ParityLongRefused *prometheus.CounterVec
 	// MetricsFullWait counts the image.getImagesAsPostsInfinite metrics lookups continued to Node's
 	// budget under FEED_GO_AS_POSTS_METRICS_FULL_WAIT (hydrate.MissCompute.MetricsFullWait), by outcome
@@ -350,7 +351,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "reason", "detail"}),
 		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_parity_long_refused_total",
-			Help: "FEED_GO_NODE_TIMEOUT_PARITY computations (image.getInfinite, model.getAll) that reached the request budget with every long slot of the pod taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT), and so ended as the deadline fallback, as without the switch.",
+			Help: "FEED_GO_NODE_TIMEOUT_PARITY (image.getInfinite, model.getAll) and FEED_GO_V1_NODE_TIMEOUT_PARITY (GET /api/v1/models, GET /api/v1/images) computations that reached the request budget with every long slot of the pod taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT), and so ended as the deadline fallback, as without the switch.",
 		}, []string{EndpointLabel}),
 		FeedRetry: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_feed_retry_total",
@@ -470,7 +471,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	for _, o := range feed.RetryOutcomes {
 		m.FeedRetry.WithLabelValues(EndpointInfinite, o)
 	}
-	for _, e := range []string{EndpointInfinite, EndpointModelGetAll} {
+	for _, e := range []string{EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images} {
 		m.ParityLongRefused.WithLabelValues(e)
 	}
 	for _, s := range []string{"host", "shared"} {

@@ -1171,11 +1171,14 @@ func (s *Server) budget() time.Duration {
 	return DefaultRequestBudget
 }
 
-// serveBudget is the budget of a public computation on endpoint: NodeParityBudget for
-// image.getInfinite and model.getAll under NodeTimeoutParity (never below the request budget), the
-// request budget otherwise. The shadow and the Go-first probe always run under the request budget.
+// serveBudget is the budget of a public computation on endpoint: NodeParityBudget (never below the
+// request budget) for image.getInfinite and model.getAll under NodeTimeoutParity, and for the
+// `/api/v1/models` list and `/api/v1/images` under V1NodeTimeoutParity; the request budget otherwise.
+// The shadow and the Go-first probe always run under the request budget.
 func (s *Server) serveBudget(endpoint string) time.Duration {
-	if s.NodeTimeoutParity && (endpoint == EndpointInfinite || endpoint == EndpointModelGetAll) {
+	switch {
+	case s.NodeTimeoutParity && (endpoint == EndpointInfinite || endpoint == EndpointModelGetAll),
+		s.V1NodeTimeoutParity && (endpoint == EndpointV1Models || endpoint == EndpointV1Images):
 		return max(s.budget(), NodeParityBudget)
 	}
 	return s.budget()

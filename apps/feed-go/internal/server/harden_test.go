@@ -731,7 +731,7 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_devalue_write_total, feed_go_serve_parity_total, feed_go_eval_capture_total and
 	// feed_go_eval_capture_unresolved_total included; 26: feed_go_feed_retry_total (seeded on infinite);
 	// 27: feed_go_shadow_servable_total (seeded on site-search); 28: feed_go_metrics_full_wait_total
-	// (seeded on as-posts); 29: feed_go_parity_long_refused_total (seeded on infinite and model-getall);
+	// (seeded on as-posts); 29: feed_go_parity_long_refused_total (seeded on infinite, model-getall, v1-models and v1-images);
 	// 30, 31: feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (seeded on
 	// site-search).
 	if checked != 31 {
