@@ -124,7 +124,7 @@ describe.each(Object.keys(LOOKUPS) as LookupKey[])('model.%s', (lookup) => {
     ['other', 'not-found'],
     ['owner', 'served'],
     ['moderator', 'served'],
-    ['ownerScopedKey', 'not-found'],
+    ['ownerScopedKey', 'not-found'], // civitai/civitai#11015
   ])('flagged model: %s gets %s', async (viewer, expected) => {
     expect(await outcome(lookup, viewer, true)).toBe(expected);
   });

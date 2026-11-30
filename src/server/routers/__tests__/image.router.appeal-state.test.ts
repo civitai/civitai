@@ -109,6 +109,7 @@ describe('image.getAppealState', () => {
     });
   });
 
+  // civitai/civitai#11015
   it('reads as no on the owner’s scoped key', async () => {
     await expect(
       callerFor({ id: OWNER }, {}, MEDIA_READ_KEY).getAppealState({ id: 1 })

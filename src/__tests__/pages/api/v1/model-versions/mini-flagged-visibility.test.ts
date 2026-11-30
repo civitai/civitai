@@ -146,6 +146,7 @@ describe('mini/[id], flagged model', () => {
     expect(body.hashes.SHA256).toBe(FILE.hashes.SHA256);
   });
 
+  // civitai/civitai#11015
   it("the owner's scoped key gets the unknown-id response", async () => {
     currentUser.value = { id: OWNER_ID, isModerator: false };
     const unknown = await request([], SCOPED_KEY);
