@@ -56,7 +56,9 @@ describe('assertManifestValidAtSubmit — extensions', () => {
 
   it('🔴 under the production switch, a well-formed extends is not refused by the validator', async () => {
     const err = await refusal(manifest({ visibility: 'private', extends: EXT }));
-    const r = err instanceof ManifestValidationRefusal ? err : null;
+    // Accepted, or refused for something else: never any other throw read as "not refused".
+    if (err !== null) expect(err).toBeInstanceOf(ManifestValidationRefusal);
+    const r = err as ManifestValidationRefusal | null;
     expect(r?.storageExtendsErrors ?? []).toEqual([]);
     expect((r?.errors ?? []).filter((e) => e.includes('.extends'))).toEqual([]);
   });
