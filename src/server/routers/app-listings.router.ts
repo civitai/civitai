@@ -204,7 +204,7 @@ const enforceAppBlocksFlag = middleware(async ({ ctx, next }) => {
  *   2. NO LISTING GATE AT ALL, caller-bound: `persistAssetImage`,
  *      `ingestAssetFromDataUri` create an `Image` owned by the caller and take no
  *      listing id. No bypass to have.
- *   3. NO MOD OVERRIDE, via `offsite-listing::loadOwnedEditableListing`:
+ *   3. NO MOD OVERRIDE, via `listing-revision::loadOwnedEditableListing`:
  *      `getMyListingForEdit`, `getMyListingForApp`, `beginListingRevision`,
  *      `submitListingRevision`, `updateListing`, `updateRevisionDraft`.
  *

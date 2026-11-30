@@ -148,8 +148,8 @@ const GATE_LEDGER: Record<string, string> = {
     'no longer runs its own early copy of the gate: it called loadOwnedListing on the ' +
     'same listing one line later, so the copy was pure drift surface. loadValidatedImage ' +
     'is NOT widened: it gates IMAGE ownership, and an editor attaches their OWN uploads.',
-  'src/server/services/blocks/offsite-listing.service.ts':
-    'loadOwnedEditableListing, getMyListingForApp and submitListingRevision are owner | ' +
+  'src/server/services/blocks/listing-revision.service.ts':
+    'loadOwnedEditableListing, and (in offsite-listing) getMyListingForApp and submitListingRevision, are owner | ' +
     'ACCEPTED collaborator, all three via the one resolveListingRole helper (a thin read ' +
     'of resolveListingAccess) — the owner half included, so a stale denormalized column ' +
     'cannot invert them (D5). A moderator holding no seat is admitted as role `moderator` ' +
