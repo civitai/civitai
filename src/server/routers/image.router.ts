@@ -304,9 +304,11 @@ export const imageRouter = router({
   getAppealState: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .query(async ({ input, ctx }) => ({
-      canAppeal: await canAppealOwnImage({ imageId: input.id, userId: ctx.user.id }),
-    })),
+    .query(async ({ input, ctx }) => {
+      // Appeal state is moderation state: a narrow key reads it as no one's, so as no.
+      const userId = ownerOrModeratorViewer(ctx)?.id;
+      return { canAppeal: !!userId && (await canAppealOwnImage({ imageId: input.id, userId })) };
+    }),
   toggleImageFlag: moderatorProcedure
     .input(toggleImageFlagSchema)
     .mutation(({ input, ctx }) =>

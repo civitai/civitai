@@ -33,10 +33,17 @@ const OWNER = { id: 7, isModerator: false };
 const OTHER_USER = { id: 42, isModerator: false };
 const MODERATOR = { id: 1, isModerator: true };
 
-function call(user: { id: number; isModerator: boolean }, input: { type?: string } = {}) {
+// The owner's own key scoped to the procedure.
+const SCOPED_KEY = { apiKeyId: 5, apiKeyType: 'User', subject: { type: 'apiKey', id: 5 } };
+
+function call(
+  user: { id: number; isModerator: boolean },
+  input: { type?: string } = {},
+  credential: object = {}
+) {
   return getDownloadCommandHandler({
     input: { modelId: 1, modelVersionId: 123, ...input },
-    ctx: { user, track: { modelVersionEvent: vi.fn() } },
+    ctx: { user, track: { modelVersionEvent: vi.fn() }, ...credential },
   } as unknown as Parameters<typeof getDownloadCommandHandler>[0]);
 }
 
@@ -266,5 +273,26 @@ describe('model.getDownloadCommand on an unpublished version of a published mode
     givenModel({}, 'Download', [MODEL_FILE], 'Draft');
 
     expect((await call(user))?.commands).toHaveLength(1);
+  });
+});
+
+describe('model.getDownloadCommand on a POI-flagged model', () => {
+  it('gives the owner the command on a session', async () => {
+    givenModel({ poi: true });
+
+    expect((await call(OWNER))?.commands).toHaveLength(1);
+  });
+
+  it("is not found on the owner's scoped key: a POI flag is moderation state", async () => {
+    givenModel({ poi: true });
+
+    await expect(call(OWNER, {}, SCOPED_KEY)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it("control: the owner's scoped key still gets its own download-disabled model", async () => {
+    givenModel({}, 'Generation');
+
+    expect((await call(OWNER, {}, SCOPED_KEY))?.commands).toHaveLength(1);
   });
 });

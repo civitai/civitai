@@ -140,6 +140,7 @@ import {
 } from '~/server/services/training-data-restricted.service';
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import type { AssociatedModelAddons } from '~/server/services/associated-model-visibility';
 import type { Context } from '~/server/createContext';
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
@@ -150,13 +151,17 @@ import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { readModelPoiAndOwnerViaKysely } from '~/server/services/hot-reads-6.reads';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-/** 404s a lookup of a model the viewer may not see. `pick` reads the model id from the input. */
+/**
+ * 404s a lookup of a model the viewer may not see. `pick` reads the model id from the input. A POI
+ * flag is moderation state, so only a session or full-access key reads its own POI model.
+ */
 const modelVisibleToViewer = (pick: (input: any) => number | undefined) =>
   middleware(async ({ ctx, next, input }) => {
     const id = pick(input ?? {});
     if (id && !ctx.user?.isModerator) {
       const model = await readModelPoiAndOwnerViaKysely((await loadKyselyDb()).kyselyRead, id);
-      if (model && !canViewPoiModel(model.poi, model.userId, ctx.user)) throw throwNotFoundError();
+      if (model && !canViewPoiModel(model.poi, model.userId, ownerOrModeratorViewer(ctx)))
+        throw throwNotFoundError();
     }
     return next();
   });
@@ -492,7 +497,13 @@ export const modelRouter = router({
   getWithCategoriesSimple: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getModelsWithCategoriesSchema)
-    .query(({ input, ctx }) => getAllModelsWithCategories({ ...input, viewer: ctx.user })),
+    .query(({ input, ctx }) =>
+      getAllModelsWithCategories({
+        ...input,
+        viewer: ctx.user,
+        poiViewer: ownerOrModeratorViewer(ctx),
+      })
+    ),
   setCategory: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(setModelsCategorySchema)

@@ -132,3 +132,17 @@ describe('/api/v1/model-files/[id]/tensor-metadata, the system account', () => {
     }
   );
 });
+
+// A POI flag is moderation state: the owner's ModelsRead key does not read past it.
+describe('/api/v1/model-files/[id]/tensor-metadata, the POI owner view', () => {
+  it.each([
+    ['a ModelsRead key', key(TokenScope.ModelsRead), false],
+    ['a full-scope key', key(TokenScope.Full), true],
+    ['a cookie session', undefined, true],
+  ])('%s: poiOwnerView is set from the credential', async (_label, context, expected) => {
+    await call({ id: 3, isModerator: false }, context);
+    expect(h.getFileForModelVersion.mock.calls.at(-1)?.[0]).toMatchObject({
+      poiOwnerView: expected,
+    });
+  });
+});

@@ -180,7 +180,7 @@ async function handler(
   // The orchestrator's service token carries no user and keeps its own path.
   const orchestrator = matchesOrchestratorServiceToken(req);
   const credential = orchestrator
-    ? { outcome: 'session' as const, effectiveUser: sessionUser }
+    ? { outcome: 'session' as const, effectiveUser: sessionUser, ownerView: true }
     : downloadCredentialGate(req, sessionUser, MINI_SCOPES);
   // Read lazily, so the flag and its log stay off paths whose answer does not depend on it.
   let scopeRefused: Promise<boolean> | undefined;
@@ -310,7 +310,9 @@ async function handler(
     WHERE ${Prisma.join(where, ' AND ')}
   `;
   // Same answer as an unknown id, so the response does not reveal that the version exists.
-  if (!modelVersion || !canViewPoiModel(modelVersion.poi, modelVersion.modelUserId, user))
+  // A POI flag is moderation state: a scoped key does not read its owner's POI model.
+  const poiViewer = credential.ownerView || user?.isModerator ? user : undefined;
+  if (!modelVersion || !canViewPoiModel(modelVersion.poi, modelVersion.modelUserId, poiViewer))
     return modelNotFound(res);
   // A deleted, unpublished or not yet released model is shown only to its owner and moderators, as
   // on the model page. The orchestrator's service token has no user: it reads this to decide what

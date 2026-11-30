@@ -1364,7 +1364,13 @@ export const getDownloadCommandHandler = async ({
     if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !ctx.user?.isModerator)
       throw throwNotFoundError();
     // As the download route: a POI model's files go only to its owner and moderators.
-    if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, ctx.user))
+    if (
+      !canViewPoiModel(
+        modelVersion.model.poi,
+        modelVersion.model.userId,
+        ownerOrModeratorViewer(ctx)
+      )
+    )
       throw throwNotFoundError();
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;

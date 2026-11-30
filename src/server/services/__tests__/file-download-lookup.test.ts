@@ -434,6 +434,42 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
     });
   });
 
+  // A POI flag is moderation state: only the owner's session or full-access key reads past it.
+  describe('POI-flagged models', () => {
+    const owner = { id: 999, isModerator: false };
+    beforeEach(() => {
+      versionRead.mockResolvedValue(
+        publishedModelVersion({ model: { ...publishedModelVersion().model, poi: true } })
+      );
+      resolveDownloadUrlMock.mockResolvedValue({
+        url: 'https://cdn.example.com/signed',
+        urlExpiryDate: new Date(),
+      });
+    });
+
+    it.each([
+      ['the owner with the owner view', owner, true, 'success'],
+      ['the owner without it (a scoped key)', owner, false, 'not-found'],
+      ['a moderator without it', { id: 7, isModerator: true }, false, 'success'],
+    ])('%s', async (_label, user, poiOwnerView, expected) => {
+      const result = await getFileForModelVersion({ modelVersionId: 1, user, poiOwnerView });
+
+      expect(result.status).toBe(expected);
+    });
+
+    it("control: without the owner view, the owner's unpublished unflagged file is still served", async () => {
+      versionRead.mockResolvedValue(unpublishedModelVersion());
+
+      const result = await getFileForModelVersion({
+        modelVersionId: 1,
+        user: owner,
+        poiOwnerView: false,
+      });
+
+      expect(result.status).toBe('success');
+    });
+  });
+
   // A taken-down model's files are served to moderators only, with the same answer as a deleted one.
   describe('taken-down models', () => {
     const OWNER = { id: 999, isModerator: false };

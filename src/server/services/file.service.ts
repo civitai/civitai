@@ -215,6 +215,7 @@ export const getFileForModelVersion = async ({
   fp,
   quantType,
   user,
+  poiOwnerView = true,
   noAuth,
   fileId,
   direct,
@@ -233,6 +234,11 @@ export const getFileForModelVersion = async ({
     tier?: string;
     filePreferences?: UserFilePreferences;
   };
+  /**
+   * Whether `user` reads a POI-flagged model as its owner. A POI flag is moderation state, so the
+   * download routes pass their credential gate's `ownerView`: false on a scoped API key.
+   */
+  poiOwnerView?: boolean;
   noAuth?: boolean;
   fileId?: number;
   /**
@@ -259,7 +265,8 @@ export const getFileForModelVersion = async ({
   if (!modelVersion) return { status: 'not-found' };
 
   // disablePoi - Disables downloads for POI resources.
-  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, user)) {
+  const poiViewer = poiOwnerView || user?.isModerator ? user : undefined;
+  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, poiViewer)) {
     return { status: 'not-found' };
   }
 
@@ -369,6 +376,7 @@ export const getFileForModelVersion = async ({
             modelVersionId: linked.resourceId,
             type: 'Model',
             user,
+            poiOwnerView,
             noAuth,
             attribution,
             redCapable,
