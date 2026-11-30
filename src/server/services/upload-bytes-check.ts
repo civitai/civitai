@@ -5,7 +5,7 @@ import { logToAxiom } from '~/server/logging/client';
 import { registerCounterWithLabels, registerHistogram } from '~/server/prom/client';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
-import { sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
+import { ftypBrands, sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import {
   isNotFoundError,
@@ -94,13 +94,10 @@ export type UploadPrefixKind =
 export function classifyUploadPrefix(bytes: Uint8Array): UploadPrefixKind {
   const mime = sniffUploadMediaMimeType(bytes);
   if (mime) return { kind: mime.startsWith('video/') ? 'video' : 'image', format: mime };
-  if (bytes.length >= 12 && ascii(bytes, 4, 8) === 'ftyp')
-    return { kind: 'other_container', format: ascii(bytes, 8, 12) };
+  const brands = ftypBrands(bytes);
+  if (brands) return { kind: 'other_container', format: brands.major };
   return { kind: 'mismatch' };
 }
-
-const ascii = (b: Uint8Array, from: number, to: number) =>
-  String.fromCharCode(...b.subarray(from, to));
 
 export type UploadBytesCheckArgs = {
   /** Upload keys (`keysIn` of the client urls). */
@@ -130,11 +127,7 @@ export async function checkUploadBytes({
   db,
   deadlineMs = UPLOAD_BYTES_DEADLINE_MS,
 }: UploadBytesCheckArgs): Promise<UploadBytesCheckResult[]> {
-  try {
-    if (await isFlipt(FLIPT_FEATURE_FLAGS.UPLOAD_BYTES_CHECK_OFF)) return [];
-  } catch {
-    // Flipt unreadable: the check runs.
-  }
+  if (await isFlipt(FLIPT_FEATURE_FLAGS.UPLOAD_BYTES_CHECK_OFF).catch(() => false)) return [];
   const unique = [...new Set(keys.map((k) => k.toLowerCase()))];
   if (!unique.length) return [];
   const results: UploadBytesCheckResult[] = [];
