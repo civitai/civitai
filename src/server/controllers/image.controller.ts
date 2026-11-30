@@ -2,7 +2,8 @@ import { getBrowsingSettingAddons } from '~/server/services/system-cache';
 import { assertMayLoosenImagesAs } from '~/server/services/moderator-withheld.service';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { TRPCError } from '@trpc/server';
-import { ownerMediaAllowed } from '~/server/common/image-block-marker';
+import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
+import { isAppealableImage } from '~/shared/utils/appeal';
 import {
   ImageSort,
   NotificationCategory,
@@ -1285,14 +1286,26 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
       return [];
     });
     const servable = canSeeMedia && !!heldChecked.length;
+    // The owner's notice and appeal are decided here, from the reason withheld from them below.
+    const ownerBlock =
+      ownerViewerId === result.user.id && result.blockedFor
+        ? { appealable: isAppealableImage(result) }
+        : null;
+    const viewed = {
+      ...result,
+      blockedFor: actsAsModerator(ctx)
+        ? result.blockedFor
+        : ownerVisibleBlockedFor(result.blockedFor),
+      ownerBlock,
+    };
     // The CDN does not serve a blocked image; the owner loads it from the owner retracted-media route.
     if (reviewedBlocks && servable && result.blockedFor != null && !ownerMediaAllowed(result))
-      return { ...withoutMedia(result), ownerRetractedMedia: true as const };
-    if (servable) return result;
+      return { ...withoutMedia(viewed), ownerRetractedMedia: true as const };
+    if (servable) return viewed;
     // A block leaves its owner the notice and the appeal, not the media or its preview.
     if (!ownerMediaAllowed(result))
-      return withoutMedia({ ...result, hash: null, cosmetic: null, eventDecoration: null });
-    return withoutMedia({ ...result, eventDecoration: null });
+      return withoutMedia({ ...viewed, hash: null, cosmetic: null, eventDecoration: null });
+    return withoutMedia({ ...viewed, eventDecoration: null });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);

@@ -240,7 +240,7 @@ describe('getImageHandler on a blocked image', () => {
     ['a reason no code writes', { ingestion: 'Scanned', blockedFor: 'zzz' }],
   ])('serves its owner the block notice and no media at any depth: %s', async (_, row) => {
     const result = await read(row);
-    expect(result).toMatchObject({ id: 1, blockedFor: row.blockedFor, ingestion: row.ingestion });
+    expect(result).toMatchObject({ id: 1, blockedFor: null, ingestion: row.ingestion });
     expect(result.url).toBeNull();
     const served = strings(result);
     for (const media of [MEDIA, PREVIEW, VIDEO, 'frame']) expect(served).not.toContain(media);
@@ -266,6 +266,40 @@ describe('getImageHandler on a blocked image', () => {
       { id: 5, isModerator: true }
     );
     expect(result.url).toBe(MEDIA);
+  });
+
+  // Per moderation ruling: the owner is told whether to offer the appeal, never the reason, which
+  // the notice used to read for both. Withholding the reason alone left the owner no notice at all.
+  it('tells the owner of a moderator block it is appealable, without the reason', async () => {
+    const result = await read({ ingestion: 'Blocked', blockedFor: BlockedReason.Moderated });
+    expect(result).toMatchObject({ blockedFor: null, ownerBlock: { appealable: true } });
+  });
+
+  it('gives the owner of a CSAM block the notice with no trace of the reason', async () => {
+    const result = await read({ ingestion: 'Blocked', blockedFor: BlockedReason.CSAM });
+    expect(result).toMatchObject({ blockedFor: null, ownerBlock: { appealable: false } });
+    expect(JSON.stringify(result).toLowerCase()).not.toContain('csam');
+  });
+
+  it('withholds the reason from another user and sends them no owner verdict', async () => {
+    const result = await read({ ingestion: 'Blocked', blockedFor: BlockedReason.TOS }, { id: 99 });
+    expect(result).toMatchObject({ blockedFor: null, ownerBlock: null });
+  });
+
+  it('leaves the owner a reason they can act on', async () => {
+    const result = await read({ ingestion: 'Blocked', blockedFor: BlockedReason.AiNotVerified });
+    expect(result.blockedFor).toBe(BlockedReason.AiNotVerified);
+  });
+
+  it.each([
+    ['their own image', UPLOADER],
+    ["another user's image", 5],
+  ])('gives a moderator the raw reason on %s', async (_, id) => {
+    const result = await read(
+      { ingestion: 'Blocked', blockedFor: BlockedReason.CSAM },
+      { id, isModerator: true }
+    );
+    expect(result.blockedFor).toBe(BlockedReason.CSAM);
   });
 });
 

@@ -42,7 +42,11 @@ import {
   OwnerBlockedImageNotice,
 } from '~/components/Image/DetailV2/OwnerBlockedImageNotice';
 
-type ImageState = { blockedFor?: string | null; needsReview?: string | null };
+type ImageState = {
+  blockedFor?: string | null;
+  needsReview?: string | null;
+  ownerBlock?: { appealable: boolean } | null;
+};
 const MODERATED: ImageState = { blockedFor: 'moderated', needsReview: null };
 
 let container: HTMLDivElement;
@@ -195,5 +199,29 @@ describe('OwnerBlockedImageNotice names the image', () => {
   it('adds nothing for a row with no upload date', () => {
     state.appealState = { data: { canAppeal: false }, isError: false };
     expect(renderRow({ id: 4321, blockedFor: 'tos' }).textContent).not.toContain('Uploaded');
+  });
+});
+
+/** image.get withholds the reason from the owner and sends `ownerBlock` in its place. */
+describe('OwnerBlockedImageNotice on a row whose reason is withheld', () => {
+  it('offers the appeal when the server marked the block appealable', () => {
+    state.appealState = { data: { canAppeal: true }, isError: false };
+    const text = render({ blockedFor: null, ownerBlock: { appealable: true } });
+    expect(text).toContain('appeal this removal');
+    expect(state.asked).toEqual([{ id: 4321 }]);
+  });
+
+  it('shows the neutral notice, not nothing, for a block the server marked not appealable', () => {
+    state.appealState = { data: { canAppeal: true }, isError: false };
+    expect(render({ blockedFor: null, ownerBlock: { appealable: false } })).toBe(
+      IMAGE_REMOVED_TITLE + IMAGE_REMOVED_TEXT
+    );
+    expect(state.asked).toEqual([]);
+  });
+
+  it('stops offering the appeal once one is filed', () => {
+    state.appealState = { data: { canAppeal: true }, isError: false };
+    const filed = { blockedFor: null, ownerBlock: { appealable: true }, needsReview: 'appeal' };
+    expect(render(filed)).toBe(IMAGE_REMOVED_TITLE + IMAGE_REMOVED_TEXT);
   });
 });
