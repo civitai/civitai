@@ -60,8 +60,9 @@
 // `doc-store-schema.ts`. Every write of a body also
 // stamps the schema major the caller passes (`DocCollection.schemaMajor`) into
 // `doc.schema_major`, once that manual-apply column exists (`stampWrittenDoc`). It is read only by
-// a read path that migrates a body on serve (a caller of `applyMajorChain` in
-// `storage-schema-majors.ts`, which takes the stamped major as `from`); any other read ignores it.
+// a served read (`DocCollection.serve`), which migrates a body on serve through
+// `storage-serve-time.ts` (the caller of `applyMajorChain`, which takes the stamped major as
+// `from`); any other read ignores it.
 //
 // Deliberately not supported yet, refused with `invalid_request` so a
 // declaration that uses them fails loudly: `write: 'anyone'`, `ttlSeconds`,
@@ -142,6 +143,7 @@ import type {
   DocRating,
   DocRatingStatus,
   DocRecord,
+  DocServe,
   DocStoreContext,
   DocStoreLimits,
   DocStoreUsage,
@@ -722,6 +724,28 @@ const SQL_GET_MANY_LEVELS = `SELECT ${docColumns(true)}
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int
     AND d.key = ANY($6::text[]) AND ${VISIBLE}
     AND ${sharedDocLevelVisible('$5::int', '$7::int', '$8::int')}`;
+
+/**
+ * The stamp a served read selects beside `docColumns` (`DocCollection.serve`): the major the body
+ * was written under. Named only once the manual migration added the column.
+ */
+const SCHEMA_MAJOR_COLUMN = `, d.schema_major`;
+
+// SQL_GET_MANY and its levels twin, with the stamp (a served read, `DocCollection.serve`).
+const SQL_GET_MANY_MAJOR = `SELECT ${docColumns()}${SCHEMA_MAJOR_COLUMN}
+  FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int
+    AND d.key = ANY($5::text[]) AND ${VISIBLE}`;
+const SQL_GET_MANY_MAJOR_LEVELS = `SELECT ${docColumns(true)}${SCHEMA_MAJOR_COLUMN}
+  FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int
+    AND d.key = ANY($6::text[]) AND ${VISIBLE}
+    AND ${sharedDocLevelVisible('$5::int', '$7::int', '$8::int')}`;
+
+// One document's stamp, for an unchanged put (`putIfUnchanged`). Never its body.
+// $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key
+const SQL_DOC_STAMP = `SELECT d.schema_major FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int AND d.key = $5`;
 
 // $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key
 const SQL_LOCK_DOC = `SELECT d.version, d.author_uid, d.author_kind, d.size_bytes,
@@ -1458,6 +1482,17 @@ function redactSharedData(
 }
 
 /**
+ * The body a served read returns in place of the stored one (`DocCollection.serve`), given the
+ * stamp the row was read with; the stored body when the read is not served.
+ */
+function servedData(row: Record<string, unknown>, serve: DocServe | undefined) {
+  const data = row.data as Record<string, unknown>;
+  if (!serve) return data;
+  const stamp = row.schema_major;
+  return serve.body(data, stamp === null || stamp === undefined ? null : Number(stamp));
+}
+
+/**
  * 🔴 Every read that hands a shared document's `data` to a reader goes through this (or
  * `redactSharedData` where no viewer exists, as in the registry feeds): a mapper that returns
  * `r.data` directly serves orchestrator media links to readers who are not the author.
@@ -1470,9 +1505,11 @@ function readerData(
   row: Record<string, unknown>,
   ctx: DocStoreContext,
   shared: boolean,
-  redact: PrivateMediaRedactor
+  redact: PrivateMediaRedactor,
+  serve?: DocServe
 ): Record<string, unknown> {
-  const data = row.data as Record<string, unknown>;
+  // Served first, redacted after: a step can move a value, and the redactor reads the served body.
+  const data = servedData(row, serve);
   if (!shared || REVIEW_NS.test(ctx.ns)) return data;
   const author = rowAuthor(row, ctx.viewerUid);
   if (author.kind === 'user' && author.isViewer) return data;
@@ -1483,11 +1520,12 @@ function toDocRecord(
   row: Record<string, unknown>,
   ctx: DocStoreContext,
   shared: boolean,
-  redact: PrivateMediaRedactor = privateMediaRedactor()
+  redact: PrivateMediaRedactor = privateMediaRedactor(),
+  serve?: DocServe
 ): DocRecord {
   return {
     key: row.key as string,
-    data: readerData(row, ctx, shared, redact),
+    data: readerData(row, ctx, shared, redact, serve),
     version: Number(row.version),
     createdAt: new Date(row.created_at as string | Date),
     updatedAt: new Date(row.updated_at as string | Date),
@@ -2041,6 +2079,30 @@ function buildDocStore(deps: DocStoreDeps) {
   }
 
   /**
+   * Whether this read is served (`coll.serve`) AND can read the stamps: the `schema_major` column
+   * exists (probed as a write probes it). Without the column no document is stamped, so the read
+   * serves every body as stored, as it would an unstamped one.
+   */
+  async function servesStamps(
+    c: DocStoreClient,
+    ctx: DocStoreContext,
+    coll: DocCollection
+  ): Promise<boolean> {
+    return coll.serve !== undefined && (await hasSchemaMajorColumn(c, ctx));
+  }
+
+  /** A read that names `schema_major` when `stamped`: a missing-column failure forgets it. */
+  async function withStampRead<T>(stamped: boolean, read: () => Promise<T>): Promise<T> {
+    if (!stamped) return read();
+    try {
+      return await read();
+    } catch (err) {
+      schemaMajorColumn.forgetIfMissing(err);
+      throw err;
+    }
+  }
+
+  /**
    * Stamp the seq of a document whose body this transaction just wrote, and return it. With
    * `coll.schemaMajor` given and the column present, also stamp the major the body was written
    * under. Every write of a document body ends here (`finishWrite`, `migrateDocuments`), and
@@ -2480,23 +2542,25 @@ function buildDocStore(deps: DocStoreDeps) {
     const scope = scopeUid(ctx, coll);
     const base = [ctx.appId, ctx.ns, coll.name, scope];
     const unique = [...new Set(keys)];
-    const rows = await withTx(
-      ctx,
-      async (c) =>
-        (ctx.levels
-          ? await c.query(SQL_GET_MANY_LEVELS, [
+    const { rows, serve } = await withTx(ctx, async (c) => {
+      const stamped = await servesStamps(c, ctx, coll);
+      const levelsSql = stamped ? SQL_GET_MANY_MAJOR_LEVELS : SQL_GET_MANY_LEVELS;
+      const res = await withStampRead(stamped, () =>
+        ctx.levels
+          ? c.query(levelsSql, [
               ...base,
               ctx.viewerUid,
               unique,
               ctx.levels.viewerLevel,
               ctx.levels.domainLevel ?? ctx.levels.viewerLevel,
             ])
-          : await c.query(SQL_GET_MANY, [...base, unique])
-        ).rows
-    );
+          : c.query(stamped ? SQL_GET_MANY_MAJOR : SQL_GET_MANY, [...base, unique])
+      );
+      return { rows: res.rows, serve: stamped ? coll.serve : undefined };
+    });
     const redact = privateMediaRedactor();
     const byKey = new Map(
-      rows.map((r) => [r.key as string, toDocRecord(r, ctx, scope === 0, redact)])
+      rows.map((r) => [r.key as string, toDocRecord(r, ctx, scope === 0, redact, serve)])
     );
     return keys.map((k) => byKey.get(k) ?? null);
   }
@@ -2555,9 +2619,14 @@ function buildDocStore(deps: DocStoreDeps) {
    *
    * ONE unlocked read (SQL_UNCHANGED_PROBE), no lock: nothing is written on its answer, so a
    * concurrent write is simply before or after it, and a body that differs from what the read saw
-   * always goes to the ordinary write. Not refreshed here: the schema-major stamp
-   * (`coll.schemaMajor`), which an ordinary write would re-stamp; revisit if a read path starts
-   * migrating bodies on serve.
+   * always goes to the ordinary write.
+   *
+   * THE STAMP. With `coll.schemaMajor` given (the caller passes it while serve-time reads are on for
+   * the app) and the `schema_major` column present, the put is unchanged only when the document is
+   * already stamped with that major: an ordinary write would re-stamp it, and a body served through
+   * the chain from an older stamp is not the body this put asserts (an unconditional `remove`
+   * step would drop a field it sent). Read in a second statement of the same transaction; a write
+   * between the two re-stamps the document with the current major itself.
    */
   async function putIfUnchanged(
     ctx: DocStoreContext,
@@ -2584,25 +2653,33 @@ function buildDocStore(deps: DocStoreDeps) {
       // `writeDoc` refuses it, after the caller's budget and scan, as it always has.
       return null;
     }
-    const row = await withTx(
-      ctx,
-      async (c) =>
-        (
-          await c.query(ctx.levels ? SQL_UNCHANGED_PROBE_LEVELS : SQL_UNCHANGED_PROBE, [
-            ctx.appId,
-            ctx.ns,
-            coll.name,
-            0,
-            key,
-            json,
-            indexRows.map((r) => r.name),
-            indexRows.map((r) => r.vText),
-            indexRows.map((r) => r.vNum),
-            indexRows.map((r) => r.type),
-          ])
-        ).rows[0]
-    );
+    const { row, stampSame } = await withTx(ctx, async (c) => {
+      const probed = (
+        await c.query(ctx.levels ? SQL_UNCHANGED_PROBE_LEVELS : SQL_UNCHANGED_PROBE, [
+          ctx.appId,
+          ctx.ns,
+          coll.name,
+          0,
+          key,
+          json,
+          indexRows.map((r) => r.name),
+          indexRows.map((r) => r.vText),
+          indexRows.map((r) => r.vNum),
+          indexRows.map((r) => r.type),
+        ])
+      ).rows[0];
+      if (!probed || coll.schemaMajor === undefined || !(await hasSchemaMajorColumn(c, ctx))) {
+        return { row: probed, stampSame: true };
+      }
+      const stamp = await withStampRead(true, () =>
+        c.query(SQL_DOC_STAMP, [ctx.appId, ctx.ns, coll.name, 0, key])
+      );
+      const stored = stamp.rows[0]?.schema_major;
+      const storedMajor = stored === null || stored === undefined ? null : Number(stored);
+      return { row: probed, stampSame: storedMajor === coll.schemaMajor };
+    });
     if (!row) return null;
+    if (!stampSame) return null;
     if (classifyPublish(viewer, { hash: String(row.written_hash) }, row) !== 'unchanged') {
       return null;
     }
@@ -2822,20 +2899,28 @@ function buildDocStore(deps: DocStoreDeps) {
 
     const dir = sort.desc ? 'DESC' : 'ASC';
     const orderBy = sortExpr ? `${sortExpr} ${dir}, ${keyExpr} ${dir}` : `d.key ${dir}`;
-    const sql = [
-      `SELECT ${docColumns(ctx.levels !== undefined)}, ${sortValueExpr} AS sort_value`,
-      listBase(joins.join('\n')),
-      ...conds.map((cnd) => `AND ${cnd}`),
-      `ORDER BY ${orderBy}`,
-      `LIMIT ${p(limit + 1)}::int`,
-    ].join('\n');
+    // `stamped`: a served read (`DocCollection.serve`) selects each document's stamp too.
+    const sqlFor = (stamped: boolean) =>
+      [
+        `SELECT ${docColumns(ctx.levels !== undefined)}${
+          stamped ? SCHEMA_MAJOR_COLUMN : ''
+        }, ${sortValueExpr} AS sort_value`,
+        listBase(joins.join('\n')),
+        ...conds.map((cnd) => `AND ${cnd}`),
+        `ORDER BY ${orderBy}`,
+        `LIMIT ${p(limit + 1)}::int`,
+      ].join('\n');
 
-    const rows = await withTx(ctx, async (c) => (await c.query(sql, params)).rows);
+    const { rows, serve } = await withTx(ctx, async (c) => {
+      const stamped = await servesStamps(c, ctx, coll);
+      const res = await withStampRead(stamped, () => c.query(sqlFor(stamped), params));
+      return { rows: res.rows, serve: stamped ? coll.serve : undefined };
+    });
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     const redact = privateMediaRedactor();
     return {
-      items: page.map((r) => toDocRecord(r, ctx, scope === 0, redact)),
+      items: page.map((r) => toDocRecord(r, ctx, scope === 0, redact, serve)),
       nextCursor:
         rows.length > limit && last
           ? encodeCursor(sort, String(last.sort_value), last.key as string)

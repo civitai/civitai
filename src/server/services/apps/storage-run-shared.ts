@@ -27,7 +27,8 @@ export async function isAppFlagOn(
   flag:
     | 'APP_BLOCKS_STORAGE_MIGRATION_HOLD'
     | 'APP_BLOCKS_STORAGE_INDEX_BACKFILL'
-    | 'APP_BLOCKS_STORAGE_ERASE',
+    | 'APP_BLOCKS_STORAGE_ERASE'
+    | 'APP_BLOCKS_STORAGE_SERVE_TIME',
   appBlockId: string
 ): Promise<boolean> {
   try {

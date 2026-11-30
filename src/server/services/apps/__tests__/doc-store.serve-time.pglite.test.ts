@@ -1,0 +1,155 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createDocStore, type DocStore } from '~/server/services/apps/doc-store';
+import type { DocCollection, DocServe } from '~/server/services/apps/doc-store.types';
+import { createPgliteHarness, type Harness } from './doc-store.harness';
+import { BOARD, ctx, freshApp, NS_PROD, PREFS } from './doc-store.functional';
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+/**
+ * SERVE TIME in the store (`DocCollection.serve`): a served read selects each document's
+ * `schema_major` with its body and returns `serve.body(data, stamp)` in its place; without the
+ * column it serves every body as stored. An unchanged put given a major is unchanged only at that
+ * stamp. Real migrations on PGlite, row-level security ON, as `appdata_rw`; the harness's
+ * isolation recorder checks every statement. The serve here is a recorder that adds the stamp it
+ * was handed, so a body shows which stamp reached it. Stamps are literals pairwise distinct and
+ * distinct from every version number a fixture produces (1, 2).
+ */
+
+const ALICE = 5101;
+const BOB = 5202;
+
+const RECORDER: DocServe = { body: (data, stamp) => ({ ...data, servedFrom: stamp }) };
+const served = (coll: DocCollection): DocCollection => ({ ...coll, serve: RECORDER });
+const at = (coll: DocCollection, schemaMajor: number | null | undefined): DocCollection =>
+  schemaMajor === undefined ? coll : { ...coll, schemaMajor };
+
+describe('with the schema_major column applied', () => {
+  let h: Harness;
+  let store: DocStore;
+
+  beforeAll(async () => {
+    h = await createPgliteHarness({ rls: true, schemaMajor: true, docLevels: true });
+    store = createDocStore({ db: h.db });
+  });
+  afterAll(async () => {
+    expect(h.violations).toEqual([]);
+    await h?.close();
+  });
+
+  async function seed(app: string) {
+    const c = ctx(app, NS_PROD, ALICE);
+    await store.put(c, at(PREFS, 3), 'k3', { theme: 'moss' });
+    await store.put(c, at(PREFS, 7), 'k7', { theme: 'fern' });
+    // No major passed: the row is inserted unstamped (NULL).
+    await store.put(c, PREFS, 'knull', { theme: 'ivy' });
+    return c;
+  }
+
+  it('🔴 get and getMany serve each body through `serve` with its own stamp', async () => {
+    const c = await seed(freshApp('SERVEGET'));
+    expect((await store.get(c, served(PREFS), 'k3'))?.data).toEqual({
+      theme: 'moss',
+      servedFrom: 3,
+    });
+    const many = await store.getMany(c, served(PREFS), ['k7', 'missing', 'knull']);
+    expect(many.map((d) => d?.data ?? null)).toEqual([
+      { theme: 'fern', servedFrom: 7 },
+      null,
+      { theme: 'ivy', servedFrom: null },
+    ]);
+  });
+
+  it('🔴 list serves each body through `serve` with its own stamp', async () => {
+    const c = await seed(freshApp('SERVELIST'));
+    const page = await store.list(c, served(PREFS), {});
+    expect(page.items.map((d) => [d.key, d.data])).toEqual([
+      ['k3', { theme: 'moss', servedFrom: 3 }],
+      ['k7', { theme: 'fern', servedFrom: 7 }],
+      ['knull', { theme: 'ivy', servedFrom: null }],
+    ]);
+  });
+
+  it('🔴 the levels read is served too', async () => {
+    const app = freshApp('SERVELEVELS');
+    const c = ctx(app, NS_PROD, BOB);
+    await store.put(c, at(BOARD, 11), 'b11', { title: 'own' });
+    // The author reads their own pending document through the levels twin.
+    const leveled = { ...c, levels: { viewerLevel: 1, domainLevel: 1 } };
+    expect((await store.get(leveled, served(BOARD), 'b11'))?.data).toEqual({
+      title: 'own',
+      servedFrom: 11,
+    });
+    expect((await store.list(leveled, served(BOARD), {})).items.map((d) => d.data)).toEqual([
+      { title: 'own', servedFrom: 11 },
+    ]);
+  });
+
+  it('control: without `serve` every read is the stored body, and serving never rewrites it', async () => {
+    const app = freshApp('SERVERAW');
+    const c = await seed(app);
+    await store.list(c, served(PREFS), {});
+    expect((await store.get(c, PREFS, 'k3'))?.data).toEqual({ theme: 'moss' });
+    expect((await store.list(c, PREFS, {})).items.map((d) => d.data)).toEqual([
+      { theme: 'moss' },
+      { theme: 'fern' },
+      { theme: 'ivy' },
+    ]);
+    const rows = await h.raw(
+      `SELECT d.key, d.data, d.version FROM appdata.doc d WHERE d.app_id = $1 ORDER BY d.key`,
+      [app]
+    );
+    expect(rows).toEqual([
+      { key: 'k3', data: { theme: 'moss' }, version: 1 },
+      { key: 'k7', data: { theme: 'fern' }, version: 1 },
+      { key: 'knull', data: { theme: 'ivy' }, version: 1 },
+    ]);
+  });
+
+  it('🔴 an unchanged put given a major is unchanged only when the document carries that stamp', async () => {
+    const app = freshApp('SERVEUNCHANGED');
+    const c = ctx(app, NS_PROD, BOB);
+    await store.put(c, at(BOARD, 13), 'b13', { title: 'same' });
+    // Stamped 13, put at 17: an ordinary write would re-stamp it, so it is not unchanged.
+    expect(await store.putIfUnchanged(c, at(BOARD, 17), 'b13', { title: 'same' })).toBeNull();
+    // At its own stamp, and with no major given (as before serve time), it is unchanged.
+    expect((await store.putIfUnchanged(c, at(BOARD, 13), 'b13', { title: 'same' }))?.version).toBe(
+      1
+    );
+    expect((await store.putIfUnchanged(c, BOARD, 'b13', { title: 'same' }))?.version).toBe(1);
+    // A NULL stamp is not major 13 either.
+    await store.put(c, BOARD, 'bnull', { title: 'same' });
+    expect(await store.putIfUnchanged(c, at(BOARD, 13), 'bnull', { title: 'same' })).toBeNull();
+    expect(
+      (await store.putIfUnchanged(c, at(BOARD, null), 'bnull', { title: 'same' }))?.version
+    ).toBe(1);
+  });
+});
+
+describe('without the schema_major column', () => {
+  let h: Harness;
+  let store: DocStore;
+
+  beforeAll(async () => {
+    h = await createPgliteHarness({ rls: true });
+    store = createDocStore({ db: h.db });
+  });
+  afterAll(async () => {
+    expect(h.violations).toEqual([]);
+    await h?.close();
+  });
+
+  it('invariant guard: a served read serves every body as stored, and never fails', async () => {
+    const app = freshApp('SERVENOCOL');
+    const c = ctx(app, NS_PROD, ALICE);
+    await store.put(c, at(PREFS, 19), 'k1', { theme: 'oak' });
+    expect((await store.get(c, served(PREFS), 'k1'))?.data).toEqual({ theme: 'oak' });
+    expect((await store.list(c, served(PREFS), {})).items.map((d) => d.data)).toEqual([
+      { theme: 'oak' },
+    ]);
+    expect(
+      (await store.putIfUnchanged(ctx(app, NS_PROD, BOB), at(BOARD, 23), 'none', { t: 1 })) ??
+        'no document'
+    ).toBe('no document');
+  });
+});
