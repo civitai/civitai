@@ -69,6 +69,8 @@ const caller = (req?: object) =>
   } as never);
 
 const refused = new TRPCError({ code: 'BAD_REQUEST', message: 'unavailable' });
+/** A stored image whose scan finished clean. */
+const scanned = { ingestion: 'Scanned', nsfwLevel: 1, blockedFor: null };
 
 beforeEach(() => {
   // Only the generation procedures' account-restriction read gets a row.
@@ -265,8 +267,10 @@ describe('comics generation inputs the server loads', () => {
     dbMock.dbRead.comicReference.findUnique.mockResolvedValue({
       name: 'A',
       images: [
-        { image: { id: 1, url: REF, width: 512, height: 512, blockedFor: 'moderated' } },
-        { image: { id: 2, url: SOURCE, width: 512, height: 512, blockedFor: null } },
+        {
+          image: { id: 1, url: REF, width: 512, height: 512, ...scanned, blockedFor: 'moderated' },
+        },
+        { image: { id: 2, url: SOURCE, width: 512, height: 512, ...scanned } },
       ],
     });
     mocks.submit.mockRejectedValue(new Error('stop'));
@@ -290,10 +294,13 @@ describe('comics generation inputs the server loads', () => {
       where: { id: number };
     }) =>
       args.where.id === 5
-        ? { name: 'A', images: [{ image: { id: 1, url: REF, width: 1, height: 1, blockedFor } }] }
+        ? {
+            name: 'A',
+            images: [{ image: { id: 1, url: REF, width: 1, height: 1, ...scanned, blockedFor } }],
+          }
         : {
             name: 'B',
-            images: [{ image: { id: 2, url: SOURCE, width: 1, height: 1, blockedFor: null } }],
+            images: [{ image: { id: 2, url: SOURCE, width: 1, height: 1, ...scanned } }],
           }) as never);
     mocks.submit.mockResolvedValue({ id: 'wf', cost: { total: 0 } });
     const result = await caller().iterateGenerate({
@@ -323,6 +330,7 @@ describe('comics generation inputs the server loads', () => {
               url: args.where.id === 5 ? REF : SOURCE,
               width: 1,
               height: 1,
+              ...scanned,
               blockedFor: args.where.id === 5 && alphaBlocked ? 'moderated' : null,
             },
           },
@@ -454,6 +462,84 @@ describe('comics generation inputs the server loads', () => {
       expect.objectContaining({ where: { id: { in: [5] }, userId: USER_ID } })
     );
     expect(dbMock.dbRead.comicReference.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+// A stored reference image goes to a generation only once its scan has finished (`Scanned`) and it
+// carries no block marker (`hasBlockMarker`); any other image is left out of the request.
+describe('stored reference images sent to a generation', () => {
+  const refImage = (id: number, over: Record<string, unknown> = {}) => ({
+    image: {
+      id,
+      url: `ref-${id}`,
+      width: 512,
+      height: 512,
+      ...scanned,
+      ...over,
+    },
+  });
+
+  /** Reference 5 holds `images`; reference 6 always holds one clean image. */
+  const generateWith = async (images: ReturnType<typeof refImage>[]) => {
+    mocks.assertUsable.mockResolvedValue(undefined);
+    dbMock.dbRead.comicReference.findMany.mockResolvedValue([
+      { id: 5, name: 'A' },
+      { id: 6, name: 'B' },
+    ]);
+    dbMock.dbRead.comicReference.findUnique.mockImplementation((async (args: {
+      where: { id: number };
+    }) =>
+      args.where.id === 5
+        ? { name: 'A', images }
+        : { name: 'B', images: [refImage(99)] }) as never);
+    mocks.submit.mockResolvedValue({ id: 'wf', cost: { total: 0 } });
+    const result = await caller().iterateGenerate({
+      projectId: 11,
+      chapterPosition: 0,
+      prompt: 'p',
+      referenceIds: [5, 6],
+    });
+    const sent = (mocks.submit.mock.calls[0][0] as { images: { url: string }[] }).images;
+    return {
+      sentIds: sent.map((i) => Number(/ref-(\d+)/.exec(i.url)?.[1])),
+      skipped: result.referenceImagesSkipped,
+    };
+  };
+
+  it.each([
+    ['its scan blocked it', { ingestion: 'Blocked' }],
+    ['it is rated Blocked', { nsfwLevel: 32 }],
+    ['it has a block reason', { blockedFor: 'moderated' }],
+    [
+      'it has a block reason after a rescan request',
+      { blockedFor: 'moderated', ingestion: 'Rescan' },
+    ],
+  ])('leaves out an image when %s (hasBlockMarker)', async (_, over) => {
+    expect((await generateWith([refImage(1), refImage(2, over)])).sentIds).toEqual([1, 99]);
+  });
+
+  it.each(['Pending', 'Rescan', 'Error', 'NotFound', 'PendingManualAssignment', undefined])(
+    'leaves out an image whose scan has not finished clean (ingestion %s)',
+    async (ingestion) => {
+      expect((await generateWith([refImage(1), refImage(2, { ingestion })])).sentIds).toEqual([
+        1, 99,
+      ]);
+    }
+  );
+
+  it('CONTROL: sends every scanned image with no block marker', async () => {
+    const { sentIds, skipped } = await generateWith([refImage(1), refImage(2)]);
+    expect(sentIds).toEqual([1, 2, 99]);
+    expect(skipped).toBe(false);
+  });
+
+  it.each([
+    ['blocked', { blockedFor: 'moderated' }],
+    ['still scanning', { ingestion: 'Pending' }],
+  ])('reports the reference as skipped when its only image is %s', async (_, over) => {
+    const { sentIds, skipped } = await generateWith([refImage(1, over)]);
+    expect(sentIds).toEqual([99]);
+    expect(skipped).toBe(true);
   });
 });
 
