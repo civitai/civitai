@@ -14,6 +14,7 @@ package inputschema
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 )
@@ -173,7 +174,7 @@ func decodeImagesIssues(b []byte) (*ImagesIssues, error) {
 		return nil, fmt.Errorf("schemas.json: %w", err)
 	}
 	if raw.Issues == nil || len(raw.Issues.Order) == 0 || len(raw.Issues.Repeated) == 0 {
-		return nil, fmt.Errorf("schemas.json has no imagesEndpointIssues")
+		return nil, errors.New("schemas.json has no imagesEndpointIssues")
 	}
 	return raw.Issues, nil
 }

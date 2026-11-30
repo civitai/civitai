@@ -399,6 +399,22 @@ func TestServeV1UnmappedSorts(t *testing.T) {
 	if body, err := serveV1(t, f, "requiringMeta=true&sort=Random", nil); err != nil || body != `{"items":[],"metadata":{}}` {
 		t.Errorf("requiringMeta with Random: %q, %v, want the empty page", body, err)
 	}
+	// ImageSort is exactly the served sorts plus the two unmapped ones: a sort the app adds is a schema
+	// change (schemas.json) and must be placed here, not assumed refused by the feed mapper.
+	all := make([]string, 0, len(v1IssueTexts.imageSorts))
+	for v := range v1IssueTexts.imageSorts {
+		all = append(all, v)
+	}
+	slices.Sort(all)
+	if want := []string{"Most Collected", "Most Comments", "Most Reactions", "Newest", "Oldest", "Random", "Recently Added"}; !slices.Equal(all, want) {
+		t.Errorf("ImageSort %v, want %v", all, want)
+	}
+	// A sort the schema takes and the switch does not name falls back, with every switch on.
+	v1IssueTexts.imageSorts["Feed-Go Test Sort"] = true
+	defer delete(v1IssueTexts.imageSorts, "Feed-Go Test Sort")
+	if _, err := ParseV1With("sort=Feed-Go+Test+Sort", v1AllInputPorts("")); v1Outcome(err) != "fallback:v1-sort" {
+		t.Errorf("an ImageSort not named: %v, want the v1-sort fallback", err)
+	}
 	if _, err := ParseV1With("sort=Random", v1ProductionPorts); fallback.Reason(err) != "v1-sort" {
 		t.Errorf("off: %v, want v1-sort", err)
 	}
