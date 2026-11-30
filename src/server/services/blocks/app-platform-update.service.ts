@@ -236,6 +236,12 @@ const RESOLVABLE_FROM: Record<ResolveOutcome, PlatformUpdateStatus[]> = {
  * The owner's CLI / App Assistant reports what happened to an update: `merged` (with the merge
  * commit on their `main`) or `conflicted` (it did not apply cleanly; the owner merges by hand, and
  * may report `merged` later). Repeating the outcome the update already has is a no-op.
+ *
+ * `merged` WITHOUT a commit is an update the owner's CLI applied to an app directory that is not a
+ * git checkout (a 3-way apply of its files): there is no commit to name, so it is recorded with
+ * `merge_commit_sha` NULL. A commit, when given, must still be a full commit id. Either way this is
+ * the owner's report only: whether the update SHIPPED is decided at approve, from the approved
+ * files (`markShippedPlatformUpdates`), never from this.
  */
 export async function resolvePlatformUpdate(args: {
   userId: number;
@@ -257,10 +263,10 @@ export async function resolvePlatformUpdate(args: {
     throw err;
   }
   const mergeSha = args.outcome === 'merged' ? args.mergeCommitSha ?? null : null;
-  if (args.outcome === 'merged' && (!mergeSha || !isCommitSha(mergeSha)))
+  if (args.outcome === 'merged' && mergeSha !== null && !isCommitSha(mergeSha))
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: 'mergeCommitSha (a full lowercase commit id) is required when outcome is merged',
+      message: 'mergeCommitSha must be a full lowercase commit id',
     });
   if (row.status === args.outcome && (args.outcome !== 'merged' || row.mergeCommitSha === mergeSha))
     return ownerView(row);
@@ -282,6 +288,7 @@ export async function resolvePlatformUpdate(args: {
     slug: row.slug,
     outcome: args.outcome,
     mergeCommitSha: mergeSha,
+    appliedOutsideGit: args.outcome === 'merged' && mergeSha === null,
     byUserId: args.userId,
   });
   return ownerView({ ...row, status: args.outcome, mergeCommitSha: mergeSha });
