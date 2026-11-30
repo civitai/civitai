@@ -304,6 +304,42 @@ func TestV1ModelsServeCredentialSwitch(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_MODELS_SERVE_SESSION_ANON defaults off, reads as the other switches do and apart from
+// FEED_GO_V1_MODELS_SERVE_CREDENTIAL, and is refused at startup without FEED_GO_SERVE_V1_MODELS (the
+// public route computes nothing) with its own message; it needs no key resolver.
+func TestV1ListAnonSessionsSwitch(t *testing.T) {
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", "")
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_SESSION_ANON", "")
+	if LoadV1Models().ServeSessionAnon {
+		t.Fatal("FEED_GO_V1_MODELS_SERVE_SESSION_ANON unset reads as on")
+	}
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_SESSION_ANON", "true")
+	if c := LoadV1Models(); !c.ServeSessionAnon || c.ServeCredential {
+		t.Fatalf("FEED_GO_V1_MODELS_SERVE_SESSION_ANON=true reads session-anon=%v credential=%v, want true, false", c.ServeSessionAnon, c.ServeCredential)
+	}
+	for _, c := range []struct {
+		on, serve, keys bool
+		refusal         string // "" = starts
+	}{
+		{false, false, false, ""},
+		{true, true, false, ""},
+		{true, true, true, ""},
+		{true, false, true, "without FEED_GO_SERVE_V1_MODELS"},
+	} {
+		v := V1Models{ServeSessionAnon: c.on, Serve: c.serve}
+		if c.serve {
+			v.FallbackURL = "http://node.invalid"
+		}
+		err := v.Validate(c.keys)
+		switch {
+		case c.refusal == "" && err != nil:
+			t.Errorf("on=%v serve=%v keys=%v: %v, want it to start", c.on, c.serve, c.keys, err)
+		case c.refusal != "" && (err == nil || !strings.Contains(err.Error(), "FEED_GO_V1_MODELS_SERVE_SESSION_ANON is on "+c.refusal)):
+			t.Errorf("on=%v serve=%v keys=%v: %v, want the refusal %q", c.on, c.serve, c.keys, err, c.refusal)
+		}
+	}
+}
+
 // The list filter switches (_ALLOW_COMMERCIAL_USE, _PAID_ACCESS, _SUPPORTS_GENERATION) and the two miss
 // switches (_GALLERY_SETTINGS_MISS, _MEMBERSHIP_MISS) are each off unless set to a true value, each its
 // own; the miss switches alone are refused without FEED_GO_COMPUTE_MISSES (the filters read no cache).

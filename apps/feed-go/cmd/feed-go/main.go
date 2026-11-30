@@ -914,6 +914,8 @@ func run(log *slog.Logger) error {
 		V1BearerAuth:        mc.BearerAuth,
 		// FEED_GO_V1_MODELS_SERVE_CREDENTIAL: the list's API credentials on the public route.
 		V1ModelsServeCredential: mc.ServeCredential,
+		// FEED_GO_V1_MODELS_SERVE_SESSION_ANON: the list's session cookies that resolve to nobody.
+		V1ListAnonSessions: mc.ServeSessionAnon,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,
@@ -1069,7 +1071,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
-		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin)
+		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin, "FEED_GO_V1_MODELS_SERVE_CREDENTIAL", mc.ServeCredential,
+		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,
