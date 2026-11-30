@@ -14,6 +14,7 @@
     publishVersionUrl,
   } from '$lib/host';
   import { loraBlobAir } from '$lib/train-core';
+  import { UNPUBLISHED_EPOCH_RATING_NOTE } from '$lib/nsfw-rating';
   import { publishShareChoice } from '$lib/publish-url-core';
   import { debouncedQuote } from '$lib/debounced-quote.svelte';
   import { locationHref } from '$lib/actions/locationHref';
@@ -661,6 +662,7 @@
       </Popover.Trigger>
       <Popover.Content class="max-w-[260px] text-xs" portalProps={portalProps()}>
         Generating with unpublished training results requires a Civitai membership.
+        {UNPUBLISHED_EPOCH_RATING_NOTE}
         {#if pricing}
           <a {...hostLink(pricing)} class="font-semibold text-primary hover:underline">View plans</a>
         {/if}
@@ -1072,7 +1074,7 @@
           </div>
           {#if featured.modelUrl}
             {@const gen = epochGenerateLink(featured)}
-            <div class="flex flex-wrap items-center gap-2 sm:ml-auto">
+            <div class="flex flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">
               {#if gen}
                 {@render epochGenerate(
                   gen,
@@ -1088,6 +1090,11 @@
               >
 <IconDownload size={14} stroke={2} class="mr-1 inline" />Download weights
               </a>
+              {#if gen}
+                <p class="m-0 basis-full text-xs text-dark-2 sm:text-right">
+                  {UNPUBLISHED_EPOCH_RATING_NOTE}
+                </p>
+              {/if}
             </div>
           {:else}
             <span
@@ -1156,6 +1163,11 @@
               pick one to preview and download
             </span>
           </h3>
+          <!-- The featured epoch states the limit next to its Generate; when it has no weights, a card's
+               Generate is the only one on the page and a tooltip never shows on touch. -->
+          {#if !(featured?.modelUrl && epochGenerateLink(featured)) && newestFirst.some((e) => epochGenerateLink(e))}
+            <p class="-mt-1 mb-3 text-xs text-dark-2">{UNPUBLISHED_EPOCH_RATING_NOTE}</p>
+          {/if}
           <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {#each newestFirst as epoch (epoch.id)}
               {@const isSelected = epoch === featured}
@@ -1209,7 +1221,7 @@
                       'inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
                       'inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs font-medium',
                       12,
-                      `Generate with epoch ${epoch.number}`
+                      `Generate with epoch ${epoch.number}. ${UNPUBLISHED_EPOCH_RATING_NOTE}`
                     )}
                   </span>
                 {/if}
