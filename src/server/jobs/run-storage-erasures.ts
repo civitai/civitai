@@ -3,14 +3,9 @@ import { resumeStorageEraseRuns } from '~/server/services/apps/storage-erase-run
 import { createJob } from './job';
 
 /**
- * APP STORAGE ERASE — the 30-day retention sweep. Approving a version whose migration plan erases
- * a field records an erase run due 30 days later (`app_storage_erase_runs`); this job claims the
- * due runs and deletes the erased fields from the app's production documents still stored as they
- * were written before that approve (`storage-erase-run.service.ts`). Bounded per invocation (a few
- * runs, a fixed page budget each); a run left behind continues on the next tick. Runs of an app
- * the erase flag (`app-blocks-storage-erase`) is off for are not claimed and are counted as
- * `paused`. Hourly: a due run waits at most that long, and with nothing due the job is one
- * indexed read. FAIL-OPEN like the sibling run job: an error is logged and the next run retries.
+ * APP STORAGE ERASE — the retention sweep: claims the erase runs that are due
+ * (APP_STORAGE_ERASE_RETENTION_DAYS after their approve) and purges them, a bounded batch per
+ * tick (`resumeStorageEraseRuns`). Hourly. FAIL-OPEN: an error is logged and the next tick retries.
  */
 export const runStorageErasuresJob = createJob(
   'run-storage-erasures',

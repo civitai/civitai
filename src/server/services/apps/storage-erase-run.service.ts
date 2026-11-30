@@ -1,52 +1,27 @@
-// App Storage ERASE — the purge behind a migration plan's `erase` op: an erase op, and a sweep that
-// deletes its stored values once the retention period after the approve has passed.
+// App Storage ERASE — the purge behind a migration plan's `erase` op.
 //
 // WHAT AN ERASE IS: a `remove` whose stored values are also deleted. Served, it is a `remove`: it
-// covers the same breaking changes (`migrationOpCovers`), the in-place run applies it as one
-// (`applyMigrationOps`), and the serve-time chain and the registry's `x-migrateFrom` carry it as a
-// `remove` step (`migrateSteps`). A `remove` keeps the field's old values in the stored bodies,
-// unserved at the newest major; an `erase` deletes them {@link APP_STORAGE_ERASE_RETENTION_DAYS}
-// days after the version is approved.
+// covers the same breaking changes (`migrationOpCovers`), the in-place run applies it as one (a
+// conditional `remove`, `applyMigrationOps`), and the serve-time chain and the registry's
+// `x-migrateFrom` carry it as a `remove` step (`migrateSteps`). The purge here is the only thing
+// that deletes the stored values, {@link APP_STORAGE_ERASE_RETENTION_DAYS} days after the approve.
 //
-// WHICH DOCUMENTS: a production document (every key space, hidden ones included) whose body was
-// written BEFORE the erasing version, the one that minted major `k`: stamped with a major below `k`,
-// or unstamped and last written before the run was recorded. A document stamped `k` or later was
-// written under the new schema, and its value at the path (one the new schema may still allow) is
-// new data: it is never touched. An unstamped document written after the run was recorded has an
-// unknown major, so it is SKIPPED (`unknown_major`), never guessed at.
+// WHICH DOCUMENTS: production documents (every key space, hidden ones included) whose body was
+// written BEFORE the erasing version, the one that minted major `k`: stamped below `k`, or
+// unstamped and last written before the run was recorded. Never deleted, only reported as SKIPPED
+// and sampled on the row (so the run ends `completed_with_failures`):
+//   - `unknown_major`: unstamped and written after the run was recorded;
+//   - `restamped_holding`: stamped `k` or later and still holding an erased path. Either the
+//     in-place run rewrote and re-stamped a pre-version document whose value the new schema accepts,
+//     or a write under the new schema stored a value there; the stamp cannot tell them apart, so
+//     every such document is reported for an author or operator to look at.
 //
 // WHERE THE VALUE IS: a body stamped `j < k` is in major `j`'s shape, and the erased field, a path
 // of major `k - 1`'s shape, is at the same path in it only if no step of majors `j + 1` to `k - 1`
-// touches that path, a parent of it or a field inside it (a rename could have moved it there).
-// When one does, the document is SKIPPED (`moved_by_chain`) for that path rather than a wrong field
-// deleted; an unstamped body is checked against every major from 2. The purge then deletes the
-// field from the stored body, whatever its value: the newest-major served body is unchanged, since
-// the chain drops it there anyway, and the stamp is left as it was.
-//
-// A rewritten document is written as a migration rewrite is (`migrateDocuments`): a new version and
-// seq, `updated_at` now, its index rows re-derived (so no index row keeps the erased value), its
-// size delta refunded. NOT purged here: purge dumps (their own 30-day expiry), `dev:` and `rev:`
-// namespaces (test data), and database backups.
-//
-// THE RECORD: one row per (publish request, collection) in `app_storage_erase_runs` (main database,
-// raw SQL only; MANUAL-APPLY migration `20271213120000_app_storage_erase_runs`), reserved at
-// approve before the approval is written ({@link reserveStorageEraseRuns}, which refuses the approve
-// while the table is missing, so an approved erase always has its row). The row holds the paths,
-// `due_at`, the status, the cursor and the counts scanned / erased / unchanged / skipped / failed
-// with a sample of the skipped and failed documents.
-//
-// THE SWEEP: `run-storage-erasures` ({@link resumeStorageEraseRuns}) claims due rows, at most
-// {@link STORAGE_ERASE_JOB_BATCH} per invocation and {@link STORAGE_ERASE_MAX_PAGES} pages of
-// {@link STORAGE_ERASE_PAGE} documents per row, under a claim token with a heartbeat, so a dead
-// runner's row is re-claimed and a stale runner's save is refused. Every step is idempotent (a
-// purged document has no field left to delete), so a re-run of a page is safe. A run whose request
-// was never approved is `superseded`. The migration hold does not apply: an erase deletes what the
-// author asked to have deleted, and its own flag is its switch.
-//
-// GATE: the Flipt flag `app-blocks-storage-erase`, per app ({@link isStorageEraseOn}). Off: a
-// manifest declaring any `erase` is refused at submit and approve ({@link assertStorageEraseAllowed}),
-// a due run is not claimed, and a claimed run stops before its next page (it waits, and resumes
-// where it stopped once the flag is on).
+// touches that path, a parent of it or a field inside it. When one does, the document is SKIPPED
+// (`moved_by_chain`) rather than a wrong field deleted; an unstamped body is checked against every
+// major from 2. The field is deleted whatever its value and the stamp is left as it was, so the
+// newest-major served body is unchanged.
 
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
@@ -99,7 +74,7 @@ const STALE_INTERVAL = Prisma.raw(`make_interval(mins => ${STORAGE_ERASE_STALE_M
 const RETENTION_INTERVAL = Prisma.raw(`make_interval(days => ${APP_STORAGE_ERASE_RETENTION_DAYS})`);
 
 /** Why a document holding an erased field was left as it was. */
-export type EraseSkipCode = 'unknown_major' | 'moved_by_chain';
+export type EraseSkipCode = 'unknown_major' | 'moved_by_chain' | 'restamped_holding';
 
 export const STORAGE_ERASE_STATUSES = [
   'pending',
@@ -145,8 +120,6 @@ type RawClient = {
   $queryRaw: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
 };
 const raw = () => dbWrite as unknown as RawClient;
-
-const isEraseTableMissing = (err: unknown) => isMissingTableError(err);
 
 function log(type: 'info' | 'error', fields: Record<string, unknown>): void {
   logToAxiom({ name: 'app-storage-erase-run', type, ...fields }, 'app-blocks');
@@ -254,7 +227,7 @@ export async function reserveStorageEraseRuns(args: {
       RETURNING 1
     `;
   } catch (err) {
-    if (isEraseTableMissing(err)) throw new Error(TABLE_MISSING_REFUSAL);
+    if (isMissingTableError(err)) throw new Error(TABLE_MISSING_REFUSAL);
     throw err;
   }
 }
@@ -310,11 +283,12 @@ export function eraseFromDocument(args: {
 }): Record<string, unknown> | null {
   const { data, stamp, erasingMajor } = args;
   const major = stamp.schemaMajor !== null && stamp.schemaMajor >= 1 ? stamp.schemaMajor : null;
-  if (major !== null && major >= erasingMajor) return null;
   const erase: MigrationMutationOp[] = [];
   for (const path of args.paths) {
     if (!holds(data, path)) continue;
-    if (major === null && stamp.updatedAt.getTime() > args.recordedAt.getTime()) {
+    if (major !== null && major >= erasingMajor) {
+      args.onSkip('restamped_holding');
+    } else if (major === null && stamp.updatedAt.getTime() > args.recordedAt.getTime()) {
       args.onSkip('unknown_major');
     } else if (!pathStableSince(args.migrations, path, major, erasingMajor)) {
       args.onSkip('moved_by_chain');
@@ -652,7 +626,7 @@ export async function resumeStorageEraseRuns(
       LIMIT ${opts.limit ?? STORAGE_ERASE_JOB_BATCH}::int
     `) as Record<string, unknown>[];
   } catch (err) {
-    if (isEraseTableMissing(err)) return { advanced: 0, paused: 0, tableMissing: true };
+    if (isMissingTableError(err)) return { advanced: 0, paused: 0, tableMissing: true };
     throw err;
   }
   const isOn = opts.isOn ?? isStorageEraseOn;

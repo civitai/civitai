@@ -78,7 +78,8 @@ describe('eraseFromDocument', () => {
     ).toEqual({ out: { title: 'Reed' }, skips: [] });
   });
 
-  it('🔴 never touches a body written at or after the erasing major (new-schema data)', () => {
+  it('🔴 never deletes from a body stamped at or after the erasing major, and reports one still holding the field', () => {
+    // A re-stamp by the in-place run and a new-schema write look alike: both are reported.
     for (const schemaMajor of [3, 4]) {
       expect(
         decide(
@@ -86,8 +87,14 @@ describe('eraseFromDocument', () => {
           { schemaMajor, updatedAt: BEFORE },
           RENAMED_THEN_ERASED
         )
-      ).toEqual({ out: null, skips: [] });
+      ).toEqual({ out: null, skips: ['restamped_holding'] });
     }
+  });
+
+  it('a body stamped at or after the erasing major without the field is unchanged and not a skip', () => {
+    expect(
+      decide({ title: 'Reed' }, { schemaMajor: 3, updatedAt: BEFORE }, RENAMED_THEN_ERASED)
+    ).toEqual({ out: null, skips: [] });
   });
 
   it('🔴 skips a body stamped before a step that moved the erased path, rather than delete a wrong field', () => {
@@ -527,6 +534,26 @@ describe('advanceStorageEraseRun', () => {
     expect(store.migrateDocuments).toHaveBeenCalledTimes(2);
     expect(load).toHaveBeenCalledTimes(1);
     expect(left).toMatchObject({ status: 'completed', scanned: 103, erased: 3 });
+  });
+
+  it('🔴 a re-stamped document still holding the field ends the run completed_with_failures, not completed', async () => {
+    const { store } = scriptedStore([
+      { key: 'k1', data: { bio: 'Long' }, stamp: { schemaMajor: 1, updatedAt: BEFORE } },
+      { key: 'k9', data: { bio: 'Kept' }, stamp: { schemaMajor: 2, updatedAt: AFTER } },
+    ]);
+    const left = await advanceStorageEraseRun(run(), {
+      store,
+      load: async () => READY,
+      isOn: on,
+      persist: noPersist,
+    });
+    expect(left).toMatchObject({
+      status: 'completed_with_failures',
+      erased: 1,
+      unchanged: 1,
+      skipped: 1,
+      failures: [{ scopeUid: 0, key: 'k9', code: 'restamped_holding' }],
+    });
   });
 
   it('a run that erased everything it found completes', async () => {

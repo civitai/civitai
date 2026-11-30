@@ -507,7 +507,8 @@ export enum FLIPT_FEATURE_FLAGS {
   APP_BLOCKS_STORAGE_INDEX_BACKFILL = 'app-blocks-storage-index-backfill',
   // App Storage ERASE (`storage.collections.<c>.migrations[]` op `erase`): while on for an app, a
   // version may declare an `erase`; approving one that covers a breaking change records an erase
-  // run, and 30 days later the `run-storage-erasures` job deletes the erased field from the app's
+  // run, and APP_STORAGE_ERASE_RETENTION_DAYS later the `run-storage-erasures` job deletes the
+  // erased field from the app's
   // production documents still stored as they were written before that approve. EVALUATED PER APP
   // (entityId = the app block id, NO context), at submit, at approve, and before every page of a
   // purge: off refuses any version declaring an `erase` (covering or not) and pauses every

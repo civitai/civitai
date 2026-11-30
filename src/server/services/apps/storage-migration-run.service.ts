@@ -53,21 +53,14 @@ import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
-import type {
-  DocStoreMaintenance,
-  MigrationCursor,
-  MigrationDocStamp,
-} from '~/server/services/apps/doc-store';
+import type { DocStoreMaintenance, MigrationCursor } from '~/server/services/apps/doc-store';
 import { getDocStoreMaintenance } from '~/server/services/apps/doc-store-maintenance.instance';
 import {
   enforcedManifestOf,
   resolveSchemaMajor,
 } from '~/server/services/apps/doc-store-schema-major';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
-import {
-  DocStoreMigrationPendingError,
-  isDocStoreError,
-} from '~/server/services/apps/doc-store.types';
+import { isDocStoreError } from '~/server/services/apps/doc-store.types';
 import type { MigrationMutationOp } from '~/server/services/apps/storage-schema-migrations';
 import {
   applyMigrationOps,
@@ -195,8 +188,6 @@ export type StorageMigrationRun = {
   attempts: number;
   /** The token of the claim this runner holds; a save under another token is refused. */
   claimToken: string | null;
-  /** When the run was reserved (before the approval was written); null when not read. */
-  createdAt: Date | null;
 };
 
 /** A save by a runner whose claim was taken over (its heartbeat went stale). */
@@ -245,7 +236,6 @@ function toRun(r: Record<string, unknown>): StorageMigrationRun {
     lastError: (r.last_error as string | null) ?? null,
     attempts: Number(r.attempts ?? 0),
     claimToken: (r.claim_token as string | null) ?? null,
-    createdAt: r.created_at ? new Date(r.created_at as string | Date) : null,
   };
 }
 
@@ -614,38 +604,6 @@ async function loadTarget(
 }
 
 /**
- * The in-place transform of a run: its ops, under the collection's new schema
- * (`applyMigrationOps`, whose `remove` keeps a value the new schema accepts). An `erase` deletes its
- * field from a body written BEFORE this version whatever its value: stamped below the collection's
- * current major, or unstamped and last written before the run was reserved. The erase purge
- * (`storage-erase-run.service.ts`) leaves alone every document stamped at or above that major, and
- * this run stamps every document it rewrites with it, so a value kept here would never be purged.
- * A body written since keeps the conditional `remove`: it may be new data.
- */
-export function inPlaceTransform(
-  run: Pick<StorageMigrationRun, 'ops' | 'createdAt'>,
-  collection: Pick<DocCollection, 'config' | 'schemaMajor'>
-): (data: Record<string, unknown>, stamp?: MigrationDocStamp) => Record<string, unknown> | null {
-  const schema = collection.config.schema;
-  const erases = run.ops.filter((op) => op.op === 'erase');
-  const others = run.ops.filter((op) => op.op !== 'erase');
-  const current = collection.schemaMajor;
-  return (data, stamp) => {
-    const writtenBefore =
-      stamp !== undefined &&
-      typeof current === 'number' &&
-      (stamp.schemaMajor === null
-        ? run.createdAt !== null && stamp.updatedAt.getTime() <= run.createdAt.getTime()
-        : stamp.schemaMajor < current);
-    if (erases.length === 0 || !writtenBefore) {
-      return applyMigrationOps(data, run.ops, schema);
-    }
-    const moved = applyMigrationOps(data, others, schema);
-    return applyMigrationOps(moved ?? data, erases, schema, 'present') ?? moved;
-  };
-}
-
-/**
  * Run (or continue) one run for at most `maxPages` pages, persisting after each page through
  * `persist`. Returns the run as it was left. Never throws for a document. A page that throws
  * counts one failed attempt and leaves the run `pending` for the next job run — or `failed`, with
@@ -698,23 +656,18 @@ export async function advanceStorageMigrationRun(
       result = await store.migrateDocuments(
         state.appBlockId,
         target.collection,
-        inPlaceTransform(state, collection),
+        (data) => applyMigrationOps(data, state.ops, collection.config.schema),
         {
           after: state.cursor,
           limit: deps.pageSize ?? STORAGE_MIGRATION_PAGE,
           ...(state.reindex ? { reindex: true } : {}),
-          // An erase decides per document from its stamp (`inPlaceTransform`).
-          ...(state.ops.some((op) => op.op === 'erase') ? { stamped: true } : {}),
         }
       );
     } catch (err) {
       const message = err instanceof Error ? err.message.slice(0, 500) : String(err);
       // Transient, or ours (the store switched off, unreachable, lock contention): not this run's
       // fault, so not an attempt. The run stays pending and is retried.
-      const transient =
-        err instanceof DocStoreMigrationPendingError
-          ? 'migration_pending'
-          : TRANSIENT_STORE_CODES.find((code) => isDocStoreError(err, code));
+      const transient = TRANSIENT_STORE_CODES.find((code) => isDocStoreError(err, code));
       if (transient) {
         state.status = 'pending';
         // Prefixed with the code, so the approve gate can say WHY the run waits (storage off).

@@ -48,7 +48,6 @@ const run = (over: Partial<StorageMigrationRun> = {}): StorageMigrationRun => ({
   lastError: null,
   attempts: 0,
   claimToken: 'claim-1',
-  createdAt: null,
   ...over,
 });
 
@@ -286,88 +285,5 @@ describe('advanceStorageMigrationRun', () => {
       0,
       'primary unreachable',
     ]);
-  });
-});
-
-describe('advanceStorageMigrationRun — an erase op', () => {
-  // `stars` narrowed to an integer ≤ 5 and erased; the collection is on major 4.
-  const STARS = {
-    name: 'cards',
-    config: {
-      ...COLLECTION.config,
-      schema: { type: 'object', properties: { stars: { type: 'integer', maximum: 5 } } },
-    },
-    schemaMajor: 4,
-  };
-  const RESERVED = new Date('2026-12-01T10:00:00.000Z');
-
-  /** A store that hands the transform each document (with its stamp when paging stamped). */
-  function transformed(
-    docs: { data: Record<string, unknown>; schemaMajor: number | null; updatedAt: Date }[]
-  ) {
-    const out: (Record<string, unknown> | null)[] = [];
-    const store = {
-      migrateDocuments: vi.fn(
-        async (
-          _app: string,
-          _coll: unknown,
-          transform: (d: Record<string, unknown>, s?: unknown) => Record<string, unknown> | null,
-          opts: { stamped?: boolean }
-        ) => {
-          for (const [i, d] of docs.entries()) {
-            const stamp = opts.stamped
-              ? { scopeUid: 0, key: `k${i}`, schemaMajor: d.schemaMajor, updatedAt: d.updatedAt }
-              : undefined;
-            out.push(transform(d.data, stamp));
-          }
-          return page({ scanned: docs.length });
-        }
-      ),
-    } as unknown as DocStoreMaintenance;
-    return { store, out };
-  }
-
-  it('🔴 deletes the erased field, valid or not, from a body written before the version; one written since keeps a valid value', async () => {
-    const { store, out } = transformed([
-      // Stamped below the current major: written before this version.
-      {
-        data: { stars: 4, title: 'a' },
-        schemaMajor: 3,
-        updatedAt: new Date('2026-11-02T00:00:00Z'),
-      },
-      // Stamped at it: written under the new schema.
-      {
-        data: { stars: 4, title: 'b' },
-        schemaMajor: 4,
-        updatedAt: new Date('2026-12-02T00:00:00Z'),
-      },
-      // Unstamped, last written before the run was reserved.
-      {
-        data: { stars: 2, title: 'c' },
-        schemaMajor: null,
-        updatedAt: new Date('2026-11-20T00:00:00Z'),
-      },
-      // Unstamped and written since: not known, so the conditional remove.
-      {
-        data: { stars: 3, title: 'd' },
-        schemaMajor: null,
-        updatedAt: new Date('2026-12-03T00:00:00Z'),
-      },
-      // A value the new schema refuses goes either way.
-      {
-        data: { stars: 9, title: 'e' },
-        schemaMajor: 4,
-        updatedAt: new Date('2026-12-04T00:00:00Z'),
-      },
-    ]);
-    await advanceStorageMigrationRun(
-      run({ ops: [{ op: 'erase', path: '/stars' }], createdAt: RESERVED }),
-      {
-        store,
-        load: async () => ({ collection: STARS as never, superseded: false }),
-        persist: async () => undefined,
-      }
-    );
-    expect(out).toEqual([{ title: 'a' }, null, { title: 'c' }, null, { title: 'e' }]);
   });
 });

@@ -4422,10 +4422,8 @@ async function approveRequestUnderClaim(
   // recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
   // this approve.
   if (existingAppBlock) {
-    // APP STORAGE ERASE — reserved just before, so the migration reservation stays the last
-    // refusal: a missing erase-runs table refuses the approve, so an approved erase always has the
-    // run that purges it 30 days on. A row left by a refused approve gates nothing; a no-op for a
-    // plan with no erase.
+    // APP STORAGE ERASE — reserved before the migration runs, so that reservation stays the last
+    // refusal. A missing erase-runs table refuses the approve.
     await reserveStorageEraseRuns({
       appBlockId: existingAppBlock.id,
       publishRequestId: request.id,
