@@ -3,9 +3,9 @@ import { BlockRegistry } from '~/server/services/block-registry.service';
 import {
   clampTunnelDeclaredScopes,
   resolveDevBuzzBudget,
+  withoutSpendScope,
 } from '~/server/services/blocks/dev-scoped-mint.service';
 import type { DevTunnelSessionRecord } from '~/server/services/blocks/dev-tunnel.service';
-import { BLOCK_SPEND_SCOPE } from '~/shared/constants/block-scope.constants';
 
 export type DevPreviewMintGrant = {
   app: DevPageBlockResolution;
@@ -50,7 +50,7 @@ export async function resolveDevPreviewMintGrant(opts: {
   if (!app || app.status !== 'ephemeral') return null;
 
   const clamped = clampTunnelDeclaredScopes(app.scopes);
-  const granted = muted ? clamped.filter((s) => s !== BLOCK_SPEND_SCOPE) : clamped;
+  const granted = muted ? withoutSpendScope(clamped) : clamped;
   const buzzBudget = resolveDevBuzzBudget(granted, undefined, app.manifestBuzzBudget);
   return { app, granted, buzzBudget };
 }

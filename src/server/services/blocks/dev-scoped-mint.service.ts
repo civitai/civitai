@@ -764,6 +764,15 @@ export function clampPrivateRunScopes(
  * non-null object by the dev-token endpoint's page-block gate, but re-guarded
  * here so this is safe to call on any input).
  */
+/**
+ * A restricted (muted) account keeps its read scopes; only spend is withheld. The ONE rule
+ * every block-token mint applies (the preview, owned non-approved and private-run mints, and
+ * the manifest/missing-scope projection), so a mint cannot strip a differently-spelled scope.
+ */
+export function withoutSpendScope(scopes: readonly string[]): string[] {
+  return scopes.filter((s) => s !== BLOCK_SPEND_SCOPE);
+}
+
 export function parseManifestBuzzBudget(page: unknown): number | undefined {
   if (typeof page !== 'object' || page === null || Array.isArray(page)) return undefined;
   return parseBuzzBudgetPerGen((page as { buzzBudgetPerGen?: unknown }).buzzBudgetPerGen);

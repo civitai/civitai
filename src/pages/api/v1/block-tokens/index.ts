@@ -54,7 +54,6 @@ import {
   getGrantedScopes,
   partitionByConsent,
   consentGatedScopes,
-  CONSENT_SPEND_SCOPE,
 } from '~/server/services/blocks/scope-grant.service';
 import {
   isAppTokenRefusedError,
@@ -71,6 +70,7 @@ import {
   resolveDevBuzzBudget,
   signDevScopedPageToken,
   signPrivateRunPageToken,
+  withoutSpendScope,
 } from '~/server/services/blocks/dev-scoped-mint.service';
 import type { SessionUser } from '~/types/session';
 import {
@@ -235,11 +235,6 @@ const PER_IP_RATE_LIMIT_MAX = 120;
 /** `scopes` minus the whole `isAppStorageScope` family, legacy scopes included. */
 function withoutDocumentStoreScopes(scopes: readonly string[]): string[] {
   return scopes.filter((s) => !isAppStorageScope(s));
-}
-
-/** A restricted account keeps its read scopes; only spend is withheld. */
-function withoutSpendScope(scopes: readonly string[]): string[] {
-  return scopes.filter((s) => s !== CONSENT_SPEND_SCOPE);
 }
 
 function projectClientCtx(slotContext: Record<string, unknown>): Record<string, unknown> {
