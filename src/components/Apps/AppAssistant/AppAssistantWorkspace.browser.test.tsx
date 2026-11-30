@@ -3099,12 +3099,20 @@ describe('AppAssistantWorkspace on a phone, starting a paused app on the server 
   test('NEGATIVE CONTROL: an app never built gets no switch after Start', async () => {
     r.probe.mockRejectedValue(new Error(NO_LIVE));
     r.built.mockResolvedValue(false);
+    // Held, so a start begun by mistake would show nothing on screen: only the call count sees it.
+    r.restart.mockReturnValue(new Promise(() => undefined));
     const screen = await visit('suspended');
     await startFromChat(screen);
     await vi.waitFor(() => expect(r.built.mock.calls.map(([app]) => app)).toEqual(['app-aaaa']));
     await settle();
     expect(document.querySelector('[role="radiogroup"]')).toBeNull();
     expect(previewPane().query()).toBeNull();
+    // Nothing built: Start starts no preview either.
+    expect(
+      r.restart,
+      'Start started a preview for an app with nothing built'
+    ).not.toHaveBeenCalled();
+    expect(r.pane).toBeUndefined();
   });
 });
 
