@@ -57,6 +57,17 @@ type Metrics struct {
 	// gate can require samples per class (endpoint, viewer, result: ShadowResults' values). Seeded for
 	// each class's match result.
 	ShadowViewer *prometheus.CounterVec
+	// SSRShadowResults, SSRShadowDiffs, SSRShadowResponse and SSRShadowViewer are the same four
+	// comparisons for the shadow samples the Node app posts of its page prefetches
+	// (ShadowRequest.Source ShadowSourceSSR: feed_go_ssr_shadow_compare_total,
+	// feed_go_ssr_shadow_field_diffs_total, feed_go_ssr_shadow_response_total,
+	// feed_go_ssr_shadow_compare_viewer_total). Families of their own, so every series of the shadow
+	// families, and every sum over them (the recorded parity ratios, the canary gates), counts the
+	// /api/trpc samples alone, as before page prefetches were sampled. Created on first use.
+	SSRShadowResults  *prometheus.CounterVec // endpoint, result
+	SSRShadowDiffs    *prometheus.CounterVec // endpoint, category, kind
+	SSRShadowResponse *prometheus.CounterVec // endpoint, result
+	SSRShadowViewer   *prometheus.CounterVec // endpoint, viewer, result
 
 	// ShadowResponse counts the header comparison of each compared sample, beside the body's
 	// ShadowResults (endpoint, result: match|mismatch|uncompared).
@@ -395,6 +406,23 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m.ParityResults = shadowResults.MustCurryWith(prometheus.Labels{SourceLabel: SourceServeParity})
 	m.ParityDiffs = shadowDiffs.MustCurryWith(prometheus.Labels{SourceLabel: SourceServeParity})
 	m.ParityResponse = shadowResponse.MustCurryWith(prometheus.Labels{SourceLabel: SourceServeParity})
+	m.SSRShadowResults = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "feed_go_ssr_shadow_compare_total",
+		Help: "Body comparisons of the shadow samples the Node app posts of its page prefetches (source ssr), by result (feed_go_shadow_compare_total's values). Not in feed_go_shadow_compare_total.",
+	}, []string{EndpointLabel, "result"})
+	m.SSRShadowDiffs = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "feed_go_ssr_shadow_field_diffs_total",
+		Help: "Differing paths found by the page-prefetch shadow comparisons (source ssr), by path category and kind. Not in feed_go_shadow_field_diffs_total.",
+	}, []string{EndpointLabel, "category", "kind"})
+	m.SSRShadowResponse = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "feed_go_ssr_shadow_response_total",
+		Help: "Header comparisons of the page-prefetch shadow samples (source ssr; a prefetch has no response headers, so uncompared). Not in feed_go_shadow_response_total.",
+	}, []string{EndpointLabel, "result"})
+	m.SSRShadowViewer = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "feed_go_ssr_shadow_compare_viewer_total",
+		Help: "feed_go_ssr_shadow_compare_total by the sample's viewer class (anon, crawler, banned, user, moderator). Not in feed_go_shadow_compare_viewer_total.",
+	}, []string{EndpointLabel, "viewer", "result"})
+	reg.MustRegister(m.SSRShadowResults, m.SSRShadowDiffs, m.SSRShadowResponse, m.SSRShadowViewer)
 	m.seedOutcomes()
 	m.seedServeParity()
 	m.seedEvalCapture()

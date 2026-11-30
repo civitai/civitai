@@ -262,3 +262,63 @@ func TestSSRServeReadsAShadowSampleBody(t *testing.T) {
 		t.Fatalf("the SSR serve compared a sample (%v)", n)
 	}
 }
+
+// A panic in the SSR compute is the `panic` hand-back, counted under where="ssr", never "serve".
+func TestSSRServePanicIsLabelledSSR(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	s := ssrServer(t, reg, func(context.Context, *http.Request) (*computed, error) { panic("boom") })
+	w := postSSR(t, http.HandlerFunc(s.SSRServeInfiniteHandler), context.Background(), ssrBody(t, nil))
+	if w.Code != http.StatusNoContent || w.Header().Get(HandbackReasonHeader) != "panic" {
+		t.Fatalf("panic: %d reason=%q, want 204 panic", w.Code, w.Header().Get(HandbackReasonHeader))
+	}
+	if n := ssrCount(t, reg, "feed_go_panics_total", map[string]string{"where": ModeSSR}); n != 1 {
+		t.Fatalf("panics{ssr} = %v, want 1", n)
+	}
+	if n := ssrCount(t, reg, "feed_go_panics_total", map[string]string{"where": "serve"}); n != 0 {
+		t.Fatalf("panics{serve} = %v, want 0: an SSR panic was counted as a public serve's", n)
+	}
+}
+
+// A shadow sample marked source "ssr" (a page prefetch) is counted in the feed_go_ssr_shadow_*
+// families, per viewer class too, and never in feed_go_shadow_compare_total; any other source,
+// absent included, is the /api/trpc sampler's and counted where it always was.
+func TestShadowSampleSourceSplitsTheFamilies(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	s := newPhaseServer(reg, 2, nil)
+	s.computeInfiniteFn = func(context.Context, *http.Request) (*computed, error) {
+		return &computed{payload: []byte(`{"json":{"items":[{"id":1},{"id":2}]}}`), viewerClass: "crawler"}, nil
+	}
+	h := http.HandlerFunc(s.ShadowInfiniteHandler)
+	post := func(source string) {
+		b, err := json.Marshal(ShadowRequest{Input: ssrInput, Headers: map[string]string{"host": "h"},
+			Node: json.RawMessage(`{"json":{"items":[{"id":2},{"id":1}]}}`), Source: source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/internal/shadow/"+ProcedureInfinite, strings.NewReader(string(b))))
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("source %q: %d, want 202", source, w.Code)
+		}
+	}
+	count := func(name string, labels map[string]string) func() float64 {
+		return func() float64 { return ssrCount(t, reg, name, labels) }
+	}
+	ssrOrder := count("feed_go_ssr_shadow_compare_total", map[string]string{"feed_endpoint": EndpointInfinite, "result": "order"})
+	ssrViewer := count("feed_go_ssr_shadow_compare_viewer_total", map[string]string{"feed_endpoint": EndpointInfinite, "viewer": "crawler", "result": "order"})
+	trpcOrder := count("feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointInfinite, "result": "order", SourceLabel: SourceShadow})
+	trpcViewer := count("feed_go_shadow_compare_viewer_total", map[string]string{"feed_endpoint": EndpointInfinite, "viewer": "crawler", "result": "order"})
+
+	post(ShadowSourceSSR)
+	waitFor(t, "the ssr sample's result", func() bool { return ssrOrder() == 1 && len(s.ShadowQueue) == 0 })
+	if ssrViewer() != 1 || trpcOrder() != 0 || trpcViewer() != 0 {
+		t.Fatalf("ssr sample: ssr viewer %v, shadow %v, shadow viewer %v; want 1, 0, 0", ssrViewer(), trpcOrder(), trpcViewer())
+	}
+	for i, src := range []string{"", "SSR", "serve-parity"} {
+		post(src) // one at a time: the queue holds two
+		waitFor(t, "the sample's result", func() bool { return trpcOrder() == float64(i+1) && len(s.ShadowQueue) == 0 })
+	}
+	if ssrOrder() != 1 || trpcViewer() != 3 {
+		t.Fatalf("other sources: ssr %v, shadow viewer %v; want 1, 3", ssrOrder(), trpcViewer())
+	}
+}

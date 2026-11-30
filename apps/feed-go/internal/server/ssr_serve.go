@@ -130,5 +130,5 @@ func (s *Server) ssrCompute(ctx context.Context, req ShadowRequest) (*computed, 
 	}
 	// The request budget, never NodeParityBudget: the caller bounds its own wait well below it, and a
 	// computation it stopped waiting for is cancelled with its request.
-	return s.computeInSlot(r, EndpointInfinite, s.budget(), fn)
+	return s.computeInSlot(r, EndpointInfinite, ModeSSR, s.budget(), fn)
 }

@@ -1072,13 +1072,13 @@ func (s *Server) InFlight() int64 { return s.inFlight.Load() }
 // fallback, error, panic, deadline, client gone) by the deferred release. The slot shows on
 // feed_go_serve_in_flight under endpoint, the route holding it.
 func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
-	return s.computeInSlot(r, endpoint, s.serveBudget(endpoint), fn)
+	return s.computeInSlot(r, endpoint, "serve", s.serveBudget(endpoint), fn)
 }
 
 // computeInSlot is computeServe under budget: the public routes' serveBudget, or the request budget
 // for the SSR serve endpoint (ssrCompute). A budget past the request budget runs fn in a parity long
-// slot (parityLongSlot).
-func (s *Server) computeInSlot(r *http.Request, endpoint string, budget time.Duration, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
+// slot (parityLongSlot). where is the panic counter's label (`serve`, or ModeSSR).
+func (s *Server) computeInSlot(r *http.Request, endpoint, where string, budget time.Duration, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
 	if !s.acquireServe() {
 		return nil, errBulkhead
 	}
@@ -1091,7 +1091,7 @@ func (s *Server) computeInSlot(r *http.Request, endpoint string, budget time.Dur
 	if budget > s.budget() {
 		fn = s.parityLongSlot(endpoint, fn)
 	}
-	return s.computeWithinBudget(r.Context(), r, "serve", budget, fn)
+	return s.computeWithinBudget(r.Context(), r, where, budget, fn)
 }
 
 // DefaultParityLongInFlight is Server.ParityLongInFlight's default (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT).
@@ -1545,6 +1545,24 @@ type ShadowRequest struct {
 	// Credential is a corpus-only sample's credential class: evalcorpus.CredentialHeader or
 	// evalcorpus.CredentialQuery, exactly (anything else is refused).
 	Credential string `json:"credential,omitempty"`
+	// Source is where the Node app took the sample: ShadowSourceSSR for a page prefetch its
+	// getServerSideProps answered (counted in the feed_go_ssr_shadow_* families); anything else,
+	// absent included, is the /api/trpc sampler's (the feed_go_shadow_* families, as before).
+	Source string `json:"source,omitempty"`
+}
+
+// ShadowSourceSSR is ShadowRequest.Source for a page-prefetch sample.
+const ShadowSourceSSR = "ssr"
+
+// shadowSink is where a shadow sample's comparison is counted, by its Source (read only from the
+// allow-list: ShadowSourceSSR, else the /api/trpc sampler's).
+func (s *Server) shadowSink(req ShadowRequest) compareSink {
+	if req.Source == ShadowSourceSSR {
+		return compareSink{source: SourceSSRShadow, results: s.Metrics.SSRShadowResults, diffs: s.Metrics.SSRShadowDiffs,
+			response: s.Metrics.SSRShadowResponse, viewer: s.Metrics.SSRShadowViewer}
+	}
+	return compareSink{source: SourceShadow, results: s.Metrics.ShadowResults, diffs: s.Metrics.ShadowDiffs,
+		response: s.Metrics.ShadowResponse, viewer: s.Metrics.ShadowViewer}
 }
 
 // ResponseHeaderSetREST marks a sample whose ResponseHeaders are shadow.RESTComparedHeaders.
@@ -1797,10 +1815,11 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 	ctx = auth.WithRedactedCredentials(ctx)
 	// The eval capture reads the viewer the compute resolves (nil observer with the capture off).
 	ctx, viewer := s.observeViewer(ctx)
+	sink := s.shadowSink(req)
 	r, err := build(ctx, req)
 	if err != nil {
 		setOutcome(span, "bad_request")
-		s.Metrics.ShadowResults.WithLabelValues(endpoint, "bad_request").Inc()
+		sink.results.WithLabelValues(endpoint, "bad_request").Inc()
 		return
 	}
 	start := time.Now()
@@ -1825,7 +1844,7 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 			if span.IsRecording() {
 				span.SetAttributes(attrShadowResult.String(result))
 			}
-			s.Metrics.ShadowResults.WithLabelValues(endpoint, result).Inc()
+			sink.results.WithLabelValues(endpoint, result).Inc()
 			tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(endpoint, "shadow", "fallback"), time.Since(start).Seconds())
 			s.captureShadow(ctx, endpoint, req, r, viewer, compareOutcome{result: result, reason: reason})
 			return
@@ -1833,7 +1852,7 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 		s.endPhase(ctx, phase, endpoint, "compute", "error")
 		setOutcome(span, "error")
 		s.Metrics.Requests.WithLabelValues(endpoint, "shadow", "error").Inc()
-		s.Metrics.ShadowResults.WithLabelValues(endpoint, "go_error").Inc()
+		sink.results.WithLabelValues(endpoint, "go_error").Inc()
 		s.noteError(ctx, slog.LevelWarn, "shadow compute failed", "shadow", endpoint, err)
 		s.captureShadow(ctx, endpoint, req, r, viewer, compareOutcome{result: "go_error"})
 		return
@@ -1852,7 +1871,6 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 	s.Metrics.Requests.WithLabelValues(endpoint, "shadow", served).Inc()
 	tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(endpoint, "shadow", served), time.Since(start).Seconds())
 	phase = s.startPhase()
-	sink := compareSink{source: SourceShadow, results: s.Metrics.ShadowResults, diffs: s.Metrics.ShadowDiffs, response: s.Metrics.ShadowResponse}
 	// The phase ends once compared, before the result is counted (a reader of the result then sees
 	// the phase).
 	out := s.compareAnswer(ctx, sel, sink, c, req.Node, req.ResponseHeaders, req.ResponseHeaderSet,
@@ -1876,10 +1894,13 @@ type compareOutcome struct {
 }
 
 // compareSink is where one comparison is counted: the comparison families curried with its source
-// (shadow: a Node sample; serve-parity: a replay of a served answer, serveparity.go).
+// (shadow: a Node sample; serve-parity: a replay of a served answer, serveparity.go), or the
+// feed_go_ssr_shadow_* families (ssr-shadow: a page-prefetch sample). viewer is the per-viewer-class
+// body family (nil: not counted per class, as for serve-parity).
 type compareSink struct {
 	source                   string
 	results, diffs, response *prometheus.CounterVec
+	viewer                   *prometheus.CounterVec
 }
 
 // compareAnswer compares Go's answer c with Node's (node; nodeHeaders, nil = not sent) by sel
@@ -1943,8 +1964,8 @@ func (s *Server) compareAnswer(ctx context.Context, sel Selection, sink compareS
 		span.SetAttributes(attrShadowResult.String(result))
 	}
 	sink.results.WithLabelValues(endpoint, result).Inc()
-	if c.viewerClass != "" && sink.source == SourceShadow {
-		s.Metrics.ShadowViewer.WithLabelValues(endpoint, c.viewerClass, result).Inc()
+	if c.viewerClass != "" && sink.viewer != nil {
+		sink.viewer.WithLabelValues(endpoint, c.viewerClass, result).Inc()
 	}
 	diffs := make([]shadow.Diff, 0, len(report.Diffs)+len(respDiffs))
 	diffs = append(diffs, report.Diffs...)

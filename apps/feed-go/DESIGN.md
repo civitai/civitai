@@ -2902,9 +2902,20 @@ for is cancelled with its request (`canceled`).
 
 The endpoint has no switch here: nothing reaches it unless the Node app opts in, and the app's
 default-off Flipt flag (`feed-go-ssr-prefetch-infinite`) is the kill switch; with `FEED_GO_SHADOW_URL`
-unset on a pool, that pool never calls it. Eval mode does not mount it. Parity is read through the
-existing shadow comparison (§14.4/§14.5): the app posts an ordinary `image.getInfinite` shadow sample
-of the prefetches its resolver answered. Counted under `mode="ssr"` on `feed_go_requests_total`
+unset on a pool, that pool never calls it. 🔴 `FEED_GO_SERVE_INFINITE` off does NOT stop it: that
+switch is the public route's alone; to stop serving page prefetches, turn the app's flag off. Eval
+mode does not mount it.
+
+Parity is read through the existing shadow comparison (§14.4/§14.5): the app posts an ordinary
+`image.getInfinite` shadow sample of the prefetches its resolver answered, marked `"source": "ssr"`
+(`ShadowRequest.Source`, read only from that allow-list: anything else, absent included, is the
+`/api/trpc` sampler's). Those samples are compared exactly as the others but counted in families of
+their own, `feed_go_ssr_shadow_compare_total`, `feed_go_ssr_shadow_field_diffs_total`,
+`feed_go_ssr_shadow_response_total` (always `uncompared`: a prefetch has no response headers) and
+`feed_go_ssr_shadow_compare_viewer_total` (per viewer class, the crawler class included), so every
+`feed_go_shadow_*` series, and every sum over them (the recorded parity ratios, the canary gates that
+decide `FEED_GO_SERVE_INFINITE`), still counts the `/api/trpc` samples alone. A panic in the SSR
+compute is `feed_go_panics_total{where="ssr"}`. Counted under `mode="ssr"` on `feed_go_requests_total`
 (served, served_empty, fallback, error, bad_request), `feed_go_fallback_total`,
 `feed_go_request_duration_seconds` and `feed_go_errors_total`; these series are created on first use,
 not seeded. Rollback: the app's flag off.
