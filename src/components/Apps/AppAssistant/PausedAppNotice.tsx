@@ -1,6 +1,6 @@
 import { Button } from '@mantine/core';
 import clsx from 'clsx';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import { Tooltip } from '~/components/MantineOverlays';
 import { AppError } from '~/components/Apps/AppAssistant/YourApps';
 
@@ -114,7 +114,9 @@ export function PausedAppNotice({
               size="compact-sm"
               className="min-h-11 shrink-0"
               loading={pending}
-              onPointerDown={(event) => (pointer.current = event.pointerType)}
+              onPointerDown={(event: PointerEvent<HTMLButtonElement>) =>
+                (pointer.current = event.pointerType)
+              }
               onClick={start}
               aria-describedby={pausesText ? pausesId : undefined}
             >
