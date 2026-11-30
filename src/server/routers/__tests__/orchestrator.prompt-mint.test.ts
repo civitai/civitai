@@ -35,6 +35,9 @@ import { orchestratorRouter } from '~/server/routers/orchestrator.router';
 import { OnboardingSteps } from '~/server/common/enums';
 import { verifyProvenance } from '~/server/services/orchestrator/remix-provenance';
 import { amIBlockedByUser } from '~/server/services/user.service';
+import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
+import { getImage } from '~/server/services/image.service';
+import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // assertImageVisibleToViewer reads through Kysely, not Prisma's `$queryRaw`. Its statements get the
@@ -230,5 +233,37 @@ describe('orchestrator.mintPromptProvenance', () => {
 
   it('refuses an image that does not exist', async () => {
     expect(await mint(VIEWER, 999)).toEqual({ ok: false, code: 'NOT_FOUND' });
+  });
+});
+
+describe("orchestrator.mintRemixProvenance on the owner's unpublished image", () => {
+  // The full image read stands in as its visibility check, run for real against this database,
+  // so the viewer the procedure passes decides the answer.
+  const mintRemix = (credential: object) => {
+    vi.mocked(getOrchestratorToken).mockResolvedValueOnce('token');
+    vi.mocked(getImage).mockImplementationOnce((async (args: { id: number; userId?: number }) =>
+      assertImageVisibleToViewer({ id: args.id, userId: args.userId })) as never);
+    return caller(OWNER, credential)
+      .mintRemixProvenance({ imageId: 1 })
+      .then(
+        (result) => ({ ok: true as const, token: result.provenance }),
+        (error: { code?: string }) => ({ ok: false as const, code: error.code })
+      );
+  };
+  const key = { apiKeyId: 7, apiKeyType: 'User', subject: { type: 'apiKey', id: 7 } };
+
+  it('mints for the owner on a full-access key', async () => {
+    await seed({ post: { '"publishedAt"': 'NULL' } });
+    const result = await mintRemix({ ...key, tokenScope: TokenScope.Full });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(verifyProvenance(result.token, OWNER, 'mint')).toEqual([1]);
+  });
+
+  it('refuses the owner on a scoped AI-services key', async () => {
+    await seed({ post: { '"publishedAt"': 'NULL' } });
+    expect(await mintRemix({ ...key, tokenScope: TokenScope.AIServicesRead })).toEqual({
+      ok: false,
+      code: 'NOT_FOUND',
+    });
   });
 });
