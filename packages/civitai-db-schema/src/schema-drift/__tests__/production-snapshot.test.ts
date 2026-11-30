@@ -263,6 +263,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `StorylineCollaborator.acceptedAt`: `20261215120000_storyline_collaborator_accepted`
     //   the four `Crucible` takedown columns: `20261203120000_crucible_takedown`
     //   `Crucible.ownerRemovalCount`: `20261216120000_crucible_owner_removal_count`
+    //   `Crucible.bannerAbove`: `20271231120000_crucible_banner_above`
     //   the two `app_blocks.storage_*` columns: `20261218120000_app_block_storage_deleted_at`
     //   `Storyline.sparkImageId`: `20261220120000_storyline_spark_image`
     //   `StorylineReport.heldStorylineId` / `.storylineTitle`: `20261222120000_held_storyline`
@@ -373,6 +374,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'Crucible.takedownReason',
       'Crucible.takedownRefundsCreator',
       'Crucible.ownerRemovalCount',
+      'Crucible.bannerAbove',
       'app_blocks.storage_deleted_at',
       'app_blocks.storage_purged_at',
       'Storyline.sparkImageId',
