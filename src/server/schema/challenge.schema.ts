@@ -177,6 +177,11 @@ export const challengeMetadataSchema = z.object({
   // still reachable via a stale full-column metadata replace that was never carrying the stamp to
   // begin with. See the note on the completing-stuck gauge in challenge.metrics.ts.
   completingClaimedAt: z.string().optional(),
+  // The completion's refused-close count and its settlement (claimChallengeSettlement). Declared so
+  // a parse-then-write-back keeps them: losing the settlement lets a later run settle the other way,
+  // and losing the count restarts the refusal cap.
+  closeRefusals: z.number().optional(),
+  settlement: z.enum(['payout', 'refund']).optional(),
   // Written by claimChallengeForCompletion on every claim; read by the backoff reset and the
   // health check. `.catch` so a malformed value drops this key instead of failing the whole parse,
   // which would make the Completed write replace the column with `{}`.
