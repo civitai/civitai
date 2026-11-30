@@ -17,6 +17,7 @@ import {
   clampTunnelDeclaredScopes,
   parseBuzzBudgetPerGen,
   parseManifestBuzzBudget,
+  withoutSpendScope,
 } from '~/server/services/blocks/dev-scoped-mint.service';
 import { newBlockInstanceId, newBlockUserSubscriptionId } from '~/server/utils/app-block-ids';
 import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
@@ -2366,7 +2367,7 @@ export class BlockRegistry {
       ephemeralScopes = clampTunnelDeclaredScopes(opts?.sessionGrantedScopes ?? []);
       manifestBuzzBudget = parseBuzzBudgetPerGen(opts?.sessionDeclaredBuzzBudget);
       if (!opts?.unsubmittedSpendAllowed) {
-        ephemeralScopes = ephemeralScopes.filter((s) => s !== 'ai:write:budgeted');
+        ephemeralScopes = withoutSpendScope(ephemeralScopes);
       }
     }
     // ALLOWED — truly-unclaimed slug, or the caller owns the pending request.
