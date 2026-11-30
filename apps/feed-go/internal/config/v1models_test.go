@@ -302,6 +302,42 @@ func TestLoadV1ModelsBurnDownSwitches(t *testing.T) {
 	}
 }
 
+// The list's input answers and ports (_ANSWER_INPUT_ENUM, _ANSWER_SORT, _ANSWER_SORT_RECENTLY_ADDED,
+// _ANSWER_INPUT_BOOL, _ANSWER_IDS, _ANSWER_QUERY, _SERVE_QUERY_CURSOR, _SERVE_USERNAME_MISS) are each
+// off unless set to a true value, each its own; the username miss alone is refused without the
+// primary open. Red before the change: none of them was read.
+func TestLoadV1ModelsInputSwitches(t *testing.T) {
+	names := []string{"FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM", "FEED_GO_V1_MODELS_ANSWER_SORT",
+		"FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED", "FEED_GO_V1_MODELS_ANSWER_INPUT_BOOL",
+		"FEED_GO_V1_MODELS_ANSWER_IDS", "FEED_GO_V1_MODELS_ANSWER_QUERY", "FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR",
+		"FEED_GO_V1_MODELS_SERVE_USERNAME_MISS"}
+	get := func(c V1Models) []bool {
+		return []bool{c.AnswerInputEnum, c.AnswerSort, c.AnswerSortRecentlyAdded, c.AnswerInputBool, c.AnswerIDs,
+			c.AnswerQuery, c.ServeQueryCursor, c.ServeUsernameMiss}
+	}
+	for i, name := range names {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, n := range names {
+				t.Setenv(n, "")
+			}
+			t.Setenv(name, in)
+			c := LoadV1Models()
+			for j, got := range get(c) {
+				if w := want && i == j; got != w {
+					t.Errorf("%s=%q: %s -> %v, want %v", name, in, names[j], got, w)
+				}
+			}
+			refused := want && name == "FEED_GO_V1_MODELS_SERVE_USERNAME_MISS"
+			if err := c.ValidateUsernameMiss(false); (err == nil) != !refused {
+				t.Errorf("%s=%q without the primary: %v, want refused %v", name, in, err, refused)
+			}
+			if err := c.ValidateUsernameMiss(true); err != nil {
+				t.Errorf("%s=%q with the primary: %v", name, in, err)
+			}
+		}
+	}
+}
+
 // FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK is off unless set to a true value.
 func TestLoadV1ModelsPrototypeKeysFallBack(t *testing.T) {
 	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {

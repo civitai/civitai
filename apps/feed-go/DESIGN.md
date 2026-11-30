@@ -482,6 +482,14 @@ the authenticated viewer or for nobody.
   absent), a value starting with `"` loses its first and last character, and a value that does not
   URL-decode is kept raw. Each resolved session's slot is counted
   (`feed_go_session_cookie_slot_total{slot}`).
+- Each public tRPC request is also counted on arrival by how it entered and whether it names a session
+  cookie (`feed_go_trpc_entry_total{feed_endpoint,entry,session}`): `entry` is `trpc-go` when the
+  request was rewritten from `/api/trpc-go/<procedure>` (the router's path rewrite sets
+  `X-Replaced-Path`) and `node-path` when it came on `/api/trpc/<procedure>` itself; `session` is
+  `cookie` for any session cookie name (the REST routes' list), else `none`. This separates the
+  signed-out and signed-in Node-path routes' traffic from the transport routes'. It counts only what a
+  weighted route sends here (its feed-go share), never the share that goes to the Node app. Metric only: a client
+  that sends `X-Replaced-Path` itself moves a count, nothing else.
 - The viewer id comes **only** from the `sub` of a session token whose ES256 signature verifies
   against the auth hub's JWKS, with the same checks as `packages/civitai-auth/src/verify.ts`:
   algorithm pinned (never taken from the token), issuer, expiry, no `aud`, not a `swap` token,
@@ -2860,17 +2868,78 @@ nor a fallback.
   computation past 6 s is not the `deadline` fallback (which the app then runs again from the start)
   but answered here, as the app answers it. 90 s is past anything those procedures take in a working
   cluster and short of the edge's own wait, so a request the app would still be answering is never cut
-  here. The public listener's write deadline is sized for it (`server.ListenerBudget`). The shadow, the
+  here. The public listener's write deadline is sized for it (`Server.ListenerBudget`). The shadow, the
   Go-first probe and every other route keep the request budget. A computation past the request
   budget holds its serve slot for the rest of its run, so at most `FEED_GO_NODE_PARITY_LONG_IN_FLIGHT`
   (default 4) of them run past it at once per pod (`Server.parityLongSlot`): one that reaches the
   request budget with none free is cancelled and is the `deadline` hand-back, as without the switch
   (`feed_go_parity_long_refused_total`). A burst of slow statements then holds at most that many of the
   pod's serve slots past 6 s, and the other routes keep the rest. Rollback: switch off.
+- **The REST routes' timeouts (`FEED_GO_V1_NODE_TIMEOUT_PARITY`, default off).** The same for the
+  public `GET /api/v1/models` list (§16.8) and `GET /api/v1/images` (§13.8): the app's handlers have
+  no request deadline either (`runModelSearch` and `runImageSearch` run to their end; the images
+  route's bulkhead is a concurrency cap, not a timer, and its page query's 20 s ceiling is mirrored
+  already). Measured on `deadline` hand-backs of those routes over 24 h (103 traces): each was one
+  database statement stopped here at 6 s, and the app answered every one with a 200 after a further
+  0.4 s to 20 s, running the same statements again. With the switch on both routes compute under
+  `server.NodeParityBudget`, take the same per-pod long slots as the tRPC routes (one pool for all
+  four), and count a refusal on `feed_go_parity_long_refused_total` under their own `feed_endpoint`.
+  `GET /api/v1/models/{id}` stays on the request budget. It is a switch of its own:
+  `FEED_GO_NODE_TIMEOUT_PARITY` leaves these routes on the request budget, and this one the tRPC
+  routes. The listener's write deadline is the longest budget any served route computes under
+  (`Server.ListenerBudget`), so either switch sizes it. Rollback: switch off.
 - **Shadow and Go-first probe.** Unchanged: they write to no client, count the fallback
   (`unsupported` with its reason) as before, and never retry (Node's shadow call is one call too).
 - **Rollback.** Switch off: every such request is the fallback again, with no retry here. The no-time
   switch off alone: the no-time case is handed back again.
+
+### 14.12 The SSR serve endpoint (no switch of its own; the Node app opts in)
+
+Two pages prefetch `image.getInfinite` in their `getServerSideProps` (the model page's carousel and the
+post page's image list) through the server-side helpers, in-process, so none of those calls crosses
+`/api/trpc` and the public route never sees them. `POST /internal/serve/image.getInfinite` on the
+internal listener answers them instead: the Node app posts the shadow sample's body for this
+procedure (§14.4, decoded into the same `ShadowRequest`: the raw `input` and the forwarded headers,
+the session cookies only, the verified-crawler header the app decided; Node's answer is not sent, and
+any other field is ignored), and gets one of two answers back:
+
+- **Served**: a 200 with `X-Feed-Go-Served: go` and the superjson envelope (`{json, meta}`) of the
+  procedure's result, exactly what the shadow comparison computes for the same sample. The caller
+  decodes it and seeds its dehydrated state with it.
+- **Handed back**: a 204 with `X-Feed-Go-Served: node` and the fallback reason in
+  `X-Feed-Go-Handback-Reason` (`error` for a compute error). Nothing is proxied: the caller runs its
+  own resolver, as it would have without this endpoint.
+
+The request is the shadow sample's synthetic request (`SyntheticInfiniteRequest`) computed by
+`computeInfinite` with every §14.9 port switch, so what it answers is what the shadow has compared.
+It does not run the public route's browser policy (the origin check, the region block, the crawler
+user-agent hand-back): those belong to the app's `/api/trpc` route, which a page's in-process call
+never passes through either. A verified crawler is the app's own decision (the header the app's
+bot-detection middleware set on the page request), read as on a shadow sample. An API credential is
+the `bearer-token` fallback (the caller forwards only its presence). It takes a serve slot from the
+shared `FEED_GO_MAX_IN_FLIGHT` pool (a full pod is the `bulkhead` hand-back) and runs under the request
+budget, never `NodeParityBudget`: the caller bounds its own wait, and a computation it stopped waiting
+for is cancelled with its request (`canceled`).
+
+The endpoint has no switch here: nothing reaches it unless the Node app opts in, and the app's
+default-off Flipt flag (`feed-go-ssr-prefetch-infinite`) is the kill switch; with `FEED_GO_SHADOW_URL`
+unset on a pool, that pool never calls it. 🔴 `FEED_GO_SERVE_INFINITE` off does NOT stop it: that
+switch is the public route's alone; to stop serving page prefetches, turn the app's flag off. Eval
+mode does not mount it.
+
+Parity is read through the existing shadow comparison (§14.4/§14.5): the app posts an ordinary
+`image.getInfinite` shadow sample of the prefetches its resolver answered, marked `"source": "ssr"`
+(`ShadowRequest.Source`, read only from that allow-list: anything else, absent included, is the
+`/api/trpc` sampler's). Those samples are compared exactly as the others but counted in families of
+their own, `feed_go_ssr_shadow_compare_total`, `feed_go_ssr_shadow_field_diffs_total`,
+`feed_go_ssr_shadow_response_total` (always `uncompared`: a prefetch has no response headers) and
+`feed_go_ssr_shadow_compare_viewer_total` (per viewer class, the crawler class included), so every
+`feed_go_shadow_*` series, and every sum over them (the recorded parity ratios, the canary gates that
+decide `FEED_GO_SERVE_INFINITE`), still counts the `/api/trpc` samples alone. A panic in the SSR
+compute is `feed_go_panics_total{where="ssr"}`. Counted under `mode="ssr"` on `feed_go_requests_total`
+(served, served_empty, fallback, error, bad_request), `feed_go_fallback_total`,
+`feed_go_request_duration_seconds` and `feed_go_errors_total`; these series are created on first use,
+not seeded. Rollback: the app's flag off.
 
 ## 15. `model.getAll` (tRPC, shadow; served only behind `FEED_GO_SERVE_MODEL_GETALL`, default off)
 
@@ -3604,6 +3673,10 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | `NEXTAUTH_URL`, `NEXT_PUBLIC_IMAGE_LOCATION` | download and edge URL prefixes | the same variables |
 | `FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE`, `_PAID_ACCESS`, `_SUPPORTS_GENERATION` (feed-go only, default off) | the list's `allowCommercialUse`, `paidAccess` and `supportsGeneration` filters (getModelsRaw's clauses; `supportsGeneration` also runModelSearch's covered-version filter and, on a text query, the search's `canGenerate`/`canGenerateNext` filter) | a shadow sample always computes them (they read no cache, write nothing); a public request only with its switch, off the key falls back with its `v1-models-<key>` reason as before |
 | `FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS`, `FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS` (feed-go only, default off; need `FEED_GO_COMPUTE_MISSES`) | an absent gallery-settings key of a minor or SFW-only model (getShowcaseHeldLevels' rebuild); an owner's creator-membership miss (getValidCreatorMembershipMap) | computed as image.getInfinite and model.getAll compute them (`hydrate.Sources.GalleryHolds`, `CreatorMembershipsComputed`, written back only as `FEED_GO_CACHE_WRITEBACK` lists them), in the shadow and served alike, except that a shadow sample keeps the membership fallback while creator-memberships is written back (a sample writes nothing); off, `gallery-settings-miss` / `v1-models-membership-miss` as before |
+| `FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM`, `_ANSWER_SORT`, `_ANSWER_INPUT_BOOL`, `_ANSWER_IDS`, `_ANSWER_QUERY` (feed-go only, default off) | the list's 400 to a query `modelsEndpointSchema` rejects (`{ error: ZodError }`): an enum string or `allowCommercialUse` element, a sort outside ModelSort, a booleanString, an `ids` part Number() reads as NaN, a repeated `query`; `_ANSWER_QUERY` also the handler's 400 to a text query with `page` | written here (fixed answer, `internal/v1models/issues.go`) from the schema's own issue objects projected into `schemas.json` (`modelsEndpointIssues`), only when every other key reads cleanly and only for the kinds whose switch is on; off, each keeps its old reason. Not ported, with a narrower reason while the switch is on: a repeated `types`/`status` with a bad element (`v1-models-input-enum-array`), an `ids` part that is a number but not plain digits, or non-ASCII (`v1-models-ids-number`). A non-ASCII booleanString is the `v1-models-input-bool` fallback with every switch off (JS lowercases it differently from Go, so the app answers 400 where this port served) |
+| `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED` (feed-go only, default off) | getModelsRaw's 400 to `sort=Recently Added` without a collection (`handleEndpointError`: `{"message":…}`, `no-store, max-age=0`) | written here without a text query; with one (its search runs first) `v1-models-sort-recently-added-query` |
+| `FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR` (feed-go only, default off) | a text query's cursor Number() reads as NaN or negative is search offset 0 | read as 0 here; any other non-digit cursor `v1-models-query-cursor` |
+| `FEED_GO_V1_MODELS_SERVE_USERNAME_MISS` (feed-go only, default off; needs the primary open: `FEED_GO_COMPUTE_MISSES` and a `FEED_GO_CACHE_WRITEBACK` cache that reads it) | getModelsRaw reads the username on dbRead, then dbWrite, and throws its 404 when neither has it | the primary is read after a replica miss: a user found there is listed, none found is the 404 (fixed answer `v1-models-user-not-found`); with a text query that 404 is `v1-models-username-miss-query` |
 
 ### 16.4 The Node sampler (flag `feed-go-shadow-v1-models`, default OFF)
 
@@ -4375,10 +4448,10 @@ the CPU goes in Node, and it is the reason for the port.
 
 | Area | Ported | Falls back (reason) |
 |---|---|---|
-| Route | the three paths, `POST` | another path, `/api/search/token` included (`search-path`), an escaped segment (`search-path`), another method (`method`) |
+| Route | the three paths, `POST`; with `FEED_GO_SEARCH_ANSWER_METHOD` on, any other method gets MixedAuthEndpoint's own answer, written before anything else is read (a blocked region included: the handler applies the API policy after the wrapper): OPTIONS the CORS preflight's 200 (no body, `Access-Control-Max-Age: 7200`), any other method the 405 `{"error":"Method not allowed"}` with Next's ETag (a conditional request that ETag satisfies gets Next's 304), each with next.config's header, the wrapper's Vary and CORS headers (`Access-Control-Allow-Methods: POST`) and no Cache-Control (the route is outside the proxy matcher); outcome `fixed_answer` | another path, `/api/search/token` included (`search-path`), an escaped segment (`search-path`), another method (`method`; with `FEED_GO_SEARCH_ANSWER_METHOD` on, only a request Next could answer otherwise: a method other than GET, HEAD, PUT, DELETE, PATCH or OPTIONS, which Node's HTTP parser may refuse before the app (`search-method-method`), a declared body or a charset other than UTF-8, which Next's body parser reads before the wrapper (`search-method-body`), a path Next does not route to the handler: an empty or trailing-slash path, an empty, `.` or `..` segment, an escaped segment, `token` in any case (`search-method-path`), a conditional 405 `v1models.Fresh` does not decide as Next does (`search-method-conditional`)) |
 | Body | the three zod schemas, key by key (generated into `inputschema/schemas.json`, held by `TestInputKeyLedger`), the windows clamped to 1000 | a value zod refuses or one not proven accepted (`search-input-invalid`), a key the schema lacks (`input-unknown-key`, after the refusals; except on `facet-search` the search schema's keys the facet schema lacks, which the site's search client sends and zod strips: dropped unread as Node drops them, `facetStrippedKeys`), a duplicate key (`search-input-duplicate`), not JSON or not UTF-8 (`search-input`), not `application/json` UTF-8 (`search-content-type`), past 1 MiB (`search-body-size`) |
 | Viewer | signed out; session cookies (§4) with the session user's saved `browsingLevel` / `showNsfw`; moderators | any API credential, header or `?token=` (`bearer-token`); a banned session, Node's 403 (`search-banned`); preferences of a kind not read as JavaScript reads them (`search-session-shape`) |
-| Host | the colours, the domain cap, region restriction; on the SFW site the profanity check (`internal/profanity`, below), ASCII text only; with `FEED_GO_SEARCH_SERVE_PROFANITY` on, a query the check refuses is answered with Node's 422 refusal (`nodeanswer.SearchRefusedBody`, the route's headers and Next's ETag; a conditional request that ETag satisfies gets Next's 304, `v1models.Fresh`; outcome `fixed_answer`), after the rate limit counted it as Node does | public route only, SFW site: any query the check cannot prove clean, and with the switch off (the default) or on a conditional request `v1models.Fresh` does not decide as Next does (`ConditionalUnsupported`) a query it refuses (`search-profanity`; the conservative rules below). A refused query past the rate limit is `search-rate-limited`, as Node answers the 429 first. A shadow sample is checked and counted, never handed back nor answered: Node samples only after its own check passed |
+| Host | the colours, the domain cap, region restriction; on the SFW site the profanity check (`internal/profanity`, below), ASCII text only, and with `FEED_GO_SEARCH_PROFANITY_UNICODE` on any text it proves; with `FEED_GO_SEARCH_SERVE_PROFANITY` on, a query the check refuses is answered with Node's 422 refusal (`nodeanswer.SearchRefusedBody`, the route's headers and Next's ETag; a conditional request that ETag satisfies gets Next's 304, `v1models.Fresh`; outcome `fixed_answer`), after the rate limit counted it as Node does | public route only, SFW site: any query the check cannot prove clean, and with the switch off (the default) or on a conditional request `v1models.Fresh` does not decide as Next does (`ConditionalUnsupported`) a query it refuses (`search-profanity`; the conservative rules below). A refused query past the rate limit is `search-rate-limited`, as Node answers the 429 first. A shadow sample is checked and counted, never handed back nor answered: Node samples only after its own check passed |
 | Indexes | the seven searchable ones | a retired or unknown index (`search-index`) |
 | Answer | a 200 reshaped exactly as `shapeHits` does, per index | a non-200 (`search-upstream-status`; Node answers it), no answer (`search-upstream-unavailable`), invalid JSON, invalid UTF-8, a hit that is not an object on an index that reshapes, a duplicate key, a rating or id that is not a plain number (`search-upstream-shape`: each a case where JavaScript's coercion is not reproduced) |
 | Public route only | the rate limit, counted first and refunded on a hand-back (18.6) | a window at its ceiling (`search-rate-limited`: Node answers the 429 and counts it), a signed-out caller without a usable `cf-connecting-ip` (`search-rate-limit-ip`: Node keys it by another derivation), an `etag` query (`search-etag`: the wrapper may add `X-Expires`); a blocked region is ALWAYS handed back (`region-blocked`), whatever `FEED_GO_ANSWER_REGION_BLOCKED` says, because Node's 451 here carries the wrapper's headers |
@@ -4425,18 +4498,31 @@ costs serving share. What is ported:
   `extractFullWord`. Go's regexp agrees with that JavaScript regexp on ASCII: `\b` is the ASCII word
   boundary in both, `(?s).` one character, and leftmost-first matching picks what a backtracking engine
   picks. The any-term prefilter changes no answer by construction and is not ported.
+- *Past ASCII, with `FEED_GO_SEARCH_PROFANITY_UNICODE` (`Filter.ProfaneUnicode`, `internal/profanity/unicode.go`).*
+  The same algorithm over the text's code points and UTF-16 code units: each chain's per-character
+  map on every non-ASCII code point (the confusables, `internal/profanity/unicode.json`), collapse by
+  output code point, the transformed text as one byte per UTF-16 unit (a non-ASCII unit as 0x80, which
+  Go's regexp reads as one non-word character no ASCII literal matches: what a JavaScript regexp
+  without `u` sees, so a wildcard takes half a surrogate pair as obscenity's does), match and interval
+  ends widened over a pair, `extractFullWord` over ASCII word units only (every other unit is `\W`),
+  the allow set compared after `toLowerCase` (only the Kelvin sign reaches ASCII) and JavaScript's
+  `trim`, which also decides a whitespace-only query. Held to the real matcher by
+  `testdata/golden/profanity-unicode/cases.json` (about 15,000 non-ASCII spellings under three list
+  configurations, and 34 whole requests), whose tables and verdicts the Node test recomputes.
 
 The conservative rules, each `unproven` (handed back on the public route, counted in the shadow):
 
 | Rule | Why |
 |---|---|
-| a query with any byte outside ASCII (`text`) | obscenity iterates code points, maps Unicode confusables and indexes UTF-16; JavaScript's `trim`, `toLowerCase` and `\s` are Unicode-aware. None of that is ported |
+| a query with any byte outside ASCII, with `FEED_GO_SEARCH_PROFANITY_UNICODE` off (`text`) | obscenity iterates code points, maps Unicode confusables and indexes UTF-16; JavaScript's `trim`, `toLowerCase` and `\s` are Unicode-aware. The switch ports that (below); off, none of it runs |
+| switch on: a query with invalid UTF-8 or U+FFFD (`text-invalid`) | the request reader keeps invalid bytes Node's decoder replaces, and encoding/json replaces a lone-surrogate escape JavaScript keeps: a U+FFFD may be any of them |
+| switch on: non-ASCII text while the allow row holds an entry outside ASCII (`list-unicode`) | JavaScript lower-cases and searches for such an entry in ways not reproduced past ASCII; ASCII text is still answered, with the entries `toLowerCase` takes to ASCII (the Kelvin sign) on the allow set as Node has them |
 | a query past 4096 bytes (`text-length`) | one regexp scan per term; Node scans it, this hands it back |
 | the flag's state not known (`flag`): never read, or unread for 15 s (three missed refreshes, not `flipt.DefaultMaxStale`); no `FLIPT_URL` (`unconfigured`) | the flag picks the lists: a value held through failed reads could be one Node has already left |
 | a row's key absent or empty (`list-miss`), the cache read failing (`list-read`) | Node then reads the database row, which this service does not read |
 | a cached value that is not a plain `BlocklistDTO` of strings (`list-shape`) | not read the way `JSON.parse` and the list service read it |
 | a block list that does not build, or a managed entry outside ASCII (`list-build`) | Node's pattern parser and floor count are not proven on it |
-| an ALLOW entry outside ASCII is dropped, not handed back | an allow entry only excuses a match, so dropping one only refuses more (JavaScript lower-cases the Kelvin sign to `k`, so such an entry can excuse an ASCII word in Node) |
+| switch off: an ALLOW entry outside ASCII is dropped, not handed back | an allow entry only excuses a match, so dropping one only refuses more (JavaScript lower-cases the Kelvin sign to `k`, so such an entry can excuse an ASCII word in Node; with the switch on it does here too) |
 
 Not reproduced, by design: Node's own failure paths (its last good list while its read fails, the
 shipped list when its check throws), which follow Node's reads, not this service's. After a moderator's
@@ -4658,6 +4744,8 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_FAST_DECODE`, `FEED_GO_SEARCH_ACCEPT_BR`, `FEED_GO_SEARCH_HTTP1` | the backend call's transport (18.9; each default off) |
 | `FEED_GO_SEARCH_LEAN_PASSTHROUGH` | follow the Node app's `site-search-passthrough` flag (18.9; default off) |
 | `FEED_GO_SEARCH_SERVE_PROFANITY` | on the SFW site, answer a search the profanity check refuses with Node's 422 refusal instead of the `search-profanity` hand-back (18.3, the Host row; default off). Unproven verdicts are handed back either way. Held to the real handler by `testdata/golden/site-search-refusal/refused.json` |
+| `FEED_GO_SEARCH_PROFANITY_UNICODE` | the SFW site's profanity check decides text past ASCII (18.3, the profanity check) instead of calling every such query unproven (`text`); what it cannot prove is unproven as `text-invalid` or `list-unicode`. Read by the shadow and the public route alike (default off). Held to the real matcher by `testdata/golden/profanity-unicode/cases.json` |
+| `FEED_GO_SEARCH_ANSWER_METHOD` | answer a public `/api/search/*` request whose method is not POST with the Node route's wrapper answer (the preflight's 200, the 405; 18.3, the Route row) instead of the `method` hand-back (default off). A request Next could answer otherwise is handed back as `search-method-method`, `search-method-body`, `search-method-path` or `search-method-conditional` |
 | `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
 
 ### 18.8 Parity evidence

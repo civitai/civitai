@@ -48,6 +48,7 @@ import { generateETag } from 'next/dist/server/lib/etag';
 import type * as BlockScopeMiddleware from '~/server/middleware/block-scope.middleware';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as FliptClient from '~/server/flipt/client';
+import type * as ImageService from '~/server/services/image.service';
 import type * as MeiliClient from '~/server/meilisearch/client';
 import type * as SystemCache from '~/server/services/system-cache';
 import type * as EnvClient from '~/env/client';
@@ -195,18 +196,16 @@ vi.mock('~/server/services/model-file.service', async (importOriginal) => ({
 }));
 
 vi.mock('~/server/services/image.service', async (importOriginal) => {
-  const { onlySelectableLevels } = await import('~/shared/constants/browsingLevel.constants');
+  const original = await importOriginal<typeof ImageService>();
   return {
-    ...(await importOriginal<Record<string, unknown>>()),
+    ...original,
     getImagesForModelVersion: vi.fn(),
-    // imagesForModelVersionsCache with its appendFn: the images at a selectable level, each image's
+    // imagesForModelVersionsCache with its appendFn: the images its own filter keeps, each image's
     // `tags` from tagIdsForImagesCache.
     getImagesForModelVersionCache: vi.fn(async (ids: number[]) => {
       const out = records(state.world.images, ids);
       for (const entry of Object.values(out)) {
-        entry.images = entry.images.filter(
-          (image: { nsfwLevel: number }) => onlySelectableLevels(image.nsfwLevel) !== 0
-        );
+        entry.images = entry.images.filter(original.isShowcaseCacheImage);
         for (const image of entry.images) {
           const t = state.world.imageTags?.[image.id];
           image.tags = t && t !== 'notFound' ? t.tags : [];

@@ -88,6 +88,23 @@ describe('isChallengeHiddenByDomainCurrency', () => {
 describe('computeNsfwEscalation', () => {
   const PG_PG13 = NsfwLevel.PG | NsfwLevel.PG13; // 3, SFW mask
 
+  it.each([true, false])(
+    'drops a Blocked bit already in the stored mask (nsfw verdict: %s)',
+    (isNsfw) => {
+      const r = computeNsfwEscalation({
+        allowedNsfwLevel: PG_PG13 | NsfwLevel.R | NsfwLevel.Blocked,
+        buzzType: 'yellow',
+        source: ChallengeSource.User,
+        isNsfw,
+        level: NsfwLevel.X,
+      });
+      expect(r.allowedNsfwLevel & NsfwLevel.Blocked).toBe(0);
+      expect(r.allowedNsfwLevel).toBe(
+        isNsfw ? PG_PG13 | NsfwLevel.R | NsfwLevel.X : PG_PG13 | NsfwLevel.R
+      );
+    }
+  );
+
   it('clean scan: nsfwLevel = derived base, no cancel', () => {
     const r = computeNsfwEscalation({
       allowedNsfwLevel: PG_PG13,

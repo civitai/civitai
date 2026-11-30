@@ -35,6 +35,9 @@ type fixtureCase struct {
 	Queries []string              `json:"queries"`
 	Node    *string               `json:"node"`
 	Go      string                `json:"go"`
+	// GoUnicode is Go's verdict with Checker.Unicode on (FEED_GO_SEARCH_PROFANITY_UNICODE), when
+	// it differs from Go's: absent, the same.
+	GoUnicode *string `json:"goUnicode"`
 }
 
 type fixture struct {
@@ -223,43 +226,34 @@ func rowValue(t *testing.T, typ string, r fixtureRow) string {
 	return string(b)
 }
 
-// TestCaseParity runs Check over each literal case with its flag state and cached rows. The safety
-// invariant first: Go never answers clean where Node answers profane. Then each case's own Go
-// verdict, which is Node's wherever the port claims an answer, and a hand-back where it does not.
+// TestCaseParity runs Check over each literal case with its flag state and cached rows, with
+// Checker.Unicode off and on. The safety invariant first: Go never answers clean where Node answers
+// profane. Then each case's own Go verdict (`go`, and `goUnicode` where the switch changes it), which
+// is Node's wherever the port claims an answer, and a hand-back where it does not.
 func TestCaseParity(t *testing.T) {
 	d, fx := loadFixture(t)
 	verdicts := map[string]int{}
 	for _, c := range fx.Cases {
 		t.Run(c.Name, func(t *testing.T) {
-			cache := fakeCache{}
-			for typ, r := range c.Rows {
-				cache["ns:"+KeyPrefix+typ] = rowValue(t, typ, r)
-			}
-			var flag fakeFlag
-			switch c.Flag {
-			case "on":
-				flag.on = true
-			case "off":
-				flag.off = true
-			case "unknown":
-			default:
-				t.Fatalf("flag %q", c.Flag)
-			}
-			ck := &Checker{Data: d, Redis: cache, Prefix: "ns:", Flag: flag}
-			res := ck.Check(context.Background(), c.Queries)
-			got := string(res.Verdict)
-			if res.Verdict == Unproven {
-				got = "handback"
-			}
-			verdicts[got]++
-			if c.Node != nil && *c.Node == "profane" && res.Verdict == Clean {
-				t.Fatalf("SAFETY: Node refuses %q and Go calls it clean", c.Queries)
-			}
-			if c.Node != nil && *c.Node == "profane" && c.Go == "clean" {
-				t.Fatalf("fixture: Node profane, Go expected clean")
-			}
-			if got != c.Go {
-				t.Fatalf("Go %s (%s), want %s (Node: %v)", got, res.Reason, c.Go, deref(c.Node))
+			for _, on := range []bool{false, true} {
+				want := c.Go
+				if on && c.GoUnicode != nil {
+					want = *c.GoUnicode
+				}
+				res := checkerFor(t, d, c, on).Check(context.Background(), c.Queries)
+				got := verdictName(res)
+				if !on {
+					verdicts[got]++
+				}
+				if c.Node != nil && *c.Node == "profane" && res.Verdict == Clean {
+					t.Fatalf("SAFETY (unicode %v): Node refuses %q and Go calls it clean", on, c.Queries)
+				}
+				if c.Node != nil && *c.Node == "profane" && want == "clean" {
+					t.Fatalf("fixture: Node profane, Go expected clean")
+				}
+				if got != want {
+					t.Fatalf("unicode %v: Go %s (%s), want %s (Node: %v)", on, got, res.Reason, want, deref(c.Node))
+				}
 			}
 		})
 	}

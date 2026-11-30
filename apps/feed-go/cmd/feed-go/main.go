@@ -195,12 +195,14 @@ const searchProfanityFlagMaxStale = 3 * flipt.RefreshInterval
 // reads, from the same cache-cluster keys, and the flag read in the background like the other
 // switches. Without FLIPT_URL there is no flag to read, and every SFW-site query with text is handed
 // back (`unproven`/`unconfigured`), as before the check was ported.
-func searchProfanityChecker(ctx context.Context, cfg *config.Config, cache redis.UniversalClient, reg prometheus.Registerer, log *slog.Logger) (*profanity.Checker, error) {
+func searchProfanityChecker(ctx context.Context, cfg *config.Config, sc config.SiteSearch, cache redis.UniversalClient, reg prometheus.Registerer, log *slog.Logger) (*profanity.Checker, error) {
 	data, err := profanity.Shipped()
 	if err != nil {
 		return nil, err
 	}
-	c := &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg)}
+	// FEED_GO_SEARCH_PROFANITY_UNICODE: decide text past ASCII too, rather than hand it back.
+	c := &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg),
+		Unicode: sc.ProfanityUnicode}
 	if cfg.FliptURL == "" {
 		log.Info("site-search profanity check: no FLIPT_URL, every SFW-site query with text is handed back")
 		return c, nil
@@ -410,11 +412,14 @@ func run(log *slog.Logger) error {
 	defer stop()
 
 	// Tracing (DESIGN.md §10.3): nil = off, and then nothing below starts a span or touches a header.
+	// Every span's resource carries this binary's release (service.version) beside K8S_POD_NAME.
+	cfg.Tracing.ServiceVersion = version
 	tp, err := tracing.Setup(ctx, cfg.Tracing)
 	if err != nil {
 		return err
 	}
 	log.Info("tracing", "FEED_GO_OTEL_ENABLED", cfg.Tracing.Enabled, "OTEL_SERVICE_NAME", cfg.Tracing.ServiceName,
+		"service_version", cfg.Tracing.ServiceVersion, "K8S_POD_NAME", cfg.Tracing.PodName,
 		"OTEL_TRACES_SAMPLE_RATIO", cfg.Tracing.Ratio, "FEED_GO_FALLBACK_LOG_PER_MIN", cfg.FallbackLogPerMinute,
 		"FEED_GO_ERROR_LOG_PER_MIN", cfg.ErrorLogPerMinute)
 
@@ -731,6 +736,9 @@ func run(log *slog.Logger) error {
 	if err := mc.ValidateOrigin(); err != nil {
 		return err
 	}
+	if err := mc.ValidateUsernameMiss(opensPrimary(cfg)); err != nil {
+		return err
+	}
 	// The block-app origin allow-list `[id]` reads with FEED_GO_V1_MODELS_SERVE_ORIGIN (the replica, as
 	// the app reads it); built only with the switch on.
 	var blockOrigins *v1models.BlockOrigins
@@ -752,6 +760,7 @@ func run(log *slog.Logger) error {
 			Addons:  deps.Addons.Addons,
 			Blocked: blocked,
 			Search:  search,
+			Primary: primary,
 			Config: v1models.Config{
 				ServeQuery:           mc.ServeQuery,
 				ImageLocation:        cfg.ImageLocation,
@@ -772,9 +781,18 @@ func run(log *slog.Logger) error {
 				ServeSupportsGeneration:  mc.ServeSupportsGeneration,
 				ServeGallerySettingsMiss: mc.ServeGallerySettingsMiss,
 				ServeMembershipMiss:      mc.ServeMembershipMiss,
-				ResponseCacheTTL:         mc.ResponseCacheTTL,
-				Production:               true,
-				RedHosts:                 v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
+				// The list's input answers and ports (off: the old fallback).
+				AnswerInputEnum:         mc.AnswerInputEnum,
+				AnswerSort:              mc.AnswerSort,
+				AnswerSortRecentlyAdded: mc.AnswerSortRecentlyAdded,
+				AnswerInputBool:         mc.AnswerInputBool,
+				AnswerIDs:               mc.AnswerIDs,
+				AnswerQuery:             mc.AnswerQuery,
+				ServeQueryCursor:        mc.ServeQueryCursor,
+				ServeUsernameMiss:       mc.ServeUsernameMiss,
+				ResponseCacheTTL:        mc.ResponseCacheTTL,
+				Production:              true,
+				RedHosts:                v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
 
 				PrototypeKeysFallBack: mc.PrototypeKeysFallBack,
 			},
@@ -790,7 +808,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	searchDeps := &server.SearchDeps{Rate: cache, KeyPrefix: cfg.CacheKeyPrefix}
-	searchProfanity, err := searchProfanityChecker(ctx, cfg, cache, reg, log)
+	searchProfanity, err := searchProfanityChecker(ctx, cfg, sc, cache, reg, log)
 	if err != nil {
 		return err
 	}
@@ -861,6 +879,8 @@ func run(log *slog.Logger) error {
 		AnswerInfiniteFeedUnavailableNoTime: cfg.InfiniteAnswerFeedUnavailableNoTime,
 		// FEED_GO_NODE_TIMEOUT_PARITY: getInfinite and getAll time out as the app's procedures do.
 		NodeTimeoutParity: cfg.NodeTimeoutParity,
+		// FEED_GO_V1_NODE_TIMEOUT_PARITY: the /api/v1/models list and /api/v1/images time out as the app's handlers do.
+		V1NodeTimeoutParity: cfg.V1NodeTimeoutParity,
 		// FEED_GO_NODE_PARITY_LONG_IN_FLIGHT: those computations past the request budget, per pod.
 		ParityLongInFlight: cfg.NodeParityLongInFlight,
 		// FEED_GO_SERVE_CRAWLERS: the tRPC feeds decide and compute a verified crawler themselves.
@@ -901,7 +921,9 @@ func run(log *slog.Logger) error {
 		ServeSearch:         sc.Serve,
 		// FEED_GO_SEARCH_SERVE_PROFANITY: the SFW site's profanity refusal (422) written here.
 		SearchServeProfanity: sc.ServeProfanity,
-		RequestBudget:        cfg.RequestBudget,
+		// FEED_GO_SEARCH_ANSWER_METHOD: the route's 405 and CORS preflight written here.
+		SearchAnswerMethod: sc.AnswerMethod,
+		RequestBudget:      cfg.RequestBudget,
 		// The pool's resolved ceiling (FEED_GO_DB_MAX_CONNS, the URL's pool_max_conns, or the default).
 		MaxInFlight: server.ResolveMaxInFlight(log, cfg.MaxInFlight, int(poolCfg.MaxConns)),
 		Events:      &server.EventLog{Log: log, FallbackPerMinute: cfg.FallbackLogPerMinute, ErrorPerMinute: cfg.ErrorLogPerMinute},
@@ -1059,7 +1081,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_ANSWER_SORT", cfg.V1ImagesAnswerSort,
 		"FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS", cfg.V1ImagesAnswerBaseModels)
 	log.Info("public /api/search", "FEED_GO_SERVE_SEARCH", sc.Serve, "mounted", srv.SearchFallback != nil,
-		"search_backend_configured", searchDeps.Upstream != nil, "FEED_GO_SEARCH_SERVE_PROFANITY", sc.ServeProfanity)
+		"search_backend_configured", searchDeps.Upstream != nil, "FEED_GO_SEARCH_SERVE_PROFANITY", sc.ServeProfanity,
+		"FEED_GO_SEARCH_PROFANITY_UNICODE", sc.ProfanityUnicode, "FEED_GO_SEARCH_ANSWER_METHOD", sc.AnswerMethod)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)
 	log.Info("blocked-region requests answered here (451) instead of handed back", "FEED_GO_ANSWER_REGION_BLOCKED", cfg.AnswerRegionBlocked)
 	// pprof only on the internal listener, and only with FEED_GO_PPROF set (default off).
@@ -1075,8 +1098,8 @@ func run(log *slog.Logger) error {
 	// Without a fallback the public route could only answer the ported shapes: shadow-only deployments
 	// do not listen publicly at all. An eval pod always listens: its hand-backs are the stub.
 	if srv.EvalMode || srv.Fallback != nil || srv.V1Fallback != nil || srv.V1ImagesFallback != nil || srv.SearchFallback != nil {
-		// The write deadline covers the longest computation a public route runs (server.ListenerBudget).
-		servers = append(servers, server.PublicHTTPServer(cfg.Addr, public, server.ListenerBudget(cfg.RequestBudget, cfg.NodeTimeoutParity)))
+		// The write deadline covers the longest computation a public route runs (Server.ListenerBudget).
+		servers = append(servers, server.PublicHTTPServer(cfg.Addr, public, srv.ListenerBudget()))
 	}
 	errs := make(chan error, len(servers))
 	for _, s := range servers {

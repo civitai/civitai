@@ -226,6 +226,11 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	if err != nil {
 		return nil, err
 	}
+	if in.Sort == SortRecentlyAdded {
+		// getModelsRaw's first statement, ahead of every lookup (ParseList read it only with
+		// AnswerSortRecentlyAdded, and only without a text query).
+		return nil, ErrSortRecentlyAdded()
+	}
 	level := browsing.PublicLevels
 	if in.Nsfw {
 		level = browsing.AllLevels
@@ -260,7 +265,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		}
 		return listAnswer(in, nil, "", origin, path), nil
 	}
-	target := 0
+	target, userMissing := 0, false
 	if in.Username != "" {
 		if users == nil {
 			return nil, fallback.New("v1-models-username-miss")
@@ -270,8 +275,22 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			return nil, err
 		}
 		if !ok {
-			// Node reads the primary next, then answers 404: neither is reached here.
-			return nil, fallback.New("v1-models-username-miss")
+			// Node reads the primary next (dbWrite), then answers 404: read here only with
+			// ServeUsernameMiss and the primary open.
+			if !d.Config.ServeUsernameMiss || d.Primary == nil {
+				return nil, fallback.New("v1-models-username-miss")
+			}
+			if id, ok, err = hydrate.UserIDByUsername(ctx, d.Primary, in.Username); err != nil {
+				return nil, err
+			}
+			if !ok {
+				if in.Text != "" {
+					// getModelsRaw may search again before its user lookup (its own `query` branch):
+					// not ported.
+					return nil, fallback.New("v1-models-username-miss-query")
+				}
+				userMissing = true
+			}
 		}
 		target = id
 	}
@@ -287,6 +306,10 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		if found {
 			tagID = &id
 		}
+	}
+	if userMissing {
+		// getModelsRaw's throwNotFoundError, after its tag lookup.
+		return nil, ErrUserNotFound()
 	}
 	raw := RawInput{
 		Take: in.Limit, Cursor: in.Cursor, Archived: in.Archived, DisablePoi: true, TargetUserID: target, TagID: tagID,

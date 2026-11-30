@@ -1,11 +1,11 @@
 // Package profanity is civitai.com's site-search profanity check (src/server/services/
 // profanity-list.service.ts `profaneSearchCheck`, over src/libs/profanity-simple and obscenity 0.4.5),
-// ported for ASCII text and answering only what it has proven: clean, profane, or "unproven", which
-// the caller hands back to Node. DESIGN.md §18.3.
+// ported for ASCII text (and past ASCII with Checker.Unicode, unicode.go) and answering only what it
+// has proven: clean, profane, or "unproven", which the caller hands back to Node. DESIGN.md §18.3.
 //
 // data.json carries everything Node reads that is not code: the shipped block and allow lists
 // (@civitai/mod-utils/profanity/lists), obscenity's English dataset, LIBRARY_OVERMATCH_TOKENS, the
-// word-rules constants, and the matcher's two transformer chains as tables. It is a copy, and
+// word-rules constants, and the matcher's two transformer chains over ASCII as tables. It is a copy, and
 // src/server/__tests__/feed-go-site-search-profanity.test.ts holds every field of it to the live Node
 // values (the lists, the dataset parsed by obscenity's own parser, each transformer chain probed on
 // every ASCII character), so a list edit or an obscenity bump without this file fails CI.
@@ -51,6 +51,7 @@ type Data struct {
 
 	blacklist, whitelist chain
 	rules                *rules
+	uni                  *unicodeTables // unicode.json
 }
 
 // Shipped is the embedded data.json.
@@ -80,6 +81,7 @@ func ParseData(raw []byte) (*Data, error) {
 			t.out.char[c] = byte(m)
 			t.out.threshold[c] = t.in.Default
 		}
+		t.out.def = t.in.Default
 		for k, v := range t.in.Collapse {
 			if len(k) != 1 || k[0] > 127 || v < -1 {
 				return nil, fmt.Errorf("profanity data: collapse threshold %q", k)
@@ -88,5 +90,10 @@ func ParseData(raw []byte) (*Data, error) {
 		}
 	}
 	d.rules = newRules(&d)
+	uni, err := parseUnicode(unicodeJSON)
+	if err != nil {
+		return nil, err
+	}
+	d.uni = uni
 	return &d, nil
 }

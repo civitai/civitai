@@ -133,15 +133,69 @@ type Config struct {
 	// creator-memberships is written back (missServe.membership: a shadow sample writes nothing).
 	// Needs ComputeMisses (otherwise the miss falls back).
 	ServeMembershipMiss bool
+	// The list's input answers and ports (issues.go), each default off; off, each input falls back with
+	// the reason it had before. A shadow sample reads them as a public request does.
+	//
+	// AnswerInputEnum is FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM: a `period`, `periodMode`, `types` or
+	// `status` string, or an `allowCommercialUse` element, outside its enum is answered with the route's
+	// 400 (`{ error: ZodError }`) instead of falling back (`v1-models-input-enum`). A repeated `types` or
+	// `status` naming a value outside it falls back as `v1-models-input-enum-array`.
+	AnswerInputEnum bool
+	// AnswerSort is FEED_GO_V1_MODELS_ANSWER_SORT: a `sort` outside ModelSort is answered with that 400
+	// instead of falling back (`v1-models-sort`).
+	AnswerSort bool
+	// AnswerSortRecentlyAdded is FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED: `sort=Recently Added`
+	// without a text query is answered with getModelsRaw's 400 (`Recently Added sort requires a
+	// collectionId`, as handleEndpointError writes it) instead of falling back (`v1-models-sort`); with a
+	// text query (whose search runs first) it falls back as `v1-models-sort-recently-added-query`.
+	AnswerSortRecentlyAdded bool
+	// AnswerInputBool is FEED_GO_V1_MODELS_ANSWER_INPUT_BOOL: a booleanString the schema rejects is
+	// answered with the 400 instead of falling back (`v1-models-input-bool`).
+	AnswerInputBool bool
+	// AnswerIDs is FEED_GO_V1_MODELS_ANSWER_IDS: an `ids` part Number() reads as NaN is answered with
+	// the 400 instead of falling back (`v1-models-ids`). A part Number() reads as a number that is not
+	// plain decimal digits (an empty part, a sign, an exponent, a fraction) falls back as
+	// `v1-models-ids-number`.
+	AnswerIDs bool
+	// AnswerQuery is FEED_GO_V1_MODELS_ANSWER_QUERY: a repeated `query` (the schema's 400) and a text
+	// query with `page` (the handler's own 400) are answered instead of falling back (`v1-models-query`).
+	AnswerQuery bool
+	// ServeQueryCursor is FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR: a text query's cursor Number() reads as
+	// NaN or as a negative integer is the search offset 0, as resolveModelSearchIds reads it, instead of
+	// falling back (`v1-models-query`); any other cursor that is not plain digits falls back as
+	// `v1-models-query-cursor`.
+	ServeQueryCursor bool
+	// ServeUsernameMiss is FEED_GO_V1_MODELS_SERVE_USERNAME_MISS: a `username` the replica has no user
+	// for is looked up on the primary (Sources.Compute.Primary), as getModelsRaw reads dbWrite next: a
+	// user found there is listed, and none found is getModelsRaw's 404 (`User not found`) instead of the
+	// `v1-models-username-miss` fallback. With a text query that 404 falls back as
+	// `v1-models-username-miss-query`; without a primary every miss falls back as before.
+	ServeUsernameMiss bool
 }
 
 // listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample
-// reads all three).
+// reads all three), and the input answers (the same for a sample).
 func (c Config) listPorts() ListPorts {
+	p := c.answerPorts()
+	p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = c.ServeAllowCommercialUse, c.ServePaidAccess, c.ServeSupportsGeneration
+	return p
+}
+
+// answerPorts are the input answers and the prototype-key fallback Config turns on, on a public request
+// and a shadow sample alike.
+func (c Config) answerPorts() ListPorts {
 	return ListPorts{
-		AllowCommercialUse: c.ServeAllowCommercialUse, PaidAccess: c.ServePaidAccess,
-		SupportsGeneration: c.ServeSupportsGeneration, PrototypeKeys: c.PrototypeKeysFallBack,
+		PrototypeKeys:   c.PrototypeKeysFallBack,
+		AnswerInputEnum: c.AnswerInputEnum, AnswerSort: c.AnswerSort, AnswerSortRecentlyAdded: c.AnswerSortRecentlyAdded,
+		AnswerInputBool: c.AnswerInputBool, AnswerIDs: c.AnswerIDs, AnswerQuery: c.AnswerQuery,
+		ServeQueryCursor: c.ServeQueryCursor,
 	}
+}
+
+// AnswersInput reports whether any of the list's 400 answers to an input the schema rejects is on
+// (nodeanswer.V1ModelsInputInvalid is marked only for the issue kinds whose switch is on).
+func (c Config) AnswersInput() bool {
+	return c.AnswerInputEnum || c.AnswerSort || c.AnswerInputBool || c.AnswerIDs || c.AnswerQuery
 }
 
 // missServe is which cache misses one computation answers instead of falling back (Deps.misses).
@@ -204,8 +258,12 @@ type Deps struct {
 	// Search is the models search index the Node app's text search reads (SEARCH_HOST); nil: a text
 	// `query` falls back (`v1-models-query`).
 	Search ModelSearcher
-	Config Config
-	Now    func() time.Time
+	// Primary is the primary database (DATABASE_URL, Node's dbWrite) when the process opens it, read
+	// only by the list's username lookup after a replica miss (Config.ServeUsernameMiss); nil: that miss
+	// falls back.
+	Primary Querier
+	Config  Config
+	Now     func() time.Time
 }
 
 func (d *Deps) now() time.Time {

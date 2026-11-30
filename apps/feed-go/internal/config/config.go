@@ -318,6 +318,13 @@ type Config struct {
 	// how many of those computations a pod runs past RequestBudget at once; one that reaches it with
 	// none free ends as the `deadline` fallback, as without the switch (server.Server.ParityLongInFlight).
 	NodeParityLongInFlight int
+	// V1NodeTimeoutParity is FEED_GO_V1_NODE_TIMEOUT_PARITY (default off): the public
+	// `GET /api/v1/models` list and `GET /api/v1/images` routes time out as the app's handlers do
+	// (server.Server.V1NodeTimeoutParity): their computation runs under server.NodeParityBudget instead
+	// of RequestBudget, bounded per pod by NodeParityLongInFlight past RequestBudget. Its own switch:
+	// NodeTimeoutParity does not turn it on, nor it that. Off, both routes run under RequestBudget, as
+	// before.
+	V1NodeTimeoutParity bool
 	// ServeCrawlers is FEED_GO_SERVE_CRAWLERS (default off): the tRPC feed routes
 	// (image.getInfinite, image.getImagesAsPostsInfinite, model.getAll) decide the verified-crawler
 	// header as the app's API request policy does and compute a verified crawler's answer
@@ -605,6 +612,7 @@ func Load() (*Config, error) {
 		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
 		NodeTimeoutParity:                   boolEnv("FEED_GO_NODE_TIMEOUT_PARITY", false),
 		NodeParityLongInFlight:              positiveIntEnv("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT", 4),
+		V1NodeTimeoutParity:                 boolEnv("FEED_GO_V1_NODE_TIMEOUT_PARITY", false),
 		ServeCrawlers:                       boolEnv("FEED_GO_SERVE_CRAWLERS", false),
 		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),

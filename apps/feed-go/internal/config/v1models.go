@@ -162,6 +162,19 @@ type V1Models struct {
 	// back (a shadow sample writes nothing, so it then keeps the fallback). Needs FEED_GO_COMPUTE_MISSES
 	// (ValidateMisses).
 	ServeMembershipMiss bool
+	// The list's input answers and ports (v1models.Config: AnswerInputEnum and the rest), each default
+	// off, each its own: FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM (`v1-models-input-enum`),
+	// _ANSWER_SORT (`v1-models-sort`), _ANSWER_SORT_RECENTLY_ADDED (`v1-models-sort`: Recently Added),
+	// _ANSWER_INPUT_BOOL (`v1-models-input-bool`), _ANSWER_IDS (`v1-models-ids`), _ANSWER_QUERY and
+	// _SERVE_QUERY_CURSOR (`v1-models-query`). They read nothing.
+	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
+	ServeQueryCursor                                                                              bool
+	// ServeUsernameMiss is FEED_GO_V1_MODELS_SERVE_USERNAME_MISS (default off): a list `username` the
+	// replica has no user for is looked up on the primary, as getModelsRaw does, and answered from it
+	// (getModelsRaw's 404 when the primary has none either) instead of falling back
+	// (`v1-models-username-miss`). It reads the primary the miss computation opens, so it needs
+	// FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK that opens the primary (ValidateUsernameMiss).
+	ServeUsernameMiss bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -195,6 +208,15 @@ func LoadV1Models() V1Models {
 		ServeSupportsGeneration:  boolEnv("FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION", false),
 		ServeGallerySettingsMiss: boolEnv("FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS", false),
 		ServeMembershipMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS", false),
+		// The list's input answers and ports.
+		AnswerInputEnum:         boolEnv("FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM", false),
+		AnswerSort:              boolEnv("FEED_GO_V1_MODELS_ANSWER_SORT", false),
+		AnswerSortRecentlyAdded: boolEnv("FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED", false),
+		AnswerInputBool:         boolEnv("FEED_GO_V1_MODELS_ANSWER_INPUT_BOOL", false),
+		AnswerIDs:               boolEnv("FEED_GO_V1_MODELS_ANSWER_IDS", false),
+		AnswerQuery:             boolEnv("FEED_GO_V1_MODELS_ANSWER_QUERY", false),
+		ServeQueryCursor:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR", false),
+		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}
@@ -298,6 +320,17 @@ func (c V1Models) ValidateMisses(computeMisses bool) error {
 		if sw.on {
 			return errors.New(sw.name + " is on without FEED_GO_COMPUTE_MISSES: that miss on the v1 model routes is computed by the miss computation that switch turns on")
 		}
+	}
+	return nil
+}
+
+// ValidateUsernameMiss refuses FEED_GO_V1_MODELS_SERVE_USERNAME_MISS unless the primary is open
+// (primaryOpen: FEED_GO_COMPUTE_MISSES on and a FEED_GO_CACHE_WRITEBACK cache that reads the primary,
+// which is when the process opens DATABASE_URL): without it every username miss would fall back
+// anyway, so the setting would claim what it cannot do.
+func (c V1Models) ValidateUsernameMiss(primaryOpen bool) error {
+	if c.ServeUsernameMiss && !primaryOpen {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
 	}
 	return nil
 }

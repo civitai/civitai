@@ -350,9 +350,10 @@ describe('🔴 a snapshot slower than the heartbeat', () => {
         out.push('<head>');
         return res;
       },
-      write(chunk: string) {
+      // Event frames arrive as Buffers (serve.ts), errors as strings: recorded as text.
+      write(chunk: string | Buffer) {
         headersSent = true;
-        out.push(chunk);
+        out.push(chunk.toString());
         return true;
       },
       end(chunk?: string) {
@@ -415,7 +416,8 @@ describe('🔴 a consumer that stops reading (rule 8)', () => {
       this.headersSent = true;
       return this;
     }
-    write(chunk: string) {
+    // Event frames arrive as Buffers (serve.ts), errors as strings: recorded as text.
+    write(chunk: string | Buffer) {
       if (this.writableEnded) {
         this.writesAfterEnd++;
         this.emit(
@@ -424,7 +426,7 @@ describe('🔴 a consumer that stops reading (rule 8)', () => {
         );
         return false;
       }
-      this.out.push(chunk);
+      this.out.push(chunk.toString());
       return false;
     }
     end(chunk?: string) {

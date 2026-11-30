@@ -370,6 +370,7 @@
       },
       "queries": ["café"],
       "go": "handback",
+      "goUnicode": "clean",
       "node": "clean"
     },
     {
@@ -382,6 +383,7 @@
       },
       "queries": ["pørn"],
       "go": "handback",
+      "goUnicode": "profane",
       "node": "profane"
     },
     {
@@ -394,6 +396,7 @@
       },
       "queries": ["ｐｏｒｎ"],
       "go": "handback",
+      "goUnicode": "profane",
       "node": "profane"
     },
     {
@@ -406,6 +409,7 @@
       },
       "queries": ["cat", "naïve"],
       "go": "handback",
+      "goUnicode": "clean",
       "node": "clean"
     },
     {
@@ -485,7 +489,22 @@
       },
       "queries": ["fuku"],
       "go": "profane",
+      "goUnicode": "clean",
       "node": "clean"
+    },
+    {
+      "name": "benign entry JavaScript lower-cases to a blocked word (Kelvin sign): still refused",
+      "flag": "off",
+      "rows": {
+        "ProfanityBenignWord": {
+          "id": 1,
+          "data": ["dar\u212aie"]
+        }
+      },
+      "queries": ["darkie"],
+      "go": "profane",
+      "goUnicode": "profane",
+      "node": "profane"
     },
     {
       "name": "benign row: a shipped allow word the row lacks",
@@ -755,6 +774,7 @@
       },
       "queries": ["cat"],
       "go": "handback",
+      "goUnicode": "handback",
       "node": "clean"
     }
   ],

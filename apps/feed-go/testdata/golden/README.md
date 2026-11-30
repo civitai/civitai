@@ -230,6 +230,28 @@ schema key, and controls) and `internal/modelfeed/zod_null_messages.go` (the one
 feed-go answers with, FEED_GO_GETALL_NULL_PARITY; run `gofmt -w` on it after), held to each other by
 `TestNullParityAnswersTheAppsZodError`. Regenerate after a zod or tRPC upgrade; when a test then fails, the file is right and feed-go is fixed.
 
+## `profanity-unicode/`
+
+`profanity-unicode/cases.json` holds the site-search profanity check past ASCII
+(FEED_GO_SEARCH_PROFANITY_UNICODE): `corpus`, list words, dataset words, whitelisted terms and allow
+words in non-ASCII spellings (confusables, full-width and astral letters, combining marks, emoji,
+zero-width and Unicode spaces, Turkish, Greek and Kelvin case forms, mixed scripts) with the real
+`SimpleProfanityFilter`'s verdict under three list configurations; and `checks`, whole requests in
+`testdata/profanity/parity.json`'s case format with `profaneSearchCheck`'s verdict (`node`) and
+feed-go's with the switch off (`go`) and on (`goUnicode`). `gen-profanity-unicode.mjs` writes it, and
+`internal/profanity/unicode.json` (both transformer chains on every non-ASCII code point, trim's set,
+the code points `toLowerCase` takes to ASCII), from the app's real matcher and the Node engine:
+
+```bash
+node --import tsx apps/feed-go/testdata/golden/gen-profanity-unicode.mjs   # from the repo root
+```
+
+`src/server/__tests__/feed-go-site-search-profanity.test.ts` recomputes both files in the Node the
+app's tests run on (each `checks` verdict through the real `profaneSearchCheck`), and
+`internal/profanity/unicode_test.go` requires feed-go to answer every verdict. Regenerate after an
+obscenity bump, a list edit or a Node upgrade; when the Go test then fails, the file is right and
+feed-go is fixed.
+
 ## `site-search-refusal/`
 
 `site-search-refusal/refused.json` is the Node app's answer on the SFW site to a site search its

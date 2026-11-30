@@ -37,6 +37,9 @@ const (
 	SourceLabel       = "source"
 	SourceShadow      = "shadow"
 	SourceServeParity = "serve-parity"
+	// SourceSSRShadow is a shadow sample of a page prefetch (ShadowRequest.Source ShadowSourceSSR),
+	// counted in the feed_go_ssr_shadow_* families, never under SourceLabel.
+	SourceSSRShadow = "ssr-shadow"
 )
 
 // ParityReplayHeader marks a replay. The Node app neither shadow-samples a request carrying it (the

@@ -885,3 +885,32 @@ func TestServeInfiniteIncludeTags(t *testing.T) {
 		}
 	}
 }
+
+// A moderator's level is served as sent (stripBlockedForNonModerator keeps it): the high bit reaches
+// the feed call, and on the index path a level of unselectable bits only is still asked for (only
+// getAllImagesUncaptured empties it). A sent level of 0 is not that level: the Postgres page runs.
+func TestServeInfiniteModeratorLevels(t *testing.T) {
+	mod := &Viewer{ID: 7, IsModerator: true}
+	for _, c := range []struct{ name, level, key string }{
+		{"a moderator's high bit beside a selectable one", "33", "levels=1%2C32&sort=reactions&limit=2"},
+		{"a moderator's level of unselectable bits only (index path)", "32", "levels=32&sort=reactions&limit=2"},
+	} {
+		f := newInfFixture(t)
+		f.feed.answers[c.key] = feedsvc.Answer{Status: 200, NextCursor: "9|9"}
+		j, _, _, err := serveInf(t, f, map[string]any{"limit": num("2"), "browsingLevel": num(c.level)}, InfiniteRequest{Viewer: mod})
+		if err != nil {
+			t.Errorf("%s: %v (feed asked %v)", c.name, err, f.feed.queries)
+			continue
+		}
+		if !reflect.DeepEqual(f.feed.queries, []string{c.key}) || j["source"] != "feed" {
+			t.Errorf("%s: feed asked %v source %v, want [%s] from feed", c.name, f.feed.queries, j["source"], c.key)
+		}
+	}
+	f := newInfFixture(t)
+	if _, _, _, err := serveInf(t, f, map[string]any{"postId": num("701"), "browsingLevel": num("0")}, InfiniteRequest{Viewer: mod}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.sql) != 1 {
+		t.Fatalf("a sent level of 0 (Postgres path): page queries %d, want 1", len(f.sql))
+	}
+}

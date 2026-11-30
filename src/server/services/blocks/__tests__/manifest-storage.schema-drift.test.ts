@@ -229,6 +229,7 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
         { op: 'default', path: '/status', value: 'draft' },
         { op: 'rename', from: '/name', to: '/title' },
         { op: 'remove', path: '/legacy' },
+        { op: 'erase', path: '/secret' },
         { op: 'acknowledge', path: '/stars', keyword: 'maximum' },
         { op: 'acknowledge', path: '/tags', keyword: 'maxItems' },
         { op: 'acknowledge', path: '', keyword: 'additionalProperties' },

@@ -102,7 +102,9 @@ func TestFixedAnswerSwitchesDefaultOff(t *testing.T) {
 		nodeanswer.V1ModelsPageLimit, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused, nodeanswer.TRPCOrigin,
 		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor,
 		nodeanswer.GetAllInputPage, nodeanswer.GetAllInputNull,
-		nodeanswer.InfiniteNoInput,
+		nodeanswer.InfiniteNoInput, nodeanswer.SearchMethod,
+		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
+		nodeanswer.V1ModelsUserNotFound,
 	} {
 		if s.fixedAnswerOn(k) {
 			t.Errorf("%s is on in a zero Server", k)

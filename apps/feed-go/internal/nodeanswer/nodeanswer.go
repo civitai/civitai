@@ -32,6 +32,21 @@ const (
 	V1ModelsAuthedOnly Kind = "v1-models-authed-only"
 	// V1ModelsPageLimit: the 429 of `/api/v1/models`' paging guard. FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT.
 	V1ModelsPageLimit Kind = "v1-models-page-limit"
+	// V1ModelsInputInvalid: the 400 `/api/v1/models` answers a query its schema rejects (`{ error:
+	// ZodError }`, right after the authedOnly 401). Marked only for the issue kinds whose own switch is
+	// on (v1models.Config: FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM, _ANSWER_SORT, _ANSWER_INPUT_BOOL,
+	// _ANSWER_IDS, _ANSWER_QUERY).
+	V1ModelsInputInvalid Kind = "v1-models-input-invalid"
+	// V1ModelsQueryPage: the 400 `/api/v1/models` answers a text query with `page` (`Cannot use page
+	// param with query search`). FEED_GO_V1_MODELS_ANSWER_QUERY.
+	V1ModelsQueryPage Kind = "v1-models-query-page"
+	// V1ModelsRecentlyAdded: the 400 getModelsRaw throws for `sort=Recently Added` without a collection,
+	// as handleEndpointError writes it. FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED.
+	V1ModelsRecentlyAdded Kind = "v1-models-recently-added"
+	// V1ModelsUserNotFound: the 404 getModelsRaw throws for a `username` neither the replica nor the
+	// primary has a user for, as handleEndpointError writes it. Not decided by the request alone (both
+	// databases are read). FEED_GO_V1_MODELS_SERVE_USERNAME_MISS.
+	V1ModelsUserNotFound Kind = "v1-models-user-not-found"
 	// V1ImagesPageLimit: the 429 of `/api/v1/images`' paging guard. FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT.
 	V1ImagesPageLimit Kind = "v1-images-page-limit"
 	// V1ImagesFeedRefused: the 400 `/api/v1/images` answers a query the feed service refuses (a feed
@@ -64,6 +79,10 @@ const (
 	// alone: the verdict reads the moderators' lists (internal/profanity), and only a `profane`
 	// verdict carries it. FEED_GO_SEARCH_SERVE_PROFANITY.
 	SearchProfanity Kind = "search-profanity"
+	// SearchMethod: `/api/search/*` (MixedAuthEndpoint, ['POST']) to a method other than POST: the CORS
+	// preflight's 200 to OPTIONS, the wrapper's 405 to anything else, both before the handler (and so
+	// before its API policy and Cache-Control). FEED_GO_SEARCH_ANSWER_METHOD.
+	SearchMethod Kind = "search-method"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -71,6 +90,8 @@ const (
 	// PageLimitBody is both REST paging guards' 429 (src/pages/api/v1/models/index.ts and
 	// src/pages/api/v1/images/index.ts: "Enforce new paging limit").
 	PageLimitBody = `{"error":"You've requested too many pages, please use cursors instead"}`
+	// QueryPageBody is `/api/v1/models`' 400 to a text query with `page`.
+	QueryPageBody = `{"error":"Cannot use page param with query search. Use cursor-based pagination."}`
 	// UnauthorizedBody is `/api/v1/models`' authedOnlyOptions 401.
 	UnauthorizedBody = `{"error":"Unauthorized"}`
 	// MethodNotAllowedBody is MixedAuthEndpoint's 405 (src/server/utils/endpoint-helpers.ts).

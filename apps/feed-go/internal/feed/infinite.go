@@ -1108,7 +1108,8 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	// getAllImagesUncaptured: a level made only of unselectable bits is an empty page too.
+	// getAllImagesUncaptured (the Postgres path only): a sent level made only of unselectable bits
+	// is an empty page too; the index path asks the feed at it.
 	if allBlocked || (!useIndex && level != 0 && browsing.OnlySelectable(level) == 0) {
 		// getAllImagesIndex's / getAllImagesUncaptured's own `{ nextCursor: undefined, items: [] }`;
 		// the Postgres arm's caller stamps its source on it.

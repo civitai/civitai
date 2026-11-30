@@ -122,8 +122,9 @@ func ResponseHeaders(in HeaderInput, body []byte) []Header {
 	)
 }
 
-// corsMaxAge is CORS_MAX_AGE_SECONDS (endpoint-helpers.ts), which addCorsHeaders sets on a preflight.
-const corsMaxAge = "7200"
+// CORSMaxAge is CORS_MAX_AGE_SECONDS (endpoint-helpers.ts), which addCorsHeaders sets on a preflight
+// (every wrapper's: the site-search route's too, server.writeSearchMethod).
+const CORSMaxAge = "7200"
 
 // FixedHeaders are the headers Node sends with an answer a route writes from the request alone (a
 // 4xx, a 405, a CORS preflight; server.writeV1Fixed): ResponseHeaders' (the next.config headers, the
@@ -144,7 +145,7 @@ func FixedHeaders(in HeaderInput, body []byte, cacheControl string, preflight bo
 		}
 		out = append(out, h)
 		if h.Name == "Access-Control-Allow-Methods" && preflight {
-			out = append(out, Header{"Access-Control-Max-Age", corsMaxAge})
+			out = append(out, Header{"Access-Control-Max-Age", CORSMaxAge})
 		}
 	}
 	return out

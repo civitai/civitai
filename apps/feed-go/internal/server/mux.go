@@ -3,6 +3,8 @@ package server
 import (
 	"net/http"
 	"net/http/pprof"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
 // PublicMux is the public listener's routes: the gallery procedure, `model.getAll` — computed only
@@ -56,9 +58,9 @@ type publicRoute struct {
 // TestEvalModeStubsEveryPublicRoute, which reads this list).
 func publicRoutes(s *Server) []publicRoute {
 	routes := []publicRoute{
-		{"/api/trpc/" + Procedure, s},
-		{"/api/trpc/" + ProcedureModelGetAll, http.HandlerFunc(s.ServeModelGetAllHTTP)},
-		{"/api/trpc/" + ProcedureInfinite, http.HandlerFunc(s.ServeInfiniteHTTP)},
+		{"/api/trpc/" + Procedure, s.countTRPCEntry(EndpointAsPosts, s)},
+		{"/api/trpc/" + ProcedureModelGetAll, s.countTRPCEntry(EndpointModelGetAll, http.HandlerFunc(s.ServeModelGetAllHTTP))},
+		{"/api/trpc/" + ProcedureInfinite, s.countTRPCEntry(EndpointInfinite, http.HandlerFunc(s.ServeInfiniteHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and
 	// an unmounted route would answer the mux's 404, which a harness could read as Node's own 404.
@@ -79,7 +81,8 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints, the Go-first
-// probe endpoint (`/internal/probe/<procedure>`), and — only when
+// probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
+// (`/internal/serve/image.getInfinite`, ssr_serve.go), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
 func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux {
@@ -103,6 +106,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc("/internal/shadow/"+ProcedureAssociated, s.ShadowAssociatedHandler)
 	mux.HandleFunc("/internal/shadow"+SearchPath, s.ShadowSearchHandler)
 	mux.HandleFunc(ProbePathPrefix, s.ProbeHandler)
+	// The SSR serve endpoint (ssr_serve.go). No switch of its own: nothing calls it unless the Node app
+	// opts in, and the app's flag is the kill switch.
+	mux.HandleFunc(SSRServePathPrefix+ProcedureInfinite, s.SSRServeInfiniteHandler)
 	return withPprofRoutes(mux, withPprof)
 }
 
@@ -118,4 +124,41 @@ func withPprofRoutes(mux *http.ServeMux, withPprof bool) *http.ServeMux {
 		mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	}
 	return mux
+}
+
+// The TRPCEntry label values.
+const (
+	TRPCEntryTRPCGo        = "trpc-go"
+	TRPCEntryNodePath      = "node-path"
+	TRPCEntrySessionCookie = "cookie"
+	TRPCEntrySessionNone   = "none"
+)
+
+// replacedPathHeader is the header the ingress router's path rewrite sets to the original path when it
+// rewrites one (the /api/trpc-go/<procedure> routes rewrite to /api/trpc/<procedure>).
+const replacedPathHeader = "X-Replaced-Path"
+
+// TRPCEntryLabels are the entry and session labels of a public tRPC request (Metrics.TRPCEntry). A
+// client can send X-Replaced-Path itself on the Node path; that only moves a count.
+func TRPCEntryLabels(r *http.Request) (entry, session string) {
+	entry = TRPCEntryNodePath
+	if r.Header.Get(replacedPathHeader) != "" {
+		entry = TRPCEntryTRPCGo
+	}
+	session = TRPCEntrySessionNone
+	if v1models.HasSessionCookie(r.Header) {
+		session = TRPCEntrySessionCookie
+	}
+	return entry, session
+}
+
+// countTRPCEntry counts r on Metrics.TRPCEntry, then runs h.
+func (s *Server) countTRPCEntry(endpoint string, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.Metrics != nil && s.Metrics.TRPCEntry != nil {
+			entry, session := TRPCEntryLabels(r)
+			s.Metrics.TRPCEntry.WithLabelValues(endpoint, entry, session).Inc()
+		}
+		h.ServeHTTP(w, r)
+	})
 }

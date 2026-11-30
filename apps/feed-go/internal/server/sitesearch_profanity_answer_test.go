@@ -286,3 +286,42 @@ func TestSearchShadowIgnoresTheRefusalSwitch(t *testing.T) {
 		t.Fatalf("shadow, profane sample: %v, want computed", err)
 	}
 }
+
+// FEED_GO_SEARCH_PROFANITY_UNICODE: a non-ASCII search the check now refuses is the same 422 as an
+// ASCII one when FEED_GO_SEARCH_SERVE_PROFANITY is on, and a non-ASCII one it proves clean is served.
+// Off, both are the search-profanity hand-back, as before.
+func TestServeSearchProfanityUnicode(t *testing.T) {
+	fx := loadSearchRefusal(t)
+	const fullwidth = `{"q":"ｐｏｒｎ"}` // full-width letters, as JSON escapes
+	for _, unicode := range []bool{false, true} {
+		reg := prometheus.NewRegistry()
+		s, up, _, node, _ := profaneSearchServer(t, reg, true)
+		s.SearchProfanity.Unicode = unicode
+		r := searchRequest(fx.Request.Path, fullwidth, nil)
+		r.Host = fx.Request.Host
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, r)
+		if unicode {
+			if w.Code != fx.Status || w.Body.String() != fx.Body || node.calls != 0 || len(up.calls) != 0 {
+				t.Errorf("unicode on, refused: code %d body %s node %d backend %d, want the 422", w.Code, w.Body.String(), node.calls, len(up.calls))
+			}
+		} else if w.Code != http.StatusTeapot || node.calls != 1 || fallbackCount(t, reg, "search-profanity") != 1 {
+			t.Errorf("unicode off, refused: code %d node %d, want the search-profanity hand-back", w.Code, node.calls)
+		}
+
+		reg = prometheus.NewRegistry()
+		s, up, _, node, _ = profaneSearchServer(t, reg, true)
+		s.SearchProfanity.Unicode = unicode
+		r = searchRequest(fx.Request.Path, `{"q":"café"}`, nil)
+		r.Host = fx.Request.Host
+		w = httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, r)
+		if unicode {
+			if w.Code != http.StatusOK || node.calls != 0 || len(up.calls) != 1 {
+				t.Errorf("unicode on, clean: code %d node %d backend %d, want served", w.Code, node.calls, len(up.calls))
+			}
+		} else if w.Code != http.StatusTeapot || node.calls != 1 || fallbackCount(t, reg, "search-profanity") != 1 {
+			t.Errorf("unicode off, clean: code %d node %d, want the search-profanity hand-back", w.Code, node.calls)
+		}
+	}
+}

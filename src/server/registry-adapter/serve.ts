@@ -57,6 +57,7 @@ import {
 } from '~/server/registry-adapter/subscription';
 
 const HEARTBEAT_MS = 15_000;
+const HEARTBEAT_FRAME = Buffer.from(': heartbeat\n\n', 'utf8');
 const CORS = { 'access-control-allow-origin': '*' };
 
 /**
@@ -162,10 +163,12 @@ function openStream(
         // headers, and the writeHead above would then throw.
         heartbeat = setInterval(() => {
           if (ended()) stop();
-          else res.write(': heartbeat\n\n');
+          else res.write(HEARTBEAT_FRAME);
         }, HEARTBEAT_MS);
       }
-      const flushed = res.write(sseFrame(event));
+      // A Buffer, never a string: on Node 24.22 the response counts a string in bytes but the socket
+      // counts it in characters, so a non-ASCII frame can wait for a 'drain' that never comes.
+      const flushed = res.write(Buffer.from(sseFrame(event), 'utf8'));
       if (event.type === 'end') {
         stop();
         res.end();

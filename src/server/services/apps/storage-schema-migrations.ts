@@ -319,6 +319,8 @@ function requiredIn(schema: Node | undefined, path: string): boolean {
  *   - `rename` — a declared property removed under `additionalProperties: false`, at `from`.
  *   - `remove` — any change at or under the removed field, unless the new schema requires the
  *     field (removing it would then break `required` instead).
+ *   - `erase` — exactly what `remove` covers: it is a `remove` whose stored values are also purged
+ *     later (`storage-erase-run.service.ts`), so it covers nothing more or less.
  */
 export function migrationOpCovers(
   op: StorageMigrationOp,
@@ -335,6 +337,7 @@ export function migrationOpCovers(
     case 'rename':
       return change.keyword === 'properties' && op.from === change.pointer;
     case 'remove':
+    case 'erase':
       return jsonPointerCovers(op.path, change.pointer) && !requiredIn(newSchema as Node, op.path);
   }
 }
@@ -768,6 +771,8 @@ function failsNewSchema(
  *     schema refuses (`additionalProperties: false`), so no new-shape write can carry `from`.
  *   - `remove` deletes only a value the new schema refuses there (the key is no longer allowed, or
  *     the value fails the field's new schema). A value valid under the new schema is kept.
+ *   - `erase` does here exactly what `remove` does. What makes it an erase is the purge
+ *     `storage-erase-run.service.ts` runs after the retention period, from the documents' stamps.
  *
  * IDEMPOTENT: `apply(apply(d)) == apply(d)` — each op's precondition is false in the state it leaves
  * behind, and the parser keeps the ops' fields disjoint so none undoes another. A step that meets a
@@ -807,7 +812,7 @@ export function applyMigrationOps(
         delete src[fromKey];
         changed = true;
       }
-    } else {
+    } else if (op.op === 'remove' || op.op === 'erase') {
       const segments = jsonPointerSegments(op.path);
       const parent = parentOf(doc, segments);
       const key = segments[segments.length - 1];
