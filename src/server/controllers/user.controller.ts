@@ -132,7 +132,6 @@ import {
   splitSettingsPatch,
   toggleBan,
   toggleBookmarked,
-  toggleContestBan,
   toggleFollowUser,
   toggleModelEngagement,
   toggleModelNotify,
@@ -145,6 +144,9 @@ import {
   updateUserById,
   userByReferralCode,
 } from '~/server/services/user.service';
+import { hasModeratorGrant } from '~/server/services/moderator-grants';
+import { isParticipationBanned } from '~/server/services/participation-ban';
+import { setParticipationBan } from '~/server/services/participation-ban.service';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
 import { assertEmailAllowed } from '~/server/services/blocklist.service';
 import { issueEmailVerification } from '~/server/services/email-verification.service';
@@ -167,7 +169,7 @@ import { Flags } from '~/shared/utils/flags';
 import { isSystemAccountMeta } from '@civitai/auth';
 import type { ModelVersionEngagementType } from '~/shared/utils/prisma/enums';
 import { CosmeticType, ModelEngagementType, UserEngagementType } from '~/shared/utils/prisma/enums';
-import { isUUID } from '~/utils/string-helpers';
+import { isUUID, removeTags } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
 import { getUserBuzzBonusAmount } from '../common/user-helpers';
 import { verifyCaptchaToken } from '../recaptcha/client';
@@ -1170,6 +1172,7 @@ export async function toggleFavoriteHandler({
       ids: [modelId],
       userId,
       isModerator: ctx.user.isModerator,
+      ownerView: false,
     });
 
   // Toggle review (on/off)
@@ -1383,9 +1386,19 @@ export const toggleBanHandler = async ({
   if (!ctx.user.isModerator) throw throwAuthorizationError();
 
   if (input.type === 'contest') {
-    // Only ban the user from contests
-    const updatedUser = await toggleContestBan({ ...input, userId: ctx.user.id });
-    return updatedUser;
+    if (!(await hasModeratorGrant(ctx.user, 'user.participation.ban')))
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message:
+          'Changing a participation ban needs the "user.participation.ban" moderator permission.',
+      });
+    const setTo = input.setTo ?? !(await isParticipationBanned(input.id, dbWrite));
+    return setParticipationBan({
+      userId: input.id,
+      action: setTo ? 'set' : 'clear',
+      reason: removeTags(input.detailsInternal ?? ''),
+      moderatorId: ctx.user.id,
+    });
   }
 
   const updatedUser = await toggleBan({ ...input, userId: ctx.user.id, isModerator: true });

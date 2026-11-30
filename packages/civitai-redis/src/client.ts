@@ -2689,8 +2689,8 @@ export const REDIS_SYS_KEYS = {
     // Hash { sampleRate, until?, timeoutMs?, maxInflight? }: mirror a share of image-feed
     // searches to the candidate feed service and record the comparison. Off when missing.
     FEED_SHADOW: 'system:feed-shadow',
-    // Hash { repeatViewSeconds, sessionIdleSeconds }: the watch a judge owes a clip they already
-    // voted on this judging session, and how long idle ends that session. Missing = defaults.
+    // Hash { repeatViewSeconds }: the watch a judge owes a clip they already voted on in that
+    // crucible. Missing = defaults.
     CRUCIBLE_JUDGING: 'system:crucible-judging',
     // JSON { crucibles: { [crucibleId]: { theme, themeElements, judgeId, mode, reviewPrompt? } } }:
     // the crucibles whose entries the AI theme review checks. Missing or invalid = none.
@@ -2999,6 +2999,9 @@ export const REDIS_SYS_KEYS = {
     MODEL_FILE_SCAN_PROCESSED: 'webhooks:model-file-scan:processed',
     // Civitai AIR checkouts already sent to AIR — `webhooks:stripe:air-notified:${checkoutSessionId}`.
     STRIPE_AIR_NOTIFIED: 'webhooks:stripe:air-notified',
+    // Tipalti event ids being or already handled — `webhooks:tipalti:event:${eventId}`. Claimed
+    // through claimIdempotencyKey('tipalti-event').
+    TIPALTI_EVENT: 'webhooks:tipalti:event',
     // Per-workflow job-level failure reason, stashed from `job:failed`/`job:expired`
     // callbacks so the terminal workflow event can classify the failure. Short TTL.
     IMAGE_SCAN_JOB_REASON: 'webhooks:image-scan:job-reason',
@@ -3027,7 +3030,6 @@ export const REDIS_SYS_KEYS = {
     JUDGE_ENTRY_VOTES: 'crucible:judge-entry-votes',
     JUDGES: 'crucible:judges',
     USER_VOTES: 'crucible:user-votes',
-    JUDGING_SESSION: 'crucible:judging-session',
   },
 } as const;
 
@@ -3508,6 +3510,11 @@ const REDIS_KEYS_UNPREFIXED = {
     REMIX_APP_QUOTE: 'packed:caches:remix-app-quote',
     // The remix app rows (`app_blocks` with a remix status): `getRemixAppRegistry`, busted on every mod edit.
     REMIX_APP_REGISTRY: 'packed:caches:remix-app-registry',
+    // A user remix app's approved source by its sha256, and the fixed text read off its syntax.
+    REMIX_APP_SOURCE: 'packed:caches:remix-app-source',
+    REMIX_APP_LITERALS: 'packed:caches:remix-app-literals',
+    // A pass on a user remix app's author part, by source sha256 and judged-text sha256. Passes only.
+    REMIX_APP_AUTHOR_VERDICT: 'packed:caches:remix-app-author-verdict',
     // The user-independent active-auction list backing `auction.getAll` (~21.8
     // calls/s at peak, hitting the PRIMARY DB `dbWrite`). Output is a single global
     // `{ id, auctionBase, lowestBidRequired }[]` with no per-user/ctx variance, so

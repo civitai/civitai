@@ -1,5 +1,5 @@
 import type * as ClientS3 from '@aws-sdk/client-s3';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { showcaseQueries } from '~/__tests__/mocks/showcase-queries';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -133,9 +133,7 @@ vi.mock('@aws-sdk/client-s3', async (importOriginal) => {
   return { ...mocked, default: mocked };
 });
 
-const { toggleBan, toggleContestBan, AlreadyBannedError } = await import(
-  '~/server/services/user.service'
-);
+const { toggleBan, AlreadyBannedError } = await import('~/server/services/user.service');
 const { BanReasonCode } = await import('~/server/common/enums');
 const { toggleBanHandler } = await import('~/server/controllers/user.controller');
 
@@ -771,40 +769,6 @@ describe('toggleBan when the replica lags the primary', () => {
   });
 });
 
-describe('toggleContestBan when the replica lags the primary', () => {
-  const contestBan = () =>
-    toggleContestBan({ id: USER_ID, userId: ACTOR_ID } as Parameters<typeof toggleContestBan>[0]);
-  const writtenContestBan = () =>
-    (
-      userUpdate.mock.calls.at(-1)?.[0] as
-        | { data: { meta: { contestBanDetails?: { bannedAt: Date } } } }
-        | undefined
-    )?.data.meta.contestBanDetails;
-
-  it('bans an account the primary shows unbanned, though the replica still shows it banned', async () => {
-    dbMock.dbRead.user.findUnique.mockResolvedValue({
-      meta: { contestBanDetails: { bannedAt: ALREADY_BANNED_AT } },
-    });
-    dbMock.dbWrite.user.findUnique.mockResolvedValue({ meta: {} });
-
-    await contestBan();
-
-    expect(writtenContestBan()?.bannedAt).toBeInstanceOf(Date);
-  });
-
-  it('unbans an account the primary shows banned, though the replica shows it unbanned', async () => {
-    dbMock.dbRead.user.findUnique.mockResolvedValue({ meta: {} });
-    dbMock.dbWrite.user.findUnique.mockResolvedValue({
-      meta: { contestBanDetails: { bannedAt: ALREADY_BANNED_AT } },
-    });
-
-    await contestBan();
-
-    expect(userUpdate).toHaveBeenCalledTimes(1);
-    expect(writtenContestBan()).toBeUndefined();
-  });
-});
-
 describe('toggleBan with an explicit setTo', () => {
   const row = (bannedAt: Date | null) => ({ bannedAt, meta: {}, username: 'someone', email: null });
   const banTo = (setTo?: boolean) =>
@@ -853,53 +817,6 @@ describe('toggleBan with an explicit setTo', () => {
     expect(mockQueueUpdate).not.toHaveBeenCalled();
     expect(mockInvalidateSession).not.toHaveBeenCalled();
     expect(mockSendModerationEmail).not.toHaveBeenCalled();
-  });
-});
-
-describe('toggleContestBan with an explicit setTo', () => {
-  const banned = { meta: { contestBanDetails: { bannedAt: ALREADY_BANNED_AT } } };
-  const contestBanTo = (setTo?: boolean) =>
-    toggleContestBan({ id: USER_ID, userId: ACTOR_ID, setTo } as Parameters<
-      typeof toggleContestBan
-    >[0]);
-  const writtenContestBan = () =>
-    (
-      userUpdate.mock.calls.at(-1)?.[0] as
-        | { data: { meta: { contestBanDetails?: { bannedAt: Date } } } }
-        | undefined
-    )?.data.meta.contestBanDetails;
-
-  beforeEach(() => {
-    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue({ id: USER_ID });
-  });
-
-  it.each([
-    ['no setTo, unbanned', undefined, { meta: {} }, 'ban'],
-    ['no setTo, banned', undefined, banned, 'unban'],
-    ['setTo true, unbanned', true, { meta: {} }, 'ban'],
-    ['setTo false, banned', false, banned, 'unban'],
-  ] as const)('%s: %ss', async (_, setTo, current, direction) => {
-    dbMock.dbWrite.user.findUnique.mockResolvedValue(current);
-
-    const result = await contestBanTo(setTo);
-
-    expect(result.changed).toBe(true);
-    expect(userUpdate).toHaveBeenCalledTimes(1);
-    if (direction === 'ban') expect(writtenContestBan()?.bannedAt).toBeInstanceOf(Date);
-    else expect(writtenContestBan()).toBeUndefined();
-  });
-
-  it.each([
-    ['setTo true on a contest-banned account', true, banned],
-    ['setTo false on an account without a contest ban', false, { meta: {} }],
-  ] as const)('%s writes nothing', async (_, setTo, current) => {
-    dbMock.dbWrite.user.findUnique.mockResolvedValue(current);
-
-    const result = await contestBanTo(setTo);
-
-    expect(result).toMatchObject({ changed: false });
-    expect(userUpdate).not.toHaveBeenCalled();
-    expect(mockRefreshSession).not.toHaveBeenCalled();
   });
 });
 
@@ -953,12 +870,165 @@ describe('toggleBanHandler audit', () => {
     expect(userActivity).not.toHaveBeenCalled();
   });
 
-  it('records no activity for a contest ban', async () => {
-    userFindUnique.mockResolvedValue({ meta: {} });
-
+  it('refuses a participation ban from a moderator without its grant, and writes nothing', async () => {
     const { run, userActivity } = handle({ type: 'contest' });
-    await expect(run).resolves.toMatchObject({ changed: true });
+    await expect(run).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
+    expect(userUpdate).not.toHaveBeenCalled();
     expect(userActivity).not.toHaveBeenCalled();
+  });
+});
+
+// The contest-ban page posts toggleBan type 'contest'; it must decide from the primary, as the replica
+// can lag a fresh ban.
+describe('toggleBanHandler: a participation ban, with the grant held', () => {
+  const BANNED_META = { contestBanDetails: { bannedAt: ALREADY_BANNED_AT.toISOString() } };
+  const updates: string[] = [];
+  const updateParams: unknown[][] = [];
+  const contestBan = (input: { setTo?: boolean }, primaryMeta: object) => {
+    const tx = {
+      $queryRawUnsafe: vi.fn(async (sql: string, ...params: unknown[]) => {
+        if (sql.startsWith('SELECT')) return [{ meta: primaryMeta }];
+        updates.push(sql);
+        updateParams.push(params);
+        return [];
+      }),
+      $executeRaw: vi.fn(async () => 1),
+    };
+    dbMock.dbWrite.$transaction.mockImplementation((async (fn: (t: typeof tx) => unknown) =>
+      fn(tx)) as never);
+    userFindUnique.mockResolvedValue({ meta: primaryMeta } as never);
+    const ctx = {
+      user: { id: ACTOR_ID, isModerator: true, roles: ['moderator:admin'] },
+      track: { userActivity: vi.fn() },
+    } as never;
+    return toggleBanHandler({
+      input: { id: USER_ID, type: 'contest', detailsInternal: '<p>Rule violation</p>', ...input },
+      ctx,
+    } as never);
+  };
+
+  beforeEach(() => {
+    updates.length = 0;
+    updateParams.length = 0;
+  });
+
+  it('lifts the ban when the primary has it, even while the replica shows none', async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ meta: {} } as never);
+    const result = await contestBan({}, BANNED_META);
+    expect(result).toMatchObject({ action: 'clear', changed: true });
+    expect(updates).toEqual([expect.stringContaining("meta - 'contestBanDetails'")]);
+  });
+
+  it.each([
+    ['setTo true on a banned account', true, BANNED_META],
+    ['setTo false on an account without the ban', false, {}],
+  ] as const)('%s changes nothing', async (_label, setTo, meta) => {
+    const result = await contestBan({ setTo }, meta);
+    expect(result).toMatchObject({ action: setTo ? 'set' : 'clear', changed: false });
+    expect(updates).toEqual([]);
+  });
+
+  it("sets the ban with the page's rich-text reason stored as plain text", async () => {
+    const result = await contestBan({ setTo: true }, {});
+    expect(result).toMatchObject({ action: 'set', changed: true });
+    expect(updates).toEqual([expect.stringContaining('jsonb_set')]);
+    expect(updateParams[0]).toEqual([USER_ID, expect.any(String), 'Rule violation']);
+  });
+
+  it('refuses a ban with no reason, and writes nothing', async () => {
+    await expect(
+      contestBan({ setTo: true, detailsInternal: '<p></p>' } as never, {})
+    ).rejects.toThrow('A reason is required.');
+    expect(updates).toEqual([]);
+  });
+});
+
+/**
+ * A participation ban that commits while the ban waits for the account row. A read taken before the
+ * row lock, or outside the transaction that writes, sees the meta as it was; a read after it sees
+ * the change. The ban writes the meta back whole, so it must be built from the second.
+ */
+describe('toggleBan -> meta written while it waited for the row', () => {
+  const CONTEST_BAN = { bannedAt: '2026-11-01T00:00:00.000Z', detailsInternal: 'reason' };
+  const touched = [
+    dbMock.dbWrite.$transaction,
+    dbMock.dbWrite.$queryRawUnsafe,
+    userFindUnique,
+    dbMock.dbWrite.user.updateMany,
+    dbMock.dbWrite.user.findUniqueOrThrow,
+  ];
+  const defaults = touched.map((fn) => fn.getMockImplementation());
+  afterEach(() => touched.forEach((fn, i) => fn.mockImplementation(defaults[i] as never)));
+  const transaction = dbMock.dbWrite.$transaction;
+
+  function rowChangesUnderLock(bannedAt: Date | null, before: object, after: object) {
+    let inTx = false;
+    let locked = false;
+    transaction.mockImplementation((async (fn: (tx: unknown) => unknown) => {
+      inTx = true;
+      try {
+        return await fn(dbMock.dbWrite);
+      } finally {
+        inTx = false;
+        locked = false;
+      }
+    }) as never);
+    dbMock.dbWrite.$queryRawUnsafe.mockImplementation((async (sql: string, id: unknown) => {
+      if (inTx && /FROM "User" WHERE id = \$1 FOR NO KEY UPDATE/.test(sql) && id === USER_ID)
+        locked = true;
+      return [];
+    }) as never);
+    userFindUnique.mockImplementation((async () => ({
+      bannedAt,
+      username: 'someone',
+      email: null,
+      meta: locked ? after : before,
+    })) as never);
+    dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 1 });
+    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue({ id: USER_ID });
+  }
+  const writtenMeta = (spy: { mock: { calls: unknown[][] } }) =>
+    (
+      spy.mock.calls.find(([a]) => 'bannedAt' in (a as { data: object }).data)![0] as {
+        data: { meta: object };
+      }
+    ).data.meta;
+
+  it('a ban keeps a participation ban set meanwhile', async () => {
+    rowChangesUnderLock(null, {}, { contestBanDetails: CONTEST_BAN });
+    await call();
+    expect(writtenMeta(userUpdate)).toMatchObject({
+      contestBanDetails: CONTEST_BAN,
+      banDetails: { reasonCode: BanReasonCode.Other },
+    });
+  });
+
+  it('a chargeback ban (onlyBan) keeps a participation ban set meanwhile', async () => {
+    rowChangesUnderLock(null, {}, { contestBanDetails: CONTEST_BAN });
+    await toggleBan({
+      id: USER_ID,
+      reasonCode: BanReasonCode.Chargeback,
+      userId: ACTOR_ID,
+      onlyBan: true,
+    } as Parameters<typeof toggleBan>[0]);
+    expect(writtenMeta(dbMock.dbWrite.user.updateMany)).toMatchObject({
+      contestBanDetails: CONTEST_BAN,
+    });
+  });
+
+  it('an unban does not bring back a participation ban lifted meanwhile', async () => {
+    const banDetails = { reasonCode: BanReasonCode.Other };
+    rowChangesUnderLock(
+      ALREADY_BANNED_AT,
+      { banDetails, contestBanDetails: CONTEST_BAN },
+      {
+        banDetails,
+      }
+    );
+    await call();
+    const meta = writtenMeta(userUpdate);
+    expect(meta).not.toHaveProperty('contestBanDetails');
+    expect((meta as { banDetails?: unknown }).banDetails).toBeUndefined();
   });
 });

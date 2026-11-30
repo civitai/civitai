@@ -1,3 +1,4 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -35,7 +36,7 @@ const SCHEMA = `
     "needsReview" text, "blockedFor" text, ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
     "nsfwLevelLocked" boolean DEFAULT false, metadata jsonb NOT NULL DEFAULT '{}', "scanJobs" jsonb,
     "acceptableMinor" boolean NOT NULL DEFAULT false, minor boolean,
-    "modelRestricted" boolean NOT NULL DEFAULT false
+    "modelRestricted" boolean NOT NULL DEFAULT false, url text
   );
   CREATE TABLE "TrackLyrics" ("imageId" int PRIMARY KEY, text text NOT NULL, lines jsonb NOT NULL);
   CREATE TABLE "EntityModeration" (
@@ -55,7 +56,8 @@ const SCHEMA = `
   CREATE TABLE "Bounty" (id int PRIMARY KEY, "userId" int, availability "Availability" DEFAULT 'Public');
   CREATE TABLE "BountyEntry" (id int PRIMARY KEY, "bountyId" int NOT NULL, "userId" int);
   CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
-  CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
+  ${serverCopyTablesSql};
+  ${postModelTablesSql};
 `;
 
 const TIMED = [
@@ -123,7 +125,7 @@ const session = (user: { id: number; isModerator: boolean } | undefined, sfw = f
   ({
     user,
     features: { music: true, canViewNsfw: !sfw },
-    req: { headers: {} },
+    req: { headers: { host: 'civitai.test' } },
     apiKeyId: undefined,
     apiKeyType: undefined,
     subject: undefined,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -264,6 +265,9 @@ type fakeV1Sources struct {
 	meta      map[int]any
 	// metaAsked is each V1Page call's MetaIDs.
 	metaAsked [][]int
+	// tags answers V1Page's Tags (with V1PageRequest.Tags); tagsAsked is each call's Tags.
+	tags      map[int][]any
+	tagsAsked []bool
 	// follows answers UserFollows (absent: no follows); followsErr fails it; followsAsked is each
 	// call's user id.
 	follows      map[int][]int
@@ -278,10 +282,12 @@ type fakeV1Sources struct {
 	collectionsAsked [][2]int
 	// showcase answers VersionShowcase (zero: ShowcaseUncurated), with no error, unless
 	// showcaseFrom is set, which then answers it (a real cache read and miss computation);
-	// showcaseAsked is each call's ids.
-	showcase      hydrate.Showcase
-	showcaseFrom  *hydrate.Sources
-	showcaseAsked [][]int
+	// showcaseAsked is each call's ids. VersionShowcaseReadThrough answers the same way (through
+	// showcaseFrom's VersionShowcaseReadThrough) and records its calls in readThroughAsked instead.
+	showcase         hydrate.Showcase
+	showcaseFrom     *hydrate.Sources
+	showcaseAsked    [][]int
+	readThroughAsked [][]int
 }
 
 func pickIDs[V any](m map[int]V, ids []int) map[int]V {
@@ -302,6 +308,10 @@ func (f *fakeV1Sources) V1Page(_ context.Context, req hydrate.V1PageRequest) (*h
 	}
 	if len(req.MetaIDs) > 0 {
 		p.Meta = pickIDs(f.meta, req.MetaIDs)
+	}
+	f.tagsAsked = append(f.tagsAsked, req.Tags)
+	if req.Tags {
+		p.Tags = pickIDs(f.tags, req.ImageIDs)
 	}
 	return p, nil
 }
@@ -350,15 +360,25 @@ func (f *fakeV1Sources) VersionShowcase(ctx context.Context, ids []int) (hydrate
 	return f.showcase, nil
 }
 
+func (f *fakeV1Sources) VersionShowcaseReadThrough(ctx context.Context, ids []int) (hydrate.Showcase, error) {
+	f.readThroughAsked = append(f.readThroughAsked, ids)
+	if f.showcaseFrom != nil {
+		return f.showcaseFrom.VersionShowcaseReadThrough(ctx, ids)
+	}
+	return f.showcase, nil
+}
+
 type fakeV1Gallery struct {
 	settings map[int]*GallerySettings
 	withheld map[int]bool
+	viewers  []int // each Withheld call's viewer id
 }
 
 func (g *fakeV1Gallery) SettingsMany(_ context.Context, ids []int) (map[int]*GallerySettings, error) {
 	return pickIDs(g.settings, ids), nil
 }
-func (g *fakeV1Gallery) Withheld(_ context.Context, ids []int, _ int) (bool, error) {
+func (g *fakeV1Gallery) Withheld(_ context.Context, ids []int, viewerID int) (bool, error) {
+	g.viewers = append(g.viewers, viewerID)
 	for _, id := range ids {
 		if g.withheld[id] {
 			return true, nil
@@ -491,6 +511,41 @@ func TestServeV1VersionGallery(t *testing.T) {
 	}
 }
 
+// With FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS, a request carrying a key outside the schema is the page
+// Node answers it: the same body as without the key (zod strips it before anything reads the input),
+// but with the key kept where req.query had it in `nextPage` (getNextPage spreads req.query).
+func TestServeV1UnknownKeyKeptInNextPage(t *testing.T) {
+	rows := func() []RawImage {
+		return []RawImage{
+			row(10, 100, "video", "vid-uuid", 1, `{"width":640,"height":360,"duration":45}`),
+			row(11, 101, "image", "img-uuid.png", 1, ""),
+		}
+	}
+	plain := newV1Fixture(rows())
+	plain.deps.Ports.UnknownKeys = true
+	without, err := serveV1(t, plain, "modelVersionId=9&limit=2&sort=Newest", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newV1Fixture(rows())
+	f.deps.Ports.UnknownKeys = true
+	with, err := serveV1(t, f, "modelVersionId=9&utm_source=x&limit=2&sort=Newest", nil)
+	if err != nil {
+		t.Fatalf("an unknown key with the port on: %v (reason %q)", err, fallback.Reason(err))
+	}
+	const nextWithout = `"nextPage":"https://civitai.example/api/v1/images?modelVersionId=9&limit=2&sort=Newest&cursor=feed%3A1700000000000%3A10"}}`
+	const nextWith = `"nextPage":"https://civitai.example/api/v1/images?modelVersionId=9&utm_source=x&limit=2&sort=Newest&cursor=feed%3A1700000000000%3A10"}}`
+	if !strings.HasSuffix(without, nextWithout) {
+		t.Fatalf("control body does not end in %s:\n%s", nextWithout, without)
+	}
+	if want := strings.TrimSuffix(without, nextWithout) + nextWith; with != want {
+		t.Fatalf("body:\n got %s\nwant %s", with, want)
+	}
+	if q := f.feed.queries; len(q) != 1 || q[0] != "levels=1&excludedTags=5&versionIds=9&excludeMinor=1&excludePoi=1&sort=newest&limit=2" {
+		t.Fatalf("feed queries = %v (the unknown key must not reach the feed query)", q)
+	}
+}
+
 func TestServeV1PagingMetadata(t *testing.T) {
 	f := newV1Fixture([]RawImage{row(11, 101, "image", "img-uuid", 1, "")})
 	f.feed.ans = feedsvc.Answer{Status: 200, IDs: []int{11}}
@@ -552,6 +607,13 @@ func TestServeV1GalleryGates(t *testing.T) {
 	// Taken down: empty for everyone on this route, a moderator included, and no feed call.
 	if got != `{"items":[],"metadata":{}}` || len(f.feed.queries) != 0 || !f.trivial[0] {
 		t.Fatalf("withheld: body %s, feed calls %d, trivial %v", got, len(f.feed.queries), f.trivial)
+	}
+	// Asked as no one, so an owner-only model is withheld from its owner too.
+	f = newV1Fixture(nil)
+	f.gallery.withheld = map[int]bool{}
+	_, _ = serveV1(t, f, "modelVersionId=9", &Viewer{ID: 5})
+	if len(f.gallery.viewers) != 1 || f.gallery.viewers[0] != 0 {
+		t.Fatalf("withheld asked for viewers %v, want [0]", f.gallery.viewers)
 	}
 	f = newV1Fixture(nil)
 	if got, _ := serveV1(t, f, "modelVersionId=404", nil); got != `{"items":[],"metadata":{}}` {
@@ -1132,6 +1194,114 @@ func TestServeV1LegacyImageIDAndModelOnly(t *testing.T) {
 	}
 	if q := f.hq[4]; q.BrowsingLevel != browsing.PG|browsing.PG13|browsing.R|browsing.X|browsing.XXX || q.ImageID != 12 {
 		t.Fatalf("imageId query = %+v, want the requested level", q)
+	}
+}
+
+// inlineBinds is b's SQL with every `$n` replaced by its bound value, so a test reads the clauses
+// as they run.
+func inlineBinds(b Built) string {
+	return regexp.MustCompile(`\$(\d+)\b`).ReplaceAllStringFunc(b.SQL, func(m string) string {
+		n, _ := strconv.Atoi(m[1:])
+		if n < 1 || n > len(b.Args) {
+			return m
+		}
+		return fmt.Sprint(b.Args[n-1])
+	})
+}
+
+// A model without a version is read per version (DESIGN.md §13.2.1, Cost): each of the model's
+// versions contributes its first skip+limit+1 rows past the cursor, newest first (oldest first for
+// Oldest), and the merge keeps that order, the page's offset and its limit. The model is the
+// lateral's outer table, never joined again inside it.
+func TestServeV1ModelOnlyReadsPerVersion(t *testing.T) {
+	f := newV1Fixture(nil)
+	f.deps.Rows = func(_ context.Context, q ImagesQuery) ([]RawImage, error) {
+		f.hq = append(f.hq, q)
+		return nil, nil
+	}
+	f.deps.Ports = V1Ports{ModelOnly: true}
+	const head = `
+    SELECT t.* FROM "ModelVersion" mv
+    CROSS JOIN LATERAL (
+    SELECT
+`
+	for _, c := range []struct {
+		query, cursor, tail string
+	}{
+		{"modelId=9&page=3&limit=2&sort=Oldest", "", `
+    ORDER BY irr."imageId" ASC
+    LIMIT 7
+    ) t
+    WHERE mv."modelId" = 9
+    ORDER BY t."cursorId" ASC
+    OFFSET 4
+    LIMIT 3`},
+		{"modelId=9&cursor=12&limit=4", `((irr."imageId" <= 12))`, `
+    ORDER BY irr."imageId" DESC
+    LIMIT 5
+    ) t
+    WHERE mv."modelId" = 9
+    ORDER BY t."cursorId" DESC
+    LIMIT 5`},
+		{"modelId=9&sort=Oldest&cursor=12&limit=2", `((irr."imageId" >= 12))`, `
+    ORDER BY irr."imageId" ASC
+    LIMIT 3
+    ) t
+    WHERE mv."modelId" = 9
+    ORDER BY t."cursorId" ASC
+    LIMIT 3`},
+	} {
+		n := len(f.hq)
+		if _, err := serveV1(t, f, c.query, nil); err != nil {
+			t.Fatalf("%s: %v", c.query, err)
+		}
+		if len(f.hq) != n+1 {
+			t.Fatalf("%s: %d queries", c.query, len(f.hq)-n)
+		}
+		sql := inlineBinds(f.hq[n].Build())
+		if !strings.HasPrefix(sql, head) || !strings.HasSuffix(sql, c.tail) {
+			t.Errorf("%s: not read per version:\n%s", c.query, sql)
+		}
+		if !strings.Contains(sql, ` AND irr."modelVersionId" = mv.id AND `) || strings.Contains(sql, `JOIN "ModelVersion"`) ||
+			strings.Count(sql, `mv."modelId"`) != 1 {
+			t.Errorf("%s: the lateral is not scoped to the outer version:\n%s", c.query, sql)
+		}
+		if c.cursor != "" && !strings.Contains(sql, c.cursor) {
+			t.Errorf("%s: no %s:\n%s", c.query, c.cursor, sql)
+		}
+	}
+}
+
+// PerVersionTopN changes only a model scope's read: without it, or with a version, a post's own
+// media, a collection or the prioritized branch, Build writes getAllImages' own query (the last
+// three are invariant guards: the only setter, v1LegacyPage, never builds them beside a model, but
+// the per-version order would be wrong for them if one did). It keeps the
+// model scope's cache policy, and an image clause beside it stays inside the lateral (uncached).
+func TestImagesQueryPerVersionModelScope(t *testing.T) {
+	join := (&ImagesQuery{Limit: 5, ModelID: 3}).Build()
+	if !strings.Contains(join.SQL, `JOIN "ModelVersion" mv ON mv.id = irr."modelVersionId"`) || strings.Contains(join.SQL, "LATERAL") {
+		t.Fatalf("the model scope without PerVersionTopN is not getAllImages' join: %s", join.SQL)
+	}
+	for name, q := range map[string]ImagesQuery{
+		"a version":    {Limit: 5, ModelID: 3, ModelVersionID: 4, PerVersionTopN: true},
+		"post media":   {Limit: 5, ModelID: 3, PostID: 6, IndexOrder: true, PerVersionTopN: true},
+		"collection":   {Limit: 5, ModelID: 3, CollectionID: 7, PerVersionTopN: true},
+		"prioritized":  {Limit: 5, ModelID: 3, PrioritizedUserIDs: []int{8}, PerVersionTopN: true},
+		"no model":     {Limit: 5, PerVersionTopN: true},
+		"switched off": {Limit: 5, ModelID: 3},
+	} {
+		if b := q.Build(); strings.Contains(b.SQL, "LATERAL") {
+			t.Errorf("%s: read per version: %s", name, b.SQL)
+		}
+	}
+	on := (&ImagesQuery{Limit: 5, ModelID: 3, PerVersionTopN: true}).Build()
+	if !strings.Contains(on.SQL, "CROSS JOIN LATERAL") || on.CacheTTL != 10*time.Minute || !reflect.DeepEqual(on.CacheTags, []string{"images-model:3"}) {
+		t.Fatalf("per version: cache %v %v: %s", on.CacheTTL, on.CacheTags, on.SQL)
+	}
+	img := (&ImagesQuery{Limit: 5, ModelID: 3, ImageID: 11, PerVersionTopN: true}).Build()
+	sql := inlineBinds(img)
+	if i, end := strings.Index(sql, `i.id = 11`), strings.Index(sql, `) t`); i < 0 || end < 0 || i > end || img.CacheTTL != 0 || img.CacheTags != nil {
+		t.Fatalf("image clause beside a per-version model scope (cache %v %v): %s", img.CacheTTL, img.CacheTags, sql)
 	}
 }
 

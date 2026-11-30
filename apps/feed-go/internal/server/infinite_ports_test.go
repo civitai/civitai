@@ -110,6 +110,25 @@ var goldenInfinitePorts = map[string]goldenInfinitePort{
 			"hat-turf-scoped-signed-in":   "infinite-hat-turf",
 		},
 	},
+	"HatTurf": {
+		on: func(fx *goldenFixture) *bool { return &fx.Config.ServeHatTurf },
+		fixtures: map[string]string{
+			"hat-turf-signed-in-sort-no-event":         "infinite-hat-turf",
+			"hat-turf-signed-in-show-filters-no-event": "infinite-hat-turf",
+		},
+	},
+	"ShowcaseMiss": {
+		on: func(fx *goldenFixture) *bool { return &fx.Config.ServeShowcaseMiss },
+		fixtures: map[string]string{
+			"prioritized-showcase-debounced": "prioritized-showcase-miss",
+		},
+	},
+	"CollectionContributor": {
+		on: func(fx *goldenFixture) *bool { return &fx.Config.ServeCollectionContributor },
+		fixtures: map[string]string{
+			"collection-contributor-served": "collection-contributor",
+		},
+	},
 }
 
 // goldenInfinitePortCase is one fixture of one port.

@@ -109,15 +109,15 @@ var EvalCaptureDropReasons = []string{chwrite.ReasonQueueFull, chwrite.ReasonMar
 var corpusOnlyEndpoints = []string{EndpointV1ModelsID, EndpointInfinite}
 
 // evalCaptureEndpoints are the endpoints a source captures: every first-wave endpoint (all are shadowed
-// and have public routes), less the ones serve-parity does not replay; corpus-only only
-// corpusOnlyEndpoints.
+// and have public routes), less, for serve-parity, the ones whose replays it does not capture
+// (parityCaptured); corpus-only only corpusOnlyEndpoints.
 func evalCaptureEndpoints(source string) []string {
 	if source == evalcapture.SourceCorpusOnly {
 		return corpusOnlyEndpoints
 	}
 	var out []string
 	for _, e := range evalcorpus.Endpoints {
-		if source == evalcapture.SourceServeParity && !isParityEndpoint(e) {
+		if source == evalcapture.SourceServeParity && !parityCaptured(e) {
 			continue
 		}
 		out = append(out, e)
@@ -309,12 +309,12 @@ func carriesJSON(raw json.RawMessage) bool {
 
 // captureParity is T2: a compared serve-parity replay, with Node's answer.
 func (s *Server) captureParity(rep *parityReplay, node []byte, nodeHeaders map[string]string, out compareOutcome) {
-	if !s.EvalCapture.on() || !evalcapture.Supported(rep.endpoint) {
+	if !s.EvalCapture.on() || !evalcapture.Supported(rep.endpoint) || !parityCaptured(rep.endpoint) {
 		return
 	}
 	s.recordEval(rep.endpoint, evalcapture.Sample{
 		Source:  evalcapture.SourceServeParity,
-		Request: evalRequest(rep.endpoint, &rep.url, rep.header, rep.host),
+		Request: evalRequest(rep.endpoint, &rep.url, policyHeader(rep.header, rep.crawler, rep.crawlerDecided), rep.host),
 		Viewer:  rep.viewer, ViewerKnown: rep.viewerKnown, ViewerErr: rep.viewerErr,
 		Weight:     rateWeight(s.Parity.Rate),
 		ProdResult: out.result, DiffCategories: out.categories, HeaderResult: out.header,
@@ -338,9 +338,10 @@ func (s *Server) sampleServeCapture(r *http.Request, endpoint string, obs *viewe
 	if random() >= e.ServeRate {
 		return
 	}
+	bot, decided := crawlerDecision(r.Context())
 	sample := evalcapture.Sample{
 		Source:     evalcapture.SourceServe,
-		Request:    evalRequest(endpoint, r.URL, r.Header, r.Host),
+		Request:    evalRequest(endpoint, r.URL, policyHeader(r.Header, bot, decided), r.Host),
 		Weight:     rateWeight(e.ServeRate),
 		ProdResult: evalcapture.ResultServed,
 	}
@@ -352,7 +353,7 @@ func (s *Server) sampleServeCapture(r *http.Request, endpoint string, obs *viewe
 	}
 	u, seen, uerr := obs.get()
 	if seen {
-		sample.Viewer, sample.ViewerKnown, sample.ViewerErr = evalViewer(u, false), uerr == nil, uerr
+		sample.Viewer, sample.ViewerKnown, sample.ViewerErr = evalViewer(u, bot != ""), uerr == nil, uerr
 	}
 	// The request's own values, copied: r is not read once the handler returns.
 	var replay *http.Request
@@ -392,7 +393,7 @@ func (s *Server) sampleServeCapture(r *http.Request, endpoint string, obs *viewe
 			if s.Resolver != nil {
 				u, uerr = s.Resolver.Resolve(ctx, replay.WithContext(ctx))
 			}
-			sample.Viewer, sample.ViewerKnown, sample.ViewerErr = evalViewer(u, false), uerr == nil, uerr
+			sample.Viewer, sample.ViewerKnown, sample.ViewerErr = evalViewer(u, bot != ""), uerr == nil, uerr
 		}
 		s.recordEval(endpoint, sample)
 	}()

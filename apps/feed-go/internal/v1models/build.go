@@ -62,6 +62,14 @@ type Config struct {
 	// ServeQuery is FEED_GO_V1_MODELS_SERVE_QUERY (default off): a public list request with a text
 	// `query` is answered here (with Deps.Search) instead of falling back (`v1-models-query`).
 	ServeQuery bool
+	// PrototypeKeysFallBack is FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK (default off): a list query
+	// key named after an Object.prototype member (feed.JSObjectPrototypeKey) falls back
+	// (`v1-models-prototype-key`, ahead of any answer the query decides here) instead of being ignored
+	// like any other unknown key. Node does not treat it as one: `constructor`, `toString` and the rest
+	// become own properties of req.query holding [function, value] that nextPage spreads; a lone
+	// `__proto__` is dropped by req.query's copies (nextPage then differs), and one followed by `sort`
+	// makes the schema read an array (the app's 400).
+	PrototypeKeysFallBack bool
 	// ServeDataMiss is FEED_GO_V1_MODELS_SERVE_DATA_MISS (default off): on a public request (either
 	// route), a model-data cache miss is computed with the cache's own lookup (it needs
 	// FEED_GO_COMPUTE_MISSES: Sources' Compute) instead of falling back (`v1-models-data-miss`), and
@@ -94,6 +102,100 @@ type Config struct {
 	// 404 (Answer.Absent) instead of falling back (`v1-models-not-found`). Any other not-found answer
 	// still falls back.
 	AnswerNotFound bool
+	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a list
+	// request with `allowCommercialUse` is computed (getModelsRaw's `m."allowCommercialUse" && ARRAY[…]`
+	// clause) instead of falling back (`v1-models-allowCommercialUse`) on a
+	// public request; a shadow sample always computes it (Deps.ParseList).
+	ServeAllowCommercialUse bool
+	// ServePaidAccess is FEED_GO_V1_MODELS_SERVE_PAID_ACCESS (default off): a list request with
+	// `paidAccess` is computed (getModelsRaw's permanent paid-access EXISTS) instead of falling back
+	// (`v1-models-paidAccess`) on a public request;
+	// a shadow sample always computes it (Deps.ParseList).
+	ServePaidAccess bool
+	// ServeSupportsGeneration is FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION (default off): a list
+	// request with `supportsGeneration` is computed (getModelsRaw's GenerationCoverage EXISTS over
+	// CoverageNext's column, runModelSearch's covered-version filter, and on a text query the search's
+	// canGenerate filter) instead of falling back (`v1-models-supportsGeneration`) on a public
+	// request; a shadow sample always computes it (Deps.ParseList).
+	ServeSupportsGeneration bool
+	// ServeGallerySettingsMiss is FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS (default off): on both
+	// model routes, a minor or SFW-only model whose gallery-settings key is absent from the cache is held
+	// as getGallerySettingsByModelId's rebuild decides it (hydrate.Sources.GalleryHolds: the model's row
+	// on the replica, the whole entry written back where FEED_GO_CACHE_WRITEBACK lists gallery-settings)
+	// instead of falling back (`gallery-settings-miss`), in the shadow and served alike. Needs
+	// ComputeMisses (otherwise the miss falls back).
+	ServeGallerySettingsMiss bool
+	// ServeMembershipMiss is FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS (default off): on both model
+	// routes, an owner's creator-membership miss is computed as getValidCreatorMembershipMap computes it
+	// (hydrate.Sources.CreatorMembershipsComputed, model.getAll's: on the replica, written back where
+	// FEED_GO_CACHE_WRITEBACK lists creator-memberships) instead of falling back
+	// (`v1-models-membership-miss`, `v1-models-membership-read-failed`), in the shadow too except while
+	// creator-memberships is written back (missServe.membership: a shadow sample writes nothing).
+	// Needs ComputeMisses (otherwise the miss falls back).
+	ServeMembershipMiss bool
+	// The list's input answers and ports (issues.go), each default off; off, each input falls back with
+	// the reason it had before. A shadow sample reads them as a public request does.
+	//
+	// AnswerInputEnum is FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM: a `period`, `periodMode`, `types` or
+	// `status` string, or an `allowCommercialUse` element, outside its enum is answered with the route's
+	// 400 (`{ error: ZodError }`) instead of falling back (`v1-models-input-enum`). A repeated `types` or
+	// `status` naming a value outside it falls back as `v1-models-input-enum-array`.
+	AnswerInputEnum bool
+	// AnswerSort is FEED_GO_V1_MODELS_ANSWER_SORT: a `sort` outside ModelSort is answered with that 400
+	// instead of falling back (`v1-models-sort`).
+	AnswerSort bool
+	// AnswerSortRecentlyAdded is FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED: `sort=Recently Added`
+	// without a text query is answered with getModelsRaw's 400 (`Recently Added sort requires a
+	// collectionId`, as handleEndpointError writes it) instead of falling back (`v1-models-sort`); with a
+	// text query (whose search runs first) it falls back as `v1-models-sort-recently-added-query`.
+	AnswerSortRecentlyAdded bool
+	// AnswerInputBool is FEED_GO_V1_MODELS_ANSWER_INPUT_BOOL: a booleanString the schema rejects is
+	// answered with the 400 instead of falling back (`v1-models-input-bool`).
+	AnswerInputBool bool
+	// AnswerIDs is FEED_GO_V1_MODELS_ANSWER_IDS: an `ids` part Number() reads as NaN is answered with
+	// the 400 instead of falling back (`v1-models-ids`). A part Number() reads as a number that is not
+	// plain decimal digits (an empty part, a sign, an exponent, a fraction) falls back as
+	// `v1-models-ids-number`.
+	AnswerIDs bool
+	// AnswerQuery is FEED_GO_V1_MODELS_ANSWER_QUERY: a repeated `query` (the schema's 400) and a text
+	// query with `page` (the handler's own 400) are answered instead of falling back (`v1-models-query`).
+	AnswerQuery bool
+	// ServeQueryCursor is FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR: a text query's cursor Number() reads as
+	// NaN or as a negative integer is the search offset 0, as resolveModelSearchIds reads it, instead of
+	// falling back (`v1-models-query`); any other cursor that is not plain digits falls back as
+	// `v1-models-query-cursor`.
+	ServeQueryCursor bool
+	// ServeUsernameMiss is FEED_GO_V1_MODELS_SERVE_USERNAME_MISS: a `username` the replica has no user
+	// for is looked up on the primary (Sources.Compute.Primary), as getModelsRaw reads dbWrite next: a
+	// user found there is listed, and none found is getModelsRaw's 404 (`User not found`) instead of the
+	// `v1-models-username-miss` fallback. With a text query that 404 falls back as
+	// `v1-models-username-miss-query`; without a primary every miss falls back as before.
+	ServeUsernameMiss bool
+}
+
+// listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample
+// reads all three), and the input answers (the same for a sample).
+func (c Config) listPorts() ListPorts {
+	p := c.answerPorts()
+	p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = c.ServeAllowCommercialUse, c.ServePaidAccess, c.ServeSupportsGeneration
+	return p
+}
+
+// answerPorts are the input answers and the prototype-key fallback Config turns on, on a public request
+// and a shadow sample alike.
+func (c Config) answerPorts() ListPorts {
+	return ListPorts{
+		PrototypeKeys:   c.PrototypeKeysFallBack,
+		AnswerInputEnum: c.AnswerInputEnum, AnswerSort: c.AnswerSort, AnswerSortRecentlyAdded: c.AnswerSortRecentlyAdded,
+		AnswerInputBool: c.AnswerInputBool, AnswerIDs: c.AnswerIDs, AnswerQuery: c.AnswerQuery,
+		ServeQueryCursor: c.ServeQueryCursor,
+	}
+}
+
+// AnswersInput reports whether any of the list's 400 answers to an input the schema rejects is on
+// (nodeanswer.V1ModelsInputInvalid is marked only for the issue kinds whose switch is on).
+func (c Config) AnswersInput() bool {
+	return c.AnswerInputEnum || c.AnswerSort || c.AnswerInputBool || c.AnswerIDs || c.AnswerQuery
 }
 
 // missServe is which cache misses one computation answers instead of falling back (Deps.misses).
@@ -105,6 +207,13 @@ type missServe struct {
 	// files: a version-files miss or stale entry (hydrate.Sources.ComputeVersionFiles); filename: a
 	// file name over non-ASCII text (nameModel.unicode), which reads nothing.
 	files, filename bool
+	// gallery: a minor or SFW-only model's absent gallery-settings key, held as the rebuild decides
+	// (hydrate.Sources.GalleryHolds); membership: an owner's creator-membership miss
+	// (hydrate.Sources.CreatorMembershipsComputed). Each needs the miss computation and its own switch.
+	// Those computations write back by FEED_GO_CACHE_WRITEBACK alone, not by write below, so a shadow
+	// sample computes the membership miss only while creator-memberships is not written back (it then
+	// writes nothing); with it written back the sample keeps the fallback.
+	gallery, membership bool
 	// write: a computed entry Node would write back is written, for each cache FEED_GO_CACHE_WRITEBACK
 	// lists. A shadow sample writes nothing: Node answered it, and wrote its own entries.
 	write bool
@@ -121,10 +230,19 @@ func (d *Deps) misses(serving bool) missServe {
 			data: c && d.Config.ServeDataMiss, tags: c && d.Config.ServeTagsMiss,
 			tagNameStale: c && d.Config.ServeTagNameStale, showcase: c && d.Config.ServeShowcaseMiss,
 			files: c && d.Config.ServeFilesMiss, filename: d.Config.ServeFilename,
+			gallery: c && d.Config.ServeGallerySettingsMiss, membership: c && d.Config.ServeMembershipMiss,
 			write: true,
 		}
 	}
-	return missServe{data: c, tags: c, tagNameStale: c, showcase: c, files: c, filename: true}
+	return missServe{data: c, tags: c, tagNameStale: c, showcase: c, files: c, filename: true,
+		gallery:    c && d.Config.ServeGallerySettingsMiss,
+		membership: c && d.Config.ServeMembershipMiss && !d.writesBack(hydrate.MissCreatorMemberships)}
+}
+
+// writesBack reports whether the miss computation writes cache's computed entries back
+// (FEED_GO_CACHE_WRITEBACK).
+func (d *Deps) writesBack(cache string) bool {
+	return d.Sources != nil && d.Sources.Compute != nil && d.Sources.Compute.WriteBack[cache]
 }
 
 // Deps are what the port reads.
@@ -140,8 +258,12 @@ type Deps struct {
 	// Search is the models search index the Node app's text search reads (SEARCH_HOST); nil: a text
 	// `query` falls back (`v1-models-query`).
 	Search ModelSearcher
-	Config Config
-	Now    func() time.Time
+	// Primary is the primary database (DATABASE_URL, Node's dbWrite) when the process opens it, read
+	// only by the list's username lookup after a replica miss (Config.ServeUsernameMiss); nil: that miss
+	// falls back.
+	Primary Querier
+	Config  Config
+	Now     func() time.Time
 }
 
 func (d *Deps) now() time.Time {
@@ -252,6 +374,7 @@ func (d *Deps) getModelsWithVersions(ctx context.Context, in withVersionsInput) 
 	}
 	now := d.now()
 	in.raw.Now = now
+	in.raw.CoverageNext = coverageNext
 
 	// enforceBlockedBrowsingTagsForModels: the addons at the request's level. No tag filter reaches
 	// here, so the blocked-tag short-circuit cannot fire.

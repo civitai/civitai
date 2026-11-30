@@ -55,8 +55,14 @@ import {
   trimManifestStringFields,
 } from '~/server/services/blocks/manifest-normalize';
 import { manifestValidationContext } from '~/server/services/blocks/manifest-submit-validation';
-import type { RegistryExportDiff } from '~/shared/constants/block-storage.constants';
-import { registryExportDiff } from '~/shared/constants/block-storage.constants';
+import type {
+  RegistryExportDiff,
+  StorageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
+import {
+  registryExportDiff,
+  storageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
 // Zero-runtime-graph helper (its ONLY static import is a type; it DYNAMICALLY imports
 // the notifications client in its body). approve/reject call it POST-COMMIT to notify
 // the submitting developer of the moderator decision — best-effort, wrapped in a
@@ -81,6 +87,7 @@ import { isMarketplaceCategory } from '~/server/services/blocks/marketplace-cate
 // approveRequest). The mapper VALUE itself is dynamically imported at use.
 import type { SourceAppBlock } from '~/server/services/blocks/app-listing-mapper';
 import type { SourceRepoReadClient } from '~/server/services/blocks/app-listing-source-repo.service';
+import type { SinkCheckSource } from '~/server/services/blocks/shared-html-sink-check.service';
 import type { IssueTrackerReadClient } from '~/server/services/blocks/app-listing-issue-tracker.service';
 import type {
   ActionsRunSource,
@@ -134,6 +141,7 @@ import { FORGEJO_REVIEW_ORG } from '~/server/services/blocks/forgejo-orgs';
 import type { BuildAttemptSignals } from '~/shared/constants/app-block-build.constants';
 import type { ReviewStorageCleanupOutcome } from '~/server/metrics/app-block-runtime.metrics';
 import type { ApproveClaim } from '~/server/services/blocks/publish-request-holds.service';
+import { APP_PLATFORM_UPDATE_SENDER } from '~/shared/constants/app-assistant.constants';
 
 // dbRead/dbWrite/newUlid/bundle-s3 are dynamically imported inside the
 // functions that need them so the pure helpers (extract/diff) can be
@@ -212,6 +220,12 @@ export type ManifestDiffSummary = (
    * before it existed.
    */
   registryExports?: RegistryExportDiff;
+  /**
+   * Collections that extend another app's collection (`storage.collections.<c>.extends`), with the
+   * import that covers each, for the reviewer. Present only when this version or the previous one
+   * declares any; absent on rows written before it existed.
+   */
+  storageExtensions?: StorageExtensionsDiff;
 };
 
 /** `submitVersion`'s refusal of a version of an existing app the submitter may not ship. */
@@ -286,10 +300,11 @@ export type SubmitVersionParams = {
  * is pending for the app: the owner cannot withdraw it, so it says what it is and when their own
  * submit can go through.
  */
-export function staffPendingSubmitRefusal(slug: string, staffUsername: string | null): string {
+export function staffPendingSubmitRefusal(slug: string): string {
+  // The owner reads it as from the official sender, never the staff member (operator decision).
   return (
     `slug ${slug} has a pending Civitai staff submission of a platform update by ` +
-    `${staffUsername ?? 'Civitai staff'}, under review; your submit can go through once it is ` +
+    `${APP_PLATFORM_UPDATE_SENDER}, under review; your submit can go through once it is ` +
     `reviewed`
   );
 }
@@ -1103,13 +1118,18 @@ export function computeManifestDiff(
   previousManifest: Record<string, unknown> | null
 ): ManifestDiffSummary {
   const exports = registryExportDiff(currentManifest, previousManifest);
-  const registryExports =
-    exports.exported.length > 0 || exports.removed.length > 0 ? { registryExports: exports } : {};
+  const extensions = storageExtensionsDiff(currentManifest, previousManifest);
+  const storageNotices = {
+    ...(exports.exported.length > 0 || exports.removed.length > 0
+      ? { registryExports: exports }
+      : {}),
+    ...(extensions ? { storageExtensions: extensions } : {}),
+  };
   if (previousManifest === null) {
     return {
       kind: 'first-version',
       fields: Object.keys(currentManifest).sort(),
-      ...registryExports,
+      ...storageNotices,
     };
   }
   const allKeys = new Set([...Object.keys(currentManifest), ...Object.keys(previousManifest)]);
@@ -1138,7 +1158,7 @@ export function computeManifestDiff(
   added.sort();
   removed.sort();
   changed.sort((a, b) => a.field.localeCompare(b.field));
-  return { kind: 'update', added, removed, changed, ...registryExports };
+  return { kind: 'update', added, removed, changed, ...storageNotices };
 }
 
 /**
@@ -1369,7 +1389,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     }
     // The owner cannot withdraw a staff submission, so say what it is and when theirs can go in.
     const staffPending = readOnBehalf(conflicting.fileSummary);
-    if (staffPending) throw new Error(staffPendingSubmitRefusal(slug, staffPending.staffUsername));
+    if (staffPending) throw new Error(staffPendingSubmitRefusal(slug));
     throw new Error(
       `slug ${slug} already has a pending submission from another user; wait for it to be reviewed before submitting a different bundle`
     );
@@ -1517,6 +1537,32 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     baseline.approved
   );
   assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE ERASE — a manifest declaring any erase op, covering or not, needs erase on for the
+  // app (Flipt `app-blocks-storage-erase`). Approve checks it again. See
+  // `storage-erase-run.service.ts`.
+  {
+    const { assertStorageEraseAllowed } = await import(
+      '~/server/services/apps/storage-erase-run.service'
+    );
+    await assertStorageEraseAllowed({ appBlockId: existingApp?.id, manifest });
+  }
+
+  // APP STORAGE EXTENSIONS — refused HERE too, before the upload and the review-repo push: an
+  // `extends` added, removed or changed against any approved version; one new or changed from a
+  // submitter outside the extensions cohort; and one whose source app's CURRENT approved manifest
+  // does not declare the collection, declares it unexportable, makes it an extension itself, or
+  // declares a property its schema also declares. A no-op for a manifest with no `extends` that
+  // no approved version declared either. Approve runs the same check again. See
+  // `storage-extends.ts`.
+  {
+    const { assertStorageExtends } = await import('~/server/services/apps/storage-extends');
+    await assertStorageExtends({
+      manifest,
+      actorUserId: submittedByUserId,
+      prev: baseline.prev,
+      approved: baseline.approved,
+    });
+  }
 
   // 🔴 APP STORAGE PERMISSION HOOKS — refused HERE too, before the upload and the review-repo push:
   // a declared hook needs the hooks feature on, a hook new or changed against the approved manifest
@@ -1714,6 +1760,13 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     const { applyForkSessionToFirstPublishRequest } = await import('./app-fork-start.service');
     await applyForkSessionToFirstPublishRequest({ publishRequestId, slug, submittedByUserId });
   }
+
+  // SHARED-CONTENT HTML SINK CHECK: the review hold, once the request exists (fire-and-forget).
+  scheduleSharedHtmlSinkHold({
+    publishRequestId,
+    manifest,
+    readBundle: async () => bundleBuffer,
+  });
 
   // App Assistant session trace: fired, never awaited, never throws, so a trace that fails or
   // hangs can neither fail nor slow a submit.
@@ -2444,6 +2497,60 @@ async function readBundleFiles(
 }
 
 /**
+ * The files of an in-memory bundle ZIP the shared-content HTML sink check reads, and whether the
+ * platform builds the bundle (`sinkCheckSourcePaths`, decided from EVERY file path: a built bundle
+ * skips dependencies, build output and tests; an as-shipped one reads every served script and
+ * markup file), under the same per-file + aggregate caps. A cap breach throws.
+ */
+async function readBundleSourceFiles(bundleBuffer: Buffer): Promise<SinkCheckSource> {
+  const { sinkCheckSourcePaths } = await import('./shared-html-sink-check');
+  const zip = await JSZip.loadAsync(bundleBuffer);
+  const entries = new Map(Object.entries(zip.files).filter(([, entry]) => !entry.dir));
+  const { built, paths } = sinkCheckSourcePaths(entries.keys());
+  const files: Array<{ path: string; content: Buffer }> = [];
+  let totalBytes = 0;
+  for (const path of paths) {
+    const entry = entries.get(path);
+    if (!entry) continue;
+    const content = await readZipEntryCapped(entry, {
+      maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
+      remainingTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES - totalBytes,
+      maxTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES,
+      path,
+    });
+    totalBytes += content.length;
+    files.push({ path, content });
+  }
+  return { built, files };
+}
+
+/**
+ * The shared-content HTML sink check's hold for a request just recorded: fired, never awaited,
+ * never throws (`syncSharedHtmlSinkHold`), so it can neither fail nor slow a submission. The
+ * approve runs the check again and places a hold this missed. See `shared-html-sink-check.service.ts`.
+ */
+function scheduleSharedHtmlSinkHold(input: {
+  publishRequestId: string;
+  manifest: unknown;
+  readBundle: () => Promise<Buffer>;
+}): void {
+  void (async () => {
+    // The pure applicability test first: an app that declares no shared storage loads nothing else.
+    const { appRendersSharedContent } = await import('./shared-html-sink-check');
+    if (!appRendersSharedContent(input.manifest)) return;
+    const [{ dbWrite }, { syncSharedHtmlSinkHold }] = await Promise.all([
+      import('~/server/db/client'),
+      import('./shared-html-sink-check.service'),
+    ]);
+    await syncSharedHtmlSinkHold(dbWrite, {
+      publishRequestId: input.publishRequestId,
+      manifest: input.manifest,
+      readSourceFiles: async () => readBundleSourceFiles(await input.readBundle()),
+    });
+  })().catch(() => undefined);
+}
+
+/**
  * The bytes of the named files of the pushed commit `ref` in civitai-apps/<slug> (a path the tree
  * lacks is absent from the map). For the permission-hook pin on the git-push path, which has no
  * bundle: only the hook files are fetched, not the whole tree.
@@ -2670,6 +2777,18 @@ export async function recordPendingFromPush(args: {
   } else {
     await assertAcceptedAppDeveloperTerms(ownerUserId);
   }
+  // A refused push leaves its commit on main, inside this sha's tree: everyone who pushed since the
+  // approved commit must have accepted too.
+  const { assertPushersSinceApprovalAccepted } = await import('./app-block-push-ledger.service');
+  await assertPushersSinceApprovalAccepted({
+    slug: args.slug,
+    sha: args.sha,
+    appBlockId: args.appBlockId,
+    readParents: async (sha) => {
+      const { getCommitParents, FORGEJO_ORG } = await import('./forgejo.service');
+      return getCommitParents(FORGEJO_ORG, args.slug, sha);
+    },
+  });
 
   // APP STORAGE PERMISSION HOOKS — a pushed commit never passes `submitVersion`, so the submit pin
   // runs here, against the files of the pushed sha. A hook new or changed against the approved
@@ -2689,6 +2808,27 @@ export async function recordPendingFromPush(args: {
         loadStorageMigrationBaseline({ slug: args.slug }).then((baseline) => baseline.prev),
       readFiles: (paths) => readForgejoFilesAtRef(args.slug, args.sha, paths),
     });
+  }
+
+  // APP STORAGE EXTENSIONS: gate on the PUSHER (who introduced the `extends`), not the row owner;
+  // a pusher that maps to no user fails closed. Refused before anything is recorded. A manifest
+  // declaring none is left to approve, which runs the full check. See `storage-extends.ts`.
+  {
+    const { assertStorageExtends, declaredStorageExtendsCollections } = await import(
+      '~/server/services/apps/storage-extends'
+    );
+    if (declaredStorageExtendsCollections(args.manifest).length > 0) {
+      const { loadStorageMigrationBaseline } = await import(
+        '~/server/services/apps/storage-migration-run.service'
+      );
+      const baseline = await loadStorageMigrationBaseline({ slug: args.slug });
+      await assertStorageExtends({
+        manifest: args.manifest,
+        actorUserId: args.pusherUserId ?? null,
+        prev: baseline.prev,
+        approved: baseline.approved,
+      });
+    }
   }
 
   // Already captured this exact (slug, sha) as pending? Refresh + done.
@@ -2832,6 +2972,13 @@ export async function recordPendingFromPush(args: {
       slug: args.slug,
     });
   }
+
+  // SHARED-CONTENT HTML SINK CHECK: the review hold, from the pushed sha (fire-and-forget).
+  scheduleSharedHtmlSinkHold({
+    publishRequestId,
+    manifest: args.manifest,
+    readBundle: () => reconstructBundleFromForgejo(args.slug, args.sha),
+  });
 
   // Fire-and-forget: fill in the real diff + bundle size. enrichPushRequestRow
   // has its own try/catch + is scoped to status='pending', so it never gates the
@@ -3913,6 +4060,27 @@ async function approveRequestUnderClaim(
   if (request.status !== 'pending') {
     throw new Error(`cannot approve a request in status ${request.status}`);
   }
+  // 🔴 SHARED-CONTENT HTML SINK CHECK (GATE-2 in `shared-content-safety.ts` rests on it): run
+  // again on the bytes this approve ships, BEFORE the hold check. A finding whose hold the submit
+  // did not place gets it now, and the hold check below refuses it as placed after the review
+  // loaded; a check that cannot run refuses here. A no-op, reading nothing, for an app that
+  // declares no shared storage. See `shared-html-sink-check.service.ts`.
+  if ((await import('./shared-html-sink-check')).appRendersSharedContent(request.manifest)) {
+    const { assertSharedHtmlSinksHeldAtApprove } = await import('./shared-html-sink-check.service');
+    await assertSharedHtmlSinksHeldAtApprove(dbWrite, {
+      publishRequestId: request.id,
+      manifest: request.manifest,
+      readSourceFiles: async () => {
+        if (request.bundleKey)
+          return readBundleSourceFiles(await fetchBundleBuffer(request.bundleKey));
+        if (request.forgejoCommitSha)
+          return readBundleSourceFiles(
+            await reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha)
+          );
+        throw new Error(`publish request ${request.id} has neither a bundle nor a commit`);
+      },
+    });
+  }
   // 🔴 An enforced review boot check that failed is refused HERE, as a review hold
   // (`BOOT_CHECK_HOLD_LABEL`, placed by the build watcher): the holds are read from the primary,
   // and again under the app lock by claimApprove. Not from this row's preview detail, which a
@@ -4096,7 +4264,14 @@ async function approveRequestUnderClaim(
   // before anything is written. The plan is reserved further down (after every other refusal).
   const [
     { assertStorageMigrationsCover, checkStorageMigrations },
-    { reserveStorageMigrationRuns, loadStorageMigrationBaseline },
+    {
+      reserveStorageMigrationRuns,
+      loadStorageMigrationBaseline,
+      isIndexBackfillOn,
+      planIndexRebuilds,
+      reindexHistory,
+      serveTimeRunPlan,
+    },
   ] = await Promise.all([
     import('~/server/services/apps/storage-schema-migrations'),
     import('~/server/services/apps/storage-migration-run.service'),
@@ -4115,6 +4290,59 @@ async function approveRequestUnderClaim(
     baseline.approved
   );
   assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE ERASE — the submit gate, again (the flag may have changed since submit; a
+  // push-originated request never passed `submitVersion`). Refused before anything is written.
+  const { assertStorageEraseAllowed, reserveStorageEraseRuns } = await import(
+    '~/server/services/apps/storage-erase-run.service'
+  );
+  await assertStorageEraseAllowed({ appBlockId: existingAppBlock?.id, manifest });
+  // APP STORAGE EXTENSIONS — the submit check, again, against the source apps' approved manifests
+  // as they are NOW (a source may have changed since submit) and the same approval history. A
+  // push-originated request never passed `submitVersion`. Refused before anything is written.
+  {
+    const { assertStorageExtends } = await import('~/server/services/apps/storage-extends');
+    await assertStorageExtends({
+      manifest,
+      actorUserId: request.submittedByUserId,
+      prev: baseline.prev,
+      approved: baseline.approved,
+    });
+  }
+  // APP STORAGE REINDEX RUNS (flag `app-blocks-storage-index-backfill`, per app): what to rebuild
+  // is `planIndexRebuilds`; reserved and started with the migration plan. Off: nothing planned.
+  const indexRebuilds =
+    existingAppBlock && (await isIndexBackfillOn(existingAppBlock.id))
+      ? planIndexRebuilds(
+          baseline.prev,
+          manifest,
+          baseline.approved,
+          await reindexHistory(existingAppBlock.id)
+        )
+      : new Map();
+  // APP STORAGE SERVE TIME: the flag is read fail-closed; unreadable refuses a version with a data plan.
+  const serveTime = existingAppBlock
+    ? await (
+        await import('~/server/services/apps/storage-serve-time')
+      ).readServeTime(existingAppBlock.id)
+    : false;
+  if (serveTime === null && storageMigrations.plans.size > 0) {
+    throw new Error(
+      'App Storage could not decide how to migrate the stored documents of this version (a platform setting could not be read). Nothing was changed; approve again in a minute.'
+    );
+  }
+  // Under serve time a migrating collection must hold no unstamped document (`assertServeTimeStamped`).
+  if (serveTime && existingAppBlock) {
+    const { assertServeTimeStamped } = await import(
+      '~/server/services/apps/storage-stamp-backfill.service'
+    );
+    await assertServeTimeStamped({
+      appBlockId: existingAppBlock.id,
+      collections: [...storageMigrations.plans.keys()],
+    });
+  }
+  const storageRuns = serveTime
+    ? serveTimeRunPlan({ plans: storageMigrations.plans, reindex: indexRebuilds, next: manifest })
+    : { plans: storageMigrations.plans, reindex: indexRebuilds };
 
   // APP STORAGE PERMISSION HOOKS — the submit pin, again, against the bytes this approve will
   // ship: the stored bundle, or for a push-originated request the repo at the reviewed sha (which
@@ -4214,16 +4442,25 @@ async function approveRequestUnderClaim(
   );
 
   // APP STORAGE SCHEMA MIGRATIONS — the approve gate, LAST among the refusals and still before
-  // anything is written (so a refused approve reserves nothing): refused while an earlier run of
-  // the app is unfinished on a collection this version touches, or when a plan could not be
-  // recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
+  // any schema-migration run is written (so a refused approve reserves no migration run):
+  // refused while an earlier run of the app is unfinished on a collection this version touches,
+  // or when a plan could not be recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
   // this approve.
   if (existingAppBlock) {
+    // APP STORAGE ERASE — reserved before the migration reservation, which stays the last refusal.
+    // A refusal after this leaves the erase rows behind; a retried approve re-reserves them, and the
+    // sweep waits while the request is pending. A missing erase-runs table refuses the approve.
+    await reserveStorageEraseRuns({
+      appBlockId: existingAppBlock.id,
+      publishRequestId: request.id,
+      plans: storageMigrations.plans,
+    });
     await reserveStorageMigrationRuns({
       appBlockId: existingAppBlock.id,
       publishRequestId: request.id,
       manifest,
-      plans: storageMigrations.plans,
+      plans: storageRuns.plans,
+      reindex: storageRuns.reindex,
     });
   }
 
@@ -5224,6 +5461,24 @@ async function approveRequestUnderClaim(
     message: commitMessage,
     replaceAllFiles: true,
   });
+  // The window the next request's pusher check reads starts here. This commit's webhook records it
+  // too; this write keeps a lost delivery from reading as an unrecorded gap.
+  {
+    const { recordAppBlockPush } = await import('./app-block-push-ledger.service');
+    await recordAppBlockPush({
+      slug: request.slug,
+      beforeSha: null,
+      afterSha: forgejoCommitSha,
+      pusherUserId: null,
+    }).catch((err) =>
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[approveRequest] push ledger row for ${request.slug}@${forgejoCommitSha} not written: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      )
+    );
+  }
 
   // (6) Stamp the approved sha onto the app_blocks row and finalise the
   // publish request. These two writes are the durable proof that THIS sha
@@ -5360,7 +5615,7 @@ async function approveRequestUnderClaim(
   // production documents. Recorded synchronously, run in the background, resumed by the
   // `run-storage-migrations` job. LOG-AND-CONTINUE: never fails an approve whose code is
   // committed (`startStorageMigrationsOnApprove` never rejects).
-  if (storageMigrations.plans.size > 0) {
+  if (storageRuns.plans.size > 0 || storageRuns.reindex.size > 0) {
     try {
       const { startStorageMigrationsOnApprove } = await import(
         '~/server/services/apps/storage-migration-run.service'
@@ -5368,7 +5623,8 @@ async function approveRequestUnderClaim(
       await startStorageMigrationsOnApprove({
         publishRequestId: request.id,
         appBlockId,
-        plans: storageMigrations.plans,
+        plans: storageRuns.plans,
+        reindex: storageRuns.reindex,
       });
     } catch (err) {
       // eslint-disable-next-line no-console

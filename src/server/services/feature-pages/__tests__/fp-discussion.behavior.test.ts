@@ -98,6 +98,40 @@ const post = async (
 const UNKNOWN_LATER = 'urn:data.civitai.com:feature-pages/requests/dropped-later';
 
 describe('posting', () => {
+  it('refuses an account with no username before anything is written or sent, moderators included', async () => {
+    const parent = await post('a parent');
+    for (const [username, isModerator] of [
+      [null, false],
+      ['', false],
+      ['  ', false],
+      [null, true],
+    ] as const) {
+      const ctx = { user: { id: OTHER, username, isModerator }, track: {} } as never;
+      for (const over of [{}, { parent: parent.comment.urn! }])
+        await expect(
+          comments.postFeaturePageComment(ctx, {
+            requestId: `nameless-${++seq}`,
+            subject: SUBJECT,
+            text: 'no name yet',
+            ...over,
+          })
+        ).rejects.toMatchObject({
+          code: 'PRECONDITION_FAILED',
+          message: 'Set a username on your account to comment.',
+        });
+    }
+    expect(
+      await q(`SELECT count(*)::int AS n FROM "CommentV3" WHERE "userId" = $1`, [OTHER])
+    ).toEqual([{ n: 0 }]);
+    expect(
+      await q(`SELECT count(*)::int AS n FROM "FeaturePageCommentMirror" WHERE "userId" = $1`, [
+        OTHER,
+      ])
+    ).toEqual([{ n: 0 }]);
+    // The parent's own post is the only one the platform saw.
+    expect(posts().map((p) => p.uid)).toEqual([AUTHOR]);
+  });
+
   it('writes one comment and one mirror row, and once its scan is clean posts it once under a mirror key, not the client requestId', async () => {
     const reply = await comments.postFeaturePageComment(ctxFor(AUTHOR), {
       requestId: 'req-1',
@@ -350,6 +384,25 @@ describe('edits', () => {
     } as never);
   });
 
+  it('refuses an author who no longer has a username, writing nothing', async () => {
+    const { comment } = await post('first words');
+    const ctx = { user: { id: AUTHOR, username: ' ', isModerator: false }, track: {} } as never;
+    await expect(
+      comments.editFeaturePageComment(ctx, {
+        requestId: `e${++seq}`,
+        comment: comment.urn!,
+        text: 'renamed away',
+      })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'Set a username on your account to comment.',
+    });
+    expect(await q(`SELECT content FROM "CommentV3" WHERE id = $1`, [comment.sourceId])).toEqual([
+      { content: expect.stringContaining('first words') },
+    ]);
+    expect(await mirrorRow(comment.sourceId)).toMatchObject({ version: 1 });
+  });
+
   it('posts a new version under the same urn, shown, under a key of its own', async () => {
     const { comment } = await post('first words');
     const urn = comment.urn!;
@@ -534,25 +587,29 @@ describe('retracts', () => {
     expect((await mirrorRow(clean.sourceId)).goneCause).toBe('author');
   });
 
-  it('the hide toggle hides a Feature Pages comment and answers an error on the unhide, which leaves it hidden', async () => {
+  it('the site hide toggle refuses a Feature Pages comment either way: the moderator app hides it', async () => {
     const { toggleHideCommentV3Handler } = await import(
       '~/server/controllers/commentv3.controller'
     );
     const { comment } = await post('to hide');
-    await toggleHideCommentV3Handler({
-      ctx: handlerCtx(OTHER, true),
-      input: { id: comment.sourceId },
-    });
-    await expect(
-      toggleHideCommentV3Handler({ ctx: handlerCtx(OTHER, true), input: { id: comment.sourceId } })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(
+    const hiddenNow = async () =>
       (
         await q<{ hidden: boolean }>(`SELECT hidden FROM "CommentV3" WHERE id = $1`, [
           comment.sourceId,
         ])
-      )[0].hidden
-    ).toBe(true);
+      )[0].hidden;
+    const toggle = () =>
+      toggleHideCommentV3Handler({ ctx: handlerCtx(OTHER, true), input: { id: comment.sourceId } });
+    await expect(toggle()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Hide or unhide this comment from the moderator app.',
+    });
+    expect(await hiddenNow()).toBe(false);
+    await q(`UPDATE "CommentV3" SET hidden = true, "hiddenAt" = now() WHERE id = $1`, [
+      comment.sourceId,
+    ]);
+    await expect(toggle()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await hiddenNow()).toBe(true);
   });
 
   it("an author's retract takes the comment away", async () => {

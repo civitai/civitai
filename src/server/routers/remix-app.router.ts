@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { credentialViews } from '~/server/auth/full-user-credential';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import {
   listRemixApps,
@@ -103,6 +104,7 @@ function callerOf(ctx: Context & { user: SessionUser }): Omit<RemixAppCaller, 't
     features: ctx.features,
     isGreenDomain: ctx.domain === 'green',
     isApiCaller: ctx.apiKeyId != null,
+    ownerView: credentialViews(ctx).asOwner,
     track: ctx.track,
   };
 }
@@ -142,6 +144,7 @@ const remixAppAdminRouter = router({
         slug: remixAppSlugSchema,
         sha256: z.string().regex(/^[a-f0-9]{64}$/),
         seenReview: z.enum(REMIX_REVIEW_STATES),
+        shown: z.enum(['spec', 'source']).optional(),
         decision: z.enum(['approved', 'rejected']),
         mature: z.boolean().optional(),
         reason: z.enum(REMIX_REJECT_REASONS).optional(),

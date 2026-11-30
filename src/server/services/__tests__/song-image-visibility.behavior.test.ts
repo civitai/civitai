@@ -1,4 +1,4 @@
-import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -117,6 +117,7 @@ beforeAll(async () => {
     CREATE TABLE "Bounty" (id int PRIMARY KEY, "userId" int, availability "Availability" DEFAULT 'Public');
     CREATE TABLE "BountyEntry" (id int PRIMARY KEY, "bountyId" int NOT NULL, "userId" int);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
+    ${postModelTablesSql};
 
     INSERT INTO "Model" VALUES (1, ${OWNER});
     INSERT INTO "ModelVersion" VALUES (1, 1);

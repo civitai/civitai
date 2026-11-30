@@ -1,4 +1,4 @@
-import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -163,6 +163,7 @@ beforeAll(async () => {
       (${ALL_LEVELS}, ${ENTRANT}, ${SCHEDULED_BLOCKED_RATING_ENTRY}),
       (${ACTIVE}, ${BLOCKER}, ${SCHEDULED_ENTRY_OF_BLOCKER});
     ${serverCopyTablesSql};
+    ${postModelTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);

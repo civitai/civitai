@@ -317,12 +317,14 @@ const loadModelVersion = async ({
     const regularResources = allResources.filter((r) => !isLinkedComponent(r.settings));
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
-    const linkedFileIds = [
-      ...new Set(
-        linkedComponentResources.map((r) => (r.settings as LinkedComponentSettings).fileId)
-      ),
-    ].filter(Boolean);
-    const linkedFileDataMap = await getLinkedFileData(linkedFileIds);
+    const linkedFileDataMap = await getLinkedFileData(
+      linkedComponentResources
+        .map((r) => ({
+          fileId: (r.settings as LinkedComponentSettings).fileId,
+          modelVersionId: r.resource.id,
+        }))
+        .filter((l) => !!l.fileId)
+    );
 
     const linkedComponents = selectLiveLinkedComponents(
       linkedComponentResources.map((r) => {

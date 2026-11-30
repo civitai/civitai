@@ -16,6 +16,7 @@ import (
 	"github.com/civitai/civitai/apps/beacon-go/internal/fallback"
 	"github.com/civitai/civitai/apps/beacon-go/internal/safe"
 	"github.com/civitai/civitai/apps/beacon-go/internal/shadow"
+	"github.com/civitai/civitai/apps/beacon-go/internal/tracker"
 )
 
 // The modes (BEACON_GO_MODE).
@@ -28,16 +29,27 @@ const (
 	ModeServe = "serve"
 )
 
-// Writer queues tracker rows (tracker.Client).
+// Writer queues rows (tracker.Client: the tracker service, or the direct ClickHouse inserts).
 type Writer interface {
+	// Enqueue queues one row; a full queue drops it (ping and pulse write one row each).
 	Enqueue(w beacon.Write) bool
+	// Reserve holds room for n rows, or reports (false, nothing held) that the queue cannot take
+	// them. A track batch reserves in every writer it uses before it queues anything.
+	Reserve(n int) (Reservation, bool)
 }
+
+// Reservation is room a Writer holds for rows (tracker.Reservation): Commit queues them, Cancel
+// gives the room back. Exactly one of the two is called.
+type Reservation = tracker.Reservation
 
 // Server holds what the handlers share.
 type Server struct {
-	Engine  *beacon.Engine
-	Mode    string
-	Writer  Writer       // serve mode: where rows go (nil in shadow mode: nothing is ever written)
+	Engine *beacon.Engine
+	Mode   string
+	Writer Writer // serve mode: where tracker rows go (nil in shadow mode: nothing is ever written)
+	// Inserts is where direct ClickHouse rows go (serve mode with the impressions or the feed rows
+	// sink on: the impression and feed events inserts; nil otherwise, and always nil in shadow mode).
+	Inserts Writer
 	Proxy   http.Handler // serve mode: the Node app, for every fallback
 	Metrics *Metrics
 	Log     *slog.Logger
@@ -46,6 +58,11 @@ type Server struct {
 	ShadowQueue chan struct{}
 	// ComputeBudget bounds one computation (the session read is its only I/O).
 	ComputeBudget time.Duration
+	// TrackBatchServe is BEACON_GO_TRACK_BATCH_SERVE (default off). Off, every /api/track/batch
+	// request the public listener receives is proxied to the Node app unchanged (fallback reason
+	// `disabled`), whatever share of that route the ingress sends here. Its shadow compare endpoint
+	// runs either way, and never writes.
+	TrackBatchServe bool
 
 	shadowMu sync.Mutex
 	closing  bool
@@ -70,12 +87,20 @@ func (s *Server) panicked(where string, err error) {
 	}
 }
 
-// PublicMux routes the two beacons; every other path is proxied (it should never arrive: the
-// ingress routes only these two here).
+// Routes are the public path of each endpoint.
+var Routes = map[string]string{
+	beacon.EndpointPing:       "/api/internal/ping",
+	beacon.EndpointPulse:      "/api/internal/pulse",
+	beacon.EndpointTrackBatch: "/api/track/batch",
+}
+
+// PublicMux routes the beacons; every other path is proxied (it should never arrive: the ingress
+// routes only these here).
 func PublicMux(s *Server) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/internal/ping", func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, beacon.EndpointPing) })
-	mux.HandleFunc("/api/internal/pulse", func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, beacon.EndpointPulse) })
+	for _, endpoint := range Endpoints {
+		mux.HandleFunc(Routes[endpoint], func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, endpoint) })
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if s.Proxy == nil {
 			http.NotFound(w, r)
@@ -94,21 +119,28 @@ func InternalMux(s *Server, metrics http.Handler) *http.ServeMux {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	mux.HandleFunc(ShadowPath(beacon.EndpointPing), func(w http.ResponseWriter, r *http.Request) {
-		s.shadowHandler(w, r, beacon.EndpointPing) //nolint:contextcheck // compared after the 202 on a background context: it must outlive the request
-	})
-	mux.HandleFunc(ShadowPath(beacon.EndpointPulse), func(w http.ResponseWriter, r *http.Request) {
-		s.shadowHandler(w, r, beacon.EndpointPulse) //nolint:contextcheck // compared after the 202 on a background context: it must outlive the request
-	})
+	for _, endpoint := range Endpoints {
+		mux.HandleFunc(ShadowPath(endpoint), func(w http.ResponseWriter, r *http.Request) {
+			s.shadowHandler(w, r, endpoint) //nolint:contextcheck // compared after the 202 on a background context: it must outlive the request
+		})
+	}
 	return mux
 }
 
-// ShadowPath is the internal compare path for an endpoint (the sampler appends it to
-// BEACON_GO_SHADOW_URL).
-func ShadowPath(endpoint string) string { return "/internal/shadow/api/internal/" + endpoint }
+// ShadowPath is the internal compare path for an endpoint, `/internal/shadow` + its public route
+// (the sampler appends it to BEACON_GO_SHADOW_URL: beaconGoShadowUrl in
+// src/server/beacon/beacon-go-shadow.ts).
+func ShadowPath(endpoint string) string { return "/internal/shadow" + Routes[endpoint] }
 
 // serve answers one beacon, or proxies it to the Node app on a fallback.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, endpoint string) {
+	if endpoint == beacon.EndpointTrackBatch && !s.TrackBatchServe {
+		// The switch is off: the request goes to the Node app as it came, body unread.
+		s.Metrics.Fallbacks.WithLabelValues(endpoint, "serve", ReasonDisabled).Inc()
+		s.Metrics.Requests.WithLabelValues(endpoint, "fallback").Inc()
+		s.proxy(w, r)
+		return
+	}
 	// Read at most one byte past Next's limit; a longer body is Next's 413 to give.
 	body, err := io.ReadAll(io.LimitReader(r.Body, beacon.MaxBody+1))
 	if err != nil {
@@ -129,24 +161,125 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, endpoint string) 
 				reason = "panic"
 			}
 		}
-		s.Metrics.Fallbacks.WithLabelValues(endpoint, "serve", reason).Inc()
-		s.Metrics.Requests.WithLabelValues(endpoint, "fallback").Inc()
-		if s.Proxy == nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		// The proxy reads the body from the start: what was read, then whatever is left.
-		r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
-		s.Proxy.ServeHTTP(w, r)
+		s.fallBack(w, r, endpoint, reason, body)
 		return
 	}
-	if s.Writer != nil {
-		for _, wr := range out.Writes {
-			s.Writer.Enqueue(wr)
-		}
+	if reason := s.enqueue(endpoint, out.Writes); reason != "" {
+		s.fallBack(w, r, endpoint, reason, body)
+		return
 	}
 	s.Metrics.Requests.WithLabelValues(endpoint, "served").Inc()
+	if endpoint == beacon.EndpointTrackBatch {
+		s.Metrics.TrackBatchAnswered.WithLabelValues("serve", beacon.SinksLabel(out.Sinks), "served").Inc()
+		s.Metrics.countRows("serve", out.Writes)
+	}
 	WriteResponse(w, out.Response)
+}
+
+// fallBack counts a served-path fallback and proxies the request to the Node app with its whole body
+// (body is what was already read).
+func (s *Server) fallBack(w http.ResponseWriter, r *http.Request, endpoint, reason string, body []byte) {
+	s.Metrics.Fallbacks.WithLabelValues(endpoint, "serve", reason).Inc()
+	s.Metrics.Requests.WithLabelValues(endpoint, "fallback").Inc()
+	// The proxy reads the body from the start: what was read, then whatever is left.
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
+	s.proxy(w, r)
+}
+
+// enqueue hands a served request's rows to their writers: "" when they took them, else the fallback
+// reason, and then nothing is queued.
+//
+// Ping and pulse write one tracker row, queued with Enqueue (a full queue drops and counts it).
+//
+// A row whose writer is not configured is never dropped behind a 200: the whole request falls back
+// (ReasonNoWriter), so Node writes it.
+//
+// A track batch is queued whole or not at all, across BOTH writers: its tracker rows (up to
+// beacon.TrackBatchMax) and its direct inserts (one JSONEachRow insert per impression event, as
+// Tracker.impressions inserts, and one for the batch's feed events rows) are first reserved in their
+// queues, and queued only when both reservations hold. If either queue cannot take its share, nothing is queued, the other reservation
+// is released, and false hands the whole request to Node, so no 200 answers a partly written batch
+// and no row is written by both services.
+func (s *Server) enqueue(endpoint string, writes []beacon.Write) string {
+	if endpoint != beacon.EndpointTrackBatch {
+		if len(writes) > 0 && s.Writer == nil {
+			return ReasonNoWriter
+		}
+		for _, wr := range writes {
+			s.Writer.Enqueue(wr)
+		}
+		return ""
+	}
+	var rows, inserts []beacon.Write
+	for i := 0; i < len(writes); {
+		wr := writes[i]
+		if wr.Sink != beacon.SinkClickHouse {
+			rows = append(rows, wr)
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(writes) && writes[j].Sink == beacon.SinkClickHouse && writes[j].Table == wr.Table && writes[j].Insert == wr.Insert {
+			j++
+		}
+		inserts = append(inserts, InsertOf(writes[i:j]))
+		i = j
+	}
+	if (len(rows) > 0 && s.Writer == nil) || (len(inserts) > 0 && s.Inserts == nil) {
+		return ReasonNoWriter
+	}
+	var tracked, inserted Reservation
+	var ok bool
+	if len(rows) > 0 {
+		if tracked, ok = s.Writer.Reserve(len(rows)); !ok {
+			return ReasonTrackQueueFull
+		}
+	}
+	if len(inserts) > 0 {
+		if inserted, ok = s.Inserts.Reserve(len(inserts)); !ok {
+			if tracked != nil {
+				tracked.Cancel()
+			}
+			return ReasonTrackQueueFull
+		}
+	}
+	if tracked != nil {
+		tracked.Commit(rows)
+	}
+	if inserted != nil {
+		inserted.Commit(inserts)
+	}
+	return ""
+}
+
+// InsertOf is one direct insert of rows (all of one table): their JSONEachRow body, one row per line,
+// and their count (Rows), which the insert writer counts its rows by.
+func InsertOf(rows []beacon.Write) beacon.Write {
+	body := make([][]byte, len(rows))
+	for i, r := range rows {
+		body[i] = r.Body
+	}
+	return beacon.Write{Table: rows[0].Table, Body: bytes.Join(body, []byte("\n")), Sink: beacon.SinkClickHouse, Insert: rows[0].Insert, Rows: len(rows)}
+}
+
+// ReasonDisabled is the fallback reason of a /api/track/batch request while TrackBatchServe is off.
+const ReasonDisabled = "disabled"
+
+// ReasonTrackQueueFull is the fallback reason of a served /api/track/batch request whose rows the
+// tracker queue cannot all take (it is too full, or the client is closing).
+const ReasonTrackQueueFull = "track-queue-full"
+
+// ReasonNoWriter is the fallback reason of a served request with rows for a writer this process was
+// not given (a wiring mistake): Node writes them rather than this service answering 200 and losing them.
+const ReasonNoWriter = "no-writer"
+
+// proxy hands a request to the Node app; without one (never in serve mode) it is a 503.
+func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+	if s.Proxy == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	s.Proxy.ServeHTTP(w, r)
 }
 
 // WriteResponse writes a computed response. No Content-Type is sniffed: Node's res.send of a string
@@ -226,12 +359,23 @@ func (s *Server) compare(ctx context.Context, endpoint string, sample *shadow.Sa
 	}
 	cctx, cancel := context.WithTimeout(ctx, s.budget())
 	defer cancel()
-	out, err := safe.Call(func() (beacon.Outcome, error) { return s.Engine.Compute(cctx, endpoint, req) })
+	// Every ported sink, whatever the serve switches: the comparison measures the whole port, and the
+	// `sinks` label says which switches each answered batch needs.
+	out, err := safe.Call(func() (beacon.Outcome, error) { return s.Engine.ComputeShadow(cctx, endpoint, req) })
 	if errors.As(err, new(*safe.PanicError)) {
 		s.panicked("shadow", err)
 	}
 	v := shadow.Compare(out, err, sample.Node)
 	s.Metrics.ShadowCompare.WithLabelValues(endpoint, v.Result).Inc()
+	if endpoint == beacon.EndpointTrackBatch && v.Result != shadow.ResultFallback && v.Result != shadow.ResultError {
+		result := "match"
+		if v.Result != shadow.ResultMatch {
+			result = "mismatch"
+		}
+		s.Metrics.TrackBatchAnswered.WithLabelValues("shadow", beacon.SinksLabel(out.Sinks), result).Inc()
+		// Computed only: nothing is written in shadow mode.
+		s.Metrics.countRows("shadow", out.Writes)
+	}
 	switch v.Result {
 	case shadow.ResultFallback:
 		s.Metrics.Fallbacks.WithLabelValues(endpoint, "shadow", v.Reason).Inc()

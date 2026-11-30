@@ -8,6 +8,7 @@ import {
   getUserWorkflowsByIds,
   isWorkflowSource,
 } from '$lib/server/user-workflows.service';
+import { nameWorkflowResources } from '$lib/server/workflow-resources.service';
 
 // The pages that mount the panel. This read is wider than any page's own content — an account's full
 // off-site generation history, prompts and signed media included, for work never published to the site
@@ -23,7 +24,8 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
   const ids = url.searchParams.get('ids');
   if (ids !== null) {
     try {
-      return json(await getUserWorkflowsByIds(userId, ids));
+      const result = await getUserWorkflowsByIds(userId, ids);
+      return json({ ...result, items: await nameWorkflowResources(result.items) });
     } catch (e) {
       console.error('[user-workflows] by-id query failed', e);
       return json({ error: 'Could not reach the orchestrator.' }, { status: 503 });
@@ -40,13 +42,12 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
   const source = isWorkflowSource(sourceParam) ? sourceParam : undefined;
 
   try {
-    return json(
-      await getUserGeneratedWorkflows(userId, {
-        take: take !== undefined && Number.isInteger(take) ? take : undefined,
-        cursor,
-        source,
-      })
-    );
+    const page = await getUserGeneratedWorkflows(userId, {
+      take: take !== undefined && Number.isInteger(take) ? take : undefined,
+      cursor,
+      source,
+    });
+    return json({ ...page, items: await nameWorkflowResources(page.items) });
   } catch (e) {
     console.error('[user-workflows] query failed', e);
     const timedOut = e instanceof Error && e.name === 'TimeoutError';

@@ -104,7 +104,7 @@ const WRITE_SITE_LEDGER: Record<string, { decision: Decision; sites: number }> =
   },
   'src/server/services/collection.service.ts#upsertCollection': {
     decision: 'nested-strip',
-    sites: 1,
+    sites: 2,
   },
   'src/server/services/user-profile.service.ts#updateUserProfile': {
     decision: 'nested-server-literal',

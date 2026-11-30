@@ -2462,6 +2462,15 @@ export interface AppBlockBuildAttempt {
   createdAt: Date;
 }
 
+export interface AppBlockPush {
+  id: bigint;
+  slug: string;
+  beforeSha: string | null;
+  afterSha: string;
+  pusherUserId: number | null;
+  createdAt: Date;
+}
+
 export interface AppAssistantSessionLink {
   id: number;
   userId: number;
@@ -5010,6 +5019,7 @@ export interface ImageRemovalConfirmation {
   violationDetails: string | null;
   source: string;
   reportIds: number[];
+  joinedByIds: number[];
   status: string;
   decidedById: number | null;
   decidedAt: Date | null;

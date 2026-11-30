@@ -1,4 +1,3 @@
-import type { ScanLabelCard } from '$lib/server/scan-label.service';
 import { z } from 'zod';
 import { DAY_MS } from '$lib/format';
 
@@ -77,6 +76,8 @@ export const BLOCK_REASON_IDS = BLOCK_REASONS.map((r) => r.id) as [BlockReason, 
 export const CSAM_HOLD_REASON: BlockReason = 'csam-realistic';
 /** `voidReason` of an item a `CSAM_HOLD_REASON` vote took out of labelling. */
 export const CSAM_HOLD_VOID_REASON = 'csam-hold';
+/** `voidReason` of an open item whose image was blocked outside the queue, or deleted. */
+export const BLOCKED_ELSEWHERE_VOID_REASON = 'blocked-elsewhere';
 /** The one reason that needs a comment. */
 export const REASON_NEEDING_COMMENT: BlockReason = 'other';
 export const REASON_COMMENT_MAX = 500;
@@ -143,6 +144,19 @@ export type QuotaRow = {
   quota: number;
   onRoster: boolean;
   days: { day: string; votes: number; status: QuotaStatus }[];
+};
+
+export type ScanLabelCard = {
+  itemId: number;
+  imageId: number;
+  /** The claim's opaque token: what the page carries instead of either id. */
+  token: string;
+  url: string;
+  type: string;
+  name: string | null;
+  width: number | null;
+  height: number | null;
+  leaseExpiresAt: Date;
 };
 
 /** Where a card's media is served: keyed by the claim token, like the vote. */

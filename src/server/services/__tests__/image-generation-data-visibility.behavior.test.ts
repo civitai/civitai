@@ -1,4 +1,4 @@
-import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -99,6 +99,7 @@ beforeAll(async () => {
       status text NOT NULL
     );
     ${serverCopyTablesSql};
+    ${postModelTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
@@ -179,7 +180,12 @@ function ctxFor(viewer: Viewer, { canViewNsfw = true, crawler = false, scopedTok
     }),
     user: viewer.userId ? { id: viewer.userId, isModerator: viewer.isModerator } : undefined,
     features: { canViewNsfw },
-    req: { headers: crawler ? { 'x-civitai-verified-bot': 'googlebot' } : {} },
+    req: {
+      headers: {
+        host: 'example.test',
+        ...(crawler ? { 'x-civitai-verified-bot': 'googlebot' } : {}),
+      },
+    },
     cache: { edgeTTL: 60, browserTTL: 60, staleWhileRevalidate: 30 },
   } as unknown as MediaViewer & { cache: { edgeTTL: number } };
 }

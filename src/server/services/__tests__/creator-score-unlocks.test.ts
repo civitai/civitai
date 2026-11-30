@@ -185,7 +185,14 @@ describe('creator score unlock registry', () => {
     const { minScore } = unlock('challenge-create');
     const scoreMet = (scoreTotal: number) =>
       buildCreateEligibility({
-        standing: { scoreTotal, bannedAt: null, muted: false, deletedAt: null, activePoints: 0 },
+        standing: {
+          scoreTotal,
+          bannedAt: null,
+          muted: false,
+          deletedAt: null,
+          participationBanned: false,
+          activePoints: 0,
+        },
         recentCount: 0,
         activeCount: 0,
       }).requirements.find((r) => r.key === 'score')?.met;

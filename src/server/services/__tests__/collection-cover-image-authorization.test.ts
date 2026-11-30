@@ -70,7 +70,7 @@ describe('updateCollectionCoverImage authorization', () => {
 
     await expect(
       updateCollectionCoverImage({
-        input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OUTSIDER_ID },
+        input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OUTSIDER_ID, ownerView: true },
       })
     ).rejects.toThrowError(/permission/i);
 
@@ -81,7 +81,7 @@ describe('updateCollectionCoverImage authorization', () => {
     arrangeCollection();
 
     const result = await updateCollectionCoverImage({
-      input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID },
+      input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID, ownerView: true },
     });
 
     expect(result).toMatchObject({ id: COLLECTION_ID });
@@ -100,7 +100,7 @@ describe('updateCollectionCoverImage authorization', () => {
     try {
       await expect(
         updateCollectionCoverImage({
-          input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID },
+          input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID, ownerView: true },
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
       expect(mockDbWrite.collection.update).not.toHaveBeenCalled();
@@ -126,7 +126,7 @@ describe('updateCollectionCoverImage authorization', () => {
 
     await expect(
       updateCollectionCoverImage({
-        input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID },
+        input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID, ownerView: true },
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(mockDbWrite.collection.update).not.toHaveBeenCalled();

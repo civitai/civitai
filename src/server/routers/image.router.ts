@@ -1,4 +1,9 @@
-import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { TRPCError } from '@trpc/server';
+import {
+  credentialViews,
+  isSessionOrFullUserKey,
+  ownerOrModeratorViewer,
+} from '~/server/auth/full-user-credential';
 import { canSeeSongs } from '~/server/services/image-visibility.service';
 import * as z from 'zod';
 import { CacheTTL } from '~/server/common/constants';
@@ -143,7 +148,7 @@ export const imageRouter = router({
     .query(({ input, ctx }) =>
       getImageDetail({
         ...input,
-        userId: ctx.user?.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user?.isModerator,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         music: canSeeSongs(ctx.user ?? undefined),
@@ -344,9 +349,19 @@ export const imageRouter = router({
   getMyImages: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getMyImagesInput)
-    .query(({ input, ctx }) =>
-      getMyImages({ ...input, userId: ctx.user.id, servableLevels: requestServableLevels(ctx) })
-    ),
+    .query(({ input, ctx }) => {
+      // FORBIDDEN, not an empty list: an empty library would read to an app as "no images".
+      if (!credentialViews(ctx).asOwner)
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Listing your own images needs a signed-in session or a full-access API key',
+        });
+      return getMyImages({
+        ...input,
+        userId: ctx.user.id,
+        servableLevels: requestServableLevels(ctx),
+      });
+    }),
   getAppealState: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)

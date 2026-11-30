@@ -73,6 +73,7 @@ import {
 } from './appInAppTelemetry';
 import { sendBlockRender } from './sendBlockRender';
 import { effectiveSandboxIsOpaque, intersectSandbox } from './sandbox';
+import { useAppFrameOriginPolicy } from './useAppFrameOriginPolicy';
 import {
   projectBlockInitContext,
   projectBlockInitMaturity,
@@ -416,6 +417,7 @@ export function AppBlockChrome({
   launchOrigin = 'store',
   getRecentFailures,
   appRoute,
+  actions,
 }: {
   blockInstanceId: string;
   /** The approved AppBlock id of the running app. When present, the ⋯ menu
@@ -474,6 +476,11 @@ export function AppBlockChrome({
   getRecentFailures?: () => AppFeedbackRecentError[];
   /** The app's own route on the page host, attached to a feedback report. */
   appRoute?: string;
+  /**
+   * The mounter's own controls, first in the trailing cluster (before feedback and ⋮).
+   * Host-rendered, never from the app's iframe.
+   */
+  actions?: ReactNode;
 }) {
   // Gate the platform-nav "Review" item with the SAME greppable predicate the
   // /apps/review page + its server gate use (isAppReviewer), so the run-nav
@@ -961,10 +968,11 @@ export function AppBlockChrome({
             onOpenReview={setReviewListingId}
           />
         )}
-        {/* The trailing cluster: the feedback button, then the ⋮ trigger, with a tighter gap
-          than the bar's own so the pair reads as one group of app actions. The button renders
-          its own gates and may be null. */}
+        {/* The trailing cluster: the mounter's actions, the feedback button, then the ⋮ trigger,
+          with a tighter gap than the bar's own so they read as one group of app actions. The
+          feedback button renders its own gates and may be null. */}
         <Group gap={4} wrap="nowrap">
+          {actions}
           {/* Labelled on a wide bar, icon-only below `sm`: the bar-width test the mobile shell
             uses, but WITHOUT the `isPage` term of the local `compact` above. Two different
             questions, so do not unify them: a narrow model sidebar has no shell but is just as
@@ -1468,11 +1476,26 @@ export function IframeHost({
 
   // The EFFECTIVE sandbox handed to the iframe attribute below. Derive the
   // transport's opaque-origin mode from the SAME string so they can never
-  // drift: unverified (no allow-same-origin) → opaque frame → opaque transport;
-  // internal/verified (has allow-same-origin) → real origin → pinned transport.
+  // drift: no allow-same-origin → opaque frame → opaque transport; a grant from
+  // `mayGrantSameOrigin` (on the BASE src, never the fragment) → real origin →
+  // pinned transport.
+  const frameOriginPolicy = useAppFrameOriginPolicy();
   const effectiveSandbox = useMemo(
-    () => intersectSandbox(install.manifest.iframe?.sandbox, install.trustTier),
-    [install.manifest.iframe?.sandbox, install.trustTier]
+    () =>
+      intersectSandbox(install.manifest.iframe?.sandbox, install.trustTier, {
+        src: baseIframeSrc,
+        appLabel: install.blockId,
+        scopes: install.manifest.scopes,
+        policy: frameOriginPolicy,
+      }),
+    [
+      install.manifest.iframe?.sandbox,
+      install.trustTier,
+      baseIframeSrc,
+      install.blockId,
+      install.manifest.scopes,
+      frameOriginPolicy,
+    ]
   );
   const opaqueOrigin = useMemo(
     () => effectiveSandboxIsOpaque(effectiveSandbox),

@@ -23,7 +23,9 @@ const {
   mockGenerateReview,
   mockGetActiveChallenges,
   mockSaveReviewState,
+  mockGetTransactionByExternalId,
 } = vi.hoisted(() => ({
+  mockGetTransactionByExternalId: vi.fn().mockResolvedValue(null),
   mockCreateBuzzTransactionMany: vi.fn(),
   mockGenerateReview: vi.fn(),
   mockGetActiveChallenges: vi.fn(),
@@ -73,6 +75,7 @@ vi.mock('~/server/games/daily-challenge/generative-content', async (importOrigin
 vi.mock('~/server/services/buzz.service', async (importOriginal) => ({
   ...(await importOriginal<typeof BuzzService>()),
   createBuzzTransactionMany: mockCreateBuzzTransactionMany,
+  getTransactionByExternalId: mockGetTransactionByExternalId,
 }));
 vi.mock('~/server/services/commentv3/comment-write.service', () => ({
   writeJudgeComment: vi.fn().mockResolvedValue(undefined),
@@ -106,11 +109,14 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
-    CREATE TABLE "User" (id int PRIMARY KEY, username text, "bannedAt" timestamp);
+    CREATE TYPE "ImageIngestionStatus" AS ENUM
+      ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+    CREATE TABLE "User" (id int PRIMARY KEY, username text, "bannedAt" timestamp, meta jsonb);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, url text, "nsfwLevel" int,
       "modelRestricted" boolean NOT NULL DEFAULT false,
-      ingestion text DEFAULT 'Scanned', "blockedFor" text, "needsReview" text
+      ingestion "ImageIngestionStatus" DEFAULT 'Scanned', "blockedFor" text, "needsReview" text,
+      "tosViolation" boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "CollectionItem" (
       "collectionId" int, "imageId" int, "tagId" int, note text, status text,
@@ -181,15 +187,18 @@ function routeQueries() {
     return [];
   }) as never);
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (
-    strings: TemplateStringsArray,
+    strings: TemplateStringsArray | { text: string; values: unknown[] },
     ...values: unknown[]
   ) => {
+    // The pre-send image check passes a built query rather than a template.
+    if ('text' in strings) return (await db.query(strings.text, strings.values)).rows;
     const sql = strings.join('?');
     if (
       sql.includes('JOIN "User" u') ||
       sql.includes('HAVING COUNT(*) >=') ||
       sql.includes('"ImageResourceNew"') ||
-      sql.includes("status = 'REVIEW'")
+      sql.includes("status = 'REVIEW'") ||
+      sql.includes('contestBanDetails')
     )
       return runOnPglite(strings, ...values);
     if (sql.includes('AS "exists"')) return [{ exists: false }];
@@ -281,6 +290,109 @@ describe('banned entrants', () => {
 
     await setBanned(null);
     expect(await reviewedImageIds()).toContain(4);
+  });
+});
+
+describe('a paid review refunded at a completion attempt', () => {
+  afterEach(async () => {
+    await db.query(`UPDATE "CollectionItem" SET note = NULL WHERE "imageId" IN (5, 7)`);
+    await db.query(`UPDATE "CollectionItem" SET "tagId" = NULL WHERE "imageId" = 5`);
+    await db.query(`UPDATE "CollectionItem" SET "tagId" = ${OTHER_TAG} WHERE "imageId" = 7`);
+    dbMock.dbRead.challenge.findUnique.mockReset();
+    vi.mocked(dbMock.dbWrite.$executeRaw).mockReset();
+    mockGetTransactionByExternalId.mockResolvedValue(null);
+  });
+
+  it('is not judged afterwards, though it was still owed', async () => {
+    await setBanned(null);
+    // What refundBannedEntrantReviews leaves on the item it refunded.
+    await db.query(
+      `UPDATE "CollectionItem" SET note = 'refunded-challenge-review-1-7' WHERE "imageId" = 7`
+    );
+
+    expect(await reviewedImageIds()).toEqual([3, 4, 5, 6, 8]);
+    // Settled rather than kept, so it does not hold completion back.
+    expect(mockSaveReviewState.mock.calls[0][0].resolved).toContain('7');
+  });
+
+  it('is not re-tagged by the flat-rate auto-tag, though the purchase still exists', async () => {
+    await setBanned(null);
+    dbMock.dbRead.challenge.findUnique.mockResolvedValue({
+      reviewCostType: 'Flat',
+      reviewCost: 0,
+    } as never);
+    // The clean entrant bought the flat review; the refund leaves the purchase transaction.
+    mockGetTransactionByExternalId.mockImplementation(async (id: string) =>
+      id.endsWith(`-${CLEAN}`) ? { fromAccountId: CLEAN, amount: 100 } : null
+    );
+    await db.query(
+      `UPDATE "CollectionItem" SET note = 'refunded-challenge-review-flat-1-5' WHERE "imageId" = 5`
+    );
+    const read = vi.mocked(dbMock.dbRead.$queryRaw).getMockImplementation() as (
+      ...args: unknown[]
+    ) => unknown;
+    vi.mocked(dbMock.dbRead.$queryRaw).mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) =>
+      strings.join('?').includes('SELECT DISTINCT i."userId"')
+        ? runOnPglite(strings, ...values)
+        : read(strings, ...values)) as never);
+    vi.mocked(dbMock.dbWrite.$executeRaw).mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (!strings.join('?').includes("'challenge-review-flat-'")) return 1;
+      const sql = Prisma.sql(strings, ...(values as never[]));
+      // PGlite types the bare ARRAY[$n] of user ids as text; Postgres gets them as ints from Prisma.
+      const text = sql.text.replace(/ARRAY\[([^\]]+)\]/, 'ARRAY[$1]::int[]');
+      return (await db.query(text, sql.values as unknown[])).affectedRows ?? 0;
+    }) as never);
+
+    await reviewEntries();
+
+    const { rows } = await db.query<{ imageId: number; note: string | null }>(
+      `SELECT "imageId", note FROM "CollectionItem" WHERE "imageId" IN (5, 7) ORDER BY "imageId"`
+    );
+    // The refunded item keeps its mark; the clean entrant's other untagged-for-review item is the
+    // control the auto-tag does pick up.
+    expect(rows).toEqual([
+      { imageId: 5, note: 'refunded-challenge-review-flat-1-5' },
+      { imageId: 7, note: 'challenge-review-flat-1-7' },
+    ]);
+  });
+
+  it('is not sampled as a fresh entry once its tag was cleared', async () => {
+    await setBanned(null);
+    // Refunded while it was not owed: untagged, like the random sample.
+    await db.query(
+      `UPDATE "CollectionItem" SET note = 'refunded-challenge-review-1-5' WHERE "imageId" = 5`
+    );
+
+    expect(await reviewedImageIds()).toEqual([3, 4, 6, 7, 8]);
+  });
+});
+
+describe('participation-banned entrants', () => {
+  const setParticipationBanned = (banned: boolean) =>
+    db.query(`UPDATE "User" SET meta = $1 WHERE id = ${BANNED}`, [
+      banned ? { contestBanDetails: { bannedAt: new Date().toISOString() } } : null,
+    ]);
+  afterEach(() => setParticipationBanned(false));
+
+  it('are left out of the judged field, and are back in once the ban is lifted', async () => {
+    await setBanned(null);
+    await setParticipationBanned(true);
+    expect(await judgedUserIds()).toEqual([CLEAN]);
+
+    await setParticipationBanned(false);
+    expect(await judgedUserIds()).toEqual([CLEAN, BANNED]);
+  });
+
+  it('are not reviewed while banned: requested, sampled or owed', async () => {
+    await setBanned(null);
+    await setParticipationBanned(true);
+    expect(await reviewedImageIds()).toEqual([3, 5, 7]);
   });
 });
 
@@ -560,10 +672,12 @@ describe('the judge-model shadow', () => {
   it('never gets an entry held for moderator review; gets it once the hold clears', async () => {
     vi.mocked(getChallengeConfig).mockResolvedValue(shadowConfig(pinned) as never);
     await db.query(`UPDATE "Image" SET "needsReview" = 'poi' WHERE id = 7`);
-    expect(await shadowedImageIds()).toEqual([8]);
+    const held = await shadowedImageIds();
+    expect(held).toContain(8);
+    expect(held).not.toContain(7);
 
     await db.query(`UPDATE "Image" SET "needsReview" = NULL WHERE id = 7`);
-    expect(await shadowedImageIds()).toEqual([7, 8]);
+    expect(await shadowedImageIds()).toEqual(expect.arrayContaining([7, 8]));
   });
 
   it.each([

@@ -667,6 +667,47 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     expect(res._getJSONData()).toEqual({ message: refusal.message, storageHookErrors: problems });
   });
 
+  it('🔴 a stored-manifest extension refusal returns the structured storageExtendsErrors', async () => {
+    const { StorageExtendsRefusal } = await import('~/server/services/apps/storage-extends');
+    const problems = [{ collection: 'notes', reason: 'extends_not_exportable' as const }];
+    const refusal = new StorageExtendsRefusal(problems, ['notes is not exportable']);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(refusal);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(400);
+    expect(res._getJSONData()).toEqual({
+      message: 'storage extends: notes is not exportable',
+      storageExtendsErrors: [{ collection: 'notes', reason: 'extends_not_exportable' }],
+    });
+  });
+
+  it('🔴 an extension the manifest validator refused returns storageExtendsErrors beside manifestErrors', async () => {
+    const { ManifestValidationRefusal } = await import(
+      '~/server/services/blocks/manifest-submit-validation'
+    );
+    const refusal = new ManifestValidationRefusal(
+      ['storage.collections.notes.extends is not available yet'],
+      [{ collection: 'notes', reason: 'extends_not_available' }]
+    );
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(refusal);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(400);
+    expect(res._getJSONData()).toEqual({
+      message: 'Invalid manifest: storage.collections.notes.extends is not available yet',
+      manifestErrors: ['storage.collections.notes.extends is not available yet'],
+      storageExtendsErrors: [{ collection: 'notes', reason: 'extends_not_available' }],
+    });
+  });
+
   it('🔴 a module-graph refusal returns 400 with the structured moduleGraphErrors', async () => {
     const { ModuleGraphRefusal } = await import('~/server/services/blocks/bundle-module-graph');
     const problems = [
@@ -993,7 +1034,8 @@ describe('POST /api/v1/blocks/submit-version — staff platform updates', () => 
     expect(res._getJSONData()).toEqual({
       message: refusal.message,
       code: 'platform_update_missing',
-      details: { updates: missing },
+      // The owner reads the official sender, never the staff member's username.
+      details: { updates: [{ ...missing[0], by: 'CivitaiOfficial (App Assistant)' }] },
     });
   });
 

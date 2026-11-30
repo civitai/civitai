@@ -24,6 +24,7 @@ import {
 import { canSeeSongs, songsHiddenSql } from '~/server/services/song-visibility-sql';
 import { BlockedByUsers, getBlockedPairIds } from '~/server/services/user-preferences.service';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
+import { postModelVisibleSql } from '~/server/utils/poi-model-visibility';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import type { SessionUser } from '~/types/session';
@@ -122,9 +123,10 @@ export { reportListedImageSql };
 /**
  * Who may fetch a single image by id, as SQL over `"Image" i` with `"Post" p` LEFT JOINed on
  * `i."postId"`. Moderators see everything. An image with a post needs it published and not
- * Private (or the viewer to own it). A postless image needs the viewer to own it, or to be the
- * cover of a readable article, or an image of a viewable bounty. A service review image opens only
- * where the caller opts in (`shownReviewImageLevels`).
+ * Private (or the viewer to own it), on a model the viewer may see or a post the viewer wrote
+ * (`postModelVisibleSql`). A postless image needs the
+ * viewer to own it, or to be the cover of a readable article, or an image of a viewable bounty. A
+ * service review image opens only where the caller opts in (`shownReviewImageLevels`).
  */
 export function imageVisibilityConditions({
   userId,
@@ -228,6 +230,7 @@ export function imageVisibilityConditions({
       }
     )`,
     Prisma.sql`(i."postId" IS NULL OR p."availability" != 'Private' OR p."userId" = ${userId})`,
+    postModelVisibleSql('p', { id: userId }),
     // A Blocked-level rating is a ToS removal (or a pending-Blocked verdict awaiting
     // mod review) — never serve it by direct id to anyone but the owner. Feeds already
     // drop it via the browsingLevel mask; single-image fetch had no equivalent gate.

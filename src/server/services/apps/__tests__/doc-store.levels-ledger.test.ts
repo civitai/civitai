@@ -43,7 +43,13 @@ const PREDICATE = 'sharedDocLevelVisible(';
 const READS_BODY = /\bd\.data\b|docColumns\(|LEVEL_STREAM_COLUMNS\b/;
 
 /** Read paths to other viewers: each has a `_LEVELS` twin that applies the predicate. */
-const GATED = ['SQL_FEED_DOCS_ALL', 'SQL_FEED_DOCS_SINCE', 'SQL_GET_MANY'];
+const GATED = [
+  'SQL_FEED_DOCS_ALL',
+  'SQL_FEED_DOCS_SINCE',
+  'SQL_GET_MANY',
+  // getMany with each document's stamp: a served read (`DocCollection.serve`).
+  'SQL_GET_MANY_MAJOR',
+];
 /** Statements that read a body but never return a shared document to another viewer. */
 const EXEMPT: Record<string, string> = {
   SQL_STAMP_SEQ: "the write's response: the writer's own document",
@@ -57,7 +63,11 @@ const EXEMPT: Record<string, string> = {
   SQL_UNCHANGED_PROBE_TAIL:
     "the unchanged put's probe columns (content hashes, index-row comparison), never a body",
   SQL_MIGRATE_LOCK_DOC: 'a schema migration rewriting the body server-side; returns nothing',
+  SQL_MIGRATE_LOCK_DOC_STAMPED:
+    'the erase purge rewriting the body, or a serve-time reindex reading it, server-side with its stamp; returns nothing',
   SQL_MOD_GET: 'the moderator tooling: moderators see every document',
+  SQL_UNSTAMPED_PAGE:
+    'the stamp backfill reading bodies server-side to infer their stamp; returns nothing',
   SQL_RATER_UNRATED: 'the rater: read server-side to be rated, never returned to a viewer',
   SQL_RATER_GET: 'the rater: one document read server-side to be rated, never returned to a viewer',
   SQL_VIEWER_RECORDS:
@@ -136,6 +146,7 @@ describe('content-level seam ledger', () => {
   it('each gated read path sends its twin when the context carries levels', () => {
     const pairs: Array<[fn: string, plain: string]> = [
       ['getMany', 'SQL_GET_MANY'],
+      ['getMany', 'SQL_GET_MANY_MAJOR'],
       ['feedChanges', 'SQL_FEED_DOCS_SINCE'],
       ['feedDocuments', 'SQL_FEED_DOCS_ALL'],
       ['findSharedByKey', 'SQL_LOOKUP_SHARED_KEY'],

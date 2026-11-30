@@ -88,3 +88,13 @@ export const serverCopyTablesSql = [
     `ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS "scanKey" text`,
   ]),
 ].join(';\n');
+
+/** DDL for a test database that runs `imageVisibilityConditions`: the post's model and its owner-only flag. */
+export const postModelTablesSql = [
+  `ALTER TABLE "Post" ADD COLUMN IF NOT EXISTS "modelVersionId" int`,
+  `CREATE TABLE IF NOT EXISTS "ModelVersion" (id int PRIMARY KEY)`,
+  `ALTER TABLE "ModelVersion" ADD COLUMN IF NOT EXISTS "modelId" int`,
+  `CREATE TABLE IF NOT EXISTS "Model" (id int PRIMARY KEY)`,
+  `ALTER TABLE "Model" ADD COLUMN IF NOT EXISTS "userId" int`,
+  `ALTER TABLE "Model" ADD COLUMN IF NOT EXISTS poi boolean NOT NULL DEFAULT false`,
+].join(';\n');

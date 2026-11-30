@@ -113,7 +113,13 @@ beforeEach(() => {
 
 const save = (input: Record<string, unknown>) =>
   saveItemInCollections({
-    input: { type: 'Image', userId: SUBMITTER_ID, removeFromCollectionIds: [], ...input } as never,
+    input: {
+      type: 'Image',
+      userId: SUBMITTER_ID,
+      removeFromCollectionIds: [],
+      ownerView: true,
+      ...input,
+    } as never,
   });
 
 describe('saveItemInCollections with an image', () => {
@@ -142,6 +148,18 @@ describe('saveItemInCollections with an image', () => {
       save({ imageId: HIDDEN_IMAGE, collections: [{ collectionId: COLLECTION_ID }], ...viewer })
     ).resolves.toBe('added');
     expect(mockDbWrite.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses the image's owner on a scoped key (no owner's view)", async () => {
+    await expect(
+      save({
+        imageId: HIDDEN_IMAGE,
+        collections: [{ collectionId: COLLECTION_ID }],
+        userId: HIDDEN_IMAGE_OWNER,
+        ownerView: false,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockDbWrite.$transaction).not.toHaveBeenCalled();
   });
 
   it('refuses before a contest is consulted', async () => {
@@ -335,9 +353,9 @@ describe('saveItemInCollections with an image', () => {
   });
 });
 
-const bulk = (imageIds: number[], userId = SUBMITTER_ID) =>
+const bulk = (imageIds: number[], userId = SUBMITTER_ID, ownerView = true) =>
   bulkSaveItems({
-    input: { collectionId: COLLECTION_ID, imageIds, userId } as never,
+    input: { collectionId: COLLECTION_ID, imageIds, userId, ownerView } as never,
     permissions: {
       collectionId: COLLECTION_ID,
       read: true,
@@ -391,6 +409,12 @@ describe('bulkSaveItems with images', () => {
   it("lets the image's owner add it", async () => {
     await expect(bulk([HIDDEN_IMAGE], HIDDEN_IMAGE_OWNER)).resolves.toMatchObject({
       imageIds: [HIDDEN_IMAGE],
+    });
+  });
+
+  it("refuses the image's owner on a scoped key (no owner's view)", async () => {
+    await expect(bulk([HIDDEN_IMAGE], HIDDEN_IMAGE_OWNER, false)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
     });
   });
 

@@ -101,15 +101,18 @@ const (
 )
 
 var preHydrateMissReasons = map[string]string{
-	"session-cache-miss":     CacheSessionUser,     // the session user is fetched from the auth hub
-	"session-cache-cleared":  CacheSessionUser,     // a cleared entry is refetched the same way
-	"gallery-settings-miss":  CacheGallerySettings, // the settings are rebuilt from the database
-	"gallery-settings-stale": CacheGallerySettings, // a key from before the SFW hold is rebuilt
-	"blocked-tags-miss":      CacheBlockedTags,     // the blocked-tag list is rebuilt from the database
-	"blocked-tags-stale":     CacheBlockedTags,     // a value Node would replace
-	"user-follows-miss":      CacheUserFollows,     // the follow list is looked up (without the miss computation)
-	"new-creators-miss":      CacheNewCreators,     // the board is read from the database
-	"new-creators-stale":     CacheNewCreators,     // an expired board is refreshed
+	"session-cache-miss":    CacheSessionUser, // the session user is fetched from the auth hub
+	"session-cache-cleared": CacheSessionUser, // a cleared entry is refetched the same way
+	// With FEED_GO_SESSION_HUB_FETCH on, the hub fetch failed: the session entry still missed.
+	"session-hub-invalid":     CacheSessionUser,
+	"session-hub-unavailable": CacheSessionUser,
+	"gallery-settings-miss":   CacheGallerySettings, // the settings are rebuilt from the database
+	"gallery-settings-stale":  CacheGallerySettings, // a key from before the SFW hold is rebuilt
+	"blocked-tags-miss":       CacheBlockedTags,     // the blocked-tag list is rebuilt from the database
+	"blocked-tags-stale":      CacheBlockedTags,     // a value Node would replace
+	"user-follows-miss":       CacheUserFollows,     // the follow list is looked up (without the miss computation)
+	"new-creators-miss":       CacheNewCreators,     // the board is read from the database
+	"new-creators-stale":      CacheNewCreators,     // an expired board is refreshed
 	// model.getAll's hydration falls back on each of these cache misses (on a model data, model tags,
 	// frame, decoration, showcase or official-models miss only without the miss computation).
 	"official-models-miss":  CacheOfficialModels,
@@ -237,9 +240,9 @@ func (s *Server) probeAsPosts(ctx context.Context, req ProbeRequest, rec *hydrat
 	}
 	freq, user, err := s.prepareViewer(ctx, r)
 	if err != nil {
-		return s.probeViewer(ctx, r, false), err
+		return s.probeViewer(ctx, r, s.ServeCrawlers), err
 	}
-	viewer := feedViewerClass(user, false) // as compute reports it
+	viewer := feedViewerClass(user, s.servesCrawler(r)) // as compute reports it
 	_, err = feed.Serve(ctx, probeDeps(s.Deps, rec), freq)
 	return viewer, err
 }
@@ -274,9 +277,9 @@ func (s *Server) probeModelGetAll(ctx context.Context, req ProbeRequest, rec *hy
 	}
 	mreq, user, err := s.prepareModelGetAllViewer(ctx, r)
 	if err != nil {
-		return s.probeViewer(ctx, r, false), err
+		return s.probeViewer(ctx, r, s.ServeCrawlers), err
 	}
-	viewer := feedViewerClass(user, false) // as computeModelGetAll reports it
+	viewer := feedViewerClass(user, s.servesCrawler(r)) // as computeModelGetAll reports it
 	_, err = modelfeed.Serve(ctx, s.Models, mreq)
 	return viewer, err
 }
@@ -305,8 +308,9 @@ func (s *Server) probeV1Images(ctx context.Context, req ProbeRequest, rec *hydra
 // session is read as the prepare step reads it (Resolver.Resolve, read-only; the probe's credentials
 // are redacted), whatever the step's error, which the probe still returns unchanged. "" (unknown)
 // where serving cannot resolve a viewer either: a verified bot on the procedures that hand one back
-// (crawlerAware false: as-posts, model.getAll), an API credential (bearer-token), a session-cache miss.
-// crawlerAware is image.getInfinite's: a verified crawler is its own class (feedViewerClass).
+// (crawlerAware false: as-posts and model.getAll with ServeCrawlers off), an API credential
+// (bearer-token), a session-cache miss. crawlerAware is image.getInfinite's, and the other two's with
+// ServeCrawlers on: a verified crawler is its own class (feedViewerClass).
 func (s *Server) probeViewer(ctx context.Context, r *http.Request, crawlerAware bool) string {
 	crawler := false
 	if crawlerAware {

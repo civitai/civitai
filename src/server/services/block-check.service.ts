@@ -194,6 +194,21 @@ export async function throwIfBlockedByOwners({
   }
 }
 
+/** `throwIfBlockedByOwners` in both directions: either user having blocked the other. */
+export async function throwIfBlockedEitherWay({
+  userId,
+  otherUserId,
+  isModerator,
+}: {
+  userId: number;
+  otherUserId: number | null | undefined;
+  isModerator?: boolean;
+}) {
+  if (isModerator || !otherUserId) return;
+  await throwIfBlockedByOwners({ userId, ownerIds: [otherUserId] });
+  await throwIfBlockedByOwners({ userId: otherUserId, ownerIds: [userId] });
+}
+
 // Throws NotFound (mirroring the read-side block enforcement) when `userId` is
 // blocked by the owner of the content they're trying to interact with.
 export async function throwIfBlockedByEntityOwner({

@@ -102,7 +102,7 @@ const read = (
 ) =>
   getSongCoversForPlayer({
     ids,
-    ctx: { user, features: { canViewNsfw }, req: { headers: {} } } as never,
+    ctx: { user, features: { canViewNsfw }, req: { headers: { host: 'civitai.test' } } } as never,
   });
 
 describe('the global player reads song covers', () => {

@@ -316,6 +316,8 @@ describe('songs and playlists', () => {
           mode: 'Contest',
           read: 'Public',
           userId: 1,
+          // Only a moderator's mode is kept.
+          isModerator: true,
           canUseMusic: true,
         },
       } as never)
@@ -386,7 +388,7 @@ describe('songs and playlists', () => {
       mockDbRead.image.findFirst.mockResolvedValue({ id: SONG } as never);
       const setCover = (imageId: number) =>
         updateCollectionCoverImage({
-          input: { id: COLLECTION_ID, imageId, userId: OWNER_ID },
+          input: { id: COLLECTION_ID, imageId, userId: OWNER_ID, ownerView: true },
         });
       await expect(setCover(SONG)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
       arrange('Music');

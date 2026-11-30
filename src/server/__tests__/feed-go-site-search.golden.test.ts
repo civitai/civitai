@@ -142,11 +142,13 @@ function fakeRes() {
 }
 
 let handler: RouteHandler;
+let createSiteSearchHandlerFor: (d: SiteSearchRouteDeps) => RouteHandler;
 let shadowModule: typeof FeedGoShadowModule;
 
 beforeAll(async () => {
   const { createSiteSearchHandler } = await import('~/pages/api/search/[...path]');
-  handler = createSiteSearchHandler(deps) as unknown as RouteHandler;
+  createSiteSearchHandlerFor = (d) => createSiteSearchHandler(d) as unknown as RouteHandler;
+  handler = createSiteSearchHandlerFor(deps);
   shadowModule = await import('~/server/trpc/feed-go-shadow');
 }, 180_000);
 
@@ -164,7 +166,7 @@ beforeEach(() => {
   });
 });
 
-async function run(fx: Fixture) {
+async function run(fx: Fixture, h: RouteHandler = handler) {
   state.fx = fx;
   const path = fx.request.path.replace(/^\/api\/search\//, '').split('/');
   const req: FakeReq = {
@@ -175,7 +177,7 @@ async function run(fx: Fixture) {
     body: JSON.parse(fx.request.body),
   };
   const res = fakeRes();
-  await handler(req, res, fx.viewer ?? undefined);
+  await h(req, res, fx.viewer ?? undefined);
   return res;
 }
 
@@ -183,8 +185,8 @@ const fixtures = loadFixtures();
 
 describe('feed-go site-search golden fixtures: the real Node answer', () => {
   it('finds the fixtures (a glob that matched nothing would pass every case below)', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(14);
-    expect(fixtures.filter(({ fx }) => !fx.expect.fallback).length).toBeGreaterThanOrEqual(8);
+    expect(fixtures.length).toBeGreaterThanOrEqual(15);
+    expect(fixtures.filter(({ fx }) => !fx.expect.fallback).length).toBeGreaterThanOrEqual(9);
   });
 
   it.each(fixtures.filter(({ fx }) => !fx.expect.fallback).map(({ file, fx }) => [file, fx]))(
@@ -307,4 +309,67 @@ describe('feed-go site-search: the shadow sample the route sends', () => {
     // Finished, not abandoned: the sample is released as a non-200.
     expect(shadow.outcomes).toEqual(['skipped_status']);
   }, 120_000);
+});
+
+/**
+ * The profanity refusal feed-go writes itself with FEED_GO_SEARCH_SERVE_PROFANITY on
+ * (apps/feed-go/testdata/golden/site-search-refusal/refused.json; feed-go's side is
+ * apps/feed-go/internal/server/sitesearch_profanity_answer_test.go). The real handler with a verdict
+ * of profane: its status, the exact text it writes, its own Cache-Control, the queries it checked, and
+ * no backend call. Whether a text IS profane is the profanity port's parity
+ * (apps/feed-go/testdata/profanity/parity.json), not this file's.
+ */
+describe('feed-go site-search: the profanity refusal', () => {
+  const REFUSAL = join(
+    process.cwd(),
+    'apps/feed-go/testdata/golden/site-search-refusal/refused.json'
+  );
+  type Refusal = {
+    request: Fixture['request'];
+    status: number;
+    cacheControl: string;
+    body: string;
+  };
+  const refusal = JSON.parse(readFileSync(REFUSAL, 'utf8')) as Refusal;
+
+  it.each([true, false])(
+    'the SFW site, verdict profane=%s',
+    async (profane) => {
+      const checked: string[][] = [];
+      const refusing = createSiteSearchHandlerFor({
+        ...deps,
+        isProfane: async (queries: string[]) => {
+          checked.push(queries);
+          return profane;
+        },
+      } as unknown as SiteSearchRouteDeps);
+      const fx: Fixture = {
+        name: 'refused',
+        request: refusal.request,
+        config: { passthrough: false },
+        viewer: null,
+        // Not profane: the search runs (a control that the stub's verdict is what decides).
+        upstream: profane
+          ? null
+          : {
+              status: 200,
+              body: '{"hits":[],"query":"ass","processingTimeMs":0,"limit":20,"offset":0,"estimatedTotalHits":0}',
+            },
+        expect: {},
+      };
+      const res = await run(fx, refusing);
+      expect(checked).toEqual([[JSON.parse(refusal.request.body).q]]);
+      if (!profane) {
+        expect(res.statusCode).toBe(200);
+        expect(state.calls).toHaveLength(1);
+        return;
+      }
+      expect(
+        { status: res.statusCode, body: res.text, cacheControl: res.headers['cache-control'] },
+        `GOLDEN-ACTUAL refused.json status ${res.statusCode} body ${res.text}`
+      ).toEqual({ status: refusal.status, body: refusal.body, cacheControl: refusal.cacheControl });
+      expect(state.calls).toEqual([]);
+    },
+    120_000
+  );
 });

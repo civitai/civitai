@@ -1,4 +1,5 @@
 import { logToAxiom } from '~/server/logging/client';
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { CacheTTL } from '~/server/common/constants';
@@ -46,6 +47,7 @@ import { firstAnswer } from '~/shared/remix-apps/mock-host';
 import { type RemixLogEntry, RemixReplayError, remixLogSize } from '~/shared/remix-apps/replay';
 import { remixRunTags } from '~/shared/remix-apps/tags';
 import {
+  getRemixSourceSize,
   getRemixSourceUrl,
   REMIX_FALLBACK_DIMENSIONS,
   type RemixSourceImage,
@@ -131,20 +133,18 @@ export function buildRemixAppRun({
   };
 }
 
-/** An upscale input at the size the host knows: the source row's, or the run's recorded output's. */
+/** An upscale input at the size the host knows: the source's still, or the run's recorded output's. */
 function hostSized(url: string, image: RemixSourceImage, log: readonly RemixLogEntry[]) {
   if (url === getRemixSourceUrl(image)) {
-    if (!image.width || !image.height) throw unsizedUpscale('user');
-    return { url, width: image.width, height: image.height };
+    const size = getRemixSourceSize(image);
+    if (!size) throw unsizedUpscale('user');
+    return { url, ...size };
   }
   const made = log
     .flatMap((entry) => (entry.type === 'workflow' ? entry.result.images : []))
     .find((output) => output.url === url);
   if (made?.width && made.height) return { url, width: made.width, height: made.height };
-  throw new TRPCError({
-    code: 'BAD_REQUEST',
-    message: 'This upscale names an image of unknown size',
-  });
+  throw unsizedUpscale('user');
 }
 
 /**
@@ -266,11 +266,12 @@ export async function firstRuntimeRequest(
 }
 
 export function runtimeSourceOf(image: RemixSourceImage) {
+  const size = getRemixSourceSize(image);
   return {
     imageId: image.id,
     url: getRemixSourceUrl(image),
-    width: remixLogSize(image.width) ?? REMIX_FALLBACK_DIMENSIONS.width,
-    height: remixLogSize(image.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
+    width: remixLogSize(size?.width) ?? REMIX_FALLBACK_DIMENSIONS.width,
+    height: remixLogSize(size?.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
   };
 }
 
@@ -305,6 +306,8 @@ export type RemixAppCaller = {
   /** The request's domain colour is green: no mature output, no mature tier. */
   isGreenDomain: boolean;
   isApiCaller: boolean;
+  /** `credentialViews(ctx).asOwner`: whether the caller reads its own unpublished or private images. */
+  ownerView: boolean;
   track?: unknown;
 };
 
@@ -340,7 +343,7 @@ export const viewerOf = (caller: Pick<RemixAppCaller, 'isGreenDomain' | 'user'>)
 function assertVisible(imageId: number, caller: RemixAppCaller, confirmBlockOnPrimary: boolean) {
   return assertImageVisibleToViewer({
     id: imageId,
-    userId: caller.user.id,
+    userId: ownerViewerId(caller.user.id, caller.ownerView),
     isModerator: caller.user.isModerator,
     music: !!caller.features?.music,
     confirmBlockOnPrimary,
@@ -576,12 +579,12 @@ async function quoteBuiltRun(
  */
 async function resolveTeamRemix(
   imageId: number,
-  caller: Pick<RemixAppCaller, 'user' | 'features'>,
+  caller: Pick<RemixAppCaller, 'user' | 'features' | 'ownerView'>,
   { onPrimary }: { onPrimary: boolean }
 ) {
   const { userId: ownerId } = await assertImageVisibleToViewer({
     id: imageId,
-    userId: caller.user.id,
+    userId: ownerViewerId(caller.user.id, caller.ownerView),
     isModerator: caller.user.isModerator,
     music: !!caller.features?.music,
     confirmBlockOnPrimary: onPrimary,

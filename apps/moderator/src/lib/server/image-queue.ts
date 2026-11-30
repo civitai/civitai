@@ -57,7 +57,11 @@ import {
 import { violationInputSchema } from '$lib/violations';
 import { parseImageFlagValue } from '$lib/image-flags';
 import { isRatingLevel } from '$lib/nsfw-levels';
-import { SongRatingRefusedError, updateImageNsfwLevel } from '$lib/server/image-nsfw-level';
+import {
+  BlockedImageRatingError,
+  SongRatingRefusedError,
+  updateImageNsfwLevel,
+} from '$lib/server/image-nsfw-level';
 import { setImageFlag } from '$lib/server/user-actions.service';
 import { checkedResolutionReason, resolutionReasonFields } from '$lib/server/resolution-reason';
 import type { ResolutionVerdict } from '@civitai/shared/resolution-reasons';
@@ -182,7 +186,7 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
   }
 
   if (view === 'appeals') {
-    const { items, nextCursor } = await getAppealImageQueue({
+    const { items, withheldCount, nextCursor } = await getAppealImageQueue({
       browsingLevel: level,
       cursor,
       limit,
@@ -201,7 +205,7 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
           }
         : item
     );
-    return { ...base, view, kind: 'appeal' as const, items: cards, nextCursor };
+    return { ...base, view, kind: 'appeal' as const, items: cards, withheldCount, nextCursor };
   }
 
   if (view === 'minor' || view === 'remixSource') {
@@ -380,8 +384,9 @@ export async function rateImages(form: FormData, locals: App.Locals) {
   // Sequential, and the failures are named: a partial batch the moderator cannot see is worse than
   // a refusal, because the images it did rate are indistinguishable from the ones it did not.
   const failed: number[] = [];
-  const songs: number[] = [];
-  let songRefusal = '';
+  // Refused, not failed: a song its scans have not reviewed, or a blocked image. Each says why.
+  const refused: number[] = [];
+  const reasons = new Set<string>();
   for (const id of imageIds) {
     try {
       await updateImageNsfwLevel({
@@ -392,9 +397,9 @@ export async function rateImages(form: FormData, locals: App.Locals) {
         csamReview: holdsCsamReview(locals.user),
       });
     } catch (e) {
-      if (e instanceof SongRatingRefusedError) {
-        songs.push(id);
-        songRefusal = e.message;
+      if (e instanceof SongRatingRefusedError || e instanceof BlockedImageRatingError) {
+        refused.push(id);
+        reasons.add(e.message);
         continue;
       }
       console.error('[images] setRating failed', { id, error: e });
@@ -402,19 +407,20 @@ export async function rateImages(form: FormData, locals: App.Locals) {
     }
   }
   // One card's refusal is that card's to show (`ratedImageId`); a batch's is the page's.
-  if (songs.length === imageIds.length)
+  const refusal = [...reasons].join(' ');
+  if (refused.length === imageIds.length)
     return fail(409, {
-      error: songRefusal,
+      error: refusal,
       ...(imageIds.length === 1 ? { ratedImageId: imageIds[0] } : {}),
     });
-  if (failed.length || songs.length)
+  if (failed.length || refused.length)
     return fail(400, {
       error: [
         failed.length === imageIds.length
           ? 'Could not set that rating — reload the queue.'
-          : `Rated ${imageIds.length - failed.length - songs.length} of ${imageIds.length}.`,
+          : `Rated ${imageIds.length - failed.length - refused.length} of ${imageIds.length}.`,
         failed.length && failed.length < imageIds.length ? `Failed: ${failed.join(', ')}.` : '',
-        songs.length ? `Not rated: ${songs.join(', ')}. ${songRefusal}` : '',
+        refused.length ? `Not rated: ${refused.join(', ')}. ${refusal}` : '',
       ]
         .filter(Boolean)
         .join(' '),

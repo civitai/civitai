@@ -6,6 +6,7 @@ import type * as ReviewAutodeployService from '~/server/services/blocks/review-a
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import type * as FliptClient from '~/server/flipt/client';
+import type * as CivitaiAuth from '@civitai/auth';
 
 /**
  * `submitVersion`, through the real pipeline and the REAL BlockManifestValidator:
@@ -52,17 +53,46 @@ vi.mock('~/server/services/blocks/review-autodeploy.service', async (importOrigi
   onNewPendingSubmission: (...a: unknown[]) => followUps.onNewPendingSubmission(...a),
 }));
 
-// Flipt is a process boundary: only App Assistant session tracing is answered here (off unless a
-// case turns it on); every other flag evaluates as it does with no Flipt.
+// Flipt is a process boundary: only App Assistant session tracing (off unless a case turns it on)
+// and the storage-extensions author cohort (off, as it ships, unless a case turns it on; each
+// evaluation's entityId recorded) are answered here; every other flag evaluates as it does with
+// no Flipt.
 const tracing = vi.hoisted(() => ({ on: false }));
+const extCohort = vi.hoisted(() => ({ on: false, entityIds: [] as unknown[] }));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const actual = await importOriginal<typeof FliptClient>();
   return {
     ...actual,
-    isFlipt: (flag: string, ...rest: unknown[]) =>
-      flag === 'app-assistant-tracing'
-        ? Promise.resolve(tracing.on)
-        : (actual.isFlipt as (...a: unknown[]) => Promise<boolean>)(flag, ...rest),
+    isFlipt: (flag: string, ...rest: unknown[]) => {
+      if (flag === 'app-assistant-tracing') return Promise.resolve(tracing.on);
+      if (flag === 'app-blocks-storage-extensions') {
+        extCohort.entityIds.push(rest[0]);
+        return Promise.resolve(extCohort.on);
+      }
+      return (actual.isFlipt as (...a: unknown[]) => Promise<boolean>)(flag, ...rest);
+    },
+  };
+});
+
+// The auth hub is a process boundary: the cohort check resolves the submitter by id through it.
+vi.mock('@civitai/auth', async (importOriginal) => {
+  const actual = await importOriginal<typeof CivitaiAuth>();
+  return {
+    ...actual,
+    createSessionClient: () =>
+      new Proxy(
+        {
+          getSessionUserById: async (id: number) => ({
+            id,
+            username: `u${id}`,
+            isModerator: false,
+          }),
+        },
+        {
+          get: (target, key) =>
+            key in target ? target[key as 'getSessionUserById'] : vi.fn(async () => null),
+        }
+      ),
   };
 });
 
@@ -118,6 +148,8 @@ beforeEach(() => {
   followUps.onNewPendingSubmission.mockReset();
   followUps.onNewPendingSubmission.mockResolvedValue(undefined);
   tracing.on = false;
+  extCohort.on = false;
+  extCohort.entityIds = [];
 });
 
 describe('submitVersion — deep manifest validation at submit', () => {
@@ -239,6 +271,62 @@ describe('submitVersion — deep manifest validation at submit', () => {
     expect((err as InstanceType<typeof ManifestValidationRefusal>).errors).toContain(
       'sandbox token "allow-popups" is not allowed for trustTier=unverified'
     );
+    expect(db.createPublishRequest).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 🔴 THE SAFETY PROPERTY OF THE `extensions` SWITCH BEING ON: with the author cohort
+ * `app-blocks-storage-extensions` off (as it ships), a submit that adds an `extends` is refused
+ * `extends_not_in_cohort`, for every author, before anything is stored. Through the real submit
+ * path: the real validator and parser, the PRODUCTION switch (nothing here replaces it), the real
+ * extensions check and cohort lookup; only Flipt and the auth hub answer. With the switch off this
+ * refusal is `extends_not_available` instead, from the validator.
+ */
+describe('submitVersion — an extension with the extensions cohort off', () => {
+  const SUBMITTER = 6607;
+  const EXTENDING = {
+    ...VALID,
+    scopes: ['apps:storage', 'apps:storage:import'],
+    scopeJustifications: { 'apps:storage:import': 'Reads your notes in Notes to annotate them' },
+    storage: {
+      collections: {
+        notes: { visibility: 'private', extends: { from: 'notes-app', collection: 'records' } },
+      },
+      imports: [{ from: 'notes-app', collections: ['records'], access: 'read' }],
+    },
+  };
+  const submitExtending = async () =>
+    submitVersion({
+      bundleBuffer: await bundle(EXTENDING),
+      submittedByUserId: SUBMITTER,
+      submitterIsModerator: false,
+    }).then(
+      () => null,
+      (e: unknown) => e as Error & { problems?: unknown }
+    );
+
+  it('🔴 refuses it extends_not_in_cohort, on the submitter, before anything is stored', async () => {
+    const err = await submitExtending();
+    expect(err?.name).toBe('StorageExtendsRefusal');
+    expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_in_cohort' }]);
+    expect(err?.message).toBe(
+      'storage extends: storage.collections.notes.extends is new or changed since the approved version, and adding or changing an extension is not enabled for this account yet — extensions are in a limited rollout; remove extends'
+    );
+    // The cohort was asked, about this submitter: the refusal is the flag's, not a failed lookup.
+    expect(extCohort.entityIds).toEqual([String(SUBMITTER)]);
+    expect(db.createPublishRequest).not.toHaveBeenCalled();
+    expect(storage.commitFiles).not.toHaveBeenCalled();
+  });
+
+  // Control: the same submit from an author in the cohort passes the cohort gate and is judged
+  // against its source app (none is approved here), so the refusal above is the cohort's.
+  it('CONTROL: with the cohort on, the same submit moves on to the source check', async () => {
+    extCohort.on = true;
+    const err = await submitExtending();
+    expect(err?.name).toBe('StorageExtendsRefusal');
+    expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_base_not_found' }]);
+    expect(extCohort.entityIds).toEqual([String(SUBMITTER)]);
     expect(db.createPublishRequest).not.toHaveBeenCalled();
   });
 });
@@ -766,7 +854,8 @@ describe('submitVersion — a staff submit on the owner’s behalf (platform upd
           submitterIsModerator: false,
         })
       ).rejects.toThrow(
-        'slug my-app has a pending Civitai staff submission of a platform update by mod-ana, ' +
+        'slug my-app has a pending Civitai staff submission of a platform update by ' +
+          'CivitaiOfficial (App Assistant), ' +
           'under review; your submit can go through once it is reviewed'
       );
       expect(db.createPublishRequest).not.toHaveBeenCalled();

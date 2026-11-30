@@ -51,7 +51,8 @@ CREATE TABLE "Image" (
   "metadata" JSONB NOT NULL DEFAULT '{}',
   "nsfwLevel" INTEGER NOT NULL DEFAULT 1,
   "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT FALSE,
-  "ingestion" TEXT NOT NULL DEFAULT 'Scanned'
+  "ingestion" TEXT NOT NULL DEFAULT 'Scanned',
+  "blockedFor" TEXT
 );
 CREATE TABLE "ImageRatingRequest" ("imageId" INTEGER, "status" TEXT);
 `;

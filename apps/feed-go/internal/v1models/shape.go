@@ -26,6 +26,8 @@ type shapeOptions struct {
 	// primaryFileOnly: the list's file trim.
 	primaryFileOnly bool
 	imageLocation   string
+	// supportsGeneration: the list's `supportsGeneration` filter, which keeps only covered versions.
+	supportsGeneration bool
 	// listing is the list's trainingDataListing (`file.visibility === Public && listed(file)`); `[id]`
 	// applies its own to the shaped body (withListableTrainingData), so it lists every Public file here.
 	listing *trainingDataFilter
@@ -71,8 +73,12 @@ func shapeModel(it *item, o shapeOptions) (superjson.Object, error) {
 	name, _ := getVal(it.base, "name").(string)
 	model := nameModel{name: name, typ: it.typ, unicode: o.unicodeNames}
 	for _, v := range it.versions {
-		// The list's `supportsGeneration` filter is a fallback upstream, so only the status filters.
+		// `x.status === 'Published' && (!data.supportsGeneration || x.covered)`: the version's own
+		// `covered`, whatever CoverageNext says (the `[id]` shaper filters on the status alone).
 		if s, _ := getVal(v, "status").(string); s != "Published" {
+			continue
+		}
+		if o.supportsGeneration && !truthyAny(getVal(v, "covered")) {
 			continue
 		}
 		sv, err := shapeVersion(v, model, mode, o)

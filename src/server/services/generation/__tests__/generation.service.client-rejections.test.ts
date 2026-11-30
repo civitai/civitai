@@ -81,7 +81,7 @@ describe('generation.service — caller rejections are TRPCErrors, not plain Err
   it('an unsupported generation data type raises BAD_REQUEST with its own text', async () => {
     const query = { type: 'audio', id: 1 } as unknown as GetGenerationDataSchema;
 
-    const thrown = await getGenerationData({ query }).then(
+    const thrown = await getGenerationData({ query, mediaViewer: {} as never }).then(
       () => undefined,
       (e: unknown) => e
     );
@@ -121,7 +121,7 @@ describe('generation.service — caller rejections are TRPCErrors, not plain Err
     });
     const query = { type: 'image', id: 7, generation: false } as unknown as GetGenerationDataSchema;
 
-    const thrown = await getGenerationData({ query }).then(
+    const thrown = await getGenerationData({ query, mediaViewer: {} as never }).then(
       () => undefined,
       (e: unknown) => e
     );
@@ -139,7 +139,7 @@ describe('generation.service — caller rejections are TRPCErrors, not plain Err
     // "keeps its exact text" claim above depends on it.
     const { isDriverAuthoredMessage } = await import('~/server/utils/errorHandling');
     const query = { type: 'audio', id: 1 } as unknown as GetGenerationDataSchema;
-    const thrown = (await getGenerationData({ query }).then(
+    const thrown = (await getGenerationData({ query, mediaViewer: {} as never }).then(
       () => undefined,
       (e: unknown) => e
     )) as TRPCError;

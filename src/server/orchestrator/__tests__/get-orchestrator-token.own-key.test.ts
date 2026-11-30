@@ -7,9 +7,10 @@ import type * as FliptClient from '~/server/flipt/client';
 import { TokenScopePresets } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
-// A personal API key with a Buzz limit, used by its own user, reaches the orchestrator as itself
-// (flag `user-key-buzz-limit-proxy`), so the orchestrator holds the work to that key's limit. Every
-// other caller still gets a System token, minted here through the real mint against the db mock.
+// A personal API key with a Buzz limit, used by its own user (flag `user-key-buzz-limit-proxy`), and
+// an OAuth token whose consent has a Buzz cap (flag `oauth-offline-grant`), reach the orchestrator as
+// themselves, so the orchestrator holds the work to that limit. Every other caller still gets a
+// System token, minted here through the real mint against the db mock.
 
 const h = vi.hoisted(() => {
   // The real mint hashes the new key.
@@ -125,6 +126,33 @@ describe('a limited personal key with the flag on', () => {
   });
 });
 
+describe('an OAuth token whose consent has a cap, with the offline-grant flag on', () => {
+  beforeEach(() => {
+    h.flags = { userKey: false, offlineGrant: true };
+  });
+
+  it.each(['refresh', 'auth_code', 'device_code', 'app_token', 'client_credentials', null])(
+    'is sent as itself when minted as %s, and no System token is minted or read',
+    async (origin) => {
+      h.mintOrigin = origin;
+      await expect(getOrchestratorToken(USER, keyCaller({ credential: 'oauth' }))).resolves.toBe(
+        KEY
+      );
+      expect(minted()).toBe(0);
+      expect(redisMock.sysRedis.hGet).not.toHaveBeenCalled();
+    }
+  );
+
+  it('gets a System token when its consent has no cap', async () => {
+    const token = await getOrchestratorToken(
+      USER,
+      keyCaller({ credential: 'oauth', buzzLimit: null })
+    );
+    expect(token).not.toBe(KEY);
+    expect(minted()).toBe(1);
+  });
+});
+
 describe('every other caller still gets a System token', () => {
   it.each([
     ['the flag off', () => ((h.flags.userKey = false), keyCaller())],
@@ -152,9 +180,27 @@ it('in ORCHESTRATOR_MODE=dev a limited key gets the dev token, as before', async
 
 // The predicate a path that queues work asks (comics smartCreateChapter): each case follows its own flag.
 describe('callerOwnOrchestratorToken', () => {
-  // The OAuth case reads the orchestrator's spend snapshot first; it has none for this subject.
+  // The orchestrator would report every limit spent; nothing here should ask it.
+  const spentSnapshot = () =>
+    Response.json({
+      rules: [{ type: 'Sliding', limit: 500, spend: 500, remaining: 0, window: 'Day' }],
+    });
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('null', { status: 404 }));
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => spentSnapshot());
+  });
+
+  it('sends an OAuth token with its budget spent as itself, reading no spend', async () => {
+    h.flags = { userKey: false, offlineGrant: true };
+    // Configured, so a spend read would reach fetch rather than fail before it.
+    envMock.set({
+      ORCHESTRATOR_ENDPOINT: 'https://orchestration.test',
+      ORCHESTRATOR_ACCESS_TOKEN: 't',
+    });
+    await expect(
+      callerOwnOrchestratorToken(USER, keyCaller({ credential: 'oauth' }).req)
+    ).resolves.toBe(KEY);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -169,13 +215,18 @@ describe('callerOwnOrchestratorToken', () => {
     );
   });
 
-  it('is null for an OAuth token not minted from a refresh grant', async () => {
-    h.flags = { userKey: true, offlineGrant: true };
-    h.mintOrigin = 'auth_code';
-    await expect(
-      callerOwnOrchestratorToken(USER, keyCaller({ credential: 'oauth' }).req)
-    ).resolves.toBeNull();
-  });
+  // The cap is the consent's, so it holds whichever grant minted the token. The db mock records the
+  // origin, so a resolver that reads it again sees each one.
+  it.each(['refresh', 'auth_code', 'device_code', 'app_token', 'client_credentials', null])(
+    'sends a capped OAuth token minted as %s as itself',
+    async (origin) => {
+      h.flags = { userKey: false, offlineGrant: true };
+      h.mintOrigin = origin;
+      await expect(
+        callerOwnOrchestratorToken(USER, keyCaller({ credential: 'oauth' }).req)
+      ).resolves.toBe(KEY);
+    }
+  );
 
   it('is null in ORCHESTRATOR_MODE=dev', async () => {
     envMock.set({ ORCHESTRATOR_MODE: 'dev' });

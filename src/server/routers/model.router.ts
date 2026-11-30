@@ -50,6 +50,8 @@ import {
   rateLimit,
   resolveHiddenPreferenceExclusions,
 } from '~/server/middleware.trpc';
+import { associatedResourcesReadersOf } from '~/server/utils/article-region';
+import { keepAnswerOutOfEdgeCache } from '~/server/utils/image-media-visibility';
 import { getAllQuerySchema, getByIdSchema } from '~/server/schema/base.schema';
 import type { EarlyAccessRefundSummary } from '~/server/services/model-early-access-refund.service';
 import { toEarlyAccessRefundSummary } from '~/server/services/model-early-access-refund.service';
@@ -138,7 +140,6 @@ import {
 } from '~/server/services/training-data-restricted.service';
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
-import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import type { AssociatedModelAddons } from '~/server/services/associated-model-visibility';
 import type { Context } from '~/server/createContext';
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
@@ -514,13 +515,14 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAssociatedResourcesSchema)
     .use(associationSourceVisible)
-    .query(async ({ input, ctx }) =>
-      getAssociatedResourcesSimple(
+    .query(async ({ input, ctx }) => {
+      const { items, regionDependent } = await getAssociatedResourcesSimple(
         { ...input, ...(await resolveAssociatedModelAddons(ctx)) },
-        ctx.user,
-        ownerOrModeratorViewer(ctx)
-      )
-    ),
+        ...associatedResourcesReadersOf(ctx)
+      );
+      if (regionDependent) keepAnswerOutOfEdgeCache(ctx);
+      return items;
+    }),
   setAssociatedResources: guardedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(setAssociatedResourcesSchema)
@@ -528,7 +530,7 @@ export const modelRouter = router({
       setAssociatedResources(
         { ...input, ...(await resolveAssociatedModelAddons(ctx)) },
         ctx.user,
-        ownerOrModeratorViewer(ctx)
+        ...associatedResourcesReadersOf(ctx)
       )
     ),
   rescan: moderatorProcedure.input(getByIdSchema).mutation(({ input }) => rescanModel(input)),

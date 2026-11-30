@@ -1,3 +1,4 @@
+import { participationBannedRawSql } from '~/server/services/participation-ban';
 import dayjs from '~/shared/utils/dayjs';
 import { chunk } from 'lodash-es';
 import { clickhouse } from '~/server/clickhouse/client';
@@ -37,7 +38,9 @@ const eligibleAccountSql = (excludedUserIds: number[], alias = 'u') =>
 // Moderators are excluded by role, not the flag: the flag also bars event earnings, which moderators keep.
 // `isModerator` is nullable: `IS TRUE` keeps a NULL from excluding the account.
 const leaderboardExcludedSql = (alias = 'u') =>
-  `(${alias}."excludeFromLeaderboards" OR ${alias}."isModerator" IS TRUE)`;
+  `(${alias}."excludeFromLeaderboards" OR ${alias}."isModerator" IS TRUE OR ${participationBannedRawSql(
+    alias
+  )})`;
 
 /** Must run before the board is sliced, or an excluded account costs the board a slot. */
 function withoutExcluded<T extends { userId: number }>(rows: T[], excludedUserIds: number[]) {

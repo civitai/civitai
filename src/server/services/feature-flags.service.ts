@@ -119,18 +119,6 @@ const featureFlags = createFeatureFlags({
   // whose own Go-transport flag is also on for the user. Every compare is one extra request, so ramp
   // it slowly. `[]` = DARK, fails CLOSED when absent or Flipt is down.
   clientShadowCompare: { availability: [], fliptKey: 'client-shadow-compare' },
-  // The SIGNED-OUT twins of the three Go-transport flags and of `clientShadowCompare`: a signed-out
-  // browser sends that procedure to `/api/trpc-go` (and, for the last, shadow-compares it). Each
-  // ramps on its own, apart from the signed-in flags, which never read these. No `fliptKey` and `[]`
-  // on purpose: the registry evaluates a signed-out request with the single entity `anonymous`, so a
-  // percentage rollout there would switch every signed-out visitor at once. These are DARK here and
-  // set only by `applySignedOutRolloutFlags` (`~/server/services/signed-out-rollout`), which reads the
-  // Flipt key named in `SIGNED_OUT_ROLLOUT_FLAGS` per visitor bucket, for requests with no session
-  // user. Off when the key is absent, Flipt is down, or the visitor has no bucket yet.
-  feedGoTransportSignedOut: { availability: [] },
-  feedGoTransportSignedOutModelGetAll: { availability: [] },
-  feedGoTransportSignedOutInfinite: { availability: [] },
-  clientShadowCompareSignedOut: { availability: [] },
   // Show an unresolved reaction count as a "Couldn't load" badge instead of the zero it
   // collapses to. OFF renders exactly today's behaviour: the server still marks the
   // counts unknown, the client ignores it. The unknown state fires on every ClickHouse
@@ -947,6 +935,8 @@ const featureFlags = createFeatureFlags({
   remixAppsUserCode: { availability: [], fliptKey: 'remix-apps-user-code' },
   // Who may submit a user app's code.
   remixAppBuilder: { availability: [], fliptKey: 'remix-app-builder' },
+  // The Remix App Creator's host messages (`remixCreatorGate.ts`).
+  remixAppCreator: { availability: [], fliptKey: 'remix-app-creator' },
   // App Blocks — "App builders" get-started pitch, now state A of the
   // consolidated `/apps/build` (`/apps/get-started` 301s into it). Scope A soft
   // launch: a single marketing/funnel page that explains the platform to
@@ -990,6 +980,18 @@ const featureFlags = createFeatureFlags({
   // only on-switch + kill-switch. (Mirrors the `hiddenPrefsCompact` /
   // `genTabDeferView` `availability: []` precedent.)
   appBlocksAgenticReview: { availability: [], fliptKey: 'app-blocks-agentic-review' },
+  // UNVERIFIED App Block frames at a REAL origin (`allow-same-origin`), so an app can use
+  // localStorage, IndexedDB, SharedWorker and cookies. Read only by `useAppFrameOriginPolicy`;
+  // `mayGrantSameOrigin` (`~/components/AppBlocks/sandbox`) still requires an app-frame host
+  // (published, dev tunnel or App Assistant preview) and refuses review mounts. `[]`: dark for
+  // everyone, mods included, until the Flipt flag serves true.
+  appBlocksSameOriginFrames: { availability: [], fliptKey: 'app-blocks-same-origin-frames' },
+  // Frame a published page app at its VERSION path, `https://<slug>.<APPS_DOMAIN>/v/<sha>/`,
+  // instead of the root, so a service worker (scoped at most to its script's directory)
+  // is confined to one version and can never control a newer one. Read only by
+  // `useVersionedFrameSrc` (`~/components/AppBlocks/versionedFrameSrc`); the app host serves
+  // the current version at both paths. `[]`: dark for everyone until Flipt serves true.
+  appBlocksVersionedFramePath: { availability: [], fliptKey: 'app-blocks-versioned-frame-path' },
   // The agent review's CONNECT lane: the `AgentReviewPanel` in the off-site review modal, for an
   // OAuth-connect listing request. `[]` for the `appBlocksAgenticReview` reason; the server half
   // is `isAppListingsAgenticReviewEnabled`, on the same key.
@@ -1306,20 +1308,6 @@ export function buildFliptContext(user?: SessionUser): Record<string, string> {
         }
       : undefined
   );
-}
-
-/**
- * One Flipt boolean evaluated for an explicit entity id with the signed-out context (no user), for
- * `applySignedOutRolloutFlags`. `true` / `false` when the client answers; `null` when the Flipt
- * module is not loaded (always, in the browser), the key is absent, or the evaluation throws.
- */
-export function evaluateSignedOutFlipt(fliptKey: string, entityId: string): boolean | null {
-  if (!_fliptModule) return null;
-  try {
-    return _fliptModule.isFliptSync(fliptKey, entityId, buildFliptContext());
-  } catch {
-    return null;
-  }
 }
 
 const hasFeature = (

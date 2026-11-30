@@ -414,7 +414,8 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
           if (await readPostDetailViaKysely(kysely, { id, viewer, now: new Date() })) ids.push(id);
         return ids.sort((a, b) => a - b);
       };
-      const publicIds = [P_PUBLIC, P_UNPUBLISHED_MV, P_MV_GONE];
+      // P_UNPUBLISHED_MV is on a model restricted to its owner, whom no viewer here is: moderators only.
+      const publicIds = [P_PUBLIC, P_MV_GONE];
       expect(await visible(undefined)).toStrictEqual(publicIds);
       expect(await visible({ id: OWNER })).toStrictEqual(
         [...publicIds, P_DRAFT, P_FUTURE].sort((a, b) => a - b)
@@ -461,9 +462,16 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
         ],
         collectionId: null,
       });
+      expect(
+        await readPostDetailViaKysely(kysely, {
+          id: P_UNPUBLISHED_MV,
+          viewer: undefined,
+          now: new Date(),
+        })
+      ).toBeNull();
       const unpublishedVersion = await readPostDetailViaKysely(kysely, {
         id: P_UNPUBLISHED_MV,
-        viewer: undefined,
+        viewer: { id: VIEWER, isModerator: true },
         now: new Date(),
       });
       expect(unpublishedVersion?.modelVersionId).toBe(MV_POI);
@@ -814,7 +822,18 @@ describe('hot reads 6: no statement reads a view', () => {
     [
       "a post's detail row (its user read follows a found row)",
       (db) => readPostDetailViaKysely(db, { id: 1, viewer: { id: 2 }, now: new Date(0) }),
-      [['Collection', 'CollectionContributor', 'ModelVersion', 'Post', 'Tag', 'TagsOnPost']],
+      [
+        [
+          'Collection',
+          'CollectionContributor',
+          'Model',
+          'ModelVersion',
+          'ModelVersion',
+          'Post',
+          'Tag',
+          'TagsOnPost',
+        ],
+      ],
     ],
     ["a model's POI and owner", (db) => readModelPoiAndOwnerViaKysely(db, 1), [['Model']]],
     ['a user id by username', (db) => readUserIdByUsernameViaKysely(db, 'u'), [['User']]],

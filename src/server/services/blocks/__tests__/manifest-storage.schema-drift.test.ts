@@ -97,6 +97,7 @@ const imp = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 const imports = (...list: unknown[]) => ({ imports: list });
+const EXT = { from: 'notes-app', collection: 'notes' };
 /** A collection schema nested `levels` deep through `properties` (the schema itself is 1). */
 const deepSchema = (levels: number) => {
   let s: Record<string, unknown> = { type: 'number' };
@@ -195,6 +196,15 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   ['keyedBy with counters', shared({ keyedBy: 'viewer', counters: ['plays'] }), false],
   ['keyedBy with an empty marks list', shared({ keyedBy: 'viewer', marks: [] }), false],
   ['imports only', imports(imp()), true],
+  // Extensions: private docs only; the covering import and the limit are parser-only (below). Not
+  // phased: `extensions` is on in production.
+  ['extends with a read import', { ...priv({ extends: EXT }), ...imports(imp()) }, true],
+  ['extends on a shared collection', { ...shared({ extends: EXT }), ...imports(imp()) }, false],
+  ['extends on a log collection', { ...priv({ kind: 'log', extends: EXT }), ...imports(imp()) }, false],
+  ['extends without collection', { ...priv({ extends: { from: 'notes-app' } }), ...imports(imp()) }, false],
+  ['extends with an unknown key', { ...priv({ extends: { ...EXT, via: 'x' } }), ...imports(imp()) }, false],
+  ['extends from with uppercase', { ...priv({ extends: { ...EXT, from: 'Notes-app' } }), ...imports(imp()) }, false],
+  ['extends not an object', { ...priv({ extends: 'notes-app' }), ...imports(imp()) }, false],
   ['imports beside collections', { ...priv(), ...imports(imp({ access: 'readwrite' })) }, true],
   [
     '8 imports, 16 collections, 40-char from',
@@ -219,6 +229,7 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
         { op: 'default', path: '/status', value: 'draft' },
         { op: 'rename', from: '/name', to: '/title' },
         { op: 'remove', path: '/legacy' },
+        { op: 'erase', path: '/secret' },
         { op: 'acknowledge', path: '/stars', keyword: 'maximum' },
         { op: 'acknowledge', path: '/tags', keyword: 'maxItems' },
         { op: 'acknowledge', path: '', keyword: 'additionalProperties' },
@@ -559,6 +570,22 @@ const PARSER_ONLY: Array<[string, unknown]> = [
     'a default value over 4096 bytes',
     priv({ migrations: [{ op: 'default', path: '/a', value: 'v'.repeat(4096) }] }),
   ],
+  // Extensions: the import that covers one is another field of the manifest, and the limit
+  // counts across collections.
+  ['extends with no covering import', priv({ extends: EXT })],
+  ['extends through a readwrite import', { ...priv({ extends: EXT }), ...imports(imp({ access: 'readwrite' })) }],
+  [
+    '5 collections extending',
+    {
+      collections: Object.fromEntries(
+        names(5, 'e').map((n, i) => [
+          n,
+          { visibility: 'private', extends: { from: 'notes-app', collection: `r${i}` } },
+        ])
+      ),
+      ...imports(imp({ collections: names(5, 'r') })),
+    },
+  ],
   // Hooks: one file is compared across collections.
   [
     'one hook file pinned with two sha256s',
@@ -762,6 +789,29 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
       APP_STORAGE_HOOK_TIMEOUT_MIN_MS,
       APP_STORAGE_HOOK_TIMEOUT_MAX_MS,
     ]);
+  });
+
+  it('pins the extends declaration to the exported constants', () => {
+    const collections = (storageSchema.properties as Record<string, SchemaObject>).collections;
+    const collection = Object.values(
+      collections.patternProperties as Record<string, SchemaObject>
+    )[0];
+    const declared = (collection.properties as Record<string, SchemaObject>).extends;
+    expect(declared.$ref).toBe('#/$defs/storageCollectionExtends');
+    const def = schema.$defs.storageCollectionExtends;
+    expect([def.type, def.additionalProperties, def.required]).toEqual([
+      'object',
+      false,
+      ['from', 'collection'],
+    ]);
+    const p = def.properties as Record<string, SchemaObject>;
+    expect(Object.keys(p)).toEqual(['from', 'collection']);
+    expect([p.from.type, p.from.pattern]).toEqual(['string', APP_STORAGE_IMPORT_FROM_RE.source]);
+    expect([p.collection.type, p.collection.pattern]).toEqual([
+      'string',
+      APP_STORAGE_COLLECTION_NAME_RE.source,
+    ]);
+    expect(String(declared.description)).toMatch(/^RESERVED — /);
   });
 
   it('the evaluator resolves a local $ref and refuses one it cannot resolve', () => {

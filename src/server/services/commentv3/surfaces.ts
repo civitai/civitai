@@ -12,7 +12,11 @@ import { assertCrucibleVisible } from '~/server/services/crucible.service';
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { getModelVisibleToViewer } from '~/server/services/model-visibility.service';
-import { getPostDetailVisibility } from '~/server/services/post-detail-visibility';
+import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
+import {
+  getPostDetailVisibility,
+  postDetailReader,
+} from '~/server/services/post-detail-visibility';
 import { assertPostTextVisible } from '~/server/services/post-viewer-visibility.service';
 import { createNotification } from '~/server/services/notification.service';
 import { postTextOwnerNoticeSql } from '~/server/notifications/comment.notifications';
@@ -157,7 +161,10 @@ async function assertModelOpen(modelId: number, ctx: ProtectedContext) {
 /** A post's thread is readable to whoever may open the post: the post detail rule. */
 async function assertPostCommentsVisible(postId: number, ctx: CommentReadContext) {
   const post = await dbRead.post.findFirst({
-    where: { id: postId, ...getPostDetailVisibility(ctx.user) },
+    where: {
+      id: postId,
+      ...getPostDetailVisibility(postDetailReader(ctx.user, credentialViews(ctx))),
+    },
     select: { id: true },
   });
   if (!post) throw throwNotFoundError('Post not found');
@@ -300,7 +307,7 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
     assertVisible: async (imageId, ctx, view) =>
       void (await assertImageVisibleToViewer({
         id: imageId,
-        userId: ctx.user?.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user?.isModerator,
         music: !!ctx.features?.music,
         ownerSeesHeld: view?.ownerSeesHeld ?? false,

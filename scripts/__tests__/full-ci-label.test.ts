@@ -216,6 +216,7 @@ describe('the full-ci label', () => {
     ['lint.yml', 'typecheck-tests'],
     ['lint.yml', 'packages'],
     ['apps.yml', 'apps-typecheck'],
+    ['apps.yml', 'creator-studio-build'],
   ])('%s:%s runs on a labeled draft', (file, id) => {
     expect(conjuncts(load(file).jobs?.[id]?.if ?? '')).toContain(DRAFT_GATE);
   });
@@ -262,7 +263,7 @@ describe('the full-ci label', () => {
         'batch-suites',
       ].sort(),
     ],
-    ['apps.yml', ['apps', 'apps-ledger', 'apps-typecheck', 'apps-verify']],
+    ['apps.yml', ['apps', 'apps-ledger', 'apps-typecheck', 'apps-verify', 'creator-studio-build']],
     ['moderator-boot.yml', ['boot']],
   ])('%s has exactly the jobs this guard was written for', (file, ids) => {
     expect(Object.keys(load(file).jobs ?? {}).sort()).toEqual(ids);

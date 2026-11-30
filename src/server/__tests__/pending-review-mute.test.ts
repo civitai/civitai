@@ -1438,7 +1438,8 @@ describe('resolveUserRestriction — scam rulings', () => {
         moderatorId: MOD_ID,
       });
 
-      expect(order).toEqual(['lock', 'void-strikes', 'open-case']);
+      // 'query': the case's account, looked up so its row is locked before the strikes.
+      expect(order).toEqual(['lock', 'query', 'void-strikes', 'open-case']);
     });
 
     it('voids the scam strike even when another case keeps the account muted', async () => {

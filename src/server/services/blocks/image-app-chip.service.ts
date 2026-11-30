@@ -40,7 +40,7 @@
  * viewer cannot open.
  */
 import { TRPCError } from '@trpc/server';
-import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import type { Context } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
 import { BLOCK_PUBLISHED_APP_ID_META_KEY } from '~/server/services/blocks/block-image-upload.service';
@@ -79,7 +79,7 @@ export async function readImageAppChip({
       try {
         visible = await assertImageVisibleToViewer({
           id: imageId,
-          userId: ctx.user?.id,
+          userId: ownerOrModeratorViewer(ctx)?.id,
           isModerator: ctx.user?.isModerator,
           music: canSeeSongs(ctx.user ?? undefined),
           ownerSeesHeld: isSessionOrFullUserKey(ctx),

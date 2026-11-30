@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { sanitizeAppChromeName } from '~/components/AppBlocks/appChromeName';
+import { redactPrivateMediaText } from '~/server/services/apps/shared-private-media-urls';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { delIfValue } from '~/server/redis/atomic';
@@ -139,7 +140,7 @@ export async function resolveIntentItem(
     return (
       row && {
         id: row.id,
-        title: sanitizeAppChromeName(row.title) ?? '',
+        title: sanitizeAppChromeName(redactPrivateMediaText(row.title)) ?? '',
         rating: effectiveSubListingRating(row.parentListing.contentRating, row.contentRating),
       }
     );

@@ -12,6 +12,16 @@ import { recordModActivity } from './mod-activity';
 import { queueDocumentsForImageMinorChanges } from './image-models-reindex';
 import { ratingRecordedUnderGrace } from '@civitai/shared/account-deletion-grace';
 import { assertNotWithheld, notWithheldTarget } from './withheld-write';
+import { blockMarkerText } from '@civitai/db-queries/profile-picture-clear';
+import { NsfwLevel } from '@civitai/shared';
+
+/** A rating write refused because the image carries a block: it takes a lift first. */
+export class BlockedImageRatingError extends Error {
+  constructor(imageId: number) {
+    super(`Image ${imageId} is blocked: lift the block before rating it.`);
+    this.name = 'BlockedImageRatingError';
+  }
+}
 
 type ReportStatus = 'Pending' | 'Processing' | 'Actioned' | 'Unactioned';
 
@@ -61,14 +71,7 @@ export async function updateImageNsfwLevel(input: ImageNsfwLevelInput): Promise<
  */
 export async function writeImageNsfwLevel(
   db: Kysely<DB> | Transaction<DB>,
-  {
-    id,
-    nsfwLevel,
-    status,
-    reason,
-    userId,
-    csamReview,
-  }: ImageNsfwLevelInput
+  { id, nsfwLevel, status, reason, userId, csamReview }: ImageNsfwLevelInput
 ): Promise<AfterCommitStep[]> {
   const image = await db
     .selectFrom('Image')
@@ -112,11 +115,22 @@ export async function writeImageNsfwLevel(
     // Re-checked in the write: a rescan that started since the read leaves the song unreviewed.
     .where((eb) => eb.or([eb('type', '<>', 'audio'), eb('ingestion', '=', 'Scanned')]))
     .where(notWithheldTarget(csamReview))
+    // A blocked image keeps its Blocked level until a lift; rating it Blocked again is allowed.
+    .$if(nsfwLevel !== NsfwLevel.Blocked, (qb) =>
+      qb.where(sql<boolean>`NOT ${sql.raw(blockMarkerText('"Image"'))}`)
+    )
     .executeTakeFirst();
   if (Number(updated.numUpdatedRows) === 0) {
     await assertNotWithheld([id], csamReview);
-    if (image.type === 'audio') throw new SongRatingRefusedError(id, 'changed');
-    throw new Error('Image not found');
+    const now = await db
+      .selectFrom('Image')
+      .select(['type', 'ingestion'])
+      .where('id', '=', id)
+      .executeTakeFirst();
+    if (!now) throw new Error('Image not found');
+    if (now.type === 'audio' && now.ingestion !== 'Scanned')
+      throw new SongRatingRefusedError(id, 'changed');
+    throw new BlockedImageRatingError(id);
   }
 
   if (status) {

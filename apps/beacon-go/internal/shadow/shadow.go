@@ -10,8 +10,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/civitai/civitai/apps/beacon-go/internal/beacon"
@@ -45,6 +47,11 @@ type NodeSide struct {
 	Headers map[string]string
 	Body    string
 	Writes  []NodeWrite
+	// HattedViews is how many hatted entities the /api/track/batch handler passed to awardViewPoints
+	// (hattedImpressionEntities' length; absent, as on the other beacons, is 0). Those views earn event
+	// points through Redis and a ClickHouse ledger, which this service never writes, so a batch with
+	// any must be one this service falls back on.
+	HattedViews int
 }
 
 // NodeWrite is one row the Node Tracker sent: the table and JSON.stringify(row), the exact bytes it
@@ -121,6 +128,12 @@ func Decode(b []byte) (*Sample, error) {
 			return nil, ErrInvalidSample
 		}
 		n.Writes = append(n.Writes, NodeWrite{Table: table, Body: body})
+	}
+	if hv, has := nv.O.Get("hattedViews"); has {
+		if hv.Kind != jsvalue.Number || hv.N < 0 || hv.N != float64(int(hv.N)) {
+			return nil, ErrInvalidSample
+		}
+		n.HattedViews = int(hv.N)
 	}
 	s.Node = n
 	return s, nil
@@ -210,8 +223,61 @@ type Verdict struct {
 	Diffs  []string
 }
 
+// DiffPointsViews is the diff of an answered batch for which Node awarded hatted view points.
+const DiffPointsViews = "points:views"
+
+// HotLeadDiffs are the diffs naming which way a feedEvents row's `personalHotLead` differs, Go's value
+// first, then Node's (`true`, `false` or `null`; `other` for anything else): a row with the
+// personal-hot-lead evaluation on where this service's cohort is not Node's. Counted besides
+// `write:feedEvents:personalHotLead`, so the disagreement's direction is readable off the counter.
+var HotLeadDiffs = func() []string {
+	vals := []string{"true", "false", "null", "other"}
+	var out []string
+	for _, g := range vals {
+		for _, w := range vals {
+			if g != w {
+				out = append(out, "hot-lead:go-"+g+":node-"+w)
+			}
+		}
+	}
+	return out
+}()
+
+// hotLeadDiff is the HotLeadDiffs entry for a pair of feedEvents rows whose `personalHotLead` differs.
+func hotLeadDiff(got []byte, want string) string {
+	return "hot-lead:go-" + hotLeadValue(string(got)) + ":node-" + hotLeadValue(want)
+}
+
+// hotLeadValue is a feedEvents row's `personalHotLead`: `true`, `false`, `null`, or `other` (absent,
+// another kind, or a row that does not parse).
+func hotLeadValue(row string) string {
+	v, err := jsvalue.Parse(row)
+	if err != nil || !v.IsPlainObject() {
+		return "other"
+	}
+	h, ok := v.O.Get("personalHotLead")
+	switch {
+	case !ok:
+		return "other"
+	case h.Kind == jsvalue.Null:
+		return "null"
+	case h.Kind == jsvalue.Bool && h.B:
+		return "true"
+	case h.Kind == jsvalue.Bool:
+		return "false"
+	}
+	return "other"
+}
+
 // Compare compares this service's outcome (or its error) with Node's. The first category that
 // differs is the result, in order: status, headers, body, writes. Diffs lists every difference.
+//
+// Writes are compared table by table, in order within each table: the Node handler dispatches every
+// sink without awaiting it, so rows of different tables (a search row, an impression insert, a feed
+// row) reach the sampler in whatever order their promises settle, while one table's rows keep the
+// order of the events. A `feedEvents` row is compared byte for byte except its `time` (each side
+// stamps its own clock: sameFeedTime). An answered batch for which Node awarded view points
+// (HattedViews) is a mismatch.
 func Compare(out beacon.Outcome, err error, node *NodeSide) Verdict {
 	if err != nil {
 		if reason := fallback.Reason(err); reason != "" {
@@ -239,26 +305,110 @@ func Compare(out beacon.Outcome, err error, node *NodeSide) Verdict {
 	if out.Response.Body != node.Body {
 		mark(ResultMismatchBody, "body")
 	}
+	got, want := byTable(out.Writes), byTableNode(node.Writes)
 	if len(out.Writes) != len(node.Writes) {
 		mark(ResultMismatchWrites, "writes:count")
 	} else {
-		for i, w := range out.Writes {
-			nw := node.Writes[i]
-			if w.Table != nw.Table {
-				mark(ResultMismatchWrites, "write:"+nw.Table+":table")
+		for _, table := range tablesOf(got, want) {
+			g, w := got[table], want[table]
+			if len(g) != len(w) {
+				// Same total, different tables: each side has rows the other does not.
+				mark(ResultMismatchWrites, "write:"+table+":table")
 				continue
 			}
-			if !bytes.Equal(w.Body, []byte(nw.Body)) {
-				for _, k := range rowDiff(w.Body, nw.Body) {
-					mark(ResultMismatchWrites, "write:"+nw.Table+":"+k)
+			for i := range g {
+				got, want, timeOK := g[i], w[i], true
+				if table == beacon.TableFeedEvents {
+					got, want, timeOK = sameFeedTime(got, want)
+				}
+				if !timeOK {
+					mark(ResultMismatchWrites, "write:"+table+":time")
+				}
+				if !bytes.Equal(got, []byte(want)) {
+					for _, k := range rowDiff(got, want) {
+						mark(ResultMismatchWrites, "write:"+table+":"+k)
+						if table == beacon.TableFeedEvents && k == "personalHotLead" {
+							mark(ResultMismatchWrites, hotLeadDiff(got, want))
+						}
+					}
 				}
 			}
 		}
+	}
+	if node.HattedViews > 0 {
+		mark(ResultMismatchWrites, DiffPointsViews)
 	}
 	if v.Result == "" {
 		v.Result = ResultMatch
 	}
 	return v
+}
+
+// FeedRowTimeTolerance is how far apart the two sides' `time` of one feedEvents row may be. Node
+// stamps the row with its buffer's clock as it records it; this service stamps it as it computes it,
+// in shadow mode after Node's response and the sampler's post (both bounded by seconds). A minute
+// passes any such delay and still fails a row stamped in another time zone or unit.
+const FeedRowTimeTolerance = time.Minute
+
+// feedRowTime is the start every feedEvents row has (buildFeedEventRow's first key, written by
+// formatClickhouseDateTime64), the time captured.
+var feedRowTime = regexp.MustCompile(`^\{"time":"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})",`)
+
+// sameFeedTime takes `time` out of a pair of feedEvents rows so the rest compares byte for byte: when
+// both start with a well-formed time, each comes back with it emptied, and timeOK says whether the
+// two are within FeedRowTimeTolerance. When either does not, both come back as they are (the byte
+// comparison then names `time` among the differing keys) and timeOK is true, so it is counted once.
+func sameFeedTime(got []byte, want string) (gotMasked []byte, wantMasked string, timeOK bool) {
+	gm, wm := feedRowTime.FindSubmatchIndex(got), feedRowTime.FindStringSubmatchIndex(want)
+	if gm == nil || wm == nil {
+		return got, want, true
+	}
+	gt, gerr := time.Parse(beacon.FeedRowTimeLayout, string(got[gm[2]:gm[3]]))
+	wt, werr := time.Parse(beacon.FeedRowTimeLayout, want[wm[2]:wm[3]])
+	if gerr != nil || werr != nil {
+		return got, want, true
+	}
+	d := gt.Sub(wt)
+	masked := make([]byte, 0, len(got))
+	masked = append(append(masked, got[:gm[2]]...), got[gm[3]:]...)
+	return masked, want[:wm[2]] + want[wm[3]:], d <= FeedRowTimeTolerance && d >= -FeedRowTimeTolerance
+}
+
+// byTable groups this service's rows by table, in order.
+func byTable(writes []beacon.Write) map[string][][]byte {
+	m := map[string][][]byte{}
+	for _, w := range writes {
+		m[w.Table] = append(m[w.Table], w.Body)
+	}
+	return m
+}
+
+func byTableNode(writes []NodeWrite) map[string][]string {
+	m := map[string][]string{}
+	for _, w := range writes {
+		m[w.Table] = append(m[w.Table], w.Body)
+	}
+	return m
+}
+
+// tablesOf is every table either side wrote, sorted.
+func tablesOf(got map[string][][]byte, want map[string][]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for t := range got {
+		if !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	for t := range want {
+		if !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // rowDiff names the top-level keys whose serialized values differ between two rows, `order` when

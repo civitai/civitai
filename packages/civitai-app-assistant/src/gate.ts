@@ -3,6 +3,7 @@ import { letStepCallsReachGate, type AssistantTool, type ToolGate, type ToolResu
 import type { SandboxFeatures } from './sandbox-tools';
 import { SUBMIT_FOR_REVIEW, createSubmitTool } from './submit';
 import { themeAdvisoriesFrom, type Advisory, type ThemeEvidence } from './theme-evidence';
+import { nativeDialogRefusal, type NativeDialogFinding } from './native-dialogs';
 
 /** The sandbox MCP server's id; the chat offers each of its tools as `sandbox__<tool>`. */
 export const SANDBOX_SERVER_ID = 'sandbox';
@@ -288,6 +289,40 @@ export interface GateCoreOptions {
    * The runner sets it; the page (which cannot read the sandbox's files cheaply) does not.
    */
   themeEvidence?: () => Promise<ThemeEvidence | null>;
+  /**
+   * The native browser dialogs (`window.confirm`, `alert`, `prompt`, `print`) the open app's own
+   * source calls (`nativeDialogFindings`), empty when none or when it cannot be read. Set,
+   * report_ready and submit_for_review are refused (`nativeDialogRefusal`, naming each file:line)
+   * while it names any: an App Block frame has no `allow-modals`, so they return at once and the
+   * app reads every answer as no. A read that throws or outlasts `NATIVE_DIALOG_TIMEOUT_MS` refuses
+   * nothing. The runner sets it; the page does not.
+   */
+  nativeDialogs?: () => Promise<readonly NativeDialogFinding[]>;
+}
+
+/** The longest report_ready waits for the native dialog read before it answers without it. */
+export const NATIVE_DIALOG_TIMEOUT_MS = 10_000;
+
+/** The findings, never throwing and never waiting past the bound: an unreadable app finds none. */
+async function readNativeDialogs(
+  nativeDialogs: (() => Promise<readonly NativeDialogFinding[]>) | undefined
+): Promise<readonly NativeDialogFinding[]> {
+  if (!nativeDialogs) return [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const read = (async () => nativeDialogs())();
+  try {
+    return await Promise.race([
+      read,
+      new Promise<readonly NativeDialogFinding[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), NATIVE_DIALOG_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+    read.catch(() => undefined);
+  }
 }
 
 /** The longest report_ready waits for the theme evidence before it answers without the advisory. */
@@ -369,6 +404,7 @@ export function createGateCore({
   sandboxFeatures,
   onAppChanged,
   themeEvidence,
+  nativeDialogs,
 }: GateCoreOptions = {}): GateCore {
   const runChecks = () => sandboxFeatures?.()?.runChecks === true;
   let conversationId: string | null = null;
@@ -501,6 +537,10 @@ export function createGateCore({
   const manifestRefusal = async (tool: string): Promise<string | null> => {
     const scopes = (await unjustifiedScopes?.()) ?? [];
     return scopes.length ? unjustifiedScopesRefusal(scopes, tool) : null;
+  };
+  const dialogRefusal = async (tool: string): Promise<string | null> => {
+    const findings = await readNativeDialogs(nativeDialogs);
+    return findings.length ? nativeDialogRefusal(findings, tool) : null;
   };
 
   const beforeToolCall: ToolGate = (name, input, context) => {
@@ -670,7 +710,8 @@ export function createGateCore({
       const refusal =
         runningRefusal(REPORT_READY) ??
         notReady(input.data) ??
-        (await manifestRefusal(REPORT_READY));
+        (await manifestRefusal(REPORT_READY)) ??
+        (await dialogRefusal(REPORT_READY));
       if (refusal) throw new Error(refusal);
       const data = dataSourceOf(input.data);
       // Advice about the look, never a refusal: `ready` is the same with or without it.
@@ -697,7 +738,8 @@ export function createGateCore({
     refusal: async () =>
       runningRefusal(SUBMIT_FOR_REVIEW) ??
       submitRefusal() ??
-      (await manifestRefusal(SUBMIT_FOR_REVIEW)),
+      (await manifestRefusal(SUBMIT_FOR_REVIEW)) ??
+      (await dialogRefusal(SUBMIT_FOR_REVIEW)),
     nextId: () => `${checklistPrefix}-submit-${++submitOffers}`,
   });
 

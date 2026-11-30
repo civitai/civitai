@@ -196,14 +196,17 @@ export default AuthedEndpoint(
         { isStorageHookRefusal },
         { isManifestValidationRefusal },
         { isModuleGraphRefusal },
+        { storageExtendsErrorsOf },
       ] = await Promise.all([
         import('~/server/services/apps/storage-schema-migrations'),
         import('~/server/services/apps/storage-hooks'),
         import('~/server/services/blocks/manifest-submit-validation'),
         import('~/server/services/blocks/bundle-module-graph'),
+        import('~/server/services/apps/storage-extends'),
       ]);
       // A schema-migration refusal also carries the structured list (collection, pointer,
       // keyword, old → new) so a client can show each breaking change.
+      const storageExtendsErrors = storageExtendsErrorsOf(err);
       res.status(400).json({
         message: (err as Error).message,
         ...(isStorageMigrationRefusal(err) ? { storageBreakingChanges: err.breaking } : {}),
@@ -213,6 +216,9 @@ export default AuthedEndpoint(
         ...(isManifestValidationRefusal(err) ? { manifestErrors: err.errors } : {}),
         // A module-graph refusal carries every import that would not load (importer, specifier).
         ...(isModuleGraphRefusal(err) ? { moduleGraphErrors: err.problems } : {}),
+        // An extension refusal carries one entry per refused `extends` (collection, reason), whether
+        // the manifest validator or the stored-manifest check refused it.
+        ...(storageExtendsErrors ? { storageExtendsErrors } : {}),
       });
     }
   },

@@ -74,7 +74,7 @@ const { mockList, mockHandleEndpointError } = vi.hoisted(() => ({
 vi.mock('~/server/routers/apps-shared.router', () => ({
   listSharedRows: mockList,
   SHARED_PREFIX_MAX: 64,
-  SHARED_CURSOR_MAX: 200,
+  SHARED_CURSOR_MAX: 400,
   SHARED_LIST_LIMIT_MAX: 100,
   SHARED_LIST_LIMIT_DEFAULT: 50,
 }));
@@ -211,10 +211,7 @@ describe('GET /api/v1/blocks/shared-storage/list', () => {
       // z.coerce.boolean(), which maps the STRING "false" to true and would
       // invert the flag for every caller that passes it explicitly. Nothing
       // else in this file can see that change.
-      expect(mockList).toHaveBeenCalledWith(
-        'tok_list',
-        expect.objectContaining({ mine: false })
-      );
+      expect(mockList).toHaveBeenCalledWith('tok_list', expect.objectContaining({ mine: false }));
     });
 
     it('an unrecognised value 400s rather than defaulting, and nothing is read', async () => {

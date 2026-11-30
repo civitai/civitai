@@ -24,12 +24,15 @@ export type PreprocessFileOptions = {
   asAudio?: boolean;
 };
 
+/** The mime type a file is uploaded as: an untyped download is read as an mp4. */
+export const uploadMimeType = (file: File) =>
+  file.type === 'application/octet-stream' ? 'video/mp4' : file.type;
+
 export async function preprocessFile(
   file: File,
   options?: PreprocessFileOptions
 ): Promise<PreprocessFileReturnType> {
-  let fileType = file.type;
-  if (fileType === 'application/octet-stream') fileType = 'video/mp4';
+  const fileType = uploadMimeType(file);
   const mediaType = MEDIA_TYPE[fileType];
   const type =
     options?.asAudio && (mediaType === 'audio' || mediaType === 'video') ? 'audio' : mediaType;

@@ -54,7 +54,7 @@ function urlFor(
     user,
     subject,
     features: { canViewNsfw: true },
-    req: { headers: {} },
+    req: { headers: { host: 'example.test' } },
     cache: null,
   } as unknown as HandlerCtx;
   return getImageHandler({ input: { id: 1 }, ctx }).then((result) => result.url);
@@ -165,7 +165,34 @@ describe('getImageHandler, the image page', () => {
       cache: null,
     } as unknown as HandlerCtx;
     await getImageHandler({ input: { id: 1 }, ctx });
-    expect(image).toHaveBeenCalledWith(expect.objectContaining({ ownerSeesHeld: false }));
+    expect(image).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: undefined, ownerSeesHeld: false })
+    );
+  });
+
+  it('reads a scoped API key as no one, so its owner gets no private or unpublished image', async () => {
+    image.mockResolvedValueOnce({
+      id: 1,
+      postId: null,
+      url: 'media-key',
+      nsfwLevel: 1,
+      metadata: null,
+      user: { id: UPLOADER },
+    });
+    const ctx = {
+      user: { id: UPLOADER },
+      tokenScope: TokenScope.MediaRead,
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      features: { canViewNsfw: true },
+      req: { headers: {} },
+      cache: null,
+    } as unknown as HandlerCtx;
+    await getImageHandler({ input: { id: 1 }, ctx });
+    expect(image).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: undefined, ownerSeesHeld: false })
+    );
   });
 });
 
@@ -357,19 +384,13 @@ describe('getImageHandler on a blocked image, with ownerBlockedMedia', () => {
     );
   });
 
-  it('leaves a moderator their own image by url, not the owner route', async () => {
+  it.each([
+    ['their own image', UPLOADER],
+    ["another user's image", 5],
+  ])('leaves a moderator %s by url, not the owner route', async (_, id) => {
     const result = await read(
       { blockedFor: BlockedReason.Moderated, ownerCsamMarked: false },
-      { user: { id: UPLOADER, isModerator: true } }
-    );
-    expect(result.url).toBe(MEDIA);
-    expect(result).not.toHaveProperty('ownerRetractedMedia');
-  });
-
-  it('leaves a moderator the url, not the owner route', async () => {
-    const result = await read(
-      { blockedFor: BlockedReason.Moderated, ownerCsamMarked: false },
-      { user: { id: 5, isModerator: true } }
+      { user: { id, isModerator: true } }
     );
     expect(result.url).toBe(MEDIA);
     expect(result).not.toHaveProperty('ownerRetractedMedia');

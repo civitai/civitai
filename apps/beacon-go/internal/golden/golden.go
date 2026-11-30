@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,8 +27,8 @@ import (
 // Dir is testdata/golden relative to a package directory under internal/.
 var Dir = filepath.Join("..", "..", "testdata", "golden")
 
-// Fixture is one golden case (testdata/golden/{ping,pulse}/*.json, written by gen.ts from the Node
-// code; see that file for where each expected value comes from).
+// Fixture is one golden case (testdata/golden/{ping,pulse,track-batch}/*.json, written by gen.ts from
+// the Node code; see that file for where each expected value comes from).
 type Fixture struct {
 	Name     string `json:"name"`
 	Endpoint string `json:"endpoint"`
@@ -52,7 +53,19 @@ type Fixture struct {
 	} `json:"session"`
 	TrackerEnabled bool   `json:"trackerEnabled"`
 	Fallback       string `json:"fallback"`
-	Expect         struct {
+	// Sinks, FeedSampleRate, FeedSampleRange and Now are the track-batch fixtures' engine: the
+	// optional sinks answered (absent: all on), the sample-rate reading (null: none; absent: 0), the
+	// lowest and highest recent readings when the dial is moving (absent: both the reading) and the
+	// clock (0: GoldenNow).
+	Sinks *struct {
+		Impressions bool `json:"impressions"`
+		Feed        bool `json:"feed"`
+		FeedRows    bool `json:"feedRows"`
+	} `json:"sinks"`
+	FeedSampleRate  json.RawMessage `json:"feedSampleRate"`
+	FeedSampleRange *[2]float64     `json:"feedSampleRange"`
+	NowMs           int64           `json:"now"`
+	Expect          struct {
 		Status  int               `json:"status"`
 		Headers map[string]string `json:"headers"`
 		Body    string            `json:"body"`
@@ -74,7 +87,7 @@ var GoldenNow = time.Unix(1_780_000_000+3600, 0)
 func LoadFixtures(t testing.TB, dir string) []Fixture {
 	t.Helper()
 	var out []Fixture
-	for _, ep := range []string{beacon.EndpointPing, beacon.EndpointPulse} {
+	for _, ep := range []string{beacon.EndpointPing, beacon.EndpointPulse, beacon.EndpointTrackBatch} {
 		files, err := filepath.Glob(filepath.Join(dir, ep, "*.json"))
 		if err != nil {
 			t.Fatal(err)
@@ -154,6 +167,16 @@ func (s stubSessions) Resolve(_ context.Context, r *http.Request) (*auth.Session
 	return s.user, nil
 }
 
+// GoldenCookieNames are the session cookie slots the golden site reads, in order: shared mode with
+// the legacy read on (the engine's ModeFor) under an https issuer, as config.CookieNames gives them.
+var GoldenCookieNames = []string{"__Secure-civ-token", "__Host-civ-token"}
+
+// HasSessionToken reads the golden site's slots with the resolver's own token reader.
+func (stubSessions) HasSessionToken(r *http.Request) bool {
+	token, _ := auth.SessionTokenOf(r, GoldenCookieNames)
+	return token != ""
+}
+
 // Engine is the engine a fixture runs on.
 func (fx *Fixture) Engine() *beacon.Engine {
 	var user *auth.SessionUser
@@ -167,13 +190,39 @@ func (fx *Fixture) Engine() *beacon.Engine {
 			user.Tier, user.TierSet = *s.Tier, true
 		}
 	}
+	now := GoldenNow
+	if fx.NowMs != 0 {
+		now = time.UnixMilli(fx.NowMs)
+	}
+	sinks := beacon.AllSinks
+	if fx.Sinks != nil {
+		// The signed-in feed rows sink follows the feed rows one: the harness never sets
+		// Engine.FeedHotLead, so a signed-in sampled batch falls back either way, and the fixtures pin
+		// that fallback as the evaluation's (track-feed-hot-lead). The switch's own fallback
+		// (track-feed-signed-in) is pinned by the beacon package's unit tests.
+		sinks = beacon.Sinks{Impressions: fx.Sinks.Impressions, Feed: fx.Sinks.Feed, FeedRows: fx.Sinks.FeedRows, FeedRowsSignedIn: fx.Sinks.FeedRows}
+	}
+	rate, rateOK := 0.0, true
+	if s := strings.TrimSpace(string(fx.FeedSampleRate)); s == "null" {
+		rateOK = false
+	} else if s != "" {
+		if err := json.Unmarshal(fx.FeedSampleRate, &rate); err != nil {
+			panic(fmt.Sprintf("%s: feedSampleRate %s", fx.Name, s))
+		}
+	}
+	lo, hi := rate, rate
+	if r := fx.FeedSampleRange; r != nil {
+		lo, hi = r[0], r[1]
+	}
 	return &beacon.Engine{
-		Sessions:       stubSessions{user: user},
-		TrackerEnabled: fx.TrackerEnabled,
-		HubOrigin:      "https://auth.example.test",
-		UpdateAgeMs:    86_400_000,
-		ModeFor:        func(string) (string, bool) { return "shared", true },
-		Now:            func() time.Time { return GoldenNow },
+		Sessions:        stubSessions{user: user},
+		TrackerEnabled:  fx.TrackerEnabled,
+		HubOrigin:       "https://auth.example.test",
+		UpdateAgeMs:     86_400_000,
+		ModeFor:         func(string) (string, bool) { return "shared", true },
+		Now:             func() time.Time { return now },
+		TrackBatchSinks: sinks,
+		FeedSampleRate:  func() (float64, float64, bool) { return lo, hi, rateOK },
 	}
 }
 
@@ -206,11 +255,27 @@ func (fx *Fixture) CheckOutcome(t testing.TB, out beacon.Outcome) {
 	if len(out.Writes) != len(e.Writes) {
 		t.Fatalf("%d writes, Node %d", len(out.Writes), len(e.Writes))
 	}
+	// Table by table, in order within each (as shadow.Compare compares): Node dispatches the sinks
+	// without awaiting them, so only one table's rows have an order.
+	type nodeWrite = struct {
+		Table  string `json:"table"`
+		Body   string `json:"body"`
+		Sha256 string `json:"sha256"`
+		Length int    `json:"length"`
+	}
+	want := map[string][]nodeWrite{}
+	for _, ew := range e.Writes {
+		want[ew.Table] = append(want[ew.Table], ew)
+	}
+	taken := map[string]int{}
 	for i, w := range out.Writes {
-		ew := e.Writes[i]
-		if w.Table != ew.Table {
-			t.Errorf("write %d table %s, Node %s", i, w.Table, ew.Table)
+		n := taken[w.Table]
+		taken[w.Table]++
+		if n >= len(want[w.Table]) {
+			t.Errorf("write %d: an extra %s row %s", i, w.Table, w.Body)
+			continue
 		}
+		ew := want[w.Table][n]
 		if ew.Sha256 != "" {
 			sum := sha256.Sum256(w.Body)
 			if hex.EncodeToString(sum[:]) != ew.Sha256 || len(w.Body) != ew.Length {

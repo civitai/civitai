@@ -3,8 +3,8 @@ package auth
 // API credentials on the public REST route `GET /api/v1/models/[id]` (FEED_GO_V1_BEARER_AUTH; DESIGN.md
 // §16.10): a PublicEndpoint (src/server/utils/endpoint-helpers.ts, which reads no session) behind
 // withBlockScope (src/server/middleware/block-scope.middleware.ts), which reads an `Authorization:
-// Bearer` value of its own. The list route (`GET /api/v1/models`) does not use this: every API
-// credential there stays the `bearer-token` fallback.
+// Bearer` value of its own. The list route (`GET /api/v1/models`) reads its credential with
+// ListCredential (FEED_GO_V1_MODELS_SERVE_CREDENTIAL; DESIGN.md §16.12), on the public route only.
 
 import (
 	"context"
@@ -128,6 +128,123 @@ func (r *Resolver) DetailCredential(ctx context.Context, req *http.Request) erro
 	}
 	_, err = k.readPrincipal(ctx, SecretHash(token, k.Secret), k.now())
 	return err
+}
+
+// The key classes of a credentialed list request (ListCredential), the class label of
+// feed_go_v1_models_list_key_total: bounded, and never the key.
+const (
+	// ListKeyFull: a principal-cache hit for a full-scope personal key (handed back: Node searches as
+	// its user).
+	ListKeyFull = "full"
+	// ListKeyScoped: a principal-cache hit for any other key (answered signed out, unless the query
+	// names one of the caller's own lists).
+	ListKeyScoped = "scoped"
+	// ListKeyMiss: the principal cache holds no entry for the key (Node reads the primary).
+	ListKeyMiss = "miss"
+	// ListKeyOther: everything else: no bearer at all, a provider or service token, a malformed or
+	// repeated credential, and a cached entry Node would not answer from the cache (revoked, expiring,
+	// uncacheable, a lastUsedAt write due, a shape not read here).
+	ListKeyOther = "other"
+)
+
+// ListKeyClasses are the classes ListCredential reports, in the order the counter is seeded.
+var ListKeyClasses = []string{ListKeyFull, ListKeyScoped, ListKeyMiss, ListKeyOther}
+
+// ListCredential decides the API credential of a public `GET /api/v1/models` request (one carrying
+// an Authorization header or a `?token=` value) as MixedAuthEndpoint reads it, and reports its key
+// class. nil means Node answers the request with the signed-out body (searchViewer gives the search
+// no viewer); every other answer is a fallback.
+//
+// MixedAuthEndpoint calls getApiAuthSession({ whenBanned: 'refuse', scope: MODEL_VIEW_SCOPE }).
+// resolveSession reads the credential with readRequestBearerToken (listBearer) and, when there is one,
+// takes its session from getSessionFromBearerToken alone: the cookies are not read. The handler then
+// hands runModelSearch searchViewer's viewer, which is undefined for every credential other than a
+// session or a full-scope personal key, unless the viewer kept moderator rights (only the system
+// user, id -1, on its own keys: withholdsModerator) or the query names the caller's own `hidden`,
+// `followed` or `favorites` list (the route hands those back after this read: ListOwnListKeys). So:
+//
+//   - a full-scope personal key: `v1-models-key-full` (its search runs as the user; not ported);
+//   - any other key the principal cache holds with no write due (readPrincipal): nil. That is a scoped
+//     or System key, a client-credentials or runner key (getSessionFromBearerToken refuses it: no
+//     session), a banned or memorialized user's key (getBearerTokenUser: no session; a bearer session
+//     never reaches getApiAuthSession's banned 403), and one short of MODEL_VIEW_SCOPE (signed out under
+//     REST_SCOPE_ENFORCE=enforce, the user as a non-full credential otherwise: the same body). The
+//     system user's keys never get here: readPrincipal refuses a userId below 1;
+//   - a key the principal cache does not hold, a due lastUsedAt write, and every other readPrincipal
+//     refusal: its own reason (`bearer-key-cache-miss`, `bearer-last-used`, ...);
+//   - a token holding `:` (`v1-models-key-provider`) and the orchestrator service token
+//     (`v1-models-key-service`): no session in Node either, but handed back;
+//   - no bearer (`v1-models-key-none`): Node resolves the cookies, not read here;
+//   - several Authorization lines (`bearer-multiple-headers`), a token holding a byte outside
+//     printable ASCII or a space (`bearer-malformed`), no NEXTAUTH_SECRET (`bearer-unconfigured`).
+//
+// A `?token=` equal to the webhook token is no bearer to Node (resolveSession then reads the cookies),
+// and this service does not hold that secret. It needs none: a principal-cache hit proves the value is
+// an API key, and for a key that is not full-scope Node's answer is the signed-out body either way; a
+// miss falls back. Nothing is written and nothing logged: no principal-cache fill, no lastUsedAt.
+func (r *Resolver) ListCredential(ctx context.Context, req *http.Request) (class string, err error) {
+	if r == nil || r.APIKeys == nil || credentialsRedacted(ctx) {
+		return ListKeyOther, fallback.New("bearer-token")
+	}
+	key, err := listBearer(req)
+	if err != nil {
+		return ListKeyOther, err
+	}
+	k := r.APIKeys
+	if strings.TrimSpace(k.Secret) == "" {
+		return ListKeyOther, fallback.New("bearer-unconfigured")
+	}
+	if !plainToken(key) {
+		return ListKeyOther, fallback.New("bearer-malformed")
+	}
+	// getSessionFromBearerToken answers these two without a lookup: no session.
+	if strings.Contains(key, ":") {
+		return ListKeyOther, fallback.New("v1-models-key-provider")
+	}
+	if k.isOrchestratorServiceToken(key) {
+		return ListKeyOther, fallback.New("v1-models-key-service")
+	}
+	apiKey, err := k.readPrincipal(ctx, SecretHash(key, k.Secret), k.now())
+	if err != nil {
+		if fallback.Reason(err) == "bearer-key-cache-miss" {
+			return ListKeyMiss, err
+		}
+		return ListKeyOther, err
+	}
+	if apiKey.fullUserKey() {
+		return ListKeyFull, fallback.New("v1-models-key-full")
+	}
+	return ListKeyScoped, nil
+}
+
+// ListOwnListKeys are the list query keys that read the caller's own lists (authedOnlyOptions'
+// `favorites` and `hidden`, and `followed`): searchViewer keeps the key's user as the viewer for any
+// of them, and the handler's 401 for `favorites` / `hidden` depends on the user and the key's
+// CollectionsRead scope. A credentialed request naming one, whatever its value, is handed back.
+var ListOwnListKeys = []string{"favorites", "hidden", "followed"}
+
+// listBearer is readRequestBearerToken for the list: the Authorization header when it is set and not
+// empty (its second space-separated part, `header.split(' ')[1]`, whatever the scheme; a header with
+// no second part, or an empty one, gives no token and the query is NOT read), else the first `token`
+// query value as URLSearchParams.get reads it (firstQueryValue). An empty one, or none, is no bearer:
+// `v1-models-key-none`.
+func listBearer(req *http.Request) (string, error) {
+	values := req.Header.Values("Authorization")
+	if len(values) > 1 {
+		// Node keeps the first and discards the rest; a proxy in between may not. Not decided here.
+		return "", fallback.New("bearer-multiple-headers")
+	}
+	if len(values) == 1 && values[0] != "" {
+		parts := strings.Split(values[0], " ")
+		if len(parts) < 2 || parts[1] == "" {
+			return "", fallback.New("v1-models-key-none")
+		}
+		return parts[1], nil
+	}
+	if v, _ := firstQueryValue(req.URL.RawQuery, "token"); v != "" {
+		return v, nil
+	}
+	return "", fallback.New("v1-models-key-none")
 }
 
 // blockBearer is withBlockScope's bearer: the header lowercased starts with `bearer `, and the bearer

@@ -12,6 +12,7 @@ import { CREATOR_SCORE_GRANT_LIMITS } from '~/server/services/creator-score-gran
 import { getCreatorScoreUnlocks } from '~/server/services/creator-score-unlocks.service';
 import type { ScoreTotalTransition } from '~/server/services/creator-milestone-grant.service';
 import { trackModActivity } from '~/server/services/moderator.service';
+import { lockUserRow } from '~/server/services/user-row-lock';
 import {
   throwBadRequestError,
   throwConflictError,
@@ -29,19 +30,9 @@ const GRANT_LOCK_CLASS = 0x43530001;
 type RawClient = Pick<Prisma.TransactionClient, '$queryRawUnsafe'>;
 
 /**
- * Serialises grants per account so each sum sees the last. Call before the ledger insert: its foreign
- * key takes KEY SHARE on this row, and two transactions holding that while each asked for the row
- * would deadlock. NO KEY UPDATE is what the score UPDATE takes anyway, and it does not block
- * unrelated inserts that reference the user.
- */
-export async function lockScoreRow(tx: RawClient, userId: number) {
-  await tx.$queryRawUnsafe(`SELECT id FROM "User" WHERE id = $1 FOR NO KEY UPDATE`, userId);
-}
-
-/**
  * Absolute, not an increment: a revoke, a retry or a hand-edited ledger row all converge on the
  * ledger. Goes through the job's own statement so the total cannot drift from the nightly job's.
- * The caller holds `lockScoreRow`.
+ * The caller holds `lockUserRow`.
  */
 export async function syncStaffAwarded(
   tx: RawClient,
@@ -112,7 +103,7 @@ export async function grantCreatorScore({
     // Serialises one moderator's grants so two concurrent requests cannot both pass the cap.
     // Both arguments int4: Prisma binds a JS number as int8, and there is no (int4, int8) overload.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${GRANT_LOCK_CLASS}::int, ${moderatorId}::int)`;
-    await lockScoreRow(tx, userId);
+    await lockUserRow(tx, userId);
 
     const granted = await tx.creatorScoreGrant.count({
       where: {
@@ -161,7 +152,7 @@ export async function revokeCreatorScoreGrant({
     );
 
   return dbWrite.$transaction(async (tx) => {
-    await lockScoreRow(tx, userId);
+    await lockUserRow(tx, userId);
     const now = new Date();
     // Scoped to the account, so a grant cannot be revoked from another user's page; guarded on
     // still being active, so two revokes cannot both write an audit row.

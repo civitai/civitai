@@ -97,8 +97,8 @@ importers:
         specifier: ^0.13.0
         version: 0.13.0(@civitai/sdk@0.33.0)
       '@civitai/components-chat':
-        specifier: ^0.35.1
-        version: 0.35.1(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
+        specifier: ^0.36.2
+        version: 0.36.2(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
       '@civitai/cybertipline-tools':
         specifier: ^0.1.0
         version: 0.1.0(patch_hash=b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846)
@@ -324,6 +324,9 @@ importers:
       '@tiptap/extension-mention':
         specifier: 3.16.0
         version: 3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0)(@tiptap/suggestion@3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0))
+      '@tiptap/extension-table':
+        specifier: 3.16.0
+        version: 3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0)
       '@tiptap/extension-text-align':
         specifier: 3.16.0
         version: 3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))
@@ -1970,6 +1973,9 @@ importers:
       '@civitai/db-schema':
         specifier: workspace:*
         version: link:../civitai-db-schema
+      obscenity:
+        specifier: ^0.4.5
+        version: 0.4.5
       semver:
         specifier: ^7.6.0
         version: 7.8.5
@@ -2519,15 +2525,15 @@ packages:
     resolution: {integrity: sha512-hjWw+5xI7xkFjk6PcteUSMA9Y/BegaY3E8M/clJc/tCz3DNgwVACz2W7wazysrUwn4VuzKtq+9nzF048CrSDEA==}
     engines: {git: '>=2.11.0', node: '>=18.0.0', npm: '>=7.19.0', yarn: '>=1.7.0'}
 
-  '@civitai/components-chat@0.35.1':
-    resolution: {integrity: sha512-EgKg+m3Ksg34hBwMYDmk983LBx59yJBKmll9iUL+YrQWLh0ypJiUc9Ekhgf5022adEvhoWtvmC3r12HgxTPorQ==}
+  '@civitai/components-chat@0.36.0':
+    resolution: {integrity: sha512-kPrxtCSSjmX4juXURotNV8qxFvuFwb2IM0TSlE9OO17fNicH92DM20TJs2F8QAr6oKc7aMEKlpJobBX7ZTH8zQ==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/sdk': '>=0.8.0 <1.0.0'
       lit: ^3.3.0
 
-  '@civitai/components-chat@0.36.0':
-    resolution: {integrity: sha512-kPrxtCSSjmX4juXURotNV8qxFvuFwb2IM0TSlE9OO17fNicH92DM20TJs2F8QAr6oKc7aMEKlpJobBX7ZTH8zQ==}
+  '@civitai/components-chat@0.36.2':
+    resolution: {integrity: sha512-VbkttG0L24a3K2DU72QypoimCrBN3xgUNzNbDBJbDi6GJG0UFQ4LIFBI7oti7zDpQ0yVCnQ47d+wBYye63T+Rg==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/sdk': '>=0.8.0 <1.0.0'
@@ -5541,6 +5547,12 @@ packages:
     resolution: {integrity: sha512-Vnq5vW801zPbu1LtKeA5k4R241jY+hRjXeijYwIPxy15KzIiipY12518HiCf6/8kkRbMxgOfdYg9X4BRV3HV3g==}
     peerDependencies:
       '@tiptap/core': 3.23.4
+
+  '@tiptap/extension-table@3.16.0':
+    resolution: {integrity: sha512-m7h7YdffWxI0lglKUfR+39UD9psOprn/E4qYzjxOSXl1rg8DnP6zi8LF+5X+v32my9WBbizXxVBIdy8AuDWxAw==}
+    peerDependencies:
+      '@tiptap/core': ^3.16.0
+      '@tiptap/pm': ^3.16.0
 
   '@tiptap/extension-text-align@3.16.0':
     resolution: {integrity: sha512-+9mgmd9rSM394/wwBBcxLW9/xzz66j+vUSYMeWcZFC0so/jibu4HcW1lPqKJfQ2F6xAD/xe4cQfckvpdjQaR1Q==}
@@ -13563,10 +13575,10 @@ snapshots:
       tslib: 2.8.1
     optional: true
 
-  '@civitai/components-chat@0.35.1(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
+  '@civitai/components-chat@0.36.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.77(zod@4.6.7)
-      '@civitai/components': 0.13.0(@civitai/sdk@0.33.0)
+      '@civitai/components': 0.13.1(@civitai/sdk@0.33.0)
       '@civitai/sdk': 0.33.0
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
       ai: 6.0.289(zod@4.6.7)
@@ -13579,7 +13591,7 @@ snapshots:
       - supports-color
       - zod
 
-  '@civitai/components-chat@0.36.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
+  '@civitai/components-chat@0.36.2(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.77(zod@4.6.7)
       '@civitai/components': 0.13.1(@civitai/sdk@0.33.0)
@@ -16786,6 +16798,11 @@ snapshots:
   '@tiptap/extension-strike@3.23.4(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))':
     dependencies:
       '@tiptap/core': 3.16.0(@tiptap/pm@3.16.0)
+
+  '@tiptap/extension-table@3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0)':
+    dependencies:
+      '@tiptap/core': 3.16.0(@tiptap/pm@3.16.0)
+      '@tiptap/pm': 3.16.0
 
   '@tiptap/extension-text-align@3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))':
     dependencies:

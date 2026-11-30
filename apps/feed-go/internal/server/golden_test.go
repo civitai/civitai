@@ -50,7 +50,7 @@ const (
 	// renamed extension cannot pass as zero fixtures.
 	goldenMinAsPosts  = 37
 	goldenMinV1       = 55
-	goldenMinInfinite = 164
+	goldenMinInfinite = 170
 	goldenMinModels   = 70
 	goldenIssuer      = "https://auth.example.test"
 	goldenCookieName  = "__Secure-civ-token"
@@ -144,6 +144,15 @@ type goldenFixture struct {
 		// _HAT_TURF_IGNORED (infinite/ fixtures; absent: off, a judged item / a hat key falls back).
 		ServeJudgeScore     bool `json:"serveJudgeScore"`
 		ServeHatTurfIgnored bool `json:"serveHatTurfIgnored"`
+		// ServeHatTurf is FEED_GO_INFINITE_SERVE_HAT_TURF (infinite/ fixtures; absent: off, a hat key on
+		// a signed-in main feed falls back whatever the instant).
+		ServeHatTurf bool `json:"serveHatTurf"`
+		// ServeShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS (infinite/ fixtures; absent: off, a
+		// carousel version's debounced or lag-flagged showcase entry falls back).
+		ServeShowcaseMiss bool `json:"serveShowcaseMiss"`
+		// ServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (infinite/
+		// fixtures; absent: off, a VIEW contributor's private collection page falls back).
+		ServeCollectionContributor bool `json:"serveCollectionContributor"`
 		// ServeV1ImageID / ServeV1ModelOnly are FEED_GO_V1_IMAGES_SERVE_IMAGE_ID / _MODEL_ONLY
 		// (v1-images/ fixtures; absent: off, the fixture's `imageId` / model without a version falls back).
 		ServeV1ImageID   bool `json:"serveV1ImageId"`
@@ -336,6 +345,7 @@ type goldenDB struct {
 		Mode         *string         `json:"mode"`
 		Minor        bool            `json:"minor"`
 		SfwOnly      bool            `json:"sfwOnly"`
+		Poi          bool            `json:"poi"`
 		GalleryLevel json.RawMessage `json:"galleryLevel"`
 	} `json:"models"`
 	Reviews []struct {
@@ -1084,6 +1094,8 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 	}
 	var out [][]any
 	var kept []goldenImage
+	// keptVersion[i] is the resource row's version kept[i] was read through (0: no model scope).
+	var keptVersion []int
 	itemOf := map[int]goldenCollectionItem{} // kept index -> its item (a collection page)
 	for _, img := range fx.DB.Images {
 		if hasIDs && !goldenHas(goldenInts(ids), img.ID) {
@@ -1101,15 +1113,15 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 		// FROM "ImageResourceNew" irr JOIN … (JOIN "ModelVersion" mv for a model): one row per matching
 		// resource row. A version matches at most one row of an image; a model, one per version of it the
 		// image used, so such an image is listed once per version.
-		copies := 1
+		copies := []int{0}
 		if hasVersion || hasModel {
-			copies = 0
+			copies = nil
 			for _, r := range img.Resources {
 				if (hasVersion && r.ModelVersionID == goldenInt(version)) || (!hasVersion && versionModel[r.ModelVersionID] == goldenInt(model)) {
-					copies++
+					copies = append(copies, r.ModelVersionID)
 				}
 			}
-			if copies == 0 {
+			if len(copies) == 0 {
 				continue
 			}
 		}
@@ -1220,13 +1232,19 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 			}
 			continue
 		}
-		for range copies {
+		for _, v := range copies {
 			kept = append(kept, img)
+			keptVersion = append(keptVersion, v)
 		}
 	}
 	if hasCollection {
 		// Carry each row's item through the sort and the paging below.
 		return goldenCollectionRows(sql, args, kept, itemOf)
+	}
+	if m := goldenRePerVersion.FindStringSubmatch(sql); m != nil {
+		return goldenPerVersionRows(sql, args, m, kept, keptVersion)
+	} else if strings.Contains(sql, `LATERAL`) {
+		return nil, errors.New("golden: a lateral the harness does not evaluate")
 	}
 	// The system user's IIF ahead of the sort's own order (prioritizedUserIds [-1] without a post of
 	// its own), or the prioritized creators' oldest-post order in place of it.
@@ -1300,6 +1318,89 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 			cursor = goldenPtr(img.Index)
 		}
 		out = append(out, img.row(cursor))
+	}
+	return testkit.NewRows(goldenImageColumns, out...), nil
+}
+
+// goldenRePerVersion is the per-version model scope's frame (feed.ImagesQuery.PerVersionTopN): the
+// lateral's order and limit, the outer model clause, the merge's order, offset and limit.
+var goldenRePerVersion = regexp.MustCompile(`ORDER BY irr\."imageId" (ASC|DESC)\s+LIMIT \$(\d+)\s+\) t\s+` +
+	`WHERE mv\."modelId" = \$(\d+)\s+ORDER BY t\."cursorId" (ASC|DESC)(?:\s+OFFSET (\d+))?\s+LIMIT \$(\d+)\s*$`)
+
+// goldenPerVersionRows answers the per-version model scope as Postgres evaluates it: per version of
+// the model (kept[i] read through keptVersion[i]), the rows past the cursor in the lateral's order,
+// the first <lateral limit> of them; then all versions' rows in the merge's order, offset and limited.
+// A lateral that does not scope its resource rows to the outer version is refused.
+func goldenPerVersionRows(sql string, args []any, m []string, kept []goldenImage, keptVersion []int) (*testkit.Rows, error) {
+	if !strings.Contains(sql, `SELECT t.* FROM "ModelVersion" mv
+    CROSS JOIN LATERAL (`) || !strings.Contains(sql, ` AND irr."modelVersionId" = mv.id AND `) {
+		return nil, errors.New("golden: a per-version model scope without its lateral, or a lateral not scoped to the version")
+	}
+	bound := func(s string) (int, error) {
+		n, _ := strconv.Atoi(s)
+		if n < 1 || n > len(args) {
+			return 0, fmt.Errorf("golden: a per-version bind $%s past the arguments", s)
+		}
+		return goldenInt(args[n-1]), nil
+	}
+	inner, err := bound(m[2])
+	if err != nil {
+		return nil, err
+	}
+	limit, err := bound(m[6])
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		img     goldenImage
+		version int
+	}
+	var rows []row
+	cursor := goldenReCursor.FindStringSubmatch(sql)
+	if cursor != nil && cursor[1] != `irr."imageId"` {
+		return nil, fmt.Errorf("golden: a per-version cursor on %s", cursor[1])
+	}
+	for i, img := range kept {
+		if cursor != nil {
+			c, err := bound(cursor[3])
+			if err != nil {
+				return nil, err
+			}
+			if (cursor[2] == "<=" && img.ID > c) || (cursor[2] == ">=" && img.ID < c) {
+				continue
+			}
+		}
+		rows = append(rows, row{img, keptVersion[i]})
+	}
+	byID := func(asc bool) {
+		sort.SliceStable(rows, func(a, b int) bool {
+			if asc {
+				return rows[a].img.ID < rows[b].img.ID
+			}
+			return rows[a].img.ID > rows[b].img.ID
+		})
+	}
+	byID(m[1] == "ASC")
+	perVersion := map[int]int{}
+	capped := rows[:0:0]
+	for _, r := range rows {
+		if perVersion[r.version] < inner {
+			perVersion[r.version]++
+			capped = append(capped, r)
+		}
+	}
+	rows = capped
+	byID(m[4] == "ASC")
+	if m[5] != "" {
+		n, _ := strconv.Atoi(m[5])
+		rows = rows[min(n, len(rows)):]
+	}
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	out := make([][]any, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.img.row(r.img.ID))
 	}
 	return testkit.NewRows(goldenImageColumns, out...), nil
 }
@@ -1501,14 +1602,20 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 			}
 			return testkit.NewRows([]string{"id"}), nil
 		}},
-		{Match: `SELECT "userId", mode::text FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
+		// The carousel's version-showcase miss lookup (hydrate.Sources.ShowcaseState, the first query
+		// of getVersionShowcaseCache's lookupFn): no fixture's world curates a showcase
+		// (seedUncuratedShowcase), so no version has a row.
+		{Match: `FROM "ModelVersionShowcaseItem" WHERE "modelVersionId" = ANY($1::int[])`, Rows: func(_ []any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"?column?"}), nil
+		}},
+		{Match: `SELECT "userId", mode::text, poi FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any
 			for _, m := range db.Models {
 				if goldenHas(goldenInts(args[0]), m.ID) {
-					rows = append(rows, []any{m.UserID, goldenPtr(m.Mode)})
+					rows = append(rows, []any{m.UserID, goldenPtr(m.Mode), m.Poi})
 				}
 			}
-			return testkit.NewRows([]string{"userId", "mode"}, rows...), nil
+			return testkit.NewRows([]string{"userId", "mode", "poi"}, rows...), nil
 		}},
 		// The gallery-hold computation of a gallery-settings miss (getGallerySettingsByModelId's
 		// rebuild): each existing model's flags and its stored level's JSON type and text.
@@ -1618,6 +1725,29 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 				}
 			}
 			return testkit.NewRows([]string{"imageId", "modelVersionId"}, rows...), nil
+		}},
+		// GalleryStore.WithheldPosts: each found post's author and model. The fixtures record no post
+		// authors, so every post reads as written by user 0, whom no viewer is.
+		{Match: `SELECT p.id, p."userId", m."userId", m.mode::text, m.poi`, Rows: func(args []any) (*testkit.Rows, error) {
+			var rows [][]any
+			for _, p := range db.Posts {
+				if !goldenHas(goldenInts(args[0]), p.ID) {
+					continue
+				}
+				row := []any{p.ID, 0, nil, nil, nil}
+				for _, v := range db.ModelVersions {
+					if p.ModelVersionID == nil || v.ID != *p.ModelVersionID {
+						continue
+					}
+					for _, m := range db.Models {
+						if m.ID == v.ModelID {
+							row = []any{p.ID, 0, m.UserID, goldenPtr(m.Mode), m.Poi}
+						}
+					}
+				}
+				rows = append(rows, row)
+			}
+			return testkit.NewRows([]string{"id", "authorId", "userId", "mode", "poi"}, rows...), nil
 		}},
 		{Match: `SELECT id, "modelVersionId" FROM "Post"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any
@@ -1945,7 +2075,9 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 		NewCreators: &feed.NewCreatorBoards{Cache: cache, Now: nowFn},
 		Ports: feed.InfinitePorts{PublishedOnly: fx.Config.ServePublishedOnly, PostIDs: fx.Config.ServePostIDs,
 			SortRandom: fx.Config.ServeSortRandom, GallerySettingsMiss: fx.Config.ServeGallerySettingsMiss,
-			HubID: fx.Config.ServeHubID, JudgeScore: fx.Config.ServeJudgeScore, HatTurfIgnored: fx.Config.ServeHatTurfIgnored},
+			HubID: fx.Config.ServeHubID, JudgeScore: fx.Config.ServeJudgeScore, HatTurfIgnored: fx.Config.ServeHatTurfIgnored,
+			HatTurf:      fx.Config.ServeHatTurf,
+			ShowcaseMiss: fx.Config.ServeShowcaseMiss, CollectionContributor: fx.Config.ServeCollectionContributor},
 		RandomSeed:   &feed.RandomSeed{Sys: sys},
 		GalleryHolds: sources}
 	s := &Server{Resolver: resolver, Deps: deps, Hosts: goldenHosts, HostPrimaries: goldenPrimaries, V1: v1, Infinite: infinite}

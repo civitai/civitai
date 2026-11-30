@@ -344,7 +344,9 @@ describe('App Blocks host↔SDK handler parity (gotcha-#73 "spins forever" guard
       // 24: GET_WORKFLOW_MEDIA, pinned by PageBlockHostWorkflowMedia.browser.test.tsx.
       // 25: REQUEST_OUTPUT_UNLOCK, pinned by {PageBlock,Iframe}HostOutputUnlock.browser.test.tsx.
       // 26: SHARE_LINK, pinned by PageBlockHostDeepLinks.browser.test.tsx.
-      expect(unforwarded).toHaveLength(26);
+      // 27-29: VALIDATE_REMIX_SPEC, OPEN_REMIX_PREVIEW, SUBMIT_REMIX_APP, pinned by
+      // PageBlockHostRemixCreator.browser.test.tsx.
+      expect(unforwarded).toHaveLength(29);
       const pins = pinsFromTestSources();
       expect(pins.length).toBeGreaterThanOrEqual(30);
       expect([...new Set(pins.map((p) => p.type))].sort()).toEqual(unforwarded);
