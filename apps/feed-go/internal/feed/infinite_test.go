@@ -297,6 +297,8 @@ type infFixture struct {
 	sql      []string
 	sqlArgs  [][]any
 	models   map[int]string // model id -> mode ("" = live)
+	poi      map[int]bool   // model id -> restricted to its owner (user 1)
+	authors  map[int]int    // post id -> its author (Sources.posts gives its version)
 	pageErr  error
 }
 
@@ -310,6 +312,8 @@ func newInfFixture(t *testing.T) *infFixture {
 		hydrator: &recordingHydrator{page: &hydrate.Page{Basic: map[int]hydrate.BasicUser{5: {ID: 5, Username: "alice"}}}},
 		cache:    testkit.NewRedis(),
 		models:   map[int]string{},
+		poi:      map[int]bool{},
+		authors:  map[int]int{},
 	}
 	sys := testkit.NewRedis()
 	sys.SetString("system:browsing-setting-addons", []byte(`[{"type":"some","nsfwLevels":[1,2],"disablePoi":true,"excludedTagIds":[9901]}]`))
@@ -323,7 +327,7 @@ func newInfFixture(t *testing.T) *infFixture {
 			}
 			return infRows(f.rows, strings.Contains(sql, `JOIN ct ON ct."imageId" = i.id`)), nil
 		}},
-		{Match: `SELECT "userId", mode::text FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
+		{Match: `SELECT "userId", mode::text, poi FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var out [][]any
 			for _, id := range args[0].([]int) {
 				if mode, ok := f.models[id]; ok {
@@ -331,10 +335,31 @@ func newInfFixture(t *testing.T) *infFixture {
 					if mode != "" {
 						m = mode
 					}
-					out = append(out, []any{1, m})
+					out = append(out, []any{1, m, f.poi[id]})
 				}
 			}
-			return testkit.NewRows([]string{"userId", "mode"}, out...), nil
+			return testkit.NewRows([]string{"userId", "mode", "poi"}, out...), nil
+		}},
+		{Match: `SELECT p."userId", m."userId", m.mode::text, m.poi`, Rows: func(args []any) (*testkit.Rows, error) {
+			sources := f.deps.Sources.(*fakeV1Sources)
+			var out [][]any
+			for _, id := range args[0].([]int) {
+				author, found := f.authors[id]
+				if !found {
+					continue
+				}
+				modelID := sources.versions[sources.posts[id]]
+				if mode, ok := f.models[modelID]; ok {
+					var m any
+					if mode != "" {
+						m = mode
+					}
+					out = append(out, []any{author, 1, m, f.poi[modelID]})
+				} else {
+					out = append(out, []any{author, nil, nil, nil})
+				}
+			}
+			return testkit.NewRows([]string{"authorId", "userId", "mode", "poi"}, out...), nil
 		}},
 	}}
 	f.deps = &InfiniteDeps{
@@ -522,6 +547,34 @@ func TestServeInfiniteEmptyAnswers(t *testing.T) {
 			want:  handlerEmpty, trivial: true,
 		},
 		{
+			name:   "a version on a model restricted to its owner",
+			m:      map[string]any{"modelVersionId": num("60")},
+			setup:  func(f *infFixture) { f.models[50] = ""; f.poi[50] = true },
+			viewer: &Viewer{ID: 7},
+			want:   handlerEmpty, trivial: true,
+		},
+		{
+			name:   "a post on a model restricted to its owner, to a stranger",
+			m:      map[string]any{"postId": num("700")},
+			setup:  func(f *infFixture) { f.models[50] = ""; f.poi[50] = true; f.authors[700] = 8 },
+			viewer: &Viewer{ID: 7},
+			want:   handlerEmpty, trivial: true,
+		},
+		{
+			name:   "a post of the viewer's on a model restricted to its owner, not yet on the replica",
+			m:      map[string]any{"postId": num("700")},
+			setup:  func(f *infFixture) { f.models[50] = ""; f.poi[50] = true },
+			viewer: &Viewer{ID: 8},
+			want:   handlerEmpty, trivial: true,
+		},
+		{
+			name:   "a version on a model restricted to its owner, to the author of a post on it",
+			m:      map[string]any{"modelVersionId": num("60"), "postId": num("700")},
+			setup:  func(f *infFixture) { f.models[50] = ""; f.poi[50] = true; f.authors[700] = 8 },
+			viewer: &Viewer{ID: 8},
+			want:   handlerEmpty, trivial: true,
+		},
+		{
 			name: "a version that cannot be found",
 			m:    map[string]any{"modelVersionId": num("99")},
 			want: handlerEmpty, trivial: true,
@@ -604,6 +657,21 @@ func TestServeInfiniteEmptyAnswers(t *testing.T) {
 		if got := string(jb) + "|" + string(ab); got != c.want || ans.Trivial != c.trivial {
 			t.Errorf("%s: %s trivial=%v, want %s trivial=%v", c.name, got, ans.Trivial, c.want, c.trivial)
 		}
+	}
+}
+
+// A post's author still sees its images on another's owner-only model (canViewPostOnModel).
+func TestServeInfinitePostAuthorOnOwnerOnlyModel(t *testing.T) {
+	f := newInfFixture(t)
+	f.models[50], f.poi[50], f.authors[700] = "", true, 8
+	f.cache.SetString("model:gallery-settings:50", []byte(`{"sfwHeld":false,"pinnedPosts":{}}`))
+	f.rows = []RawImage{infRow(21, 700)}
+	j, _, _, err := serveInf(t, f, map[string]any{"postId": num("700")}, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 8}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := itemIDs(j); !reflect.DeepEqual(got, []float64{21}) {
+		t.Fatalf("the author got %v, want their image", got)
 	}
 }
 
@@ -815,5 +883,34 @@ func TestServeInfiniteIncludeTags(t *testing.T) {
 		if a, _ := ann["items.1.tags"].([]any); len(a) != 1 || a[0] != "undefined" {
 			t.Fatalf("include %v: image 12 tags annotation = %v, want undefined", include, ann["items.1.tags"])
 		}
+	}
+}
+
+// A moderator's level is served as sent (stripBlockedForNonModerator keeps it): the high bit reaches
+// the feed call, and on the index path a level of unselectable bits only is still asked for (only
+// getAllImagesUncaptured empties it). A sent level of 0 is not that level: the Postgres page runs.
+func TestServeInfiniteModeratorLevels(t *testing.T) {
+	mod := &Viewer{ID: 7, IsModerator: true}
+	for _, c := range []struct{ name, level, key string }{
+		{"a moderator's high bit beside a selectable one", "33", "levels=1%2C32&sort=reactions&limit=2"},
+		{"a moderator's level of unselectable bits only (index path)", "32", "levels=32&sort=reactions&limit=2"},
+	} {
+		f := newInfFixture(t)
+		f.feed.answers[c.key] = feedsvc.Answer{Status: 200, NextCursor: "9|9"}
+		j, _, _, err := serveInf(t, f, map[string]any{"limit": num("2"), "browsingLevel": num(c.level)}, InfiniteRequest{Viewer: mod})
+		if err != nil {
+			t.Errorf("%s: %v (feed asked %v)", c.name, err, f.feed.queries)
+			continue
+		}
+		if !reflect.DeepEqual(f.feed.queries, []string{c.key}) || j["source"] != "feed" {
+			t.Errorf("%s: feed asked %v source %v, want [%s] from feed", c.name, f.feed.queries, j["source"], c.key)
+		}
+	}
+	f := newInfFixture(t)
+	if _, _, _, err := serveInf(t, f, map[string]any{"postId": num("701"), "browsingLevel": num("0")}, InfiniteRequest{Viewer: mod}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.sql) != 1 {
+		t.Fatalf("a sent level of 0 (Postgres path): page queries %d, want 1", len(f.sql))
 	}
 }

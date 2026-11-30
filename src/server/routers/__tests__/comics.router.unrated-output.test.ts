@@ -97,7 +97,8 @@ function fakeCtx() {
   };
 }
 
-const caller = () => comicsRouter.createCaller(fakeCtx() as never);
+const caller = (isGreen = false) =>
+  comicsRouter.createCaller({ ...fakeCtx(), features: { comicCreator: true, isGreen } } as never);
 
 // The request's tracker: a stored output key is logged through it, so the row keeps the caller's IP.
 const track = { imageUploadRequest: vi.fn(async (_key: string, _userId?: number) => true) };
@@ -236,6 +237,17 @@ describe('comics.pollPanelStatus - an output that has not been rated yet', () =>
     expect(console.error).not.toHaveBeenCalled();
   });
 
+  it('returns stored error text without its links', async () => {
+    givenPanel({
+      errorMessage: 'Generation failed: bad input https://host.example/in.png rejected',
+    });
+    givenWorkflow([output('b1')]);
+
+    const result = await caller().pollPanelStatus({ panelId: PANEL_ID });
+
+    expect(result.errorMessage).toBe('Generation failed: bad input [link] rejected');
+  });
+
   it('completes the same panel once the output is rated', async () => {
     givenPanel();
     givenWorkflow([output('b1', { nsfwLevel: 'pg' })]);
@@ -257,6 +269,91 @@ describe('comics.pollPanelStatus - an output that has not been rated yet', () =>
     expect(fetch).not.toHaveBeenCalled();
     expect(mocks.formatGenerationResponse2).toHaveBeenCalledTimes(1);
     expect(console.error).not.toHaveBeenCalled();
+  });
+
+  // Pins the green-site policy, civitai/civitai#10848.
+  it('on the green site sends a candidate rated above it as locked, with no key, and keeps a safe one', async () => {
+    const polledSlots = async (isGreen: boolean) => {
+      // A workflow unlocked for mature content leaves the R output unblocked.
+      givenPanel({ metadata: { quantity: 2 } });
+      givenWorkflow([output('b1', { nsfwLevel: 'pg' }), output('b2', { nsfwLevel: 'r' })], {
+        allowMatureContent: true,
+      });
+      const result = await caller(isGreen).pollPanelStatus({ panelId: PANEL_ID });
+      expect(console.error).not.toHaveBeenCalled();
+      return result as { candidates: Array<Record<string, unknown>>; candidateImages: string[] };
+    };
+    const green = await polledSlots(true);
+    expect(green.candidates).toEqual([
+      { key: expect.any(String), nsfwLevel: expect.any(Number) },
+      {
+        requiresUnlock: true,
+        blockedReason: 'siteRestricted',
+        blurredPreviewUrl: null,
+        nsfwLevel: expect.any(Number),
+      },
+    ]);
+    expect(green.candidateImages).toEqual([green.candidates[0].key]);
+    const red = await polledSlots(false);
+    expect(red.candidates.map((c) => typeof c.key)).toEqual(['string', 'string']);
+    expect(red.candidateImages).toHaveLength(2);
+  });
+
+  it("stores each candidate's output id, and returns none", async () => {
+    givenPanel({ metadata: { quantity: 2 } });
+    givenWorkflow([output('b1', { nsfwLevel: 'pg' }), output('b2', { nsfwLevel: 'x' })]);
+
+    const result = await caller().pollPanelStatus({ panelId: PANEL_ID });
+
+    const [data] = writes();
+    const stored = (data.metadata as { candidateImages: Array<Record<string, unknown>> })
+      .candidateImages;
+    expect(stored.map((c) => c.outputId)).toEqual(['b1', 'b2']);
+    expect(JSON.stringify(result)).not.toContain('outputId');
+  });
+
+  describe('a locked candidate that keeps the key of an output since blocked', () => {
+    const pollKeptKey = async (viewer: { isGreen?: boolean; isModerator?: boolean } = {}) => {
+      givenPanel({
+        metadata: {
+          quantity: 2,
+          candidateImages: [
+            { key: 'kept-b1', nsfwLevel: 1, outputId: 'b1' },
+            { key: 'key-b2', nsfwLevel: 1, outputId: 'b2' },
+          ],
+        },
+      });
+      givenWorkflow([
+        output('b1', { nsfwLevel: 'pg', blockedReason: 'poi' }),
+        output('b2', { nsfwLevel: 'pg' }),
+      ]);
+      const ctx = fakeCtx();
+      const result = (await comicsRouter
+        .createCaller({
+          ...ctx,
+          user: { ...ctx.user, isModerator: !!viewer.isModerator },
+          features: { comicCreator: true, isGreen: !!viewer.isGreen },
+        } as never)
+        .pollPanelStatus({ panelId: PANEL_ID })) as {
+        candidates: Array<Record<string, unknown>>;
+        candidateImages: string[];
+      };
+      expect(console.error).not.toHaveBeenCalled();
+      return result;
+    };
+
+    it.each([
+      ['off the green site', {}],
+      ['on the green site', { isGreen: true }],
+      ['to a moderator who owns the panel', { isModerator: true }],
+    ])('is polled with no key %s, and the unlocked one keeps its key', async (_, viewer) => {
+      const result = await pollKeptKey(viewer);
+      expect(result.candidateImages).toEqual(['key-b2']);
+      expect(result.candidates[0]).toMatchObject({ requiresUnlock: true, blockedReason: 'poi' });
+      expect(result.candidates[0]).not.toHaveProperty('key');
+      expect(result.candidates[1]).toMatchObject({ key: 'key-b2' });
+      expect(JSON.stringify(result)).not.toContain('kept-b1');
+    });
   });
 
   it('saves the candidates once every output is rated', async () => {
@@ -644,6 +741,19 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
     expect(await storedClaim()).toBeUndefined();
   });
 
+  it("stores each slot's output id, and returns none", async () => {
+    selectedPanel();
+    givenWorkflow(bothRated, { allowMatureContent: true });
+
+    const result = await caller().unlockPanelGeneration({ panelId: PANEL_ID });
+
+    const [data] = writes();
+    const slots = (data.metadata as { candidateImages: Array<Record<string, unknown>> })
+      .candidateImages;
+    expect(slots.map((c) => c.outputId)).toEqual(['b1', 'b2']);
+    expect(JSON.stringify(result)).not.toContain('outputId');
+  });
+
   it('keeps the selection and unlocks the paid slot', async () => {
     selectedPanel();
     givenWorkflow(bothRated, { allowMatureContent: true });
@@ -659,7 +769,11 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
     const slots = (data.metadata as { candidateImages: Array<Record<string, unknown>> })
       .candidateImages;
     expect(slots[0]).toMatchObject({ key: 'picked' });
-    expect(slots[1]).toEqual({ key: expect.any(String), nsfwLevel: expect.any(Number) });
+    expect(slots[1]).toEqual({
+      key: expect.any(String),
+      nsfwLevel: expect.any(Number),
+      outputId: 'b2',
+    });
     expect(mocks.createImage).not.toHaveBeenCalled();
   });
 
@@ -923,6 +1037,56 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
       expect(copiedMetadata()).toEqual([{ quantity: 1 }]);
     });
 
+    // Pins the green-site policy, civitai/civitai#10848.
+    it('keeps, made on the green site, the selected images and candidates only the domain hides', async () => {
+      dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
+        ...source,
+        metadata: {
+          selectedImageIds: [11],
+          candidateImages: [{ key: 'mature-key', nsfwLevel: 4 }],
+        },
+      } as never);
+      dbMock.dbWrite.image.findMany.mockImplementation((async (args: { where: { id?: unknown } }) =>
+        args.where.id
+          ? [
+              {
+                id: 11,
+                nsfwLevel: 4,
+                userId: USER_ID,
+                modelRestricted: false,
+                ingestion: 'Scanned',
+                blockedFor: null,
+              },
+            ]
+          : []) as never);
+
+      await caller(true)
+        .duplicatePanel({ panelId: PANEL_ID })
+        .catch(() => undefined);
+
+      expect(copiedMetadata()).toEqual([
+        { selectedImageIds: [11], candidateImages: [{ key: 'mature-key', nsfwLevel: 4 }] },
+      ]);
+    });
+
+    it('carries no key of a locked candidate into the copy', async () => {
+      dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
+        ...source,
+        metadata: {
+          candidateImages: [
+            { requiresUnlock: true, blockedReason: 'poi', key: 'kept', nsfwLevel: 1 },
+          ],
+        },
+      } as never);
+      dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+
+      await caller()
+        .duplicatePanel({ panelId: PANEL_ID })
+        .catch(() => undefined);
+
+      expect(JSON.stringify(copiedMetadata())).not.toContain('kept');
+    });
+
     it('by duplicateChapter', async () => {
       dbMock.dbWrite.comicChapter.findUnique.mockResolvedValue({
         name: 'one',
@@ -990,6 +1154,212 @@ describe('comics.unlockPanelGeneration - a multi-image panel with a selection', 
       /already unlocked/
     );
     expect(mocks.updateWorkflow).not.toHaveBeenCalled();
+  });
+
+  const panelWithSlots = (candidateImages: unknown[]) =>
+    givenPanel({ status: 'AwaitingSelection', metadata: { quantity: 2, candidateImages } });
+  const storedSlots = () =>
+    (writes()[0].metadata as { candidateImages: Array<Record<string, unknown>> }).candidateImages;
+
+  it('locks a slot whose output now carries a block, without reusing the key stored there', async () => {
+    panelWithSlots([
+      { key: 'stored-key', nsfwLevel: 1 },
+      { requiresUnlock: true, blockedReason: 'canUpgrade' },
+    ]);
+    givenWorkflow(
+      [output('b1', { nsfwLevel: 'pg', blockedReason: 'poi' }), output('b2', { nsfwLevel: 'pg' })],
+      {
+        allowMatureContent: true,
+      }
+    );
+
+    const result = await caller().unlockPanelGeneration({ panelId: PANEL_ID });
+
+    expect(storedSlots()[0]).toEqual({
+      requiresUnlock: true,
+      blockedReason: 'poi',
+      nsfwLevel: 1,
+      outputId: 'b1',
+    });
+    expect(result.candidateImages).not.toContain('stored-key');
+  });
+
+  it('reuses a stored key from the slot with the same output id, whatever the order', async () => {
+    panelWithSlots([
+      { key: 'key-of-b2', nsfwLevel: 1, outputId: 'b2' },
+      { requiresUnlock: true, blockedReason: 'canUpgrade', outputId: 'b1' },
+    ]);
+    givenWorkflow([output('b1', { nsfwLevel: 'pg' }), output('b2', { nsfwLevel: 'pg' })], {
+      allowMatureContent: true,
+    });
+
+    await caller().unlockPanelGeneration({ panelId: PANEL_ID });
+
+    const slots = storedSlots();
+    expect(slots.map((c) => c.outputId)).toEqual(['b1', 'b2']);
+    expect(slots[0].key).not.toBe('key-of-b2');
+    expect(slots[1].key).toBe('key-of-b2');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses, charging nothing, when every locked slot is one no output can be matched to', async () => {
+    panelWithSlots([
+      { key: 'clean', nsfwLevel: 1 },
+      { requiresUnlock: true, blockedReason: 'canUpgrade', unmatched: true },
+    ]);
+    givenWorkflow(bothRated);
+
+    await expect(caller().unlockPanelGeneration({ panelId: PANEL_ID })).rejects.toThrow(
+      /cannot be unlocked/
+    );
+    expect(mocks.updateWorkflow).not.toHaveBeenCalled();
+  });
+
+  // Pins the green-site policy, civitai/civitai#10848.
+  it('refuses selecting a candidate a poll locked after the read, and selects one still unlocked', async () => {
+    await pg.exec(
+      `ALTER TABLE "ComicPanel" ADD COLUMN IF NOT EXISTS "imageUrl" text, ADD COLUMN IF NOT EXISTS "imageId" int`
+    );
+    const select = async (stored: Record<string, unknown> | string) => {
+      await pg.query(`UPDATE "ComicPanel" SET metadata = $1, "imageUrl" = NULL WHERE id = $2`, [
+        JSON.stringify({ candidateImages: [stored] }),
+        PANEL_ID,
+      ]);
+      // The read still sees the slot unlocked.
+      givenPanel({
+        status: 'AwaitingSelection',
+        metadata: { candidateImages: [{ key: 'picked-key', nsfwLevel: 1 }] },
+      });
+      dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+      mocks.createImage.mockClear();
+      dbMock.dbWrite.comicPanel.findUniqueOrThrow.mockResolvedValue({
+        id: PANEL_ID,
+        projectId: 11,
+        status: 'Ready',
+        imageUrl: 'picked-key',
+        metadata: {},
+      } as never);
+      const outcome = await caller()
+        .selectPanelImage({ panelId: PANEL_ID, selectedImageKey: 'picked-key' })
+        .then(() => 'selected')
+        .catch((e: Error) => e.message);
+      const [row] = (
+        await pg.query(`SELECT "imageUrl" FROM "ComicPanel" WHERE id = $1`, [PANEL_ID])
+      ).rows as Array<{ imageUrl: string | null }>;
+      return {
+        outcome,
+        imageUrl: row.imageUrl,
+        imagesMade: mocks.createImage.mock.calls.length,
+      };
+    };
+
+    expect(
+      await select({ requiresUnlock: true, blockedReason: 'poi', key: 'picked-key', nsfwLevel: 1 })
+    ).toEqual({
+      outcome: expect.stringMatching(/not among the available/),
+      imageUrl: null,
+      imagesMade: 0,
+    });
+    expect(await select({ key: 'picked-key', nsfwLevel: 1 })).toEqual({
+      outcome: 'selected',
+      imageUrl: 'picked-key',
+      imagesMade: 1,
+    });
+    // An older row stores a candidate as its bare key.
+    expect(await select('picked-key')).toEqual({
+      outcome: 'selected',
+      imageUrl: 'picked-key',
+      imagesMade: 1,
+    });
+  });
+
+  it('keeps the image of the selection that claimed the panel last when two selections overlap', async () => {
+    await pg.exec(
+      `ALTER TABLE "ComicPanel" ADD COLUMN IF NOT EXISTS "imageUrl" text, ADD COLUMN IF NOT EXISTS "imageId" int`
+    );
+    const candidateImages = [
+      { key: 'first-key', nsfwLevel: 1 },
+      { key: 'second-key', nsfwLevel: 1 },
+    ];
+    await pg.query(
+      `UPDATE "ComicPanel" SET metadata = $1, "imageUrl" = NULL, "imageId" = NULL WHERE id = $2`,
+      [JSON.stringify({ candidateImages }), PANEL_ID]
+    );
+    givenPanel({
+      status: 'AwaitingSelection',
+      imageUrl: null,
+      imageId: null,
+      metadata: { candidateImages },
+    });
+    dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+    dbMock.dbWrite.comicPanel.findUniqueOrThrow.mockResolvedValue({
+      id: PANEL_ID,
+      projectId: 11,
+      status: 'Ready',
+      imageUrl: 'second-key',
+      metadata: {},
+    } as never);
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve));
+    mocks.createImage
+      .mockImplementationOnce(async () => {
+        await firstHeld;
+        return { id: 901 };
+      })
+      .mockImplementationOnce(async () => ({ id: 902 }));
+
+    const first = caller()
+      .selectPanelImage({ panelId: PANEL_ID, selectedImageKey: 'first-key' })
+      .then(() => 'selected')
+      .catch((e: Error) => e.message);
+    await vi.waitFor(() => expect(mocks.createImage).toHaveBeenCalledTimes(1));
+    await caller().selectPanelImage({ panelId: PANEL_ID, selectedImageKey: 'second-key' });
+    releaseFirst();
+
+    expect(await first).toMatch(/changed meanwhile/);
+    const [row] = (
+      await pg.query(`SELECT "imageUrl", "imageId" FROM "ComicPanel" WHERE id = $1`, [PANEL_ID])
+    ).rows;
+    expect(row).toEqual({ imageUrl: 'second-key', imageId: 902 });
+  });
+
+  it('sends no key for a slot still blocked after the unlock, though the slot keeps it stored', async () => {
+    panelWithSlots([
+      { key: 'kept-b1', nsfwLevel: 1, outputId: 'b1' },
+      { requiresUnlock: true, blockedReason: 'canUpgrade', outputId: 'b2' },
+    ]);
+    givenWorkflow(
+      [output('b1', { nsfwLevel: 'pg', blockedReason: 'poi' }), output('b2', { nsfwLevel: 'pg' })],
+      { allowMatureContent: true }
+    );
+
+    const result = await caller().unlockPanelGeneration({ panelId: PANEL_ID });
+
+    expect(storedSlots()[0]).toMatchObject({ requiresUnlock: true, key: 'kept-b1' });
+    expect(JSON.stringify(result)).not.toContain('kept-b1');
+  });
+
+  it('on the green site sends a slot rated above it as locked, with no key, and keeps a safe one', async () => {
+    const unlockedSlots = async (isGreen: boolean) => {
+      selectedPanel();
+      givenWorkflow(bothRated, { allowMatureContent: true });
+      const result = await caller(isGreen).unlockPanelGeneration({ panelId: PANEL_ID });
+      return {
+        candidates: 'candidates' in result ? result.candidates ?? [] : [],
+        keys: result.candidateImages,
+      };
+    };
+    const green = await unlockedSlots(true);
+    expect(green.candidates[1]).toEqual({
+      requiresUnlock: true,
+      blockedReason: 'siteRestricted',
+      blurredPreviewUrl: null,
+      nsfwLevel: expect.any(Number),
+    });
+    expect(green.keys).toEqual(['picked']);
+    const red = await unlockedSlots(false);
+    expect(red.candidates[1]).toEqual({ key: expect.any(String), nsfwLevel: expect.any(Number) });
+    expect(red.keys).toHaveLength(2);
   });
 });
 
@@ -1067,7 +1437,8 @@ describe('selectPanelImage and addReferenceImages return media only as the block
 
   it('selecting an image returns no blocked candidate key and no context key, and keeps a clean key', async () => {
     const select = async (blocked: boolean) => {
-      dbMock.dbRead.comicPanel.findUnique.mockResolvedValue({
+      dbMock.dbWrite.$executeRaw.mockResolvedValue(1 as never);
+      dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
         id: PANEL_ID,
         projectId: 11,
         workflowId: null,
@@ -1080,7 +1451,7 @@ describe('selectPanelImage and addReferenceImages return media only as the block
         .mockResolvedValueOnce(
           (blocked ? [blockedRow('blocked-key'), blockedRow('ctx-blocked')] : []) as never
         );
-      dbMock.dbWrite.comicPanel.update.mockResolvedValue({
+      dbMock.dbWrite.comicPanel.findUniqueOrThrow.mockResolvedValue({
         id: PANEL_ID,
         status: 'Ready',
         imageUrl: 'panel-key',
@@ -1130,5 +1501,71 @@ describe('selectPanelImage and addReferenceImages return media only as the block
     });
     expect(ref.images.map((i) => i.image.url)).toEqual(['ref-clean']);
     expect(ref.images[0]?.image).not.toHaveProperty('blockedFor');
+  });
+});
+
+describe('comics.pollPanelStatus - the preview of a blocked output', () => {
+  it('returns the url the orchestrator served for a workflow without mature content allowed', async () => {
+    givenPanel();
+    givenWorkflow([output('b1', { nsfwLevel: 'x' })]);
+
+    const result = await caller().pollPanelStatus({ panelId: PANEL_ID });
+
+    expect(result).toMatchObject({ blockedReason: 'canUpgrade' });
+    expect((result as { blurredPreviewUrl?: string | null }).blurredPreviewUrl).toBe(
+      'https://orchestrator.test/b1.jpeg'
+    );
+  });
+
+  it('returns no url for a block the site derived itself', async () => {
+    givenPanel();
+    givenWorkflow([output('b1', { nsfwLevel: 'r' })], { nsfwCap: 'pg13' });
+
+    const result = await caller().pollPanelStatus({ panelId: PANEL_ID });
+
+    expect(result).toMatchObject({ status: 'RequireUnlock' });
+    expect((result as { blurredPreviewUrl?: string | null }).blurredPreviewUrl).toBeNull();
+  });
+
+  it('returns no url for a derived block among multi-image candidates', async () => {
+    givenPanel({ metadata: { quantity: 2 } });
+    givenWorkflow([output('b1', { nsfwLevel: 'pg' }), output('b2', { nsfwLevel: 'r' })], {
+      nsfwCap: 'pg13',
+    });
+
+    const result = (await caller().pollPanelStatus({ panelId: PANEL_ID })) as {
+      candidates?: Array<{ blurredPreviewUrl?: string | null }>;
+    };
+
+    expect(result.candidates?.[1]).toMatchObject({ requiresUnlock: true, blurredPreviewUrl: null });
+  });
+});
+
+describe('error text a panel read returns', () => {
+  it('scrubs the links from the stored error of an updated panel and from the debug view of its workflow', async () => {
+    const row = {
+      id: PANEL_ID,
+      projectId: 11,
+      status: 'Failed',
+      prompt: 'p',
+      imageUrl: null,
+      workflowId: 'wf-1',
+      errorMessage: 'Generation failed: bad input https://host.example/in.png rejected',
+      metadata: {},
+      image: null,
+      references: [],
+      chapter: { project: { userId: USER_ID, baseModel: 'Flux1' } },
+    };
+    dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(row as never);
+    dbMock.dbWrite.comicPanel.update.mockResolvedValue(row as never);
+    mocks.getWorkflow.mockRejectedValue(new Error('fetch https://orchestrator.test/wf-1 failed'));
+
+    const updated = await caller().updatePanel({ panelId: PANEL_ID, prompt: 'q' } as never);
+    const debug = (await caller().getPanelDebugInfo({ panelId: PANEL_ID })) as unknown as {
+      workflow: { error?: string } | null;
+    };
+
+    expect(updated.errorMessage).toBe('Generation failed: bad input [link] rejected');
+    expect(debug.workflow?.error).toBe('fetch [link] failed');
   });
 });

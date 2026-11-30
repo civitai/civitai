@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"mime"
 	"net/http"
 	"net/url"
@@ -31,7 +32,7 @@ import (
 
 // OutcomeFixedAnswer is the feed_go_requests_total outcome of a public request answered here with a
 // fixed Node answer: neither `served` (nothing was computed) nor `fallback` (nothing went to the app).
-// Serve mode, every public route but site search.
+// Serve mode, every public route (site search's is the profanity refusal, writeSearchRefusal).
 const OutcomeFixedAnswer = "fixed_answer"
 
 // attrFixedAnswer is the span attribute naming which fixed answer was written (nodeanswer.Kind).
@@ -54,11 +55,21 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ImagesAnswerPageLimit
 	case nodeanswer.V1ImagesFeedRefused:
 		return s.V1ImagesAnswerFeedRefused
+	case nodeanswer.V1ImagesInputInvalid:
+		// Marked only for the issue kinds whose switch is on (feed.V1Ports.AnswersInput).
+		return s.V1 != nil && s.V1.Ports.AnswersInput()
+	case nodeanswer.V1ImagesCursor:
+		return s.V1ImagesAnswerCursor
 	case nodeanswer.TRPCOrigin:
 		return s.TRPCAnswerOrigin
 	case nodeanswer.GetAllInputPage:
 		// Marked only with the port on (modelfeed.Ports.Page, FEED_GO_GETALL_SERVE_INPUT_PAGE).
 		return s.Models != nil && s.Models.Config.Ports.Page
+	case nodeanswer.GetAllInputNull:
+		// Marked only with the port on (modelfeed.Ports.NullParity, FEED_GO_GETALL_NULL_PARITY).
+		return s.Models != nil && s.Models.Config.Ports.NullParity
+	case nodeanswer.InfiniteNoInput:
+		return s.InfiniteServeInputEnvelope
 	}
 	return false
 }
@@ -67,7 +78,10 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 var v1FixedKinds = map[string][]nodeanswer.Kind{
 	EndpointV1Models:   {nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsPageLimit},
 	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod},
-	EndpointV1Images:   {nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused},
+	EndpointV1Images: {
+		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,
+		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor,
+	},
 }
 
 // answerV1Fixed writes the fixed answer err carries on a REST route (writeV1Fixed) when its switch is
@@ -297,6 +311,60 @@ func originHeadersDecided(h http.Header) bool {
 	return true
 }
 
+// infiniteNoInputError is the TRPCError image.getInfinite's input parser throws for a GET with no
+// `input` (or an empty one): resolveResponse's jsonContentTypeHandler leaves the call's input
+// `undefined` (`if (queryInput) inputs = JSON.parse(queryInput)`; nothing is deserialized), and
+// getInfiniteImagesSchema rejects it; the TRPCError's message is the ZodError's (zod 4's
+// JSON.stringify(issues, null, 2)). Pinned against the app's own stack in
+// testdata/golden/zod-errors/infinite-no-input.json (gen-zod-errors.mjs).
+var infiniteNoInputError = trpc.Error{
+	Code:       "BAD_REQUEST",
+	HTTPStatus: http.StatusBadRequest,
+	Message: "[\n  {\n    \"expected\": \"object\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n" +
+		"    \"message\": \"Invalid input: expected object, received undefined\"\n  }\n]",
+}
+
+// errNoInputFor is the `input-envelope` fallback of an image.getInfinite GET with no `input` (err,
+// trpc.ErrNoInput), marked with the app's 400 (infiniteNoInputError) when that is the app's answer
+// whatever its state: unbatched (ParseInput refuses a batch first), and no credential at all (no
+// Authorization, no `?token=`, no session cookie: createContext resolves a session first, which may
+// write a cookie, and enforceTokenScope reads a key before the input is parsed). The origin has
+// already been accepted (computeServe runs only then), so isAcceptableOrigin's 401 is not the answer.
+// Every middleware ahead of the input parser (publicProcedure, heavyProcedure's bulkhead) reads no
+// input but applyDomainFeature, which reads an absent one as `{}`.
+func errNoInputFor(r *http.Request, err error) error {
+	fb := fallback.Wrap("input-envelope", err)
+	if !errors.Is(err, trpc.ErrNoInput) || r.Method != http.MethodGet || batched(r.URL) ||
+		v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery) || !queryReadAsNode(r.URL.RawQuery) ||
+		!bodyless(r) || !jsonHandlerRequest(r.Header) {
+		return fb
+	}
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteNoInput, Status: http.StatusBadRequest})
+}
+
+// queryReadAsNode reports whether Go's query parsing reads every pair WHATWG URLSearchParams reads:
+// url.ParseQuery drops a pair holding a `;` or a malformed `%` escape (and says so), where the app
+// keeps it, so an `input` Go never saw may be one the app parses and serves.
+func queryReadAsNode(raw string) bool {
+	_, err := url.ParseQuery(raw)
+	return err == nil && !strings.Contains(raw, ";")
+}
+
+// jsonHandlerRequest reports whether tRPC's resolveResponse reads r with its JSON content-type handler
+// (the one whose `input` this answer is about): a Content-Type starting with application/json, or none
+// (a GET no handler matches falls to it). A form-data or octet-stream Content-Type is that handler's
+// own refusal (405 METHOD_NOT_SUPPORTED) before any procedure runs; anything else is not decided here.
+func jsonHandlerRequest(h http.Header) bool {
+	vals := h.Values("Content-Type")
+	switch {
+	case len(vals) == 0:
+		return true
+	case len(vals) > 1:
+		return false
+	}
+	return strings.HasPrefix(vals[0], "application/json")
+}
+
 // batched reports whether a tRPC request names `batch` in its query. The app's adapter batches only
 // on `batch=1`; any `batch` key is handed back, the side that never answers a batch as one call.
 func batched(u *url.URL) bool {
@@ -305,13 +373,26 @@ func batched(u *url.URL) bool {
 }
 
 // answerTRPCFixed writes the app's 401 for an unacceptable origin (errOriginFor) on a public tRPC
-// route when TRPCAnswerOrigin is on: the tRPC error envelope of trpcOriginError as the route writes it
-// for one unbatched query (trpc.WriteAppError, in the request's write format), after the
-// next.config.mjs headers (v1models.ConfigHeaders), as writeFeedUnavailable writes its 503. Counted as
-// outcome fixed_answer.
+// route when TRPCAnswerOrigin is on, and image.getInfinite's 400 to a GET with no input
+// (errNoInputFor) when InfiniteServeInputEnvelope is on: the tRPC error envelope of the error as the
+// route writes it for one unbatched query (trpc.WriteAppError, in the request's write format), after
+// the next.config.mjs headers (v1models.ConfigHeaders), as writeFeedUnavailable writes its 503.
+// Counted as outcome fixed_answer.
 func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start time.Time, w http.ResponseWriter, endpoint, procedure string, asDevalue bool, err error) bool {
 	a, ok := nodeanswer.From(err)
-	if !ok || (a.Kind != nodeanswer.TRPCOrigin && a.Kind != nodeanswer.GetAllInputPage) || !s.fixedAnswerOn(a.Kind) {
+	if !ok || !s.fixedAnswerOn(a.Kind) {
+		return false
+	}
+	var e trpc.Error
+	switch {
+	case a.Kind == nodeanswer.TRPCOrigin:
+		e = trpcOriginError
+	case a.Kind == nodeanswer.GetAllInputPage || a.Kind == nodeanswer.GetAllInputNull:
+		// The schema's BAD_REQUEST (a 4xx: errorFormatter leaves it as getErrorShape builds it).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.InfiniteNoInput && endpoint == EndpointInfinite:
+		e = infiniteNoInputError
+	default:
 		return false
 	}
 	h := w.Header()
@@ -319,11 +400,6 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		h.Set(x.Name, x.Value)
 	}
 	h.Set(ServedByHeader, ServedByGo)
-	e := trpcOriginError
-	if a.Kind == nodeanswer.GetAllInputPage {
-		// The schema's BAD_REQUEST (a 4xx: errorFormatter leaves it as getErrorShape builds it).
-		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
-	}
 	trpc.WriteAppError(w, procedure, &e, asDevalue)
 	s.countFixed(ctx, span, start, endpoint, a, err)
 	return true

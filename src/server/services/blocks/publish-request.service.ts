@@ -2801,6 +2801,27 @@ export async function recordPendingFromPush(args: {
     });
   }
 
+  // APP STORAGE EXTENSIONS: gate on the PUSHER (who introduced the `extends`), not the row owner;
+  // a pusher that maps to no user fails closed. Refused before anything is recorded. A manifest
+  // declaring none is left to approve, which runs the full check. See `storage-extends.ts`.
+  {
+    const { assertStorageExtends, declaredStorageExtendsCollections } = await import(
+      '~/server/services/apps/storage-extends'
+    );
+    if (declaredStorageExtendsCollections(args.manifest).length > 0) {
+      const { loadStorageMigrationBaseline } = await import(
+        '~/server/services/apps/storage-migration-run.service'
+      );
+      const baseline = await loadStorageMigrationBaseline({ slug: args.slug });
+      await assertStorageExtends({
+        manifest: args.manifest,
+        actorUserId: args.pusherUserId ?? null,
+        prev: baseline.prev,
+        approved: baseline.approved,
+      });
+    }
+  }
+
   // Already captured this exact (slug, sha) as pending? Refresh + done.
   const existingForSha = await dbWrite.appBlockPublishRequest.findFirst({
     where: { slug: args.slug, status: 'pending', forgejoCommitSha: args.sha },

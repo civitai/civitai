@@ -122,8 +122,11 @@ type Deps struct {
 	// Featured reads the featured list `isFeatured` filters by (Ports.IsFeatured); nil = not
 	// configured (such a request falls back, `featured-models-unconfigured`).
 	Featured FeaturedModels
-	Config   Config
-	Now      func() time.Time
+	// PendingTags reads a pending request's image tag ids (Ports.Pending, beside excluded tags); nil =
+	// not configured (such a page falls back, `pending-tags-unconfigured`).
+	PendingTags PendingTags
+	Config      Config
+	Now         func() time.Time
 }
 
 // holdGallery is the gallery the showcase hold reads: Gallery, computing an absent gallery-settings
@@ -571,6 +574,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		NewCreators: in.NewCreators, NewCreatorUserIDs: board,
 		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
+		Pending: in.Pending,
 	}
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
@@ -961,7 +965,14 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	var levels map[int]int
 	var err error
 	if len(versionIDs) > 0 {
-		if images, err = d.Sources.VersionImages(ctx, versionIDs); err != nil {
+		if in.Pending {
+			// `if (input.pending)`: the uncached getImagesForModelVersion read, its tags only beside
+			// excluded tags (`include: excludedTagIds ? ['tags'] : undefined`).
+			images, err = pendingImages(ctx, d, pendingImageQuery{VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, Level: level}, raw.excluded != nil)
+		} else {
+			images, err = d.Sources.VersionImages(ctx, versionIDs)
+		}
+		if err != nil {
 			return nil, err
 		}
 		if !isMod {

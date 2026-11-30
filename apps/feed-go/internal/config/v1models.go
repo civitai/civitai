@@ -129,6 +129,17 @@ type V1Models struct {
 	// falling back (`v1-models-paidAccess`) on
 	// a public request (a shadow sample always computes it: it reads no cache and writes nothing).
 	ServePaidAccess bool
+	// ServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `GET /api/v1/models/{id}`
+	// request with an Origin is answered here, with withBlockScope's CORS for the block-app allow-list
+	// decided as the app decides it (v1models.BlockOrigins; DESIGN.md §16.8), instead of falling back
+	// (`v1-models-origin`). It reads the app's own BlockAllowedOrigins, AppsDomain and PreviewDomain,
+	// which must each be set, as on the app (ValidateOrigin). It changes nothing while Serve is off.
+	ServeOrigin bool
+	// BlockAllowedOrigins, AppsDomain and PreviewDomain are the app's BLOCK_ALLOWED_ORIGINS, APPS_DOMAIN
+	// and APP_ASSISTANT_PREVIEW_DOMAIN; each *Set reports whether the variable is set at all (to "" or
+	// a value), which ServeOrigin requires. AppsDomain is the app's default (civit.ai) when unset.
+	BlockAllowedOrigins, AppsDomain, PreviewDomain          string
+	BlockAllowedOriginsSet, AppsDomainSet, PreviewDomainSet bool
 	// ServeSupportsGeneration is FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION (default off): a
 	// `GET /api/v1/models` request with `supportsGeneration` is computed (getModelsRaw's
 	// GenerationCoverage clause over the `generation-coverage-next` column, runModelSearch's
@@ -177,6 +188,7 @@ func LoadV1Models() V1Models {
 		ServeFilesMiss:    boolEnv("FEED_GO_V1_MODELS_SERVE_FILES_MISS", false),
 		ServeFilename:     boolEnv("FEED_GO_V1_MODELS_SERVE_FILENAME", false),
 		AnswerNotFound:    boolEnv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", false),
+		ServeOrigin:       boolEnv("FEED_GO_V1_MODELS_SERVE_ORIGIN", false),
 		// The list filters and the two misses served behind their own switches.
 		ServeAllowCommercialUse:  boolEnv("FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE", false),
 		ServePaidAccess:          boolEnv("FEED_GO_V1_MODELS_SERVE_PAID_ACCESS", false),
@@ -186,6 +198,13 @@ func LoadV1Models() V1Models {
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}
+	c.BlockAllowedOrigins, c.BlockAllowedOriginsSet = os.LookupEnv("BLOCK_ALLOWED_ORIGINS")
+	c.AppsDomain, c.AppsDomainSet = os.LookupEnv("APPS_DOMAIN")
+	if !c.AppsDomainSet {
+		// The app's schema default (`z.string().default('civit.ai')`).
+		c.AppsDomain = "civit.ai"
+	}
+	c.PreviewDomain, c.PreviewDomainSet = os.LookupEnv("APP_ASSISTANT_PREVIEW_DOMAIN")
 	if ms, err := strconv.Atoi(strings.TrimSpace(os.Getenv("MEILI_CALL_TIMEOUT_MS"))); err == nil && ms > 0 {
 		c.SearchTimeout = time.Duration(ms) * time.Millisecond
 	}
@@ -229,6 +248,29 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.ImagesServeBearer && !c.ServeImages {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_BEARER is on without FEED_GO_SERVE_V1_IMAGES: the public images route computes nothing, so it would answer no API key")
+	}
+	return nil
+}
+
+// ValidateOrigin refuses FEED_GO_V1_MODELS_SERVE_ORIGIN unless BLOCK_ALLOWED_ORIGINS, APPS_DOMAIN and
+// APP_ASSISTANT_PREVIEW_DOMAIN are each set (to "" where the app has none): the decision reads the
+// app's values, and an unset one here where the app sets it would answer an origin the app allows as
+// one it does not, so each must be mirrored explicitly.
+func (c V1Models) ValidateOrigin() error {
+	if !c.ServeOrigin {
+		return nil
+	}
+	for _, v := range []struct {
+		set  bool
+		name string
+	}{
+		{c.BlockAllowedOriginsSet, "BLOCK_ALLOWED_ORIGINS"},
+		{c.AppsDomainSet, "APPS_DOMAIN"},
+		{c.PreviewDomainSet, "APP_ASSISTANT_PREVIEW_DOMAIN"},
+	} {
+		if !v.set {
+			return errors.New("FEED_GO_V1_MODELS_SERVE_ORIGIN is on without " + v.name + ": GET /api/v1/models/{id} decides an Origin with the app's own value, so set it as the app has it (\"\" for none)")
+		}
 	}
 	return nil
 }

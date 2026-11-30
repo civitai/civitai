@@ -380,6 +380,7 @@ import {
   type ModelSfwFaceSource,
 } from '~/shared/utils/model-sfw-face';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { canViewPoiModel, canViewPostOnModel } from '~/server/utils/poi-model-visibility';
 import {
   updateModelNsfwLevels,
   updateModelVersionNsfwLevels,
@@ -2846,6 +2847,14 @@ export async function applyModelFlagSideEffects({
   const poiChanged = after.poi !== before.poi;
   const minorChanged = after.minor !== before.minor || after.sfwOnly !== before.sfwOnly;
 
+  const prevGallerySettings = before.gallerySettings as ModelGallerySettingsSchema;
+  const newGallerySettings = after.gallerySettings as ModelGallerySettingsSchema;
+  const galleryBrowsingLevelChanged = prevGallerySettings?.level !== newGallerySettings?.level;
+
+  // The served level is held by the flags too (see heldGalleryLevel), not only by the stored one.
+  // First, so a failing tag refresh or search enqueue below cannot leave a new hold unserved.
+  if (galleryBrowsingLevelChanged || minorChanged) await bustModelGallerySettings([id]);
+
   // Update search index if listing changes
   const listingChanged = tagsChanged || poiChanged || minorChanged;
   if (listingChanged) {
@@ -2853,13 +2862,6 @@ export async function applyModelFlagSideEffects({
     if (tagsChanged) await modelVotableTagsCache.bust(id);
     await modelsSearchIndex.queueUpdate([{ id, action: SearchIndexUpdateQueueAction.Update }]);
   }
-
-  const prevGallerySettings = before.gallerySettings as ModelGallerySettingsSchema;
-  const newGallerySettings = after.gallerySettings as ModelGallerySettingsSchema;
-  const galleryBrowsingLevelChanged = prevGallerySettings?.level !== newGallerySettings?.level;
-
-  // The served level is held by the flags too (see heldGalleryLevel), not only by the stored one.
-  if (galleryBrowsingLevelChanged || minorChanged) await bustModelGallerySettings([id]);
 
   let modelVersionIds: number[] | undefined;
 
@@ -6638,8 +6640,10 @@ export const getGallerySettingsByModelId = async ({ id }: GetByIdInput) => {
   const cached = parseCachedGallerySettings(await redis.get(cacheKey));
   if (cached !== undefined) return cached;
 
-  const model = await getModel({
-    id: id,
+  // primary: this entry decides the hold for a week; a replica behind a flag write would cache the
+  // model unheld after the write's bust.
+  const model = await dbWrite.model.findFirst({
+    where: { id },
     select: { id: true, userId: true, gallerySettings: true, minor: true, sfwOnly: true },
   });
   if (!model) return null;
@@ -6678,19 +6682,36 @@ function createVersionModelCache() {
         where: { id: { in: ids } },
         select: { id: true, modelId: true },
       });
-      return Object.fromEntries(versions.map((version) => [version.id, version]));
+      const missing = missingIds(ids, versions);
+      let late: typeof versions = [];
+      if (missing.length)
+        // primary: a version not yet on the replica would leave its model unheld for this request
+        late = await dbWrite.modelVersion.findMany({
+          where: { id: { in: missing } },
+          select: { id: true, modelId: true },
+        });
+      return Object.fromEntries([...versions, ...late].map((version) => [version.id, version]));
     },
   });
+}
+
+function missingIds(ids: number[], found: { id: number }[]) {
+  const foundIds = new Set(found.map(({ id }) => id));
+  return ids.filter((id) => !foundIds.has(id));
 }
 let versionModelCacheInstance: ReturnType<typeof createVersionModelCache> | undefined;
 const versionModelCache = () => (versionModelCacheInstance ??= createVersionModelCache());
 
-/** The post-version cache's lookup: each post's model version id, from the replica. */
+/** The post-version cache's lookup: each post's model version id, from the replica or, for a post
+ * not on it yet, the primary. */
 export async function lookupPostModelVersions(ids: number[]) {
   const posts = (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_7))
     ? await readPostModelVersionIdsViaKysely((await loadKyselyDb()).kyselyRead, ids)
     : await readPostModelVersionIdsViaPrisma(dbRead, ids);
-  return Object.fromEntries(posts.map((post) => [post.id, post]));
+  const missing = missingIds(ids, posts);
+  // primary: a post not yet on the replica would leave its model unheld for this request
+  const late = missing.length ? await readPostModelVersionIdsViaPrisma(dbWrite, missing) : [];
+  return Object.fromEntries([...posts, ...late].map((post) => [post.id, post]));
 }
 
 function createPostVersionCache() {
@@ -6799,20 +6820,55 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
 }
 
 /**
- * Whether a request's images come from a taken-down model the viewer does not own, resolved as for
- * the gallery hold, so a version, review or post selects them too. Withheld when a single selector
- * cannot be resolved. Moderators are the caller's to exempt.
+ * Whether a request's images come from a taken-down or owner-only model the viewer does not own,
+ * resolved as for the gallery hold, so a version, review or post selects them too. A post's author
+ * still sees its images on another's owner-only model (`canViewPostOnModel`); the model's own gallery
+ * stays its owner's. Withheld when a single selector cannot be resolved. Moderators are the caller's
+ * to exempt.
  */
 export async function isModelGalleryWithheld(selector: ImageModelSelector, viewerId?: number) {
   const modelIds = await resolveImageModelIds(selector);
   if (!modelIds) return true;
+  if (!(await anyModelWithheld(modelIds, viewerId))) return false;
+  const postIds = uniq([...(selector.postIds ?? []), selector.postId]).filter(isDefined);
+  if (!viewerId || !postIds.length) return true;
+  const galleryIds = await resolveImageModelIds({ ...selector, postId: null, postIds: null });
+  if (!galleryIds || (await anyModelWithheld(galleryIds, viewerId))) return true;
+  const posts = await dbRead.post.findMany({
+    where: { id: { in: postIds } },
+    select: {
+      userId: true,
+      modelVersion: { select: { model: { select: { userId: true, mode: true, poi: true } } } },
+    },
+  });
+  // A post the replica does not have yet cannot show its author: fail closed.
+  if (posts.length < postIds.length) return true;
+  return posts.some(({ userId, modelVersion }) => {
+    const model = modelVersion?.model;
+    return (
+      !!model &&
+      (isTakenDownFrom(model, viewerId) || !canViewPostOnModel(model, userId, { id: viewerId }))
+    );
+  });
+}
+
+async function anyModelWithheld(modelIds: Set<number>, viewerId?: number) {
   if (!modelIds.size) return false;
   const models = await dbRead.model.findMany({
     where: { id: { in: [...modelIds] } },
-    select: { userId: true, mode: true },
+    select: { userId: true, mode: true, poi: true },
   });
-  return models.some((model) => isModelWithheld(model) && model.userId !== viewerId);
+  return models.some(
+    (model) =>
+      isTakenDownFrom(model, viewerId) ||
+      !canViewPoiModel(model.poi, model.userId, { id: viewerId })
+  );
 }
+
+const isTakenDownFrom = (
+  model: { userId: number; mode: ModelModifier | null },
+  viewerId?: number
+) => isModelWithheld(model) && model.userId !== viewerId;
 
 /**
  * Of the named versions, those whose model is taken down and not owned by the viewer. A version
@@ -6829,7 +6885,7 @@ export async function getWithheldVersionIds(modelVersionIds: number[], viewerId?
     select: { id: true, userId: true, mode: true },
   });
   const withheldModelIds = new Set(
-    models.filter((m) => isModelWithheld(m) && m.userId !== viewerId).map((m) => m.id)
+    models.filter((m) => isTakenDownFrom(m, viewerId)).map((m) => m.id)
   );
   for (const id of modelVersionIds)
     if (versions[id] && withheldModelIds.has(versions[id].modelId)) withheld.add(id);
@@ -6882,7 +6938,7 @@ export async function getDeletedModelVersionIds(
 
 /**
  * For each post on a minor or SFW-only model, the level its images may be served at and the model's
- * owner, who sees them whole. A post on no held model, or not yet on the replica, is absent.
+ * owner, who sees them whole. A post on no held model, or not found, is absent.
  */
 export async function getHeldLevelsByPost(
   postIds: number[],

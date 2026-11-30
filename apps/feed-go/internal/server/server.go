@@ -234,11 +234,18 @@ type Server struct {
 	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
 	// query the feed mapper refuses (`feed-refused`).
 	V1ImagesAnswerFeedRefused bool
+	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
+	// is neither the feed's own nor an offset in range (`v1-cursor`).
+	V1ImagesAnswerCursor bool
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: on the public tRPC routes, the app's 401 to a
 	// request from an origin it does not accept that carries no credential (errOriginFor). Only for a
 	// deployment in front of a production build of the app (a non-production build accepts every
 	// origin).
 	TRPCAnswerOrigin bool
+	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
+	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
+	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
+	InfiniteServeInputEnvelope bool
 	// AnswerInfiniteFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, write the app's 503 here (writeFeedUnavailable, outcome
 	// `feed_unavailable`) for a feed-service failure the app answers with it whatever
@@ -350,6 +357,13 @@ type Server struct {
 	V1Models *V1ModelsDeps
 	// ServeV1Models is FEED_GO_SERVE_V1_MODELS (default off); off, every request is the v1-models-off fallback.
 	ServeV1Models bool
+	// V1ModelsServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `[id]` request with
+	// an Origin is answered with withBlockScope's CORS decided by BlockOrigins (DESIGN.md §16.8) instead
+	// of falling back (`v1-models-origin`). Off, it falls back as before the switch existed.
+	V1ModelsServeOrigin bool
+	// BlockOrigins is the block-app origin allow-list V1ModelsServeOrigin reads; nil with it on = every
+	// such request is the `v1-models-origin-list` fallback.
+	BlockOrigins *v1models.BlockOrigins
 	// ServeV1Images is FEED_GO_SERVE_V1_IMAGES (default off); off, every request on the public
 	// `/api/v1/images` route is the v1-images-off fallback (v1images_serve.go).
 	ServeV1Images bool
@@ -390,6 +404,10 @@ type Server struct {
 	// ServeSearch is FEED_GO_SERVE_SEARCH (default off); off, every request on the public
 	// `/api/search/*` route is the search-off fallback.
 	ServeSearch bool
+	// SearchServeProfanity is FEED_GO_SEARCH_SERVE_PROFANITY (default off): on the SFW site a search the
+	// profanity check refuses is answered here with Node's 422 refusal (nodeanswer.SearchProfanity),
+	// once the rate limit counted it; off, it is the `search-profanity` hand-back.
+	SearchServeProfanity bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
@@ -645,7 +663,8 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return feed.InfiniteRequest{}, nil, false, fallback.Wrap("input-envelope", err)
+		// A GET with no input is the app's 400 (errNoInputFor), answered with InfiniteServeInputEnvelope.
+		return feed.InfiniteRequest{}, nil, false, errNoInputFor(r, err)
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
@@ -731,27 +750,29 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 		return modelfeed.Request{}, nil, fallback.Wrap("input-envelope", err)
 	}
 	in, err := modelfeed.ParseWith(raw, s.Models.Config.Ports)
-	// The schema's 400 for `page` (FEED_GO_GETALL_SERVE_INPUT_PAGE) comes after publicProcedure's
+	// The schema's 400 for `page` (FEED_GO_GETALL_SERVE_INPUT_PAGE) or a null
+	// (FEED_GO_GETALL_NULL_PARITY) comes after publicProcedure's
 	// middlewares (the origin, decided before this compute, and the session and token scope): it is
 	// carried through the same steps as a served answer and returned only once the viewer resolved;
-	// a step that does not pass is the plain `input-page` hand-back.
+	// a step that does not pass is the plain hand-back of the same reason.
 	var pageAnswer error
-	if a, ok := nodeanswer.From(err); ok && a.Kind == nodeanswer.GetAllInputPage {
-		pageAnswer, err = err, nil
+	var plain error // the hand-back when a step below does not pass
+	if a, ok := nodeanswer.From(err); ok && (a.Kind == nodeanswer.GetAllInputPage || a.Kind == nodeanswer.GetAllInputNull) {
+		pageAnswer, plain, err = err, fallback.New(fallback.Reason(err)), nil
 	}
 	if err != nil {
 		return modelfeed.Request{}, nil, err
 	}
 	if err := s.verifiedBotFallback(r); err != nil {
 		if pageAnswer != nil {
-			return modelfeed.Request{}, nil, fallback.New("input-page")
+			return modelfeed.Request{}, nil, plain
 		}
 		return modelfeed.Request{}, nil, err
 	}
 	user, err := s.Resolver.Resolve(ctx, r)
 	if err != nil {
 		if pageAnswer != nil {
-			return modelfeed.Request{}, nil, fallback.New("input-page")
+			return modelfeed.Request{}, nil, plain
 		}
 		return modelfeed.Request{}, nil, err
 	}

@@ -195,12 +195,14 @@ const searchProfanityFlagMaxStale = 3 * flipt.RefreshInterval
 // reads, from the same cache-cluster keys, and the flag read in the background like the other
 // switches. Without FLIPT_URL there is no flag to read, and every SFW-site query with text is handed
 // back (`unproven`/`unconfigured`), as before the check was ported.
-func searchProfanityChecker(ctx context.Context, cfg *config.Config, cache redis.UniversalClient, reg prometheus.Registerer, log *slog.Logger) (*profanity.Checker, error) {
+func searchProfanityChecker(ctx context.Context, cfg *config.Config, sc config.SiteSearch, cache redis.UniversalClient, reg prometheus.Registerer, log *slog.Logger) (*profanity.Checker, error) {
 	data, err := profanity.Shipped()
 	if err != nil {
 		return nil, err
 	}
-	c := &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg)}
+	// FEED_GO_SEARCH_PROFANITY_UNICODE: decide text past ASCII too, rather than hand it back.
+	c := &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg),
+		Unicode: sc.ProfanityUnicode}
 	if cfg.FliptURL == "" {
 		log.Info("site-search profanity check: no FLIPT_URL, every SFW-site query with text is handed back")
 		return c, nil
@@ -608,6 +610,9 @@ func run(log *slog.Logger) error {
 		Ports: feed.V1Ports{
 			ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly, UnknownKeys: cfg.V1ImagesIgnoreUnknownKeys,
 			Tags: cfg.V1ImagesServeTags, BaseModels: cfg.V1ImagesServeBaseModels, WithTags: cfg.V1ImagesServeWithTags,
+			RepeatedFilters: cfg.V1ImagesServeRepeatedFilters, UnmappedSorts: cfg.V1ImagesServeUnmappedSorts,
+			AnswerRepeatedKey: cfg.V1ImagesAnswerRepeatedKey, AnswerInputBool: cfg.V1ImagesAnswerInputBool,
+			AnswerSort: cfg.V1ImagesAnswerSort, AnswerBaseModels: cfg.V1ImagesAnswerBaseModels,
 		},
 	}
 	if cfg.V1ImagesServeGallerySettingsMiss {
@@ -661,7 +666,8 @@ func run(log *slog.Logger) error {
 				Query: cfg.GetAllServeInputQuery, Hidden: cfg.GetAllServeInputHidden, RecentlyAdded: cfg.GetAllServeSortRecentlyAdded,
 				SupportsGeneration: cfg.GetAllServeInputSupportsGeneration, IsFeatured: cfg.GetAllServeInputIsFeatured,
 				Availability: cfg.GetAllServeInputAvailability, Page: cfg.GetAllServeInputPage,
-				UnknownKeys: cfg.GetAllServeInputUnknownKey},
+				UnknownKeys: cfg.GetAllServeInputUnknownKey, Pending: cfg.GetAllServeInputPending,
+				NullParity: cfg.GetAllNullParity},
 			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
@@ -673,6 +679,9 @@ func run(log *slog.Logger) error {
 		NewCreators: infinite.NewCreators,
 		// `isFeatured`: getFeaturedModels' cached entry, read-only (FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED).
 		Featured: &modelfeed.PackedFeaturedModels{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+		// `pending`: the pending image read's tag ids (tagIdsForImagesCache, misses computed as the
+		// version-images read computes them; FEED_GO_GETALL_SERVE_INPUT_PENDING).
+		PendingTags: sources,
 		// A flagged viewer's cached personal Hot lead, read-only, for their later pages
 		// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR).
 		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
@@ -721,6 +730,21 @@ func run(log *slog.Logger) error {
 	if err := mc.ValidateMisses(cfg.ComputeMisses); err != nil {
 		return err
 	}
+	if err := mc.ValidateOrigin(); err != nil {
+		return err
+	}
+	// The block-app origin allow-list `[id]` reads with FEED_GO_V1_MODELS_SERVE_ORIGIN (the replica, as
+	// the app reads it); built only with the switch on.
+	var blockOrigins *v1models.BlockOrigins
+	if mc.ServeOrigin {
+		blockOrigins = v1models.NewBlockOrigins(v1models.BlockOriginsConfig{
+			AllowedOrigins: mc.BlockAllowedOrigins, AppsDomain: mc.AppsDomain, PreviewDomain: mc.PreviewDomain,
+		}, v1models.ReadOauthClientOrigins(pool), nil)
+		blockOrigins.Log = log
+		if n := blockOrigins.EnvUnknown(); n > 0 {
+			log.Warn("BLOCK_ALLOWED_ORIGINS holds entries not normalized here: every [id] request with an Origin falls back (v1-models-origin-list)", "entries", n)
+		}
+	}
 	v1Models := &server.V1ModelsDeps{
 		Deps: &v1models.Deps{
 			DB:      pool,
@@ -768,7 +792,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	searchDeps := &server.SearchDeps{Rate: cache, KeyPrefix: cfg.CacheKeyPrefix}
-	searchProfanity, err := searchProfanityChecker(ctx, cfg, cache, reg, log)
+	searchProfanity, err := searchProfanityChecker(ctx, cfg, sc, cache, reg, log)
 	if err != nil {
 		return err
 	}
@@ -781,10 +805,13 @@ func run(log *slog.Logger) error {
 		}
 		searchDeps.Upstream = cl
 		// FEED_GO_SEARCH_PARITY_FACET_COUNTS: the replay's churn check reads each index's updatedAt from
-		// the same backend, with the same key, as the search calls.
-		if sc.ParityFacetCounts {
-			searchDeps.IndexStamps = cl
+		// the same backend as the search calls, with FEED_GO_SEARCH_METADATA_API_KEY when set, else the
+		// search calls' own key (searchIndexStamper).
+		stamps, err := searchIndexStamper(sc, cl)
+		if err != nil {
+			return err
 		}
+		searchDeps.IndexStamps = stamps
 	}
 	log.Info("site-search backend call", "fast_decode", sc.FastDecode, "accept_br", sc.AcceptBrotli, "http1", sc.HTTP1)
 	if passthrough, err := searchPassthroughSwitch(ctx, cfg, sc, log); err != nil {
@@ -844,14 +871,16 @@ func run(log *slog.Logger) error {
 		AsPostsMetricsFullWait: cfg.AsPostsMetricsFullWait && sources.Compute != nil && sources.Compute.MetricsFullWait != nil,
 
 		// The fixed answers (each default off): a request-decided Node answer written here.
-		V1ModelsAnswerMethod:      cfg.V1ModelsAnswerMethod,
-		V1ModelsIDServeMethods:    cfg.V1ModelsIDServeMethods,
-		V1ImagesServeMethods:      cfg.V1ImagesServeMethods,
-		V1ModelsAnswerAuthOnly:    cfg.V1ModelsAnswerAuthOnly,
-		V1ModelsAnswerPageLimit:   cfg.V1ModelsAnswerPageLimit,
-		V1ImagesAnswerPageLimit:   cfg.V1ImagesAnswerPageLimit,
-		V1ImagesAnswerFeedRefused: cfg.V1ImagesAnswerFeedRefused,
-		TRPCAnswerOrigin:          cfg.TRPCAnswerOrigin,
+		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,
+		V1ModelsIDServeMethods:     cfg.V1ModelsIDServeMethods,
+		V1ImagesServeMethods:       cfg.V1ImagesServeMethods,
+		V1ModelsAnswerAuthOnly:     cfg.V1ModelsAnswerAuthOnly,
+		V1ModelsAnswerPageLimit:    cfg.V1ModelsAnswerPageLimit,
+		V1ImagesAnswerPageLimit:    cfg.V1ImagesAnswerPageLimit,
+		V1ImagesAnswerFeedRefused:  cfg.V1ImagesAnswerFeedRefused,
+		V1ImagesAnswerCursor:       cfg.V1ImagesAnswerCursor,
+		TRPCAnswerOrigin:           cfg.TRPCAnswerOrigin,
+		InfiniteServeInputEnvelope: cfg.InfiniteServeInputEnvelope,
 
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
@@ -860,8 +889,11 @@ func run(log *slog.Logger) error {
 		Infinite:       infinite,
 		V1Models:       v1Models,
 		ServeV1Models:  mc.Serve,
-		ServeV1Images:  mc.ServeImages,
-		V1BearerAuth:   mc.BearerAuth,
+		// FEED_GO_V1_MODELS_SERVE_ORIGIN: `[id]`'s Origin, with the app's block-app allow-list.
+		V1ModelsServeOrigin: mc.ServeOrigin,
+		BlockOrigins:        blockOrigins,
+		ServeV1Images:       mc.ServeImages,
+		V1BearerAuth:        mc.BearerAuth,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:  mc.ImagesBearerAuth,
 		ServeV1ImagesBearer: mc.ImagesServeBearer,
@@ -869,7 +901,9 @@ func run(log *slog.Logger) error {
 		Search:              searchDeps,
 		SearchProfanity:     searchProfanity,
 		ServeSearch:         sc.Serve,
-		RequestBudget:       cfg.RequestBudget,
+		// FEED_GO_SEARCH_SERVE_PROFANITY: the SFW site's profanity refusal (422) written here.
+		SearchServeProfanity: sc.ServeProfanity,
+		RequestBudget:        cfg.RequestBudget,
 		// The pool's resolved ceiling (FEED_GO_DB_MAX_CONNS, the URL's pool_max_conns, or the default).
 		MaxInFlight: server.ResolveMaxInFlight(log, cfg.MaxInFlight, int(poolCfg.MaxConns)),
 		Events:      &server.EventLog{Log: log, FallbackPerMinute: cfg.FallbackLogPerMinute, ErrorPerMinute: cfg.ErrorLogPerMinute},
@@ -956,7 +990,8 @@ func run(log *slog.Logger) error {
 		"trpc_routes", srv.Parity != nil && srv.Parity.Upstream != nil, "v1_model_routes", srv.Parity != nil && srv.Parity.V1Upstream != nil,
 		"search_route", srv.Parity != nil && srv.Parity.SearchUpstream != nil,
 		"FEED_GO_SEARCH_PARITY_FACET_COUNTS", srv.Parity != nil && srv.Parity.SearchFacetCounts,
-		"search_index_stamps", searchDeps.IndexStamps != nil)
+		"search_index_stamps", searchDeps.IndexStamps != nil,
+		"search_index_stamps_own_key", searchDeps.IndexStamps != nil && sc.MetadataAPIKey != "")
 	// The images route's replays only with FEED_GO_SERVE_PARITY_V1_IMAGES, added to the sampler built
 	// above (built after every route's target is known, so nothing set here is overwritten).
 	if mc.ParityImages && parityImagesTarget != nil {
@@ -983,7 +1018,9 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED", cfg.GetAllServeInputIsFeatured,
 		"FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", cfg.GetAllServeInputAvailability,
 		"FEED_GO_GETALL_SERVE_INPUT_PAGE", cfg.GetAllServeInputPage,
-		"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", cfg.GetAllServeInputUnknownKey)
+		"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", cfg.GetAllServeInputUnknownKey,
+		"FEED_GO_GETALL_SERVE_INPUT_PENDING", cfg.GetAllServeInputPending,
+		"FEED_GO_GETALL_NULL_PARITY", cfg.GetAllNullParity)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,
@@ -1004,9 +1041,12 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", cfg.V1ModelsAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
-		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin)
+		"FEED_GO_V1_IMAGES_ANSWER_CURSOR", cfg.V1ImagesAnswerCursor,
+		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
+		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
-		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound)
+		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
+		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,
@@ -1014,8 +1054,15 @@ func run(log *slog.Logger) error {
 	log.Info("GET /api/v1/images legacy-path shapes", "FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", cfg.V1ImagesServeImageID,
 		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly,
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", cfg.V1ImagesIgnoreUnknownKeys)
+	log.Info("GET /api/v1/images input shapes", "FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", cfg.V1ImagesServeRepeatedFilters,
+		"FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS", cfg.V1ImagesServeUnmappedSorts,
+		"FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", cfg.V1ImagesAnswerRepeatedKey,
+		"FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL", cfg.V1ImagesAnswerInputBool,
+		"FEED_GO_V1_IMAGES_ANSWER_SORT", cfg.V1ImagesAnswerSort,
+		"FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS", cfg.V1ImagesAnswerBaseModels)
 	log.Info("public /api/search", "FEED_GO_SERVE_SEARCH", sc.Serve, "mounted", srv.SearchFallback != nil,
-		"search_backend_configured", searchDeps.Upstream != nil)
+		"search_backend_configured", searchDeps.Upstream != nil, "FEED_GO_SEARCH_SERVE_PROFANITY", sc.ServeProfanity,
+		"FEED_GO_SEARCH_PROFANITY_UNICODE", sc.ProfanityUnicode)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)
 	log.Info("blocked-region requests answered here (451) instead of handed back", "FEED_GO_ANSWER_REGION_BLOCKED", cfg.AnswerRegionBlocked)
 	// pprof only on the internal listener, and only with FEED_GO_PPROF set (default off).

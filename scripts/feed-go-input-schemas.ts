@@ -64,8 +64,59 @@ function project(schema: z.ZodType) {
   return { keys, defaults, itemEnums };
 }
 
+// `/api/v1/images` keys whose repeated form (`?tags=1&tags=2`, an array in req.query) the schema
+// accepts: each preprocess keeps an array as it is. Every other key rejects an array.
+const IMAGES_ENDPOINT_ARRAY_KEYS = new Set(['ids', 'tags', 'baseModels']);
+// `/api/v1/images` keys whose rejection of a string is the same issue whatever the string: an enum, a
+// booleanString, or `nsfw`'s union of both (no issue names the value it received).
+const IMAGES_ENDPOINT_STRING_KEYS = [
+  'period',
+  'sort',
+  'nsfw',
+  'type',
+  'withMeta',
+  'requiringMeta',
+  'flatMeta',
+  'withTags',
+];
+
+/**
+ * The issues imagesEndpointSchema reports for the inputs feed-go answers the route's 400 to (its
+ * `{ error: ZodError }` body; apps/feed-go/internal/feed/v1issues.go): the schema's own issue
+ * objects, so a new enum value or a zod upgrade changes this file rather than leaving a stale copy in
+ * Go.
+ *
+ *   - `order`: the shape's keys in declaration order, the order zod reports one issue per key in;
+ *   - `repeated`: per key that rejects an array, its one issue for a repeated query key (an array of
+ *     two strings, the shortest req.query holds for a repeated key; the issue names no value);
+ *   - `invalid`: per IMAGES_ENDPOINT_STRING_KEYS key, its one issue for a string it rejects;
+ *   - `item`: `baseModels`' issue for an element that is no base model name, at index 0 (Go writes
+ *     the element's own index into `path`).
+ *
+ * Each is checked to be exactly one issue on that key's path, or the projection throws.
+ */
+function imagesEndpointIssues() {
+  const order = Object.keys(imagesEndpointSchema.shape);
+  const one = (key: string, value: unknown, path: (string | number)[]) => {
+    const r = imagesEndpointSchema.safeParse({ [key]: value });
+    const issues = r.success ? [] : r.error.issues;
+    if (issues.length !== 1 || JSON.stringify(issues[0].path) !== JSON.stringify(path))
+      throw new Error(`imagesEndpointSchema ${key}: expected one issue at ${JSON.stringify(path)}`);
+    return issues[0];
+  };
+  const repeated: Record<string, unknown> = {};
+  for (const key of order) {
+    if (!IMAGES_ENDPOINT_ARRAY_KEYS.has(key)) repeated[key] = one(key, ['', ''], [key]);
+  }
+  const invalid: Record<string, unknown> = {};
+  for (const key of IMAGES_ENDPOINT_STRING_KEYS) invalid[key] = one(key, 'feed-go-invalid', [key]);
+  const item = { baseModels: one('baseModels', ['feed-go-invalid'], ['baseModels', 0]) };
+  return { order, repeated, invalid, item };
+}
+
 export function buildFeedGoInputSchemas() {
   return {
+    imagesEndpointIssues: imagesEndpointIssues(),
     getInfiniteImagesSchema: project(getInfiniteImagesSchema),
     getAllModelsSchema: project(getAllModelsInputSchema),
     imagesEndpointSchema: project(imagesEndpointSchema),

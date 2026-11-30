@@ -637,6 +637,7 @@ describe('getScheduledPosts', () => {
 
     const result = await getScheduledPosts({
       servableLevels: allBrowsingLevelsFlag,
+      asOwner: true,
       user: OWNER,
       from: new Date(),
       to: new Date(Date.now() + 30 * DAY),
@@ -662,11 +663,27 @@ describe('getScheduledPosts', () => {
     expect(result.posts[0].publishedAt).toBe(scheduledAt.toISOString());
   });
 
+  it("gives the owner's narrow-scope key an empty calendar without reading posts", async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue([row(1)]);
+
+    const result = await getScheduledPosts({
+      servableLevels: allBrowsingLevelsFlag,
+      asOwner: false,
+      user: OWNER,
+      from: new Date(),
+      to: new Date(Date.now() + DAY),
+    });
+
+    expect(result.posts).toEqual([]);
+    expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
+  });
+
   it('scopes the query to the caller and counts the cover scan once', async () => {
     dbMock.dbRead.$queryRaw.mockResolvedValue([]);
 
     await getScheduledPosts({
       servableLevels: allBrowsingLevelsFlag,
+      asOwner: true,
       user: OWNER,
       from: new Date(),
       to: new Date(Date.now() + DAY),
@@ -686,6 +703,7 @@ describe('getScheduledPosts', () => {
 
     await getScheduledPosts({
       servableLevels: allBrowsingLevelsFlag,
+      asOwner: true,
       user: OWNER,
       from: new Date(),
       to: new Date(Date.now() + DAY),
@@ -713,6 +731,7 @@ describe('getScheduledPosts', () => {
 
     await getScheduledPosts({
       servableLevels: allBrowsingLevelsFlag,
+      asOwner: true,
       user: OWNER,
       from: new Date(),
       to: new Date(Date.now() + DAY),
@@ -736,6 +755,7 @@ describe('getScheduledPosts', () => {
 
     const result = await getScheduledPosts({
       servableLevels: allBrowsingLevelsFlag,
+      asOwner: true,
       user: OWNER,
       from: new Date(),
       to: new Date(Date.now() + 30 * DAY),

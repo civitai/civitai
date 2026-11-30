@@ -38,6 +38,14 @@ const (
 	// cursor it cannot continue, a sort it does not serve, an offset past its bound, a cursor it cannot
 	// read). FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED.
 	V1ImagesFeedRefused Kind = "v1-images-feed-refused"
+	// V1ImagesInputInvalid: the 400 `/api/v1/images` answers a query its schema rejects (`{ error:
+	// ZodError }`, before anything else is read). Marked only for the issue kinds whose own switch is
+	// on (feed.V1Ports: FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT,
+	// _ANSWER_BASE_MODELS).
+	V1ImagesInputInvalid Kind = "v1-images-input-invalid"
+	// V1ImagesCursor: the 400 `/api/v1/images` answers a cursor that is neither the feed's own nor an
+	// offset in range (runImageSearch's assertFeedOffsetCursor). FEED_GO_V1_IMAGES_ANSWER_CURSOR.
+	V1ImagesCursor Kind = "v1-images-cursor"
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"
@@ -45,6 +53,17 @@ const (
 	// schema's `page: z.never()`), whose message is the ZodError's (Answer.TRPCMessage).
 	// FEED_GO_GETALL_SERVE_INPUT_PAGE.
 	GetAllInputPage Kind = "getall-input-page"
+	// GetAllInputNull: the tRPC BAD_REQUEST model.getAll answers an input whose only schema issue is a
+	// JSON null on a key that refuses it (Answer.TRPCMessage, the ZodError's). FEED_GO_GETALL_NULL_PARITY.
+	GetAllInputNull Kind = "getall-input-null"
+	// InfiniteNoInput: the 400 image.getInfinite answers a GET with no `input` (tRPC passes `undefined`
+	// to getInfiniteImagesSchema, whose ZodError is the message). FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE.
+	InfiniteNoInput Kind = "infinite-no-input"
+	// SearchProfanity: the 422 `/api/search/*` answers on the SFW site to a search its profanity check
+	// refuses (src/pages/api/search/[...path].ts, after the rate limit). Not decided by the request
+	// alone: the verdict reads the moderators' lists (internal/profanity), and only a `profane`
+	// verdict carries it. FEED_GO_SEARCH_SERVE_PROFANITY.
+	SearchProfanity Kind = "search-profanity"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -56,6 +75,10 @@ const (
 	UnauthorizedBody = `{"error":"Unauthorized"}`
 	// MethodNotAllowedBody is MixedAuthEndpoint's 405 (src/server/utils/endpoint-helpers.ts).
 	MethodNotAllowedBody = `{"error":"Method not allowed"}`
+	// SearchRefusedBody is the site-search profanity refusal's 422 (src/pages/api/search/[...path].ts,
+	// `code` SEARCH_REFUSED_CODE). Held to the real handler through
+	// testdata/golden/site-search-refusal/refused.json.
+	SearchRefusedBody = `{"message":"This search is not allowed.","code":"search_refused","type":"invalid_request"}`
 )
 
 // Answer is the response, as the Node route writes it, less the headers every answer of that route

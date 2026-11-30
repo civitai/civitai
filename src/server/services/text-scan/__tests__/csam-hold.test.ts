@@ -84,6 +84,10 @@ const ENTITY_MODERATION_STUB = `CREATE TABLE "EntityModeration" (
 beforeAll(async () => {
   db.pg = await PGlite.create();
   await db.pg.exec(ENTITY_MODERATION_STUB);
+  // The Post adapter stamps a published post with a mention once its verdict is applied.
+  await db.pg.exec(
+    'CREATE TABLE "Post" (id INT, "publishedAt" TIMESTAMP(3), detail TEXT, "updatedAt" TIMESTAMP(3))'
+  );
   for (const name of MIGRATIONS) await db.pg.exec(migrationSql(name));
 });
 afterAll(async () => {

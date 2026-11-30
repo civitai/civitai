@@ -19,6 +19,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitesearch"
@@ -381,12 +382,17 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 			return nil, fallback.New("search-session-shape")
 		}
 		color := s.Hosts.ColorOf(r.Host)
-		// civitai.com refuses a profane search (searchProfane). Serving, a refusal or an unproven answer
-		// is handed back; a shadow sample is checked and counted (feed_go_search_profanity_total), noted on
-		// its servable probe, and computed regardless (Node samples a request only after its own check
-		// has passed it).
-		if s.searchProfane(ctx, serving, color, req) {
-			if err := searchServeOnly(r, serving, fallback.New("search-profanity")); err != nil {
+		// civitai.com refuses a profane search (searchProfanityVerdict). Serving, an unproven answer is
+		// handed back, and so is a refusal unless FEED_GO_SEARCH_SERVE_PROFANITY answers it
+		// (searchRefuses: Node's 422, written after the rate limit below, as Node checks the limit
+		// first); a shadow sample is checked and counted (feed_go_search_profanity_total), noted on its
+		// servable probe, and computed regardless (Node samples a request only after its own check has
+		// passed it).
+		refuse := false
+		if verdict := s.searchProfanityVerdict(ctx, serving, color, req); verdict != profanity.Clean {
+			if s.searchRefuses(serving, verdict, r) {
+				refuse = true
+			} else if err := searchServeOnly(r, serving, fallback.New("search-profanity")); err != nil {
 				return nil, err
 			}
 		}
@@ -422,6 +428,11 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 				return nil, fallback.New("search-rate-limited")
 			}
 		}
+		if refuse {
+			// Node's refusal, the request counted in its window as Node counts it (the charge is kept:
+			// serveSearchLabelled writes the answer instead of handing the request back).
+			return nil, nodeanswer.Wrap(fallback.New("search-profanity"), searchRefusal)
+		}
 		// The churn check's first read, on a request drawn for the replay (withSearchParityDraw): each
 		// index the call reads, just before the call (nil when a read fails: the replay is then
 		// classified as with the check off).
@@ -444,14 +455,15 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 	}
 }
 
-// searchProfane is civitai.com's profanity refusal (profaneSearchCheck, over isProfaneSearch's
-// queries) on the SFW site: true when the request is not proven clean, because the check refuses it
-// (`profane`) or cannot prove Node's answer (`unproven`: non-ASCII text, an unread flag or list; see
-// internal/profanity). Counted per mode in feed_go_search_profanity_total: a shadow sample is one Node
-// passed, so `profane` there is a disagreement and `unproven` the share the check hands back.
-func (s *Server) searchProfane(ctx context.Context, serving bool, color string, req *sitesearch.Request) bool {
+// searchProfanityVerdict is civitai.com's profanity refusal (profaneSearchCheck, over isProfaneSearch's
+// queries) on the SFW site: Clean on any other site (the check does not run); else the check's verdict,
+// `profane` when it refuses the request, `unproven` when it cannot prove Node's answer (non-ASCII
+// text, an unread flag or list; see internal/profanity). Counted per mode in
+// feed_go_search_profanity_total: a shadow sample is one Node passed, so `profane` there is a
+// disagreement and `unproven` the share the check hands back.
+func (s *Server) searchProfanityVerdict(ctx context.Context, serving bool, color string, req *sitesearch.Request) profanity.Verdict {
 	if color != "green" {
-		return false
+		return profanity.Clean
 	}
 	ctx, phase := tracing.StartPhase(ctx, tracing.PhaseSearchProfanity)
 	defer phase.End()
@@ -461,7 +473,51 @@ func (s *Server) searchProfane(ctx context.Context, serving bool, color string, 
 		mode = "serve"
 	}
 	s.SearchProfanity.Observe(mode, res)
-	return res.Verdict != profanity.Clean
+	return res.Verdict
+}
+
+// searchRefusal is Node's answer to a site search its profanity check refuses
+// (src/pages/api/search/[...path].ts: `res.status(422).json(...)`), less the route's headers
+// (writeSearchRefusal adds them).
+var searchRefusal = nodeanswer.Answer{
+	Kind:   nodeanswer.SearchProfanity,
+	Status: http.StatusUnprocessableEntity,
+	Body:   []byte(nodeanswer.SearchRefusedBody),
+}
+
+// searchRefuses reports whether the public route answers a non-clean verdict with Node's refusal
+// itself (FEED_GO_SEARCH_SERVE_PROFANITY): only a `profane` one (an unproven verdict is handed back),
+// and not for a conditional request whose headers Next's fresh reads differently from v1models.Fresh
+// (v1models.ConditionalUnsupported: res.json gives the refusal Next's ETag, and fresh decides its 304).
+// Never in the shadow.
+func (s *Server) searchRefuses(serving bool, verdict profanity.Verdict, r *http.Request) bool {
+	if !serving || !s.SearchServeProfanity || verdict != profanity.Profane {
+		return false
+	}
+	return !v1models.ConditionalUnsupported(r.Header)
+}
+
+// writeSearchRefusal writes Node's profanity refusal: the status, the headers the route's 200 carries
+// (searchResponseHeaders: the request's credential form decides the Vary), Next's ETag over the body,
+// and the body under res.json's Content-Type; a conditional request that ETag satisfies gets Next's
+// 304 instead (sendEtagResponse, whatever the status the handler set), as writeV1Fixed writes it.
+// Plus X-Feed-Go-Served: go. X-Handled-By (the app's pod name) is not written, as on every answer.
+func writeSearchRefusal(w http.ResponseWriter, r *http.Request, a nodeanswer.Answer) {
+	h := w.Header()
+	for _, x := range searchResponseHeaders(v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery)) {
+		h.Set(x.Name, x.Value)
+	}
+	etag := v1models.ETag(a.Body)
+	h.Set("ETag", etag)
+	h.Set(ServedByHeader, ServedByGo)
+	if v1models.Fresh(r.Header, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.Set("Content-Type", v1models.JSONContentType)
+	h.Set("Content-Length", strconv.Itoa(len(a.Body)))
+	w.WriteHeader(a.Status)
+	_, _ = w.Write(a.Body) //nolint:gosec // G705: a constant JSON body under application/json, not reflected input
 }
 
 // searchRateKey is checkSiteSearchRateLimit's key and ceiling: the signed-in user's bucket, else the
@@ -607,6 +663,13 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		// The profanity refusal (FEED_GO_SEARCH_SERVE_PROFANITY): Node's 422, written here; its charge is
+		// kept, as Node counts the request.
+		if a, ok := nodeanswer.From(err); ok && a.Kind == nodeanswer.SearchProfanity && s.SearchServeProfanity {
+			writeSearchRefusal(w, r, a)
+			s.countFixed(ctx, span, start, EndpointSearch, a, err)
+			return
+		}
 		// Not answered here: Node counts it (or nobody reads it).
 		s.refundSearch(ctx, charge)
 	}

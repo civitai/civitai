@@ -89,9 +89,13 @@ ALTER TABLE "Image" ADD COLUMN "userId" int, ADD COLUMN "postId" int, ADD COLUMN
   ADD COLUMN "blockedFor" text, ADD COLUMN ingestion text NOT NULL DEFAULT 'Scanned',
   ADD COLUMN "nsfwLevel" int NOT NULL DEFAULT 1;
 ALTER TABLE "Post" ADD COLUMN "userId" int, ADD COLUMN "modelVersionId" int, ADD COLUMN title text,
-  ADD COLUMN "publishedAt" timestamp DEFAULT '2020-01-01', ADD COLUMN "nsfwLevel" int NOT NULL DEFAULT 1;
+  ADD COLUMN "publishedAt" timestamp DEFAULT '2020-01-01', ADD COLUMN "nsfwLevel" int NOT NULL DEFAULT 1,
+  ADD COLUMN detail text, ADD COLUMN "updatedAt" timestamp, ADD COLUMN "tosViolation" boolean NOT NULL DEFAULT false,
+  ADD COLUMN unlisted boolean NOT NULL DEFAULT false, ADD COLUMN availability text NOT NULL DEFAULT 'Public';
+CREATE TABLE "EntityModeration"("entityType" text, "entityId" int, status text, "updatedAt" timestamp,
+  "triggeredLabels" text[] NOT NULL DEFAULT '{}', result jsonb);
 CREATE TABLE "TextScanHold"("entityType" text NOT NULL, "entityId" int NOT NULL, label text NOT NULL,
-  status text NOT NULL DEFAULT 'Pending');
+  status text NOT NULL DEFAULT 'Pending', "textHash" text, meta jsonb);
 CREATE TABLE "PostText"(id int PRIMARY KEY, "postId" int NOT NULL, index int NOT NULL,
   refused boolean NOT NULL DEFAULT false, "csamHeld" boolean NOT NULL DEFAULT false,
   "nsfwLevel" int NOT NULL DEFAULT 1);

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -564,6 +565,9 @@ func (f *scriptedStamps) IndexUpdatedAt(_ context.Context, uid string) (string, 
 	i := f.n[uid]
 	f.n[uid]++
 	f.mu.Unlock()
+	if a := f.answers[uid]; i < len(a) && a[i] == "forbidden" {
+		return "", fmt.Errorf("%w (status 403)", sitesearch.ErrIndexForbidden)
+	}
 	if a := f.answers[uid]; i < len(a) && a[i] != "" {
 		return a[i], nil
 	}
@@ -783,6 +787,9 @@ func TestServeParitySearchChurnCheck(t *testing.T) {
 			[]string{"stamp:tools_v2", "go-post", "node"}, map[string]float64{"before/error": 1}},
 		{"the second read failed", true, false, 0, nodeFacets, []string{t0, ""}, "membership", "unread", full,
 			map[string]float64{"before/ok": 1, "after/error": 1}},
+		// A key without the metadata read is told apart from a failed read, and classified the same.
+		{"the key may not read index metadata", true, false, 0, nodeFacets, []string{"forbidden"}, "membership", "unread",
+			[]string{"stamp:tools_v2", "go-post", "node"}, map[string]float64{"before/forbidden": 1}},
 		{"another hit, read once", true, false, 0, nodeOtherHit, []string{t0, t1}, "membership", "",
 			[]string{"stamp:tools_v2", "go-post", "node"}, map[string]float64{"before/ok": 1}},
 		{"switch off", false, false, 0, nodeFacets, []string{t0, t1}, "membership", "",
@@ -844,7 +851,7 @@ func TestServeParitySearchChurnCheck(t *testing.T) {
 				t.Errorf("churn verdicts %v, want %v", got, wantVerdicts)
 			}
 			for _, phase := range []string{"before", "after"} {
-				for _, result := range []string{"ok", "error"} {
+				for _, result := range []string{"ok", "error", "forbidden"} {
 					if got, want := churnReads(t, reg, phase, result), tc.reads[phase+"/"+result]; got != want {
 						t.Errorf("index_reads{%s,%s} = %v, want %v", phase, result, got, want)
 					}

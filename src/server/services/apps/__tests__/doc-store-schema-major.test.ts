@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import type { ApprovedManifest } from '~/server/services/apps/storage-schema-majors';
 import {
+  approvedAsOf,
   createSchemaMajorResolver,
   enforcedManifestOf,
+  resolveSchemaMajor,
 } from '~/server/services/apps/doc-store-schema-major';
 
 /**
@@ -30,8 +33,11 @@ const approved = (id: string, schema: unknown, day: number): ApprovedManifest =>
   reviewedAt: new Date(Date.UTC(2026, 9, day)),
 });
 
-/** The enforced manifest at a row revision (`app_blocks.updated_at`). */
-const head = (schema: unknown, revision: string | null = 'rev-1') => ({
+/** A row revision (`app_blocks.updated_at`, as `enforcedManifestOf` gives it): noon of `day`. */
+const rev = (day: number) => new Date(Date.UTC(2026, 9, day, 12)).toISOString();
+
+/** The enforced manifest at a row revision. Default: after every approval these tests make. */
+const head = (schema: unknown, revision: string | null = rev(20)) => ({
   manifest: manifest(schema),
   revision,
 });
@@ -59,22 +65,22 @@ describe('createSchemaMajorResolver', () => {
     const readApproved = vi.fn(async () => history);
     const resolve = createSchemaMajorResolver({ readApproved });
 
-    expect(await resolve({ appBlockId: APP, head: head(S1, 'rev-1'), collection: 'cards' })).toBe(
+    expect(await resolve({ appBlockId: APP, head: head(S1, rev(1)), collection: 'cards' })).toBe(
       1
     );
-    expect(await resolve({ appBlockId: APP, head: head(S1, 'rev-1'), collection: 'cards' })).toBe(
+    expect(await resolve({ appBlockId: APP, head: head(S1, rev(1)), collection: 'cards' })).toBe(
       1
     );
     expect(readApproved).toHaveBeenCalledTimes(1);
 
     // An approve: new history, new enforced manifest, new row revision.
     history = [...history, approved('pubreq_b', S2, 2)];
-    expect(await resolve({ appBlockId: APP, head: head(S2, 'rev-2'), collection: 'cards' })).toBe(
+    expect(await resolve({ appBlockId: APP, head: head(S2, rev(2)), collection: 'cards' })).toBe(
       2
     );
     // Rolled back to S1: the manifest equals the first one again, but the revision is new: @v3.
     history = [...history, approved('pubreq_c', S1, 3)];
-    expect(await resolve({ appBlockId: APP, head: head(S1, 'rev-3'), collection: 'cards' })).toBe(
+    expect(await resolve({ appBlockId: APP, head: head(S1, rev(3)), collection: 'cards' })).toBe(
       3
     );
     expect(readApproved).toHaveBeenCalledTimes(3);
@@ -83,14 +89,29 @@ describe('createSchemaMajorResolver', () => {
   it('the key is the revision, never the manifest content: an unchanged revision is a hit', async () => {
     const readApproved = vi.fn(async () => [approved('pubreq_a', S1, 1)]);
     const resolve = createSchemaMajorResolver({ readApproved });
-    expect(await resolve({ appBlockId: APP, head: head(S1, 'rev-9'), collection: 'cards' })).toBe(
+    expect(await resolve({ appBlockId: APP, head: head(S1, rev(9)), collection: 'cards' })).toBe(
       1
     );
     // A different manifest object under the same revision (as each request reads a new copy).
-    expect(await resolve({ appBlockId: APP, head: head(S2, 'rev-9'), collection: 'cards' })).toBe(
+    expect(await resolve({ appBlockId: APP, head: head(S2, rev(9)), collection: 'cards' })).toBe(
       1
     );
     expect(readApproved).toHaveBeenCalledTimes(1);
+  });
+
+  it('🔴 an approval reviewed after the revision is not in its history (a manifest read just before an approve)', async () => {
+    // The enforced manifest was read at S2 (day 2); the history, read a moment later, already
+    // holds the next approval (day 3). Counted, it reads S2 → S1 → S2: two mints that never were.
+    const resolve = createSchemaMajorResolver({
+      readApproved: async () => [
+        approved('pubreq_a', S1, 1),
+        approved('pubreq_b', S2, 2),
+        approved('pubreq_c', S1, 3),
+      ],
+    });
+    expect(await resolve({ appBlockId: APP, head: head(S2, rev(2)), collection: 'cards' })).toBe(
+      2
+    );
   });
 
   it('an unknown revision is never cached: every call derives', async () => {
@@ -108,7 +129,7 @@ describe('createSchemaMajorResolver', () => {
     );
     const resolve = createSchemaMajorResolver({ readApproved });
     const calls = [1, 2, 3].map(() =>
-      resolve({ appBlockId: APP, head: head(S2, 'rev-4'), collection: 'cards' })
+      resolve({ appBlockId: APP, head: head(S2, rev(4)), collection: 'cards' })
     );
     await Promise.resolve();
     release([approved('pubreq_a', S1, 1), approved('pubreq_b', S2, 2)]);
@@ -137,6 +158,52 @@ describe('createSchemaMajorResolver', () => {
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'replica blip' }), APP);
     expect(await resolve({ appBlockId: APP, head: head(S1), collection: 'cards' })).toBe(1);
     expect(readApproved).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('approvedAsOf', () => {
+  const at = (iso: string) => new Date(iso);
+  const rows: ApprovedManifest[] = [
+    { id: 'pubreq_before', manifest: 'B', reviewedAt: at('2026-11-06T10:11:12.344Z') },
+    { id: 'pubreq_same', manifest: 'S', reviewedAt: at('2026-11-06T10:11:12.345Z') },
+    { id: 'pubreq_after', manifest: 'A', reviewedAt: at('2026-11-06T10:11:12.346Z') },
+    { id: 'pubreq_unstamped', manifest: 'U', reviewedAt: null },
+  ];
+
+  it('keeps the approvals reviewed at or before the revision, and those never stamped', () => {
+    expect(approvedAsOf(rows, '2026-11-06T10:11:12.345Z').map((r) => r.id)).toEqual([
+      'pubreq_before',
+      'pubreq_same',
+      'pubreq_unstamped',
+    ]);
+  });
+
+  it('an unknown or unparseable revision keeps every approval', () => {
+    const all = ['pubreq_before', 'pubreq_same', 'pubreq_after', 'pubreq_unstamped'];
+    expect(approvedAsOf(rows, null).map((r) => r.id)).toEqual(all);
+    expect(approvedAsOf(rows, 'rev-1').map((r) => r.id)).toEqual(all);
+  });
+});
+
+describe('resolveSchemaMajor', () => {
+  it('🔴 reads the approved history from the primary, never the replica', async () => {
+    const app = 'ab_MAJOR_PRIMARY_7303';
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValueOnce([
+      approved('pubreq_a', S1, 1),
+      approved('pubreq_b', S2, 2),
+    ]);
+    // A replica that has not seen pubreq_b: read from it, cards would be @v1.
+    dbMock.dbRead.appBlockPublishRequest.findMany.mockResolvedValueOnce([
+      approved('pubreq_a', S1, 1),
+    ]);
+    expect(await resolveSchemaMajor({ appBlockId: app, head: head(S2), collection: 'cards' })).toBe(
+      2
+    );
+    expect(dbMock.dbWrite.appBlockPublishRequest.findMany).toHaveBeenCalledWith({
+      where: { appBlockId: app, status: 'approved' },
+      select: { id: true, manifest: true, reviewedAt: true },
+    });
+    expect(dbMock.dbRead.appBlockPublishRequest.findMany).not.toHaveBeenCalled();
   });
 });
 

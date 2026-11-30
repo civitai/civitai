@@ -1138,7 +1138,7 @@ describe('namespaces per token kind', () => {
 
     beforeEach(() => {
       // Any app's history is the one above, so a write that WERE stamped would carry a major.
-      dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(
+      dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
         async ({ where }: { where: { appBlockId: string } }) => historyOf(where.appBlockId)
       );
     });
@@ -4413,7 +4413,7 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
       ...consumer.storage.collections.notes,
       schema: { type: 'object' },
     };
-    dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
       async ({ where }: { where: { appBlockId: string } }) =>
         where.appBlockId === S.id
           ? [
@@ -6124,8 +6124,8 @@ describe('an index a reindex run is building (app-blocks-storage-index-backfill)
 
 // ---------------------------------------------------------------------------
 // EXTENSIONS in info: while the `extensions` switch is on, a collection declared with `extends`
-// names its base, so `@civitai/sdk`'s `extended()` can refuse a collection that is not one; off
-// (the compile-time default, and the rollback lever), info names none. The base's blockId and
+// names its base, so `@civitai/sdk`'s `extended()` can refuse a collection that is not one (on is
+// the compile-time default); off (the rollback lever), info names none. The base's blockId and
 // collection name are distinct from every other string in the fixture.
 // ---------------------------------------------------------------------------
 
@@ -6201,7 +6201,7 @@ describe('info: an extension collection names its base only while extensions are
     expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
   });
 
-  it('switch OFF (the compile-time default, through the real route): no extends key, though the manifest declares one', async () => {
+  it('switch ON (the compile-time default, through the real route): carries extends on the extension only', async () => {
     const app = freshApps('approved', EXT_MANIFEST).A;
     const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
     const collections = collectionsOf(await call({ token: t, method: 'GET', path: '' }));
@@ -6210,12 +6210,13 @@ describe('info: an extension collection names its base only while extensions are
       visibility: 'private',
       indexes: { stars: 'number' },
       showAuthor: false,
+      extends: { from: 'ext-base-app-41', collection: 'ledger_rows' },
     });
-    expect(Object.keys(collections.annotations).sort()).toEqual(PLAIN_KEYS);
+    expect(Object.keys(collections.annotations).sort()).toEqual(['extends', ...PLAIN_KEYS]);
     expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
   });
 
-  it('switch OFF passed explicitly: no extends key either', async () => {
+  it('switch OFF passed explicitly (the rollback): no extends key, though the manifest declares one', async () => {
     const app = freshApps('approved', EXT_MANIFEST).A;
     const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
     const collections = collectionsOf(
@@ -6227,6 +6228,13 @@ describe('info: an extension collection names its base only while extensions are
         path: '',
       })
     );
+    expect(collections.annotations).toEqual({
+      kind: 'docs',
+      visibility: 'private',
+      indexes: { stars: 'number' },
+      showAuthor: false,
+    });
     expect(Object.keys(collections.annotations).sort()).toEqual(PLAIN_KEYS);
+    expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
   });
 });

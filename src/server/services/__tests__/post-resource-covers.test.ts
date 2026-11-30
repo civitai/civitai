@@ -65,8 +65,8 @@ function postHas(versions: Record<number, ReturnType<typeof model>>, name = 'lor
   );
 }
 
-const coversFor = (browsingLevel = allBrowsingLevelsFlag, user = owner) =>
-  getPostResourceCovers({ id: POST_ID, user, browsingLevel });
+const coversFor = (browsingLevel = allBrowsingLevelsFlag, user = owner, asOwner = true) =>
+  getPostResourceCovers({ id: POST_ID, user, browsingLevel, asOwner });
 
 beforeEach(() => {
   mockFetchCovers.mockReset().mockResolvedValue({
@@ -79,6 +79,13 @@ beforeEach(() => {
 describe('getPostResourceCovers', () => {
   it('serves nothing to a viewer who does not own the post', async () => {
     await expect(coversFor(allBrowsingLevelsFlag, { id: 77 } as never)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockFetchCovers).not.toHaveBeenCalled();
+  });
+
+  it("serves nothing to the owner's narrow-scope key", async () => {
+    await expect(coversFor(allBrowsingLevelsFlag, owner, false)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
     expect(mockFetchCovers).not.toHaveBeenCalled();

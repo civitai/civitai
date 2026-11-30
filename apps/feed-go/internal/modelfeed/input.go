@@ -135,6 +135,10 @@ type Input struct {
 	// otherwise a value falls back): "" = absent. Present, the page holds the models of exactly that
 	// availability, in place of the default "not Private" filter.
 	Availability string
+	// Pending is `pending` (z.boolean(); read only with Ports.Pending, otherwise true falls back): for
+	// a moderator or a signed-in viewer the page also holds unrated models (a moderator's any, a
+	// viewer's own), and every pending page reads its images with the uncached pending read.
+	Pending bool
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -182,6 +186,15 @@ type Ports struct {
 	// Object.prototype member (feed.JSObjectPrototypeKey) still falls back. Off, any such key is the
 	// `input-unknown-key` fallback.
 	UnknownKeys bool
+	// Pending is FEED_GO_GETALL_SERVE_INPUT_PENDING: compute a request with `pending` (the unrated
+	// level clause and the uncached pending image read). Off, `pending: true` is the `input-pending`
+	// fallback.
+	Pending bool
+	// NullParity is FEED_GO_GETALL_NULL_PARITY: read a JSON null as the schema does. On a key the
+	// schema refuses null on, it is the app's ZodError 400 where that is the input's only issue
+	// (nodeanswer.GetAllInputNull), else the hand-back; `limit: null` is limit 0 (the schema's
+	// `Number(null)`). Off, a null reads as an absent key, as before.
+	NullParity bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -247,11 +260,18 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		// Before every other key: the answer is the schema's, and it is decided on the whole input.
 		return nil, pageAnswer(m)
 	}
+	if p.NullParity {
+		// Before the unsupported keys: a null on any of them is the schema's 400 too.
+		if err := nullAnswer(m); err != nil {
+			return nil, err
+		}
+	}
 	for _, k := range unsupportedKeys {
 		if (k == "ids" && p.IDs) || (k == "followed" && p.Followed) || (k == "newCreators" && p.NewCreators) ||
 			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
 			(k == "hidden" && p.Hidden) || (k == "supportsGeneration" && p.SupportsGeneration) ||
-			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) {
+			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) ||
+			(k == "pending" && p.Pending) {
 			continue
 		}
 		if v, ok := m[k]; ok && !isEmpty(v) {
@@ -277,6 +297,9 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if in.Limit, err = intIn(v, 0, 100); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "limit", "limit: %v", err)
 		}
+	} else if ok && p.NullParity {
+		// `z.preprocess((val) => Number(val), …)`: Number(null) is 0, a limit of 0.
+		in.Limit = 0
 	}
 	// numericCursor is a cursor sent as a JSON number, read only for Recently Added (below).
 	var numericCursor any
@@ -488,6 +511,14 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			return nil, fallback.NewfSafe("input-invalid", "isFeatured", "isFeatured %T", v)
 		}
 		in.IsFeatured = b
+	}
+	// `pending: z.boolean().optional()`: present, only a JSON boolean (null included is the 400).
+	if v, ok := m["pending"]; ok && p.Pending {
+		b, isBool := v.(bool)
+		if !isBool {
+			return nil, fallback.NewfSafe("input-invalid", "pending", "pending %T", v)
+		}
+		in.Pending = b
 	}
 	// `availability: z.enum(Availability).optional()`: present, one of the enum's values (null and ""
 	// are the 400).

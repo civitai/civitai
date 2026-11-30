@@ -4,6 +4,7 @@ import (
 	"bytes"
 	stdgzip "compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -275,6 +276,8 @@ func TestClientIndexUpdatedAt(t *testing.T) {
 	}{
 		{"updatedAt", `{"uid":"tools_v2","createdAt":"2026-01-02T03:04:05.6Z","updatedAt":"2026-11-29T21:00:04.5Z","primaryKey":"id"}`, "2026-11-29T21:00:04.5Z", 200},
 		{"refused", `{"message":"The provided API key is invalid.","code":"invalid_api_key"}`, "", 403},
+		{"unauthorized", `{"message":"The Authorization header is missing.","code":"missing_authorization_header"}`, "", 401},
+		{"a 500", `{"message":"internal"}`, "", 500},
 		{"no updatedAt", `{"uid":"tools_v2","primaryKey":"id"}`, "", 200},
 		{"an empty updatedAt", `{"uid":"tools_v2","updatedAt":""}`, "", 200},
 		{"a number", `{"uid":"tools_v2","updatedAt":1764450004}`, "", 200},
@@ -300,6 +303,10 @@ func TestClientIndexUpdatedAt(t *testing.T) {
 			if tc.want == "" {
 				if err == nil {
 					t.Fatalf("updatedAt %q, want an error", got)
+				}
+				// A 401 or 403 is the key's missing permission, told apart from every other failure.
+				if forbidden := tc.status == 401 || tc.status == 403; errors.Is(err, ErrIndexForbidden) != forbidden {
+					t.Fatalf("status %d: errors.Is(err, ErrIndexForbidden) = %v, want %v (%v)", tc.status, !forbidden, forbidden, err)
 				}
 				return
 			}

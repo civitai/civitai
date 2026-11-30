@@ -1,6 +1,8 @@
 package config
 
 import (
+	"maps"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -307,5 +309,55 @@ func TestLoadV1ModelsPrototypeKeysFallBack(t *testing.T) {
 		if got := LoadV1Models().PrototypeKeysFallBack; got != want {
 			t.Errorf("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK=%q -> %v, want %v", in, got, want)
 		}
+	}
+}
+
+// FEED_GO_V1_MODELS_SERVE_ORIGIN is off unless set to a true value, and is its own switch; on, it needs
+// each of the app's BLOCK_ALLOWED_ORIGINS, APPS_DOMAIN and APP_ASSISTANT_PREVIEW_DOMAIN set (to "" at
+// least), and APPS_DOMAIN unset reads as the app's default.
+func TestLoadV1ModelsServeOrigin(t *testing.T) {
+	t.Setenv("FEED_GO_SERVE_V1_MODELS", "true")
+	t.Setenv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "0": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_MODELS_SERVE_ORIGIN", in)
+		if got := LoadV1Models().ServeOrigin; got != want {
+			t.Errorf("FEED_GO_V1_MODELS_SERVE_ORIGIN=%q -> %v, want %v", in, got, want)
+		}
+	}
+	vars := []string{"BLOCK_ALLOWED_ORIGINS", "APPS_DOMAIN", "APP_ASSISTANT_PREVIEW_DOMAIN"}
+	set := func(v map[string]string) {
+		for _, name := range vars {
+			t.Setenv(name, "")
+			if val, ok := v[name]; ok {
+				t.Setenv(name, val)
+			} else {
+				os.Unsetenv(name) //nolint:errcheck // t.Setenv above restores it
+			}
+		}
+	}
+	// Off: nothing required.
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_ORIGIN", "")
+	set(nil)
+	if c := LoadV1Models(); c.ValidateOrigin() != nil || c.AppsDomain != "civit.ai" {
+		t.Fatalf("off, nothing set: %v, AppsDomain=%q", c.ValidateOrigin(), c.AppsDomain)
+	}
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_ORIGIN", "true")
+	all := map[string]string{"BLOCK_ALLOWED_ORIGINS": "https://a.example.test", "APPS_DOMAIN": "apps.example.test", "APP_ASSISTANT_PREVIEW_DOMAIN": ""}
+	for _, missing := range vars {
+		v := maps.Clone(all)
+		delete(v, missing)
+		set(v)
+		err := LoadV1Models().ValidateOrigin()
+		if err == nil || !strings.Contains(err.Error(), missing) {
+			t.Errorf("on without %s: %v, want refused naming it", missing, err)
+		}
+	}
+	set(all)
+	c := LoadV1Models()
+	if err := c.ValidateOrigin(); err != nil {
+		t.Fatalf("on with all three set: %v", err)
+	}
+	if c.BlockAllowedOrigins != "https://a.example.test" || c.AppsDomain != "apps.example.test" || c.PreviewDomain != "" {
+		t.Fatalf("read %q %q %q", c.BlockAllowedOrigins, c.AppsDomain, c.PreviewDomain)
 	}
 }

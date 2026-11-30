@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as LagHelpers from '~/server/db/db-lag-helpers';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -47,6 +48,19 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<typeof PostService>()),
   getPostsInfinite: posts,
 }));
+// Models a recent write flagged: getDbWithoutLag routes their reads to the primary.
+const { laggedModels } = vi.hoisted(() => ({ laggedModels: new Set<number>() }));
+vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => {
+  const actual = await importOriginal<typeof LagHelpers>();
+  const { dbMock } = await import('~/__tests__/mocks/db.mock');
+  return {
+    ...actual,
+    getDbWithoutLag: async (...args: Parameters<typeof actual.getDbWithoutLag>) =>
+      args[0] === 'model' && laggedModels.has(Number(args[1]))
+        ? dbMock.dbWrite
+        : actual.getDbWithoutLag(...args),
+  };
+});
 vi.mock('~/server/services/promotion.service', () => ({
   getSponsoredGalleryPost: async () => undefined,
 }));
@@ -57,10 +71,16 @@ const {
   getImagesForModelVersionHandler,
 } = await import('~/server/controllers/image.controller');
 const { getPostsInfiniteHandler } = await import('~/server/controllers/post.controller');
+const { isModelGalleryWithheld } = await import('~/server/services/model.service');
 
 const OWNER = 5;
-// Model 1 (version 10) is taken down; model 2 (version 20) is not.
+// Model 1 (version 10) is taken down; model 2 (version 20) is not; model 3 (version 30) is
+// restricted to its owner.
 const modes: Record<number, ModelModifier | null> = { 1: ModelModifier.TakenDown, 2: null };
+const ownerOnly: Record<number, boolean> = { 3: true };
+// Post 300 (on model 3) is another user's; every other post is OWNER's.
+const AUTHOR = 77;
+const postAuthors: Record<number, number> = { 300: AUTHOR };
 
 type User = { id: number; isModerator?: boolean };
 const ctx = (user?: User, subject?: unknown) =>
@@ -158,13 +178,29 @@ beforeEach(() => {
     where,
   }: {
     where: { id: { in: number[] } };
-  }) => where.id.in.map((id) => ({ userId: OWNER, mode: modes[id] ?? null }))) as never);
+  }) =>
+    where.id.in.map((id) => ({
+      userId: OWNER,
+      mode: modes[id] ?? null,
+      poi: ownerOnly[id] ?? false,
+    }))) as never);
   dbMock.dbRead.resourceReview.findMany.mockResolvedValue([] as never);
   dbMock.dbRead.post.findMany.mockImplementation((async ({
     where,
   }: {
     where: { id: { in: number[] } };
-  }) => where.id.in.map((id) => ({ id, modelVersionId: id / 10 }))) as never);
+  }) =>
+    where.id.in.map((id) => {
+      const modelId = id / 100;
+      return {
+        id,
+        modelVersionId: id / 10,
+        userId: postAuthors[id] ?? OWNER,
+        modelVersion: {
+          model: { userId: OWNER, mode: modes[modelId] ?? null, poi: ownerOnly[modelId] ?? false },
+        },
+      };
+    })) as never);
   dbMock.dbRead.resourceReview.findUnique.mockImplementation((async ({
     where,
   }: {
@@ -206,6 +242,77 @@ describe.each(surfaces)('%s on a taken-down model', (_name, run) => {
 
   it("serves another user the images of a model that isn't taken down", async () => {
     expect(await run({ id: 99 }, undefined, 20)).not.toEqual([]);
+  });
+});
+
+describe.each(surfaces)('%s on a model restricted to its owner', (_name, run) => {
+  it.each([
+    ['a signed-out visitor', undefined, undefined],
+    ['another user', { id: 99 }, undefined],
+    ['its owner through an app they authorised', { id: OWNER }, { type: 'oauth' }],
+  ])('serves %s no images', async (_viewer, user, subject) => {
+    expect(await run(user, subject, 30)).toEqual([]);
+  });
+
+  it.each([
+    ['its owner', { id: OWNER }],
+    ['a moderator', { id: 99, isModerator: true }],
+  ])('serves %s its images', async (_viewer, user) => {
+    expect(await run(user, undefined, 30)).not.toEqual([]);
+  });
+});
+
+describe("the author of a post on another's owner-only model", () => {
+  const author = { id: AUTHOR };
+  const postSurfaces = ['image.getInfinite by post', 'image.getInfinite by a page of posts'];
+  const byPost = (name: string) => postSurfaces.includes(name);
+
+  it('names surfaces that exist', () => {
+    const names: string[] = surfaces.map(([name]) => name);
+    expect(postSurfaces.every((name) => names.includes(name))).toBe(true);
+  });
+  it.each(surfaces.filter(([name]) => byPost(name)))(
+    '%s serves the author its images, and nobody else',
+    async (_name, run) => {
+      expect(await run(author, undefined, 30)).not.toEqual([]);
+      expect(await run({ id: 99 }, undefined, 30)).toEqual([]);
+    }
+  );
+
+  it.each(surfaces.filter(([name]) => !byPost(name)))(
+    "%s still withholds the model's gallery from the author",
+    async (_name, run) => {
+      expect(await run(author, undefined, 30)).toEqual([]);
+    }
+  );
+
+  it('withholds a post of theirs the replica does not have yet', async () => {
+    dbMock.dbRead.post.findMany.mockImplementation((async ({
+      where,
+      select,
+    }: {
+      where: { id: { in: number[] } };
+      select: { modelVersion?: unknown };
+    }) =>
+      select.modelVersion
+        ? []
+        : where.id.in.map((id) => ({ id, modelVersionId: id / 10 }))) as never);
+    expect(await isModelGalleryWithheld({ postId: 300 }, AUTHOR)).toBe(true);
+  });
+});
+
+// The REST endpoints (/api/v1/images, /api/v1/blocks/images, /api/v1/posts/[id]) pass no viewer.
+describe('isModelGalleryWithheld with no viewer', () => {
+  it.each([
+    ['post', { postId: 300 }],
+    ['version', { modelVersionId: 30 }],
+    ['model', { modelId: 3 }],
+  ])('withholds a %s on a model restricted to its owner', async (_, selector) => {
+    expect(await isModelGalleryWithheld(selector)).toBe(true);
+  });
+
+  it('serves a post on an unrestricted model', async () => {
+    expect(await isModelGalleryWithheld({ postId: 200 })).toBe(false);
   });
 });
 
@@ -402,6 +509,19 @@ describe('image.getImagesForModelVersion viewer filtering', () => {
       expect(
         await run({ user: { id: OWNER }, features: { canViewNsfw: true }, ...scoped }, held)
       ).toEqual([1, 2, 3]);
+    });
+
+    // The replica has not seen the flag yet; the primary has, and the write flagged the model.
+    it('reads a just-flagged hold from the primary', async () => {
+      dbMock.dbWrite.model.findUnique.mockResolvedValue({ userId: OWNER, ...held } as never);
+      const notHeld = { minor: false, sfwOnly: false };
+      expect(await run(uncapped, notHeld)).toEqual([1, 2, 3, 4, 5]);
+      laggedModels.add(10);
+      try {
+        expect(await run(uncapped, notHeld)).toEqual([1, 2, 3]);
+      } finally {
+        laggedModels.delete(10);
+      }
     });
 
     it('serves it whole to the owner and a moderator on a session', async () => {
