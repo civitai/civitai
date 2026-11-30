@@ -5,7 +5,9 @@
  * padding) with the state on one line and "Starting it pauses <app>." on a second, beside the Start
  * button. On a phone it took a large share of the space above the message box. It is now one slim
  * row: a status dot, the state (the app's name truncating first), and one compact button that stays
- * a 44px tap target. "Starting it pauses <app>." is the Start button's description and tooltip.
+ * a 44px tap target. "Starting it pauses <app>." is the Start button's description: small dimmed
+ * text inside the row on a phone, the tooltip (text visually hidden) on a laptop. Start always
+ * starts on the first tap.
  *
  * Why `geometry`: "one row", "no taller than its button" and "the name truncates" are claims about
  * the rendered Tailwind and Mantine cascade, which only this project loads. Measured at 375 (an
@@ -60,20 +62,30 @@ describe.each([
     expect(rect(start).height, `Start under a 44px target: ${report}`).toBeGreaterThanOrEqual(
       TAP_TARGET_PX
     );
-    // The state and Start share the row: same vertical band.
+    // The state (with the hint under it on a phone) and Start share the row: same vertical band.
     const status = region().getByRole('status').element();
+    const text = rect(status.parentElement!);
     expect(
-      Math.abs(
-        rect(status).top + rect(status).height / 2 - (rect(start).top + rect(start).height / 2)
-      )
+      Math.abs(text.top + text.height / 2 - (rect(start).top + rect(start).height / 2))
     ).toBeLessThanOrEqual(2);
     expect(status.textContent).toBe('app-aaaa is paused.');
-    // No second line of words: what starting it pauses is the button's description, visually hidden.
+    // What starting it pauses is the button's description: shown inside the row on a phone (under
+    // the state, within the row's band), visually hidden on a laptop (the tooltip carries it).
     const described = [...section.querySelectorAll('*')].filter(
       (el) => el.textContent === 'Starting it pauses app-bbbb.'
     );
     expect(described).toHaveLength(1);
-    expect(rect(described[0]).width * rect(described[0]).height, report).toBeLessThanOrEqual(1);
+    const hint = rect(described[0]);
+    if (viewport === PHONE) {
+      expect(hint.width, `the hint is not shown on a phone: ${report}`).toBeGreaterThan(40);
+      expect(hint.top, report).toBeGreaterThanOrEqual(rect(status).bottom - 0.5);
+      expect(hint.bottom, report).toBeLessThanOrEqual(rect(section).bottom + 0.5);
+      expect(hint.right, report).toBeLessThanOrEqual(rect(start).left);
+    } else {
+      expect(hint.width * hint.height, `the hint shows on a laptop: ${report}`).toBeLessThanOrEqual(
+        1
+      );
+    }
     await expect
       .element(region().getByRole('button', { name: 'Start app' }))
       .toHaveAccessibleDescription('Starting it pauses app-bbbb.');
@@ -141,38 +153,43 @@ describe.each([
     expect(rect(section).height).toBeLessThanOrEqual(ONE_ROW_MAX_PX);
   });
 
-  test('on a touch screen, Start asks first when it pauses another app, in the same row', async () => {
+  test('one tap on Start, with another app running, starts it at once', async () => {
     const onStart = vi.fn();
     await renderAtViewport(<Notice pauses="app-bbbb" onStart={onStart} />, viewport);
-    const button = () => region().getByRole('button').element() as HTMLButtonElement;
-    const tap = () => {
-      button().dispatchEvent(
-        new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true })
-      );
-      button().click();
-    };
-    tap();
-    await expect.element(region().getByRole('button', { name: 'Start anyway' })).toBeVisible();
-    expect(onStart).not.toHaveBeenCalled();
-    expect(region().getByRole('status').element().textContent).toBe('Starting it pauses app-bbbb.');
-    expect(rect(region().element()).height).toBeLessThanOrEqual(ONE_ROW_MAX_PX);
-    tap();
-    expect(onStart).toHaveBeenCalledTimes(1);
-    await expect.element(region().getByRole('button', { name: 'Start app' })).toBeVisible();
-  });
-
-  test('CONTROL: a mouse click, or nothing to pause, starts at once', async () => {
-    const onStart = vi.fn();
-    const screen = await renderAtViewport(<Notice pauses="app-bbbb" onStart={onStart} />, viewport);
-    await region().getByRole('button', { name: 'Start app' }).click();
-    expect(onStart).toHaveBeenCalledTimes(1);
-    await (await screen.result).rerender(<Notice pauses={null} onStart={onStart} />);
     const button = region()
       .getByRole('button', { name: 'Start app' })
       .element() as HTMLButtonElement;
-    button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }));
+    button.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true })
+    );
+    button.dispatchEvent(
+      new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', isPrimary: true })
+    );
     button.click();
-    expect(onStart).toHaveBeenCalledTimes(2);
+    expect(onStart).toHaveBeenCalledTimes(1);
+    // Nothing was asked: the same button, the same state, and the row still one line.
+    await expect.element(region().getByRole('button', { name: 'Start app' })).toBeVisible();
+    expect(region().getByRole('status').element().textContent).toBe('app-aaaa is paused.');
+    expect(rect(region().element()).height).toBeLessThanOrEqual(ONE_ROW_MAX_PX);
+  });
+
+  test('long names on both sides: the name and the hint truncate, Start stays whole, one row', async () => {
+    await renderAtViewport(<Notice app={LONG_NAME} pauses={LONG_NAME} />, viewport);
+    const section = region().element();
+    const start = region().getByRole('button', { name: 'Start app' }).element();
+    const hint = [...section.querySelectorAll<HTMLElement>('*')].find(
+      (el) => el.textContent === `Starting it pauses ${LONG_NAME}.`
+    )!;
+    const report = JSON.stringify({ section: rect(section), hint: rect(hint), start: rect(start) });
+    expect(rect(section).height, `not one row: ${report}`).toBeLessThanOrEqual(ONE_ROW_MAX_PX);
+    expect(rect(start).right, report).toBeLessThanOrEqual(rect(section).right + 0.5);
+    expect(document.documentElement.scrollWidth, report).toBeLessThanOrEqual(viewport.width);
+    if (viewport === PHONE) {
+      expect(rect(hint).right, report).toBeLessThanOrEqual(rect(start).left);
+      expect(hint.scrollWidth, `the hint is not truncated: ${report}`).toBeGreaterThan(
+        hint.clientWidth
+      );
+    }
   });
 
   test('a failed start still says why, below the row', async () => {
