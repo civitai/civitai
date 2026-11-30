@@ -544,7 +544,7 @@ const featureFlags = createFeatureFlags({
   semanticCollectionSearch: { availability: [], fliptKey: 'semantic-collection-search' },
   semanticBountySearch: { availability: [], fliptKey: 'semantic-bounty-search' },
   // Song search's relevance sort adds semantic matches after the close text matches. Dark: Flipt
-  // is its only switch, and off is text search alone.
+  // is the only switch; off is text search alone.
   songSemanticSearch: { availability: [], fliptKey: 'semantic-song-search' },
   // The crucibles feed's search box, answered from the semantic search. Off, the feed has no
   // search box. Dark: Flipt is its only switch.

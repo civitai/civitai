@@ -73,7 +73,7 @@ beforeEach(() => {
   dbMock.dbRead.$queryRaw
     .mockReset()
     .mockImplementation((async () =>
-      (h.visible ?? [11, 12, 21, 22, 23]).map((id) => ({ id, userId: 5 }))) as never);
+      (h.visible ?? [11, 12, 13, 14, 21, 22, 23]).map((id) => ({ id, userId: 5 }))) as never);
 });
 
 describe('relevance search with semantic matches', () => {
@@ -96,8 +96,28 @@ describe('relevance search with semantic matches', () => {
     const filter = calls[0].filter;
     expect(filter.gate).toEqual({ kind: 'level', nsfwLevels: [NsfwLevel.PG] });
     expect(filter.anyOf).toEqual({ tagIds: [40] });
-    expect(filter.range?.key).toBe('sortAt');
     expect(filter.excludedUserIds).toEqual([99]);
+  });
+
+  it('bounds the period from the start of today, as the image feed and the text index do', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T15:00:00Z'));
+    try {
+      const { source, calls } = semanticSource([21]);
+      await search(source, { period: MetricTimeframe.Week });
+      expect(calls[0].filter.range).toEqual({ key: 'sortAt', gte: '2026-11-23T00:00:00.000Z' });
+      await search(source, { period: MetricTimeframe.AllTime });
+      expect(calls[1].filter.range).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks for no semantic matches when close text matches fill the page', async () => {
+    h.textHits = [11, 12, 13, 14];
+    const { source, calls } = semanticSource([21]);
+    expect(await search(source, { limit: 3 })).toEqual({ ids: [11, 12, 13], nextCursor: 3 });
+    expect(calls).toEqual([]);
   });
 
   it('a refused query keeps its text matches and adds no semantic ones', async () => {
@@ -127,6 +147,8 @@ describe('relevance search with semantic matches', () => {
     expect(second).toEqual({ ids: [22, 23], nextCursor: undefined });
   });
 
+  // Who may search songs at all: docs/features/music.md (`canSeeSongs`). The owner-only view stays
+  // textual, and the flag is the semantic rollout switch.
   it('stays textual with the flag off, for another sort, without a query, or owner-only', async () => {
     const { source, calls } = semanticSource([21]);
     await search(source, {}, { semantic: false });

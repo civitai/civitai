@@ -92,9 +92,11 @@ async function semanticSongIds({
   });
   const ids: number[] = [];
   while (ids.length < depth) {
-    const block = await search.candidates(ids.length, MAX_CANDIDATE_LIMIT);
+    const size = Math.min(MAX_CANDIDATE_LIMIT, depth - ids.length);
+    const block = await search.candidates(ids.length, size);
     ids.push(...block);
-    if (block.length < MAX_CANDIDATE_LIMIT) break;
+    // A short block is the end of the ranking.
+    if (block.length < size) break;
   }
   // A refused correction is judged on the first block, which then comes back empty, as all after.
   return ids;
@@ -148,7 +150,9 @@ export async function searchSongs({
   ];
 
   // Relevance with semantic search: close text matches (every query word) first, then semantic
-  // matches, as model search does. Only for `music` viewers; an owner-only search stays textual.
+  // matches, as model search does. The head comes from the songs text index, not the vectors'
+  // search_text, because it also matches creator and genre with typo tolerance. Only for `music`
+  // viewers; an owner-only search stays textual.
   if (input.sort === 'relevance' && input.query && music && features.songSemanticSearch) {
     if (offset >= BLEND_DEPTH) return { ids: [] };
     const end = offset + input.limit + 1;
