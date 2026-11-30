@@ -193,20 +193,27 @@ const sweepAndPurge = async () => {
 describe('the retention windows', () => {
   it.each([
     ['still pointed at a passed copy not yet deleted', 'Passed', null],
-    ['rejected with its copy kept as evidence', 'Failed', 'An image in this file was rejected when it was checked.'],
-  ])("keeps a removed file whose image entry is %s, and the entry's pointer", async (_n, scanStatus, failReason) => {
-    const { finalId } = await closedDeal('Cancelled', 31);
-    await q(`INSERT INTO "Image" (id, url, "userId") VALUES (1, 'copy-key', ${SELLER})`);
-    await q(
-      `INSERT INTO "ServiceDealFileEntry" ("fileId", "dealId", "entryIndex", path, size, "imageId", "scanStatus", "failReason")
+    [
+      'rejected with its copy kept as evidence',
+      'Failed',
+      'An image in this file was rejected when it was checked.',
+    ],
+  ])(
+    "keeps a removed file whose image entry is %s, and the entry's pointer",
+    async (_n, scanStatus, failReason) => {
+      const { finalId } = await closedDeal('Cancelled', 31);
+      await q(`INSERT INTO "Image" (id, url, "userId") VALUES (1, 'copy-key', ${SELLER})`);
+      await q(
+        `INSERT INTO "ServiceDealFileEntry" ("fileId", "dealId", "entryIndex", path, size, "imageId", "scanStatus", "failReason")
        SELECT id, "dealId", 0, 'a.png', 1, 1, $2::"ServiceDealFileScanStatus", $3 FROM "ServiceDealFile" WHERE id = $1`,
-      [finalId, scanStatus, failReason]
-    );
-    await sweepAndPurge();
-    expect(await removed(finalId)).toBe(true);
-    expect(await kept(finalId)).toBe(true);
-    expect(await q(`SELECT "imageId" FROM "ServiceDealFileEntry"`)).toEqual([{ imageId: 1 }]);
-  });
+        [finalId, scanStatus, failReason]
+      );
+      await sweepAndPurge();
+      expect(await removed(finalId)).toBe(true);
+      expect(await kept(finalId)).toBe(true);
+      expect(await q(`SELECT "imageId" FROM "ServiceDealFileEntry"`)).toEqual([{ imageId: 1 }]);
+    }
+  );
 
   it('purges a removed file whose image entry let go of its copy (control)', async () => {
     const { finalId } = await closedDeal('Cancelled', 31);
@@ -394,7 +401,7 @@ describe('holds', () => {
     expect(await kept(finalId)).toBe(false);
   });
 
-  // Account-level holds were retired: a ban or an open report runs the purge as normal.
+  // No account-level hold: a ban or an open report on a party runs the purge as normal.
   it.each([
     [
       'a minor-safety ban on the buyer',
