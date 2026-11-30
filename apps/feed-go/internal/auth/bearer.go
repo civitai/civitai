@@ -9,10 +9,12 @@ package auth
 // Only what this service can decide with the main app's own data, at the same freshness, is decided
 // here: a key served from the app's own short-lived Redis copy of its ApiKey row (the principal
 // cache, src/server/auth/api-key-principal-cache.ts), whose user is in the shared session cache, and
-// that the app would answer with the same viewer a cookie session gets. Every other case — a key the
-// cache does not hold (the app reads the primary database), a lastUsedAt write the app would make, a
-// system account's write key (the app reads the primary), a scoped or non-personal key (the app
-// withholds owner and moderator views, which the ported feeds do not model) — is a fallback.
+// that the app would answer with the same viewer a cookie session gets. A key the cache does not hold
+// is read from the primary database and cached exactly as the app does it only with
+// FEED_GO_BEARER_KEY_MISS_FILL (APIKeys.Primary; otherwise `bearer-key-cache-miss`). Every other case
+// — a lastUsedAt write the app would make, a system account's write key (the app reads the primary),
+// a scoped or non-personal key (the app withholds owner and moderator views, which the ported feeds
+// do not model) — is a fallback.
 
 import (
 	"context"
@@ -29,15 +31,29 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
 )
 
 // APIKeyPrincipalKey is REDIS_KEYS.CACHES.API_KEY_PRINCIPAL (packages/civitai-redis/src/client.ts): the
 // principal cache's key prefix, `${prefix}:${hash}`, on the cache cluster.
 const APIKeyPrincipalKey = "packed:caches:api-key-principal" //nolint:gosec // G101: a Redis key prefix, not a credential
+
+// APIKeyPrincipalTTL is API_KEY_PRINCIPAL_TTL_SECONDS: a filled entry expires this long after its
+// lookup began (absolute, PXAT), or at the key's own expiresAt if sooner (cacheApiKey).
+const APIKeyPrincipalTTL = 30 * time.Second
+
+// APIKeyPrincipalCache is the principal cache's `cache` label on feed_go_cache_miss_total (a miss this
+// service read from the primary: computed, or error) and feed_go_cache_writes_total (its fill).
+const APIKeyPrincipalCache = "api-key-principal" //nolint:gosec // G101: a metric label value, not a credential
+
+// DefaultKeyFillTimeout bounds a principal-cache miss's primary read and entry write together
+// (APIKeys.FillTimeout 0). Past it the request falls back (`bearer-key-miss-failed`).
+const DefaultKeyFillTimeout = time.Second
 
 // LastUsedDebounce is API_KEY_LAST_USED_DEBOUNCE_SECONDS: claimLastUsedWrite writes `lastUsedAt` when the
 // cached value is null or older than this.
@@ -83,6 +99,22 @@ type APIKeys struct {
 	// Now is the clock key expiry is read at (nil = clock.Now: eval mode's frozen instant, else the wall
 	// clock).
 	Now func() time.Time
+
+	// Primary, when set (FEED_GO_BEARER_KEY_MISS_FILL), answers a principal-cache miss as
+	// getSessionFromBearerToken does: the ApiKey row read from the primary database (Node's dbWrite,
+	// never the replica: a key created or revoked moments ago must read as the app reads it), cached
+	// with cacheApiKey's TTL, encoding and SET NX, then decided as a hit. nil: every miss falls back
+	// (`bearer-key-cache-miss`).
+	Primary hydrate.Querier
+	// FillTimeout bounds one miss's primary read and entry write (0 = DefaultKeyFillTimeout).
+	FillTimeout time.Duration
+	// Observe counts a miss read from the primary (feed_go_cache_miss_total: APIKeyPrincipalCache,
+	// computed | error); ObserveWrite its fill (feed_go_cache_writes_total: written | nx_lost | error).
+	// nil: not counted.
+	Observe, ObserveWrite func(cache, result string, n int)
+
+	// fills shares one primary read per key hash among the requests that miss it at once.
+	fills singleflight.Group
 }
 
 func (k *APIKeys) now() time.Time {
@@ -90,6 +122,20 @@ func (k *APIKeys) now() time.Time {
 		return k.Now()
 	}
 	return clock.Now()
+}
+
+type sampleReadKey struct{}
+
+// withSampleRead marks the context of a shadow or probe sample's credential (a description the Node
+// sampler sent, never the key): its principal-cache entry is read, never filled from the primary,
+// so a sample adds no database read and no cache write to the request Node already answered.
+func withSampleRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sampleReadKey{}, true)
+}
+
+func sampleRead(ctx context.Context) bool {
+	v, _ := ctx.Value(sampleReadKey{}).(bool)
+	return v
 }
 
 type redactedKey struct{}
@@ -382,25 +428,47 @@ func (r *Resolver) keyUser(ctx context.Context, apiKey *cachedAPIKey) (*SessionU
 }
 
 // readPrincipal is readCachedApiKey plus the checks getSessionFromBearerToken makes on a cache hit
-// before the user is read. Anything the app would answer from the primary database is a fallback.
+// before the user is read. A miss is read from the primary and cached as the app does it when
+// k.Primary is set (fillPrincipal), outside a sample; anything else the app would answer from the
+// primary database is a fallback.
 func (k *APIKeys) readPrincipal(ctx context.Context, hash string, now time.Time) (*cachedAPIKey, error) {
 	if k.Cache == nil || k.Cache.Redis == nil {
 		return nil, fallback.New("bearer-unconfigured")
 	}
+	// startLookup: the wall clock BEFORE the cache read, which a filled entry's absolute expiry counts
+	// from (the tombstone argument of api-key-principal-cache.ts needs it no later than that).
+	started := time.Now()
 	timeout := k.ReadTimeout
 	if timeout <= 0 {
 		timeout = 400 * time.Millisecond
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	b, err := k.Cache.Redis.Get(rctx, k.Cache.Prefix+APIKeyPrincipalKey+":"+hash).Bytes()
+	b, err := k.Cache.Redis.Get(rctx, k.principalKey(hash)).Bytes()
 	if errors.Is(err, redis.Nil) {
 		// Not cached: an unknown key, or one the app has not read in the last 30 s.
-		return nil, fallback.New("bearer-key-cache-miss")
+		if k.Primary == nil || sampleRead(ctx) {
+			return nil, fallback.New("bearer-key-cache-miss")
+		}
+		if b, err = k.fillPrincipal(ctx, hash, now, started); err != nil {
+			return nil, err
+		}
+		return decidePrincipal(b, now)
 	}
 	if err != nil || len(b) == 0 {
+		// A read error: the app reads the primary without filling (`fill: false`). Not filled here.
 		return nil, fallback.Wrap("bearer-key-cache-miss", err)
 	}
+	return decidePrincipal(b, now)
+}
+
+func (k *APIKeys) principalKey(hash string) string {
+	return k.Cache.Prefix + APIKeyPrincipalKey + ":" + hash
+}
+
+// decidePrincipal is readPrincipal's decision on an entry's bytes: the cached one, or the one a miss
+// just filled (so a filled key is decided exactly as the same entry read from the cache).
+func decidePrincipal(b []byte, now time.Time) (*cachedAPIKey, error) {
 	v, err := hydrate.Unpack(b)
 	if err != nil {
 		return nil, fallback.Wrap("bearer-key-cache-miss", err)
@@ -458,6 +526,162 @@ func (k *APIKeys) readPrincipal(ctx context.Context, hash string, now time.Time)
 		return nil, fallback.New("bearer-last-used")
 	}
 	return out, nil
+}
+
+// sqlAPIKeyByHash is getSessionFromBearerToken's miss read (src/server/auth/bearer-token.ts):
+// `dbWrite.apiKey.findFirst({ where: { key, type: { in: [System, User, Access] }, OR: [{ expiresAt:
+// { gte: now } }, { expiresAt: null }] }, select: { id, userId, tokenScope, tokenScopeWide,
+// lastUsedAt, buzzLimit, clientId, type, expiresAt } })`, on the primary. `key` is unique, so the
+// first row is the only one. The jsonb and the enum are read as text, as Prisma hands them over.
+const sqlAPIKeyByHash = `SELECT "id", "userId", "tokenScope", "tokenScopeWide", "lastUsedAt", "buzzLimit"::text AS "buzzLimit", "clientId", "type"::text AS "type", "expiresAt" FROM "ApiKey" WHERE "key" = $1 AND "type" IN ('System', 'User', 'Access') AND ("expiresAt" >= $2 OR "expiresAt" IS NULL) LIMIT 1` //nolint:gosec // G101: a SQL statement, not a credential
+
+// apiKeyRow is the ApiKey row sqlAPIKeyByHash reads.
+type apiKeyRow struct {
+	id, userID          int
+	tokenScope          int64
+	tokenScopeWide      *int64
+	lastUsedAt          *time.Time
+	buzzLimit, clientID *string
+	typ                 string
+	expiresAt           *time.Time
+}
+
+// cacheable is isCacheableApiKey: no OAuth client and a User or System key.
+func (r *apiKeyRow) cacheable() bool {
+	return r.clientID == nil && (r.typ == apiKeyTypeUser || r.typ == apiKeyTypeSystem)
+}
+
+// entry is the principal-cache entry cacheApiKey writes for the row, `{ apiKey }`, packed as the app's
+// `redis.packed.set` packs it (msgpackr `pack`): the members in the select's order, tokenScopeWide as a
+// number (`Number(row.tokenScopeWide)`, or null), the dates as Dates, buzzLimit as the parsed json.
+func (r *apiKeyRow) entry() ([]byte, error) {
+	var wide, last, buzz, client, exp any
+	if r.tokenScopeWide != nil {
+		wide = *r.tokenScopeWide
+	}
+	if r.lastUsedAt != nil {
+		last = *r.lastUsedAt
+	}
+	if r.buzzLimit != nil {
+		v, err := jspack.FromJSON(*r.buzzLimit)
+		if err != nil {
+			return nil, err
+		}
+		buzz = v
+	}
+	if r.clientID != nil {
+		client = *r.clientID
+	}
+	if r.expiresAt != nil {
+		exp = *r.expiresAt
+	}
+	return jspack.Pack(jspack.O("apiKey", jspack.O(
+		"id", r.id,
+		"userId", r.userID,
+		"tokenScope", r.tokenScope,
+		"tokenScopeWide", wide,
+		"lastUsedAt", last,
+		"buzzLimit", buzz,
+		"clientId", client,
+		"type", r.typ,
+		"expiresAt", exp,
+	))), nil
+}
+
+// fillPrincipal answers a principal-cache miss as getSessionFromBearerToken does: the row read from
+// the primary (sqlAPIKeyByHash, at now), cached by cacheApiKey when isCacheableApiKey holds, and the
+// entry returned for readPrincipal to decide as a hit. Concurrent misses of one key share one read and
+// one write (singleflight), run detached from the first caller's cancellation under FillTimeout.
+//
+//   - no row (an unknown key, an expired one, a type outside the allow-list): `bearer-key-unknown`. The
+//     app answers no session; this service hands it back (each route's answer to a null bearer
+//     session is not modelled here), and caches nothing, as the app caches nothing;
+//   - a row the app does not cache (an OAuth client's key, an `Access` token):
+//     `bearer-key-uncacheable`, nothing written;
+//   - a failed read: `bearer-key-miss-failed`, nothing written.
+func (k *APIKeys) fillPrincipal(ctx context.Context, hash string, now, started time.Time) ([]byte, error) {
+	v, err, _ := k.fills.Do(hash, func() (any, error) {
+		timeout := k.FillTimeout
+		if timeout <= 0 {
+			timeout = DefaultKeyFillTimeout
+		}
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+		row, err := k.readKeyRow(fctx, hash, now)
+		if err != nil {
+			k.observe(k.Observe, "error")
+			return nil, fallback.Wrap("bearer-key-miss-failed", err)
+		}
+		k.observe(k.Observe, "computed")
+		if row == nil {
+			return nil, fallback.New("bearer-key-unknown")
+		}
+		if !row.cacheable() {
+			return nil, fallback.New("bearer-key-uncacheable")
+		}
+		b, err := row.entry()
+		if err != nil {
+			return nil, fallback.Wrap("bearer-key-cache-shape", err)
+		}
+		k.writePrincipal(fctx, hash, b, row, started)
+		return b, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.([]byte), nil
+}
+
+// readKeyRow runs sqlAPIKeyByHash on the primary: nil, nil when no row matches. now is the app's
+// `new Date()`: a JS Date, so milliseconds, in UTC.
+func (k *APIKeys) readKeyRow(ctx context.Context, hash string, now time.Time) (*apiKeyRow, error) {
+	rows, err := k.Primary.Query(ctx, sqlAPIKeyByHash, hash, now.UTC().Truncate(time.Millisecond))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	var r apiKeyRow
+	if err := rows.Scan(&r.id, &r.userID, &r.tokenScope, &r.tokenScopeWide, &r.lastUsedAt, &r.buzzLimit, &r.clientID,
+		&r.typ, &r.expiresAt); err != nil {
+		return nil, err
+	}
+	return &r, rows.Err()
+}
+
+// writePrincipal is cacheApiKey's write: SET NX (a standing revocation tombstone refuses it) with an
+// absolute expiry (PXAT) of the lookup's start plus APIKeyPrincipalTTL, or the key's expiresAt if
+// sooner; nothing when that is already past. Best effort, as in the app: a failed write is counted,
+// and the request is still decided from the row.
+func (k *APIKeys) writePrincipal(ctx context.Context, hash string, b []byte, row *apiKeyRow, started time.Time) {
+	expireAt := started.Add(APIKeyPrincipalTTL)
+	if row.expiresAt != nil && row.expiresAt.Before(expireAt) {
+		expireAt = *row.expiresAt
+	}
+	if !expireAt.After(time.Now()) {
+		return
+	}
+	var cmd *redis.StatusCmd
+	_, _ = k.Cache.Redis.Pipelined(ctx, func(p redis.Pipeliner) error {
+		cmd = p.SetArgs(ctx, k.principalKey(hash), b, redis.SetArgs{Mode: "NX", ExpireAt: expireAt})
+		return nil
+	})
+	result := hydrate.WriteWritten
+	switch err := cmd.Err(); {
+	case errors.Is(err, redis.Nil):
+		result = hydrate.WriteNXLost
+	case err != nil:
+		result = hydrate.WriteError
+	}
+	k.observe(k.ObserveWrite, result)
+}
+
+func (k *APIKeys) observe(f func(cache, result string, n int), result string) {
+	if f != nil {
+		f(APIKeyPrincipalCache, result, 1)
+	}
 }
 
 // apiKeyScope is readApiKeyScope: `BigInt(tokenScopeWide ?? tokenScope)`. A value BigInt would refuse
