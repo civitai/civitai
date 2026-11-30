@@ -4,19 +4,16 @@ import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import { Tooltip } from '~/components/MantineOverlays';
 import { AppError } from '~/components/Apps/AppAssistant/YourApps';
 
+/** How long a touch confirm waits for its second tap before the button goes back to Start app. */
+const CONFIRM_MS = 5000;
+
 /**
  * Just above the chat's message box while the open app is paused: nothing starts it by itself (starting it pauses the
  * one that runs), so the user can, here. Follows the app while it starts, whoever started it.
  *
- * Mobile first: one slim row (a status dot, the app's state, one compact button kept a 44px target), no card around it.
- * That starting it pauses the app that runs is said on the Start button, not on a second line: its tooltip (hover,
- * focus) and description, and on a touch screen, where a tooltip would only show as the tap already starts it, a
- * confirm in the same row: the first tap says "Starting it pauses <app>." and the button becomes "Start anyway".
- * While it starts, "Starting…" shows in the same row.
+ * That starting it pauses the running app is said on the Start button, not on a second line. On a touch screen the
+ * first tap confirms ("Start anyway"), because a tooltip would only show as the tap already starts it.
  */
-/** How long a touch confirm waits for its second tap before the button goes back to Start app. */
-const CONFIRM_MS = 5000;
-
 export function PausedAppNotice({
   app,
   starting,
