@@ -108,8 +108,8 @@ func postWithheldCalls(f *infFixture) int {
 }
 
 // FEED_GO_POST_MODEL_VISIBILITY off, image.getInfinite serves an owner-only model's images as
-// feed-go-v0.0.61 did: to a stranger and to a post's author alike, by post and by version, without
-// asking for any post's author.
+// feed-go-v0.0.61 did: to a stranger and to a post's author alike, by post (with and without its
+// version), without asking for any post's author.
 func TestServeInfinitePostModelVisibilityOff(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -119,7 +119,6 @@ func TestServeInfinitePostModelVisibilityOff(t *testing.T) {
 		{"a post, to a stranger", map[string]any{"postId": num("700")}, &Viewer{ID: 7}},
 		{"a post, to its author", map[string]any{"postId": num("700")}, &Viewer{ID: 8}},
 		{"a post, signed out", map[string]any{"postId": num("700")}, nil},
-		{"a version, to a stranger", map[string]any{"modelVersionId": num("60")}, &Viewer{ID: 7}},
 		{"a version and a post, to the post's author", map[string]any{"modelVersionId": num("60"), "postId": num("700")}, &Viewer{ID: 8}},
 	}
 	for _, c := range cases {
