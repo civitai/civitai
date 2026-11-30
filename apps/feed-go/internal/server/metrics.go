@@ -170,6 +170,12 @@ type Metrics struct {
 	// (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT) and so ended as the `deadline` fallback, as without the
 	// switch (Server.parityLongSlot). Seeded on the four routes they cover.
 	ParityLongRefused *prometheus.CounterVec
+	// TRPCEntry counts requests reaching a public tRPC route by how they entered (TRPCEntryLabel):
+	// entry is trpc-go (the ingress path rewrite turned /api/trpc-go/<procedure> into it, so X-Replaced-Path is
+	// set) or node-path (the request came on /api/trpc/<procedure> itself: the edge route, signed out,
+	// or its cookie twin, signed in); session is cookie when the request names a session cookie
+	// (v1models.HasSessionCookie), else none. Counted before anything else runs, served or not.
+	TRPCEntry *prometheus.CounterVec
 	// MetricsFullWait counts the image.getImagesAsPostsInfinite metrics lookups continued to Node's
 	// budget under FEED_GO_AS_POSTS_METRICS_FULL_WAIT (hydrate.MissCompute.MetricsFullWait), by outcome
 	// (feed_go_metrics_full_wait_total: feed_endpoint, outcome, one of hydrate.FullWaitOutcomes). Only
@@ -360,6 +366,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_feed_unavailable_total",
 			Help: "image.getInfinite 503s written here for a failed feed-service call (outcome feed_unavailable), by the fallback they replace: reason feed-unavailable (the call failed; detail is the error's class: deadline, timeout, conn_refused, conn_reset, dns, net_*, eof, json, other, ...) or feed-status (the feed answered a 5xx; detail is the status). A value outside those sets is other.",
 		}, []string{EndpointLabel, "reason", "detail"}),
+		TRPCEntry: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_trpc_entry_total",
+			Help: "Requests reaching a public tRPC route, by endpoint, entry (trpc-go: rewritten from /api/trpc-go/<procedure>, X-Replaced-Path set; node-path: sent on /api/trpc/<procedure>) and session (cookie: names a session cookie; none). Counted on arrival, whatever the outcome; it sees only the requests the ingress split sends to this service, never the Node share of a weighted route.",
+		}, []string{EndpointLabel, "entry", "session"}),
 		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_parity_long_refused_total",
 			Help: "FEED_GO_NODE_TIMEOUT_PARITY (image.getInfinite, model.getAll) and FEED_GO_V1_NODE_TIMEOUT_PARITY (GET /api/v1/models, GET /api/v1/images) computations that reached the request budget with every long slot of the pod taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT), and so ended as the deadline fallback, as without the switch.",
@@ -492,7 +502,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry)
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
+		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
+			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
+				m.TRPCEntry.WithLabelValues(e, entry, sess)
+			}
+		}
+	}
 	for _, o := range hydrate.FullWaitOutcomes {
 		m.MetricsFullWait.WithLabelValues(EndpointAsPosts, o)
 	}

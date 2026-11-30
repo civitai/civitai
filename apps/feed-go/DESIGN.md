@@ -482,6 +482,14 @@ the authenticated viewer or for nobody.
   absent), a value starting with `"` loses its first and last character, and a value that does not
   URL-decode is kept raw. Each resolved session's slot is counted
   (`feed_go_session_cookie_slot_total{slot}`).
+- Each public tRPC request is also counted on arrival by how it entered and whether it names a session
+  cookie (`feed_go_trpc_entry_total{feed_endpoint,entry,session}`): `entry` is `trpc-go` when the
+  request was rewritten from `/api/trpc-go/<procedure>` (the router's path rewrite sets
+  `X-Replaced-Path`) and `node-path` when it came on `/api/trpc/<procedure>` itself; `session` is
+  `cookie` for any session cookie name (the REST routes' list), else `none`. This separates the
+  signed-out and signed-in Node-path routes' traffic from the transport routes'. It counts only what a
+  weighted route sends here (its feed-go share), never the share that goes to the Node app. Metric only: a client
+  that sends `X-Replaced-Path` itself moves a count, nothing else.
 - The viewer id comes **only** from the `sub` of a session token whose ES256 signature verifies
   against the auth hub's JWKS, with the same checks as `packages/civitai-auth/src/verify.ts`:
   algorithm pinned (never taken from the token), issuer, expiry, no `aud`, not a `swap` token,
