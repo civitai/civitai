@@ -97,11 +97,11 @@ describe('the HTTP/SSE binding under backpressure', () => {
     const server = createRegistryServer(adapter, { slowConsumerMs: SLOW_CONSUMER_MS });
     const res = await inject(server, `/subscribe?schema=${encodeURIComponent(APPS)}`);
 
-    expect(res.text).not.toContain('slow_consumer');
     expect(res.text.match(/^event: upsert$/gm)?.length).toBe(ENTITIES);
     expect(res.text).toContain(NON_ASCII);
     expect(res.text).toContain('event: end\ndata: {}\n\n');
-    // A lost drain ends the stream at SLOW_CONSUMER_MS; a healthy one takes milliseconds.
+    // A lost drain ends the stream at SLOW_CONSUMER_MS; a healthy one takes milliseconds. The
+    // `slow_consumer` frame itself is not asserted: this stand-in drops it when it is destroyed.
     expect(res.ms).toBeLessThan(1_000);
   });
 
