@@ -25,8 +25,6 @@ export type PostableGeneratedMedia = {
   url: string;
   meta?: Record<string, unknown>;
   generationWorkflowId?: string;
-  /** The output's blob id: with `generationWorkflowId`, lets the server copy it instead of the browser. */
-  blobId?: string;
 };
 
 /**

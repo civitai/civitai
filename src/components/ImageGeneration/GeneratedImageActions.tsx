@@ -122,7 +122,6 @@ export function GeneratedImageActions({
       url: image.url,
       meta: getStepMeta(image.step),
       generationWorkflowId: image.workflowId,
-      blobId: image.id,
     }));
 
     try {
