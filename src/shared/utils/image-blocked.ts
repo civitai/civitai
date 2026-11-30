@@ -18,6 +18,18 @@ export function ownerVisibleBlockedFor(blockedFor?: string | null): string | nul
   return isOwnerExemptBlock(blockedFor) ? blockedFor : null;
 }
 
+/** What `ownerVisibleNeedsReview` sends in place of any review reason but an appeal. */
+export const OWNER_VISIBLE_REVIEW = 'review';
+
+/**
+ * The review hold a non-moderator may see: only that an image is held, or that it is under appeal,
+ * which the owner filed. Readers branch on nothing else for them.
+ */
+export function ownerVisibleNeedsReview(needsReview?: string | null): string | null {
+  if (needsReview == null) return null;
+  return needsReview === 'appeal' ? needsReview : OWNER_VISIBLE_REVIEW;
+}
+
 type BlockState = { ingestion?: ImageIngestionStatus | string | null; blockedFor?: string | null };
 
 /**
