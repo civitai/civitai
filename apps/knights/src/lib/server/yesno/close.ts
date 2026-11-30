@@ -15,6 +15,9 @@ export type Closing =
       meta?: Record<string, unknown>;
     };
 
+/** On a question closed while players' reports waited for a moderator: the import brings it back as reported, not open. */
+export const RETIRED_WHILE_REPORTED_META_KEY = 'retiredWhileReported';
+
 export type RetireReason = Extract<Closing, { kind: 'none' }>['reason'];
 
 /**
@@ -51,7 +54,8 @@ export async function closeYesNoItem(
 /**
  * Closes an open question outside a vote (the sweep, a retired import row). Lock order is the vote's: the item row, then the
  * voters' player rows in id order. Returns null when the question was no longer open, else the XP to mirror. With
- * `reported` a question players reported is closed too, and its reports resolved; the sweep never passes it.
+ * `reported` a question players reported is closed too, marked `RETIRED_WHILE_REPORTED_META_KEY` with its reports left open, so
+ * the import lists it again as reported, for a moderator; the sweep never passes it.
  */
 export async function closeOpenYesNoItem(
   db: Kysely<DB>,
@@ -72,14 +76,8 @@ export async function closeOpenYesNoItem(
     if (!locked) return null;
     const wasReported = reported && locked.status === YESNO_REPORTED;
     if (locked.status !== 'Open' && !wasReported) return null;
-    if (wasReported)
-      await trx
-        .updateTable('KnightsQuestionReport')
-        .set({ resolvedAt: utc(now) })
-        .where('itemId', '=', itemId)
-        .where('resolvedAt', 'is', null)
-        .execute();
     await lockItemVoters(trx, itemId);
-    return closeYesNoItem(trx, itemId, { kind: 'none', reason, meta }, now);
+    const closingMeta = wasReported ? { ...meta, [RETIRED_WHILE_REPORTED_META_KEY]: true } : meta;
+    return closeYesNoItem(trx, itemId, { kind: 'none', reason, meta: closingMeta }, now);
   });
 }

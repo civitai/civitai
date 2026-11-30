@@ -1,5 +1,5 @@
 import { sql, type Kysely, type SqlBool } from 'kysely';
-import { closeOpenYesNoItem, type RetireReason } from './close';
+import { closeOpenYesNoItem, RETIRED_WHILE_REPORTED_META_KEY, type RetireReason } from './close';
 import { parseCsv } from './csv';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
@@ -71,6 +71,9 @@ const utcNow = sql<Date>`(now() AT TIME ZONE 'utc')`;
 
 /** An item the import closed as withdrawn. */
 const retired = sql<SqlBool>`("KnightsQueueItem"."status" = 'Closed' AND "KnightsQueueItem"."reason" = 'retired')`;
+
+/** Withdrawn while players' reports waited for a moderator: listed again, it goes back to waiting, not to players. */
+const reopenStatus = sql<string>`CASE WHEN "KnightsQueueItem"."meta" ->> ${sql.lit(RETIRED_WHILE_REPORTED_META_KEY)} = 'true' THEN ${YESNO_REPORTED} ELSE 'Open' END`;
 
 /** Players reported it past the threshold: it waits for a moderator, so the file does not rewrite it. */
 const reported = sql<SqlBool>`("KnightsQueueItem"."status" = ${YESNO_REPORTED})`;
@@ -312,10 +315,10 @@ export async function importYesNo(
             yesEffect: eb.ref('excluded.yesEffect'),
             noEffect: eb.ref('excluded.noEffect'),
             // Merged, so reopening a moderated item keeps its moderation record.
-            meta: sql`COALESCE("KnightsQueueItem"."meta", '{}'::jsonb) || excluded."meta"`,
+            meta: sql`(COALESCE("KnightsQueueItem"."meta", '{}'::jsonb) || excluded."meta") - ${sql.lit(RETIRED_WHILE_REPORTED_META_KEY)}`,
             updatedAt: eb.ref('excluded.updatedAt'),
-            // A question the file withdrew and now lists again, with no answers, is open again.
-            status: sql<string>`CASE WHEN ${retired} THEN 'Open' ELSE "KnightsQueueItem"."status" END`,
+            // A question the file withdrew and now lists again, with no answers, is open again (or reported, if it was).
+            status: sql<string>`CASE WHEN ${retired} THEN ${reopenStatus} ELSE "KnightsQueueItem"."status" END`,
             reason: sql<
               string | null
             >`CASE WHEN ${retired} THEN NULL ELSE "KnightsQueueItem"."reason" END`,
@@ -408,7 +411,13 @@ async function reviveReworded(db: Kysely<DB>, skipped: YesNoRow[]): Promise<numb
     const reopened = await readWithoutJit(db, (trx) =>
       trx
         .updateTable('KnightsQueueItem')
-        .set({ status: 'Open', reason: null, resolvedAt: null, updatedAt: utcNow })
+        .set({
+          status: reopenStatus,
+          reason: null,
+          resolvedAt: null,
+          meta: sql`COALESCE("meta", '{}'::jsonb) - ${sql.lit(RETIRED_WHILE_REPORTED_META_KEY)}`,
+          updatedAt: utcNow,
+        })
         .where('id', '=', latest.id)
         .where('status', '=', 'Closed')
         .where('reason', '=', 'retired')
