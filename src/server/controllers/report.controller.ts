@@ -47,6 +47,7 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import {
+  APPEAL_REFUSED_WHILE_IMPERSONATING,
   getAppealRefusal,
   getStorylineAppealRefusal,
   IMAGE_NOT_APPEALABLE,
@@ -139,8 +140,6 @@ async function assertNotAlreadyAppealed({
   );
   if (refusal) throw throwBadRequestError(refusal);
 }
-
-export const APPEAL_REFUSED_WHILE_IMPERSONATING = 'Appeals cannot be filed while impersonating';
 
 export async function createEntityAppealHandler({
   input,

@@ -70,6 +70,8 @@ export const reportRouter = router({
     .meta({ requiredScope: TokenScope.SocialWrite })
     .input(submitSiteAppealSchema)
     .use(rateLimit({ limit: 5, period: CacheTTL.day }, undefined, { onlyCountSuccess: true }))
-    .mutation(({ input, ctx }) => submitSiteAppeal({ user: ctx.user, input })),
+    .mutation(({ input, ctx }) =>
+      submitSiteAppeal({ user: ctx.user, input, impersonatedBy: ctx.impersonatedBy })
+    ),
   // #endregion
 });

@@ -32,12 +32,9 @@ vi.mock('~/server/services/report.service', async (importOriginal) => ({
   isImageAppealRefused: mockIsImageAppealRefused,
 }));
 
-import {
-  APPEAL_REFUSED_WHILE_IMPERSONATING,
-  createEntityAppealHandler,
-} from '../report.controller';
+import { createEntityAppealHandler } from '../report.controller';
 import { EntityType } from '~/shared/utils/prisma/enums';
-import { IMAGE_NOT_APPEALABLE } from '~/shared/utils/appeal';
+import { APPEAL_REFUSED_WHILE_IMPERSONATING, IMAGE_NOT_APPEALABLE } from '~/shared/utils/appeal';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockModelFindUnique = dbMock.dbRead.model.findUnique;
 const mockModel3DFindUnique = dbMock.dbRead.model3D.findUnique;
@@ -440,7 +437,10 @@ describe('createEntityAppealHandler while impersonating', () => {
   it.each([
     ['an image', imageInput],
     ['a model', baseInput],
-  ])('refuses %s appeal and files nothing', async (_, input) => {
+    ['a 3D model', { ...baseInput, entityType: EntityType.Model3D }],
+    ['a bounty', { ...baseInput, entityType: EntityType.Bounty }],
+    ['a storyline', { ...baseInput, entityType: EntityType.Storyline }],
+  ])('refuses %s appeal before reading anything, and files nothing', async (_, input) => {
     mockGetImageById.mockResolvedValue(ownImage);
     mockModelFindUnique.mockResolvedValue(flaggedModel as never);
 
@@ -450,6 +450,13 @@ describe('createEntityAppealHandler while impersonating', () => {
     });
     expect(mockCreateEntityAppeal).not.toHaveBeenCalled();
     expect(mockReopenAppeal).not.toHaveBeenCalled();
+    // Ahead of every entity branch: none of them, nor a reopen or a lock-review takeover, is reached.
+    expect(mockGetImageById).not.toHaveBeenCalled();
+    expect(mockModelFindUnique).not.toHaveBeenCalled();
+    expect(mockModel3DFindUnique).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.bounty.findUnique).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.storyline.findUnique).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
   });
 
   it('still files the owner’s own image appeal', async () => {

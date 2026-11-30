@@ -11,6 +11,7 @@ import {
   submitSiteAppeal,
 } from '~/server/services/site-appeal.service';
 import { submitSiteAppealSchema } from '~/server/schema/site-appeal.schema';
+import { APPEAL_REFUSED_WHILE_IMPERSONATING } from '~/shared/utils/appeal';
 import {
   AppealCategory,
   AppealStatus,
@@ -311,5 +312,21 @@ describe('getSiteAppealState', () => {
       'resolvedMessage',
       'status',
     ]);
+  });
+});
+
+// An appeal is the user's own act: a moderator impersonating a restricted user files none for them,
+// which would also block the user's own filing as already pending.
+describe('submitSiteAppeal while impersonating', () => {
+  it('refuses before reading or writing anything', async () => {
+    await expect(
+      submitSiteAppeal({
+        user: USER,
+        input: { category: AppealCategory.Account, message: MESSAGE },
+        impersonatedBy: 5,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: APPEAL_REFUSED_WHILE_IMPERSONATING });
+    expect(dbWrite.user.findUnique).not.toHaveBeenCalled();
+    expect(dbWrite.appeal.create).not.toHaveBeenCalled();
   });
 });
