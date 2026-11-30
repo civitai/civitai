@@ -125,6 +125,24 @@ export const exclusionCases = (pg: () => PGlite): [string, (id: number) => Promi
 ];
 
 /** Extra cases for clauses with more than one leg worth pinning. */
+/**
+ * Moderation states no exclusion clause names, refused by `servableImage` (`needsReview` and `blockedFor` must be
+ * unset), for the pool, serve and Inquisitor review tests. A CSAM block is also caught by 'held-media' and 'csam-signal'.
+ */
+export const servableSafetyCases = (
+  pg: () => PGlite
+): [string, (id: number) => Promise<unknown>][] => [
+  [
+    'a pending minor review',
+    (id) => pg().query(`UPDATE "Image" SET "needsReview"='minor' WHERE id=$1`, [id]),
+  ],
+  [
+    'a SexualMinor block',
+    (id) => pg().query(`UPDATE "Image" SET "blockedFor"='SexualMinor' WHERE id=$1`, [id]),
+  ],
+  ['a CSAM block', (id) => pg().query(`UPDATE "Image" SET "blockedFor"='CSAM' WHERE id=$1`, [id])],
+];
+
 export const extraExclusionCases = (
   pg: () => PGlite
 ): [string, (id: number) => Promise<unknown>][] => [
