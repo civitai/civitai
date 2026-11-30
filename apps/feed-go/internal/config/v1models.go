@@ -50,6 +50,11 @@ type V1Models struct {
 	// route answers a request carrying an API credential the same way instead of handing it back
 	// `bearer-token`. Needs FEED_GO_BEARER_AUTH and FEED_GO_SERVE_V1_IMAGES (Validate).
 	ImagesServeBearer bool
+	// ImagesServeSession is FEED_GO_V1_IMAGES_SERVE_SESSION (default off): the PUBLIC `/api/v1/images`
+	// route answers a request carrying a session cookie for the session read from it (DESIGN.md
+	// §13.8.2) instead of handing it back (`v1-images-session-cookie`); a moderator's session is still
+	// handed back. Needs FEED_GO_SERVE_V1_IMAGES (Validate).
+	ImagesServeSession bool
 	// ParityImages is FEED_GO_SERVE_PARITY_V1_IMAGES (default off): the serve-side parity sampler
 	// (FEED_GO_SERVE_PARITY_SAMPLE_RATE) also replays answers the public `/api/v1/images` route served,
 	// to ImagesFallbackURL, its API-key answers included (DESIGN.md §7.2). Off, that route is never
@@ -189,19 +194,21 @@ func LoadV1Models() V1Models {
 		BearerAuth:        boolEnv("FEED_GO_V1_BEARER_AUTH", false),
 		ImagesBearerAuth:  boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
 		ImagesServeBearer: boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
-		ParityImages:      boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
-		ServeQuery:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY", false),
-		SearchHost:        strings.TrimSpace(os.Getenv("SEARCH_HOST")),
-		SearchAPIKey:      os.Getenv("SEARCH_API_KEY"),
-		SearchTimeout:     2500 * time.Millisecond,
-		ServeDataMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_DATA_MISS", false),
-		ServeTagsMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_TAGS_MISS", false),
-		ServeTagNameStale: boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE", false),
-		ServeShowcaseMiss: boolEnv("FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS", false),
-		ServeFilesMiss:    boolEnv("FEED_GO_V1_MODELS_SERVE_FILES_MISS", false),
-		ServeFilename:     boolEnv("FEED_GO_V1_MODELS_SERVE_FILENAME", false),
-		AnswerNotFound:    boolEnv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", false),
-		ServeOrigin:       boolEnv("FEED_GO_V1_MODELS_SERVE_ORIGIN", false),
+		// The images route's session cookies.
+		ImagesServeSession: boolEnv("FEED_GO_V1_IMAGES_SERVE_SESSION", false),
+		ParityImages:       boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
+		ServeQuery:         boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY", false),
+		SearchHost:         strings.TrimSpace(os.Getenv("SEARCH_HOST")),
+		SearchAPIKey:       os.Getenv("SEARCH_API_KEY"),
+		SearchTimeout:      2500 * time.Millisecond,
+		ServeDataMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_DATA_MISS", false),
+		ServeTagsMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_TAGS_MISS", false),
+		ServeTagNameStale:  boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE", false),
+		ServeShowcaseMiss:  boolEnv("FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS", false),
+		ServeFilesMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_FILES_MISS", false),
+		ServeFilename:      boolEnv("FEED_GO_V1_MODELS_SERVE_FILENAME", false),
+		AnswerNotFound:     boolEnv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", false),
+		ServeOrigin:        boolEnv("FEED_GO_V1_MODELS_SERVE_ORIGIN", false),
 		// The list filters and the two misses served behind their own switches.
 		ServeAllowCommercialUse:  boolEnv("FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE", false),
 		ServePaidAccess:          boolEnv("FEED_GO_V1_MODELS_SERVE_PAID_ACCESS", false),
@@ -245,7 +252,8 @@ func LoadV1Models() V1Models {
 // FEED_GO_V1_BEARER_AUTH without bearerAuth (FEED_GO_BEARER_AUTH, Config.BearerAuth): with no key
 // resolver every key would fall back anyway, so the setting would claim what it cannot do. The same
 // holds for FEED_GO_V1_IMAGES_BEARER_AUTH and FEED_GO_V1_IMAGES_SERVE_BEARER, and the latter is also
-// refused without FEED_GO_SERVE_V1_IMAGES (the public route computes nothing then).
+// refused without FEED_GO_SERVE_V1_IMAGES (the public route computes nothing then), as is
+// FEED_GO_V1_IMAGES_SERVE_SESSION.
 func (c V1Models) Validate(bearerAuth bool) error {
 	if c.Serve && c.FallbackURL == "" {
 		return errors.New("FEED_GO_SERVE_V1_MODELS is on without FEED_GO_V1_FALLBACK_URL: the public model routes need the Node app that serves /api/v1 for their fallbacks")
@@ -270,6 +278,9 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.ImagesServeBearer && !c.ServeImages {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_BEARER is on without FEED_GO_SERVE_V1_IMAGES: the public images route computes nothing, so it would answer no API key")
+	}
+	if c.ImagesServeSession && !c.ServeImages {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_SESSION is on without FEED_GO_SERVE_V1_IMAGES: the public images route computes nothing, so it would answer no session")
 	}
 	return nil
 }

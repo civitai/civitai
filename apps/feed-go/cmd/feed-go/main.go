@@ -913,12 +913,13 @@ func run(log *slog.Logger) error {
 		ServeV1Images:       mc.ServeImages,
 		V1BearerAuth:        mc.BearerAuth,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
-		V1ImagesBearerAuth:  mc.ImagesBearerAuth,
-		ServeV1ImagesBearer: mc.ImagesServeBearer,
-		Associated:          associated,
-		Search:              searchDeps,
-		SearchProfanity:     searchProfanity,
-		ServeSearch:         sc.Serve,
+		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
+		ServeV1ImagesBearer:  mc.ImagesServeBearer,
+		ServeV1ImagesSession: mc.ImagesServeSession,
+		Associated:           associated,
+		Search:               searchDeps,
+		SearchProfanity:      searchProfanity,
+		ServeSearch:          sc.Serve,
 		// FEED_GO_SEARCH_SERVE_PROFANITY: the SFW site's profanity refusal (422) written here.
 		SearchServeProfanity: sc.ServeProfanity,
 		// FEED_GO_SEARCH_ANSWER_METHOD: the route's 405 and CORS preflight written here.
@@ -1070,7 +1071,8 @@ func run(log *slog.Logger) error {
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,
-		"FEED_GO_V1_IMAGES_BEARER_AUTH", mc.ImagesBearerAuth, "FEED_GO_V1_IMAGES_SERVE_BEARER", mc.ImagesServeBearer)
+		"FEED_GO_V1_IMAGES_BEARER_AUTH", mc.ImagesBearerAuth, "FEED_GO_V1_IMAGES_SERVE_BEARER", mc.ImagesServeBearer,
+		"FEED_GO_V1_IMAGES_SERVE_SESSION", mc.ImagesServeSession)
 	log.Info("GET /api/v1/images legacy-path shapes", "FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", cfg.V1ImagesServeImageID,
 		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly,
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", cfg.V1ImagesIgnoreUnknownKeys)

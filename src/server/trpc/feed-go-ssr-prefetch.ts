@@ -251,7 +251,7 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
         return plain();
       }
       parity = config.parityRate > 0 && random() < config.parityRate;
-      if (!parity && !enabled(ssrRolloutEntityId(session))) {
+      if (!parity && !enabled(ssrRolloutEntityId(session, random))) {
         record('flag_off', req);
         return plain();
       }
