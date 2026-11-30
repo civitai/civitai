@@ -300,7 +300,8 @@ describe('attachments/[fileId]', () => {
       user: { id: OWNER_ID },
       context: personalKey(TokenScope.ModelsRead),
     });
-    expect(allowed.status).not.toBe(403);
+    // Past the scope gate, the key gets no owner view, so the owner-only file is not found.
+    expect(allowed.status).toBe(404);
     expect(h.getFileWithPermission).toHaveBeenCalled();
 
     // Control: the same owner on a full-scope key gets the file.
