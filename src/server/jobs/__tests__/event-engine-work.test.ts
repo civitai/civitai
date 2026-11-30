@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('~/server/events', () => ({ eventEngine: {} }));
+const eventEngine = vi.hoisted(() => ({ cleanUpEndedEvents: vi.fn(), dailyReset: vi.fn() }));
+vi.mock('~/server/events', () => ({ eventEngine }));
 vi.mock('~/server/events/points/sync', () => ({ syncEventHats: vi.fn() }));
 
 const { eventEngineEndedEventCleanup, eventEngineLeaderboardUpdate } = await import(
@@ -39,8 +40,11 @@ describe('event-engine-leaderboard-update job', () => {
 });
 
 describe('event-engine-ended-event-cleanup job', () => {
-  // It grants the end-of-event prizes: once a day left them up to a day late.
-  it('runs every hour', () => {
+  // It grants the end-of-event prizes, so it must run hourly.
+  it('runs the ended-event cleanup every hour', async () => {
     expect(eventEngineEndedEventCleanup.cron).toMatch(/^\d{1,2} \* \* \* \*$/);
+    await eventEngineEndedEventCleanup.run({}).result;
+    expect(eventEngine.cleanUpEndedEvents).toHaveBeenCalledTimes(1);
+    expect(eventEngine.dailyReset).not.toHaveBeenCalled();
   });
 });
