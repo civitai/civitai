@@ -12656,6 +12656,12 @@ model Crucible {
   takedownRefundsCreator Boolean @default(false)
   // false: info card over the banner from `sm` up. true: banner above the card at every width.
   bannerAbove       Boolean        @default(false)
+  // Starting images are ImageConnection rows (entityType 'CrucibleStartingImage'). Entries are
+  // checked against them when this is set: 'shadow' | 'flag' | 'enforce' (CHECK in the migration).
+  startingImageMode String?
+  // Bitwise OR of the starting images' nsfwLevel; 0 when there are none. Kept current by the
+  // nsfw-level rollup, like a model's showcase.
+  startingImageNsfwLevel Int     @default(0)
 
   entries     CrucibleEntry[]
   reports     CrucibleReport[]
@@ -12752,6 +12758,11 @@ model CrucibleEntry {
   position          Int?
   buzzTransactionId String?
   createdAt         DateTime @default(now())
+  // Starting-image check: 'pass' | 'fail' | 'unscored' (CHECK in the migration); null until checked.
+  referenceVerdict   String?
+  referenceAttempts  Int       @default(0)
+  referenceCheckedAt DateTime?
+  referenceDetail    Json?
 
   @@index([crucibleId], type: Hash)
   @@index([userId], type: Hash)

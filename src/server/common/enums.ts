@@ -308,6 +308,7 @@ export enum ImageConnectionType {
   Bounty = 'Bounty',
   BountyEntry = 'BountyEntry',
   Article = 'Article',
+  CrucibleStartingImage = 'CrucibleStartingImage',
 }
 
 export enum SearchIndexUpdateQueueAction {

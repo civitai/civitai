@@ -7619,6 +7619,8 @@ export interface Crucible {
   takedownReason: string | null;
   takedownRefundsCreator: boolean;
   bannerAbove: boolean;
+  startingImageMode: string | null;
+  startingImageNsfwLevel: number;
   entries?: CrucibleEntry[];
   reports?: CrucibleReport[];
   engagements?: CrucibleEngagement[];
@@ -7683,6 +7685,10 @@ export interface CrucibleEntry {
   position: number | null;
   buzzTransactionId: string | null;
   createdAt: Date;
+  referenceVerdict: string | null;
+  referenceAttempts: number;
+  referenceCheckedAt: Date | null;
+  referenceDetail: JsonValue | null;
 }
 
 export interface Prize {

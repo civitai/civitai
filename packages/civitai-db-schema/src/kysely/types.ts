@@ -3008,6 +3008,8 @@ export type Crucible = {
   takedownReason: string | null;
   takedownRefundsCreator: Generated<boolean>;
   bannerAbove: Generated<boolean>;
+  startingImageMode: string | null;
+  startingImageNsfwLevel: Generated<number>;
 };
 export type CrucibleEngagement = {
   userId: number;
@@ -3025,6 +3027,10 @@ export type CrucibleEntry = {
   position: number | null;
   buzzTransactionId: string | null;
   createdAt: Generated<Timestamp>;
+  referenceVerdict: string | null;
+  referenceAttempts: Generated<number>;
+  referenceCheckedAt: Timestamp | null;
+  referenceDetail: unknown | null;
 };
 export type CrucibleReport = {
   crucibleId: number;
