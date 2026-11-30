@@ -380,6 +380,7 @@ import {
   type ModelSfwFaceSource,
 } from '~/shared/utils/model-sfw-face';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { canViewPoiModel, canViewPostOnModel } from '~/server/utils/poi-model-visibility';
 import {
   updateModelNsfwLevels,
@@ -801,7 +802,7 @@ export const getModelsRaw = async ({
 
   const userId = sessionUser?.id;
   const isModerator = sessionUser?.isModerator ?? false;
-  const moderationOwnerId = ownerView || isModerator ? userId : undefined;
+  const moderationOwnerId = ownerViewOrModerator(sessionUser, ownerView)?.id;
 
   // Determine which query path to use for base model filtering
   // When using base model metrics, we JOIN ModelBaseModelMetric and use mbm.* for denormalized fields

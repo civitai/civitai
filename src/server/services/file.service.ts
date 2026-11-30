@@ -19,6 +19,7 @@ import { resolveModelFileName } from '~/utils/model-file-naming';
 import { removeEmpty } from '~/utils/object-helpers';
 import { isDefined } from '~/utils/type-guards';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
+import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { dbRead } from '../db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
@@ -265,7 +266,7 @@ export const getFileForModelVersion = async ({
   if (!modelVersion) return { status: 'not-found' };
 
   // disablePoi - Disables downloads for POI resources.
-  const poiViewer = poiOwnerView || user?.isModerator ? user : undefined;
+  const poiViewer = ownerViewOrModerator(user, poiOwnerView);
   if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, poiViewer)) {
     return { status: 'not-found' };
   }

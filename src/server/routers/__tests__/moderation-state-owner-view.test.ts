@@ -5,10 +5,12 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * A user's own appeals and removals go to their session or full-access key only: a key scoped to
- * the procedure (UserRead) is refused before any read, as `image.getMyImages` is.
+ * the procedure (UserRead) is refused before any read, as `image.getMyImages` is. Policy: Justin's
+ * option C ruling (civitai/civitai#11015).
  */
 
 const { reportRouter } = await import('~/server/routers/report.router');
+const { OWNER_VIEW_REQUIRED } = await import('~/server/middleware.trpc');
 const { creatorJourneyRouter } = await import('~/server/routers/creator-journey.router');
 
 const USER = {
@@ -60,7 +62,7 @@ const outcome = (p: Promise<unknown>) =>
   p.then(
     () => 'served',
     (e: { code?: string; message?: string }) =>
-      e?.code === 'FORBIDDEN' && /moderation state/.test(e.message ?? '') ? 'refused' : 'other'
+      e?.code === 'FORBIDDEN' && e.message === OWNER_VIEW_REQUIRED ? 'refused' : 'other'
   );
 
 describe.each(Object.keys(READS))('%s', (name) => {

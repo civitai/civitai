@@ -68,6 +68,7 @@ import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isEvictable } from '~/shared/constants/model-version-flags.constants';
+import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 import { hashRouteServesEveryone } from '~/server/services/download-by-hash.servable';
@@ -310,7 +311,7 @@ async function handler(
     WHERE ${Prisma.join(where, ' AND ')}
   `;
   // Same answer as an unknown id, so the response does not reveal that the version exists.
-  const poiViewer = credential.ownerView || user?.isModerator ? user : undefined;
+  const poiViewer = ownerViewOrModerator(user, credential.ownerView);
   if (!modelVersion || !canViewPoiModel(modelVersion.poi, modelVersion.modelUserId, poiViewer))
     return modelNotFound(res);
   // A deleted, unpublished or not yet released model is shown only to its owner and moderators, as

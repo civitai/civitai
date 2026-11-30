@@ -52,12 +52,11 @@ export async function resolveHiddenPreferenceExclusions(ctx: Pick<Context, 'user
  * FORBIDDEN for a request without the owner's view (`ownerOrModeratorViewer`): the user's own
  * moderation state, such as appeals and removals, goes only to a session or a full-access key.
  */
+export const OWNER_VIEW_REQUIRED =
+  'Reading your moderation state needs a signed-in session or a full-access API key';
 export const ownerViewOnly = middleware(({ ctx, next }) => {
   if (!ownerOrModeratorViewer(ctx))
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Reading your moderation state needs a signed-in session or a full-access API key',
-    });
+    throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_VIEW_REQUIRED });
   return next();
 });
 

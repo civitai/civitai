@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 // Static import, same reasoning as get-models-raw.transient-503.test.ts.
-import { getModelsRaw, getModelsWithVersions } from '~/server/services/model.service';
+import {
+  getModelsRaw,
+  getModelsWithImagesAndModelVersions,
+  getModelsWithVersions,
+} from '~/server/services/model.service';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 redisMock.redis.packed.get.mockImplementation(async () => null);
@@ -151,5 +155,20 @@ describe('getModelsRaw and POI-flagged models', () => {
     ["the owner's scoped key", false, undefined],
   ])("lists the owner's own POI models on %s only", async (_n, ownerView, bound) => {
     expect(poiOwner(await withheldFeedSql({ id: 7 }, false, ownerView))).toBe(bound);
+  });
+});
+
+describe('getModelsWithImagesAndModelVersions forwards the owner view', () => {
+  it.each([
+    ['heldViewer false (a scoped key)', false, undefined],
+    ['heldViewer unset (a caller with no credential view)', undefined, 7],
+  ])('%s', async (_n, heldViewer, bound) => {
+    capturedQueries.length = 0;
+    await getModelsWithImagesAndModelVersions({
+      input: { browsingLevel: 1, limit: 10, sort: 'Newest', disablePoi: true } as never,
+      user: { id: 7 } as never,
+      heldViewer,
+    }).catch(() => undefined); // only the feed query matters here
+    expect(poiOwner(capturedQueries[0])).toBe(bound);
   });
 });
