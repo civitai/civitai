@@ -2927,7 +2927,6 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
       // The judge picks only when the engine did not. Its own prose is never published: the
       // recap is written after the final sendable filter, below.
       let picks: Awaited<ReturnType<typeof generateWinners>>['winners'] = [];
-      let judgedNobody = false;
       if (!engineWinners) {
         log('Sending entries for final judgment');
         // The judge never sees a withheld entry: its picks' reasons are stored and shown.
@@ -2937,7 +2936,6 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
         );
         const pickPool = recapEntries.filter((entry) => sendable.has(entry.imageId));
         // Nothing to judge: the final filter below fills the places from the ranking, or refuses.
-        judgedNobody = !pickPool.length;
         if (pickPool.length) {
           const generated = await generateWinners({
             theme: challenge.theme || 'Creative Challenge',
@@ -3034,7 +3032,7 @@ export async function endChallengeAndPickWinners(challengeId: number): Promise<E
           challengeId,
           placements: winningEntries,
           ranked: rankedField,
-          fillWhenEmpty: judgedNobody ? challenge.prizes.length : 0,
+          fillWhenEmpty: challenge.prizes.length,
         });
       } catch (error) {
         if (!(error instanceof CloseRefusedError)) throw error;

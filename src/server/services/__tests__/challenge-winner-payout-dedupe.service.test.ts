@@ -820,6 +820,25 @@ describe('endChallengeAndPickWinners — settles once with the completion job', 
     expect(mockClaimChallengeSettlement).not.toHaveBeenCalled();
   });
 
+  it('places the top sendable entrants when every judge pick names nobody', async () => {
+    mockGenerateWinners.mockResolvedValue({
+      process: 'llm',
+      outcome: 'llm',
+      model: 'test-model',
+      usage: {},
+      winners: [{ creatorId: 999, creator: 'ghost', reason: 'unknown' }],
+    });
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    expect(mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.place])).toEqual([
+      [100, 1],
+      [200, 2],
+      [300, 3],
+    ]);
+    expect(paidExternalIds().length).toBe(3);
+  });
+
   it('ends a refused early End now, so the completion job takes it', async () => {
     answerSendableImages(mockDbWrite.$queryRaw, { withheld: [1, 2, 3] });
     mockGetChallengeById.mockResolvedValue({

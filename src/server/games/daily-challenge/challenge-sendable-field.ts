@@ -127,8 +127,8 @@ type Placement = {
  * withheld, missing, or its entrant already placed. Once any is dropped the rest are renumbered
  * 1..n (otherwise places, gaps included, stay as they were), and each dropped place is refilled by
  * the next sendable entrant in rank order, with no reason, so the recent-winner ideas skip it.
- * With no placements at all (every shortlisted entry was withheld, so nobody was judged),
- * `fillWhenEmpty` places are filled that way. A failed read throws, so nothing is paid; when no
+ * With no placements at all, whatever the cause (every shortlisted entry withheld, or every pick
+ * unmatched), `fillWhenEmpty` places are filled that way. A failed read throws, so nothing is paid; when no
  * placement may be sent the close is refused.
  */
 export async function keepSendablePlacements({

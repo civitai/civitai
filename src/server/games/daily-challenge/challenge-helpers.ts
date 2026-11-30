@@ -1071,13 +1071,9 @@ const settlementKindAllowedSql = (kind: ChallengeSettlement) =>
   Prisma.sql`COALESCE(metadata->>'settlement', ${kind}) = ${kind}`;
 
 /**
- * Records `kind` as the challenge's settlement before any money moves, and says whether this run
- * may settle that way. It lands only while the run's claim is held on a Completing challenge, and
- * only if no other kind is recorded, so once one kind lands no run ever settles the other: a
- * challenge is never both paid and refunded. A payout is recorded after its winner rows, and a
- * refund only where no winner rows exist or a refund is already recorded, so a run that dies
- * before either leaves nothing recorded. The
- * same kind recorded by an earlier, crashed run lets this run finish it, since payouts and refunds
+ * Records `kind` as the challenge's settlement before any money moves, under the run's held claim.
+ * Once one kind is recorded the other never lands, so a challenge is never both paid and refunded.
+ * The same kind recorded by an earlier, crashed run lets this run finish it: payouts and refunds
  * are each idempotent.
  */
 export async function claimChallengeSettlement({

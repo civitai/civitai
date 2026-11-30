@@ -483,6 +483,30 @@ describe('pickWinnersForChallenge degenerate guard', () => {
     });
   });
 
+  it('places the top sendable entrant when every judge pick names nobody', async () => {
+    mockChallengeJudgeRow(ChallengeSource.System);
+    mockJudgedEntryRows([
+      { imageId: 1, userId: 100, username: 'alice' },
+      { imageId: 2, userId: 200, username: 'bob' },
+    ]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+    // Every pick names a creatorId that matches no entry, so nobody resolves.
+    mockGenerateWinners.mockResolvedValue({
+      process: 'llm',
+      outcome: 'llm',
+      model: 'test-model',
+      usage: {},
+      winners: [{ creator: 'ghost', creatorId: 999, reason: 'unknown' }],
+    });
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    const placed = mockCreateChallengeWinner.mock.calls.map(([row]) => row);
+    expect(placed.length).toBeGreaterThan(0);
+    expect(placed[0]).toMatchObject({ place: 1, buzzAwarded: 500 });
+    expect(placed.map((row) => row.userId).sort()).toEqual([100, 200]);
+  });
+
   it('calls generateWinners when there are 2+ distinct entrants (guard does not over-trigger)', async () => {
     mockChallengeJudgeRow(ChallengeSource.System);
     mockJudgedEntryRows([

@@ -2030,7 +2030,6 @@ export async function pickWinnersForChallenge(
         // The judge picks only when the engine did not. Its own prose is never published: the
         // recap is written after the final sendable filter, below.
         let picks: Awaited<ReturnType<typeof generateWinners>>['winners'] = [];
-        let judgedNobody = false;
         if (!engineWinners) {
           // The judge never sees a withheld entry: its picks' reasons are stored and shown.
           const sendable = await getImageIdsThatMayLeaveSite(
@@ -2039,7 +2038,6 @@ export async function pickWinnersForChallenge(
           );
           const pickPool = recapEntries.filter((entry) => sendable.has(entry.imageId));
           // Nothing to judge: the final filter below fills the places from the ranking, or refuses.
-          judgedNobody = !pickPool.length;
           if (pickPool.length) {
             log('Sending entries for final judgment');
             const generated = await generateWinners({
@@ -2143,7 +2141,7 @@ export async function pickWinnersForChallenge(
         const sendablePlacements = await placeSendable(
           winningEntries,
           rankedField,
-          judgedNobody ? currentChallenge.prizes.length : 0
+          currentChallenge.prizes.length
         );
         if (!sendablePlacements) return;
         winningEntries = sendablePlacements.map((entry) => ({
