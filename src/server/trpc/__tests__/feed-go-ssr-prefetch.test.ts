@@ -2,9 +2,9 @@
  * SSR prefetch via feed-go (`~/server/trpc/feed-go-ssr-prefetch`): when a page's
  * `image.getInfinite` prefetch is sent to feed-go, what is sent, which answers seed the dehydrated
  * state and which run Node's resolver instead, that a served answer dehydrates exactly as Node's
- * resolver's does, and the parity compare.
+ * resolver's does, and the parity sample handed to the shadow sampler.
  *
- * Driven through `createFeedGoSsrPrefetch` with injected flag / random / fetch / schedule and a real
+ * Driven through `createFeedGoSsrPrefetch` with injected flag / random / fetch / shadow and a real
  * tRPC router + `createServerSideHelpers`, so the query key, the cached shape and the dehydrate step
  * are tRPC's and React Query's own.
  */
@@ -15,14 +15,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type {
   FeedGoSsrCallOutcome,
   FeedGoSsrPrefetchOutcome,
-  FeedGoSsrPrefetchParityResult,
 } from '~/server/prom/feed-go-ssr-prefetch.metrics';
 import type { FeedGoSsrPrefetchConfig } from '~/server/trpc/feed-go-ssr-prefetch';
 import {
-  compareParity,
   createFeedGoSsrPrefetch,
   readFeedGoSsrPrefetchConfig,
-  SSR_PREFETCH_DEFAULT_PARITY_MAX_IN_FLIGHT,
   SSR_PREFETCH_DEFAULT_TIMEOUT_MS,
 } from '~/server/trpc/feed-go-ssr-prefetch';
 
@@ -42,10 +39,8 @@ const page = (ids: number[], extra: Record<string, unknown> = {}) => ({
 function harness(over: Partial<FeedGoSsrPrefetchConfig> = {}) {
   const config: FeedGoSsrPrefetchConfig = {
     url: URL_,
-    serve: true,
     timeoutMs: 1_000,
     parityRate: 0,
-    parityMaxInFlight: 4,
     ...over,
   };
   const state = {
@@ -54,9 +49,11 @@ function harness(over: Partial<FeedGoSsrPrefetchConfig> = {}) {
     flag: true,
     entities: [] as string[],
     outcomes: [] as [FeedGoSsrPrefetchOutcome, string | undefined][],
-    parity: [] as FeedGoSsrPrefetchParityResult[],
     calls: [] as FeedGoSsrCallOutcome[],
-    scheduled: [] as (() => void)[],
+    /** Each request a record / observe call carried (the `request` and `bot_class` labels' source). */
+    labelled: [] as unknown[],
+    shadow: [] as { req: unknown; input: string; value: unknown; sampledAt: number }[],
+    shadowThrows: false,
   };
   const t = initTRPC.create({ transformer: superjson });
   const router = t.router({
@@ -79,15 +76,20 @@ function harness(over: Partial<FeedGoSsrPrefetchConfig> = {}) {
     },
     fetch: fetchMock,
     random: () => 0,
-    schedule: (fn) => state.scheduled.push(fn),
-    record: (outcome, reason) => state.outcomes.push([outcome, reason]),
-    recordParity: (result) => state.parity.push(result),
-    observeCall: (outcome) => state.calls.push(outcome),
+    shadow: (req, input, value, sampledAt) => {
+      if (state.shadowThrows) throw new Error('sampler down');
+      state.shadow.push({ req, input, value, sampledAt });
+    },
+    record: (outcome, req, reason) => {
+      state.outcomes.push([outcome, reason]);
+      state.labelled.push(req);
+    },
+    observeCall: (outcome, req) => {
+      state.calls.push(outcome);
+      state.labelled.push(req);
+    },
   });
-  const flush = () => {
-    while (state.scheduled.length) state.scheduled.shift()!();
-  };
-  return { config, state, newSsg, fetchMock, prefetch, flush };
+  return { config, state, newSsg, fetchMock, prefetch };
 }
 
 const INPUT = { modelVersionId: 7, limit: 20, withMeta: false, include: [], period: undefined };
@@ -131,36 +133,24 @@ describe('readFeedGoSsrPrefetchConfig', () => {
   it('is off by default and builds the endpoint URL from FEED_GO_SHADOW_URL', () => {
     expect(readFeedGoSsrPrefetchConfig({})).toEqual({
       url: undefined,
-      serve: false,
       timeoutMs: SSR_PREFETCH_DEFAULT_TIMEOUT_MS,
       parityRate: 0,
-      parityMaxInFlight: SSR_PREFETCH_DEFAULT_PARITY_MAX_IN_FLIGHT,
     });
     const c = readFeedGoSsrPrefetchConfig({
       FEED_GO_SHADOW_URL: 'http://feed-go.test:9090',
-      FEED_GO_SSR_PREFETCH_INFINITE: 'TRUE',
       FEED_GO_SSR_PREFETCH_TIMEOUT_MS: '750',
       FEED_GO_SSR_PREFETCH_PARITY_RATE: '0.25',
-      FEED_GO_SSR_PREFETCH_PARITY_MAX_IN_FLIGHT: '2',
     });
-    expect(c).toEqual({
-      url: URL_,
-      serve: true,
-      timeoutMs: 750,
-      parityRate: 0.25,
-      parityMaxInFlight: 2,
-    });
+    expect(c).toEqual({ url: URL_, timeoutMs: 750, parityRate: 0.25 });
   });
 
   it('clamps the knobs and refuses a URL that is not http(s)', () => {
     const c = readFeedGoSsrPrefetchConfig({
       FEED_GO_SHADOW_URL: 'ftp://feed-go.test',
-      FEED_GO_SSR_PREFETCH_INFINITE: 'yes',
       FEED_GO_SSR_PREFETCH_TIMEOUT_MS: '999999',
       FEED_GO_SSR_PREFETCH_PARITY_RATE: '7',
     });
     expect(c.url).toBeUndefined();
-    expect(c.serve).toBe(false);
     expect(c.timeoutMs).toBe(10_000);
     expect(c.parityRate).toBe(1);
     expect(readFeedGoSsrPrefetchConfig({ FEED_GO_SHADOW_URL: 'not a url' }).url).toBeUndefined();
@@ -170,7 +160,7 @@ describe('readFeedGoSsrPrefetchConfig', () => {
 describe('off', () => {
   it.each([
     ['no URL', { url: undefined }],
-    ['the switch off and no parity rate', { serve: false, parityRate: 0 }],
+    ['no URL, with a parity rate', { url: undefined, parityRate: 1 }],
   ])(
     '%s: the page call is prefetchInfinite, unchanged, and nothing is sent or counted',
     async (_, over) => {
@@ -188,6 +178,7 @@ describe('off', () => {
       expect(ssg.queryClient.prefetchInfiniteQuery).not.toHaveBeenCalled();
       expect(h.fetchMock).not.toHaveBeenCalled();
       expect(h.state.outcomes).toEqual([]);
+      expect(h.state.shadow).toEqual([]);
     }
   );
 });
@@ -226,6 +217,19 @@ describe('serving', () => {
     );
     const first = (data.pages[0] as ReturnType<typeof page>).items[0];
     expect(Object.prototype.hasOwnProperty.call(first, 'hideMeta')).toBe(true);
+  });
+
+  it('counts the outcome and the call against the page request (request and bot_class labels)', async () => {
+    const h = harness();
+    h.fetchMock.mockResolvedValue(served(page([1])));
+    const dataReq = { ...anonReq, url: '/_next/data/b1/models/1/x.json' };
+    await h.prefetch.prefetchImageInfinite({
+      ssg: h.newSsg(),
+      req: dataReq,
+      session: null,
+      input: INPUT,
+    });
+    expect(h.state.labelled).toEqual([dataReq, dataReq]);
   });
 
   it('sends the input as the web client would, and only the headers feed-go reads', async () => {
@@ -365,96 +369,54 @@ describe('serving', () => {
   });
 });
 
-describe('parity', () => {
-  it("seeds Node's value, asks feed-go alongside, and compares off the request path", async () => {
-    const h = harness({ serve: false, parityRate: 1 });
-    h.fetchMock.mockResolvedValue(served(page([1, 2])));
+describe("parity (a shadow sample of Node's answer)", () => {
+  it("seeds Node's value and hands it to the shadow sampler, whatever the flag; feed-go is not served from", async () => {
+    const h = harness({ parityRate: 0.25 });
+    h.state.flag = false;
     const ssg = h.newSsg();
     await h.prefetch.prefetchImageInfinite({ ssg, req: anonReq, session: null, input: INPUT });
     expect(h.state.resolverCalls).toBe(1);
-    expect(h.state.outcomes).toEqual([['parity', undefined]]);
+    expect(h.fetchMock).not.toHaveBeenCalled(); // no serve call: the sample is the shadow's
     expect(h.state.entities).toEqual([]); // the rollout flag is not what takes a parity sample
+    expect(h.state.outcomes).toEqual([['parity', undefined]]);
     const data = ssg.queryClient.getQueryCache().getAll()[0].state.data as { pages: unknown[] };
     expect(data.pages).toEqual([h.state.resolverValue]);
-    await vi.waitFor(() => expect(h.state.scheduled).toHaveLength(1));
-    expect(h.state.parity).toEqual([]);
-    h.flush();
-    expect(h.state.parity).toEqual(['match']);
-    expect(h.prefetch.parityInFlight()).toBe(0);
+    expect(h.state.shadow).toHaveLength(1);
+    const [sample] = h.state.shadow;
+    expect(sample.input).toBe(JSON.stringify(superjson.serialize(INPUT)));
+    expect(sample.value).toBe(h.state.resolverValue);
+    expect(sample.sampledAt).toBe(0.25);
+    expect(sample.req).toEqual({ headers: anonReq.headers, query: {} });
   });
 
-  it('never waits for feed-go: the prefetch settles while its call is still open', async () => {
-    const h = harness({ serve: false, parityRate: 1, parityMaxInFlight: 1 });
-    let answer!: (r: Response) => void;
-    h.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (answer = r)));
+  it('a prefetch the draw does not take is served as usual, and nothing is sampled', async () => {
+    const h = harness({ parityRate: 0 });
+    h.fetchMock.mockResolvedValue(served(page([1])));
     await h.prefetch.prefetchImageInfinite({
       ssg: h.newSsg(),
       req: anonReq,
       session: null,
       input: INPUT,
     });
-    expect(h.state.resolverCalls).toBe(1);
-    expect(h.prefetch.parityInFlight()).toBe(1);
-    // A second prefetch while the first compare holds the only slot: not taken, and (serving off)
-    // Node's resolver alone.
-    await h.prefetch.prefetchImageInfinite({
-      ssg: h.newSsg(),
-      req: anonReq,
-      session: null,
-      input: INPUT,
-    });
-    expect(h.state.parity).toEqual(['dropped_overload']);
-    expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    answer(handedBack('bulkhead'));
-    await vi.waitFor(() => expect(h.state.scheduled).toHaveLength(1));
-    h.flush();
-    expect(h.state.parity).toEqual(['dropped_overload', 'unsupported']);
-    expect(h.prefetch.parityInFlight()).toBe(0);
+    expect(h.state.outcomes).toEqual([['served', undefined]]);
+    expect(h.state.shadow).toEqual([]);
   });
 
-  it.each([
-    ['another order', page([2, 1]), 'order'],
-    ['another image', page([1, 3]), 'membership'],
-    ['a field', page([1, 2], { source: 'db' }), 'fields'],
-  ] as const)('%s is counted by its kind', async (_, go, result) => {
-    const h = harness({ serve: false, parityRate: 1 });
-    h.fetchMock.mockResolvedValue(served(go));
-    await h.prefetch.prefetchImageInfinite({
-      ssg: h.newSsg(),
-      req: anonReq,
-      session: null,
-      input: INPUT,
-    });
-    await vi.waitFor(() => expect(h.state.scheduled).toHaveLength(1));
-    h.flush();
-    expect(h.state.parity).toEqual([result]);
+  it("a sampler that throws never reaches the page: Node's value is still seeded", async () => {
+    const h = harness({ parityRate: 1 });
+    h.state.shadowThrows = true;
+    const ssg = h.newSsg();
+    await h.prefetch.prefetchImageInfinite({ ssg, req: anonReq, session: null, input: INPUT });
+    const q = ssg.queryClient.getQueryCache().getAll()[0];
+    expect(q.state.status).toBe('success');
+    expect((q.state.data as { pages: unknown[] }).pages).toEqual([h.state.resolverValue]);
   });
-});
 
-describe('compareParity', () => {
-  it('ignores key order and shared references, and sees a type a JSON compare would not', () => {
-    const user = { id: 5, username: 'u' };
-    const node = {
-      items: [
-        { id: 1, user },
-        { id: 2, user },
-      ],
-      nextCursor: undefined,
-    };
-    const go = {
-      nextCursor: undefined,
-      items: [
-        { user: { username: 'u', id: 5 }, id: 1 },
-        { id: 2, user: { id: 5, username: 'u' } },
-      ],
-    };
-    expect(compareParity(node, go)).toBe('match');
-    const at = new Date(Date.UTC(2026, 0, 1));
-    expect(
-      compareParity({ items: [{ id: 1, at }] }, { items: [{ id: 1, at: at.toISOString() }] })
-    ).toBe('fields');
-    expect(compareParity({ items: [{ id: 1 }], x: undefined }, { items: [{ id: 1 }] })).toBe(
-      'fields'
-    );
+  it('a credentialed request is not sampled either', async () => {
+    const h = harness({ parityRate: 1 });
+    const req = { ...anonReq, headers: { ...anonReq.headers, authorization: 'Bearer k' } };
+    await h.prefetch.prefetchImageInfinite({ ssg: h.newSsg(), req, session: null, input: INPUT });
+    expect(h.state.shadow).toEqual([]);
+    expect(h.state.outcomes).toEqual([['skipped_credential', undefined]]);
   });
 });

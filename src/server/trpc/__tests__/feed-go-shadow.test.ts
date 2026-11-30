@@ -2443,3 +2443,61 @@ describe('createFeedGoShadow — POST /api/search/*', () => {
     expect(h.outcomes).toEqual(['skipped_status', 'skipped_no_capture']);
   });
 });
+
+describe('sampleSsrPrefetch (a page prefetch posted as an infinite sample)', () => {
+  const ssrReq = {
+    headers: {
+      host: 'civitai.com',
+      cookie: 'a=1; __Secure-civ-token=tok',
+      'x-civitai-verified-bot': 'bingbot',
+    },
+    query: {},
+  };
+  const value = { items: [{ id: 3, at: new Date(Date.UTC(2026, 0, 2)), gone: undefined }] };
+
+  it('posts {input, headers, node} to the infinite compare path, with Node value as superjson', async () => {
+    // The rate draw is the caller's: a random of 0.99 against a configured rate of 0 still posts.
+    const h = harness({ config: { rate: 0 }, random: 0.99 });
+    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 0.25)).toBe(true);
+    expect(h.fetchMock).not.toHaveBeenCalled(); // encoded off the request path
+    await h.flush();
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = h.fetchMock.mock.calls[0];
+    expect(url).toBe(INF_URL);
+    const body = JSON.parse(String(init.body));
+    expect(body).toEqual({
+      input: INPUT,
+      headers: {
+        host: 'civitai.com',
+        cookie: '__Secure-civ-token=tok',
+        'x-civitai-verified-bot': 'bingbot',
+      },
+      node: JSON.parse(JSON.stringify(superjson.serialize(value))),
+      sampleRate: 0.25,
+    });
+    expect(h.outcomes).toEqual(['sent']);
+    expect(h.endpoints).toEqual(['infinite']);
+    expect(h.shadow.inFlight()).toBe(0);
+  });
+
+  it('is bounded like any sample, and never posts a credentialed request or without a URL', async () => {
+    const full = harness({ config: { maxInFlight: 1 } });
+    expect(full.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(true);
+    expect(full.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(false);
+    expect(full.outcomes).toEqual(['dropped_overload']);
+
+    const h = harness();
+    const bearer = { ...ssrReq, headers: { ...ssrReq.headers, authorization: 'Bearer k' } };
+    expect(h.shadow.sampleSsrPrefetch(bearer, INPUT, value, 1)).toBe(false);
+    expect(h.shadow.sampleSsrPrefetch({ ...ssrReq, query: { token: 'k' } }, INPUT, value, 1)).toBe(
+      false
+    );
+    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 0)).toBe(false);
+    const noUrl = harness({ config: { infiniteUrl: undefined } });
+    expect(noUrl.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(false);
+    await h.flush();
+    await noUrl.flush();
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(noUrl.fetchMock).not.toHaveBeenCalled();
+  });
+});

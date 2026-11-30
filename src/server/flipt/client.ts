@@ -332,7 +332,7 @@ export enum FLIPT_FEATURE_FLAGS {
   // resolver only when feed-go hands the request back, times out or fails. DEFAULT-OFF: `isFliptSync`
   // returns null for an unknown flag or an uninitialized client, which keeps Node's resolver.
   // Evaluated per request (user id, or one of a fixed set of anonymous buckets) so a percentage
-  // rollout splits traffic; also needs FEED_GO_SHADOW_URL and FEED_GO_SSR_PREFETCH_INFINITE=true.
+  // rollout splits traffic; the only serving gate (also needs FEED_GO_SHADOW_URL on the pool).
   // See `src/server/trpc/feed-go-ssr-prefetch.ts`.
   FEED_GO_SSR_PREFETCH_INFINITE = 'feed-go-ssr-prefetch-infinite',
   // The store grid's and the public REST list's reads of the app store's listings read model

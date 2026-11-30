@@ -16,26 +16,28 @@ import type { Session } from '~/types/session';
  * query is built from tRPC's own `infiniteQueryOptions` for the same input and fetched by the same
  * `queryClient.prefetchInfiniteQuery`; only its `queryFn` asks feed-go first.
  *
- * - **Serving** (`FEED_GO_SSR_PREFETCH_INFINITE=true` and the `feed-go-ssr-prefetch-infinite` flag on
- *   for the request's entity: the user id, or one of the anonymous buckets): the `queryFn` POSTs the
- *   input and the forwarded headers (`feed-go-forwarded-headers.ts`: the session cookies only, host,
- *   region, the verified-crawler header the bot-detection middleware decided) and, on a served
+ * - **Serving** (the default-off Flipt flag `feed-go-ssr-prefetch-infinite` on for the request's
+ *   entity: the user id, or one of the anonymous buckets; the only serving gate): the `queryFn` POSTs
+ *   the input and the forwarded headers (`feed-go-forwarded-headers.ts`: the session cookies only,
+ *   host, region, the verified-crawler header the bot-detection middleware decided) and, on a served
  *   answer, returns its superjson envelope decoded. On anything else (a hand-back, a 404 from a
  *   feed-go without the endpoint, any other status, a timeout, a failure, an answer that does not
  *   decode) it runs tRPC's own `queryFn`, Node's resolver exactly as today: a failure costs one round
  *   trip, never a missing prefetch.
- * - **Parity** (`FEED_GO_SSR_PREFETCH_PARITY_RATE`, default 0, at most
- *   `FEED_GO_SSR_PREFETCH_PARITY_MAX_IN_FLIGHT` at once, whatever the flag says): Node's resolver seeds
- *   the state, feed-go is asked in parallel, and once both have answered the two values are compared
- *   off the request path (`compareParity`). Only counted, never logged: a page body never leaves here.
- * - **Off** (the default: the switch off and no parity rate, or `FEED_GO_SHADOW_URL` unset): the
- *   page's call is `ssg.image.getInfinite.prefetchInfinite(input)` unchanged.
+ * - **Parity** (`FEED_GO_SSR_PREFETCH_PARITY_RATE`, default 0, whatever the flag says): Node's resolver
+ *   seeds the state, and its value is posted to feed-go as an ordinary `image.getInfinite` shadow
+ *   sample by the existing sampler (`sampleFeedGoShadowSsrPrefetch` in `feed-go-shadow.ts`, under its
+ *   in-flight cap and per-second bucket). feed-go compares it as any sample (per viewer class, the
+ *   crawler class included); nothing is compared here.
+ * - **Off** (`FEED_GO_SHADOW_URL` unset): the page's call is
+ *   `ssg.image.getInfinite.prefetchInfinite(input)` unchanged.
  *
  * A request carrying an API credential is never sent (feed-go would only hand it back:
- * `skipped_credential`). Counted on `civitai_app_feed_go_ssr_prefetch_total`,
- * `civitai_app_feed_go_ssr_prefetch_parity_total` and `civitai_app_feed_go_ssr_prefetch_call_seconds`
- * (the metrics module is loaded lazily: this file is imported by pages). A served prefetch is not a
- * Node resolver call, so it is absent from `civitai_app_ssr_prefetch_calls_total`.
+ * `skipped_credential`). Counted on `civitai_app_feed_go_ssr_prefetch_total` and
+ * `civitai_app_feed_go_ssr_prefetch_call_seconds`, by the page request's kind (`request`) and
+ * verified-crawler class (`bot_class`); the metrics module is loaded lazily, as is the shadow sampler
+ * (this file is imported by pages). A served prefetch is not a Node resolver call, so it is absent
+ * from `civitai_app_ssr_prefetch_calls_total`.
  *
  * 🔴 The forwarded session cookie is a bearer credential: `FEED_GO_SHADOW_URL` must be feed-go's
  * in-cluster internal listener, never a public hostname.
@@ -43,7 +45,6 @@ import type { Session } from '~/types/session';
 
 type FeedGoSsrCallOutcome = SsrPrefetchMetrics.FeedGoSsrCallOutcome;
 type FeedGoSsrPrefetchOutcome = SsrPrefetchMetrics.FeedGoSsrPrefetchOutcome;
-type FeedGoSsrPrefetchParityResult = SsrPrefetchMetrics.FeedGoSsrPrefetchParityResult;
 
 export const FEED_GO_SSR_SERVE_INFINITE_PATH = '/internal/serve/image.getInfinite';
 /** feed-go's answer header naming who answered (`go`: served; `node`: handed back). */
@@ -53,17 +54,13 @@ export const FEED_GO_HANDBACK_REASON_HEADER = 'x-feed-go-handback-reason';
 
 export const SSR_PREFETCH_DEFAULT_TIMEOUT_MS = 2_000;
 export const SSR_PREFETCH_MAX_TIMEOUT_MS = 10_000;
-export const SSR_PREFETCH_DEFAULT_PARITY_MAX_IN_FLIGHT = 4;
 
 export type FeedGoSsrPrefetchConfig = {
   /** The SSR serve endpoint's URL, or undefined (off). */
   url: string | undefined;
-  /** `FEED_GO_SSR_PREFETCH_INFINITE` (`true` or `1`): serve behind the flag. */
-  serve: boolean;
   timeoutMs: number;
-  /** The fraction of prefetches taken for the parity compare (0 = none). */
+  /** The fraction of prefetches posted as shadow samples (0 = none). */
   parityRate: number;
-  parityMaxInFlight: number;
 };
 
 type Env = Record<string, string | undefined>;
@@ -87,7 +84,6 @@ export function readFeedGoSsrPrefetchConfig(env: Env = process.env): FeedGoSsrPr
   }
   return {
     url,
-    serve: ['true', '1'].includes((env.FEED_GO_SSR_PREFETCH_INFINITE ?? '').trim().toLowerCase()),
     timeoutMs: Math.round(
       envNumber(
         env.FEED_GO_SSR_PREFETCH_TIMEOUT_MS,
@@ -97,14 +93,6 @@ export function readFeedGoSsrPrefetchConfig(env: Env = process.env): FeedGoSsrPr
       )
     ),
     parityRate: envNumber(env.FEED_GO_SSR_PREFETCH_PARITY_RATE, 0, 0, 1),
-    parityMaxInFlight: Math.floor(
-      envNumber(
-        env.FEED_GO_SSR_PREFETCH_PARITY_MAX_IN_FLIGHT,
-        SSR_PREFETCH_DEFAULT_PARITY_MAX_IN_FLIGHT,
-        1,
-        64
-      )
-    ),
   };
 }
 
@@ -128,7 +116,7 @@ export type SsrImageInfiniteHelpers = {
   };
 };
 
-/** The page request: its headers and target (the `?token=` check reads the query). */
+/** The page request: its headers and target (the `?token=` check and the `request` label read it). */
 export type SsrPrefetchRequest = {
   url?: string;
   headers: Record<string, string | string[] | undefined>;
@@ -145,15 +133,17 @@ export type FeedGoSsrPrefetchDeps = {
   config: FeedGoSsrPrefetchConfig;
   /** The `feed-go-ssr-prefetch-infinite` flag for an entity. */
   enabled: (entityId: string) => boolean;
+  /**
+   * Posts a parity prefetch's shadow sample (production: `sampleFeedGoShadowSsrPrefetch`, loaded
+   * lazily): the forwarded request, the raw tRPC input, Node's value, the rate it was drawn at.
+   */
+  shadow?: (req: ForwardedRequestLike, input: string, value: unknown, sampledAt: number) => void;
   fetch?: typeof fetch;
   random?: () => number;
   /** Milliseconds clock for the call duration (production: `performance.now`). */
   now?: () => number;
-  /** Runs a parity compare after both answers (production: `setImmediate`). */
-  schedule?: (fn: () => void) => void;
-  record?: (outcome: FeedGoSsrPrefetchOutcome, reason?: string) => void;
-  recordParity?: (result: FeedGoSsrPrefetchParityResult) => void;
-  observeCall?: (outcome: FeedGoSsrCallOutcome, seconds: number) => void;
+  record?: (outcome: FeedGoSsrPrefetchOutcome, req: SsrPrefetchRequest, reason?: string) => void;
+  observeCall?: (outcome: FeedGoSsrCallOutcome, req: SsrPrefetchRequest, seconds: number) => void;
 };
 
 /** The page query string of a request target, as `req.query` would hold it. */
@@ -168,103 +158,17 @@ function queryOf(url: string | undefined): ForwardedRequestLike['query'] {
   return out;
 }
 
-type Serialized = { json: unknown; values?: unknown };
-
-/**
- * `value` as superjson writes it: its JSON and its value annotations (Dates, undefined, ...). The
- * shared-reference annotations and the format version are left out: they change no value.
- */
-function serializedForCompare(value: unknown): Serialized {
-  const out = superjson.serialize(value) as { json: unknown; meta?: { values?: unknown } };
-  const values = out.meta?.values;
-  return values === undefined ? { json: out.json } : { json: out.json, values };
-}
-
-/** JSON text of `value` with every object's keys sorted, so key order never reads as a difference. */
-function canonical(value: unknown): string {
-  return JSON.stringify(value, (_key, v: unknown) => {
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      const sorted: Record<string, unknown> = {};
-      for (const k of Object.keys(v as Record<string, unknown>).sort()) {
-        sorted[k] = (v as Record<string, unknown>)[k];
-      }
-      return sorted;
-    }
-    return v;
-  });
-}
-
-/** The page's item ids (`json.items[].id`), or null when it has no such list. */
-function itemIds(json: unknown): unknown[] | null {
-  const items = (json as { items?: unknown } | null)?.items;
-  if (!Array.isArray(items)) return null;
-  const ids: unknown[] = [];
-  for (const item of items) {
-    const id = (item as { id?: unknown } | null)?.id;
-    if (typeof id !== 'number' && typeof id !== 'string') return null;
-    ids.push(id);
-  }
-  return ids;
-}
-
-function sameMultiset(a: unknown[], b: unknown[]) {
-  if (a.length !== b.length) return false;
-  const counts = new Map<unknown, number>();
-  for (const x of a) counts.set(x, (counts.get(x) ?? 0) + 1);
-  for (const x of b) {
-    const n = counts.get(x);
-    if (!n) return false;
-    counts.set(x, n - 1);
-  }
-  return true;
-}
-
-/**
- * Node's resolver value against feed-go's decoded value: `match` when both write the same superjson
- * (keys in any order, shared references aside); else by the page's item ids, `membership` (another
- * set), `order` (the same set in another order) or `fields` (the same ids in the same order, or no
- * item list: something else differs).
- */
-export function compareParity(
-  node: unknown,
-  go: unknown
-): 'match' | 'fields' | 'order' | 'membership' {
-  const n = serializedForCompare(node);
-  const g = serializedForCompare(go);
-  if (canonical(n) === canonical(g)) return 'match';
-  const ni = itemIds(n.json);
-  const gi = itemIds(g.json);
-  if (ni && gi) {
-    if (!sameMultiset(ni, gi)) return 'membership';
-    if (ni.some((id, i) => id !== gi[i])) return 'order';
-  }
-  return 'fields';
-}
-
-const PARITY_RESULT_OF: Record<
-  Exclude<FeedGoSsrCallOutcome, 'served'>,
-  FeedGoSsrPrefetchParityResult
-> = {
-  fallback: 'unsupported',
-  not_found: 'not_found',
-  rejected: 'rejected',
-  timeout: 'timeout',
-  error: 'error',
-};
-
 export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
   const { config, enabled } = deps;
   const doFetch = deps.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const random = deps.random ?? Math.random;
   const now = deps.now ?? (() => performance.now());
-  const schedule = deps.schedule ?? ((fn: () => void) => void setImmediate(fn));
+  const shadow = deps.shadow ?? (() => undefined);
   const record = deps.record ?? (() => undefined);
-  const recordParity = deps.recordParity ?? (() => undefined);
   const observeCall = deps.observeCall ?? (() => undefined);
-  let parityInFlight = 0;
 
   /** POST one prefetch to feed-go and read its answer. Never throws. */
-  async function ask(body: string): Promise<FeedGoSsrAnswer> {
+  async function ask(body: string, req: SsrPrefetchRequest): Promise<FeedGoSsrAnswer> {
     const started = now();
     const answer = await (async (): Promise<FeedGoSsrAnswer> => {
       try {
@@ -294,14 +198,15 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
         return { outcome: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'error' };
       }
     })();
-    observeCall(answer.outcome, (now() - started) / 1000);
+    observeCall(answer.outcome, req, (now() - started) / 1000);
     return answer;
   }
 
   /**
-   * The page's `ssg.image.getInfinite.prefetchInfinite(input)`, asking feed-go first when the
-   * switch, the flag or the parity rate says so (see the module doc). Resolves when the query has
-   * settled, as `prefetchInfinite` does; never rejects for a feed-go failure.
+   * The page's `ssg.image.getInfinite.prefetchInfinite(input)`, asking feed-go first when the flag
+   * says so, or posting a shadow sample of Node's answer at the parity rate (see the module doc).
+   * Resolves when the query has settled, as `prefetchInfinite` does; never rejects for a feed-go
+   * failure.
    */
   async function prefetchImageInfinite<TInput>({
     ssg,
@@ -311,7 +216,7 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
   }: PrefetchImageInfiniteArgs<TInput>): Promise<void> {
     const getInfinite = ssg.image.getInfinite;
     const plain = () => getInfinite.prefetchInfinite(input as never);
-    if (!config.url || (!config.serve && config.parityRate <= 0)) return plain();
+    if (!config.url) return plain();
 
     let forwarded: ForwardedRequestLike;
     let options: { queryKey: unknown; queryFn?: unknown };
@@ -319,19 +224,13 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     try {
       forwarded = { headers: req.headers, query: queryOf(req.url) };
       if (hasApiCredential(forwarded)) {
-        record('skipped_credential');
+        record('skipped_credential', req);
         return plain();
       }
-      if (config.parityRate > 0 && random() < config.parityRate) {
-        if (parityInFlight < config.parityMaxInFlight) parity = true;
-        else recordParity('dropped_overload');
-      }
-      if (!parity) {
-        if (!config.serve) return plain();
-        if (!enabled(ssrRolloutEntityId(session))) {
-          record('flag_off');
-          return plain();
-        }
+      parity = config.parityRate > 0 && random() < config.parityRate;
+      if (!parity && !enabled(ssrRolloutEntityId(session))) {
+        record('flag_off', req);
+        return plain();
       }
       options = getInfinite.infiniteQueryOptions(input as never);
     } catch {
@@ -341,67 +240,43 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     if (typeof nodeQueryFn !== 'function') return plain();
     const node = (context: unknown) => (nodeQueryFn as (context: unknown) => unknown)(context);
 
-    let body: string;
+    let rawInput: string;
     try {
-      body = JSON.stringify({
-        input: JSON.stringify(superjson.serialize(input)),
-        headers: pickShadowHeaders(forwarded),
-      });
+      // The raw tRPC `input` as the web client sends it (feed-go's trpc.ParseInput reads this).
+      rawInput = JSON.stringify(superjson.serialize(input));
     } catch {
       return plain();
     }
 
     const served = async (context: unknown) => {
-      const answer = await ask(body);
-      record(answer.outcome, 'reason' in answer ? answer.reason : undefined);
+      const answer = await ask(
+        JSON.stringify({ input: rawInput, headers: pickShadowHeaders(forwarded) }),
+        req
+      );
+      record(answer.outcome, req, 'reason' in answer ? answer.reason : undefined);
       if (answer.outcome === 'served') return answer.value;
       return node(context);
     };
 
-    const compared = async (context: unknown) => {
-      record('parity');
-      parityInFlight++;
-      let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        parityInFlight--;
-      };
-      const go = ask(body);
-      let value: unknown;
+    const sampled = async (context: unknown) => {
+      record('parity', req);
+      const value = await node(context);
       try {
-        value = await node(context);
-      } catch (err) {
-        recordParity('node_error');
-        void go.finally(release);
-        throw err;
+        shadow(forwarded, rawInput, value, config.parityRate);
+      } catch {
+        /* never let the sample reach the page */
       }
-      void go.then((answer) =>
-        schedule(() => {
-          try {
-            recordParity(
-              answer.outcome === 'served'
-                ? compareParity(value, answer.value)
-                : PARITY_RESULT_OF[answer.outcome]
-            );
-          } catch {
-            recordParity('error');
-          } finally {
-            release();
-          }
-        })
-      );
       return value;
     };
 
     return ssg.queryClient.prefetchInfiniteQuery({
       ...options,
-      queryFn: parity ? compared : served,
+      queryFn: parity ? sampled : served,
       initialPageParam: null,
     } as never);
   }
 
-  return { prefetchImageInfinite, ask, parityInFlight: () => parityInFlight };
+  return { prefetchImageInfinite, ask };
 }
 
 export type FeedGoSsrPrefetch = ReturnType<typeof createFeedGoSsrPrefetch>;
@@ -426,12 +301,15 @@ function getInstance(): FeedGoSsrPrefetch {
     config: readFeedGoSsrPrefetchConfig(),
     enabled: (entityId) =>
       isFliptSync(FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_INFINITE, entityId) === true,
-    record: (outcome, reason) =>
-      withMetrics((m) => m.recordFeedGoSsrPrefetch('image.getInfinite', outcome, reason)),
-    recordParity: (result) =>
-      withMetrics((m) => m.recordFeedGoSsrPrefetchParity('image.getInfinite', result)),
-    observeCall: (outcome, seconds) =>
-      withMetrics((m) => m.observeFeedGoSsrCall('image.getInfinite', outcome, seconds)),
+    // The shadow sampler pulls prom-client, so it is loaded only when a sample is posted.
+    shadow: (req, input, value, sampledAt) =>
+      void import('~/server/trpc/feed-go-shadow')
+        .then((m) => m.sampleFeedGoShadowSsrPrefetch(req, input, value, sampledAt))
+        .catch(() => undefined),
+    record: (outcome, req, reason) =>
+      withMetrics((m) => m.recordFeedGoSsrPrefetch('image.getInfinite', outcome, req, reason)),
+    observeCall: (outcome, req, seconds) =>
+      withMetrics((m) => m.observeFeedGoSsrCall('image.getInfinite', outcome, req, seconds)),
   });
   return instance;
 }

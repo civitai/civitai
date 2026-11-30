@@ -1,5 +1,8 @@
 import client from 'prom-client';
 import { instrumentationRegistry, registerInstrumentationMetric } from '@civitai/telemetry/client';
+import { parseVerifiedBotHeader, VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
+import type { SsrPrefetchCallInput } from '~/server/prom/ssr-prefetch-calls.metrics';
+import { ssrPrefetchRequest } from '~/server/prom/ssr-prefetch-calls.metrics';
 
 // ---------------------------------------------------------------------------
 // SSR prefetch via feed-go (see `~/server/trpc/feed-go-ssr-prefetch.ts`)
@@ -9,13 +12,14 @@ import { instrumentationRegistry, registerInstrumentationMetric } from '@civitai
 // test graph). Every label comes from a fixed set, except `reason`, which is feed-go's own fallback
 // reason for a hand-back: a code-defined set in feed-go (its literal fallback reasons and the
 // `input-<key>` reasons of the procedure's known keys), checked against REASON_PATTERN here and
-// `other` otherwise. Nothing is derived from the URL, the input or the viewer.
+// `other` otherwise. `request` is the page request's kind (`ssrPrefetchRequest`) and `bot_class` its
+// verified-crawler class; nothing else is derived from the URL, the input or the viewer.
 //
 // The Node resolver's own prefetches are `civitai_app_ssr_prefetch_calls_total{path="image.getInfinite"}`
 // (ssr-prefetch-calls.metrics.ts): a served answer is not one of them.
 
 /**
- * What became of a page prefetch the switch applies to (`FEED_GO_SSR_PREFETCH_INFINITE` and the URL
+ * What became of a page prefetch the prefetch via feed-go applies to (`FEED_GO_SHADOW_URL`
  * set). The first six are the serving call's ends; the rest are decided before any call.
  */
 export const FEED_GO_SSR_PREFETCH_OUTCOMES = [
@@ -36,8 +40,8 @@ export const FEED_GO_SSR_PREFETCH_OUTCOMES = [
   // The request carries an API credential (feed-go is sent only its presence and hands it back):
   // Node's resolver, without asking.
   'skipped_credential',
-  // Taken for the parity compare (FEED_GO_SSR_PREFETCH_PARITY_RATE): Node's resolver seeded the
-  // state, and feed-go's answer was compared with it (FEED_GO_SSR_PREFETCH_PARITY_RESULTS).
+  // Taken for parity (FEED_GO_SSR_PREFETCH_PARITY_RATE): Node's resolver seeded the state, and its
+  // value was handed to the shadow sampler as an `infinite` sample (feed-go compares it).
   'parity',
 ] as const;
 export type FeedGoSsrPrefetchOutcome = (typeof FEED_GO_SSR_PREFETCH_OUTCOMES)[number];
@@ -53,29 +57,6 @@ export const FEED_GO_SSR_CALL_OUTCOMES = [
 ] as const satisfies readonly FeedGoSsrPrefetchOutcome[];
 export type FeedGoSsrCallOutcome = (typeof FEED_GO_SSR_CALL_OUTCOMES)[number];
 
-/**
- * A parity compare's result: feed-go's decoded answer against Node's resolver's, both written as
- * superjson (shared references dropped), keys in any order. `membership`: the page's item ids differ
- * as a set; `order`: same ids, another order; `fields`: same ids in the same order (or no item list),
- * something else differs. `unsupported`: feed-go handed it back; `not_found` / `rejected` / `timeout` /
- * `error`: no answer to compare; `node_error`: Node's resolver threw; `dropped_overload`:
- * FEED_GO_SSR_PREFETCH_PARITY_MAX_IN_FLIGHT compares were already running (not taken).
- */
-export const FEED_GO_SSR_PREFETCH_PARITY_RESULTS = [
-  'match',
-  'fields',
-  'order',
-  'membership',
-  'unsupported',
-  'not_found',
-  'rejected',
-  'timeout',
-  'error',
-  'node_error',
-  'dropped_overload',
-] as const;
-export type FeedGoSsrPrefetchParityResult = (typeof FEED_GO_SSR_PREFETCH_PARITY_RESULTS)[number];
-
 /** The procedures this prefetch covers (`procedure`). */
 export const FEED_GO_SSR_PREFETCH_PROCEDURES = ['image.getInfinite'] as const;
 export type FeedGoSsrPrefetchProcedure = (typeof FEED_GO_SSR_PREFETCH_PROCEDURES)[number];
@@ -90,7 +71,6 @@ export function reasonLabel(outcome: FeedGoSsrPrefetchOutcome, reason: string | 
 }
 
 const OUTCOMES = 'civitai_app_feed_go_ssr_prefetch_total';
-const PARITY = 'civitai_app_feed_go_ssr_prefetch_parity_total';
 const SECONDS = 'civitai_app_feed_go_ssr_prefetch_call_seconds';
 
 const outcomeCounter = registerInstrumentationMetric(
@@ -101,23 +81,10 @@ const outcomeCounter = registerInstrumentationMetric(
       help:
         'Page prefetches (getServerSideProps) the SSR prefetch via feed-go applies to, by procedure, ' +
         'outcome (served, fallback, not_found, rejected, timeout, error, flag_off, skipped_credential, ' +
-        "parity) and, for a fallback, feed-go's hand-back reason (other when unreadable; none otherwise). " +
-        'Counted only with FEED_GO_SSR_PREFETCH_INFINITE=true or a parity rate, and FEED_GO_SHADOW_URL set.',
-      labelNames: ['procedure', 'outcome', 'reason'],
-      registers: [instrumentationRegistry],
-    })
-);
-
-const parityCounter = registerInstrumentationMetric(
-  PARITY,
-  () =>
-    new client.Counter({
-      name: PARITY,
-      help:
-        "SSR prefetch parity compares (FEED_GO_SSR_PREFETCH_PARITY_RATE): feed-go's answer against " +
-        "Node's resolver's for the same prefetch, by procedure and result (match, fields, order, " +
-        'membership, unsupported, not_found, rejected, timeout, error, node_error, dropped_overload).',
-      labelNames: ['procedure', 'result'],
+        "parity) and, for a fallback, feed-go's hand-back reason (other when unreadable; none otherwise), " +
+        'request (document, next_data, api, none) and bot_class (googlebot, bingbot, none). Counted ' +
+        'only with FEED_GO_SHADOW_URL set.',
+      labelNames: ['procedure', 'outcome', 'reason', 'request', 'bot_class'],
       registers: [instrumentationRegistry],
     })
 );
@@ -128,49 +95,61 @@ const callSeconds = registerInstrumentationMetric(
     new client.Histogram({
       name: SECONDS,
       help:
-        "Wall time of one call to feed-go's SSR serve endpoint from a page prefetch (serving or " +
-        'parity), by procedure and outcome (served, fallback, not_found, rejected, timeout, error); ' +
-        'a served call includes reading and decoding its answer.',
-      labelNames: ['procedure', 'outcome'],
+        "Wall time of one call to feed-go's SSR serve endpoint from a page prefetch (the serving " +
+        'path), by procedure and outcome (served, fallback, not_found, rejected, timeout, error); ' +
+        'request and bot_class as on civitai_app_feed_go_ssr_prefetch_total; a served call includes ' +
+        'reading and decoding its answer.',
+      labelNames: ['procedure', 'outcome', 'request', 'bot_class'],
       buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5],
       registers: [instrumentationRegistry],
     })
 );
 
+const REQUESTS = ['document', 'next_data', 'api', 'none'] as const;
+const BOT_CLASSES = ['googlebot', 'bingbot', 'none'] as const;
+
 // Seed every fixed series at 0 so "none" reads as 0 rather than as an absent series.
 try {
   for (const procedure of FEED_GO_SSR_PREFETCH_PROCEDURES) {
-    for (const outcome of FEED_GO_SSR_PREFETCH_OUTCOMES) {
-      if (outcome !== 'fallback') outcomeCounter.inc({ procedure, outcome, reason: 'none' }, 0);
-    }
-    for (const result of FEED_GO_SSR_PREFETCH_PARITY_RESULTS) {
-      parityCounter.inc({ procedure, result }, 0);
+    for (const request of REQUESTS) {
+      for (const bot_class of BOT_CLASSES) {
+        for (const outcome of FEED_GO_SSR_PREFETCH_OUTCOMES) {
+          if (outcome !== 'fallback') {
+            outcomeCounter.inc({ procedure, outcome, reason: 'none', request, bot_class }, 0);
+          }
+        }
+      }
     }
   }
 } catch {
   /* never throw from telemetry */
 }
 
+/**
+ * The page request's `request` (document, next_data, api, none: `ssrPrefetchRequest`, the labels of
+ * civitai_app_ssr_prefetch_calls_total) and `bot_class` (the verified-crawler header the app decided).
+ */
+export function requestLabels(req: SsrPrefetchCallInput['req']) {
+  return {
+    request: ssrPrefetchRequest(req),
+    bot_class: parseVerifiedBotHeader(req?.headers?.[VERIFIED_BOT_HEADER]) ?? 'none',
+  };
+}
+
 /** Count one prefetch's outcome. Never throws. */
 export function recordFeedGoSsrPrefetch(
   procedure: FeedGoSsrPrefetchProcedure,
   outcome: FeedGoSsrPrefetchOutcome,
+  req: SsrPrefetchCallInput['req'],
   reason?: string
 ): void {
   try {
-    outcomeCounter.inc({ procedure, outcome, reason: reasonLabel(outcome, reason) });
-  } catch {
-    /* never throw from telemetry */
-  }
-}
-
-/** Count one parity compare's result. Never throws. */
-export function recordFeedGoSsrPrefetchParity(
-  procedure: FeedGoSsrPrefetchProcedure,
-  result: FeedGoSsrPrefetchParityResult
-): void {
-  try {
-    parityCounter.inc({ procedure, result });
+    outcomeCounter.inc({
+      procedure,
+      outcome,
+      reason: reasonLabel(outcome, reason),
+      ...requestLabels(req),
+    });
   } catch {
     /* never throw from telemetry */
   }
@@ -180,10 +159,11 @@ export function recordFeedGoSsrPrefetchParity(
 export function observeFeedGoSsrCall(
   procedure: FeedGoSsrPrefetchProcedure,
   outcome: FeedGoSsrCallOutcome,
+  req: SsrPrefetchCallInput['req'],
   seconds: number
 ): void {
   try {
-    callSeconds.observe({ procedure, outcome }, seconds);
+    callSeconds.observe({ procedure, outcome, ...requestLabels(req) }, seconds);
   } catch {
     /* never throw from telemetry */
   }

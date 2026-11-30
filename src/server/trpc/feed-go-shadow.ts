@@ -1005,6 +1005,47 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
     return true;
   }
 
+  /**
+   * A page prefetch's shadow sample (`feed-go-ssr-prefetch.ts`): Node's resolver answered a page's
+   * `image.getInfinite` prefetch in getServerSideProps, so there is no /api/trpc request to sample;
+   * the caller hands over what the request path would have captured instead: the raw tRPC `input`
+   * (the superjson envelope the web client would send), the page request (for the forwarded headers),
+   * the resolver's value and the rate the caller drew this prefetch at (`sampledAt`: the caller has
+   * made the draw, this does not draw again). Posted as an ordinary `infinite` sample to feed-go's
+   * `/internal/shadow/image.getInfinite`, under the same bounds as one: the shared in-flight cap and
+   * the endpoint's per-second bucket (`dropped_*` otherwise), encoded off the request path
+   * (`schedule`). No response headers (a prefetch has none: feed-go compares the body alone). A
+   * request carrying an API credential is not posted. True when the sample was queued. Never throws.
+   */
+  function sampleSsrPrefetch(
+    req: ShadowRequestLike,
+    input: string,
+    value: unknown,
+    sampledAt: number
+  ): boolean {
+    try {
+      const endpoint: FeedGoShadowEndpoint = 'infinite';
+      if (!config.infiniteUrl || !(sampledAt > 0)) return false;
+      if (hasApiCredential(req)) return false;
+      if (!admit(endpoint)) return false;
+      inFlight++;
+      const sample: FeedGoShadowSample = {
+        endpoint,
+        holdsSlot: true,
+        input,
+        headers: pickShadowHeaders(req),
+        sampleRate: effectiveRate(endpoint, Math.min(1, sampledAt)),
+        // `data`, not `envelope`: `send` writes it as superjson, as for a devalue response.
+        captured: { data: value },
+        done: false,
+      };
+      schedule(() => send(sample));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** `beginRest` for `GET /api/v1/images`. */
   function beginV1Images(
     req: ShadowRequestLike,
@@ -1352,6 +1393,7 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
     beginV1Images,
     beginSiteSearch,
     captureSiteSearch,
+    sampleSsrPrefetch,
     probe,
     run,
     capture,
@@ -1447,6 +1489,20 @@ export function beginFeedGoShadowV1Models(
     return sample;
   } catch {
     return undefined;
+  }
+}
+
+/** A page prefetch's shadow sample (see `sampleSsrPrefetch`). Never throws. */
+export function sampleFeedGoShadowSsrPrefetch(
+  req: ShadowRequestLike,
+  input: string,
+  value: unknown,
+  sampledAt: number
+): boolean {
+  try {
+    return getInstance().sampleSsrPrefetch(req, input, value, sampledAt);
+  } catch {
+    return false;
   }
 }
 
