@@ -1,30 +1,41 @@
+import type { MantineSize } from '@mantine/core';
 import { Badge } from '@mantine/core';
-import { IconEyeOff, IconLink, IconLock } from '@tabler/icons-react';
+import { IconFolderOff } from '@tabler/icons-react';
+import { collectionReadPrivacyData } from '~/components/Collections/collection.utils';
 import { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
 
-/** Who can see a folder, for its owner: nothing for a public folder on the profile. */
+const readLabels: Partial<Record<CollectionReadConfiguration, { color: string; label: string }>> = {
+  [CollectionReadConfiguration.Private]: { color: 'red', label: 'Private · only you' },
+  [CollectionReadConfiguration.Unlisted]: { color: 'blue', label: 'Unlisted · link only' },
+};
+
+/** Who can see a folder: nothing for a public folder on the profile. */
 export function FolderPrivacyBadges({
   read,
   hidden,
+  size = 'sm',
 }: {
   read: CollectionReadConfiguration;
   hidden?: boolean;
+  size?: MantineSize;
 }) {
-  if (read === CollectionReadConfiguration.Public && !hidden) return null;
+  const restricted = readLabels[read];
+  if (!restricted && !hidden) return null;
+  const ReadIcon = collectionReadPrivacyData[read].icon;
   return (
     <div className="flex flex-wrap gap-1">
-      {read === CollectionReadConfiguration.Private && (
-        <Badge size="sm" color="red" variant="light" leftSection={<IconLock size={12} />}>
-          Private · only you
-        </Badge>
-      )}
-      {read === CollectionReadConfiguration.Unlisted && (
-        <Badge size="sm" color="blue" variant="light" leftSection={<IconLink size={12} />}>
-          Unlisted · link only
+      {restricted && (
+        <Badge
+          size={size}
+          color={restricted.color}
+          variant="light"
+          leftSection={<ReadIcon size={12} />}
+        >
+          {restricted.label}
         </Badge>
       )}
       {hidden && (
-        <Badge size="sm" color="yellow" variant="light" leftSection={<IconEyeOff size={12} />}>
+        <Badge size={size} color="yellow" variant="light" leftSection={<IconFolderOff size={12} />}>
           Hidden from profile
         </Badge>
       )}

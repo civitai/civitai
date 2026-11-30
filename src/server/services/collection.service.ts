@@ -4435,6 +4435,31 @@ export const getContestsFromEntity = async ({
   return contestEntries;
 };
 
+/**
+ * Who may take an item out of a collection: the item's owner, whoever added every one of its rows
+ * (removal takes them all, so a submitter must not drop someone else's duplicate row with their
+ * own), a manager or a moderator. Deliberately NOT `permissions.write` / `writeReview`: both are
+ * granted to every authenticated user on a Public/Review-write collection regardless of ownership,
+ * so honoring them let anyone delete anyone else's item; a write grant authorizes adding. The
+ * added-by rule is what the save modal's own Remove action offers ("you added this").
+ */
+function canRemoveCollectionItem({
+  ownsItem,
+  rows,
+  userId,
+  permissions,
+  isModerator,
+}: {
+  ownsItem: boolean;
+  rows: { addedById: number | null }[];
+  userId: number;
+  permissions: { manage?: boolean };
+  isModerator?: boolean;
+}) {
+  const addedByCaller = rows.length > 0 && rows.every((row) => row.addedById === userId);
+  return ownsItem || addedByCaller || !!permissions.manage || !!isModerator;
+}
+
 export const removeCollectionItem = async ({
   userId,
   collectionId,
@@ -4498,16 +4523,15 @@ export const removeCollectionItem = async ({
     WHERE "collectionId" = ${collectionId} AND ${idColumn} = ${itemId}
   `;
 
-  // Every row, not some: removal below takes them all, so a submitter must not be able to drop
-  // someone else's duplicate row alongside their own.
-  const addedByCaller = existing.length > 0 && existing.every((row) => row.addedById === userId);
-
-  // Deliberately does NOT accept `permissions.write` / `permissions.writeReview`: both are granted
-  // to every authenticated user on a Public/Review-write collection regardless of ownership, so
-  // honoring them here let anyone delete anyone else's item. A write grant authorizes adding.
-  // `addedByCaller` is what the save modal's own Remove action offers ("you added this"), and
-  // leaving it out here meant that button rendered for a Contributor and then 401'd.
-  if (!isOwner && !addedByCaller && !permissions.manage && !isModerator) {
+  if (
+    !canRemoveCollectionItem({
+      ownsItem: isOwner,
+      rows: existing,
+      userId,
+      permissions,
+      isModerator,
+    })
+  ) {
     throw throwAuthorizationError(
       'You do not have permission to remove items from this collection.'
     );
@@ -5025,12 +5049,15 @@ export async function removeCollectionItems({
     WHERE "collectionId" = ${collectionId} AND ${idColumn} IN (${Prisma.join(ids)})
   `;
 
-  // The single remove's rule, per item: the item's owner, whoever added every one of its rows, a
-  // manager or a moderator.
   for (const id of ids) {
-    const itemRows = rows.filter((row) => row.itemId === id);
-    const addedByCaller = itemRows.length > 0 && itemRows.every((row) => row.addedById === userId);
-    if (ownerOf.get(id) !== userId && !addedByCaller && !permissions.manage && !isModerator)
+    const removable = canRemoveCollectionItem({
+      ownsItem: ownerOf.get(id) === userId,
+      rows: rows.filter((row) => row.itemId === id),
+      userId,
+      permissions,
+      isModerator,
+    });
+    if (!removable)
       throw throwAuthorizationError(
         'You do not have permission to remove items from this collection.'
       );

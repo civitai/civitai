@@ -13,6 +13,7 @@ import {
 } from '@mantine/core';
 import { IconStar, IconStarFilled, IconTrash } from '@tabler/icons-react';
 import clsx from 'clsx';
+import { chunk } from 'lodash-es';
 import { useEffect, useMemo, useState } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { Tooltip } from '~/components/MantineOverlays';
@@ -22,9 +23,9 @@ import {
   folderItemKey,
   useFolderItems,
 } from '~/components/Profile/Folders/folder.utils';
+import { folderAddBatches } from '~/components/Profile/Folders/folder-rows';
 import { FolderThumb } from '~/components/Profile/Folders/FolderThumb';
 import { ShowcaseOwnItemsPicker } from '~/components/Profile/ShowcaseOwnItemsPicker';
-import { BULK_SAVE_MAX_ITEMS } from '~/server/schema/collection.schema';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import type { FolderItemRef } from '~/server/services/profile-folder-reads.service';
 import { CollectionReadConfiguration, CollectionType } from '~/shared/utils/prisma/enums';
@@ -50,11 +51,6 @@ const privacyOptions = [
 ];
 
 const PAGE = 48;
-
-const chunk = <T,>(list: T[], size: number) =>
-  Array.from({ length: Math.ceil(list.length / size) }, (_, i) =>
-    list.slice(i * size, i * size + size)
-  );
 
 /**
  * Edit a folder: its name, description and privacy, what is in it, and which items its card
@@ -139,13 +135,7 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
             type: CollectionType[type],
           });
       }
-      const idsField = { Image: 'imageIds', Model: 'modelIds', Article: 'articleIds' } as const;
-      for (const type of ['Image', 'Model', 'Article'] as const) {
-        const ids = added.filter((item) => item.type === type).map((item) => item.id);
-        // bulkSaveItems takes exactly one id list per call.
-        for (const batch of chunk(ids, BULK_SAVE_MAX_ITEMS))
-          await bulkSave.mutateAsync({ collectionId: folder.id, [idsField[type]]: batch });
-      }
+      for (const batch of folderAddBatches(folder.id, added)) await bulkSave.mutateAsync(batch);
 
       // Off before on, so a swap never needs a ninth slot.
       const storedById = new Map(before.map((item) => [item.collectionItemId, item]));

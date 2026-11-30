@@ -1,4 +1,7 @@
+import { chunk } from 'lodash-es';
+import { BULK_SAVE_MAX_ITEMS } from '~/server/schema/collection.schema';
 import type { FolderRowSchema } from '~/server/schema/profile-folders.schema';
+import type { FolderItemRef } from '~/server/services/profile-folder-reads.service';
 import type { ProfileFolderRow } from '~/server/services/profile-folders.service';
 
 /**
@@ -17,4 +20,16 @@ export function rowsWithFolderToggled(
       return hidden ? { id: f.id, hidden: true } : { id: f.id };
     }),
   }));
+}
+
+const idsField = { Image: 'imageIds', Model: 'modelIds', Article: 'articleIds' } as const;
+
+/** The `bulkSaveItems` inputs that add these items to a folder: one id list per call, as it takes. */
+export function folderAddBatches(collectionId: number, added: FolderItemRef[]) {
+  return (['Image', 'Model', 'Article'] as const).flatMap((type) =>
+    chunk(
+      added.filter((item) => item.type === type).map((item) => item.id),
+      BULK_SAVE_MAX_ITEMS
+    ).map((ids) => ({ collectionId, [idsField[type]]: ids }))
+  );
 }

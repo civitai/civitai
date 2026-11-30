@@ -10,13 +10,15 @@ import {
   Text,
   TextInput,
 } from '@mantine/core';
-import { IconLock, IconPlus, IconSearch } from '@tabler/icons-react';
+import { IconPlus, IconSearch } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
+import { FolderPrivacyBadges } from '~/components/Profile/Folders/FolderPrivacyBadges';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import type { FolderItemType } from '~/server/services/profile-folder-guard';
-import { CollectionReadConfiguration, CollectionType } from '~/shared/utils/prisma/enums';
+import type { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
+import { CollectionType } from '~/shared/utils/prisma/enums';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -122,13 +124,10 @@ export default function AddToFolderModal({ type, id }: AddToFolderModalProps) {
                       <Text size="sm" lineClamp={1}>
                         {folder.name}
                       </Text>
-                      {folder.read !== CollectionReadConfiguration.Public && (
-                        <IconLock
-                          size={12}
-                          className="shrink-0 text-gray-6"
-                          aria-label="Not public"
-                        />
-                      )}
+                      <FolderPrivacyBadges
+                        read={folder.read as CollectionReadConfiguration}
+                        size="xs"
+                      />
                     </Group>
                   }
                 />

@@ -55,7 +55,6 @@ export function FolderCard({
   const [index, setIndex] = useState(0);
   const shownAt = Math.max(0, Math.min(index, items.length - 1));
   const current = items[shownAt];
-  // The two items after the current one, drawn as tilted sheets behind it.
   const sheets =
     items.length > 2
       ? [items[(shownAt + 1) % items.length], items[(shownAt + 2) % items.length]]

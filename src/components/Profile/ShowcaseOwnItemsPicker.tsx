@@ -58,8 +58,7 @@ export function ShowcaseOwnItemsPicker({
   const [search, setSearch] = useState('');
   const [query] = useDebouncedValue(search.trim(), 300);
   const currentUser = useCurrentUser();
-  // getMyImages answers for the signed-in user, so it serves the owner only; it reads the database,
-  // and searches prompts, post titles and post tags.
+  // getMyImages always answers for the signed-in user, so it serves the owner only.
   const viewerIsOwner = currentUser?.id === userId;
   const myImages = trpc.image.getMyImages.useInfiniteQuery(
     {

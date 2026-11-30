@@ -114,10 +114,9 @@ function UserFolderPage() {
           </Button>
         )}
       </Group>
-      {(folder.description ||
-        (folder.isOwner && folder.read !== CollectionReadConfiguration.Public)) && (
+      {(folder.description || folder.read !== CollectionReadConfiguration.Public) && (
         <Group gap="xs">
-          {folder.isOwner && <FolderPrivacyBadges read={folder.read} />}
+          <FolderPrivacyBadges read={folder.read} />
           {folder.description && (
             <Text size="sm" c="dimmed">
               {folder.description}
