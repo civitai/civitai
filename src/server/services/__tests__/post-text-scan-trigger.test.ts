@@ -28,6 +28,7 @@ vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
 
 const { updatePost } = await import('~/server/services/post.service');
 const { scanEntityInBackground } = await import('~/server/services/text-scan/submit');
+const { postMentionsSql } = await import('~/server/notifications/mention.notifications');
 
 const OWNER = 10;
 const owner = { id: OWNER, isModerator: false } as SessionUser;
@@ -94,5 +95,78 @@ describe('post text scan triggers', () => {
     await pg.db.exec(`UPDATE "Post" SET "publishedAt" = now() + interval '1 day' WHERE id = 5`);
     await updatePost({ id: 5, user: owner, detail: 'Edited detail' });
     expect(scanEntityInBackground).toHaveBeenCalledWith({ entityType: 'Post', entityId: 5 });
+  });
+});
+
+// The rescan is fire-and-forget (mocked out here, as if it never ran), so the edit itself has to
+// stop the old verdict vouching for the new text.
+describe('an edit to a scanned, published post', () => {
+  const LAST_SENT = new Date(Date.now() - 60 * 60_000).toISOString();
+  const mention = '<span data-type="mention" data-id="mention:2">@u2</span>';
+
+  beforeAll(async () => {
+    await pg.db.exec(`
+      ALTER TABLE "Post" ADD COLUMN title text, ADD COLUMN detail text,
+        ADD COLUMN "updatedAt" timestamp(3), ADD COLUMN "nsfwLevel" int NOT NULL DEFAULT 1,
+        ADD COLUMN "tosViolation" boolean NOT NULL DEFAULT false,
+        ADD COLUMN unlisted boolean NOT NULL DEFAULT false,
+        ADD COLUMN availability text NOT NULL DEFAULT 'Public';
+      ALTER TABLE "Model" ADD COLUMN poi boolean NOT NULL DEFAULT false;
+      CREATE TABLE "User" (
+        id int PRIMARY KEY, username text, "bannedAt" timestamp(3), "deletedAt" timestamp(3),
+        muted boolean NOT NULL DEFAULT false, "browsingLevel" int NOT NULL DEFAULT 1
+      );
+      INSERT INTO "User" (id, username) VALUES (${OWNER}, 'owner'), (2, 'u2');
+      CREATE TABLE "EntityModeration" (
+        "entityType" text, "entityId" int, status text, "updatedAt" timestamp(3)
+      );
+      CREATE TABLE "TextScanHold" ("entityType" text, "entityId" int, label text, status text);
+      CREATE TABLE "UserEngagement" ("userId" int, "targetUserId" int, type text);
+      CREATE TABLE "UserNotificationSettings" ("userId" int, type text);
+    `);
+  });
+
+  beforeEach(async () => {
+    await pg.db.exec(`
+      TRUNCATE "EntityModeration";
+      UPDATE "Post" SET "publishedAt" = now() - interval '1 day', detail = '<p>hello</p>',
+        "updatedAt" = now() - interval '1 day' WHERE id = 5;
+      INSERT INTO "EntityModeration" VALUES ('Post', 5, 'Succeeded', now() - interval '1 day');
+    `);
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      const q = Prisma.sql(strings, ...(values as never[]));
+      return (await pg.db.query(q.text, q.values as unknown[])).affectedRows ?? 0;
+    }) as never);
+    dbMock.dbWrite.post.findUnique.mockImplementation(
+      (async () =>
+        (await pg.db.query(`SELECT title, detail FROM "Post" WHERE id = 5`)).rows[0]) as never
+    );
+    dbMock.dbWrite.post.update.mockImplementation(
+      (async ({ data }: { data: { title?: string | null; detail?: string | null } }) =>
+        (
+          await pg.db.query(
+            `UPDATE "Post" SET title = COALESCE($1, title), detail = COALESCE($2, detail),
+             "updatedAt" = now() WHERE id = 5 RETURNING *`,
+            [data.title ?? null, data.detail ?? null]
+          )
+        ).rows[0]) as never
+    );
+  });
+
+  const recipients = async () =>
+    (await pg.db.query<{ ownerId: number }>(postMentionsSql(LAST_SENT))).rows.map((r) => r.ownerId);
+
+  it('a mention added by the edit is not sent under the old verdict', async () => {
+    await updatePost({ id: 5, user: owner, detail: `<p>hello ${mention}</p>` });
+    expect(await recipients()).toEqual([]);
+  });
+
+  it('a markup-only edit keeps the verdict, since the scanned text is the same', async () => {
+    await pg.db.exec(`UPDATE "Post" SET detail = '<p>hello ${mention}</p>' WHERE id = 5`);
+    await updatePost({ id: 5, user: owner, detail: `<div>hello ${mention}</div>` });
+    expect(await recipients()).toEqual([2]);
   });
 });

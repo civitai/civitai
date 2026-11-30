@@ -131,12 +131,12 @@ const POST_VERDICT_SETTLE = '1 minute';
 
 /**
  * The post's title and description have a text-scan verdict and no csam hold is open on them, as
- * the article reader waits for `ingestion = 'Scanned'`. An edit marks the verdict Pending again, and
- * the verdict callback stamps `updatedAt` (`stampPostTextVerdict`), which re-reads the post.
+ * the article reader waits for `ingestion = 'Scanned'`. An edit to that text marks the verdict
+ * Pending in its own transaction (`markPostTextVerdictStale`).
  *
- * The callback records the verdict before it writes any csam hold, so a verdict counts only once it
- * has settled. The run that skips a post for that reason is less than the lookback after the stamp,
- * so a later run still re-reads it.
+ * The callback writes the verdict row before any csam hold, so a verdict counts only once it is
+ * `POST_VERDICT_SETTLE` old. The stamp (`stampPostTextVerdict`) lands after it, which brings the
+ * post back into the lookback.
  */
 const postTextScannedAndNotHeld = (p: string) => `EXISTS (
             SELECT 1 FROM "EntityModeration" pem

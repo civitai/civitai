@@ -69,15 +69,30 @@ describe('a post whose text verdict lands after its last write', () => {
   });
 
   it('a failed stamp does not fail the verdict', async () => {
-    dbMock.dbWrite.$executeRaw.mockRejectedValueOnce(new Error('db down'));
-    await expect(
-      postTextScanAdapter.applyTextScan?.({
-        entityId: 1,
-        workflowId: 'wf',
-        outcome: { triggeredLabels: [] },
-        subject: { userId: 1, fields: [] },
-        textHash: 'h',
-      } as never)
-    ).resolves.not.toThrow();
+    const args = {
+      entityId: 1,
+      workflowId: 'wf',
+      outcome: { triggeredLabels: [] },
+      subject: { userId: 1, fields: [] },
+      textHash: 'h',
+    } as never;
+    const unstamped = await postTextScanAdapter.applyTextScan?.(args);
+    const stamp = vi.fn();
+    const raw = pgliteRaw(db.pg);
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (strings.join('?').includes('UPDATE "Post" SET "updatedAt"')) {
+        stamp();
+        throw new Error('db down');
+      }
+      return raw.executeRaw(strings, ...values);
+    }) as never);
+
+    const result = await postTextScanAdapter.applyTextScan?.(args);
+
+    expect(stamp).toHaveBeenCalledTimes(1);
+    expect(result).toEqual(unstamped);
   });
 });
