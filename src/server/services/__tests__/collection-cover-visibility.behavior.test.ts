@@ -611,6 +611,7 @@ describe('upsertCollection with no cover sent', () => {
     vi.mocked(dbMock.dbWrite.collection.update).mockResolvedValue({ id: COLLECTION } as never);
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION,
         name: 'renamed',
         image: null,

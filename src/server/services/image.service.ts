@@ -10,6 +10,7 @@ import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
 import { modelNotWithheldSql } from '~/server/utils/model-withheld';
 import { ilikeContains } from '~/server/utils/ilike';
 import {
+  imageOwnerViewerId,
   isSessionOrFullUserKey,
   ownerOrModeratorViewer,
   withModeratorRightsFor,
@@ -4944,7 +4945,7 @@ export const getImageResources = async ({
 }) => {
   const { visibleSignedOut } = await assertImageVisibleToViewer({
     id,
-    userId: ownerView ? viewer?.id : undefined,
+    userId: imageOwnerViewerId(viewer?.id, ownerView),
     isModerator: viewer?.isModerator,
     withSignedOutVerdict: true,
     ownerSeesHeld,

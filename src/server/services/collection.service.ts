@@ -1,3 +1,4 @@
+import { imageOwnerViewerId } from '~/server/auth/full-user-credential';
 import {
   assertMayLoosenImages,
   assertMayLoosenImagesAs,
@@ -1611,6 +1612,8 @@ export const upsertCollection = async ({
     tags,
     ...collectionItem
   } = input;
+  // The cover may be the caller's own image only with the owner's view: a scoped key is no owner.
+  const coverOwnerId = imageOwnerViewerId(userId, input.ownerView);
   // Moderator-only on create and update. System writers that need a mode create the row directly.
   const mode = isModerator ? requestedMode : undefined;
 
@@ -1719,7 +1722,7 @@ export const upsertCollection = async ({
           : null;
       if (
         existingCover &&
-        existingCover.userId !== userId &&
+        existingCover.userId !== coverOwnerId &&
         existingCover.id !== currentCollection.image?.id &&
         !isModerator
       )
@@ -2028,7 +2031,7 @@ export const upsertCollection = async ({
       select: { id: true, userId: true },
     });
   }
-  if (existingCover && existingCover.userId !== userId && !isModerator)
+  if (existingCover && existingCover.userId !== coverOwnerId && !isModerator)
     throw imageUrlUnavailableError();
   if (existingCover) await assertCollectionCoverAllowed(existingCover.id, asModerator);
   if (image && !existingCover) {
@@ -2181,7 +2184,7 @@ export const updateCollectionCoverImage = async ({
 
   await assertImageVisibleToViewer({
     id: imageId,
-    userId: ownerView ? userId : undefined,
+    userId: imageOwnerViewerId(userId, ownerView),
     isModerator,
     confirmBlockOnPrimary: true,
   });

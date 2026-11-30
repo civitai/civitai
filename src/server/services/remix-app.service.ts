@@ -1,4 +1,5 @@
 import { logToAxiom } from '~/server/logging/client';
+import { imageOwnerViewerId } from '~/server/auth/full-user-credential';
 import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { CacheTTL } from '~/server/common/constants';
@@ -342,7 +343,7 @@ export const viewerOf = (caller: Pick<RemixAppCaller, 'isGreenDomain' | 'user'>)
 function assertVisible(imageId: number, caller: RemixAppCaller, confirmBlockOnPrimary: boolean) {
   return assertImageVisibleToViewer({
     id: imageId,
-    userId: caller.ownerView ? caller.user.id : undefined,
+    userId: imageOwnerViewerId(caller.user.id, caller.ownerView),
     isModerator: caller.user.isModerator,
     confirmBlockOnPrimary,
   });
@@ -582,7 +583,7 @@ async function resolveTeamRemix(
 ) {
   const { userId: ownerId } = await assertImageVisibleToViewer({
     id: imageId,
-    userId: caller.ownerView ? caller.user.id : undefined,
+    userId: imageOwnerViewerId(caller.user.id, caller.ownerView),
     isModerator: caller.user.isModerator,
     confirmBlockOnPrimary: onPrimary,
   });
