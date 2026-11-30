@@ -45,7 +45,7 @@ export const getBountyEntryHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ entryId: input.id }, ctx.user);
+    await assertBountyVisible({ entryId: input.id }, ownerOrModeratorViewer(ctx));
     const entry = await getEntryById({
       input,
       select: {
@@ -91,7 +91,7 @@ export const getBountyEntryHandler = async ({
     ]);
     const files = await getBountyEntryFilteredFiles({
       id: entry.id,
-      userId: ctx.user?.id,
+      userId: ownerOrModeratorViewer(ctx)?.id,
       isModerator: ctx.user?.isModerator,
     });
 
@@ -265,10 +265,10 @@ export const getBountyEntryFilteredFilesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ entryId: input.id }, ctx.user);
+    await assertBountyVisible({ entryId: input.id }, ownerOrModeratorViewer(ctx));
     const files = await getBountyEntryFilteredFiles({
       ...input,
-      userId: ctx.user?.id,
+      userId: ownerOrModeratorViewer(ctx)?.id,
       isModerator: ctx.user?.isModerator,
     });
 

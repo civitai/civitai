@@ -217,7 +217,10 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
     });
     if (!bounty) throw throwNotFoundError(`No bounty with id ${input.id}`);
     if (
-      !canViewBounty({ availability: bounty.availability, userId: bounty.user?.id ?? null }, user)
+      !canViewBounty(
+        { availability: bounty.availability, userId: bounty.user?.id ?? null },
+        ownerOrModeratorViewer(ctx)
+      )
     )
       throw throwNotFoundError(`No bounty with id ${input.id}`);
 
@@ -303,7 +306,7 @@ export const getBountyEntriesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ bountyId: input.id }, ctx.user);
+    await assertBountyVisible({ bountyId: input.id }, ownerOrModeratorViewer(ctx));
     const limit = input.limit ?? 20;
     const blockedByUsers = (await BlockedByUsers.getCached({ userId: ctx.user?.id })).map(
       (u) => u.id
@@ -425,7 +428,7 @@ export const getBountyBenefactorsHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ bountyId: input.id }, ctx.user);
+    await assertBountyVisible({ bountyId: input.id }, ownerOrModeratorViewer(ctx));
     const benefactors = await getAllBenefactorsByBountyId({
       input: { bountyId: input.id },
       select: { unitAmount: true, user: { select: userWithCosmeticsSelect } },

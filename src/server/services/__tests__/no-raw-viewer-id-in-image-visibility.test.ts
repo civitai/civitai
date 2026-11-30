@@ -21,6 +21,8 @@ const READERS = [
   'getImagesByEntity',
   'getBountyImages',
   'getImagesForBounties',
+  'getImageContestCollectionDetails',
+  'getBountyEntryFilteredFiles',
 ];
 
 const RAW_VIEWER = /\b(userId|viewer):\s*((ctx|caller|viewer)\.user\??(\.id)?|user\??\.id)\b/;

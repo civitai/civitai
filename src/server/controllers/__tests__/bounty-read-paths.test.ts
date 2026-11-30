@@ -1463,6 +1463,58 @@ describe("bounty image reads give a scoped key no owner's view", () => {
     ],
   ];
 
+  it("opens the owner's Private bounty only to the owner's view", async () => {
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue({
+      id: 9,
+      name: 'B',
+      availability: 'Private',
+      poi: false,
+      user: { id: OWNER },
+      details: null,
+      tags: [],
+      meta: {},
+    } as never);
+    await expect(
+      getBountyHandler({ input: { id: 9 }, ctx: session as never })
+    ).resolves.toBeTruthy();
+    await expect(
+      getBountyHandler({ input: { id: 9 }, ctx: scopedKey as never })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it.each([
+    ['the entry list', (ctx: never) => getBountyEntriesHandler({ input: { id: 9 } as never, ctx })],
+    ['the benefactors', (ctx: never) => getBountyBenefactorsHandler({ input: { id: 9 }, ctx })],
+    ['an entry', (ctx: never) => getBountyEntryHandler({ input: { id: 3 }, ctx })],
+    [
+      'the entry files',
+      (ctx: never) => getBountyEntryFilteredFilesHandler({ input: { id: 3 }, ctx }),
+    ],
+  ] as const)('%s checks bounty visibility as no owner on a scoped key', async (_, read) => {
+    await read(scopedKey as never);
+    expect(mockAssert).toHaveBeenLastCalledWith(expect.anything(), undefined);
+    await read(session as never);
+    expect(mockAssert).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: OWNER })
+    );
+  });
+
+  it.each([
+    ['an entry', (ctx: never) => getBountyEntryHandler({ input: { id: 3 }, ctx })],
+    [
+      'the entry files',
+      (ctx: never) => getBountyEntryFilteredFilesHandler({ input: { id: 3 }, ctx }),
+    ],
+  ] as const)("%s reads the entry's files as no owner on a scoped key", async (_, read) => {
+    await read(scopedKey as never);
+    expect(mockGetEntryFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: undefined })
+    );
+    await read(session as never);
+    expect(mockGetEntryFiles).toHaveBeenLastCalledWith(expect.objectContaining({ userId: OWNER }));
+  });
+
   it("tells only the owner's view that the bounty is flagged and appealable", async () => {
     const { TEXT_SCAN_FLAGS_KEY } = await import('~/server/services/text-scan/flag-snapshot');
     dbMock.dbRead.bounty.findUnique.mockResolvedValue({
