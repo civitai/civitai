@@ -233,9 +233,13 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 			c.viewerClass = V1ViewerAPIKey
 		}
 		if listKey {
-			// Decided above as a key Node searches for signed out: its answer is replayed with the key
-			// by the serve-side parity sampler (parityReplaysCredential).
+			// Decided above as a key Node searches for signed out, or (V1ListSignedIn) a full-scope key
+			// answered for its user: either answer is replayed with the key by the serve-side parity
+			// sampler (parityReplaysCredential).
 			c.viewerClass = V1ModelsViewerAPIKeySignedOut
+			if listViewer(ctx) != nil {
+				c.viewerClass = V1ModelsViewerFullKey
+			}
 		}
 		if serving && c.notFound && !c.absent {
 			c.release()
