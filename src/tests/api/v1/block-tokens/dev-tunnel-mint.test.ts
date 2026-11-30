@@ -458,6 +458,8 @@ describe('POST /api/v1/block-tokens — Phase 2 dev-tunnel author-own mint', () 
         sessionId: 'bki_testsession',
         scopes: ['ai:write:budgeted', 'user:read:self'],
         spendGranted: true,
+        // The resolution declares no budget, so the flat dev default.
+        buzzBudget: 1000,
         kind: 'block',
       });
       // DUAL-SINK RELATIONSHIP: the mirror is exactly the Axiom payload plus `event`.
