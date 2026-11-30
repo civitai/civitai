@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { credentialViews } from '~/server/auth/full-user-credential';
 import { NsfwLevel } from '~/server/common/enums';
 import { imageReviewedSql } from '~/server/common/image-visibility';
@@ -11,6 +12,16 @@ import type { MediaCredentialViewer } from '~/server/utils/image-media-visibilit
 import { canViewImageMedia } from '~/server/utils/image-media-visibility';
 import { SONGS_UNAVAILABLE_MESSAGE } from '~/shared/form-graph/generation/audio/song-metadata';
 import { MediaType } from '~/shared/utils/prisma/enums';
+
+/**
+ * The song's lyrics have their own clean text-scan verdict, as SQL over the song `Image` aliased
+ * `alias`. The lyrics reader and the songs search index both show lyrics only under it.
+ */
+export const songLyricsCleanSql = (alias: string) => Prisma.sql`EXISTS (
+  SELECT 1 FROM "EntityModeration" em
+  WHERE em."entityType" = ${TRACK_LYRICS_ENTITY_TYPE} AND em."entityId" = ${Prisma.raw(alias)}.id
+    AND em.status = 'Succeeded' AND em.blocked IS NOT TRUE
+)`;
 
 /**
  * A song's stored lyric lines for its detail view, or null: for a song the viewer may not open, and
@@ -42,11 +53,7 @@ export async function getSongLyrics({
   } AND (i."needsReview" IS NULL OR (i."userId" = ${
     ctx.user?.id ?? null
   }::int AND i."needsReview" <> 'csam'))
-        AND EXISTS (
-          SELECT 1 FROM "EntityModeration" em
-          WHERE em."entityType" = ${TRACK_LYRICS_ENTITY_TYPE} AND em."entityId" = i.id
-            AND em.status = 'Succeeded' AND em.blocked IS NOT TRUE
-        )) AS reviewed,
+        AND ${songLyricsCleanSql('i')}) AS reviewed,
       tl.lines
     FROM "Image" i
     LEFT JOIN "TrackLyrics" tl ON tl."imageId" = i.id

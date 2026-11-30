@@ -256,6 +256,7 @@ import type {
 import { imageMetaOutput, ingestImageSchema } from '~/server/schema/image.schema';
 import type { ImageMetadata, VideoMetadata } from '~/server/schema/media.schema';
 import { imagesMetricsSearchIndex } from '~/server/search-index';
+import { queueSongSearchForImages } from '~/server/search-index/songs-search-queue';
 import {
   queueDocumentsForBlockedImages,
   queueDocumentsForImageMinorChanges,
@@ -8336,7 +8337,13 @@ export async function queueImageSearchIndexUpdate({
   ids: number[];
   action: SearchIndexUpdateQueueAction;
 }) {
-  await imagesMetricsSearchIndex.queueUpdate(ids.map((id) => ({ id, action })));
+  await Promise.all([
+    imagesMetricsSearchIndex.queueUpdate(ids.map((id) => ({ id, action }))),
+    // A miss is caught by the hourly songs refresh, or the nightly cleanup for a deleted song.
+    queueSongSearchForImages(ids, action).catch((error: Error) =>
+      logToAxiom({ name: 'songs-search-queue', type: 'error', message: error.message })
+    ),
+  ]);
 
   if (action === SearchIndexUpdateQueueAction.Delete) {
     await refreshThumbnailCache(ids);

@@ -1,5 +1,6 @@
 import { SONG_LYRICS_MAX_LENGTH } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
+import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
   TRACK_LYRICS_ENTITY_TYPE,
   TRACK_LYRICS_LANGUAGE_ENTITY_TYPE,
@@ -42,6 +43,7 @@ export async function saveGeneratedTrackLyrics({
     create: { imageId, ...data },
     update: data,
   });
+  await queueSongSearchUpdate([imageId]);
   return true;
 }
 
@@ -73,6 +75,7 @@ export async function saveTranscribedTrackLyrics({
     data: [{ imageId, text, lines, source: TrackLyricsSource.transcribed }],
     skipDuplicates: true,
   });
+  if (count > 0) await queueSongSearchUpdate([imageId]);
   return count > 0;
 }
 
