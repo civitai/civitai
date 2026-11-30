@@ -3795,6 +3795,7 @@ const getAllImagesUncaptured = async (
         model3dId: i.model3dId != null && visibleModel3DIds?.has(i.model3dId) ? i.model3dId : null,
         // A pending feed lists the owner's held images; they learn only that one is held.
         needsReview: isModerator ? i.needsReview : ownerVisibleNeedsReview(i.needsReview),
+        metadata: isModerator ? i.metadata : stripBlockProvenanceMetadata(i.metadata),
         meta: imageMeta?.[i.id] ?? null,
         ...feedThumbnailFields(thumbnail, i.nsfwLevel, creatorId, { ownerId, isModerator }),
         // `modelVersionIds` is auto-detected only and `modelVersionIdsManual` is uploader-asserted,

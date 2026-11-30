@@ -30,7 +30,7 @@ const heldRow = (needsReview: string | null) => ({
   ingestion: 'Scanned',
   blockedFor: null,
   needsReview,
-  metadata: null,
+  metadata: { width: 10, ruleId: 12, ruleReason: 'rule-reason-text' },
   createdAt: new Date(0),
   sortAt: new Date(0),
 });
@@ -50,7 +50,7 @@ async function pendingFeed(needsReview: string | null, isModerator: boolean) {
     user: { id: isModerator ? 5 : OWNER, isModerator },
     userId: OWNER,
   } as unknown as Parameters<typeof getAllImages>[0]);
-  return result.items.map((x) => x.needsReview);
+  return result.items.map((x) => ({ needsReview: x.needsReview, metadata: x.metadata }));
 }
 
 beforeEach(() => {
@@ -62,11 +62,18 @@ describe("getAllImages: the owner's pending feed", () => {
     ['a csam hold', 'csam', 'review'],
     ['a minor hold', 'minor', 'review'],
     ['their appeal', 'appeal', 'appeal'],
-  ])('tells the owner only that %s is held', async (_, needsReview, expected) => {
-    expect(await pendingFeed(needsReview, false)).toEqual([expected]);
+  ])('tells the owner only that %s is held, and no rule', async (_, needsReview, expected) => {
+    expect(await pendingFeed(needsReview, false)).toEqual([
+      { needsReview: expected, metadata: { width: 10 } },
+    ]);
   });
 
-  it('gives a moderator the hold as stored', async () => {
-    expect(await pendingFeed('csam', true)).toEqual(['csam']);
+  it('gives a moderator the hold and the rule as stored', async () => {
+    expect(await pendingFeed('csam', true)).toEqual([
+      {
+        needsReview: 'csam',
+        metadata: { width: 10, ruleId: 12, ruleReason: 'rule-reason-text' },
+      },
+    ]);
   });
 });

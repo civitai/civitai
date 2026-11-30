@@ -93,24 +93,40 @@ describe('getPostEditImages thumbnails', () => {
 describe('getPostEditImages review holds', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it.each([
-    ['the owner, a csam hold', false, 'csam', 'review'],
-    ['the owner, a poi hold', false, 'poi', 'review'],
-    ['the owner, their appeal', false, 'appeal', 'appeal'],
-    ['the owner, no hold', false, null, null],
-    ['a moderator', true, 'csam', 'csam'],
-  ])('%s', async (_label, asModerator, needsReview, expected) => {
+  const RULE = { ruleId: 12, ruleReason: 'rule-reason-text' };
+  async function edit(needsReview: string | null, isModerator: boolean, asModerator: boolean) {
     vi.mocked(dbMock.dbRead.image.findMany).mockResolvedValue([
-      { ...row(7, 0), needsReview },
+      { ...row(7, 0), needsReview, metadata: { width: 10, ...RULE } },
     ] as never);
-
-    const images = await getPostEditImages({
+    const [image] = await getPostEditImages({
       id: 1,
-      user: { id: 1, isModerator: asModerator } as SessionUser,
+      user: { id: 1, isModerator } as SessionUser,
       servableLevels: allBrowsingLevelsFlag,
       asModerator,
     });
+    return image;
+  }
 
-    expect(images.map((x) => x.needsReview)).toEqual([expected]);
+  it.each([
+    ['a csam hold', 'csam', 'review'],
+    ['a poi hold', 'poi', 'review'],
+    ['their appeal', 'appeal', 'appeal'],
+    ['no hold', null, null],
+  ])('tells the owner only that %s is held, and no rule', async (_, needsReview, expected) => {
+    const image = await edit(needsReview, false, false);
+    expect(image.needsReview).toBe(expected);
+    expect(image.metadata).toEqual({ width: 10 });
+  });
+
+  it('gives a moderator the hold and the rule as stored', async () => {
+    const image = await edit('csam', true, true);
+    expect(image.needsReview).toBe('csam');
+    expect(image.metadata).toMatchObject(RULE);
+  });
+
+  it('goes by the moderator view, not the flag: a narrow key gets neither', async () => {
+    const image = await edit('csam', true, false);
+    expect(image.needsReview).toBe('review');
+    expect(image.metadata).toEqual({ width: 10 });
   });
 });

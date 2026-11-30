@@ -72,6 +72,7 @@ import { editPostImageSelect, postSelect } from '~/server/selectors/post.selecto
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { ownerBlockedNotice } from '~/server/utils/image-media-visibility';
 import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
+import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
 import { simpleTagSelect } from '~/server/selectors/tag.selector';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
@@ -986,7 +987,11 @@ async function combinePostEditImageData(
       const row = {
         ...image,
         needsReview: asModerator ? image.needsReview : ownerVisibleNeedsReview(image.needsReview),
-        metadata: image.metadata as PreprocessFileReturnType['metadata'],
+        metadata: (asModerator
+          ? image.metadata
+          : stripBlockProvenanceMetadata(
+              image.metadata as Record<string, unknown> | null
+            )) as PreprocessFileReturnType['metadata'],
         tags: tags.filter((x) => x.imageId === image.id),
         tools: image.tools.map(({ notes, tool }) => ({ ...tool, notes })),
         techniques: image.techniques.map(({ notes, technique }) => ({ ...technique, notes })),
