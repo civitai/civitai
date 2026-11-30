@@ -59,7 +59,10 @@ export async function assertCollectionItemsVisibleToViewer({
   ids: number[];
   userId?: number;
   isModerator?: boolean;
-  /** `credentialViews(ctx).asOwner`: without it an image's owner reads as no one. Images only. */
+  /**
+   * `credentialViews(ctx).asOwner`: without it an image's owner reads as no one. Images only, so a
+   * caller adding models, posts or articles passes `false`.
+   */
   ownerView: boolean;
 }) {
   const wanted = [...new Set(ids)];

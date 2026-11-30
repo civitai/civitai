@@ -1,3 +1,4 @@
+import { imageOwnerViewerId } from '~/server/auth/full-user-credential';
 import type { Prisma } from '@prisma/client';
 import { env } from '~/env/server';
 import type { ComponentFileType, ModelFileType } from '~/server/common/constants';
@@ -143,10 +144,13 @@ export const getFileWithPermission = async ({
   fileId,
   userId,
   isModerator,
+  ownerView,
 }: {
   fileId: number;
   userId?: number;
   isModerator?: boolean;
+  /** The request carries the owner's view (a session or a full-scope key). */
+  ownerView: boolean;
 }) => {
   const file = await dbRead.file.findUnique({
     where: { id: fileId },
@@ -161,6 +165,7 @@ export const getFileWithPermission = async ({
         id: file.entityId,
         userId,
         isModerator,
+        ownerView,
       });
       if (!bountyEntryFiles.some((x) => x.id === fileId && !!x.url)) {
         return null;
@@ -174,7 +179,9 @@ export const getFileWithPermission = async ({
         select: { availability: true, userId: true },
       });
       if (!article) return isModerator ? file : null;
-      return canViewArticle(article, { id: userId, isModerator }) ? file : null;
+      return canViewArticle(article, { id: imageOwnerViewerId(userId, ownerView), isModerator })
+        ? file
+        : null;
     }
     default:
       return file;

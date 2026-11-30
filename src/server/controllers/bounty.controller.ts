@@ -93,6 +93,7 @@ export const getInfiniteBountiesHandler = async ({
   ctx: Context;
 }) => {
   const { user } = ctx;
+  const ownerViewer = ownerOrModeratorViewer(ctx);
   const limit = (input.limit ?? 10) + 1;
   const userId = input.userId ?? user?.id;
 
@@ -142,7 +143,7 @@ export const getInfiniteBountiesHandler = async ({
     const [images, textRated, showsImage] = await Promise.all([
       getImagesForBounties({
         bountyIds: bountIds,
-        userId: ownerOrModeratorViewer(ctx)?.id,
+        userId: ownerViewer?.id,
         isModerator: user?.isModerator,
         ...reportListedViewerOf(ctx),
       }),
@@ -172,8 +173,8 @@ export const getInfiniteBountiesHandler = async ({
                   image.nsfwLefel
                 ),
               }))
-              .filter(keepsMinorRule(ownerOrModeratorViewer(ctx)))
-              .map(withoutOthersModerationFields(ownerOrModeratorViewer(ctx))),
+              .filter(keepsMinorRule(ownerViewer))
+              .map(withoutOthersModerationFields(ownerViewer)),
             ctx
           );
           // if there are no images, we don't want to show the bounty
@@ -197,6 +198,7 @@ export const getInfiniteBountiesHandler = async ({
 export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ctx: Context }) => {
   try {
     const { user } = ctx;
+    const ownerViewer = ownerOrModeratorViewer(ctx);
     const bounty = await getBountyById({
       ...input,
       select: {
@@ -219,7 +221,7 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
     if (
       !canViewBounty(
         { availability: bounty.availability, userId: bounty.user?.id ?? null },
-        ownerOrModeratorViewer(ctx)
+        ownerViewer
       )
     )
       throw throwNotFoundError(`No bounty with id ${input.id}`);
@@ -232,7 +234,6 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
       if (blocked) throw throwNotFoundError();
     }
 
-    const ownerViewer = ownerOrModeratorViewer(ctx);
     const isOwner = !!ownerViewer && ownerViewer.id === bounty.user?.id;
     const poiFlagged = isOwner && isBountyFlagAppealable(bounty);
     const poiAppeal =
@@ -248,7 +249,7 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
     const [images, textRated, showsImage] = await Promise.all([
       getBountyImages({
         id: bounty.id,
-        userId: ownerOrModeratorViewer(ctx)?.id,
+        userId: ownerViewer?.id,
         isModerator: user?.isModerator,
         ...reportListedViewerOf(ctx),
       }),
@@ -306,7 +307,8 @@ export const getBountyEntriesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ bountyId: input.id }, ownerOrModeratorViewer(ctx));
+    const ownerViewer = ownerOrModeratorViewer(ctx);
+    await assertBountyVisible({ bountyId: input.id }, ownerViewer);
     const limit = input.limit ?? 20;
     const blockedByUsers = (await BlockedByUsers.getCached({ userId: ctx.user?.id })).map(
       (u) => u.id
@@ -357,7 +359,7 @@ export const getBountyEntriesHandler = async ({
         imagesPerId: 4,
         include: ['tags'],
         isModerator: ctx.user?.isModerator,
-        userId: ownerOrModeratorViewer(ctx)?.id,
+        userId: ownerViewer?.id,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         seesReportListed: seesReportListed(ctx),
       }),

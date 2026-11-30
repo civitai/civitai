@@ -3699,7 +3699,6 @@ export const toggleBookmarked = async ({
       ids: [entityId],
       userId,
       isModerator,
-      // Bookmarks hold models and articles: the image owner view does not apply.
       ownerView: false,
     });
     // Race #2: the collection item is guarded by prod-only partial unique indexes

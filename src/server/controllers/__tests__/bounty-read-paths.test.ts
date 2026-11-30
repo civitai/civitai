@@ -1519,12 +1519,15 @@ describe("bounty image reads give a scoped key no owner's view", () => {
       (ctx: never) => getBountyEntryFilteredFilesHandler({ input: { id: 3 }, ctx }),
     ],
   ] as const)("%s reads the entry's files as no owner on a scoped key", async (_, read) => {
+    // The caller's own id stays for a benefactor's paid unlock; only the owner view is dropped.
     await read(scopedKey as never);
     expect(mockGetEntryFiles).toHaveBeenLastCalledWith(
-      expect.objectContaining({ userId: undefined })
+      expect.objectContaining({ userId: OWNER, ownerView: false })
     );
     await read(session as never);
-    expect(mockGetEntryFiles).toHaveBeenLastCalledWith(expect.objectContaining({ userId: OWNER }));
+    expect(mockGetEntryFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: OWNER, ownerView: true })
+    );
   });
 
   it.each([

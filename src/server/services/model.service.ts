@@ -5125,7 +5125,6 @@ export const upsertModel = async (
             isModerator,
             modelId: id,
             type: 'Model',
-            // A model item: the image owner view does not apply.
             ownerView: false,
           },
         }).catch((error) =>
@@ -7667,7 +7666,6 @@ async function addModelToShowcaseCollection({
       type: 'Model',
       userId,
       isModerator,
-      // A model item: the image owner view does not apply.
       ownerView: false,
     },
   });

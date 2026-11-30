@@ -80,6 +80,8 @@ export default PublicEndpoint(
     const file = await getFileWithPermission({
       fileId,
       userId: user?.id,
+      // A scoped key is no owner of the entry or article the file belongs to.
+      ownerView: credential.ownerView,
       isModerator: user?.isModerator,
     });
 

@@ -22,14 +22,23 @@ const READERS = [
   'getBountyImages',
   'getImagesForBounties',
   'getImageContestCollectionDetails',
-  'getBountyEntryFilteredFiles',
 ];
 
-const RAW_VIEWER = /\b(userId|viewer):\s*((ctx|caller|viewer)\.user\??(\.id)?|user\??\.id)\b/;
+const RAW_VIEWER = /\b(userId|viewer):\s*((ctx|caller|viewer)\.user[?!]?(\.id)?|user[?!]?\.id)\b/;
+/** A `userId` bound straight from the request's user, as `const userId = ctx.user?.id` or `const { id: userId } = ctx.user`. */
+const RAW_BINDING =
+  /\b(?:const|let)\s+(?:userId\s*=\s*(?:ctx|caller|viewer)\.user[?!]?\.id|\{[^}]*\bid:\s*userId\b[^}]*\}\s*=\s*(?:ctx|caller)\.user\b)/;
+/** A call argument naming `userId` by shorthand (`{ id, userId }`). */
+const SHORTHAND_USER_ID = /[{,]\s*userId\s*[,}]/;
 
 /** The argument text of every call to `name` in `source`, by bracket matching. */
 function callArgs(source: string, name: string): string[] {
-  const found: string[] = [];
+  return calls(source, name).map((c) => c.args);
+}
+
+/** Each call to `name` in `source`: its argument text and where the call starts. */
+function calls(source: string, name: string): { args: string; at: number }[] {
+  const found: { args: string; at: number }[] = [];
   const call = new RegExp(`\\b${name}\\(`, 'g');
   for (const match of source.matchAll(call)) {
     let depth = 0;
@@ -37,12 +46,23 @@ function callArgs(source: string, name: string): string[] {
     for (let i = start; i < source.length; i++) {
       if (source[i] === '(') depth++;
       else if (source[i] === ')' && --depth === 0) {
-        found.push(source.slice(start, i + 1));
+        found.push({ args: source.slice(start, i + 1), at: match.index });
         break;
       }
     }
   }
   return found;
+}
+
+/** The text from the start of the top-level declaration holding `at` up to `at`. */
+function enclosingDeclaration(source: string, at: number): string {
+  const before = source.slice(0, at);
+  const start = Math.max(
+    ...['\nexport ', '\nfunction ', '\nasync function ', '\nconst '].map((s) =>
+      before.lastIndexOf(s)
+    )
+  );
+  return before.slice(Math.max(start, 0));
 }
 
 function offenders(): string[] {
@@ -57,8 +77,11 @@ function offenders(): string[] {
   for (const file of files) {
     const source = readFileSync(file, 'utf8');
     for (const name of READERS)
-      for (const args of callArgs(source, name))
+      for (const { args, at } of calls(source, name)) {
         if (RAW_VIEWER.test(args)) out.push(`${file}: ${name}(${args.match(RAW_VIEWER)?.[0]})`);
+        else if (SHORTHAND_USER_ID.test(args) && RAW_BINDING.test(enclosingDeclaration(source, at)))
+          out.push(`${file}: ${name}(userId shorthand)`);
+      }
   }
   return out;
 }
@@ -75,5 +98,15 @@ describe('image visibility readers get the owner view only from the credential',
       RAW_VIEWER.test(a)
     );
     expect(hits).toHaveLength(3);
+  });
+
+  it('the matcher sees a shorthand userId bound from the request user, and a non-null id', () => {
+    const shorthand = `const userId = ctx.user?.id; assertImageVisibleToViewer({ id, userId });`;
+    const destructured = `const { id: userId } = ctx.user; getImage({ id, userId, isModerator });`;
+    const gated = `const userId = ownerOrModeratorViewer(ctx)?.id; getImage({ id, userId });`;
+    expect(RAW_BINDING.test(shorthand) && SHORTHAND_USER_ID.test('({ id, userId })')).toBe(true);
+    expect(RAW_BINDING.test(destructured)).toBe(true);
+    expect(RAW_BINDING.test(gated)).toBe(false);
+    expect(RAW_VIEWER.test('({ id, userId: ctx.user!.id })')).toBe(true);
   });
 });

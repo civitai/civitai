@@ -64,15 +64,21 @@ function presentedBearer(req: NextApiRequest, context: Context | undefined): boo
  *
  * `effectiveUser` is the user to authorize with: moderator rights come only from a cookie session
  * or a full-scope personal key, whatever the scope check says. The internal system account, whose
- * keys are limited to read scopes, keeps them by its id.
+ * keys are limited to read scopes, keeps them by its id. `ownerView` is the same rule for the
+ * owner's view of their own content: a cookie session or a full-scope key.
  */
 export function downloadCredentialGate(
   req: NextApiRequest,
   user: SessionUser | undefined,
   requirement: Requirement
-): { outcome: 'session' | 'allowed' | 'refused'; effectiveUser: SessionUser | undefined } {
+): {
+  outcome: 'session' | 'allowed' | 'refused';
+  effectiveUser: SessionUser | undefined;
+  ownerView: boolean;
+} {
   const context = (req as NextApiRequest & { context?: Context }).context;
-  if (!presentedBearer(req, context)) return { outcome: 'session', effectiveUser: user };
+  if (!presentedBearer(req, context))
+    return { outcome: 'session', effectiveUser: user, ownerView: true };
 
   let effectiveUser = user;
   if (user && withholdsModerator(user, context)) effectiveUser = { ...user, isModerator: false };
@@ -83,7 +89,11 @@ export function downloadCredentialGate(
   const allowed =
     typeof scope === 'bigint' &&
     (scope === TokenScope.Full || required.some((bit) => hasScope(scope, bit)));
-  return { outcome: allowed ? 'allowed' : 'refused', effectiveUser };
+  return {
+    outcome: allowed ? 'allowed' : 'refused',
+    effectiveUser,
+    ownerView: isFullScopeUserKey(context),
+  };
 }
 
 /** Key id and kind only. */
