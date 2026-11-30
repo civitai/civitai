@@ -9,9 +9,11 @@ import { type PnpmDepSets, pnpmProjectDocument, pnpmResolvedVersion } from './pn
  * THE OUTDATED-SDK CHECK, server half. The platform publishes a minimum version for each package
  * in `PLATFORM_SDK_FLOORS` (`GET /api/v1/blocks/sdk-floor`). `civitai app submit` refuses below it
  * unless the author passes `--allow-outdated-sdk`, and then sends what it found as
- * `sdkFloorOverride`. The server never refuses: it reads the bundle's own lockfile, answers a
+ * `sdkFloorOverride`. This check never refuses: it reads the bundle's own lockfile, answers a
  * `sdk-below-floor` advisory per package below the minimum (so a CLI that predates the check is
- * still told), and records both its own reading and the client's override for the moderator.
+ * still told), and records both its own reading and the client's override for the moderator. The
+ * one hard refusal, which the override does not bypass, is an app that declares storage on
+ * `@civitai/sdk` older than 0.33 (`storage-sdk-floor.ts`), checked before this one.
  *
  * The INSTALLED version is read from the lockfile, never package.json's range: a `^0.31.0` range
  * says nothing about what the build installs, and on 0.x a caret never leaves its minor.

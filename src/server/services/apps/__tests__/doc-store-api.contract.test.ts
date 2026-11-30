@@ -2491,18 +2491,9 @@ describe('the public write answers carry no store seq or record id', () => {
   afterEach(() => {
     h.unchangedWritesApps = new Set();
   });
-  // A presented document, levels off: exactly these top-level fields.
-  const DOC_FIELDS = [
-    'author',
-    'counters',
-    'createdAt',
-    'data',
-    'key',
-    'marks',
-    'updatedAt',
-    'version',
-    'viewer',
-  ];
+  // A presented document, levels off: exactly these top-level fields (no `counters`, `marks` or
+  // `viewer`: section (a)).
+  const DOC_FIELDS = ['author', 'createdAt', 'data', 'key', 'updatedAt', 'version'];
   const expectPublicDoc = (r: Reply, status: number) => {
     expect(r.status).toBe(status);
     expect(Object.keys(r.body as object).sort()).toEqual(DOC_FIELDS);
@@ -3288,6 +3279,30 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
     } finally {
       h.unchangedWritesApps = new Set();
     }
+  });
+
+  it('a write and a read through an import carry no counters, marks or viewer', async () => {
+    const { S, C } = importApps();
+    await grant(VIEWER_IDS.v1, C, S);
+    grantPublishInSource(VIEWER_IDS.v1, S);
+    const c = await as(C, VIEWER_IDS.v1);
+    const from = { from: S.blockId };
+    const put = await call({
+      token: c,
+      method: 'PUT',
+      path: '/board/i1',
+      query: from,
+      body: { data: { title: 'x' } },
+    });
+    const got = await call({ token: c, method: 'GET', path: '/board/i1', query: from });
+    const legacy = (b: unknown) =>
+      ['counters', 'marks', 'viewer'].filter((k) => k in (b as object));
+    expect([put.status, got.status, (got.body as { data: unknown }).data]).toEqual([
+      200,
+      200,
+      { title: 'x' },
+    ]);
+    expect([legacy(put.body), legacy(got.body)]).toEqual([[], []]);
   });
 
   it('without a grant: 403 consent_required naming the scope and the source', async () => {
@@ -4812,14 +4827,11 @@ describe('content levels (app-blocks-shared-doc-levels): read gate and read-only
     expect(got.status).toBe(200);
     expect(Object.keys(got.body as object).sort()).toEqual([
       'author',
-      'counters',
       'createdAt',
       'data',
       'key',
-      'marks',
       'updatedAt',
       'version',
-      'viewer',
     ]);
     expect(await stored(A.id, 'p1')).toEqual({ level: null, rating_status: null });
   });
@@ -5812,11 +5824,11 @@ describe('viewer-keyed documents', () => {
 // ---------------------------------------------------------------------------
 // Rollout step 5 (docs/app-storage-generic-core.md): marks, counters, their tallies, counter
 // documents and server-side publish are REMOVED. Pinned here:
-//   (a) every document reply still carries `counters: {}`, `marks: {}` and `viewer`, because
-//       `@civitai/sdk` 0.14 through 0.32 refuses a document without them (its `toDocument`, the
-//       same code in each of those releases, ported below as `sdk030ToDocument` and checked
-//       against a reply that lacks them). They stay while any approved app runs 0.32 or older.
-//       An info reply's collections, by contrast, carry no `counters` or `marks` (see (b));
+//   (a) no document reply carries `counters`, `marks` or `viewer`. `@civitai/sdk` 0.14 through
+//       0.32 refuses such a reply (its `toDocument`, the same code in each of those releases,
+//       ported below as `sdk030ToDocument`), which is why an app that declares storage cannot be
+//       submitted or approved on one (`storage-sdk-floor.ts`). An info reply's collections carry
+//       no `counters` or `marks` either (see (b));
 //   (b) approved manifests that still DECLARE marks, counters or `write: "none"` (the shapes two
 //       approved apps hold) keep parsing and serving: their plain documents work, the
 //       declarations are inert, and `write: "none"` is read-only, never `own`;
@@ -5960,7 +5972,11 @@ const NO_TALLY_ROWS = { doc_tally: 0, doc_mark: 0, mark_head: 0 };
 // (a) The SDK compatibility fields
 // ---------------------------------------------------------------------------
 
-describe('(a) every document reply carries empty counters, marks and viewer (SDK 0.14-0.32 compatibility)', () => {
+describe('(a) no document reply carries counters, marks or viewer', () => {
+  const LEGACY = ['counters', 'marks', 'viewer'];
+  /** The legacy keys a reply body carries: `[]` is the contract. */
+  const legacyKeys = (d: unknown) => LEGACY.filter((k) => k in (d as object));
+
   it('the port of the SDK parse refuses a reply without them (instrument control)', () => {
     const doc = {
       key: 'k',
@@ -5981,57 +5997,80 @@ describe('(a) every document reply carries empty counters, marks and viewer (SDK
     ).toMatchObject({ key: 'k', counters: {}, marks: {}, viewer: null });
   });
 
-  it('put, get, list and get-many answer counters {}, marks {} and viewer {marks: []} on every collection, a declaring one included; anonymous reads answer viewer null', async () => {
+  it('create, put, an unchanged put, get, list and get-many (signed in) and an anonymous get carry none of them, on a declaring collection too', async () => {
     const app = freshApps('approved', GONE_MANIFEST).A;
-    const t = await goneMint(app, VIEWER_IDS.v1);
-    const anon = await goneMint(app, null);
-    const written = [
-      await goneOk(call({ token: t, method: 'PUT', path: '/prefs/p1', body: { data: { n: 1 } } })),
-      await goneOk(call({ token: t, method: 'PUT', path: '/board/b1', body: { data: { n: 2 } } })),
-      await goneOk(call({ token: t, method: 'PUT', path: '/posts/s1', body: { data: { n: 3 } } })),
-    ];
-    const signedIn = [
-      ...written,
-      await goneOk(call({ token: t, method: 'GET', path: '/posts/s1' })),
-      await goneOk(call({ token: t, method: 'GET', path: '/prefs/p1' })),
-    ];
-    for (const r of signedIn) {
-      expect({
-        counters: goneBody(r).counters,
-        marks: goneBody(r).marks,
-        viewer: goneBody(r).viewer,
-      }).toEqual({
-        counters: {},
-        marks: {},
-        viewer: { marks: [] },
-      });
-      expect(() => sdk030ToDocument(goneBody(r), 'get')).not.toThrow();
-    }
-    const list = await goneOk(call({ token: t, method: 'GET', path: '/posts' }));
-    const many = await goneOk(
-      call({ token: t, method: 'POST', path: '/_get/posts', body: { keys: ['s1'] } })
-    );
-    for (const items of [goneBody(list).items, goneBody(many).items] as Record<
-      string,
-      unknown
-    >[][]) {
-      expect(items.map((d) => [d.key, d.counters, d.marks, d.viewer])).toEqual([
-        ['s1', {}, {}, { marks: [] }],
+    h.unchangedWritesApps = new Set([app.id]);
+    try {
+      const t = await goneMint(app, VIEWER_IDS.v1);
+      const anon = await goneMint(app, null);
+      const put = { token: t, method: 'PUT', path: '/posts/s1', body: { data: { n: 3 } } };
+      const docs: [string, unknown][] = [
+        [
+          'create',
+          goneBody(
+            await goneOk(
+              call({ token: t, method: 'POST', path: '/board', body: { data: {} } }),
+              201
+            )
+          ),
+        ],
+        [
+          'put private',
+          goneBody(
+            await goneOk(call({ token: t, method: 'PUT', path: '/prefs/p1', body: { data: {} } }))
+          ),
+        ],
+        ['put shared', goneBody(await goneOk(call(put)))],
+        ['unchanged put', goneBody(await goneOk(call(put)))],
+        ['get', goneBody(await goneOk(call({ token: t, method: 'GET', path: '/posts/s1' })))],
+        [
+          'get private',
+          goneBody(await goneOk(call({ token: t, method: 'GET', path: '/prefs/p1' }))),
+        ],
+        [
+          'anonymous get',
+          goneBody(await goneOk(call({ token: anon, method: 'GET', path: '/posts/s1' }))),
+        ],
+      ];
+      const list = await goneOk(call({ token: t, method: 'GET', path: '/posts' }));
+      const many = await goneOk(
+        call({ token: t, method: 'POST', path: '/_get/posts', body: { keys: ['s1'] } })
+      );
+      for (const d of goneBody(list).items as unknown[]) docs.push(['list item', d]);
+      for (const d of goneBody(many).items as unknown[]) docs.push(['get-many item', d]);
+      // Every shape answered a document (the list and get-many each held one).
+      expect(docs.map(([op]) => op)).toEqual([
+        'create',
+        'put private',
+        'put shared',
+        'unchanged put',
+        'get',
+        'get private',
+        'anonymous get',
+        'list item',
+        'get-many item',
       ]);
+      expect(docs.map(([op, d]) => [op, legacyKeys(d)])).toEqual(docs.map(([op]) => [op, []]));
+    } finally {
+      h.unchangedWritesApps = new Set();
     }
-    // An anonymous reader of the shared collections: viewer null, the rest the same.
-    for (const path of ['/posts/s1', '/board/b1']) {
-      const r = await goneOk(call({ token: anon, method: 'GET', path }));
-      expect({
-        counters: goneBody(r).counters,
-        marks: goneBody(r).marks,
-        viewer: goneBody(r).viewer,
-      }).toEqual({
-        counters: {},
-        marks: {},
-        viewer: null,
-      });
-      expect(() => sdk030ToDocument(goneBody(r), 'get')).not.toThrow();
+  });
+
+  it('a viewer-keyed `@me` put and get carry none of them', async () => {
+    h.vkOpen = new Map([['votes', true]]);
+    envMock.set({ APP_STORAGE_VIEWER_KEY_SECRET: VK_SECRET });
+    try {
+      const t = await vkMint(vkApp(), VIEWER_IDS.v1);
+      const put = (await vkOk(vkPutMine(t, 'votes', VK_P1, { value: 1 }))).body;
+      const got = (await vkOk(vkGetMine(t, 'votes', VK_P1))).body;
+      expect([(got as { data: unknown }).data, legacyKeys(put), legacyKeys(got)]).toEqual([
+        { value: 1 },
+        [],
+        [],
+      ]);
+    } finally {
+      h.vkOpen = new Map();
+      envMock.set({ APP_STORAGE_VIEWER_KEY_SECRET: undefined });
     }
   });
 });
@@ -6087,10 +6126,10 @@ describe('(b) an approved manifest declaring marks, counters or write "none" kee
     const put = await goneOk(
       call({ token: t, method: 'PUT', path: '/picks/pick-1', body: { data: { choice: 'b' } } })
     );
-    expect([goneBody(put).key, goneBody(put).data, goneBody(put).marks]).toEqual([
+    expect([goneBody(put).key, goneBody(put).data, 'marks' in goneBody(put)]).toEqual([
       'pick-1',
       { choice: 'b' },
-      {},
+      false,
     ]);
     await goneOk(call({ token: t, method: 'PUT', path: '/prefs/me', body: { data: { a: 1 } } }));
     const listed = await goneOk(call({ token: t, method: 'GET', path: '/picks' }));

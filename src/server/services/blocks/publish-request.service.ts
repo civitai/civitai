@@ -1628,6 +1628,14 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     await assertActionsRunRepositoryPinned(dbRead, slug, actionsRunSource);
   }
 
+  // 🔴 THE STORAGE SDK FLOOR: an app that declares storage on `@civitai/sdk` older than 0.33 cannot
+  // parse a document reply, so it is refused here, before anything is stored, whatever
+  // `sdkFloorOverride` says (that override covers only the advisory below). See
+  // `storage-sdk-floor.ts`; approve runs it again.
+  await (
+    await import('./storage-sdk-floor')
+  ).assertStorageSdkFloor(manifest, async () => bundleBuffer);
+
   // Upload bundle to MinIO. PutObject is idempotent on the SHA, so a
   // retry after an upstream error reuses the same key safely.
   const key = await storeBundle(bundleBuffer, bundleSha256);
@@ -4060,6 +4068,18 @@ async function approveRequestUnderClaim(
   if (request.status !== 'pending') {
     throw new Error(`cannot approve a request in status ${request.status}`);
   }
+  // 🔴 THE STORAGE SDK FLOOR, again on the bytes this approve ships: a request queued before the
+  // submit check existed, or through the git-push path (which never runs it), may still install an
+  // `@civitai/sdk` that cannot parse a document reply. Reads the bundle only for a storage app.
+  // See `storage-sdk-floor.ts`.
+  await (
+    await import('./storage-sdk-floor')
+  ).assertStorageSdkFloor(request.manifest, async () => {
+    if (request.bundleKey) return fetchBundleBuffer(request.bundleKey);
+    if (request.forgejoCommitSha)
+      return reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
+    throw new Error(`publish request ${request.id} has neither a bundle nor a commit`);
+  });
   // 🔴 SHARED-CONTENT HTML SINK CHECK (GATE-2 in `shared-content-safety.ts` rests on it): run
   // again on the bytes this approve ships, BEFORE the hold check. A finding whose hold the submit
   // did not place gets it now, and the hold check below refuses it as placed after the review
