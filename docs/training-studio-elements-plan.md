@@ -12,9 +12,12 @@ app's Mantine theme.
 Decisions (Luis, 2026-11-18):
 
 - Convert as much of the UI as possible to Elements. There is no retheme-first stage.
-- Where the kit has no element, build our own on the kit's authoring base (`CivitaiElement` and the
-  `--civitai-*` tokens). These live in a Studio-owned module, not inside `@civitai/components`: the kit
-  keeps app-specific elements out of its size-budgeted bundles.
+- Where the kit has no element, a **generic** one goes into the kit by PR (Koen, 2026-11-25; this
+  replaces the 11-18 rule that kept them in a Studio-owned module). Only app-specific elements, such as
+  the loss graph, stay Studio-owned, because the kit keeps those out of its size-budgeted bundles. Until a
+  kit release ships the contributed ones, the Studio uses its own copies in `src/lib/elements/`
+  (`studio-chip-group`, `studio-icon-button`, `studio-popover`), proposed to the kit as
+  `civitai-chip-group`, `civitai-icon-button` and `civitai-popover`.
 - Reference look: the main app's Mantine UI, the generator and model pages in particular.
 
 ## Existing systems
@@ -104,7 +107,7 @@ Measured on the Select step (Media, Type and Engine rows, Continue button):
 | tooltip | 3 | `civitai-tooltip` |
 | toggle | 2 | `civitai-switch` |
 | select | 2 | `civitai-select` |
-| popover | 2 | **Studio-owned element** (no kit equivalent) |
+| popover | 2 | `civitai-popover` once the kit ships it; `studio-popover` until then |
 | table | 1 | `civitai-table` |
 | slider | 1 | `civitai-slider` |
 | dropdown-menu | 1 | `civitai-menu`, `civitai-menu-item` |
@@ -123,11 +126,14 @@ the embed as well as the standalone app.
 
 0. This plan and the Select-step spike: the Media, Type and Engine rows and the Continue button.
 1. The rest of the Select step and the shared shell: page header, stepper, summary panel, alerts.
-2. Data step (uploads, label editor, tag management), with the first Studio-owned popover
-   (`studio-popover`, a native `popover` panel) for "Set repeats".
+2. Data step (uploads, label editor, tag management), with a popover (`studio-popover`, a native
+   `popover` panel, interim until `civitai-popover` ships) for "Set repeats".
 3. Review step (parameter form, prices, confirm dialogs).
 4. Run detail and My trainings (loss graph as the first Studio-owned element, epoch media cards).
 5. Drop the remaining `@civitai/ui` imports from the Studio.
+6. Once a kit release ships `civitai-chip-group`, `civitai-icon-button` and `civitai-popover`: bump
+   `@civitai/components`, swap each `studio-*` tag for its `civitai-*` element (both screen copies), and
+   delete those three files from `src/lib/elements/`.
 
 ### The flag
 
