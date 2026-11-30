@@ -532,11 +532,13 @@ export type AppStorageFeature =
  *                      `@me` op needs the derivation secret `APP_STORAGE_VIEWER_KEY_SECRET`
  *                      (`503` while it is unset).
  *   - `extensions`     — `extends` (a private collection whose documents extend another app's
- *                      collection, key for key; see {@link APP_STORAGE_EXTENDS_REASONS}). OFF:
- *                      nothing reads an extension merged with its base yet (the SDK merge ships
- *                      separately). Once on, who may ADD or CHANGE an `extends` is still gated per
- *                      author by the Flipt cohort `app-blocks-storage-extensions`
- *                      (`storage-extends.ts`), default-off.
+ *                      collection, key for key; see {@link APP_STORAGE_EXTENDS_REASONS}). ON: the
+ *                      storage info route names each extension's base (`doc-store-api.ts`), for
+ *                      `@civitai/sdk`'s `extended()`. Who may ADD or CHANGE an `extends` is still
+ *                      gated per author by the Flipt cohort `app-blocks-storage-extensions`
+ *                      (`storage-extends.ts`), default-off and failing closed: that cohort is the
+ *                      rollout lever, and switching this back off is the rollback (submit refuses
+ *                      every `extends` as not available, and info stops naming bases).
  *
  * Flip one only in the same change that ships the runtime behind it: an accepted
  * declaration with nothing behind it reads as a working feature to the author and the
@@ -552,7 +554,7 @@ export const APP_STORAGE_ENABLED_FEATURES: Readonly<Record<AppStorageFeature, bo
     hooks: true,
     registryExport: false,
     viewerKeyedDocs: true,
-    extensions: false,
+    extensions: true,
   });
 
 /**

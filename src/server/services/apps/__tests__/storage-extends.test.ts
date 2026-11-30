@@ -6,9 +6,10 @@ import type * as FliptClient from '~/server/flipt/client';
  * cohort, the source app's current approved manifest, and immutability across approved versions.
  * The parser-level reasons are pinned in `block-storage.constants.test.ts`.
  *
- * The `extensions` feature ships OFF. These tests pass it in ON (`extensionsEnabled`); a test
- * that wants it off passes nothing, so it also reads the real compile-time switch. Only Flipt (a
- * process boundary) is mocked; the source manifests, the cohort and the session lookup are inputs.
+ * The `extensions` feature ships ON. These tests pass it in ON (`extensionsEnabled`); a test that
+ * wants it off (the rollback) passes `false`, and a test that pins the shipped value passes
+ * nothing, so it reads the real compile-time switch. Only Flipt (a process boundary) is mocked;
+ * the source manifests, the cohort and the session lookup are inputs.
  */
 
 const h = vi.hoisted(() => ({
@@ -103,7 +104,7 @@ describe('assertStorageExtends', () => {
   });
 
   it('extends_not_available: refused while the feature is off, before anyone is looked up', async () => {
-    h.extensionsEnabled = undefined; // the production switch: off
+    h.extensionsEnabled = false; // the rollback: the switch turned back off
     const err = await refusal(run(extender(NOTES)));
     expect(err?.name).toBe('StorageExtendsRefusal');
     expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_available' }]);
@@ -111,6 +112,15 @@ describe('assertStorageExtends', () => {
       "storage extends: storage.collections.notes.extends is not available yet — extensions of another app's collection arrive in a later phase of App Storage; remove extends for now"
     );
     expect(inCohort).not.toHaveBeenCalled();
+    expect(loadSources).not.toHaveBeenCalled();
+  });
+
+  it('🔴 under the production switch (on), a new extends is decided by the cohort: outside it, extends_not_in_cohort', async () => {
+    h.extensionsEnabled = undefined; // the production switch
+    inCohort.mockResolvedValue(false);
+    const err = await refusal(run(extender(NOTES)));
+    expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_in_cohort' }]);
+    expect(inCohort).toHaveBeenCalledWith(AUTHOR);
     expect(loadSources).not.toHaveBeenCalled();
   });
 
@@ -331,7 +341,7 @@ describe('assertStorageExtends', () => {
 
 describe('storageExtendsErrorsOf (what the submit routes return)', () => {
   it('reads a StorageExtendsRefusal, and the list a manifest refusal carries', async () => {
-    h.extensionsEnabled = undefined; // the production switch: off
+    h.extensionsEnabled = false;
     const err = await refusal(run(extender(NOTES)));
     expect(storageExtendsErrorsOf(err)).toEqual([
       { collection: 'notes', reason: 'extends_not_available' },
