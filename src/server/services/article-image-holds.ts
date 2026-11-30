@@ -1,4 +1,5 @@
 import type { dbRead } from '~/server/db/client';
+import { uuidsIn } from '~/server/utils/article-body-media';
 import { getModelWithheldImageIds } from '~/server/services/collection-cover-visibility';
 import {
   getReportListedHiddenImageIds,
@@ -37,4 +38,20 @@ export async function getPublicWithheldImageIds(
 ) {
   const { withheldByModel, listedHidden } = await getArticleImageHolds({ coverIds: imageIds, db });
   return new Set([...withheldByModel, ...listedHidden]);
+}
+
+/**
+ * The uuids `contents` name, other than `linkedUrls`, that have an `Image` row, lower-cased: for
+ * `readerArticleBody`, which withholds media naming one of them that the article has no link to.
+ */
+export async function getBodyUrlsWithRows(
+  contents: (string | null | undefined)[],
+  linkedUrls: string[],
+  db: Pick<typeof dbRead, 'image'>
+) {
+  const linked = new Set(linkedUrls.map((url) => url.toLowerCase()));
+  const urls = uuidsIn(contents.filter(Boolean).join(' ')).filter((url) => !linked.has(url));
+  if (!urls.length) return new Set<string>();
+  const rows = await db.image.findMany({ where: { url: { in: urls } }, select: { url: true } });
+  return new Set(rows.map((row) => row.url.toLowerCase()));
 }

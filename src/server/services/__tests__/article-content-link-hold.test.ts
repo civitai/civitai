@@ -149,9 +149,16 @@ const tx = {
   $queryRaw: (...a: Parameters<typeof raw.queryRaw>) => raw.queryRaw(...a),
   articleContentLinkHold: holdDelegate,
   image: {
-    findMany: async ({ where }: { where: { url?: { in: string[] }; id?: unknown } }) =>
+    findMany: async ({
+      where,
+    }: {
+      where: { url?: { in: string[] }; userId?: number; id?: unknown };
+    }) =>
       where.url
-        ? q(`SELECT id, url, ingestion FROM "Image" WHERE url = ANY($1)`, [where.url.in])
+        ? q(
+            `SELECT id, url, ingestion, "userId" FROM "Image" WHERE url = ANY($1) AND ($2::int IS NULL OR "userId" = $2)`,
+            [where.url.in, where.userId ?? null]
+          )
         : [],
     findUnique: async () => null,
     createManyAndReturn: async ({ data }: { data: { url: string; userId: number }[] }) => {
@@ -481,15 +488,32 @@ describe('content naming an existing row by url', () => {
     }
   );
 
-  it.each([
-    ["the owner's own image", AUTHOR],
-    ["another user's ordinary image", OTHER],
-  ])('accepts and links %s', async (_, userId) => {
-    const id = await givenRow(userId);
+  it("accepts and links the owner's own image", async () => {
+    const id = await givenRow(AUTHOR);
     expect(await save(null)).toBe('accepted');
     await link();
     expect(await connected()).toEqual([id]);
     expect(queued()).toEqual([id]);
+  });
+
+  it("🔴 refuses another user's image a save adds", async () => {
+    await givenRow(OTHER);
+    expect(await save(null)).toBe('BAD_REQUEST');
+  });
+
+  it("🔴 links no row for another user's image already stored, and makes no copy", async () => {
+    await givenRow(OTHER);
+    expect(await save(CONTENT)).toBe('accepted');
+    await link();
+    expect(await connected()).toEqual([]);
+    expect(queued()).toEqual([]);
+    expect(await rows()).toEqual([KEY]);
+  });
+
+  it("🔴 links no row a moderator's edit created, for an article that is not theirs", async () => {
+    await givenRow(EDITOR);
+    await link({ userId: EDITOR });
+    expect(await connected()).toEqual([]);
   });
 });
 

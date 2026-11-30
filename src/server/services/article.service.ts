@@ -122,7 +122,7 @@ import {
 } from '~/server/services/collection-media-index';
 import { getCategoryTags, getSystemTags } from '~/server/services/system-cache';
 import { isImageOwner } from '~/server/services/util.service';
-import { getArticleImageHolds } from '~/server/services/article-image-holds';
+import { getArticleImageHolds, getBodyUrlsWithRows } from '~/server/services/article-image-holds';
 import { imageAllowedByItsModelSql } from '~/server/services/collection-cover-visibility';
 import {
   handleLogError,
@@ -1028,6 +1028,14 @@ export const getArticleById = async ({
       withoutMinorFlag(image)
     );
     const nonOwner = !isModerator && userId !== article.userId;
+    const rowUrls =
+      nonOwner && article.content
+        ? await getBodyUrlsWithRows(
+            [article.content],
+            bodyImages.map((image) => image.url),
+            dbRead
+          )
+        : undefined;
     const body =
       placeholdered.length && article.content
         ? withheldMediaPlaceholders(article.content, new Set(placeholdered))
@@ -1035,7 +1043,7 @@ export const getArticleById = async ({
     const content = !body
       ? body
       : nonOwner
-      ? readerArticleBody(body, bodyImages, listedHidden).content
+      ? readerArticleBody(body, bodyImages, listedHidden, rowUrls).content
       : isModerator && !withheld.length
       ? body
       : removeBodyMedia(body, { withheld });
@@ -2427,12 +2435,15 @@ export async function assertArticleContentUrlsUsable({
     // primary: guards the save, and a copy recorded moments ago must already refuse.
     const rows = await dbWrite.image.findMany({
       where: { url: { in: added } },
-      select: { id: true },
+      select: { id: true, url: true, userId: true },
     });
     await assertNotDealFileImages(
       rows.map((row) => row.id),
       'used here'
     );
+    const ownUrls = new Set(rows.filter((row) => row.userId === ownerId).map((row) => row.url));
+    if (rows.some((row) => !ownUrls.has(row.url)))
+      throw imageUrlUnavailableError(ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE);
   }
   try {
     // Linking may hold any of these rather than link it, so the hold must be readable first.
@@ -2658,10 +2669,16 @@ export async function linkArticleContentImages({
 
     if (!cleanupOnly) {
       // Batch query: Get all existing images in one query
-      const existingImages = await tx.image.findMany({
+      const rowsByUrl = await tx.image.findMany({
         where: { url: { in: imageUrls } },
-        select: { id: true, url: true, ingestion: true },
+        select: { id: true, url: true, ingestion: true, userId: true },
       });
+      // Only the owner's rows link; a url whose rows are all someone else's gets neither a link
+      // nor a new row.
+      const existingImages = rowsByUrl
+        .filter((img) => img.userId === ownerId)
+        .map(({ userId: _userId, ...img }) => img);
+      const urlsWithRows = new Set(rowsByUrl.map((img) => img.url));
 
       const existingUrlMap = new Map(existingImages.map((img) => [img.url, img]));
       // Still content, so never an orphan, but no connection: it serves its deal or review only.
@@ -2687,9 +2704,7 @@ export async function linkArticleContentImages({
       // Batch create: Missing images (upsert with unique constraint handles races)
       const missingMedia = contentImages.filter(
         (media) =>
-          !existingUrlMap.has(media.url) &&
-          !held.has(media.url) &&
-          !isUnfinishedUploadUrl(media.url)
+          !urlsWithRows.has(media.url) && !held.has(media.url) && !isUnfinishedUploadUrl(media.url)
       );
       const newlyCreatedImages: { id: number; url: string }[] = [];
 
@@ -2746,7 +2761,7 @@ export async function linkArticleContentImages({
       // In cleanupOnly mode, we still need to know which images are in the current content
       // so we can detect orphans. Query by URL to get their IDs.
       const existingImages = await tx.image.findMany({
-        where: { url: { in: imageUrls } },
+        where: { url: { in: imageUrls }, userId: ownerId },
         select: { id: true },
       });
       contentImageIds = existingImages.map((img) => img.id);

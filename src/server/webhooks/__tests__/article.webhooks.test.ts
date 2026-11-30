@@ -38,7 +38,9 @@ async function send(
   articles: unknown[],
   ids: number[] = [],
   listedIds: number[] = [],
-  connections: { entityId: number; image: Record<string, unknown> }[] = []
+  connections: { entityId: number; image: Record<string, unknown> }[] = [],
+  /** Every image row's url, linked or not. */
+  rowUrls: string[] = []
 ) {
   withheld.ids = new Set(ids);
   // The report-listed lookup: the only raw read here.
@@ -58,6 +60,11 @@ async function send(
     prisma: {
       article: { findMany },
       imageConnection: { findMany: vi.fn(async () => connections) },
+      image: {
+        findMany: vi.fn(async ({ where }: { where: { url: { in: string[] } } }) =>
+          rowUrls.filter((url) => where.url.in.includes(url)).map((url) => ({ url }))
+        ),
+      },
       $queryRaw,
     },
   } as never);
@@ -124,6 +131,8 @@ describe('new-article webhook payload', () => {
       listed: '66666666-aaaa-4bbb-8ccc-666666666666',
       blocked: '88888888-aaaa-4bbb-8ccc-888888888888',
       shown: '77777777-aaaa-4bbb-8ccc-777777777777',
+      unlinkedRow: '99999999-aaaa-4bbb-8ccc-999999999999',
+      rowless: '55555555-aaaa-4bbb-8ccc-555555555555',
     };
     const src = (uuid: string) => `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${uuid}/w`;
     const body = Object.values(uuids)
@@ -133,13 +142,21 @@ describe('new-article webhook payload', () => {
       entityId: 1,
       image: { ...image(id), url, minor: false, tosViolation: false, ...extra },
     });
-    const { payload } = await send([{ ...article(null), content: body }], [], [20], [
-      row(20, uuids.listed),
-      row(21, uuids.blocked, { ingestion: 'Blocked' }),
-      row(22, uuids.shown),
-    ] as never);
+    const { payload } = await send(
+      [{ ...article(null), content: body }],
+      [],
+      [20],
+      [
+        row(20, uuids.listed),
+        row(21, uuids.blocked, { ingestion: 'Blocked' }),
+        row(22, uuids.shown),
+      ] as never,
+      [uuids.listed, uuids.blocked, uuids.shown, uuids.unlinkedRow]
+    );
     expect(payload[0].content).not.toContain(uuids.listed);
     expect(payload[0].content).not.toContain(uuids.blocked);
+    expect(payload[0].content).not.toContain(uuids.unlinkedRow);
     expect(payload[0].content).toContain(uuids.shown);
+    expect(payload[0].content).toContain(uuids.rowless);
   });
 });

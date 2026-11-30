@@ -11,7 +11,7 @@ import {
 } from '~/server/selectors/article.selector';
 import { connectionImageExists, imageSelect } from '~/server/selectors/image.selector';
 import { readerArticleBody } from '~/server/utils/article-body-media';
-import { getArticleImageHolds } from '~/server/services/article-image-holds';
+import { getArticleImageHolds, getBodyUrlsWithRows } from '~/server/services/article-image-holds';
 import { getCategoryTags } from '~/server/services/system-cache';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import { createWebhookProcessor } from '~/server/webhooks/base.webhooks';
@@ -59,13 +59,20 @@ export const articleWebhooks = createWebhookProcessor({
         bodyIds: bodyImages.map((connection) => connection.image.id),
         db: prisma,
       });
+      // Each body subtracts its own links, so none are subtracted across articles here.
+      const rowUrls = await getBodyUrlsWithRows(
+        articles.map((article) => article.content),
+        [],
+        prisma
+      );
       // The body as a signed-out reader is served it.
       const publicBody = (articleId: number, content: string | null) =>
         content &&
         readerArticleBody(
           content,
           bodyImages.filter((c) => c.entityId === articleId).map((c) => c.image),
-          listed
+          listed,
+          rowUrls
         ).content;
       const publicCover = (image: (typeof articles)[number]['coverImage']) =>
         image &&

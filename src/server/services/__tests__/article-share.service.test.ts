@@ -578,6 +578,24 @@ describe('getArticleByShareToken: body images', () => {
     expect(sent).not.toContain('"modelRestricted"');
     expect(sent).not.toContain('csam');
   });
+
+  it("🔴 leaves out an image row the article isn't linked to, and keeps a url with no row", async () => {
+    const OTHERS_ROW = '88888888-aaaa-4bbb-8ccc-888888888888';
+    const ROWLESS = '99999999-aaaa-4bbb-8ccc-999999999999';
+    const content = [OTHERS_ROW, ROWLESS]
+      .map((id) => `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${id}/x.jpeg">`)
+      .join('');
+    articles({ content });
+    shareCheck({ textHash: sharedArticleTextHash({ title: `Article ${ARTICLE}`, content }) });
+    dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([] as never);
+    dbMock.dbWrite.image.findMany.mockImplementation((async ({ where }: any) =>
+      [OTHERS_ROW].filter((url) => where.url.in.includes(url)).map((url) => ({ url }))) as never);
+
+    const sent = JSON.stringify(await read(STRANGER));
+
+    expect(sent).not.toContain(OTHERS_ROW);
+    expect(sent).toContain(ROWLESS);
+  });
 });
 
 describe('createArticleShareLink', () => {

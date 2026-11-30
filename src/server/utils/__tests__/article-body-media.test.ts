@@ -181,3 +181,46 @@ describe('what a reader is served of a body image', () => {
     expect(servableBodyImageUrls([image('Scanned')], 1)).toEqual(new Set([MISSING]));
   });
 });
+
+describe('a reader is served only the site images linked to the article', () => {
+  const LINKED = '44444444-4444-4444-8444-444444444444';
+  const OTHERS = '55555555-5555-4555-8555-555555555555';
+  const ROWLESS = '66666666-6666-4666-8666-666666666666';
+  const linked = {
+    id: 4,
+    url: LINKED,
+    ingestion: 'Scanned' as const,
+    nsfwLevel: 1,
+    needsReview: null,
+    tosViolation: false,
+    modelRestricted: false,
+    minor: false,
+  };
+  const img = (uuid: string) => `<img src="${cdn(`${uuid}/width=450/x.jpeg`)}" />`;
+  // As `getBodyUrlsWithRows` answers: the body uuids that have a row, the linked one included.
+  const rowUrls = new Set([LINKED, OTHERS]);
+  const serve = (html: string) => readerArticleBody(html, [linked], new Set(), rowUrls).content;
+
+  it('🔴 drops a site image whose row is not linked to the article', () => {
+    expect(serve(`<p>a</p>${img(OTHERS)}<p>b</p>`)).toBe('<p>a</p><p>b</p>');
+    expect(serve(img(OTHERS.toUpperCase()))).toBe('');
+    expect(serve(`<edge-media url="${OTHERS}"></edge-media>`)).toBe('');
+  });
+
+  it('keeps a linked servable site image', () => {
+    expect(serve(`<p>a</p>${img(LINKED)}`)).toBe(`<p>a</p>${img(LINKED)}`);
+  });
+
+  it('keeps a site image with no row at all, as before', () => {
+    expect(serve(`<p>a</p>${img(ROWLESS)}`)).toBe(`<p>a</p>${img(ROWLESS)}`);
+  });
+
+  it('keeps an image from another host', () => {
+    const external = `<img src="https://example.com/${ROWLESS}.png" />`;
+    expect(serve(`<p>a</p>${external}`)).toBe(`<p>a</p>${external}`);
+  });
+
+  it('🔴 drops an unlinked row however its source spells it', () => {
+    expect(serve(`<img src="https://example.com/${OTHERS}.png" />`)).toBe('');
+  });
+});

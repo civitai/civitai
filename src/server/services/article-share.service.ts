@@ -3,7 +3,7 @@ import { readerArticleBody } from '~/server/utils/article-body-media';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isMinorMatureImage, withoutMinorFlag } from '~/server/common/image-visibility';
 import { dbWrite } from '~/server/db/client';
-import { getArticleImageHolds } from '~/server/services/article-image-holds';
+import { getArticleImageHolds, getBodyUrlsWithRows } from '~/server/services/article-image-holds';
 import {
   SIGNED_OUT_REPORT_LISTED,
   type ReportListedViewer,
@@ -271,14 +271,15 @@ export async function getArticleByShareToken({
     viewer: { userId: viewerId, ...reportListedViewer },
     db: dbWrite,
   });
+  const bodyImages = connections.map((c) => c.image);
+  const rowUrls = await getBodyUrlsWithRows(
+    [article.content],
+    bodyImages.map((image) => image.url),
+    dbWrite
+  );
   return {
     status: 'ok',
-    article: toSharedArticle(
-      article,
-      connections.map((c) => c.image),
-      withheldByModel,
-      listedHidden
-    ),
+    article: toSharedArticle(article, bodyImages, withheldByModel, listedHidden, rowUrls),
   };
 }
 
@@ -339,11 +340,13 @@ function toSharedArticle(
   })[],
   /** Cover or banner images their model withholds. */
   withheldByModel: Set<number>,
-  listedHidden: Set<number>
+  listedHidden: Set<number>,
+  /** Body uuids with an `Image` row (`getBodyUrlsWithRows`). */
+  rowUrls: Set<string>
 ) {
   const { id, title, nsfwLevel, updatedAt } = article;
   // A link holder is a reader: media only its owner and moderators may get leaves the body.
-  const body = readerArticleBody(article.content ?? '', contentImages, listedHidden);
+  const body = readerArticleBody(article.content ?? '', contentImages, listedHidden, rowUrls);
   const servable = body.kept;
   const content = article.content && body.content;
   const { bannedAt: _bannedAt, muted: _muted, ...user } = article.user;
