@@ -4417,13 +4417,14 @@ async function approveRequestUnderClaim(
   );
 
   // APP STORAGE SCHEMA MIGRATIONS — the approve gate, LAST among the refusals and still before
-  // anything is written (so a refused approve reserves nothing): refused while an earlier run of
-  // the app is unfinished on a collection this version touches, or when a plan could not be
-  // recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
+  // any schema-migration run is written (so a refused approve reserves no migration run):
+  // refused while an earlier run of the app is unfinished on a collection this version touches,
+  // or when a plan could not be recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
   // this approve.
   if (existingAppBlock) {
-    // APP STORAGE ERASE — reserved before the migration runs, so that reservation stays the last
-    // refusal. A missing erase-runs table refuses the approve.
+    // APP STORAGE ERASE — reserved before the migration reservation, which stays the last refusal.
+    // A refusal after this leaves the erase rows behind; a retried approve re-reserves them, and the
+    // sweep waits while the request is pending. A missing erase-runs table refuses the approve.
     await reserveStorageEraseRuns({
       appBlockId: existingAppBlock.id,
       publishRequestId: request.id,

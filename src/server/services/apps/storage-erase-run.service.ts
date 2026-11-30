@@ -69,7 +69,7 @@ import {
 export const STORAGE_ERASE_PAGE = STORAGE_MIGRATION_PAGE;
 /** Pages one row advances at most per invocation. */
 export const STORAGE_ERASE_MAX_PAGES = STORAGE_MIGRATION_MAX_PAGES;
-/** Rows the job advances per invocation at most (fewer than the migration job's: a purge is rarer). */
+/** Rows the job advances per invocation at most. */
 export const STORAGE_ERASE_JOB_BATCH = 5;
 /** Consecutive failed attempts after which a run is `failed` and no longer picked. */
 export const STORAGE_ERASE_MAX_ATTEMPTS = STORAGE_MIGRATION_MAX_ATTEMPTS;
@@ -352,7 +352,6 @@ export async function loadEraseTarget(
       where: { id: run.appBlockId },
       select: { manifest: true, updatedAt: true },
     }),
-    // primary: as above.
     dbWrite.appBlockPublishRequest.findMany({
       where: { appBlockId: run.appBlockId, status: 'approved' },
       select: { id: true, manifest: true, reviewedAt: true },

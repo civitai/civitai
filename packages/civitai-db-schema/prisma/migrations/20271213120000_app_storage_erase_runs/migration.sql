@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS "app_storage_erase_runs" (
     "scanned" INTEGER NOT NULL DEFAULT 0,
     -- Documents an erased field was deleted from.
     "erased" INTEGER NOT NULL DEFAULT 0,
-    -- Documents left as they were: no erased field, or written at or after the erasing version.
+    -- Documents the transform left alone: no erased field, written at or after the erasing version, or skipped (see skipped).
     "unchanged" INTEGER NOT NULL DEFAULT 0,
     -- Documents holding an erased field the run could not place, so did not delete: see failures.
     "skipped" INTEGER NOT NULL DEFAULT 0,

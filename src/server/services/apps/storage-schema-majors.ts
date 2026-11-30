@@ -156,7 +156,7 @@ export function migrateSteps(ops: readonly MigrationMutationOp[]): MigrateStep[]
   for (const op of ops) {
     if (op.op === 'default') steps.push({ op: 'default', path: op.path, value: op.value });
     else if (op.op === 'rename') steps.push({ op: 'rename', from: op.from, to: op.to });
-    else steps.push({ op: 'remove', path: op.path }); // `remove` and `erase`
+    else steps.push({ op: 'remove', path: op.path });
   }
   return steps;
 }

@@ -276,7 +276,7 @@ export const APP_STORAGE_SCHEMA_PATTERN_FLAGS = 'u';
  * re-run is safe. Each op also acts only on a document still in the OLD shape, so it never undoes
  * a write made under the new schema while the run had not reached that document yet: `default`
  * fills only a missing field, `rename` moves only a key the new schema refuses, and `remove` (and
- * `erase`, until its purge) deletes only a value the new schema refuses there
+ * `erase`) deletes only a value the new schema refuses there
  * (`applyMigrationOps`).
  *
  * SCOPED TO ONE TRANSITION. Only the ops that cover a breaking change of THIS transition (the
