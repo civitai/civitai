@@ -197,7 +197,7 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// The sum, in order: each serve route x (bulkhead, error, deadline, canceled, panic); each
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded).
-	const want = 7*5 + 8*3 + 4*3 + 220
+	const want = 7*5 + 8*3 + 4*3 + 224
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -288,6 +288,8 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-query-encoding", "v1-models-authed-only", "v1-models-query", "v1-models-limit",
 		"v1-models-input-number", "v1-models-sort", "v1-models-input-enum", "v1-models-input-duplicate",
 		"v1-models-input-bool", "v1-models-ids", "v1-models-page-limit", "v1-models-cursor",
+		"v1-models-input-enum-array", "v1-models-ids-number", "v1-models-query-cursor",
+		"v1-models-sort-recently-added-query",
 		"v1-models-tagname", "v1-models-user", "v1-models-rating", "v1-models-checkpointType",
 		"v1-models-needsReview", "v1-models-paidAccess", "v1-models-hidePaid", "v1-models-onSale",
 		"v1-models-modelVersionIds", "v1-models-supportsGeneration", "v1-models-fromPlatform",
@@ -334,8 +336,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 220 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 220", total)
+	if total != 224 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 224", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -382,7 +384,7 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 // It mirrors the reason set an external consumer of feed_go_fallback_total subtracts as
 // request-determined (plus `bearer-token`, seeded here on the REST model routes): a change to either
 // list must be made to both, and to unservedRequestReasons below.
-var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|ids|query|query-encoding|authed-only|sort|limit|page-limit|cursor|input-enum|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
+var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|ids|ids-number|query|query-encoding|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
 
 // unservedRequestReasons are the request-determined reasons no public route produces: `v1-path`
 // (feed.ServeV1's nextPage on a path other than the images route's, which a shadow sample can carry

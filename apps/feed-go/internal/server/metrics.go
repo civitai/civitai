@@ -553,6 +553,9 @@ func RequestFallbackReasons() map[string][]string {
 		"v1-models-query", "v1-models-limit", "v1-models-input-number", "v1-models-sort",
 		"v1-models-input-enum", "v1-models-input-duplicate", "v1-models-input-bool", "v1-models-ids",
 		"v1-models-page-limit", "v1-models-cursor",
+		// The input ports' narrower reasons (each only with its switch on).
+		"v1-models-input-enum-array", "v1-models-ids-number", "v1-models-query-cursor",
+		"v1-models-sort-recently-added-query",
 	}, prefixed("v1-models-", v1models.UnportedFallbackKeys()))
 	v1ModelsID := sortedUnion(policy, v1, []string{"v1-models-origin", "v1-models-path", "v1-models-id"})
 	// The REST images route: preflight's credential check, its serve-only checks, and feed.ParseV1 /

@@ -1,7 +1,6 @@
 package feed
 
 import (
-	"bytes"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -65,13 +64,7 @@ func loadV1IssueTexts(src *inputschema.ImagesIssues) *v1IssueSet {
 	for i, k := range src.Order {
 		s.order[k] = i
 	}
-	compact := func(raw json.RawMessage) (string, bool) {
-		var b bytes.Buffer
-		if json.Compact(&b, raw) != nil || !plainASCII(b.String()) {
-			return "", false
-		}
-		return b.String(), true
-	}
+	compact := nodeanswer.CompactASCII
 	for k, raw := range src.Repeated {
 		if t, ok := compact(raw); ok {
 			s.repeated[k] = t
@@ -100,16 +93,6 @@ func loadV1IssueTexts(src *inputschema.ImagesIssues) *v1IssueSet {
 		}
 	}
 	return s
-}
-
-// plainASCII reports whether s holds only printable ASCII (a JSON text's bytes, compacted).
-func plainASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c < 0x20 || c > 0x7e {
-			return false
-		}
-	}
-	return true
 }
 
 // v1Issue is one recorded issue: its key and its JSON text.
@@ -174,43 +157,18 @@ func (c *v1Issues) answer() error {
 	return nodeanswer.Wrap(c.first, nodeanswer.Answer{Kind: nodeanswer.V1ImagesInputInvalid, Status: 400, Body: body})
 }
 
-// v1InvalidBody is JSON.stringify({ error: zodError }) for issues: ordered by the schema's key order
-// (zod parses the shape in declaration order; one key's issues keep their own order), the message
-// JSON.stringify(issues, null, 2) (json.Indent writes the same text: two spaces, `": "`, an empty
-// array as `[]`), escaped as JSON.stringify escapes a string. ok is false for a message holding
-// anything but printable ASCII and newlines.
+// v1InvalidBody is JSON.stringify({ error: zodError }) for issues (nodeanswer.ZodErrorBody), ordered by
+// the schema's key order (zod parses the shape in declaration order; one key's issues keep their own
+// order). ok is false for a message holding anything but printable ASCII and newlines.
 func v1InvalidBody(issues []v1Issue) ([]byte, bool) {
 	ordered := slices.Clone(issues)
 	// Stable: elements of one key (baseModels' indices) keep the order they were recorded in.
 	slices.SortStableFunc(ordered, func(a, b v1Issue) int {
 		return v1IssueTexts.order[a.key] - v1IssueTexts.order[b.key]
 	})
-	var list bytes.Buffer
-	list.WriteByte('[')
+	texts := make([]string, len(ordered))
 	for i, is := range ordered {
-		if i > 0 {
-			list.WriteByte(',')
-		}
-		list.WriteString(is.text)
+		texts[i] = is.text
 	}
-	list.WriteByte(']')
-	var msg bytes.Buffer
-	if json.Indent(&msg, list.Bytes(), "", "  ") != nil {
-		return nil, false
-	}
-	out := make([]byte, 0, msg.Len()+msg.Len()/4+48)
-	out = append(out, `{"error":{"name":"ZodError","message":"`...)
-	for _, c := range msg.Bytes() {
-		switch {
-		case c == '"' || c == '\\':
-			out = append(out, '\\', c)
-		case c == '\n':
-			out = append(out, '\\', 'n')
-		case c >= 0x20 && c < 0x7f:
-			out = append(out, c)
-		default:
-			return nil, false
-		}
-	}
-	return append(out, `"}}`...), true
+	return nodeanswer.ZodErrorBody(texts)
 }
