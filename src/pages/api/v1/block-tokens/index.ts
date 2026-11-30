@@ -587,6 +587,7 @@ async function tryDevTunnelScopedMint(args: {
   const app = await BlockRegistry.resolveDevPageBlockForAuthor(slug, userId, {
     db: 'write',
     sessionGrantedScopes: tunnel?.grantedScopes,
+    sessionDeclaredBuzzBudget: tunnel?.declaredBuzzBudget,
     unsubmittedSpendAllowed,
   });
   if (!app || app.status !== 'ephemeral') return 'continue';
@@ -600,7 +601,11 @@ async function tryDevTunnelScopedMint(args: {
   // set were ever tampered). Never re-adds a stripped scope — the source lacks it.
   const clamped = clampTunnelDeclaredScopes(app.scopes);
   const granted = userRow.muted ? withoutSpendScope(clamped) : clamped;
-  const buzzBudget = resolveDevBuzzBudget(granted);
+  // BUDGET = the app's declared `page.buzzBudgetPerGen`, from the resolver's scope source
+  // (own pending manifest, or the session the authenticated starter declared it on),
+  // clamped to the dev cap; the flat default when undeclared. As the owned and
+  // private-run mints below. Only meaningful if ai:write:budgeted survived.
+  const buzzBudget = resolveDevBuzzBudget(granted, undefined, app.manifestBuzzBudget);
 
   const wantsOauth = tunnel?.declaredAuth ? tunnel.declaredAuth === 'oauth' : app.auth === 'oauth';
   const oauth =

@@ -535,6 +535,8 @@ describe('ESTIMATE — grants a confirmable quote only for a fixed price above t
     expect(snapshot.cost.total).toBe(PRICE);
     expect(snapshot.stepQuote).toMatchObject({ total: PRICE, stepType: 'polyGen' });
     expect(snapshot.stepQuote!.quoteId).toMatch(/^sq_[a-f0-9]{32}$/);
+    // A confirmable quote is the path that runs this job above the budget: not over budget.
+    expect(snapshot).not.toHaveProperty('overBudget');
     const stored = JSON.parse(
       store.get(`system:blocks:step-quote:${snapshot.stepQuote!.quoteId}`) as string
     );
@@ -702,7 +704,9 @@ describe("a TRAINING step type is never a confirmed step — use kind:'training'
     );
   });
 
-  it('control: with the flag off the training-type estimate is exactly what it was', async () => {
+  // With no confirmable quote, a price above the budget is one its submit refuses, so the
+  // estimate says so (`overBudget`) rather than offering it as spendable.
+  it('control: with the flag off the training-type estimate carries no quote, and is flagged over budget', async () => {
     h.confirmedStepFlag.mockImplementation(async () => false);
     whatifPrice = { total: 4000 };
     const { snapshot } = await estimate(body({ $type: 'training' }));
@@ -710,6 +714,8 @@ describe("a TRAINING step type is never a confirmed step — use kind:'training'
       workflowId: 'wf_estimate',
       status: 'pending',
       cost: { total: 4000 },
+      overBudget: true,
+      budget: BUDGET,
     });
   });
 });

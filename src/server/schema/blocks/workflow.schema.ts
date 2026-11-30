@@ -1612,6 +1612,17 @@ export type BlockWorkflowSnapshot = {
    */
   stepQuote?: BlockStepQuote;
   /**
+   * `true` on an ESTIMATE whose submit is certain to be refused for budget: `cost.total`
+   * exceeds the token's per-call `budget` (or there is none) and no viewer-confirmed
+   * quote applies (`stepQuote` is absent). The estimate itself stays a priced, pending
+   * snapshot; an app should show this beside the price and not offer to spend. Set by
+   * the pass-through `kind:'step'` and the `kind:'workflow'` estimates; OMITTED when the
+   * job fits. 🔴 WIRE CONTRACT: additive; mirrored by `@civitai/app-sdk` in its own repo.
+   */
+  overBudget?: true;
+  /** The per-call budget `overBudget` was judged against; present only with it. */
+  budget?: number;
+  /**
    * Labels for the 3D models (`Model3dBlob`, `type: 'model3d'`) a pass-through step
    * produced. Every one of those urls is ALSO in `imageUrls`, unchanged — this only
    * says which entry is which: `format` is the orchestrator blob's own `format`

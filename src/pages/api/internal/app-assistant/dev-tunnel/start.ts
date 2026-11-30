@@ -32,8 +32,9 @@ import {
  * in the browser's `start_preview`.
  *
  * Called only by the runner, with `Authorization: Bearer <ASSISTANT_RUNNER_SECRET>`. Body:
- *   { grant, blockId, sshPublicKey, declaredScopes?, declaredAuth?, clientKey? }
- * `blockId` to `declaredAuth` with `blocks.startDevTunnel`'s own bounds (`devTunnelStartSchema`).
+ *   { grant, blockId, sshPublicKey, declaredScopes?, declaredAuth?, declaredBuzzBudget?,
+ *     clientKey? }
+ * `blockId` to `declaredBuzzBudget` with `blocks.startDevTunnel`'s own bounds (`devTunnelStartSchema`).
  * `clientKey` is the runner's own key for this start: `stop` with it closes what this start opens,
  * even when the runner gave up before this answered (it timed out, or its reply ended).
  *
@@ -86,7 +87,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   );
   if (!request) return;
   const { grant } = request;
-  const { blockId, sshPublicKey, declaredScopes, declaredAuth } = request.body;
+  const { blockId, sshPublicKey, declaredScopes, declaredAuth, declaredBuzzBudget } = request.body;
   // A start the runner sent no key for still gets one: the deadline below cancels by it.
   const clientKey = request.body.clientKey ?? `civitai-${randomUUID()}`;
   const log = (type: string, extra: Record<string, unknown> = {}) =>
@@ -125,6 +126,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
           sshPublicKey,
           declaredScopes,
           ...(declaredAuth ? { declaredAuth } : {}),
+          declaredBuzzBudget,
           clientKey,
         });
       } catch (err) {

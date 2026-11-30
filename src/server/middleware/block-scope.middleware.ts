@@ -1560,6 +1560,7 @@ async function resolveDevTunnelHubClaims(args: {
 
   const {
     clampTunnelDeclaredScopes,
+    parseBuzzBudgetPerGen,
     parseManifestBuzzBudget,
     resolveDevBuzzBudget,
     FORCED_SFW_CEILING,
@@ -1574,9 +1575,11 @@ async function resolveDevTunnelHubClaims(args: {
     credential,
     scopesCoveredByConsent(source, consent.scope)
   );
+  // The budget from the same source as the scopes: the owned app's manifest, else what the
+  // dev-tunnel session declared (the local manifest's `page.buzzBudgetPerGen`).
   const manifestBudget = owned
     ? parseManifestBuzzBudget((owned.manifest as { page?: unknown } | null)?.page)
-    : undefined;
+    : parseBuzzBudgetPerGen(tunnel.declaredBuzzBudget);
   const buzzBudget = resolveDevBuzzBudget(scopes, undefined, manifestBudget);
 
   const iat = Math.floor(Date.now() / 1000);

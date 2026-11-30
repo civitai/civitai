@@ -766,7 +766,16 @@ export function clampPrivateRunScopes(
  */
 export function parseManifestBuzzBudget(page: unknown): number | undefined {
   if (typeof page !== 'object' || page === null || Array.isArray(page)) return undefined;
-  const raw = (page as { buzzBudgetPerGen?: unknown }).buzzBudgetPerGen;
+  return parseBuzzBudgetPerGen((page as { buzzBudgetPerGen?: unknown }).buzzBudgetPerGen);
+}
+
+/**
+ * The value rule of `parseManifestBuzzBudget`, for a `buzzBudgetPerGen` that arrives
+ * on its own rather than inside a manifest page: the one a dev-tunnel start declares
+ * from the author's local manifest (`declaredBuzzBudget`). A positive integer, else
+ * `undefined`. Not clamped: `resolveDevBuzzBudget` clamps at the mint.
+ */
+export function parseBuzzBudgetPerGen(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : undefined;
 }
 
