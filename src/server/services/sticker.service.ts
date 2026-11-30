@@ -22,6 +22,7 @@ import {
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { CosmeticShopItemStatus, CosmeticType } from '~/shared/utils/prisma/enums';
+import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import type { StickerSurface } from '~/shared/utils/sticker-token';
 import {
   netNewStickerPlacements,
@@ -77,6 +78,15 @@ export async function spendStickerUses({
     STICKER_SURFACES[surface].form
   );
   if (!delta.size) return delta;
+
+  // Ornaments are owned without a use count (unlimited rows), so the spend below would let them
+  // through for free; they hang on Tree Farm trees only.
+  const ornaments = await (tx ?? dbWrite).$queryRaw<{ id: number }[]>`
+    SELECT id FROM "Cosmetic"
+    WHERE id IN (${Prisma.join([...delta.keys()])})
+      AND data ->> 'event' = ${TREE_FARM_2026_EVENT} AND (data ->> 'ornament')::boolean IS TRUE
+  `;
+  if (ornaments.length) throw throwBadRequestError('Ornaments go on Tree Farm trees only');
 
   await spendStickerUsesFor({ userId, counts: delta, tx });
 

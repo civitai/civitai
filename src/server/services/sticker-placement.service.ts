@@ -20,6 +20,8 @@ import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { onPlacementsTakenDown } from '~/server/events/points/hooks';
 import { resolvePlacementSpaceFor } from '~/server/services/placement-space.service';
 import { spendStickerUsesFor } from '~/server/services/sticker.service';
+import { findEventTreeByImage, placeOrnament } from '~/server/events/tree-farm/tree-farm.service';
+import { isOrnamentData } from '~/shared/utils/ornament';
 import {
   placementImageSelect,
   publishedPlacementImageWhere,
@@ -161,9 +163,10 @@ async function loadPlaceableSticker({
       owned: boolean;
       flags: number;
       imageNsfwLevel: number;
+      data: unknown;
     }[]
   >`
-    SELECT c.id, c."createdById",
+    SELECT c.id, c."createdById", c.data,
            EXISTS (
              SELECT 1 FROM "UserCosmetic" uc
              WHERE uc."cosmeticId" = c.id AND uc."userId" = ${placerId}
@@ -175,6 +178,7 @@ async function loadPlaceableSticker({
 
   if (!cosmetic) throw throwBadRequestError('placement: that sticker no longer exists');
   if (!cosmetic.owned) throw throwAuthorizationError('placement: you do not own that sticker');
+  if (isOrnamentData(cosmetic.data)) throw throwBadRequestError('placement: ornaments go on trees');
   if (isKeptOffRow(cosmetic)) throw throwBadRequestError(stickerPlacementRefusal(cosmetic.flags));
 
   return cosmetic;
@@ -274,6 +278,11 @@ export async function createStickerPlacement({
 }: CreateStickerPlacement) {
   // `data` stays the pose every reader draws, so a moving sticker is drawn where it starts by
   // anything that does not know about tracks, and the size check below sees the real start.
+  // A Tree Farm tree takes ornaments only, by its own rule, before any space is read: the tree
+  // post's own space is `off`, so nothing on a tree ever reaches the paths below.
+  const tree = await findEventTreeByImage(imageId);
+  if (tree) return placeOrnament({ placerId, imageId, data: requested, hasTrack: !!track });
+
   const data = track ? { ...requested, ...trackStartPose(track) } : requested;
   const space = await resolvePlacementSpaceFor({
     surface: SURFACE,

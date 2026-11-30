@@ -88,6 +88,7 @@ import {
   TagSource,
   TagType,
 } from '~/shared/utils/prisma/enums';
+import { isOrnamentData } from '~/shared/utils/ornament';
 import { isDefined } from '~/utils/type-guards';
 import { styleTags, subjectTags } from '~/libs/tags';
 
@@ -256,10 +257,12 @@ export const lookupOwnedSticker = async (ids: number[], fromWrite?: boolean) => 
   const db = fromWrite ? dbWrite : dbRead;
   const owned = await db.userCosmetic.findMany({
     where: { userId: { in: goodIds }, cosmetic: { type: CosmeticType.Sticker } },
-    select: { userId: true, cosmeticId: true },
+    select: { userId: true, cosmeticId: true, cosmetic: { select: { data: true } } },
   });
-  return owned.reduce((acc, { userId, cosmeticId }) => {
+  // Tree Farm ornaments hang on trees only, so the chat send and the sticker pickers never see them.
+  return owned.reduce((acc, { userId, cosmeticId, cosmetic }) => {
     acc[userId] ??= { userId, cosmeticIds: [] };
+    if (isOrnamentData(cosmetic.data)) return acc;
     if (!acc[userId].cosmeticIds.includes(cosmeticId)) acc[userId].cosmeticIds.push(cosmeticId);
     return acc;
   }, {} as Record<number, UserOwnedStickerLookup>);

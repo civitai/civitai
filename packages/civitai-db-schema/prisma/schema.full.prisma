@@ -6463,6 +6463,33 @@ model EventTurfFlagSticker {
   @@index([flagDayId, imageId, team, userId, createdAt])
 }
 
+/// One generated tree of an event's Tree Farm (`src/server/events/tree-farm`), from generation to
+/// shipped. Its status CHECK, the slot checks and the partial unique (event, slot) on line/full trees
+/// live in the migration.
+model EventTree {
+  id         Int       @id @default(autoincrement())
+  event      String
+  /// generating | ready | line | full | shipped | failed
+  status     String
+  /// The recipe that made it, as key@version.
+  recipe     String
+  /// The North Pole time band (dawn | day | dusk | night) its sky was generated for.
+  band       String?
+  workflowId String?
+  postId     Int?
+  imageId    Int?      @unique
+  /// 0..2 while the tree is on the line (line or full); null otherwise.
+  slot       Int?
+  failReason String?
+  createdAt  DateTime  @default(now())
+  readyAt    DateTime?
+  stagedAt   DateTime?
+  fullAt     DateTime?
+  shippedAt  DateTime?
+
+  @@index([event, status])
+}
+
 /// `track` is TEXT behind a CHECK constraint, not an enum, so adding a track needs no deploy-first enum migration.
 model CreatorMilestone {
   key          String                 @id

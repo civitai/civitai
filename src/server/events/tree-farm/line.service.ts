@@ -1,0 +1,548 @@
+import { getWorkflow, submitWorkflow } from '@civitai/orchestration-client';
+import type { ImageBlob, WorkflowStep } from '@civitai/orchestration-client';
+import { constants } from '~/server/common/constants';
+import { dbWrite } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
+import { redis } from '~/server/redis/client';
+import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
+import { publishedPlacementImageWhere } from '~/server/selectors/placement-image.selector';
+import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
+import { uploadImageFromUrl } from '~/server/services/image.service';
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { setPlacementSpace } from '~/server/services/placement-space.service';
+import { addPostImage, afterPostPublish, createPost } from '~/server/services/post.service';
+import type { SessionUser } from '~/types/session';
+import {
+  TREE_CAPACITY,
+  TREE_FARM_2026_ENDS_AT,
+  TREE_FARM_2026_EVENT,
+  TREE_LINE_SLOTS,
+  TREE_LOAD_IN_MS,
+} from '~/shared/constants/treefarm2026.constants';
+import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
+import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
+import type { SkyBand } from '~/shared/utils/north-pole-time';
+import { bandsNearest, northPoleClock, skyBandAt } from '~/shared/utils/north-pole-time';
+
+/**
+ * How far ahead a tree is generated for: generation plus the scan takes minutes and the buffer
+ * turns over in minutes, so a tree is drawn for the band it will most likely be staged in.
+ */
+const GENERATE_AHEAD_MS = 5 * 60 * 1000;
+
+const EVENT = TREE_FARM_2026_EVENT;
+const OFFICIAL = constants.system.officialUserId;
+const FRESH_TREES_NAME = 'Fresh Trees';
+
+/** Generation limits. Constants until a budget is set (each tree is one real orchestrator job). */
+export const TREE_BUFFER_TARGET = 15;
+const MAX_SUBMIT_PER_RUN = 5;
+export const MAX_TREES_PER_DAY = 500;
+export const BUFFER_LOW_AT = 5;
+const BREAKER_FAILURES = 5;
+const BREAKER_PAUSE_S = 30 * 60;
+const ALERT_EVERY_S = 15 * 60;
+
+const keys = {
+  breaker: `${EVENT}:line:breaker`,
+  heartbeat: `${EVENT}:line:heartbeat`,
+  alert: (type: string) => `${EVENT}:line:alert:${type}`,
+  freshTrees: `${EVENT}:line:fresh-trees`,
+} as const;
+
+type AlertType = 'bufferLow' | 'breaker' | 'dayCap' | 'generationFailed';
+
+/** One stable Axiom event per alert type, at most once per ALERT_EVERY_S. */
+async function alert(type: AlertType, details: Record<string, unknown>) {
+  const fresh = await redis
+    .set(keys.alert(type) as never, '1', { NX: true, EX: ALERT_EVERY_S })
+    .catch(() => 'OK');
+  if (!fresh) return;
+  logToAxiom({ name: 'treefarm.alert', type: 'error', alertType: type, event: EVENT, ...details });
+}
+
+/** The machinery switch, read the slow-but-sure way for a job (Flipt initialised first). */
+async function lineOn() {
+  return !!(await getFeatureFlagsAsync({})).treeFarm2026Line;
+}
+
+/**
+ * Whether an image may be on the line or ship: scanned, PG, and every clause of the placement image
+ * rule except its published-post arm (a tree is a draft until it ships).
+ */
+export async function treeImagePasses(imageId: number) {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { post: _post, ...gate } = publishedPlacementImageWhere();
+  const image = await dbWrite.image.findFirst({
+    where: { id: imageId, nsfwLevel: 1, ...gate },
+    select: { id: true },
+  });
+  return !!image;
+}
+
+/**
+ * CivitaiOfficial as the post services expect a signed-in author. No helper builds a session for a
+ * system account; the post services read `id` (and `isModerator`) from it.
+ */
+const officialUser = {
+  id: OFFICIAL,
+  username: 'CivitaiOfficial',
+  isModerator: false,
+} as SessionUser;
+
+// ---------------------------------------------------------------------------
+// Generation
+// ---------------------------------------------------------------------------
+
+async function submitTrees(now: Date) {
+  if (await redis.get(keys.breaker as never)) return { submitted: 0, paused: true };
+
+  const band = skyBandAt(new Date(now.getTime() + GENERATE_AHEAD_MS));
+  // Only trees for the band being generated fill the buffer. Ready trees of other bands stay as
+  // fallbacks and are staged first when their band comes round again, so nothing is wasted.
+  const [counts] = await dbWrite.$queryRaw<{ ready: number; generating: number; today: number }[]>`
+    SELECT
+      COUNT(*) FILTER (WHERE status = 'ready' AND band = ${band})::int AS ready,
+      COUNT(*) FILTER (WHERE status = 'generating')::int AS generating,
+      COUNT(*) FILTER (WHERE "createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC'))::int AS today
+    FROM "EventTree" WHERE event = ${EVENT}
+  `;
+  const { ready = 0, generating = 0, today = 0 } = counts ?? {};
+  if (ready < BUFFER_LOW_AT) await alert('bufferLow', { ready, generating, band });
+  if (today >= MAX_TREES_PER_DAY) {
+    await alert('dayCap', { today });
+    return { submitted: 0, paused: false };
+  }
+
+  const wanted = Math.min(
+    TREE_BUFFER_TARGET - ready - generating,
+    MAX_SUBMIT_PER_RUN,
+    MAX_TREES_PER_DAY - today
+  );
+  let submitted = 0;
+  for (let i = 0; i < wanted; i++) {
+    const step = ACTIVE_TREE_RECIPE.buildStep(Math.random, band);
+    const { data, error } = await submitWorkflow({
+      client: internalOrchestratorClient,
+      body: { tags: ['tree-farm', EVENT], steps: [step] },
+    });
+    if (!data?.id) {
+      await alert('generationFailed', {
+        error: String((error as { detail?: unknown } | undefined)?.detail ?? error),
+      });
+      break;
+    }
+    await dbWrite.$executeRaw`
+      INSERT INTO "EventTree" (event, status, recipe, band, "workflowId", "createdAt")
+      VALUES (${EVENT}, 'generating', ${recipeLabel(ACTIVE_TREE_RECIPE)}, ${band}, ${
+      data.id
+    }, ${now})
+    `;
+    submitted++;
+  }
+  return { submitted, paused: false };
+}
+
+async function failTree(id: number, reason: string) {
+  await dbWrite.$executeRaw`
+    UPDATE "EventTree" SET status = 'failed', slot = NULL, "failReason" = ${reason}
+    WHERE id = ${id} AND status IN ('generating', 'ready', 'line', 'full')
+  `;
+  const [recent] = await dbWrite.$queryRaw<{ n: number }[]>`
+    SELECT COUNT(*)::int AS n FROM "EventTree"
+    WHERE event = ${EVENT} AND status = 'failed' AND "createdAt" > now() - interval '1 hour'
+  `;
+  if ((recent?.n ?? 0) >= BREAKER_FAILURES) {
+    await redis.set(keys.breaker as never, '1', { EX: BREAKER_PAUSE_S });
+    await alert('breaker', { failedLastHour: recent?.n, lastReason: reason });
+  }
+}
+
+/** Turns finished workflows into draft posts, and scanned drafts into ready trees. */
+async function collectTrees() {
+  const pending = await dbWrite.$queryRaw<
+    { id: number; workflowId: string | null; imageId: number | null; createdAt: Date }[]
+  >`
+    SELECT id, "workflowId", "imageId", "createdAt" FROM "EventTree"
+    WHERE event = ${EVENT} AND status = 'generating'
+    ORDER BY id LIMIT 20
+  `;
+
+  for (const tree of pending) {
+    try {
+      if (tree.imageId) {
+        // Posted; waiting on the scan.
+        if (await treeImagePasses(tree.imageId)) {
+          await dbWrite.$executeRaw`
+            UPDATE "EventTree" SET status = 'ready', "readyAt" = now()
+            WHERE id = ${tree.id} AND status = 'generating'
+          `;
+        } else {
+          const [image] = await dbWrite.$queryRaw<{ ingestion: string; nsfwLevel: number }[]>`
+            SELECT ingestion::text, "nsfwLevel" FROM "Image" WHERE id = ${tree.imageId}
+          `;
+          const scanned = image && image.ingestion !== 'Pending';
+          const stale = Date.now() - tree.createdAt.getTime() > 60 * 60 * 1000;
+          if (!image || scanned || stale)
+            await failTree(
+              tree.id,
+              image ? `gate: ${image.ingestion}/${image.nsfwLevel}` : 'no image'
+            );
+        }
+        continue;
+      }
+
+      if (!tree.workflowId) {
+        await failTree(tree.id, 'no workflow');
+        continue;
+      }
+      const { data: workflow } = await getWorkflow({
+        client: internalOrchestratorClient,
+        path: { workflowId: tree.workflowId },
+      });
+      const status = workflow?.status;
+      if (!workflow || status === 'processing' || status === 'preparing' || status === 'scheduled')
+        continue;
+      const step = workflow.steps?.[0] as
+        | (WorkflowStep & { output?: { images?: ImageBlob[] } })
+        | undefined;
+      const blob = step?.output?.images?.find((x) => x?.available && x.url);
+      if (status !== 'succeeded' || !blob?.url) {
+        await failTree(tree.id, `workflow ${status ?? 'missing'}`);
+        continue;
+      }
+
+      const uploaded = await uploadImageFromUrl({ imageUrl: blob.url });
+      const post = await createPost({ userId: OFFICIAL, title: 'Fresh from the Tree Farm' });
+      // A tree takes ornaments by its own rule only: should anything bypass that branch, the
+      // normal sticker paths find this post closed.
+      await setPlacementSpace({
+        surface: 'sticker',
+        entityType: 'post',
+        entityId: post.id,
+        userId: OFFICIAL,
+        mode: 'off',
+      });
+      const image = await addPostImage({
+        type: uploaded.type,
+        postId: post.id,
+        index: 0,
+        // uploadImageFromUrl reports 512×512 for any image; the step knows the real size.
+        width: blob.width ?? ACTIVE_TREE_RECIPE.width,
+        height: blob.height ?? ACTIVE_TREE_RECIPE.height,
+        metadata: {
+          ...uploaded.metadata,
+          width: blob.width ?? ACTIVE_TREE_RECIPE.width,
+          height: blob.height ?? ACTIVE_TREE_RECIPE.height,
+        },
+        url: uploaded.url as string,
+        user: officialUser,
+        serverMintedUrl: true,
+      } as Parameters<typeof addPostImage>[0]);
+      await dbWrite.$executeRaw`
+        UPDATE "EventTree" SET "postId" = ${post.id}, "imageId" = ${image.id}
+        WHERE id = ${tree.id} AND status = 'generating'
+      `;
+    } catch (error) {
+      logToAxiom({
+        name: 'treefarm.collect',
+        type: 'error',
+        treeId: tree.id,
+        message: (error as Error).message,
+      });
+      await failTree(tree.id, `collect: ${(error as Error).message}`.slice(0, 500));
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The line
+// ---------------------------------------------------------------------------
+
+/** The CivitaiOfficial "Fresh Trees" collection, created on first use. */
+async function freshTreesCollectionId() {
+  const cached = await redis.get(keys.freshTrees as never).catch(() => null);
+  if (cached) return Number(cached);
+  const existing = await dbWrite.collection.findFirst({
+    where: { userId: OFFICIAL, name: FRESH_TREES_NAME },
+    select: { id: true },
+  });
+  const id =
+    existing?.id ??
+    (
+      await dbWrite.collection.create({
+        data: {
+          userId: OFFICIAL,
+          name: FRESH_TREES_NAME,
+          description: 'Trees the community decorated on the Holiday Tree Farm.',
+          read: 'Public',
+          write: 'Private',
+          type: 'Image',
+        },
+        select: { id: true },
+      })
+    ).id;
+  await redis.set(keys.freshTrees as never, String(id), { EX: 24 * 60 * 60 }).catch(() => null);
+  return id;
+}
+
+/**
+ * Ships one full tree whose load-in is over. The status moves to `shipped` under the row lock first
+ * (re-counting, so a takedown during load-in sends it back to the line), and the publish side
+ * effects run after, so a job and a poll can never both publish. A shipped tree whose post is still
+ * a draft is repaired by `repairShipped`.
+ */
+async function shipTree(treeId: number, { endOfEvent = false } = {}) {
+  const shipped = await dbWrite.$transaction(async (tx) => {
+    const [tree] = await tx.$queryRaw<
+      { id: number; status: string; imageId: number | null; fullAt: Date | null }[]
+    >`
+      SELECT id, status, "imageId", "fullAt" FROM "EventTree" WHERE id = ${treeId}
+      FOR UPDATE SKIP LOCKED
+    `;
+    if (!tree?.imageId) return null;
+    if (tree.status !== 'full' && !(endOfEvent && tree.status === 'line')) return null;
+    if (!endOfEvent && (!tree.fullAt || tree.fullAt.getTime() + TREE_LOAD_IN_MS > Date.now()))
+      return null;
+
+    const ornaments = await countOrnaments(tx, tree.imageId);
+    if (!endOfEvent && ornaments < TREE_CAPACITY) {
+      await tx.$executeRaw`UPDATE "EventTree" SET status = 'line', "fullAt" = NULL WHERE id = ${tree.id}`;
+      return null;
+    }
+    if (ornaments < 1) return null;
+
+    await tx.$executeRaw`
+      UPDATE "EventTree" SET status = 'shipped', slot = NULL, "shippedAt" = now() WHERE id = ${tree.id}
+    `;
+    return tree;
+  });
+  if (!shipped?.imageId) return false;
+
+  if (!(await treeImagePasses(shipped.imageId))) {
+    // Pulled between the claim and the publish: never publish it.
+    await dbWrite.$executeRaw`
+      UPDATE "EventTree" SET status = 'failed', "failReason" = 'gate at ship' WHERE id = ${shipped.id}
+    `;
+    return false;
+  }
+  await publishTree(shipped.id);
+  return true;
+}
+
+async function publishTree(treeId: number) {
+  const [tree] = await dbWrite.$queryRaw<{ postId: number; imageId: number }[]>`
+    SELECT "postId", "imageId" FROM "EventTree" WHERE id = ${treeId} AND status = 'shipped'
+  `;
+  if (!tree) return;
+  const published = await dbWrite.$executeRaw`
+    UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
+  `;
+  if (published) await afterPostPublish({ postId: tree.postId, userId: OFFICIAL });
+
+  const collectionId = await freshTreesCollectionId();
+  const inCollection = await dbWrite.collectionItem.findFirst({
+    where: { collectionId, imageId: tree.imageId },
+    select: { id: true },
+  });
+  if (!inCollection)
+    await dbWrite.collectionItem.create({
+      data: { collectionId, imageId: tree.imageId, addedById: OFFICIAL, status: 'ACCEPTED' },
+    });
+}
+
+/** Shipped trees whose publish did not finish (a crash between the claim and the side effects). */
+async function repairShipped() {
+  const broken = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT t.id FROM "EventTree" t JOIN "Post" p ON p.id = t."postId"
+    WHERE t.event = ${EVENT} AND t.status = 'shipped' AND p."publishedAt" IS NULL
+    LIMIT 10
+  `;
+  for (const { id } of broken) await publishTree(id);
+}
+
+/** A line tree whose image no longer passes (a report, a rescan) leaves the line. */
+async function unstageBadTrees() {
+  const live = await dbWrite.$queryRaw<{ id: number; imageId: number }[]>`
+    SELECT id, "imageId" FROM "EventTree" WHERE event = ${EVENT} AND status IN ('line', 'full')
+  `;
+  for (const tree of live)
+    if (!(await treeImagePasses(tree.imageId))) await failTree(tree.id, 'gate on the line');
+}
+
+/**
+ * Fills empty slots from the buffer: a tree for the current North Pole band first, else the nearest
+ * band, so a dry band never leaves a slot empty while any ready tree exists. Oldest first within a band.
+ */
+async function stageTrees(now = new Date()) {
+  const order: SkyBand[] = bandsNearest(skyBandAt(now));
+  let staged = 0;
+  for (let slot = 0; slot < TREE_LINE_SLOTS; slot++) {
+    const moved = await dbWrite.$executeRaw`
+      UPDATE "EventTree" SET status = 'line', slot = ${slot}, "stagedAt" = now()
+      WHERE id = (
+        SELECT id FROM "EventTree"
+        WHERE event = ${EVENT} AND status = 'ready'
+        ORDER BY COALESCE(array_position(${order}::text[], band), 99), "readyAt", id
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "EventTree"
+        WHERE event = ${EVENT} AND slot = ${slot} AND status IN ('line', 'full')
+      )
+    `.catch((error) => {
+      // A concurrent stage took the slot first; the partial unique index refused this one.
+      if (String(error?.message).includes('EventTree_event_slot_live_key')) return 0;
+      throw error;
+    });
+    staged += moved;
+  }
+  return staged;
+}
+
+/** Ship what is due and refill the slots. Safe to run from any number of callers at once. */
+export async function shipDueTrees({ endOfEvent = false } = {}) {
+  const due = endOfEvent
+    ? await dbWrite.$queryRaw<{ id: number }[]>`
+        SELECT id FROM "EventTree" WHERE event = ${EVENT} AND status IN ('line', 'full')
+      `
+    : await dbWrite.$queryRaw<{ id: number }[]>`
+        SELECT id FROM "EventTree"
+        WHERE event = ${EVENT} AND status = 'full'
+          AND "fullAt" <= now() - make_interval(secs => ${TREE_LOAD_IN_MS / 1000})
+      `;
+  let shipped = 0;
+  for (const { id } of due) if (await shipTree(id, { endOfEvent })) shipped++;
+  const staged = endOfEvent ? 0 : await stageTrees();
+  return { shipped, staged };
+}
+
+/** The `tree-farm-line` job's body. */
+export async function runTreeFarmLine(now = new Date()) {
+  if (!(await lineOn())) return { skipped: 'switch off' };
+
+  if (now >= TREE_FARM_2026_ENDS_AT) {
+    const result = await shipDueTrees({ endOfEvent: true });
+    return { ended: true, ...result };
+  }
+
+  await unstageBadTrees();
+  const ship = await shipDueTrees();
+  if (ship.shipped || ship.staged) await bustLineCache();
+  await repairShipped();
+  await collectTrees();
+  const generation = await submitTrees(now);
+
+  const [state] = await dbWrite.$queryRaw<Record<string, number>[]>`
+    SELECT
+      COUNT(*) FILTER (WHERE status IN ('line', 'full'))::int AS line,
+      COUNT(*) FILTER (WHERE status = 'ready')::int AS ready,
+      COUNT(*) FILTER (WHERE status = 'generating')::int AS generating,
+      COUNT(*) FILTER (WHERE "createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC'))::int AS today,
+      COUNT(*) FILTER (WHERE status = 'failed' AND "createdAt" > now() - interval '1 hour')::int AS "failedLastHour"
+    FROM "EventTree" WHERE event = ${EVENT}
+  `;
+  const heartbeat = { at: now.toISOString(), ...state, breaker: generation.paused };
+  await redis
+    .set(keys.heartbeat as never, JSON.stringify(heartbeat), { EX: 60 * 60 })
+    .catch(() => null);
+  return { ...heartbeat, ...ship, submitted: generation.submitted };
+}
+
+/** The last job run's state, for the moderator health read. */
+export async function getLineHealth() {
+  const raw = await redis.get(keys.heartbeat as never).catch(() => null);
+  return raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Reading the line
+// ---------------------------------------------------------------------------
+
+const LINE_CACHE_KEY = `${EVENT}:line:view` as const;
+
+type LineTreeRow = {
+  treeId: number;
+  slot: number;
+  imageId: number;
+  postId: number;
+  status: 'line' | 'full';
+  fullAt: Date | null;
+  url: string;
+  width: number | null;
+  height: number | null;
+  nsfwLevel: number;
+  type: string;
+  ornaments: number;
+};
+
+/**
+ * The line, viewer-free so it can be shared: the browsing-level mask and the moderator health are
+ * applied per viewer by the router after this read.
+ */
+async function readLine() {
+  const trees = await dbWrite.$queryRaw<LineTreeRow[]>`
+    SELECT t.id AS "treeId", t.slot, t."imageId", t."postId", t.status, t."fullAt",
+      i.url, i.width, i.height, i."nsfwLevel", i.type::text AS type,
+      (SELECT COUNT(*)::int FROM "Placement" p
+       WHERE p.surface = 'sticker' AND p."targetType" = 'image' AND p."targetId" = t."imageId"
+         AND p.status = 'approved') AS ornaments
+    FROM "EventTree" t JOIN "Image" i ON i.id = t."imageId"
+    WHERE t.event = ${EVENT} AND t.status IN ('line', 'full')
+    ORDER BY t.slot
+  `;
+  const [shipped] = await dbWrite.$queryRaw<{ n: number }[]>`
+    SELECT COUNT(*)::int AS n FROM "EventTree" WHERE event = ${EVENT} AND status = 'shipped'
+  `;
+  // A tree pulled for moderation since the job last ran is left off rather than shown.
+  const passing = await Promise.all(trees.map((t) => treeImagePasses(t.imageId)));
+  return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.n ?? 0 };
+}
+
+export async function bustLineCache() {
+  await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
+}
+
+/**
+ * The line as the event page polls it. Also ships what is due (fire-and-forget, under row locks
+ * with SKIP LOCKED), so a watched tree ships ~TREE_LOAD_IN_MS after it fills rather than at the
+ * next job tick. Never generates: only the job submits.
+ */
+export async function getLine() {
+  if (isTreeLineOn())
+    void shipDueTrees()
+      .then(({ shipped, staged }) => (shipped || staged ? bustLineCache() : undefined))
+      .catch((error) =>
+        logToAxiom({
+          name: 'treefarm.ship-on-read',
+          type: 'error',
+          message: (error as Error).message,
+        })
+      );
+
+  const line = await fetchThroughCache(LINE_CACHE_KEY, readLine, { ttl: 5 });
+  return {
+    capacity: TREE_CAPACITY,
+    notesEnabled: areOrnamentNotesOn(),
+    northPole: { ...northPoleClock(), band: skyBandAt(), timeZone: 'America/Boise' as const },
+    treesShipped: line.treesShipped,
+    trees: line.trees.map((t) => ({
+      treeId: t.treeId,
+      slot: t.slot,
+      imageId: t.imageId,
+      postId: t.postId,
+      status: t.status,
+      ornaments: t.ornaments,
+      shipsAt: shipsAt(t.fullAt),
+      image: {
+        id: t.imageId,
+        url: t.url,
+        width: t.width,
+        height: t.height,
+        nsfwLevel: t.nsfwLevel,
+        type: t.type,
+      },
+    })),
+  };
+}

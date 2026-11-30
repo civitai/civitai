@@ -3318,6 +3318,35 @@ export type EventCosmeticScoreDaily = {
   points: Generated<number>;
   updatedAt: Generated<Timestamp>;
 };
+export type EventTree = {
+  id: Generated<number>;
+  event: string;
+  /**
+   * generating | ready | line | full | shipped | failed
+   */
+  status: string;
+  /**
+   * The recipe that made it, as key@version.
+   */
+  recipe: string;
+  /**
+   * The North Pole time band (dawn | day | dusk | night) its sky was generated for.
+   */
+  band: string | null;
+  workflowId: string | null;
+  postId: number | null;
+  imageId: number | null;
+  /**
+   * 0..2 while the tree is on the line (line or full); null otherwise.
+   */
+  slot: number | null;
+  failReason: string | null;
+  createdAt: Generated<Timestamp>;
+  readyAt: Timestamp | null;
+  stagedAt: Timestamp | null;
+  fullAt: Timestamp | null;
+  shippedAt: Timestamp | null;
+};
 export type EventTurfFlagSticker = {
   id: Generated<string>;
   event: string;
@@ -7388,6 +7417,7 @@ export type DB = {
   EventAwardResult: EventAwardResult;
   EventCosmeticPlacement: EventCosmeticPlacement;
   EventCosmeticScoreDaily: EventCosmeticScoreDaily;
+  EventTree: EventTree;
   EventTurfFlagSticker: EventTurfFlagSticker;
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;

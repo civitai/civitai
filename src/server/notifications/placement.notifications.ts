@@ -720,6 +720,8 @@ export const placementNotifications = createNotificationProcessor({
         JOIN "User" u ON u.id = p."ownerId"
         WHERE p.surface = 'sticker'
           AND p."targetType" = 'image'
+          -- A Tree Farm ornament is approved the moment it is hung; nobody answered it.
+          AND (p.data ->> 'waiver') IS DISTINCT FROM 'event'
           -- Each branch keys off the moment its own actor acted, never off
           -- createdAt: a placement made before the last run and answered after
           -- it would be missed entirely by a createdAt window.
