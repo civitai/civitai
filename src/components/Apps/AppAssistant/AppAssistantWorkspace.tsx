@@ -1029,16 +1029,20 @@ export function AppAssistantWorkspace({
     if (activeName && sandboxes.list.isSuccess && !active) setActiveName(null);
   }, [activeName, active, sandboxes.list.isSuccess]);
   // The Restart preview offer and its progress belong to the open app; a paused app has no preview.
+  // Another app opens on the Chat tab: the last app's Preview tab is not carried onto its pane.
   useEffect(() => {
     setNoLivePreview(false);
     setPreviewable(false);
     setRestart(IDLE_RESTART);
+    setTab('chat');
   }, [activeName]);
   useEffect(() => {
     if (active?.state === 'suspended' || revoked) setNoLivePreview(false);
     // Paused, its preview is gone: once it runs again (Start, or any other start) it is looked for
     // again, rather than the page keeping what it found before the pause.
     if (active?.state === 'suspended') {
+      // Its preview is gone and the user is on the chat, where Start is: they stay there once it runs.
+      setTab('chat');
       resumedApp.current = active.name;
       if (probedApp.current === active.name) probedApp.current = null;
     }

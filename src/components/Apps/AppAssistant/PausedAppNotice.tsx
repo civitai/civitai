@@ -1,6 +1,6 @@
 import { Button } from '@mantine/core';
 import clsx from 'clsx';
-import { useId } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Tooltip } from '~/components/MantineOverlays';
 import { AppError } from '~/components/Apps/AppAssistant/YourApps';
 
@@ -9,9 +9,14 @@ import { AppError } from '~/components/Apps/AppAssistant/YourApps';
  * one that runs), so the user can, here. Follows the app while it starts, whoever started it.
  *
  * Mobile first: one slim row (a status dot, the app's state, one compact button kept a 44px target), no card around it.
- * That starting it pauses the app that runs is said on the Start button (its tooltip and description), not on a second
- * line; while it starts, "Starting…" takes the button's place in the same row.
+ * That starting it pauses the app that runs is said on the Start button, not on a second line: its tooltip (hover,
+ * focus) and description, and on a touch screen, where a tooltip would only show as the tap already starts it, a
+ * confirm in the same row: the first tap says "Starting it pauses <app>." and the button becomes "Start anyway".
+ * While it starts, "Starting…" shows in the same row.
  */
+/** How long a touch confirm waits for its second tap before the button goes back to Start app. */
+const CONFIRM_MS = 5000;
+
 export function PausedAppNotice({
   app,
   starting,
@@ -40,13 +45,33 @@ export function PausedAppNotice({
 }) {
   const pausesId = useId();
   const pausesText = !starting && pauses ? `Starting it pauses ${pauses}.` : null;
-  // The app's name gives way (truncated) before the words after it, which stay whole.
-  const [name, rest] = slow
-    ? [app, ' is slow to start.']
+  // A touch tap on Start while another app runs asks first (`armed`), then starts on the next tap.
+  const [armed, setArmed] = useState(false);
+  const pointer = useRef<string | null>(null);
+  const confirming = armed && !!pausesText && canStart;
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), CONFIRM_MS);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  // Another app to pause, or none: a confirm asked for the old one is not carried over.
+  useEffect(() => setArmed(false), [pauses, canStart]);
+  const start = () => {
+    const touch = pointer.current === 'touch' || pointer.current === 'pen';
+    pointer.current = null;
+    if (pausesText && touch && !armed) return setArmed(true);
+    setArmed(false);
+    onStart();
+  };
+  // An app's name gives way (truncated) before the words around it, which stay whole.
+  const [before, name, after] = slow
+    ? ['', app, ' is slow to start.']
     : starting
-    ? [null, 'Starting…']
-    : [app, ' is paused.'];
-  const status = `${name ?? ''}${rest}`;
+    ? ['Starting…', null, '']
+    : confirming
+    ? ['Starting it pauses ', pauses, '.']
+    : ['', app, ' is paused.'];
+  const status = `${before}${name ?? ''}${after}`;
   return (
     <section aria-label="App status" className="mb-1.5 px-1">
       <div className="flex min-h-11 items-center gap-2">
@@ -63,8 +88,9 @@ export function PausedAppNotice({
           title={status}
           className="m-0 flex min-w-0 flex-1 text-sm font-semibold leading-5"
         >
+          {before && <span className="shrink-0 whitespace-pre">{before}</span>}
           {name !== null && <span className="truncate">{name}</span>}
-          <span className="shrink-0 whitespace-pre">{rest}</span>
+          {after && <span className="shrink-0 whitespace-pre">{after}</span>}
         </p>
         {slow && onCheckAgain && (
           <Button
@@ -82,16 +108,17 @@ export function PausedAppNotice({
             disabled={!pausesText}
             withArrow
             position="top-end"
-            events={{ hover: true, focus: true, touch: true }}
+            events={{ hover: true, focus: true, touch: false }}
           >
             <Button
               size="compact-sm"
               className="min-h-11 shrink-0"
               loading={pending}
-              onClick={onStart}
+              onPointerDown={(event) => (pointer.current = event.pointerType)}
+              onClick={start}
               aria-describedby={pausesText ? pausesId : undefined}
             >
-              Start app
+              {confirming ? 'Start anyway' : 'Start app'}
             </Button>
           </Tooltip>
         )}

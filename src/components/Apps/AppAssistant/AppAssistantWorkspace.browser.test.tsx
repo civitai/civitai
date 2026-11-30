@@ -2905,7 +2905,9 @@ describe('AppAssistantWorkspace on a phone, starting a paused app on the server 
     const screen = await visit('suspended');
     await startFromChat(screen);
 
-    await vi.waitFor(() => expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST }));
+    await vi.waitFor(() =>
+      expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST })
+    );
     await expect.element(previewTab()).toBeInTheDocument();
     await settle();
     await expect.element(chatTab()).toBeChecked();
@@ -2925,9 +2927,27 @@ describe('AppAssistantWorkspace on a phone, starting a paused app on the server 
     await startFromChat(screen);
 
     await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa'], ['app-aaaa']]));
-    await vi.waitFor(() => expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST }));
+    await vi.waitFor(() =>
+      expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST })
+    );
     await expect.element(previewTab()).toBeInTheDocument();
     await expect.element(chatTab()).toBeChecked();
+  });
+
+  test('on Preview when the app paused: Start in the chat stays on the chat', async () => {
+    r.probe.mockResolvedValue({ blockId: 'app-aaaa', host: HOST, iframeSrc: `https://${HOST}/` });
+    const screen = await visit('running');
+    await expect.element(previewTab()).toBeChecked();
+    m.list = listed('suspended');
+    screen.rerender(<RunnerWorkspace />);
+    await expect.element(notice()).toBeVisible();
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa'], ['app-aaaa']]));
+    await vi.waitFor(() => expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa' }));
+    await expect.element(previewTab()).toBeInTheDocument();
+    await settle();
+    await expect.element(chatTab()).toBeChecked();
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, false]);
   });
 
   test('CONTROL: a visit to a running app with a live preview still moves a phone to Preview', async () => {
@@ -3192,9 +3212,7 @@ describe('AppAssistantWorkspace paused-app notice', () => {
     await expect.element(switcher()).toHaveAccessibleName('Switch app: app-aaaa, Starting…');
     await vi.advanceTimersByTimeAsync(APP_START_TIMEOUT_MS + APP_START_POLL_MS);
     await expect
-      .element(
-        notice().getByText('app-aaaa is slow to start.', { exact: true })
-      )
+      .element(notice().getByText('app-aaaa is slow to start.', { exact: true }))
       .toBeVisible();
     const polls = m.startPolls;
     expect(polls).toBeGreaterThan(1);

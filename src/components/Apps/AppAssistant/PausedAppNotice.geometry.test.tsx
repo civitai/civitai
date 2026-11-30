@@ -57,16 +57,26 @@ describe.each([
     const report = JSON.stringify({ section: rect(section), start: rect(start) });
 
     expect(rect(section).height, `not one row: ${report}`).toBeLessThanOrEqual(ONE_ROW_MAX_PX);
-    expect(rect(start).height, `Start under a 44px target: ${report}`).toBeGreaterThanOrEqual(TAP_TARGET_PX);
+    expect(rect(start).height, `Start under a 44px target: ${report}`).toBeGreaterThanOrEqual(
+      TAP_TARGET_PX
+    );
     // The state and Start share the row: same vertical band.
     const status = region().getByRole('status').element();
-    expect(Math.abs(rect(status).top + rect(status).height / 2 - (rect(start).top + rect(start).height / 2))).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(
+        rect(status).top + rect(status).height / 2 - (rect(start).top + rect(start).height / 2)
+      )
+    ).toBeLessThanOrEqual(2);
     expect(status.textContent).toBe('app-aaaa is paused.');
     // No second line of words: what starting it pauses is the button's description, visually hidden.
-    const described = [...section.querySelectorAll('*')].filter((el) => el.textContent === 'Starting it pauses app-bbbb.');
+    const described = [...section.querySelectorAll('*')].filter(
+      (el) => el.textContent === 'Starting it pauses app-bbbb.'
+    );
     expect(described).toHaveLength(1);
     expect(rect(described[0]).width * rect(described[0]).height, report).toBeLessThanOrEqual(1);
-    await expect.element(region().getByRole('button', { name: 'Start app' })).toHaveAccessibleDescription('Starting it pauses app-bbbb.');
+    await expect
+      .element(region().getByRole('button', { name: 'Start app' }))
+      .toHaveAccessibleDescription('Starting it pauses app-bbbb.');
   });
 
   test('a long app name truncates; "is paused." and Start stay whole, nothing overflows', async () => {
@@ -75,7 +85,12 @@ describe.each([
     const status = region().getByRole('status').element();
     const [name, rest] = [...status.children] as HTMLElement[];
     const start = region().getByRole('button', { name: 'Start app' }).element();
-    const report = JSON.stringify({ section: rect(section), name: [name.scrollWidth, name.clientWidth], rest: rect(rest), start: rect(start) });
+    const report = JSON.stringify({
+      section: rect(section),
+      name: [name.scrollWidth, name.clientWidth],
+      rest: rect(rest),
+      start: rect(start),
+    });
 
     expect(rect(section).height, `not one row: ${report}`).toBeLessThanOrEqual(ONE_ROW_MAX_PX);
     expect(status.textContent).toBe(`${LONG_NAME} is paused.`);
@@ -83,7 +98,10 @@ describe.each([
     expect(rect(rest).right, report).toBeLessThanOrEqual(rect(start).left);
     expect(rect(start).right, report).toBeLessThanOrEqual(rect(section).right + 0.5);
     expect(document.documentElement.scrollWidth, report).toBeLessThanOrEqual(viewport.width);
-    if (viewport === PHONE) expect(name.scrollWidth, `the name is not truncated: ${report}`).toBeGreaterThan(name.clientWidth);
+    if (viewport === PHONE)
+      expect(name.scrollWidth, `the name is not truncated: ${report}`).toBeGreaterThan(
+        name.clientWidth
+      );
   });
 
   test('starting: "Starting…" takes the button\'s place in the same row', async () => {
@@ -100,7 +118,10 @@ describe.each([
 
   test('slow to start: Check again, a 44px target in the same row, asks again', async () => {
     const onCheckAgain = vi.fn();
-    await renderAtViewport(<Notice starting slow canStart={false} onCheckAgain={onCheckAgain} />, viewport);
+    await renderAtViewport(
+      <Notice starting slow canStart={false} onCheckAgain={onCheckAgain} />,
+      viewport
+    );
     const section = region().element();
     const check = region().getByRole('button', { name: 'Check again' });
     expect(region().getByRole('status').element().textContent).toBe('app-aaaa is slow to start.');
@@ -108,6 +129,50 @@ describe.each([
     expect(rect(section).height).toBeLessThanOrEqual(ONE_ROW_MAX_PX);
     await check.click();
     expect(onCheckAgain).toHaveBeenCalledTimes(1);
+  });
+
+  test('a by-hand start: "Starting…" and the pending Start share the one row', async () => {
+    // As the page has it right after the user presses Start: still paused, its start on the way.
+    await renderAtViewport(<Notice pauses="app-bbbb" starting canStart pending />, viewport);
+    const section = region().element();
+    expect(region().getByRole('status').element().textContent).toBe('Starting…');
+    const start = region().getByRole('button').element();
+    expect(start.getAttribute('data-loading')).toBe('true');
+    expect(rect(section).height).toBeLessThanOrEqual(ONE_ROW_MAX_PX);
+  });
+
+  test('on a touch screen, Start asks first when it pauses another app, in the same row', async () => {
+    const onStart = vi.fn();
+    await renderAtViewport(<Notice pauses="app-bbbb" onStart={onStart} />, viewport);
+    const button = () => region().getByRole('button').element() as HTMLButtonElement;
+    const tap = () => {
+      button().dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true })
+      );
+      button().click();
+    };
+    tap();
+    await expect.element(region().getByRole('button', { name: 'Start anyway' })).toBeVisible();
+    expect(onStart).not.toHaveBeenCalled();
+    expect(region().getByRole('status').element().textContent).toBe('Starting it pauses app-bbbb.');
+    expect(rect(region().element()).height).toBeLessThanOrEqual(ONE_ROW_MAX_PX);
+    tap();
+    expect(onStart).toHaveBeenCalledTimes(1);
+    await expect.element(region().getByRole('button', { name: 'Start app' })).toBeVisible();
+  });
+
+  test('CONTROL: a mouse click, or nothing to pause, starts at once', async () => {
+    const onStart = vi.fn();
+    const screen = await renderAtViewport(<Notice pauses="app-bbbb" onStart={onStart} />, viewport);
+    await region().getByRole('button', { name: 'Start app' }).click();
+    expect(onStart).toHaveBeenCalledTimes(1);
+    await (await screen.result).rerender(<Notice pauses={null} onStart={onStart} />);
+    const button = region()
+      .getByRole('button', { name: 'Start app' })
+      .element() as HTMLButtonElement;
+    button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }));
+    button.click();
+    expect(onStart).toHaveBeenCalledTimes(2);
   });
 
   test('a failed start still says why, below the row', async () => {
