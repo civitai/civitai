@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/civitai/civitai/apps/beacon-go/internal/authhub"
 	"github.com/civitai/civitai/apps/beacon-go/internal/fallback"
+	"github.com/civitai/civitai/apps/beacon-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/beacon-go/internal/hydrate"
 )
 
@@ -26,6 +28,12 @@ type SessionUser struct {
 	// tier or a null one (the page-view row then carries the literal 'undefined').
 	Tier    string
 	TierSet bool
+
+	// FliptTarget is the session user as buildFliptContext reads it (fliptuser.TargetFromSession), and
+	// FliptDoubt the first targeting property whose type Node's session does not carry ("" when none):
+	// a caller evaluating a per-viewer flag must not evaluate a doubt.
+	FliptTarget fliptuser.Target
+	FliptDoubt  string
 
 	Claims *Claims
 	// CookieName is the cookie the session token was read from.
@@ -52,6 +60,12 @@ type Resolver struct {
 	// ModerationAccountID is CIVITAI_MODERATION_USER_ID (0 = unset): the shared moderation account,
 	// which nobody signs in as. See IsModerationAccount.
 	ModerationAccountID int
+	// HubFetch is BEACON_GO_SESSION_HUB_FETCH (default off): on a session-cache miss, fetch the session
+	// user from the auth hub (Hub) as the Node path does, instead of falling back (`session-cache-miss`).
+	// A failed fetch still falls back: `session-hub-invalid` where Node would resolve the session as
+	// invalid, `session-hub-unavailable` where it would be unavailable (authhub.Reason).
+	HubFetch bool
+	Hub      *authhub.Client
 }
 
 // ModerationAccountUsername is MODERATION_ACCOUNT_USERNAME (packages/civitai-auth).
@@ -79,20 +93,7 @@ func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser
 		// API keys and OAuth tokens carry scopes and a different moderator rule (moderatorView).
 		return nil, fallback.New("bearer-token")
 	}
-	// Several Cookie header lines are joined with "; ", as Node's http server joins them (and Next's
-	// cookie parser joins an array), so a cookie on a later line is seen.
-	cookie := strings.Join(req.Header.Values("Cookie"), "; ")
-	var token, tokenCookie string
-	var names []string
-	if r.CookieNames != nil {
-		names = r.CookieNames(req.Host)
-	}
-	for _, name := range names {
-		if t := TokenFromCookieHeader(cookie, name); t != "" {
-			token, tokenCookie = t, name
-			break
-		}
-	}
+	token, tokenCookie := r.sessionToken(req)
 	if token == "" {
 		return nil, nil
 	}
@@ -118,7 +119,7 @@ func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser
 			return nil, nil
 		}
 	}
-	u, err := r.user(ctx, claims.UserID())
+	u, err := r.user(ctx, claims, token)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +138,63 @@ func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser
 	return u, nil
 }
 
-func (r *Resolver) user(ctx context.Context, id int) (*SessionUser, error) {
+// HasSessionToken is readSessionToken (packages/civitai-auth/src/cookies.ts) as a yes or no: whether
+// the request carries a non-empty session token in one of CookieNames(req.Host), the token Resolve
+// would verify. A request Resolve signs out can still carry one (it did not verify, was revoked, or
+// names the moderation account); the feed events recorder then drops the batch's feed events.
+func (r *Resolver) HasSessionToken(req *http.Request) bool {
+	token, _ := r.sessionToken(req)
+	return token != ""
+}
+
+// sessionToken is the value of the first name in CookieNames(req.Host) the request carries with a
+// non-empty value, and that name.
+func (r *Resolver) sessionToken(req *http.Request) (token, name string) {
+	var names []string
+	if r.CookieNames != nil {
+		names = r.CookieNames(req.Host)
+	}
+	return SessionTokenOf(req, names)
+}
+
+// SessionTokenOf is the value of the first of names the request's cookies carry with a non-empty
+// value, and that name ("", "" for none). Several Cookie header lines are joined with "; ", as Node's
+// http server joins them (and Next's cookie parser joins an array), so a cookie on a later line is
+// seen.
+func SessionTokenOf(req *http.Request, names []string) (token, name string) {
+	cookie := strings.Join(req.Header.Values("Cookie"), "; ")
+	for _, n := range names {
+		if t := TokenFromCookieHeader(cookie, n); t != "" {
+			return t, n
+		}
+	}
+	return "", ""
+}
+
+func (r *Resolver) user(ctx context.Context, claims *Claims, token string) (*SessionUser, error) {
+	id := claims.UserID()
+	if m, ok := r.cachedSession(ctx, id); ok {
+		return SessionUserFrom(id, m)
+	}
+	// resolveSessionUser (packages/civitai-auth/src/session-client.ts:159-196): a miss (or a failed
+	// read) is fetched from the hub.
+	if !r.HubFetch || r.Hub == nil {
+		return nil, fallback.New("session-cache-miss")
+	}
+	m, err := r.Hub.Identity(ctx, id, claims.Iss, token)
+	if err != nil {
+		if authhub.Reason(err) == authhub.ReasonInvalid {
+			return nil, fallback.Newf("session-hub-invalid", "%v", err)
+		}
+		return nil, fallback.Newf("session-hub-unavailable", "%v", err)
+	}
+	// The hub's user is read as a cached one, so its id must still be the token's.
+	return SessionUserFrom(id, m)
+}
+
+// cachedSession reads `session:data2:<id>` within SessionReadTimeout; false on a miss, a NotFound entry
+// or a failed read.
+func (r *Resolver) cachedSession(ctx context.Context, id int) (map[string]any, bool) {
 	timeout := r.SessionReadTimeout
 	if timeout == 0 {
 		timeout = 400 * time.Millisecond
@@ -146,10 +203,9 @@ func (r *Resolver) user(ctx context.Context, id int) (*SessionUser, error) {
 	defer cancel()
 	e, ok := r.Sessions.Session(ctx, id)
 	if !ok || e.NotFound {
-		// The Node path fetches the user from the auth hub here; not ported.
-		return nil, fallback.New("session-cache-miss")
+		return nil, false
 	}
-	return SessionUserFrom(id, e.Value)
+	return e.Value, true
 }
 
 // SessionUserFrom reads a cached session user. An entry carrying `clearedAt` is a cleared session the
@@ -175,6 +231,7 @@ func SessionUserFrom(id int, m map[string]any) (*SessionUser, error) {
 		u.Banned = true
 	}
 	u.Memorialized, _ = m["memorialized"].(bool)
+	u.FliptTarget, u.FliptDoubt = fliptuser.TargetFromSession(id, m)
 	switch t := m["tier"].(type) {
 	case nil:
 	case string:

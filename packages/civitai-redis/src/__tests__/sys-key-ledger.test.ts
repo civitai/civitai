@@ -35,7 +35,6 @@ const SYS_KEY_LEDGER = [
   'crucible:elo',
   'crucible:judge-entry-votes',
   'crucible:judges',
-  'crucible:judging-session',
   'crucible:served-pair',
   'crucible:user-votes',
   'crucible:vote-outcomes',
@@ -203,6 +202,13 @@ const SYS_KEY_LEDGER = [
   'webhooks:image-scan:job-reason',
   'webhooks:model-file-scan:processed',
   'webhooks:stripe:air-notified',
+  // Tipalti event dedupe, through claimIdempotencyKey. The webhook processes an event unguarded
+  // when this store is down, which is safe because the payout writes refuse a repeat themselves:
+  // creator-program.service.ts updateCashWithdrawal skips a refunded burn (isWithdrawalBurnRefunded),
+  // claims the refund (claimWithdrawalRefund) and refunds with an externalTransactionId Buzz
+  // deduplicates; buzz-withdrawal-request.service.ts refunds with the withdrawal's
+  // buzzWithdrawalTransactionId as externalTransactionId.
+  'webhooks:tipalti:event',
   'wordlists',
 ];
 

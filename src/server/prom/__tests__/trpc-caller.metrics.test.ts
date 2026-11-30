@@ -10,6 +10,7 @@ vi.hoisted(() => {
 import {
   recordTrpcCaller,
   safeClassifyTrpcCaller,
+  TRPC_CALLER_CALLS_METRIC,
   TRPC_CALLER_CLASSES,
   TRPC_CALLER_SECONDS_METRIC,
 } from '~/server/prom/trpc-caller.metrics';
@@ -55,7 +56,7 @@ describe('classifyTrpcCaller', () => {
 
 describe('recordTrpcCaller', () => {
   beforeEach(async () => {
-    for (const name of [TRPC_CALLER_SECONDS_METRIC]) {
+    for (const name of [TRPC_CALLER_SECONDS_METRIC, TRPC_CALLER_CALLS_METRIC]) {
       const metric = instrumentationRegistry.getSingleMetric(name) as client.Counter | undefined;
       await metric?.get(); // fold any pending calls in, then clear them
       metric?.reset();
@@ -83,6 +84,39 @@ describe('recordTrpcCaller', () => {
     recordTrpcCaller('a.b', 'anon_tool_ua', 0.25);
     expect(await rows(TRPC_CALLER_SECONDS_METRIC)).toEqual([
       { value: 0.75, labels: { path: 'a.b', caller: 'anon_tool_ua' } },
+    ]);
+  });
+
+  it('counts every call once, a call whose duration is dropped included', async () => {
+    recordTrpcCaller('c.d', 'session', -1);
+    recordTrpcCaller('c.d', 'session', Number.NaN);
+    recordTrpcCaller('c.d', 'session', Number.POSITIVE_INFINITY);
+    recordTrpcCaller('c.d', 'session', 0.5);
+    recordTrpcCaller('c.d', 'api_key', 0.5);
+    expect(await rows(TRPC_CALLER_CALLS_METRIC)).toEqual(
+      expect.arrayContaining([
+        { value: 4, labels: { path: 'c.d', caller: 'session' } },
+        { value: 1, labels: { path: 'c.d', caller: 'api_key' } },
+      ])
+    );
+    expect(await rows(TRPC_CALLER_CALLS_METRIC)).toHaveLength(2);
+  });
+
+  it('scraping one counter does not drain the other', async () => {
+    recordTrpcCaller('e.f', 'anon_browser', 0.25);
+    recordTrpcCaller('e.f', 'anon_browser', 0.25);
+    expect(await rows(TRPC_CALLER_SECONDS_METRIC)).toEqual([
+      { value: 0.5, labels: { path: 'e.f', caller: 'anon_browser' } },
+    ]);
+    expect(await rows(TRPC_CALLER_CALLS_METRIC)).toEqual([
+      { value: 2, labels: { path: 'e.f', caller: 'anon_browser' } },
+    ]);
+    recordTrpcCaller('e.f', 'anon_browser', 0.25);
+    expect(await rows(TRPC_CALLER_CALLS_METRIC)).toEqual([
+      { value: 3, labels: { path: 'e.f', caller: 'anon_browser' } },
+    ]);
+    expect(await rows(TRPC_CALLER_SECONDS_METRIC)).toEqual([
+      { value: 0.75, labels: { path: 'e.f', caller: 'anon_browser' } },
     ]);
   });
 });

@@ -9,6 +9,17 @@ import { invalidateThumbnails, thumbnailParentId } from './thumbnail-cache';
 import { recordModActivity } from './mod-activity';
 import { queueDocumentsForImageMinorChanges } from './image-models-reindex';
 import { ratingRecordedUnderGrace } from '@civitai/shared/account-deletion-grace';
+import { assertNotWithheld, notWithheldTarget } from './withheld-write';
+import { blockMarkerText } from '@civitai/db-queries/profile-picture-clear';
+import { NsfwLevel } from '@civitai/shared';
+
+/** A rating write refused because the image carries a block: it takes a lift first. */
+export class BlockedImageRatingError extends Error {
+  constructor(imageId: number) {
+    super(`Image ${imageId} is blocked: lift the block before rating it.`);
+    this.name = 'BlockedImageRatingError';
+  }
+}
 
 type ReportStatus = 'Pending' | 'Processing' | 'Actioned' | 'Unactioned';
 
@@ -20,12 +31,16 @@ export async function updateImageNsfwLevel({
   status,
   reason,
   userId,
+  csamReview,
 }: {
   id: number;
   nsfwLevel: number;
   status?: ReportStatus;
   reason?: string;
   userId: number;
+  /** The moderator's CSAM grant: an image withheld from them is left as it is, and this throws
+   *  `WithheldImageError`. */
+  csamReview: boolean;
 }): Promise<void> {
   const image = await dbWrite
     .selectFrom('Image')
@@ -41,7 +56,7 @@ export async function updateImageNsfwLevel({
     ...ratingRecordedUnderGrace(stored, nsfwLevel),
   };
 
-  await dbWrite
+  const written = await dbWrite
     .updateTable('Image')
     .set({
       nsfwLevel,
@@ -49,7 +64,22 @@ export async function updateImageNsfwLevel({
       metadata: sql`${JSON.stringify(metadata)}::jsonb`,
     })
     .where('id', '=', id)
-    .execute();
+    .where(notWithheldTarget(csamReview))
+    // A blocked image keeps its Blocked level until a lift; rating it Blocked again is allowed.
+    .$if(nsfwLevel !== NsfwLevel.Blocked, (qb) =>
+      qb.where(sql<boolean>`NOT ${sql.raw(blockMarkerText('"Image"'))}`)
+    )
+    .executeTakeFirst();
+  if (Number(written.numUpdatedRows) === 0) {
+    await assertNotWithheld([id], csamReview);
+    const stillThere = await dbWrite
+      .selectFrom('Image')
+      .select('id')
+      .where('id', '=', id)
+      .executeTakeFirst();
+    if (!stillThere) throw new Error('Image not found');
+    throw new BlockedImageRatingError(id);
+  }
   if (status) {
     await dbWrite
       .updateTable('ImageRatingRequest')

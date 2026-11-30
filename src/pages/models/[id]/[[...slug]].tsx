@@ -153,6 +153,7 @@ import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/uti
 import { PAID_ACCESS_REFUND_WINDOW_DAYS } from '~/server/utils/early-access-helpers';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
+import { prefetchImageInfiniteForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
 import {
   forcedMinorModelBrowsingLevel,
@@ -431,8 +432,13 @@ export const getServerSideProps = createServerSideProps({
                   isModerator: session?.user?.isModerator,
                 });
                 if (!filters) return null;
-                return ssg.image.getInfinite
-                  .prefetchInfinite({
+                // Node's resolver, or the same query answered by feed-go behind
+                // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
+                return prefetchImageInfiniteForSsr({
+                  ssg,
+                  req: ctx.req,
+                  session,
+                  input: {
                     modelVersionId: modelVersionIdParsed as number,
                     prioritizedUserIds: [model.user.id],
                     period: 'AllTime',
@@ -442,8 +448,8 @@ export const getServerSideProps = createServerSideProps({
                     include: [],
                     withMeta: false,
                     ...filters,
-                  })
-                  .catch(() => null);
+                  },
+                }).catch(() => null);
               })()
             : null,
         ].filter(Boolean)

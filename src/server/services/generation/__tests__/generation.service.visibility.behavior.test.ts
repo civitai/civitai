@@ -1,3 +1,4 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -93,6 +94,9 @@ beforeAll(async () => {
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
       status text NOT NULL
     );
+    ${serverCopyTablesSql};
+    ${postModelTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
@@ -136,7 +140,11 @@ const PRIVATE = `now() - interval '1 day', 'Private'`;
 
 function fetchAs(userId: number | undefined, canViewNsfw: boolean) {
   const user = userId ? ({ id: userId, isModerator: false } as SessionUser) : undefined;
-  const mediaViewer = { user, features: { canViewNsfw }, req: { headers: {} } } as MediaViewer;
+  const mediaViewer = {
+    user,
+    features: { canViewNsfw },
+    req: { headers: { host: 'example.test' } },
+  } as MediaViewer;
   return getGenerationData({
     query: { type: 'image', id: 1, generation: false },
     user,

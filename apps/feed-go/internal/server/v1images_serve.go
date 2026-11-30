@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
@@ -21,8 +22,13 @@ import (
 // V1ImagesFallback (FEED_GO_V1_IMAGES_FALLBACK_URL), the route's one upstream (never V1Fallback). No origin check: PublicEndpoint answers any origin
 // (CORS `*`, no credentials), and the route has no block-scope middleware.
 //
-// Signed-out callers only: a request presenting any credential (an Authorization header, a `?token=`,
-// a session cookie) is handed back to Node before anything is computed, as the model list does.
+// Signed-out callers only, by default: a request presenting any credential (an Authorization header, a
+// `?token=`, a session cookie) is handed back to Node before anything is computed, as the model list
+// does. With ServeV1ImagesBearer (FEED_GO_V1_IMAGES_SERVE_BEARER) an API credential is decided instead,
+// as getApiAuthSession decides it (computeV1For, auth.Resolver.ImagesCredential; DESIGN.md §13.8.1),
+// and the answer is the key's user's. With ServeV1ImagesSession (FEED_GO_V1_IMAGES_SERVE_SESSION) a
+// session cookie is read as getServerAuthSession reads it and the answer is that session's (a
+// moderator's is still handed back); off, a session cookie is handed back, a key's request included.
 
 // errV1ImagesOff is the `v1-images-off` fallback: the public images route with ServeV1Images off.
 var errV1ImagesOff = fallback.New("v1-images-off")
@@ -59,13 +65,24 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 			served = "served_empty"
 		}
 		writeV1Models(w, c, notModified(r, c))
+		// The serve-side parity sample (off unless ServeParity.V1ImagesUpstream is set) copies what it
+		// compares before the release; its replay starts only after the answer is written.
+		// Not for a HEAD or POST computed as a GET (v1Method): the replay would repeat its method.
+		var replay *parityReplay
+		if r.Method == http.MethodGet {
+			replay = s.sampleParity(r, endpoint, c, nil)
+		}
 		c.release()
 		setOutcome(span, served)
 		s.Metrics.Requests.WithLabelValues(endpoint, "serve", served).Inc()
 		tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(endpoint, "serve", served), time.Since(start).Seconds())
+		s.startParity(replay) //nolint:contextcheck // the replay runs after the answer, on the server's background context (Close cancels it): it must outlive the request
 		return
 	}
 	if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
+		return
+	}
+	if s.answerV1Fixed(ctx, span, start, w, r, endpoint, err) {
 		return
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
@@ -75,8 +92,9 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 }
 
 // v1ImagesCompute is the compute of the images route, the shadow's and the public route's alike
-// (serving tells them apart): the request checks of v1ModelsPreflight (not a GET, any API credential),
-// then, serving only, those of v1ImagesServeOnly; the port (computeV1, which serving also refuses a
+// (serving tells them apart): the request checks of v1ModelsPreflight (not a GET, any API credential;
+// with the path's images bearer switch on, v1ImagesBearer, only the method: the port decides the
+// credential), then, serving only, those of v1ImagesServeOnly; the port (computeV1, which serving also refuses a
 // resolved session: computeV1For); then the body as JSON.stringify writes it (v1models.NodeBody) and
 // the headers Node sends with it (v1models.ResponseHeaders with the handler's own no-store above SFW).
 // Serving, a body with no known JSON.stringify text falls back (`v1-images-invalid-utf8`); in the
@@ -87,11 +105,23 @@ func (s *Server) v1ImagesCompute(serving bool) func(context.Context, *http.Reque
 		inner = s.computeV1Fn
 	}
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
-		if err := v1ModelsPreflight(r); err != nil {
-			return nil, err
+		if serving {
+			// The method first (v1Method): an answer, a fallback, or r as a GET for what follows.
+			var err error
+			if r, err = s.v1Method(r, EndpointV1Images); err != nil {
+				return nil, err
+			}
+		}
+		if !s.v1ImagesBearer(serving) {
+			if err := v1ModelsPreflight(r); err != nil {
+				return nil, err
+			}
+		} else if r.Method != http.MethodGet {
+			// With the images bearer switch on, the credential is decided in the port (computeV1For).
+			return nil, fallback.New("method")
 		}
 		if serving {
-			if err := v1ImagesServeOnly(r); err != nil {
+			if err := v1ImagesServeOnly(r, s.ServeV1ImagesSession); err != nil {
 				return nil, err
 			}
 		}
@@ -109,7 +139,7 @@ func (s *Server) v1ImagesCompute(serving bool) func(context.Context, *http.Reque
 		}
 		// The query already parsed in the port (so this cannot fail after an answer, but a serve never
 		// writes headers it could not compute); its maturity inputs decide the handler's Cache-Control.
-		in, err := feed.ParseV1(r.URL.RawQuery)
+		in, err := feed.ParseV1With(r.URL.RawQuery, s.v1Ports())
 		if err != nil {
 			if serving {
 				c.release()
@@ -128,23 +158,51 @@ func (s *Server) v1ImagesCompute(serving bool) func(context.Context, *http.Reque
 	}
 }
 
+// v1ImagesBearer reports whether the images route decides an API credential on this path instead of
+// falling back `bearer-token`: the public route with ServeV1ImagesBearer, the shadow with
+// V1ImagesBearerAuth.
+func (s *Server) v1ImagesBearer(serving bool) bool {
+	if serving {
+		return s.ServeV1ImagesBearer
+	}
+	return s.V1ImagesBearerAuth
+}
+
+// v1APICredential reports whether an images request carries an API credential, read as loosely as
+// v1ModelsPreflight reads one: any Authorization line (an empty one included) or any non-empty `token`
+// query value (auth.AnyQueryToken). PublicEndpoint's own test (requestCarriesCallerCredentials) is no
+// looser, and the looser reading only ever sends a request to ImagesCredential, which falls back on
+// whatever it cannot read.
+func v1APICredential(r *http.Request) bool {
+	return len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery)
+}
+
+// v1Ports are the images route's port switches (none without the port's dependencies).
+func (s *Server) v1Ports() feed.V1Ports {
+	if s.V1 == nil {
+		return feed.V1Ports{}
+	}
+	return s.V1.Ports
+}
+
 // v1ImagesServeOnly falls back, on the public route only, on a request whose answer or headers depend
 // on something this service does not serve, before anything is computed:
 //
 //   - a conditional request whose headers fresh reads are not each one ASCII line
 //     (`v1-images-conditional`, v1models.ConditionalUnsupported); every other conditional request is
 //     computed and answered 304 or 200 as Next's fresh decides (notModified);
-//   - a cookie under a session cookie name, valid or not (`v1-images-session-cookie`): the route
-//     serves signed-out callers only, and the cookie also switches PublicEndpoint's headers to the
-//     credentialed arm (`private`, `Vary: Authorization, Cookie`).
+//   - a cookie under a session cookie name, valid or not (`v1-images-session-cookie`), unless session
+//     (ServeV1ImagesSession): the route then serves signed-out callers only. With session the cookie is
+//     read by the port (computeV1For), and the answer carries PublicEndpoint's credentialed arm
+//     (`private`, `Vary: Authorization, Cookie`), which the cookie selects whether or not it resolves.
 //
 // In the shadow these do not drop a sample: the sampler forwards no conditional header, and a sample
 // with a session cookie is computed for the viewer and compared, its headers too.
-func v1ImagesServeOnly(r *http.Request) error {
+func v1ImagesServeOnly(r *http.Request, session bool) error {
 	if v1models.ConditionalUnsupported(r.Header) {
 		return fallback.New("v1-images-conditional")
 	}
-	if v1models.HasSessionCookie(r.Header) {
+	if !session && v1models.HasSessionCookie(r.Header) {
 		return fallback.New("v1-images-session-cookie")
 	}
 	return nil

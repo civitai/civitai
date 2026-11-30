@@ -54,6 +54,23 @@ import { REMIX_REVIEW_LOG_MAX } from '~/shared/remix-apps/row.schema';
 import { REMIX_SOURCE_UNREADABLE } from '~/server/services/remix-app-audit.service';
 import { resolveRemixAppEngine } from '~/shared/utils/remix-apps';
 import { ImageIngestionStatus, MediaType } from '~/shared/utils/prisma/enums';
+import { remixSpecToSource } from '~/shared/remix-apps/spec-source';
+import type { RemixDeclarativeSpec } from '~/shared/remix-apps/row.schema';
+
+const GENERATED_SPEC: RemixDeclarativeSpec = {
+  icon: 'sparkles',
+  engine: DEFAULT_ENGINE,
+  asks: [],
+  steps: [
+    {
+      kind: 'image',
+      prompt: 'Redraw it as a sketch',
+      aspectRatio: 'source',
+      quantity: 1,
+      input: 'source',
+    },
+  ],
+};
 
 const pixelArt = SEED_REMIX_APPS.find((app) => app.slug === 'pixel-art')!;
 const viewer = { features: { remixAppsUserCode: false } };
@@ -995,6 +1012,9 @@ describe('user apps: submit, review and enable', () => {
         blockId: `remix-u7-${slug}`,
       };
       if (mature) (row.manifest as { remix: { engine: object } }).remix.engine = DEFAULT_ENGINE;
+      (row.manifest as { reviewLog?: object[] }).reviewLog = [
+        { by: MOD, at: '2026-11-20T00:00:00.000Z', action: 'approved', sha256: hashOf(row) },
+      ];
       return row;
     };
     const writtenIds = () =>
@@ -1347,6 +1367,71 @@ describe('user apps: submit, review and enable', () => {
     expect(log.at(-1)).toMatchObject({ action: 'disabled', by: MOD });
   });
 
+  /** Approved, with the approval logged against `approvedSha` (its own bytes unless given). */
+  const approvedRow = (source = SOURCE, approvedSha?: string) => {
+    const row = userRow('approved', source);
+    const sha256 = approvedSha ?? hashOf(row);
+    (row.manifest as { reviewLog?: object[] }).reviewLog = [
+      { by: MOD, at: '2026-11-20T00:00:00.000Z', action: 'approved', sha256, mature: false },
+    ];
+    return row;
+  };
+
+  // Moderation condition for generated apps: publish is of the bytes the mod approved.
+  it('refuses to enable a source other than the one approved, or one whose approval left the log', async () => {
+    const stale = approvedRow(SOURCE, 'a'.repeat(64));
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(stale as never);
+    await expect(
+      setRemixAppEnabled({ slug: 'u7-probe', enabled: true, moderatorId: MOD })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    // An approval the log no longer holds is not assumed either.
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(userRow('approved') as never);
+    await expect(
+      setRemixAppEnabled({ slug: 'u7-probe', enabled: true, moderatorId: MOD })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(dbMock.dbWrite.appBlock.updateMany).not.toHaveBeenCalled();
+
+    // CONTROL: disabling never needs an approval.
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(stale as never);
+    dbMock.dbWrite.appBlock.updateMany.mockResolvedValue({ count: 1 });
+    await setRemixAppEnabled({ slug: 'u7-probe', enabled: false, moderatorId: MOD });
+    expect(lastWrite().data.status).toBe('remix_disabled');
+  });
+
+  it('decides on the spec form only while the stored module is exactly its template output', async () => {
+    const generated = remixSpecToSource(GENERATED_SPEC);
+    const row = userRow('submitted', generated);
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(row as never);
+    dbMock.dbWrite.appBlock.updateMany.mockResolvedValue({ count: 1 });
+    const decide = (r: RemixAppRow, shown: 'spec' | 'source') =>
+      reviewUserRemixApp({
+        slug: 'u7-probe',
+        sha256: hashOf(r),
+        seenReview: reviewOf(r),
+        shown,
+        decision: 'approved',
+        moderatorId: MOD,
+      });
+
+    await decide(row, 'spec');
+    expect(dbMock.dbWrite.appBlock.updateMany).toHaveBeenCalledTimes(1);
+    expect(lastWrite().data.manifest).toMatchObject({ review: 'approved' });
+    // The raw module is the truth: a decision made reading it (an older queue bundle) stands.
+    dbMock.dbWrite.appBlock.updateMany.mockClear();
+    await decide(row, 'source');
+    expect(dbMock.dbWrite.appBlock.updateMany).toHaveBeenCalledTimes(1);
+    expect(lastWrite().data.manifest).toMatchObject({ review: 'approved' });
+
+    // One byte off the template: the form must not stand in for it.
+    const edited = userRow('submitted', generated.replace('return', 'return /* edited */'));
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(edited as never);
+    dbMock.dbWrite.appBlock.updateMany.mockClear();
+    await expect(decide(edited, 'spec')).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(dbMock.dbWrite.appBlock.updateMany).not.toHaveBeenCalled();
+    await decide(edited, 'source');
+    expect(lastWrite().data.manifest).toMatchObject({ review: 'approved' });
+  });
+
   it('enables a user app only while its review is approved, conditional on the row read, and logs it', async () => {
     for (const review of ['submitted', 'rejected']) {
       dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(userRow(review) as never);
@@ -1356,7 +1441,7 @@ describe('user apps: submit, review and enable', () => {
     }
     expect(dbMock.dbWrite.appBlock.updateMany).not.toHaveBeenCalled();
 
-    const approved = userRow('approved');
+    const approved = approvedRow();
     dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(approved as never);
     dbMock.dbWrite.appBlock.updateMany.mockResolvedValue({ count: 1 });
     await setRemixAppEnabled({ slug: 'u7-probe', enabled: true, moderatorId: MOD });
@@ -1366,7 +1451,9 @@ describe('user apps: submit, review and enable', () => {
       status: { in: ['remix', 'remix_disabled'] },
     });
     expect(lastWrite().data.status).toBe('remix');
-    expect(logOf(lastWrite())).toEqual([expect.objectContaining({ by: MOD, action: 'enabled' })]);
+    expect(logOf(lastWrite()).at(-1)).toEqual(
+      expect.objectContaining({ by: MOD, action: 'enabled' })
+    );
 
     // CONTROL: a system app's enable carries no review condition.
     await setRemixAppEnabled({ slug: 'pixel-art', enabled: true });
@@ -1395,7 +1482,15 @@ describe('user apps: submit, review and enable', () => {
         mature: true,
         reviewLog: log,
         minorThemed: marked.minorThemed,
+        fromSpec: null,
       },
     });
+
+    // A module that is exactly its template's output is listed with the spec it was built from.
+    const generated = userRow('submitted', remixSpecToSource(GENERATED_SPEC));
+    dbMock.dbRead.appBlock.findMany.mockResolvedValue([generated] as never);
+    dbMock.dbWrite.appBlock.findMany.mockResolvedValue([generated] as never);
+    const [fromSpec] = await listRemixAppsForAdmin();
+    expect(fromSpec).toMatchObject({ user: { fromSpec: { spec: GENERATED_SPEC, version: 1 } } });
   });
 });

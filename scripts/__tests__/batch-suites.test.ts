@@ -92,6 +92,13 @@ describe('the paths filter, through selectSuites', () => {
     ['feed-go.yml', 'apps/feed-go/internal/feed/parse.go', true],
     ['feed-go.yml', 'packages/civitai-flipt/parity/go/x_test.go', true],
     ['feed-go.yml', 'src/pages/index.tsx', false],
+    // Both Go copies of internal/fliptuser are pinned to the Node Flipt context builder.
+    ['feed-go.yml', 'src/server/services/feature-flags.service.ts', true],
+    ['feed-go.yml', 'packages/civitai-flipt/src/context.ts', true],
+    ['feed-go.yml', 'apps/beacon-go/testdata/golden/flipt-context-gen.ts', true],
+    ['beacon-go.yml', 'src/server/services/feature-flags.service.ts', true],
+    ['beacon-go.yml', 'packages/civitai-flipt/src/context.ts', true],
+    ['beacon-go.yml', 'packages/civitai-flipt/src/client.ts', false],
     ['windows-dev-env.yml', 'pnpm-lock.yaml', true],
     ['windows-dev-env.yml', 'packages/civitai-db-schema/prisma/schema.full.prisma', true],
     ['windows-dev-env.yml', 'src/pages/index.tsx', false],

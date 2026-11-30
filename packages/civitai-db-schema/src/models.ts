@@ -242,7 +242,7 @@ export type ComicGenre = "Action" | "Adventure" | "Comedy" | "Drama" | "Fantasy"
 
 export type UserRestrictionStatus = "Pending" | "Upheld" | "Overturned" | "AccountDeleted";
 
-export type StrikeReason = "BlockedContent" | "RealisticMinorContent" | "CSAMContent" | "TOSViolation" | "HarassmentContent" | "ProhibitedContent" | "ManualModAction" | "Scam";
+export type StrikeReason = "BlockedContent" | "RealisticMinorContent" | "CSAMContent" | "TOSViolation" | "HarassmentContent" | "ProhibitedContent" | "ManualModAction" | "Scam" | "Copyright";
 
 export type StrikeStatus = "Active" | "Expired" | "Voided";
 
@@ -2453,6 +2453,15 @@ export interface AppBlockBuildAttempt {
   failedStep: string | null;
   failedReason: string | null;
   failureClass: string | null;
+  createdAt: Date;
+}
+
+export interface AppBlockPush {
+  id: bigint;
+  slug: string;
+  beforeSha: string | null;
+  afterSha: string;
+  pusherUserId: number | null;
   createdAt: Date;
 }
 
@@ -5004,6 +5013,7 @@ export interface ImageRemovalConfirmation {
   violationDetails: string | null;
   source: string;
   reportIds: number[];
+  joinedByIds: number[];
   status: string;
   decidedById: number | null;
   decidedAt: Date | null;
@@ -5074,6 +5084,7 @@ export interface ScanLabelClaim {
   userId: number;
   expiresAt: Date;
   token: string | null;
+  releasedAt: Date | null;
 }
 
 export interface ScanLabelCopyObject {

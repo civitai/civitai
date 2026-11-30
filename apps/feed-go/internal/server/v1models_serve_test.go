@@ -731,6 +731,63 @@ func TestServeV1ModelsTextQuerySwitch(t *testing.T) {
 	}
 }
 
+// recordingSearcher answers every text search with no hit and keeps each request's filter.
+type recordingSearcher struct{ filters [][]string }
+
+func (c *recordingSearcher) SearchModelIDs(_ context.Context, r v1models.SearchRequest) ([]int, error) {
+	c.filters = append(c.filters, r.Filter)
+	return []int{}, nil
+}
+
+// The list filters behind their own switches (Config.ServeAllowCommercialUse, ServePaidAccess,
+// ServeSupportsGeneration), through the real compute: every read of the query on the way (the early
+// 400 check, the port, the headers' `nsfw`) parses it under the same switches. Off, the key is its old
+// `v1-models-<key>` fallback with no search made; on, the request is answered (a text query with no hit:
+// Node's empty page, model-search.service.ts:349-351), and supportsGeneration's search carries the
+// index's canGenerate filter (model-search.service.ts:206-210, :224).
+func TestServeV1ModelsListFilterSwitches(t *testing.T) {
+	for _, c := range []struct {
+		key    string
+		on     func(*v1models.Config)
+		filter []string
+	}{
+		{"allowCommercialUse=Image", func(c *v1models.Config) { c.ServeAllowCommercialUse = true }, []string{"nsfwLevel IN [1]"}},
+		{"paidAccess=true", func(c *v1models.Config) { c.ServePaidAccess = true }, []string{"nsfwLevel IN [1]"}},
+		{"supportsGeneration=true", func(c *v1models.Config) { c.ServeSupportsGeneration = true }, []string{"nsfwLevel IN [1]", "canGenerate = true"}},
+	} {
+		reason := "v1-models-" + strings.SplitN(c.key, "=", 2)[0]
+		for _, on := range []bool{false, true} {
+			reg := prometheus.NewRegistry()
+			up := &v1Upstream{}
+			search := &recordingSearcher{}
+			cfg := v1models.Config{BaseURL: "https://s.example", ImageLocation: "https://i.example", ServeQuery: true}
+			if on {
+				c.on(&cfg)
+			}
+			s := &Server{
+				Metrics: NewMetrics(reg), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				ServeV1Models: true, V1Fallback: up, Resolver: &auth.Resolver{},
+				V1Models: &V1ModelsDeps{Deps: &v1models.Deps{Search: search, Config: cfg}},
+			}
+			w := httptest.NewRecorder()
+			s.ServeV1ModelsHTTP(w, v1Request("/api/v1/models?query=golden&limit=5&"+c.key, nil))
+			if !on {
+				if up.count() != 1 || len(search.filters) != 0 || v1Count(t, reg, EndpointV1Models, "feed_go_fallback_total", map[string]string{"reason": reason}) != 1 {
+					t.Errorf("%s off: proxied=%d searches=%d, want 1 proxied under %s and no search", c.key, up.count(), len(search.filters), reason)
+				}
+				continue
+			}
+			if up.count() != 0 || w.Code != http.StatusOK || w.Body.String() != `{"items":[],"metadata":{}}` ||
+				w.Header().Get(ServedByHeader) != ServedByGo {
+				t.Errorf("%s on: proxied=%d code=%d body=%s served-by=%s", c.key, up.count(), w.Code, w.Body.String(), w.Header().Get(ServedByHeader))
+			}
+			if !reflect.DeepEqual(search.filters, [][]string{c.filter}) {
+				t.Errorf("%s on: search filters %q, want [%q]", c.key, search.filters, c.filter)
+			}
+		}
+	}
+}
+
 // The serve slots are the one shared pool, and the gauge names the model route holding one; both
 // model series exist at 0 before any request.
 func TestServeV1ModelsInFlightGauge(t *testing.T) {

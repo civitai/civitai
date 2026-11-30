@@ -23,6 +23,8 @@ let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 
 // One clean row per shape, then one row per condition that fails exactly that condition.
 type Cover = {
+  ingestion: 'Scanned' | 'Blocked';
+  blockedFor: string | null;
   needsReview: string | null;
   tosViolation: boolean;
   acceptableMinor: boolean;
@@ -31,6 +33,8 @@ type Cover = {
   postId: number | null;
 };
 const CLEAN: Cover = {
+  ingestion: 'Scanned',
+  blockedFor: null,
   needsReview: null,
   tosViolation: false,
   acceptableMinor: false,
@@ -51,6 +55,8 @@ const COVERS: Record<string, Partial<Cover> & { id: number }> = {
   'in an unpublished post': { id: 16, postId: 2 },
   'in a scheduled post': { id: 17, postId: 3 },
   'in a Private post': { id: 18, postId: 4 },
+  'a Blocked ingestion': { id: 19, ingestion: 'Blocked' },
+  'a block reason': { id: 20, blockedFor: 'reason' },
 };
 const SHOWN = [
   'clean, postless',
@@ -62,8 +68,10 @@ beforeAll(async () => {
   h = await startPglitePrisma(`
     CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
     CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL DEFAULT 1, "publishedAt" timestamp(3), availability "Availability" NOT NULL DEFAULT 'Public');
+    CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL DEFAULT 1, "nsfwLevel" int NOT NULL DEFAULT 0,
+      ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned', "blockedFor" text,
       "tosViolation" boolean NOT NULL DEFAULT false, "postId" int REFERENCES "Post"(id),
       "needsReview" text, minor boolean NOT NULL DEFAULT false, "acceptableMinor" boolean NOT NULL DEFAULT false
     );
@@ -73,8 +81,8 @@ beforeAll(async () => {
   for (const cover of Object.values(COVERS)) {
     const row = { ...CLEAN, ...cover };
     await h.prisma
-      .$executeRaw`INSERT INTO "Image" (id, "nsfwLevel", "tosViolation", "postId", "needsReview", minor, "acceptableMinor")
-      VALUES (${row.id}, ${row.nsfwLevel}, ${row.tosViolation}, ${row.postId}, ${row.needsReview}, ${row.minor}, ${row.acceptableMinor})`;
+      .$executeRaw`INSERT INTO "Image" (id, ingestion, "blockedFor", "nsfwLevel", "tosViolation", "postId", "needsReview", minor, "acceptableMinor")
+      VALUES (${row.id}, ${row.ingestion}::"ImageIngestionStatus", ${row.blockedFor}, ${row.nsfwLevel}, ${row.tosViolation}, ${row.postId}, ${row.needsReview}, ${row.minor}, ${row.acceptableMinor})`;
   }
 });
 afterAll(() => h?.stop());
@@ -142,16 +150,30 @@ describe('the cover core', () => {
   const rows: (Omit<Cover, 'postId'> & { id: number })[] = [];
   beforeAll(async () => {
     let id = START;
-    for (const needsReview of [null, 'minor'])
-      for (const tosViolation of [false, true])
-        for (const acceptableMinor of [false, true])
-          for (const minor of [false, true])
-            for (const nsfwLevel of [0, PG, PG13, R, X, XXX, Blocked])
-              rows.push({ id: id++, needsReview, tosViolation, acceptableMinor, minor, nsfwLevel });
+    const markers = [
+      { ingestion: 'Scanned', blockedFor: null },
+      { ingestion: 'Blocked', blockedFor: null },
+      { ingestion: 'Scanned', blockedFor: 'reason' },
+    ] as const;
+    for (const marker of markers)
+      for (const needsReview of [null, 'minor'])
+        for (const tosViolation of [false, true])
+          for (const acceptableMinor of [false, true])
+            for (const minor of [false, true])
+              for (const nsfwLevel of [0, PG, PG13, R, X, XXX, Blocked])
+                rows.push({
+                  id: id++,
+                  ...marker,
+                  needsReview,
+                  tosViolation,
+                  acceptableMinor,
+                  minor,
+                  nsfwLevel,
+                });
     for (const r of rows)
       await h.prisma
-        .$executeRaw`INSERT INTO "Image" (id, "nsfwLevel", "tosViolation", "needsReview", minor, "acceptableMinor")
-        VALUES (${r.id}, ${r.nsfwLevel}, ${r.tosViolation}, ${r.needsReview}, ${r.minor}, ${r.acceptableMinor})`;
+        .$executeRaw`INSERT INTO "Image" (id, ingestion, "blockedFor", "nsfwLevel", "tosViolation", "needsReview", minor, "acceptableMinor")
+        VALUES (${r.id}, ${r.ingestion}::"ImageIngestionStatus", ${r.blockedFor}, ${r.nsfwLevel}, ${r.tosViolation}, ${r.needsReview}, ${r.minor}, ${r.acceptableMinor})`;
   });
 
   const shown = async (minor: CoverMinorRule) => {
@@ -187,6 +209,8 @@ describe('the cover core', () => {
     'refuses an unread (NULL) rating under the %s rule, as SQL does',
     (minor) => {
       const clean = {
+        ingestion: 'Scanned',
+        blockedFor: null,
         needsReview: null,
         tosViolation: false,
         acceptableMinor: false,

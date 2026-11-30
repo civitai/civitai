@@ -9,10 +9,15 @@ import { reviewOfImageSql } from '~/server/services/creator-service-review-image
 import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
 import { modelNotWithheldSql } from '~/server/utils/model-withheld';
 import { ilikeContains } from '~/server/utils/ilike';
-import { isSessionOrFullUserKey, withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import {
+  ownerViewerId,
+  isSessionOrFullUserKey,
+  ownerOrModeratorViewer,
+  withModeratorRightsFor,
+} from '~/server/auth/full-user-credential';
 import { credentialLogFields, type RequestCredential } from '~/server/auth/request-credential';
 import { Prisma } from '@prisma/client';
-import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
+import { moderatorWithheldSql, notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
 import { heldGalleryImageSql } from '~/server/utils/held-gallery-level.sql';
 import { decreaseDate } from '~/utils/date-helpers';
 import {
@@ -85,19 +90,23 @@ import {
   servableLevelWhere,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
   minorMatureImageVisibleSql,
+  noBlockMarkerWhere,
   reviewKeptWhenLiftedSql,
   liftedBlockedForSql,
   liftedIngestionSql,
   liftedNeedsReviewSql,
   reviewKeyAfterSql,
   liftedNsfwLevelSql,
+  liftedNsfwLevelLockedSql,
   liftKeptBlockedSql,
+  csamBlockedSql,
   liftableByUnblock,
   liftableByUnblockSql,
   CSAM_REVIEW_FLAG,
   unblockedMetadataSql,
   scanKeepsRowSql,
   blockedMediaListConditions,
+  ownerCsamMarkedColumnSql,
 } from '~/server/common/image-visibility';
 import {
   BLOCKED_IMAGE_DELETE_QUEUE,
@@ -314,6 +323,7 @@ import {
 } from '~/server/services/image-cacher-retraction';
 import {
   handleLogError,
+  isPrismaRecordNotFound,
   throwAuthorizationError,
   throwBadRequestError,
   throwDbError,
@@ -405,7 +415,7 @@ import { sql, type RawBuilder } from 'kysely';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
-import { kyselyRead } from '~/server/db/kyselyDb';
+import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { queueOwnerRatingForKnights } from '~/server/services/knights/sources';
 import { readUserIdByUsernameViaKysely } from '~/server/services/hot-reads-6.reads';
 import { MetricService } from '../../../event-engine-common/services/metrics';
@@ -1401,7 +1411,10 @@ export async function handleUnblockImages({
   ids: imageIds,
   moderatorId,
   removeMinorFlag,
+  csamReview,
 }: ImageModerationUnblockSchema) {
+  // Re-checked by the UPDATE itself, so a mark that lands after the caller's own check still holds.
+  const notWithheld = Prisma.raw(notWithheldTargetSql({ csamReview }));
   const found = await dbRead.image.findMany({
     where: { id: { in: imageIds } },
     select: {
@@ -1423,7 +1436,7 @@ export async function handleUnblockImages({
           await dbWrite.$queryRaw<{ id: number }[]>`
             SELECT id FROM "Image"
             WHERE id IN (${Prisma.join(found.map((image) => image.id))})
-              AND ("blockedFor" = ${BlockedReason.CSAM} OR "needsReview" = ${CSAM_REVIEW_FLAG})
+              AND (${csamBlockedSql()} OR "needsReview" = ${CSAM_REVIEW_FLAG})
           `
         ).map((row) => row.id)
       )
@@ -1449,6 +1462,7 @@ export async function handleUnblockImages({
             "needsReview" = ${reviewKeyAfterSql('human', liftedNeedsReviewSql)},
             "blockedFor" = ${liftedBlockedForSql},
             "nsfwLevel" = ${liftedNsfwLevelSql},
+            "nsfwLevelLocked" = ${liftedNsfwLevelLockedSql},
             "metadata" = ${unblockedMetadataSql},
             ${needsReview === 'poi' ? Prisma.sql`"poi" = false,` : Prisma.sql``}
             ${
@@ -1461,6 +1475,7 @@ export async function handleUnblockImages({
             "ingestion" = ${liftedIngestionSql}
           WHERE id IN (${Prisma.join(groupedIds)})
             AND ${liftableByUnblockSql}
+            AND ${notWithheld}
           RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked";
         `
       )
@@ -1490,7 +1505,7 @@ export async function handleUnblockImages({
             needsReview: false,
           }))
       ),
-      resetBlockedNsfwLevel(restoredIds),
+      rerateLiftedImages(restoredIds),
       dropBlockedImageDeleteQueue(restoredIds),
       restartBlockedImageDeleteClock([...keptIds]),
       queueImageSearchIndexUpdate({
@@ -1549,6 +1564,7 @@ export async function handleUnblockImages({
       entityType: EntityType.Image,
       status: AppealStatus.Approved,
       userId: moderatorId,
+      csamReview,
     });
   }
 
@@ -1569,7 +1585,7 @@ export async function handleUnblockImages({
  * of a held image sends no owner notice and actions no report: for one under review they wait in
  * `ImageDeferredBlockEffect` for the review to close.
  */
-const heldImageSql = Prisma.sql`("blockedFor" = ${BlockedReason.CSAM} OR ("needsReview" = 'csam' AND NOT EXISTS (
+const heldImageSql = Prisma.sql`(${csamBlockedSql()} OR ("needsReview" = 'csam' AND NOT EXISTS (
   SELECT 1 FROM "CsamQueueSetAside" s WHERE s."imageId" = "Image".id AND s.outcome = 'Dismissed'
 )))`;
 
@@ -1609,7 +1625,9 @@ export async function writeModeratorBlock(
       UPDATE "Image" SET
         ingestion = 'Blocked',
         "nsfwLevel" = ${NsfwLevel.Blocked},
-        "blockedFor" = CASE WHEN "blockedFor" = ${BlockedReason.CSAM} THEN "blockedFor" ELSE ${BlockedReason.Moderated} END,
+        "blockedFor" = CASE WHEN ${csamBlockedSql()} THEN "blockedFor" ELSE ${
+      BlockedReason.Moderated
+    } END,
         "updatedAt" = NOW(),
         "metadata" = CASE WHEN jsonb_typeof("metadata") = 'object' THEN "metadata" - 'ruleId' - 'ruleReason' ELSE "metadata" END
       WHERE id = ANY(${ids}::int[])
@@ -1631,7 +1649,7 @@ export async function writeModeratorBlock(
         pHash: bigint | null;
       }[]
     >`
-      SELECT id, ${heldImageSql} AS held, "blockedFor" = ${BlockedReason.CSAM} AS "removedForCsam",
+      SELECT id, ${heldImageSql} AS held, ${csamBlockedSql()} AS "removedForCsam",
         "needsReview" = 'csam' AS "underReview", "pHash"
       FROM "Image" WHERE id = ANY(${ids}::int[])
     `;
@@ -1943,25 +1961,14 @@ export async function refreshImageLevelCaches(ids: number[]) {
   await queueDocumentsForImageMinorChanges({ levelImageIds: ids });
 }
 
-// Single source of truth for restoring an image's rating after it's unblocked.
-// Blocking force-sets nsfwLevel=Blocked and may leave the rating lock on; the recompute
-// (update_nsfw_levels_new) skips locked rows, so a Blocked-locked row can never be restored
-// by updateNsfwLevel alone. Reset+unlock only the Blocked rows (never-corrupted locks are
-// preserved), then recompute; a never-tagged row the recompute leaves unrated goes back to the scanner.
-/** `unlockedOnly`: passes by a row locked since the caller read it unlocked (a moderator's rating). */
-export async function resetBlockedNsfwLevel(
-  ids: number | number[],
-  { unlockedOnly = false }: { unlockedOnly?: boolean } = {}
-) {
-  if (!Array.isArray(ids)) ids = [ids];
+/**
+ * Rates images a lift just took off the Blocked level (the lift itself resets and unlocks them), then
+ * sends a never-tagged one the recompute leaves unrated back to the scanner. The recompute skips a
+ * locked row, so a moderator's rating since the lift stands.
+ */
+export async function rerateLiftedImages(ids: number[]) {
   ids = [...new Set(ids)];
   if (!ids.length) return;
-  await dbWrite.$executeRaw`
-    UPDATE "Image"
-    SET "nsfwLevel" = 0, "nsfwLevelLocked" = FALSE
-    WHERE id IN (${Prisma.join(ids)}) AND "nsfwLevel" = ${NsfwLevel.Blocked}
-      AND (${!unlockedOnly} OR NOT "nsfwLevelLocked");
-  `;
   await updateNsfwLevel(ids);
   await rescanUnratedImages(ids);
 }
@@ -2716,6 +2723,11 @@ export function feedViewer(input: {
     username: owner ? input.user?.username ?? undefined : undefined,
     isModerator: input.asModerator === true && !!input.user?.isModerator,
   };
+}
+
+/** Whether a feed row is the viewer's own: `ownerId` is `feedViewer`'s id, set only for an owner view. */
+export function ownsFeedRow(rowUserId: number, ownerId: number | undefined) {
+  return ownerId !== undefined && rowUserId === ownerId;
 }
 
 /** A feed item's thumbnail fields for its viewer. */
@@ -3722,7 +3734,10 @@ const getAllImagesUncaptured = async (
     const filtered = rawImages.filter((x) => {
       if (isModerator) return true;
       // if (x.needsReview && x.userId !== userId) return false;
-      if ((!x.publishedAt || x.publishedAt > now || !!x.unpublishedAt) && x.userId !== ownerId)
+      if (
+        (!x.publishedAt || x.publishedAt > now || !!x.unpublishedAt) &&
+        !ownsFeedRow(x.userId, ownerId)
+      )
         return false;
       // if (x.ingestion !== 'Scanned' && x.userId !== userId) return false;
       return true;
@@ -3977,6 +3992,7 @@ async function serveImagesFromFeedService(
       : undefined,
     searchInput.hubId ? resolveHubForFeed(searchInput) : undefined,
   ]);
+  const heldVersionLevels = hub?.hubSources?.heldVersionLevels;
   const served = await withSpan('image:feedPrimary', () =>
     serveFromFeed(
       { ...searchInput, followedUserIds, newCreatorUserIds, ...hub },
@@ -3988,6 +4004,9 @@ async function serveImagesFromFeedService(
             async (query) => (await getAllImagesUncaptured(query)).items,
             (outcome) => feedHydrateDatapacketRescueCounter.inc({ outcome })
           ),
+        hold: heldVersionLevels?.length
+          ? (rows) => holdHubPage(rows, heldVersionLevels, feedViewer(hydrateInput).id)
+          : undefined,
         route,
       }
     )
@@ -4251,7 +4270,11 @@ export function redactSearchInputForLog<T extends Record<string, unknown>>(input
   return removeEmpty(rest);
 }
 
-import { hubBrowsingLevel, resolveHubSources } from '~/server/services/user-hub.service';
+import {
+  holdHubPage,
+  hubBrowsingLevel,
+  resolveHubSources,
+} from '~/server/services/user-hub.service';
 import {
   flagImagesOnRestrictedVersions,
   flagRestrictedImages,
@@ -4700,6 +4723,8 @@ export async function filterPinnedImagesToVersion<T extends { id: number }>(
 
 type GetImageRaw = GetAllImagesRaw & {
   reactions?: ReviewReactions[];
+  /** `ownerCsamMarkedSql`, read only with `ownerReviewedBlocks`, for the viewer's own blocked image. */
+  ownerCsamMarked?: boolean | null;
   reviewId: number | null;
   dealId: number | null;
   sellerId: number | null;
@@ -4715,6 +4740,7 @@ export const getImage = async ({
   isModerator,
   ownerSeesHeld = false,
   shownReviewImageLevels,
+  ownerReviewedBlocks = false,
 }: GetImageInput & {
   userId?: number;
   isModerator?: boolean;
@@ -4722,6 +4748,8 @@ export const getImage = async ({
   ownerSeesHeld?: boolean;
   /** `imageVisibilityConditions`' `shownReviewImageLevels`: the image page's read only. */
   shownReviewImageLevels?: number;
+  /** Read `ownerCsamMarked` for `ownerMediaAllowed`'s `reviewedBlocks` (the `ownerBlockedMedia` flag). */
+  ownerReviewedBlocks?: boolean;
 }) => {
   const AND = [
     Prisma.sql`i.id = ${id}`,
@@ -4761,7 +4789,12 @@ export const getImage = async ({
       i.minor,
       i.poi,
       i."acceptableMinor",
-      ${imageRestrictedSql()} AS "restricted",
+      ${imageRestrictedSql()} AS "restricted",${
+    ownerReviewedBlocks && userId
+      ? Prisma.sql`
+      ${ownerCsamMarkedColumnSql(userId)} AS "ownerCsamMarked",`
+      : Prisma.empty
+  }
       (
         CASE
           WHEN i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" THEN FALSE
@@ -4902,11 +4935,17 @@ export const getImage = async ({
 export const getImageResources = async ({
   id,
   viewer,
+  ownerView,
   ownerSeesHeld = false,
-}: GetByIdInput & { viewer?: { id: number; isModerator?: boolean }; ownerSeesHeld?: boolean }) => {
+}: GetByIdInput & {
+  viewer?: { id: number; isModerator?: boolean };
+  /** `credentialViews(ctx).asOwner`: without it the viewer is no owner of the image. */
+  ownerView: boolean;
+  ownerSeesHeld?: boolean;
+}) => {
   const { visibleSignedOut } = await assertImageVisibleToViewer({
     id,
-    userId: viewer?.id,
+    userId: ownerViewerId(viewer?.id, ownerView),
     isModerator: viewer?.isModerator,
     withSignedOutVerdict: true,
     ownerSeesHeld,
@@ -5176,6 +5215,10 @@ type CachedImagesForModelVersions = {
   modelVersionId: number;
   images: ImagesForModelVersions[];
 };
+/** The images imagesForModelVersionsCache's appendFn keeps on every read, for every viewer. */
+export const isShowcaseCacheImage = (i: { minor?: boolean | null; nsfwLevel: number }) =>
+  !isMinorMatureImage(i) && onlySelectableLevels(i.nsfwLevel) !== 0;
+
 // eslint-disable-next-line local-rules/no-module-scope-cache -- exported and used by many callers; making it lazy is out of scope here
 export const imagesForModelVersionsCache = createCachedObject<CachedImagesForModelVersions>({
   key: REDIS_KEYS.CACHES.IMAGES_FOR_MODEL_VERSION,
@@ -5211,10 +5254,7 @@ export const imagesForModelVersionsCache = createCachedObject<CachedImagesForMod
     return records;
   },
   appendFn: async (records, { bypassLocal }) => {
-    for (const entry of records)
-      entry.images = entry.images.filter(
-        (i) => !isMinorMatureImage(i) && onlySelectableLevels(i.nsfwLevel) !== 0
-      );
+    for (const entry of records) entry.images = entry.images.filter(isShowcaseCacheImage);
     const imageIds = [...records].flatMap((x) => x.images.map((i) => i.id));
     // Passed on so the models search index, which fetches with bypassLocal, writes Redis-fresh tag
     // ids into its documents instead of ones this process's L1 may hold from before a tag edit.
@@ -6297,6 +6337,7 @@ export const getEntityCoverImage = async ({
           AND i."needsReview" IS NULL
           AND ${imageNotFlagged}
           AND ${coverRated}
+          AND ${coverNotBlocked}
           AND ${baseModelAllowed}
           ORDER BY e."entityId", mv.index,  p.id, i.index, i.id
         ) t
@@ -6336,6 +6377,7 @@ export const getEntityCoverImage = async ({
           AND i."needsReview" IS NULL
           AND ${imageNotFlagged}
           AND ${coverRated}
+          AND ${coverNotBlocked}
           AND ${baseModelAllowed}
           ORDER BY e."entityId", mv.index,  p.id, i.index, i.id
         ) t
@@ -6358,6 +6400,7 @@ export const getEntityCoverImage = async ({
         WHERE e."entityType" = 'Image'
           AND ${imageVisible}
           AND ${coverRated}
+          AND ${coverNotBlocked}
           AND ${modelNotWithheld}
           AND ${withinHeldGallery}
           AND ${baseModelAllowed}
@@ -6423,6 +6466,7 @@ export const getEntityCoverImage = async ({
             AND i."needsReview" IS NULL
             AND ${imageNotFlagged}
             AND ${coverRated}
+            AND ${coverNotBlocked}
             AND ${baseModelAllowed}
           ORDER BY e."entityId", i."postId", i.index, i.id
         ) t
@@ -6862,6 +6906,8 @@ async function afterImageNsfwLevelSet({
   await trackModActivity(userId, { entityType: 'image', entityId: id, activity });
 }
 
+const BLOCKED_RATING_REFUSED = 'This image is blocked: lift the block before rating it.';
+
 export async function updateImageNsfwLevel({
   id,
   nsfwLevel,
@@ -6871,12 +6917,15 @@ export async function updateImageNsfwLevel({
   activity,
   reason,
   csamReview = false,
+  skipBlocked = false,
 }: UpdateImageNsfwLevelOutput & {
   userId: number;
   isModerator?: boolean;
   activity?: ImageModActivity['activity'];
   /** The moderator's `csamReports` grant: without it, loosening a withheld image is refused. */
   csamReview?: boolean;
+  /** A moderator's vote in the Knights game: a blocked image is skipped, as a consensus is, not refused. */
+  skipBlocked?: boolean;
 }) {
   if (!nsfwLevel) throw throwBadRequestError();
   if (isModerator) {
@@ -6884,7 +6933,7 @@ export async function updateImageNsfwLevel({
     // decides whether a rating may come down from it — a lagging replica would misreport it.
     const image = await dbWrite.image.findUnique({
       where: { id },
-      select: { metadata: true, postId: true, nsfwLevel: true },
+      select: { metadata: true, postId: true, nsfwLevel: true, ingestion: true, blockedFor: true },
     });
     if (!image) throw throwNotFoundError('Image not found');
     // A Knights consensus is a vote, not a moderator's decision, and has no grant to check.
@@ -6899,8 +6948,22 @@ export async function updateImageNsfwLevel({
       ...ratingRecordedUnderGrace(metadata, nsfwLevel),
     };
 
-    if (activity === 'setNsfwLevelKono') {
-      // The write itself refuses a consensus that loosens a withheld image, as the webhook's does.
+    // A blocked image keeps its Blocked level until a lift; rating it Blocked again is allowed. The
+    // write decides on the row itself; the read above only names the skip in the log.
+    const reblock = nsfwLevel === NsfwLevel.Blocked;
+    const kono = activity === 'setNsfwLevelKono';
+    const skippedBlocked = () => {
+      logToAxiom({
+        type: 'info',
+        name: 'rating-write-skipped-blocked',
+        imageId: id,
+        source: kono ? 'kono-consensus' : 'knights-moderator',
+      });
+      return image.nsfwLevel;
+    };
+    if (kono) {
+      // The write itself refuses a consensus that loosens a withheld image, as the webhook's does,
+      // and skips a blocked one rather than throwing.
       const written = await dbWrite.$executeRaw`
         UPDATE "Image" i SET "nsfwLevel" = ${nsfwLevel}, "nsfwLevelLocked" = TRUE
         WHERE i.id = ${id}
@@ -6908,16 +6971,22 @@ export async function updateImageNsfwLevel({
             ${Prisma.raw(loosensImageLevelSql(nsfwLevel, 'i."nsfwLevel"'))}
             AND ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}
           )
+          AND (${reblock} OR NOT ${hasBlockMarkerSql('i')})
       `;
-      if (!written) return image.nsfwLevel;
+      if (!written) return !reblock && hasBlockMarker(image) ? skippedBlocked() : image.nsfwLevel;
     }
-    await dbWrite.image.update({
-      where: { id },
-      data:
-        activity === 'setNsfwLevelKono'
+    try {
+      await dbWrite.image.update({
+        where: { ...(kono || reblock ? {} : noBlockMarkerWhere()), id },
+        data: kono
           ? { metadata: updatedMetadata }
           : { nsfwLevel, nsfwLevelLocked: true, metadata: updatedMetadata },
-    });
+      });
+    } catch (error) {
+      if (kono || !isPrismaRecordNotFound(error)) throw error;
+      if (skipBlocked) return skippedBlocked();
+      throw throwBadRequestError(BLOCKED_RATING_REFUSED);
+    }
     await afterImageNsfwLevelSet({
       id,
       postId: image.postId,
@@ -7000,9 +7069,21 @@ export async function setImagesNsfwLevel({
   // primary: the current level decides which items loosen a rating.
   const current = await dbWrite.image.findMany({
     where: { id: { in: items.map((item) => item.imageId) } },
-    select: { id: true, nsfwLevel: true },
+    select: { id: true, nsfwLevel: true, ingestion: true, blockedFor: true },
   });
   const levels = new Map(current.map((image) => [image.id, image.nsfwLevel]));
+  // All or nothing: a blocked item refuses the batch before any item is written. Each write still
+  // checks its own row, for a block that lands in between.
+  const marked = new Set(current.filter(hasBlockMarker).map((image) => image.id));
+  const blocked = items
+    .filter((item) => item.nsfwLevel !== NsfwLevel.Blocked && marked.has(item.imageId))
+    .map((item) => item.imageId);
+  if (blocked.length)
+    throw throwBadRequestError(
+      `Blocked images: lift the block before rating them. Nothing was changed: ${blocked.join(
+        ', '
+      )}.`
+    );
   await assertMayLoosenImages(
     items
       .filter((item) => loosensImageLevel(levels.get(item.imageId) ?? 0, item.nsfwLevel))
@@ -7011,14 +7092,25 @@ export async function setImagesNsfwLevel({
   );
   const imageIds: number[] = [];
   for (const item of items) {
-    await updateImageNsfwLevel({
-      id: item.imageId,
-      nsfwLevel: item.nsfwLevel,
-      userId,
-      isModerator: true,
-      csamReview,
-      ...(status && { status }),
-    });
+    try {
+      await updateImageNsfwLevel({
+        id: item.imageId,
+        nsfwLevel: item.nsfwLevel,
+        userId,
+        isModerator: true,
+        csamReview,
+        ...(status && { status }),
+      });
+    } catch (error) {
+      // A block that landed after the check above: say what this call already wrote.
+      if (error instanceof TRPCError && error.message === BLOCKED_RATING_REFUSED)
+        throw throwBadRequestError(
+          `Image ${item.imageId} is blocked: lift the block before rating it. Already rated: ${
+            imageIds.join(', ') || 'none'
+          }.`
+        );
+      throw error;
+    }
     imageIds.push(item.imageId);
   }
   return imageIds;
@@ -7528,7 +7620,7 @@ const strengthTypes: ModelType[] = ['TextualInversion', 'LORA', 'DoRA', 'LoCon']
 export async function getImageGenerationData({ id, viewer }: { id: number; viewer: MediaViewer }) {
   const visible = await assertImageVisibleToViewer({
     id,
-    userId: viewer.user?.id,
+    userId: ownerOrModeratorViewer(viewer)?.id,
     isModerator: viewer.user?.isModerator,
     ownerSeesHeld: isSessionOrFullUserKey(viewer),
   });
@@ -8378,6 +8470,7 @@ const myImagesSelect = {
   type: true,
   nsfwLevel: true,
   ingestion: true,
+  postId: true,
 } satisfies Prisma.ImageSelect;
 
 /**
@@ -8683,26 +8776,45 @@ export const toggleImageFlag = async ({
   return true;
 };
 
+/** With `withheldFor`, a row `moderatorWithheldSql` withholds from that caller is left as it is. Returns the ids written. */
 export const updateImagesFlag = async ({
   ids,
   flag,
   value,
-}: Pick<ToggleImageFlagInput, 'flag'> & { ids: number[]; value: boolean }) => {
-  if (ids.length === 0) return false;
+  withheldFor,
+}: Pick<ToggleImageFlagInput, 'flag'> & {
+  ids: number[];
+  value: boolean;
+  withheldFor?: { csamReview: boolean };
+}) => {
+  if (ids.length === 0) return [];
 
-  await dbWrite.image.updateMany({
-    where: { id: { in: ids } },
-    data: { [flag]: value },
-  });
-  await imageMetadataCache.refresh(ids);
-  if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: ids });
+  let written = ids;
+  if (withheldFor) {
+    const rows = await kyselyWrite
+      .updateTable('Image as i')
+      .set({ [flag]: value, updatedAt: new Date() })
+      .where('i.id', 'in', ids)
+      .where(sql<boolean>`NOT ${sql.raw(moderatorWithheldSql('i', withheldFor))}`)
+      .returning('i.id')
+      .execute();
+    written = rows.map((r) => r.id);
+    if (!written.length) return written;
+  } else {
+    await dbWrite.image.updateMany({
+      where: { id: { in: ids } },
+      data: { [flag]: value },
+    });
+  }
+  await imageMetadataCache.refresh(written);
+  if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: written });
 
   // Ensure we update the search index:
   await imagesMetricsSearchIndex.queueUpdate(
-    ids.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
+    written.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
   );
 
-  return true;
+  return written;
 };
 
 export async function refreshImageResources(imageId: number) {

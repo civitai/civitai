@@ -509,6 +509,7 @@ export async function removeImagesWithFollowUps(input: {
         flag: input.alsoFlag,
         value: true,
         moderatorId: input.moderatorId,
+        csamReview: false,
       }).then((r) =>
         r.ok
           ? { flag: input.alsoFlag!, applied: true }

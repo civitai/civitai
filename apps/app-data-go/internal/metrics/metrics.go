@@ -5,6 +5,8 @@ package metrics
 
 import (
 	"log/slog"
+	"slices"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -99,6 +101,25 @@ var WriteOps = []string{"create", "put", "delete", "info"}
 // redirect).
 var WriteOutcomes = []string{"2xx", "4xx", "501", "refused_here", "unknown", "unavailable", "signature"}
 
+// CacheOps are the `op` values of app_data_cache_ops_total, each with the `outcome` values it can
+// have (cache.Op*, cache.Outcome*): a get's hit, miss, invalid (a value that did not open: another key
+// or format, or garbage, read as a miss) or error; a set's or del's ok or error; and for each,
+// skipped_breaker (not asked: the breaker was open). `kind` is one of CacheKinds.
+var CacheOps = map[string][]string{
+	"get": {"hit", "miss", "invalid", "error", "skipped_breaker"},
+	"set": {"ok", "error", "skipped_breaker"},
+	"del": {"ok", "error", "skipped_breaker"},
+}
+
+// CacheKinds are the `kind` values of app_data_cache_ops_total (cache.Kind*).
+var CacheKinds = []string{"block", "user", "snapshot"}
+
+// ResumeOutcomes are the `outcome` values of app_data_stream_resumes_total (session.Resume*).
+var ResumeOutcomes = []string{"synced", "cursor_refused", "unsupported", "discarded"}
+
+// OpenStages are the `stage` values of app_data_stream_open_seconds (session.Stage*).
+var OpenStages = []string{"exchange", "subscribe", "snapshot", "total"}
+
 // Metrics holds the series.
 type Metrics struct {
 	Reads         *prometheus.CounterVec
@@ -106,6 +127,9 @@ type Metrics struct {
 	StreamsOpened prometheus.Counter
 	StreamsClosed *prometheus.CounterVec
 	ReadTime      *prometheus.HistogramVec
+	// StreamOpen is the time of each stage of a private stream's open, by stage (OpenStages;
+	// ObserveStreamOpen): how long a stream takes to warm up, and where.
+	StreamOpen *prometheus.HistogramVec
 	// BlockExchanges counts App Block token exchanges by outcome and refusal code; zero while the block
 	// exchange is off.
 	BlockExchanges *prometheus.CounterVec
@@ -132,6 +156,55 @@ type Metrics struct {
 	// ServiceTokenFetches counts each call to the hub's token endpoint for the level streams' service
 	// token, by outcome (token.Outcomes: ok, refused, unavailable); zero without a service client.
 	ServiceTokenFetches *prometheus.CounterVec
+	// CacheOps counts the shared cache's operations by kind, op and outcome (CacheOps), and Resumes the
+	// private streams resumed from a snapshot, by outcome (ResumeOutcomes). Both nil, and not
+	// registered, unless EnableCache was called (APP_DATA_CACHE_URL set).
+	CacheOps *prometheus.CounterVec
+	Resumes  *prometheus.CounterVec
+}
+
+// EnableCache registers the shared cache's series on reg: app_data_cache_ops_total,
+// app_data_stream_resumes_total, and app_data_cache_breaker_open (1 while breakerOpen reports the
+// breaker open). Without it none of them exists, so a service with no cache exposes what it did
+// before.
+func (m *Metrics) EnableCache(reg prometheus.Registerer, breakerOpen func() bool) {
+	m.CacheOps = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "app_data_cache_ops_total",
+		Help: "Shared cache (valkey) operations, by what they hold (kind), op and outcome (skipped_breaker: not asked, the breaker open). Every error is a miss or a no-op: the service never fails on the cache.",
+	}, []string{"kind", "op", "outcome"})
+	m.Resumes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "app_data_stream_resumes_total",
+		Help: "Private streams resumed from a cached snapshot, by outcome (synced: served after the adapter's first poll; cursor_refused, unsupported: started over from a fresh snapshot; discarded: the snapshot was not usable).",
+	}, []string{"outcome"})
+	reg.MustRegister(m.CacheOps, m.Resumes, prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "app_data_cache_breaker_open",
+		Help: "1 while the shared cache's circuit breaker is open (valkey not asked), else 0.",
+	}, func() float64 {
+		if breakerOpen() {
+			return 1
+		}
+		return 0
+	}))
+	for _, kind := range CacheKinds {
+		for op, outcomes := range CacheOps {
+			for _, o := range outcomes {
+				m.CacheOps.WithLabelValues(kind, op, o)
+			}
+		}
+	}
+	for _, o := range ResumeOutcomes {
+		m.Resumes.WithLabelValues(o)
+	}
+}
+
+// ObserveCache counts one cache operation (cache.Options.Observe).
+func (m *Metrics) ObserveCache(kind, op, outcome string) {
+	m.CacheOps.WithLabelValues(kind, op, outcome).Inc()
+}
+
+// ObserveResume counts one resume by its outcome (session.Options.Resumed).
+func (m *Metrics) ObserveResume(outcome string) {
+	m.Resumes.WithLabelValues(outcome).Inc()
 }
 
 // ObserveServiceTokenFetch is token.Source.OnFetch: it counts each fetch by its outcome.
@@ -166,6 +239,11 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 			Help:    "Time to answer a read, by where the answer came from.",
 			Buckets: []float64{.001, .005, .01, .05, .1, .25, .5, 1, 2, 4, 8},
 		}, []string{"source"}),
+		StreamOpen: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "app_data_stream_open_seconds",
+			Help:    "Time of each stage of a private stream's open, by stage (exchange: the token exchange call, a refused or failed one included; subscribe: a subscription call that returned a stream; snapshot: from that call to Live, or a resume's sync; total: from the read that opened the stream to Live). A stream that never reaches Live observes no snapshot and no total.",
+			Buckets: []float64{.01, .05, .1, .25, .5, 1, 2, 4, 8, 15, 30, 60, 120},
+		}, []string{"stage"}),
 		BlockExchanges: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "app_data_block_exchanges_total",
 			Help: "App Block token exchanges at the hub, by outcome (issued, reused, refused, remembered, failed, spent, full, unverifiable) and the refusal code (local: refused here, never sent).",
@@ -213,7 +291,7 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 			return float64(pick(stats()))
 		})
 	}
-	reg.MustRegister(m.Reads, m.Fallbacks, m.StreamsOpened, m.StreamsClosed, m.ReadTime, m.BlockExchanges, m.UserExchangeGuard,
+	reg.MustRegister(m.Reads, m.Fallbacks, m.StreamsOpened, m.StreamsClosed, m.ReadTime, m.StreamOpen, m.BlockExchanges, m.UserExchangeGuard,
 		m.Writes, m.WriteForward, m.FloorReopens, m.ImpliedMajor, m.Overlays, m.SignedOutReads, m.SharedRefusals, m.ServiceTokenFetches,
 		gauge("app_data_streams_open", "Per-user registry streams open now (each counts against the origin's subscription caps).",
 			func(s, _, _, _ int) int { return s }),
@@ -233,6 +311,9 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 	}
 	for _, r := range FallbackReasons {
 		m.Fallbacks.WithLabelValues(r)
+	}
+	for _, st := range OpenStages {
+		m.StreamOpen.WithLabelValues(st)
 	}
 	for _, r := range CloseReasons {
 		m.StreamsClosed.WithLabelValues(r)
@@ -274,6 +355,15 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 		}
 	}
 	return m
+}
+
+// ObserveStreamOpen observes one stage of a stream's open (session.Options.OpenStage). A stage outside
+// OpenStages is not observed, so the label set stays the registered one.
+func (m *Metrics) ObserveStreamOpen(stage string, d time.Duration) {
+	if !slices.Contains(OpenStages, stage) {
+		return
+	}
+	m.StreamOpen.WithLabelValues(stage).Observe(d.Seconds())
 }
 
 // ObserveSharedRefusal counts one shared read answered with a refusal. A reason outside

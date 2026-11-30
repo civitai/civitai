@@ -237,6 +237,11 @@ export type EmbedResult = {
    * store what it paid for before surfacing the error.
    */
   error?: unknown;
+  /**
+   * With `requeueOutages`: ids whose workflow expired or was canceled. Neither embedded nor
+   * failed; the caller sends them again later.
+   */
+  unfinished?: number[];
 };
 
 export class MixedStampError extends Error {
@@ -259,6 +264,13 @@ const PACE_CREDIT_MS = 100;
  */
 const RATE_LIMITED_FOR_MS = 2 * 60 * 60_000;
 const DEFAULT_OUTAGE_RETRY_FOR_MS = 15 * 60_000;
+const DEFAULT_STEP_TIMEOUT_SECONDS = 30 * 60;
+
+/** Seconds as the orchestrator's `hh:mm:ss` step timeout. */
+export function stepTimeout(seconds: number) {
+  const pad = (n: number) => String(Math.floor(n)).padStart(2, '0');
+  return `${pad(seconds / 3600)}:${pad((seconds % 3600) / 60)}:${pad(seconds % 60)}`;
+}
 /** Longer than a workflow's steps usually take, so a re-send finds them cached. */
 const DEFAULT_RESUBMIT_DELAY_MS = 2 * 60_000;
 /** Retries of a poll after a network error or 5xx; the workflow keeps running meanwhile. */
@@ -328,6 +340,13 @@ export type EmbedderOptions = {
   maxStepsPerSecond?: number;
   /** No outage re-submit starts this long after a batch's first attempt (see looksLikeOutage). */
   outageRetryForMs?: number;
+  /** Each step's orchestrator timeout; 30 minutes when unset. */
+  stepTimeoutSeconds?: number;
+  /**
+   * An expired or canceled workflow's inputs are returned in `unfinished` at once, with no outage
+   * re-submit, so a short step timeout bounds the call (the image consumer re-queues them).
+   */
+  requeueOutages?: boolean;
 };
 
 type EmbedCall = {
@@ -383,7 +402,10 @@ export class Embedder {
     );
   }
 
-  static fromConfig(priority: 'low' | 'normal') {
+  static fromConfig(
+    priority: 'low' | 'normal',
+    extra: Pick<EmbedderOptions, 'stepTimeoutSeconds' | 'requeueOutages'> = {}
+  ) {
     assertVectorSyncConfig();
     const { orchestratorEndpoint, embedToken, embedMaxInFlight, embedMaxRetries, imageLocation } =
       config.vectorSync;
@@ -414,6 +436,7 @@ export class Embedder {
       // event rate rather than a walk over existing images.
       maxStepsPerSecond: priority === 'low' ? config.vectorSync.embedMaxStepsPerSecond : 0,
       priority,
+      ...extra,
     });
   }
 
@@ -553,13 +576,21 @@ export class Embedder {
     // (reconcile retries them) rather than a flush that never moves on. Only the unfinished
     // inputs go again; the steps that succeeded are kept below.
     const outage = failed.length > 0 && looksLikeOutage(workflow);
+    const requeue = outage && !!this.opts.requeueOutages;
     const backoff = Math.min(60_000, 1000 * 2 ** outageRetries) * (0.5 + Math.random() / 2);
     // Bounded by time as well as attempts: one expiry can take the whole 30-minute step timeout.
     const retryOutage =
       outage &&
+      !requeue &&
       outageRetries < this.opts.maxRetries &&
       this.now() + backoff - started < (this.opts.outageRetryForMs ?? DEFAULT_OUTAGE_RETRY_FOR_MS);
-    if (retryOutage) {
+    if (requeue) {
+      logger.warn(
+        { workflow: workflow.id, status: workflow.status, ids: failed },
+        'vector-sync: workflow ended unfinished; its inputs go again in a later flush'
+      );
+      (call.result.unfinished ??= []).push(...failed.map(Number));
+    } else if (retryOutage) {
       logger.warn(
         { workflow: workflow.id, status: workflow.status, ids: failed, attempt: outageRetries },
         'vector-sync: workflow ended without its inputs being at fault; re-submitting'
@@ -696,7 +727,7 @@ export class Embedder {
         name: stepName(input.id),
         priority: this.opts.priority,
         // Bounds the poll loop below; the default is a day.
-        timeout: '00:30:00',
+        timeout: stepTimeout(this.opts.stepTimeoutSeconds ?? DEFAULT_STEP_TIMEOUT_SECONDS),
         input: {
           model: EMBED_MODEL,
           dimensions: VECTOR_DIMENSIONS,

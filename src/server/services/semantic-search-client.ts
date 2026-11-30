@@ -331,24 +331,33 @@ export function searchServiceSource(
 // Cap on the matches ranked ahead of the rest of a text search.
 const MAX_FIRST_MATCHES = 200;
 
+/** Reorders the matches ranked first; may drop none and add none. */
+export type OrderMatches = (ids: number[], text: string) => Promise<number[]>;
+
 /**
- * Text candidates with the points `narrow` admits first (in their own similarity order), then the
- * rest of the semantic ranking without them. The matches are fetched once per source and reused
- * for every later block, so make one per request.
+ * Text candidates with the points `narrow` admits first (in their own similarity order, or `order`'s),
+ * then the rest of the semantic ranking without them. The matches are fetched once per source and
+ * reused for every later block, so make one per request.
  */
 function withMatchesFirst(
   source: CandidateSource,
-  narrow: (filter: CandidateFilter, text: string) => CandidateFilter
+  narrow: (filter: CandidateFilter, text: string) => CandidateFilter,
+  { window = MAX_FIRST_MATCHES, order }: { window?: number; order?: OrderMatches } = {}
 ): CandidateSource {
   let matches: ReturnType<CandidateSource> | undefined;
   return async (args) => {
     if (!('text' in args.query) || !args.query.text.trim()) return source(args);
-    matches ??= source({
-      ...args,
-      filter: narrow(args.filter, args.query.text),
-      offset: 0,
-      limit: MAX_FIRST_MATCHES,
-    });
+    const text = args.query.text;
+    matches ??= (async () => {
+      const head = await readInOrder(
+        source,
+        { ...args, filter: narrow(args.filter, text) },
+        window
+      );
+      if (!order || head.ids.length < 2) return head;
+      const ids = await order(head.ids, text).catch(() => head.ids);
+      return { ...head, ids };
+    })();
     const first = await matches;
     const rest = (offset: number, limit: number) =>
       source({
@@ -376,16 +385,18 @@ async function readInOrder(
   args: Parameters<CandidateSource>[0],
   total: number
 ) {
-  let read: Awaited<ReturnType<CandidateSource>> = { ids: [] };
+  let first: Awaited<ReturnType<CandidateSource>> | undefined;
   const ids: number[] = [];
   while (ids.length < total) {
     const limit = Math.min(MAX_CANDIDATE_LIMIT, total - ids.length);
-    read = await source({ ...args, offset: ids.length, limit });
+    const read = await source({ ...args, offset: ids.length, limit });
+    first ??= read;
     ids.push(...read.ids);
     // A short block is the end of the ranking.
     if (read.ids.length < limit) break;
   }
-  return { ...read, ids };
+  // The first block's correction and guard: the one the viewer audits.
+  return { ...(first ?? { ids: [] }), ids };
 }
 
 /**
@@ -460,16 +471,21 @@ export function queryKeywords(text: string) {
 export function withWordMatchesFirst(
   source: CandidateSource,
   key: string,
-  orKeywordKey?: string
+  orKeywordKey?: string,
+  options?: { window?: number; order?: OrderMatches }
 ): CandidateSource {
-  return withMatchesFirst(source, (filter, text) => ({
-    ...filter,
-    allWords: {
-      key,
-      text,
-      ...(orKeywordKey && { orAnyOf: { key: orKeywordKey, values: queryKeywords(text) } }),
-    },
-  }));
+  return withMatchesFirst(
+    source,
+    (filter, text) => ({
+      ...filter,
+      allWords: {
+        key,
+        text,
+        ...(orKeywordKey && { orAnyOf: { key: orKeywordKey, values: queryKeywords(text) } }),
+      },
+    }),
+    options
+  );
 }
 
 /**

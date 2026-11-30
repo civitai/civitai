@@ -613,6 +613,10 @@
       {
         "id": 6501,
         "modelId": 5006
+      },
+      {
+        "id": 6701,
+        "modelId": 5007
       }
     ],
     "models": [
@@ -659,6 +663,14 @@
       {
         "id": 5006,
         "userId": 1001,
+        "mode": null,
+        "minor": false,
+        "sfwOnly": false,
+        "galleryLevel": null
+      },
+      {
+        "id": 5007,
+        "userId": 1002,
         "mode": null,
         "minor": false,
         "sfwOnly": false,
@@ -971,6 +983,7 @@
                 "minor": false,
                 "poi": false,
                 "restricted": false,
+                "thumbnailUrl": null,
                 "modelVersionIds": [],
                 "modelVersionIdsManual": [],
                 "user": {
@@ -1000,8 +1013,7 @@
                   521
                 ],
                 "cosmetic": null,
-                "eventDecoration": null,
-                "thumbnailUrl": null
+                "eventDecoration": null
               },
               {
                 "id": 8703,
@@ -1034,6 +1046,7 @@
                 "minor": true,
                 "poi": false,
                 "restricted": false,
+                "thumbnailUrl": null,
                 "modelVersionIds": [],
                 "modelVersionIdsManual": [],
                 "user": {
@@ -1063,8 +1076,7 @@
                   522
                 ],
                 "cosmetic": null,
-                "eventDecoration": null,
-                "thumbnailUrl": null
+                "eventDecoration": null
               }
             ],
             "review": null
@@ -1091,10 +1103,10 @@
           "items.0.images.0.publishedAt": [
             "Date"
           ],
-          "items.0.images.0.tags": [
+          "items.0.images.0.thumbnailUrl": [
             "undefined"
           ],
-          "items.0.images.0.thumbnailUrl": [
+          "items.0.images.0.tags": [
             "undefined"
           ],
           "items.0.images.1.createdAt": [
@@ -1106,10 +1118,10 @@
           "items.0.images.1.publishedAt": [
             "Date"
           ],
-          "items.0.images.1.tags": [
+          "items.0.images.1.thumbnailUrl": [
             "undefined"
           ],
-          "items.0.images.1.thumbnailUrl": [
+          "items.0.images.1.tags": [
             "undefined"
           ],
           "items.0.review": [

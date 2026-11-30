@@ -1,5 +1,6 @@
 <script lang="ts">
   import AgentBadge from '$lib/components/AgentBadge.svelte';
+  import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
   import { enhance } from '$app/forms';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { untrack } from 'svelte';
@@ -15,7 +16,7 @@
   import QueueSelectionBar from './QueueSelectionBar.svelte';
   import ReviewActions from './ReviewActions.svelte';
   import AppealActions from './AppealActions.svelte';
-  import { WITHHELD_REFUSED } from '$lib/held-media';
+  import { WITHHELD_REFUSED, withheldAppealsNote } from '$lib/held-media';
   import type { RulingDraft } from '$lib/components/RulingForm.svelte';
   import type { ResolutionVerdict } from '@civitai/shared/resolution-reasons';
   import PromptHighlight from '$lib/components/PromptHighlight.svelte';
@@ -79,7 +80,7 @@
   const removedTitle = (item: { needsReview: string | null; blockedFor: string | null; ruleBlocked: boolean }) =>
     item.needsReview === FLAG_KEPT_THROUGH_BLOCK
       ? 'Under CSAM review: that queue decides it, and neither verdict acts on it here.'
-      : item.blockedFor === 'CSAM'
+      : blockedForNamesCsam(item.blockedFor)
         ? 'Removed for CSAM: Unaction is refused.'
         : item.blockedFor === 'moderated' && item.ruleBlocked
           ? 'Blocked by an automated rule: Unaction restores it, Remove makes it a moderator removal.'
@@ -485,6 +486,11 @@
     {/snippet}
   </ImageQueueGrid>
 {:else if data.kind === 'appeal'}
+  {#if data.withheldCount > 0}
+    <p class="mb-3 text-sm text-dark-2" data-testid="appeals-withheld-count">
+      {withheldAppealsNote(data.withheldCount)}
+    </p>
+  {/if}
   <ImageQueueGrid
     items={data.items}
     civitaiUrl={data.civitaiUrl}

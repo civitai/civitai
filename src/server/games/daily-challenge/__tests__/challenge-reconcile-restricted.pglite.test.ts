@@ -45,7 +45,7 @@ beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
     CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
-    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp);
+    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, meta jsonb);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, "nsfwLevel" int NOT NULL,
       "modelRestricted" boolean NOT NULL, "createdAt" timestamp NOT NULL DEFAULT now()

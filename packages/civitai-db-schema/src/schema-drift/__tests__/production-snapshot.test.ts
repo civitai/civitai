@@ -302,9 +302,11 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   the five redesign `UserProfile` columns (`about`, `backgroundImageId`, `sfwBackgroundImageId`,
     //     `pageTheme`, `pinnedItems`): `20271125120000_profile_redesign_customization`
     //   `CollectionItem.showcasedAt` / `UserProfile.folderRows`: `20271124120000_profile_folders`
+    //   `ScanLabelClaim.releasedAt`: `20271208120000_scan_label_claim_released`
     const inFlightColumns = new Set([
       'CollectionItem.showcasedAt',
       'UserProfile.folderRows',
+      'ScanLabelClaim.releasedAt',
       'UserProfile.about',
       'UserProfile.backgroundImageId',
       'UserProfile.sfwBackgroundImageId',

@@ -48,7 +48,8 @@ const (
 // this list to tell a miss Go answers from one it falls back on (Sources.MissReason).
 var MissCaches = []string{MissUserCosmetics, MissImageFrames, MissEventDecorations, MissImageMeta, MissTagIDs, MissModelFrames,
 	MissModelDecorations, MissVersionImages, MissModelData, MissModelTags, MissOfficialModels, MissMetrics, MissImageTags,
-	MissUserFollows, MissVersionShowcase, MissImageResources, MissCreatorMemberships, MissGalleryHold}
+	MissUserFollows, MissVersionShowcase, MissImageResources, MissCreatorMemberships, MissGalleryHold, MissVersionFiles,
+	MissGallerySettings}
 
 // MissCompute is how hydration answers a miss on the per-entity caches Node fills on read: with the
 // Node lookup's own query, batched once per page and cache, instead of falling back. A Sources
@@ -115,6 +116,10 @@ type MissCompute struct {
 	// falls back (`metrics-miss-failed`). It bounds only that wait, never this lookup's own ClickHouse
 	// read (MetricsTimeout's); a MetricsTimeout that ends first still ends the wait.
 	MetricsLockWait time.Duration
+	// MetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT's gate (FEED_GO_METRICS_FULL_WAIT_MAX
+	// slots): with it set, a request marked WithMetricsFullWait continues an exhausted lock wait to
+	// Node's budget and answers as Node does (answerAtNodeBudget) instead of falling back. nil: off.
+	MetricsFullWait *MetricsFullWait
 	// ImageResourcesFromReplica reports whether the Node app's image-resources lookup reads the
 	// replica: ImageResourceUseWriteFlag read and off. Only then is an image-resources miss computed
 	// (computeImageResources); nil, or false (the flag on, or not known), leaves it falling back
@@ -127,6 +132,8 @@ type MissCompute struct {
 	// waitSleep, when set (tests), replaces the timer between lock-wait reads (sleepLockWait): called
 	// with the delay, it returns nil to read next or an error to end the wait.
 	waitSleep func(ctx context.Context, d time.Duration) error
+	// waitClock, when set (tests), is the clock the full wait measures Node's budget on (waitNow).
+	waitClock func() time.Time
 	// Tracer spans the waits on work this computation did not start (spans.go): a lookup that joins
 	// another caller's in-flight one, and the metrics lookup's wait on another process's populate
 	// lock. nil (tracing off) spans nothing; with it set, only under a recording span.
@@ -218,7 +225,7 @@ func (c *MissCompute) lookupShared(ctx context.Context, cache string, ids []int,
 		c.afterFlight()
 	}
 	if err != nil {
-		return nil, err
+		return nil, withKept(err, out)
 	}
 	records, _ := v.(map[int]jspack.Obj)
 	for _, id := range todo {
@@ -265,7 +272,7 @@ func (c *MissCompute) flightLookup(ctx context.Context, cache string, ids []int,
 	}
 	records, err := lookup(ctx, rest)
 	if err != nil {
-		return nil, err
+		return nil, withKept(err, kept)
 	}
 	c.remember(cache, rest, records)
 	if len(kept) == 0 {
@@ -288,11 +295,15 @@ func (c *MissCompute) flightLookup(ctx context.Context, cache string, ids []int,
 // keeps tag ids in a per-pod L1 far longer than recentTTL, and a model frame or decoration is the same
 // lookup the image ones keep. The version-showcase decision (MissVersionShowcase, ShowcaseState) does
 // not go through lookupShared and keeps nothing, so it is false for it too, as for the image resources
-// (MissImageResources, computeImageResources). Nor is the gallery hold (MissGalleryHold, GalleryHolds):
-// it is a safety rule, and a kept answer could outlive the bust a minor or SFW-only flag change sends.
+// (MissImageResources, computeImageResources). Nor is the gallery hold (MissGalleryHold, GalleryHolds),
+// nor the gallery settings it rebuilds when written back (MissGallerySettings): it is a safety rule,
+// and a kept answer could outlive the bust a minor or SFW-only flag change sends.
+// Nor are the version files (MissVersionFiles): Node keeps no per-pod copy of them (no localTtl), so
+// a file a bust just removed or hid is never served again from a process's copy.
 func (c *MissCompute) memoized(cache string) bool {
 	return !c.writes(cache) && cache != MissImageMeta && cache != MissUserFollows && cache != MissVersionShowcase &&
-		cache != MissImageResources && cache != MissCreatorMemberships && cache != MissGalleryHold
+		cache != MissImageResources && cache != MissCreatorMemberships && cache != MissGalleryHold && cache != MissVersionFiles &&
+		cache != MissGallerySettings
 }
 
 // fromRecent adds the kept, unexpired answers of ids to out and returns the ids it could not answer.
@@ -317,11 +328,14 @@ func (c *MissCompute) fromRecent(cache string, ids []int, out map[int]jspack.Obj
 // recentSweepEvery is the least time between two scans of recent for expired entries.
 const recentSweepEvery = time.Second
 
-// remember keeps the answers for ids. Near recentMax the expired entries are dropped first, by a
-// scan of the whole map that runs at most once per recentSweepEvery: a map full of live entries is
-// not rescanned on every call (each scan holds recentMu and would free nothing). An answer that does
-// not fit is not kept, so while the map stays full new ids are skipped until a later sweep frees
-// room; an id already held is refreshed.
+// remember keeps the answers for ids. The expired entries are dropped by a scan of the whole map,
+// which runs when the last one is at least recentTTL old (so the map holds only about two TTLs of
+// answers, whatever recentMax allows), and also near recentMax at most once per recentSweepEvery: a
+// map full of live entries is not rescanned on every call (each scan holds recentMu and would free
+// nothing). Without the first, expired entries stayed until the map reached recentMax: in
+// production that was hours of image-tags answers, hundreds of MB of live heap, and the OOM kills.
+// An answer that does not fit is not kept, so while the map stays full new ids are skipped until a
+// later sweep frees room; an id already held is refreshed.
 func (c *MissCompute) remember(cache string, ids []int, records map[int]jspack.Obj) {
 	now := c.now()
 	until := now.Add(recentTTL)
@@ -330,7 +344,13 @@ func (c *MissCompute) remember(cache string, ids []int, records map[int]jspack.O
 	if c.recent == nil {
 		c.recent = map[recentKey]recentEntry{}
 	}
-	if len(c.recent)+len(ids) > recentMax && (c.lastSweep.IsZero() || now.Sub(c.lastSweep) >= recentSweepEvery) {
+	sinceSweep := now.Sub(c.lastSweep)
+	if c.lastSweep.IsZero() {
+		sinceSweep = recentTTL
+	}
+	stale := len(c.recent) > 0 && sinceSweep >= recentTTL
+	full := len(c.recent)+len(ids) > recentMax && sinceSweep >= recentSweepEvery
+	if stale || full {
 		c.lastSweep = now
 		c.sweeps++
 		for k, e := range c.recent {
@@ -435,7 +455,7 @@ var (
 // missSpecs are the computed caches' write shapes, one per cache fill runs for; their reasons are
 // the fallbacks those misses raise without a computation (Sources.MissReason).
 var missSpecs = []lookupSpec{userCosmeticsSpec, frameSpec, modelFrameSpec, eventSpec, modelEventSpec, tagIDsSpec, versionImagesSpec,
-	modelDataSpec, modelTagsSpec, officialModelsSpec, imageTagsSpec, userFollowsSpec}
+	modelDataSpec, modelTagsSpec, officialModelsSpec, imageTagsSpec, userFollowsSpec, versionFilesSpec}
 
 // specReason is the fallback reason of the named cache's lookup spec ("" for none).
 func specReason(cache string) string {

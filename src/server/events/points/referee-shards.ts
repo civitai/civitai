@@ -11,6 +11,31 @@
 // Each shard rescans the ledger, so more shards cost time against REFEREE_CLICKHOUSE_BUDGET_S.
 export const REFEREE_ACTOR_SHARDS = 4;
 
+// A whole-season settle's shards, and how many of them one run settles. With fewer per run than
+// shards, the settle is a queue the following runs carry on (runFullQueue in referee.ts): one cut and
+// one restricted list for the whole queue, its shards staged apart from the snapshot, which is
+// replaced only when the last has landed. Each run also settles the hourly window, so the live totals
+// keep moving while a queue is open.
+// quietHours: the UTC hours [from, to) a queue may open or settle a step in; outside them it waits for
+// the next window. Absent, any hour. gapMs: a pause after each of a queue's shards, so the memory one
+// shard held is released before the next shard, or the hourly settle's, starts.
+export type RefereeFullPlan = {
+  shards: number;
+  perRun: number;
+  quietHours?: { from: number; to: number };
+  gapMs?: number;
+};
+export const REFEREE_FULL_PLAN: RefereeFullPlan = {
+  shards: 16,
+  perRun: 4,
+  quietHours: { from: 3, to: 7 },
+  gapMs: 150_000,
+};
+
+export const inQuietHours = (plan: RefereeFullPlan, time: Date) =>
+  !plan.quietHours ||
+  (time.getUTCHours() >= plan.quietHours.from && time.getUTCHours() < plan.quietHours.to);
+
 export type RefereeRow = {
   day: string;
   userId: number;

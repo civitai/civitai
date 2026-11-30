@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
+import { FEATURE_PAGES_SET_USERNAME_MESSAGE } from '~/shared/constants/feature-pages.constants';
 import {
   readFpMirrorByRequest,
   readFpMirrorByUrns,
@@ -185,6 +186,13 @@ export async function postFeaturePageComment(
   const written = await readFpMirrorByRequest(kyselyWrite, userId, input.requestId);
   if (written) return answerOfWrittenRequest(ctx, written, parentUrn);
 
+  // Posted under the username, so an account without one writes nothing, moderators included.
+  if (!ctx.user.username?.trim())
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: FEATURE_PAGES_SET_USERNAME_MESSAGE,
+    });
+
   await assertNotBlocked(ctx, html);
   let parent: StoredCommentV3 | undefined;
   if (input.parent) {
@@ -312,6 +320,11 @@ export async function editFeaturePageComment(
     throw throwNotFoundError('Comment not found');
   if (comment.userId !== ctx.user.id) throw refused();
   if (comment.tosViolation) throw throwNotFoundError('Comment not found');
+  if (!ctx.user.username?.trim())
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: FEATURE_PAGES_SET_USERNAME_MESSAGE,
+    });
   const answered = await Promise.all(
     [comment.parentId, comment.replyToId].map(async (id) => {
       const row = id ? await getStoredComment(prismaRunner(dbWrite), id) : undefined;

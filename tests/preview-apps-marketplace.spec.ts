@@ -63,8 +63,8 @@ import { trpcQuery } from './preview-trpc';
  *    not. It is NOT necessarily the first row, so the assertion below selects it BY NAME
  *    and the order is irrelevant to it.
  *
- *    🔴 THE RAIL IS VIEWPORT-GATED, so this spec asserts BOTH nav forms: the drawer
- *    trigger at this config's default 1280×720 (below `APPS_RAIL_MIN_VIEWPORT`, 1300),
+ *    🔴 THE RAIL IS VIEWPORT-GATED, so this spec asserts BOTH nav forms: the section
+ *    switcher at this config's default 1280×720 (below `APPS_RAIL_MIN_VIEWPORT`, 1300),
  *    and the `App sections` landmark plus the `Marketplace` LINK after widening to
  *    1440. See the block comment on the assertion itself for why both are required.
  *
@@ -146,9 +146,11 @@ test.describe('App Blocks marketplace discovery + detail render (mod)', () => {
     //   • the role is `link` — the rail is a `<nav aria-label="App sections">` of real
     //     anchors;
     //   • the rail is `display: none` below `APPS_RAIL_MIN_VIEWPORT` (1300px), where a
-    //     "App sections" drawer trigger stands in for it — and this config's
-    //     `devices['Desktop Chrome']` viewport is **1280×720**, i.e. BELOW that line. So
-    //     the default preview viewport renders the DRAWER form and a bare
+    //     section switcher stands in for it (on this title-less page, a "My apps ▾" button
+    //     whose accessible name is "My apps – App sections"; the name match below is a
+    //     substring) — and this config's `devices['Desktop Chrome']` viewport is
+    //     **1280×720**, i.e. BELOW that line. So
+    //     the default preview viewport renders the SWITCHER form and a bare
     //     `getByRole('link', …)` would fail on a perfectly healthy page.
     // Both forms are asserted below rather than one, because both are real surfaces a
     // user gets and the smoke suite is the only tier that sees this page deployed.
@@ -156,10 +158,10 @@ test.describe('App Blocks marketplace discovery + detail render (mod)', () => {
     const resp = await page.goto('/apps', { waitUntil: 'domcontentloaded' });
     expect(resp?.status(), 'GET /apps status for the appBlocks-enabled mod').toBeLessThan(400);
 
-    // (a) THE DEFAULT (1280) FORM — the drawer trigger is the only nav affordance here.
+    // (a) THE DEFAULT (1280) FORM — the section switcher is the only nav affordance here.
     await expect(
       page.getByRole('button', { name: 'App sections' }),
-      '/apps at 1280 should render the "App sections" drawer trigger for an ' +
+      '/apps at 1280 should render the "App sections" switcher for an ' +
         'appBlocks-enabled mod (not a 404). Below 1300px the rail is display:none.'
     ).toBeVisible();
 

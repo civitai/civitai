@@ -18,6 +18,11 @@
  *                                  app search service entity is published on the `service`
  *                                  stream. Unset or empty publishes none; any other value refuses
  *                                  to start (`parseAppSearchUrl` in `entities.ts`)
+ *   REGISTRY_ADAPTER_APP_DATA_URL  the public app data API endpoint (app-data-go's `/v1`, e.g.
+ *                                  https://apps.civitai.com/data/v1); when set (an https: URL),
+ *                                  the app data service entity is published on the `service`
+ *                                  stream. Unset or empty publishes none; any other value refuses
+ *                                  to start (`parseAppDataUrl` in `entities.ts`)
  *   REGISTRY_ADAPTER_RESOURCE_URL  this source's public URL, its OAuth resource identifier; when
  *                                  set (with AUTH_JWT_ISSUER, the issuer whose tokens it
  *                                  accepts), protected resource metadata is served and named by
@@ -45,7 +50,10 @@
  *                                  token's `act.sub`; comma- or space-separated) whose users'
  *                                  tokens may read authorized PRIVATE document streams
  *                                  (`private-feed.ts`). Unset or empty, the default: no private
- *                                  stream exists, and every document stream is public
+ *                                  stream exists, and every document stream is public. Set, each
+ *                                  private stream's time to live by step is served on /metrics
+ *                                  (REGISTRY_ADAPTER_METRICS_PORT), and a slow one logs its steps
+ *                                  (`private-feed-timing.ts`)
  *   REGISTRY_ADAPTER_LISTING_RELAYS
  *                                  the relays (OAuth client ids, a token's `act.sub`; comma- or
  *                                  space-separated) whose subscriptions may read the `store-listing@v1`
@@ -126,6 +134,10 @@ import {
   liveViewerDocSource,
 } from '~/server/registry-adapter/private-feed.live';
 import {
+  createPrivateFeedTimingMetrics,
+  privateFeedTiming,
+} from '~/server/registry-adapter/private-feed-timing';
+import {
   createViewerFeed,
   parseViewerStreamMaxRecords,
   viewerStreamsOn,
@@ -133,8 +145,10 @@ import {
 import { STATES_KEPT_PER_STREAM } from '~/server/registry-adapter/cursor';
 import { isSharedDocLevelsOn } from '~/server/services/apps/doc-levels';
 import {
+  APP_DATA_URN,
   APP_SEARCH_URN,
   buildEntitiesPerRead,
+  parseAppDataUrl,
   parseAppSearchUrl,
   servedSchemas,
 } from '~/server/registry-adapter/entities';
@@ -181,6 +195,12 @@ function main() {
     appSearchUrl
       ? `registry-adapter: service ${APP_SEARCH_URN} at ${appSearchUrl}`
       : 'registry-adapter: app search not published (REGISTRY_ADAPTER_APP_SEARCH_URL unset)'
+  );
+  const appDataUrl = parseAppDataUrl(process.env.REGISTRY_ADAPTER_APP_DATA_URL);
+  console.log(
+    appDataUrl
+      ? `registry-adapter: service ${APP_DATA_URN} at ${appDataUrl}`
+      : 'registry-adapter: app data not published (REGISTRY_ADAPTER_APP_DATA_URL unset)'
   );
   const resourceUrl = process.env.REGISTRY_ADAPTER_RESOURCE_URL;
   const issuer = process.env.AUTH_JWT_ISSUER;
@@ -240,9 +260,9 @@ function main() {
       : 'registry-adapter: listing stream off (REGISTRY_ADAPTER_LISTING_RELAYS unset)'
   );
   const served = servedSchemas({ listings });
-  // The listing stream's cap counter and the level streams' fill gauges, on the policy shadow's
-  // /metrics when it is on, else on one /metrics of their own (REGISTRY_ADAPTER_METRICS_PORT),
-  // only while either of them is on.
+  // The listing stream's cap counter, the level streams' fill gauges and the private streams' step
+  // timings, on the policy shadow's /metrics when it is on, else on one /metrics of their own
+  // (REGISTRY_ADAPTER_METRICS_PORT), only while any of them is on.
   const metricsRegistry = policyRegistry ?? new Registry();
   let metricsServed = !!policyRegistry;
   const serveMetrics = (what: string) => {
@@ -290,6 +310,7 @@ function main() {
     read: buildEntitiesPerRead(readApps, {
       baseUrl,
       appSearchUrl,
+      appDataUrl,
       listings,
       onSkip: (reason) => console.warn('registry-adapter:', reason),
     }),
@@ -314,6 +335,14 @@ function main() {
       ? `registry-adapter: private streams ON for relays: ${[...privateRelays].join(', ')}`
       : 'registry-adapter: private streams off (REGISTRY_ADAPTER_PRIVATE_RELAYS unset)'
   );
+  // Each private subscription's time to live, by step, on /metrics; a slow one logs its steps.
+  let privateTiming: ReturnType<typeof privateFeedTiming> | undefined;
+  if (privateRelays.size > 0) {
+    privateTiming = privateFeedTiming(createPrivateFeedTimingMetrics(metricsRegistry), (line) =>
+      console.warn(line)
+    );
+    serveMetrics('private feed timing');
+  }
   const privateDocs =
     privateRelays.size > 0
       ? createPrivateDocFeed({
@@ -331,6 +360,7 @@ function main() {
           pollMs,
           sleep: abortableSleep,
           onError,
+          timing: privateTiming,
         })
       : undefined;
   // The bound is read only while the allowlist names a client: a bad value cannot stop the

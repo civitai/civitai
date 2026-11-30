@@ -134,17 +134,21 @@ describe('🔴 SEAM — the stylesheet switches at exactly APPS_RAIL_MIN_VIEWPOR
     ).toBe(APPS_RAIL_GAP);
   });
 
-  test('🔴 the rail and the drawer trigger are MUTUALLY EXCLUSIVE, in both directions', () => {
+  test('🔴 the rail and the title-less section switcher are MUTUALLY EXCLUSIVE, in both directions', () => {
     // The property that makes the hydration argument true: both shapes are always
     // RENDERED and the browser picks one, so exactly one must be displayed at any width.
-    // A stylesheet that showed the rail at ≥1300 but forgot to hide the drawer trigger
-    // would render two navigations side by side and no TypeScript check could see it.
+    // A stylesheet that showed the rail at ≥1300 but forgot to hide the switcher would
+    // offer two navigations side by side and no TypeScript check could see it. (A
+    // TITLED page's switcher is its title, which shows at every width and is not part of
+    // this swap.)
     const code = strip(readStyles());
     expect(code).toMatch(/\.rail\s*\{[^}]*display:\s*none/);
-    expect(code).toMatch(/\.railDrawerTrigger\s*\{[^}]*display:\s*flex/);
-    const wide = code.slice(code.indexOf('@media'));
+    expect(code).toMatch(/\.sectionsTrigger\s*\{[^}]*display:\s*flex/);
+    // From the rail's own query: the stylesheet also has a phone-width `max-width` query
+    // for `workspace` pages, which this swap has nothing to do with.
+    const wide = code.slice(code.search(/@media\s*\(\s*min-width/));
     expect(wide).toMatch(/\.rail\s*\{[^}]*display:\s*block/);
-    expect(wide).toMatch(/\.railDrawerTrigger\s*\{[^}]*display:\s*none/);
+    expect(wide).toMatch(/\.sectionsTrigger\s*\{[^}]*display:\s*none/);
   });
 });
 

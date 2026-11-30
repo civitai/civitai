@@ -36,3 +36,8 @@ export function getAnchorVotesKey(crucibleId: number, userId: number): RedisKeyT
 export function getJudgesKey(crucibleId: number): RedisKeyTemplateSys {
   return `${REDIS_SYS_KEYS.CRUCIBLE.JUDGES}:${crucibleId}` as RedisKeyTemplateSys;
 }
+
+/** entryId -> how many times this judge has voted on it in this crucible. */
+export function getJudgeEntryVotesKey(crucibleId: number, userId: number): RedisKeyTemplateSys {
+  return `${REDIS_SYS_KEYS.CRUCIBLE.JUDGE_ENTRY_VOTES}:${crucibleId}:${userId}` as RedisKeyTemplateSys;
+}

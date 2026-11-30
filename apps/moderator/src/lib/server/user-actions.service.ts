@@ -268,6 +268,7 @@ export type ModEndpoint =
   | 'version-showcase/remove'
   | 'comment/bulk-delete'
   | 'comment/remove-as-tos'
+  | 'comment/fp-visibility'
   | 'comment/restore-from-tos'
   | 'cosmetic/holdings-removed'
   | 'feedback/ticket-bug'
@@ -329,6 +330,7 @@ export type ModEndpoint =
   | 'user/memorial-propose'
   | 'user/memorial-reverse'
   | 'user/message-as-civitai'
+  | 'user/participation-ban'
   | 'user/personal-data-export-release'
   | 'user/remove-link'
   | 'user/remove-reactions'
@@ -506,7 +508,7 @@ export async function bulkCommentAction(input: {
   commentIds: number[];
   userId: number;
   moderatorId: number;
-}): Promise<ActionResult & { affected?: number }> {
+}): Promise<ActionResult & { affected?: number; heldIds?: number[] }> {
   if (!input.commentIds.length) return { ok: false, error: 'Select at least one comment.' };
 
   const ENDPOINTS = {
@@ -531,6 +533,7 @@ export async function bulkCommentAction(input: {
 
   let affected = 0;
   let failed = 0;
+  const heldIds: number[] = [];
   for (let i = 0; i < input.commentIds.length; i += MOD_ENDPOINT_ID_BATCH) {
     const commentIds = input.commentIds.slice(i, i + MOD_ENDPOINT_ID_BATCH);
     const result = await callModEndpoint(path, { commentIds }, label);
@@ -549,10 +552,25 @@ export async function bulkCommentAction(input: {
     affected +=
       input.action === 'bulkDelete' ? countOf(result.body, ['deleted']) : countOf(tos, ['count']);
     failed += input.action === 'restoreFromTos' ? countOf(tos, ['failed']) : 0;
+    // Feature Pages comments the restore never shows again: they stay removed. The endpoint counts
+    // them only, so their ids are read back.
+    if (input.action === 'restoreFromTos' && countOf(tos, ['held']))
+      heldIds.push(
+        ...(
+          await dbWrite
+            .selectFrom('CommentV3')
+            .select('id')
+            .where('id', 'in', commentIds)
+            .where(sql<boolean>`"entityType"::text = 'featurePage'`)
+            .where('tosViolation', '=', true)
+            .where('deletedAt', 'is', null)
+            .execute()
+        ).map((r) => r.id)
+      );
   }
 
   // Reporting success on zero would write a ModActivity row attributing a deletion that did not happen.
-  if (affected === 0 && failed === 0)
+  if (affected === 0 && failed === 0 && !heldIds.length)
     return {
       ok: false,
       error:
@@ -569,7 +587,7 @@ export async function bulkCommentAction(input: {
       error: `${failed} could not be restored and stay hidden. Restored ${affected}.`,
     };
   // Both endpoints count rows they actually wrote, so a short count is real.
-  return { ok: true, affected };
+  return heldIds.length ? { ok: true, affected, heldIds } : { ok: true, affected };
 }
 
 // BULK REVIEW ACTIONS (Retool's DeleteReview / ExcludeOrIncludeReview).
@@ -1745,10 +1763,15 @@ export async function removeAllImagesForUser(input: {
 /** The ids of `chunk` that `/api/mod/restore-images` restored. It skips one only the CSAM review may
  *  restore and keeps one blocked while its owner is deleted; neither is a restore to log. A response
  *  from before `restored` existed falls back to its `skipped` list. */
-export function restoredIdsOf(chunk: number[], body: Record<string, unknown>) {
-  if (Array.isArray(body.restored)) {
-    const restored = new Set(body.restored);
-    return chunk.filter((id) => restored.has(id));
+export const restoredIdsOf = (chunk: number[], body: Record<string, unknown>) =>
+  writtenIdsOf(chunk, body, 'restored');
+
+/** The ids of `chunk` a main-app route wrote: its `key` list, else all but its `skipped`. */
+function writtenIdsOf(chunk: number[], body: Record<string, unknown>, key: string) {
+  const listed = body[key];
+  if (Array.isArray(listed)) {
+    const written = new Set(listed);
+    return chunk.filter((id) => written.has(id));
   }
   const skipped = new Set(Array.isArray(body.skipped) ? body.skipped : []);
   return chunk.filter((id) => !skipped.has(id));
@@ -1757,6 +1780,8 @@ export function restoredIdsOf(chunk: number[], body: Record<string, unknown>) {
 export async function restoreImages(input: {
   imageIds: number[];
   moderatorId: number;
+  /** The moderator's CSAM grant: the main app skips an image withheld from them without it. */
+  csamReview: boolean;
 }): Promise<CountResult> {
   if (!input.imageIds.length) return { ok: false, error: 'Select at least one image.' };
 
@@ -1767,7 +1792,7 @@ export async function restoreImages(input: {
         '/api/mod/restore-images',
         // `userId` is the ClickHouse actor on the Restore event; without it the restore is
         // unattributable on that side even though ModActivity records it locally.
-        { imageIds: chunk, userId: input.moderatorId },
+        { imageIds: chunk, userId: input.moderatorId, csamReview: input.csamReview },
         'Image restore'
       ),
     (chunk, body) =>
@@ -1797,36 +1822,54 @@ export async function setImageFlag(input: {
   flag: 'poi' | 'minor';
   value: boolean;
   moderatorId: number;
-}): Promise<ActionResult> {
+  /** The moderator's CSAM grant: the main app refuses clearing a flag on an image withheld from them. */
+  csamReview: boolean;
+}): Promise<CountResult> {
   if (!input.imageIds.length) return { ok: false, error: 'Select at least one image.' };
 
   // Chunked like remove/restore, and for a harder reason: this endpoint reads `req.query`, so the ids
   // ride in the URL. 5,000 of them is a ~40 KB request line, which the server rejects outright — the
   // Select-all path was the one most likely to fail and the least likely to say so.
+  let applied = 0;
   for (let i = 0; i < input.imageIds.length; i += CHUNK) {
-    const result = await callMainApp(
-      '/api/mod/update-image-flag',
-      {
+    const chunk = input.imageIds.slice(i, i + CHUNK);
+    const result = await postJson({
+      path: '/api/mod/update-image-flag',
+      body: {},
+      query: {
         flag: input.flag,
         value: String(input.value),
-        ids: input.imageIds.slice(i, i + CHUNK).join(','),
+        csamReview: String(input.csamReview),
+        ids: chunk.join(','),
       },
-      'Image flag update'
+      label: 'Image flag update',
+      auth: 'webhook',
+      timeoutMs: 15_000,
+    });
+    if (!result.ok)
+      return applied > 0
+        ? {
+            ok: false,
+            error: `${result.error} ${applied} images were already updated — reload.`,
+          }
+        : { ok: false, error: result.error };
+    // Per chunk, so a later chunk's refusal leaves no unrecorded updates.
+    const written = writtenIdsOf(chunk, result.body, 'updated');
+    await Promise.all(
+      written.map((id) =>
+        recordModActivity({
+          userId: input.moderatorId,
+          entityType: 'image',
+          entityId: id,
+          activity: `${input.flag}:${input.value}`,
+        })
+      )
     );
-    if (!result.ok) return result;
+    applied += written.length;
   }
-
-  await Promise.all(
-    input.imageIds.map((id) =>
-      recordModActivity({
-        userId: input.moderatorId,
-        entityType: 'image',
-        entityId: id,
-        activity: `${input.flag}:${input.value}`,
-      })
-    )
-  );
-  return { ok: true };
+  if (applied === 0)
+    return { ok: false, error: 'Nothing changed — those images may already be gone. Reload.' };
+  return { ok: true, count: applied };
 }
 
 /** A purge whose answer was lost, most often to the timeout below while it keeps running. */
@@ -2594,5 +2637,20 @@ export async function reverseMemorial(userId: number): Promise<ActionResult> {
   );
   if (!result.ok) return memorialFailure(result);
   if (result.body.memorialized !== false) return { ok: false, error: MEMORIAL_MAY_HAVE_COMPLETED };
+  return { ok: true };
+}
+
+const PARTICIPATION_BAN_MAY_HAVE_COMPLETED =
+  'Could not confirm the change. Reload the account to see whether it applied.';
+
+/** The endpoint writes its own ModActivity row with the reason, so no `logAction` here. */
+export async function setParticipationBan(input: {
+  userId: number;
+  action: 'set' | 'clear';
+  reason: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const result = await callModEndpoint('user/participation-ban', input, 'Participation ban');
+  if (!result.ok)
+    return { ok: false, error: writeFailureError(result, PARTICIPATION_BAN_MAY_HAVE_COMPLETED) };
   return { ok: true };
 }

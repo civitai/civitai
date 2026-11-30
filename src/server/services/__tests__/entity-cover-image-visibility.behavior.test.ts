@@ -1,3 +1,4 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -336,6 +337,9 @@ beforeAll(async () => {
     INSERT INTO "Article" (id, "coverId", status, "publishedAt") VALUES (1141, 1133, 'Published', now());
     INSERT INTO "Bounty" VALUES (13, ${OWNER}, 'Public');
     INSERT INTO "ImageConnection" VALUES (1134, 13, 'Bounty'), (1135, 13, 'Bounty');
+    ${serverCopyTablesSql};
+    ${postModelTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);
@@ -754,6 +758,49 @@ describe('a blocked or ToS-violating bounty image', () => {
 
     it('is kept for a moderator', async () => {
       expect(await coverOf(entityType, entityId, viewers.moderator)).toBe(modSees);
+    });
+  });
+});
+
+describe('a ToS-violating first image on a model, version or post', () => {
+  beforeAll(async () => {
+    // Public model 3501's only post leads with a scanned ToS-violating image, then a clean one.
+    await db.exec(`
+      INSERT INTO "Model" (id, status) VALUES (3501, 'Published');
+      INSERT INTO "ModelVersion" (id, "modelId", status) VALUES (3511, 3501, 'Published');
+      INSERT INTO "Post" (id, "modelVersionId", "publishedAt") VALUES (3521, 3511, now() - interval '1 day');
+      INSERT INTO "Image" (id, "postId", index, "tosViolation") VALUES
+        (3531, 3521, 0, true), (3532, 3521, 1, false);
+    `);
+  });
+
+  const cases: [string, number][] = [
+    ['Model', 3501],
+    ['ModelVersion', 3511],
+    ['Post', 3521],
+  ];
+
+  describe.each(cases)('as a %s cover', (entityType, entityId) => {
+    it.each(['anonymous', 'stranger'] as const)('is passed over for a %s viewer', async (who) => {
+      expect(await coverOf(entityType, entityId, viewers[who])).toBe(3532);
+    });
+
+    it.each(['owner', 'moderator'] as const)('is kept for the %s', async (who) => {
+      expect(await coverOf(entityType, entityId, viewers[who])).toBe(3531);
+    });
+  });
+
+  describe('named as an Image cover itself', () => {
+    it.each(['anonymous', 'stranger'] as const)('is not served to a %s viewer', async (who) => {
+      expect(await coverOf('Image', 3531, viewers[who])).toBeNull();
+    });
+
+    it.each(['owner', 'moderator'] as const)('is kept for the %s', async (who) => {
+      expect(await coverOf('Image', 3531, viewers[who])).toBe(3531);
+    });
+
+    it('CONTROL: its clean sibling is served to a stranger', async () => {
+      expect(await coverOf('Image', 3532, viewers.stranger)).toBe(3532);
     });
   });
 });

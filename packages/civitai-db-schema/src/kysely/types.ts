@@ -430,6 +430,14 @@ export type AppBlockPublishRequest = {
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 };
+export type AppBlockPush = {
+  id: Generated<string>;
+  slug: string;
+  before_sha: string | null;
+  after_sha: string;
+  pusher_user_id: number | null;
+  created_at: Generated<Timestamp>;
+};
 export type AppBlockUploadBatch = {
   id: Generated<number>;
   user_id: number;
@@ -3773,6 +3781,10 @@ export type ImageRemovalConfirmation = {
   source: string;
   reportIds: Generated<number[]>;
   /**
+   * Moderators whose removal joined this request while Pending; like the requester, they may not confirm it.
+   */
+  joinedByIds: Generated<number[]>;
+  /**
    * Pending | Confirmed | Declined | Void
    */
   status: Generated<string>;
@@ -5772,6 +5784,10 @@ export type ScanLabelClaim = {
   userId: number;
   expiresAt: Timestamp;
   token: Generated<string | null>;
+  /**
+   * Set when the moderator skipped the card or it was dropped from their queue; it never comes back to them.
+   */
+  releasedAt: Timestamp | null;
 };
 export type ScanLabelCopyObject = {
   key: string;
@@ -7178,6 +7194,7 @@ export type DB = {
   app_assistant_session_links: AppAssistantSessionLink;
   app_block_build_attempts: AppBlockBuildAttempt;
   app_block_publish_requests: AppBlockPublishRequest;
+  app_block_pushes: AppBlockPush;
   app_block_upload_batches: AppBlockUploadBatch;
   app_blocks: AppBlock;
   app_collaborators: AppCollaborator;

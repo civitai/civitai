@@ -1,0 +1,662 @@
+{
+  "generatedBy": "apps/beacon-go/testdata/golden/flipt-context-gen.ts",
+  "source": "buildFliptContext (src/server/services/feature-flags.service.ts)",
+  "cases": [
+    {
+      "name": "signed-out",
+      "user": null,
+      "deploymentId": null,
+      "canonical": true,
+      "entityId": null,
+      "context": {
+        "isLoggedIn": "false"
+      }
+    },
+    {
+      "name": "signed-out-deployment",
+      "user": null,
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": null,
+      "context": {
+        "deploymentId": "dep-example",
+        "isLoggedIn": "false"
+      }
+    },
+    {
+      "name": "minimal",
+      "user": {
+        "id": 1001
+      },
+      "deploymentId": null,
+      "canonical": true,
+      "entityId": "1001",
+      "context": {
+        "appBuilderApproved": "false",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1001"
+      }
+    },
+    {
+      "name": "minimal-deployment",
+      "user": {
+        "id": 1002
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1002",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1002"
+      }
+    },
+    {
+      "name": "moderator",
+      "user": {
+        "id": 1003,
+        "isModerator": true
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1003",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "true",
+        "tier": "free",
+        "userId": "1003"
+      }
+    },
+    {
+      "name": "moderator-false",
+      "user": {
+        "id": 1004,
+        "isModerator": false
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1004",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1004"
+      }
+    },
+    {
+      "name": "moderator-null",
+      "user": {
+        "id": 1005,
+        "isModerator": null
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1005",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1005"
+      }
+    },
+    {
+      "name": "tier-gold",
+      "user": {
+        "id": 1006,
+        "tier": "gold"
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1006",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "true",
+        "isModerator": "false",
+        "tier": "gold",
+        "userId": "1006"
+      }
+    },
+    {
+      "name": "tier-free",
+      "user": {
+        "id": 1007,
+        "tier": "free"
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1007",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1007"
+      }
+    },
+    {
+      "name": "tier-empty",
+      "user": {
+        "id": 1008,
+        "tier": ""
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1008",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "",
+        "userId": "1008"
+      }
+    },
+    {
+      "name": "tier-null",
+      "user": {
+        "id": 1009,
+        "tier": null
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1009",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1009"
+      }
+    },
+    {
+      "name": "tier-founder",
+      "user": {
+        "id": 1010,
+        "tier": "founder"
+      },
+      "deploymentId": null,
+      "canonical": true,
+      "entityId": "1010",
+      "context": {
+        "appBuilderApproved": "false",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "true",
+        "isModerator": "false",
+        "tier": "founder",
+        "userId": "1010"
+      }
+    },
+    {
+      "name": "early-adopter",
+      "user": {
+        "id": 1011,
+        "isEarlyAdopter": true
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1011",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "true",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1011"
+      }
+    },
+    {
+      "name": "app-builder",
+      "user": {
+        "id": 1012,
+        "appBuilderApproved": true
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1012",
+      "context": {
+        "appBuilderApproved": "true",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1012"
+      }
+    },
+    {
+      "name": "onboarding-16",
+      "user": {
+        "id": 1013,
+        "onboarding": 16
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1013",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "true",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1013"
+      }
+    },
+    {
+      "name": "onboarding-31",
+      "user": {
+        "id": 1014,
+        "onboarding": 31
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1014",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "true",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1014"
+      }
+    },
+    {
+      "name": "onboarding-15",
+      "user": {
+        "id": 1015,
+        "onboarding": 15
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1015",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1015"
+      }
+    },
+    {
+      "name": "onboarding-0",
+      "user": {
+        "id": 1016,
+        "onboarding": 0
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1016",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1016"
+      }
+    },
+    {
+      "name": "onboarding-48",
+      "user": {
+        "id": 1017,
+        "onboarding": 48
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1017",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "true",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1017"
+      }
+    },
+    {
+      "name": "onboarding-32",
+      "user": {
+        "id": 1018,
+        "onboarding": 32
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1018",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1018"
+      }
+    },
+    {
+      "name": "onboarding-minus-16",
+      "user": {
+        "id": 1019,
+        "onboarding": -16
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1019",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "true",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1019"
+      }
+    },
+    {
+      "name": "onboarding-int32-max",
+      "user": {
+        "id": 1020,
+        "onboarding": 2147483647
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1020",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "true",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1020"
+      }
+    },
+    {
+      "name": "onboarding-over-int32",
+      "user": {
+        "id": 1021,
+        "onboarding": 4294967312
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1021",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1021"
+      }
+    },
+    {
+      "name": "onboarding-fraction",
+      "user": {
+        "id": 1022,
+        "onboarding": 16.5
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1022",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1022"
+      }
+    },
+    {
+      "name": "onboarding-null",
+      "user": {
+        "id": 1023,
+        "onboarding": null
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1023",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1023"
+      }
+    },
+    {
+      "name": "onboarding-string",
+      "user": {
+        "id": 1024,
+        "onboarding": "16"
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1024",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1024"
+      }
+    },
+    {
+      "name": "onboarding-true",
+      "user": {
+        "id": 1025,
+        "onboarding": true
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1025",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1025"
+      }
+    },
+    {
+      "name": "every-property",
+      "user": {
+        "id": 1026,
+        "username": "vector_user",
+        "isModerator": true,
+        "tier": "gold",
+        "isEarlyAdopter": true,
+        "appBuilderApproved": true,
+        "onboarding": 81,
+        "bannedAt": null,
+        "settings": {
+          "isEarlyAdopter": false
+        }
+      },
+      "deploymentId": "dep-example",
+      "canonical": true,
+      "entityId": "1026",
+      "context": {
+        "appBuilderApproved": "true",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "true",
+        "isInCreatorProgram": "true",
+        "isLoggedIn": "true",
+        "isMember": "true",
+        "isModerator": "true",
+        "tier": "gold",
+        "userId": "1026"
+      }
+    },
+    {
+      "name": "moderator-string-false",
+      "user": {
+        "id": 1027,
+        "isModerator": "false"
+      },
+      "deploymentId": "dep-example",
+      "canonical": false,
+      "entityId": "1027",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "true",
+        "tier": "free",
+        "userId": "1027"
+      }
+    },
+    {
+      "name": "moderator-number",
+      "user": {
+        "id": 1028,
+        "isModerator": 1
+      },
+      "deploymentId": "dep-example",
+      "canonical": false,
+      "entityId": "1028",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "true",
+        "tier": "free",
+        "userId": "1028"
+      }
+    },
+    {
+      "name": "early-adopter-string",
+      "user": {
+        "id": 1029,
+        "isEarlyAdopter": "yes"
+      },
+      "deploymentId": "dep-example",
+      "canonical": false,
+      "entityId": "1029",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "true",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1029"
+      }
+    },
+    {
+      "name": "app-builder-zero",
+      "user": {
+        "id": 1030,
+        "appBuilderApproved": 0
+      },
+      "deploymentId": "dep-example",
+      "canonical": false,
+      "entityId": "1030",
+      "context": {
+        "appBuilderApproved": "false",
+        "deploymentId": "dep-example",
+        "isEarlyAdopter": "false",
+        "isInCreatorProgram": "false",
+        "isLoggedIn": "true",
+        "isMember": "false",
+        "isModerator": "false",
+        "tier": "free",
+        "userId": "1030"
+      }
+    }
+  ]
+}

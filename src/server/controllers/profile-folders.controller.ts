@@ -1,3 +1,4 @@
+import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import type {
   CreateFolderInput,
@@ -23,7 +24,13 @@ export const createFolderHandler = ({
 }: {
   input: CreateFolderInput;
   ctx: ProtectedContext;
-}) => createFolder({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator });
+}) =>
+  createFolder({
+    ...input,
+    userId: ctx.user.id,
+    isModerator: ctx.user.isModerator,
+    ownerView: credentialViews(ctx).asOwner,
+  });
 
 export const setItemShowcaseHandler = ({
   input,

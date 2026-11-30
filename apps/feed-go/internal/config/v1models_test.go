@@ -1,6 +1,8 @@
 package config
 
 import (
+	"maps"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +137,41 @@ func TestLoadV1ModelsServeDataMiss(t *testing.T) {
 	}
 }
 
+// The v1 models miss switches (_TAGS_MISS, _TAG_NAME_STALE, _SHOWCASE_MISS) are each off unless set
+// to a true value, each its own (setting one turns no other on), and each refused without
+// FEED_GO_COMPUTE_MISSES.
+func TestLoadV1ModelsMissSwitches(t *testing.T) {
+	t.Setenv("FEED_GO_SERVE_V1_MODELS", "true")
+	names := []string{"FEED_GO_V1_MODELS_SERVE_DATA_MISS", "FEED_GO_V1_MODELS_SERVE_TAGS_MISS",
+		"FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE", "FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS", "FEED_GO_V1_MODELS_SERVE_FILES_MISS",
+		"FEED_GO_V1_MODELS_SERVE_FILENAME"}
+	get := func(c V1Models) []bool {
+		return []bool{c.ServeDataMiss, c.ServeTagsMiss, c.ServeTagNameStale, c.ServeShowcaseMiss, c.ServeFilesMiss, c.ServeFilename}
+	}
+	for i, name := range names {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, n := range names {
+				t.Setenv(n, "")
+			}
+			t.Setenv(name, in)
+			c := LoadV1Models()
+			for j, got := range get(c) {
+				if w := want && i == j; got != w {
+					t.Errorf("%s=%q: %s -> %v, want %v", name, in, names[j], got, w)
+				}
+			}
+			// The file name reads nothing, so it needs no miss computation.
+			refused := want && name != "FEED_GO_V1_MODELS_SERVE_FILENAME"
+			if err := c.ValidateMisses(false); (err == nil) != !refused {
+				t.Errorf("%s=%q without FEED_GO_COMPUTE_MISSES: %v, want refused %v", name, in, err, refused)
+			}
+			if err := c.ValidateMisses(true); err != nil {
+				t.Errorf("%s=%q with FEED_GO_COMPUTE_MISSES: %v", name, in, err)
+			}
+		}
+	}
+}
+
 // FEED_GO_V1_MODELS_ANSWER_NOT_FOUND is off unless set to a true value, and is its own switch: the
 // serve switch does not turn it on.
 func TestLoadV1ModelsAnswerNotFound(t *testing.T) {
@@ -228,5 +265,171 @@ func TestV1ModelsBearerAuthSwitch(t *testing.T) {
 		if (err == nil) != c.ok {
 			t.Errorf("v1=%v keys=%v: %v, want ok %v", c.v1, c.keys, err, c.ok)
 		}
+	}
+}
+
+// FEED_GO_V1_MODELS_SERVE_CREDENTIAL defaults off, reads as the other switches do, and is refused at
+// startup without FEED_GO_BEARER_AUTH (the key resolver) or without FEED_GO_SERVE_V1_MODELS (the public
+// route computes nothing), each with its own message; with both, it starts.
+func TestV1ModelsServeCredentialSwitch(t *testing.T) {
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", "")
+	if LoadV1Models().ServeCredential {
+		t.Fatal("FEED_GO_V1_MODELS_SERVE_CREDENTIAL unset reads as on")
+	}
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", "true")
+	if !LoadV1Models().ServeCredential {
+		t.Fatal("FEED_GO_V1_MODELS_SERVE_CREDENTIAL=true reads as off")
+	}
+	for _, c := range []struct {
+		on, serve, keys bool
+		refusal         string // "" = starts
+	}{
+		{false, false, false, ""},
+		{false, true, false, ""},
+		{true, true, true, ""},
+		{true, true, false, "without FEED_GO_BEARER_AUTH"},
+		{true, false, true, "without FEED_GO_SERVE_V1_MODELS"},
+	} {
+		v := V1Models{ServeCredential: c.on, Serve: c.serve}
+		if c.serve {
+			v.FallbackURL = "http://node.invalid"
+		}
+		err := v.Validate(c.keys)
+		switch {
+		case c.refusal == "" && err != nil:
+			t.Errorf("on=%v serve=%v keys=%v: %v, want it to start", c.on, c.serve, c.keys, err)
+		case c.refusal != "" && (err == nil || !strings.Contains(err.Error(), "FEED_GO_V1_MODELS_SERVE_CREDENTIAL is on "+c.refusal)):
+			t.Errorf("on=%v serve=%v keys=%v: %v, want the refusal %q", c.on, c.serve, c.keys, err, c.refusal)
+		}
+	}
+}
+
+// The list filter switches (_ALLOW_COMMERCIAL_USE, _PAID_ACCESS, _SUPPORTS_GENERATION) and the two miss
+// switches (_GALLERY_SETTINGS_MISS, _MEMBERSHIP_MISS) are each off unless set to a true value, each its
+// own; the miss switches alone are refused without FEED_GO_COMPUTE_MISSES (the filters read no cache).
+func TestLoadV1ModelsBurnDownSwitches(t *testing.T) {
+	names := []string{"FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE", "FEED_GO_V1_MODELS_SERVE_PAID_ACCESS",
+		"FEED_GO_V1_MODELS_SERVE_SUPPORTS_GENERATION", "FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS",
+		"FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS"}
+	get := func(c V1Models) []bool {
+		return []bool{c.ServeAllowCommercialUse, c.ServePaidAccess, c.ServeSupportsGeneration, c.ServeGallerySettingsMiss, c.ServeMembershipMiss}
+	}
+	needsCompute := map[string]bool{"FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS": true, "FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS": true}
+	for i, name := range names {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, n := range names {
+				t.Setenv(n, "")
+			}
+			t.Setenv(name, in)
+			c := LoadV1Models()
+			for j, got := range get(c) {
+				if w := want && i == j; got != w {
+					t.Errorf("%s=%q: %s -> %v, want %v", name, in, names[j], got, w)
+				}
+			}
+			refused := want && needsCompute[name]
+			if err := c.ValidateMisses(false); (err == nil) != !refused {
+				t.Errorf("%s=%q without FEED_GO_COMPUTE_MISSES: %v, want refused %v", name, in, err, refused)
+			}
+			if err := c.ValidateMisses(true); err != nil {
+				t.Errorf("%s=%q with FEED_GO_COMPUTE_MISSES: %v", name, in, err)
+			}
+		}
+	}
+}
+
+// The list's input answers and ports (_ANSWER_INPUT_ENUM, _ANSWER_SORT, _ANSWER_SORT_RECENTLY_ADDED,
+// _ANSWER_INPUT_BOOL, _ANSWER_IDS, _ANSWER_QUERY, _SERVE_QUERY_CURSOR, _SERVE_USERNAME_MISS) are each
+// off unless set to a true value, each its own; the username miss alone is refused without the
+// primary open. Red before the change: none of them was read.
+func TestLoadV1ModelsInputSwitches(t *testing.T) {
+	names := []string{"FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM", "FEED_GO_V1_MODELS_ANSWER_SORT",
+		"FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED", "FEED_GO_V1_MODELS_ANSWER_INPUT_BOOL",
+		"FEED_GO_V1_MODELS_ANSWER_IDS", "FEED_GO_V1_MODELS_ANSWER_QUERY", "FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR",
+		"FEED_GO_V1_MODELS_SERVE_USERNAME_MISS"}
+	get := func(c V1Models) []bool {
+		return []bool{c.AnswerInputEnum, c.AnswerSort, c.AnswerSortRecentlyAdded, c.AnswerInputBool, c.AnswerIDs,
+			c.AnswerQuery, c.ServeQueryCursor, c.ServeUsernameMiss}
+	}
+	for i, name := range names {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, n := range names {
+				t.Setenv(n, "")
+			}
+			t.Setenv(name, in)
+			c := LoadV1Models()
+			for j, got := range get(c) {
+				if w := want && i == j; got != w {
+					t.Errorf("%s=%q: %s -> %v, want %v", name, in, names[j], got, w)
+				}
+			}
+			refused := want && name == "FEED_GO_V1_MODELS_SERVE_USERNAME_MISS"
+			if err := c.ValidateUsernameMiss(false); (err == nil) != !refused {
+				t.Errorf("%s=%q without the primary: %v, want refused %v", name, in, err, refused)
+			}
+			if err := c.ValidateUsernameMiss(true); err != nil {
+				t.Errorf("%s=%q with the primary: %v", name, in, err)
+			}
+		}
+	}
+}
+
+// FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK is off unless set to a true value.
+func TestLoadV1ModelsPrototypeKeysFallBack(t *testing.T) {
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", in)
+		if got := LoadV1Models().PrototypeKeysFallBack; got != want {
+			t.Errorf("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK=%q -> %v, want %v", in, got, want)
+		}
+	}
+}
+
+// FEED_GO_V1_MODELS_SERVE_ORIGIN is off unless set to a true value, and is its own switch; on, it needs
+// each of the app's BLOCK_ALLOWED_ORIGINS, APPS_DOMAIN and APP_ASSISTANT_PREVIEW_DOMAIN set (to "" at
+// least), and APPS_DOMAIN unset reads as the app's default.
+func TestLoadV1ModelsServeOrigin(t *testing.T) {
+	t.Setenv("FEED_GO_SERVE_V1_MODELS", "true")
+	t.Setenv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "0": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_MODELS_SERVE_ORIGIN", in)
+		if got := LoadV1Models().ServeOrigin; got != want {
+			t.Errorf("FEED_GO_V1_MODELS_SERVE_ORIGIN=%q -> %v, want %v", in, got, want)
+		}
+	}
+	vars := []string{"BLOCK_ALLOWED_ORIGINS", "APPS_DOMAIN", "APP_ASSISTANT_PREVIEW_DOMAIN"}
+	set := func(v map[string]string) {
+		for _, name := range vars {
+			t.Setenv(name, "")
+			if val, ok := v[name]; ok {
+				t.Setenv(name, val)
+			} else {
+				os.Unsetenv(name) //nolint:errcheck // t.Setenv above restores it
+			}
+		}
+	}
+	// Off: nothing required.
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_ORIGIN", "")
+	set(nil)
+	if c := LoadV1Models(); c.ValidateOrigin() != nil || c.AppsDomain != "civit.ai" {
+		t.Fatalf("off, nothing set: %v, AppsDomain=%q", c.ValidateOrigin(), c.AppsDomain)
+	}
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_ORIGIN", "true")
+	all := map[string]string{"BLOCK_ALLOWED_ORIGINS": "https://a.example.test", "APPS_DOMAIN": "apps.example.test", "APP_ASSISTANT_PREVIEW_DOMAIN": ""}
+	for _, missing := range vars {
+		v := maps.Clone(all)
+		delete(v, missing)
+		set(v)
+		err := LoadV1Models().ValidateOrigin()
+		if err == nil || !strings.Contains(err.Error(), missing) {
+			t.Errorf("on without %s: %v, want refused naming it", missing, err)
+		}
+	}
+	set(all)
+	c := LoadV1Models()
+	if err := c.ValidateOrigin(); err != nil {
+		t.Fatalf("on with all three set: %v", err)
+	}
+	if c.BlockAllowedOrigins != "https://a.example.test" || c.AppsDomain != "apps.example.test" || c.PreviewDomain != "" {
+		t.Fatalf("read %q %q %q", c.BlockAllowedOrigins, c.AppsDomain, c.PreviewDomain)
 	}
 }

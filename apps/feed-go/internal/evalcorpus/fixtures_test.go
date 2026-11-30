@@ -78,13 +78,13 @@ var (
 		"as-posts": EndpointAsPosts, "infinite": EndpointInfinite, "model-getall": EndpointModelGetAll,
 		"v1-models": EndpointV1ModelsID, "v1-models-headers": EndpointV1ModelsID,
 	}
-	otherDirs = []string{"devalue", "metrics", "model-assoc", "region-blocked", "site-search", "v1-images"}
+	otherDirs = []string{"devalue", "metrics", "model-assoc", "model-getall-zod", "profanity-unicode", "region-blocked", "site-search", "site-search-refusal", "v1-filenames", "v1-images", "v1-images-input", "v1-models-input", "zod-errors"}
 )
 
 // goldenMinSigned is, per directory, how many fixtures at least must get a signature (the counts on
 // the day this test was written: a fixture removed by mistake shows up here).
 var goldenMinSigned = map[string]int{
-	"as-posts": 35, "infinite": 150, "model-getall": 53, "v1-models": 13, "v1-models-headers": 5,
+	"as-posts": 35, "infinite": 150, "model-getall": 70, "v1-models": 13, "v1-models-headers": 5,
 }
 
 var sigRE = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -214,9 +214,9 @@ func TestEveryGoldenFixtureHasASignature(t *testing.T) {
 	if seenPinned != len(pinned) {
 		t.Errorf("%d pinned fixtures found, want %d (one was renamed or removed)", seenPinned, len(pinned))
 	}
-	// 27 list fixtures in v1-models/, 5 in v1-models-headers/.
-	if unsupported != 32 {
-		t.Errorf("%d v1-models list fixtures, want 32", unsupported)
+	// 31 list fixtures in v1-models/, 5 in v1-models-headers/.
+	if unsupported != 36 {
+		t.Errorf("%d v1-models list fixtures, want 36", unsupported)
 	}
 	// Positive control on the count of distinct shapes: the fixtures exist to cover different shapes,
 	// so far more than one distinct signature must come out (a constant signature would pass every

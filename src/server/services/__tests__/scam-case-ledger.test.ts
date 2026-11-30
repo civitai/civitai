@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type * as Cleanup from '~/server/services/scam-cleanup.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -25,6 +25,8 @@ const {
 
 const sqlOf = (call: unknown[]) => (call[0] as TemplateStringsArray).join('?').replace(/\s+/g, ' ');
 const values = (call: unknown[]) => call.slice(1);
+const strikeVoid = (calls: unknown[][]) =>
+  calls.find((c) => sqlOf(c).includes('UPDATE "UserStrike" s'))!;
 const AT = new Date('2026-09-24T12:00:00Z');
 const entry = {
   category: 'scam' as const,
@@ -104,7 +106,7 @@ describe('scam case ledger', () => {
     it('voids the strikes the closed cases issued', async () => {
       dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ id: 5 }]).mockResolvedValueOnce([]);
       await closeScamCasesOpenedBefore(42, AT);
-      const call = dbMock.dbWrite.$queryRaw.mock.calls[1];
+      const call = strikeVoid(dbMock.dbWrite.$queryRaw.mock.calls);
       expect(sqlOf(call)).toContain('UPDATE "UserStrike" s');
       expect(values(call)).toEqual(['Voided', null, expect.any(String), [5], 'Active', 'Scam']);
     });
@@ -114,13 +116,17 @@ describe('scam case ledger', () => {
         $queryRaw: vi
           .fn()
           .mockResolvedValueOnce([{ id: 5 }])
+          .mockResolvedValueOnce([{ userId: 42 }])
           .mockResolvedValueOnce([{ id: 77, userId: 42 }]),
+        $queryRawUnsafe: vi.fn(async () => []),
         $executeRaw: vi.fn(async () => 1),
       };
       expect(await closeScamCasesOpenedBefore(42, AT, tx as never)).toEqual([5]);
-      expect(sqlOf(tx.$queryRaw.mock.calls[1])).toContain('UPDATE "UserStrike" s');
+      expect(strikeVoid(tx.$queryRaw.mock.calls)).toBeDefined();
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledOnce();
       expect(tx.$executeRaw).toHaveBeenCalledOnce();
       expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
+      expect(dbMock.dbWrite.$queryRawUnsafe).not.toHaveBeenCalled();
       expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
     });
 
@@ -211,7 +217,7 @@ describe('scam case ledger', () => {
     it('voids only active strikes named by the cases, on the same account', async () => {
       dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 77, userId: 42 }]);
       expect(await voidScamCaseStrikes([5], { voidedBy: 3, reason: 'Overturned' })).toEqual([77]);
-      const call = dbMock.dbWrite.$queryRaw.mock.calls[0];
+      const call = strikeVoid(dbMock.dbWrite.$queryRaw.mock.calls);
       const sql = sqlOf(call);
       expect(sql).toContain(
         `SET status = ?::"StrikeStatus", "voidedAt" = now(), "voidedBy" = ?::int`
@@ -225,7 +231,7 @@ describe('scam case ledger', () => {
     it('also voids a Scam strike no case names, landed after this case and before the next', async () => {
       dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
       await voidScamCaseStrikes([5], { voidedBy: 3, reason: 'Overturned' });
-      const sql = sqlOf(dbMock.dbWrite.$queryRaw.mock.calls[0]);
+      const sql = sqlOf(strikeVoid(dbMock.dbWrite.$queryRaw.mock.calls));
       expect(sql).toContain(`s.reason = ?::"StrikeReason" AND s."issuedBy" IS NULL`);
       expect(sql).toContain(`AND s."createdAt" >= ur."createdAt"`);
       expect(sql).toContain(
@@ -249,6 +255,28 @@ describe('scam case ledger', () => {
       dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
       await voidScamCaseStrikes([5], { voidedBy: 3, reason: 'Overturned' });
       expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    });
+
+    // Escalation, the restriction overturn and the unmute lock User then UserStrike; the reverse
+    // deadlocks against them.
+    it("locks each case's account before it voids the strikes", async () => {
+      const order: string[] = [];
+      const restore = [dbMock.dbWrite.$queryRaw, dbMock.dbWrite.$queryRawUnsafe].map((fn) => {
+        const impl = fn.getMockImplementation();
+        return () => fn.mockImplementation(impl as never);
+      });
+      onTestFinished(() => restore.forEach((r) => r()));
+      dbMock.dbWrite.$queryRaw.mockImplementation((async (s: TemplateStringsArray) => {
+        const sql = s.join('?');
+        if (sql.includes('UPDATE "UserStrike"')) order.push('UserStrike');
+        return sql.includes('DISTINCT "userId"') ? [{ userId: 42 }, { userId: 43 }] : [];
+      }) as never);
+      dbMock.dbWrite.$queryRawUnsafe.mockImplementation((async (sql: string, id: number) => {
+        if (/FROM "User" WHERE id = \$1 FOR NO KEY UPDATE/.test(sql)) order.push(`User ${id}`);
+        return [];
+      }) as never);
+      await voidScamCaseStrikes([5, 6], { voidedBy: null, reason: 'Overturned' });
+      expect(order).toEqual(['User 42', 'User 43', 'UserStrike']);
     });
 
     it('does not query for no cases', async () => {

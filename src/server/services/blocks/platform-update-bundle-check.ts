@@ -3,7 +3,9 @@
  *
  * Every path that files a publish request asks, for each of the app's updates that NO APPROVED
  * VERSION HAS SHIPPED yet (`listUnshippedPlatformUpdates`: not superseded, author staff now),
- * whether the version's files contain it ({@link pathHoldsUpdate}, the shared predicate). A
+ * whether the version's files contain it (`updatePathGaps` in `platform-update-containment.ts`,
+ * the shared predicate; a `package.json` or `pnpm-lock.yaml` is compared by the dependency changes
+ * the update makes, and a refusal names each one missing). A
  * client's `merged` report is not read: only the files are.
  *
  *   - Bundle upload (`submitVersion`: the CLI's token route, the signed-in session route that App
@@ -45,9 +47,10 @@
  * paths some update touches.
  */
 import { logToAxiom } from '~/server/logging/client';
+import { APP_PLATFORM_UPDATE_SENDER } from '~/shared/constants/app-assistant.constants';
 import { shipsNoPlatformUpdates } from '~/shared/utils/publish-request-on-behalf';
 import type { Advisory } from './submit-advisories';
-import { missingUpdatePaths } from './platform-update-containment';
+import { missingUpdateChanges } from './platform-update-containment';
 // The cap is a constant of the shipped module (its query's LIMIT); that module imports nothing
 // back from here.
 import {
@@ -63,10 +66,30 @@ export { PLATFORM_UPDATE_CHECK_CAP };
 export type MissingPlatformUpdate = {
   id: string;
   reason: string;
-  /** The staff account's username; `null` when it no longer exists. */
+  /**
+   * The staff account's username; `null` when it no longer exists. For the moderator record only
+   * ({@link platformUpdatesMissingRecord}): what the owner reads names
+   * {@link APP_PLATFORM_UPDATE_SENDER} instead ({@link ownerFacingUpdate}).
+   */
   by: string | null;
   /** The update's paths the version does not hold, in the record's order. */
   paths: string[];
+  /**
+   * The update's recorded commit in the app's source repo, and the commit it was cut from. In
+   * the refusal's `details` so a client can apply the update itself (a 3-way merge of
+   * `baseCommitSha..commitSha` into the developer's files) and submit again, rather than asking
+   * the developer to make the same edit by hand. The owner may already read both through
+   * `listPending` / `verifyCommit`; this names them for an update those no longer list (one
+   * reported merged, or submitted on the owner's behalf, but shipped in no approved version).
+   */
+  commitSha: string;
+  baseCommitSha: string;
+  /**
+   * The dependency changes those paths lack, named (e.g. `package.json: @civitai/sdk
+   * (dependencies) must be 0.34.0, bundle has 0.33.0`), for a `package.json` or `pnpm-lock.yaml`
+   * that parsed; absent when none could be named.
+   */
+  changes?: string[];
   /**
    * The update's recorded commits could not be read from the source repo, so it was not checked:
    * reported missing (every path), and staff can withdraw it.
@@ -189,14 +212,20 @@ export async function checkPlatformUpdates(
   const contained: string[] = [];
   const missing: MissingPlatformUpdate[] = [];
   for (const update of updates) {
-    const entry = { id: update.id, reason: update.reason, by: update.by };
-    let paths: string[];
+    const entry = {
+      id: update.id,
+      reason: update.reason,
+      by: update.by,
+      commitSha: update.commitSha,
+      baseCommitSha: update.baseCommitSha,
+    };
+    let found: Awaited<ReturnType<typeof missingUpdateChanges>>;
     try {
       const [target, base] = await Promise.all([
         treeAt(update.slug, update.commitSha),
         treeAt(update.slug, update.baseCommitSha),
       ]);
-      paths = await missingUpdatePaths(update.paths, async (path) => {
+      found = await missingUpdateChanges(update.paths, async (path) => {
         const [want, was] = await Promise.all([
           blob(update.slug, target.get(path)),
           blob(update.slug, base.get(path)),
@@ -213,8 +242,16 @@ export async function checkPlatformUpdates(
       missing.push({ ...entry, paths: update.paths.map((p) => p.path), unreadable: true });
       continue;
     }
-    if (paths.length) missing.push({ ...entry, paths });
-    else contained.push(update.id);
+    if (!found.length) {
+      contained.push(update.id);
+      continue;
+    }
+    const changes = found.flatMap((m) => m.changes);
+    missing.push({
+      ...entry,
+      paths: found.map((m) => m.path),
+      ...(changes.length ? { changes } : {}),
+    });
   }
   return { contained, missing, ...more };
 }
@@ -228,10 +265,24 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 const UNREADABLE_NOTE =
   ' [its files could not be read from the source repo; Civitai staff can withdraw it]';
 
-function describeUpdate(update: MissingPlatformUpdate): string {
-  return `${update.id} by ${update.by ?? 'Civitai staff'} ("${update.reason}"): ${update.paths.join(
+/**
+ * The update as its app's owner reads it (the refusal, its `details`, the advisories): from
+ * {@link APP_PLATFORM_UPDATE_SENDER}, never the staff member's username (operator decision). Every
+ * update here has a verified-staff author: `listUnshippedPlatformUpdates` returns only those
+ * (`isVerifiedStaff`), the rule `ownerView` names the official sender under, so an update whose
+ * author is no longer staff is never checked and never named. The moderator record keeps `by`.
+ */
+export function ownerFacingUpdate(update: MissingPlatformUpdate): MissingPlatformUpdate {
+  return { ...update, by: APP_PLATFORM_UPDATE_SENDER };
+}
+
+/** One owner-facing update: always read through {@link ownerFacingUpdate}. */
+function describeUpdate(missing: MissingPlatformUpdate): string {
+  const update = ownerFacingUpdate(missing);
+  const changes = update.changes?.length ? ` [${update.changes.join('; ')}]` : '';
+  return `${update.id} by ${update.by} ("${update.reason}"): ${update.paths.join(
     ', '
-  )}${update.unreadable ? UNREADABLE_NOTE : ''}`;
+  )}${changes}${update.unreadable ? UNREADABLE_NOTE : ''}`;
 }
 
 const truncatedNote = (truncated: boolean | undefined) =>
@@ -255,7 +306,10 @@ export function platformUpdateMissingMessage(
   );
 }
 
-/** A submit refused for a bundle missing an unshipped platform update. Routes answer 409. */
+/**
+ * A submit refused for a bundle missing an unshipped platform update. Routes answer 409 with
+ * `message`, `code` and `details`, all owner-facing: `details.updates` names the official sender.
+ */
 export class PlatformUpdateMissingRefusal extends Error {
   readonly code = PLATFORM_UPDATE_MISSING_CODE;
   readonly status = 409;
@@ -263,7 +317,10 @@ export class PlatformUpdateMissingRefusal extends Error {
   constructor(missing: MissingPlatformUpdate[], opts: { truncated?: boolean } = {}) {
     super(platformUpdateMissingMessage(missing, opts));
     this.name = 'PlatformUpdateMissingRefusal';
-    this.details = { updates: missing, ...(opts.truncated ? { truncated: true as const } : {}) };
+    this.details = {
+      updates: missing.map(ownerFacingUpdate),
+      ...(opts.truncated ? { truncated: true as const } : {}),
+    };
   }
 }
 

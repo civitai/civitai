@@ -33,6 +33,8 @@ type ModelModActivity = {
     | 'rejectLockReview'
     // A ruling on a restricted-verdict lead in Needs review (`restrictedNsfwVerdict:keep`).
     | `restrictedNsfwVerdict:${'keep' | 'dismiss' | 'rateNsfw' | 'autoApply'}`
+    // A moderator closed a held detection on a flag the model already carries (`textScanRedetection:closed:minor`).
+    | `textScanRedetection:closed:${'minor' | 'poi'}`
     // A moderator's model save added or removed one locked property (`lockProperty:poi`).
     | `lockProperty:${string}`
     | `unlockProperty:${string}`;
@@ -156,6 +158,9 @@ type UserModActivity = {
     // A moderator set or cleared the Creator Program ban
     // (`creatorProgramBan:<set|clear>:<before>:<after>:<{reason,gateRef} JSON>`).
     | `creatorProgramBan:${string}`
+    // A moderator set or cleared the participation ban
+    // (`participationBan:<set|clear>:<before>:<after>:<{reason,gateRef} JSON>`).
+    | `participationBan:${string}`
     // A lost payment dispute on a payment this account made
     // (`chargeback:<disputeId>:<banned|already-banned|skipped-moderator>`), written as the system user.
     | `chargeback:${string}`
@@ -234,6 +239,11 @@ type PublishRequestHoldModActivity = {
   activity: 'publishRequestHoldOverride' | 'publishRequestHoldLateResuspend';
 };
 
+type CommentV3ModActivity = {
+  entityType: 'commentV3';
+  activity: 'fpHide' | 'fpUnhide';
+};
+
 type PostTextModActivity = {
   entityType: 'postText';
   activity: 'refuse' | 'restore' | 'csamHold';
@@ -274,6 +284,7 @@ type ModActivity = {
   | StorylineModActivity
   | SearchQueryRuleModActivity
   | PostTextModActivity
+  | CommentV3ModActivity
 );
 
 // `ON CONFLICT DO NOTHING` carries NO conflict target on purpose: a targetless clause is valid whether or

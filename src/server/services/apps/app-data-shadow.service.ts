@@ -91,6 +91,12 @@ export type AppDataShadowLogEntry = {
 export type AppDataShadowDeps = {
   /** The `app-data-registry-shadow` flag for one app. */
   enabled: (appBlockId: string, blockId: string) => Promise<boolean>;
+  /**
+   * Whether the route serves the app's documents CARRIED to the current major
+   * (`app-blocks-storage-serve-time`). The registry streams send stored bodies, so every carried
+   * document would compare as different: such a list is not shadowed, and not counted.
+   */
+  carried: (appBlockId: string) => Promise<boolean>;
   config: () => AppDataShadowConfig;
   random: () => number;
   fetch: (
@@ -218,6 +224,7 @@ export function createAppDataShadow(deps: AppDataShadowDeps) {
   ): Promise<AppDataShadowOutcome | undefined> {
     // Off for this app: nothing is asked and nothing is counted.
     if (!(await deps.enabled(input.appBlockId, input.blockId))) return undefined;
+    if (await deps.carried(input.appBlockId)) return undefined;
     const major =
       (await withTimeoutFallback(
         deps.major({
@@ -330,6 +337,8 @@ function getProcessShadow() {
   processShadow ??= createAppDataShadow({
     enabled: (appBlockId, blockId) =>
       isFlipt(FLIPT_FEATURE_FLAGS.APP_DATA_REGISTRY_SHADOW, appBlockId, { blockId }),
+    carried: async (appBlockId) =>
+      (await import('~/server/services/apps/storage-serve-time')).isServeTimeOn(appBlockId),
     config: readConfig,
     random: Math.random,
     fetch: (url, init) => outboundFetch(url, { ...init, redirect: 'manual' }),

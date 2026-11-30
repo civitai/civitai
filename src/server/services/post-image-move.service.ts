@@ -239,10 +239,14 @@ export type ImageMoveTarget = {
 export async function getImageMoveTargets({
   fromPostId,
   userId,
+  asOwner,
 }: {
   fromPostId: number;
   userId: number;
+  /** `credentialViews(ctx).asOwner`: the targets are the owner's own posts. */
+  asOwner: boolean;
 }): Promise<ImageMoveTarget[]> {
+  if (!asOwner) return [];
   return dbRead.$queryRaw<ImageMoveTarget[]>`
     SELECT p.id, p.title, p."publishedAt", img."imageCount"::int AS "imageCount", img."coverUrl"
     FROM "Post" src

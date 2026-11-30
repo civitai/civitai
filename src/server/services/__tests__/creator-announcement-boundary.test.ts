@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import {
   CREATOR_ANNOUNCEMENT_CONTENT_MAX,
   CREATOR_ANNOUNCEMENT_MAX_ACTIONS,
@@ -189,7 +190,7 @@ describe('creator announcement service pins the author and the surface', () => {
   });
 
   it('scopes reads to one author', async () => {
-    await getCreatorAnnouncements({ userId: AUTHOR });
+    await getCreatorAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: AUTHOR });
 
     const where = (
       dbMock.dbRead.announcement.findMany.mock.calls[0][0] as { where: { userId: number } }
@@ -277,7 +278,11 @@ describe('a moderator may remove an authored announcement, never a platform one'
 
 describe('reads are scoped to the requesting domain', () => {
   it('filters the profile read, so a green visitor cannot see the non-green banner', async () => {
-    await getCreatorAnnouncements({ userId: AUTHOR, domain: 'green' as never });
+    await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      domain: 'green' as never,
+    });
 
     const where = (
       dbMock.dbRead.announcement.findMany.mock.calls[0][0] as {
@@ -291,7 +296,7 @@ describe('reads are scoped to the requesting domain', () => {
   });
 
   it('does not invent a domain filter when the host supplies none', async () => {
-    await getCreatorAnnouncements({ userId: AUTHOR });
+    await getCreatorAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: AUTHOR });
 
     const where = (
       dbMock.dbRead.announcement.findMany.mock.calls[0][0] as { where: { domain?: unknown } }
@@ -309,7 +314,7 @@ describe('the followed feed', () => {
     }));
 
   it('asks for followers of the author, not the authors they follow', async () => {
-    await getFollowedAnnouncements({ userId: AUTHOR });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: AUTHOR });
 
     const where = (
       dbMock.dbRead.announcement.findMany.mock.calls[0][0] as {
@@ -328,7 +333,7 @@ describe('the followed feed', () => {
   });
 
   it('excludes profile-only rows, which notify and feed nobody', async () => {
-    await getFollowedAnnouncements({ userId: AUTHOR });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: AUTHOR });
 
     const where = (
       dbMock.dbRead.announcement.findMany.mock.calls[0][0] as {
@@ -343,7 +348,7 @@ describe('the followed feed', () => {
   });
 
   it('drops a muted creator and either side of a block', async () => {
-    await getFollowedAnnouncements({ userId: AUTHOR });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: AUTHOR });
 
     const user = (
       dbMock.dbRead.announcement.findMany.mock.calls[0][0] as {
@@ -365,13 +370,21 @@ describe('the followed feed', () => {
   it('pages with a cursor and reports one only when a further page exists', async () => {
     dbMock.dbRead.announcement.findMany.mockResolvedValue(feedRows(3) as never);
 
-    const page = await getFollowedAnnouncements({ userId: AUTHOR, limit: 2 });
+    const page = await getFollowedAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      limit: 2,
+    });
 
     expect(page.items).toHaveLength(2);
     expect(page.nextCursor).toBe(page.items[1].id);
 
     dbMock.dbRead.announcement.findMany.mockResolvedValue(feedRows(2) as never);
-    const last = await getFollowedAnnouncements({ userId: AUTHOR, limit: 2 });
+    const last = await getFollowedAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      limit: 2,
+    });
     expect(last.items).toHaveLength(2);
     expect(last.nextCursor).toBeUndefined();
   });
@@ -395,7 +408,10 @@ describe('the followed feed', () => {
       { id: 3, metadata: {}, cover: null, user: { id: AUTHOR, username: 'author' } },
     ] as never);
 
-    const page = await getFollowedAnnouncements({ userId: 999 });
+    const page = await getFollowedAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: 999,
+    });
 
     expect(page.items[0].user).toMatchObject({
       username: 'author',
@@ -418,7 +434,10 @@ describe('the followed feed', () => {
       { id: 1, metadata: {}, cover: null, user: null },
     ] as never);
 
-    const page = await getFollowedAnnouncements({ userId: 999 });
+    const page = await getFollowedAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: 999,
+    });
 
     expect(page.items[0].user).toBeNull();
     expect(getProfilePicturesForUsers).not.toHaveBeenCalled();
@@ -426,7 +445,12 @@ describe('the followed feed', () => {
   });
 
   it('skips the cursor row itself so a page never repeats its predecessor', async () => {
-    await getFollowedAnnouncements({ userId: AUTHOR, limit: 5, cursor: 77 });
+    await getFollowedAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      limit: 5,
+      cursor: 77,
+    });
 
     const args = dbMock.dbRead.announcement.findMany.mock.calls[0][0] as {
       take: number;
@@ -598,7 +622,10 @@ describe('the profile query deliberately does NOT fetch author identity', () => 
       { id: 1, metadata: {}, cover: null, user: { id: AUTHOR, username: 'author' } },
     ] as never);
 
-    const rows = await getCreatorAnnouncements({ userId: AUTHOR });
+    const rows = await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+    });
 
     expect(rows[0].user).toMatchObject({ profilePicture: null, cosmetics: [] });
     expect(getProfilePicturesForUsers).not.toHaveBeenCalled();
@@ -610,7 +637,11 @@ describe('branches the fix round added and left uncovered', () => {
   it('returns nothing to a viewer the author has blocked', async () => {
     vi.mocked(amIBlockedByUser).mockResolvedValue(true as never);
 
-    const rows = await getCreatorAnnouncements({ userId: AUTHOR, viewerId: 999 });
+    const rows = await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      viewerId: 999,
+    });
 
     expect(rows).toEqual([]);
     // Not merely filtered afterwards — the query is never issued.
@@ -618,14 +649,18 @@ describe('branches the fix round added and left uncovered', () => {
   });
 
   it('does not ask about a block when the author is looking at their own profile', async () => {
-    await getCreatorAnnouncements({ userId: AUTHOR, viewerId: AUTHOR });
+    await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      viewerId: AUTHOR,
+    });
 
     expect(amIBlockedByUser).not.toHaveBeenCalled();
     expect(dbMock.dbRead.announcement.findMany).toHaveBeenCalled();
   });
 
   it('hides disabled and out-of-window rows from a public read', async () => {
-    await getCreatorAnnouncements({ userId: AUTHOR });
+    await getCreatorAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: AUTHOR });
 
     const where = (dbMock.dbRead.announcement.findMany.mock.calls[0][0] as { where: unknown })
       .where;
@@ -638,7 +673,11 @@ describe('branches the fix round added and left uncovered', () => {
   });
 
   it('shows the author their own hidden rows when asked', async () => {
-    await getCreatorAnnouncements({ userId: AUTHOR, includeHidden: true });
+    await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      includeHidden: true,
+    });
 
     const where = (dbMock.dbRead.announcement.findMany.mock.calls[0][0] as { where: unknown })
       .where;
@@ -1108,7 +1147,11 @@ describe('a model-restricted mature cover', () => {
     rows.map(({ id, cover, nsfwLevel }) => ({ id, cover: cover?.url ?? null, nsfwLevel }));
 
   it('is dropped from the profile read for a stranger; the controls keep theirs', async () => {
-    const rows = await getCreatorAnnouncements({ userId: AUTHOR, viewerId: STRANGER });
+    const rows = await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      viewerId: STRANGER,
+    });
 
     expect(shape(rows)).toEqual([
       { id: RESTRICTED, cover: null, nsfwLevel: 0 },
@@ -1118,19 +1161,29 @@ describe('a model-restricted mature cover', () => {
   });
 
   it('is dropped from a signed-out profile read', async () => {
-    const rows = await getCreatorAnnouncements({ userId: AUTHOR });
+    const rows = await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+    });
 
     expect(shape(rows)[0]).toEqual({ id: RESTRICTED, cover: null, nsfwLevel: 0 });
   });
 
   it('is kept for its uploader', async () => {
-    const rows = await getCreatorAnnouncements({ userId: AUTHOR, viewerId: AUTHOR });
+    const rows = await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      viewerId: AUTHOR,
+    });
 
     expect(shape(rows)[0]).toEqual({ id: RESTRICTED, cover: 'cover-1', nsfwLevel: R });
   });
 
   it('is dropped from a follower’s feed; the controls keep theirs', async () => {
-    const { items } = await getFollowedAnnouncements({ userId: STRANGER });
+    const { items } = await getFollowedAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: STRANGER,
+    });
 
     expect(shape(items)).toEqual([
       { id: RESTRICTED, cover: null, nsfwLevel: 0 },
@@ -1173,14 +1226,26 @@ describe('announcement covers follow the shared blocked-image rule', () => {
     }));
 
   it('leaves the cover out of the profile read for another viewer and keeps the text', async () => {
-    expect(shape(await getCreatorAnnouncements({ userId: AUTHOR, viewerId: STRANGER }))).toEqual([
+    expect(
+      shape(
+        await getCreatorAnnouncements({
+          servableLevels: allBrowsingLevelsFlag,
+          userId: AUTHOR,
+          viewerId: STRANGER,
+        })
+      )
+    ).toEqual([
       { id: AT_BLOCKED, content: 'kept', cover: null, nsfwLevel: 0 },
       { id: AT_XXX, content: 'kept', cover: 'cover-2', nsfwLevel: XXX },
     ]);
   });
 
   it('leaves the cover out of a signed-out profile read', async () => {
-    expect(shape(await getCreatorAnnouncements({ userId: AUTHOR }))[0]).toEqual({
+    expect(
+      shape(
+        await getCreatorAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: AUTHOR })
+      )[0]
+    ).toEqual({
       id: AT_BLOCKED,
       content: 'kept',
       cover: null,
@@ -1189,7 +1254,15 @@ describe('announcement covers follow the shared blocked-image rule', () => {
   });
 
   it('keeps the cover for its author', async () => {
-    expect(shape(await getCreatorAnnouncements({ userId: AUTHOR, viewerId: AUTHOR }))[0]).toEqual({
+    expect(
+      shape(
+        await getCreatorAnnouncements({
+          servableLevels: allBrowsingLevelsFlag,
+          userId: AUTHOR,
+          viewerId: AUTHOR,
+        })
+      )[0]
+    ).toEqual({
       id: AT_BLOCKED,
       content: 'kept',
       cover: 'cover-1',
@@ -1198,7 +1271,10 @@ describe('announcement covers follow the shared blocked-image rule', () => {
   });
 
   it('leaves the cover out of a follower\u2019s feed', async () => {
-    const { items } = await getFollowedAnnouncements({ userId: STRANGER });
+    const { items } = await getFollowedAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: STRANGER,
+    });
     expect(shape(items)).toEqual([
       { id: AT_BLOCKED, content: 'kept', cover: null, nsfwLevel: 0 },
       { id: AT_XXX, content: 'kept', cover: 'cover-2', nsfwLevel: XXX },
@@ -1243,15 +1319,38 @@ describe('announcement cover fields and scan state', () => {
       { id: INGESTION, cover: null, nsfwLevel: 0 },
       { id: REASON, cover: null, nsfwLevel: 0 },
     ];
-    expect(covers(await getCreatorAnnouncements({ userId: AUTHOR, viewerId: STRANGER }))).toEqual(
-      expected
-    );
-    expect(covers(await getCreatorAnnouncements({ userId: AUTHOR }))).toEqual(expected);
-    expect(covers((await getFollowedAnnouncements({ userId: STRANGER })).items)).toEqual(expected);
+    expect(
+      covers(
+        await getCreatorAnnouncements({
+          servableLevels: allBrowsingLevelsFlag,
+          userId: AUTHOR,
+          viewerId: STRANGER,
+        })
+      )
+    ).toEqual(expected);
+    expect(
+      covers(
+        await getCreatorAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: AUTHOR })
+      )
+    ).toEqual(expected);
+    expect(
+      covers(
+        (
+          await getFollowedAnnouncements({
+            servableLevels: allBrowsingLevelsFlag,
+            userId: STRANGER,
+          })
+        ).items
+      )
+    ).toEqual(expected);
   });
 
   it('is kept for its uploader at a Blocked rating, not under a block, without the fields only the check reads', async () => {
-    const rows = await getCreatorAnnouncements({ userId: AUTHOR, viewerId: AUTHOR });
+    const rows = await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      viewerId: AUTHOR,
+    });
 
     expect(covers(rows).map((r) => r.cover)).toEqual(['cover-1', 'cover-2', null, null]);
     for (const { cover } of rows.filter((r) => r.cover)) {

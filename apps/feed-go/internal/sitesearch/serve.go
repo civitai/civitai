@@ -12,7 +12,10 @@ import (
 	"context"
 	"slices"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 )
 
 // UpstreamCall is the search call a request makes: the backend path and the JSON body.
@@ -132,10 +135,49 @@ func (r *Request) Call(v Viewer) UpstreamCall {
 
 var errUpstreamShape = fallback.New("search-upstream-shape")
 
+// Passthrough reports whether the Node app, with `site-search-passthrough` on, sends this request's
+// 200 as the backend's bytes, unparsed (site-search.service.ts): siteMultiSearch when no query's index
+// needs shaping for the viewer, siteIndexSearch when its index does not, siteFacetSearch always.
+func (r *Request) Passthrough(v Viewer) bool {
+	switch r.Route {
+	case RouteMulti:
+		for _, q := range r.Queries {
+			if HitsNeedShaping(q.IndexUID, v) {
+				return false
+			}
+		}
+		return true
+	case RouteSearch:
+		return !HitsNeedShaping(r.Index, v)
+	default:
+		return true
+	}
+}
+
+// jsonObjectBytes is readJsonObjectBytes's check (site-search.service.ts), the only one Node makes on a
+// body it passes through: past the JSON whitespace around it, the body opens with `{` and closes with
+// a later `}`.
+func jsonObjectBytes(b []byte) bool {
+	start, end := 0, len(b)-1
+	for start <= end && isWS(b[start]) {
+		start++
+	}
+	for end >= start && isWS(b[end]) {
+		end--
+	}
+	return start < end && b[start] == '{' && b[end] == '}'
+}
+
 // Compute answers a parsed request for a viewer from up: the call, then the hits shaped as Node shapes
 // them. A backend that does not answer 200 with a JSON body falls back (Node answers its own 4xx/5xx):
 // `search-upstream-unavailable` (no answer), `search-upstream-status`, `search-upstream-shape`.
-func Compute(ctx context.Context, up Upstream, req *Request, v Viewer) (*Answer, error) {
+//
+// nodePassthrough says the Node app's `site-search-passthrough` is on (and FEED_GO_SEARCH_LEAN_PASSTHROUGH
+// lets this follow it). Then a request Node passes through (Request.Passthrough) gets Node's
+// passthrough answer: the backend's bytes as they came, after Node's own check (jsonObjectBytes) and
+// nothing else. Node sends those bytes whatever they hold, so the full check (validBody) and the scans
+// would only hand a body back to Node for Node to send the same bytes.
+func Compute(ctx context.Context, up Upstream, req *Request, v Viewer, nodePassthrough bool) (*Answer, error) {
 	if err := req.CheckIndexes(); err != nil {
 		return nil, err
 	}
@@ -147,25 +189,49 @@ func Compute(ctx context.Context, up Upstream, req *Request, v Viewer) (*Answer,
 	if res.Status != 200 {
 		return nil, fallback.Safef("search-upstream-status", "%d", res.Status)
 	}
-	if !validBody(res.Body) {
+	_, phase := tracing.StartPhase(ctx, tracing.PhaseSearchValidate)
+	phase.SetInt(tracing.AttrResponseBytes, len(res.Body))
+	if nodePassthrough && req.Passthrough(v) {
+		ok := jsonObjectBytes(res.Body)
+		phase.Set(attrPassthrough.Bool(true))
+		phase.End()
+		if !ok {
+			return nil, errUpstreamShape
+		}
+		return &Answer{Body: res.Body, Call: call}, nil
+	}
+	valid := validBody(res.Body)
+	phase.End()
+	if !valid {
 		return nil, errUpstreamShape
 	}
-	body := trim(res.Body)
-	var out []byte
-	switch req.Route {
-	case RouteFacet:
-		// Facet values carry no hits: nothing is shaped.
-		out = body
-	case RouteSearch:
-		out, err = shapeSearch(body, req.Index, v)
-	case RouteMulti:
-		out, err = shapeMulti(body, req.Queries, v)
-	}
+	out, err := shapeAnswer(ctx, trim(res.Body), req, v)
 	if err != nil {
 		return nil, errUpstreamShape
 	}
 	return &Answer{Body: out, Call: call}, nil
 }
+
+// shapeAnswer is the reshaping of a checked body for the request's route: the `search shape` phase.
+func shapeAnswer(ctx context.Context, body []byte, req *Request, v Viewer) (out []byte, err error) {
+	_, phase := tracing.StartPhase(ctx, tracing.PhaseSearchShape)
+	defer func() {
+		phase.SetInt(tracing.AttrResponseBytes, len(out))
+		phase.End()
+	}()
+	switch req.Route {
+	case RouteFacet:
+		// Facet values carry no hits: nothing is shaped.
+		return body, nil
+	case RouteSearch:
+		return shapeSearch(body, req.Index, v)
+	default:
+		return shapeMulti(body, req.Queries, v)
+	}
+}
+
+// attrPassthrough marks a `search validate` phase that made only Node's passthrough check.
+var attrPassthrough = attribute.Key("feed_go.search.passthrough")
 
 // shapeSearch is siteIndexSearch's `{ ...body, hits: shapeHits(uid, body.hits, viewer) }`.
 func shapeSearch(body []byte, uid string, v Viewer) ([]byte, error) {

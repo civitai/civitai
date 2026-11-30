@@ -18,7 +18,7 @@ import {
   MAX_AUDIT_PROMPT_LENGTH,
 } from '~/utils/metadata/audit';
 import { normalizeText } from '~/utils/normalize-text';
-import { stripInvisible } from '~/server/utils/confusable-fold';
+import { stripInvisible } from '@civitai/shared/confusable-fold';
 import { containsPrivateMediaUrl } from '~/server/services/apps/shared-private-media-urls';
 import {
   collectSharedDataLeaves,

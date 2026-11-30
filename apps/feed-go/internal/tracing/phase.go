@@ -21,6 +21,16 @@ const (
 	// PhaseEncodeDevalue and PhaseEncodeSuperjson are the write of the answer's payload.
 	PhaseEncodeDevalue   = "encode devalue"
 	PhaseEncodeSuperjson = "encode superjson"
+
+	// The site search's phases (`POST /api/search/*`, DESIGN.md §18.9). PhaseSearchUpstream is the
+	// search backend's call, from the request's start to the body's last byte; PhaseSearchReadBody is
+	// its child from the response headers on (the body's transfer and decompression).
+	PhaseSearchUpstream  = "search upstream"
+	PhaseSearchReadBody  = "search read body"
+	PhaseSearchValidate  = "search validate"
+	PhaseSearchShape     = "search shape"
+	PhaseSearchProfanity = "search profanity"
+	PhaseSearchWrite     = "search write"
 )
 
 // PhaseLabel is the pprof label a phase runs under (next to the request's feed_endpoint and mode).
@@ -30,7 +40,8 @@ const PhaseLabel = "phase"
 var (
 	// AttrItems is the number of items a phase works on (ids hydrated, rows built).
 	AttrItems = attribute.Key("feed_go.items")
-	// AttrResponseBytes is the size of the payload an encode phase wrote.
+	// AttrResponseBytes is the size of the payload an encode phase wrote (a site-search phase: the
+	// bytes it read, checked, shaped or wrote).
 	AttrResponseBytes = attribute.Key("feed_go.response.bytes")
 )
 
@@ -63,6 +74,17 @@ func (p Phase) SetInt(k attribute.Key, v int) {
 		p.span.SetAttributes(k.Int(v))
 	}
 }
+
+// Set sets attributes on the phase's span (nothing on a request that is not sampled).
+func (p Phase) Set(kv ...attribute.KeyValue) {
+	if p.span.IsRecording() {
+		p.span.SetAttributes(kv...)
+	}
+}
+
+// Recording reports whether the phase has a span (the request is sampled): a caller gathers what only
+// an attribute would read (a connection trace, a timing) only then.
+func (p Phase) Recording() bool { return p.span.IsRecording() }
 
 // End ends the phase: its span, and the goroutine's labels back to those of the context it started
 // under.

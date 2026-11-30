@@ -1,4 +1,6 @@
 import type { Prisma } from '@prisma/client';
+import { canViewOwnerOnly } from '~/server/utils/poi-model-visibility';
+import { Flags } from '~/shared/utils/flags';
 import { ArticleIngestionStatus, ArticleStatus, Availability } from '~/shared/utils/prisma/enums';
 
 export type ArticleReader = { id?: number; isModerator?: boolean } | undefined;
@@ -17,7 +19,7 @@ export function canViewArticle(
   viewer: ArticleReader
 ) {
   if (article.availability !== Availability.Private) return true;
-  return !!viewer?.isModerator || (viewer?.id !== undefined && article.userId === viewer.id);
+  return canViewOwnerOnly(article.userId, viewer);
 }
 
 const liveArticleWhere = {
@@ -34,9 +36,10 @@ export function articleReadableWhere(viewer: ArticleReader): Prisma.ArticleWhere
   };
 }
 
-/** The columns `canReadArticle` reads. */
+/** The columns `canReadArticle` and `articleWithinBrowsingLevel` read. */
 export const articleReadSelect = {
   userId: true,
+  nsfwLevel: true,
   publishedAt: true,
   status: true,
   ingestion: true,
@@ -45,11 +48,24 @@ export const articleReadSelect = {
 
 /** Whether a viewer may read an article at all: live and available, or theirs, or a moderator. */
 export function canReadArticle(article: ReadableArticle, viewer: ArticleReader) {
-  if (viewer?.isModerator) return true;
-  const isOwner = viewer?.id !== undefined && article.userId === viewer.id;
+  if (canViewOwnerOnly(article.userId, viewer)) return true;
   const isLive =
     article.publishedAt !== null &&
     article.status === ArticleStatus.Published &&
     article.ingestion === ArticleIngestionStatus.Scanned;
-  return (isOwner || isLive) && canViewArticle(article, viewer);
+  return isLive && canViewArticle(article, viewer);
+}
+
+/**
+ * The level must intersect the article's; an unrated article (nsfwLevel 0) is also visible to its
+ * author and moderators. Mirrors canListAssociatedModel for linked models; getArticles applies the
+ * unrated exception only under `pending` (article.service.ts).
+ */
+export function articleWithinBrowsingLevel(
+  article: { nsfwLevel: number; userId: number | null },
+  viewer: ArticleReader,
+  browsingLevel: number
+) {
+  if (Flags.intersects(article.nsfwLevel, browsingLevel)) return true;
+  return article.nsfwLevel === 0 && canViewOwnerOnly(article.userId, viewer);
 }

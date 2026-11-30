@@ -4,8 +4,8 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 /**
  * A collection becomes a profile folder only through createFolder, and a folder's storage is fixed:
- * mode Folder, no type, private write, Unsearchable. The client's upsert input cannot make a folder
- * or turn a collection into one.
+ * mode Folder, no type, private write, Unsearchable. The upsert input cannot make a folder or turn
+ * a collection into one: a member's mode is dropped, and a moderator's mode Folder is refused.
  */
 
 const { upsertCollection, createFolder } = await import('~/server/services/collection.service');
@@ -31,10 +31,24 @@ const createData = () =>
   (dbMock.dbWrite.collection.create.mock.calls[0][0] as { data: Record<string, unknown> }).data;
 
 describe('creating a folder', () => {
-  it("refuses mode Folder from the client's collection input", async () => {
+  it("drops mode Folder from a member's collection input", async () => {
+    await upsertCollection({
+      input: { userId: OWNER, name: 'n', type: 'Model', mode: 'Folder', ownerView: true } as never,
+    });
+    expect(createData().mode).not.toBe('Folder');
+  });
+
+  it("refuses mode Folder from a moderator's collection input", async () => {
     await expect(
       upsertCollection({
-        input: { userId: OWNER, name: 'n', type: 'Model', mode: 'Folder' } as never,
+        input: {
+          userId: OWNER,
+          isModerator: true,
+          name: 'n',
+          type: 'Model',
+          mode: 'Folder',
+          ownerView: true,
+        } as never,
       })
     ).rejects.toThrow(/created from your profile/);
     expect(dbMock.dbWrite.collection.create).not.toHaveBeenCalled();
@@ -49,6 +63,7 @@ describe('creating a folder', () => {
         write: 'Public',
         read: 'Unlisted',
         asFolder: true,
+        ownerView: true,
       } as never,
     });
     expect(createData()).toMatchObject({
@@ -90,10 +105,18 @@ describe('editing', () => {
     } as never);
   });
 
-  it('refuses turning a collection into a folder', async () => {
+  it('refuses a moderator turning a collection into a folder', async () => {
     await expect(
       upsertCollection({
-        input: { id: 20, userId: OWNER, name: 'n', type: 'Model', mode: 'Folder' } as never,
+        input: {
+          id: 20,
+          userId: OWNER,
+          isModerator: true,
+          name: 'n',
+          type: 'Model',
+          mode: 'Folder',
+          ownerView: true,
+        } as never,
       })
     ).rejects.toThrow(/created from your profile/);
     expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
@@ -101,12 +124,12 @@ describe('editing', () => {
 });
 
 describe('createFolder', () => {
-  const create = () => createFolder({ userId: OWNER, name: 'n', read: 'Public' });
+  const create = () => createFolder({ userId: OWNER, name: 'n', read: 'Public', ownerView: true });
 
   it('creates a folder while the owner is under the cap', async () => {
     dbMock.dbWrite.collection.count.mockResolvedValue(99 as never);
     await create();
-    expect(createData()).toMatchObject({ mode: 'Folder', userId: OWNER });
+    expect(createData()).toMatchObject({ mode: 'Folder', user: { connect: { id: OWNER } } });
   });
 
   it('refuses the 101st folder and creates nothing', async () => {

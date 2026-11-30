@@ -419,7 +419,7 @@ func meiliQuote(s string) string {
 
 // searchRequest is resolveModelSearchIds' call for a list request at level: the public route's
 // options (no owner, no `supportsGeneration`: a request naming it falls back before this).
-func searchRequest(in *ListInput, level int) SearchRequest {
+func searchRequest(in *ListInput, level int, coverageNext bool) SearchRequest {
 	filter := []string{"nsfwLevel IN [" + strings.Join(levelValues(level), ",") + "]"}
 	if len(in.Types) > 0 {
 		// Every type is a ModelType value (ParseList refuses any other), so none is dropped.
@@ -431,6 +431,14 @@ func searchRequest(in *ListInput, level int) SearchRequest {
 			quoted[i] = meiliQuote(b)
 		}
 		filter = append(filter, "versions.baseModel IN ["+strings.Join(quoted, ", ")+"]")
+	}
+	if in.SupportsGeneration {
+		// canGenerateField: the index's own field for nextCoverageEnabled.
+		if coverageNext {
+			filter = append(filter, "canGenerateNext = true")
+		} else {
+			filter = append(filter, "canGenerate = true")
+		}
 	}
 	req := SearchRequest{
 		Index: ModelsSearchIndex, Query: in.Text, Offset: in.TextOffset, Limit: in.Limit + 1, Filter: filter,

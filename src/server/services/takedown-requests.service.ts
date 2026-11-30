@@ -20,6 +20,19 @@ const casesClient = createModeratorClient({
 
 export const takedownRequestsConfigured = () => !!env.MOD_CASES_TOKEN;
 
+const caseTickResult = z.object({
+  evaluated: z.number(),
+  alerted: z.number(),
+  overdue: z.number(),
+  // A moderator app older than this field sends none.
+  unsent: z.number().default(0),
+});
+
+/** One clock evaluation in the moderator app, which records and alerts on its own. */
+export async function runCaseTick() {
+  return caseTickResult.parse(await casesClient.caseTick());
+}
+
 const fieldSchema = z.object({
   id: z.string(),
   label: z.string(),

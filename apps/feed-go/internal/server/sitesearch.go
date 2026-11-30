@@ -19,6 +19,8 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
+	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitesearch"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
@@ -75,6 +77,20 @@ type SearchDeps struct {
 	Rate RateCounter
 	// KeyPrefix is prefixCacheKey's namespace (CACHE_KEY_NAMESPACE + ":", empty in production).
 	KeyPrefix string
+	// Passthrough is the Node app's `site-search-passthrough` switch, read only with
+	// FEED_GO_SEARCH_LEAN_PASSTHROUGH (nil without it, or without FLIPT_URL). On, a request Node passes
+	// through gets Node's passthrough answer (sitesearch.Compute), on the public route and in the
+	// shadow alike; nil or off, every answer is checked and scanned in full.
+	Passthrough interface{ On() bool }
+	// IndexStamps reads an index's updatedAt for the serve-side parity replay's churn check (the search
+	// backend's own client, set only with FEED_GO_SEARCH_PARITY_FACET_COUNTS on). nil: nothing is read,
+	// and no replay is counted facet_counts.
+	IndexStamps sitesearch.IndexStamper
+}
+
+// searchPassthrough is whether this request follows the Node app's passthrough (SearchDeps.Passthrough).
+func (s *Server) searchPassthrough() bool {
+	return s.Search != nil && s.Search.Passthrough != nil && s.Search.Passthrough.On()
 }
 
 var errSearchOff = fallback.New("search-off")
@@ -105,6 +121,106 @@ func (s *Server) searchRoute(endpoint string) (
 	return SyntheticSearchRequest, s.searchCompute(false), true
 }
 
+// SearchServable is feed_go_shadow_servable_total's reason for a sample the public route would have
+// answered itself.
+const SearchServable = "servable"
+
+// SearchServeOnlyReasons are the hand-backs only the public route takes, so only the servable probe
+// can count them on a shadow sample (observeSearchServable), in the order serving checks them.
+// region-blocked is a drift signal there: Node answers a blocked region's 451 before it samples, so a
+// sample counts it only when this service's region rules and Node's disagree.
+var SearchServeOnlyReasons = []string{"region-blocked", "search-etag", "search-profanity"}
+
+// searchServableComputeReasons are the servable probe's reasons any compute can end in, whatever the
+// request (Server.within's, and a compute error): seeded with SearchServeOnlyReasons so that a reason
+// in S's denominator does not lose its first sample to rate() on a new pod.
+var searchServableComputeReasons = append(slices.Clone(computeFallbackReasons), HandbackReasonError)
+
+// searchServeProbe is the public route's decision on a shadow sample: the first serve-only hand-back
+// the compute passed (searchCompute notes it where serving would have stopped).
+type searchServeProbe struct{ reason string }
+
+type searchServeProbeKey struct{}
+
+func (p *searchServeProbe) note(reason string) {
+	if p != nil && p.reason == "" {
+		p.reason = reason
+	}
+}
+
+// observeSearchServable counts what the public route would have done with a shadow sample's request
+// (feed_go_shadow_servable_total), once its compute has ended (compare, after computeWithin, so the
+// budget's deadline, a cancellation and a panic are the reasons they are): SearchServable, else the
+// reason it would hand the request back, in serving's order (searchPreCompute, then the compute's
+// checks). The shadow computes and compares every sample it can, whatever the verdict: the profanity
+// hand-back on civitai.com is where the PG cap applies. No-op for another endpoint, or a request
+// without a probe (SyntheticSearchRequest attaches it).
+//
+// Not visible from a sample, so never counted: the rate-limit ceiling (Node samples only after its own
+// limit passed the request; this route's count is Node's, each request counted once), a signed-out
+// caller without a usable `cf-connecting-ip` (the sampler does not forward the header), the body size
+// (Next refuses a body past 1 MiB, 413, before the handler), and the serve slots (a full pod's
+// `bulkhead` depends on load, not the request). Nor is what Node never samples: a request with an API
+// credential, and every answer but a 200 (its own 451, 429 and 422, a 4xx or 5xx from the backend). A
+// shadow-only failure (search-no-upstream, the shadow budget's deadline) is counted under its reason.
+func (s *Server) observeSearchServable(endpoint string, r *http.Request, err error) {
+	if endpoint != EndpointSearch || s.Metrics == nil {
+		return
+	}
+	probe, ok := r.Context().Value(searchServeProbeKey{}).(*searchServeProbe)
+	if !ok {
+		return
+	}
+	reason := ""
+	if pre := s.searchPreCompute(r); pre != nil {
+		reason = fallback.Reason(pre)
+	} else {
+		reason = searchServeVerdict(probe, err)
+	}
+	s.Metrics.ShadowServable.WithLabelValues(EndpointSearch, reason).Inc()
+}
+
+// searchPreCompute is the public route's check between buffering the body and the compute: a blocked
+// region is always handed back, whatever AnswerRegionBlocked says (the handler applies the policy
+// after MixedAuthEndpoint, so Node's 451 here carries the wrapper's Vary, CORS and Cache-Control
+// headers, and a method other than POST is its 405 first). The servable probe runs it too.
+func (s *Server) searchPreCompute(r *http.Request) error {
+	if regionMatches(s.RegionBlockRules, r) {
+		return errRegionBlocked
+	}
+	return nil
+}
+
+// searchServeVerdict is the servable probe's reason after searchPreCompute passed: a serve-only
+// hand-back noted in the compute wins (serving stops at the first check it fails); one noted inside the compute was passed before any failure there (noted only once reached);
+// then the compute's own fallback reason ("error" for a compute error); else SearchServable.
+func searchServeVerdict(probe *searchServeProbe, err error) string {
+	if probe.reason != "" {
+		return probe.reason
+	}
+	if err != nil {
+		if reason := fallback.Reason(err); reason != "" {
+			return reason
+		}
+		return HandbackReasonError
+	}
+	return SearchServable
+}
+
+// searchServeOnly is a check only the public route makes: serving, the request is handed back with
+// handBack (written as a literal fallback.New at the call site, so the seeded-reason ledger sees it);
+// in the shadow its reason is noted on the sample's servable probe (observeSearchServable) and the
+// compute goes on.
+func searchServeOnly(r *http.Request, serving bool, handBack error) error {
+	if serving {
+		return handBack
+	}
+	if probe, ok := r.Context().Value(searchServeProbeKey{}).(*searchServeProbe); ok {
+		probe.note(fallback.Reason(handBack))
+	}
+	return nil
+}
+
 // SyntheticSearchRequest rebuilds the request a site-search sample describes: a POST to its path with
 // its JSON body (`input`, the body Node parsed, as JSON.stringify writes it) and the forwarded headers,
 // with the backend response Node recorded (`upstream`) on its context. It is marked as a sample, its
@@ -113,6 +229,8 @@ func SyntheticSearchRequest(ctx context.Context, req ShadowRequest) (*http.Reque
 	ctx = withSampled(auth.WithRedactedCredentials(ctx))
 	body := []byte(req.Input)
 	ctx = withSearchBody(ctx, body)
+	// The public route's decision on the sample (observeSearchServable).
+	ctx = context.WithValue(ctx, searchServeProbeKey{}, &searchServeProbe{})
 	if len(req.Upstream) > 0 {
 		ctx = context.WithValue(ctx, searchRecordedKey{}, sitesearch.Recorded{Body: req.Upstream})
 	}
@@ -143,8 +261,12 @@ func SyntheticSearchRequest(ctx context.Context, req ShadowRequest) (*http.Reque
 // ClassifySearch classifies a site-search comparison of the two `{upstream, body}` documents (the
 // search call and the answer): `match`; `membership` when the search call differs (the query this
 // service would send is not Node's, so the hits could differ); `fields` when the call is the same and
-// the answer differs (the shaping).
-func ClassifySearch(r *shadow.Report, _, _ []byte) string {
+// the answer differs (the shaping). Two answer bodies (a serve-side parity replay, CompareSearch) are
+// classifySearchBodies'.
+func ClassifySearch(r *shadow.Report, goBody, nodeBody []byte) string {
+	if !isSearchDocument(goBody) {
+		return classifySearchBodies(r, goBody, nodeBody)
+	}
 	if r.Match {
 		return "match"
 	}
@@ -175,6 +297,13 @@ func searchShadowDocument(ans *sitesearch.Answer) []byte {
 // Content-Length are transport; X-Handled-By names the pod. Node's reshaped answer also carries the
 // ETag res.json computes, which is not written here (SearchComparedHeaders).
 func searchResponseHeaders(credentialed bool) []v1models.Header {
+	return append(searchWrapperHeaders(credentialed), v1models.Header{Name: "Cache-Control", Value: "private, no-store"})
+}
+
+// searchWrapperHeaders are the headers on every answer the route writes, in the order Node sets them:
+// next.config's (configheaders.json), then MixedAuthEndpoint's Vary and addCorsHeaders' CORS headers
+// (allowedMethods ['POST']). The wrapper's 405 and preflight carry these alone (searchMethod).
+func searchWrapperHeaders(credentialed bool) []v1models.Header {
 	vary := "Authorization"
 	if credentialed {
 		vary = "Authorization, Cookie"
@@ -184,8 +313,116 @@ func searchResponseHeaders(credentialed bool) []v1models.Header {
 		v1models.Header{Name: "Access-Control-Allow-Origin", Value: "*"},
 		v1models.Header{Name: "Access-Control-Allow-Headers", Value: "Authorization, Content-Type, *"},
 		v1models.Header{Name: "Access-Control-Allow-Methods", Value: "POST"},
-		v1models.Header{Name: "Cache-Control", Value: "private, no-store"},
 	)
+}
+
+// searchMethodPreflight and searchMethodNotAllowed are MixedAuthEndpoint's answers to a method the
+// route does not take (src/server/utils/endpoint-helpers.ts): addCorsHeaders' preflight to OPTIONS
+// (`res.status(200).end()`), and the wrapper's 405 to any other (`res.status(405).json(...)`), both
+// before the wrapper's Cache-Control write and before the handler (its API policy and its own
+// Cache-Control), so with no Cache-Control at all: the route is outside the proxy matcher.
+var (
+	searchMethodPreflight  = nodeanswer.Answer{Kind: nodeanswer.SearchMethod, Status: http.StatusOK, Preflight: true}
+	searchMethodNotAllowed = nodeanswer.Answer{
+		Kind: nodeanswer.SearchMethod, Status: http.StatusMethodNotAllowed, Body: []byte(nodeanswer.MethodNotAllowedBody),
+	}
+)
+
+// searchMethod decides a public request's method first, as the wrapper does, when SearchAnswerMethod
+// (FEED_GO_SEARCH_ANSWER_METHOD) is on: nil for a POST (or with the switch off: the compute's
+// `method` check stands, after the region check, as before); else the wrapper's answer over the
+// `method` fallback (nodeanswer.SearchMethod), or a hand-back naming what Next could answer
+// otherwise. In order:
+//
+//   - a method outside searchAnsweredMethods (Node's HTTP parser refuses a lowercase or unknown token
+//     with its own 400, and CONNECT never reaches the app; Go's server hands any token to the
+//     handler): `search-method-method`;
+//   - a path Next does not route to this handler (searchRouted): `search-method-path`;
+//   - a request Next's body parser can refuse first (bodyless: the API resolver parses the body before
+//     the wrapper runs, whatever the method, and answers a 400 or a 413): `search-method-body`;
+//   - OPTIONS: the preflight (no body, so no ETag: no conditional reading);
+//   - a conditional request whose headers Next's fresh reads differently from v1models.Fresh (the 405
+//     has Next's ETag, so Next may answer it 304): `search-method-conditional`;
+//   - any other method: the 405.
+//
+// No credential, session or region is read: the wrapper answers before any of them (the handler
+// applies the API policy), so a credential only picks the Vary and a blocked region gets the same
+// answer.
+func (s *Server) searchMethod(r *http.Request) error {
+	if !s.SearchAnswerMethod || r.Method == http.MethodPost {
+		return nil
+	}
+	if !searchAnsweredMethods[r.Method] {
+		return fallback.New("search-method-method")
+	}
+	if !searchRouted(r.URL) {
+		return fallback.New("search-method-path")
+	}
+	if !bodyless(r) {
+		return fallback.New("search-method-body")
+	}
+	if r.Method == http.MethodOptions {
+		return nodeanswer.Wrap(fallback.New("method"), searchMethodPreflight)
+	}
+	if v1models.ConditionalUnsupported(r.Header) {
+		return fallback.New("search-method-conditional")
+	}
+	return nodeanswer.Wrap(fallback.New("method"), searchMethodNotAllowed)
+}
+
+// searchAnsweredMethods are the methods searchMethod answers: the common ones, each in the method
+// table of Node's HTTP parser (llhttp), so the request reaches the wrapper. Any other is handed back.
+var searchAnsweredMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPut: true, http.MethodDelete: true,
+	http.MethodPatch: true, http.MethodOptions: true,
+}
+
+// searchRouted reports whether Next routes u to `/api/search/[...path]` as it came: one or more
+// non-empty segments under SearchPath, none `.` or `..` (Next's trailing-slash redirect and its path
+// normalisation answer those first), no escape Go decoded (Next's catch-all decodes segments its own
+// way), and not the sibling `/api/search/token` route (a static route wins over the catch-all; any
+// case of it is handed back rather than relied on as case-sensitive).
+func searchRouted(u *url.URL) bool {
+	rest, ok := strings.CutPrefix(u.Path, SearchPath+"/")
+	if !ok || u.RawPath != "" || rest == "" || strings.EqualFold(rest, "token") {
+		return false
+	}
+	for seg := range strings.SplitSeq(rest, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// writeSearchMethod writes the wrapper's answer (searchMethod) as Node does: the headers
+// searchWrapperHeaders gives it (the request's credential form decides the Vary); for the preflight,
+// addCorsHeaders' Access-Control-Max-Age after them and no body; for the 405, Next's ETag over the body
+// and the body under res.json's Content-Type, or Next's 304 to a conditional request that ETag
+// satisfies (sendEtagResponse, whatever the status set). Plus X-Feed-Go-Served: go. X-Handled-By (the
+// app's pod name) is not written, as on every answer.
+func writeSearchMethod(w http.ResponseWriter, r *http.Request, a nodeanswer.Answer) {
+	h := w.Header()
+	for _, x := range searchWrapperHeaders(v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery)) {
+		h.Set(x.Name, x.Value)
+	}
+	h.Set(ServedByHeader, ServedByGo)
+	if a.Preflight {
+		h.Set("Access-Control-Max-Age", v1models.CORSMaxAge)
+		h.Set("Content-Length", "0")
+		w.WriteHeader(a.Status)
+		return
+	}
+	etag := v1models.ETag(a.Body)
+	h.Set("ETag", etag)
+	if v1models.Fresh(r.Header, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.Set("Content-Type", v1models.JSONContentType)
+	h.Set("Content-Length", strconv.Itoa(len(a.Body)))
+	w.WriteHeader(a.Status)
+	_, _ = w.Write(a.Body) //nolint:gosec // G705: a constant JSON body under application/json, not reflected input
 }
 
 // searchJSONBody checks the request carries JSON as Next's body parser reads it (application/json,
@@ -210,7 +447,8 @@ func searchJSONBody(r *http.Request) error {
 // apart). In order: the method, the path, any API credential (`bearer-token`), on the public route an
 // `etag` query (`search-etag`: MixedAuthEndpoint may add X-Expires from its database), the body, the
 // session (a banned one is Node's 403: `search-banned`), the profanity refusal civitai.com applies
-// (`search-profanity`: not ported), the viewer, the rate limit (public route only), then the port.
+// (`search-profanity`, searchProfane), the viewer, the rate limit (public route only), then the port.
+// The public route's own checks (searchServeOnly) are noted on a shadow sample's servable probe.
 func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		if r.Method != http.MethodPost {
@@ -229,8 +467,10 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 			return nil, fallback.New("bearer-token")
 		}
 		etag := etagChecked(r)
-		if serving && etag {
-			return nil, fallback.New("search-etag")
+		if etag {
+			if err := searchServeOnly(r, serving, fallback.New("search-etag")); err != nil {
+				return nil, err
+			}
 		}
 		if err := searchJSONBody(r); err != nil {
 			return nil, err
@@ -257,14 +497,18 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 			return nil, fallback.New("search-session-shape")
 		}
 		color := s.Hosts.ColorOf(r.Host)
-		// civitai.com refuses a profane search (isProfaneSearch: the managed list, the shipped one, the
-		// moderators' benign words). Not ported: serving, any text there is handed back. A shadow sample
-		// is computed: Node samples a request only after its own check has passed it.
-		if serving && color == "green" {
-			for _, q := range req.QueryTexts() {
-				if q != "" {
-					return nil, fallback.New("search-profanity")
-				}
+		// civitai.com refuses a profane search (searchProfanityVerdict). Serving, an unproven answer is
+		// handed back, and so is a refusal unless FEED_GO_SEARCH_SERVE_PROFANITY answers it
+		// (searchRefuses: Node's 422, written after the rate limit below, as Node checks the limit
+		// first); a shadow sample is checked and counted (feed_go_search_profanity_total), noted on its
+		// servable probe, and computed regardless (Node samples a request only after its own check has
+		// passed it).
+		refuse := false
+		if verdict := s.searchProfanityVerdict(ctx, serving, color, req); verdict != profanity.Clean {
+			if s.searchRefuses(serving, verdict, r) {
+				refuse = true
+			} else if err := searchServeOnly(r, serving, fallback.New("search-profanity")); err != nil {
+				return nil, err
 			}
 		}
 		restricted := regionMatches(s.RegionRules, r)
@@ -299,11 +543,23 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 				return nil, fallback.New("search-rate-limited")
 			}
 		}
-		ans, err := sitesearch.Compute(ctx, up, req, viewer)
+		if refuse {
+			// Node's refusal, the request counted in its window as Node counts it (the charge is kept:
+			// serveSearchLabelled writes the answer instead of handing the request back).
+			return nil, nodeanswer.Wrap(fallback.New("search-profanity"), searchRefusal)
+		}
+		// The churn check's first read, on a request drawn for the replay (withSearchParityDraw): each
+		// index the call reads, just before the call (nil when a read fails: the replay is then
+		// classified as with the check off).
+		var before []indexStamp
+		if serving && searchSampledBefore(r) && req.CheckIndexes() == nil {
+			before = s.readIndexStamps(ctx, searchStampBefore, req.IndexUIDs())
+		}
+		ans, err := sitesearch.Compute(ctx, up, req, viewer, s.searchPassthrough())
 		if err != nil {
 			return nil, err
 		}
-		c := &computed{payload: ans.Body}
+		c := &computed{payload: ans.Body, searchBefore: before}
 		if !serving {
 			c.payload = searchShadowDocument(ans)
 		}
@@ -312,6 +568,71 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 		}
 		return c, nil
 	}
+}
+
+// searchProfanityVerdict is civitai.com's profanity refusal (profaneSearchCheck, over isProfaneSearch's
+// queries) on the SFW site: Clean on any other site (the check does not run); else the check's verdict,
+// `profane` when it refuses the request, `unproven` when it cannot prove Node's answer (non-ASCII
+// text, an unread flag or list; see internal/profanity). Counted per mode in
+// feed_go_search_profanity_total: a shadow sample is one Node passed, so `profane` there is a
+// disagreement and `unproven` the share the check hands back.
+func (s *Server) searchProfanityVerdict(ctx context.Context, serving bool, color string, req *sitesearch.Request) profanity.Verdict {
+	if color != "green" {
+		return profanity.Clean
+	}
+	ctx, phase := tracing.StartPhase(ctx, tracing.PhaseSearchProfanity)
+	defer phase.End()
+	res := s.SearchProfanity.Check(ctx, req.QueryTexts())
+	mode := "shadow"
+	if serving {
+		mode = "serve"
+	}
+	s.SearchProfanity.Observe(mode, res)
+	return res.Verdict
+}
+
+// searchRefusal is Node's answer to a site search its profanity check refuses
+// (src/pages/api/search/[...path].ts: `res.status(422).json(...)`), less the route's headers
+// (writeSearchRefusal adds them).
+var searchRefusal = nodeanswer.Answer{
+	Kind:   nodeanswer.SearchProfanity,
+	Status: http.StatusUnprocessableEntity,
+	Body:   []byte(nodeanswer.SearchRefusedBody),
+}
+
+// searchRefuses reports whether the public route answers a non-clean verdict with Node's refusal
+// itself (FEED_GO_SEARCH_SERVE_PROFANITY): only a `profane` one (an unproven verdict is handed back),
+// and not for a conditional request whose headers Next's fresh reads differently from v1models.Fresh
+// (v1models.ConditionalUnsupported: res.json gives the refusal Next's ETag, and fresh decides its 304).
+// Never in the shadow.
+func (s *Server) searchRefuses(serving bool, verdict profanity.Verdict, r *http.Request) bool {
+	if !serving || !s.SearchServeProfanity || verdict != profanity.Profane {
+		return false
+	}
+	return !v1models.ConditionalUnsupported(r.Header)
+}
+
+// writeSearchRefusal writes Node's profanity refusal: the status, the headers the route's 200 carries
+// (searchResponseHeaders: the request's credential form decides the Vary), Next's ETag over the body,
+// and the body under res.json's Content-Type; a conditional request that ETag satisfies gets Next's
+// 304 instead (sendEtagResponse, whatever the status the handler set), as writeV1Fixed writes it.
+// Plus X-Feed-Go-Served: go. X-Handled-By (the app's pod name) is not written, as on every answer.
+func writeSearchRefusal(w http.ResponseWriter, r *http.Request, a nodeanswer.Answer) {
+	h := w.Header()
+	for _, x := range searchResponseHeaders(v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery)) {
+		h.Set(x.Name, x.Value)
+	}
+	etag := v1models.ETag(a.Body)
+	h.Set("ETag", etag)
+	h.Set(ServedByHeader, ServedByGo)
+	if v1models.Fresh(r.Header, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.Set("Content-Type", v1models.JSONContentType)
+	h.Set("Content-Length", strconv.Itoa(len(a.Body)))
+	w.WriteHeader(a.Status)
+	_, _ = w.Write(a.Body) //nolint:gosec // G705: a constant JSON body under application/json, not reflected input
 }
 
 // searchRateKey is checkSiteSearchRateLimit's key and ceiling: the signed-in user's bucket, else the
@@ -444,29 +765,52 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 	)
 	if !s.ServeSearch {
 		err = errSearchOff
-	} else if r, err = bufferSearchBody(r); err == nil {
-		// The API request policy's region block only: this path is not bot-aware, so the app removes
-		// any verified-crawler header rather than deciding one (the crawler user agent does not matter).
-		// A blocked region is always handed back, whatever AnswerRegionBlocked says: the handler applies
-		// the policy after MixedAuthEndpoint, so Node's 451 here carries the wrapper's Vary, CORS and
-		// Cache-Control headers, and a method other than POST is its 405 first.
-		if regionMatches(s.RegionBlockRules, r) {
-			err = errRegionBlocked
-		} else {
-			r = r.WithContext(withSearchCharge(r.Context(), charge)) //nolint:contextcheck // derived from the request's own context (which carries the span when tracing is on)
-			c, err = s.computeServe(r, EndpointSearch, s.searchCompute(true))
+	} else if err = s.searchMethod(r); err == nil {
+		// searchMethod (FEED_GO_SEARCH_ANSWER_METHOD) decided a method other than POST before anything
+		// is read, as the wrapper decides it: its answer is written below, a hand-back proxied as it came.
+		if r, err = bufferSearchBody(r); err == nil {
+			// The API request policy's region block only: this path is not bot-aware, so the app removes
+			// any verified-crawler header rather than deciding one (the crawler user agent does not
+			// matter). searchPreCompute: a blocked region is always handed back.
+			if err = s.searchPreCompute(r); err == nil {
+				r = r.WithContext(withSearchCharge(r.Context(), charge)) //nolint:contextcheck // derived from the request's own context (which carries the span when tracing is on)
+				// With the replay's churn check on, the sample is drawn here, before the compute reads the
+				// indexes and calls the backend (sampleSearchParity does not draw again).
+				r = s.withSearchParityDraw(r)
+				c, err = s.computeServe(r, EndpointSearch, s.searchCompute(true))
+			}
 		}
 	}
 	if err != nil {
+		// The profanity refusal (FEED_GO_SEARCH_SERVE_PROFANITY): Node's 422, written here; its charge is
+		// kept, as Node counts the request.
+		if a, ok := nodeanswer.From(err); ok && a.Kind == nodeanswer.SearchProfanity && s.SearchServeProfanity {
+			writeSearchRefusal(w, r, a)
+			s.countFixed(ctx, span, start, EndpointSearch, a, err)
+			return
+		}
+		// The wrapper's 405 or preflight (FEED_GO_SEARCH_ANSWER_METHOD): nothing was charged.
+		if a, ok := nodeanswer.From(err); ok && a.Kind == nodeanswer.SearchMethod && s.fixedAnswerOn(a.Kind) {
+			writeSearchMethod(w, r, a)
+			s.countFixed(ctx, span, start, EndpointSearch, a, err)
+			return
+		}
 		// Not answered here: Node counts it (or nobody reads it).
 		s.refundSearch(ctx, charge)
 	}
 	if err == nil {
+		_, phase := tracing.StartPhase(ctx, tracing.PhaseSearchWrite)
+		phase.SetInt(tracing.AttrResponseBytes, len(c.payload))
 		writeSearch(w, c)
+		phase.End()
+		// The serve-side parity sample (off by default) copies what it compares before the release; its
+		// replay starts only after the answer is written and never touches w.
+		replay := s.sampleSearchParity(r, c, charge)
 		c.release()
 		setOutcome(span, "served")
 		s.Metrics.Requests.WithLabelValues(EndpointSearch, "serve", "served").Inc()
 		tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(EndpointSearch, "serve", "served"), time.Since(start).Seconds())
+		s.startParity(replay) //nolint:contextcheck // the replay runs after the answer, on the server's background context (Close cancels it): it must outlive the request
 		return
 	}
 	if !s.serveFallback(ctx, span, start, EndpointSearch, err) {

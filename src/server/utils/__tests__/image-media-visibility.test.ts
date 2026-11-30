@@ -23,7 +23,7 @@ function ctxFor({ user, canViewNsfw, bot }: Viewer) {
   return {
     user,
     features: { canViewNsfw },
-    req: { headers: bot ? { [VERIFIED_BOT_HEADER]: bot } : {} },
+    req: { headers: { host: 'example.test', ...(bot ? { [VERIFIED_BOT_HEADER]: bot } : {}) } },
     cache: { edgeTTL: 60, browserTTL: 60, staleWhileRevalidate: 30, skip: false },
   } as never as Parameters<typeof viewerCanSeeImageMedia>[0];
 }
@@ -167,6 +167,25 @@ describe('image.get media for a viewer', () => {
     expect(await viewerCanSeeImageMedia(moderator, blocked(BlockedReason.Moderated))).toBe(true);
   });
 
+  it('applies reviewedBlocks to the owner alone', async () => {
+    const reviewed = {
+      nsfwLevel: NsfwLevel.PG,
+      userId: OWNER_ID,
+      postId: null,
+      ingestion: 'Blocked',
+      blockedFor: BlockedReason.Moderated,
+      ownerCsamMarked: false,
+    };
+    const owner = ctxFor(viewers['the owner on the SFW domain']);
+    const stranger = ctxFor(viewers['signed in on the SFW domain']);
+    const opts = { reviewedBlocks: true };
+    expect(await viewerCanSeeImageMedia(owner, reviewed, opts)).toBe(true);
+    expect(await viewerCanSeeImageMedia(stranger, reviewed, opts)).toBe(false);
+    expect(await viewerCanSeeImageMedia(owner, { ...reviewed, ownerCsamMarked: true }, opts)).toBe(
+      false
+    );
+  });
+
   it('keeps a crawler-only answer out of the shared signed-out edge cache', async () => {
     const crawler = ctxFor(viewers['a crawler on the mature domain']);
     await withViewerMedia(crawler, imageAt(NsfwLevel.R));
@@ -185,7 +204,12 @@ describe('image.get media for a viewer', () => {
 
 describe('keepCrawlerAnswerOutOfEdgeCache', () => {
   const signedOut = (headerValue?: string | string[]) => ({
-    req: { headers: headerValue === undefined ? {} : { [VERIFIED_BOT_HEADER]: headerValue } },
+    req: {
+      headers: {
+        host: 'example.test',
+        ...(headerValue === undefined ? {} : { [VERIFIED_BOT_HEADER]: headerValue }),
+      },
+    },
     cache: { edgeTTL: 60, browserTTL: 60, staleWhileRevalidate: 30, skip: false },
   });
   const run = (ctx: ReturnType<typeof signedOut>) => {
@@ -260,7 +284,7 @@ describe('withoutMediaReferences', () => {
 
 const KEY_OWNER = 7;
 // A capped (SFW) domain: signed in, without canViewNsfw.
-const green = { features: { canViewNsfw: false }, req: { headers: {} } };
+const green = { features: { canViewNsfw: false }, req: { headers: { host: 'example.test' } } };
 const mature = { nsfwLevel: NsfwLevel.X, user: { id: KEY_OWNER } };
 const key = (tokenScope: bigint) => ({
   apiKeyId: 9,

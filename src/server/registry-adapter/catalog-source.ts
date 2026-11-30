@@ -229,9 +229,11 @@ export async function readCatalog(
       listings.flatMap((l) => (l.kind === 'onsite' && l.appBlockId ? [l.appBlockId] : []))
     ),
   ];
-  const [blocks, approved] = blockIds.length
-    ? await Promise.all([deps.loadBlocks(blockIds), deps.loadApproved(blockIds)])
-    : [[], []];
+  // The blocks FIRST, then their approved history: a history read after the block it is cut at
+  // (`manifestHistoryAsOf`) cannot miss an approval that block came after, while both reads see one
+  // replica's state. Read together, the history could be the older of the two.
+  const blocks = blockIds.length ? await deps.loadBlocks(blockIds) : [];
+  const approved = blockIds.length ? await deps.loadApproved(blockIds) : [];
   const blockById = new Map(blocks.map((b) => [b.id, b]));
   const approvedByBlock = approvedInReviewOrder(approved);
 
@@ -354,6 +356,7 @@ export type DocStreamReadDeps = {
  * (the store's owner rule).
  */
 export async function readDocStreamApps(deps: DocStreamReadDeps): Promise<DocStreamApp[]> {
+  // The blocks first, then their history (see `readCatalog`).
   const blocks = await deps.loadResolvableBlocks();
   const approved = blocks.length ? await deps.loadApproved(blocks.map((b) => b.id)) : [];
   const approvedByBlock = approvedInReviewOrder(approved);

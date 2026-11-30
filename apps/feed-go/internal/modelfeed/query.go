@@ -66,6 +66,33 @@ type PageQuery struct {
 	// the viewer follows, or to nothing (`1 = 0`) when they follow no one.
 	Followed        bool
 	FollowedUserIDs []int
+	// NewCreators is `newCreators`: the page is held to NewCreatorUserIDs, the creators on the
+	// request's "new & upcoming" board, or to nothing (`1 = 0`) for an empty board.
+	NewCreators       bool
+	NewCreatorUserIDs []int
+	// PublishedGte / PublishedLt are a published range's half-open bounds `[gte, lt)` (zero: none;
+	// both or neither).
+	PublishedGte time.Time
+	PublishedLt  time.Time
+	// SearchIDs are the text search's hits (getModelsRaw's searchModelIds): a non-empty list holds the
+	// page to those models, as the first clause.
+	SearchIDs []int
+	// Hidden is `hidden` with a signed-in viewer (`hidden && sessionUser?.id`): the page is held to the
+	// models the viewer hid (a Hide engagement).
+	Hidden bool
+	// Availability is the `availability` input ("" = absent): present, the page holds the models of
+	// exactly that availability (for every viewer), in place of the non-moderator's "not Private".
+	Availability string
+	// SupportsGeneration is `supportsGeneration`: the page is held to the models with a covered
+	// GenerationCoverage row, for the audience production runs (Serve: coverage next on, every viewer
+	// a member), which reads the one `coveredNext` column.
+	SupportsGeneration bool
+	// FeaturedModelIDs is `isFeatured`'s list (getFeaturedModels' model ids, in its order, duplicates
+	// kept); nil = no `isFeatured`. Serve never builds an empty one (Node's empty `IN ()` throws).
+	FeaturedModelIDs []int
+	// Pending is `pending`: with a moderator or a signed-in viewer the level clause also admits
+	// unrated models (a moderator's any, the viewer's own).
+	Pending bool
 }
 
 // SQL is one statement and its arguments.
@@ -137,6 +164,9 @@ func orderBy(sort, p string) string {
 		return p + `."imageCount" DESC, ` + p + `."thumbsUpCount" DESC, ` + p + `."modelId"`
 	case SortOldest:
 		return `mm."lastVersionAt" ASC, ` + p + `."modelId"`
+	case SortRecentlyAdded:
+		// Beside a collection only (ParseWith): the joined item's id.
+		return `ci."id" DESC`
 	}
 	// Newest, and the default.
 	return `mm."lastVersionAt" DESC NULLS LAST, ` + p + `."modelId" DESC`
@@ -339,7 +369,27 @@ func (q *PageQuery) Build() (SQL, error) {
 	if multiDriven {
 		rankP = "mbm"
 	}
+	// The `ranged` CTE leads the statement, so Prisma numbers its values first: bound before any
+	// clause. getModelsRaw builds it only with both bounds (publishedRangeError refuses one).
+	ranged := ""
+	if !q.PublishedGte.IsZero() && !q.PublishedLt.IsZero() {
+		// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.
+		ranged = `
+    WITH ranged AS MATERIALIZED (
+        SELECT "id" FROM "Model"
+        WHERE "status" = 'Published'::"ModelStatus" AND "publishedAt" >= ` + b.arg(q.PublishedGte) + ` AND "publishedAt" < ` + b.arg(q.PublishedLt)
+		if len(q.Types) > 0 {
+			ranged += ` AND "type" = ANY(` + b.arg(q.Types) + `::text[]::"ModelType"[])`
+		}
+		ranged += `
+      )`
+	}
 
+	// `searchModelIds.length`: the text search's hits, pushed before every other clause. The `int4[]`
+	// cast (the same type as `int[]`) keeps its text apart from the pin's and the ids'.
+	if len(q.SearchIDs) > 0 {
+		and = append(and, `mm."modelId" = ANY(`+b.arg(q.SearchIDs)+`::int4[])`)
+	}
 	if !q.Archived {
 		and = append(and, `(`+p+`."mode" IS NULL OR `+p+`."mode" != 'Archived'::"ModelModifier")`)
 	}
@@ -392,12 +442,27 @@ func (q *PageQuery) Build() (SQL, error) {
 	if len(q.Types) > 0 {
 		and = append(and, `m.type = ANY(`+b.arg(q.Types)+`::text[]::"ModelType"[])`)
 	}
+	// `hidden && sessionUser?.id`: the viewer's Hide engagements, after the type filter.
+	if q.Hidden && q.ViewerID != 0 {
+		and = append(and, `EXISTS (
+          SELECT 1 FROM "ModelEngagement" e
+          WHERE e."modelId" = mm."modelId" AND e."userId" = `+b.arg(q.ViewerID)+` AND e."type" = 'Hide'::"ModelEngagementType")`)
+	}
 	// `followed && sessionUser?.id`: the viewer's follows (`IN (…)`), or no row at all.
 	if q.Followed {
 		if len(q.FollowedUserIDs) == 0 {
 			and = append(and, `1 = 0`)
 		} else {
 			and = append(and, `mm."userId" = ANY(`+b.arg(q.FollowedUserIDs)+`::int[])`)
+		}
+	}
+	// `newCreators`: the board's creators (`IN (…)`), or no row for an empty board. The `integer[]`
+	// cast (the same type as `int[]`) keeps its text apart from `followed`'s.
+	if q.NewCreators {
+		if len(q.NewCreatorUserIDs) == 0 {
+			and = append(and, `1 = 0`)
+		} else {
+			and = append(and, `mm."userId" = ANY(`+b.arg(q.NewCreatorUserIDs)+`::integer[])`)
 		}
 	}
 	switch {
@@ -412,6 +477,13 @@ func (q *PageQuery) Build() (SQL, error) {
 	}
 	if !q.PeriodCutoff.IsZero() {
 		and = append(and, `(mm."lastVersionAt" >= `+b.arg(q.PeriodCutoff)+`)`)
+	}
+	// publishedRangeBounds: `[from 00:00Z, to + 1 day 00:00Z)`.
+	if !q.PublishedGte.IsZero() {
+		and = append(and, `m."publishedAt" >= `+b.arg(q.PublishedGte))
+	}
+	if !q.PublishedLt.IsZero() {
+		and = append(and, `m."publishedAt" < `+b.arg(q.PublishedLt))
 	}
 	// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.
 	and = append(and, p+`."status" = 'Published'::"ModelStatus"`)
@@ -492,37 +564,80 @@ func (q *PageQuery) Build() (SQL, error) {
           AND (s."canceledAt" IS NULL OR s."canceledAt" > NOW())
       )`)
 	}
-	// No availability filter is ported: a non-moderator's feed never holds Private models.
-	if !q.IsModerator {
+	// `if (availability) … = ${availability}::"Availability"` (the Private refusal is Serve's), else a
+	// non-moderator's feed never holds Private models.
+	if q.Availability != "" {
+		and = append(and, p+`."availability" = `+b.arg(q.Availability)+`::text::"Availability"`)
+	} else if !q.IsModerator {
 		and = append(and, p+`."availability" != 'Private'::"Availability"`)
 	}
+	// `supportsGeneration`: coveredForUserSql({ next: true, member: true }, 'gc') is `gc."coveredNext"`.
+	if q.SupportsGeneration {
+		and = append(and, `EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."coveredNext")`)
+	}
+	// `isFeatured`: `mm."modelId" IN (${Prisma.join(featured ids)})`. The `int8[]` cast keeps its text
+	// apart from the other id lists'.
+	if q.FeaturedModelIDs != nil {
+		ids := make([]int64, len(q.FeaturedModelIDs))
+		for i, id := range q.FeaturedModelIDs {
+			ids[i] = int64(id)
+		}
+		and = append(and, `mm."modelId" = ANY(`+b.arg(ids)+`::int8[])`)
+	}
+	// collectionJoin is Recently Added's CollectionItem join (getModelsRaw's collectionJoin): it follows
+	// the FROM, so the ORDER BY can read the item's id.
+	collectionJoin := ""
 	if q.CollectionID != 0 {
-		// The semi-join of every sort but Recently Added (ParseWith refuses that one), with
 		// getAvailableCollectionItemsFilterForUser's item filter built without `statuses`: accepted
 		// items, and for a signed-in viewer also the items they added that are still in review.
-		clause := `EXISTS (
+		items := func() string {
+			cond := `ci."collectionId" = ` + b.arg(q.CollectionID) + `
+        AND `
+			if q.ViewerID != 0 {
+				cond += `(ci."status" = 'ACCEPTED'::"CollectionItemStatus" OR (ci."status" = 'REVIEW'::"CollectionItemStatus" AND ci."addedById" = ` + b.arg(q.ViewerID) + `))`
+			} else {
+				cond += `ci."status" = 'ACCEPTED'::"CollectionItemStatus"`
+			}
+			if q.CollectionTagID != 0 {
+				cond += `
+        AND ci."tagId" = ` + b.arg(q.CollectionTagID)
+			}
+			return cond
+		}
+		if q.Sort == SortRecentlyAdded {
+			// CollectionItem is unique on ("collectionId", "modelId"), so the join cannot multiply rows.
+			collectionJoin = `JOIN "CollectionItem" ci ON ci."modelId" = mm."modelId"
+        AND ` + items()
+		} else {
+			// The semi-join of every other sort.
+			and = append(and, `EXISTS (
         SELECT 1 FROM "CollectionItem" ci
         WHERE ci."modelId" = mm."modelId"
-        AND ci."collectionId" = ` + b.arg(q.CollectionID) + `
-        AND `
-		if q.ViewerID != 0 {
-			clause += `(ci."status" = 'ACCEPTED'::"CollectionItemStatus" OR (ci."status" = 'REVIEW'::"CollectionItemStatus" AND ci."addedById" = ` + b.arg(q.ViewerID) + `))`
-		} else {
-			clause += `ci."status" = 'ACCEPTED'::"CollectionItemStatus"`
-		}
-		if q.CollectionTagID != 0 {
-			clause += `
-        AND ci."tagId" = ` + b.arg(q.CollectionTagID)
-		}
-		and = append(and, clause+`
+        AND `+items()+`
       )`)
+		}
 	}
 	if len(q.ExcludedUserIDs) > 0 {
 		and = append(and, `mm."userId" != ALL(`+b.arg(q.ExcludedUserIDs)+`::int[])`)
 	}
 
+	if q.Sort == SortRecentlyAdded && q.CollectionID == 0 {
+		// getModelsRaw throws before any read (ParseWith refuses it first).
+		return SQL{}, fallback.New("model-sort-recently-added")
+	}
 	order := orderBy(q.Sort, p)
 	fields := parseSortString(order)
+	if q.Sort == SortRecentlyAdded && q.Cursor != "" {
+		// A date-like token Node binds as a Date against the integer item id, which Postgres refuses
+		// (Node's 500): not answered here.
+		values, err := parseCursor(fields, q.Cursor)
+		if err != nil {
+			return SQL{}, err
+		}
+		if _, isTime := values[0].(time.Time); isTime {
+			return SQL{}, fallback.Safef("model-cursor", "a date for the item id")
+		}
+	}
 	cur, err := b.cursorClauses(fields, q.Cursor)
 	if err != nil {
 		return SQL{}, err
@@ -544,8 +659,17 @@ func (q *PageQuery) Build() (SQL, error) {
         AND (`+strings.Join(ors, " OR ")+`)
     )`)
 	}
-	// `pending` is not ported: the plain level clause.
-	and = append(and, `(`+p+`."nsfwLevel" & `+b.arg(q.BrowsingLevel)+`) != 0`)
+	// `pending && (isModerator || userId)`: the level clause, or an unrated model (a moderator's any,
+	// the viewer's own); otherwise the plain level clause.
+	level := `(` + p + `."nsfwLevel" & ` + b.arg(q.BrowsingLevel) + `) != 0`
+	switch {
+	case q.Pending && q.IsModerator:
+		and = append(and, `(`+level+` OR `+p+`."nsfwLevel" = 0)`)
+	case q.Pending && q.ViewerID != 0:
+		and = append(and, `(`+level+` OR (`+p+`."nsfwLevel" = 0 AND mm."userId" = `+b.arg(q.ViewerID)+`))`)
+	default:
+		and = append(and, level)
+	}
 
 	var from string
 	switch {
@@ -592,6 +716,14 @@ func (q *PageQuery) Build() (SQL, error) {
           mbs."imageCount", mbs."status", mbs."nsfwLevel", mbs."availability",
           mbs."mode", mbs."minor", mbs."poi"
       ) mbm`
+	}
+	if ranged != "" {
+		from += `
+      JOIN ranged ON ranged."id" = m."id"`
+	}
+	if collectionJoin != "" {
+		from += `
+      ` + collectionJoin
 	}
 
 	// The enum and citext columns are read as text, which is what node-postgres hands Node for them.
@@ -667,6 +799,7 @@ func (q *PageQuery) Build() (SQL, error) {
     LIMIT ` + limit + `
   `
 	}
+	text = ranged + text
 	// Bound last, so the clause leaves every other placeholder's number as it was. A split cursor
 	// puts the WHERE in both UNION ALL branches: one bind, every occurrence.
 	if strings.Contains(text, withheldViewerSlot) {

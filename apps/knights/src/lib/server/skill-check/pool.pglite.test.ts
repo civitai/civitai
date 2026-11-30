@@ -13,6 +13,7 @@ import {
   EXCLUSION_TABLES,
   exclusionCases,
   extraExclusionCases,
+  servableSafetyCases,
 } from '../../../test/skill-check-exclusions';
 import { addSkillCheck } from './pool';
 
@@ -208,12 +209,15 @@ describe('addSkillCheck', () => {
       expect(cases.map(([name]) => name)).toEqual(SKILL_CHECK_EXCLUSIONS.map((e) => e.name));
     });
 
-    it.each(extraExclusionCases(() => pg))('refuses an image with %s', async (_label, flag) => {
-      await seedImage(pg, 1);
-      await flag(1);
-      expect(await add(1)).toBe('ineligible');
-      expect(await rows()).toEqual([]);
-    });
+    it.each([...extraExclusionCases(() => pg), ...servableSafetyCases(() => pg)])(
+      'refuses an image with %s',
+      async (_label, flag) => {
+        await seedImage(pg, 1);
+        await flag(1);
+        expect(await add(1)).toBe('ineligible');
+        expect(await rows()).toEqual([]);
+      }
+    );
 
     it.each(cases)('refuses an image with %s and writes nothing', async (_label, flag) => {
       await seedImage(pg, 1);

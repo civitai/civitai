@@ -35,6 +35,7 @@ import {
 } from '~/server/prom/store-scope.metrics';
 import { resolveStoreVisibilityScope } from '~/server/services/app-blocks-flag';
 import type { PostAppChip, PostAppChipItemRow } from '~/server/services/blocks/post-app-chip.logic';
+import { redactPrivateMediaText } from '~/server/services/apps/shared-private-media-urls';
 import {
   postAppChipItemQuery,
   postAppChipQuery,
@@ -124,9 +125,11 @@ export async function readPostAppChip({
     readItem: async (listingIds) => {
       if (!subListingId) return null;
       try {
-        return (await dbRead.appSubListing.findFirst(
+        const item = (await dbRead.appSubListing.findFirst(
           postAppChipItemQuery(subListingId, listingIds)
         )) as PostAppChipItemRow | null;
+        // A title naming orchestrator media reads as empty, which shows no chip.
+        return item && { ...item, title: redactPrivateMediaText(item.title) };
       } catch (err) {
         noteDegradedChipRead(err, 'post', 'item');
         return null;

@@ -1,4 +1,31 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as FliptClient from '~/server/flipt/client';
+
+/**
+ * The flags the run reads fail-closed (`readFliptBoolean`): serve time and the operator hold, per
+ * app. `null` is an unreadable flag. Off for every case that does not set them.
+ */
+const flags = vi.hoisted(() => ({
+  serve: false as boolean | null,
+  hold: false as boolean | null,
+  reads: [] as string[],
+}));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  readFliptBoolean: async (flag: string) => {
+    flags.reads.push(flag);
+    if (flag === 'app-blocks-storage-serve-time') return flags.serve;
+    if (flag === 'app-blocks-storage-migration-hold') return flags.hold;
+    return null;
+  },
+}));
+
+beforeEach(() => {
+  flags.serve = false;
+  flags.hold = false;
+  flags.reads = [];
+});
 
 vi.mock('~/server/services/apps/doc-store-maintenance.instance', () => ({
   getDocStoreMaintenance: () => {
@@ -8,8 +35,12 @@ vi.mock('~/server/services/apps/doc-store-maintenance.instance', () => ({
 
 import type { DocStoreMaintenance, MigrateDocumentsResult } from '~/server/services/apps/doc-store';
 import { DocStoreError } from '~/server/services/apps/doc-store.types';
+import type { DocServe } from '~/server/services/apps/doc-store.types';
 import type { StorageMigrationRun } from '~/server/services/apps/storage-migration-run.service';
-import { advanceStorageMigrationRun } from '~/server/services/apps/storage-migration-run.service';
+import {
+  advanceStorageMigrationRun,
+  serveTimeRunPlan,
+} from '~/server/services/apps/storage-migration-run.service';
 
 /**
  * The run loop (`advanceStorageMigrationRun`) over a scripted store: what it persists after each
@@ -36,6 +67,7 @@ const run = (over: Partial<StorageMigrationRun> = {}): StorageMigrationRun => ({
   collection: 'cards',
   appBlockId: 'ab_RUN1',
   ops: [{ op: 'remove', path: '/legacy' }],
+  reindex: null,
   status: 'running',
   cursor: null,
   scanned: 0,
@@ -117,6 +149,22 @@ describe('advanceStorageMigrationRun', () => {
       invalid: 1,
       failures: [{ scopeUid: 9, key: 'c', code: 'too_large' }],
     });
+  });
+
+  it('a run carrying a reindex op asks the store to reindex every page; one without does not', async () => {
+    const { store, calls } = scripted([
+      page({ scanned: 1, unchanged: 1, next: { scopeUid: 0, key: 'a' } }),
+      page({ scanned: 1, unchanged: 1 }),
+    ]);
+    const left = await advanceStorageMigrationRun(
+      run({ reindex: { op: 'reindex', build: ['rank'] } }),
+      { store, load: live, persist: async () => undefined }
+    );
+    expect(calls).toEqual([
+      { after: null, limit: 100, reindex: true },
+      { after: { scopeUid: 0, key: 'a' }, limit: 100, reindex: true },
+    ]);
+    expect(left.status).toBe('completed');
   });
 
   it('resumes from a persisted cursor and completes cleanly', async () => {
@@ -267,6 +315,202 @@ describe('advanceStorageMigrationRun', () => {
       'pending',
       0,
       'primary unreachable',
+    ]);
+  });
+});
+
+describe('a serve-time app’s run (app-blocks-storage-serve-time on)', () => {
+  // cards @v1 {name, keep} → @v2 {title, keep} by a rename, at the enforced manifest.
+  const closed = (properties: Record<string, unknown>) => ({
+    type: 'object',
+    additionalProperties: false,
+    properties,
+  });
+  const manifestAt = (schema: unknown, migrations?: unknown[]) => ({
+    storage: {
+      collections: {
+        cards: { visibility: 'private', schema, ...(migrations ? { migrations } : {}) },
+      },
+    },
+  });
+  const V1 = manifestAt(closed({ name: { type: 'string' }, keep: {} }));
+  const HEAD = manifestAt(closed({ title: { type: 'string' }, keep: {} }), [
+    { op: 'rename', from: '/name', to: '/title' },
+  ]);
+  const loadHead = async () => ({
+    collection: COLLECTION as never,
+    superseded: false,
+    head: { manifest: HEAD, revision: null },
+  });
+  beforeEach(() => {
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+      { id: 'pubreq_v1', manifest: V1, reviewedAt: new Date('2026-10-01T00:00:00Z') },
+    ]);
+  });
+
+  /** A store recording what each page was asked, answering `pages` in turn. */
+  function recording(pages: MigrateDocumentsResult[], onPage?: (n: number) => void) {
+    const seen: { transformed: unknown; opts: Record<string, unknown> }[] = [];
+    const store = {
+      migrateDocuments: vi.fn(
+        async (_app: string, _coll: unknown, transform: (d: object) => unknown, opts: unknown) => {
+          seen.push({
+            transformed: transform({ legacy: 1, keep: 2 }),
+            opts: opts as Record<string, unknown>,
+          });
+          onPage?.(seen.length);
+          const next = pages.shift();
+          if (!next) throw new Error('no more pages scripted');
+          return next;
+        }
+      ),
+    } as unknown as DocStoreMaintenance;
+    return { store, seen };
+  }
+
+  it('🔴 through the real flag read: a reindex only, index rows from the body carried to the current major', async () => {
+    flags.serve = true;
+    flags.hold = true;
+    const { store, seen } = recording([page({ scanned: 3, unchanged: 3 })]);
+    const left = await advanceStorageMigrationRun(run(), {
+      store,
+      load: loadHead,
+      persist: async () => undefined,
+    });
+    expect(seen.map((p) => [p.transformed, p.opts.reindex, p.opts.after])).toEqual([
+      [null, true, null],
+    ]);
+    const served = seen[0].opts.served as DocServe;
+    expect(served.body({ name: 'Sage', keep: 4 }, 1)).toEqual({ title: 'Sage', keep: 4 });
+    expect(left).toMatchObject({ status: 'completed', migrated: 0, unchanged: 3 });
+  });
+
+  it('🔴 a held run claimed under serve time never applies data ops when serve time reads off on a later page', async () => {
+    flags.serve = true;
+    flags.hold = true;
+    const { store, seen } = recording(
+      [page({ scanned: 1, unchanged: 1, next: { scopeUid: 0, key: 'a' } }), page({ scanned: 1 })],
+      () => {
+        flags.serve = false;
+      }
+    );
+    const left = await advanceStorageMigrationRun(run(), {
+      store,
+      load: loadHead,
+      persist: async () => undefined,
+    });
+    expect(seen.map((p) => p.transformed)).toEqual([null]);
+    expect(left).toMatchObject({
+      status: 'pending',
+      cursor: { scopeUid: 0, key: 'a' },
+      lastError: 'waiting: held by app-blocks-storage-migration-hold',
+      attempts: 0,
+    });
+  });
+
+  it('🔴 serve time unreadable: the run waits, no page runs, no attempt', async () => {
+    flags.serve = null;
+    const { store, seen } = recording([page({ scanned: 1 })]);
+    const left = await advanceStorageMigrationRun(run(), {
+      store,
+      load: loadHead,
+      persist: async () => undefined,
+    });
+    expect(seen).toEqual([]);
+    expect(left).toMatchObject({
+      status: 'pending',
+      lastError: 'waiting: app-blocks-storage-serve-time could not be read',
+      attempts: 0,
+    });
+  });
+
+  it('🔴 serve time off and the hold unreadable: the run waits rather than rewriting', async () => {
+    flags.hold = null;
+    const { store, seen } = recording([page({ scanned: 1 })]);
+    const left = await advanceStorageMigrationRun(run(), {
+      store,
+      load: loadHead,
+      persist: async () => undefined,
+    });
+    expect(seen).toEqual([]);
+    expect(left.lastError).toBe('waiting: app-blocks-storage-migration-hold could not be read');
+  });
+
+  it('🔴 a chain that cannot be derived counts an attempt and leaves the run pending, never reindexing from the stored shape', async () => {
+    flags.serve = true;
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockRejectedValue(new Error('primary blip'));
+    const { store, seen } = recording([page({ scanned: 1 })]);
+    const persisted: [string, number, boolean][] = [];
+    const left = await advanceStorageMigrationRun(run(), {
+      store,
+      load: loadHead,
+      persist: async (r, done) => void persisted.push([r.status, r.attempts, done]),
+    }).catch((err: unknown) => err);
+    expect(seen).toEqual([]);
+    expect((left as Error).message).toBe('primary blip');
+    expect(persisted).toEqual([['pending', 1, false]]);
+  });
+
+  it('control: both flags off, the declared ops run as before', async () => {
+    const { store, seen } = recording([page({ scanned: 1, migrated: 1 })]);
+    await advanceStorageMigrationRun(run(), {
+      store,
+      load: loadHead,
+      persist: async () => undefined,
+    });
+    expect(seen.map((p) => [p.transformed, p.opts])).toEqual([
+      [{ keep: 2 }, { after: null, limit: 100 }],
+    ]);
+  });
+});
+
+describe('serveTimeRunPlan', () => {
+  const next = {
+    storage: {
+      collections: {
+        cards: {
+          visibility: 'shared',
+          write: 'own',
+          indexes: { title: 'string', 'meta.rank': 'number', status: 'string' },
+        },
+        notes: { visibility: 'private', indexes: { topic: 'string' } },
+        plain: { visibility: 'private' },
+      },
+    },
+  };
+
+  it('🔴 reserves no data run, and a reindex for the indexes the plan moves (the field, a parent or a child)', () => {
+    const out = serveTimeRunPlan({
+      plans: new Map([
+        [
+          'cards',
+          [
+            { op: 'rename' as const, from: '/name', to: '/title' },
+            { op: 'default' as const, path: '/meta', value: {} },
+          ],
+        ],
+        ['notes', [{ op: 'remove' as const, path: '/legacy' }]],
+        ['plain', [{ op: 'remove' as const, path: '/x' }]],
+      ]),
+      reindex: new Map(),
+      next,
+    });
+    expect([...out.plans]).toEqual([]);
+    expect([...out.reindex]).toEqual([['cards', { op: 'reindex', build: ['meta.rank', 'title'] }]]);
+  });
+
+  it('merges with the index rebuilds planned anyway', () => {
+    const out = serveTimeRunPlan({
+      plans: new Map([['cards', [{ op: 'remove' as const, path: '/status' }]]]),
+      reindex: new Map([
+        ['cards', { op: 'reindex' as const, build: ['title'] }],
+        ['notes', { op: 'reindex' as const, build: ['topic'] }],
+      ]),
+      next,
+    });
+    expect([...out.reindex]).toEqual([
+      ['cards', { op: 'reindex', build: ['status', 'title'] }],
+      ['notes', { op: 'reindex', build: ['topic'] }],
     ]);
   });
 });

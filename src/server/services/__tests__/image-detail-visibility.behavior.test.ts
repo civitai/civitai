@@ -1,3 +1,4 @@
+import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -70,8 +71,10 @@ beforeAll(async () => {
     );
     CREATE TABLE "Post" (
       id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp,
-      availability "Availability" DEFAULT 'Public', "collectionId" int
+      availability "Availability" DEFAULT 'Public', "collectionId" int, "modelVersionId" int
     );
+    CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int NOT NULL, poi boolean NOT NULL DEFAULT false);
+    CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL);
     CREATE TABLE "Article" (
       id int PRIMARY KEY, "coverId" int, status text, "publishedAt" timestamp, ingestion text,
       "bannerId" int, availability "Availability" DEFAULT 'Public', "userId" int
@@ -84,6 +87,8 @@ beforeAll(async () => {
     );
     CREATE TABLE "BountyEntry" (id int PRIMARY KEY, "bountyId" int NOT NULL, "userId" int);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
+    ${serverCopyTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
@@ -95,7 +100,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.exec(`TRUNCATE "Image", "Post";`);
+  await db.exec(`TRUNCATE "Image", "Post", "Model", "ModelVersion";`);
   vi.mocked(amIBlockedByUser).mockReset().mockResolvedValue(false);
   vi.spyOn(imageResourcesCache, 'fetch').mockResolvedValue({
     1: { resources: [{ modelVersionId: 5, versionName: 'v1', detected: true }] },
@@ -234,6 +239,15 @@ describe('image.getDetail visibility', () => {
     expect(await sees(MOD)).toBe(true);
   });
 
+  it.each(HIDDEN)(
+    'an image %s is NOT_FOUND to its owner on a scoped key, and answers on a full key',
+    async (_, state) => {
+      await seed(state);
+      expect(await sees(SELF, 1, keyOf(TokenScope.MediaRead))).toBe(false);
+      expect(await sees(SELF, 1, keyOf(TokenScope.Full))).toBe(true);
+    }
+  );
+
   it.each(['csam', 'minor'])(
     'an image held for %s review answers to its owner and a moderator, and to nobody else',
     async (hold) => {
@@ -269,6 +283,35 @@ describe('image.getDetail visibility', () => {
     const missing = await errorOf(STRANGER, 999);
     expect(hidden).toBe(missing);
     expect(JSON.parse(hidden).code).toBe('NOT_FOUND');
+  });
+});
+
+describe('image.getDetail on a post on an owner-only model', () => {
+  const MODEL_OWNER = 30;
+  async function seedOnModel(poi: boolean) {
+    await db.exec(`
+      INSERT INTO "Model" (id, "userId", poi) VALUES (3, ${MODEL_OWNER}, ${poi});
+      INSERT INTO "ModelVersion" (id, "modelId") VALUES (4, 3);
+    `);
+    await seed({ post: { '"modelVersionId"': '4' } });
+  }
+
+  it('is NOT_FOUND to everyone but its author, the model owner and a moderator', async () => {
+    await seedOnModel(true);
+    expect(await sees(ANON)).toBe(false);
+    expect(await sees(STRANGER)).toBe(false);
+    expect(await sees(SELF)).toBe(true);
+    expect(await sees({ id: MODEL_OWNER })).toBe(true);
+    expect(await sees(MOD)).toBe(true);
+    // The author's and the model owner's view needs a session or a full-access key.
+    expect(await sees(SELF, 1, keyOf(TokenScope.MediaRead))).toBe(false);
+    expect(await sees({ id: MODEL_OWNER }, 1, keyOf(TokenScope.MediaRead))).toBe(false);
+  });
+
+  it('answers to anyone when the model is not restricted', async () => {
+    await seedOnModel(false);
+    expect(await sees(ANON)).toBe(true);
+    expect(await sees(STRANGER)).toBe(true);
   });
 });
 
@@ -326,6 +369,8 @@ describe('tag.getVotableTags on an image', () => {
       await seed(state);
       expect(await seesTags(SELF)).toBe(true);
       expect(await seesTags(MOD)).toBe(true);
+      expect(await seesTags(SELF, 1, keyOf(TokenScope.MediaRead))).toBe(false);
+      expect(await seesTags(SELF, 1, keyOf(TokenScope.Full))).toBe(true);
     }
   );
 

@@ -40,7 +40,9 @@ import {
   OPEN_DEPOSIT_STATUSES,
   UNVERIFIED_DEPOSIT_STATUSES,
 } from '~/server/common/chain-config';
+import { checkCreditedDepositsInLedger } from '~/server/services/nowpayments-ledger-watch';
 import type {
+  LedgerCheckReport,
   ListedPaymentDigestItem,
   ListedPaymentState,
   OpenDepositDigestItem,
@@ -1311,6 +1313,15 @@ export const watchOpenDeposits = async () => {
     heldBack
   );
 
+  // A failure here must not cost the open-deposit digest.
+  const ledger = await checkCreditedDepositsInLedger().catch(
+    async (e): Promise<LedgerCheckReport> => {
+      const error = e instanceof Error ? e.message : String(e);
+      await log({ message: 'Ledger check for credited deposits failed', error });
+      return { missing: [], lookupFailed: 0, failedIds: [], notChecked: 0, error };
+    }
+  );
+
   const report = await getOpenDepositReport();
   return {
     checked: rows.length,
@@ -1320,6 +1331,7 @@ export const watchOpenDeposits = async () => {
     counts: report.counts,
     digest: report.items.filter((i) => !i.held && i.daysOpen >= OPEN_DEPOSIT_DIGEST_AFTER_DAYS),
     listed: listedReport,
+    ledger,
   };
 };
 

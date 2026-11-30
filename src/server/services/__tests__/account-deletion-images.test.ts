@@ -1,17 +1,18 @@
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
 
-const { mockResetNsfwLevel, mockDropDeleteQueue, mockQueueSearchIndex, mockBustCachesForPosts } =
+const { mockRerate, mockDropDeleteQueue, mockQueueSearchIndex, mockBustCachesForPosts } =
   vi.hoisted(() => ({
-    mockResetNsfwLevel: vi.fn(async () => undefined),
+    mockRerate: vi.fn(async () => undefined),
     mockDropDeleteQueue: vi.fn(async () => undefined),
     mockQueueSearchIndex: vi.fn(async () => undefined),
     mockBustCachesForPosts: vi.fn(async () => undefined),
   }));
 
 vi.mock('~/server/services/image.service', () => ({
-  resetBlockedNsfwLevel: mockResetNsfwLevel,
+  rerateLiftedImages: mockRerate,
   refreshImageLevelCaches: vi.fn(async () => undefined),
   dropBlockedImageDeleteQueue: mockDropDeleteQueue,
   queueImageSearchIndexUpdate: mockQueueSearchIndex,
@@ -38,6 +39,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { REDIS_SYS_KEYS } from '~/server/redis/client';
+import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 const mockLogToAxiom = loggingMock.logToAxiom;
 const mockSysRedis = redisMock.sysRedis;
 const mockDbWrite = dbMock.dbWrite;
@@ -51,6 +53,9 @@ const mockDbWrite = dbMock.dbWrite;
  * value outside `ImageIngestionStatus` aborts the whole statement — so a reversal that lets a
  * malformed breadcrumb into its claim loses the batch rather than the row.
  */
+const WITHHELD_SQL = moderatorWithheldSql('i', { csamReview: false });
+const WITHHELD = '__withheld__';
+
 type ImageRow = {
   id: number;
   userId: number;
@@ -61,6 +66,8 @@ type ImageRow = {
   metadata: Record<string, string>;
   /** Fiction: a row the claim matches but the UPDATE never moves off `Blocked`. */
   stuck?: boolean;
+  /** Withheld from a moderator without the CSAM grant; what that means is pinned on Postgres. */
+  withheld?: boolean;
 };
 
 type QueueRow = { entityId: number; entityType: string; type: string };
@@ -77,11 +84,15 @@ let ownerLive = true;
 function splitTopLevel(body: string) {
   const parts: string[] = [];
   let depth = 0;
+  let quoted = false;
   let current = '';
   for (const char of body) {
-    if (char === '(') depth++;
+    if (char === "'") quoted = !quoted;
+    else if (quoted) {
+      // A comma in a string literal splits nothing.
+    } else if (char === '(') depth++;
     else if (char === ')') depth--;
-    if (char === ',' && depth === 0) {
+    if (char === ',' && depth === 0 && !quoted) {
       parts.push(current);
       current = '';
     } else current += char;
@@ -101,6 +112,9 @@ const OWNER_CHECK = /^\s*\(SELECT [^()]*\([^()]*\)[^()]* FROM "User" u WHERE u\.
 const ENUM_RANGE = /\(SELECT unnest\(enum_range\(NULL::"ImageIngestionStatus"\)\)::text\)/;
 
 const COALESCE_EXPR = /^COALESCE\(("\w+"),\s*([\s\S]+)\)$/;
+// `csamInBlockedForSql`, read here with its JS twin.
+const CSAM_IN_EXPR =
+  /^EXISTS \(\s*SELECT 1 FROM unnest\(string_to_array\(([\s\S]+?), ','\)\) AS mw_reason\(value\)\s*WHERE lower\(btrim\(mw_reason\.value\)\) = 'csam'\s*\)$/;
 const CASE_EXPR = /^CASE\s+WHEN\s+([\s\S]+?)\s+THEN\s+([\s\S]+?)\s+ELSE\s+([\s\S]+?)\s+END$/;
 const takeKeys = (part: string, keys: string[]) => keys.splice(0, (part.match(/\?/g) ?? []).length);
 
@@ -113,6 +127,11 @@ function evalValue(expr: string, keys: string[], row: ImageRow): string | null {
     const condKeys = takeKeys(cond, keys);
     // Every conjunct is evaluated (none short-circuits), so each consumes its own parameters.
     const conjunct = (clause: string) => {
+      const csamIn = clause.match(CSAM_IN_EXPR);
+      if (csamIn) {
+        const operand = csamIn[1].trim().replace(/^\(([\s\S]*)\)$/, '$1');
+        return blockedForNamesCsam(evalValue(operand, takeKeys(operand, condKeys), row));
+      }
       const anyOf = clause.match(/^([\s\S]+?)\s*=\s*ANY\(\?::text\[\]\)$/);
       if (anyOf) {
         const operandKeys = takeKeys(anyOf[1], condKeys);
@@ -205,6 +224,7 @@ function applyRestoreUpdate(rawSql: string, values: unknown[]) {
       return (row: ImageRow) => INGESTION_STATUSES.includes(row.metadata[args[0] as string]);
     // What the owner check means is pinned against Postgres below; here it only gates the claim.
     if (OWNER_CHECK.test(clause)) return (row: ImageRow) => row.userId === args[0] && ownerLive;
+    if (clause.trim() === `NOT ${WITHHELD}`) return (row: ImageRow) => !row.withheld;
     throw new Error(`unrecognized reversal predicate: ${clause.trim()}`);
   });
 
@@ -254,6 +274,8 @@ function countMatchingImages(sql: string, values: unknown[]) {
     .split(/\s+AND\s+/)
     .map((clause) => {
       const args = params.splice(0, (clause.match(/\?/g) ?? []).length);
+      if (clause.trim() === WITHHELD) return (row: ImageRow) => !!row.withheld;
+      clause = clause.replace(/^(\s*)i\./, '$1');
       if (/^\s*"userId" = \?/.test(clause)) return (row: ImageRow) => row.userId === args[0];
       if (/^\s*ingestion = 'Blocked'/.test(clause))
         return (row: ImageRow) => row.ingestion === 'Blocked';
@@ -308,7 +330,7 @@ beforeEach(() => {
   mockDbWrite.$queryRaw.mockImplementation((strings: TemplateStringsArray, ...raw: unknown[]) => {
     // Nested fragments flattened, as Prisma sends them.
     const { strings: flat, values } = Prisma.sql(strings, ...(raw as never[]));
-    const sql = flat.join('?');
+    const sql = flat.join('?').replaceAll(WITHHELD_SQL, WITHHELD);
     if (sql.includes('UPDATE "Image"')) return Promise.resolve(applyRestoreUpdate(sql, values));
     if (sql.includes('SELECT COUNT(*)')) return Promise.resolve(countMatchingImages(sql, values));
     throw new Error(`unexpected read: ${sql}`);
@@ -358,6 +380,16 @@ describe('unblockAccountDeletionImages', () => {
     expect(result.unblocked).toBe(1);
   });
 
+  it('leaves a withheld image blocked, and counts it', async () => {
+    images = [hidden(1, 'Scanned', { withheld: true }), hidden(2, 'Scanned')];
+
+    const result = await unblockAccountDeletionImages(7);
+
+    expect(images[0]).toMatchObject({ ingestion: 'Blocked', blockedFor: 'moderated' });
+    expect(images[1]).toMatchObject({ ingestion: 'Scanned', blockedFor: null });
+    expect(result).toMatchObject({ unblocked: 1, withheld: 1 });
+  });
+
   it('restores the ingestion the image actually had', async () => {
     images = [hidden(1, 'Pending')];
 
@@ -400,7 +432,7 @@ describe('unblockAccountDeletionImages', () => {
     expect(images[0]).toMatchObject({ ingestion: 'Blocked', blockedFor: 'CSAM', metadata: {} });
     // Control: the other image is restored and goes through the unhide follow-ups.
     expect(images[1]).toMatchObject({ ingestion: 'Scanned', blockedFor: null });
-    expect(mockResetNsfwLevel.mock.calls).toEqual([[[2], { unlockedOnly: true }]]);
+    expect(mockRerate.mock.calls).toEqual([[[2]]]);
     expect(result).toMatchObject({ unblocked: 1, stillBlocked: 1 });
   });
 
@@ -454,7 +486,7 @@ describe('unblockAccountDeletionImages', () => {
 
     // A still-blocked row has to keep its Blocked rating; only the rows the block hid get the
     // reset-and-recompute that undoes the forced level and the rating lock.
-    expect(mockResetNsfwLevel).toHaveBeenCalledWith([1], { unlockedOnly: true });
+    expect(mockRerate).toHaveBeenCalledWith([1]);
     expect(mockQueueSearchIndex).toHaveBeenCalledWith({
       ids: [1],
       action: SearchIndexUpdateQueueAction.Update,
@@ -497,8 +529,14 @@ describe('unblockAccountDeletionImages', () => {
 
     const result = await unblockAccountDeletionImages(7);
 
-    expect(result).toEqual({ unblocked: 0, stillBlocked: 0, skipped: 0, drained: true });
-    expect(mockResetNsfwLevel).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      unblocked: 0,
+      stillBlocked: 0,
+      skipped: 0,
+      withheld: 0,
+      drained: true,
+    });
+    expect(mockRerate).not.toHaveBeenCalled();
     expect(mockBustCachesForPosts).not.toHaveBeenCalled();
   });
 
@@ -512,13 +550,13 @@ describe('unblockAccountDeletionImages', () => {
     expect(claimedPerPass).toEqual([RESTORE_BATCH_SIZE, RESTORE_BATCH_SIZE, 3, 0]);
     expect(result.unblocked).toBe(total);
     expect(images.every((row) => row.ingestion === 'Scanned')).toBe(true);
-    for (const [ids] of mockResetNsfwLevel.mock.calls as unknown as number[][][])
+    for (const [ids] of mockRerate.mock.calls as unknown as number[][][])
       expect(ids.length).toBeLessThanOrEqual(RESTORE_BATCH_SIZE);
   });
 
   it('stops at the next pass once the owner is banned or deleted again', async () => {
     images = Array.from({ length: RESTORE_BATCH_SIZE + 3 }, (_, i) => hidden(i + 1, 'Scanned'));
-    mockResetNsfwLevel.mockImplementationOnce(async () => {
+    mockRerate.mockImplementationOnce(async () => {
       ownerLive = false;
     });
 
@@ -573,8 +611,14 @@ describe('unblockAccountDeletionImages', () => {
       ingestion: 'Blocked',
       metadata: { [PRIOR_INGESTION_KEY]: 'Scannned' },
     });
-    expect(result).toEqual({ unblocked: 2, stillBlocked: 0, skipped: 1, drained: true });
-    expect(mockResetNsfwLevel).toHaveBeenCalledWith([1, 3], { unlockedOnly: true });
+    expect(result).toEqual({
+      unblocked: 2,
+      stillBlocked: 0,
+      skipped: 1,
+      withheld: 0,
+      drained: true,
+    });
+    expect(mockRerate).toHaveBeenCalledWith([1, 3]);
   });
 
   it('stops instead of spinning when a claimed row comes back unchanged', async () => {
@@ -596,7 +640,7 @@ describe('unblockAccountDeletionImages', () => {
       searchIndexQueued = resolve;
     });
     // Serial follow-up never reaches the queue call, so the reset never settles and this hangs.
-    mockResetNsfwLevel.mockImplementationOnce(async () => {
+    mockRerate.mockImplementationOnce(async () => {
       await queued;
     });
     mockQueueSearchIndex.mockImplementationOnce(async () => {
@@ -612,7 +656,7 @@ describe('unblockAccountDeletionImages', () => {
   it('busts the post caches only after the pass has reset the levels', async () => {
     images = [hidden(1, 'Scanned', { postId: 900 })];
     const order: string[] = [];
-    mockResetNsfwLevel.mockImplementationOnce(async () => {
+    mockRerate.mockImplementationOnce(async () => {
       await new Promise((resolve) => setTimeout(resolve, 5));
       order.push('reset');
     });

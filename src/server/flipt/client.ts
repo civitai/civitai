@@ -282,10 +282,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // list on failure.
   OAUTH_PROVIDERS_SERVE_STALE = 'oauth-providers-serve-stale',
   // Offline access as a separate OAuth grant. Also read by the auth hub (apps/auth
-  // OFFLINE_GRANT_FLAG, same key). Here: a refresh-minted OAuth token's orchestrator work is held to
-  // its consent's Buzz cap (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing
-  // key or an unreachable Flipt reads false, today's behaviour.
+  // OFFLINE_GRANT_FLAG, same key). Here: an OAuth token's orchestrator work is held to its consent's
+  // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
+  // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
+  // A personal API key with a Buzz limit, used by its own user, is sent to the orchestrator as itself
+  // instead of the user's System token, so its limit also applies to generation through civitai.com
+  // (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing key or an unreachable
+  // Flipt reads false, today's behaviour.
+  USER_KEY_BUZZ_LIMIT_PROXY = 'user-key-buzz-limit-proxy',
   // Writes superjson tRPC responses with `fastSuperjsonSerialize` (same output, cheaper walk)
   // instead of `superjson.serialize`. DEFAULT-OFF: `isFliptSync` returns null for an unknown flag
   // or an uninitialized client, which keeps `superjson.serialize`. Global boolean, evaluated with
@@ -322,6 +327,14 @@ export enum FLIPT_FEATURE_FLAGS {
   // is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the in-flight cap with
   // FEED_GO_SHADOW, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_GET_ALL = 'feed-go-shadow-model-getall',
+  // The model and post pages' getServerSideProps ask feed-go's internal SSR serve endpoint for
+  // their `image.getInfinite` prefetch and seed the dehydrated state with its answer, running Node's
+  // resolver only when feed-go hands the request back, times out or fails. DEFAULT-OFF: `isFliptSync`
+  // returns null for an unknown flag or an uninitialized client, which keeps Node's resolver.
+  // Evaluated per request (user id, or one of a fixed set of anonymous buckets) so a percentage
+  // rollout splits traffic; the only serving gate (also needs FEED_GO_SHADOW_URL on the pool).
+  // See `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_INFINITE = 'feed-go-ssr-prefetch-infinite',
   // The store grid's and the public REST list's reads of the app store's listings read model
   // (app-index-go `GET /listings`). Variant: `shadow` (serve the database, compare off the response
   // path) | `serve` (serve the read model where it can answer, the database otherwise); any other
@@ -491,6 +504,31 @@ export enum FLIPT_FEATURE_FLAGS {
   // segment. DEFAULT-OFF — absent or Flipt unreachable holds nothing. See
   // `storage-migration-run.service.ts`.
   APP_BLOCKS_STORAGE_MIGRATION_HOLD = 'app-blocks-storage-migration-hold',
+  // App Storage REINDEX RUNS: while on for an app, approving a version that adds or re-types a
+  // declared index plans a run that rebuilds the collection's index rows over its stored
+  // documents; until it completes, a list filtering or sorting on an index it builds answers
+  // `409 index_building` (info reports it `building`). EVALUATED PER APP (entityId = the app block
+  // id whose documents are listed, NO context). DEFAULT-OFF — absent or Flipt unreachable: nothing
+  // is planned and every declared index is served as before. 🔴 Turn it on only after every pod
+  // runs the code that reads it; never roll back past that code while a reindex run is open (older
+  // code reads the reindex op as a remove). See `storage-migration-run.service.ts`.
+  APP_BLOCKS_STORAGE_INDEX_BACKFILL = 'app-blocks-storage-index-backfill',
+  // App Storage ERASE (migration op `erase`). EVALUATED PER APP (entityId = the app block id, NO
+  // context). DEFAULT-OFF: absent or Flipt unreachable reads as off. 🔴 Enable only after every pod
+  // parses `erase`, and never roll back past that code once an `erase` is approved. Needs the
+  // hand-applied migration `20271213120000_app_storage_erase_runs`. Everything else (what off
+  // refuses and pauses): `storage-erase-run.service.ts`.
+  APP_BLOCKS_STORAGE_ERASE = 'app-blocks-storage-erase',
+  // App Storage SERVE-TIME MIGRATIONS (`storage-serve-time.ts`). Evaluated per app by the SOURCE
+  // app block id (NO context). 🔴 The key must exist in flag state before this code serves traffic.
+  // 🔴 One-way per app. 🔴 Never roll back past this code once the migration hold is lifted.
+  APP_BLOCKS_STORAGE_SERVE_TIME = 'app-blocks-storage-serve-time',
+  // App Storage STAMP BACKFILL. EVALUATED PER APP (entityId = the app block id, NO context), read
+  // fail-closed: absent, off or unreadable runs nothing. On, the `run-storage-stamp-backfill` job
+  // stamps the app's unstamped production documents with the major inferred from their last write
+  // (`storage-stamp-backfill.service.ts`); `app-blocks-storage-serve-time` goes on only after.
+  // Needs the hand-applied table `app_storage_stamp_backfill_runs`.
+  APP_BLOCKS_STORAGE_STAMP_BACKFILL = 'app-blocks-storage-stamp-backfill',
   // A shared document PUT that would change no stored row is free of the shared-write budget:
   // when the body's content hash and index rows equal the stored document's (the caller's own,
   // visible, at the version any `ifVersion` names), the route answers with the stored document
@@ -514,6 +552,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // declaration. 🔴 It gates declaring a hook and nothing else: no flag may skip a hook an approved
   // version declares (that would fail open). See `storage-hooks.ts`.
   APP_BLOCKS_STORAGE_HOOKS = 'app-blocks-storage-hooks',
+  // Who may DECLARE an App Storage extension (`storage.collections.<c>.extends`): checked at submit
+  // and at approve, for an `extends` that is new or changed against the approved manifest, on the
+  // submitter. EVALUATED PER AUTHOR, like APP_BLOCKS_STORAGE_HOOKS. DEFAULT-OFF: absent or Flipt
+  // unreachable refuses every new or changed `extends`. Only reached once the compile-time
+  // `extensions` storage feature is on. See `storage-extends.ts`.
+  APP_BLOCKS_STORAGE_EXTENSIONS = 'app-blocks-storage-extensions',
   // OPERATOR LEVER: while on for an app, every write to one of its collections with a permission
   // hook is refused `hook_unavailable` without calling the storage-hook-runner, exactly as a
   // runner outage would refuse it. EVALUATED PER APP like the migration hold above (entityId = the
@@ -604,7 +648,8 @@ export enum FLIPT_FEATURE_FLAGS {
   PLACEMENT_SPACE_READ_CACHE = 'placement-space-read-cache',
   // ON keeps the shared, viewer-independent home block entry (the one `getHomeBlockCached` reads
   // from Redis) in a per-process LRU for 10s, so `homeBlock.getHomeBlock` skips the Redis read and
-  // its decode on a hit. The row read, the viewer gates and the per-row identity still run on
+  // its decode on a hit. It also keeps the HomeBlock row `getHomeBlockById` reads, per block id,
+  // for 10s (`readHomeBlockRowThrough`). The viewer gates and the per-row identity still run on
   // every request. DEFAULT-OFF: `isFliptSync` returns null for an unknown flag or an uninitialized
   // client, which keeps the Redis-only path. Global boolean, read at most once per 5s per process.
   // See `home-block-cache.service.ts`.

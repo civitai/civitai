@@ -11,6 +11,7 @@ import { clickhouse } from '~/server/clickhouse/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { instrumentB2Client } from '~/server/prom/b2-put.metrics';
+import { csamInBlockedFor } from '~/server/common/image-visibility';
 import { immediateRemovalSql } from '~/server/utils/image-removal-mode';
 import { createJob } from './job';
 
@@ -33,18 +34,19 @@ const reportNamesImage = (imageId: Prisma.Sql) => Prisma.sql`EXISTS (
 
 /**
  * An excluded image, judged on its live row. Restated in sweepLabelStore and in
- * `label_store.image_excluded` (label store migration); edit all three together.
+ * `label_store.image_row_excluded` (migration 20271210120100_csam_comma_list_label_store); edit all
+ * three together.
  */
 export const excludedImageRow = (i: Prisma.Sql) => Prisma.sql`(
   ${i}."needsReview" = 'csam'
-  OR ${i}."blockedFor" = 'CSAM'
+  OR ${csamInBlockedFor(Prisma.sql`${i}."blockedFor"`)}
   OR ${i}."userId" IN (SELECT c."userId" FROM "CsamReport" c WHERE c."userId" IS NOT NULL)
   OR ${reportNamesImage(Prisma.sql`${i}.id`)}
 )`;
 
-/** Must match the exclusion in the `appeal_decision_record` trigger; edit both together. */
+/** Must match the exclusion in `appeal_decision_record()` (20271210120000_csam_comma_list_appeal_record); edit both together. */
 export const excludedRecord = (r: Prisma.Sql) => Prisma.sql`(
-  ${r}."blockedFor" IS NOT DISTINCT FROM 'CSAM'
+  ${csamInBlockedFor(Prisma.sql`${r}."blockedFor"`)}
   OR ${reportNamesImage(Prisma.sql`${r}."imageId"`)}
   OR EXISTS (
     SELECT 1 FROM "Image" ex WHERE ex.id = ${r}."imageId" AND ${excludedImageRow(Prisma.raw('ex'))}
@@ -184,7 +186,7 @@ export async function sweepLabelStore() {
         OR EXISTS (
           SELECT 1 FROM "Image" li
           WHERE li.id = s."imageId"
-            AND (li."needsReview" = 'csam' OR li."blockedFor" = 'CSAM'
+            AND (li."needsReview" = 'csam' OR ${csamInBlockedFor(Prisma.raw('li."blockedFor"'))}
               OR li."userId" IN (SELECT "userId" FROM reported_users))
         )
         -- Another image sharing the stored file, found by the snapshot's url once the subject's own
@@ -193,7 +195,7 @@ export async function sweepLabelStore() {
           SELECT 1 FROM "Image" so
           WHERE so.url = coalesce((SELECT li.url FROM "Image" li WHERE li.id = s."imageId"), s.url)
             AND so.id IS DISTINCT FROM s."imageId"
-            AND (so."needsReview" = 'csam' OR so."blockedFor" = 'CSAM'
+            AND (so."needsReview" = 'csam' OR ${csamInBlockedFor(Prisma.raw('so."blockedFor"'))}
               OR so."userId" IN (SELECT "userId" FROM reported_users)
               OR so.id::text IN (SELECT id FROM reported_images))
         )
@@ -376,17 +378,47 @@ const COPY_LABELS: string[] = [
   ViolationType.Spam,
 ];
 const RATED_COPY_LABELS: string[] = [ViolationType.RealPerson, 'poi'];
+const SCANNER_COPY_RATINGS: string[] = ['pg', 'pg13', 'pg-13'];
 
-// Anything not listed, or with an unknown rating, is not copied.
-const copyableRecord = (r: Prisma.Sql) => Prisma.sql`coalesce(
-  ${r}."removalLabel" = ANY(${COPY_LABELS}::text[])
+/** `TagSource.SpineRating` as `get_tag_on_image_attributes` packs it (migration 20271208140000). */
+const SPINE_RATING_SOURCE_CODE = 10;
+/**
+ * Whether a `TagsOnImageNew` row is a rating the image scan stored: its `SpineRating` source code,
+ * or any automated source-0 row. Rows written before the scan sources had codes packed every one of
+ * them as source 0, so a legacy Hive or AiRecognition label is read as a rating too: the copy rule
+ * then skips the record, and a downvote never deletes it (both fail closed).
+ */
+export const isScannerRatingRow = (row: Prisma.Sql) => Prisma.sql`(
+  ((${row}.attributes >> 12)::integer & 15) = ${SPINE_RATING_SOURCE_CODE}
   OR (
-    ${r}."removalLabel" = ANY(${RATED_COPY_LABELS}::text[])
-    AND ${r}."removalNsfw" IN ('None', 'Soft')
-    -- aiNsfwLevel is no longer written, so this arm passes only images rated before it stopped;
-    -- new realPerson/poi records are skipped.
-    AND ${r}."aiNsfwLevel" IN (1, 2)
-  ),
+    ((${row}.attributes >> 12)::integer & 15) = 0
+    AND ((${row}.attributes >> 11)::integer & 1) = 1
+  )
+)`;
+
+/** The ratings the image scan stored for an image, as tag names. */
+const scannerRatingsOf = (imageId: Prisma.Sql) => Prisma.sql`
+  SELECT sg.name FROM "TagsOnImageNew" st JOIN "Tag" sg ON sg.id = st."tagId"
+  WHERE st."imageId" = ${imageId}
+    AND ${isScannerRatingRow(Prisma.sql`st`)}`;
+
+/** Rated by the scan, and every rating it stored for the image is in `SCANNER_COPY_RATINGS`. */
+const scannerRatedForCopy = (r: Prisma.Sql) => Prisma.sql`(
+  SELECT count(*) > 0 AND bool_and(s.name = ANY(${SCANNER_COPY_RATINGS}::text[]))
+  FROM (${scannerRatingsOf(Prisma.sql`${r}."imageId"`)}) s
+)`;
+
+// Anything not listed, with no scanner rating, or removed on a likeness request is not copied.
+const copyableRecord = (r: Prisma.Sql) => Prisma.sql`coalesce(
+  (
+    ${r}."removalLabel" = ANY(${COPY_LABELS}::text[])
+    OR (
+      ${r}."removalLabel" = ANY(${RATED_COPY_LABELS}::text[])
+      AND ${r}."removalNsfw" IN ('None', 'Soft')
+      AND ${scannerRatedForCopy(r)}
+    )
+  )
+  AND NOT ${requestRemovedRecord(r)},
   false
 )`;
 

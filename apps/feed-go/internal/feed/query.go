@@ -37,6 +37,11 @@ type ImagesQuery struct {
 	ExcludedUsers  []int
 	ViewerID       int
 	IsModerator    bool
+	// SessionUserID is getAllImages' `userId` (`user?.id`) where it differs from ViewerID, the owner
+	// view (feedViewer's id): a scoped API key on /api/v1/images, whose user is not the owner of its
+	// own content there (credentialViews) but still makes a page of their own content theirs alone
+	// (`personalizedPage`). 0 = ViewerID.
+	SessionUserID int
 	// IDs is the feed-service hydrate (feedHydrateQuery): exactly these images, whatever their order.
 	IDs []int
 	// PostIDs is the gallery's post completion, or image.getInfinite's own `postIds`: only these
@@ -44,6 +49,17 @@ type ImagesQuery struct {
 	PostIDs []int
 	// PostID is the input's own `postId` (the REST endpoint): `i."postId" = <postId>`.
 	PostID int
+	// ImageID is the REST endpoint's `imageId` (0 = none): `i.id = <imageId>`, after the post clauses.
+	// getAllImages marks that query personalized, so it is never cached.
+	ImageID int
+	// RequiringMeta is the input's `requiringMeta` (getAllImages, every caller that spreads its input:
+	// image.getInfinite's Postgres page, the gallery's page and its pinned and sponsored posts, the
+	// REST endpoint's legacy path): `i."blockedFor" = 'AiNotVerified'`, after the visibility gates.
+	// With Domain "red" those gates (the level and the reviewed clause) are left out for it.
+	RequiringMeta bool
+	// Domain is getAllImages' `domain` (getRequestBoardDomainColor of the request's host; "" when the
+	// caller passes none, as the REST endpoint does). Read only beside RequiringMeta.
+	Domain string
 	// TargetUserID is the creator filter (`userId`, or the id a `username` resolved to):
 	// `i."userId" = <targetUserId>`. getAllImages marks that query personalized, so it is never cached.
 	TargetUserID int
@@ -111,6 +127,20 @@ type ImagesQuery struct {
 	// RandomCursor pages a Random collection page inside the CTE: `"sortKey" < <sortKey> OR ("sortKey"
 	// = <sortKey> AND "imageId" < <id>)`; nil = the first page. Its Seed is not read here (RandomSeed).
 	RandomCursor *RandomCursor
+	// PerVersionTopN reads a model scope (ModelID without a ModelVersionID) one version at a time: each
+	// of the model's versions contributes its first Skip+Limit+1 matching rows in the page's order
+	// (`CROSS JOIN LATERAL`, a newest-first or oldest-first index scan of the version's resource rows),
+	// and those are merged, offset and limited (perVersionModelScope). Same rows as the single join
+	// getAllImages runs, without reading the model's whole gallery first. Read only for the image-id
+	// orders (none of IndexOrder, a collection, the prioritized branch).
+	PerVersionTopN bool
+}
+
+// perVersionModelScope is whether Build reads the model scope per version (PerVersionTopN): only
+// where the page's order is the resource row's image id, which each version's slice shares.
+func (q *ImagesQuery) perVersionModelScope() bool {
+	return q.PerVersionTopN && q.ModelID != 0 && q.ModelVersionID == 0 && len(q.PrioritizedUserIDs) == 0 &&
+		q.CollectionID == 0 && !q.IndexOrder
 }
 
 // random is a collection page in the Random order.
@@ -191,11 +221,9 @@ func (q *ImagesQuery) Build() Built {
 
 	if !q.IsModerator {
 		and = append(and, `((p."availability" != 'Private' AND i."ingestion" != 'Blocked') OR p."userId" = `+q.viewerArg(a)+`)`)
-		if q.ViewerID != 0 {
-			and = append(and, `(i."blockedFor" IS NULL OR i."userId" = `+a.add(q.ViewerID)+`)`)
-		} else {
-			and = append(and, `(i."blockedFor" IS NULL)`)
-		}
+		// blockedMediaListConditions({ userId: ownerId }): the owner keeps a blocked image, and any of
+		// their own, only where ownerMediaAllowed allows it (#10505).
+		and = append(and, hydrate.BlockedMediaListSQL(q.ViewerID, false, a.add)...)
 	}
 	if q.DisablePoi {
 		and = append(and, `(i."poi" != TRUE OR p."userId" = `+q.viewerArg(a)+`)`)
@@ -228,15 +256,24 @@ func (q *ImagesQuery) Build() Built {
 	from := `FROM "Image" i`
 	var joins []string
 	prioritized := len(q.PrioritizedUserIDs) > 0
+	perVersion := q.perVersionModelScope()
+	modelArg := ""
 	// `!prioritizeUser && (modelId || modelVersionId)`: a prioritized request does not join the model.
 	if !prioritized && (q.ModelID != 0 || q.ModelVersionID != 0) {
 		from = `FROM "ImageResourceNew" irr`
 		joins = append(joins, `JOIN "Image" i ON i.id = irr."imageId"`)
-		if q.ModelVersionID != 0 {
+		switch {
+		case q.ModelVersionID != 0:
 			and = append(and, `irr."modelVersionId" = `+a.add(q.ModelVersionID))
 			cacheTTL = 10 * time.Minute // CacheTTL.md
 			tags = append(tags, "images-modelVersion:"+strconv.Itoa(q.ModelVersionID))
-		} else {
+		case perVersion:
+			// The version is the lateral's (perVersionModelScope); the model is the outer query's.
+			and = append(and, `irr."modelVersionId" = mv.id`)
+			modelArg = a.add(q.ModelID)
+			cacheTTL = 10 * time.Minute
+			tags = append(tags, "images-model:"+strconv.Itoa(q.ModelID))
+		default:
 			joins = append(joins, `JOIN "ModelVersion" mv ON mv.id = irr."modelVersionId"`)
 			and = append(and, `mv."modelId" = `+a.add(q.ModelID))
 			cacheTTL = 10 * time.Minute
@@ -280,6 +317,10 @@ func (q *ImagesQuery) Build() Built {
 	if len(q.PostIDs) > 0 {
 		and = append(and, `i."postId" = ANY(`+a.add(q.PostIDs)+`::int[])`)
 	}
+	if q.ImageID != 0 {
+		// getAllImages' `imageId` (the public API's), after the post clauses as there.
+		and = append(and, `i.id = `+a.add(q.ImageID))
+	}
 	if len(q.ExcludedUsers) > 0 {
 		and = append(and, `i."userId" != ALL(`+a.add(q.ExcludedUsers)+`::int[])`)
 	}
@@ -288,9 +329,10 @@ func (q *ImagesQuery) Build() Built {
 	// ownerId)`).
 	pendingView := q.Pending && (q.IsModerator || q.ViewerID != 0)
 	reactions := len(q.Reactions) > 0 && q.ViewerID != 0
-	if q.TargetUserID != 0 || len(q.FollowedUserIDs) > 0 || len(q.TagIDs) > 0 || prioritized || pendingView || reactions || q.random() {
-		// isPersonalized (the user-gallery path, a follow set, a tag combination, prioritizedUserIds,
-		// the pending view, the viewer's own reactions, a collection's Random order): never cached.
+	if q.TargetUserID != 0 || len(q.FollowedUserIDs) > 0 || len(q.TagIDs) > 0 || q.ImageID != 0 || prioritized || pendingView || reactions || q.random() {
+		// isPersonalized (the user-gallery path, a follow set, a tag combination, a single image,
+		// prioritizedUserIds, the pending view, the viewer's own reactions, a collection's Random
+		// order): never cached.
 		cacheTTL, tags = 0, nil
 	}
 
@@ -308,6 +350,10 @@ func (q *ImagesQuery) Build() Built {
 		// The collection's newest items first (only beside a collectionId: ParseInfinite), the cursor
 		// on the item id (getCursor, descending and inclusive).
 		orderBy, cursorCol, cursorOp = `ct."collectionItemId" DESC`, `ct."collectionItemId"`, "<="
+	case perVersion && q.Sort == SortOldest:
+		// i."id" ASC, spelled on the resource row (the same value) so each version's slice is an index
+		// scan of its resource rows from the cursor up.
+		orderBy, cursorCol, cursorOp = `irr."imageId" ASC`, `irr."imageId"`, ">="
 	case q.Sort == SortOldest:
 		orderBy, cursorCol, cursorOp = `i."id" ASC`, `i."id"`, ">="
 	case strings.Contains(from, "irr"):
@@ -402,8 +448,16 @@ func (q *ImagesQuery) Build() Built {
 		default:
 			and = append(and, `i."acceptableMinor" = FALSE`)
 		}
-		and = append(and, `(i."nsfwLevel" & `+a.add(browsingLevel)+`) != 0 AND i."nsfwLevel" != 0`)
-		and = append(and, hydrate.ImageReviewedSQL("i"))
+		// `if (!requiringMeta || domain !== 'red')`: a metadata-blocked image reads Blocked for its
+		// ingestion and its level, which these gates drop, so only red, which shows every level, lists it.
+		if !q.RequiringMeta || q.Domain != "red" {
+			and = append(and, `(i."nsfwLevel" & `+a.add(browsingLevel)+`) != 0 AND i."nsfwLevel" != 0`)
+			and = append(and, hydrate.ImageReviewedSQL("i"))
+		}
+	}
+	if q.RequiringMeta {
+		// `if (requiringMeta) AND.push(i."blockedFor" = BlockedReason.AiNotVerified)`, after the gates.
+		and = append(and, `i."blockedFor" = `+a.add("AiNotVerified"))
 	}
 
 	restrictedOwnerSQL := ""
@@ -425,7 +479,7 @@ func (q *ImagesQuery) Build() Built {
     OFFSET ` + strconv.Itoa(q.Skip)
 	}
 
-	sql := with + `
+	selectSQL := `
     SELECT
       i.id,
       i.name,
@@ -484,12 +538,42 @@ func (q *ImagesQuery) Build() Built {
         (i."nsfwLevel" & ` + strconv.Itoa(browsing.NSFWLevels) + `) = 0
         OR NOT i."modelRestricted"` + restrictedOwnerSQL + `
       )
-    ORDER BY ` + orderBy + offset + `
-    LIMIT ` + a.add(q.Limit+1)
+    ORDER BY ` + orderBy
 
+	var sql string
+	if perVersion {
+		// getAllImages' model scope is one join over every resource row of the model's versions, sorted
+		// and then limited: Postgres reads the whole gallery first. The page is the same rows read per
+		// version: a row of the page is among its own version's first Skip+Limit+1 in the page's order
+		// (one resource row per image and version, the primary key), so each version contributes those
+		// and the merge keeps the order, the offset and the limit. An image the model's versions share
+		// is one row per version, as in the join; its rows are identical (nothing per version is
+		// selected), so their order among themselves cannot show.
+		dir := "DESC"
+		if q.Sort == SortOldest {
+			dir = "ASC"
+		}
+		sql = with + `
+    SELECT t.* FROM "ModelVersion" mv
+    CROSS JOIN LATERAL (` + selectSQL + `
+    LIMIT ` + a.add(q.Skip+q.Limit+1) + `
+    ) t
+    WHERE mv."modelId" = ` + modelArg + `
+    ORDER BY t."cursorId" ` + dir + offset + `
+    LIMIT ` + a.add(q.Limit+1)
+	} else {
+		sql = with + selectSQL + offset + `
+    LIMIT ` + a.add(q.Limit+1)
+	}
+
+	// personalizedPage: `!!userId && (reactions || targetUserId === userId)`, userId the session user.
+	sessionUser := q.ViewerID
+	if q.SessionUserID != 0 {
+		sessionUser = q.SessionUserID
+	}
 	personalizedViewer := 0
-	if reactions || (q.ViewerID != 0 && q.TargetUserID == q.ViewerID) {
-		personalizedViewer = q.ViewerID
+	if sessionUser != 0 && (reactions || q.TargetUserID == sessionUser) {
+		personalizedViewer = sessionUser
 	}
 	return Built{SQL: sql, Args: a.args, CacheTTL: cacheTTL, CacheTags: tags, ThrowOnStatementTimeout: q.ThrowOnStatementTimeout,
 		PersonalizedViewerID: personalizedViewer, Collection: collection}

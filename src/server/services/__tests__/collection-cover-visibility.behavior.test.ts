@@ -153,7 +153,7 @@ beforeAll(async () => {
       "modelVersionId" integer
     );
     CREATE TYPE "ModelModifier" AS ENUM ('Archived', 'TakenDown');
-    CREATE TABLE "Model" ("id" integer PRIMARY KEY, "userId" integer, "mode" "ModelModifier", minor boolean NOT NULL DEFAULT false, "sfwOnly" boolean NOT NULL DEFAULT false, "gallerySettings" jsonb);
+    CREATE TABLE "Model" ("id" integer PRIMARY KEY, "userId" integer, "mode" "ModelModifier", minor boolean NOT NULL DEFAULT false, "sfwOnly" boolean NOT NULL DEFAULT false, "gallerySettings" jsonb, poi boolean NOT NULL DEFAULT false);
     CREATE TABLE "ModelVersion" ("id" integer PRIMARY KEY, "modelId" integer NOT NULL);
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
     CREATE TABLE "CollectionContributor" (
@@ -469,11 +469,21 @@ describe('updateCollectionCoverImage', () => {
     imageId: number,
     isModerator = false,
     userId = OWNER,
-    asModerator = isModerator
+    asModerator = isModerator,
+    ownerView = true
   ) =>
     updateCollectionCoverImage({
-      input: { id: COLLECTION, imageId, userId, isModerator, asModerator },
+      input: { id: COLLECTION, imageId, userId, isModerator, asModerator, ownerView },
     });
+
+  it("sets the owner's own postless upload only with the owner's view (a session or full key)", async () => {
+    await expect(setCover(OWNER_UPLOAD, false, OWNER, false, false)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
+    await setCover(OWNER_UPLOAD);
+    expect(dbMock.dbWrite.collection.update).toHaveBeenCalledTimes(1);
+  });
 
   it("refuses the owner's own blocked image, which a moderator may set", async () => {
     await expect(setCover(OWNER_REMOVED)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -519,8 +529,9 @@ describe('updateCollectionCoverImage', () => {
     );
     afterEach(() => holder.db.exec(`TRUNCATE "ServiceDealFile"`));
 
-    it('is refused as a cover the owner could otherwise see', async () => {
-      await expect(setCover(PUBLISHED)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // Hidden from its owner too, so it answers as an image they cannot see.
+    it('is refused as a cover, even of a published post the owner could otherwise see', async () => {
+      await expect(setCover(PUBLISHED)).rejects.toMatchObject({ code: 'NOT_FOUND' });
       expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
     });
 
@@ -533,6 +544,7 @@ describe('updateCollectionCoverImage', () => {
             itemKey: 'imageId',
             ids: [REMOVED],
             userId: OWNER,
+            ownerView: true,
           }),
       ],
     ])(
@@ -548,19 +560,21 @@ describe('updateCollectionCoverImage', () => {
           itemKey: 'imageId',
           ids: [REMOVED],
           userId: OWNER,
+          ownerView: true,
           isModerator: true,
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     });
 
-    it('is refused as a collection item the viewer could otherwise see', async () => {
+    it('is refused as a collection item, even of a published post the owner could otherwise see', async () => {
       await expect(
         assertCollectionItemsVisibleToViewer({
           itemKey: 'imageId',
           ids: [PUBLISHED],
           userId: OWNER,
+          ownerView: true,
         })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
   });
 });
@@ -597,6 +611,7 @@ describe('upsertCollection with no cover sent', () => {
     vi.mocked(dbMock.dbWrite.collection.update).mockResolvedValue({ id: COLLECTION } as never);
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION,
         name: 'renamed',
         image: null,
@@ -651,7 +666,9 @@ describe('upsertCollection with no cover sent', () => {
     expect(await edit(REMOVED, true)).toEqual({ disconnect: true });
   });
   describe("a new cover a deal file points at, the owner's own upload", () => {
-    beforeEach(() => holder.db.exec(`UPDATE "Image" SET url = 'deal-copy' WHERE id = ${OWNER_UPLOAD}`));
+    beforeEach(() =>
+      holder.db.exec(`UPDATE "Image" SET url = 'deal-copy' WHERE id = ${OWNER_UPLOAD}`)
+    );
     afterEach(() =>
       holder.db.exec(`
         TRUNCATE "ServiceDealFile", "ServiceDealFileEntry";

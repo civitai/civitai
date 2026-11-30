@@ -93,6 +93,7 @@ import { lockAccessTokens, revokeActiveAccessTokens } from '~/server/services/ac
 import { isSharedArticle, sharedArticleTextHash } from '~/server/services/article-share.helpers';
 import { getArticleScheduleError } from '~/server/services/article-schedule.helpers';
 import { articleReadableWhere, canViewArticle } from '~/server/services/article-read';
+import { getUsersBlockingViewer } from '~/server/services/user-preferences.service';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
 import {
@@ -120,7 +121,6 @@ import {
   getCollectionIdsForArticle,
 } from '~/server/services/collection-media-index';
 import { getCategoryTags, getSystemTags } from '~/server/services/system-cache';
-import { amIBlockedByUser } from '~/server/services/user.service';
 import { isImageOwner } from '~/server/services/util.service';
 import { getArticleImageHolds } from '~/server/services/article-image-holds';
 import { imageAllowedByItsModelSql } from '~/server/services/collection-cover-visibility';
@@ -152,6 +152,7 @@ import { getFilesByEntity } from './file.service';
 import { articleContentJson } from '~/server/utils/article-content-json';
 import { getContentMedia } from '~/server/services/article-content-cleanup.service';
 import { isProbeableMediaKey } from '~/server/utils/created-image-media-probe';
+import { findAbsentImages } from '~/server/services/article-absent-images';
 import {
   assertContentLinkHoldWritable,
   classifyUnlinkedContentUrls,
@@ -174,8 +175,10 @@ import {
   keyIssuers,
   MAX_KEYS,
   recordedKeys,
+  serverCopySql,
   urlScheme,
 } from '~/server/services/image-url-ownership';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { createNotification } from '~/server/services/notification.service';
 import { updateArticleNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { submitTextModeration } from '~/server/services/text-moderation.service';
@@ -944,10 +947,8 @@ export const getArticleById = async ({
 
     if (!article || !canViewArticle(article, { id: userId, isModerator }))
       throw throwNotFoundError(`No article with id ${id}`);
-    if (userId && !isModerator) {
-      const blocked = await amIBlockedByUser({ userId, targetUserId: article.userId });
-      if (blocked) throw throwNotFoundError(`No article with id ${id}`);
-    }
+    const blockedBy = await getUsersBlockingViewer({ id: userId, isModerator });
+    if (blockedBy.has(article.userId)) throw throwNotFoundError(`No article with id ${id}`);
 
     // Fetch connected images with ingestion status, and what the body needs to guard each by level.
     const imageConnections = await dbRead.imageConnection.findMany({
@@ -2418,6 +2419,21 @@ export async function assertArticleContentUrlsUsable({
 }) {
   const missing = await contentUrlsWithoutRows(content);
   const stored = new Set(storedContent ? getContentMedia(storedContent).map((m) => m.url) : []);
+  // A url this save adds may name an existing row; linking skips a copy already stored.
+  const added = [...new Set(getContentMedia(content).map((m) => m.url))].filter(
+    (url) => !stored.has(url)
+  );
+  if (added.length) {
+    // primary: guards the save, and a copy recorded moments ago must already refuse.
+    const rows = await dbWrite.image.findMany({
+      where: { url: { in: added } },
+      select: { id: true },
+    });
+    await assertNotDealFileImages(
+      rows.map((row) => row.id),
+      'used here'
+    );
+  }
   try {
     // Linking may hold any of these rather than link it, so the hold must be readable first.
     if (missing.length) await assertContentLinkHoldWritable();
@@ -2648,6 +2664,25 @@ export async function linkArticleContentImages({
       });
 
       const existingUrlMap = new Map(existingImages.map((img) => [img.url, img]));
+      // Still content, so never an orphan, but no connection: it serves its deal or review only.
+      const copyIds = existingImages.length
+        ? new Set(
+            (
+              await tx.$queryRaw<{ id: number }[]>`
+                SELECT i.id FROM "Image" i
+                WHERE i.id IN (${Prisma.join(existingImages.map((img) => img.id))})
+                  AND ${serverCopySql('i')}
+              `
+            ).map((row) => row.id)
+          )
+        : new Set<number>();
+      if (copyIds.size)
+        logToAxiom({
+          type: 'info',
+          name: 'article-content-copy-skipped',
+          message: 'skipped linking a server copy in article content',
+          payload: { articleId, count: copyIds.size },
+        });
 
       // Batch create: Missing images (upsert with unique constraint handles races)
       const missingMedia = contentImages.filter(
@@ -2681,7 +2716,7 @@ export async function linkArticleContentImages({
       // Batch upsert: ImageConnections
       for (const url of imageUrls) {
         const image = existingUrlMap.get(url);
-        if (!image) continue;
+        if (!image || copyIds.has(image.id)) continue;
 
         await tx.imageConnection.upsert({
           where: {
@@ -2704,7 +2739,7 @@ export async function linkArticleContentImages({
 
       // Queue images for ingestion
       const pendingExistingImages = existingImages.filter(
-        (img) => img.ingestion === ImageIngestionStatus.Pending
+        (img) => img.ingestion === ImageIngestionStatus.Pending && !copyIds.has(img.id)
       );
       imagesToIngest = [...newlyCreatedImages, ...pendingExistingImages];
     } else {
@@ -3825,31 +3860,55 @@ async function rearmArticleImages(images: RescanImage[], articleUserId: number, 
  * One retry round for an article at ingestion Error: re-queues its Error images, and its NotFound
  * ones when `includeNotFound`. Sends nothing, and says `deferred`, when the eligible images exceed
  * `budget`, unless `budget` is the whole tick's (`fullBudget`), which then takes the first ones.
+ * An Error image whose file is confirmed gone (`findAbsentImages`) is set NotFound instead, since a
+ * scan of it can only fail again; `gone` counts them, and the caller recomputes the article.
  */
 export async function retryArticleErrorImages({
   article,
   includeNotFound,
   budget,
   fullBudget,
+  absentImages = findAbsentImages,
 }: {
   article: { id: number; userId: number; coverId: number | null; bannerId: number | null };
   includeNotFound: boolean;
   budget: number;
   fullBudget: boolean;
-}): Promise<{ sent: number; deferred: boolean }> {
+  absentImages?: (images: { id: number; url: string }[]) => Promise<Set<number>>;
+}): Promise<{ sent: number; deferred: boolean; gone: number }> {
   const failed = (await articleRescanCandidates(article)).filter(
     (image) =>
       (image.ingestion === ImageIngestionStatus.Error ||
         (includeNotFound && image.ingestion === ImageIngestionStatus.NotFound)) &&
       canRescanArticleImage(image, article.userId)
   );
-  if (failed.length > budget && !fullBudget) return { sent: 0, deferred: true };
+  if (failed.length > budget && !fullBudget) return { sent: 0, deferred: true, gone: 0 };
+  const batch = failed.slice(0, budget);
+  const absent = await absentImages(
+    batch.filter((image) => image.ingestion === ImageIngestionStatus.Error)
+  );
+  const gone = await markArticleImagesNotFound([...absent], article.userId);
   const sent = await rearmArticleImages(
-    failed.slice(0, budget),
+    batch.filter((image) => !absent.has(image.id)),
     article.userId,
     'article-ingestion-error-retry'
   );
-  return { sent: sent.length, deferred: false };
+  return { sent: sent.length, deferred: false, gone: gone.size };
+}
+
+/** Sets NotFound on the images still at Error and still eligible (`rescanArticleImageWhere`); returns the ids it set. */
+async function markArticleImagesNotFound(imageIds: number[], articleUserId: number) {
+  if (!imageIds.length) return new Set<number>();
+  const set = await dbWrite.image.updateManyAndReturn({
+    where: {
+      id: { in: imageIds },
+      ...rescanArticleImageWhere(articleUserId),
+      ingestion: ImageIngestionStatus.Error,
+    },
+    data: { ingestion: ImageIngestionStatus.NotFound },
+    select: { id: true },
+  });
+  return new Set(set.map(({ id }) => id));
 }
 
 /**

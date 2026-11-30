@@ -6,6 +6,13 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type * as FliptClient from '~/server/flipt/client';
+import {
+  BASE_V,
+  OWNER_V,
+  UPDATE_V,
+  packageJson,
+  pnpmLock,
+} from './platform-update-dependency-files.fixture';
 
 /**
  * The staff platform-update check on a version's files (`platform-update-bundle-check.ts`), with
@@ -227,6 +234,8 @@ describe('checkPlatformUpdates', () => {
           reason: 'Fix the deprecated SDK call',
           by: 'mod-jane',
           paths: ['src/a.ts', 'src/new.ts'],
+          commitSha: sha,
+          baseCommitSha: BASE_SHA,
         },
       ],
     });
@@ -285,6 +294,8 @@ describe('checkPlatformUpdates', () => {
         reason: 'Fix the deprecated SDK call',
         by: 'mod-jane',
         paths: ['src/legacy.ts'],
+        commitSha: sha,
+        baseCommitSha: BASE_SHA,
       },
     ]);
   });
@@ -320,6 +331,8 @@ describe('checkPlatformUpdates', () => {
           reason: 'Fix the deprecated SDK call',
           by: 'mod-jane',
           paths: ['src/c.ts'],
+          commitSha: sha3,
+          baseCommitSha: BASE_SHA,
         },
       ],
     });
@@ -339,6 +352,95 @@ describe('checkPlatformUpdates', () => {
     expect(await checkPlatformUpdates({ appBlockId: APP, readFiles: v.readFiles })).toEqual({
       contained: [],
       missing: [],
+    });
+    // Invariant guard: never refused, so never named as from the official sender.
+    await expect(
+      assertBundleHasPlatformUpdates({ appBlockId: APP, readFiles: v.readFiles, allow: false })
+    ).resolves.toEqual({ missing: [], truncated: false });
+  });
+
+  it('🔴 the refusal names a verified-staff update as from CivitaiOfficial (App Assistant), never the staff username; a former-staff update is not named', async () => {
+    await addUpdate({
+      id: 'apu_exmod',
+      commitSha: staffCommit({ 'src/a.ts': UPDATE_TEXT }),
+      staff: EX_MOD,
+      paths: [{ path: 'src/a.ts', operation: 'update' }],
+      at: '2027-01-01T00:00:00Z',
+    });
+    const staffSha = staffCommit({ 'src/a.ts': UPDATE_TEXT });
+    await addUpdate({
+      id: 'apu_staff',
+      commitSha: staffSha,
+      paths: [{ path: 'src/a.ts', operation: 'update' }],
+      at: '2027-01-02T00:00:00Z',
+    });
+    const v = version({ 'src/a.ts': BASE_TEXT });
+    const err = (await assertBundleHasPlatformUpdates({
+      appBlockId: APP,
+      readFiles: v.readFiles,
+      allow: false,
+    }).catch((e: unknown) => e)) as InstanceType<typeof bundleCheck.PlatformUpdateMissingRefusal>;
+    expect(err).toBeInstanceOf(bundleCheck.PlatformUpdateMissingRefusal);
+    expect(err.message).toBe(
+      'this bundle does not contain a platform update from Civitai staff that has not shipped ' +
+        'yet: apu_staff by CivitaiOfficial (App Assistant) ("Fix the deprecated SDK call"): ' +
+        'src/a.ts. Merge it into the app and submit again, or submit with ' +
+        '--allow-unmerged-platform-update (allowUnmergedPlatformUpdate: true) to send it for ' +
+        'review without it; the moderator is shown what was left out'
+    );
+    expect(err.details).toEqual({
+      updates: [
+        {
+          id: 'apu_staff',
+          reason: 'Fix the deprecated SDK call',
+          by: 'CivitaiOfficial (App Assistant)',
+          paths: ['src/a.ts'],
+          commitSha: staffSha,
+          baseCommitSha: BASE_SHA,
+        },
+      ],
+    });
+    // The moderator record (stored, never the owner's) keeps the staff username.
+    const { missing } = await assertBundleHasPlatformUpdates({
+      appBlockId: APP,
+      readFiles: v.readFiles,
+      allow: true,
+    });
+    expect(bundleCheck.platformUpdatesMissingRecord(missing, 'override')).toEqual({
+      via: 'override',
+      updates: [{ id: 'apu_staff', by: 'mod-jane', paths: ['src/a.ts'] }],
+    });
+  });
+
+  it('🔴 the refusal names each update\'s commits, so the owner\'s client can apply it and submit again', async () => {
+    // A `merged` update no version shipped: `listPending` no longer offers it, so the refusal is
+    // the only place the owner's client learns which commits to apply.
+    const sha = staffCommit({ 'src/a.ts': UPDATE_TEXT });
+    await addUpdate({
+      id: 'apu_applyable',
+      commitSha: sha,
+      status: 'merged',
+      paths: [{ path: 'src/a.ts', operation: 'update' }],
+    });
+    const v = version({ 'src/a.ts': BASE_TEXT });
+    const err = (await assertBundleHasPlatformUpdates({
+      appBlockId: APP,
+      readFiles: v.readFiles,
+      allow: false,
+    }).catch((e: unknown) => e)) as InstanceType<typeof bundleCheck.PlatformUpdateMissingRefusal>;
+    expect(err).toBeInstanceOf(bundleCheck.PlatformUpdateMissingRefusal);
+    expect(err.details.updates.map((u) => [u.id, u.commitSha, u.baseCommitSha])).toEqual([
+      ['apu_applyable', sha, BASE_SHA],
+    ]);
+    // The moderator's stored record is unchanged by it.
+    const { missing } = await assertBundleHasPlatformUpdates({
+      appBlockId: APP,
+      readFiles: v.readFiles,
+      allow: true,
+    });
+    expect(bundleCheck.platformUpdatesMissingRecord(missing, 'override')).toEqual({
+      via: 'override',
+      updates: [{ id: 'apu_applyable', by: 'mod-jane', paths: ['src/a.ts'] }],
     });
   });
 
@@ -365,6 +467,8 @@ describe('checkPlatformUpdates', () => {
           reason: 'Fix the deprecated SDK call',
           by: 'mod-jane',
           paths: ['src/legacy.ts'],
+          commitSha: 'f'.repeat(40),
+          baseCommitSha: BASE_SHA,
           unreadable: true,
         },
       ],
@@ -383,7 +487,8 @@ describe('checkPlatformUpdates', () => {
     await expect(
       assertBundleHasPlatformUpdates({ appBlockId: APP, readFiles: v.readFiles, allow: false })
     ).rejects.toThrow(
-      'apu_lost by mod-jane ("Fix the deprecated SDK call"): src/legacy.ts [its files could not be ' +
+      'apu_lost by CivitaiOfficial (App Assistant) ("Fix the deprecated SDK call"): src/legacy.ts ' +
+        '[its files could not be ' +
         'read from the source repo; Civitai staff can withdraw it]. Merge it into the app'
     );
     expect(
@@ -395,6 +500,80 @@ describe('checkPlatformUpdates', () => {
         })
       ).missing
     ).toHaveLength(1);
+  });
+
+  describe('dependency files: the dependency changes the update makes, not the whole file', () => {
+    /** The source repo's base also carries the app's package.json and lockfile. */
+    async function bumpUpdate() {
+      const base = h.trees.get(`${SLUG}@${BASE_SHA}`)!;
+      h.blobs.set(`${SLUG}:blob-base-pkg`, Buffer.from(packageJson(BASE_V)));
+      h.blobs.set(`${SLUG}:blob-base-lock`, Buffer.from(pnpmLock(BASE_V)));
+      base.set('package.json', 'blob-base-pkg');
+      base.set('pnpm-lock.yaml', 'blob-base-lock');
+      const sha = staffCommit({
+        'package.json': packageJson(UPDATE_V),
+        'pnpm-lock.yaml': pnpmLock(UPDATE_V),
+      });
+      await addUpdate({
+        id: 'apu_deps',
+        commitSha: sha,
+        reason: 'Bump the platform SDKs',
+        paths: [
+          { path: 'package.json', operation: 'update' },
+          { path: 'pnpm-lock.yaml', operation: 'update' },
+        ],
+      });
+      return sha;
+    }
+
+    it('🔴 a bundle with the update’s versions and later dev-only lockfile bumps contains it', async () => {
+      await bumpUpdate();
+      const v = version({
+        'package.json': packageJson(OWNER_V),
+        'pnpm-lock.yaml': pnpmLock(OWNER_V),
+      });
+      expect(await checkPlatformUpdates({ appBlockId: APP, readFiles: v.readFiles })).toEqual({
+        contained: ['apu_deps'],
+        missing: [],
+      });
+      await expect(
+        assertBundleHasPlatformUpdates({ appBlockId: APP, readFiles: v.readFiles, allow: false })
+      ).resolves.toEqual({ missing: [], truncated: false });
+    });
+
+    it('🔴 an older @civitai/sdk is refused, and the refusal names the package and both versions', async () => {
+      await bumpUpdate();
+      const old = { ...OWNER_V, sdk: '0.33.7' };
+      const v = version({ 'package.json': packageJson(old), 'pnpm-lock.yaml': pnpmLock(old) });
+      await expect(
+        assertBundleHasPlatformUpdates({ appBlockId: APP, readFiles: v.readFiles, allow: false })
+      ).rejects.toThrow(
+        'apu_deps by CivitaiOfficial (App Assistant) ("Bump the platform SDKs"): package.json, ' +
+          'pnpm-lock.yaml ' +
+          '[package.json: @civitai/sdk (dependencies) must be 0.34.0, bundle has 0.33.7; ' +
+          'pnpm-lock.yaml: @civitai/sdk must resolve to 0.34.0, bundle has 0.33.7]. Merge it into the app'
+      );
+    });
+
+    it('🔴 an unparseable lockfile is refused (fail closed)', async () => {
+      const sha = await bumpUpdate();
+      const v = version({
+        'package.json': packageJson(OWNER_V),
+        'pnpm-lock.yaml': `${pnpmLock(OWNER_V)}\n  '@civitai/sdk@0.34.0: {[unclosed\n`,
+      });
+      const check = await checkPlatformUpdates({ appBlockId: APP, readFiles: v.readFiles });
+      expect(check?.contained).toEqual([]);
+      expect(check?.missing).toEqual([
+        {
+          id: 'apu_deps',
+          reason: 'Bump the platform SDKs',
+          by: 'mod-jane',
+          paths: ['pnpm-lock.yaml'],
+          commitSha: sha,
+          baseCommitSha: BASE_SHA,
+        },
+      ]);
+    });
   });
 
   it('🔴 checks at most the cap, the OLDEST first; past it the check says truncated and logs', async () => {

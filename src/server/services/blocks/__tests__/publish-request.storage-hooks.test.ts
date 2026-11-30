@@ -647,11 +647,21 @@ describe('staff platform updates', () => {
 
   const PU_MESSAGE =
     'this bundle does not contain a platform update from Civitai staff that has not shipped yet: ' +
-    'apu_int by mod-jane ("Fix the deprecated SDK call"): src/a.ts. Merge it into the app and ' +
+    'apu_int by CivitaiOfficial (App Assistant) ("Fix the deprecated SDK call"): src/a.ts. Merge ' +
+    'it into the app and ' +
     'submit again, or submit with --allow-unmerged-platform-update (allowUnmergedPlatformUpdate: ' +
     'true) to send it for review without it; the moderator is shown what was left out';
+  // What the owner is sent (the refusal's `details`): the official sender, never the staff
+  // member's username (operator decision). The moderator record below keeps the username.
   const PU_MISSING = [
-    { id: 'apu_int', reason: 'Fix the deprecated SDK call', by: 'mod-jane', paths: ['src/a.ts'] },
+    {
+      id: 'apu_int',
+      reason: 'Fix the deprecated SDK call',
+      by: 'CivitaiOfficial (App Assistant)',
+      paths: ['src/a.ts'],
+      commitSha: PU_UPDATE_SHA,
+      baseCommitSha: PU_BASE_SHA,
+    },
   ];
   const PU_RECORD = (via: 'override' | 'push') => ({
     via,
@@ -790,8 +800,9 @@ describe('staff platform updates', () => {
       expect(result.advisories).toContainEqual({
         code: 'platform-update-missing',
         message:
-          'Submitted without a platform update from Civitai staff: apu_int by mod-jane ("Fix the ' +
-          'deprecated SDK call"): src/a.ts. The moderator reviewing this version is shown what it left out.',
+          'Submitted without a platform update from Civitai staff: apu_int by CivitaiOfficial ' +
+          '(App Assistant) ("Fix the deprecated SDK call"): src/a.ts. The moderator reviewing this ' +
+          'version is shown what it left out.',
       });
       // The review line reads exactly what the puSubmit wrote (writer → reader, one fixture).
       expect(await reviewLines(createdFileSummary())).toEqual([
@@ -1011,8 +1022,9 @@ describe('staff platform updates', () => {
         {
           code: 'platform-update-missing',
           message:
-            'This commit does not contain a platform update from Civitai staff: apu_int by mod-jane ' +
-            '("Fix the deprecated SDK call"): src/a.ts. It was recorded for review anyway, and the ' +
+            'This commit does not contain a platform update from Civitai staff: apu_int by ' +
+            'CivitaiOfficial (App Assistant) ("Fix the deprecated SDK call"): src/a.ts. It was ' +
+            'recorded for review anyway, and the ' +
             'moderator is shown what it left out. Merge it and push again.',
         },
       ]);
@@ -1054,6 +1066,175 @@ describe('staff platform updates', () => {
       expect(createdFileSummary()).not.toHaveProperty('platformUpdatesMissing');
       expect(result.advisories).toEqual([]);
       expect(updateQueries()).toHaveLength(1);
+    });
+  });
+});
+
+/**
+ * App Storage EXTENSIONS at submit, through this file's harness (the same storage-check seam as the
+ * hooks above). The reasons themselves are pinned on the pure check (`storage-extends.test.ts`);
+ * these pin that `submitVersion` runs it against the source app's approved row read from the db,
+ * on the submitter, and that a source changing after an extension was approved never locks the
+ * extending app out (red before the source checks were limited to introduced extensions).
+ */
+describe('submitVersion — App Storage extensions', () => {
+  const EXT = { from: 'notes-app', collection: 'records' };
+  const IMPORTS = [{ from: 'notes-app', collections: ['records'], access: 'read' }];
+  const EXTRA = {
+    scopes: ['apps:storage', 'apps:storage:import'],
+    scopeJustifications: { 'apps:storage:import': 'Reads your notes in Notes to annotate them' },
+  };
+  const NOTES = {
+    visibility: 'private',
+    extends: EXT,
+    schema: { type: 'object', properties: { rating: {} } },
+  };
+  const records = (properties: Record<string, unknown>) => ({
+    blockId: 'notes-app',
+    storage: { collections: { records: { visibility: 'private', schema: { properties } } } },
+  });
+  let sources = new Map<string, unknown>();
+  const submitExtending = () =>
+    submit(
+      { collections: { cards: { visibility: 'private' }, notes: NOTES }, imports: IMPORTS },
+      undefined,
+      EXTRA
+    );
+  const sourceLookups = () =>
+    (dbMock.dbRead.appBlock.findMany.mock.calls as unknown[][])
+      .map(([args]) => (args as { where?: { blockId?: { in?: string[] } } }).where)
+      .filter((where) => where?.blockId?.in !== undefined);
+
+  beforeEach(() => {
+    h.features.extensions = true;
+    sources = new Map([['notes-app', records({ title: {} })]]);
+    dbMock.dbRead.appBlock.findMany.mockImplementation((async (args: {
+      where?: { blockId?: { in?: string[] } };
+    }) =>
+      (args.where?.blockId?.in ?? []).flatMap((blockId) =>
+        sources.has(blockId) ? [{ blockId, manifest: sources.get(blockId) }] : []
+      )) as never);
+  });
+  afterEach(() => {
+    h.features.extensions = false;
+  });
+
+  it('🔴 refuses a new extension whose source app has no approved version, before anything is written', async () => {
+    sources = new Map();
+    const err = await rejection(submitExtending());
+    expect(err?.name).toBe('StorageExtendsRefusal');
+    expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_base_not_found' }]);
+    expect(sourceLookups()).toEqual([{ blockId: { in: ['notes-app'] }, status: 'approved' }]);
+    expectNothingWritten();
+  });
+
+  it('🔴 gates a new extension on the SUBMITTER in app-blocks-storage-extensions', async () => {
+    h.isFlipt.mockResolvedValue(false);
+    const err = await rejection(submitExtending());
+    expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_in_cohort' }]);
+    expect(h.isFlipt).toHaveBeenCalledWith(
+      'app-blocks-storage-extensions',
+      String(AUTHOR),
+      expect.objectContaining({ userId: String(AUTHOR) })
+    );
+    expectNothingWritten();
+  });
+
+  it('queues a version adding an extension of an approved, exportable source', async () => {
+    await expect(submitExtending()).resolves.toBeDefined();
+    expect(sourceLookups()).toEqual([{ blockId: { in: ['notes-app'] }, status: 'approved' }]);
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+  });
+
+  // A pushed commit never passes `submitVersion`: the push path runs the same check, gated on the
+  // PUSHER (the actor who introduced the `extends`), not the owner the row is filed under.
+  describe('recordPendingFromPush', () => {
+    const pushExtending = (pusherUserId: number | null) =>
+      recordPendingFromPush({
+        slug: SLUG,
+        sha: '89abcdef0123456789abcdef0123456789abcdef',
+        appBlockId: EXISTING_APP,
+        manifest: {
+          blockId: SLUG,
+          version: '2.0.0',
+          ...EXTRA,
+          storage: {
+            collections: { cards: { visibility: 'private' }, notes: NOTES },
+            imports: IMPORTS,
+          },
+        },
+        version: '2.0.0',
+        pusherUserId,
+      });
+    /** The extensions cohort holds exactly these users. */
+    const cohort = (...ids: number[]) =>
+      h.isFlipt.mockImplementation(async (_flag: string, entityId: string) =>
+        ids.map(String).includes(entityId)
+      );
+
+    it('🔴 refuses a pushed extension from a pusher outside the cohort, though the owner is in it, recording nothing', async () => {
+      cohort(AUTHOR);
+      const err = await rejection(pushExtending(PUSHER));
+      expect(err?.name).toBe('StorageExtendsRefusal');
+      expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_in_cohort' }]);
+      expect(h.isFlipt).toHaveBeenCalledWith(
+        'app-blocks-storage-extensions',
+        String(PUSHER),
+        expect.anything()
+      );
+      expect(h.getSessionUserById).not.toHaveBeenCalledWith(AUTHOR);
+      expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
+      expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('🔴 refuses a pushed extension when the pusher does not resolve to a user (fails closed)', async () => {
+      const err = await rejection(pushExtending(null));
+      expect(err?.problems).toEqual([{ collection: 'notes', reason: 'extends_not_in_cohort' }]);
+      expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('records a pushed extension from a pusher in the cohort, the owner outside it', async () => {
+      cohort(PUSHER);
+      const res = await pushExtending(PUSHER);
+      expect(res.publishRequestId).toMatch(/^pubreq_/);
+      expect(sourceLookups()).toEqual([{ blockId: { in: ['notes-app'] }, status: 'approved' }]);
+      expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('an app whose approved version already extends the source', () => {
+    beforeEach(() => {
+      const approved = {
+        ...V1_MANIFEST,
+        storage: {
+          collections: { cards: { visibility: 'private' }, notes: NOTES },
+          imports: IMPORTS,
+        },
+      };
+      dbMock.dbRead.appBlockPublishRequest.findFirst.mockImplementation((async (args: {
+        where: { status?: string };
+      }) =>
+        args.where.status === 'approved'
+          ? { manifest: approved, fileSummary: { files: [] } }
+          : null) as never);
+      dbMock.dbWrite.appBlock.findFirst.mockResolvedValue({ id: EXISTING_APP, manifest: approved });
+      dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+        { id: 'pubreq_v1', manifest: approved },
+      ]);
+    });
+
+    it.each<[string, () => void]>([
+      [
+        'the source has since declared a property the extension declares',
+        () => (sources = new Map([['notes-app', records({ title: {}, rating: {} })]])),
+      ],
+      ['the source app is no longer approved', () => (sources = new Map())],
+    ])('🔴 can still ship a new version when %s', async (_label, arrange) => {
+      arrange();
+      await expect(submitExtending()).resolves.toBeDefined();
+      expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+      // A kept extension is not re-judged against its source.
+      expect(sourceLookups()).toEqual([]);
     });
   });
 });

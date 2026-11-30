@@ -11,15 +11,11 @@ import {
   setFeedGoTransportEnabled,
   setFeedGoTransportInfiniteEnabled,
   setFeedGoTransportModelGetAllEnabled,
-  setFeedGoTransportSignedOutEnabled,
-  setFeedGoTransportSignedOutInfiniteEnabled,
-  setFeedGoTransportSignedOutModelGetAllEnabled,
 } from '~/utils/trpc-go-transport';
 import {
   SHADOW_COMPARE_PROCEDURES,
   resetShadowCompareSession,
   setClientShadowCompareEnabled,
-  setClientShadowCompareSignedOutEnabled,
 } from '~/utils/trpc-shadow-compare';
 
 /**
@@ -49,6 +45,8 @@ type Reply = {
   servedBy?: string | null;
   /** The edge cache's verdict header (`cf-cache-status`) on this leg; none unless set. */
   cache?: string;
+  /** feed-go's release header (`x-feed-go-version`) on this leg; none unless set. */
+  version?: string;
 };
 type Sent = {
   leg: Leg;
@@ -93,14 +91,6 @@ const ERROR_500_BODY = JSON.stringify({
   },
 });
 
-/** The signed-out cohort's three transport flags and its shadow flag, together. */
-function signedOutShadow(enabled: boolean) {
-  setFeedGoTransportSignedOutEnabled(enabled);
-  setFeedGoTransportSignedOutModelGetAllEnabled(enabled);
-  setFeedGoTransportSignedOutInfiniteEnabled(enabled);
-  setClientShadowCompareSignedOutEnabled(enabled);
-}
-
 const gate = () => {
   let open: () => void = () => undefined;
   const promise = new Promise<void>((resolve) => (open = resolve));
@@ -120,7 +110,6 @@ beforeEach(() => {
   setFeedGoTransportModelGetAllEnabled(false);
   setFeedGoTransportInfiniteEnabled(false);
   setClientShadowCompareEnabled(false);
-  signedOutShadow(false);
   resetShadowCompareSession();
   vi.useFakeTimers({ toFake: ['performance'] });
   fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -148,6 +137,7 @@ beforeEach(() => {
     if (leg === 'go' && reply.servedBy !== null)
       headers['x-feed-go-served'] = reply.servedBy ?? 'go';
     if (reply.cache) headers['cf-cache-status'] = reply.cache;
+    if (reply.version !== undefined) headers['x-feed-go-version'] = reply.version;
     return new Response(reply.body, { status: reply.status, headers });
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -159,7 +149,6 @@ afterEach(() => {
   setFeedGoTransportModelGetAllEnabled(false);
   setFeedGoTransportInfiniteEnabled(false);
   setClientShadowCompareEnabled(false);
-  signedOutShadow(false);
   resetShadowCompareSession();
   delete (globalThis as { window?: unknown }).window;
   vi.useRealTimers();
@@ -212,7 +201,7 @@ const nodeRequests = () => sent.filter((s) => s.leg === 'node');
 
 type Push = [
   { type: string; values: Record<string, number> },
-  { skipDedupe: boolean; context: Record<string, string> }
+  { skipDedupe: boolean; context: Record<string, string> },
 ];
 const shadowPushes = () =>
   (h.pushMeasurement.mock.calls as unknown as Push[]).filter(
@@ -484,8 +473,7 @@ describe('verdicts', () => {
       '{"result":{"data":{"json":{"items":[{"id":4101,"createdAt":"2026-11-20T08:00:00.000Z","user":{"id":9,"cosmetics":[{"id":7}]}},{"id":4102,"createdAt":"2026-11-21T08:00:00.000Z","user":{"id":9,"cosmetics":[{"id":7}]}}],"nextCursor":"n-88"},"meta":{"values":{"items.0.createdAt":["Date"],"items.1.createdAt":["Date"]},"v":1}}}}';
 
     it('a body differing only in referentialEqualities is a match, each side its own byte length', async () => {
-      browser(false);
-      signedOutShadow(true);
+      shadowOn();
       replies.node.body = NODE_WITH_REFEQ;
       replies.go.body = GO_SAME_VALUE;
       await callQuery(INFINITE, INFINITE_INPUT);
@@ -504,7 +492,6 @@ describe('verdicts', () => {
         control_status: '200',
         candidate_status: '200',
         candidate_served_by: 'go',
-        viewer: 'signed_out',
       });
     });
 
@@ -559,6 +546,98 @@ describe('verdicts', () => {
         diff_path: '$.result.data.meta',
         diff_kind: 'missing_in_candidate',
       });
+    });
+  });
+
+  // An answer that is not edge-cacheable is devalue on both legs: `result.data` is one string, so a
+  // text walk could only say "differs at $.result.data". The decoded values are compared instead.
+  describe('devalue answers', () => {
+    const answer = (devalue: string) => JSON.stringify({ result: { data: devalue } });
+    // Node shares the creator's `user` object between the two images (index 5 twice).
+    const NODE_DEVALUE = answer(
+      '[{"items":1,"nextCursor":14},[2,11],{"id":3,"createdAt":4,"user":5},4101,["Date","2026-11-20T08:00:00.000Z"],{"id":6,"username":7,"cosmetics":8},9,"artist_nine",[9],{"id":10},7,{"id":12,"createdAt":13,"user":5},4102,["Date","2026-11-21T08:00:00.000Z"],"n-88"]'
+    );
+    // The same value with the user written twice (indexes 5 and 14): other bytes.
+    const GO_SAME_VALUE_DEVALUE = answer(
+      '[{"items":1,"nextCursor":17},[2,11],{"id":3,"createdAt":4,"user":5},4101,["Date","2026-11-20T08:00:00.000Z"],{"id":6,"username":7,"cosmetics":8},9,"artist_nine",[9],{"id":10},7,{"id":12,"createdAt":13,"user":14},4102,["Date","2026-11-21T08:00:00.000Z"],{"id":6,"username":7,"cosmetics":15},[16],{"id":10},"n-88"]'
+    );
+    // GO_SAME_VALUE_DEVALUE with items[1].id 41020.
+    const GO_OTHER_ID_DEVALUE = answer(
+      '[{"items":1,"nextCursor":17},[2,11],{"id":3,"createdAt":4,"user":5},4101,["Date","2026-11-20T08:00:00.000Z"],{"id":6,"username":7,"cosmetics":8},9,"artist_nine",[9],{"id":10},7,{"id":12,"createdAt":13,"user":14},41020,["Date","2026-11-21T08:00:00.000Z"],{"id":6,"username":7,"cosmetics":15},[16],{"id":10},"n-88"]'
+    );
+
+    it('two bodies of the same value in different bytes are a match, each side its own byte length', async () => {
+      shadowOn();
+      replies.node.body = NODE_DEVALUE;
+      replies.go.body = GO_SAME_VALUE_DEVALUE;
+      await callQuery(INFINITE, INFINITE_INPUT);
+      await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
+      const [payload, options] = shadowPushes()[0];
+      expect(payload.values).toEqual({
+        control_ms: 0,
+        candidate_ms: 0,
+        control_bytes: 317,
+        candidate_bytes: 378,
+      });
+      expect(options.context).toEqual({
+        procedure: 'image.getInfinite',
+        candidate: 'go-transport',
+        verdict: 'match',
+        control_status: '200',
+        candidate_status: '200',
+        candidate_served_by: 'go',
+      });
+    });
+
+    it('a value difference is a mismatch at the decoded path, not at $.result.data', async () => {
+      shadowOn();
+      replies.node.body = NODE_DEVALUE;
+      replies.go.body = GO_OTHER_ID_DEVALUE;
+      await callQuery(INFINITE, INFINITE_INPUT);
+      await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
+      expect(shadowPushes()[0][1].context).toEqual({
+        procedure: 'image.getInfinite',
+        candidate: 'go-transport',
+        verdict: 'mismatch',
+        control_status: '200',
+        candidate_status: '200',
+        candidate_served_by: 'go',
+        diff_path: '$.result.data.items[1].id',
+        diff_kind: 'value',
+      });
+    });
+
+    // Invariant guard, not regression coverage: this was already the answer before devalue answers were
+    // decoded. It pins that a format split between the legs is still compared as text.
+    it('a devalue control against a superjson candidate is a mismatch at $.result.data, kind type', async () => {
+      shadowOn();
+      replies.node.body = NODE_DEVALUE;
+      replies.go.body = CONTROL_BODY;
+      await callQuery(INFINITE, INFINITE_INPUT);
+      await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
+      expect(shadowPushes()[0][1].context).toMatchObject({
+        verdict: 'mismatch',
+        diff_path: '$.result.data',
+        diff_kind: 'type',
+      });
+    });
+
+    it('no decoded value reaches the beacon', async () => {
+      const SENTINEL = 'zq-devalue-sentinel-5521';
+      shadowOn();
+      replies.node.body = answer(`[{"items":1},[2],{"id":3,"username":4},4101,"${SENTINEL}-a"]`);
+      replies.go.body = answer(`[{"items":1},[2],{"id":3,"username":4},4101,"${SENTINEL}-b"]`);
+      await callQuery(INFINITE, INFINITE_INPUT);
+      await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
+      // Positive control: the walk reached the differing value.
+      expect(shadowPushes()[0][1].context).toMatchObject({
+        verdict: 'mismatch',
+        diff_path: '$.result.data.items[0].username',
+        diff_kind: 'value',
+      });
+      for (const call of h.pushMeasurement.mock.calls) {
+        expect(JSON.stringify(call)).not.toContain(SENTINEL);
+      }
     });
   });
 
@@ -994,15 +1073,12 @@ describe('a pluggable candidate', () => {
 });
 
 /**
- * The signed-out cohort: a browser rendered as signed out shadows only under its own flags
- * (`clientShadowCompareSignedOut` with that procedure's signed-out transport flag), and its beacon
- * says so (`viewer: 'signed_out'`) and carries both legs' edge-cache verdicts, since a signed-out
- * answer can be a stored copy on either path.
+ * Both legs' edge-cache verdicts ride on the beacon, since either leg can be a stored copy on its
+ * own path.
  */
-describe('signed out', () => {
-  it('shadows under the signed-out flags, beaconing viewer and both cache verdicts', async () => {
-    browser(false);
-    signedOutShadow(true);
+describe('edge-cache verdicts', () => {
+  it('beacons both legs\' cache verdicts', async () => {
+    shadowOn();
     replies.node = { status: 200, body: CONTROL_BODY, cache: 'HIT' };
     replies.go = { status: 200, body: CONTROL_BODY, cache: 'MISS' };
     const outcome = await callQuery(INFINITE, INFINITE_INPUT);
@@ -1016,55 +1092,79 @@ describe('signed out', () => {
       control_status: '200',
       candidate_status: '200',
       candidate_served_by: 'go',
-      viewer: 'signed_out',
       control_cache: 'hit',
       candidate_cache: 'miss',
     });
   });
 
   it('an unknown cache verdict is beaconed as other, an absent one not at all', async () => {
-    browser(false);
-    signedOutShadow(true);
+    shadowOn();
     replies.node = { status: 200, body: CONTROL_BODY, cache: 'SOMETHING-NEW' };
     await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     const { context } = shadowPushes()[0][1];
     expect(context.control_cache).toBe('other');
     expect('candidate_cache' in context).toBe(false);
-    expect(context.viewer).toBe('signed_out');
   });
+});
 
-  it('the signed-in shadow and transport flags do not shadow a signed-out browser', async () => {
-    browser(false);
-    allTransport(true);
-    setClientShadowCompareEnabled(true);
-    await callQuery(INFINITE, INFINITE_INPUT);
-    await settleAll();
-    expect(shadowPushes()).toHaveLength(0);
-    expect(sent.map((s) => s.leg)).toEqual(['node']);
-  });
-
-  it('the signed-out flags do not shadow a signed-in browser, whose beacon stays as it was', async () => {
-    browser(true);
-    signedOutShadow(true);
-    await callQuery(INFINITE, INFINITE_INPUT);
-    await settleAll();
-    expect(shadowPushes()).toHaveLength(0);
-    expect(sent.map((s) => s.leg)).toEqual(['node']);
-
-    // Positive control: the signed-in flags do shadow it, with no `viewer` on the beacon.
+/**
+ * feed-go sends `x-feed-go-version` on every answer, and any cache stores it with the body, so a
+ * stored answer still names the release that produced it. Each leg's is beaconed as a short value.
+ */
+describe('feed-go version', () => {
+  it('beacons the version of the candidate leg, and no control field when the control sent none', async () => {
     shadowOn();
+    replies.go = { status: 200, body: CONTROL_BODY, version: '0.0.51' };
     await callQuery(INFINITE, INFINITE_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
-    expect('viewer' in shadowPushes()[0][1].context).toBe(false);
+    expect(shadowPushes()[0][1].context).toEqual({
+      procedure: 'image.getInfinite',
+      candidate: 'go-transport',
+      verdict: 'match',
+      control_status: '200',
+      candidate_status: '200',
+      candidate_served_by: 'go',
+      candidate_go_version: '0.0.51',
+    });
   });
 
-  it('the signed-out transport flag alone (shadow flag off) sends the Go leg only', async () => {
-    browser(false);
-    setFeedGoTransportSignedOutInfiniteEnabled(true);
+  it('beacons the version of each leg, on a mismatch too', async () => {
+    shadowOn();
+    replies.node = { status: 200, body: CONTROL_BODY, cache: 'HIT', version: '0.0.50' };
+    replies.go = { status: 200, body: CANDIDATE_BODY, cache: 'MISS', version: '0.0.52-dev' };
+    await callQuery(MODELS, MODELS_INPUT);
+    await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
+    const { context } = shadowPushes()[0][1];
+    expect(context.verdict).toBe('mismatch');
+    expect(context.control_go_version).toBe('0.0.50');
+    expect(context.candidate_go_version).toBe('0.0.52-dev');
+    expect(context.control_cache).toBe('hit');
+    expect(context.candidate_cache).toBe('miss');
+  });
+
+  it('beacons the version of a handed-back candidate too', async () => {
+    shadowOn();
+    replies.go = { status: 200, body: CONTROL_BODY, servedBy: 'node', version: '0.0.49' };
     await callQuery(INFINITE, INFINITE_INPUT);
-    await settleAll();
-    expect(shadowPushes()).toHaveLength(0);
-    expect(sent.map((s) => s.leg)).toEqual(['go']);
+    await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
+    const { context } = shadowPushes()[0][1];
+    expect(context.verdict).toBe('candidate_fallback');
+    expect(context.candidate_served_by).toBe('node');
+    expect(context.candidate_go_version).toBe('0.0.49');
+  });
+
+  it.each([
+    ['dev', 'dev'],
+    ['1.2.3', '1.2.3'],
+    ['someone@example.com', 'other'],
+    ['1.2.3-' + 'x'.repeat(40), 'other'],
+    ['v1.2.3', 'other'],
+  ])('beacons %j as %j', async (sentVersion, beaconed) => {
+    shadowOn();
+    replies.go = { status: 200, body: CONTROL_BODY, version: sentVersion };
+    await callQuery(INFINITE, INFINITE_INPUT);
+    await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
+    expect(shadowPushes()[0][1].context.candidate_go_version).toBe(beaconed);
   });
 });

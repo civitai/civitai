@@ -15,12 +15,14 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitesearch"
 )
 
@@ -293,7 +295,7 @@ func TestServeSearchFallbacks(t *testing.T) {
 		host                     string
 	}{
 		{name: "the SFW host with text", path: searchToolsPath, body: `{"q":"cat"}`, reason: "search-profanity", host: "green.example.test"},
-		{name: "the SFW host, any query's text", path: "/api/search/multi-search", body: `{"queries":[{"indexUid":"tools_v2"},{"indexUid":"tools_v2","q":" "}]}`, reason: "search-profanity", host: "green.example.test"},
+		{name: "the SFW host, any query's text", path: "/api/search/multi-search", body: `{"queries":[{"indexUid":"tools_v2","q":" "},{"indexUid":"tools_v2","q":"cat"}]}`, reason: "search-profanity", host: "green.example.test"},
 		{name: "an API key", path: searchToolsPath, body: searchToolsBody, reason: "bearer-token", headers: map[string]string{"Authorization": "Bearer k"}},
 		{name: "a query token", path: searchToolsPath + "?token=k", body: searchToolsBody, reason: "bearer-token"},
 		{name: "an etag query", path: searchToolsPath + "?etag=1", body: searchToolsBody, reason: "search-etag"},
@@ -343,6 +345,101 @@ func TestSearchShadowComputesTextOnTheSFWSite(t *testing.T) {
 	}
 	if _, err := s.searchCompute(true)(context.Background(), r); fallback.Reason(err) != "search-profanity" {
 		t.Fatalf("serving, SFW site, text: %v, want search-profanity", err)
+	}
+}
+
+type searchFlag struct{ on, off bool }
+
+func (f searchFlag) On() bool  { return f.on }
+func (f searchFlag) Off() bool { return f.off }
+
+type searchRows map[string]string
+
+func (c searchRows) Get(_ context.Context, key string) *redis.StringCmd {
+	if v, ok := c[key]; ok {
+		return redis.NewStringResult(v, nil)
+	}
+	return redis.NewStringResult("", redis.Nil)
+}
+
+// The public route on the SFW site serves a query the profanity check proves clean, and hands back
+// one it refuses or cannot prove (non-ASCII text; the list unread): each counted under its verdict.
+// A query of whitespace only is no text, as Node trims it, so it is served even with no checker.
+func TestServeSearchProfanityCheck(t *testing.T) {
+	data, err := profanity.Shipped()
+	if err != nil {
+		t.Fatal(err)
+	}
+	noRow := searchRows{profanity.KeyPrefix + profanity.TypeBenign: `{"type":"ProfanityBenignWord","data":[]}`}
+	for _, c := range []struct {
+		name, body, reason string // reason "": served
+		rows               searchRows
+		flag               searchFlag
+		nilChecker         bool
+		unicode            bool // FEED_GO_SEARCH_PROFANITY_UNICODE
+		verdict, why       string
+	}{
+		{name: "clean", body: `{"q":"cat"}`, rows: noRow, flag: searchFlag{off: true}, verdict: "clean"},
+		{name: "clean, multi-search", body: `{"queries":[{"indexUid":"tools_v2","q":"cat"},{"indexUid":"tools_v2","q":"dog"}]}`, rows: noRow, flag: searchFlag{off: true}, verdict: "clean"},
+		{name: "profane", body: `{"q":"ass"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, verdict: "profane"},
+		{name: "profane in one query of two", body: `{"queries":[{"indexUid":"tools_v2","q":"cat"},{"indexUid":"tools_v2","q":"ass"}]}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, verdict: "profane"},
+		{name: "non-ASCII", body: `{"q":"café"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, verdict: "unproven", why: profanity.ReasonText},
+		{name: "non-ASCII, unicode: clean", body: `{"q":"café"}`, rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "clean"},
+		{name: "full-width, unicode: profane", body: `{"q":"\uff50\uff4f\uff52\uff4e"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "profane"},
+		{name: "Unicode spaces only, unicode: no text", body: `{"q":"\u3000\u00a0"}`, rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "clean"},
+		{name: "U+FFFD, unicode: unproven", body: `{"q":"p\ufffdrn"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "unproven", why: profanity.ReasonTextInvalid},
+		{name: "lone surrogate escape, unicode: unproven", body: `{"q":"p\ud800rn"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "unproven", why: profanity.ReasonTextInvalid},
+		{name: "list not cached", body: `{"q":"cat"}`, reason: "search-profanity", rows: searchRows{}, flag: searchFlag{off: true}, verdict: "unproven", why: profanity.ReasonListMiss},
+		{name: "flag unknown", body: `{"q":"cat"}`, reason: "search-profanity", rows: noRow, verdict: "unproven", why: profanity.ReasonFlag},
+		{name: "whitespace only, no checker", body: `{"q":" \t"}`, nilChecker: true, verdict: "clean"},
+		{name: "text, no checker", body: `{"q":"cat"}`, reason: "search-profanity", nilChecker: true, verdict: "unproven", why: profanity.ReasonUnconfigured},
+	} {
+		reg := prometheus.NewRegistry()
+		s, up, _, node := searchServer(t, reg, true)
+		counts := profanity.NewMetrics(reg)
+		if c.nilChecker {
+			s.SearchProfanity = nil
+		} else {
+			s.SearchProfanity = &profanity.Checker{Data: data, Redis: c.rows, Flag: c.flag, Verdicts: counts, Unicode: c.unicode}
+		}
+		r := searchRequest(searchToolsPath, c.body, nil)
+		if strings.Contains(c.body, "queries") {
+			r = searchRequest("/api/search/multi-search", c.body, nil)
+		}
+		r.Host = "green.example.test"
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, r)
+		if c.reason == "" {
+			if w.Code != http.StatusOK || node.calls != 0 || len(up.calls) != 1 {
+				t.Errorf("%s: code %d node %d backend %d, want served", c.name, w.Code, node.calls, len(up.calls))
+			}
+		} else if w.Code != http.StatusTeapot || node.calls != 1 || fallbackCount(t, reg, c.reason) != 1 || len(up.calls) != 0 {
+			t.Errorf("%s: code %d node %d backend %d, want handed back under %s", c.name, w.Code, node.calls, len(up.calls), c.reason)
+		}
+		if !c.nilChecker {
+			if got := testutil.ToFloat64(counts.WithLabelValues("serve", c.verdict, c.why)); got != 1 {
+				t.Errorf("%s: serve/%s/%s = %v, want 1", c.name, c.verdict, c.why, got)
+			}
+		}
+	}
+}
+
+// On a red-host request the check does not run: nothing is read and nothing counted.
+func TestSearchProfanityOnlyOnTheSFWSite(t *testing.T) {
+	counts := profanity.NewMetrics(nil)
+	s := &Server{SearchProfanity: &profanity.Checker{Verdicts: counts}}
+	req, err := sitesearch.ParseBody(sitesearch.RouteSearch, "tools_v2", []byte(`{"q":"ass"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := s.searchProfanityVerdict(context.Background(), true, "red", req); v != profanity.Clean {
+		t.Fatalf("red host: %s, want clean (the check does not run)", v)
+	}
+	if v := s.searchProfanityVerdict(context.Background(), true, "green", req); v != profanity.Unproven {
+		t.Fatalf("green host, no lists: %s, want unproven", v)
+	}
+	if got := testutil.ToFloat64(counts.WithLabelValues("serve", "unproven", profanity.ReasonUnconfigured)); got != 1 {
+		t.Fatalf("counted %v, want only the green check", got)
 	}
 }
 
@@ -461,6 +558,102 @@ func TestSearchShadowCompares(t *testing.T) {
 		}
 		if len(up.calls) != 0 {
 			t.Errorf("%s: the shadow called the backend", c.name)
+		}
+	}
+}
+
+// Every shadow sample is counted once in feed_go_shadow_servable_total under what the public route
+// would have done with it: servable, else the first hand-back serving reaches, in serving's order (the
+// region before the compute; in the compute, a credential before the etag query, the etag query before
+// the body, the profanity refusal after it). The sample is computed either way. (A blocked region
+// reaches a sample only when the two runtimes' region rules disagree: Node answers it before sampling.)
+func TestSearchShadowCountsServable(t *testing.T) {
+	rules, err := config.RegionBlockRules("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, path, input, host, country, reason string
+		computed                                 bool
+	}{
+		{name: "the other site, text", path: searchToolsPath, input: `{"q":"cat"}`, host: "red.example.test", reason: "servable", computed: true},
+		{name: "the SFW site, no text", path: searchToolsPath, input: `{"limit":5}`, host: "green.example.test", reason: "servable", computed: true},
+		{name: "the SFW site, text", path: searchToolsPath, input: `{"q":"cat"}`, host: "green.example.test", reason: "search-profanity", computed: true},
+		{name: "an etag query", path: searchToolsPath + "?etag=1", input: `{"q":"cat"}`, host: "red.example.test", reason: "search-etag", computed: true},
+		{name: "an etag query before the SFW site's text", path: searchToolsPath + "?etag=1", input: `{"q":"cat"}`, host: "green.example.test", reason: "search-etag", computed: true},
+		{name: "an etag query before an unknown key", path: searchToolsPath + "?etag=1", input: `{"q":"cat","vector":[1]}`, host: "red.example.test", reason: "search-etag"},
+		{name: "a query token before the etag query", path: searchToolsPath + "?token=k&etag=1", input: `{"q":"cat"}`, host: "red.example.test", reason: "bearer-token"},
+		{name: "an unknown key", path: searchToolsPath, input: `{"q":"cat","vector":[1]}`, host: "red.example.test", reason: "input-unknown-key"},
+		{name: "the SFW site's text after an unknown key", path: searchToolsPath, input: `{"q":"cat","vector":[1]}`, host: "green.example.test", reason: "input-unknown-key"},
+		{name: "a blocked region", path: searchToolsPath, input: `{"q":"cat"}`, host: "red.example.test", country: "GB", reason: "region-blocked", computed: true},
+		{name: "a blocked region before an unknown key", path: searchToolsPath, input: `{"q":"cat","vector":[1]}`, host: "red.example.test", country: "GB", reason: "region-blocked"},
+	} {
+		reg := prometheus.NewRegistry()
+		s, up, _, _ := searchServer(t, reg, false)
+		s.RegionBlockRules = rules
+		s.ShadowQueue = make(chan struct{}, 1)
+		headers := map[string]string{"host": c.host}
+		if c.country != "" {
+			headers["cf-ipcountry"] = c.country
+		}
+		postSearchSample(t, s, ShadowRequest{
+			Input: c.input, Path: c.path, Headers: headers,
+			Node:     json.RawMessage(`{"upstream":{},"body":{}}`),
+			Upstream: json.RawMessage(searchToolsHits),
+		})
+		total := 0.0
+		for _, r := range []string{"servable", "search-profanity", "search-etag", "region-blocked", "bearer-token", "input-unknown-key"} {
+			v, _ := metricValue(t, reg, "feed_go_shadow_servable_total", map[string]string{"feed_endpoint": EndpointSearch, "reason": r})
+			total += v
+			if want := map[bool]float64{true: 1}[r == c.reason]; v != want {
+				t.Errorf("%s: servable{reason=%q} = %v, want %v", c.name, r, v, want)
+			}
+		}
+		if total != 1 {
+			t.Errorf("%s: counted %v times, want once", c.name, total)
+		}
+		served, _ := metricValue(t, reg, "feed_go_requests_total", map[string]string{"feed_endpoint": EndpointSearch, "mode": "shadow", "outcome": "served"})
+		if want := map[bool]float64{true: 1}[c.computed]; served != want {
+			t.Errorf("%s: shadow computes = %v, want %v", c.name, served, want)
+		}
+		if len(up.calls) != 0 {
+			t.Errorf("%s: the shadow called the backend", c.name)
+		}
+	}
+}
+
+// The servable probe reads the compute's FINAL outcome: a sample whose compute ran past the budget is
+// `deadline` there (computeWithin), as in feed_go_fallback_total, never `servable`, even when the
+// compute itself returned an answer.
+func TestSearchShadowServableCountsTheBudget(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	s, _, _, _ := searchServer(t, reg, false)
+	s.RequestBudget = time.Nanosecond
+	s.ShadowQueue = make(chan struct{}, 1)
+	postSearchSample(t, s, ShadowRequest{
+		Input: `{"q":"cat"}`, Path: searchToolsPath, Headers: map[string]string{"host": "red.example.test"},
+		Node:     json.RawMessage(`{"upstream":{},"body":{}}`),
+		Upstream: json.RawMessage(searchToolsHits),
+	})
+	for r, want := range map[string]float64{"deadline": 1, "servable": 0} {
+		if v, _ := metricValue(t, reg, "feed_go_shadow_servable_total", map[string]string{"feed_endpoint": EndpointSearch, "reason": r}); v != want {
+			t.Errorf("servable{reason=%q} = %v, want %v", r, v, want)
+		}
+	}
+	if v, _ := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": EndpointSearch, "mode": "shadow", "reason": "deadline"}); v != 1 {
+		t.Errorf("fallback{deadline} = %v, want 1 (the same sample)", v)
+	}
+}
+
+// The servable series exist from the start, reading 0: the share is a ratio of rates, and a reason
+// born inside the window would lose its first sample to increase().
+func TestShadowServableIsSeeded(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	for _, r := range []string{"servable", "region-blocked", "search-etag", "search-profanity", "deadline", "canceled", "panic", "error"} {
+		v, found := metricValue(t, reg, "feed_go_shadow_servable_total", map[string]string{"feed_endpoint": EndpointSearch, "reason": r})
+		if !found || v != 0 {
+			t.Errorf("servable{reason=%q} = %v (found %v), want an exported 0", r, v, found)
 		}
 	}
 }

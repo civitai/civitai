@@ -4,6 +4,7 @@ import type * as ImageService from '~/server/services/image.service';
 import type * as ModelService from '~/server/services/model.service';
 import type * as UserService from '~/server/services/user.service';
 import '~/__tests__/mocks/db.mock';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const { image, heldLevels } = vi.hoisted(() => ({
   image: vi.fn(),
@@ -53,7 +54,7 @@ function urlFor(
     user,
     subject,
     features: { canViewNsfw: true },
-    req: { headers: {} },
+    req: { headers: { host: 'example.test' } },
     cache: null,
   } as unknown as HandlerCtx;
   return getImageHandler({ input: { id: 1 }, ctx }).then((result) => result.url);
@@ -164,7 +165,34 @@ describe('getImageHandler, the image page', () => {
       cache: null,
     } as unknown as HandlerCtx;
     await getImageHandler({ input: { id: 1 }, ctx });
-    expect(image).toHaveBeenCalledWith(expect.objectContaining({ ownerSeesHeld: false }));
+    expect(image).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: undefined, ownerSeesHeld: false })
+    );
+  });
+
+  it('reads a scoped API key as no one, so its owner gets no private or unpublished image', async () => {
+    image.mockResolvedValueOnce({
+      id: 1,
+      postId: null,
+      url: 'media-key',
+      nsfwLevel: 1,
+      metadata: null,
+      user: { id: UPLOADER },
+    });
+    const ctx = {
+      user: { id: UPLOADER },
+      tokenScope: TokenScope.MediaRead,
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      features: { canViewNsfw: true },
+      req: { headers: {} },
+      cache: null,
+    } as unknown as HandlerCtx;
+    await getImageHandler({ input: { id: 1 }, ctx });
+    expect(image).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: undefined, ownerSeesHeld: false })
+    );
   });
 });
 
@@ -238,5 +266,133 @@ describe('getImageHandler on a blocked image', () => {
       { id: 5, isModerator: true }
     );
     expect(result.url).toBe(MEDIA);
+  });
+});
+
+describe('getImageHandler on a blocked image, with ownerBlockedMedia', () => {
+  const MEDIA = 'blocked-media-key';
+  const PREVIEW = 'blocked-blur-hash';
+  const VIDEO = 'blocked-video-id';
+  function read(
+    row: { blockedFor: string; ownerCsamMarked?: boolean | null },
+    {
+      user = { id: UPLOADER },
+      flag = true,
+      credential = {},
+    }: {
+      user?: { id: number; isModerator?: boolean };
+      flag?: boolean;
+      credential?: Record<string, unknown>;
+    } = {}
+  ) {
+    heldLevels.mockResolvedValue(new Map());
+    image.mockResolvedValueOnce({
+      id: 1,
+      postId: null,
+      url: MEDIA,
+      hash: PREVIEW,
+      nsfwLevel: NsfwLevel.PG,
+      ingestion: 'Blocked',
+      metadata: { width: 10, youtubeVideoId: VIDEO, vimeoVideoId: VIDEO },
+      cosmetic: { data: { url: 'frame' } },
+      ...row,
+      user: { id: UPLOADER },
+    });
+    const ctx = {
+      user,
+      features: { canViewNsfw: true, ownerBlockedMedia: flag },
+      req: { headers: {} },
+      cache: null,
+      ...credential,
+    } as unknown as HandlerCtx;
+    return getImageHandler({ input: { id: 1 }, ctx });
+  }
+  const strings = (value: unknown): string[] =>
+    typeof value === 'string'
+      ? [value]
+      : value && typeof value === 'object'
+      ? Object.values(value).flatMap(strings)
+      : [];
+  const keys = (value: unknown): string[] =>
+    value && typeof value === 'object'
+      ? Object.entries(value).flatMap(([k, v]) => [k, ...keys(v)])
+      : [];
+  const notice = (result: Record<string, unknown>) => {
+    expect(result.url).toBeNull();
+    expect(result.hash).toBeNull();
+    expect(result).not.toHaveProperty('ownerRetractedMedia');
+    for (const media of [MEDIA, PREVIEW, VIDEO, 'frame'])
+      expect(strings(result)).not.toContain(media);
+  };
+
+  it('asks image.get for the CSAM check only with the flag on', async () => {
+    await read({ blockedFor: BlockedReason.Moderated, ownerCsamMarked: false });
+    expect(image).toHaveBeenLastCalledWith(expect.objectContaining({ ownerReviewedBlocks: true }));
+    await read({ blockedFor: BlockedReason.Moderated }, { flag: false });
+    expect(image).toHaveBeenLastCalledWith(expect.objectContaining({ ownerReviewedBlocks: false }));
+  });
+
+  it.each([BlockedReason.Moderated, BlockedReason.TOS, 'moderated,tos'])(
+    'sends the owner of a %s block with no CSAM mark to the owner route, with no url',
+    async (blockedFor) => {
+      const result = await read({ blockedFor, ownerCsamMarked: false });
+      expect(result).toMatchObject({ url: null, hash: PREVIEW, ownerRetractedMedia: true });
+      for (const media of [MEDIA, VIDEO]) expect(strings(result)).not.toContain(media);
+      expect(keys(result)).not.toContain('ownerCsamMarked');
+    }
+  );
+
+  it.each([
+    ['a CSAM mark', { blockedFor: BlockedReason.Moderated, ownerCsamMarked: true }],
+    ['an unread CSAM check', { blockedFor: BlockedReason.Moderated, ownerCsamMarked: null }],
+    ['csam in the list', { blockedFor: 'moderated,csam', ownerCsamMarked: false }],
+    ['an unknown reason', { blockedFor: 'zzz', ownerCsamMarked: false }],
+    ['a moderated and unknown reason', { blockedFor: 'moderated,zzz', ownerCsamMarked: false }],
+  ])('serves its owner only the notice for %s', async (_, row) => {
+    const result = await read(row);
+    notice(result);
+    expect(keys(result)).not.toContain('ownerCsamMarked');
+  });
+
+  it('serves the owner only the notice with the flag off, as before', async () => {
+    notice(
+      await read({ blockedFor: BlockedReason.Moderated, ownerCsamMarked: false }, { flag: false })
+    );
+  });
+
+  it('serves only the notice to a moderator acting as the owner, or to a scoped key', async () => {
+    const row = { blockedFor: BlockedReason.Moderated, ownerCsamMarked: false };
+    notice(await read(row, { credential: { impersonatedBy: 5 } }));
+    notice(
+      await read(row, {
+        credential: {
+          apiKeyId: 9,
+          apiKeyType: 'User',
+          subject: { type: 'apiKey', id: 9 },
+          tokenScope: TokenScope.ModelsRead,
+        },
+      })
+    );
+  });
+
+  it('never sends anyone but the owner to the owner route', async () => {
+    notice(
+      await read(
+        { blockedFor: BlockedReason.Moderated, ownerCsamMarked: false },
+        { user: { id: 99 } }
+      )
+    );
+  });
+
+  it.each([
+    ['their own image', UPLOADER],
+    ["another user's image", 5],
+  ])('leaves a moderator %s by url, not the owner route', async (_, id) => {
+    const result = await read(
+      { blockedFor: BlockedReason.Moderated, ownerCsamMarked: false },
+      { user: { id, isModerator: true } }
+    );
+    expect(result.url).toBe(MEDIA);
+    expect(result).not.toHaveProperty('ownerRetractedMedia');
   });
 });

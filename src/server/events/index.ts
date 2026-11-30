@@ -2,7 +2,7 @@ import dayjs from '~/shared/utils/dayjs';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { clickhouse } from '~/server/clickhouse/client';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { imageNotRestrictedSql } from '~/server/common/image-visibility';
+import { hasBlockMarkerSql, imageNotRestrictedSql } from '~/server/common/image-visibility';
 import type { DonationCosmeticData, EngagementEvent, TeamScore } from '~/server/events/base.event';
 import type { EventAccess, EventViewer } from '~/server/events/event-access';
 import {
@@ -432,6 +432,8 @@ export const eventEngine = {
         JOIN "User" u ON u.id = i."userId"
         WHERE c."userId" = -1 AND c.name = ${eventDef.coverImageCollection}
           AND ${imageNotRestrictedSql()}
+          AND NOT ${hasBlockMarkerSql()}
+          AND i."needsReview" IS NULL
         ORDER BY ci."createdAt" DESC
         LIMIT 1
       `;

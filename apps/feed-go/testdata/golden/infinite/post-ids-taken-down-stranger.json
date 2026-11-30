@@ -1,6 +1,6 @@
 {
   "name": "post-ids-taken-down-stranger",
-  "description": "`postIds` naming a post on a taken-down model (7401 on 5003) read by someone else: the gallery is withheld, the handler’s empty page.",
+  "description": "`postIds` naming a post on a taken-down model (7401 on 5003) beside two live ones (7101, 7201), read by someone else: the withheld post is dropped from the list, the live posts’ images served.",
   "now": "2026-06-15T12:00:00.000Z",
   "config": {
     "imageIndexFeed": true,
@@ -11,7 +11,7 @@
     "frameCacheNegative": false
   },
   "request": {
-    "input": "{\"json\":{\"postIds\":[7401,7101],\"sort\":\"Newest\",\"browsingLevel\":31,\"limit\":10}}",
+    "input": "{\"json\":{\"postIds\":[7401,7101,7201],\"sort\":\"Newest\",\"browsingLevel\":31,\"limit\":10}}",
     "headers": {
       "host": "blue.example.test"
     },
@@ -30,6 +30,16 @@
         }
       },
       "packed": "3gADomlkzRu9rm1vZGVsVmVyc2lvbklkzRidqGNhY2hlZEF01v9qL+gU"
+    },
+    "model:gallery-settings:post-version:7201": {
+      "value": {
+        "id": 7201,
+        "modelVersionId": 6401,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADomlkzRwhrm1vZGVsVmVyc2lvbklkzRkBqGNhY2hlZEF01v9qL+gU"
     },
     "model:gallery-settings:post-version:7401": {
       "value": {
@@ -61,6 +71,196 @@
       },
       "packed": "3gADomlkzRidp21vZGVsSWTNE4yoY2FjaGVkQXTW/2ov6BQ="
     },
+    "model:gallery-settings:version-model:6401": {
+      "value": {
+        "id": 6401,
+        "modelId": 5005,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADomlkzRkBp21vZGVsSWTNE42oY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:basic-users:1001": {
+      "value": {
+        "id": 1001,
+        "username": "artist_one",
+        "image": "00000000-0000-4000-8000-000000000901",
+        "deletedAt": null,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gAFomlkzQPpqHVzZXJuYW1lqmFydGlzdF9vbmWlaW1hZ2XZJDAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDkwMalkZWxldGVkQXTAqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:basic-users:1002": {
+      "value": {
+        "id": 1002,
+        "username": "artist_two",
+        "image": null,
+        "deletedAt": null,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gAFomlkzQPqqHVzZXJuYW1lqmFydGlzdF90d2+laW1hZ2XAqWRlbGV0ZWRBdMCoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:cosmetics2:301": {
+      "value": {
+        "id": 301,
+        "name": "Golden Badge",
+        "type": "Badge",
+        "data": {
+          "url": "00000000-0000-4000-8000-000000003011"
+        },
+        "source": "Trophy",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkzQEtpG5hbWWsR29sZGVuIEJhZGdlpHR5cGWlQmFkZ2WkZGF0Yd4AAaN1cmzZJDAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMzAxMaZzb3VyY2WmVHJvcGh5pWZsYWdzAKhjYWNoZWRBdNb/ai/oFA=="
+    },
+    "packed:caches:cosmetics2:Image:8101": {
+      "value": {
+        "equippedToId": 8101,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADrGVxdWlwcGVkVG9JZM0fpahub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:cosmetics2:Image:8102": {
+      "value": {
+        "equippedToId": 8102,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADrGVxdWlwcGVkVG9JZM0fpqhub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:cosmetics2:Image:8103": {
+      "value": {
+        "equippedToId": 8103,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADrGVxdWlwcGVkVG9JZM0fp6hub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:cosmetics2:Image:8201": {
+      "value": {
+        "equippedToId": 8201,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADrGVxdWlwcGVkVG9JZM0gCahub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:cosmetics2:Image:8202": {
+      "value": {
+        "equippedToId": 8202,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADrGVxdWlwcGVkVG9JZM0gCqhub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:tag-ids-for-images:8101": {
+      "value": {
+        "imageId": 8101,
+        "tags": [
+          502,
+          522
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH6WkdGFnc5LNAfbNAgqoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:tag-ids-for-images:8102": {
+      "value": {
+        "imageId": 8102,
+        "tags": [
+          503,
+          523
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH6akdGFnc5LNAffNAguoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:tag-ids-for-images:8103": {
+      "value": {
+        "imageId": 8103,
+        "tags": [
+          501,
+          524
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH6ekdGFnc5LNAfXNAgyoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:tag-ids-for-images:8201": {
+      "value": {
+        "imageId": 8201,
+        "tags": [
+          503,
+          524
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIAmkdGFnc5LNAffNAgyoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:tag-ids-for-images:8202": {
+      "value": {
+        "imageId": 8202,
+        "tags": [
+          501,
+          525
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNIAqkdGFnc5LNAfXNAg2oY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:user-cosmetics:1001": {
+      "value": {
+        "userId": 1001,
+        "cosmetics": [
+          {
+            "cosmeticId": 301,
+            "data": null
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADpnVzZXJJZM0D6aljb3NtZXRpY3OR3gACqmNvc21ldGljSWTNAS2kZGF0YcCoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "packed:caches:user-cosmetics:1002": {
+      "value": {
+        "userId": 1002,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADpnVzZXJJZM0D6qhub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
+    },
     "session:data2:1003": {
       "value": {
         "id": 1003,
@@ -76,6 +276,69 @@
     },
     "model:gallery-settings:5004": {
       "raw": "{\"hiddenTags\":[],\"hiddenUsers\":[],\"hiddenImages\":{},\"level\":31,\"pinnedPosts\":{\"6301\":[7101]},\"creatorHiddenUserIds\":[],\"sfwHeld\":false}"
+    },
+    "model:gallery-settings:5005": {
+      "raw": "{\"hiddenTags\":[],\"hiddenUsers\":[],\"hiddenImages\":{},\"level\":31,\"pinnedPosts\":{},\"creatorHiddenUserIds\":[],\"sfwHeld\":false}"
+    },
+    "metrics:Image:8101": {
+      "hash": {
+        "Like": "7",
+        "Heart": "3",
+        "Laugh": "1",
+        "Cry": "1",
+        "commentCount": "5",
+        "Collection": "11",
+        "tippedAmount": "13",
+        "_populatedAt": "1781524680"
+      }
+    },
+    "metrics:Image:8102": {
+      "hash": {
+        "Like": "14",
+        "Heart": "6",
+        "Laugh": "2",
+        "Cry": "0",
+        "commentCount": "10",
+        "Collection": "5",
+        "tippedAmount": "26",
+        "_populatedAt": "1781524680"
+      }
+    },
+    "metrics:Image:8103": {
+      "hash": {
+        "Like": "21",
+        "Heart": "9",
+        "Laugh": "3",
+        "Cry": "1",
+        "commentCount": "2",
+        "Collection": "16",
+        "tippedAmount": "39",
+        "_populatedAt": "1781524680"
+      }
+    },
+    "metrics:Image:8201": {
+      "hash": {
+        "Like": "7",
+        "Heart": "3",
+        "Laugh": "1",
+        "Cry": "1",
+        "commentCount": "5",
+        "Collection": "11",
+        "tippedAmount": "13",
+        "_populatedAt": "1781524680"
+      }
+    },
+    "metrics:Image:8202": {
+      "hash": {
+        "Like": "14",
+        "Heart": "6",
+        "Laugh": "2",
+        "Cry": "0",
+        "commentCount": "10",
+        "Collection": "5",
+        "tippedAmount": "26",
+        "_populatedAt": "1781524680"
+      }
     }
   },
   "sysRedis": {
@@ -255,6 +518,122 @@
         ]
       },
       {
+        "id": 8201,
+        "name": "golden-8201.png",
+        "url": "00000000-0000-4000-8000-000000008201",
+        "nsfwLevel": 1,
+        "width": 832,
+        "height": 1216,
+        "hash": "UGOLDEN8201",
+        "hideMeta": false,
+        "hasMeta": true,
+        "hasPositivePrompt": true,
+        "onSite": false,
+        "remixOfId": null,
+        "createdAt": {
+          "$date": "2026-06-14T09:00:00.000Z"
+        },
+        "sortAt": {
+          "$date": "2026-06-14T10:00:00.000Z"
+        },
+        "mimeType": "image/png",
+        "type": "image",
+        "metadata": {
+          "width": 832,
+          "height": 1216,
+          "hash": "UGOLDEN8201"
+        },
+        "ingestion": "Scanned",
+        "blockedFor": null,
+        "scannedAt": {
+          "$date": "2026-06-14T09:01:00.000Z"
+        },
+        "needsReview": null,
+        "userId": 1001,
+        "postId": 7201,
+        "postTitle": "Golden post 7201",
+        "index": 0,
+        "publishedAt": {
+          "$date": "2026-06-14T10:00:00.000Z"
+        },
+        "unpublishedAt": null,
+        "modelVersionId": 6401,
+        "model3dId": null,
+        "availability": "Public",
+        "minor": false,
+        "poi": false,
+        "acceptableMinor": false,
+        "restricted": false,
+        "_resources": [
+          {
+            "modelVersionId": 6401,
+            "detected": true
+          }
+        ],
+        "_tags": [
+          503,
+          524
+        ]
+      },
+      {
+        "id": 8202,
+        "name": "golden-8202.png",
+        "url": "00000000-0000-4000-8000-000000008202",
+        "nsfwLevel": 1,
+        "width": 832,
+        "height": 1216,
+        "hash": "UGOLDEN8202",
+        "hideMeta": false,
+        "hasMeta": true,
+        "hasPositivePrompt": true,
+        "onSite": false,
+        "remixOfId": null,
+        "createdAt": {
+          "$date": "2026-06-14T09:00:00.000Z"
+        },
+        "sortAt": {
+          "$date": "2026-06-14T10:00:00.000Z"
+        },
+        "mimeType": "image/png",
+        "type": "image",
+        "metadata": {
+          "width": 832,
+          "height": 1216,
+          "hash": "UGOLDEN8202"
+        },
+        "ingestion": "Scanned",
+        "blockedFor": null,
+        "scannedAt": {
+          "$date": "2026-06-14T09:01:00.000Z"
+        },
+        "needsReview": null,
+        "userId": 1001,
+        "postId": 7201,
+        "postTitle": "Golden post 7201",
+        "index": 1,
+        "publishedAt": {
+          "$date": "2026-06-14T10:00:00.000Z"
+        },
+        "unpublishedAt": null,
+        "modelVersionId": 6401,
+        "model3dId": null,
+        "availability": "Public",
+        "minor": false,
+        "poi": false,
+        "acceptableMinor": false,
+        "restricted": false,
+        "_resources": [
+          {
+            "modelVersionId": 6401,
+            "detected": true
+          }
+        ],
+        "_tags": [
+          501,
+          525
+        ]
+      },
+      {
         "id": 8401,
         "name": "golden-8401.png",
         "url": "00000000-0000-4000-8000-000000008401",
@@ -319,6 +698,10 @@
         "modelVersionId": 6301
       },
       {
+        "id": 7201,
+        "modelVersionId": 6401
+      },
+      {
         "id": 7401,
         "modelVersionId": 6201
       }
@@ -351,6 +734,10 @@
       {
         "id": 6501,
         "modelId": 5006
+      },
+      {
+        "id": 6701,
+        "modelId": 5007
       }
     ],
     "models": [
@@ -397,6 +784,14 @@
       {
         "id": 5006,
         "userId": 1001,
+        "mode": null,
+        "minor": false,
+        "sfwOnly": false,
+        "galleryLevel": null
+      },
+      {
+        "id": 5007,
+        "userId": 1002,
         "mode": null,
         "minor": false,
         "sfwOnly": false,
@@ -658,13 +1053,490 @@
   "expect": {
     "envelope": {
       "json": {
-        "items": [],
-        "nextCursor": null
+        "nextCursor": null,
+        "items": [
+          {
+            "id": 8202,
+            "name": "golden-8202.png",
+            "url": "00000000-0000-4000-8000-000000008202",
+            "nsfwLevel": 1,
+            "width": 832,
+            "height": 1216,
+            "hash": "UGOLDEN8202",
+            "hasMeta": true,
+            "hasPositivePrompt": true,
+            "onSite": false,
+            "remixOfId": null,
+            "createdAt": "2026-06-14T09:00:00.000Z",
+            "sortAt": "2026-06-14T10:00:00.000Z",
+            "type": "image",
+            "metadata": {
+              "width": 832,
+              "height": 1216,
+              "hash": "UGOLDEN8202"
+            },
+            "ingestion": "Scanned",
+            "blockedFor": null,
+            "needsReview": null,
+            "postId": 7201,
+            "index": 1,
+            "publishedAt": "2026-06-14T10:00:00.000Z",
+            "modelVersionId": 6401,
+            "model3dId": null,
+            "availability": "Public",
+            "minor": false,
+            "poi": false,
+            "restricted": false,
+            "meta": null,
+            "thumbnailUrl": null,
+            "modelVersionIds": [],
+            "modelVersionIdsManual": [],
+            "baseModel": null,
+            "user": {
+              "id": 1001,
+              "username": "artist_one",
+              "image": "00000000-0000-4000-8000-000000000901",
+              "deletedAt": null,
+              "cosmetics": [
+                {
+                  "cosmeticId": 301,
+                  "data": null,
+                  "cosmetic": {
+                    "id": 301,
+                    "name": "Golden Badge",
+                    "type": "Badge",
+                    "data": {
+                      "url": "00000000-0000-4000-8000-000000003011"
+                    },
+                    "source": "Trophy",
+                    "flags": 0
+                  }
+                }
+              ],
+              "profilePicture": null
+            },
+            "stats": {
+              "likeCountAllTime": 14,
+              "laughCountAllTime": 2,
+              "heartCountAllTime": 6,
+              "cryCountAllTime": 0,
+              "commentCountAllTime": 10,
+              "collectedCountAllTime": 5,
+              "tippedAmountCountAllTime": 26,
+              "dislikeCountAllTime": 0,
+              "viewCountAllTime": 0,
+              "statsUnknown": false
+            },
+            "reactions": [],
+            "tags": null,
+            "tagIds": [
+              501,
+              525
+            ],
+            "cosmetic": null,
+            "eventDecoration": null,
+            "judgeScore": null
+          },
+          {
+            "id": 8201,
+            "name": "golden-8201.png",
+            "url": "00000000-0000-4000-8000-000000008201",
+            "nsfwLevel": 1,
+            "width": 832,
+            "height": 1216,
+            "hash": "UGOLDEN8201",
+            "hasMeta": true,
+            "hasPositivePrompt": true,
+            "onSite": false,
+            "remixOfId": null,
+            "createdAt": "2026-06-14T09:00:00.000Z",
+            "sortAt": "2026-06-14T10:00:00.000Z",
+            "type": "image",
+            "metadata": {
+              "width": 832,
+              "height": 1216,
+              "hash": "UGOLDEN8201"
+            },
+            "ingestion": "Scanned",
+            "blockedFor": null,
+            "needsReview": null,
+            "postId": 7201,
+            "index": 0,
+            "publishedAt": "2026-06-14T10:00:00.000Z",
+            "modelVersionId": 6401,
+            "model3dId": null,
+            "availability": "Public",
+            "minor": false,
+            "poi": false,
+            "restricted": false,
+            "meta": null,
+            "thumbnailUrl": null,
+            "modelVersionIds": [],
+            "modelVersionIdsManual": [],
+            "baseModel": null,
+            "user": {
+              "id": 1001,
+              "username": "artist_one",
+              "image": "00000000-0000-4000-8000-000000000901",
+              "deletedAt": null,
+              "cosmetics": [
+                {
+                  "cosmeticId": 301,
+                  "data": null,
+                  "cosmetic": {
+                    "id": 301,
+                    "name": "Golden Badge",
+                    "type": "Badge",
+                    "data": {
+                      "url": "00000000-0000-4000-8000-000000003011"
+                    },
+                    "source": "Trophy",
+                    "flags": 0
+                  }
+                }
+              ],
+              "profilePicture": null
+            },
+            "stats": {
+              "likeCountAllTime": 7,
+              "laughCountAllTime": 1,
+              "heartCountAllTime": 3,
+              "cryCountAllTime": 1,
+              "commentCountAllTime": 5,
+              "collectedCountAllTime": 11,
+              "tippedAmountCountAllTime": 13,
+              "dislikeCountAllTime": 0,
+              "viewCountAllTime": 0,
+              "statsUnknown": false
+            },
+            "reactions": [],
+            "tags": null,
+            "tagIds": [
+              503,
+              524
+            ],
+            "cosmetic": null,
+            "eventDecoration": null,
+            "judgeScore": null
+          },
+          {
+            "id": 8103,
+            "name": "golden-8103.png",
+            "url": "00000000-0000-4000-8000-000000008103",
+            "nsfwLevel": 1,
+            "width": 832,
+            "height": 1216,
+            "hash": "UGOLDEN8103",
+            "hasMeta": true,
+            "hasPositivePrompt": true,
+            "onSite": false,
+            "remixOfId": null,
+            "createdAt": "2026-06-02T09:00:00.000Z",
+            "sortAt": "2026-06-02T10:00:00.000Z",
+            "type": "image",
+            "metadata": {
+              "width": 832,
+              "height": 1216,
+              "hash": "UGOLDEN8103"
+            },
+            "ingestion": "Scanned",
+            "blockedFor": null,
+            "needsReview": null,
+            "postId": 7101,
+            "index": 2,
+            "publishedAt": "2026-06-02T10:00:00.000Z",
+            "modelVersionId": 6301,
+            "model3dId": null,
+            "availability": "Public",
+            "minor": false,
+            "poi": false,
+            "restricted": false,
+            "meta": null,
+            "thumbnailUrl": null,
+            "modelVersionIds": [],
+            "modelVersionIdsManual": [],
+            "baseModel": null,
+            "user": {
+              "id": 1002,
+              "username": "artist_two",
+              "image": null,
+              "deletedAt": null,
+              "cosmetics": [],
+              "profilePicture": null
+            },
+            "stats": {
+              "likeCountAllTime": 21,
+              "laughCountAllTime": 3,
+              "heartCountAllTime": 9,
+              "cryCountAllTime": 1,
+              "commentCountAllTime": 2,
+              "collectedCountAllTime": 16,
+              "tippedAmountCountAllTime": 39,
+              "dislikeCountAllTime": 0,
+              "viewCountAllTime": 0,
+              "statsUnknown": false
+            },
+            "reactions": [],
+            "tags": null,
+            "tagIds": [
+              501,
+              524
+            ],
+            "cosmetic": null,
+            "eventDecoration": null,
+            "judgeScore": null
+          },
+          {
+            "id": 8102,
+            "name": "golden-8102.png",
+            "url": "00000000-0000-4000-8000-000000008102",
+            "nsfwLevel": 1,
+            "width": 832,
+            "height": 1216,
+            "hash": "UGOLDEN8102",
+            "hasMeta": true,
+            "hasPositivePrompt": true,
+            "onSite": false,
+            "remixOfId": null,
+            "createdAt": "2026-06-02T09:00:00.000Z",
+            "sortAt": "2026-06-02T10:00:00.000Z",
+            "type": "image",
+            "metadata": {
+              "width": 832,
+              "height": 1216,
+              "hash": "UGOLDEN8102"
+            },
+            "ingestion": "Scanned",
+            "blockedFor": null,
+            "needsReview": null,
+            "postId": 7101,
+            "index": 1,
+            "publishedAt": "2026-06-02T10:00:00.000Z",
+            "modelVersionId": 6301,
+            "model3dId": null,
+            "availability": "Public",
+            "minor": false,
+            "poi": false,
+            "restricted": false,
+            "meta": null,
+            "thumbnailUrl": null,
+            "modelVersionIds": [],
+            "modelVersionIdsManual": [],
+            "baseModel": null,
+            "user": {
+              "id": 1002,
+              "username": "artist_two",
+              "image": null,
+              "deletedAt": null,
+              "cosmetics": [],
+              "profilePicture": null
+            },
+            "stats": {
+              "likeCountAllTime": 14,
+              "laughCountAllTime": 2,
+              "heartCountAllTime": 6,
+              "cryCountAllTime": 0,
+              "commentCountAllTime": 10,
+              "collectedCountAllTime": 5,
+              "tippedAmountCountAllTime": 26,
+              "dislikeCountAllTime": 0,
+              "viewCountAllTime": 0,
+              "statsUnknown": false
+            },
+            "reactions": [],
+            "tags": null,
+            "tagIds": [
+              503,
+              523
+            ],
+            "cosmetic": null,
+            "eventDecoration": null,
+            "judgeScore": null
+          },
+          {
+            "id": 8101,
+            "name": "golden-8101.png",
+            "url": "00000000-0000-4000-8000-000000008101",
+            "nsfwLevel": 1,
+            "width": 832,
+            "height": 1216,
+            "hash": "UGOLDEN8101",
+            "hasMeta": true,
+            "hasPositivePrompt": true,
+            "onSite": false,
+            "remixOfId": null,
+            "createdAt": "2026-06-02T09:00:00.000Z",
+            "sortAt": "2026-06-02T10:00:00.000Z",
+            "type": "image",
+            "metadata": {
+              "width": 832,
+              "height": 1216,
+              "hash": "UGOLDEN8101"
+            },
+            "ingestion": "Scanned",
+            "blockedFor": null,
+            "needsReview": null,
+            "postId": 7101,
+            "index": 0,
+            "publishedAt": "2026-06-02T10:00:00.000Z",
+            "modelVersionId": 6301,
+            "model3dId": null,
+            "availability": "Public",
+            "minor": false,
+            "poi": false,
+            "restricted": false,
+            "meta": null,
+            "thumbnailUrl": null,
+            "modelVersionIds": [],
+            "modelVersionIdsManual": [],
+            "baseModel": null,
+            "user": {
+              "id": 1002,
+              "username": "artist_two",
+              "image": null,
+              "deletedAt": null,
+              "cosmetics": [],
+              "profilePicture": null
+            },
+            "stats": {
+              "likeCountAllTime": 7,
+              "laughCountAllTime": 1,
+              "heartCountAllTime": 3,
+              "cryCountAllTime": 1,
+              "commentCountAllTime": 5,
+              "collectedCountAllTime": 11,
+              "tippedAmountCountAllTime": 13,
+              "dislikeCountAllTime": 0,
+              "viewCountAllTime": 0,
+              "statsUnknown": false
+            },
+            "reactions": [],
+            "tags": null,
+            "tagIds": [
+              502,
+              522
+            ],
+            "cosmetic": null,
+            "eventDecoration": null,
+            "judgeScore": null
+          }
+        ],
+        "source": "db"
       },
       "meta": {
         "values": {
           "nextCursor": [
             "undefined"
+          ],
+          "items.0.createdAt": [
+            "Date"
+          ],
+          "items.0.sortAt": [
+            "Date"
+          ],
+          "items.0.publishedAt": [
+            "Date"
+          ],
+          "items.0.thumbnailUrl": [
+            "undefined"
+          ],
+          "items.0.baseModel": [
+            "undefined"
+          ],
+          "items.0.tags": [
+            "undefined"
+          ],
+          "items.1.createdAt": [
+            "Date"
+          ],
+          "items.1.sortAt": [
+            "Date"
+          ],
+          "items.1.publishedAt": [
+            "Date"
+          ],
+          "items.1.thumbnailUrl": [
+            "undefined"
+          ],
+          "items.1.baseModel": [
+            "undefined"
+          ],
+          "items.1.tags": [
+            "undefined"
+          ],
+          "items.2.createdAt": [
+            "Date"
+          ],
+          "items.2.sortAt": [
+            "Date"
+          ],
+          "items.2.publishedAt": [
+            "Date"
+          ],
+          "items.2.thumbnailUrl": [
+            "undefined"
+          ],
+          "items.2.baseModel": [
+            "undefined"
+          ],
+          "items.2.tags": [
+            "undefined"
+          ],
+          "items.3.createdAt": [
+            "Date"
+          ],
+          "items.3.sortAt": [
+            "Date"
+          ],
+          "items.3.publishedAt": [
+            "Date"
+          ],
+          "items.3.thumbnailUrl": [
+            "undefined"
+          ],
+          "items.3.baseModel": [
+            "undefined"
+          ],
+          "items.3.tags": [
+            "undefined"
+          ],
+          "items.4.createdAt": [
+            "Date"
+          ],
+          "items.4.sortAt": [
+            "Date"
+          ],
+          "items.4.publishedAt": [
+            "Date"
+          ],
+          "items.4.thumbnailUrl": [
+            "undefined"
+          ],
+          "items.4.baseModel": [
+            "undefined"
+          ],
+          "items.4.tags": [
+            "undefined"
+          ]
+        },
+        "referentialEqualities": {
+          "items.0.sortAt": [
+            "items.0.publishedAt"
+          ],
+          "items.0.user.cosmetics": [
+            "items.1.user.cosmetics"
+          ],
+          "items.1.sortAt": [
+            "items.1.publishedAt"
+          ],
+          "items.2.sortAt": [
+            "items.2.publishedAt"
+          ],
+          "items.3.sortAt": [
+            "items.3.publishedAt"
+          ],
+          "items.4.sortAt": [
+            "items.4.publishedAt"
           ]
         },
         "v": 1
