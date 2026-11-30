@@ -412,11 +412,14 @@ func run(log *slog.Logger) error {
 	defer stop()
 
 	// Tracing (DESIGN.md §10.3): nil = off, and then nothing below starts a span or touches a header.
+	// Every span's resource carries this binary's release (service.version) beside K8S_POD_NAME.
+	cfg.Tracing.ServiceVersion = version
 	tp, err := tracing.Setup(ctx, cfg.Tracing)
 	if err != nil {
 		return err
 	}
 	log.Info("tracing", "FEED_GO_OTEL_ENABLED", cfg.Tracing.Enabled, "OTEL_SERVICE_NAME", cfg.Tracing.ServiceName,
+		"service_version", cfg.Tracing.ServiceVersion, "K8S_POD_NAME", cfg.Tracing.PodName,
 		"OTEL_TRACES_SAMPLE_RATIO", cfg.Tracing.Ratio, "FEED_GO_FALLBACK_LOG_PER_MIN", cfg.FallbackLogPerMinute,
 		"FEED_GO_ERROR_LOG_PER_MIN", cfg.ErrorLogPerMinute)
 

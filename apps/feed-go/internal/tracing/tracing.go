@@ -54,6 +54,12 @@ type Config struct {
 	// Ratio is OTEL_TRACES_SAMPLE_RATIO when it parses as a number in [0, 1], else DefaultRatio (the
 	// Node app's rule).
 	Ratio float64
+	// ServiceVersion is the resource's service.version: the binary's release (main.version), set by
+	// the caller; empty = not set.
+	ServiceVersion string
+	// PodName is K8S_POD_NAME (the Deployment's downward API metadata.name), the resource's
+	// k8s.pod.name; empty = not set.
+	PodName string
 }
 
 // FromEnv reads Config through getenv (os.Getenv in production).
@@ -69,6 +75,7 @@ func FromEnv(getenv func(string) string) Config {
 	if r, err := strconv.ParseFloat(strings.TrimSpace(getenv("OTEL_TRACES_SAMPLE_RATIO")), 64); err == nil && r >= 0 && r <= 1 {
 		c.Ratio = r
 	}
+	c.PodName = strings.TrimSpace(getenv("K8S_POD_NAME"))
 	c.Enabled = strings.EqualFold(strings.TrimSpace(getenv("FEED_GO_OTEL_ENABLED")), "true") && c.Endpoint != ""
 	return c
 }
@@ -117,9 +124,22 @@ func newProvider(cfg Config, sp sdktrace.SpanProcessor) *Provider {
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithSampler(HeadSampler(cfg.Ratio)),
 		sdktrace.WithSpanProcessor(sp),
-		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", cfg.ServiceName))),
+		sdktrace.WithResource(resource.NewSchemaless(resourceAttrs(cfg)...)),
 	)
 	return &Provider{Tracer: tp.Tracer(TracerName), Propagator: Propagator(), tp: tp}
+}
+
+// resourceAttrs is every span's resource: service.name, and service.version and k8s.pod.name when
+// known (a canary pod's spans told apart from a primary's, one release's from the next).
+func resourceAttrs(cfg Config) []attribute.KeyValue {
+	kv := []attribute.KeyValue{attribute.String("service.name", cfg.ServiceName)}
+	if cfg.ServiceVersion != "" {
+		kv = append(kv, attribute.String("service.version", cfg.ServiceVersion))
+	}
+	if cfg.PodName != "" {
+		kv = append(kv, attribute.String("k8s.pod.name", cfg.PodName))
+	}
+	return kv
 }
 
 // HeadSampler is the Node app's buildHeadSampling sampler: ParentBased over NodeRatio(ratio), with
