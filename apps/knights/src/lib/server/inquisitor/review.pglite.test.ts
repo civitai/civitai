@@ -564,7 +564,9 @@ describe('excluding reviews', () => {
     ['a moderator ruled on the image', () => lockImage(pg, 1, { reason: 'Moderator', level: 4 })],
     ['the image was blocked', () => pg.query(`UPDATE "Image" SET ingestion='Blocked' WHERE id=1`)],
     ...servableSafetyCases(() => pg).map(([label, flag]): [string, () => Promise<unknown>] => [
-      `the image has ${label}`,
+      label.includes('blockedFor')
+        ? `the image has ${label}, and the review's hasBlockMarker`
+        : `the image has ${label}`,
       () => flag(1),
     ]),
     [

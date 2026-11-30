@@ -124,25 +124,28 @@ export const exclusionCases = (pg: () => PGlite): [string, (id: number) => Promi
   ],
 ];
 
-/** Extra cases for clauses with more than one leg worth pinning. */
 /**
- * Moderation states no exclusion clause names, refused by `servableImage` (`needsReview` and `blockedFor` must be
- * unset), for the pool, serve and Inquisitor review tests. A CSAM block is also caught by 'held-media' and 'csam-signal'.
+ * Moderation states no exclusion clause names. Each label names the legs that refuse it; a CSAM block is caught by two
+ * on purpose, so a test fails only with both gone. The Inquisitor review also refuses a block through `hasBlockMarker`.
  */
 export const servableSafetyCases = (
   pg: () => PGlite
 ): [string, (id: number) => Promise<unknown>][] => [
   [
-    'a pending minor review',
+    'a pending minor review (servableImage needsReview leg)',
     (id) => pg().query(`UPDATE "Image" SET "needsReview"='minor' WHERE id=$1`, [id]),
   ],
   [
-    'a SexualMinor block',
+    'a SexualMinor block (servableImage blockedFor leg)',
     (id) => pg().query(`UPDATE "Image" SET "blockedFor"='SexualMinor' WHERE id=$1`, [id]),
   ],
-  ['a CSAM block', (id) => pg().query(`UPDATE "Image" SET "blockedFor"='CSAM' WHERE id=$1`, [id])],
+  [
+    "a CSAM block (servableImage blockedFor leg and held-media's image CSAM leg)",
+    (id) => pg().query(`UPDATE "Image" SET "blockedFor"='CSAM' WHERE id=$1`, [id]),
+  ],
 ];
 
+/** Extra cases for clauses with more than one leg worth pinning. */
 export const extraExclusionCases = (
   pg: () => PGlite
 ): [string, (id: number) => Promise<unknown>][] => [
