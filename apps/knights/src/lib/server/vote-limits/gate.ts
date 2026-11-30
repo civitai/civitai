@@ -1,5 +1,5 @@
 import { REDIS_TIMEOUT_MS, within } from '../redis-timeout';
-import { DAY_WINDOW_SECONDS, utcDayWindow, type VoteLimit } from '../queue/vote-rate';
+import { windowSpan, type VoteLimit } from '../queue/vote-rate';
 
 /** The Redis commands the gate uses; the shared cache client and the test double both fit. */
 export type GateClient = {
@@ -51,9 +51,9 @@ const COOLDOWN_MS: Record<number, number> = {
  * day under that day's key, and a trip of it lasts until the next UTC midnight, when the gold cap resets.
  */
 function windowArgs(windowSeconds: number, now: Date) {
-  if (windowSeconds === DAY_WINDOW_SECONDS) {
-    const { day, end } = utcDayWindow(now);
-    const left = end.getTime() - now.getTime();
+  const { day, endOf } = windowSpan(windowSeconds, now);
+  if (day) {
+    const left = endOf(now).getTime() - now.getTime();
     return { part: `w${windowSeconds}:${day}`, lengthMs: left + MINUTE_MS, cooldownMs: left };
   }
   return {

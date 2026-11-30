@@ -8,19 +8,19 @@ export type VoteLimit = { windowSeconds: number; max: number };
 /** The day window counts the UTC day, the one the gold cap resets on, so a trip ends at the next UTC midnight. */
 export const DAY_WINDOW_SECONDS = 86400;
 
-/** The UTC day `now` falls in, as the day window counts it: from its midnight (inclusive) to the next one. Ledger and gate share it. */
-export function utcDayWindow(now: Date) {
-  const day = utcDay(now);
-  return { day, start: dayStart(day), end: nextDayStart(day) };
-}
-
-/** The start of the count a window covers at `now` (inclusive or not), and when a trip of it ends given the vote that filled it. */
+/**
+ * Where the count for a window starts at `now` (`inclusive` says whether a vote at `since` counts) and when a trip ends,
+ * given the vote that filled the window. `day` is set for the calendar-aligned day window: the UTC day it counts. The
+ * ledger and the vote gate both take the day rule from here.
+ */
 export function windowSpan(windowSeconds: number, now: Date) {
   if (windowSeconds === DAY_WINDOW_SECONDS) {
-    const { start, end } = utcDayWindow(now);
-    return { since: start, inclusive: true, endOf: () => end };
+    const day = utcDay(now);
+    const end = nextDayStart(day);
+    return { day, since: dayStart(day), inclusive: true, endOf: (_filling: Date) => end };
   }
   return {
+    day: null,
     since: new Date(now.getTime() - windowSeconds * 1000),
     inclusive: false,
     endOf: (filling: Date) => new Date(filling.getTime() + windowSeconds * 1000),
