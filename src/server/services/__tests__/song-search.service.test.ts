@@ -68,6 +68,7 @@ beforeEach(() => {
 
 const userFilter = () => h.calls[0]?.options.filter.find((f) => f.startsWith('userId'));
 
+// Who may see songs: docs/features/music.md (`songsHiddenSql` / `canSeeSongs`).
 describe('who gets songs from search', () => {
   it('a signed-out viewer without the music flag gets nothing, and nothing is searched', async () => {
     expect(await search({})).toEqual({ ids: [] });

@@ -182,14 +182,14 @@ beforeAll(async () => {
   dbMock.dbRead.$queryRaw.mockImplementation(run);
   dbMock.dbWrite.$queryRaw.mockImplementation(run);
 
-  const rows = await raw.queryRaw<{ id: number }>`
+  const rows = await raw.queryRaw`
     SELECT i.id FROM "Image" i LEFT JOIN "Post" p ON p.id = i."postId"
     WHERE ${Prisma.join(songSearchEligibleWhere, ' AND ')}
   `;
-  indexed = new Set(rows.map((r) => r.id));
+  indexed = new Set((rows as { id: number }[]).map((r) => r.id));
   const ids = SONGS.map((s) => s.id);
   const songIds = new Set(
-    (await raw.queryRaw<{ id: number }>`SELECT id FROM "Image" WHERE type = 'audio'`).map(
+    ((await raw.queryRaw`SELECT id FROM "Image" WHERE type = 'audio'`) as { id: number }[]).map(
       (r) => r.id
     )
   );
@@ -199,6 +199,9 @@ beforeAll(async () => {
 });
 
 afterAll(() => pg.close());
+
+type IdRow = { id: number };
+const idsOf = (rows: unknown) => (rows as IdRow[]).map((r) => r.id);
 
 describe('songs index eligibility', () => {
   it.each(SONGS)('$name: indexed = $indexed', (song) => {
@@ -232,10 +235,10 @@ describe('songs index sync', () => {
   it("the nightly cleanup keeps exactly the index's songs, and drops a deleted one", async () => {
     const songs = CLEANUP_INDEXES.find((c) => c.key === 'songs')!;
     const ids = [...SONGS.map((s) => s.id), 999];
-    const rows = await pgliteRaw(pg).queryRaw<{ id: number }>`
+    const rows = await pgliteRaw(pg).queryRaw`
       SELECT i.id FROM "Image" i WHERE ${songs.where(ids)}
     `;
-    expect(new Set(rows.map((r) => r.id))).toEqual(indexed);
+    expect(new Set(idsOf(rows))).toEqual(indexed);
   });
 
   it('a song that stopped qualifying is deleted from the index', async () => {
