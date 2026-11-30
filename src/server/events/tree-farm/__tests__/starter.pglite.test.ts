@@ -6,8 +6,13 @@ import {
   TREE_FARM_STARTER_CLAIM_KEY,
 } from '~/server/events/tree-farm/starter.service';
 import { TREE_FARM_2026_EVENT as EVENT } from '~/shared/constants/treefarm2026.constants';
+import { UserFlag } from '~/shared/constants/user-flags.constants';
 
-/** The one-starter-per-user claim against real rows. Ids are invented. */
+/**
+ * The one-starter-per-user claim against real rows. Ids are invented. Not covered here: two claims at
+ * once. PGlite serves one connection, so lockItemHolder cannot be raced; the "none yet" check runs
+ * inside that lock, which is what stops two different starters.
+ */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -27,6 +32,8 @@ const SCHEMA = `
 const PLAYER = 1;
 const BANNED = 2;
 const MUTED = 3;
+const PARTICIPATION_BANNED = 4;
+const EXCLUDED_FROM_EVENTS = 5;
 const STARTERS = [101, 102];
 const NOT_A_STARTER = 201;
 
@@ -43,7 +50,17 @@ beforeEach(async () => {
   dbMock.dbWrite.$transaction.mockImplementation(((fn: (tx: unknown) => unknown) =>
     h.prisma.$transaction((tx) => fn(tx) as never)) as never);
   await h.pg.exec(`TRUNCATE "User", "Cosmetic", "UserCosmetic"`);
-  await h.pg.exec(`INSERT INTO "User" (id) VALUES (${PLAYER}), (${BANNED}), (${MUTED})`);
+  await h.pg.exec(
+    `INSERT INTO "User" (id) VALUES (${PLAYER}), (${BANNED}), (${MUTED}), (${PARTICIPATION_BANNED}), (${EXCLUDED_FROM_EVENTS})`
+  );
+  await h.pg.query(`UPDATE "User" SET meta = $2 WHERE id = $1`, [
+    PARTICIPATION_BANNED,
+    JSON.stringify({ contestBanDetails: { bannedAt: '2026-11-01T00:00:00Z' } }),
+  ]);
+  await h.pg.query(`UPDATE "User" SET flags = $2 WHERE id = $1`, [
+    EXCLUDED_FROM_EVENTS,
+    UserFlag.ExcludeFromEventPoints,
+  ]);
   await h.pg.exec(`UPDATE "User" SET "bannedAt" = now() WHERE id = ${BANNED}`);
   await h.pg.exec(`UPDATE "User" SET muted = true WHERE id = ${MUTED}`);
   for (const id of STARTERS)
@@ -96,7 +113,9 @@ describe('claimTreeFarmStarter', () => {
   it.each([
     ['banned', BANNED],
     ['muted', MUTED],
-  ])('refuses a %s user', async (_, userId) => {
+    ['participation-banned', PARTICIPATION_BANNED],
+    ['excluded from events', EXCLUDED_FROM_EVENTS],
+  ])('refuses a user who is %s', async (_, userId) => {
     await expect(claimTreeFarmStarter({ userId, cosmeticId: STARTERS[0] })).rejects.toThrow(
       /can't pick/
     );

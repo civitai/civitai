@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import { isFliptPublic } from '~/server/flipt/tester-segment';
 import { leaderboardExcludedSql } from '~/server/jobs/leaderboard-board-query';
@@ -59,14 +60,23 @@ export function boardKeys() {
 const timestampLiteral = (date: Date) =>
   `'${date.toISOString().replace('T', ' ').replace('Z', '')}'::timestamp`;
 
-// Who appears on the boards and may claim: the same player check placement applies. Boards also apply
-// leaderboardExcludedSql (moderators, opted out).
+// Who appears on the boards: the same player check placement applies, plus leaderboardExcludedSql
+// (moderators, opted out).
 const playerSql = treeFarmPlayerSql;
-const playerRawSql = (alias = 'u') => inlineSqlValues(treeFarmPlayerSql(Prisma.raw(alias)));
+
+// Who may claim a milestone: in good standing and not muted. Not treeFarmPlayerSql: its account-age
+// branch binds a Date and a string, which cannot be stored as text, and placement already applied it
+// to the ornament that makes a claimant a participant.
+const claimantRawSql = (alias = 'u') =>
+  inlineSqlValues(
+    Prisma.sql`${eventInGoodStandingSql(Prisma.raw(alias))} AND ${Prisma.raw(
+      alias
+    )}.muted IS NOT TRUE`
+  );
 
 /**
  * The milestone cosmetics' `availableQuery`: the user hung an approved ornament on a tree of this event
- * since the start, and is a player. Plain text with no bind parameters, because isCosmeticAvailable runs
+ * since the start, and is in good standing and not muted. Plain text with no bind parameters, because isCosmeticAvailable runs
  * it through `$queryRawUnsafe` with only `${userId}` substituted.
  */
 export function participationAvailableQuery() {
@@ -76,7 +86,7 @@ export function participationAvailableQuery() {
     AND p."targetType" = 'image' AND p.data->>'event' = '${EVENT}'
     AND p."createdAt" >= ${timestampLiteral(START)}
     AND t.event = '${EVENT}' AND t.status <> 'failed'
-) AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = \${userId} AND ${playerRawSql(
+) AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = \${userId} AND ${claimantRawSql(
     'u'
   )})) AS available`;
 }
@@ -187,13 +197,14 @@ type RungCosmetic = {
   name: string;
   availableStart: Date | null;
   availableEnd: Date | null;
+  availableQuery: string | null;
 };
 
 /** Each rung's cosmetic, by exact name: this event's Claim cosmetics only. A name matching 2+ is skipped. */
 async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
   const rows = await db.$queryRaw<RungCosmetic[]>`
-    SELECT id, name, "availableStart", "availableEnd" FROM "Cosmetic"
+    SELECT id, name, "availableStart", "availableEnd", "availableQuery" FROM "Cosmetic"
     WHERE name = ANY(${names}::text[]) AND source = 'Claim' AND data->>'event' = ${EVENT}
   `;
   const byName = new Map<string, RungCosmetic[]>();
@@ -204,7 +215,7 @@ async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   });
 }
 
-async function openReachedRungs(treesShipped: number, now: Date) {
+export async function openReachedRungs(treesShipped: number, now: Date) {
   const opened: number[] = [];
   for (const { rung, cosmetic, matches } of await getRungCosmetics(dbWrite)) {
     if (!cosmetic) {
@@ -292,7 +303,12 @@ export async function getTreeFarmLeaderboard({
   );
   if (!updatedAt) onDegraded?.();
 
-  const userMap = await getEventUserMap(entries.map((entry) => Number(entry.value)));
+  const userMap = await readOrEmpty(
+    'tree-farm-leaderboard-users',
+    new Map() as Awaited<ReturnType<typeof getEventUserMap>>,
+    () => getEventUserMap(entries.map((entry) => Number(entry.value))),
+    { onDegraded }
+  );
   // Competition rank: equal counts share a rank, the next distinct count skips past them.
   let rank = 0;
   return {
@@ -363,7 +379,11 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
   };
 }
 
-/** Per rung: can this user claim it now, and have they already. The same window and SQL the claim runs. */
+/**
+ * Per rung: can this user claim it now, and have they already. Runs each open rung's own stored
+ * `availableQuery` and window, exactly as isCosmeticAvailable does, so the page and the claim agree
+ * even if the query text changes after a rung opened.
+ */
 export async function getMyTreeFarmMilestones(userId: number) {
   const rungs = await getRungCosmetics();
   const ids = rungs.flatMap(({ cosmetic }) => (cosmetic ? [cosmetic.id] : []));
@@ -374,21 +394,28 @@ export async function getMyTreeFarmMilestones(userId: number) {
       })
     : [];
   const ownedIds = new Set(owned.map((row) => row.cosmeticId));
-  const anyOpen = rungs.some(({ cosmetic }) => cosmetic && isCosmeticWindowOpen(cosmetic));
-  let participant = false;
-  if (anyOpen) {
-    const [row] = await dbRead.$queryRawUnsafe<{ available: boolean }[]>(
-      participationAvailableQuery().replace(/\$\{userId\}/g, String(userId))
-    );
-    participant = !!row?.available;
-  }
-  return rungs.map(({ rung, cosmetic }) => {
-    const claimed = !!cosmetic && ownedIds.has(cosmetic.id);
-    return {
-      id: rung.id,
-      cosmeticId: cosmetic?.id ?? null,
-      claimed,
-      claimable: !!cosmetic && !claimed && participant && isCosmeticWindowOpen(cosmetic),
-    };
-  });
+  // Every opened rung normally carries the same text, so this is one query.
+  const answers = new Map<string, Promise<boolean>>();
+  const passes = (query: string | null) => {
+    if (!query) return Promise.resolve(true);
+    let answer = answers.get(query);
+    if (!answer) {
+      answer = dbRead
+        .$queryRawUnsafe<{ available: boolean }[]>(query.replace(/\$\{userId\}/g, String(userId)))
+        .then((rows) => !!rows[0]?.available);
+      answers.set(query, answer);
+    }
+    return answer;
+  };
+  return Promise.all(
+    rungs.map(async ({ rung, cosmetic }) => {
+      const claimed = !!cosmetic && ownedIds.has(cosmetic.id);
+      const claimable =
+        !!cosmetic &&
+        !claimed &&
+        isCosmeticWindowOpen(cosmetic) &&
+        (await passes(cosmetic.availableQuery));
+      return { id: rung.id, cosmeticId: cosmetic?.id ?? null, claimed, claimable };
+    })
+  );
 }
