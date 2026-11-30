@@ -465,7 +465,8 @@ describe("the runner after a later approval (F1: loadTarget supersedes only on a
     };
     wire({ id: 'pubreq_RUN', manifest: RUN_MANIFEST });
     dbMock.dbWrite.appBlock.findUnique.mockResolvedValueOnce({ manifest: RUN_MANIFEST });
-    dbMock.dbRead.appBlockPublishRequest.findMany.mockResolvedValueOnce([
+    // The history comes from the primary too: the enforced manifest was read there.
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValueOnce([
       { id: 'pubreq_RUN', manifest: RUN_MANIFEST, reviewedAt: new Date('2026-11-02T00:00:00Z') },
       { id: 'pubreq_V1', manifest: V1, reviewedAt: new Date('2026-11-01T00:00:00Z') },
     ]);
@@ -483,6 +484,7 @@ describe("the runner after a later approval (F1: loadTarget supersedes only on a
       where: { id: 'ab_GATE_MAJOR_4102' },
       select: { manifest: true, updatedAt: true },
     });
+    expect(dbMock.dbRead.appBlockPublishRequest.findMany).not.toHaveBeenCalled();
   });
 
   it('🔴 a later approval that changed the collection supersedes the run, without touching the store', async () => {

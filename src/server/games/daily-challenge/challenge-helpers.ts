@@ -1156,6 +1156,71 @@ export async function completeChallengeIfClaimHeld({
   return result > 0;
 }
 
+/** How a completion settles a challenge's money: winners are paid, or the pool is refunded. */
+export type ChallengeSettlement = 'payout' | 'refund';
+
+// Every settlement write carries this: once either kind is recorded, the other never lands.
+const settlementKindAllowedSql = (kind: ChallengeSettlement) =>
+  Prisma.sql`COALESCE(metadata->>'settlement', ${kind}) = ${kind}`;
+
+/**
+ * Records `kind` as the challenge's settlement before any money moves, under the run's held claim.
+ * Once one kind is recorded the other never lands, so a challenge is never both paid and refunded.
+ * The same kind recorded by an earlier, crashed run lets this run finish it: payouts and refunds
+ * are each idempotent.
+ */
+export async function claimChallengeSettlement({
+  challengeId,
+  claimedAt,
+  kind,
+}: {
+  challengeId: number;
+  claimedAt: string;
+  kind: ChallengeSettlement;
+}): Promise<boolean> {
+  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+    UPDATE "Challenge"
+    SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{settlement}', to_jsonb(${kind}::text))
+    WHERE id = ${challengeId}
+      AND status = ${ChallengeStatus.Completing}::"ChallengeStatus"
+      AND COALESCE(metadata->>'completingClaimedAt', '') IN ('', ${claimedAt})
+      AND ${settlementKindAllowedSql(kind)}
+      AND (
+        ${kind} = 'payout'
+        OR metadata->>'settlement' = 'refund'
+        OR NOT EXISTS (SELECT 1 FROM "ChallengeWinner" w WHERE w."challengeId" = ${challengeId})
+      )
+    RETURNING id
+  `;
+  return rows.length > 0;
+}
+
+/**
+ * A void's or a delete's settlement: records `refund` in the same update that moves the challenge
+ * from one of `from` to Cancelled (`from` is Cancelled itself when a refund that failed is
+ * re-run). Refused once a payout is recorded, so neither ever refunds a challenge that paid its
+ * winners. `paid-out` tells the moderator why; `lost` means another process moved the row.
+ */
+export async function claimChallengeVoidSettlement(
+  challengeId: number,
+  { from }: { from: ChallengeStatus[] }
+): Promise<'claimed' | 'paid-out' | 'lost'> {
+  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+    UPDATE "Challenge"
+    SET status = ${ChallengeStatus.Cancelled}::"ChallengeStatus",
+        metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{settlement}', to_jsonb('refund'::text))
+    WHERE id = ${challengeId}
+      AND status::text IN (${Prisma.join(from)})
+      AND ${settlementKindAllowedSql('refund')}
+    RETURNING id
+  `;
+  if (rows.length > 0) return 'claimed';
+  const [row] = await dbWrite.$queryRaw<{ settlement: string | null }[]>`
+    SELECT metadata->>'settlement' AS settlement FROM "Challenge" WHERE id = ${challengeId}
+  `;
+  return row?.settlement === 'payout' ? 'paid-out' : 'lost';
+}
+
 /**
  * Release `Completing` claims whose backoff has run out, so the next completion run retries them.
  * The wait grows with each attempt (`isCompletionRetryDue`): a challenge that fails the same way

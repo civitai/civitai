@@ -4,7 +4,11 @@ import dayjs from '~/shared/utils/dayjs';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { NotificationCategory } from '~/server/common/enums';
-import { imageNotRestrictedSql, imageRestrictedSql } from '~/server/common/image-visibility';
+import {
+  imageMayLeaveSiteSql,
+  imageNotRestrictedSql,
+  imageRestrictedSql,
+} from '~/server/common/image-visibility';
 import {
   createBuzzTransactionMany,
   getTransactionByExternalId,
@@ -169,7 +173,13 @@ export async function refundBannedEntrantReviews(args: {
       AND ci.status IN ('ACCEPTED', 'REVIEW')
       AND ci."tagId" = ${reviewMeTagId}
       AND ci.note = 'challenge-review-' || ${String(challengeId)} || '-' || ci."imageId"
-      AND (u."bannedAt" IS NOT NULL OR ${participationBannedSql()} OR ${imageRestrictedSql()})
+      -- An image that may not leave the site is never sent to the judge (imageMayLeaveSiteSql).
+      AND (
+        u."bannedAt" IS NOT NULL
+        OR ${participationBannedSql()}
+        OR ${imageRestrictedSql()}
+        OR NOT ${imageMayLeaveSiteSql()}
+      )
     ORDER BY ci."imageId"
   `;
   const flatRefunded = await refundParticipationBannedFlatReviews(args);
