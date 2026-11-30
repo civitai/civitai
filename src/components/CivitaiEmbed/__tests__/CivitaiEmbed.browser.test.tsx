@@ -289,7 +289,7 @@ describe('Civitai cards in an article', () => {
     ]);
   });
 
-  test('an image card in an article plays its video in place', async () => {
+  test('an image card in an article is asked to play its video in place', async () => {
     renderArticle(article([link('image', 7)]));
 
     await expect

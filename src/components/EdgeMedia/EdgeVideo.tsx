@@ -240,9 +240,12 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       onMutedChange?.(nextMuted);
     }, [onMutedChange, setVolume, volume]);
 
+    // Set by the first tap: from then on the viewer starts and stops it, never the viewport.
+    const [tapped, setTapped] = useState(false);
     const handleTapToPlay = useCallback(() => {
       const video = ref.current;
       if (!video) return;
+      setTapped(true);
       if (!video.paused && !video.muted) {
         video.pause();
         return;
@@ -351,6 +354,12 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     useEffect(() => {
       const videoElem = ref.current;
       if (!videoElem) return;
+      // Coming back into view must not restart a tapped video: it would start with sound.
+      // Leaving view pauses it through keepPlaying.
+      if (tapped) {
+        if (standby || !isCurrentStack) videoElem.pause();
+        return;
+      }
       if (!standby && isCurrentStack && (canPlay || autoPlay)) {
         // Coming back from the detail dialog, this element is still paused where it was left;
         // the other player kept the position moving.
@@ -369,7 +378,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
         // the video the moment it is maximized.
         videoElem.pause();
       }
-    }, [canPlay, isCurrentStack, standby, autoPlay, isSelfFullscreen, resumeId, videoUrl]);
+    }, [canPlay, isCurrentStack, standby, autoPlay, isSelfFullscreen, resumeId, videoUrl, tapped]);
 
     // A play the hover timer started is a preview; any other play is the viewer's.
     const hoverStartedRef = useRef(false);

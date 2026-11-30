@@ -4,15 +4,14 @@ import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as BrowserSettingsModule from '~/providers/BrowserSettingsProvider';
-import type * as RoutedDialogLinkModule from '~/components/Dialog/RoutedDialogLink';
 import type * as ImagesProviderModule from '~/components/Image/Providers/ImagesProvider';
-import { IntersectionObserverProvider } from "~/components/IntersectionObserver/IntersectionObserverProvider";
+import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { NsfwLevel } from '~/server/common/enums';
 import type { EmbedImage } from '~/components/CivitaiEmbed/CivitaiEmbedProvider';
 
-// The real ImageGuard2 and the real video player; only settings and the dialog link are stand-ins.
-const settings = vi.hoisted(() => ({ browsingLevel: 1, blurNsfw: false }));
+// The real ImageGuard2, video player and dialog link; only the viewer settings are stand-ins.
+const settings = vi.hoisted(() => ({ browsingLevel: 1, blurNsfw: false, autoplayGifs: true }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsModule>()),
@@ -25,28 +24,12 @@ vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
       showNsfw: true,
       browsingLevel: settings.browsingLevel,
       blurNsfw: settings.blurNsfw,
-      autoplayGifs: true,
+      autoplayGifs: settings.autoplayGifs,
     }),
 }));
 vi.mock('~/components/Image/Providers/ImagesProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof ImagesProviderModule>()),
   useImagesContext: () => ({ getImages: () => [] }),
-}));
-vi.mock('~/components/Dialog/RoutedDialogLink', async (importOriginal) => ({
-  ...(await importOriginal<typeof RoutedDialogLinkModule>()),
-  RoutedDialogLink: ({
-    children,
-    className,
-    'aria-label': ariaLabel,
-  }: {
-    children: React.ReactNode;
-    className?: string;
-    'aria-label'?: string;
-  }) => (
-    <a href="#" className={className} aria-label={ariaLabel}>
-      {children}
-    </a>
-  ),
 }));
 
 const { FullWidthMedia } = await import('~/components/CivitaiEmbed/CivitaiEmbedBlock');
@@ -66,60 +49,92 @@ const video = {
   user: { id: 1 },
 } as unknown as EmbedImage;
 
-const routedDialog = { name: 'imageDetail' as const, state: { imageId: video.id } };
+const other = { ...video, id: 11, name: 'other clip' } as EmbedImage;
 
-function renderCard() {
+const cardOf = (image: EmbedImage) => (
+  <div key={image.id} data-testid={`card-${image.id}`} style={{ width: 300 }}>
+    <AspectRatioImageCard
+      image={image}
+      routedDialog={{ name: 'imageDetail', state: { imageId: image.id } }}
+      playInPlace
+    />
+  </div>
+);
+
+function renderCard(...extra: React.ReactNode[]) {
   return renderWithProviders(
     <BrowsingLevelProvider>
       <IntersectionObserverProvider>
-        <div style={{ width: 300 }}>
-          <AspectRatioImageCard image={video} routedDialog={routedDialog} playInPlace />
-        </div>
+        {cardOf(video)}
+        {extra}
       </IntersectionObserverProvider>
     </BrowsingLevelProvider>,
     { user: { id: 9 } }
   );
 }
 
-function renderFull() {
-  return renderWithProviders(
-    <BrowsingLevelProvider>
-      <FullWidthMedia item={{ type: 'image', id: video.id }} data={video} />
-    </BrowsingLevelProvider>,
-    { user: { id: 9 } }
-  );
-}
+const videoIn = (testId: string) =>
+  document.querySelector(`[data-testid="${testId}"] video`) as HTMLVideoElement | null;
+const playsOf = (element: HTMLVideoElement) =>
+  play.mock.contexts.filter((context) => context === element).length;
 
 const videoElement = async () => {
   await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
   return document.querySelector('video')!;
 };
 
+// play() and pause() drive a real paused flag, so a click reads the state the last call left.
+const playing = new WeakSet<HTMLMediaElement>();
 let play: ReturnType<typeof vi.spyOn>;
+let pause: ReturnType<typeof vi.spyOn>;
+let paused: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
-  Object.assign(settings, { browsingLevel: NsfwLevel.PG | NsfwLevel.R, blurNsfw: false });
+  Object.assign(settings, {
+    browsingLevel: NsfwLevel.PG | NsfwLevel.R,
+    blurNsfw: false,
+    autoplayGifs: true,
+  });
   play = vi
     .spyOn(HTMLMediaElement.prototype, 'play')
     .mockImplementation(function (this: HTMLMediaElement) {
-      // Mark it playing so the next click reads as a pause.
-      Object.defineProperty(this, 'paused', { value: false, configurable: true });
+      playing.add(this);
       return Promise.resolve();
+    });
+  pause = vi
+    .spyOn(HTMLMediaElement.prototype, 'pause')
+    .mockImplementation(function (this: HTMLMediaElement) {
+      playing.delete(this);
+    });
+  paused = vi
+    .spyOn(HTMLMediaElement.prototype, 'paused', 'get')
+    .mockImplementation(function (this: HTMLMediaElement) {
+      return !playing.has(this);
     });
 });
 
-afterEach(() => play.mockRestore());
+afterEach(() => {
+  play.mockRestore();
+  pause.mockRestore();
+  paused.mockRestore();
+  localStorage.removeItem('global-volume');
+});
 
 describe('a full-width video embed', () => {
-  test('waits for a click, then plays with sound', async () => {
-    renderFull();
-    const element = await videoElement();
+  test('does not autoplay, and starts unmuted', async () => {
+    // A card in the same render autoplays its preview: once that play is seen, autoplay has had its chance.
+    renderCard(
+      <div key="full" data-testid="full">
+        <FullWidthMedia item={{ type: 'image', id: other.id }} data={other} />
+      </div>
+    );
+    await vi.waitFor(() => expect(videoIn('full')).toBeTruthy());
+    const full = videoIn('full')!;
+    await vi.waitFor(() => expect(playsOf(videoIn('card-10')!)).toBeGreaterThan(0));
 
-    expect(element.muted).toBe(false);
-    expect(element.autoplay).toBe(false);
-    // The card below autoplays its preview in this same harness, so a call would be seen here.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(play).not.toHaveBeenCalled();
+    expect(playsOf(full)).toBe(0);
+    expect(full.muted).toBe(false);
+    expect(full.autoplay).toBe(false);
   });
 });
 
@@ -132,7 +147,8 @@ describe('a card video embed', () => {
     expect(element.muted).toBe(true);
   });
 
-  test('a click plays it in place with sound instead of opening the viewer', async () => {
+  test('a click on the silent preview turns its sound on at the saved volume', async () => {
+    localStorage.setItem('global-volume', '0.3');
     renderCard();
     const element = await videoElement();
     await vi.waitFor(() => expect(play).toHaveBeenCalled());
@@ -141,13 +157,71 @@ describe('a card video embed', () => {
     await userEvent.click(element);
 
     expect(element.muted).toBe(false);
-    expect(element.volume).toBeGreaterThan(0);
+    expect(element.volume).toBeCloseTo(0.3);
+    expect(element.paused).toBe(false);
+  });
+
+  test('with Autoplay off, a click starts it with sound and a second click pauses it', async () => {
+    settings.autoplayGifs = false;
+    renderCard();
+    const element = await videoElement();
+    expect(play).not.toHaveBeenCalled();
+
+    await userEvent.click(element);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(element.muted).toBe(false);
+
+    await userEvent.click(element);
+    expect(pause).toHaveBeenCalled();
+    expect(element.paused).toBe(true);
   });
 
   test('the viewer still opens from its corner link', async () => {
     renderCard();
 
-    await expect.element(page.getByRole('link', { name: 'Open in viewer' })).toBeInTheDocument();
+    await expect
+      .element(page.getByRole('link', { name: 'Open in viewer' }))
+      .toHaveAttribute('href', '/images/10');
+  });
+
+  test('once tapped, scrolling away and back does not restart it', async () => {
+    // Side by side, so both leave view together. The second is never tapped: its preview
+    // restarting proves the round trip was seen.
+    renderWithProviders(
+      <BrowsingLevelProvider>
+        <IntersectionObserverProvider>
+          <div style={{ display: 'flex' }}>
+            {cardOf(video)}
+            {cardOf(other)}
+          </div>
+          <div style={{ height: '200vh' }} />
+        </IntersectionObserverProvider>
+      </BrowsingLevelProvider>,
+      { user: { id: 9 } }
+    );
+    await vi.waitFor(() => expect(videoIn('card-11')).toBeTruthy());
+    const tapped = videoIn('card-10')!;
+    const control = videoIn('card-11')!;
+    await vi.waitFor(() => expect(playsOf(control)).toBeGreaterThan(0));
+
+    await userEvent.click(tapped);
+    await userEvent.click(tapped);
+    expect(tapped.paused).toBe(true);
+    const tappedPlays = playsOf(tapped);
+    const controlPlays = playsOf(control);
+
+    // A sliver stays on screen: below the player's in-view threshold, but the card stays mounted.
+    const box = tapped.getBoundingClientRect();
+    window.scrollTo(0, box.bottom + window.scrollY - box.height * 0.1);
+    await vi.waitFor(() => expect(control.paused).toBe(true));
+    window.scrollTo(0, 0);
+    await vi.waitFor(() => expect(playsOf(control)).toBeGreaterThan(controlPlays));
+    // Each video has its own observer, and their callbacks land in no set order.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    expect(videoIn('card-10')).toBe(tapped);
+    expect(playsOf(tapped)).toBe(tappedPlays);
+    expect(tapped.paused).toBe(true);
   });
 
   test('above the viewer level it has no player and keeps its link', async () => {

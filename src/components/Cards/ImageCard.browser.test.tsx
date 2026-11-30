@@ -561,3 +561,35 @@ describe('ImageCard text embedded in an article body', () => {
     expect(parseFloat(paragraph.marginBottom)).toBeCloseTo(parseFloat(paragraph.fontSize) * 1.2, 1);
   });
 });
+
+describe('ImageCard video in an article embed', () => {
+  const renderVideo = (playInPlace?: boolean) =>
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <div style={{ width: CARD_WIDTH }}>
+          <ImageCard
+            data={{
+              ...imageData(1),
+              type: MediaType.video,
+              url: '00000001-0000-4000-8000-000000000000',
+            }}
+            playInPlace={playInPlace}
+          />
+        </div>
+      </IntersectionObserverProvider>
+    );
+  const cardVideo = async () => {
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+    return document.querySelector('video')!;
+  };
+
+  test('plays where it sits, outside the viewer link', async () => {
+    renderVideo(true);
+    expect((await cardVideo()).closest('a')).toBeNull();
+  });
+
+  test('in a feed it still opens the viewer', async () => {
+    renderVideo();
+    expect((await cardVideo()).closest('a')).not.toBeNull();
+  });
+});
