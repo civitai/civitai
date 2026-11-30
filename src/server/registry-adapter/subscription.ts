@@ -162,29 +162,16 @@ export function servesAnyUrn(urns: readonly string[], namespace: string): boolea
  * It reads only the request and the adapter's own setup, never the caller or any data, so the
  * answer is the same for every caller. Each binding therefore asks it before taking a cap slot
  * and before verifying a token (`serve.ts`, `grpc.ts`): a stream that will never exist holds no
- * slot, and a request for one is `end` whatever its token. An anonymous caller is already told
- * the same `end`, so asking first reveals nothing it could not learn without a token.
+ * slot, and a request for one is `end` whatever its token. An anonymous caller gets the same
+ * `end` without a token, so asking first reveals nothing a caller could not already learn.
+ * Each binding reports such a request (`never-served.ts`): counted, and logged at most once a
+ * window.
  */
 export function neverServed(
   adapter: Pick<Adapter, 'serves' | 'namespace'>,
   req: Pick<SubscribeRequest, 'schema' | 'urns'>
 ): boolean {
   return !adapter.serves(req.schema) || !servesAnyUrn(req.urns, adapter.namespace);
-}
-
-/** The longest schema {@link neverServedLine} logs; a request's schema is the client's own text. */
-export const NEVER_SERVED_SCHEMA_MAX = 256;
-
-/**
- * The one log line for a request a binding answered `end` because of {@link neverServed}: the
- * binding and the schema, and nothing about the caller (no token has been verified yet). The
- * schema is the client's own text, so it is cut to {@link NEVER_SERVED_SCHEMA_MAX} and written
- * as a JSON string: a newline or a control character in it cannot start a forged line.
- */
-export function neverServedLine(binding: 'http' | 'grpc', schema: string): string {
-  return `subscription end: never served binding=${binding} schema=${JSON.stringify(
-    schema.slice(0, NEVER_SERVED_SCHEMA_MAX)
-  )}`;
 }
 
 export function createSubscriber(

@@ -81,7 +81,7 @@ async function viaGrpc(
     limiter?: SubscriptionLimiter;
     regionRestricted?: (origin: RequestOrigin) => boolean;
     verifyToken?: VerifyToken;
-    onNeverServed?: (line: string) => void;
+    onNeverServed?: (binding: 'http' | 'grpc', schema: string) => void;
   } = {}
 ): Promise<Outcome> {
   const server = createGrpcServer(a, {
@@ -339,8 +339,8 @@ describe('🔴 a request this source can never serve is end before the caps and 
     expect(onNeverServed).not.toHaveBeenCalled();
   });
 
-  it('the early end logs one line naming the binding and the schema, and no caller', async () => {
-    const logged: string[] = [];
+  it('the early end is reported once, with its binding and schema and nothing about the caller', async () => {
+    const reported: unknown[][] = [];
     const metadata = bearer('Bearer tok-5521');
     metadata.set('cf-connecting-ip', '192.0.2.7');
     const res = await viaGrpc(
@@ -348,12 +348,10 @@ describe('🔴 a request this source can never serve is end before the caps and 
       { schema: 'urn:schema:elsewhere.example:model@v1' },
       undefined,
       SPEC_PATH,
-      { onNeverServed: (line) => logged.push(line), metadata }
+      { onNeverServed: (...args) => reported.push(args), metadata }
     );
     expect(res).toEqual({ events: [{ type: 'end' }] });
-    expect(logged).toEqual([
-      'subscription end: never served binding=grpc schema="urn:schema:elsewhere.example:model@v1"',
-    ]);
+    expect(reported).toEqual([['grpc', 'urn:schema:elsewhere.example:model@v1']]);
   });
 });
 

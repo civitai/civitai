@@ -41,6 +41,7 @@ import {
 import type { SubscriptionLimiter, SubscriptionSlot } from '~/server/registry-adapter/limits';
 import type { Adapter, ErrorCode, StreamEvent } from '~/server/registry-adapter/protocol';
 import { HTTP_STATUS, ProtocolError, subscribeRequest } from '~/server/registry-adapter/protocol';
+import type { NeverServedBinding } from '~/server/registry-adapter/never-served';
 import type { PolicyEnforcer } from '~/server/registry-adapter/policy-enforce';
 import { decidePrincipal } from '~/server/registry-adapter/policy-enforce';
 import type { PolicyShadow } from '~/server/registry-adapter/policy-shadow';
@@ -56,7 +57,6 @@ import {
   createSubscriber,
   drained,
   neverServed,
-  neverServedLine,
 } from '~/server/registry-adapter/subscription';
 
 const HEARTBEAT_MS = 15_000;
@@ -223,10 +223,11 @@ export type ServeOptions = {
    */
   onRegion?: (line: string) => void;
   /**
-   * Called with one line (`neverServedLine`) per request answered `end` before the caps and the
-   * token because this source can never serve it (`neverServed`). It names no caller.
+   * Called with each request answered `end` before the caps and the token because this source
+   * can never serve it (`neverServed`), with the request's schema: counted, and logged at most
+   * once a window (`never-served.ts`). Nothing about the caller is passed.
    */
-  onNeverServed?: (line: string) => void;
+  onNeverServed?: (binding: NeverServedBinding, schema: string) => void;
   /**
    * Compares each subscription's decision with the content-policy service's, without waiting for
    * it and without changing it (`policy-shadow.ts`). Without it, nothing is compared.
@@ -272,10 +273,9 @@ export function handleRequest(
         // Optional: a request handed to `handleRequest` directly need not carry a socket.
         remoteAddress: req.socket?.remoteAddress,
       };
-      // A stream that will never exist is `end` (rule 4) before the caps and the token: it holds
-      // no slot, and is the same answer for every caller (`neverServed`).
+      // Before the caps and the token: see neverServed.
       if (neverServed(adapter, request)) {
-        opts.onNeverServed?.(neverServedLine('http', request.schema));
+        opts.onNeverServed?.('http', request.schema);
         stream = openStream(res, opts.slowConsumerMs ?? SLOW_CONSUMER_MS, false);
         await stream.sink.send({ type: 'end' });
         return;

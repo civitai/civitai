@@ -68,6 +68,7 @@ import {
   jsonObjectOrUndefined,
   subscribeRequest,
 } from '~/server/registry-adapter/protocol';
+import type { NeverServedBinding } from '~/server/registry-adapter/never-served';
 import type { PolicyEnforcer } from '~/server/registry-adapter/policy-enforce';
 import { decidePrincipal } from '~/server/registry-adapter/policy-enforce';
 import type { PolicyShadow } from '~/server/registry-adapter/policy-shadow';
@@ -84,7 +85,6 @@ import {
   createSubscriber,
   drained,
   neverServed,
-  neverServedLine,
 } from '~/server/registry-adapter/subscription';
 
 /** The spec's proto block, unchanged but for the `syntax` line it needs to parse. */
@@ -464,8 +464,8 @@ export function createGrpcServer(
     regionRestricted?: (origin: RequestOrigin) => boolean;
     /** As for HTTP: called with one line per subscription once its token is accepted. */
     onRegion?: (line: string) => void;
-    /** As for HTTP: one line per request answered `end` before the caps and the token. */
-    onNeverServed?: (line: string) => void;
+    /** As for HTTP: each request answered `end` before the caps and the token. */
+    onNeverServed?: (binding: NeverServedBinding, schema: string) => void;
     /** As for HTTP: the content-policy shadow comparison (`policy-shadow.ts`). */
     policyShadow?: PolicyShadow;
     /** As for HTTP: content-policy enforcement (`policy-enforce.ts`). */
@@ -493,10 +493,9 @@ export function createGrpcServer(
             filter: r.filter,
             meta: r.meta,
           });
-          // A stream that will never exist is `end` (rule 4) before the caps and the token: it
-          // holds no slot, and is the same answer for every caller (`neverServed`).
+          // Before the caps and the token: see neverServed.
           if (neverServed(adapter, request)) {
-            opts.onNeverServed?.(neverServedLine('grpc', request.schema));
+            opts.onNeverServed?.('grpc', request.schema);
             return await sink.send({ type: 'end' });
           }
           const origin = originOf(call, request.meta);

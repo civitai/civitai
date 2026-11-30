@@ -242,28 +242,15 @@ describe('🔴 a request this source can never serve is end before the caps and 
     expect(onNeverServed).not.toHaveBeenCalled();
   });
 
-  it('the early end logs one line naming the binding and the schema, and no caller', async () => {
-    const logged: string[] = [];
+  it('the early end is reported once, with its binding and schema and nothing about the caller', async () => {
+    const reported: unknown[][] = [];
     const res = await getWith(
       sub('urn:schema:civitai-schemas:model@v1'),
-      { onNeverServed: (line) => logged.push(line) },
+      { onNeverServed: (...args) => reported.push(args) },
       { authorization: 'Bearer tok-5521', 'cf-connecting-ip': '192.0.2.7' }
     );
     expect(res.text).toBe('event: end\ndata: {}\n\n');
-    expect(logged).toEqual([
-      'subscription end: never served binding=http schema="urn:schema:civitai-schemas:model@v1"',
-    ]);
-  });
-
-  it('a schema with a newline is logged as one escaped line, cut to its bound', async () => {
-    const logged: string[] = [];
-    const schema = `urn:schema:x\nsubscription region: forged${'y'.repeat(400)}`;
-    await getWith(sub(schema), { onNeverServed: (line) => logged.push(line) });
-    expect(logged).toEqual([
-      `subscription end: never served binding=http schema="urn:schema:x\\nsubscription region: forged${'y'.repeat(
-        256 - 40
-      )}"`,
-    ]);
+    expect(reported).toEqual([['http', 'urn:schema:civitai-schemas:model@v1']]);
   });
 });
 
