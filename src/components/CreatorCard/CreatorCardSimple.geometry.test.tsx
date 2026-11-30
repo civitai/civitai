@@ -28,9 +28,11 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   useFeatureFlags: () => ({}),
 }));
 
+// The animated background follows the viewer's Autoplay GIFs setting (#8857).
+const browsingSettings: { autoplayGifs?: boolean } = {};
 vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof BrowserSettings>()),
-  useBrowsingSettings: (selector: (s: object) => unknown) => selector({}),
+  useBrowsingSettings: (selector: (s: object) => unknown) => selector(browsingSettings),
 }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 
@@ -133,11 +135,20 @@ describe('CreatorCardSimple with a video profile background', () => {
     expect(tags).not.toContain('VIDEO');
   });
 
-  test('the background video still plays and loops', async () => {
+  test('with Autoplay GIFs on, the background video still plays and loops', async () => {
+    browsingSettings.autoplayGifs = true;
     await renderVideoBackgroundCard();
     const video = document.querySelector('video') as HTMLVideoElement;
     // Playback is driven by EdgeVideo (play() once in view), not the autoplay attribute.
     await vi.waitFor(() => expect(video.paused).toBe(false));
     expect(video.loop).toBe(true);
+  });
+
+  test('with Autoplay GIFs off, the background video stays still', async () => {
+    browsingSettings.autoplayGifs = false;
+    await renderVideoBackgroundCard();
+    const video = document.querySelector('video') as HTMLVideoElement;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(video.paused).toBe(true);
   });
 });

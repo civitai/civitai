@@ -123,13 +123,17 @@ type Placement = {
 };
 
 /**
- * The final placements, read fresh on the primary. A placement is dropped when its image is
- * withheld, missing, or its entrant already placed. Once any is dropped the rest are renumbered
- * 1..n (otherwise places, gaps included, stay as they were), and each dropped place is refilled by
- * the next sendable entrant in rank order, with no reason, so the recent-winner ideas skip it.
- * With no placements at all, whatever the cause (every shortlisted entry withheld, or every pick
- * unmatched), `fillWhenEmpty` places are filled that way. A failed read throws, so nothing is paid; when no
- * placement may be sent the close is refused.
+ * The final placements whose images may leave the site, read fresh on the primary.
+ *
+ * A placement is dropped when its image is withheld or missing, or its entrant already placed.
+ * Once any is dropped the kept ones are renumbered 1..n; otherwise their places, gaps included, are
+ * left as they were. Dropped places are then refilled, one for one, by the next sendable entrants
+ * in `ranked` order who have not placed. A refill has a null reason, so the recent-winner ideas
+ * skip it. When `placements` is empty, for any cause, `fillWhenEmpty` places are filled the same
+ * way.
+ *
+ * A failed read throws, so nothing is paid. When places were wanted and none may be sent, the
+ * close is refused (CloseRefusedError).
  */
 export async function keepSendablePlacements({
   engine,

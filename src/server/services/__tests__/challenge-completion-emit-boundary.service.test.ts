@@ -118,18 +118,24 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   // cannot reference module-scope bindings. `1` used to sit here, which is truthy but has no
   // `.created` / `.place`, so every caller's `reconcileWinnerToPersisted` degraded to a no-op —
   // see persisted-winner.fixture. The `satisfies` is the guard that keeps this copy honest.
-  createChallengeWinner: vi.fn().mockResolvedValue({
-    id: 1,
-    place: 1,
-    buzzAwarded: 500, // = WINNER_PRIZE_BUZZ, declared below
-    pointsAwarded: 0,
-    created: true,
-  } satisfies PersistedChallengeWinner),
+  createChallengeWinners: vi.fn().mockResolvedValue({
+    written: true,
+    persisted: [
+      {
+        id: 1,
+        place: 1,
+        buzzAwarded: 500, // = WINNER_PRIZE_BUZZ, declared below
+        pointsAwarded: 0,
+        created: true,
+      } satisfies PersistedChallengeWinner,
+    ],
+  }),
   distributePrizes: vi.fn(),
   getChallengeById: mockGetChallengeById,
   getChallengeEntryCount: vi.fn().mockResolvedValue(0),
   getChallengeWinners: vi.fn().mockResolvedValue([]),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,
+  readCompletionAttempt: vi.fn().mockResolvedValue(1),
   incrementOperationSpent: vi.fn().mockResolvedValue(undefined),
   resolveEventContext: vi.fn().mockResolvedValue(undefined),
   setChallengeActive: vi.fn(),

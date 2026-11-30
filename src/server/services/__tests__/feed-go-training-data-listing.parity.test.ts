@@ -67,7 +67,7 @@ const SCHEMA = `
     "tosViolation" boolean NOT NULL DEFAULT false,
     meta jsonb
   );
-  CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL);
+  CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, "trainingStatus" text);
   CREATE TABLE "ModelFile" (
     id int PRIMARY KEY,
     "modelVersionId" int NOT NULL,
@@ -160,6 +160,31 @@ const CASES: Case[] = [
     name: 'a ToS-violation model',
     setup: (k) => `UPDATE "Model" SET "tosViolation" = true WHERE id = ${k.model}`,
     restricted: true,
+  },
+  {
+    name: 'a run held for review (Paused)',
+    setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = 'Paused' WHERE id = ${k.version}`,
+    restricted: true,
+  },
+  {
+    name: 'a denied run',
+    setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = 'Denied' WHERE id = ${k.version}`,
+    restricted: true,
+  },
+  {
+    name: 'a run approved',
+    setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = 'Approved' WHERE id = ${k.version}`,
+    restricted: false,
+  },
+  {
+    name: 'a run in review',
+    setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = 'InReview' WHERE id = ${k.version}`,
+    restricted: false,
+  },
+  {
+    name: 'a run with no training status',
+    setup: (k) => `UPDATE "ModelVersion" SET "trainingStatus" = NULL WHERE id = ${k.version}`,
+    restricted: false,
   },
   {
     name: 'a post image that needs review',

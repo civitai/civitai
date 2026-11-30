@@ -29,7 +29,10 @@ import { ArticleContextMenu } from '~/components/Article/ArticleContextMenu';
 import { ArticleDetailComments } from '~/components/Article/Detail/ArticleDetailComments';
 import { ArticleScanStatus } from '~/components/Article/ArticleScanStatus';
 import { useArticleScanStatus } from '~/hooks/useArticleScanStatus';
-import { ingestionErrorNotice } from '~/shared/utils/article-ingestion-error';
+import {
+  ingestionBlockedNotice,
+  ingestionErrorNotice,
+} from '~/shared/utils/article-ingestion-error';
 import { ArticleUnpublishedAlert } from '~/components/Article/ArticleUnpublishedAlert';
 import { Sidebar } from '~/components/Article/Detail/Sidebar';
 import { ToggleArticleEngagement } from '~/components/Article/ToggleArticleEngagement';
@@ -77,6 +80,7 @@ import {
   ArticleIngestionStatus,
   ArticleStatus,
   Availability,
+  EntityModerationStatus,
 } from '~/shared/utils/prisma/enums';
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
@@ -221,7 +225,10 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
 
   const { status: scanStatus } = useArticleScanStatus({
     articleId: id,
-    enabled: isOwner && article?.ingestion === ArticleIngestionStatus.Error,
+    enabled:
+      isOwner &&
+      (article?.ingestion === ArticleIngestionStatus.Error ||
+        article?.ingestion === ArticleIngestionStatus.Blocked),
   });
 
   const queryUtils = trpc.useUtils();
@@ -604,9 +611,18 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
             size="sm"
           >
             {article.ingestion === ArticleIngestionStatus.Blocked
-              ? 'One or more images were blocked by our content policy, so the article stays hidden from the public until the issue is resolved.'
+              ? ingestionBlockedNotice({
+                  blockedImages: scanStatus?.blocked,
+                  // The scan panel's rule (ArticleScanStatus): only a finished required check counts.
+                  textBlocked: scanStatus
+                    ? scanStatus.textModeration.required &&
+                      scanStatus.textModeration.status === EntityModerationStatus.Succeeded &&
+                      scanStatus.textModeration.blocked === true
+                    : undefined,
+                })
               : ingestionErrorNotice({
                   reason: scanStatus ? scanStatus.errorReason : undefined,
+                  imagesFailed: (scanStatus?.error ?? 0) > 0,
                   retrying:
                     (article.status === ArticleStatus.Published ||
                       article.status === ArticleStatus.Processing) &&

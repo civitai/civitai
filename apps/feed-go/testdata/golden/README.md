@@ -31,6 +31,19 @@ hand transcriptions of the Node code (only the encoding is msgpackr itself): a c
 feed-go agrees with the transcription, not with the running Node app. Shadow diffs in production are
 what prove parity.
 
+## zod-errors
+
+`zod-errors/` holds the app's own error answers to image.getInfinite inputs its schema rejects, captured
+from the real stack rather than transcribed: `gen-zod-errors.mjs` runs the repo's
+`getInfiniteImagesSchema` and zod through @trpc/server's `resolveResponse` with the app's
+`errorFormatter` and response writers (superjson, and devalue's `writeSerializeWithFallback`), in a
+production build. Each file lists, per query string, both write formats' status and body;
+`internal/server/zod_answer_test.go` compares feed-go's answer with them byte for byte.
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-zod-errors.mjs   # from the repo root
+```
+
 ## Where the expectations come from
 
 `gen.mjs` writes every fixture. Its mirror functions are transcriptions of the Node code path, each
@@ -197,6 +210,25 @@ and the real `/api/v1` proxy middleware chain, adds the next.config.mjs headers 
 production build, and fails when the app's answer differs from the file. `internal/server/region_blocked_test.go`
 requires feed-go's answer with `FEED_GO_ANSWER_REGION_BLOCKED` on to equal it on every route
 (DESIGN.md §6.2). When the Node test fails, correct the file from the app's answer; never from feed-go's.
+
+## model-getall-zod
+
+`model-getall-zod/responses.json` is the Node app's own answer to `model.getAll` inputs naming `page`
+(the input schema's `page: z.never().optional()`), plus controls: per case the raw `?input=` envelope,
+the status, the superjson body and the devalue body. It is generated, not written:
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-getall-zod.mjs
+```
+
+The script builds a tRPC router from the app's real `getAllModelsInputSchema` and `errorFormatter` in a
+production build (`isDev: false`) and calls it through `@trpc/server`'s own fetch adapter, recording
+what it answers; the devalue body is `devalue.stringify` of the same shape. `internal/modelfeed`'s
+`TestPortPageAnswersTheAppsZodError` and `internal/server`'s `TestModelGetAllPageAnswer` require
+feed-go's answer (FEED_GO_GETALL_SERVE_INPUT_PAGE) to equal it. The same run writes `model-getall-zod/null.json` (a JSON null on each
+schema key, and controls) and `internal/modelfeed/zod_null_messages.go` (the one-issue messages
+feed-go answers with, FEED_GO_GETALL_NULL_PARITY; run `gofmt -w` on it after), held to each other by
+`TestNullParityAnswersTheAppsZodError`. Regenerate after a zod or tRPC upgrade; when a test then fails, the file is right and feed-go is fixed.
 
 ## `site-search/`
 

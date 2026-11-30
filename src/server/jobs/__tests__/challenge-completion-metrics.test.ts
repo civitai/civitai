@@ -4,7 +4,10 @@ import type * as PrizeService from '~/server/services/prize.service';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as ChallengeMetrics from '~/server/prom/challenge.metrics';
 import client from 'prom-client';
-import { freshPersistedWinner } from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
+import {
+  freshPersistedWinner,
+  winnersVia,
+} from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockDbReadQueryRaw = dbMock.dbRead.$queryRaw;
 const mockDbReadChallengeFindUnique = dbMock.dbRead.challenge.findUnique;
@@ -116,7 +119,7 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   computeDynamicPool: vi.fn(),
   distributePrizes: vi.fn(),
   createChallengeRecord: vi.fn(),
-  createChallengeWinner: mockCreateChallengeWinner,
+  createChallengeWinners: (args: never) => winnersVia(mockCreateChallengeWinner)(args),
   getChallengeById: mockGetChallengeById,
   getChallengeEntryCount: vi.fn().mockResolvedValue(0),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,

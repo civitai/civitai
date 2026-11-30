@@ -141,6 +141,7 @@ describe('getPostEditDetail', () => {
       id: 1,
       user: owner,
       servableLevels: allBrowsingLevelsFlag,
+      ownerSeesHeld: true,
     });
 
     expect(post.images[0].reactionCount).toBe(5);
@@ -153,6 +154,7 @@ describe('getPostEditDetail', () => {
       id: 1,
       user: owner,
       servableLevels: allBrowsingLevelsFlag,
+      ownerSeesHeld: true,
     });
 
     expect(post.images[0].reactionCount).toBeUndefined();
@@ -237,7 +239,8 @@ describe("post.getEdit and the owner's held image", () => {
     expect(await editorImageIds(false)).toEqual([CLEAN, HELD]);
   }, 60_000);
 
-  it('keeps it from the owner on a MediaRead-scoped key', async () => {
-    expect(await editorImageIds(true)).toEqual([CLEAN]);
+  // A narrow-scope key gets no author view of the post at all, so the editor refuses it.
+  it('refuses the owner on a MediaRead-scoped key', async () => {
+    await expect(editorImageIds(true)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   }, 60_000);
 });

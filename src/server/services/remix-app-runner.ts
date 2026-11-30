@@ -24,9 +24,6 @@ export const REMIX_APP_UNAVAILABLE = 'This app is unavailable right now';
 /** The runner's per-replay budget and per-call allowance (its README, "A remix call's backstop"). */
 const REPLAY_BACKSTOP_MS = 50 + 30;
 const CALL_BACKSTOP_MS = 50 + 100;
-/** At most this many branches beside `base` in one call (the runner's `MAX_REMIX_BRANCHES`). */
-export const REMIX_RUNNER_MAX_BRANCHES = 12;
-
 /** The runner's own answer time for `replays` (its backstop), plus the network. */
 export const remixRunnerTimeoutMs = (replays: number) =>
   replays * REPLAY_BACKSTOP_MS + CALL_BACKSTOP_MS + 200;
@@ -152,7 +149,7 @@ export function userRemixReplayer(
   };
 }
 
-function checkedOutcome(
+async function checkedOutcome(
   slug: string,
   code: string,
   source: RemixAppSource,
@@ -163,13 +160,13 @@ function checkedOutcome(
   // What a viewer is shown must be what the reviewer read.
   const refusal =
     outcome.status === 'effect' && outcome.effect.type === 'ask'
-      ? remixAskTextRefusal(code, outcome.effect.spec)
+      ? await remixAskTextRefusal(code, outcome.effect.spec)
       : undefined;
   if (refusal) throw new RemixReplayError(`${slug} asked with ${refusal}`);
   return outcome;
 }
 
-/** `userRemixReplayer` over several logs in one runner call, for a mod's dry run of every path. */
+/** `userRemixReplayer` over several logs in one runner call: a mod's dry run, a choice's prices. */
 export function userRemixBranchReplayer(
   slug: string,
   appId: string,
@@ -182,14 +179,16 @@ export function userRemixBranchReplayer(
       { appId, source: code, image: { ...source }, base, branches },
       opts
     );
-    return results.map((result, i) => {
-      try {
-        return checkedOutcome(slug, code, source, i ? [...base, ...branches[i - 1]] : base, result);
-      } catch (error) {
-        if (error instanceof RemixReplayError) return error;
-        throw error;
-      }
-    });
+    return Promise.all(
+      results.map((result, i) =>
+        checkedOutcome(slug, code, source, i ? [...base, ...branches[i - 1]] : base, result).catch(
+          (error: unknown) => {
+            if (error instanceof RemixReplayError) return error;
+            throw error;
+          }
+        )
+      )
+    );
   };
 }
 
@@ -233,7 +232,14 @@ export function userRemixAuthorPrompt(
   return async (
     source: RemixAppSource,
     log: readonly RemixLogEntry[]
-  ): Promise<{ prompt: string } | null> => {
+  ): Promise<{
+    prompt: string;
+    /** The text answers it masked, and what stood in for each. */
+    answers: string[];
+    placeholders: string[];
+    /** Of the source it ran. */
+    sha256: string;
+  } | null> => {
     const code = await loadSource();
     // Which asks are text asks: their specs, from the log as recorded.
     const [recorded] = await callRemixRunner(
@@ -246,12 +252,17 @@ export function userRemixAuthorPrompt(
         ?.spec;
       return spec?.kind === 'text' ? spec : undefined;
     };
+    const answers: string[] = [];
+    const placeholders: string[] = [];
     const masked = log.map((entry, index) => {
       const spec = textSpec(index);
       if (entry.type !== 'ask' || !spec || entry.answer === '') return entry;
       // Within the ask's own limit, or the masked run is refused on it.
       const max = typeof spec.maxLength === 'number' ? spec.maxLength : undefined;
-      return { type: 'ask' as const, answer: REMIX_ANSWER_PLACEHOLDER.slice(0, max) };
+      const placeholder = REMIX_ANSWER_PLACEHOLDER.slice(0, max);
+      answers.push(String(entry.answer));
+      placeholders.push(placeholder);
+      return { type: 'ask' as const, answer: placeholder };
     });
     const [result] = await callRemixRunner(
       { appId, source: code, image: { ...source }, base: masked },
@@ -268,7 +279,12 @@ export function userRemixAuthorPrompt(
       outcome.index === log.length &&
       outcome.effect.type === 'workflow' &&
       outcome.effect.request.kind === 'image'
-      ? { prompt: outcome.effect.request.prompt }
+      ? {
+          prompt: outcome.effect.request.prompt,
+          answers,
+          placeholders,
+          sha256: remixSourceDigest(code),
+        }
       : null;
   };
 }

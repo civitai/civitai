@@ -79,6 +79,7 @@ const {
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   claimChallengeSettlement: mockClaimChallengeSettlement,
   completeChallengeIfClaimHeld: mockCompleteChallengeIfClaimHeld,
+  readCompletionAttempt: vi.fn().mockResolvedValue(1),
   getChallengeById: mockGetChallengeById,
   closeChallengeCollection: mockCloseChallengeCollection,
   claimChallengeForCompletion: vi.fn().mockResolvedValue(true),

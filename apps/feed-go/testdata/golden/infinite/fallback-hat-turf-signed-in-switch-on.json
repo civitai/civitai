@@ -1,6 +1,6 @@
 {
   "name": "fallback-hat-turf-signed-in-switch-on",
-  "description": "FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED on, a Show filter on a signed-in viewer’s main feed: Node asks the hat-turf flags and the event engine whether the viewer plays; not read here.",
+  "description": "FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED on and FEED_GO_INFINITE_SERVE_HAT_TURF off, a Show filter on a signed-in viewer’s main feed: Node asks the hat-turf flags and the event engine whether the viewer plays; handed back.",
   "now": "2026-06-15T12:00:00.000Z",
   "config": {
     "imageIndexFeed": true,

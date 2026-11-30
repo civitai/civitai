@@ -51,16 +51,12 @@ beforeEach(async () => {
   `);
 });
 
-// `ownerSeesHeld`: a session or a full-access key, as the router passes it.
-async function calendar(
-  user: SessionUser,
-  servableLevels = allBrowsingLevelsFlag,
-  ownerSeesHeld = true
-) {
+// `asOwner`: a session or a full-access key, as the router passes it.
+async function calendar(user: SessionUser, servableLevels = allBrowsingLevelsFlag, asOwner = true) {
   const { posts } = await getScheduledPosts({
     user,
     servableLevels,
-    ownerSeesHeld,
+    asOwner,
     from: new Date(),
     to: new Date(Date.now() + 7 * 24 * 3600 * 1000),
   });
@@ -76,9 +72,10 @@ describe('getScheduledPosts cover', () => {
           (1, ${POST}, 'held', 0, '${hold}'), (2, ${POST}, 'clean', 1, NULL);
       `);
       expect(await calendar(owner)).toEqual({ cover: 'held', imageCount: 2 });
+      // A narrow-scope key gets no calendar at all.
       expect(await calendar(owner, allBrowsingLevelsFlag, false)).toEqual({
-        cover: 'clean',
-        imageCount: 1,
+        cover: null,
+        imageCount: undefined,
       });
       // Another uploader's held image in the same post stays out of the cover and the count.
       await db.exec(`

@@ -327,6 +327,11 @@ export interface AuditPromptOptions {
   moderationSource?: ExternalModerationSource;
   /** An App Block submit: recorded on a stored block's origin so moderators see it came from an app. */
   appOrigin?: AppPromptOrigin;
+  /**
+   * A verdict the caller already has on this exact prompt, so its check and this audit cannot
+   * disagree. Used only when `prompt` and `isGreen` match and there is no negative prompt.
+   */
+  classified?: { prompt: string; isGreen: boolean; verdict: PromptClassification };
 }
 
 /** The `cause` of `auditPromptServer`'s refusal. */
@@ -587,6 +592,7 @@ export async function auditPromptServer(options: AuditPromptOptions): Promise<vo
     acknowledgedSoftBlock,
     moderationSource,
     appOrigin,
+    classified,
   } = options;
 
   // Skip auditing only when there is nothing to audit — the prompt AND the negative prompt both
@@ -604,12 +610,13 @@ export async function auditPromptServer(options: AuditPromptOptions): Promise<vo
   // never submitted — but as a retry-able 503, and never counts toward the user's blocks.
   let verdict: PromptClassification;
   try {
-    verdict = await classifyPromptServer({
-      prompt,
-      negativePrompt,
-      isGreen,
-      moderationSource,
-    });
+    verdict =
+      classified &&
+      classified.prompt === prompt &&
+      classified.isGreen === isGreen &&
+      !negativePrompt
+        ? classified.verdict
+        : await classifyPromptServer({ prompt, negativePrompt, isGreen, moderationSource });
   } catch (e) {
     logToAxiom({
       name: 'prompt-check-unavailable',

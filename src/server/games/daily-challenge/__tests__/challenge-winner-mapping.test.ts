@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { answerSendableImages } from '~/__tests__/mocks/sendable-images';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as LoggingClient from '~/server/logging/client';
-import { freshPersistedWinner } from './persisted-winner.fixture';
+import { freshPersistedWinner, winnersVia } from './persisted-winner.fixture';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 const mockDbReadQueryRaw = dbMock.dbRead.$queryRaw;
@@ -97,7 +97,7 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   computeDynamicPool: vi.fn(),
   distributePrizes: vi.fn(),
   createChallengeRecord: vi.fn(),
-  createChallengeWinner: mockCreateChallengeWinner,
+  createChallengeWinners: (args: never) => winnersVia(mockCreateChallengeWinner)(args),
   getChallengeById: mockGetChallengeById,
   getChallengeEntryCount: vi.fn().mockResolvedValue(0),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,

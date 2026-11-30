@@ -855,13 +855,14 @@ fx(
   });
 }
 
-// 16. A text `query`: the search index answers the page's ids (`world.search.hits`, in its order),
-// then the statement reads those ids. The answer keeps the search's order, leaves out a hit the
-// statement did not return and a row the search did not name, and pages by the search's offset.
+// 16. A text `query`: the search index answers the page's ids (`world.search.hits`, in its order, from
+// the request's offset on), then the statement reads those ids. The answer keeps the search's order,
+// leaves out a hit the statement did not return and a row the search did not name, and pages by the
+// search's offset. A page left short while hits remain is refilled from the next offset.
 {
   const w = baseWorld();
   // Statement order (by the sort) is 5951, 5952, 5953; the search's is 5952, 5999 (no row), 5951,
-  // then the lookahead 5953.
+  // then the lookahead 5953, which refills the page 5999 left short.
   w.search = { hits: [5952, 5999, 5951, 5953] };
   addModel(w, modelRow(5951, { cursorId: '9|9|5951' }), [version(6951)], {
     files: { 6951: [file(7951, 6951)] },
@@ -898,7 +899,8 @@ fx(
   fx('list-query-search-no-hits', list('query=zzzq&limit=5'), w);
 }
 {
-  // A blocked tag empties the page after the search: the search's cursor is kept.
+  // A blocked tag empties the page after the search, so each refill round (up to three searches)
+  // finds it empty too.
   const w = baseWorld();
   w.search = { hits: [5971, 5972] };
   w.tagIdsByName = { 'Blocked Thing': 14 };
@@ -907,6 +909,26 @@ fx(
     files: { 6971: [file(7971, 6971)] },
   });
   fx('list-query-search-tag-blocked', list('query=golden&tag=blocked%20THING&limit=1'), w);
+}
+{
+  // A page the statement emptied is refilled from the next hit, not answered empty with a cursor
+  // (civitai/civitai#1848): 5981 has no row.
+  const w = baseWorld();
+  w.search = { hits: [5981, 5982, 5983] };
+  addModel(w, modelRow(5982, { cursorId: '1|1|5982' }), [version(6982)], {
+    files: { 6982: [file(7982, 6982)] },
+  });
+  addModel(w, modelRow(5983, { cursorId: '1|1|5983' }), [version(6983)], {
+    files: { 6983: [file(7983, 6983)] },
+  });
+  fx('list-query-search-refill', list('query=golden&limit=1'), w);
+}
+{
+  // The refill stops at three searches: no hit has a row, so the page is empty with the third
+  // search's cursor.
+  const w = baseWorld();
+  w.search = { hits: [5991, 5992, 5993, 5994, 5995] };
+  fx('list-query-search-refill-capped', list('query=golden&limit=1'), w);
 }
 {
   const w = baseWorld();
