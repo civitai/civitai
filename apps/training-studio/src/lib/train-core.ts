@@ -621,7 +621,9 @@ function validateRun(run: TrainingRunInput | undefined, field: string): void {
     fail(`${field}.ecosystem`, 'is no longer offered for training.');
   if (run.engine && run.engine !== 'ai-toolkit' && run.engine !== 'kohya' && !isFlux2(run.engine))
     fail(`${field}.engine`, 'is not supported.');
-  const catalogVersion = isNonEmptyString(run.model) ? findByAir(run.model)?.version : undefined;
+  // The checkpoint that trains: a pasted base under another card can still name a catalog version.
+  const trainedAir = isNonEmptyString(run.customModel) ? run.customModel : run.model;
+  const catalogVersion = isNonEmptyString(trainedAir) ? findByAir(trainedAir)?.version : undefined;
   if (catalogVersion && !versionTrainsOn(catalogVersion, run.engine ?? 'ai-toolkit'))
     fail(`${field}.engine`, 'is not supported for this model.');
   if (run.engine === 'kohya') {

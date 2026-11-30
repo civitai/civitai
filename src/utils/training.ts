@@ -293,6 +293,7 @@ export const trainingModelInfo: {
     aiToolkit: { ecosystem: 'sdxl' },
   },
   // NoobAI trains in the Training Studio only: disabled here, present so its runs publish as NoobAI.
+  // No `aiToolkit`: that would make an SDXL step naming no AIR match this disabled entry and be refused.
   noobai_eps: {
     label: 'Eps 1.1',
     pretty: 'NoobAI Eps',
@@ -302,7 +303,6 @@ export const trainingModelInfo: {
     baseModel: 'NoobAI',
     isNew: true,
     disabled: true,
-    aiToolkit: { ecosystem: 'sdxl' },
   },
   noobai_vpred: {
     label: 'V-Pred 1.0',

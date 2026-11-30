@@ -1735,6 +1735,7 @@ describe('Kohya training', () => {
   describe('NoobAI', () => {
     const vpred = 'urn:air:sdxl:checkpoint:civitai:833294@1190596';
     const eps = 'urn:air:sdxl:checkpoint:civitai:833294@1116447';
+    const illustrious = 'urn:air:sdxl:checkpoint:civitai:795765@889818';
     const data: Parameters<typeof buildKohyaInput>[1] = { type: 'blobs', items: [] };
 
     it('refuses V-Pred on AI Toolkit before submission', async () => {
@@ -1746,6 +1747,14 @@ describe('Kohya training', () => {
       ).rejects.toThrow(/runs\[0\]\.engine/);
       await expect(
         submitTrainingBatch(client, [{ ...baseRun(), model: vpred }], { checkText })
+      ).rejects.toThrow(/runs\[0\]\.engine/);
+      // Pasted as a custom base under another SDXL card.
+      await expect(
+        submitTrainingBatch(
+          client,
+          [{ ...baseRun(), engine: 'ai-toolkit', model: illustrious, customModel: vpred }],
+          { checkText }
+        )
       ).rejects.toThrow(/runs\[0\]\.engine/);
       expect(submitWorkflow.mock.calls.length).toBe(calls);
     });
@@ -1764,11 +1773,18 @@ describe('Kohya training', () => {
       expect(submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.model).toBe(eps);
     });
 
-    it('renders Kohya samples at CFG 4.5 on both checkpoints, and leaves other models on the default', () => {
+    it('renders Kohya samples at CFG 4.5 on the checkpoint that trains, and leaves other models on the default', () => {
       for (const model of [vpred, eps])
         expect(buildKohyaInput({ ...run(), model }, data, 'none').samples).toMatchObject({
           cfgScale: 4.5,
         });
+      expect(
+        buildKohyaInput({ ...run(), model: illustrious, customModel: vpred }, data, 'none').samples
+      ).toMatchObject({ cfgScale: 4.5 });
+      const custom = 'urn:air:sdxl:checkpoint:civitai:123@456';
+      expect(
+        buildKohyaInput({ ...run(), model: eps, customModel: custom }, data, 'none').samples
+      ).not.toHaveProperty('cfgScale');
       expect(buildKohyaInput(run(), data, 'none').samples).not.toHaveProperty('cfgScale');
     });
   });

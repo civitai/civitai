@@ -57,7 +57,7 @@ export function buildKohyaInput(
   const flow = isKohyaFlow(family);
   const flux = isKohyaFlux(family);
   const settings = run.kohya;
-  const sampleCfgScale = run.model ? findByAir(run.model)?.version.sampleCfgScale : undefined;
+  const sampleCfgScale = model ? findByAir(model)?.version.sampleCfgScale : undefined;
   const prodigy = optimizerType === 'Prodigy';
   const textEncoderLR =
     family === 'chroma' ? 0 : run.textEncoderLr > 0 && prodigy ? 1 : run.textEncoderLr;
