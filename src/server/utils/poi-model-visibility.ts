@@ -65,3 +65,21 @@ export function postModelVisibleSql(post: string, viewer?: Viewer): Prisma.Sql {
   if (viewer?.isModerator || !Number.isInteger(viewerId) || viewerId <= 0) return onVisibleModel;
   return Prisma.sql`(${p}."userId" = ${viewerId} OR ${onVisibleModel})`;
 }
+
+/**
+ * `poiModelVisibleSql` for a query where the viewer is a row (`viewerIdColumn`), not a parameter.
+ * Moderator status is not looked up, so a moderator is treated as a stranger.
+ */
+export function poiModelVisibleToColumnSql(model: string, viewerIdColumn: string): string {
+  return `("${model}".poi IS NOT TRUE OR "${model}"."userId" = ${viewerIdColumn})`;
+}
+
+/** `postModelVisibleSql` for a viewer that is a row (`viewerIdColumn`); moderators as strangers. */
+export function postModelVisibleToColumnSql(post: string, viewerIdColumn: string): string {
+  const visible = poiModelVisibleToColumnSql('pm', viewerIdColumn);
+  return `("${post}"."userId" = ${viewerIdColumn} OR NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" pmv
+    JOIN "Model" pm ON pm.id = pmv."modelId"
+    WHERE pmv.id = "${post}"."modelVersionId" AND NOT ${visible}
+  ))`;
+}
