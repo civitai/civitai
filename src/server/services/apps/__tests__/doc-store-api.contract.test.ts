@@ -1138,7 +1138,7 @@ describe('namespaces per token kind', () => {
 
     beforeEach(() => {
       // Any app's history is the one above, so a write that WERE stamped would carry a major.
-      dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(
+      dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
         async ({ where }: { where: { appBlockId: string } }) => historyOf(where.appBlockId)
       );
     });
@@ -4413,7 +4413,7 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
       ...consumer.storage.collections.notes,
       schema: { type: 'object' },
     };
-    dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
       async ({ where }: { where: { appBlockId: string } }) =>
         where.appBlockId === S.id
           ? [
