@@ -168,6 +168,8 @@ it('rate-limits submitSiteAppeal, and only by successful submits, with its write
     [
       'submitSiteAppeal: restrictedAccountAppealProcedure',
       '    .meta({ requiredScope: TokenScope.SocialWrite })',
+      // civitai/civitai#11015: before the limit, so a refused scoped key spends none of it.
+      '    .use(ownerViewOnly)',
       '    .input(submitSiteAppealSchema)',
       '    .use(rateLimit({ limit: 5, period: CacheTTL.day }, undefined, { onlyCountSuccess: true }))',
       '    .mutation(',
