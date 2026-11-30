@@ -48,7 +48,9 @@ export const TRANSACTION_TYPE_FILTER_OPTIONS: { value: string; label: string }[]
   typeFilter(TransactionType.Bid),
   typeFilter(TransactionType.Redeemable),
   typeFilter(TransactionType.Fee),
+  typeFilter(TransactionType.LicenseFee),
   typeFilter(TransactionType.AppAuthorFee),
+  typeFilter(TransactionType.ServiceEscrow),
 ];
 
 // The good/collected-content rewards are stored as "Buzz Reward: Content that you posted was
