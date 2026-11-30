@@ -139,25 +139,12 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
             type: CollectionType[type],
           });
       }
-      const addedIds = (type: FolderItemRef['type']) =>
-        added.filter((item) => item.type === type).map((item) => item.id);
-      const [imageIds, modelIds, articleIds] = [
-        addedIds('Image'),
-        addedIds('Model'),
-        addedIds('Article'),
-      ];
-      const rounds = Math.ceil(
-        Math.max(imageIds.length, modelIds.length, articleIds.length) / BULK_SAVE_MAX_ITEMS
-      );
-      for (let i = 0; i < rounds; i++) {
-        const slice = (ids: number[]) =>
-          ids.slice(i * BULK_SAVE_MAX_ITEMS, (i + 1) * BULK_SAVE_MAX_ITEMS);
-        await bulkSave.mutateAsync({
-          collectionId: folder.id,
-          imageIds: slice(imageIds),
-          modelIds: slice(modelIds),
-          articleIds: slice(articleIds),
-        });
+      const idsField = { Image: 'imageIds', Model: 'modelIds', Article: 'articleIds' } as const;
+      for (const type of ['Image', 'Model', 'Article'] as const) {
+        const ids = added.filter((item) => item.type === type).map((item) => item.id);
+        // bulkSaveItems takes exactly one id list per call.
+        for (const batch of chunk(ids, BULK_SAVE_MAX_ITEMS))
+          await bulkSave.mutateAsync({ collectionId: folder.id, [idsField[type]]: batch });
       }
 
       // Off before on, so a swap never needs a ninth slot.

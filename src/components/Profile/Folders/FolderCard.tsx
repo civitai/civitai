@@ -12,7 +12,7 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { ImageCard } from '~/components/Cards/ImageCard';
 import { ModelCard } from '~/components/Cards/ModelCard';
@@ -54,8 +54,42 @@ export function FolderCard({
     enabled: inView,
   });
   const [index, setIndex] = useState(0);
-  const current = items[Math.min(index, items.length - 1)];
-  const step = (by: number) => setIndex((i) => (i + by + items.length) % items.length);
+  const shownAt = Math.max(0, Math.min(index, items.length - 1));
+  const current = items[shownAt];
+  // The two items after the current one, drawn as tilted sheets behind it.
+  const sheets =
+    items.length > 2
+      ? [items[(shownAt + 1) % items.length], items[(shownAt + 2) % items.length]]
+      : items.length === 2
+      ? [items[(shownAt + 1) % 2]]
+      : [];
+  const direction = useRef<1 | -1>(1);
+  const go = (to: number) => {
+    direction.current = to < shownAt && !(shownAt === items.length - 1 && to === 0) ? -1 : 1;
+    setIndex(to);
+  };
+  const step = (by: 1 | -1) => {
+    direction.current = by;
+    setIndex((shownAt + by + items.length) % items.length);
+  };
+  const topCard = useRef<HTMLDivElement>(null);
+  const currentKey = current ? folderItemKey(current) : undefined;
+  const lastKey = useRef(currentKey);
+  useEffect(() => {
+    const changed = lastKey.current !== undefined && lastKey.current !== currentKey;
+    lastKey.current = currentKey;
+    if (!changed || !topCard.current) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // Forward lifts the next sheet off the pile; back slides the previous card in from the left.
+    const from =
+      direction.current === 1
+        ? { transform: 'rotate(-6deg) scale(0.94)', opacity: 0.7 }
+        : { transform: 'translateX(-40px) rotate(-4deg)', opacity: 0 };
+    topCard.current.animate([from, { transform: 'none', opacity: 1 }], {
+      duration: 280,
+      easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+    });
+  }, [currentKey]);
   const href = folderUrl(user.username, folder.id);
 
   return (
@@ -143,9 +177,25 @@ export function FolderCard({
           </div>
         ) : (
           <>
-            <PreviewCard item={current} />
+            <div className="relative">
+              {sheets.map((sheet, i) => (
+                <div
+                  key={folderItemKey(sheet)}
+                  aria-hidden
+                  className={clsx(
+                    'absolute inset-0 overflow-hidden rounded-lg border border-white/35 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform duration-300 ease-out motion-reduce:transition-none',
+                    i === 0 ? '-rotate-6' : 'rotate-[4deg]'
+                  )}
+                >
+                  <FolderThumb item={sheet} width={320} />
+                </div>
+              ))}
+              <div ref={topCard} className="relative z-10">
+                <PreviewCard item={current} />
+              </div>
+            </div>
             <span className="pointer-events-none absolute right-6 top-2 z-20 rounded bg-black/70 px-1.5 text-[11px] font-bold text-white">
-              {Math.min(index, items.length - 1) + 1} / {items.length}
+              {shownAt + 1} / {items.length}
             </span>
             {items.length > 1 && (
               <>
@@ -198,12 +248,14 @@ export function FolderCard({
               <button
                 key={folderItemKey(item)}
                 type="button"
-                onClick={() => setIndex(i)}
+                onClick={() => go(i)}
                 aria-label={`Show item ${i + 1}`}
-                aria-current={i === index}
+                aria-current={i === shownAt}
                 className={clsx(
                   'relative size-11 shrink-0 overflow-hidden rounded border-2',
-                  i === index ? 'border-blue-5' : 'border-transparent opacity-70 hover:opacity-100'
+                  i === shownAt
+                    ? 'border-blue-5'
+                    : 'border-transparent opacity-70 hover:opacity-100'
                 )}
               >
                 <FolderThumb item={item} />
