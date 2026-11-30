@@ -377,6 +377,13 @@ type Server struct {
 	// every one (`bearer-token`). The list is unaffected either way. Off, both routes behave exactly as
 	// before it existed.
 	V1BearerAuth bool
+	// V1ModelsServeCredential is FEED_GO_V1_MODELS_SERVE_CREDENTIAL (default off; needs
+	// FEED_GO_BEARER_AUTH and FEED_GO_SERVE_V1_MODELS): the PUBLIC `GET /api/v1/models` route decides an
+	// API credential (an Authorization header or a `?token=`) as MixedAuthEndpoint does
+	// (auth.Resolver.ListCredential; DESIGN.md §16.12) and answers the keys Node searches for signed
+	// out, instead of handing every one back `bearer-token`. The shadow is unaffected. Off, the route
+	// behaves exactly as before it existed.
+	V1ModelsServeCredential bool
 	// V1ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off; needs FEED_GO_BEARER_AUTH): a
 	// `/api/v1/images` SHADOW sample carrying an API credential (its description, never the key) is
 	// computed for the viewer the key stands for (auth.Resolver.ImagesCredential; DESIGN.md §13.8.1)

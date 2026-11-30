@@ -120,8 +120,8 @@ type ServeParity struct {
 	V1Upstream http.Handler
 	// V1ImagesUpstream answers the replay of the public images route (`/api/v1/images`): its own proxy
 	// to the Node app that route hands back to (FEED_GO_V1_IMAGES_FALLBACK_URL), set only with
-	// FEED_GO_SERVE_PARITY_V1_IMAGES. nil: the route is not replayed. It is the one route whose
-	// API-key answers are replayed too (parityReplaysCredential).
+	// FEED_GO_SERVE_PARITY_V1_IMAGES. nil: the route is not replayed. Its API-key answers are replayed
+	// too, as are the list's answered keys (parityReplaysCredential).
 	V1ImagesUpstream http.Handler
 	// SearchUpstream answers the replay of `POST /api/search/*`: its own proxy to the Node app the
 	// route hands back to (FEED_GO_SEARCH_FALLBACK_URL). nil: the route is not replayed.
@@ -276,7 +276,7 @@ func (s *Server) sampleParity(r *http.Request, endpoint string, c *computed, vie
 func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, viewer *viewerObs) *parityReplay {
 	// A credential Node treats as its own viewer (an API key, a `?token=`) is never replayed: the
 	// replay would present it again, and its answer can depend on the key's scopes. The images route's
-	// API-key answers are the exception (parityReplaysCredential).
+	// API-key answers and the list's answered keys are the exceptions (parityReplaysCredential).
 	if parityCredential(r) && !parityReplaysCredential(endpoint, c) {
 		s.Metrics.ServeParity.WithLabelValues(endpoint, ParitySkippedCredential).Inc()
 		return nil
@@ -321,9 +321,19 @@ func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, vi
 // which the signed-out replays already compare. That route's answer is the key's user's, which is exactly what the
 // replay compares, and the replay goes only to the Node app the request would have been handed back
 // to, which reads the key from the principal cache as the served compute did (a served key had no
-// lastUsedAt write due). Every other credentialed answer is still skipped_credential.
+// lastUsedAt write due). The list route's answers to an API key are replayed too
+// (V1ModelsViewerAPIKeySignedOut, V1ModelsServeCredential): served as the signed-out body because
+// the key is not a full-scope personal key, which the replay holds to Node's own reading of the same
+// key, so a key Node starts searching as its user reads as a body difference rather than nothing.
+// Every other credentialed answer is still skipped_credential.
 func parityReplaysCredential(endpoint string, c *computed) bool {
-	if endpoint != EndpointV1Images || c == nil {
+	if c == nil {
+		return false
+	}
+	if endpoint == EndpointV1Models {
+		return c.viewerClass == V1ModelsViewerAPIKeySignedOut
+	}
+	if endpoint != EndpointV1Images {
 		return false
 	}
 	switch c.viewerClass {

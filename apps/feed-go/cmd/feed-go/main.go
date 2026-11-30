@@ -912,6 +912,8 @@ func run(log *slog.Logger) error {
 		BlockOrigins:        blockOrigins,
 		ServeV1Images:       mc.ServeImages,
 		V1BearerAuth:        mc.BearerAuth,
+		// FEED_GO_V1_MODELS_SERVE_CREDENTIAL: the list's API credentials on the public route.
+		V1ModelsServeCredential: mc.ServeCredential,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,

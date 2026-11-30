@@ -368,7 +368,7 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		{EndpointAsPosts, "bearer-token"},         // the tRPC routes: API keys not configured
 		{EndpointInfinite, "verified-bot"},        // getInfinite reads a verified crawler
 		{EndpointInfinite, "input-collectionId"},  // getInfinite answers a collection
-		{EndpointV1Models, "bearer-malformed"},    // preflight refuses every credential first
+		{EndpointV1Models, "bearer-malformed"},    // preflight refuses every credential first (switch-gated: §16.12)
 		{EndpointAsPosts, "v1-host"},              // GET /api/v1/images's reason, not the gallery's
 		{EndpointV1Images, "v1-path"},             // the route's pattern is the images path itself
 		{EndpointV1Images, "v1-models-host"},      // the model routes' check

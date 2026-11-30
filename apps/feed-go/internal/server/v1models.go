@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
@@ -168,18 +170,22 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 	if _, err := s.V1Models.Deps.ParseList(r.URL.RawQuery, !sampledRequest(r)); err != nil {
 		return nil, err
 	}
-	// An API credential falls back (the route's block-scope middleware decides it; DESIGN.md §4.2).
-	if auth.HasAPICredential(r) {
-		return nil, fallback.New("bearer-token")
-	}
-	user, err := s.Resolver.Resolve(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	if user != nil {
-		// The viewer reaches the query (own-content carve-outs), the file preference and the metric
-		// privacy: not ported.
-		return nil, fallback.New("v1-models-session")
+	// With V1ModelsServeCredential the public route already decided the API credential as one Node
+	// searches for signed out (v1ListCredential): its session comes from the key alone, the cookies are
+	// not read. Otherwise an API credential falls back (DESIGN.md §4.2).
+	if !listSignedOut(ctx) {
+		if auth.HasAPICredential(r) {
+			return nil, fallback.New("bearer-token")
+		}
+		user, err := s.Resolver.Resolve(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		if user != nil {
+			// The viewer reaches the query (own-content carve-outs), the file preference and the metric
+			// privacy: not ported.
+			return nil, fallback.New("v1-models-session")
+		}
 	}
 	host, err := v1ModelsHost(r)
 	if err != nil {
@@ -233,6 +239,11 @@ func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*compu
 // carried an API credential and was computed (V1BearerAuth).
 const V1ViewerAPIKey = "api-key"
 
+// V1ModelsViewerAPIKeySignedOut is the viewer class of a public list answer to an API key Node
+// searches for signed out (v1ListCredential): the one class of a list answer the serve-side parity
+// sampler replays with its credential (parityReplaysCredential).
+const V1ModelsViewerAPIKeySignedOut = "api-key-signed-out" //nolint:gosec // G101: a metric label value, not a credential
+
 type credentialDecidedKey struct{}
 
 // credentialDecided reports whether v1DetailCredential already decided the `[id]` request's
@@ -246,7 +257,7 @@ func credentialDecided(ctx context.Context) bool {
 // auth.Resolver.DetailCredential): nil when Node answers it with the body it gives any caller, else
 // the fallback. The returned context marks the decision for the port; apiKey reports whether the
 // request carried an API credential (an Authorization header of any value, or a `?token=`), for the
-// viewer class. The list never comes here: its API credentials stay the `bearer-token` fallback.
+// viewer class. The list never comes here: its credential is v1ListCredential's (public route only).
 func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (context.Context, bool, error) {
 	apiKey := len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery)
 	if s.Resolver == nil {
@@ -259,4 +270,45 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 		return ctx, apiKey, err
 	}
 	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil
+}
+
+type listSignedOutKey struct{}
+
+// listSignedOut reports whether v1ListCredential decided the list request's API credential as one
+// Node searches for signed out: the port then answers it with no viewer, without reading a session.
+// Only that function sets it, and only on the public route (V1ModelsServeCredential).
+func listSignedOut(ctx context.Context) bool {
+	v, _ := ctx.Value(listSignedOutKey{}).(bool)
+	return v
+}
+
+// carriesListCredential is the list's credential test, as v1ModelsPreflight reads it: an
+// Authorization line of any value, an empty one included, or any non-empty `token` query value
+// (auth.AnyQueryToken).
+func carriesListCredential(r *http.Request) bool {
+	return len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery)
+}
+
+// v1ListCredential decides a public list request's API credential (V1ModelsServeCredential;
+// auth.Resolver.ListCredential; DESIGN.md §16.12), counting its key class
+// (feed_go_v1_models_list_key_total). nil, with the returned context marked (listSignedOut), means
+// Node answers it with the signed-out body; otherwise the fallback. A key that Node would search as
+// signed out still falls back when the query names one of the caller's own lists
+// (auth.ListOwnListKeys: `v1-models-key-own-list`), whose viewer is the key's user.
+func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context.Context, error) {
+	class, err := s.Resolver.ListCredential(ctx, r)
+	s.Metrics.V1ModelsListKey.WithLabelValues(EndpointV1Models, class).Inc()
+	if err != nil {
+		return ctx, err
+	}
+	params, err := feed.ParseSearch(r.URL.RawQuery)
+	if err != nil {
+		return ctx, fallback.New("v1-models-query-encoding")
+	}
+	for _, p := range params {
+		if slices.Contains(auth.ListOwnListKeys, p.Key) {
+			return ctx, fallback.New("v1-models-key-own-list")
+		}
+	}
+	return context.WithValue(ctx, listSignedOutKey{}, true), nil
 }
