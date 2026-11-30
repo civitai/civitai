@@ -41,6 +41,7 @@ function harness(over: Partial<FeedGoSsrPrefetchConfig> = {}) {
     url: URL_,
     timeoutMs: 1_000,
     parityRate: 0,
+    maxInFlight: 16,
     ...over,
   };
   const state = {
@@ -133,15 +134,18 @@ describe('readFeedGoSsrPrefetchConfig', () => {
   it('is off by default and builds the endpoint URL from FEED_GO_SHADOW_URL', () => {
     expect(readFeedGoSsrPrefetchConfig({})).toEqual({
       url: undefined,
-      timeoutMs: SSR_PREFETCH_DEFAULT_TIMEOUT_MS,
+      timeoutMs: 400,
       parityRate: 0,
+      maxInFlight: 16,
     });
+    expect(SSR_PREFETCH_DEFAULT_TIMEOUT_MS).toBe(400);
     const c = readFeedGoSsrPrefetchConfig({
       FEED_GO_SHADOW_URL: 'http://feed-go.test:9090',
       FEED_GO_SSR_PREFETCH_TIMEOUT_MS: '750',
       FEED_GO_SSR_PREFETCH_PARITY_RATE: '0.25',
+      FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT: '3',
     });
-    expect(c).toEqual({ url: URL_, timeoutMs: 750, parityRate: 0.25 });
+    expect(c).toEqual({ url: URL_, timeoutMs: 750, parityRate: 0.25, maxInFlight: 3 });
   });
 
   it('clamps the knobs and refuses a URL that is not http(s)', () => {
@@ -184,7 +188,11 @@ describe('off', () => {
 });
 
 describe('serving', () => {
-  it("seeds the state with feed-go's answer, dehydrating exactly as Node's resolver does", async () => {
+  // What this proves is the SEEDING path: a value that arrives from feed-go lands in the dehydrated
+  // state exactly as the same value from Node's resolver does. That feed-go's value equals Node's for
+  // a real prefetch is not shown here; it rests on the shadow parity (feed-go's comparator, on the
+  // decoded values of the page-prefetch samples).
+  it("seeds the state with feed-go's answer exactly as the same value from Node's resolver", async () => {
     const h = harness();
     const value = page([4, 9], { source: 'feed' });
     h.fetchMock.mockResolvedValue(served(value));
@@ -366,6 +374,73 @@ describe('serving', () => {
     expect(h.state.entities).toEqual([]);
     expect(h.state.outcomes).toEqual([['skipped_credential', undefined]]);
     expect(h.state.resolverCalls).toBe(1);
+  });
+});
+
+describe('bounds', () => {
+  it('past FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT open calls, Node runs without asking (overload)', async () => {
+    const h = harness({ maxInFlight: 1 });
+    let answer!: (r: Response) => void;
+    h.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (answer = r)));
+    const first = h.prefetch.prefetchImageInfinite({
+      ssg: h.newSsg(),
+      req: anonReq,
+      session: null,
+      input: INPUT,
+    });
+    await vi.waitFor(() => expect(h.prefetch.inFlight()).toBe(1));
+    await h.prefetch.prefetchImageInfinite({
+      ssg: h.newSsg(),
+      req: anonReq,
+      session: null,
+      input: INPUT,
+    });
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
+    expect(h.state.outcomes).toEqual([['overload', undefined]]);
+    expect(h.state.resolverCalls).toBe(1);
+    answer(served(page([1])));
+    await first;
+    expect(h.prefetch.inFlight()).toBe(0);
+    expect(h.state.outcomes).toEqual([
+      ['overload', undefined],
+      ['served', undefined],
+    ]);
+  });
+
+  it('the slot is given back when the call fails', async () => {
+    const h = harness({ maxInFlight: 1 });
+    h.fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
+    await h.prefetch.prefetchImageInfinite({
+      ssg: h.newSsg(),
+      req: anonReq,
+      session: null,
+      input: INPUT,
+    });
+    expect(h.prefetch.inFlight()).toBe(0);
+  });
+
+  it('a bot-cache candidate is never served from feed-go, but can be a parity sample', async () => {
+    const candidate = { ...anonReq, civBotCacheRoute: 'model' };
+    const h = harness();
+    await h.prefetch.prefetchImageInfinite({
+      ssg: h.newSsg(),
+      req: candidate,
+      session: null,
+      input: INPUT,
+    });
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(h.state.outcomes).toEqual([['skipped_bot_cache', undefined]]);
+    expect(h.state.resolverCalls).toBe(1);
+
+    const p = harness({ parityRate: 1 });
+    await p.prefetch.prefetchImageInfinite({
+      ssg: p.newSsg(),
+      req: candidate,
+      session: null,
+      input: INPUT,
+    });
+    expect(p.state.outcomes).toEqual([['parity', undefined]]);
+    expect(p.state.shadow).toHaveLength(1);
   });
 });
 

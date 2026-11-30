@@ -40,6 +40,12 @@ export const FEED_GO_SSR_PREFETCH_OUTCOMES = [
   // The request carries an API credential (feed-go is sent only its presence and hands it back):
   // Node's resolver, without asking.
   'skipped_credential',
+  // A bot-cache candidate (its render may be stored and served to others): Node's resolver, without
+  // asking, until the crawler class's SSR parity is clean.
+  'skipped_bot_cache',
+  // FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT calls were already open in this process: Node's resolver,
+  // without asking.
+  'overload',
   // Taken for parity (FEED_GO_SSR_PREFETCH_PARITY_RATE): Node's resolver seeded the state, and its
   // value was handed to the shadow sampler as an `infinite` sample (feed-go compares it).
   'parity',
@@ -81,6 +87,7 @@ const outcomeCounter = registerInstrumentationMetric(
       help:
         'Page prefetches (getServerSideProps) the SSR prefetch via feed-go applies to, by procedure, ' +
         'outcome (served, fallback, not_found, rejected, timeout, error, flag_off, skipped_credential, ' +
+        'skipped_bot_cache, overload, ' +
         "parity) and, for a fallback, feed-go's hand-back reason (other when unreadable; none otherwise), " +
         'request (document, next_data, api, none) and bot_class (googlebot, bingbot, none). Counted ' +
         'only with FEED_GO_SHADOW_URL set.',

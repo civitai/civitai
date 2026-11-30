@@ -4,7 +4,7 @@ import { reasonLabel, requestLabels } from '~/server/prom/feed-go-ssr-prefetch.m
 describe('reasonLabel', () => {
   it("carries feed-go's reason on a hand-back only, and only when it reads as one", () => {
     expect(reasonLabel('fallback', 'input-hubId')).toBe('input-hubId');
-    expect(reasonLabel('fallback', 'ssr-serve-off')).toBe('ssr-serve-off');
+    expect(reasonLabel('fallback', 'bulkhead')).toBe('bulkhead');
     expect(reasonLabel('fallback', undefined)).toBe('other');
     expect(reasonLabel('fallback', '')).toBe('other');
     expect(reasonLabel('fallback', 'Bad Reason')).toBe('other');

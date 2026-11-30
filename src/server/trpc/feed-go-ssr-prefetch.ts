@@ -4,6 +4,7 @@ import type * as SsrPrefetchMetrics from '~/server/prom/feed-go-ssr-prefetch.met
 import type { ForwardedRequestLike } from '~/server/trpc/feed-go-forwarded-headers';
 import { hasApiCredential, pickShadowHeaders } from '~/server/trpc/feed-go-forwarded-headers';
 import { envNumber } from '~/server/utils/shadow-sampler';
+import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import { ssrRolloutEntityId } from '~/server/utils/ssr-rollout-entity';
 import type { Session } from '~/types/session';
 
@@ -20,15 +21,21 @@ import type { Session } from '~/types/session';
  *   entity: the user id, or one of the anonymous buckets; the only serving gate): the `queryFn` POSTs
  *   the input and the forwarded headers (`feed-go-forwarded-headers.ts`: the session cookies only,
  *   host, region, the verified-crawler header the bot-detection middleware decided) and, on a served
- *   answer, returns its superjson envelope decoded. On anything else (a hand-back, a 404 from a
+ *   answer, returns its superjson envelope decoded. At most `FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT`
+ *   (default 16) calls per process are open at once; past that the prefetch runs Node's resolver
+ *   without asking (`overload`). A bot-cache candidate (`_app` marked it with BOT_CACHE_REQ_KEY: its
+ *   render may be stored and served to others) is never served from feed-go
+ *   (`skipped_bot_cache`); it can still be a parity sample. On anything else (a hand-back, a 404 from a
  *   feed-go without the endpoint, any other status, a timeout, a failure, an answer that does not
  *   decode) it runs tRPC's own `queryFn`, Node's resolver exactly as today: a failure costs one round
  *   trip, never a missing prefetch.
  * - **Parity** (`FEED_GO_SSR_PREFETCH_PARITY_RATE`, default 0, whatever the flag says): Node's resolver
- *   seeds the state, and its value is posted to feed-go as an ordinary `image.getInfinite` shadow
- *   sample by the existing sampler (`sampleFeedGoShadowSsrPrefetch` in `feed-go-shadow.ts`, under its
- *   in-flight cap and per-second bucket). feed-go compares it as any sample (per viewer class, the
- *   crawler class included); nothing is compared here.
+ *   seeds the state, and its value is posted to feed-go as an `image.getInfinite` shadow sample
+ *   marked `source: 'ssr'` by the existing sampler (`sampleFeedGoShadowSsrPrefetch` in
+ *   `feed-go-shadow.ts`: its `feed-go-shadow-infinite` kill flag, its in-flight cap, a per-second
+ *   bucket of its own). feed-go compares it as any sample but counts it in its own
+ *   feed_go_ssr_shadow_* families (per viewer class, the crawler class included); nothing is
+ *   compared here.
  * - **Off** (`FEED_GO_SHADOW_URL` unset): the page's call is
  *   `ssg.image.getInfinite.prefetchInfinite(input)` unchanged.
  *
@@ -52,8 +59,13 @@ export const FEED_GO_SERVED_BY_HEADER = 'x-feed-go-served';
 /** feed-go's hand-back reason header. */
 export const FEED_GO_HANDBACK_REASON_HEADER = 'x-feed-go-handback-reason';
 
-export const SSR_PREFETCH_DEFAULT_TIMEOUT_MS = 2_000;
+/**
+ * About twice feed-go's served image.getInfinite p95 (~0.19 s): a hand-back past it costs the page
+ * the wait plus Node's own resolver, so the bound is kept tight.
+ */
+export const SSR_PREFETCH_DEFAULT_TIMEOUT_MS = 400;
 export const SSR_PREFETCH_MAX_TIMEOUT_MS = 10_000;
+export const SSR_PREFETCH_DEFAULT_MAX_IN_FLIGHT = 16;
 
 export type FeedGoSsrPrefetchConfig = {
   /** The SSR serve endpoint's URL, or undefined (off). */
@@ -61,6 +73,8 @@ export type FeedGoSsrPrefetchConfig = {
   timeoutMs: number;
   /** The fraction of prefetches posted as shadow samples (0 = none). */
   parityRate: number;
+  /** Serve calls open at once per process; past it, Node's resolver (`overload`). */
+  maxInFlight: number;
 };
 
 type Env = Record<string, string | undefined>;
@@ -93,6 +107,9 @@ export function readFeedGoSsrPrefetchConfig(env: Env = process.env): FeedGoSsrPr
       )
     ),
     parityRate: envNumber(env.FEED_GO_SSR_PREFETCH_PARITY_RATE, 0, 0, 1),
+    maxInFlight: Math.floor(
+      envNumber(env.FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT, SSR_PREFETCH_DEFAULT_MAX_IN_FLIGHT, 1, 1024)
+    ),
   };
 }
 
@@ -120,6 +137,8 @@ export type SsrImageInfiniteHelpers = {
 export type SsrPrefetchRequest = {
   url?: string;
   headers: Record<string, string | string[] | undefined>;
+  /** `_app`'s bot-cache mark (BOT_CACHE_REQ_KEY): a candidate is never served from feed-go. */
+  [BOT_CACHE_REQ_KEY]?: string;
 };
 
 export type PrefetchImageInfiniteArgs<TInput> = {
@@ -166,6 +185,7 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
   const shadow = deps.shadow ?? (() => undefined);
   const record = deps.record ?? (() => undefined);
   const observeCall = deps.observeCall ?? (() => undefined);
+  let inFlight = 0;
 
   /** POST one prefetch to feed-go and read its answer. Never throws. */
   async function ask(body: string, req: SsrPrefetchRequest): Promise<FeedGoSsrAnswer> {
@@ -232,6 +252,12 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
         record('flag_off', req);
         return plain();
       }
+      // A render the bot cache may store and serve to others stays on Node's resolver until the
+      // crawler class's SSR parity is clean (the ramp's gate); parity may still sample it.
+      if (!parity && req[BOT_CACHE_REQ_KEY]) {
+        record('skipped_bot_cache', req);
+        return plain();
+      }
       options = getInfinite.infiniteQueryOptions(input as never);
     } catch {
       return plain();
@@ -249,10 +275,20 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     }
 
     const served = async (context: unknown) => {
-      const answer = await ask(
-        JSON.stringify({ input: rawInput, headers: pickShadowHeaders(forwarded) }),
-        req
-      );
+      if (inFlight >= config.maxInFlight) {
+        record('overload', req);
+        return node(context);
+      }
+      inFlight++;
+      let answer: FeedGoSsrAnswer;
+      try {
+        answer = await ask(
+          JSON.stringify({ input: rawInput, headers: pickShadowHeaders(forwarded) }),
+          req
+        );
+      } finally {
+        inFlight--;
+      }
       record(answer.outcome, req, 'reason' in answer ? answer.reason : undefined);
       if (answer.outcome === 'served') return answer.value;
       return node(context);
@@ -276,7 +312,7 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     } as never);
   }
 
-  return { prefetchImageInfinite, ask };
+  return { prefetchImageInfinite, ask, inFlight: () => inFlight };
 }
 
 export type FeedGoSsrPrefetch = ReturnType<typeof createFeedGoSsrPrefetch>;

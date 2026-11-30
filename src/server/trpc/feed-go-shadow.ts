@@ -566,6 +566,11 @@ export type FeedGoShadowSample = {
   startedAt?: number;
   /** Whether the Go-first probe was already started for this sample (at most once). */
   probed?: boolean;
+  /**
+   * `ssr`: a page-prefetch sample (`sampleSsrPrefetch`), posted with `source: 'ssr'` so feed-go counts
+   * it apart from the /api/trpc samples (its feed_go_ssr_shadow_* families). Absent otherwise.
+   */
+  source?: 'ssr';
   captured?: Captured;
   /** Node's compared response headers, set in `finish`. */
   responseHeaders?: Record<string, string>;
@@ -675,9 +680,15 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   // limiter for App Blocks events defaulting to Date.now; this needs one bucket on a monotonic clock.
   // One bucket per endpoint, each `maxPerSecond`, so a busy route cannot starve another.
   const buckets = createPerSecondBuckets(FEED_GO_SHADOW_ENDPOINTS, config.maxPerSecond, now);
-  /** Per endpoint, the bound checks `admit` made and passed, this window and the previous one. */
+  // The page-prefetch samples (`sampleSsrPrefetch`) have a bucket and an effective-rate window of
+  // their own, the same size: neither source's volume moves the other's admitted share or rate.
+  const ssrBuckets = createPerSecondBuckets(['infinite'] as const, config.maxPerSecond, now);
+  /**
+   * Per source and endpoint (`ssr:infinite`, `trpc:<endpoint>`), the bound checks `admit` made and
+   * passed, this window and the previous one.
+   */
   const admitWindows = new Map<
-    FeedGoShadowEndpoint,
+    string,
     { start: number; checked: number; admitted: number; prevChecked: number; prevAdmitted: number }
   >();
 
@@ -778,28 +789,31 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
    * The bounds: the shared in-flight cap, then the endpoint's per-second bucket. Counts a drop, and
    * counts the check in the endpoint's effective-rate window.
    */
-  function admit(endpoint: FeedGoShadowEndpoint): boolean {
+  function admit(endpoint: FeedGoShadowEndpoint, ssr = false): boolean {
     let ok = true;
     if (inFlight >= config.maxInFlight) {
       record('dropped_overload', endpoint);
       ok = false;
-    } else if (!buckets.take(endpoint)) {
+    } else if (
+      !(ssr && endpoint === 'infinite' ? ssrBuckets.take('infinite') : buckets.take(endpoint))
+    ) {
       record('dropped_rate_limit', endpoint);
       ok = false;
     }
-    const w = admitWindow(endpoint);
+    const w = admitWindow(endpoint, ssr);
     w.checked++;
     if (ok) w.admitted++;
     return ok;
   }
 
   /** The endpoint's effective-rate window, rolled forward to now. */
-  function admitWindow(endpoint: FeedGoShadowEndpoint) {
+  function admitWindow(endpoint: FeedGoShadowEndpoint, ssr = false) {
     const t = now();
-    let w = admitWindows.get(endpoint);
+    const key = `${ssr ? 'ssr' : 'trpc'}:${endpoint}`;
+    let w = admitWindows.get(key);
     if (!w) {
       w = { start: t, checked: 0, admitted: 0, prevChecked: 0, prevAdmitted: 0 };
-      admitWindows.set(endpoint, w);
+      admitWindows.set(key, w);
     } else if (t - w.start >= SAMPLE_RATE_WINDOW_MS) {
       // The current window becomes the previous one, unless it ended more than a window ago.
       const recent = t - w.start < 2 * SAMPLE_RATE_WINDOW_MS;
@@ -819,8 +833,8 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
    * share is of checks, not of selections: a REST sample skipped before its check (a non-200, no
    * capture) was not dropped for capacity, and its request's shape is what decided that.
    */
-  function effectiveRate(endpoint: FeedGoShadowEndpoint, base: number): number {
-    const w = admitWindow(endpoint);
+  function effectiveRate(endpoint: FeedGoShadowEndpoint, base: number, ssr = false): number {
+    const w = admitWindow(endpoint, ssr);
     const checked = w.checked + w.prevChecked;
     if (checked < SAMPLE_RATE_MIN_OBSERVATIONS) return base;
     return (base * (w.admitted + w.prevAdmitted)) / checked;
@@ -1011,11 +1025,14 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
    * the caller hands over what the request path would have captured instead: the raw tRPC `input`
    * (the superjson envelope the web client would send), the page request (for the forwarded headers),
    * the resolver's value and the rate the caller drew this prefetch at (`sampledAt`: the caller has
-   * made the draw, this does not draw again). Posted as an ordinary `infinite` sample to feed-go's
-   * `/internal/shadow/image.getInfinite`, under the same bounds as one: the shared in-flight cap and
-   * the endpoint's per-second bucket (`dropped_*` otherwise), encoded off the request path
-   * (`schedule`). No response headers (a prefetch has none: feed-go compares the body alone). A
-   * request carrying an API credential is not posted. True when the sample was queued. Never throws.
+   * made the draw, this does not draw again; FEED_GO_SHADOW_SAMPLE_RATE is the /api/trpc sampler's and
+   * is not read). Posted as an `infinite` sample marked `source: 'ssr'` to feed-go's
+   * `/internal/shadow/image.getInfinite`, which counts it apart (feed_go_ssr_shadow_*). Honours the
+   * same kill flag (`feed-go-shadow-infinite`): off, nothing is posted. Bounded by the shared
+   * in-flight cap and a per-second bucket and effective-rate window of its own (`dropped_*`
+   * otherwise), encoded off the request path (`schedule`). No response headers (a prefetch has none:
+   * feed-go compares the body alone). A request carrying an API credential is not posted. True when
+   * the sample was queued. Never throws.
    */
   function sampleSsrPrefetch(
     req: ShadowRequestLike,
@@ -1026,15 +1043,17 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
     try {
       const endpoint: FeedGoShadowEndpoint = 'infinite';
       if (!config.infiniteUrl || !(sampledAt > 0)) return false;
+      if (!enabledInfinite()) return false;
       if (hasApiCredential(req)) return false;
-      if (!admit(endpoint)) return false;
+      if (!admit(endpoint, true)) return false;
       inFlight++;
       const sample: FeedGoShadowSample = {
         endpoint,
         holdsSlot: true,
         input,
         headers: pickShadowHeaders(req),
-        sampleRate: effectiveRate(endpoint, Math.min(1, sampledAt)),
+        sampleRate: effectiveRate(endpoint, Math.min(1, sampledAt), true),
+        source: 'ssr',
         // `data`, not `envelope`: `send` writes it as superjson, as for a devalue response.
         captured: { data: value },
         done: false,
@@ -1212,7 +1231,13 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
         body = JSON.stringify(
           isRestEndpoint(endpoint)
             ? { input: sample.input, path: sample.path, headers: sample.headers, node, ...response }
-            : { input: sample.input, headers: sample.headers, node, ...response }
+            : {
+                input: sample.input,
+                headers: sample.headers,
+                node,
+                ...response,
+                ...(sample.source ? { source: sample.source } : {}),
+              }
         );
       }
       // Drop the reference to the captured page now that it is encoded: only `body` is needed
