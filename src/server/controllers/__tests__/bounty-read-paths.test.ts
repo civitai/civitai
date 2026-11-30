@@ -1237,7 +1237,7 @@ describe("bounty entry images and the owner's view", () => {
     );
     await call(scopedKey);
     expect(mockImagesByEntity).toHaveBeenLastCalledWith(
-      expect.objectContaining({ userId: OWNER, ownerSeesHeld: false })
+      expect.objectContaining({ userId: undefined, ownerSeesHeld: false })
     );
   });
 });
@@ -1248,6 +1248,9 @@ describe("bounty entry images and the owner's view, against the real image query
   const OWNER = 5;
   const CLEAN = 101;
   const HELD = 106;
+  // The uploader's own images that only an owner's view opens.
+  const UNSCANNED = 107;
+  const IN_REVIEW = 108;
   const session = { user: { id: OWNER }, ...uncapped } as never;
   const scopedKey = {
     user: { id: OWNER },
@@ -1277,7 +1280,10 @@ describe("bounty entry images and the owner's view, against the real image query
       CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
       CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
       INSERT INTO "Image" (id, "needsReview", index) VALUES (${CLEAN}, NULL, 0), (${HELD}, 'csam', 1);
-      INSERT INTO "ImageConnection" VALUES (${CLEAN}, 3, 'BountyEntry'), (${HELD}, 3, 'BountyEntry');
+      INSERT INTO "Image" (id, ingestion, index) VALUES (${UNSCANNED}, 'Pending', 2);
+      INSERT INTO "Image" (id, "needsReview", index) VALUES (${IN_REVIEW}, 'poi', 3);
+      INSERT INTO "ImageConnection" VALUES (${CLEAN}, 3, 'BountyEntry'), (${HELD}, 3, 'BountyEntry'),
+        (${UNSCANNED}, 3, 'BountyEntry'), (${IN_REVIEW}, 3, 'BountyEntry');
     `);
   });
   afterAll(() => pg.close());
@@ -1315,10 +1321,10 @@ describe("bounty entry images and the owner's view, against the real image query
     ['getBountyEntry', entryIdsFor],
     ['getBountyEntries', entriesIdsFor],
   ] as const)('%s', (_name, imageIds) => {
-    it('shows the held image to its uploader on a session', async () => {
-      expect(await imageIds(session)).toEqual([CLEAN, HELD]);
+    it('shows the held, unscanned and in-review images to their uploader on a session', async () => {
+      expect(await imageIds(session)).toEqual([CLEAN, HELD, UNSCANNED, IN_REVIEW]);
     });
-    it('keeps it from its uploader on a MediaRead-scoped key', async () => {
+    it('keeps them from their uploader on a MediaRead-scoped key', async () => {
       expect(await imageIds(scopedKey)).toEqual([CLEAN]);
     });
     it('keeps it from another signed-in user', async () => {
@@ -1397,4 +1403,74 @@ describe('who the bounty reads treat as a held-media viewer', () => {
       expect.objectContaining({ seesReportListed: sees, ownerSeesReportListed: !credential })
     );
   });
+});
+
+describe("bounty image reads give a scoped key no owner's view", () => {
+  const OWNER = 5;
+  const session = { user: { id: OWNER }, ...uncapped };
+  const scopedKey = {
+    ...session,
+    tokenScope: TokenScope.MediaRead,
+    apiKeyId: 7,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 7 },
+  };
+  const askedAs = (mock: ReturnType<typeof vi.fn>) =>
+    (mock.mock.calls[0] as unknown as [{ userId?: number }])[0].userId;
+
+  beforeEach(() => {
+    mockAssert.mockResolvedValue(undefined);
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue({
+      id: 9,
+      name: 'B',
+      availability: 'Public',
+      poi: false,
+      user: { id: OWNER },
+      details: null,
+      tags: [],
+      meta: {},
+    } as never);
+    dbMock.dbRead.bounty.findMany.mockResolvedValue([
+      { id: 9, name: 'B', nsfw: false, nsfwLevel: 1, tags: [], user: { id: OWNER } },
+    ] as never);
+    mockGetEntries.mockResolvedValue([{ id: 3, user: { id: OWNER } }] as never);
+  });
+
+  const reads: Array<[string, (ctx: object) => Promise<unknown>, ReturnType<typeof vi.fn>]> = [
+    [
+      'the bounty page',
+      (ctx) => getBountyHandler({ input: { id: 9 }, ctx: ctx as never }),
+      mockBountyImages,
+    ],
+    [
+      'the bounty feed',
+      (ctx) =>
+        getInfiniteBountiesHandler({
+          input: { limit: 10, period: 'AllTime', sort: 'Newest' } as never,
+          ctx: ctx as never,
+        }),
+      mockImagesForBounties,
+    ],
+    [
+      'the entry list',
+      (ctx) => getBountyEntriesHandler({ input: { id: 9 } as never, ctx: ctx as never }),
+      mockImagesByEntity,
+    ],
+    [
+      'an entry',
+      (ctx) => getBountyEntryHandler({ input: { id: 3 }, ctx: ctx as never }),
+      mockImagesByEntity,
+    ],
+  ];
+
+  it.each(reads)(
+    '%s asks as no owner on a scoped key, and as the owner on a session',
+    async (_, read, mock) => {
+      await read(scopedKey);
+      expect(askedAs(mock)).toBeUndefined();
+      mock.mockClear();
+      await read(session);
+      expect(askedAs(mock)).toBe(OWNER);
+    }
+  );
 });

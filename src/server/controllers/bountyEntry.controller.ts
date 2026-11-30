@@ -1,4 +1,4 @@
-import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
 import type { GetByIdInput } from '../schema/base.schema';
@@ -82,7 +82,7 @@ export const getBountyEntryHandler = async ({
         type: 'BountyEntry',
         include: ['tags'],
         isModerator: ctx.user?.isModerator,
-        userId: ctx.user?.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         seesReportListed: seesReportListed(ctx),
         imagesPerId: canEdit ? constants.bounties.maxEntryImagesForEdit : 10,

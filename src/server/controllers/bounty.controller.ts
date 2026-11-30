@@ -1,4 +1,4 @@
-import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
 import { reportListedViewerOf, seesReportListed } from '~/server/utils/report-listed-viewer';
@@ -142,7 +142,7 @@ export const getInfiniteBountiesHandler = async ({
     const [images, textRated, showsImage] = await Promise.all([
       getImagesForBounties({
         bountyIds: bountIds,
-        userId: user?.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: user?.isModerator,
         ...reportListedViewerOf(ctx),
       }),
@@ -244,7 +244,7 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
     const [images, textRated, showsImage] = await Promise.all([
       getBountyImages({
         id: bounty.id,
-        userId: user?.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: user?.isModerator,
         ...reportListedViewerOf(ctx),
       }),
@@ -353,7 +353,7 @@ export const getBountyEntriesHandler = async ({
         imagesPerId: 4,
         include: ['tags'],
         isModerator: ctx.user?.isModerator,
-        userId: ctx.user?.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         seesReportListed: seesReportListed(ctx),
       }),

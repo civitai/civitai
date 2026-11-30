@@ -2152,9 +2152,11 @@ export const updateCollectionCoverImage = async ({
     isModerator?: boolean;
     /** A moderator on a session or a full-access key (`actsAsModerator`). */
     asModerator?: boolean;
+    /** `credentialViews(ctx).asOwner`: without it the manager is no owner of the image. */
+    ownerView: boolean;
   };
 }) => {
-  const { id, imageId, userId, isModerator, asModerator = false } = input;
+  const { id, imageId, userId, isModerator, asModerator = false, ownerView } = input;
   const permission = await getUserCollectionPermissionsById({
     id,
     userId,
@@ -2167,7 +2169,7 @@ export const updateCollectionCoverImage = async ({
 
   await assertImageVisibleToViewer({
     id: imageId,
-    userId,
+    userId: ownerView ? userId : undefined,
     isModerator,
     confirmBlockOnPrimary: true,
   });

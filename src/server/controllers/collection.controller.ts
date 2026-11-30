@@ -503,6 +503,7 @@ export const updateCollectionCoverImageHandler = async ({
         userId: user.id,
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
+        ownerView: credentialViews(ctx).asOwner,
       },
     });
 

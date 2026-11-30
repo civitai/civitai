@@ -17,6 +17,10 @@ const READERS = [
   'getImage',
   'getVotableTags',
   'getJudgeCommentForImage',
+  'entityImageVisibilityConditions',
+  'getImagesByEntity',
+  'getBountyImages',
+  'getImagesForBounties',
 ];
 
 const RAW_VIEWER = /\b(userId|viewer):\s*((ctx|caller|viewer)\.user\??(\.id)?|user\??\.id)\b/;
