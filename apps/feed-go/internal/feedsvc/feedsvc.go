@@ -465,6 +465,9 @@ func Map(q Query) (string, *Refusal) {
 	}
 	// `visibility`: `scheduled: true` is the creator's own scheduled posts, so without a creator
 	// (`!userId`: 0, as Node's truthiness reads it) it is refused, an empty page.
+	if q.Scheduled && q.UserID == 0 {
+		return skip("flag:scheduled:no-user")
+	}
 
 	// Parsed last: a cursor the feed cannot read is refused, so every other reason comes first.
 	offset, before := 0, 0
@@ -569,6 +572,9 @@ func Map(q Query) (string, *Refusal) {
 	}
 	if q.Model3DID != 0 {
 		p.set("model3dIds", strconv.Itoa(q.Model3DID))
+	}
+	if q.Scheduled {
+		p.set("visibility", "scheduled")
 	}
 	p.set("sort", sort)
 	if days != 0 {

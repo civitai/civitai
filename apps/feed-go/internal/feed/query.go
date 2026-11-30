@@ -223,7 +223,7 @@ func (q *ImagesQuery) Build() Built {
 	// !publishedOnly && scheduled`: the viewer's own posts scheduled for later too). Pending: no
 	// publish clause at all (the per-image transform still drops another creator's unpublished image).
 	if !q.Pending {
-		if false {
+		if q.Scheduled && q.ViewerID != 0 {
 			and = append(and, `(p."publishedAt" < now() OR (p."userId" = `+a.add(q.ViewerID)+` AND p."publishedAt" > now()))`)
 		} else {
 			and = append(and, `(p."publishedAt" < now())`)

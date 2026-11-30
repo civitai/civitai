@@ -152,7 +152,9 @@ func Parse(m map[string]any) (*Input, error) { return ParseGallery(m, GalleryPor
 // ParseGallery is Parse with the gallery's switched ports.
 func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	unsupported := unsupportedKeys
-	_ = withoutKey
+	if ports.Scheduled {
+		unsupported = withoutKey(unsupportedKeys, "scheduled")
+	}
 	in, err := parseInput(m, unsupported, trpcTransportKeys, false)
 	if err != nil {
 		return nil, err
