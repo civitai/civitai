@@ -214,6 +214,39 @@ describe('upload bytes check', () => {
     });
   });
 
+  it('reads nothing while the off switch is on', async () => {
+    // The Flipt SDK's own local override, which `isFlipt` honours before asking Flipt.
+    const { localOverrides } = (
+      globalThis as unknown as {
+        __civitaiFliptClient: { config: { localOverrides: Record<string, string> } };
+      }
+    ).__civitaiFliptClient.config;
+    const key = stored(Buffer.from('<html>'));
+    localOverrides['upload-bytes-check-off'] = 'on';
+    try {
+      expect(await checkUploadBytes({ keys: [key], site: 'test' })).toEqual([]);
+    } finally {
+      delete localOverrides['upload-bytes-check-off'];
+    }
+    expect(send).not.toHaveBeenCalled();
+    // Off again: the same key is read.
+    expect(await checkUploadBytes({ keys: [key], site: 'test' })).toEqual([
+      { key, outcome: 'mismatched' },
+    ]);
+  });
+
+  it('reads at most 16 keys per call, and records a key with no object as missing', async () => {
+    const keys = [newKey(), ...Array.from({ length: 16 }, () => stored(media.png))];
+
+    const results = await checkUploadBytes({ keys, site: 'test' });
+
+    expect(send).toHaveBeenCalledTimes(16);
+    expect(results.filter((r) => r.outcome === 'skipped_over_cap')).toEqual([
+      { key: keys[16], outcome: 'skipped_over_cap' },
+    ]);
+    expect(results.find((r) => r.key === keys[0])).toEqual({ key: keys[0], outcome: 'missing' });
+  });
+
   it('reads nothing when called with a transaction client', async () => {
     const key = stored(Buffer.from('<html>'));
     const tx = { $queryRaw: vi.fn(async () => []) };

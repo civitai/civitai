@@ -72,7 +72,6 @@ function claimRecent(key: string, now: number) {
   if (at !== undefined && now - at < MEMO_TTL_MS) return false;
   recent.delete(key);
   recent.set(key, now);
-  // A Map iterates in insertion order, so the first entry is the oldest.
   while (recent.size > MEMO_MAX) recent.delete(recent.keys().next().value as string);
   return true;
 }
