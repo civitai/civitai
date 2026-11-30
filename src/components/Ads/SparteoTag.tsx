@@ -75,8 +75,8 @@ export function useTcfVendorConsent(vendorId: number) {
 }
 
 /** Sparteo's tag, loaded only once the CMP reports consent for Sparteo (or that GDPR does not apply). */
-export function SparteoTag() {
+export function SparteoTag({ onLoad }: { onLoad?: () => void }) {
   const allowed = useTcfVendorConsent(SPARTEO_TCF_VENDOR_ID);
   if (!allowed) return null;
-  return <Script id="sparteo-tag" data-cfasync="false" src={SPARTEO_TAG_SRC} />;
+  return <Script id="sparteo-tag" data-cfasync="false" src={SPARTEO_TAG_SRC} onLoad={onLoad} />;
 }

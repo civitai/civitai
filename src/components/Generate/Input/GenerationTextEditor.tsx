@@ -712,14 +712,8 @@ function serializeEditorToText(editor: Editor): string {
 }
 
 /**
- * Tiptap-aware port of `keyupEditAttention`. The shared text-only algorithm
- * lives in `editPromptAttentionRange`; this wrapper handles the editor's
- * own coordinate system: collapse the doc to a plain-text view, run the
- * algorithm, then write the result back via `setContent` and map the
- * post-edit selection back to ProseMirror positions so the caret lands
- * inside the bumped weight ready for repeated nudges.
- *
- * Returns `true` when the keystroke produced an edit, `false` otherwise.
+ * Tiptap wrapper around `editPromptAttentionRange`. The selection is mapped back to
+ * ProseMirror positions so the weighted token stays selected for repeated nudges.
  */
 function applyAttentionEdit(editor: Editor, isPlus: boolean, snippetsEnabled: boolean): boolean {
   const leafText = (node: PMNode): string => {

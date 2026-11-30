@@ -66,6 +66,8 @@ const EXEMPT: Record<string, string> = {
   SQL_MIGRATE_LOCK_DOC_STAMPED:
     'the erase purge rewriting the body, or a serve-time reindex reading it, server-side with its stamp; returns nothing',
   SQL_MOD_GET: 'the moderator tooling: moderators see every document',
+  SQL_UNSTAMPED_PAGE:
+    'the stamp backfill reading bodies server-side to infer their stamp; returns nothing',
   SQL_RATER_UNRATED: 'the rater: read server-side to be rated, never returned to a viewer',
   SQL_RATER_GET: 'the rater: one document read server-side to be rated, never returned to a viewer',
   SQL_VIEWER_RECORDS:

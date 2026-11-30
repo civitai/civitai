@@ -1009,6 +1009,46 @@ func TestLoadBearerAuth(t *testing.T) {
 	}
 }
 
+// FEED_GO_BEARER_KEY_MISS_FILL is off by default, and Load refuses it on without the key resolver or
+// without the primary open (the miss computation plus a primary-reading write-back cache).
+func TestLoadBearerKeyMissFill(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("DATABASE_URL", "x://primary")
+	t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL", "")
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_COMPUTE_MISSES", "true")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "model-data")
+	if c, err := Load(); err != nil || c.BearerKeyMissFill {
+		t.Fatalf("default: %v, %v; want off", c.BearerKeyMissFill, err)
+	}
+	t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL", "true")
+	if c, err := Load(); err != nil || !c.BearerKeyMissFill || c.BearerKeyMissFillConcurrency != 0 {
+		t.Fatalf("on with the resolver and the primary: %v, %v; want on, the default cap (0)", c, err)
+	}
+	// FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY: read as set; junk or negative is the default (0).
+	for v, want := range map[string]int{"3": 3, "-1": 0, "x": 0} {
+		t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", v)
+		if c, err := Load(); err != nil || c.BearerKeyMissFillConcurrency != want {
+			t.Fatalf("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY=%s: %v, %v; want %d", v, c, err, want)
+		}
+	}
+	t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", "")
+	for _, c := range []struct{ k, v, want string }{
+		{"FEED_GO_BEARER_AUTH", "false", "without FEED_GO_BEARER_AUTH"},
+		{"FEED_GO_COMPUTE_MISSES", "false", "without the primary database open"},
+		{"FEED_GO_CACHE_WRITEBACK", "metrics,tag-ids", "without the primary database open"},
+	} {
+		t.Run(c.k, func(t *testing.T) {
+			t.Setenv(c.k, c.v)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_BEARER_KEY_MISS_FILL is on "+c.want) {
+				t.Fatalf("%s=%s: %v, want the %q error", c.k, c.v, err, c.want)
+			}
+		})
+	}
+}
+
 // SESSION_REVOCATION_CACHE is a default-on switch (isEnvSwitchOn): only off/0/false, any case and
 // surrounding whitespace, turn it off; unset, empty and unknown values keep it on. The cases are the
 // package's own env-switch.test.ts.
@@ -1587,5 +1627,32 @@ func TestLoadEvalCapture(t *testing.T) {
 				t.Errorf("capture on without %s: err %v, want the refusal", missing, err)
 			}
 		})
+	}
+}
+
+// FEED_GO_BEARER_LAST_USED_WRITE is off by default; on, its writer's database URL is read, and Load
+// refuses it without FEED_GO_BEARER_AUTH or without that URL. Off, the URL is never read.
+func TestLoadBearerLastUsedWrite(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://writer")
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "")
+	if c, err := Load(); err != nil || c.BearerLastUsedWrite || c.APIKeyWriteDatabaseURL != "" {
+		t.Fatalf("default: %v, %v; want off, the URL unread", c, err)
+	}
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "true")
+	if c, err := Load(); err != nil || !c.BearerLastUsedWrite || c.APIKeyWriteDatabaseURL != "x://writer" {
+		t.Fatalf("on: %v, %v; want on with the writer's URL", c, err)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "false")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH") {
+		t.Fatalf("without bearer auth: %v, want the refusal", err)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "without FEED_GO_API_KEY_WRITE_DATABASE_URL") {
+		t.Fatalf("without the writer's URL: %v, want the refusal", err)
 	}
 }

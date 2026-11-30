@@ -29,14 +29,14 @@ import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 const { state } = vi.hoisted(() => ({ state: { buzzSpendPop: false } }));
 
 vi.mock('~/providers/FeatureFlagsProvider', () => ({
-  useFeatureFlags: () => ({ canWrite: true, userMenuV2: false, buzzSpendPop: state.buzzSpendPop }),
+  useFeatureFlags: () => ({ canWrite: true, buzzSpendPop: state.buzzSpendPop }),
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
   trpc: makeTrpcProxy(),
 }));
 
-import { UserMenu } from '~/components/AppLayout/AppHeader/UserMenu';
+import { LegacyUserMenu } from '~/components/AppLayout/AppHeader/UserMenu';
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
 
 beforeEach(() => {
@@ -50,7 +50,7 @@ describe.each([false, true])('legacy user menu, buzzSpendPop %s', (buzzSpendPop)
     state.buzzSpendPop = buzzSpendPop;
     renderWithProviders(
       <ContainerProvider containerName="main">
-        <UserMenu />
+        <LegacyUserMenu />
       </ContainerProvider>,
       { user: { id: 1, username: 'tester', isModerator: false } }
     );

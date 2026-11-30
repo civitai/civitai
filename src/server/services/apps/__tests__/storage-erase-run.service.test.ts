@@ -487,6 +487,23 @@ function scriptedStore(docs: Doc[], retryKey?: string) {
 }
 
 describe('advanceStorageEraseRun', () => {
+  it('🔴 the purge is handed the restamp built for this app and collection (the store stamps with it: doc-store.serve-time.pglite)', async () => {
+    const { store, calls } = scriptedStore([
+      { key: 'k1', data: { bio: 'Long' }, stamp: { schemaMajor: null, updatedAt: BEFORE } },
+    ]);
+    const restamp = () => null;
+    const restampFor = vi.fn(async () => restamp);
+    await advanceStorageEraseRun(run(), {
+      store,
+      load: async () => READY,
+      isOn: on,
+      restampFor,
+      persist: noPersist,
+    });
+    expect(restampFor.mock.calls).toEqual([['ab_ERASE_7', 'cards']]);
+    expect((calls[0][2] as { restamp: unknown }).restamp).toBe(restamp);
+  });
+
   it('🔴 serve time on: the purge derives index rows from the served body at the current major', async () => {
     serveFlag.value = true;
     try {
@@ -500,7 +517,7 @@ describe('advanceStorageEraseRun', () => {
         persist: noPersist,
       });
       const opts = calls[0][2] as { served?: { body: (d: object, s: number) => object } };
-      expect(Object.keys(opts).sort()).toEqual(['after', 'limit', 'served', 'stamped']);
+      expect(Object.keys(opts).sort()).toEqual(['after', 'limit', 'restamp', 'served', 'stamped']);
       // At major 2 the chain removes `bio`: the served body is what the index rows come from.
       expect(opts.served?.body({ bio: 'x', title: 'Reed' }, 1)).toEqual({ title: 'Reed' });
     } finally {
@@ -545,7 +562,13 @@ describe('advanceStorageEraseRun', () => {
       isOn: on,
       persist: async (r, done) => void persisted.push([{ ...r }, done]),
     });
-    expect(calls).toEqual([['ab_ERASE_7', COLLECTION, { after: null, limit: 100, stamped: true }]]);
+    expect(calls).toEqual([
+      [
+        'ab_ERASE_7',
+        COLLECTION,
+        { after: null, limit: 100, stamped: true, restamp: expect.any(Function) },
+      ],
+    ]);
     expect(persisted).toHaveLength(1);
     expect(persisted[0][1]).toBe(true);
     expect(left).toMatchObject({

@@ -58,6 +58,7 @@ import {
   stripNsfwPanelImages,
 } from '~/server/services/comics/public-comics.service';
 import {
+  hasBlockMarker,
   hasBlockMarkerSql,
   imageNotRestrictedWhere,
   imageRestrictionSelect,
@@ -987,23 +988,36 @@ async function primarySourceRows(urls: string[]) {
 
 // Shared helper: resolve a reference's images for generation
 async function getReferenceImages(referenceId: number) {
-  const reference = await dbRead.comicReference.findUnique({
+  // primary: a block or a finished scan must show up on the next read, not after replica lag.
+  const reference = await dbWrite.comicReference.findUnique({
     where: { id: referenceId },
     select: {
       name: true,
       images: {
         orderBy: { position: 'asc' },
         include: {
-          image: { select: { id: true, url: true, width: true, height: true, blockedFor: true } },
+          image: {
+            select: {
+              id: true,
+              url: true,
+              width: true,
+              height: true,
+              blockedFor: true,
+              nsfwLevel: true,
+              ingestion: true,
+            },
+          },
         },
       },
     },
   });
 
   if (!reference) return { referenceName: '', refImages: [], skipped: false };
-  // A blocked image is never sent to a generation.
+  // Only a scanned image with no block marker is sent to a generation; one still scanning waits.
   const refImages = reference.images
-    .filter((ri) => !ri.image.blockedFor)
+    .filter(
+      ({ image }) => image.ingestion === ImageIngestionStatus.Scanned && !hasBlockMarker(image)
+    )
     .map((ri) => ({
       imageId: ri.image.id,
       url: getEdgeUrl(ri.image.url, { original: true }),

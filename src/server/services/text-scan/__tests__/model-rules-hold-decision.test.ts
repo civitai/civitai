@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('~/server/services/model.service', () => ({
   unpublishModelById: mocks.unpublishModelById,
 }));
-vi.mock('~/server/services/model-version.service', () => ({
+vi.mock('~/server/services/public-model-response-cache', () => ({
   bustPublicModelResponseCache: mocks.bustPublicModelResponseCache,
 }));
 vi.mock('~/server/controllers/model.controller', () => ({

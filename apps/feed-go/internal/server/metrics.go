@@ -135,6 +135,10 @@ type Metrics struct {
 	// CacheWrites counts the cache writes of write-back (feed_go_cache_writes_total: cache, result:
 	// written | nx_lost | error), per key. Seeded only for the written-back caches (SeedCacheWrites).
 	CacheWrites *prometheus.CounterVec
+	// BearerLastUsed counts the due API-key lastUsedAt writes (feed_go_bearer_last_used_total: result,
+	// auth.LastUsedResults) with FEED_GO_BEARER_LAST_USED_WRITE. Not per endpoint: a key is resolved
+	// before any endpoint's compute. Seeded only with the switch on (SeedBearerLastUsed).
+	BearerLastUsed *prometheus.CounterVec
 	// SearchRejected counts the text searches of GET /api/v1/models the search guard did not make
 	// (feed_go_search_rejected_total: why = open | busy; v1models.MeiliClient.OnReject). Each is a
 	// `v1-models-query` fallback too, which alone would not tell it from the switch being off.
@@ -215,6 +219,19 @@ func (m *Metrics) ObserveCacheMiss(cache, result string, n int) {
 // ObserveCacheWrite is hydrate.MissCompute's ObserveWrite.
 func (m *Metrics) ObserveCacheWrite(cache, result string, n int) {
 	m.CacheWrites.WithLabelValues(cache, result).Add(float64(n))
+}
+
+// ObserveBearerLastUsed is auth.APIKeys' OnLastUsed.
+func (m *Metrics) ObserveBearerLastUsed(result string) {
+	m.BearerLastUsed.WithLabelValues(result).Inc()
+}
+
+// SeedBearerLastUsed creates the lastUsedAt write counter's series for every result, so a process with
+// the write on that has made none reads 0 rather than an absent series.
+func (m *Metrics) SeedBearerLastUsed() {
+	for _, r := range auth.LastUsedResults {
+		m.BearerLastUsed.WithLabelValues(r)
+	}
 }
 
 // SeedCacheWrites creates the write counter's series of caches (the written-back ones) for every
@@ -349,6 +366,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_cache_writes_total",
 			Help: "Cache writes of write-back (FEED_GO_CACHE_WRITEBACK), per key, by cache and result: written, nx_lost (a SET NX found the key filled by another writer since the read; nothing written) or error (the write failed). Series exist only for the written-back caches.",
 		}, []string{"cache", "result"}),
+		BearerLastUsed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_bearer_last_used_total",
+			Help: "Due API-key lastUsedAt writes (FEED_GO_BEARER_LAST_USED_WRITE), by result: written (the row updated), failed (the update failed or matched no row; the hour's claim released), nx_lost (another request, here or in the app, holds the hour's claim: no write) or busy (too many writes in flight: handed back unclaimed, bearer-last-used-busy).",
+		}, []string{"result"}),
 		SearchRejected: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_search_rejected_total",
 			Help: "Text searches (GET /api/v1/models `query`) not made, by why: open (the search circuit is open, or its half-open trial is in flight) or busy (the per-process concurrency cap is reached). Each is handed back to the app as a v1-models-query fallback.",
@@ -520,7 +541,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.SearchParityIndexReads, m.SearchParityChurn, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.BearerLastUsed, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {

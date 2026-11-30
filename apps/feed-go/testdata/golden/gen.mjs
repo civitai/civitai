@@ -2386,7 +2386,7 @@ function withoutHeldFromViewer(user, images) {
   });
 }
 
-/** The registered events with a `turf` config (src/server/events/index.ts `events`; birthday2026's
+/** The registered events with a `turf` config (src/server/events/registered-events.ts `events`; birthday2026's
  *  startDate / endDate are BIRTHDAY_2026_STARTS_AT / _ENDS_AT, src/shared/constants/birthday2026.constants.ts). */
 const TURF_EVENTS = [{ name: 'birthday2026', start: new Date('2026-11-01T00:00:00.000Z'), end: new Date('2026-12-01T00:00:00.000Z') }];
 

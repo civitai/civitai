@@ -234,6 +234,8 @@ describe('checkPlatformUpdates', () => {
           reason: 'Fix the deprecated SDK call',
           by: 'mod-jane',
           paths: ['src/a.ts', 'src/new.ts'],
+          commitSha: sha,
+          baseCommitSha: BASE_SHA,
         },
       ],
     });
@@ -292,6 +294,8 @@ describe('checkPlatformUpdates', () => {
         reason: 'Fix the deprecated SDK call',
         by: 'mod-jane',
         paths: ['src/legacy.ts'],
+        commitSha: sha,
+        baseCommitSha: BASE_SHA,
       },
     ]);
   });
@@ -327,6 +331,8 @@ describe('checkPlatformUpdates', () => {
           reason: 'Fix the deprecated SDK call',
           by: 'mod-jane',
           paths: ['src/c.ts'],
+          commitSha: sha3,
+          baseCommitSha: BASE_SHA,
         },
       ],
     });
@@ -361,9 +367,10 @@ describe('checkPlatformUpdates', () => {
       paths: [{ path: 'src/a.ts', operation: 'update' }],
       at: '2027-01-01T00:00:00Z',
     });
+    const staffSha = staffCommit({ 'src/a.ts': UPDATE_TEXT });
     await addUpdate({
       id: 'apu_staff',
-      commitSha: staffCommit({ 'src/a.ts': UPDATE_TEXT }),
+      commitSha: staffSha,
       paths: [{ path: 'src/a.ts', operation: 'update' }],
       at: '2027-01-02T00:00:00Z',
     });
@@ -388,6 +395,8 @@ describe('checkPlatformUpdates', () => {
           reason: 'Fix the deprecated SDK call',
           by: 'CivitaiOfficial (App Assistant)',
           paths: ['src/a.ts'],
+          commitSha: staffSha,
+          baseCommitSha: BASE_SHA,
         },
       ],
     });
@@ -400,6 +409,38 @@ describe('checkPlatformUpdates', () => {
     expect(bundleCheck.platformUpdatesMissingRecord(missing, 'override')).toEqual({
       via: 'override',
       updates: [{ id: 'apu_staff', by: 'mod-jane', paths: ['src/a.ts'] }],
+    });
+  });
+
+  it('🔴 the refusal names each update\'s commits, so the owner\'s client can apply it and submit again', async () => {
+    // A `merged` update no version shipped: `listPending` no longer offers it, so the refusal is
+    // the only place the owner's client learns which commits to apply.
+    const sha = staffCommit({ 'src/a.ts': UPDATE_TEXT });
+    await addUpdate({
+      id: 'apu_applyable',
+      commitSha: sha,
+      status: 'merged',
+      paths: [{ path: 'src/a.ts', operation: 'update' }],
+    });
+    const v = version({ 'src/a.ts': BASE_TEXT });
+    const err = (await assertBundleHasPlatformUpdates({
+      appBlockId: APP,
+      readFiles: v.readFiles,
+      allow: false,
+    }).catch((e: unknown) => e)) as InstanceType<typeof bundleCheck.PlatformUpdateMissingRefusal>;
+    expect(err).toBeInstanceOf(bundleCheck.PlatformUpdateMissingRefusal);
+    expect(err.details.updates.map((u) => [u.id, u.commitSha, u.baseCommitSha])).toEqual([
+      ['apu_applyable', sha, BASE_SHA],
+    ]);
+    // The moderator's stored record is unchanged by it.
+    const { missing } = await assertBundleHasPlatformUpdates({
+      appBlockId: APP,
+      readFiles: v.readFiles,
+      allow: true,
+    });
+    expect(bundleCheck.platformUpdatesMissingRecord(missing, 'override')).toEqual({
+      via: 'override',
+      updates: [{ id: 'apu_applyable', by: 'mod-jane', paths: ['src/a.ts'] }],
     });
   });
 
@@ -426,6 +467,8 @@ describe('checkPlatformUpdates', () => {
           reason: 'Fix the deprecated SDK call',
           by: 'mod-jane',
           paths: ['src/legacy.ts'],
+          commitSha: 'f'.repeat(40),
+          baseCommitSha: BASE_SHA,
           unreadable: true,
         },
       ],
@@ -480,6 +523,7 @@ describe('checkPlatformUpdates', () => {
           { path: 'pnpm-lock.yaml', operation: 'update' },
         ],
       });
+      return sha;
     }
 
     it('🔴 a bundle with the update’s versions and later dev-only lockfile bumps contains it', async () => {
@@ -512,7 +556,7 @@ describe('checkPlatformUpdates', () => {
     });
 
     it('🔴 an unparseable lockfile is refused (fail closed)', async () => {
-      await bumpUpdate();
+      const sha = await bumpUpdate();
       const v = version({
         'package.json': packageJson(OWNER_V),
         'pnpm-lock.yaml': `${pnpmLock(OWNER_V)}\n  '@civitai/sdk@0.34.0: {[unclosed\n`,
@@ -525,6 +569,8 @@ describe('checkPlatformUpdates', () => {
           reason: 'Bump the platform SDKs',
           by: 'mod-jane',
           paths: ['pnpm-lock.yaml'],
+          commitSha: sha,
+          baseCommitSha: BASE_SHA,
         },
       ]);
     });

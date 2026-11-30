@@ -32,7 +32,7 @@ import { logToAxiom } from '~/server/logging/client';
 import { isSharedDocLevelsKnownOn } from '~/server/services/apps/doc-levels';
 import { docMediaKeys, resolveDocMediaLevel } from '~/server/services/apps/doc-rating-media';
 import { PUBLISHED_NS, type UnratedDoc } from '~/server/services/apps/doc-store';
-import { declaredCollections } from '~/server/services/apps/doc-store-access';
+import { declaredCollections } from '~/server/services/apps/doc-store-declared';
 import { getDocStoreRater } from '~/server/services/apps/doc-store-rater.instance';
 import {
   APP_DOC_ENTITY_TYPE,

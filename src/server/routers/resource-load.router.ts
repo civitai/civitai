@@ -29,6 +29,7 @@ import {
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import type { SessionUser } from '~/types/session';
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 
 /**
  * Loading a model is a member benefit. Same derivation the generation form uses
@@ -41,7 +42,7 @@ import type { SessionUser } from '~/types/session';
  */
 export function assertCanRequestLoad(user: SessionUser) {
   if (user.isModerator) return;
-  if (!user.tier || user.tier === 'free')
+  if (!isMemberSessionTier(user.tier))
     throw throwAuthorizationError('Loading models is a member benefit.');
 }
 

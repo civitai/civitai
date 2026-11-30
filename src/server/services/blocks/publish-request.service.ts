@@ -1628,6 +1628,14 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     await assertActionsRunRepositoryPinned(dbRead, slug, actionsRunSource);
   }
 
+  // 🔴 THE STORAGE SDK FLOOR: an app that declares storage on `@civitai/sdk` older than 0.33 cannot
+  // parse a document reply, so it is refused here, before anything is stored, whatever
+  // `sdkFloorOverride` says (that override covers only the advisory below). See
+  // `storage-sdk-floor.ts`; approve runs it again.
+  await (
+    await import('./storage-sdk-floor')
+  ).assertStorageSdkFloor(manifest, async () => bundleBuffer);
+
   // Upload bundle to MinIO. PutObject is idempotent on the SHA, so a
   // retry after an upstream error reuses the same key safely.
   const key = await storeBundle(bundleBuffer, bundleSha256);
@@ -1971,7 +1979,7 @@ async function submitListingReadiness(args: {
     ] = await Promise.all([
       import('~/server/db/client'),
       import('./listing-problems'),
-      import('./app-listing-assets.service'),
+      import('./listing-asset-scans'),
     ]);
     const select = {
       id: true,
@@ -4060,6 +4068,18 @@ async function approveRequestUnderClaim(
   if (request.status !== 'pending') {
     throw new Error(`cannot approve a request in status ${request.status}`);
   }
+  // 🔴 THE STORAGE SDK FLOOR, again on the bytes this approve ships: a request queued before the
+  // submit check existed, or through the git-push path (which never runs it), may still install an
+  // `@civitai/sdk` that cannot parse a document reply. Reads the bundle only for a storage app.
+  // See `storage-sdk-floor.ts`.
+  await (
+    await import('./storage-sdk-floor')
+  ).assertStorageSdkFloor(request.manifest, async () => {
+    if (request.bundleKey) return fetchBundleBuffer(request.bundleKey);
+    if (request.forgejoCommitSha)
+      return reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
+    throw new Error(`publish request ${request.id} has neither a bundle nor a commit`);
+  });
   // 🔴 SHARED-CONTENT HTML SINK CHECK (GATE-2 in `shared-content-safety.ts` rests on it): run
   // again on the bytes this approve ships, BEFORE the hold check. A finding whose hold the submit
   // did not place gets it now, and the hold check below refuses it as placed after the review
@@ -4319,11 +4339,7 @@ async function approveRequestUnderClaim(
           await reindexHistory(existingAppBlock.id)
         )
       : new Map();
-  // APP STORAGE SERVE TIME (flag `app-blocks-storage-serve-time`, per app): no data run is ever
-  // reserved, only reindex runs (`serveTimeRunPlan`): stored bodies are carried at read time.
-  // Off: the plan as computed. Read FAIL-CLOSED: when the flag cannot be read, a version whose plan
-  // would rewrite stored documents is refused (approve again), never reserved as a data run. The
-  // erase reservation below keeps the full plan either way.
+  // APP STORAGE SERVE TIME: the flag is read fail-closed; unreadable refuses a version with a data plan.
   const serveTime = existingAppBlock
     ? await (
         await import('~/server/services/apps/storage-serve-time')
@@ -4333,6 +4349,16 @@ async function approveRequestUnderClaim(
     throw new Error(
       'App Storage could not decide how to migrate the stored documents of this version (a platform setting could not be read). Nothing was changed; approve again in a minute.'
     );
+  }
+  // Under serve time a migrating collection must hold no unstamped document (`assertServeTimeStamped`).
+  if (serveTime && existingAppBlock) {
+    const { assertServeTimeStamped } = await import(
+      '~/server/services/apps/storage-stamp-backfill.service'
+    );
+    await assertServeTimeStamped({
+      appBlockId: existingAppBlock.id,
+      collections: [...storageMigrations.plans.keys()],
+    });
   }
   const storageRuns = serveTime
     ? serveTimeRunPlan({ plans: storageMigrations.plans, reindex: indexRebuilds, next: manifest })

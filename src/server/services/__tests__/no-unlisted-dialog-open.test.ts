@@ -85,7 +85,7 @@ const BASELINE: Counts = {
   'src/components/Hubs/HubsLayout.tsx': 2,
   'src/components/Image/AsPosts/ImagesAsPostsInfinite.tsx': 1,
   'src/components/Image/hooks/useReportTosViolation.ts': 1,
-  'src/components/ImageGeneration/GeneratedOutputWrapper.tsx': 2,
+  'src/components/ImageGeneration/GeneratedOutputWrapper.tsx': 1,
   'src/components/ImageGeneration/QueueItem.tsx': 1,
   'src/components/Inventory/InventoryBoxes.tsx': 1,
   'src/components/Inventory/InventoryHats.tsx': 1,

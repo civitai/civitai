@@ -14,8 +14,8 @@ import (
 )
 
 // Redis is an in-memory redis.UniversalClient for the commands this service sends: GET, HGET,
-// HGETALL, SET, SET NX, SADD and (pipelined) DEL, EXISTS, EXPIRE and EVAL of a registered script,
-// directly or in a pipeline. Any other command panics (the embedded nil
+// HGETALL, SET, SET NX, SET with SetArgs (NX and an absolute expiry), SADD and (pipelined) DEL,
+// EXISTS, EXPIRE and EVAL of a registered script, directly or in a pipeline. Any other command panics (the embedded nil
 // interface), so a test never passes on a command the fake silently ignored.
 //
 // Failure modes: Err makes every command fail with it (a transport failure); KeyErr, when it returns
@@ -31,6 +31,7 @@ type Redis struct {
 	hashes  map[string]map[string]string
 	sets    map[string]map[string]bool
 	ttls    map[string]time.Duration
+	at      map[string]time.Time
 
 	Err    error
 	KeyErr func(key string) error
@@ -47,6 +48,7 @@ func NewRedis() *Redis {
 		hashes:  map[string]map[string]string{},
 		sets:    map[string]map[string]bool{},
 		ttls:    map[string]time.Duration{},
+		at:      map[string]time.Time{},
 	}
 }
 
@@ -82,6 +84,14 @@ func (r *Redis) Expiry(key string) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.ttls[key]
+}
+
+// ExpiresAt returns the absolute expiry a SET with SetArgs.ExpireAt gave key (zero = none or absent).
+// (Not ExpireAt: that name belongs to the embedded client interface.)
+func (r *Redis) ExpiresAt(key string) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.at[key]
 }
 
 // Members returns a set's members, sorted.
@@ -182,6 +192,7 @@ func (r *Redis) set(key string, val any, ttl time.Duration) {
 	defer r.mu.Unlock()
 	r.strings[key] = b
 	r.ttls[key] = ttl
+	delete(r.at, key)
 }
 
 func (r *Redis) sadd(key string, members ...any) int64 {
@@ -346,6 +357,38 @@ func (p *pipe) Set(ctx context.Context, key string, val any, ttl time.Duration) 
 			return
 		}
 		p.r.set(key, val, ttl)
+		cmd.SetVal("OK")
+	})
+	return cmd
+}
+
+// SetArgs is SET with SetArgs, pipelined: Mode "NX" (or none) and ExpireAt only; any other argument
+// panics, so a test never passes on an option the fake ignored. NX on a held key answers redis.Nil and
+// writes nothing, as go-redis reports it.
+func (p *pipe) SetArgs(ctx context.Context, key string, val any, a redis.SetArgs) *redis.StatusCmd {
+	if (a.Mode != "" && a.Mode != "NX") || a.TTL != 0 || a.KeepTTL || a.Get || a.MatchValue != nil || a.MatchDigest != 0 {
+		panic("testkit.Redis: SetArgs option not modelled")
+	}
+	cmd := redis.NewStatusCmd(ctx, "set", key)
+	p.cmds = append(p.cmds, cmd)
+	p.ops = append(p.ops, func(failErr error) {
+		if failErr == nil {
+			failErr = p.r.keyErr(key)
+		}
+		if failErr != nil {
+			cmd.SetErr(failErr)
+			return
+		}
+		if a.Mode == "NX" && p.r.Has(key) {
+			cmd.SetErr(redis.Nil)
+			return
+		}
+		p.r.set(key, val, 0)
+		p.r.mu.Lock()
+		if !a.ExpireAt.IsZero() {
+			p.r.at[key] = a.ExpireAt
+		}
+		p.r.mu.Unlock()
 		cmd.SetVal("OK")
 	})
 	return cmd
@@ -552,6 +595,7 @@ func (r *Redis) DelKey(key string) {
 	delete(r.hashes, key)
 	delete(r.sets, key)
 	delete(r.ttls, key)
+	delete(r.at, key)
 }
 
 // SetStringTTL stores a string value with an expiry (0: none).

@@ -5379,6 +5379,34 @@ model AppStorageEraseRun {
   @@map("app_storage_erase_runs")
 }
 
+// App Blocks App Storage stamp backfill runs: one per (app block, collection) whose unstamped
+// production documents get the schema major inferred from their last write. RAW SQL ONLY
+// (`storage-stamp-backfill.service.ts`), so the model is stripped from the generated client; the
+// migration `20271230120000_app_storage_stamp_backfill_runs` is applied by hand (with its FK, CHECK
+// and partial index, which live only there) and the service tolerates the table's absence.
+// @no-type
+model AppStorageStampBackfillRun {
+  appBlockId    String    @map("app_block_id")
+  collection    String
+  status        String    @default("pending")
+  cursor        Json?
+  scanned       Int       @default(0)
+  stamped       Int       @default(0)
+  skipped       Int       @default(0)
+  raced         Int       @default(0)
+  failures      Json      @default("[]")
+  lastError     String?   @map("last_error")
+  attempts      Int       @default(0)
+  claimToken    String?   @map("claim_token")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  startedAt     DateTime? @map("started_at") @db.Timestamptz(6)
+  heartbeatAt   DateTime? @map("heartbeat_at") @db.Timestamptz(6)
+  finishedAt    DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@id([appBlockId, collection])
+  @@map("app_storage_stamp_backfill_runs")
+}
+
 // App Blocks App Storage permission hooks: the verified source of each hook file, keyed by its own
 // sha256 (content-addressed, append-only). RAW SQL ONLY (`storage-hooks.ts`), so the model is
 // stripped from the generated client; the migration `20261224120000_app_storage_hook_sources` is
@@ -9040,6 +9068,47 @@ model KnightsUnsure {
   @@unique([playerId, yesNoReferenceId])
   @@index([itemId])
   @@index([yesNoReferenceId])
+}
+
+/// A player's report of a yes/no queue item (`itemId`): `reason` is 'image' or 'question'. Never a vote. `questionKey` and
+/// `imageId` are a snapshot. Only `counted` rows count toward pulling the item (a held or reset-pending player's does not).
+/// A moderator's keep or remove, or the import withdrawing the item, sets `resolvedAt`.
+model KnightsQuestionReport {
+  id          BigInt    @id @default(autoincrement())
+  playerId    Int
+  itemId      Int
+  reason      String
+  questionKey String
+  imageId     Int
+  createdAt   DateTime  @default(now())
+  resolvedAt  DateTime?
+  resolvedBy  Int?
+  counted     Boolean   @default(true)
+  /// The player's optional note, trimmed; at most 500 characters (a CHECK in the migration).
+  note        String?
+
+  @@unique([playerId, itemId])
+  @@index([itemId])
+}
+
+/// An image Knights players reported, out of every yes/no question and Acolyte pair while `resolvedAt` is null (one open
+/// row per image, a partial unique index in the migration), pulled by the reports on `itemId`. `reportId` is the main-app
+/// Report filed for it; `filing` is 'pending', 'filed' or 'not-needed'; `attempts` and `lastAttemptAt` pace retries.
+model KnightsImagePull {
+  id            Int       @id @default(autoincrement())
+  imageId       Int
+  itemId        Int
+  reason        String
+  reportId      Int?
+  filing        String    @default("pending")
+  attempts      Int       @default(0)
+  lastAttemptAt DateTime?
+  createdAt     DateTime  @default(now())
+  resolvedAt    DateTime?
+  resolvedBy    Int?
+
+  @@index([imageId])
+  @@index([itemId])
 }
 
 /// A UTC day on which the player voted in the original Knights game, filled once from its vote history. Counted with

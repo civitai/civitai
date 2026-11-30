@@ -25,7 +25,7 @@ const { mocks } = vi.hoisted(() => {
 
 // A stand-in for the registered birthday event, built from the same constants
 // the real definition uses; only the team lookup is faked.
-vi.mock('~/server/events', async () => {
+vi.mock('~/server/events/registered-events', async () => {
   const c = await import('~/shared/constants/birthday2026.constants');
   return {
     events: [

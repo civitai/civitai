@@ -75,6 +75,16 @@ export type MissingPlatformUpdate = {
   /** The update's paths the version does not hold, in the record's order. */
   paths: string[];
   /**
+   * The update's recorded commit in the app's source repo, and the commit it was cut from. In
+   * the refusal's `details` so a client can apply the update itself (a 3-way merge of
+   * `baseCommitSha..commitSha` into the developer's files) and submit again, rather than asking
+   * the developer to make the same edit by hand. The owner may already read both through
+   * `listPending` / `verifyCommit`; this names them for an update those no longer list (one
+   * reported merged, or submitted on the owner's behalf, but shipped in no approved version).
+   */
+  commitSha: string;
+  baseCommitSha: string;
+  /**
    * The dependency changes those paths lack, named (e.g. `package.json: @civitai/sdk
    * (dependencies) must be 0.34.0, bundle has 0.33.0`), for a `package.json` or `pnpm-lock.yaml`
    * that parsed; absent when none could be named.
@@ -202,7 +212,13 @@ export async function checkPlatformUpdates(
   const contained: string[] = [];
   const missing: MissingPlatformUpdate[] = [];
   for (const update of updates) {
-    const entry = { id: update.id, reason: update.reason, by: update.by };
+    const entry = {
+      id: update.id,
+      reason: update.reason,
+      by: update.by,
+      commitSha: update.commitSha,
+      baseCommitSha: update.baseCommitSha,
+    };
     let found: Awaited<ReturnType<typeof missingUpdateChanges>>;
     try {
       const [target, base] = await Promise.all([

@@ -37,7 +37,7 @@ the terms step is dropped for someone who has already accepted them.
 Built on [`react-joyride`](https://github.com/gilbarbara/react-joyride). Five pieces:
 
 - **`ToursProvider`** — owns which tour is running, which step it is on, and whether it is
-  paused. Every other piece talks to it through `useTourContext()`.
+  paused. Every other piece talks to it through `useTourContext()` (defined in `tour-context.ts`).
 - **`tours/*.tour.tsx`** — the step arrays. A step names a target, some copy, and optionally
   a `data.onNext`/`onPrev`/`onBeforeStart` hook that runs during the transition (navigating to
   another page, opening a panel, waiting for an element to appear).

@@ -5,6 +5,7 @@ import {
   type DocStore,
 } from '~/server/services/apps/doc-store';
 import type { DocCollection, DocServe } from '~/server/services/apps/doc-store.types';
+import { DocStoreMigrationPendingError } from '~/server/services/apps/doc-store.types';
 import { createPgliteHarness, type Harness } from './doc-store.harness';
 import { BOARD, ctx, decl, freshApp, NS_PROD, PREFS } from './doc-store.functional';
 
@@ -189,6 +190,43 @@ describe('with the schema_major column applied', () => {
     ).toMatchObject({ scanned: 1, unchanged: 1, invalid: 1 });
   });
 
+  it('🔴 a served purge of an UNSTAMPED document builds its index rows at the major the restamp gives it', async () => {
+    const app = freshApp('SERVEPURGERESTAMP');
+    const c = ctx(app, NS_PROD, ALICE);
+    const CARDS: DocCollection = {
+      name: 'cards',
+      config: decl({ visibility: 'private', indexes: { title: 'string' } }),
+    };
+    // Stored UNSTAMPED as {name, bio}; @3 serves `name` as `title`, and the restamp infers @3.
+    await store.put(c, CARDS, 'old', { name: 'Sage', bio: 'erase me' });
+    const RENAME: DocServe = {
+      body: (data, stamp) => {
+        if (stamp !== 3) return data;
+        const { name, ...rest } = data;
+        return { ...rest, title: name };
+      },
+    };
+    const purge = (data: Record<string, unknown>) => {
+      if (!('bio' in data)) return null;
+      const { bio: _bio, ...rest } = data;
+      return rest;
+    };
+    const result = await createDocStoreMaintenance({ db: h.db }).migrateDocuments(
+      app,
+      CARDS,
+      purge,
+      { stamped: true, served: RENAME, restamp: () => 3, limit: 10 }
+    );
+    expect(result).toMatchObject({ scanned: 1, migrated: 1, failed: 0 });
+    expect(
+      await h.raw(`SELECT d.data, d.schema_major FROM appdata.doc d WHERE d.app_id = $1`, [app])
+    ).toEqual([{ data: { name: 'Sage' }, schema_major: 3 }]);
+    // Read at @3 it is {title: 'Sage'}; its index row agrees.
+    expect(
+      (await store.list(c, CARDS, { where: { title: 'Sage' } })).items.map((d) => d.key)
+    ).toEqual(['old']);
+  });
+
   it('🔴 a served rewrite (the erase purge) keeps the index rows of the served body', async () => {
     const app = freshApp('SERVEPURGE');
     const c = ctx(app, NS_PROD, ALICE);
@@ -251,6 +289,142 @@ describe('with the schema_major column applied', () => {
       (await store.putIfUnchanged(c, at(BOARD, null), 'bnull', { title: 'same' }))?.version
     ).toBe(1);
   });
+
+  describe('the stamp backfill and the unstamped check', () => {
+    const DEV = 'dev:5101';
+    async function seeded(tag: string) {
+      const app = freshApp(tag);
+      const c = ctx(app, NS_PROD, ALICE);
+      await store.put(c, at(PREFS, 41), 'stamped', { theme: 'moss' });
+      await store.put(c, PREFS, 'old-1', { theme: 'fern' });
+      await store.put(c, PREFS, 'old-2', { theme: 'ivy' });
+      await store.put(c, PREFS, 'skip-me', { theme: 'oak' });
+      await store.put(ctx(app, DEV, ALICE), PREFS, 'dev-doc', { theme: 'elm' });
+      return app;
+    }
+    const rows = (app: string) =>
+      h.raw(
+        `SELECT d.ns, d.key, d.schema_major, d.version, d.data FROM appdata.doc d WHERE d.app_id = $1 ORDER BY d.ns, d.key`,
+        [app]
+      );
+
+    it('🔴 stamps only unstamped production documents with the decided major; a skip stays NULL; nothing else moves', async () => {
+      const app = await seeded('STAMPFILL');
+      const maint = createDocStoreMaintenance({ db: h.db });
+      expect(await maint.hasUnstampedDocuments(app, 'prefs')).toBe(true);
+      const seen: string[] = [];
+      const result = await maint.stampUnstampedDocuments(
+        app,
+        'prefs',
+        (doc) => {
+          seen.push(doc.key);
+          return doc.key === 'skip-me' ? { skip: 'approval_window' } : { major: 43 };
+        },
+        { limit: 10 }
+      );
+      expect(seen).toEqual(['old-1', 'old-2', 'skip-me']);
+      expect(result).toMatchObject({ scanned: 3, stamped: 2, skipped: 1, raced: 0, next: null });
+      expect(result.failures).toEqual([
+        { scopeUid: ALICE, key: 'skip-me', code: 'approval_window' },
+      ]);
+      expect(await rows(app)).toEqual([
+        { ns: DEV, key: 'dev-doc', schema_major: null, version: 1, data: { theme: 'elm' } },
+        { ns: NS_PROD, key: 'old-1', schema_major: 43, version: 1, data: { theme: 'fern' } },
+        { ns: NS_PROD, key: 'old-2', schema_major: 43, version: 1, data: { theme: 'ivy' } },
+        { ns: NS_PROD, key: 'skip-me', schema_major: null, version: 1, data: { theme: 'oak' } },
+        { ns: NS_PROD, key: 'stamped', schema_major: 41, version: 1, data: { theme: 'moss' } },
+      ]);
+      expect(await maint.hasUnstampedDocuments(app, 'prefs')).toBe(true);
+      await h.raw(
+        `UPDATE appdata.doc d SET schema_major = 47 WHERE d.app_id = $1 AND d.key = 'skip-me'`,
+        [app]
+      );
+      expect(await maint.hasUnstampedDocuments(app, 'prefs')).toBe(false);
+    });
+
+    it('🔴 a document written between the page read and its stamp is not stamped (raced)', async () => {
+      const app = await seeded('STAMPRACE');
+      const maint = createDocStoreMaintenance({ db: h.db });
+      const c = ctx(app, NS_PROD, ALICE);
+      const result = await maint.stampUnstampedDocuments(
+        app,
+        'prefs',
+        async (doc) => {
+          // A write after the page read and before the stamp, itself unstamped.
+          if (doc.key === 'old-1') await store.put(c, PREFS, 'old-1', { theme: 'rewritten' });
+          return { major: 53 };
+        },
+        { limit: 10 }
+      );
+      expect(result).toMatchObject({ scanned: 3, stamped: 2, raced: 1 });
+      expect(
+        (await rows(app)).filter((r) => r.ns === NS_PROD).map((r) => [r.key, r.schema_major])
+      ).toEqual([
+        ['old-1', null],
+        ['old-2', 53],
+        ['skip-me', 53],
+        ['stamped', 41],
+      ]);
+    });
+
+    it('🔴 a purge rewrite stamps an UNSTAMPED document from its pre-rewrite write, and leaves a stamped one as it was', async () => {
+      const app = await seeded('STAMPPURGE');
+      const maint = createDocStoreMaintenance({ db: h.db });
+      const seen: string[] = [];
+      const result = await maint.migrateDocuments(
+        app,
+        PREFS,
+        (data) => ({ ...data, purged: true }),
+        {
+          stamped: true,
+          limit: 10,
+          restamp: (stamp, before) => {
+            seen.push(`${stamp.key}:${String(before.theme)}`);
+            return 59;
+          },
+        }
+      );
+      expect(result).toMatchObject({ scanned: 4, migrated: 4, failed: 0 });
+      expect(seen).toEqual(['old-1:fern', 'old-2:ivy', 'skip-me:oak']);
+      expect(
+        (await rows(app)).filter((r) => r.ns === NS_PROD).map((r) => [r.key, r.schema_major])
+      ).toEqual([
+        ['old-1', 59],
+        ['old-2', 59],
+        ['skip-me', 59],
+        ['stamped', 41],
+      ]);
+    });
+
+    it('an empty collection holds no unstamped document', async () => {
+      const maint = createDocStoreMaintenance({ db: h.db });
+      expect(await maint.hasUnstampedDocuments(freshApp('STAMPEMPTY'), 'prefs')).toBe(false);
+    });
+  });
+});
+
+describe('with the unstamped-documents index applied', () => {
+  let h: Harness;
+
+  beforeAll(async () => {
+    h = await createPgliteHarness({ rls: true, schemaMajor: true, unstampedIndex: true });
+  });
+  afterAll(async () => {
+    expect(h.violations).toEqual([]);
+    await h?.close();
+  });
+
+  it('control: the partial index exists, on (app_id, ns, coll, scope_uid, key) where schema_major is null', async () => {
+    const rows = await h.raw(
+      `SELECT indexdef FROM pg_indexes WHERE schemaname = 'appdata' AND indexname = 'doc_unstamped_idx'`
+    );
+    expect(rows).toEqual([
+      {
+        indexdef:
+          'CREATE INDEX doc_unstamped_idx ON appdata.doc USING btree (app_id, ns, coll, scope_uid, key) WHERE (schema_major IS NULL)',
+      },
+    ]);
+  });
 });
 
 describe('without the schema_major column', () => {
@@ -264,6 +438,17 @@ describe('without the schema_major column', () => {
   afterAll(async () => {
     expect(h.violations).toEqual([]);
     await h?.close();
+  });
+
+  it('without the column every document counts as unstamped, and the backfill refuses', async () => {
+    const app = freshApp('STAMPNOCOL');
+    await store.put(ctx(app, NS_PROD, ALICE), PREFS, 'k1', { theme: 'oak' });
+    const maint = createDocStoreMaintenance({ db: h.db });
+    expect(await maint.hasUnstampedDocuments(app, 'prefs')).toBe(true);
+    expect(await maint.hasUnstampedDocuments(freshApp('STAMPNOCOLEMPTY'), 'prefs')).toBe(false);
+    await expect(
+      maint.stampUnstampedDocuments(app, 'prefs', () => ({ major: 1 }))
+    ).rejects.toBeInstanceOf(DocStoreMigrationPendingError);
   });
 
   it('invariant guard: a served read serves every body as stored, and never fails', async () => {

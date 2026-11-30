@@ -46,6 +46,8 @@ export const PREVIEW_LIVE_CHECK_MS = 60_000;
 export const NO_LIVE_PREVIEW = 'The live preview isn’t running.';
 /** …and when the app's frame would not load. */
 export const PREVIEW_NOT_LOADING = 'The preview isn’t loading.';
+/** …and, in place of either, while a restart of it is under way. */
+export const PREVIEW_STARTING = 'Starting the preview…';
 /** The preview notes (`PreviewNotes`): a new preview's first load is slow… */
 export const PREVIEW_FIRST_LOAD = 'New previews can take a minute to appear.';
 /** …and what the app saves there does not last. */
@@ -98,7 +100,7 @@ function RestartPreview({ restart, reason }: { restart: PreviewRestart; reason: 
   return (
     <Stack gap="xs" align="center" p="md" data-testid="preview-restart">
       <Text size="sm" c="dimmed" ta="center">
-        {reason}
+        {restart.pending ? PREVIEW_STARTING : reason}
       </Text>
       <Button
         size="compact-sm"
