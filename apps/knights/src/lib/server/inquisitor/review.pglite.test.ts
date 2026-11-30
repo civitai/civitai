@@ -214,6 +214,7 @@ describe('serving reviews to moderators', () => {
   });
 });
 
+// The policy: docs/features/knights-inquisitor.md, "Two votes".
 describe('balancing the pool by level', () => {
   /** An active mod-confirmed check at `answer` on a fresh image. */
   const pooled = (imageId: number, answer: string) =>
@@ -270,6 +271,17 @@ describe('balancing the pool by level', () => {
 
     expect(await moderatorStats(db, { moderatorId: MOD_A, now: NOW, poolCap: 10 })).toMatchObject({
       waiting: 3,
+    });
+  });
+
+  it('counts no more pairs to finish on a level than it is short', async () => {
+    // poolCap 10: a share of 2 per level. X holds one check, so three half-voted X reviews finish at most one.
+    await pooled(101, '8');
+    for (const id of [1, 2, 3])
+      await vote(await reviewed(id, { value: '8', level: 8 }), MOD_B, '8');
+
+    expect(await moderatorStats(db, { moderatorId: MOD_A, now: NOW, poolCap: 10 })).toMatchObject({
+      waiting: 1,
     });
   });
 });

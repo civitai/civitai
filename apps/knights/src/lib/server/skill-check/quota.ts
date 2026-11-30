@@ -1,4 +1,4 @@
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type ExpressionBuilder, type Kysely, type Transaction } from 'kysely';
 import { REFERENCE_POOL, REFERENCE_STATUS } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import { BUCKET_LEVELS } from '../queue/feed';
@@ -9,6 +9,17 @@ import { BUCKET_LEVELS } from '../queue/feed';
  */
 export const levelShare = (poolCap: number) =>
   Math.max(1, Math.floor(poolCap / BUCKET_LEVELS.length));
+
+/** Whether review `r` has a moderator's vote: the serve list, the waiting count and the shortfall all read it. */
+export const reviewHasVote = (
+  eb: ExpressionBuilder<DB & { r: DB['KnightsInquisitorReview'] }, 'r'>
+) =>
+  eb.exists(
+    eb
+      .selectFrom('KnightsInquisitorVote as v')
+      .select(sql<number>`1`.as('one'))
+      .whereRef('v.reviewId', '=', 'r.id')
+  );
 
 export type LevelNeed = {
   /** The bucket's level flag, as a review's `consensusValue` and a check's `answer` store it. */
@@ -39,14 +50,7 @@ export async function levelNeeds(
       .select(['r.consensusValue as answer', sql<number>`count(*)::int`.as('n')])
       .where('r.status', '=', 'open')
       .where('r.consensusValue', 'in', levels)
-      .where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('KnightsInquisitorVote as v')
-            .select(sql<number>`1`.as('one'))
-            .whereRef('v.reviewId', '=', 'r.id')
-        )
-      )
+      .where(reviewHasVote)
       .groupBy('r.consensusValue')
       .execute(),
   ]);
@@ -59,10 +63,13 @@ export async function levelNeeds(
   });
 }
 
-/** Which reviews to serve, in order: pairs to finish on levels under their share, then each short level, neediest first. */
+/**
+ * Which reviews to serve, in order: pairs to finish on levels under their share, then each short level, neediest first.
+ * Finishing a pair fills its level, so a level stops taking finished pairs once it reaches its share.
+ */
 export function servingPlan(needs: LevelNeed[]) {
   return {
-    finish: needs.filter((n) => n.open > 0).map((n) => n.level),
+    finish: needs.filter((n) => n.open > 0),
     // A stable sort keeps bucket order between equally short levels.
     start: needs.filter((n) => n.need > 0).sort((a, b) => b.need - a.need),
   };

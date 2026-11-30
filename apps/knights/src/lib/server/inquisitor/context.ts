@@ -115,8 +115,8 @@ export async function moderatorStats(
       .where('moderatorId', '=', moderatorId)
       .where('createdAt', '>=', utc(new Date(now.getTime() - WEEK_MS)))
       .executeTakeFirstOrThrow(),
-    // Only the reviews this moderator could be served now: pairs to finish, and on each short level no more than it
-    // still needs. Counted up to a cap; unreadable, unknown (fail closed).
+    // Only the reviews this moderator could be served now: on each short level, pairs to finish up to what it is short
+    // and new reviews up to the pairs it still needs to start. Counted up to a cap; unreadable, unknown (fail closed).
     failClosed(
       db,
       'review-stats',
@@ -125,13 +125,13 @@ export async function moderatorStats(
           await sql.raw(`SET LOCAL statement_timeout = ${WAITING_TIMEOUT_MS}`).execute(q);
           const plan = servingPlan(await levelNeeds(q, poolCap));
           const counts = [
-            { voted: true, levels: plan.finish, cap: WAITING_CAP + 1 },
-            ...plan.start.map((n) => ({
-              voted: false,
-              levels: [n.level],
-              cap: Math.min(n.need, WAITING_CAP + 1),
-            })),
-          ].filter((c) => c.levels.length > 0);
+            ...plan.finish.map((n) => ({ voted: true, level: n.level, cap: n.open })),
+            ...plan.start.map((n) => ({ voted: false, level: n.level, cap: n.need })),
+          ].map(({ level, cap, ...rest }) => ({
+            ...rest,
+            levels: [level],
+            cap: Math.min(cap, WAITING_CAP + 1),
+          }));
           let n = 0;
           for (const { cap, ...filter } of counts) {
             n += (await countServableReviews(q, moderatorId, now, cap, filter)).n;

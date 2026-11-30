@@ -16,7 +16,7 @@ import { failClosed, skillCheckEligible, skillCheckLasting } from '../skill-chec
 import type { SkillCheckReadSite } from '../metrics';
 import { DEFAULT_SKILL_CHECKS } from '../skill-check/config';
 import { addSkillCheck } from '../skill-check/pool';
-import { levelNeeds, servingPlan } from '../skill-check/quota';
+import { levelNeeds, reviewHasVote, servingPlan } from '../skill-check/quota';
 import { OverrideWriteError } from './override-error';
 
 type Executor = Kysely<DB> | Transaction<DB>;
@@ -301,15 +301,7 @@ export const countServableReviews = (
       (q) =>
         openReviewsFor(q, moderatorId, now)
           .where('r.consensusValue', 'in', levels)
-          .where((eb) => {
-            const hasOne = eb.exists(
-              eb
-                .selectFrom('KnightsInquisitorVote as v')
-                .select(sql<number>`1`.as('one'))
-                .whereRef('v.reviewId', '=', 'r.id')
-            );
-            return voted ? hasOne : eb.not(hasOne);
-          })
+          .where((eb) => (voted ? reviewHasVote(eb) : eb.not(reviewHasVote(eb))))
           .select(['r.id', 'r.imageId'])
     )
     .selectFrom((q) =>
@@ -333,15 +325,7 @@ export const countServableReviews = (
     .executeTakeFirstOrThrow();
 
 const hasVote = (exists: boolean) => (qb: ReturnType<typeof servableReviews>) =>
-  qb.where((eb) => {
-    const voted = eb.exists(
-      eb
-        .selectFrom('KnightsInquisitorVote as v')
-        .select(sql<number>`1`.as('one'))
-        .whereRef('v.reviewId', '=', 'r.id')
-    );
-    return exists ? voted : eb.not(voted);
-  });
+  qb.where((eb) => (exists ? reviewHasVote(eb) : eb.not(reviewHasVote(eb))));
 
 /** Open reviews the close sweep checks per run. */
 export const INELIGIBLE_SWEEP_BATCH = 200;
@@ -511,7 +495,7 @@ export async function nextReview(
     async () => {
       const plan = servingPlan(await levelNeeds(db, poolCap));
       const passes = [
-        { voted: true, levels: plan.finish },
+        { voted: true, levels: plan.finish.map((n) => n.level) },
         ...plan.start.map((n) => ({ voted: false, levels: [n.level] })),
       ].filter((pass) => pass.levels.length > 0);
       for (const { voted, levels } of passes) {
