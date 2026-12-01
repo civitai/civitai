@@ -13,10 +13,8 @@ import {
   useTreeFarmMine,
   useTreeFarmStarters,
 } from './tree-farm.data';
+import { firstOpenTree } from './tree-farm.utils';
 import type { TreeFarmStarter, TreeFarmTree } from './tree-farm.types';
-
-/** First tree still taking ornaments, the one the hang button opens. */
-export const firstOpenTree = (trees: TreeFarmTree[]) => trees.find((t) => t.status === 'line');
 
 const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string };
 

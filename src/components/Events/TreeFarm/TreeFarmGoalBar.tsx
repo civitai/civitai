@@ -3,7 +3,6 @@ import { TreeFarmMeter } from './TreeFarmMeter';
 import type { TreeFarmGoal } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
 
-/** The site-wide trees-shipped bar with a marker per milestone. */
 export function TreeFarmGoalBar({ goal }: { goal: TreeFarmGoal }) {
   const { next, fraction, remaining } = goalProgress(goal.treesShipped, goal.milestones);
   const sorted = [...goal.milestones].sort((a, b) => a.at - b.at);

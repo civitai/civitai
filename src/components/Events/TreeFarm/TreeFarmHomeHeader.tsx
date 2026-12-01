@@ -5,13 +5,11 @@ import { NextLink } from '~/components/NextLink/NextLink';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmGoalBar } from './TreeFarmGoalBar';
 import { TreeFarmMeter } from './TreeFarmMeter';
-import { firstOpenTree } from './TreeFarmOrnamentsSection';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
 import { useTreeFarmAccess, useTreeFarmGoal, useTreeFarmLine } from './tree-farm.data';
 import { TREE_CAPACITY, TREE_FARM_EVENT } from './tree-farm.types';
-import { treeFill } from './tree-farm.utils';
+import { firstOpenTree, treeFill } from './tree-farm.utils';
 
-/** Sits above the Fresh Trees row: the goal, a way to hang an ornament, and the tree filling now. */
 export function TreeFarmHomeHeader() {
   const { data: line } = useTreeFarmLine();
   const { data: goal } = useTreeFarmGoal();

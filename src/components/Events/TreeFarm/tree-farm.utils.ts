@@ -4,7 +4,7 @@ import { TREE_CAPACITY } from './tree-farm.types';
 export const treeFill = (tree: Pick<TreeFarmTree, 'ornaments'>) =>
   Math.min(1, Math.max(0, tree.ornaments / TREE_CAPACITY));
 
-/** Whole seconds until `shipsAt`, never negative; null when the tree is not loading. */
+/** Whole seconds until `shipsAt`, never negative; null with no ship time or before the clock mounts. */
 export function secondsUntil(shipsAt: Date | null, now: Date | null): number | null {
   if (!shipsAt || !now) return null;
   return Math.max(0, Math.ceil((shipsAt.getTime() - now.getTime()) / 1000));
@@ -67,3 +67,5 @@ export function nextOrnament(mine: {
 /** The server sends a url only inside the domain ceiling; the viewer's own band is a mark to apply. */
 export const canShowTreeImage = (image: { viewable: boolean; withinViewerLevel?: boolean }) =>
   image.viewable && image.withinViewerLevel === true;
+
+export const firstOpenTree = (trees: TreeFarmTree[]) => trees.find((t) => t.status === 'line');

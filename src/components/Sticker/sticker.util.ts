@@ -65,7 +65,6 @@ const obtainedTime = (value?: Date) => {
   return Number.isNaN(time) ? 0 : time;
 };
 
-/** A picker leaves Tree Farm ornaments out unless its caller passes `includeOrnaments`. */
 export const isOfferedInPicker = (sticker: { ornament?: boolean }, includeOrnaments: boolean) =>
   includeOrnaments || !sticker.ornament;
 
@@ -97,11 +96,6 @@ export function resolveOwnedStickers(owned: OwnedStickerRow[], includeOrnaments:
   return uniqBy(resolved, 'id');
 }
 
-/**
- * Owned sticker, most-recently-obtained first — newest purchases surface at the
- * top of the picker. Slugs are unique across stickers (enforced on write), so
- * `bySlug` can't collide; first-wins is just how the map is built.
- */
 export function useOwnedSticker({ includeOrnaments = false } = {}) {
   const { data, isLoading } = useQueryUserCosmetics();
 
