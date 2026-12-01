@@ -201,7 +201,7 @@ const MAX_BUZZ_RULE_TEXT =
 // The whole sentence: a finished job held for its rating read 'processing', the app looked stuck,
 // and the user paid for a second job.
 const IN_FLIGHT_RULE_TEXT =
-  '- Until a paid job's status is final, show "Finishing…", never an error or a retry, keep the action that started it disabled, and never start the job again: a finished job reads \'processing\' for a few minutes while its result waits for its rating (its snapshot has ratingPending: true). Once the status is final, show its result (or its error), show any output still pending as being checked, and enable the action again.';
+  '- Until the status of a paid job is final, show "Finishing…", never an error or a retry, keep the action that started it disabled, and never start the job again: a finished job reads \'processing\' for a few minutes while its result waits for its rating (its snapshot has ratingPending: true). Once the status is final, show its result (or its error), show any output still pending as being checked, and enable the action again.';
 
 // The whole sentence: that second job carried a NEW idempotency key, so the host could not see it
 // as a repeat of the first.
