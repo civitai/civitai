@@ -828,9 +828,7 @@ export function selectionFromTotal(prices: Record<string, number>, runs: Run[]):
   return sum;
 }
 
-/** The seeded step budget targets this multiple of the type's exposure target (`seenFor`): the A/B on a
- *  14-image NoobAI character set kept the likeness and followed prompts at 2x, overfit at the 2,000-step
- *  default and under-baked at 0.5x. */
+/** Seeded steps target this multiple of the type's exposure target (`seenFor`). */
 export const SEED_EXPOSURE_FACTOR = 2;
 
 /** What the seed needs beyond the run: the trainable item count (repeat copies included, as the exposure

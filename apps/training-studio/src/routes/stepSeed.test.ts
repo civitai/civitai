@@ -9,7 +9,6 @@ import {
   newRun,
   paramDeviations,
   reseedRunParams,
-  selectionFromTotal,
   type Run,
 } from './trainingFlow';
 
@@ -24,7 +23,6 @@ describe('seeded steps', () => {
   it('14-image character set on NoobAI/Kohya (batch 4) seeds 2x the 35x target: 245, not 2,000', () => {
     const r = kohyaNoobai();
     expect(defaultRunParams(r, '', 'character', seed(14)).steps).toBe(245);
-    // No dataset yet (price estimates): the old fixed default.
     expect(defaultStepsForRun(r)).toBe(2000);
   });
 
@@ -50,11 +48,9 @@ describe('seeded steps', () => {
     );
   });
 
-  it('leaves the pre-Review price estimate unchanged for the same selection', () => {
+  it('without a seed (the Select/Data price estimates) it is the model default', () => {
     const r = kohyaNoobai();
-    const prices = { [`kohya:${r.cardType}`]: 1234 };
-    expect(selectionFromTotal(prices, [r])).toBe(1234);
-    expect(defaultRunParams(r).steps).toBe(2000);
+    expect(defaultStepsForRun(r)).toBe(2000);
   });
 });
 

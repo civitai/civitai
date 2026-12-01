@@ -7,11 +7,8 @@ export interface EtaRange {
   calibrated: boolean;
 }
 
-/**
- * Kohya SDXL-family wall-clock minutes = fixed overhead + per-step time. Measured on one NoobAI run
- * each: 2000 steps -> 80 min, 245 -> 21, 123 -> 17 (queue, data download and checkpoint saves are in
- * the overhead).
- */
+/** Kohya SDXL-family minutes = fixed overhead (queue, data download, checkpoint saves) + per-step time;
+ *  fitted to a few NoobAI runs (see eta.test.ts). */
 const KOHYA_SDXL_OVERHEAD_MIN = 13;
 const KOHYA_SDXL_MIN_PER_STEP = 0.034;
 const KOHYA_SDXL_BAND = [0.75, 1.35] as const;
