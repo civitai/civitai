@@ -286,6 +286,7 @@ describe('exclusions', () => {
   it.each([
     ['a bare id', (id: number) => [1, id]],
     ['a bare string id', (id: number) => [String(id)]],
+    ['a string id', (id: number) => [{ id: String(id) }]],
   ])('writes nothing for an image a report lists as %s', async (_, images) => {
     await db.pg.query(`INSERT INTO "CsamReport" ("images") VALUES ($1)`, [
       JSON.stringify(images(IMAGE)),
