@@ -85,3 +85,58 @@ func TestServeV1ModelsListKeyPorts(t *testing.T) {
 		})
 	}
 }
+
+// FEED_GO_V1_MODELS_SERVE_KEY_NONE with FEED_GO_V1_MODELS_SERVE_SESSION_ANON: a credential with no token
+// beside a session cookie is decided by the cookie, as resolveSession decides it: one that resolves to
+// nobody is the signed-out body, a user goes the session cookie's way (handed back
+// `v1-models-session` with FEED_GO_V1_MODELS_SERVE_SIGNED_IN off).
+func TestServeV1ModelsListKeyNoneWithSession(t *testing.T) {
+	f := newComputeFixture(t)
+	const list = "/api/v1/models?limit=2"
+	for _, tc := range []struct {
+		name, target, auth, cookie, reason string
+	}{
+		{"the scheme alone, a cookie for nobody", list, "Bearer", "civ-token=not-a-token", ""},
+		{"an empty first ?token=, a cookie for nobody", list + "&token=&token=k-read", "", "civ-token=not-a-token", ""},
+		{"the scheme alone, a user's cookie", list, "Bearer", "civ-token=" + f.token(t, 42), "v1-models-session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			s, up, computes := serveV1Server(t, reg, true)
+			s.Resolver = f.s.Resolver
+			s.V1ListAnonSessions, s.V1ModelsServeKeyNone, s.V1ModelsServeCredential = true, true, true
+			headers := map[string]string{"Cookie": tc.cookie}
+			if tc.auth != "" {
+				headers["Authorization"] = tc.auth
+			}
+			w := httptest.NewRecorder()
+			s.ServeV1ModelsHTTP(w, v1Request(tc.target, headers))
+			if tc.reason != "" {
+				if w.Code != http.StatusTeapot || up.count() != 1 || *computes != 0 ||
+					v1Count(t, reg, EndpointV1Models, "feed_go_fallback_total", map[string]string{"reason": tc.reason}) != 1 {
+					t.Fatalf("code=%d proxied=%d computes=%d, want 418, 1, 0 and one %s", w.Code, up.count(), *computes, tc.reason)
+				}
+				return
+			}
+			if w.Code != http.StatusOK || up.count() != 0 || *computes != 1 || w.Body.String() != v1ListBody ||
+				w.Header().Get("Vary") != "Authorization, Cookie" {
+				t.Fatalf("code=%d proxied=%d computes=%d body=%q vary=%q, want the signed-out 200", w.Code, up.count(), *computes, w.Body.String(), w.Header().Get("Vary"))
+			}
+		})
+	}
+}
+
+// withoutCredential leaves the session read only the cookies: the Authorization header and every
+// `token` query value removed, the other pairs kept as sent.
+func TestWithoutCredential(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/models?limit=2&token=&tok%65n=k-full&sort=Newest&token=k-read", nil)
+	r.Header.Set("Authorization", "Bearer")
+	r.Header.Set("Cookie", "civ-token=x")
+	got := withoutCredential(r.Clone(r.Context()))
+	if got.URL.RawQuery != "limit=2&sort=Newest" || got.Header.Get("Authorization") != "" || got.Header.Get("Cookie") != "civ-token=x" {
+		t.Errorf("query %q, Authorization %q, Cookie %q", got.URL.RawQuery, got.Header.Get("Authorization"), got.Header.Get("Cookie"))
+	}
+	if r.URL.RawQuery != "limit=2&token=&tok%65n=k-full&sort=Newest&token=k-read" {
+		t.Errorf("the request's own query changed: %q", r.URL.RawQuery)
+	}
+}
