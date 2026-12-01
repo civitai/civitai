@@ -637,7 +637,10 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("session hub fetch", "FEED_GO_SESSION_HUB_FETCH", cfg.SessionHubFetch, "AUTH_HUB_INTERNAL_URL_set", cfg.AuthHubInternalURL != "")
 	// An API key's uncached user read from the hub by id (getSessionUserById); the secret is never logged.
-	resolver.HubByID = apiKeyHubByID(cfg)
+	if resolver.HubByID = apiKeyHubByID(cfg); resolver.HubByID != nil {
+		resolver.OnHubByID = metrics.ObserveAPIKeySessionHub
+		metrics.SeedAPIKeySessionHub()
+	}
 	log.Info("api key session hub fetch", "FEED_GO_APIKEY_SESSION_HUB_FETCH", cfg.APIKeySessionHubFetch,
 		"active", resolver.HubByID != nil, "AUTH_INTERNAL_TOKEN_set", strings.TrimSpace(cfg.AuthInternalToken) != "")
 	// API keys resolved from the app's principal cache (DESIGN.md §4.2); off, every one falls back.

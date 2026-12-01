@@ -95,7 +95,20 @@ type Resolver struct {
 	// session may be fine: the app decides). A sample read never fetches (`session-cache-miss`). nil:
 	// every such miss falls back as before.
 	HubByID *authhub.ByID
+	// OnHubByID, when set, is told each HubByID read's result (HubByIDResults).
+	OnHubByID func(result string)
 }
+
+// The results of a HubByID read (feed_go_apikey_session_hub_total's `result`): a user the hub
+// answered, the hub's "no such user" (signed out), or any other failure (handed back).
+const (
+	HubByIDUser        = "user"
+	HubByIDNoUser      = "no_user"
+	HubByIDUnavailable = "unavailable"
+)
+
+// HubByIDResults lists every result, for seeding the counter.
+var HubByIDResults = []string{HubByIDUser, HubByIDNoUser, HubByIDUnavailable}
 
 // ModerationAccountUsername is MODERATION_ACCOUNT_USERNAME (packages/civitai-auth).
 const ModerationAccountUsername = "CivitaiModeration"
@@ -218,12 +231,21 @@ func (r *Resolver) user(ctx context.Context, id int) (*SessionUser, error) {
 	m, err := r.HubByID.Identity(ctx, id)
 	switch {
 	case errors.Is(err, authhub.ErrNoUser):
+		r.observeHubByID(HubByIDNoUser)
 		return nil, nil
 	case err != nil:
+		r.observeHubByID(HubByIDUnavailable)
 		return nil, fallback.Wrap("session-hub-by-id-unavailable", err)
 	}
+	r.observeHubByID(HubByIDUser)
 	// The hub's user is read as a cached one, so its id must still be the key's user's.
 	return SessionUserFrom(id, m)
+}
+
+func (r *Resolver) observeHubByID(result string) {
+	if r.OnHubByID != nil {
+		r.OnHubByID(result)
+	}
 }
 
 // sessionUser is user for a session cookie's token: resolveSessionUser

@@ -152,19 +152,20 @@ func TestResolveAPIKeyHubByIDAnswers(t *testing.T) {
 		body   string
 		delay  time.Duration
 		want   bearerWant
+		result string // the OnHubByID result
 	}{
-		{"hub 404: no such user, signed out", 404, `{"error":"not_found"}`, 0, bearerWant{}},
-		{"null body: no such user, signed out", 200, `null`, 0, bearerWant{}},
-		{"hub 401 (secret refused)", 401, `{"error":"unauthorized"}`, 0, bearerWant{reason: "session-hub-by-id-unavailable"}},
-		{"hub 500", 500, `{"error":"boom"}`, 0, bearerWant{reason: "session-hub-by-id-unavailable"}},
-		{"hub timeout", 200, hubKeyUser55, 2 * time.Second, bearerWant{reason: "session-hub-by-id-unavailable"}},
-		{"malformed JSON", 200, `{"id":55,"username":`, 0, bearerWant{reason: "session-hub-by-id-unavailable"}},
-		{"a moderator", 200, `{"id":55,"username":"key-mod-w","isModerator":true}`, 0, bearerWant{id: 55, moderator: true, key: true}},
-		{"banned: signed out", 200, `{"id":55,"username":"banned-key-x","bannedAt":"2025-03-04T05:06:07.000Z"}`, 0, bearerWant{}},
-		{"memorialized: signed out", 200, `{"id":55,"username":"memorial-key-y","memorialized":true}`, 0, bearerWant{}},
-		{"the moderation account: signed out", 200, `{"id":55,"username":"CivitaiModeration"}`, 0, bearerWant{}},
-		{"another user's id", 200, `{"id":56,"username":"other-key-z"}`, 0, bearerWant{reason: "session-id-mismatch"}},
-		{"a cleared entry from the hub", 200, `{"id":55,"clearedAt":"2025-03-04T05:06:07.000Z"}`, 0, bearerWant{reason: "session-cache-cleared"}},
+		{"hub 404: no such user, signed out", 404, `{"error":"not_found"}`, 0, bearerWant{}, "no_user"},
+		{"null body: no such user, signed out", 200, `null`, 0, bearerWant{}, "no_user"},
+		{"hub 401 (secret refused)", 401, `{"error":"unauthorized"}`, 0, bearerWant{reason: "session-hub-by-id-unavailable"}, "unavailable"},
+		{"hub 500", 500, `{"error":"boom"}`, 0, bearerWant{reason: "session-hub-by-id-unavailable"}, "unavailable"},
+		{"hub timeout", 200, hubKeyUser55, 2 * time.Second, bearerWant{reason: "session-hub-by-id-unavailable"}, "unavailable"},
+		{"malformed JSON", 200, `{"id":55,"username":`, 0, bearerWant{reason: "session-hub-by-id-unavailable"}, "unavailable"},
+		{"a moderator", 200, `{"id":55,"username":"key-mod-w","isModerator":true}`, 0, bearerWant{id: 55, moderator: true, key: true}, "user"},
+		{"banned: signed out", 200, `{"id":55,"username":"banned-key-x","bannedAt":"2025-03-04T05:06:07.000Z"}`, 0, bearerWant{}, "user"},
+		{"memorialized: signed out", 200, `{"id":55,"username":"memorial-key-y","memorialized":true}`, 0, bearerWant{}, "user"},
+		{"the moderation account: signed out", 200, `{"id":55,"username":"CivitaiModeration"}`, 0, bearerWant{}, "user"},
+		{"another user's id", 200, `{"id":56,"username":"other-key-z"}`, 0, bearerWant{reason: "session-id-mismatch"}, "user"},
+		{"a cleared entry from the hub", 200, `{"id":55,"clearedAt":"2025-03-04T05:06:07.000Z"}`, 0, bearerWant{reason: "session-cache-cleared"}, "user"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -173,10 +174,15 @@ func TestResolveAPIKeyHubByIDAnswers(t *testing.T) {
 			h.mu.Lock()
 			h.delay = c.delay
 			h.mu.Unlock()
+			var results []string
+			f.r.OnHubByID = func(r string) { results = append(results, r) }
 			f.principal(t, "k-hub", f.apiKeyRow(55, nil))
 			checkResolve(t, f.r, request(map[string]string{"Authorization": "Bearer k-hub"}, "/x"), c.want)
 			if got := h.hits.Load(); got != 1 {
 				t.Fatalf("hub requests = %d, want 1", got)
+			}
+			if len(results) != 1 || results[0] != c.result {
+				t.Fatalf("OnHubByID results %v, want [%s]", results, c.result)
 			}
 		})
 	}

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 )
 
@@ -12,6 +14,9 @@ import (
 // only with the switch on, outside eval mode, with the wall clock, the secret set and a base; nil
 // otherwise.
 func TestAPIKeyHubByID(t *testing.T) {
+	if !reflect.DeepEqual(auth.HubByIDResults, []string{"user", "no_user", "unavailable"}) {
+		t.Fatalf("HubByIDResults = %v", auth.HubByIDResults)
+	}
 	on := func(mut func(*config.Config)) *config.Config {
 		c := &config.Config{APIKeySessionHubFetch: true, AuthInternalToken: "svc-secret-foxtrot",
 			AuthIssuer: "https://issuer.example.test", AuthHubInternalURL: "http://hub.internal.test:3000"}
