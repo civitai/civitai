@@ -1,56 +1,80 @@
 # Mod v3 offline training export
 
-Builds an offline training export: image ids, labels and stored wemm-2b vectors. It never reads image bytes,
-urls or prompts. It reads a replica and Qdrant, and it writes only local files.
+Builds an offline training export: image ids, labels and stored wemm-2b vectors. It never reads image bytes, urls or
+prompts. It reads a replica and Qdrant, and it writes only local files.
 
-## 1. Generate the SQL
-
-```bash
-pnpm exec tsx scripts/mod-v3/export-sql.ts --out <dir> \
-  [--candidates <file.sql>] [--locked-limit N] [--exclude-tag-ids-file <path>]
-```
-
-- **Default candidates:** the rating label sets. `knights` is the settled Knights verdict. `mod_confirmed` is an
-  Inquisitor review that two moderators confirmed. `mod_locked` is a level a moderator set by hand, most recent first,
-  capped by `--locked-limit` (default 50000).
-- **Your own candidates:** `--candidates` takes one SELECT with an `"imageId"` column. Its other columns pass through
-  to the export.
-- **Tag list:** `--exclude-tag-ids-file` lists integer tag ids, one per line. Keep the file out of the repo.
-- **Output:** `audit.sql` prints a dropped-image count and one control id for each exclusion leg. `export.sql` prints
-  the candidate rows whose image is kept.
-
-An image is kept only when `"KnightsImageGate"."sweepServable"` is true, it has an Image row, and it carries no tag from
-the list. The audit legs only attribute each drop to a reason; they never decide what is kept.
-
-## 2. Run it on a replica
+## 1. Export (replica, read-only, batched)
 
 ```bash
-psql "$REPLICA_URL" -X -q --csv -f <dir>/audit.sql  -o <dir>/audit.csv
-psql "$REPLICA_URL" -X -q --csv -f <dir>/export.sql -o <dir>/export.csv
+DATABASE_URL=<replica> pnpm exec tsx scripts/mod-v3/export.ts --out <dir> [--batch 50000] [--max-batches N] [--resume]
+  [--candidates <file.sql>] [--locked-limit N] [--exclude-tag-ids-file <path>] [--print-sql] [--control-weak-gate]
 ```
 
-## 3. Fetch vectors
+- **Kept:** an image is kept only if all of these hold:
+
+  - it has an Image row;
+  - `"KnightsImageGate"."sweepServable"` and `"modReviewContent"` are true;
+  - none of the skill-check exclusions `csam-signal`, `reported-image`, `minor-signal` (scan half) or
+    `minor-or-poi-model` matches it, each compiled from `SKILL_CHECK_EXCLUSIONS`;
+  - it carries no child-browsing tag (`childBrowsingTagIds`);
+  - it carries none of the private tag ids.
+
+  Each of these is an existing gate column or a shared constant.
+
+- **Candidates:** by default, the rating label sets (`knights`, `mod_confirmed`, `mod_locked`). `--candidates` takes one
+  SELECT with an `"imageId"` column; its other columns pass through to `export.csv`.
+- **Batches:** all batches run in one REPEATABLE READ READ ONLY transaction, `--batch` images per statement.
+  `--max-batches` is a pilot run; `--resume` continues it in a new snapshot, and `meta.json` counts the snapshots.
+- **Role:** the role must be able to read `"KnightsImageGate"`.
+- **Outputs:** `audit.csv`, `export.csv` (kept images, plus `splitKey`), `meta.json` (the view's definition hash,
+  server version, batches) and `manifest.json` (path, sha256 and row count of each output).
+
+### Audit
+
+Each line of `audit.csv` is one exclusion leg. The skill-check legs (`gate:*`) are compiled from the same definitions
+as the view; the others come from the shared CSAM, held and withheld SQL. For each leg the audit gives:
+
+- the number of dropped images it matches;
+- the lowest such id, as the control;
+- `leaked`, the number of kept images it matches.
+
+`leaked` must be 0 on every `exclusion` leg. Otherwise `export.ts` exits 2 and the export must not be used. `info` legs
+(`gate:prompt-flag`, `gate:uploader-banned-or-muted`, `not_servable`) are not excluded and are reported for their n. A leg with no dropped
+images has no control id; report it as "no instance to prove".
+
+Positive control for the leak check: run `--control-weak-gate --out <other dir>` on the same candidates. It keeps on
+`sweepServable` and writes `audit.csv` only. Its `leaked` column must go above 0 on any stricter leg that has instances.
+
+## 2. Vectors (Qdrant)
 
 ```bash
-QDRANT_URL=... QDRANT_API_KEY=... node scripts/mod-v3/fetch-vectors.mjs --labels <dir>/export.csv --out <dir>/vectors
+QDRANT_URL=... QDRANT_API_KEY=... node scripts/mod-v3/fetch-vectors.mjs --labels <dir>/export.csv --out <dir>/vectors \
+  [--batch 256] [--concurrency 1] [--max-batches N] [--resume]
 ```
 
-This requests vectors only (`with_payload: false`) from the `images_semantic` alias by default. It prints how many ids
-had no point.
+These reads come from Qdrant's on-disk vectors and compete with live search. Pilot `--max-batches 1` while someone
+watches search p99, then continue with `--resume`. The script requests vectors only (`with_payload: false`).
 
-## 4. Rating head
+## 3. Rating head
 
 ```bash
 node scripts/mod-v3/rating-head.mjs --audit <dir>/audit.csv --labels <dir>/export.csv --vectors <dir>/vectors --out <dir>/head
-node scripts/mod-v3/rating-head.mjs ... --out <dir>/head-shuffled --shuffle-train-labels   # control
+node scripts/mod-v3/rating-head.mjs ... --out <dir>/head-shuffled --shuffle-train-labels   # must fall to base rate
 ```
 
-- **Control check first:** the script stops with exit 1 if any dropped leg's control id is in the export, or if the
-  kept control id is missing.
-- **Split:** every image with a moderator label is held out, plus one in five Knights-only images, chosen by id hash.
+- **Checks before training:** each check exits 1 on failure:
+  - every leg has `leaked` = 0;
+  - no dropped control id is in the export;
+  - the kept control id is in the export;
+  - the export's image count equals the audit's kept count.
+- **Held out:** every image a moderator rated or reviewed, plus one `splitKey` group (pHash, else id) in five.
 - **Head:** a multinomial logistic probe that takes the argmax.
-- **Report:** `report.json` gives n and accuracy for each held-out set, for the probe and for the scanner level on the
-  same ids.
-- **Shuffled control:** the `--shuffle-train-labels` run must fall to the base rate.
+- **Baseline:** the image's level before the verdict (`resolvedFromLevel`). The `mod_locked` set has no recoverable
+  pre-ruling level, so it reports none.
+
+## 4. Deletion
+
+Copy every `manifest.json` out of the export directory and delete the directory. Then run
+`node scripts/mod-v3/manifest.mjs absent <manifests…>`, which exits 0 only when every listed path is gone.
 
 Results, weights and exports stay on the machine that ran them. Do not commit them.

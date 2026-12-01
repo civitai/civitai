@@ -4,14 +4,15 @@
  *
  *   node scripts/mod-v3/rating-head.mjs --audit audit.csv --labels export.csv --vectors <dir> --out <dir>
  *
- * 1. Controls. Every control id audit.csv names for a leg must be absent from the labels and the vectors, and the kept
- *    control must be present (so the check can fail). Any miss exits 1 before training.
- * 2. Split. Every image with a moderator label (mod_confirmed, mod_locked) is held out. Knights-only images are split by
- *    a hash of the id: one in five held out. Training reads Knights consensus on the rest.
+ * 1. Controls, before training; any failure exits 1: every audit leg has leaked = 0; each leg's dropped control id is
+ *    absent from the labels and vectors (a leg with no instance is reported as such, not as proven); the kept control is
+ *    present; the export holds exactly the audit's kept image count.
+ * 2. Split. Any image a moderator rated or reviewed (a mod_* row, or modTouched) is held out. The rest split by
+ *    splitKey (pHash, else id): one group in five held out. Training reads Knights consensus on the rest.
  * 3. Head. Multinomial logistic regression on the L2-normalised vector, argmax only: no thresholds.
- * 4. Report. Per held-out set: n, probe accuracy and macro-F1; scanner accuracy on the ids that have a scanner level,
- *    with probe accuracy on those same ids and the paired disagreement counts; ratingV2 n = 0 (not stored per image).
- *    The head is kept only if it beats the best existing producer on mod_confirmed.
+ * 4. Report. Per held-out set: n, probe accuracy and macro-F1; the pre-verdict level (resolvedFromLevel) on the ids
+ *    that have one, with probe accuracy on those same ids and an exact McNemar test; ratingV2 n = 0 (not stored per
+ *    image). The head is kept only if it beats that baseline on mod_confirmed with p < 0.05.
  *
  * Writes report.json and head.json (weights) to --out. Both stay on the desk that ran it.
  */
@@ -59,40 +60,53 @@ for (let i = 0; i < vecIds.length; i++) {
   for (let d = 0; d < DIMENSIONS; d++) vectors[i * DIMENSIONS + d] /= norm;
 }
 
-// --- labels: imageId -> { knights, mod_confirmed, mod_locked, scanner }
+// --- labels: imageId -> { <source>: value, scanner: { <source>: level }, modTouched, splitKey }
 const images = new Map();
 const labelRows = readCsv(labelsPath);
 const offClass = {};
 for (const r of labelRows) {
   const id = Number(r.imageId);
-  const image = images.get(id) ?? {};
+  const image = images.get(id) ?? { scanner: {}, sources: new Set() };
+  image.sources.add(r.source);
   if (CLASSES.includes(r.value)) image[r.source] = r.value;
   else offClass[r.source] = (offClass[r.source] ?? 0) + 1;
-  if (r.scanner && image.scanner === undefined) image.scanner = r.scanner;
+  if (r.scanner) image.scanner[r.source] = r.scanner;
+  if (r.modTouched === 'true') image.modTouched = true;
+  image.splitKey = Number(r.splitKey);
   images.set(id, image);
 }
 
-// --- 1. controls
+// --- 1. controls. Any failure exits 1 before training.
+const audit = readCsv(auditPath);
+const failures = [];
 const controls = [];
-let controlFailed = false;
-for (const r of readCsv(auditPath)) {
-  if (!r.control_id || ['candidates', 'dropped'].includes(r.leg)) continue;
+for (const r of audit) {
+  if (['candidates', 'dropped'].includes(r.leg)) continue;
+  const images_ = Number(r.images);
+  if (r.kind !== 'info' && Number(r.leaked) > 0)
+    failures.push(`${r.leg}: ${r.leaked} kept images match it`);
+  if (!r.control_id) {
+    if (r.leg === 'kept') failures.push('kept: no kept image');
+    controls.push({ leg: r.leg, images: images_, controlId: null, proof: 'no instance to prove' });
+    continue;
+  }
   const id = Number(r.control_id);
   const present = images.has(id) || row.has(id);
   const ok = r.leg === 'kept' ? images.has(id) : !present;
-  if (!ok) controlFailed = true;
-  controls.push({ leg: r.leg, images: Number(r.images), controlId: id, ok });
+  if (!ok) failures.push(`${r.leg}: control ${r.leg === 'kept' ? 'missing' : 'present'}`);
+  controls.push({ leg: r.leg, images: images_, controlId: id, leaked: Number(r.leaked), ok });
 }
-console.log(JSON.stringify({ controls }, null, 1));
-if (controlFailed) {
-  console.error(
-    'control check failed: a dropped control is in the export, or the kept control is missing'
-  );
+// The two files agree: the export holds exactly the images the audit kept.
+const auditKept = Number(audit.find((r) => r.leg === 'kept')?.images);
+if (auditKept !== images.size)
+  failures.push(`export has ${images.size} images, audit kept ${auditKept}`);
+console.log(JSON.stringify({ controls, auditKept, exportImages: images.size }, null, 1));
+if (failures.length) {
+  console.error(`control check failed:\n  ${failures.join('\n  ')}`);
   process.exit(1);
 }
 
-// --- 2. split
-const hashBucket = (id) => (Math.imul(id, 2654435761) >>> 0) % 5;
+// --- 2. split. Any image a moderator rated or reviewed is held out; the rest split by pHash-or-id group.
 const train = [];
 const heldOut = [];
 let noVector = 0;
@@ -101,8 +115,8 @@ for (const [id, image] of images) {
     noVector++;
     continue;
   }
-  const modLabelled = MOD_SETS.some((s) => image[s] !== undefined);
-  if (modLabelled || hashBucket(id) === 0) heldOut.push(id);
+  const modLabelled = image.modTouched || MOD_SETS.some((s) => image.sources.has(s));
+  if (modLabelled || image.splitKey % 5 === 0) heldOut.push(id);
   else if (image.knights !== undefined) train.push(id);
 }
 
@@ -208,31 +222,47 @@ function score(ids, truthOf, producer) {
   };
 }
 
+const has = (id, source) => images.get(id)[source] !== undefined;
+// `scanner` names which row's pre-verdict level is the baseline; null where no pre-ruling level is recoverable.
 const sets = {
   knights_heldout: {
     truth: 'knights',
-    ids: heldOut.filter(
-      (id) =>
-        images.get(id).knights !== undefined &&
-        !MOD_SETS.some((s) => images.get(id)[s] !== undefined)
-    ),
+    scanner: 'knights',
+    ids: heldOut.filter((id) => has(id, 'knights') && !MOD_SETS.some((s) => has(id, s))),
   },
+  // The level the image had when the Knights vote that went to review settled, before either ruling.
   mod_confirmed: {
     truth: 'mod_confirmed',
-    ids: heldOut.filter((id) => images.get(id).mod_confirmed !== undefined),
+    scanner: 'mod_confirmed',
+    ids: heldOut.filter((id) => has(id, 'mod_confirmed')),
   },
+  // Image.nsfwLevel already holds the ruling; the level before it is not recorded.
   mod_locked: {
     truth: 'mod_locked',
-    ids: heldOut.filter((id) => images.get(id).mod_locked !== undefined),
+    scanner: null,
+    ids: heldOut.filter((id) => has(id, 'mod_locked')),
   },
   // Moderator images Knights also settled: the same ids scored against both label sets.
   mod_confirmed_vs_knights: {
     truth: 'knights',
-    ids: heldOut.filter(
-      (id) => images.get(id).mod_confirmed !== undefined && images.get(id).knights !== undefined
-    ),
+    scanner: 'knights',
+    ids: heldOut.filter((id) => has(id, 'mod_confirmed') && has(id, 'knights')),
   },
 };
+
+/** Two-sided exact McNemar p on the discordant pairs. */
+function mcnemar(b, c) {
+  const n = b + c;
+  if (n === 0) return null;
+  let logC = 0;
+  let tail = 0;
+  const k = Math.min(b, c);
+  for (let i = 0; i <= n; i++) {
+    if (i > 0) logC += Math.log(n - i + 1) - Math.log(i);
+    if (i <= k) tail += Math.exp(logC - n * Math.LN2);
+  }
+  return Math.min(1, 2 * tail);
+}
 
 const report = {
   shuffledTrainLabels: process.argv.includes('--shuffle-train-labels'),
@@ -243,14 +273,15 @@ const report = {
   offClass,
   sets: {},
 };
-for (const [name, { truth, ids }] of Object.entries(sets)) {
+for (const [name, { truth, scanner, ids }] of Object.entries(sets)) {
   const truthOf = (id) => images.get(id)[truth];
-  const scannerIds = ids.filter((id) => CLASSES.includes(images.get(id).scanner));
+  const scannerOf = (id) => (scanner ? images.get(id).scanner[scanner] : undefined);
+  const scannerIds = ids.filter((id) => CLASSES.includes(scannerOf(id)));
   let probeOnly = 0;
   let scannerOnly = 0;
   for (const id of scannerIds) {
     const p = predict(id) === truthOf(id);
-    const s = images.get(id).scanner === truthOf(id);
+    const s = scannerOf(id) === truthOf(id);
     if (p && !s) probeOnly++;
     if (s && !p) scannerOnly++;
   }
@@ -258,19 +289,25 @@ for (const [name, { truth, ids }] of Object.entries(sets)) {
     truth,
     probe: score(ids, truthOf, predict),
     probeOnScannerIds: score(scannerIds, truthOf, predict),
-    scanner: score(scannerIds, truthOf, (id) => images.get(id).scanner),
-    pairedOnScannerIds: { probeRightScannerWrong: probeOnly, scannerRightProbeWrong: scannerOnly },
+    scanner: scanner
+      ? score(scannerIds, truthOf, scannerOf)
+      : { n: 0, reason: 'no pre-ruling level recorded; a scanner number here would be invalid' },
+    paired: {
+      probeRightScannerWrong: probeOnly,
+      scannerRightProbeWrong: scannerOnly,
+      mcnemarP: mcnemar(probeOnly, scannerOnly),
+    },
     ratingV2: { n: 0, reason: 'not stored per image (Image.nsfwAxes empty for site images)' },
   };
 }
 
 const mod = report.sets.mod_confirmed;
 report.keepHead =
-  mod.scanner.n > 0 && mod.probeOnScannerIds.accuracy !== null
-    ? mod.probeOnScannerIds.accuracy > mod.scanner.accuracy
+  mod.scanner.n > 0
+    ? mod.probeOnScannerIds.accuracy > mod.scanner.accuracy && mod.paired.mcnemarP < 0.05
     : null;
 report.keepHeadBasis =
-  'probe vs scanner accuracy on mod_confirmed ids that have a scanner level (ratingV2 n=0)';
+  'mod_confirmed ids with a pre-ruling level: probe accuracy above the scanner, McNemar p < 0.05 (ratingV2 n=0)';
 
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2));
