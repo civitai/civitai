@@ -1707,12 +1707,12 @@ export async function addImageToQueue({
       type: true,
     },
   } satisfies Prisma.ImageFindManyArgs;
-  const images = (
-    primary
-      ? // primary: a block the refused write just met may not be on the replica yet.
-        await dbWrite.image.findMany(query)
-      : await dbRead.image.findMany(query)
-  ).filter((image) => {
+  let found;
+  if (primary) {
+    // primary: a block the refused write just met may not be on the replica yet.
+    found = await dbWrite.image.findMany(query);
+  } else found = await dbRead.image.findMany(query);
+  const images = found.filter((image) => {
     // A blocked image is refused whatever the caller saw: no sample may carry one. Nor is a song,
     // which only its own scan rates.
     if (!isHeldForReview(image) && !hasBlockMarker(image) && image.type !== 'audio') return true;
