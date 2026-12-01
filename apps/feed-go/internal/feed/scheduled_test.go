@@ -16,7 +16,7 @@ import (
 var scheduledOn = GalleryPorts{Scheduled: true}
 
 // Off (the default), a truthy `scheduled` falls back as before the port; a falsy one was, and stays,
-// no filter.
+// no filter. An invariant guard: base fell back the same way, so it was never red there.
 func TestGalleryScheduledPortOffFallsBackAsBefore(t *testing.T) {
 	for _, input := range []string{`{"scheduled":true}`, `{"scheduled":"yes"}`, `{"scheduled":1}`} {
 		if _, err := ParseGallery(parseObj(t, input), GalleryPorts{}); fallback.Reason(err) != "input-scheduled" {

@@ -170,8 +170,9 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 }
 
 // ViewerScopedGallery is isViewerScopedImageFeed (src/server/schema/image.schema.ts) for the inputs
-// the gallery answers: noEdgeCacheWhen lowers a signed-out answer's public TTL when it holds.
-// Every other member of it falls back at parse (`input-<key>`).
+// the gallery answers: noEdgeCacheWhen lowers a signed-out answer's public TTL when it holds. A truthy
+// value of any other member falls back at parse (`input-<key>`), except one isEmpty reads as absent
+// where Node's coercion reads it as true (`notPublished: []`, a pre-existing gap not closed here).
 func (in *Input) ViewerScopedGallery() bool { return in.Scheduled }
 
 // jsTruthy is JavaScript's Boolean(v) for a decoded JSON value: false for null, false, "", 0 and NaN;

@@ -319,7 +319,8 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		RequiringMeta: in.RequiringMeta,
 		Domain:        req.BoardColor,
 		// `scheduled` too (each call spreads the input): the owner's own scheduled posts are kept by
-		// the pinned and sponsored posts, the Postgres page, its completions and the feed's hydrate.
+		// the pinned and sponsored posts, and on the Postgres path by the page and its completions (on
+		// the feed path the mapper refuses it first, so no page is hydrated).
 		Scheduled: in.Scheduled,
 	}
 
