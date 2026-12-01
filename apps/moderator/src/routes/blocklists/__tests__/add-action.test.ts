@@ -273,7 +273,7 @@ describe('blocklists page load', () => {
     expect(await view('ScanMinorReviewTag', SCAN_GRANT)).toMatchObject({ canEdit: true });
   });
 
-  it('names its protected entries in the stored spelling', async () => {
+  it('names its protected entries in normalized spelling', async () => {
     expect(await view('ScanMinorReviewTag', SCAN_GRANT)).toMatchObject({
       protectedEntries: ['zorb kept'],
     });

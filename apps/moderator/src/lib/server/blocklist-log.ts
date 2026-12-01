@@ -1,6 +1,6 @@
 import { logToAxiom } from './axiom';
 
-/** Lists whose every edit, and every refused edit, goes to Axiom with its entries. */
+/** Lists whose edits, and edits refused for a missing permission or a protected entry, go to Axiom. */
 const LOGGED_LISTS: Record<string, string> = {
   ProfanityWord: 'profanity-word-list-change',
   ScanMinorReviewTag: 'scan-minor-review-list-change',
