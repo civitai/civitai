@@ -170,7 +170,7 @@ export const RecentReviewsSection = ({ user }: ProfileSectionProps) => {
 function wrapReviews(panel: boolean, reviews: React.ReactNode) {
   if (panel) return reviews;
   return (
-    <ContainerGrid2 className={sectionClasses.containerGrid}>
+    <ContainerGrid2>
       <ContainerGrid2.Col span={{ base: 12, md: 8 }}>{reviews}</ContainerGrid2.Col>
     </ContainerGrid2>
   );
