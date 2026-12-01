@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as LoggingClient from '~/server/logging/client';
+import type * as DeliveryWorker from '~/utils/delivery-worker';
 
 const {
   mockDbWrite,
@@ -57,7 +58,7 @@ vi.mock('~/shared/utils/air', () => ({ stringifyAIR: mockStringifyAIR }));
 // vs transient classification a property of the fake instead of the code under
 // test. The error classes and the classifier here are the real ones.
 vi.mock('~/utils/delivery-worker', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/utils/delivery-worker')>();
+  const actual = await importOriginal<typeof DeliveryWorker>();
   return {
     ...actual,
     resolveDownloadUrl: mockResolveDownloadUrl,
@@ -996,7 +997,7 @@ describe('createImageIngestionRequest video frame sampling', () => {
 
   it('falls back to the single 1fps extraction when the probe passes its deadline', async () => {
     reportedDuration(240);
-    mockInvokeVideoMetadata.mockReturnValueOnce(new Promise(() => {}));
+    mockInvokeVideoMetadata.mockReturnValueOnce(new Promise(() => undefined));
     const submitted = submitVideo();
     await vi.advanceTimersByTimeAsync(10_000);
     await submitted;
@@ -1029,9 +1030,8 @@ describe('createImageIngestionRequest video frame sampling', () => {
         type: 'info',
         name: 'video-scan-probed-duration',
         imageId: 7,
-        probeMs: expect.any(Number),
-        probedSeconds: 240,
-        reportedSeconds: 30,
+        durationMs: expect.any(Number),
+        payload: { probedSeconds: 240, reportedSeconds: 30 },
       },
     ]);
   });

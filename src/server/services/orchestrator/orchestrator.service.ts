@@ -122,7 +122,8 @@ async function storedVideoDuration(imageId: number) {
 async function probedVideoDuration(imageId: number, url: string) {
   const startedAt = Date.now();
   const [probed, reportedSeconds] = await Promise.all([
-    probeVideoDimensions(url),
+    // A probe error costs the spread step, never the scan submit.
+    probeVideoDimensions(url).catch(() => null),
     storedVideoDuration(imageId),
   ]);
   const probedSeconds = probed?.duration;
@@ -130,9 +131,8 @@ async function probedVideoDuration(imageId: number, url: string) {
     type: 'info',
     name: 'video-scan-probed-duration',
     imageId,
-    probeMs: Date.now() - startedAt,
-    probedSeconds: probedSeconds ?? null,
-    reportedSeconds: reportedSeconds ?? null,
+    durationMs: Date.now() - startedAt,
+    payload: { probedSeconds: probedSeconds ?? null, reportedSeconds: reportedSeconds ?? null },
   });
   return probedSeconds;
 }
