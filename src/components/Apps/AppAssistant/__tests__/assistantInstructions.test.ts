@@ -203,8 +203,8 @@ const MAX_BUZZ_RULE_TEXT =
 const IN_FLIGHT_RULE_TEXT =
   '- Until the status of a paid job is final, show "Finishing…", never an error or a retry, keep the action that started it disabled, and never start the job again: a finished job reads \'processing\' for a few minutes while its result waits for its rating (its snapshot has ratingPending: true). Once the status is final, show its result (or its error), show any output still pending as being checked, and enable the action again.';
 
-// The whole sentence: that second job carried a NEW idempotency key, so the host could not see it
-// as a repeat of the first.
+// The whole sentence: one key per user action, reused on every retry of that same press (a lost
+// response, a transient error), and a lookup on reload. A repeat PRESS is IN_FLIGHT_RULE's job.
 const IDEMPOTENCY_RULE_TEXT =
   '- Make one idempotencyKey per user action (crypto.randomUUID() when they press the button) and send that same key on every retry of that action: a new key is a new paid job. When the app loads, look for a job still running or just finished with app.workflows.list() before you offer to run it again.';
 
