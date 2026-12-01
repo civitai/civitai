@@ -1,6 +1,7 @@
 import { sql, type Expression, type ExpressionBuilder, type SqlBool } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { heldPHashTwinSql } from '@civitai/shared/held-media';
+import { GRACE_PRIOR_NEEDS_REVIEW_KEY } from '@civitai/shared/account-deletion-grace';
 import { PERSON_REVIEW_FLAGS } from '@civitai/shared/image-review-types';
 import {
   imageNotCsamHeld,
@@ -90,12 +91,15 @@ function imagePredicateSql(legs: (eb: Builder) => Expression<SqlBool>[]): string
  * `label-store-flags.test.ts` fails if that copy differs.
  */
 export function labelStoreImageFlagsSql(): string {
+  // A grace block (the owner deleted their account) moves needsReview into metadata; the review still stands.
+  const priorReview = sql<string | null>`img.metadata ->> ${sql.lit(GRACE_PRIOR_NEEDS_REVIEW_KEY)}`;
   return imagePredicateSql((eb) => [
     ...imageNotPersonFlagged(eb),
     eb.or([
       eb('img.needsReview', 'is', null),
       eb('img.needsReview', 'not in', PERSON_REVIEW_FLAGS),
     ]),
+    eb.or([eb(priorReview, 'is', null), eb(priorReview, 'not in', PERSON_REVIEW_FLAGS)]),
   ]);
 }
 

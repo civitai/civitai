@@ -72,6 +72,17 @@ describe('the gate and the label store take their legs from one definition', () 
     );
     expect(body).toContain('...imageNotPersonFlagged(eb)');
     expect(body).toContain('...imageNotCsamHeld()');
+    const held = slice(
+      read('packages/civitai-db/src/knights.ts'),
+      'export const imageNotCsamHeld',
+      '\n];\n'
+    );
+    for (const leg of [
+      "heldImageKnownSql('img')",
+      'NOT IN (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})',
+      "sharedFileHeldImageSql('img')",
+    ])
+      expect(held).toContain(leg);
     expect(body).not.toMatch(/'img\.(minor|acceptableMinor|poi)'/);
     expect(body).not.toMatch(
       /heldImageKnownSql|heldImageSql|sharedFileHeldImageSql|CSAM_REPORT_LISTED_IMAGE_IDS_SQL/
@@ -82,7 +93,10 @@ describe('the gate and the label store take their legs from one definition', () 
   it("the view's generators build from the shared legs, and nothing else", () => {
     const source = read('apps/knights/src/lib/server/image-gate.ts');
     expect(legs(source, 'labelStoreImageFlagsSql')).toBe(
-      "...imageNotPersonFlagged(eb), eb.or([ eb('img.needsReview', 'is', null), eb('img.needsReview', 'not in', PERSON_REVIEW_FLAGS), ]),"
+      "...imageNotPersonFlagged(eb), eb.or([ eb('img.needsReview', 'is', null), eb('img.needsReview', 'not in', PERSON_REVIEW_FLAGS), ]), eb.or([eb(priorReview, 'is', null), eb(priorReview, 'not in', PERSON_REVIEW_FLAGS)]),"
+    );
+    expect(source).toContain(
+      "export const LABEL_STORE_EXCLUSIONS = ['csam-signal', 'reported-image', 'minor-or-poi-model'];"
     );
     for (const name of ['labelStoreHeldSql', 'imagePredicateSql'])
       expect(slice(source, `function ${name}`, '\n}\n')).not.toMatch(KYSELY_LEG);

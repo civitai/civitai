@@ -1,6 +1,11 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { heldImageSql, heldPHashTwinSql } from '@civitai/shared/held-media';
+import {
+  CSAM_REPORT_LISTED_IMAGE_IDS_SQL,
+  csamSignalImageSql,
+  heldImageSql,
+  heldPHashTwinSql,
+} from '@civitai/shared/held-media';
 
 /**
  * `heldPHashTwinSql` run against the columns it reads: a copy of held bytes under another url. Read by
@@ -182,5 +187,41 @@ describe('heldPHashTwinSql', () => {
   it('refuses an alias it cannot splice, or one it uses itself', () => {
     expect(() => heldPHashTwinSql('img; drop')).toThrow();
     expect(() => heldPHashTwinSql('ht_q')).toThrow();
+  });
+});
+
+// The view also reads these per-image legs, which overlap the twin and each other there; each is pinned on its own
+// here, and its place in the view by no-copied-label-store-leg.
+describe('the per-image legs label_store.training_examples reads', () => {
+  const own = async (predicate: string) =>
+    (
+      await db.pg.query<{ held: boolean }>(
+        `SELECT COALESCE(${predicate}, false) AS held FROM "Image" img WHERE img.id = 1`
+      )
+    ).rows[0].held;
+  const listed = `(img.id)::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})`;
+
+  it.each([
+    ['an {id} object', `'[{"id": 1}]'`],
+    ['a bare id', `'[1]'`],
+    ['a string id', `'["1"]'`],
+  ])('an image a CsamReport lists as %s is listed', async (_label, images) => {
+    await db.pg.exec(`INSERT INTO "CsamReport" (images) VALUES (${images}::jsonb)`);
+    expect(await own(listed)).toBe(true);
+  });
+
+  it('an image no report lists is not (the control)', async () => {
+    await db.pg.exec(`INSERT INTO "CsamReport" (images) VALUES ('[2, {"id": 3}]'::jsonb)`);
+    expect(await own(listed)).toBe(false);
+  });
+
+  it('an image whose own pHash "BlockedImage" holds as CSAM carries a CSAM signal', async () => {
+    await db.pg.exec(`INSERT INTO "BlockedImage" VALUES (77, 'CSAM')`);
+    expect(await own(csamSignalImageSql('img'))).toBe(true);
+  });
+
+  it('a pHash blocked for another reason carries none (the control)', async () => {
+    await db.pg.exec(`INSERT INTO "BlockedImage" VALUES (77, 'TOS')`);
+    expect(await own(csamSignalImageSql('img'))).toBe(false);
   });
 });

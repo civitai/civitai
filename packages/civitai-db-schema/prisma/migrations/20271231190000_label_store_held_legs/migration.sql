@@ -198,7 +198,7 @@ WHERE c."trainable" AND s."excludedAt" IS NULL
   -- An image subject with no Image row is held back, since its flags can no longer be read.
   AND COALESCE(
 -- generated: labelStoreImageFlagsSql
-("img"."acceptableMinor" = false and "img"."poi" = false and "img"."minor" = false and ("img"."needsReview" is null or "img"."needsReview" not in ('minor', 'poi')))
+("img"."acceptableMinor" = false and "img"."poi" = false and "img"."minor" = false and ("img"."needsReview" is null or "img"."needsReview" not in ('minor', 'poi')) and (img.metadata ->> 'accountDeletionPriorNeedsReview' is null or img.metadata ->> 'accountDeletionPriorNeedsReview' not in ('minor', 'poi')))
 -- end generated
   , s."subjectType" <> 'image')
   AND (img."id" IS NULL OR COALESCE(held."notHeld", false));

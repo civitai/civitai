@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { childBrowsingTagIds, NsfwLevel } from '@civitai/shared';
+import { GRACE_PRIOR_NEEDS_REVIEW_KEY } from '@civitai/shared/account-deletion-grace';
 import { bootLabelStore } from './label-store.fixture';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -75,6 +76,28 @@ it('an image no leg holds is trainable (the control)', async () => {
   await run(`INSERT INTO "BlockedImage" VALUES (88, 'CSAM')`);
 
   expect(await trainable()).toEqual(IN);
+});
+
+describe('a minor or real-person review moved aside by a grace block', () => {
+  const prior = (value: string) =>
+    run(`UPDATE "Image" SET "metadata" = jsonb_build_object('${GRACE_PRIOR_NEEDS_REVIEW_KEY}', '${value}')
+         WHERE "id" = ${IMAGE}`);
+
+  it.each(['minor', 'poi'])(
+    '%s: leaves training, and returns when the record goes',
+    async (review) => {
+      await prior(review);
+      await expectHeldAtReadTime();
+
+      await run(`UPDATE "Image" SET "metadata" = '{}' WHERE "id" = ${IMAGE}`);
+      expect(await trainable()).toEqual(IN);
+    }
+  );
+
+  it('another recorded review holds nothing (the control)', async () => {
+    await prior('tag');
+    expect(await trainable()).toEqual(IN);
+  });
 });
 
 describe('held by its own row or its owner', () => {

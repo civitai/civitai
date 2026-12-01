@@ -33,6 +33,7 @@ const SOURCE_TABLES = `
     "url" text NOT NULL,
     "pHash" bigint,
     "meta" jsonb,
+    "metadata" jsonb NOT NULL DEFAULT '{}',
     "needsReview" text,
     "blockedFor" text,
     "ingestion" text NOT NULL DEFAULT 'Scanned',
