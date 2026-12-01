@@ -1163,7 +1163,7 @@ export type BlockWorkflowSnapshot = {
    *     token's domain ceiling cut to the viewer's own browsing level), or above a
    *     cap the site itself put on the workflow, or a `MatureContent` block.
    *     `'unrated'`: no rating will ever arrive (an `imageResourceTraining` sample, a
-   *     3D mesh on a finished step with no rating source) and one could restrict it —
+   *     non-GLB 3D mesh on a finished step with no rating source) and one could restrict it —
    *     terminal, fail closed. `'unrecognised_url'`: host media serving is on and the
    *     host could not issue a media url for the output. Treat an unknown reason like
    *     `'ceiling'`.
