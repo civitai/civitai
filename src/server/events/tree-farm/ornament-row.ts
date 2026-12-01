@@ -4,6 +4,9 @@ import { TREE_CAPACITY, TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm
 import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
 import { normalizeStickerPlacement } from '~/shared/utils/sticker-placement';
 
+/** The start of the current UTC day: the once-a-day window and the line's daily counts. */
+export const utcDayStartSql = Prisma.sql`date_trunc('day', now() AT TIME ZONE 'UTC')`;
+
 /** SQL twin of `isOrnamentData`, over the Cosmetic row aliased `c`. */
 export const ornamentCosmeticSql = (c: Prisma.Sql = Prisma.raw('c')) =>
   Prisma.sql`(${c}.data ->> 'event' = ${TREE_FARM_2026_EVENT} AND (${c}.data ->> 'ornament')::boolean IS TRUE)`;
@@ -35,7 +38,7 @@ export const ornamentOnImageSql = (imageId: Prisma.Sql) =>
 export const hungTodaySql = (placerId: Prisma.Sql, cosmeticId: Prisma.Sql) =>
   Prisma.sql`p."placerId" = ${placerId}
     AND p.free = true
-    AND p."createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC')
+    AND p."createdAt" >= ${utcDayStartSql}
     AND p.data ->> 'waiver' = ${EVENT_WAIVER}
     AND p.data ->> 'event' = ${TREE_FARM_2026_EVENT}
     AND (p.data ->> 'cosmeticId')::int = ${cosmeticId}`;
