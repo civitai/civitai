@@ -15,12 +15,14 @@ import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import type { FeedGoForwardOutcome } from '~/server/prom/feed-go-forwarder.metrics';
 import type {
   FeedGoForwarderConfig,
+  FeedGoForwardRestRoute,
   FeedGoForwardRoute,
   ForwardResponse,
   ForwardRestResponse,
   ForwardSend,
 } from '~/server/trpc/feed-go-forwarder';
 import {
+  FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES,
   createFeedGoForwarder,
   forwardTimeoutMs,
   nodeSend,
@@ -33,13 +35,17 @@ type QueryLike = Partial<Record<string, string | string[]>>;
 const BASE = 'http://feed-go.test:8080';
 const UNAVAILABLE = 'This service is temporarily unavailable — please retry.';
 
-function harness(over: Partial<FeedGoForwarderConfig> = {}) {
+function harness(
+  over: Partial<FeedGoForwarderConfig> = {},
+  restQueryTokenRoutes?: ReadonlySet<FeedGoForwardRestRoute>
+) {
   const config: FeedGoForwarderConfig = { base: new URL(BASE), ...over };
   const records: [FeedGoForwardRoute, FeedGoForwardOutcome, string | undefined][] = [];
   const send = vi.fn<ForwardSend>();
   const fwd = createFeedGoForwarder({
     config,
     send,
+    restQueryTokenRoutes,
     record: (route, outcome, reason) => records.push([route, outcome, reason]),
   });
   const call = (n = 0) => {
@@ -210,7 +216,17 @@ describe('callTrpc', () => {
 
     it('adds nothing when the first value is empty (`?token=&token=k` is no credential to the app)', async () => {
       const { call } = await forwarded({ headers: {}, query: { token: ['', 'k'] } });
-      expect(call().url).toBe(`http://feed-go.test:8080/api/trpc/model.getAll?${INPUT}`);
+      expect(call().url).toBe(
+        `http://feed-go.test:8080/api/trpc/model.getAll?${INPUT}&token=&token=k`
+      );
+      expect(call().headers.authorization).toBeUndefined();
+    });
+
+    it('passes every value on when the first cannot be sent as a header, so Go hands it back', async () => {
+      const { call } = await forwarded({ headers: {}, query: { token: ['a b', 'k'] } });
+      expect(call().url).toBe(
+        `http://feed-go.test:8080/api/trpc/model.getAll?${INPUT}&token=a+b&token=k`
+      );
       expect(call().headers.authorization).toBeUndefined();
     });
 
@@ -479,12 +495,18 @@ describe('serveRest', () => {
   });
 
   describe('a ?token= credential', () => {
-    async function forwarded(url: string, headers: Record<string, string> = {}) {
-      const h = harness();
+    // `v1-models` opted in here only; the shipped opt-in set is empty (pinned below).
+    async function forwarded(
+      url: string,
+      headers: Record<string, string> = {},
+      route: FeedGoForwardRestRoute = 'v1-models',
+      optIn: ReadonlySet<FeedGoForwardRestRoute> = new Set(['v1-models'])
+    ) {
+      const h = harness({}, optIn);
       h.send.mockResolvedValueOnce(goAnswer(200, '{"items":[]}'));
       const { res } = recorder();
       await h.fwd.serveRest({
-        route: 'v1-models',
+        route,
         req: { method: 'GET', url, headers: { host: 'civitai.example', ...headers }, query: {} },
         res,
       });
@@ -504,6 +526,27 @@ describe('serveRest', () => {
         'x-feed-go-no-handback': '1',
       });
       expect(records).toEqual([['v1-models', 'served', undefined]]);
+    });
+
+    it('converts on no REST route by default', () => {
+      expect([...FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES]).toEqual([]);
+    });
+
+    it('passes v1-models-id ?token= through unchanged, adding no Authorization (default opt-in set)', async () => {
+      const { call } = await forwarded(
+        '/api/v1/models/42?token=abc123',
+        {},
+        'v1-models-id',
+        FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES
+      );
+      expect(call().url).toBe('http://feed-go.test:8080/api/v1/models/42?token=abc123');
+      expect(call().headers).toEqual({ host: 'civitai.example', 'x-feed-go-no-handback': '1' });
+    });
+
+    it("reads no token past a `#`, as the app's URL parse ends the query there", async () => {
+      const { call } = await forwarded('/api/v1/models?a=1#&token=k');
+      expect(call().url).toBe('http://feed-go.test:8080/api/v1/models?a=1#&token=k');
+      expect(call().headers.authorization).toBeUndefined();
     });
 
     it('drops an escaped `token` key too, and the `?` when nothing else is left', async () => {
@@ -561,6 +604,7 @@ describe('serveRest', () => {
         send: h.send,
         record: (route, outcome, reason) => recorded.push([route, outcome, reason]),
         observeCall: (route, outcome, seconds) => observed.push([route, outcome, seconds]),
+        restQueryTokenRoutes: new Set(['v1-models']),
       });
       const { res } = recorder();
       await fwd.serveRest({
