@@ -363,6 +363,12 @@ describe('a hold on its post, model or owner', () => {
       expect(await trainable()).toEqual(IN);
     });
 
+    it('holds on a post with no model version too', async () => {
+      await run(`UPDATE "Post" SET "modelVersionId" = NULL,
+        "metadata" = '{"unpublishedReason": "${CSAM_HOLD_POST_UNPUBLISH_REASON}"}'`);
+      await expectHeldAtReadTime();
+    });
+
     it('a post unpublished for another reason holds nothing (the control)', async () => {
       await run(`UPDATE "Post" SET "metadata" = '{"unpublishedReason": "other"}'`);
       expect(await trainable()).toEqual(IN);
