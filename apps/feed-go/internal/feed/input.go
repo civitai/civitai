@@ -6,6 +6,7 @@ package feed
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -161,6 +162,26 @@ var unsupportedKeys = []string{
 func UnsupportedInputKeys() []string { return append([]string(nil), unsupportedKeys...) }
 
 var knownSorts = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true, SortNewest: true, SortOldest: true}
+
+// imageSortValues are ImageSort's values (src/server/common/enums.ts), the input schemas'
+// `z.enum(ImageSort)`: knownSorts plus the collection-only Random and Recently Added.
+var imageSortValues = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true,
+	SortNewest: true, SortOldest: true, SortRandom: true, SortRecentlyAdded: true}
+
+// sortRefusal marks an `input-sort` fallback whose value is outside ImageSort: the input schema
+// refuses it (Node's BAD_REQUEST before the handler runs). SortOutsideSchema reads it.
+type sortRefusal struct{ error }
+
+func (e sortRefusal) Unwrap() error { return e.error }
+
+// SortOutsideSchema reports whether err is a `sort` the input schema's ImageSort enum refuses (not one
+// of its values, or not a string): Node's 400 whatever else the input holds, as opposed to Random or
+// Recently Added outside a collection, which the app answers later, on its own path.
+func SortOutsideSchema(err error) bool {
+	var r sortRefusal
+	return errors.As(err, &r)
+}
+
 var knownPeriods = map[string]bool{"AllTime": true, "Day": true, "Week": true, "Month": true, "Year": true}
 
 // GalleryPorts are the gallery's (image.getImagesAsPostsInfinite) input shapes ported behind their own
@@ -442,9 +463,15 @@ func parseInput(m map[string]any, unsupported []string, absent map[string]bool, 
 		}
 	}
 	if v, ok := m["sort"]; ok && v != nil {
-		s, _ := v.(string)
+		s, isStr := v.(string)
 		if !knownSorts[s] {
-			return nil, fallback.NewfSafe("input-sort", fallback.Token(s), "%v", v)
+			fb := fallback.NewfSafe("input-sort", fallback.Token(s), "%v", v)
+			if !isStr || !imageSortValues[s] {
+				// Outside the ImageSort enum (a string that is not one of its values, or not a string):
+				// the schema's own refusal, whatever else the input holds.
+				return nil, sortRefusal{fb}
+			}
+			return nil, fb
 		}
 		in.Sort = s
 	}

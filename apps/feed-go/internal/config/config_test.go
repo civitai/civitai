@@ -641,9 +641,13 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME",
 		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR",
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS",
+		"FEED_GO_INFINITE_ANSWER_FEED_REFUSED",
+		"FEED_GO_INFINITE_SERVE_USERNAME_MISS",
+		"FEED_GO_INFINITE_ANSWER_INPUT_SORT",
 	}
 	read := func(c *Config) []bool {
-		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys}
+		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys,
+			c.InfiniteAnswerFeedRefused, c.InfiniteServeUsernameMiss, c.InfiniteAnswerInputSort}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")

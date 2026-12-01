@@ -807,6 +807,9 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
+		if s.Infinite.Ports.AnswerInputSort && feed.SortOutsideSchema(err) && false {
+			return feed.InfiniteRequest{}, nil, false, s.inputSortAfterViewer(ctx, r, err)
+		}
 		return feed.InfiniteRequest{}, nil, false, err
 	}
 	crawler := verifiedCrawler(r)
