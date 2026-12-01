@@ -5844,9 +5844,10 @@ an unknown label fails startup, and so does a listed route whose fallback URL is
 hand-back-off route still needs its `FEED_GO_*_FALLBACK_URL` (`FEED_GO_FALLBACK_URL` for the tRPC
 routes, `FEED_GO_V1_FALLBACK_URL`, `FEED_GO_V1_IMAGES_FALLBACK_URL`, `FEED_GO_SEARCH_FALLBACK_URL`):
 it decides that the route is mounted at all (`publicRoutes`; without it a REST route is the mux's 404
-and a tRPC route answers its own `INTERNAL_SERVER_ERROR` before any hand-back), and it is never
-dialled once the route is listed. For a listed route, every request that would be handed back is answered
-here instead with an explicit 503 (`handback_off.go`), and nothing is proxied:
+and a tRPC route answers its own `INTERNAL_SERVER_ERROR` before any hand-back), and it is still
+dialled for the routes the app keeps under the route's prefix (below), so it must point at the live
+app. For a listed route, every other request that would be handed back is answered here instead with an
+explicit 503 (`handback_off.go`), and is not proxied:
 
 - tRPC: the tRPC error envelope of `SERVICE_UNAVAILABLE` (HTTP 503) for one unbatched query, in the
   request's write format, after the `next.config.mjs` headers, as the route writes its other errors;
@@ -5912,6 +5913,13 @@ configured server domain (`config.AllowedOriginHosts`), so the request's own hos
 budget, 91 s for the four routes that may run under `NodeParityBudget` (`model.getAll`,
 `image.getInfinite`, `/api/v1/images`, the `/api/v1/models` list), so this service's own budget ends a
 call first.
+
+**Routes the app keeps under a public route's prefix.** Two of the app's static pages sit under a
+prefix a public route takes: site search's `/api/search/token` (the browser's search token) and
+`/api/v1/models/com-face`. Deleting the route's implementation keeps them, so they are always handed
+back to the app, whatever `FEED_GO_HANDBACK_OFF` says (`nodeKeptPath`, matched as Next matches a static
+route: decoded, case-sensitive, with or without a trailing slash). The no-hand-back header still wins
+on them; the forwarder never sends one there.
 
 **Deploy order.** A release of this service containing the switch and the header must be live before
 any route-deletion PR merges; the switch is then set for the route in the same rollout that removes its
