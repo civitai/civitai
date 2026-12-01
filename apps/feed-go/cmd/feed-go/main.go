@@ -1082,6 +1082,8 @@ func run(log *slog.Logger) error {
 		SearchAnswerRegionBlocked: sc.AnswerRegionBlocked,
 		// FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH: the wrapper's 405 / preflight on an escaped path too.
 		SearchAnswerMethodEscapedPath: sc.AnswerMethodEscapedPath,
+		// FEED_GO_SEARCH_SERVE_CREDENTIAL: an API key's site search decided here, as the wrapper decides it.
+		SearchServeCredential: sc.ServeCredential,
 		// FEED_GO_SEARCH_ANSWER_INVALID: the route's 400 / 404 / 403 to a request it refuses, written here.
 		SearchAnswerInvalid: sc.AnswerInvalid,
 		// FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION: the backend's 4xx passed through as Node passes it.
@@ -1272,7 +1274,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH", sc.AnswerMethodEscapedPath,
 		"FEED_GO_SEARCH_ANSWER_INVALID", sc.AnswerInvalid,
 		"FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION", sc.AnswerUpstreamRejection,
-		"FEED_GO_SEARCH_ANSWER_RATE_LIMITED", sc.AnswerRateLimited)
+		"FEED_GO_SEARCH_ANSWER_RATE_LIMITED", sc.AnswerRateLimited,
+		"FEED_GO_SEARCH_SERVE_CREDENTIAL", sc.ServeCredential)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)
 	log.Info("blocked-region requests answered here (451) instead of handed back", "FEED_GO_ANSWER_REGION_BLOCKED", cfg.AnswerRegionBlocked)
 	// pprof only on the internal listener, and only with FEED_GO_PPROF set (default off).

@@ -193,6 +193,10 @@ func (s *Server) observeSearchServable(endpoint string, r *http.Request, err err
 func (s *Server) searchPreCompute(r *http.Request) error {
 	if regionMatches(s.RegionBlockRules, r) {
 		if why := searchRegionUndecided(r); why != "" {
+			if why == "credential" {
+				// An API key the wrapper resolves without refusing (FEED_GO_SEARCH_SERVE_CREDENTIAL).
+				return s.searchRegionCredential(r)
+			}
 			return fallback.Safef("region-blocked", "%s", why)
 		}
 		return errRegionBlocked
@@ -252,18 +256,23 @@ func searchRegionDecided(err error) bool {
 }
 
 // writeSearchRegionBlocked writes Node's answer to a blocked region on this route, for a request
-// searchRegionUndecided passed: the wrapper's headers (searchWrapperHeaders, uncredentialed: next.config's,
-// `Vary: Authorization`, the CORS headers), the wrapper's public Cache-Control (addPublicCacheHeaders,
-// its default max-age: the request carries no credential and no verified crawler), then the API
-// policy's status, Content-Type and body (applyApiRequestPolicy's `res.end`: no ETag). Plus
-// X-Feed-Go-Served: go; X-Handled-By (the app's pod name) is not written, as on every answer.
-func writeSearchRegionBlocked(w http.ResponseWriter) {
+// searchRegionUndecided passed (or, with an API key, searchRegionCredential): the wrapper's headers
+// (searchWrapperHeaders: next.config's, the Vary the credential picks, the CORS headers), the wrapper's
+// Cache-Control (for a credential PRIVATE_CACHE_CONTROL, else addPublicCacheHeaders at its default
+// max-age: a verified crawler is never decided here), then the API policy's status, Content-Type and
+// body (applyApiRequestPolicy's `res.end`: no ETag). Plus X-Feed-Go-Served: go; X-Handled-By (the app's
+// pod name) is not written, as on every answer.
+func writeSearchRegionBlocked(w http.ResponseWriter, credentialed bool) {
 	ans := apipolicy.RegionBlockResponse()
 	h := w.Header()
-	for _, x := range searchWrapperHeaders(false) {
+	for _, x := range searchWrapperHeaders(credentialed) {
 		h.Set(x.Name, x.Value)
 	}
-	h.Set("Cache-Control", searchPublicCacheControl)
+	if credentialed {
+		h.Set("Cache-Control", searchPrivateCacheControl)
+	} else {
+		h.Set("Cache-Control", searchPublicCacheControl)
+	}
 	h.Set("Content-Type", ans.ContentType)
 	h.Set("Content-Length", strconv.Itoa(len(ans.Body)))
 	h.Set(ServedByHeader, ServedByGo)
@@ -558,7 +567,8 @@ func searchJSONBody(r *http.Request) error {
 }
 
 // searchCompute is the route's compute, the shadow's and the public route's alike (serving tells them
-// apart). In order: the method, the path, any API credential (`bearer-token`), on the public route an
+// apart). In order: the method, the path, any API credential (`bearer-token`, unless
+// FEED_GO_SEARCH_SERVE_CREDENTIAL lets the session decide it: searchCredential), on the public route an
 // `etag` query (`search-etag`: MixedAuthEndpoint may add X-Expires from its database), the body, the
 // session (a banned one is Node's 403: `search-banned`), the profanity refusal civitai.com applies
 // (`search-profanity`, searchProfane), the viewer, the rate limit (public route only), then the port.
@@ -582,8 +592,9 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 				return nil, err
 			}
 		}
-		if len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery) {
-			return nil, fallback.New("bearer-token")
+		// An API credential: decided by the session below only with FEED_GO_SEARCH_SERVE_CREDENTIAL.
+		if err := s.searchCredential(r, serving); err != nil {
+			return nil, err
 		}
 		etag := etagChecked(r)
 		if etag {
@@ -936,7 +947,7 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 		// A blocked region the wrapper passes to the handler unchanged (FEED_GO_SEARCH_ANSWER_REGION_BLOCKED):
 		// the handler's 451 with the wrapper's headers. Nothing was charged (the compute never ran).
 		if s.SearchAnswerRegionBlocked && searchRegionDecided(err) {
-			writeSearchRegionBlocked(w)
+			writeSearchRegionBlocked(w, v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery))
 			setOutcome(span, OutcomeRegionBlocked)
 			s.Metrics.Requests.WithLabelValues(EndpointSearch, "serve", OutcomeRegionBlocked).Inc()
 			tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(EndpointSearch, "serve", OutcomeRegionBlocked), time.Since(start).Seconds())

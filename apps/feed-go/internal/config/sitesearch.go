@@ -67,6 +67,13 @@ type SiteSearch struct {
 	// AnswerMethod, a non-POST request to an escaped path Next still routes to the route is answered
 	// as the wrapper answers it; off, it is the `search-method-path` hand-back.
 	AnswerMethodEscapedPath bool
+	// ServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public request carrying an API
+	// key in its Authorization header is decided as the Node route's wrapper decides it (the key's
+	// session, server.searchCredential) instead of handed back (`bearer-token`); with
+	// AnswerRegionBlocked, a blocked region's request with such a key gets the handler's 451 with the
+	// wrapper's credentialed headers. Inert without FEED_GO_BEARER_AUTH (no key is resolved). A
+	// `?token=` stays handed back.
+	ServeCredential bool
 	// AnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): a public POST whose body the route's
 	// schema certainly refuses (400 invalid_search_request), to a path the route's catch-all receives
 	// but does not answer (404 not_found), or naming an index the route does not search (403
@@ -107,6 +114,7 @@ func LoadSiteSearch() SiteSearch {
 		AnswerMethod:            boolEnv("FEED_GO_SEARCH_ANSWER_METHOD", false),
 		AnswerRegionBlocked:     boolEnv("FEED_GO_SEARCH_ANSWER_REGION_BLOCKED", false),
 		AnswerMethodEscapedPath: boolEnv("FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH", false),
+		ServeCredential:         boolEnv("FEED_GO_SEARCH_SERVE_CREDENTIAL", false),
 		AnswerInvalid:           boolEnv("FEED_GO_SEARCH_ANSWER_INVALID", false),
 		AnswerUpstreamRejection: boolEnv("FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION", false),
 		AnswerRateLimited:       boolEnv("FEED_GO_SEARCH_ANSWER_RATE_LIMITED", false),

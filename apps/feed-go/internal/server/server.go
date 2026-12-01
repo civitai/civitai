@@ -494,6 +494,12 @@ type Server struct {
 	// (searchRoutedEscaped: `GET /api/search/My%20Video%20(1).mp4`) gets the wrapper's answer too,
 	// instead of the `search-method-path` hand-back.
 	SearchAnswerMethodEscapedPath bool
+	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
+	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
+	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
+	// hand-back; with SearchAnswerRegionBlocked a blocked region's request with such a key gets the
+	// handler's 451 (searchRegionCredential). A `?token=` with no Authorization line is still handed back.
+	SearchServeCredential bool
 	// SearchAnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): the route's 400 to a body its
 	// schema certainly refuses, its 404 to a path its catch-all does not answer and its 403 to an index
 	// it does not search, written here (nodeanswer.SearchInvalid) after the rate limit and the
