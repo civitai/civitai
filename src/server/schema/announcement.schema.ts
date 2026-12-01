@@ -3,6 +3,7 @@ import { paginationSchema } from '~/server/schema/base.schema';
 import { DomainColor } from '~/shared/utils/prisma/enums';
 import { imageReferenceInputSchema } from '~/server/schema/image.schema';
 import { isHttpUrl } from '~/utils/url-helpers';
+import { MAX_ANNOUNCEMENT_DISMISSALS_PER_REQUEST } from '~/shared/constants/announcement.constants';
 
 export const domainColorEnum = z.enum(DomainColor);
 
@@ -72,12 +73,6 @@ export type GetAnnouncementsPagedSchema = z.infer<typeof getAnnouncementsPagedSc
 export const getAnnouncementsPagedSchema = paginationSchema.extend({
   domain: domainColorEnum.optional(),
 });
-
-/**
- * One request's worth of dismissals. The notifications panel's dismiss-all is the widest real
- * caller and it dismisses what is on screen; anything larger is not a user action.
- */
-export const MAX_ANNOUNCEMENT_DISMISSALS_PER_REQUEST = 100;
 
 export type DismissAnnouncementsSchema = z.infer<typeof dismissAnnouncementsSchema>;
 export const dismissAnnouncementsSchema = z.object({

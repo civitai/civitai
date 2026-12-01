@@ -1,4 +1,5 @@
 import { SegmentedControl, Stack, Title } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { BountiesInfinite } from '~/components/Bounty/Infinite/BountiesInfinite';
@@ -63,6 +64,6 @@ function BountiesPage() {
 
 export default Page(BountiesPage, {
   InnerLayout: FeedLayout,
-  announcements: true,
+  announcements: <Announcements className="mb-3" />,
   subNav: <SubNav2 filters={<BountyFeedFilters ml="auto" />} />,
 });
