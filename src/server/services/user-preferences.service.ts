@@ -731,11 +731,15 @@ async function toggleHiddenTags({
     const unseen = tagIds.filter((id) => !existing.includes(id));
     // A tag deleted since the client listed it has no row to reference; inserting it
     // fails the whole batch on the foreign key.
-    const toCreate = unseen.length
-      ? (await dbWrite.tag.findMany({ where: { id: { in: unseen } }, select: { id: true } })).map(
-          (x) => x.id
-        )
-      : [];
+    let toCreate: number[] = [];
+    if (unseen.length) {
+      // primary: guards the insert below; the foreign key is checked on the primary.
+      const live = await dbWrite.tag.findMany({
+        where: { id: { in: unseen } },
+        select: { id: true },
+      });
+      toCreate = live.map((x) => x.id);
+    }
     // if hidden === true, then I only need to create non-existing tagEngagements, no need to remove an engagements
     const toDelete = hidden ? [] : tagIds.filter((id) => existingHidden.includes(id));
 
