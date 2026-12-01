@@ -75,7 +75,7 @@ export default function CrucibleCreate() {
 
   const handleSubmit = (values: CrucibleCreateFormValues) => {
     const { coverImage, ...input } = toCrucibleSubmitValues(values);
-    // The field is hidden without the flag, so a draft restored from before it was withdrawn can't be cleared by hand.
+    // Hidden without the flag, so a restored draft's images can't be cleared by hand; drop them.
     if (!features.crucibleStartingImages) delete input.startingImages;
     if (!coverImage) {
       showErrorNotification({

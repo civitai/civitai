@@ -23,10 +23,11 @@ export function CrucibleStartingImagesStrip({
   requiredVersionIds: number[];
 }) {
   const browsingLevel = useBrowsingLevelDebounced();
-  const { data: resources } = trpc.generation.getResourceDataByIds.useQuery(
-    { ids: requiredVersionIds },
-    { enabled: canEdit && requiredVersionIds.length > 0 }
-  );
+  const { data: resources, isLoading: engineLoading } =
+    trpc.generation.getResourceDataByIds.useQuery(
+      { ids: requiredVersionIds },
+      { enabled: canEdit && requiredVersionIds.length > 0 }
+    );
   const engine = getCrucibleEditEngine(
     (resources ?? [])
       .filter((resource) => resource.canGenerate || resource.substitute?.canGenerate)
@@ -66,6 +67,8 @@ export function CrucibleStartingImagesStrip({
                 size="compact-xs"
                 variant="light"
                 leftSection={<IconWand size={12} />}
+                // Until the required models load, a click would open the default edit engine.
+                loading={engineLoading}
                 onClick={() =>
                   startRemix({
                     kind: 'edit',
