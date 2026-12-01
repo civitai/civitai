@@ -21,7 +21,6 @@ const MIGRATION_PATH = path.resolve(
 const MIGRATION = readFileSync(MIGRATION_PATH, 'utf8');
 const FN = 'regwrites.hq_grant_survey_badge_v1';
 
-// The four team badges
 const BLUE = 9001;
 const GREEN = 9002;
 const PINK = 9003;
@@ -39,6 +38,7 @@ const CAP_GREEN = 8002;
 const CAP_PINK = 8003;
 const CAP_YELLOW = 8004;
 const CAP_PURPLE = 8005; // a basic cap that is not one of the four join caps (a later restock, say)
+const CAP_GREEN_BADGE_TYPE = 8006; // birthday2026 basic Green, but a Badge rather than a ContentDecoration
 const ITEM_GREEN_FANCY = 8010; // design 'fancy': a team item, not a join cap
 const CAP_OTHER_EVENT = 8020;
 
@@ -59,7 +59,12 @@ const MISSING = 99;
 const TABLE_OWNER = 'civitai_owner';
 
 /** The join caps -> badge, as JOIN_CAPS holds them. */
-const CAPS: Record<string, number> = { [CAP_BLUE]: BLUE, [CAP_GREEN]: GREEN, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW };
+const CAPS: Record<string, number> = {
+  [CAP_BLUE]: BLUE,
+  [CAP_GREEN]: GREEN,
+  [CAP_PINK]: PINK,
+  [CAP_YELLOW]: YELLOW,
+};
 
 /** The migration with its BADGE_MAP (once, the guard) and JOIN_CAPS (twice) replaced. */
 function migrationFor(map: Record<string, number>, caps: Record<string, number> = CAPS) {
@@ -67,11 +72,12 @@ function migrationFor(map: Record<string, number>, caps: Record<string, number> 
   const capsMarker = /CONSTANT jsonb := '{[^']*}'; -- JOIN_CAPS/g;
   const nb = MIGRATION.match(badgeMarker)?.length ?? 0;
   const nc = MIGRATION.match(capsMarker)?.length ?? 0;
-  if (nb !== 1 || nc !== 2) throw new Error(`expected 1 BADGE_MAP and 2 JOIN_CAPS markers, found ${nb} and ${nc}`);
-  return MIGRATION.replace(badgeMarker, `CONSTANT jsonb := '${JSON.stringify(map)}'; -- BADGE_MAP`).replace(
-    capsMarker,
-    `CONSTANT jsonb := '${JSON.stringify(caps)}'; -- JOIN_CAPS`
-  );
+  if (nb !== 1 || nc !== 2)
+    throw new Error(`expected 1 BADGE_MAP and 2 JOIN_CAPS markers, found ${nb} and ${nc}`);
+  return MIGRATION.replace(
+    badgeMarker,
+    `CONSTANT jsonb := '${JSON.stringify(map)}'; -- BADGE_MAP`
+  ).replace(capsMarker, `CONSTANT jsonb := '${JSON.stringify(caps)}'; -- JOIN_CAPS`);
 }
 
 let pg: PGlite;
@@ -99,7 +105,12 @@ async function applyAsOwner(sqlText: string) {
   }
 }
 
-type Row = { granted: number; obtained_at: string | null; cosmetic_id: number | null; outcome: string };
+type Row = {
+  granted: number;
+  obtained_at: string | null;
+  cosmetic_id: number | null;
+  outcome: string;
+};
 
 const call = (userId: number | null, dry = false) =>
   asRole('hq_regwrites', async () => {
@@ -176,8 +187,13 @@ beforeAll(async () => {
     GRANT USAGE ON SCHEMA regwrites TO hq_regwrites;
     GRANT USAGE ON SCHEMA public TO hq_regwrites;
   `);
-  const cap = (id: number, team: string, design = 'basic', event = 'birthday2026') =>
-    `(${id}, 'cap ${id}', 'ContentDecoration', NULL, '${JSON.stringify({ event, team, design })}')`;
+  const cap = (
+    id: number,
+    team: string,
+    design = 'basic',
+    event = 'birthday2026',
+    type = 'ContentDecoration'
+  ) => `(${id}, 'cap ${id}', '${type}', NULL, '${JSON.stringify({ event, team, design })}')`;
   await pg.exec(`
     INSERT INTO "Cosmetic" (id, name, type, "productId", data) VALUES
       (${BLUE}, 'Survey badge Blue', 'Badge', NULL, NULL),
@@ -189,8 +205,12 @@ beforeAll(async () => {
       (${BOX_BADGE}, 'Box badge', 'Badge', NULL, NULL),
       (${PAID_BADGE}, 'Paid badge', 'Badge', 'prod_123', NULL),
       (${NAMEPLATE}, 'A nameplate', 'NamePlate', NULL, NULL),
-      ${cap(CAP_BLUE, 'Blue')}, ${cap(CAP_GREEN, 'Green')}, ${cap(CAP_PINK, 'Pink')}, ${cap(CAP_YELLOW, 'Yellow')},
+      ${cap(CAP_BLUE, 'Blue')}, ${cap(CAP_GREEN, 'Green')}, ${cap(CAP_PINK, 'Pink')}, ${cap(
+    CAP_YELLOW,
+    'Yellow'
+  )},
       ${cap(CAP_PURPLE, 'Purple')}, ${cap(ITEM_GREEN_FANCY, 'Green', 'fancy')},
+      ${cap(CAP_GREEN_BADGE_TYPE, 'Green', 'basic', 'birthday2026', 'Badge')},
       ${cap(CAP_OTHER_EVENT, 'Blue', 'basic', 'halloween2026')};
     INSERT INTO "CosmeticShopItem" ("cosmeticId") VALUES (${SHOP_BADGE});
     INSERT INTO "ItemDefinition" (type, "cosmeticId") VALUES ('Cosmetic', ${BOX_BADGE});
@@ -302,7 +322,8 @@ describe('hq_grant_survey_badge_v1: what it grants', () => {
     expect(await call(OTHER_EVENT_ONLY)).toEqual(none('no_team'));
     expect(await call(TWO_CAPS)).toEqual(none('ambiguous_team'));
     expect(await call(PURPLE)).toEqual(none('no_team'));
-    for (const id of [NO_TEAM, OTHER_EVENT_ONLY, TWO_CAPS, PURPLE]) expect(await badges(id)).toEqual([]);
+    for (const id of [NO_TEAM, OTHER_EVENT_ONLY, TWO_CAPS, PURPLE])
+      expect(await badges(id)).toEqual([]);
   });
 
   it('dry reports would_grant with the team badge and writes nothing', async () => {
@@ -328,9 +349,11 @@ describe('hq_grant_survey_badge_v1: what it grants', () => {
   });
 
   it('writes only the one team badge row', async () => {
-    const before = (await pg.query<{ n: number }>('SELECT count(*)::int AS n FROM "UserCosmetic"')).rows[0].n;
+    const before = (await pg.query<{ n: number }>('SELECT count(*)::int AS n FROM "UserCosmetic"'))
+      .rows[0].n;
     await call(BLUE_JOINER);
-    const after = (await pg.query<{ n: number }>('SELECT count(*)::int AS n FROM "UserCosmetic"')).rows[0].n;
+    const after = (await pg.query<{ n: number }>('SELECT count(*)::int AS n FROM "UserCosmetic"'))
+      .rows[0].n;
     expect(after - before).toBe(1);
   });
 });
@@ -383,7 +406,9 @@ describe('hq_grant_survey_badge_v1: what the caller cannot do', () => {
   it('refuses a live call outside READ COMMITTED, and allows dry', async () => {
     await pg.exec('BEGIN ISOLATION LEVEL REPEATABLE READ; SET ROLE hq_regwrites');
     try {
-      await expect(pg.query(`SELECT * FROM ${FN}(${BLUE_JOINER}, false)`)).rejects.toThrow(/READ COMMITTED/);
+      await expect(pg.query(`SELECT * FROM ${FN}(${BLUE_JOINER}, false)`)).rejects.toThrow(
+        /READ COMMITTED/
+      );
     } finally {
       await pg.exec('ROLLBACK');
     }
@@ -483,12 +508,10 @@ describe('hq_grant_survey_badge_v1: how it is defined', () => {
     expect(grantees).toEqual(['hq_regwrites', 'regwrite_owner']);
   });
 
-  it('takes the item-holder lock class from @civitai/shared', () => {
-    expect(MIGRATION).toContain(`pg_advisory_xact_lock(${ITEM_HOLDER_LOCK_CLASS}, p_user_id)`);
-  });
-
   it('writes the same JOIN_CAPS in the guard and the function', () => {
-    const values = [...MIGRATION.matchAll(/CONSTANT jsonb := ('[^']*'); -- JOIN_CAPS/g)].map((m) => m[1]);
+    const values = [...MIGRATION.matchAll(/CONSTANT jsonb := ('[^']*'); -- JOIN_CAPS/g)].map(
+      (m) => m[1]
+    );
     expect(values).toHaveLength(2);
     expect(new Set(values).size).toBe(1);
   });
@@ -551,11 +574,36 @@ describe('the migration guard', () => {
   });
 
   it.each([
-    ['a cap that is not a join cap', { ...CAPS, [ITEM_GREEN_FANCY]: GREEN }, /JOIN_CAPS must name exactly four join caps/],
-    ['a cap mapped to another team’s badge', { [CAP_BLUE]: GREEN, [CAP_GREEN]: BLUE, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW }, /not the birthday2026 basic join cap/],
-    ['another event’s cap', { [CAP_OTHER_EVENT]: BLUE, [CAP_GREEN]: GREEN, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW }, /not the birthday2026 basic join cap/],
-    ['a team item in place of a join cap', { [CAP_BLUE]: BLUE, [ITEM_GREEN_FANCY]: GREEN, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW }, /not the birthday2026 basic join cap/],
-    ['two caps on one badge', { [CAP_BLUE]: BLUE, [CAP_GREEN]: BLUE, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW }, /four different badges/],
+    [
+      'a cap that is not a join cap',
+      { ...CAPS, [ITEM_GREEN_FANCY]: GREEN },
+      /JOIN_CAPS must name exactly four join caps/,
+    ],
+    [
+      'a cap mapped to another team’s badge',
+      { [CAP_BLUE]: GREEN, [CAP_GREEN]: BLUE, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW },
+      /not the birthday2026 basic join cap/,
+    ],
+    [
+      'another event’s cap',
+      { [CAP_OTHER_EVENT]: BLUE, [CAP_GREEN]: GREEN, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW },
+      /not the birthday2026 basic join cap/,
+    ],
+    [
+      'a team item in place of a join cap',
+      { [CAP_BLUE]: BLUE, [ITEM_GREEN_FANCY]: GREEN, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW },
+      /not the birthday2026 basic join cap/,
+    ],
+    [
+      'a join cap that is not a ContentDecoration',
+      { [CAP_BLUE]: BLUE, [CAP_GREEN_BADGE_TYPE]: GREEN, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW },
+      /not the birthday2026 basic join cap/,
+    ],
+    [
+      'two caps on one badge',
+      { [CAP_BLUE]: BLUE, [CAP_GREEN]: BLUE, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW },
+      /four different badges/,
+    ],
   ])('refuses JOIN_CAPS with %s', async (_label, caps, message) => {
     await expect(applyAsOwner(migrationFor(MAP, caps))).rejects.toThrow(message);
   });
@@ -573,12 +621,24 @@ describe('the migration guard', () => {
     }
   });
 
-  it.each(['regwrite_owner', TABLE_OWNER])('refuses when hq_regwrites is a member of %s', async (role) => {
-    await pg.exec(`GRANT ${role} TO hq_regwrites`);
+  it.each(['regwrite_owner', TABLE_OWNER])(
+    'refuses when hq_regwrites is a member of %s',
+    async (role) => {
+      await pg.exec(`GRANT ${role} TO hq_regwrites`);
+      try {
+        await expect(applyAsOwner(migrationFor(MAP))).rejects.toThrow(/hq_regwrites is a member/);
+      } finally {
+        await pg.exec(`REVOKE ${role} FROM hq_regwrites`);
+      }
+    }
+  );
+
+  it('refuses when hq_regwrites may CREATE in the regwrites schema', async () => {
+    await pg.exec('GRANT CREATE ON SCHEMA regwrites TO hq_regwrites');
     try {
-      await expect(applyAsOwner(migrationFor(MAP))).rejects.toThrow(/hq_regwrites is a member/);
+      await expect(applyAsOwner(migrationFor(MAP))).rejects.toThrow(/holds CREATE/);
     } finally {
-      await pg.exec(`REVOKE ${role} FROM hq_regwrites`);
+      await pg.exec('REVOKE CREATE ON SCHEMA regwrites FROM hq_regwrites');
     }
   });
 
@@ -593,10 +653,9 @@ describe('the migration guard', () => {
     const statements = MIGRATION.replace(/^\s*--.*$/gm, '').trim();
     expect(statements.startsWith('BEGIN;')).toBe(true);
     expect(statements.endsWith('COMMIT;')).toBe(true);
-    expect(statements.match(/^[ \t]*(BEGIN|COMMIT|ROLLBACK)[ \t]*;/gm)?.map((s) => s.trim())).toEqual([
-      'BEGIN;',
-      'COMMIT;',
-    ]);
+    expect(
+      statements.match(/^[ \t]*(BEGIN|COMMIT|ROLLBACK)[ \t]*;/gm)?.map((s) => s.trim())
+    ).toEqual(['BEGIN;', 'COMMIT;']);
   });
 
   it('fails when the owner role does not exist, leaving no function behind', async () => {

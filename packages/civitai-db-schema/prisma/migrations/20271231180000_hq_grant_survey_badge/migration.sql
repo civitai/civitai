@@ -3,7 +3,7 @@
 -- nothing else. The badge comes in four team colors; the function picks the completer's team's badge itself, from the
 -- event join cap they hold. The caller passes only a user id, so it cannot choose a team or a cosmetic.
 -- A stolen hq_regwrites password can therefore grant one of these four free badges (the holder's own team's), once,
--- to non-banned users who joined the event, one live call per transaction, and nothing more.
+-- to non-banned, non-deleted users who joined the event, one live call per transaction, and nothing more.
 --
 -- Apply MANUALLY, per environment, as the owner of "UserCosmetic" (from a superuser session: SET ROLE <that owner>;),
 -- never as a superuser: the file refuses. BEFORE applying, DevOps creates:
@@ -126,14 +126,11 @@ $$;
 --   cosmetic_id  the team badge granted or that would be granted, else NULL
 --   outcome      granted | would_grant | held (already holds one of the four) | ineligible (missing, banned or deleted)
 --                | no_team (no join cap) | ambiguous_team (join caps of two teams)
--- * p_user_id must be a positive int, and p_dry true or false; anything else raises.
--- * Dry takes no lock and writes nothing.
 -- * Live refuses a second live call in the same transaction (the lock below lasts until the transaction ends, so a
 --   loop over many ids would fill the shared lock table), and refuses any isolation level but READ COMMITTED (each
 --   check below must see what committed during the lock wait). It then takes the item-holder lock (class 0x49480001 =
 --   ITEM_HOLDER_LOCK_CLASS in @civitai/shared/item-holder-lock, the lock the moderator grant paths take), waiting at
 --   most 2s, and runs every check AFTER the lock, so a ban or a grant that lands during the wait is seen.
--- * One badge per person: holding any of the four, under any claimKey, means held.
 -- * obtainedAt is UTC whatever the session TimeZone, truncated to the column's milliseconds.
 -- * search_path is pg_catalog then pg_temp, and every table is schema-qualified, so a caller's TEMP table cannot
 --   stand in for one.
