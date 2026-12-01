@@ -106,7 +106,7 @@ const COLLABORATORS_REFUSED = "App collaborators can't be changed while imperson
 const TRANSFER_REFUSED = "App ownership can't be transferred while impersonating";
 
 /** Ahead of the rate limit, so a refused impersonated call is not counted against the user. */
-const refuseWhileImpersonating = (message: string) =>
+const rejectImpersonation = (message: string) =>
   middleware(({ ctx, next }) => {
     assertNotImpersonating(ctx, message);
     return next();
@@ -122,7 +122,7 @@ export const appCollaboratorsRouter = router({
    * (notification only). Rate-limited so an owner cannot spray invitations.
    */
   invite: appDeveloperProcedure
-    .use(refuseWhileImpersonating(COLLABORATORS_REFUSED))
+    .use(rejectImpersonation(COLLABORATORS_REFUSED))
     .use(rateLimit(usageLimits('apps.collaborator-invites')))
     .input(inviteAppCollaboratorSchema)
     .mutation(async ({ ctx, input }) => {
@@ -371,7 +371,7 @@ export const appCollaboratorsRouter = router({
    * pending offer confers ZERO capability on the recipient.
    */
   initiateTransfer: appDeveloperProcedure
-    .use(refuseWhileImpersonating(TRANSFER_REFUSED))
+    .use(rejectImpersonation(TRANSFER_REFUSED))
     .use(rateLimit(usageLimits('apps.ownership-transfers')))
     .input(initiateAppTransferSchema)
     .mutation(async ({ ctx, input }) => {
