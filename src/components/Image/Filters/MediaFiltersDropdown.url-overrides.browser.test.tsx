@@ -82,10 +82,8 @@ describe('a store-backed image feed dropdown under a ?period= link', () => {
 
     await expect.element(page.getByTestId('store-withMeta')).toHaveTextContent('true');
     expect(page.getByTestId('store-period').element().textContent).toBe('Week');
-    expect(Router.replace).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(Router.replace).mock.calls[0][0]).toMatchObject({
-      query: { period: 'Month', query: 'cats' },
-    });
+    // Nothing moved into the store, so the URL keeps ?period=Month.
+    expect(Router.replace).not.toHaveBeenCalled();
   });
 
   test('Clear resets the store and drops the URL param that would outrank it', async () => {
