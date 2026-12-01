@@ -363,6 +363,7 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
   const cosmetics = ids.length ? await cosmeticCache.fetch(ids) : {};
   return {
     treesShipped: treesShipped ?? 0,
+    claimsCloseAt: TREE_FARM_CLAIM_END,
     milestones: rungs.map(({ rung, cosmetic }) => {
       const lookup = cosmetic ? cosmetics[cosmetic.id] : undefined;
       return {
