@@ -152,3 +152,50 @@ describe('CreatorCardSimple with a video profile background', () => {
     expect(video.paused).toBe(true);
   });
 });
+
+describe('CreatorCardSimple with an animated image profile background', () => {
+  // A GIF/WebP background has type 'image' and no video metadata, so EdgeMedia2's own default is
+  // "still" whatever the setting says; the card has to pass the setting through.
+  async function renderImageBackgroundCard() {
+    await renderAtViewport(
+      <IntersectionObserverProvider>
+        <div style={{ width: CARD_WIDTH }}>
+          <CreatorCardSimple
+            user={{ id: 7, username: NAME }}
+            cosmeticOverwrites={[
+              {
+                id: 2,
+                type: 'ProfileBackground',
+                name: 'image bg',
+                data: {
+                  url: 'f24b5896-5c00-4401-afef-f34da573b46f',
+                  type: 'image',
+                  animated: true,
+                },
+              } as never,
+            ]}
+          />
+        </div>
+      </IntersectionObserverProvider>,
+      { width: 390, height: 844 }
+    );
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('img[src*="f24b5896-5c00-4401-afef-f34da573b46f"]')
+      ).toBeTruthy()
+    );
+    return (
+      document.querySelector('img[src*="f24b5896-5c00-4401-afef-f34da573b46f"]') as HTMLImageElement
+    ).getAttribute('src') as string;
+  }
+
+  test('with Autoplay GIFs on, the background is requested animated', async () => {
+    browsingSettings.autoplayGifs = true;
+    expect(await renderImageBackgroundCard()).not.toContain('anim=false');
+  });
+
+  test('with Autoplay GIFs off, the background is requested still', async () => {
+    browsingSettings.autoplayGifs = false;
+    expect(await renderImageBackgroundCard()).toContain('anim=false');
+  });
+});
