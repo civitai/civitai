@@ -329,6 +329,23 @@ describe('every guard refuses the mutation rather than filtering a listing', () 
     expect(holdPlacementEscrow).not.toHaveBeenCalled();
   });
 
+  it('refuses a Tree Farm ornament on an ordinary image', async () => {
+    // Ornaments carry unlimited uses, so without this refusal an owned one goes on any image.
+    queryRaw
+      .mockResolvedValueOnce([
+        {
+          id: COSMETIC,
+          createdById: SELLER,
+          owned: true,
+          data: { event: 'treefarm2026', ornament: true },
+        },
+      ])
+      .mockResolvedValueOnce([{ spendable: null, unlimited: true }]);
+
+    await expect(createStickerPlacement(placeInput)).rejects.toThrow(/ornaments go on trees/);
+    expect(placementCreate).not.toHaveBeenCalled();
+  });
+
   it('refuses when no uses are left, before charging anything', async () => {
     givenStickerAndBalance(
       { owned: true, createdById: SELLER },
