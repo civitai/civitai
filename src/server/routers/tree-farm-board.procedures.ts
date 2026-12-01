@@ -73,7 +73,7 @@ export const treeFarmBoardProcedures = {
       await assertReadable(ctx);
       return getTreeFarmStarters();
     }),
-  // Guarded like the sticker create mutation that hangs ornaments: muted or unverified accounts cannot.
+  // guardedProcedure for the same reason as placement.createSticker.
   claimStarter: guardedProcedure
     .input(z.object({ cosmeticId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {

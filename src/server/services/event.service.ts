@@ -312,9 +312,11 @@ export async function getEventRewards({ event, viewer }: EventInput & Viewer) {
 
 /** Users as event boards show them: basic profile, profile picture (with its review state) and cosmetics. */
 export async function getEventUserMap(userIds: number[]) {
-  const users = await userBasicCache.fetch(userIds);
-  const profilePictures = await profilePictureCache.fetch(userIds);
-  const userCosmetics = await getCosmeticsForUsers(userIds);
+  const [users, profilePictures, userCosmetics] = await Promise.all([
+    userBasicCache.fetch(userIds),
+    profilePictureCache.fetch(userIds),
+    getCosmeticsForUsers(userIds),
+  ]);
 
   return new Map(
     Object.values(users).map((user) => [

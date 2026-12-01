@@ -138,7 +138,7 @@ export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
 `;
 
 async function readCounts() {
-  // A 2-minute-old board tolerates replica lag; the timeout bounds a run that would pile up.
+  // Replica lag is tolerable for a rebuilt board; the timeout bounds a run that would pile up.
   return dbRead.$transaction(
     async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);

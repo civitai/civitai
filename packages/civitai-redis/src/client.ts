@@ -3614,9 +3614,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // writes the map, counts, stamps and feed indexes together. No TTL: the every-5-minute
     // reconcile (reconcileAllTurf) rebuilds all of it from Postgres.
     TURF: 'event-turf',
-    // Holiday Tree Farm boards and goal, `event-treefarm-boards:{<event>}:<part>` (boardKeys in
-    // src/server/events/tree-farm/boards.service.ts). One hash tag so a part and its `:next` rebuild
-    // copy share a slot for RENAME.
+    // Holiday Tree Farm boards and goal; key shape and hash-tag rationale in boardKeys
+    // (src/server/events/tree-farm/boards.service.ts).
     TREE_FARM_BOARDS: 'event-treefarm-boards',
   },
   COSMETICS: {
