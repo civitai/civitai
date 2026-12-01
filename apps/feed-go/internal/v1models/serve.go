@@ -31,6 +31,9 @@ type Answer struct {
 	// getModelsWithVersions then dropped, a set or unreadable lag flag, the switch off, a shadow
 	// sample) leaves it false, and the public route falls back.
 	Absent bool
+	// OwnUsername: a list answer for a viewer whose `username` filter is their own
+	// (Config.ServeOwnUsername), the addons' excluded tags left out (counted by the server).
+	OwnUsername bool
 }
 
 // NodeBuiltWindow is how recent an origin cache entry must be to count as the one Node built for the
@@ -179,6 +182,9 @@ type ListRequest struct {
 	// Viewer is the signed-in viewer the list is answered for (FEED_GO_V1_MODELS_SERVE_SIGNED_IN, a
 	// public request only); nil signed out.
 	Viewer *ListViewer
+	// OwnList: the server decided the caller may read its own lists (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a
+	// public request only): `favorites`, `hidden` and `followed` are read for Viewer (ownlist.go).
+	OwnList bool
 }
 
 // UsernameResolver is the `username` filter's user lookup on the replica.
@@ -208,13 +214,30 @@ func (d *Deps) origin(host string) (string, error) {
 // truthy `query` is the text search (DESIGN.md §16.11): answered only with a search backend
 // (Deps.Search) and, on a public request, with Config.ServeQuery; otherwise it falls back
 // (`v1-models-query`).
-func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListRequest) (*Answer, error) {
-	in, err := d.ParseList(req.Query, req.Serving)
+func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListRequest) (ans *Answer, err error) {
+	in, err := d.ParseListOwn(req.Query, req.Serving, req.OwnList)
 	if err != nil {
 		return nil, err
 	}
 	if ownScoped(req.Viewer, in.Username) {
-		return nil, errSignedInOwnUsername()
+		if !d.Config.ServeOwnUsername {
+			return nil, errSignedInOwnUsername()
+		}
+		// Exact (ownUsername): a non-ASCII viewer username that cannot lower to the filter is not the
+		// viewer's own, and is answered as any other user's filter.
+		if ownUsername(req.Viewer, in.Username) {
+			defer func() {
+				if ans != nil {
+					ans.OwnUsername = true
+				}
+			}()
+		}
+	}
+	// The handler's favorites read comes before its search and everything getModelsRaw reads; the
+	// hidden and followed reads are getModelsRaw's, read here once for every page round.
+	own, err := d.readOwnLists(ctx, in, req.Viewer)
+	if err != nil {
+		return nil, err
 	}
 	if in.Text != "" && (d.Search == nil || (req.Serving && !d.Config.ServeQuery)) {
 		return nil, fallback.New("v1-models-query")
@@ -328,6 +351,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	if req.Viewer != nil {
 		raw.ViewerID = req.Viewer.ID
 	}
+	own.apply(&raw)
 	if text == nil {
 		shaped, cursor, err := d.listPage(ctx, req, in, raw, level, origin, nil)
 		if err != nil {
@@ -362,9 +386,9 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 // searchIDs, the items keep the search's order and the statement's cursor is dropped.
 func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw RawInput, level int, origin string, searchIDs []int) ([]any, string, error) {
 	res, err := d.getModelsWithVersions(ctx, withVersionsInput{
-		raw: raw,
-		// hidePrivateModels is `!ids && !username`: the search's ids are an array, even empty.
-		hidePrivate: raw.IDs == nil && in.Username == "",
+		raw:         raw,
+		hidePrivate: hidePrivateModels(in, &raw),
+		ownScoped:   d.Config.ServeOwnUsername && ownUsername(req.Viewer, in.Username),
 	})
 	if err != nil {
 		return nil, "", err
@@ -405,6 +429,13 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 		shaped = append(shaped, o)
 	}
 	return shaped, cursor, nil
+}
+
+// hidePrivateModels is getModelsRaw's `!ids && !username && !user && !followed && !collectionId`
+// (model.service.ts:849): the search's ids are an array, even empty; `user` is an unported key; followed
+// is the parsed value, collectionId the favorites list's collection.
+func hidePrivateModels(in *ListInput, raw *RawInput) bool {
+	return raw.IDs == nil && in.Username == "" && !in.Followed && raw.CollectionID == 0
 }
 
 // textSearchRounds is the most searches one text-search page makes: the handler's TEXT_SEARCH_ROUNDS.

@@ -479,3 +479,48 @@ describe('blockApiKeys ledger', () => {
     );
   });
 });
+
+describe('daily-limit writes while impersonating', () => {
+  const as = (impersonatedBy?: number) =>
+    blocksRouter.createCaller({
+      acceptableOrigin: true,
+      user: { id: USER, isModerator: false, onboarding: 0x1f } as never,
+      impersonatedBy,
+      apiKeyId: null,
+      tokenScope: TokenScope.Full,
+      req: { headers: {} } as never,
+      res: { setHeader: () => undefined } as never,
+      cache: { edgeTTL: 0 },
+      features: { appBlocks: true } as never,
+      track: undefined,
+    } as never);
+
+  it.each([
+    {
+      name: 'raiseAppDailyLimit',
+      call: (c: ReturnType<typeof as>) =>
+        c.raiseAppDailyLimit({ appBlockId: APP, buzzBudgetPerDay: 2000 }),
+      firstRead: () => m.raiseFlag,
+    },
+    {
+      name: 'optInConfirmWithinLimit',
+      call: (c: ReturnType<typeof as>) =>
+        c.optInConfirmWithinLimit({ appBlockId: APP, maxJobBuzz: 1040 }),
+      firstRead: () => m.withinLimitFlag,
+    },
+  ])(
+    '$name refuses before it reads anything; the own session reads',
+    async ({ call, firstRead }) => {
+      await expect(call(as(5))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: "App permissions can't be changed while impersonating",
+      });
+      expect(firstRead()).not.toHaveBeenCalled();
+      expect(m.raise).not.toHaveBeenCalled();
+      expect(m.optIn).not.toHaveBeenCalled();
+
+      await call(as()).catch(() => undefined);
+      expect(firstRead()).toHaveBeenCalled();
+    }
+  );
+});

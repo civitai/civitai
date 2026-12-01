@@ -40,6 +40,7 @@ import { ContentRatingSelect } from '~/components/Challenge/ContentRatingSelect'
 import { ModelVersionMultiSelect } from '~/components/Challenge/ModelVersionMultiSelect';
 import { CrucibleContentLevelBadges } from '~/components/Crucible/CrucibleContentLevelBadges';
 import { CrucibleImageUpload } from '~/components/Crucible/CrucibleImageUpload';
+import { CrucibleStartingImagesFields } from '~/components/Crucible/CrucibleStartingImagesFields';
 import {
   CRUCIBLE_CREATE_STEP_COUNT,
   crucibleCreateFormSchema,
@@ -62,6 +63,7 @@ import {
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { Form } from '~/libs/form/components/Form';
 import { InputDateTimePicker } from '~/libs/form/inputs/InputDateTimePicker';
 import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
@@ -206,6 +208,7 @@ type Props = { form: CrucibleWizardForm; loading: boolean } & (
 export function CrucibleUpsertWizard(props: Props) {
   const { form, crucible, loading } = props;
   const currentUser = useCurrentUser();
+  const features = useOptionalFeatureFlags();
   const isClient = useIsClient();
   const wizardTopRef = useRef<HTMLDivElement>(null);
   const [prizeEditMode, setPrizeEditMode] = useState(false);
@@ -838,6 +841,17 @@ export function CrucibleUpsertWizard(props: Props) {
         clearable
         disabled={isLocked('allowedBaseModels')}
       />
+
+      {/* Existing crucibles change theirs from the crucible page, which knows what the server allows. */}
+      {!crucible && features?.crucibleStartingImages && (
+        <CrucibleStartingImagesFields
+          images={values.startingImages}
+          mode={values.startingImageMode}
+          onImagesChange={(images) => form.setValue('startingImages', images)}
+          onModeChange={(mode) => form.setValue('startingImageMode', mode)}
+          onUploadingChange={(uploading) => setUploadingImage('startingImages', uploading)}
+        />
+      )}
     </Stack>
   );
 

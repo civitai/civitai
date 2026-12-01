@@ -1,3 +1,4 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { Prisma } from '@prisma/client';
 import { imageBlockedForConditions } from '~/server/common/image-visibility';
 import { reportListedImageSql } from '~/server/services/report-listed-visibility';
@@ -21,11 +22,13 @@ import {
   notServerCopySql,
   shownReviewImageSql,
 } from '~/server/services/creator-service-review-image-sql';
+import { canSeeSongs, songsHiddenSql } from '~/server/services/song-visibility-sql';
 import { BlockedByUsers, getBlockedPairIds } from '~/server/services/user-preferences.service';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { postModelVisibleSql } from '~/server/utils/poi-model-visibility';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import type { SessionUser } from '~/types/session';
 
 /**
  * The reviewed-only part of `getImagesForModelVersion`'s filter (its non-pending branch): not held
@@ -124,7 +127,9 @@ export { reportListedImageSql };
  * Private (or the viewer to own it), on a model the viewer may see or a post the viewer wrote
  * (`postModelVisibleSql`). A postless image needs the
  * viewer to own it, or to be the cover of a readable article, or an image of a viewable bounty. A
- * service review image opens only where the caller opts in (`shownReviewImageLevels`).
+ * service review image opens only where the caller opts in (`shownReviewImageLevels`). A
+ * report-listed image is `seesReportListed` viewers' alone, moderators included, and its uploader's on
+ * a read that shows it to them (`ownerSeesReportListed`), never one that uses it as an input.
  */
 export function imageVisibilityConditions({
   userId,
@@ -132,10 +137,22 @@ export function imageVisibilityConditions({
   ownerSeesHeld = false,
   shownReviewImageLevels,
   judgingCrucibleIds,
+  music,
   ownerKeepsBlockedRow = false,
+  seesReportListed = false,
+  ownerSeesReportListed = ownerSeesHeld,
 }: {
   userId?: number;
   isModerator?: boolean;
+  /** `seesReportListed(ctx)`. */
+  seesReportListed?: boolean;
+  /** `userId` sees their own report-listed images. Defaults to `ownerSeesHeld`: the same read. */
+  ownerSeesReportListed?: boolean;
+  /**
+   * The viewer's `music` flag: `false` hides songs other than the viewer's own (`songsHiddenSql`).
+   * Unset leaves songs to the caller, as for a by-id action a song procedure already gated.
+   */
+  music?: boolean;
   /**
    * The owner keeps a blocked image's row, for a read whose handler serves it without its media
    * (`viewerCanSeeImageMedia`) or returns no media at all. Never for a read that returns a url.
@@ -160,8 +177,14 @@ export function imageVisibilityConditions({
    */
   judgingCrucibleIds?: number[];
 }) {
-  if (isModerator) return [];
+  const reportListedVisible = reportListedImageSql({
+    userId,
+    seesReportListed,
+    ownerSeesReportListed,
+  });
+  if (isModerator) return [reportListedVisible];
   return [
+    reportListedVisible,
     Prisma.sql`(
       i."needsReview" IS NULL AND ${imageReviewedSql()}
       -- A manager of the collection the image owner's own post was submitted to, once reviewed.
@@ -243,7 +266,22 @@ export function imageVisibilityConditions({
     shownReviewImageLevels === undefined
       ? notServerCopySql
       : Prisma.sql`(${notHeldReviewCopySql} AND ${notDealFileCopySql})`,
+    ...(music === false ? [songsHiddenSql({ music, ownerId: userId })!] : []),
   ];
+}
+
+export { canSeeSongs, songsHiddenSql };
+
+/**
+ * `songsHiddenSql` over rows already read, for a cache filled for every viewer: `rows` without the
+ * songs `viewer` may not see (signed out when undefined).
+ */
+export function withoutHiddenSongs<T extends { type?: string | null; userId?: number | null }>(
+  rows: T[],
+  viewer: SessionUser | undefined
+) {
+  if (canSeeSongs(viewer)) return rows;
+  return rows.filter((row) => row.type !== 'audio' || (!!viewer && row.userId === viewer.id));
 }
 
 /**
@@ -258,10 +296,16 @@ export async function assertImageVisibleToViewer({
   withSignedOutVerdict = false,
   ownerSeesHeld = false,
   judgingCrucibleIds,
+  music = false,
 }: {
   id: number;
   userId?: number;
   isModerator?: boolean;
+  /**
+   * The viewer's `music` flag (`ctx.features.music`, or `canSeeSongs`). Left out, a song is not
+   * found except by its owner and moderators.
+   */
+  music?: boolean;
   /** `imageVisibilityConditions`' `ownerSeesHeld`. */
   ownerSeesHeld?: boolean;
   /** `imageVisibilityConditions`' `judgingCrucibleIds`. */
@@ -278,7 +322,11 @@ export async function assertImageVisibleToViewer({
   withSignedOutVerdict?: boolean;
 }) {
   const signedOutVerdict = withSignedOutVerdict
-    ? Prisma.sql`(${Prisma.join([Prisma.sql`TRUE`, ...imageVisibilityConditions({})], ' AND ')})`
+    ? Prisma.sql`(${Prisma.join(
+        // Signed out holds no `music` flag.
+        [Prisma.sql`TRUE`, ...imageVisibilityConditions({ music: false })],
+        ' AND '
+      )})`
     : Prisma.sql`NULL::boolean`;
   // Through Kysely over the pg pools, not Prisma's `$queryRaw`: one of the hottest single-image
   // reads, and the same statement and parameters either way (`queryPrismaSql`). Every column is
@@ -309,6 +357,7 @@ export async function assertImageVisibleToViewer({
           isModerator,
           ownerSeesHeld,
           judgingCrucibleIds,
+          music,
           ownerKeepsBlockedRow: true,
         }),
       ],
@@ -447,6 +496,32 @@ export async function getImageIdsVisibleToViewer({
   return new Set(
     rows.filter((r) => r.userId === userId || !optedOut.has(r.userId)).map((r) => r.id)
   );
+}
+
+type SongViewer = {
+  user?: { id: number; isModerator?: boolean | null };
+  features: { music?: boolean };
+  /** `credentialViews(ctx).asOwner`: without it the user is no owner of their own songs. */
+  ownerView: boolean;
+};
+
+/**
+ * The ids in `ids` the viewer may open; the one read every by-id song procedure goes through. Null
+ * when the music flag is off.
+ */
+export async function getVisibleSongIds({
+  ids,
+  viewer,
+}: {
+  ids: number[];
+  viewer: SongViewer;
+}): Promise<Set<number> | null> {
+  if (!viewer.features.music) return null;
+  return getImageIdsVisibleToViewer({
+    ids,
+    userId: ownerViewerId(viewer.user?.id, viewer.ownerView),
+    isModerator: viewer.user?.isModerator ?? undefined,
+  });
 }
 
 /** NOT_FOUND unless the viewer may open every image in `ids` (see getImageIdsVisibleToViewer). */

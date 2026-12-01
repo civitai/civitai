@@ -41,6 +41,29 @@ func ForViewer(level int, isModerator bool) int {
 	return OnlySelectable(level)
 }
 
+// RequestLevel is getRequestBrowsingLevel (src/server/utils/browsing-level.ts, getServerBrowsingLevel):
+// where NSFW is not viewable, SFW signed in and PG signed out; elsewhere the saved level (held to the
+// selectable levels unless a moderator's) when showNsfw is on and the level is set, else PG. saved is
+// the session user's `browsingLevel` (0 when absent). It is never 0.
+func RequestLevel(signedIn, isModerator bool, saved int, showNsfw, canViewNsfw bool) int {
+	if !canViewNsfw {
+		if signedIn {
+			return SFWLevels
+		}
+		return PublicLevels
+	}
+	if !signedIn {
+		return PublicLevels
+	}
+	if saved != 0 && !isModerator {
+		saved = OnlySelectable(saved)
+	}
+	if showNsfw && saved != 0 {
+		return saved
+	}
+	return PublicLevels
+}
+
 // DomainCap is domainBrowsingLevelCap: signed out -> PG, signed in where NSFW is not viewable -> PG/PG13,
 // otherwise no cap (returned as 0).
 func DomainCap(authorized, canViewNsfw bool) int {

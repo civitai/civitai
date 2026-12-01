@@ -33,6 +33,8 @@ import { applyDiscordRoles } from '~/server/jobs/apply-discord-roles';
 import { applyTagRules } from '~/server/jobs/apply-tag-rules';
 import { applyVotedTags } from '~/server/jobs/apply-voted-tags';
 import { cacheCleanup } from '~/server/jobs/cache-cleanup';
+import { modelFeedCacheWritersJob } from '~/server/jobs/model-feed-cache-writers';
+import { profanityBlocklistCacheWriterJob } from '~/server/jobs/profanity-blocklist-cache-writer';
 import { checkProcessingResourceTrainingV2 } from '~/server/jobs/check-processing-resource-training-v2';
 import { trainingCanaryJob } from '~/server/jobs/training-canary';
 import { cleanImageResources } from '~/server/jobs/clean-image-resources';
@@ -106,6 +108,7 @@ import {
   eventRosterReconcile,
   eventTurfReconcile,
 } from '~/server/jobs/event-engine-work';
+import { treeFarmBoardsJob } from '~/server/jobs/tree-farm-boards';
 import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
@@ -207,14 +210,15 @@ import { removeReplacedImages } from '~/server/jobs/remove-replaced-images';
 import { purgeFeedbackCaptures } from '~/server/jobs/purge-feedback-captures';
 import { imageStorageDeletes } from '~/server/jobs/image-storage-deletes';
 import { pendingDeletes } from '~/server/jobs/pending-deletes';
-import { retryUploadPromptScansJob } from '~/server/jobs/retry-upload-prompt-scans';
 import { restoreUserImages } from '~/server/jobs/restore-user-images';
 import { expireStrikesJob, processTimedUnmutesJob } from '~/server/jobs/process-strikes';
 import { processEnqueuedComicPanelsJob } from '~/server/jobs/process-enqueued-comic-panels';
+import { treeFarmLineJob } from '~/server/jobs/tree-farm-line';
 import { crucibleJobs } from '~/server/jobs/finalize-crucibles';
 import { crucibleSyncJobs } from '~/server/jobs/sync-crucible-scores';
 import { crucibleEntryAcceptedJob } from '~/server/jobs/crucible-entry-accepted';
 import { crucibleThemeReviewJob } from '~/server/jobs/crucible-theme-review';
+import { crucibleStartingImageReviewJob } from '~/server/jobs/crucible-starting-image-review';
 import { prizeAutoPayJob } from '~/server/jobs/prize-autopay';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { createLogger } from '~/utils/logging';
@@ -260,7 +264,6 @@ export const jobs: Job[] = [
   purgeFeedbackCaptures,
   imageStorageDeletes,
   pendingDeletes,
-  retryUploadPromptScansJob,
   processScheduledPublishing,
   knightsPublishSampling,
   // refreshImageGenerationCoverage,
@@ -289,10 +292,13 @@ export const jobs: Job[] = [
   eventPointsHatReconcile,
   eventRosterReconcile,
   eventTurfReconcile,
+  treeFarmBoardsJob,
   ...csamJobs,
   buildPersonalDataExportsJob,
   resourceGenerationAvailability,
   cacheCleanup,
+  modelFeedCacheWritersJob,
+  profanityBlocklistCacheWriterJob,
   nextauthCleanup,
   syncEmailBlocklist,
   applyTagRules,
@@ -409,6 +415,7 @@ export const jobs: Job[] = [
   notifyStuckCryptoDepositsJob,
   watchOpenNowpaymentsJob,
   processEnqueuedComicPanelsJob,
+  treeFarmLineJob,
   auditRemixSourcesJob,
   dedupeOfficialUploadsJob,
   announcementDismissalCleanupJob,
@@ -425,6 +432,7 @@ export const jobs: Job[] = [
   ...crucibleSyncJobs,
   crucibleEntryAcceptedJob,
   crucibleThemeReviewJob,
+  crucibleStartingImageReviewJob,
   prizeAutoPayJob,
   pushSubscriptionCleanupJob,
 ];

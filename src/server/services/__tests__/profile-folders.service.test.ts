@@ -174,14 +174,15 @@ describe('getProfileFolders', () => {
   });
   // Counts and card items come from SQL, covered in profile-folders.pglite.test.ts.
   let levelsAsked: number[] = [];
-  const summaries = async (ids: number[], browsingLevel: number) => {
+  // The live read (owner, moderators) and the visitor cache answer with different card items.
+  const summaries = async (ids: number[], seesAll: boolean, browsingLevel: number) => {
     levelsAsked.push(browsingLevel);
     return new Map(
       ids.map((id) => [
         id,
         {
           counts: { Model: 1, Image: 0, Article: 0, total: 1 },
-          preview: [{ type: 'Model' as const, id: 1 }],
+          preview: [{ type: 'Model' as const, id: seesAll ? 2 : 1 }],
         },
       ])
     );
@@ -206,5 +207,6 @@ describe('getProfileFolders', () => {
     );
     expect(folderIds(result)).toEqual([10, 12, 11]);
     expect(result.rows.at(-1)).toMatchObject({ id: null, name: '' });
+    expect(result.rows[0].folders[0].preview).toEqual([{ type: 'Model', id: 2 }]);
   });
 });

@@ -81,6 +81,7 @@ vi.mock('~/server/games/new-order/utils', async (importOriginal) => {
 });
 
 const { updateImageNsfwLevel, setImagesNsfwLevel } = await import('../image.service');
+const { setSongReRater } = await import('../audio-scan/song-rating');
 
 const IMAGE_ID = 7301;
 const MOD = 9001;
@@ -195,6 +196,55 @@ describe('updateImageNsfwLevel → version showcase cache', () => {
     } as never);
 
     expect(bustCachesForPosts).not.toHaveBeenCalled();
+  });
+});
+
+// A song's level includes its own cover's (docs/features/music.md "A song's rating").
+describe('updateImageNsfwLevel → the song a cover belongs to', () => {
+  const rerate = vi.fn<(songId: number) => Promise<void>>(async () => undefined);
+  const SONG = 7302;
+
+  beforeEach(() => {
+    setSongReRater(rerate);
+    dbMock.dbWrite.track.findUnique.mockResolvedValue({ imageId: SONG } as never);
+  });
+
+  it.each([
+    ['a moderator', undefined],
+    ['a Knights consensus', 'setNsfwLevelKono'],
+  ])('re-rates the song when %s rates its own cover', async (_, activity) => {
+    await updateImageNsfwLevel({
+      csamReview: true,
+      id: IMAGE_ID,
+      nsfwLevel: NsfwLevel.X,
+      userId: MOD,
+      isModerator: true,
+      activity,
+    } as never);
+
+    expect(dbMock.dbWrite.track.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { coverImageId: IMAGE_ID } })
+    );
+    expect(rerate).toHaveBeenCalledTimes(1);
+    expect(rerate).toHaveBeenCalledWith(SONG);
+  });
+
+  it('leaves songs alone for an image in a post, which is no song cover', async () => {
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({
+      metadata: {},
+      postId: 55,
+      nsfwLevel: NsfwLevel.PG,
+    } as never);
+
+    await updateImageNsfwLevel({
+      csamReview: true,
+      id: IMAGE_ID,
+      nsfwLevel: NsfwLevel.X,
+      userId: MOD,
+      isModerator: true,
+    } as never);
+
+    expect(rerate).not.toHaveBeenCalled();
   });
 });
 
@@ -353,7 +403,8 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
           "mimeType" text, ingestion "ImageIngestionStatus" NOT NULL, "needsReview" text,
           "blockedFor" text, minor boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL,
           "userId" int NOT NULL DEFAULT 7, "acceptableMinor" boolean NOT NULL DEFAULT false,
-          "pHash" bigint, "postId" int, metadata jsonb, "nsfwLevelLocked" boolean NOT NULL DEFAULT false
+          "pHash" bigint, "postId" int, metadata jsonb, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
+          "updatedAt" timestamp
         );
         ${WITHHELD_TABLES_SQL}
         CREATE TABLE "ModActivity" ("userId" int, "entityType" text, activity text, "entityId" int);
@@ -393,11 +444,11 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
       } as never);
 
     it.each(MARKED)(
-      'is skipped without throwing when the row carries %s, and returns the level it kept',
+      'is skipped without throwing when the row carries %s, and reports the refusal',
       async (_, row) => {
         await seed(row);
 
-        await expect(consensus(NsfwLevel.PG13)).resolves.toBe(row.nsfwLevel);
+        await expect(consensus(NsfwLevel.PG13)).resolves.toBeUndefined();
         expect(await level()).toBe(row.nsfwLevel);
         expect(
           loggingMock.logToAxiom.mock.calls.filter(

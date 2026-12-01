@@ -1,5 +1,6 @@
 import { BlockedReason } from '~/server/common/enums';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
 
 /**
  * The block reasons that leave an image's media with its owner: a hold the owner clears by adding
@@ -28,6 +29,29 @@ export const OWNER_VISIBLE_REVIEW = 'review';
 export function ownerVisibleNeedsReview(needsReview?: string | null): string | null {
   if (needsReview == null) return null;
   return needsReview === 'appeal' ? needsReview : OWNER_VISIBLE_REVIEW;
+}
+
+type ViewerImageState = {
+  needsReview?: string | null;
+  blockedFor?: string | null;
+  metadata?: unknown;
+};
+
+/**
+ * An image row as a reader returns it to `asModerator` false: the review hold, block reason and
+ * metadata cut to what `ownerVisibleNeedsReview`, `ownerVisibleBlockedFor` and
+ * `stripBlockProvenanceMetadata` let a non-moderator see. Only fields the row carries are touched.
+ */
+export function imageForViewer<T extends ViewerImageState>(image: T, asModerator: boolean): T {
+  if (asModerator === true) return image;
+  const viewed = { ...image };
+  if ('needsReview' in image) viewed.needsReview = ownerVisibleNeedsReview(image.needsReview);
+  if ('blockedFor' in image) viewed.blockedFor = ownerVisibleBlockedFor(image.blockedFor);
+  if ('metadata' in image)
+    viewed.metadata = stripBlockProvenanceMetadata(
+      image.metadata as Record<string, unknown> | null | undefined
+    );
+  return viewed;
 }
 
 type BlockState = { ingestion?: ImageIngestionStatus | string | null; blockedFor?: string | null };

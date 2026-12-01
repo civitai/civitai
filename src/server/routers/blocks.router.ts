@@ -2665,6 +2665,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       await assertCanManageBlocks(ctx, input.modelId);
       // PAGE-ONLY LAUNCH GATE: installOnModel only ever targets a MODEL slot
       // (KNOWN_SLOT_IDS is the 3 model slots; the page slot never flows here),
@@ -4324,6 +4325,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       if (!ctx.features.appBlocks) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -4598,6 +4600,7 @@ export const blocksRouter = router({
         })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       const userId = ctx.user!.id;
       const { isAppConfirmedStepWithinLimitEnabled } = await import(
         '~/server/services/app-blocks-flag'
@@ -4697,6 +4700,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       const userId = ctx.user!.id;
       const { isAppDailyLimitRaiseEnabled } = await import('~/server/services/app-blocks-flag');
       if (!ctx.features.appBlocks || !(await isAppDailyLimitRaiseEnabled({ user: ctx.user }))) {
@@ -5665,6 +5669,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       // Resolve the appBlock once for both status check and manifest-driven
       // settings validation. Need the manifest + approvedScopes here.
       const block = await dbRead.appBlock.findUnique({
@@ -7896,6 +7901,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockQuoteGrantConsentInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantFor(input.kind, ctx, ctx.user.id, input);
     }),
 
@@ -7909,6 +7915,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockStepQuoteStandingConsentInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantStandingFor(ctx, ctx.user.id, input);
     }),
 
@@ -7949,6 +7956,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockOutputUnlockConfirmInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       const auth = await authorizeOutputUnlockRequest(input.blockToken, ctx.user.id);
       const { deps, unlockService } = await outputUnlockDeps({
         ctx,
@@ -7995,6 +8003,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantFor('training', ctx, ctx.user.id, input);
     }),
 
@@ -14081,13 +14090,15 @@ async function submitStepWorkflow(opts: {
 // copy, because four operator decisions stated twice disagree the first time one
 // of them changes.
 //
-// 🔴 THE SPEND SHAPE IS THE INLINE-COMFY ONE, REUSED RATHER THAN REINVENTED. The
-// app declares ONE number; the server derives `stepTimeoutSeconds = maxBuzz` and
-// stamps it as the step timeout, which is the physical per-job Buzz cap. The
-// reservation is `max(maxBuzz, whatIf quote)` — the quote is what makes a cap
-// counter honest when the orchestrator prices a `$type` above the declared
-// ceiling — and the whole post-paid belt (static gate, three reservations,
-// settle-to-actual at terminal) is the one `customComfy` already runs.
+// 🔴 THE SPEND SHAPE BORROWS THE INLINE-COMFY BELT, BUT `maxBuzz` IS NOT A CAP HERE.
+// The app declares ONE number. The reservation is `max(maxBuzz, whatIf quote)` —
+// the quote is what makes a cap counter honest when the orchestrator prices a
+// `$type` above the declared amount — and only an UNQUOTED step gets
+// `stepTimeoutSeconds = maxBuzz` stamped as its timeout (see `ceiling` in
+// `submitPassThroughStepWorkflow`: that bounds wall-clock time, not a per-unit
+// price). The per-call budget gate is what refuses a job. The post-paid belt
+// (static gate, three reservations, settle-to-actual at terminal) is the one
+// `customComfy` already runs.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -14394,8 +14405,8 @@ async function submitPassThroughStepWorkflow(opts: {
   });
   const { quotedBuzz } = quote;
 
-  // 🔴 THE RESERVATION IS THE LARGER OF THE TWO, AND THE TIMEOUT IS STILL
-  // `maxBuzz`. The declared ceiling is the floor because the job may accrue up
+  // 🔴 THE RESERVATION IS THE LARGER OF THE TWO, AND ONLY AN UNQUOTED STEP GETS
+  // `maxBuzz` AS ITS TIMEOUT. The declared ceiling is the floor because the job may accrue up
   // to it; the quote raises the reservation when the orchestrator prices this
   // `$type` above it. Over-reserving only makes a cap stricter, and the terminal
   // settle refunds `ceiling - actual` back down.

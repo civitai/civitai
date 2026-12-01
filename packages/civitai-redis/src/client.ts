@@ -2701,10 +2701,6 @@ export const REDIS_SYS_KEYS = {
     // process per TTL for all of them; `:<version>:lock` elects that process. See
     // src/server/prom/ingestion-gauge-store.ts.
     IMAGE_INGESTION_GAUGES: 'system:image-ingestion-gauges',
-    // Sorted set of imageIds whose upload prompt scan had no verdict, scored by when to scan them
-    // again; `:attempts` is a hash of imageId -> the attempt that entry is. See
-    // src/server/services/upload-prompt-retry.service.ts.
-    UPLOAD_PROMPT_SCAN_RETRY: 'system:upload-prompt-scan-retry',
   },
   INDEX_UPDATES: {
     IMAGE_METRIC: 'index-updates:image-metric',
@@ -3312,6 +3308,7 @@ const REDIS_KEYS_UNPREFIXED = {
     // cache cluster can evict a record before its TTL under memory pressure, so 30 days is a
     // maximum. A miss falls back to the upload request log, then the caller's own Image rows.
     UPLOAD_KEY_OWNER: 'system:upload-key-owner',
+    UPLOAD_BYTES_CHECKED: 'system:upload-bytes-checked',
     /** Per-user daily notification-email counters: `<prefix>:<userId>:<YYYY-MM-DD>`. */
     NOTIFICATION_EMAIL_USER_QUOTA: 'system:notification-email-user-quota',
     /** Per-type hourly notification-email counters: `<prefix>:<type>:<YYYY-MM-DDTHH>`. */
@@ -3401,6 +3398,8 @@ const REDIS_KEYS_UNPREFIXED = {
     PROVIDER_DOWNLOAD_TOKENS: 'packed:caches:provider-download-tokens',
     // `<prefix>:<userId>` — the account's standing ({ muted, banned, exists }). See account-standing.service.ts.
     ACCOUNT_STANDING: 'packed:caches:account-standing',
+    // The song ids with the most plays in the last 7 days, for /music's "Rising this week". See song-rising.service.ts.
+    RISING_SONGS: 'packed:caches:rising-songs',
     // `<prefix>:<blobId>` — an App Block media blob's scan verdict. See blobRatings.ts `readBlobState`.
     BLOCK_MEDIA_BLOB_STATE: 'packed:caches:block-media-blob-state',
     // `<prefix>:<blobId>` — set after a failed, timed-out or pending verdict read (see `BLOB_STATE_BACKOFF_SECONDS`).
@@ -3432,6 +3431,9 @@ const REDIS_KEYS_UNPREFIXED = {
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
     PROFILE_PICTURES: 'packed:caches:profile-pictures:v4',
+    // `<prefix>:<folderId>` — a profile folder's item counts and card items, as visitors see them.
+    // See profile-folder-reads.service.ts.
+    PROFILE_FOLDER_SUMMARIES: 'packed:caches:profile-folder-level-summaries',
     IMAGES_FOR_MODEL_VERSION: 'packed:caches:images-for-model-version-2',
     VERSION_SHOWCASE: 'packed:caches:version-showcase',
     EDGE_CACHED: 'packed:caches:edge-cache',
@@ -3613,6 +3615,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // writes the map, counts, stamps and feed indexes together. No TTL: the every-5-minute
     // reconcile (reconcileAllTurf) rebuilds all of it from Postgres.
     TURF: 'event-turf',
+    // Holiday Tree Farm boards and goal; key shape and hash-tag rationale in boardKeys
+    // (src/server/events/tree-farm/boards.service.ts).
+    TREE_FARM_BOARDS: 'event-treefarm-boards',
   },
   COSMETICS: {
     IDS: 'cosmeticIds',
@@ -3647,6 +3652,10 @@ const REDIS_KEYS_UNPREFIXED = {
     // Must equal BIRTHDAY_2026_EVENT; birthday2026.event.ts fails to compile otherwise.
     '2026': { BASE: 'birthday2026' },
   },
+  TREE_FARM: {
+    // Must equal TREE_FARM_2026_EVENT; treefarm2026.event.ts fails to compile otherwise.
+    '2026': { BASE: 'treefarm2026' },
+  },
   BEEHIIV: {
     NEWSLETTER: 'newsletter',
   },
@@ -3657,6 +3666,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // one integer per eligible collection, consumed from the front, with an hour's TTL.
     FEATURED_COLLECTIONS_CYCLE: 'home-blocks:featured-collections:cycle',
     FEATURED_COLLECTIONS_CYCLE_LOCK: 'home-blocks:featured-collections:cycle-lock',
+    // Consecutive live auto-feature runs where the curation selector removed every candidate.
+    AUTO_FEATURE_SELECTOR_ZERO_RUNS: 'home-blocks:auto-feature:selector-zero-runs',
   },
   CACHE_LOCKS: 'cache-lock',
   BUZZ: {

@@ -29,6 +29,7 @@ import { setVideoThumbnailSchema } from '~/server/schema/image.schema';
 import { createPostWithImagesSchema, postAddImageInput } from '~/server/schema/post.schema';
 import { purchasableRewardUpsertSchema } from '~/server/schema/purchasable-reward.schema';
 import { userProfileUpdateSchema } from '~/server/schema/user-profile.schema';
+import { profilePictureSchema } from '~/server/schema/user.schema';
 import {
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
   resolveCoverImageId,
@@ -42,7 +43,11 @@ import {
   updateEntityImages,
   type AssertPostOwnedBy,
 } from '~/server/services/image.service';
-import { CLIENT_IMAGE_COLUMNS, pickClientImageColumns } from '~/server/utils/image-columns';
+import {
+  CLIENT_IMAGE_COLUMNS,
+  pickClientImageColumns,
+  pickClientStillImageColumns,
+} from '~/server/utils/image-columns';
 import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
 
 const URL_KEY = '3f6c2b91-0d84-4a15-9e70-c2b8a4d15e33';
@@ -205,6 +210,28 @@ describe('route inputs: server-owned image columns', () => {
     expect(parsed.index).toBe(3);
     expect(postAddImageInput.safeParse(withServerColumns({ index: -1 })).success).toBe(false);
     expect(postAddImageInput.safeParse(withServerColumns({ index: 0.5 })).success).toBe(false);
+  });
+});
+
+describe('a song in a cover or profile picture field', () => {
+  const song = { url: URL_KEY, type: 'audio' };
+
+  it.each(ROUTE_IMAGE_FIELDS.filter(([, , o]) => o.keepsId))('%s refuses it', (_route, schema) => {
+    expect(schema.safeParse(song).success).toBe(false);
+  });
+
+  it('user.update profilePicture refuses it', () => {
+    expect(profilePictureSchema.safeParse(song).success).toBe(false);
+  });
+
+  it('the insert these fields share refuses it, whoever calls it', () => {
+    expect(() => pickClientStillImageColumns(song)).toThrow(
+      expect.objectContaining({ code: 'BAD_REQUEST' })
+    );
+    expect(pickClientStillImageColumns({ url: URL_KEY, type: 'video' })).toEqual({
+      url: URL_KEY,
+      type: 'video',
+    });
   });
 });
 
@@ -683,6 +710,7 @@ describe('resolveCoverImageId', () => {
       createImage: createImageDep,
       logExistenceUnknown: vi.fn(),
       assertUsableAsCover: vi.fn().mockResolvedValue(undefined),
+      computeBlurhash: vi.fn().mockResolvedValue(null),
     };
     const { id: _id, ...cover } = withServerColumns();
 

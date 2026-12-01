@@ -275,6 +275,8 @@ export const config = {
     articleAlias: process.env.VECTOR_ARTICLE_ALIAS ?? 'articles_semantic',
     comicCollection: process.env.VECTOR_COMIC_COLLECTION ?? 'comics_wemm2b_256_v1',
     comicAlias: process.env.VECTOR_COMIC_ALIAS ?? 'comics_semantic',
+    songCollection: process.env.VECTOR_SONG_COLLECTION ?? 'songs_wemm2b_256_v1',
+    songAlias: process.env.VECTOR_SONG_ALIAS ?? 'songs_semantic',
     crucibleCollection: process.env.VECTOR_CRUCIBLE_COLLECTION ?? 'crucibles_wemm2b_256_v1',
     crucibleAlias: process.env.VECTOR_CRUCIBLE_ALIAS ?? 'crucibles_semantic',
     challengeCollection: process.env.VECTOR_CHALLENGE_COLLECTION ?? 'challenges_wemm2b_256_v1',

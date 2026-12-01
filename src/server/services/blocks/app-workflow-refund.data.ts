@@ -1,7 +1,7 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import { dbWrite } from '~/server/db/client';
-import { systemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 
 // Every read is on the PRIMARY: a refund decides from these rows whether money is still owed, and a
@@ -169,9 +169,11 @@ export type OrchestratorWorkflowCharges =
 export async function getOrchestratorWorkflowCharges(
   workflowId: string
 ): Promise<OrchestratorWorkflowCharges> {
-  const token = systemOrchestratorToken();
   try {
-    const workflow = await getWorkflow({ token, path: { workflowId } });
+    const workflow = await getWorkflow({
+      client: internalOrchestratorClient,
+      path: { workflowId },
+    });
     return {
       found: true,
       status: String(workflow.status ?? 'unknown'),

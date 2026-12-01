@@ -8,6 +8,7 @@ import { LazyImageMenuItems } from '~/components/Image/ContextMenu/LazyImageMenu
 export function ImageContextMenu({
   context,
   additionalMenuItems,
+  leadingMenuItems,
   noDelete = false,
   postImageCount,
   image,
@@ -19,6 +20,7 @@ export function ImageContextMenu({
     image,
     context,
     additionalMenuItems,
+    leadingMenuItems,
     postImageCount,
   };
 

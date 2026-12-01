@@ -10,6 +10,8 @@
   import { badgeVariants } from '@civitai/ui/components/ui/badge/index.js';
   import ListFilterBar from '$lib/components/ListFilterBar.svelte';
   import { num } from '$lib/format';
+  import { denied } from '$lib/permissions';
+  import { normalizeScanTagName } from '@civitai/shared/scan-tag-names';
   import {
     BLOCKLIST_TYPES,
     BLOCKLIST_DESCRIPTIONS,
@@ -325,6 +327,9 @@
 {/if}
 
 <div class="flex max-w-xl flex-col gap-4" bind:this={panel}>
+  {#if !data.canEdit}
+    <p class="text-sm text-dark-2">{denied('blocklists.scanMinorReview')}</p>
+  {:else}
   <div class="flex flex-col gap-2 rounded-xl border p-3">
     {#if data.blocklist.id}
       <div class="flex gap-1">
@@ -364,6 +369,7 @@
       </div>
     </form>
   </div>
+  {/if}
 
   {#if sortedItems.length === 0}
     <p class="text-sm text-dark-2">No items in this blocklist.</p>
@@ -398,6 +404,7 @@
                    the X reads as a dead control. That cost several review rounds. -->
               <span class="{badgeVariants({ variant: 'secondary' })} gap-1 py-1 pl-3 pr-1">
                 {item}
+                {#if data.canEdit && !data.protectedEntries.includes(normalizeScanTagName(item))}
                 <Button
                   type="button"
                   variant="ghost"
@@ -413,6 +420,7 @@
                 >
                   &times;
                 </Button>
+                {/if}
               </span>
 
               <!-- Anchored inside the form rather than portalled: a portalled confirm is outside the

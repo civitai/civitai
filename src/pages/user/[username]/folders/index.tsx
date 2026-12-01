@@ -6,7 +6,7 @@ import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { FolderCard } from '~/components/Profile/Folders/FolderCard';
-import { openManageFoldersModal } from '~/components/Profile/Folders/folder-dialogs';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { useFolderCardActions } from '~/components/Profile/Folders/useFolderCardActions';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -75,7 +75,11 @@ function UserFoldersPage() {
             variant="default"
             radius="xl"
             leftSection={<IconPencil size={14} />}
-            onClick={() => openManageFoldersModal({ userId: user.id })}
+            onClick={() =>
+              openDialog(() => import('~/components/Profile/Folders/ManageFoldersModal'), {
+                userId: user.id,
+              })
+            }
           >
             Manage folders
           </Button>
@@ -92,7 +96,11 @@ function UserFoldersPage() {
           {isOwner && (
             <Button
               leftSection={<IconFolderPlus size={16} />}
-              onClick={() => openManageFoldersModal({ userId: user.id })}
+              onClick={() =>
+                openDialog(() => import('~/components/Profile/Folders/ManageFoldersModal'), {
+                  userId: user.id,
+                })
+              }
             >
               Create your first folder
             </Button>

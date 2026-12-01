@@ -8,10 +8,10 @@ import type {
   GetProfileFolderInput,
   GetProfileFoldersInput,
   SetFolderRowsInput,
-  SetItemShowcaseInput,
+  SetFolderShowcaseInput,
 } from '~/server/schema/profile-folders.schema';
 import { createFolder } from '~/server/services/collection.service';
-import { setItemShowcase } from '~/server/services/profile-folder-showcase.service';
+import { setFolderShowcase } from '~/server/services/profile-folder-showcase.service';
 import { getProfileFolders, setFolderRows } from '~/server/services/profile-folders.service';
 import {
   getFolderItems,
@@ -33,13 +33,13 @@ export const createFolderHandler = ({
     ownerView: credentialViews(ctx).asOwner,
   });
 
-export const setItemShowcaseHandler = ({
+export const setFolderShowcaseHandler = ({
   input,
   ctx,
 }: {
-  input: SetItemShowcaseInput;
+  input: SetFolderShowcaseInput;
   ctx: ProtectedContext;
-}) => setItemShowcase({ ...input, userId: ctx.user.id });
+}) => setFolderShowcase({ ...input, userId: ctx.user.id });
 
 export const setFolderRowsHandler = ({
   input,

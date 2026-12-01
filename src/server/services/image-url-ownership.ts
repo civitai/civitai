@@ -19,6 +19,7 @@ import {
   withSysReadDeadline,
 } from '~/server/redis/client';
 import { backoffDelay } from '~/utils/backoff';
+import { startUploadBytesCheck } from '~/server/services/upload-bytes-check';
 import { sleep } from '~/utils/errorHandling';
 
 /** Shown when a client-supplied image url cannot be used. Keep it actionable. */
@@ -216,12 +217,15 @@ export async function assertClientImageUrlsUsable({
   shopRow,
   shopArtwork = true,
   db = dbWrite,
+  site = 'unknown',
 }: {
   urls: (string | null | undefined)[];
   userId: number;
   shopRow?: ShopArtworkRow;
   shopArtwork?: boolean;
   db?: Db;
+  /** The call site, named in the upload bytes check. */
+  site?: string;
 }) {
   if (shopRow && !shopArtwork)
     throw new Error(
@@ -243,10 +247,9 @@ export async function assertClientImageUrlsUsable({
         AND ("userId" <> ${userId} OR ${serverCopySql('Image')}) LIMIT 1
     `;
     if (owned.length) throw imageUrlUnavailableError();
-    return;
-  }
-  if ((await keysOnOtherRows({ keys, userId, shopRow, db, firstOnly: true })).length)
+  } else if ((await keysOnOtherRows({ keys, userId, shopRow, db, firstOnly: true })).length)
     throw imageUrlUnavailableError();
+  startUploadBytesCheck({ keys: urls.flatMap(keysIn), site, db });
 }
 
 /**
@@ -602,14 +605,17 @@ export function issuerRefusals(issuers: Awaited<ReturnType<typeof keyIssuers>>, 
  */
 export async function assertClientKeysIssuedToCaller({
   now = new Date(),
+  site = 'unknown',
   ...args
-}: KeyIssuerArgs & { now?: Date }) {
+}: KeyIssuerArgs & { now?: Date; site?: string }) {
   const { userId } = args;
   assertNoUnfinishedUploads(args.urls);
   const issuers = await keyIssuers({ ...args, now });
   const { tooMany, issuedToOthers, unrecorded: remaining, requestLogReadFailed } = issuers;
   if (tooMany || issuedToOthers.length) throw imageUrlUnavailableError();
-  if (!remaining.length) return;
+  const startCheck = () =>
+    startUploadBytesCheck({ keys: args.urls.flatMap(keysIn), site, db: args.db });
+  if (!remaining.length) return startCheck();
 
   if (issuerRefusals(issuers, now).refuseUnrecorded) {
     uploadKeyOwnerCounter.inc({
@@ -628,6 +634,7 @@ export async function assertClientKeysIssuedToCaller({
     keys: remaining.join(','),
     ...(requestLogReadFailed && { reason: 'request_log_unavailable' }),
   });
+  startCheck();
 }
 
 /**

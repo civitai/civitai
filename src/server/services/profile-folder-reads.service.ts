@@ -1,6 +1,9 @@
 import { Prisma } from '@prisma/client';
+import { sql } from 'kysely';
+import { CacheTTL } from '~/server/common/constants';
 import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import type { FolderItemType } from '~/server/services/profile-folder-guard';
 import { isCollectionReadShared } from '~/server/services/collection-item-access';
@@ -10,6 +13,7 @@ import {
   publishedPostSql,
 } from '~/server/services/collection-cover-visibility';
 import { countableImageSql } from '~/server/services/image-visibility.service';
+import { createCachedObject } from '~/server/utils/cache-helpers';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { Flags } from '~/shared/utils/flags';
 import { CollectionMode, CollectionType } from '~/shared/utils/prisma/enums';
@@ -31,6 +35,12 @@ const itemRef = (row: ItemRow): FolderItemRef | null =>
     : row.articleId
     ? { type: CollectionType.Article as FolderItemType, id: row.articleId }
     : null;
+
+/** A folder card's order, cover first: showcased by `showcasedAt`, then the newest. */
+export const folderCardOrder = (table?: string) => {
+  const column = (name: string) => sql.ref(table ? `${table}.${name}` : name);
+  return sql`${column('showcasedAt')} ASC NULLS LAST, ${column('id')} DESC`;
+};
 
 const emptyCounts = (): FolderCounts => ({ Model: 0, Image: 0, Article: 0, total: 0 });
 
@@ -146,6 +156,52 @@ export async function getFolderSummaries(
   );
 }
 
+function createFolderSummaryCache() {
+  return createCachedObject<FolderLevelSummary & { id: number }>({
+    key: REDIS_KEYS.CACHES.PROFILE_FOLDER_SUMMARIES,
+    idKey: 'id',
+    lookupFn: async (ids) => {
+      const summaries = await loadFolderLevelSummaries(ids);
+      return Object.fromEntries([...summaries].map(([id, summary]) => [id, { id, ...summary }]));
+    },
+    ttl: CacheTTL.sm,
+    staleWhileRevalidate: false,
+  });
+}
+let folderSummaryCache: ReturnType<typeof createFolderSummaryCache> | undefined;
+
+/** The owner and moderators see every folder of a profile, and read its summaries live. */
+export const seesAllFolders = ({
+  userId,
+  viewerId,
+  isModerator,
+}: {
+  userId: number;
+  viewerId?: number;
+  isModerator?: boolean;
+}) => viewerId === userId || !!isModerator;
+
+/**
+ * `getFolderSummaries` for the viewer: the owner and moderators read it live, so their own adds,
+ * removes and showcase picks show at once; visitors read the level summaries through a cache that
+ * nothing busts, so their cards and counts trail the folder by up to `CacheTTL.sm`. Either way the
+ * result is cut at the viewer's browsing level.
+ */
+export async function getViewerFolderSummaries(
+  folderIds: number[],
+  seesAll: boolean,
+  browsingLevel: number
+) {
+  if (seesAll || !folderIds.length) return getFolderSummaries(folderIds, browsingLevel);
+  const cached = await (folderSummaryCache ??= createFolderSummaryCache()).fetch(folderIds);
+  return new Map(
+    Object.values(cached).map(({ id, levels, preview }) => [
+      id,
+      folderSummaryAtLevel({ levels, preview }, browsingLevel),
+    ])
+  );
+}
+
 /**
  * One folder as this viewer may see it: the owner and moderators see every folder, visitors a
  * Public or Unlisted one (an Unlisted folder opens by link though no list shows it). Anything
@@ -164,7 +220,7 @@ export async function getProfileFolder({
   isModerator?: boolean;
   browsingLevel: number;
 }) {
-  const seesAll = viewerId === userId || !!isModerator;
+  const seesAll = seesAllFolders({ userId, viewerId, isModerator });
   // primary: only for the owner, whose edit is read back at once.
   const folder = await (viewerId === userId ? kyselyWrite : kyselyRead)
     .selectFrom('Collection')
@@ -176,7 +232,9 @@ export async function getProfileFolder({
   const visible = !!folder && (seesAll || isCollectionReadShared(folder.read));
   if (!folder || !visible) throw throwNotFoundError('Folder not found');
 
-  const summary = (await getFolderSummaries([folder.id], browsingLevel)).get(folder.id);
+  const summary = (await getViewerFolderSummaries([folder.id], seesAll, browsingLevel)).get(
+    folder.id
+  );
   return { ...folder, counts: summary?.counts ?? emptyCounts(), isOwner: viewerId === userId };
 }
 
@@ -220,7 +278,10 @@ export async function getFoldersForItem({
   return [...folders.values()];
 }
 
-/** The owner's folder editor: every item with its collection item id, newest first. */
+/**
+ * The owner's folder editor: every item with its collection item id. The card's showcased items
+ * come first, in card order; the rest newest first.
+ */
 export async function getFolderItems({ folderId, userId }: { folderId: number; userId: number }) {
   // primary: the editor reads back its own adds and removes.
   const rows = await kyselyWrite
@@ -231,7 +292,7 @@ export async function getFolderItems({ folderId, userId }: { folderId: number; u
     .where('c.userId', '=', userId)
     .where('c.mode', '=', CollectionMode.Folder)
     .where('ci.status', '=', 'ACCEPTED')
-    .orderBy('ci.id', 'desc')
+    .orderBy(folderCardOrder('ci'))
     .limit(profileFolderLimits.editorItems)
     .execute();
   return rows.flatMap((row) => {

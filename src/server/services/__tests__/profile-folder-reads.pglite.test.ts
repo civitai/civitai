@@ -2,7 +2,9 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import { CacheTTL } from '~/server/common/constants';
 import { NsfwLevel } from '~/server/common/enums';
 import {
   allBrowsingLevelsFlag,
@@ -22,9 +24,13 @@ vi.mock('~/server/db/kyselyDb', () => ({
   kyselyWrite: pgliteKysely(() => pg),
 }));
 
-const { getFolderSummaries, getProfileFolder, getFolderItems, getFoldersForItem } = await import(
-  '~/server/services/profile-folder-reads.service'
-);
+const {
+  getFolderSummaries,
+  getViewerFolderSummaries,
+  getProfileFolder,
+  getFolderItems,
+  getFoldersForItem,
+} = await import('~/server/services/profile-folder-reads.service');
 
 const MIGRATION = readFileSync(
   path.resolve(
@@ -119,6 +125,7 @@ const summaryAt = async (browsingLevel = allBrowsingLevelsFlag) =>
   (await getFolderSummaries([FOLDER], browsingLevel)).get(FOLDER);
 
 beforeEach(async () => {
+  installFakeCacheRedis();
   await pg.exec(`
     DELETE FROM "CollectionItem"; DELETE FROM "Collection";
     DELETE FROM "Model"; DELETE FROM "Image"; DELETE FROM "Post"; DELETE FROM "Article";
@@ -307,6 +314,50 @@ describe('getProfileFolderHandler', () => {
   });
 });
 
+describe('getViewerFolderSummaries', () => {
+  it('serves visitors a cached summary while the owner reads the folder live', async () => {
+    await item(1, 'modelId');
+    const visitorCount = async () =>
+      (await getViewerFolderSummaries([FOLDER], false, allBrowsingLevelsFlag)).get(FOLDER)?.counts
+        .total;
+    expect(await visitorCount()).toBe(1);
+
+    await item(2, 'imageId');
+    expect(await visitorCount()).toBe(1);
+    expect(
+      (await getViewerFolderSummaries([FOLDER], true, allBrowsingLevelsFlag)).get(FOLDER)?.counts
+    ).toEqual({
+      Model: 1,
+      Image: 1,
+      Article: 0,
+      total: 2,
+    });
+    const visitorFolder = await getProfileFolder({
+      folderId: FOLDER,
+      userId: OWNER,
+      viewerId: STRANGER,
+      browsingLevel: allBrowsingLevelsFlag,
+    });
+    expect(visitorFolder.counts.total).toBe(1);
+    const ownerFolder = await getProfileFolder({
+      folderId: FOLDER,
+      userId: OWNER,
+      viewerId: OWNER,
+      browsingLevel: allBrowsingLevelsFlag,
+    });
+    expect(ownerFolder.counts.total).toBe(2);
+
+    // Nothing busts the cache, so its TTL is what bounds how far a visitor trails the folder.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + (CacheTTL.sm + 1) * 1000);
+      expect(await visitorCount()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('getFolderItems', () => {
   it("lists the owner's folder items with their ids and showcase state, and nothing for others", async () => {
     await item(1, 'modelId');
@@ -317,6 +368,16 @@ describe('getFolderItems', () => {
       { type: 'Model', id: 1, collectionItemId: 1, showcased: false },
     ]);
     expect(await getFolderItems({ folderId: FOLDER, userId: STRANGER })).toEqual([]);
+  });
+
+  it('puts the showcased items first in card order, then the rest newest first', async () => {
+    for (const id of [1, 2, 3, 4]) await item(id, 'modelId');
+    await pg.exec(`
+      UPDATE "CollectionItem" SET "showcasedAt" = now() - interval '1 minute' WHERE id = 1;
+      UPDATE "CollectionItem" SET "showcasedAt" = now() - interval '2 minutes' WHERE id = 3;
+    `);
+    const items = await getFolderItems({ folderId: FOLDER, userId: OWNER });
+    expect(items.map((entry) => entry.collectionItemId)).toEqual([3, 1, 4, 2]);
   });
 });
 
