@@ -3335,8 +3335,17 @@ deleted, the candidate list is written only by the `model-feed-cache-writers` jo
   does not read inside the 150 ms budget, so where those fills are slow Node's page has no lead and this
   one has; and the no-write.
 
-Both count each case in `feed_go_personal_lead_miss_total{case}` (`candidates-stale`,
-`candidates-missing`, `candidates-unavailable`, `hidden-filled`).
+- `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED` answers the rest of `getPersonalLeadModelIds`' failures as
+  it does: a per-viewer lead read the cache guard cannot answer (`'unavailable'`) is no lead on page 1
+  (nothing computed or written) and no exclusion on a later page; a page 1 compute that throws
+  (`.catch(…) => 'failed'`: a database error in the stake, follows or hidden fill, or a follow list whose
+  fill failed, `user-follows-miss`) is no lead with nothing written. A follow-list miss is first filled
+  from the replica as `userFollowsCache`'s lookup does (`FEED_GO_COMPUTE_MISSES`); only a failed fill
+  reaches this. Shape mismatches and a cancelled request still hand back.
+
+All three count each case in `feed_go_personal_lead_miss_total{feed_endpoint,case}` (`candidates-stale`,
+`candidates-missing`, `candidates-unavailable`, `hidden-filled`, `compute-failed`, `follows-miss`,
+`lead-unavailable`).
 
 ### 15.2.4 `ids` and `followed` (each behind its own switch, default off)
 

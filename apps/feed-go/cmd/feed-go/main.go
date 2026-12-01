@@ -790,6 +790,7 @@ func run(log *slog.Logger) error {
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
 			ServeLevelAbsent:         cfg.GetAllServeLevelAbsent,
+			ServePersonalLeadFailed:  cfg.GetAllServePersonalLeadFailed,
 		},
 		// A gallery-settings miss's hold, as image.getInfinite's switch computes it (lag-aware;
 		// FEED_GO_COMPUTE_MISSES off: nil Compute, so it falls back).
@@ -804,6 +805,8 @@ func run(log *slog.Logger) error {
 		// A flagged viewer's cached personal Hot lead, read-only, for their later pages
 		// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR).
 		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED's cases, counted with the store's.
+		ObservePersonalLead: metrics.ObservePersonalLeadMiss,
 		// A flagged viewer's page 1 lead (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1): the same cache entry,
 		// written as Node writes it; the candidate list and hidden preferences from the cache, the stake
 		// from the replica, the follows as the image feed reads them. Read only when the switch marks a page.
@@ -1205,6 +1208,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_PENDING", cfg.GetAllServeInputPending,
 		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS", cfg.GetAllServePersonalLeadCandidatesMiss,
 		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", cfg.GetAllServePersonalLeadHiddenMiss,
+		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", cfg.GetAllServePersonalLeadFailed,
 		"personal lead primary configured", primary != nil,
 		"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", cfg.GetAllServeInputPoiMinorOnly,
 		"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", cfg.GetAllServeLevelAbsent,

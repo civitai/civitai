@@ -223,3 +223,109 @@ func TestPersonalLeadHiddenMissFilled(t *testing.T) {
 		}
 	}
 }
+
+// followsMiss is leadSources whose follow-list fill failed (hydrate.Sources.UserFollows' fallback).
+type followsMiss struct{ *fakeLeadSources }
+
+func (f followsMiss) Follows(context.Context, int) ([]int, error) {
+	return nil, fallback.Safef("user-follows-miss", "1 id")
+}
+
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED (Config.ServePersonalLeadFailed), page 1:
+// getPersonalLeadModelIds' `compute(…).catch(() => 'failed')` then `if (result === 'failed' …) return [];`
+// before the write, and `if (cached === 'unavailable') return [];` before any compute. Each is plain
+// Hot ([3 1 10 11]: the official pin, then the main page) with the lead key not written, counted.
+// Off, each hands back as before.
+func TestServePersonalLeadPage1Failed(t *testing.T) {
+	plainHot := func() [][]testRow {
+		return [][]testRow{
+			{{id: 3, owner: 9, cursor: "7|3"}, {id: 1, owner: 9, cursor: "6|1"}},
+			{{id: 10, owner: 9, cursor: "5|10"}, {id: 11, owner: 9, cursor: "4|11"}},
+		}
+	}
+	for _, c := range []struct {
+		name     string
+		src      func() PersonalLeadSources
+		readErr  bool
+		offWhy   string
+		observed string
+	}{
+		{"a database error in the compute", func() PersonalLeadSources {
+			s := leadSources()
+			s.stakeErr = errors.New("pg: connection reset")
+			return s
+		}, false, ReasonPersonalLeadFailed, "compute-failed"},
+		{"a follow-list fill that failed", func() PersonalLeadSources { return followsMiss{leadSources()} }, false,
+			"user-follows-miss", "follows-miss"},
+		{"a lead read the cache could not answer", func() PersonalLeadSources { return leadSources() }, true,
+			ReasonPersonalLeadReadFailed, "lead-unavailable"},
+	} {
+		for _, on := range []bool{true, false} {
+			e, cache := page1Env(c.src(), plainHot()...)
+			var seen []string
+			e.deps.Config.ServePersonalLeadFailed = on
+			e.deps.ObservePersonalLead = func(m string) { seen = append(seen, m) }
+			if c.readErr {
+				cache.Err = errors.New("redis: i/o timeout")
+			}
+			ans, err := servePage1(e, leadPage1Input(), false)
+			if !on {
+				if fallback.Reason(err) != c.offWhy {
+					t.Errorf("%s, off: %v (%q), want %q", c.name, err, fallback.Reason(err), c.offWhy)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+				continue
+			}
+			if got := itemIDs(t, ans); !reflect.DeepEqual(got, []int64{3, 1, 10, 11}) {
+				t.Errorf("%s: items %v, want [3 1 10 11]", c.name, got)
+			}
+			cache.Err = nil
+			if cache.Has(leadKey) {
+				t.Errorf("%s: lead key written", c.name)
+			}
+			if !reflect.DeepEqual(seen, []string{c.observed}) {
+				t.Errorf("%s: observed %v, want [%s]", c.name, seen, c.observed)
+			}
+		}
+	}
+}
+
+// A later page whose lead read fails: `cached === 'unavailable'` is no lead, so only the official pin
+// is excluded, counted lead-unavailable. Off, it hands back (read-failed), as before.
+func TestServePersonalLeadCursorReadFailed(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		e, cache := leadEnv([]testRow{{id: 12, owner: 9, cursor: "5|12"}})
+		cache.SetString(leadKey, jspack.Pack([]any{7, 5}))
+		cache.Err = errors.New("redis: i/o timeout")
+		var seen []string
+		e.deps.Config.ServePersonalLeadFailed = on
+		e.deps.ObservePersonalLead = func(m string) { seen = append(seen, m) }
+		_, err := serveLead(e, leadCursorInput())
+		if !on {
+			if fallback.Reason(err) != ReasonPersonalLeadReadFailed {
+				t.Fatalf("off: %v, want %q", err, ReasonPersonalLeadReadFailed)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := idArg(t, e.queries[0], e.args[0], "!= ALL"); !reflect.DeepEqual(got, []int{3, 1, 99}) {
+			t.Fatalf("excludes %v, want the official [3 1 99] only", got)
+		}
+		if !reflect.DeepEqual(seen, []string{"lead-unavailable"}) {
+			t.Fatalf("observed %v, want [lead-unavailable]", seen)
+		}
+	}
+	// A cached entry Node would decode differently is not a read failure: still handed back with the
+	// switch on (undecodable).
+	e, cache := leadEnv([]testRow{{id: 12, owner: 9, cursor: "5|12"}})
+	cache.SetString(leadKey, []byte{0xc1})
+	e.deps.Config.ServePersonalLeadFailed = true
+	if _, err := serveLead(e, leadCursorInput()); fallback.Reason(err) != ReasonPersonalLeadUndecodable {
+		t.Fatalf("undecodable, on: %v, want %q", err, ReasonPersonalLeadUndecodable)
+	}
+}

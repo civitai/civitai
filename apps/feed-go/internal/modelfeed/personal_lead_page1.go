@@ -48,7 +48,8 @@ const (
 // PersonalLeadMissCases are the cases PersonalLeadStore answers with its miss switches on, counted by
 // Observe (feed_go_personal_lead_miss_total): a stale candidate list served, a missing or unreadable
 // one answered with no lead, and a hidden-preferences field read from the database.
-var PersonalLeadMissCases = []string{"candidates-stale", "candidates-missing", "candidates-unavailable", "hidden-filled"}
+var PersonalLeadMissCases = []string{"candidates-stale", "candidates-missing", "candidates-unavailable", "hidden-filled",
+	"compute-failed", "follows-miss", "lead-unavailable"}
 
 // errNoPersonalLeadCandidates is computePersonalLead's `'no-candidates'`: getPersonalLeadCandidates
 // gave null (no entry, or a read the cache guard could not answer). getPersonalLeadModelIds then
@@ -164,6 +165,10 @@ func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int)
 	userID := req.Viewer.ID
 	ids, hit, err := p.Cache.FirstPageLead(ctx, userID, level)
 	if err != nil {
+		if personalLeadUnavailable(ctx, d, err) {
+			// `if (cached === 'unavailable') return [];`: no lead, nothing computed or written.
+			return []int{}, nil
+		}
 		return nil, err
 	}
 	if hit {
@@ -201,6 +206,18 @@ func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int)
 	if errors.Is(out.err, errNoPersonalLeadCandidates) {
 		// `if (result === 'failed' || result === 'no-candidates') return [];`: no lead, no write.
 		return []int{}, nil
+	}
+	if out.err != nil && d.Config.ServePersonalLeadFailed && ctx.Err() == nil {
+		// computePersonalLead threw: `.catch(…) => 'failed'`, then `return [];` before the write. A
+		// database error here, or a follow list whose fill failed (getUserFollows' lookup threw).
+		switch fallback.Reason(out.err) {
+		case "":
+			d.observePersonalLead("compute-failed")
+			return []int{}, nil
+		case "user-follows-miss":
+			d.observePersonalLead("follows-miss")
+			return []int{}, nil
+		}
 	}
 	if out.err != nil {
 		if fallback.Reason(out.err) != "" {
@@ -318,7 +335,7 @@ func (p *PackedPersonalLeads) FirstPageLead(ctx context.Context, userID, browsin
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, fallback.Wrap(ReasonPersonalLeadReadFailed, err)
+		return nil, false, leadReadError{fallback.Wrap(ReasonPersonalLeadReadFailed, err)}
 	}
 	if len(raw) == 0 {
 		return nil, false, fallback.New(ReasonPersonalLeadUndecodable)

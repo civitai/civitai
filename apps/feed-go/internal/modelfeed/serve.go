@@ -96,6 +96,12 @@ type Config struct {
 	// `browsingLevel` is read at the viewer's saved level (Request.ViewerLevel, which the server fills
 	// only with this on) instead of the `model-level-absent` fallback.
 	ServeLevelAbsent bool
+	// ServePersonalLeadFailed is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED (default off): answer as
+	// getPersonalLeadModelIds does a flagged viewer's lead read that fails (page 1: no lead, nothing
+	// computed or written; a later page: no exclusion) and, on page 1, a compute that fails (a database
+	// error, or a follow list whose fill failed: `'failed'`, no lead, nothing written), instead of the
+	// model-getall-personal-hot-lead-read-failed / -failed / user-follows-miss hand-backs.
+	ServePersonalLeadFailed bool
 }
 
 // Deps are model.getAll's collaborators.
@@ -117,6 +123,9 @@ type Deps struct {
 	// PersonalLeadPage1 computes and caches a flagged viewer's lead for page 1 of their Hot feed
 	// (Request.PersonalLeadFirstPage; nil: such a page falls back, ReasonPersonalHotLead).
 	PersonalLeadPage1 *PersonalLeadPage1
+	// ObservePersonalLead, when set, counts each PersonalLeadMissCases case Config.ServePersonalLeadFailed
+	// answers (feed_go_personal_lead_miss_total).
+	ObservePersonalLead func(miss string)
 	// Search answers the text search (`query`, Ports.Query): the search index the Node app's
 	// searchClient reads. nil = not configured (such a request falls back, `input-query`).
 	Search v1models.ModelSearcher
@@ -312,7 +321,12 @@ func personalLeadExclusion(ctx context.Context, d *Deps, req Request, level int)
 	if d.PersonalLeads == nil {
 		return nil, fallback.New(ReasonPersonalLeadReadFailed)
 	}
-	return d.PersonalLeads.LeadIDs(ctx, req.Viewer.ID, level)
+	ids, err := d.PersonalLeads.LeadIDs(ctx, req.Viewer.ID, level)
+	if err != nil && personalLeadUnavailable(ctx, d, err) {
+		// `cached === 'unavailable'`: a later page excludes nothing.
+		return nil, nil
+	}
+	return ids, err
 }
 
 // cursorWire is a page's nextCursor as Node hands it on: the row's cursorId, a CONCAT string for every
@@ -1652,4 +1666,10 @@ func stringPtr(p *string) any {
 		return nil
 	}
 	return *p
+}
+
+func (d *Deps) observePersonalLead(miss string) {
+	if d.ObservePersonalLead != nil {
+		d.ObservePersonalLead(miss)
+	}
 }
