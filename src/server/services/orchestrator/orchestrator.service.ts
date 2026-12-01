@@ -82,25 +82,47 @@ export function imageIngestionLogName(useImageScanning: boolean) {
 type MediaUrlRef = { $ref: string; path: string };
 
 const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
-const SPREAD_MAX_FRAMES = 100;
-// ffmpeg can emit one frame past the count its rate asks for, so the rate asks for one fewer.
-const SPREAD_FRAME_SAMPLES = SPREAD_MAX_FRAMES - 1;
-// Keeps every spread sample: the extractor drops a frame only when it is MORE than
-// uniqueThreshold similar to a kept one, or past maxFrames.
-const SPREAD_FRAME_EXTRACTION = { uniqueThreshold: 1, maxFrames: SPREAD_MAX_FRAMES } as const;
+const MAX_FRAMES_KEPT = 100;
+// Keeps every frame: the extractor drops a frame only when it is MORE than uniqueThreshold similar
+// to a kept one, or past maxFrames.
+const KEEP_EVERY_FRAME = { uniqueThreshold: 1, maxFrames: MAX_FRAMES_KEPT } as const;
+// A video up to this long gets no spread: the first extraction walks it to the end at 1fps.
+const SPREAD_MIN_DURATION_SECONDS = 100;
+// A video up to this long has every first-extraction frame kept.
+const KEEP_EVERY_FRAME_MAX_DURATION_SECONDS = 100;
+// ffmpeg can emit one frame past the count its rate asks for, so the spread asks for one fewer.
+const SPREAD_FRAME_SAMPLES = MAX_FRAMES_KEPT - 1;
 // With no measured duration, the samples are spaced for the longest video an upload may be.
 const SPREAD_FALLBACK_DURATION_SECONDS = constants.mediaUpload.maxVideoDurationSeconds;
 // Bounds the spread for an implausible duration.
 const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
 
+type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: number };
+
 /**
- * frameRate for a second extraction spread evenly across a video of this length, one frame a
- * second at most, or at the fallback spacing when the length is unknown.
+ * The first extraction's input and the second, spread extraction's frameRate for a video of this
+ * length; the spread runs at the fallback spacing when the length is unknown.
  */
-export function spreadFrameRate(durationSeconds: number | undefined): number {
+export function videoFrameSampling(durationSeconds: number | undefined): {
+  first: FrameExtraction;
+  spreadRate?: number;
+} {
   if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
-    return SPREAD_FRAME_SAMPLES / SPREAD_FALLBACK_DURATION_SECONDS;
-  return Math.min(1, SPREAD_FRAME_SAMPLES / Math.min(durationSeconds, SPREAD_MAX_DURATION_SECONDS));
+    return {
+      first: VIDEO_FRAME_EXTRACTION,
+      spreadRate: SPREAD_FRAME_SAMPLES / SPREAD_FALLBACK_DURATION_SECONDS,
+    };
+  if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS)
+    return {
+      first:
+        durationSeconds <= KEEP_EVERY_FRAME_MAX_DURATION_SECONDS
+          ? { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }
+          : VIDEO_FRAME_EXTRACTION,
+    };
+  return {
+    first: VIDEO_FRAME_EXTRACTION,
+    spreadRate: SPREAD_FRAME_SAMPLES / Math.min(durationSeconds, SPREAD_MAX_DURATION_SECONDS),
+  };
 }
 
 /** The stored (uploader-reported) duration of a video, or undefined when it can't be read. */
@@ -248,11 +270,12 @@ export async function createImageIngestionRequest({
     String(imageId)
   );
   const mediaUrl = { $ref: '$arguments', path: 'mediaUrl' };
-  const spreadRate =
+  const sampling =
     type === 'video' &&
     (await isFlipt(FLIPT_FEATURE_FLAGS.VIDEO_SCAN_SPREAD_FRAMES, String(imageId)))
-      ? spreadFrameRate(await probedVideoDuration(imageId, url))
+      ? videoFrameSampling(await probedVideoDuration(imageId, url))
       : undefined;
+  const spreadRate = sampling?.spreadRate;
   const frameScanRepeats = (frameStep: string) =>
     imageScanSteps({
       mediaUrl: { $ref: 'frame', path: 'url' },
@@ -282,7 +305,7 @@ export async function createImageIngestionRequest({
             name: 'videoFrames',
             metadata,
             priority,
-            input: { videoUrl: mediaUrl, ...VIDEO_FRAME_EXTRACTION },
+            input: { videoUrl: mediaUrl, ...(sampling?.first ?? VIDEO_FRAME_EXTRACTION) },
           },
           ...frameScanRepeats('videoFrames'),
           ...(spreadRate === undefined
@@ -296,7 +319,7 @@ export async function createImageIngestionRequest({
                   input: {
                     videoUrl: mediaUrl,
                     ...VIDEO_FRAME_EXTRACTION,
-                    ...SPREAD_FRAME_EXTRACTION,
+                    ...KEEP_EVERY_FRAME,
                     frameRate: spreadRate,
                   },
                 },

@@ -981,24 +981,28 @@ describe('createImageIngestionRequest video frame sampling', () => {
     reportedDuration(240);
     probedDuration(30);
     await submitVideo();
-    expect(framesEmitted(extractions()[1].input, 30)).toBe(31);
+    expect(extractions()).toHaveLength(1);
+    expect(extractions()[0].input.uniqueThreshold).toBe(1);
   });
 
   it.each([
     [1, 2],
     [30, 31],
+    [75.76, 76],
     [99, 100],
-    [100, 100],
-  ])('spreads a %ss video at one frame a second, every frame kept', async (duration, frames) => {
+  ])('keeps every 1fps frame of a %ss video, with no spread', async (duration, frames) => {
     probedDuration(duration);
     await submitVideo();
 
-    const [first, spread] = extractions();
-    expect(first).toEqual(todaysFirstExtraction);
-    expect(spread.input.frameRate).toBeLessThanOrEqual(1);
-    expect(framesEmitted(spread.input, duration)).toBe(frames);
-    expectEverySampleKeptWithinCap(spread.input, duration);
-    expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
+    const [only, ...rest] = extractions();
+    expect(rest).toEqual([]);
+    expect(only).toEqual({
+      ...todaysFirstExtraction,
+      input: { ...todaysFirstExtraction.input, uniqueThreshold: 1, maxFrames: MAX_SPREAD_FRAMES },
+    });
+    expect(framesEmitted(only.input, duration)).toBe(frames);
+    expectEverySampleKeptWithinCap(only.input, duration);
+    expect(repeatsOver('videoFrames')).toHaveLength(2);
   });
 
   it.each([
