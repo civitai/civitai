@@ -22,7 +22,7 @@ import {
   TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
-import { ornamentOnImageSql } from './ornament-row';
+import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import {
@@ -118,7 +118,7 @@ async function submitTrees(now: Date) {
     SELECT
       COUNT(*) FILTER (WHERE status = 'ready' AND band = ${band})::int AS ready,
       COUNT(*) FILTER (WHERE status = 'generating')::int AS generating,
-      COUNT(*) FILTER (WHERE "createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC'))::int AS today
+      COUNT(*) FILTER (WHERE "createdAt" >= ${utcDayStartSql})::int AS today
     FROM "EventTree" WHERE event = ${EVENT}
   `;
   const { ready = 0, generating = 0, today = 0 } = counts ?? {};
@@ -508,7 +508,7 @@ export async function runTreeFarmLine(now = new Date()) {
       COUNT(*) FILTER (WHERE status IN ('line', 'full'))::int AS line,
       COUNT(*) FILTER (WHERE status = 'ready')::int AS ready,
       COUNT(*) FILTER (WHERE status = 'generating')::int AS generating,
-      COUNT(*) FILTER (WHERE "createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC'))::int AS today,
+      COUNT(*) FILTER (WHERE "createdAt" >= ${utcDayStartSql})::int AS today,
       COUNT(*) FILTER (WHERE status = 'failed' AND "createdAt" > now() - interval '1 hour')::int AS "failedLastHour"
     FROM "EventTree" WHERE event = ${EVENT}
   `;
