@@ -78,7 +78,7 @@ describe('Logo holiday animations', () => {
     }
   );
 
-  test("Logo renders today's holiday variant", async () => {
+  test('Logo renders the holiday of the date its module loaded on', async () => {
     const { container: logo } = await renderWithProviders(<Logo />);
     const { container: christmas } = await renderWithProviders(<LogoVariant holiday="christmas" />);
     const { container: plain } = await renderWithProviders(<LogoVariant holiday={null} />);
