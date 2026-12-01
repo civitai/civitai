@@ -302,11 +302,19 @@ export function useForgetStickerPlacement() {
  * **A listing.** Whatever it says, the claim re-decides all of it under a lock,
  * so this only ever chooses which offer to show — never whether one is allowed.
  */
+/** An image asks the server for its placement space and free standing; a Tree Farm tree answers locally. */
+export const placementReadsServer = (imageId: number | undefined, isTree: boolean) =>
+  !!imageId && !isTree;
+
+export function placementSpaceFor<T>(isTree: boolean, serverSpace: T | undefined) {
+  return isTree ? (TREE_PLACEMENT_SPACE as unknown as T) : serverSpace;
+}
+
 export function useFreePlacementStanding(imageId?: number, enabled = true) {
   const isTree = useIsTreeFarmImage(imageId);
   const { data, isLoading } = trpc.placement.getFreeStanding.useQuery(
     { surface: 'sticker', targetType: 'image', targetId: imageId as number },
-    { enabled: enabled && !!imageId && !isTree, staleTime: 60_000 }
+    { enabled: enabled && placementReadsServer(imageId, isTree), staleTime: 60_000 }
   );
 
   return { standing: data, isLoading };
@@ -316,11 +324,10 @@ export function useImagePlacementSpace(imageId?: number) {
   const isTree = useIsTreeFarmImage(imageId);
   const { data, isLoading } = trpc.placement.getSpace.useQuery(
     { surface: 'sticker', targetType: 'image', targetId: imageId as number },
-    { enabled: !!imageId && !isTree, staleTime: 60_000 }
+    { enabled: placementReadsServer(imageId, isTree), staleTime: 60_000 }
   );
 
-  if (isTree) return { space: TREE_PLACEMENT_SPACE as unknown as typeof data, isLoading: false };
-  return { space: data, isLoading };
+  return { space: placementSpaceFor(isTree, data), isLoading: isTree ? false : isLoading };
 }
 
 /**

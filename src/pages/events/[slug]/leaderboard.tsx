@@ -13,8 +13,15 @@ import { TREE_FARM_EVENT } from '~/components/Events/TreeFarm/tree-farm.types';
 import { Meta } from '~/components/Meta/Meta';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { createServerSideProps } from '~/server/utils/server-side-helpers';
 
 const LIMIT = 100;
+
+// Only the Tree Farm has this board; any other event's slug is a 404.
+export const getServerSideProps = createServerSideProps({
+  resolver: async ({ ctx }) =>
+    ctx.query.slug === TREE_FARM_EVENT ? { props: {} } : { notFound: true },
+});
 
 export default function TreeFarmLeaderboardPage() {
   return (

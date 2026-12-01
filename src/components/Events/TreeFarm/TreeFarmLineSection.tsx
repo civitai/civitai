@@ -1,13 +1,12 @@
 import { Button, Text } from '@mantine/core';
 import { IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { IconTree } from '@tabler/icons-react';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmMeter } from './TreeFarmMeter';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
-import TreeFarmTreeModal from './TreeFarmTreeModal';
 import { useNow, useTreeFarmAccess } from './tree-farm.data';
 import type { TreeFarmTree } from './tree-farm.types';
 import { TREE_CAPACITY } from './tree-farm.types';
@@ -69,7 +68,7 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
         color="dark"
         size="sm"
         disabled={full || !canPlay}
-        onClick={() => dialogStore.trigger({ component: TreeFarmTreeModal, props: { tree } })}
+        onClick={() => openDialog(() => import('./TreeFarmTreeModal'), { tree })}
       >
         {full ? 'Loading' : 'Hang an ornament'}
       </Button>

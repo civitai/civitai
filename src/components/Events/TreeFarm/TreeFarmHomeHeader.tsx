@@ -1,13 +1,12 @@
 import { Button, Text } from '@mantine/core';
 import clsx from 'clsx';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { NextLink } from '~/components/NextLink/NextLink';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmGoalBar } from './TreeFarmGoalBar';
 import { TreeFarmMeter } from './TreeFarmMeter';
 import { firstOpenTree } from './TreeFarmOrnamentsSection';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
-import TreeFarmTreeModal from './TreeFarmTreeModal';
 import { useTreeFarmAccess, useTreeFarmGoal, useTreeFarmLine } from './tree-farm.data';
 import { TREE_CAPACITY, TREE_FARM_EVENT } from './tree-farm.types';
 import { treeFill } from './tree-farm.utils';
@@ -33,9 +32,7 @@ export function TreeFarmHomeHeader() {
             radius="xl"
             color="red"
             disabled={!tree || !canPlay}
-            onClick={() =>
-              tree && dialogStore.trigger({ component: TreeFarmTreeModal, props: { tree } })
-            }
+            onClick={() => tree && openDialog(() => import('./TreeFarmTreeModal'), { tree })}
           >
             Hang your ornament
           </Button>

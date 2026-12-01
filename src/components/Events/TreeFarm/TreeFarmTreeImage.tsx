@@ -20,7 +20,7 @@ export function TreeFarmTreeImage({
   alt: string;
 }) {
   const { image } = tree;
-  if (!image || !canShowTreeImage(image))
+  if (!image?.viewable || !canShowTreeImage(image))
     return (
       <div
         role="img"

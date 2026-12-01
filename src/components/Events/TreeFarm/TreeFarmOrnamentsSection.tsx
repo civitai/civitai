@@ -2,12 +2,11 @@ import { Button, Text } from '@mantine/core';
 import { IconCheck, IconGift, IconSnowflake } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useMemo, useState } from 'react';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { formatDate } from '~/utils/date-helpers';
 import styles from './TreeFarm.module.scss';
-import TreeFarmTreeModal from './TreeFarmTreeModal';
 import {
   useClaimStarter,
   useTreeFarmAccess,
@@ -31,8 +30,7 @@ export function TreeFarmOrnamentsSection({
   const { data: mine } = useTreeFarmMine();
   const { canPlay } = useTreeFarmAccess();
   const open = firstOpenTree(trees);
-  const hang = () =>
-    open && dialogStore.trigger({ component: TreeFarmTreeModal, props: { tree: open } });
+  const hang = () => open && openDialog(() => import('./TreeFarmTreeModal'), { tree: open });
   const needsStarter = signedIn && mine.starterCosmeticId == null;
 
   return (

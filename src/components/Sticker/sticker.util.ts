@@ -69,6 +69,34 @@ const obtainedTime = (value?: Date) => {
 export const isOfferedInPicker = (sticker: { ornament?: boolean }, includeOrnaments: boolean) =>
   includeOrnaments || !sticker.ornament;
 
+type OwnedStickerRow = NonNullable<
+  ReturnType<typeof useQueryUserCosmetics>['data']
+>['sticker'][number];
+
+/** Owned stickers as tiles: newest first, one per sticker, ornaments only when asked for. */
+export function resolveOwnedStickers(owned: OwnedStickerRow[], includeOrnaments: boolean) {
+  const resolved = owned
+    .map(({ id, name, data: stickerData, obtainedAt, createdById, flags }) => ({
+      id,
+      name,
+      slug: stickerData?.slug,
+      url: stickerData?.url,
+      animated: stickerData?.animated,
+      ornament: isOrnamentData(stickerData),
+      pricePerUse: stickerData?.pricePerUse,
+      createdById,
+      flags,
+      obtainedAt,
+    }))
+    .filter((x) => !!x.slug && !!x.url && isOfferedInPicker(x, includeOrnaments))
+    .sort((a, b) => obtainedTime(b.obtainedAt) - obtainedTime(a.obtainedAt));
+
+  // One tile per sticker, not per holding: buying a sticker you own adds a
+  // row, and each tile would then show the whole balance. Sorted newest-first
+  // above, so the survivor is the most recent purchase.
+  return uniqBy(resolved, 'id');
+}
+
 /**
  * Owned sticker, most-recently-obtained first — newest purchases surface at the
  * top of the picker. Slugs are unique across stickers (enforced on write), so
@@ -77,29 +105,10 @@ export const isOfferedInPicker = (sticker: { ornament?: boolean }, includeOrname
 export function useOwnedSticker({ includeOrnaments = false } = {}) {
   const { data, isLoading } = useQueryUserCosmetics();
 
-  const sticker = useMemo(() => {
-    const owned = data?.sticker ?? [];
-    const resolved = owned
-      .map(({ id, name, data: stickerData, obtainedAt, createdById, flags }) => ({
-        id,
-        name,
-        slug: stickerData?.slug,
-        url: stickerData?.url,
-        animated: stickerData?.animated,
-        ornament: isOrnamentData(stickerData),
-        pricePerUse: stickerData?.pricePerUse,
-        createdById,
-        flags,
-        obtainedAt,
-      }))
-      .filter((x) => !!x.slug && !!x.url && isOfferedInPicker(x, includeOrnaments))
-      .sort((a, b) => obtainedTime(b.obtainedAt) - obtainedTime(a.obtainedAt));
-
-    // One tile per sticker, not per holding: buying a sticker you own adds a
-    // row, and each tile would then show the whole balance. Sorted newest-first
-    // above, so the survivor is the most recent purchase.
-    return uniqBy(resolved, 'id');
-  }, [data?.sticker, includeOrnaments]);
+  const sticker = useMemo(
+    () => resolveOwnedStickers(data?.sticker ?? [], includeOrnaments),
+    [data?.sticker, includeOrnaments]
+  );
 
   const bySlug = useMemo(() => {
     const map = new Map<string, ResolvedSticker>();
