@@ -163,7 +163,9 @@ export function buildGateSql({
   const text = `WITH judged AS MATERIALIZED (
   SELECT ids."imageId",
     img."id" IS NOT NULL AND ${gateTerms.join(' AND ')} AS "_gateKeeps",
-    hashtext(COALESCE(img."pHash"::text, 'id:' || ids."imageId"::text)) & 2147483647 AS "_splitKey",
+    -- contentHash as label_store.text_hash(url) computes it; the url never leaves the statement.
+    hashtext(COALESCE(img."pHash"::text, encode(sha256(convert_to(img."url", 'UTF8')), 'hex'),
+      'id:' || ids."imageId"::text)) & 2147483647 AS "_splitKey",
     (EXISTS (SELECT 1 FROM "KnightsInquisitorReview" r WHERE r."imageId" = ids."imageId")
       OR EXISTS (
         SELECT 1 FROM "KnightsQueueItem" o

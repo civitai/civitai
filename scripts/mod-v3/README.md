@@ -74,7 +74,7 @@ node scripts/mod-v3/rating-head.mjs ... --out <dir>/head-shuffled --shuffle-trai
   - no dropped control id is in the export;
   - the kept control id is in the export;
   - the export's image count equals the audit's kept count.
-- **Held out:** every image a moderator rated or reviewed, plus one `splitKey` group (pHash, else id) in five.
+- **Held out:** every image a moderator rated or reviewed, plus one `splitKey` group (pHash, else contentHash, else id) in five.
 - **Head:** a multinomial logistic probe that takes the argmax.
 - **Baseline:** the image's level before the verdict (`resolvedFromLevel`). The `mod_locked` set has no recorded
   pre-ruling level, so it reports none unless `--tag-levels` is given.
@@ -83,7 +83,8 @@ node scripts/mod-v3/rating-head.mjs ... --out <dir>/head-shuffled --shuffle-trai
   agreement with the recorded level on `knights`, and a control id per set. Pass
   `--tag-levels <dir>/tag-levels/tag-levels.csv [--tag-variant tagLevel|tagLevelEnabled]` to rating-head: it becomes
   the `mod_locked` baseline, adds `knights_heldout_tag` (the same ids as `knights_heldout`, against the proxy) and
-  reports `keepHeadOnLocked`. `keepHead` is unchanged. Add the tag-levels manifest to the deletion step.
+  reports `keepHeadOnLocked`: `inconclusive` unless the proxy agrees with `resolvedFromLevel` on `knights` rows at
+  0.80 or better (`proxyValidity`), with `lockedCoverage`. `keepHead` is unchanged. Add the tag-levels manifest to the deletion step.
 
 ## 4. Deletion
 

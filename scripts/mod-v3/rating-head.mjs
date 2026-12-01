@@ -7,7 +7,7 @@
  * 1. Controls, before training; any failure exits 1: every audit leg has leaked = 0; each leg's dropped control id is
  *    absent from the labels and vectors (a leg with no instance is reported as such, not as proven); the kept control is
  *    present; the export holds exactly the audit's kept image count.
- * 2. Split, by splitKey (pHash, else id) group: a group with any image a moderator rated or reviewed (a mod_* row, or
+ * 2. Split, by splitKey (pHash, else contentHash, else id) group: a group with any image a moderator rated or reviewed (a mod_* row, or
  *    modTouched) is held out whole, and one other group in five. Training reads Knights consensus on the rest.
  * 3. Head. Multinomial logistic regression on the L2-normalised vector, argmax only: no thresholds.
  * 4. Report. Per held-out set: n, probe accuracy and macro-F1; the pre-verdict level (resolvedFromLevel) on the ids
@@ -15,7 +15,8 @@
  *    image). The head is kept only if it beats that baseline on mod_confirmed with p < 0.05.
  *    --tag-levels <tag-levels.csv> (from tag-levels.mjs) adds the machine-tag level as mod_locked's baseline and as a
  *    second knights_heldout baseline (its calibration), and reports keepHeadOnLocked by the same rule; keepHead is
- *    unchanged. --tag-variant picks the column (default tagLevel).
+ *    unchanged. --tag-variant picks the column (default tagLevel). The proxy counts only if it agrees with
+ *    resolvedFromLevel on knights rows at PROXY_MIN_AGREEMENT or better; below that keepHeadOnLocked is "inconclusive".
  *
  * Writes report.json, head.json (weights) and manifest.json to --out (an absolute path). All stay on the desk.
  */
@@ -26,6 +27,8 @@ import { join, resolve } from 'node:path';
 const DIMENSIONS = 256;
 const CLASSES = ['1', '2', '4', '8', '16'];
 const MOD_SETS = ['mod_confirmed', 'mod_locked'];
+/** Pre-registered by the project lead (2026-12-01) before any proxy run; do not tune it to a result. */
+const PROXY_MIN_AGREEMENT = 0.8;
 const EPOCHS = Number(process.env.EPOCHS ?? 20);
 const BATCH = 512;
 const LR = 0.01;
@@ -338,10 +341,35 @@ report.keepHeadBasis =
 if (tagLevelsPath) {
   const locked = report.sets.mod_locked;
   report.tagVariant = tagVariant;
-  report.keepHeadOnLocked =
-    locked.scanner.n > 0
-      ? locked.probeOnScannerIds.accuracy > locked.scanner.accuracy && locked.paired.mcnemarP < 0.05
-      : null;
+  // Every knights row, held out or not: the proxy against the level the scanner had when the vote settled.
+  let n = 0;
+  let agree = 0;
+  let lockedImages = 0;
+  let lockedCovered = 0;
+  for (const image of images.values()) {
+    const { knights: recorded, tag } = image.scanner;
+    if (image.knights !== undefined && CLASSES.includes(recorded) && CLASSES.includes(tag)) {
+      n++;
+      if (recorded === tag) agree++;
+    }
+    if (image.sources.has('mod_locked')) {
+      lockedImages++;
+      if (CLASSES.includes(tag)) lockedCovered++;
+    }
+  }
+  const agreement = n ? agree / n : null;
+  report.proxyValidity = {
+    n,
+    agreement,
+    min: PROXY_MIN_AGREEMENT,
+    valid: agreement !== null && agreement >= PROXY_MIN_AGREEMENT,
+  };
+  report.lockedCoverage = { images: lockedImages, withProxy: lockedCovered };
+  report.keepHeadOnLocked = !report.proxyValidity.valid
+    ? 'inconclusive'
+    : locked.scanner.n > 0
+    ? locked.probeOnScannerIds.accuracy > locked.scanner.accuracy && locked.paired.mcnemarP < 0.05
+    : null;
 }
 
 mkdirSync(out, { recursive: true });
