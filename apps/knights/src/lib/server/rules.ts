@@ -68,6 +68,7 @@ export function rulesFacts() {
       streakCap: DAILY.streakCap,
       startingShields: DAILY.startingShields,
       shieldCaps: {
+        Acolyte: shieldCapFor('Acolyte'),
         Knight: shieldCapFor('Knight'),
         Templar: shieldCapFor('Templar'),
         Paladin: shieldCapFor('Paladin'),

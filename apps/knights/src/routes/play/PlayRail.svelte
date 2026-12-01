@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import HeartsRow from '$lib/HeartsRow.svelte';
+  import ShieldsRow from '$lib/ShieldsRow.svelte';
   import Icon from '$lib/Icon.svelte';
   import { belowBarCue, goldToday, heartBackShort, neverBelowToday, watchStrip, withArticle } from '$lib/chrome';
   import { count, percent } from '$lib/format';
@@ -32,12 +33,10 @@
   const strip = $derived(watchStrip(daily));
   const shieldLine = $derived(
     daily.shieldKeptStreak
-      ? 'Your shield kept your streak'
+      ? 'Kept your streak'
       : daily.shieldCoversToday
-      ? 'Shield covers today'
-      : daily.shields > 0
-      ? `Shields: ${daily.shields}/${daily.maxShields}`
-      : 'No shield held'
+      ? 'Covers today'
+      : `${daily.shields} of ${daily.maxShields}`
   );
   // Gold today ticks to its new value when a landed vote refreshes the page's data, as the header's gold counter does.
   let shownGold = $state(untrack(() => daily.goldRecorded));
@@ -110,9 +109,6 @@
           <span class="flame"><Icon name="flame" size={18} /></span>
           <b>{daily.streak} {daily.streak === 1 ? 'day' : 'days'}</b>
         </p>
-        <p class="sub">
-          {shieldLine}
-        </p>
       </div>
       <div>
         <h3>Hearts</h3>
@@ -121,6 +117,13 @@
           {hearts} of {status.maxSmites}{#if status.heartBack}{' · '}{heartBackShort(status.heartBack)} to win a heart back{/if}
         </p>
       </div>
+      {#if daily.maxShields > 0}
+        <div>
+          <h3>Shields</h3>
+          <p class="line"><ShieldsRow shields={daily.shields} maxShields={daily.maxShields} /></p>
+          <p class="sub">{shieldLine}</p>
+        </div>
+      {/if}
     </div>
     {#if gold}
       <div class="gold-today">
@@ -349,8 +352,9 @@
   }
   .pair {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 16px;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    gap: 12px;
   }
   .line {
     display: flex;

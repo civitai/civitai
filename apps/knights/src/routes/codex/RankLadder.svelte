@@ -9,6 +9,7 @@
     accuracyBar: number;
     goldMultiplier: number;
     dailyGoldCap: { from: number; to: number };
+    shieldCap: number;
     minDaysPlayed?: number;
   };
   let {
@@ -18,6 +19,7 @@
     apprenticeBarPercent,
     levelGold,
     knightLevel,
+    acolyteShieldCap,
   }: {
     ranks: Rank[];
     status: PlayerStatus;
@@ -25,6 +27,7 @@
     apprenticeBarPercent: number;
     levelGold: number;
     knightLevel: number;
+    acolyteShieldCap: number;
   } = $props();
 
   const next = $derived(status.nextRank);
@@ -49,6 +52,7 @@
         <div><dt>Accuracy bar</dt><dd>{apprenticeBarPercent}% on Trials</dd></div>
         <div><dt>Judging gold</dt><dd>None</dd></div>
         <div><dt>Level gold</dt><dd>{count(levelGold)} a level, to level {knightLevel}</dd></div>
+        <div><dt>Shields</dt><dd>Up to {acolyteShieldCap}</dd></div>
       </dl>
     </div>
   </li>
@@ -66,6 +70,7 @@
             <dt>Daily gold cap</dt>
             <dd>{count(rank.dailyGoldCap.from)} to {count(rank.dailyGoldCap.to)} a day</dd>
           </div>
+          <div><dt>Shields</dt><dd>Up to {rank.shieldCap}</dd></div>
           {#if rank.minDaysPlayed}
             <div><dt>Days played</dt><dd>{rank.minDaysPlayed}+</dd></div>
           {/if}

@@ -16,6 +16,7 @@
     voteWeight,
     goldMultiplier,
     dailyGoldCap,
+    shieldCap,
     badge = null,
     message,
     submit,
@@ -26,6 +27,7 @@
     voteWeight?: number;
     goldMultiplier?: number;
     dailyGoldCap?: RankPerks['dailyGoldCap'];
+    shieldCap?: number;
     /** The rank's badge image; without one the crest shows. */
     badge?: string | null;
     message: string | null;
@@ -34,9 +36,12 @@
 
   let form = $state<HTMLFormElement>();
   const benefits = $derived(
-    voteWeight === undefined || goldMultiplier === undefined || !dailyGoldCap
+    voteWeight === undefined ||
+      goldMultiplier === undefined ||
+      !dailyGoldCap ||
+      shieldCap === undefined
       ? []
-      : rankBenefits({ voteWeight, goldMultiplier, dailyGoldCap })
+      : rankBenefits({ voteWeight, goldMultiplier, dailyGoldCap, shieldCap })
   );
   onMount(() => sound.play(rank === 'Knight' ? 'knighting-ring' : 'rankup'));
   // The dialog is gone as soon as its form is submitted, so a second close cannot post twice.
@@ -166,8 +171,7 @@
   }
   .changes {
     display: grid;
-    grid-auto-columns: minmax(0, 220px);
-    grid-auto-flow: column;
+    grid-template-columns: repeat(2, minmax(0, 220px));
     justify-content: center;
     gap: 12px;
     width: 100%;

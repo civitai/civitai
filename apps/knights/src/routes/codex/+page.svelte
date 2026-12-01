@@ -78,6 +78,7 @@
       apprenticeBarPercent={facts.apprenticeship.accuracyPercent}
       levelGold={facts.apprenticeship.levelGold}
       knightLevel={facts.apprenticeship.knightLevel}
+      acolyteShieldCap={facts.watch.shieldCaps.Acolyte}
     />
     <p class="muted fine">
       Below the bar of your own rank your gold is cut to {facts.gold.belowBarFactor}×. You keep your rank
