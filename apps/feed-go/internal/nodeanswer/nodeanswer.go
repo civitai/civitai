@@ -110,6 +110,13 @@ const (
 	// Retry-After (Answer.RetryAfter). Not decided by the request alone: the window is the cache's
 	// count. FEED_GO_SEARCH_ANSWER_RATE_LIMITED.
 	SearchRateLimited Kind = "search-rate-limited"
+	// SearchBodyParser: Next's API body parser's refusal on `/api/search/*`, before the route runs
+	// (api-utils parseBody, sendError): 413 `Body exceeded 1mb limit`, 400 `Invalid JSON`, as text.
+	// FEED_GO_SEARCH_ANSWER_BODY_PARSER.
+	SearchBodyParser Kind = "search-body-parser"
+	// SearchBanned: MixedAuthEndpoint's 403 to a banned session on `/api/search/*` (getApiAuthSession,
+	// whenBanned 'refuse'). FEED_GO_SEARCH_ANSWER_BANNED.
+	SearchBanned Kind = "search-banned"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -138,6 +145,12 @@ const (
 	// SearchIndexBody is the site-search route's 403 to an index it does not search, with this service's
 	// message (Node's names the index).
 	SearchIndexBody = `{"message":"Index is not searchable","code":"index_not_accessible","type":"invalid_request"}`
+	// BannedBody is getApiAuthSession's 403 to a banned session (BANNED_ACCOUNT_MESSAGE,
+	// src/server/utils/errorHandling.ts).
+	BannedBody = `{"error":"You cannot perform this action because your account has been banned"}`
+	// BodyTooLargeText and InvalidJSONText are Next's body-parser refusals (sendError: `res.end(message)`).
+	BodyTooLargeText = "Body exceeded 1mb limit"
+	InvalidJSONText  = "Invalid JSON"
 )
 
 // Answer is the response, as the Node route writes it, less the headers every answer of that route

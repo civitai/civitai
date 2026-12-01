@@ -258,7 +258,7 @@ var facetStrippedKeys = map[string]bool{
 // readParams reads an object against one schema: kinds (what each key is), schema (the generated key
 // list), stripped (keys outside the schema dropped as zod strips them, rather than falling back; nil
 // for none) and required (keys zod requires).
-func readParams(raw []byte, kinds map[string]int, schema *inputschema.Schema, stripped map[string]bool, required ...string) (*Params, error) {
+func readParams(raw []byte, kinds map[string]int, schema *inputschema.Schema, stripped map[string]bool, stripAll bool, required ...string) (*Params, error) {
 	if !isObject(raw) {
 		return nil, invalid("body", "not an object")
 	}
@@ -273,7 +273,7 @@ func readParams(raw []byte, kinds map[string]int, schema *inputschema.Schema, st
 		kind, known := kinds[m.key]
 		// Invariant guard, unreachable while TestFacetStrippedKeysAreStrippedByZod holds: a stripped key
 		// the schema has (the deploy gap's case) is NOT dropped, so it falls back below.
-		if !known && stripped[m.key] && !schema.Has(m.key) {
+		if !known && (stripped[m.key] || stripAll) && !schema.Has(m.key) {
 			continue
 		}
 		if !known || !schema.Has(m.key) {
@@ -399,8 +399,17 @@ func ParsePath(rest string) (Route, string, error) {
 }
 
 // ParseBody reads body (the request's JSON) for route against its schema. It does not check the
-// indexes (CheckIndexes).
+// indexes (CheckIndexes). A key outside the schema falls back (`input-unknown-key`).
 func ParseBody(route Route, index string, body []byte) (*Request, error) {
+	return ParseBodyWith(route, index, body, false)
+}
+
+// ParseBodyWith is ParseBody; with stripUnknown, a key outside its schema is dropped unread, as zod
+// strips it (the object schemas' default), at every level: never forwarded. A key the schema has but
+// this reader does not read still falls back. On the index and facet routes a `queries` list is still
+// `input-unknown-key`: siteSearchQueries reads it for civitai.com's profanity check, which the stripped
+// request would not.
+func ParseBodyWith(route Route, index string, body []byte, stripUnknown bool) (*Request, error) {
 	if !validBody(body) {
 		return nil, fallback.New("search-input")
 	}
@@ -418,6 +427,9 @@ func ParseBody(route Route, index string, body []byte) (*Request, error) {
 		schema := inputschema.Get(inputschema.SiteMultiSearch)
 		var unknown []string
 		for _, m := range o.members {
+			if stripUnknown && !schema.Has(m.key) {
+				continue
+			}
 			if m.key != "queries" || !schema.Has(m.key) {
 				unknown = append(unknown, m.key)
 			}
@@ -439,7 +451,7 @@ func ParseBody(route Route, index string, body []byte) (*Request, error) {
 		}
 		qschema := inputschema.Get(inputschema.SiteMultiSearchQuery)
 		for _, e := range elems {
-			p, err := readParams(trim(e), queryKinds, qschema, nil, "indexUid")
+			p, err := readParams(trim(e), queryKinds, qschema, nil, stripUnknown, "indexUid")
 			if err != nil {
 				return nil, err
 			}
@@ -450,13 +462,19 @@ func ParseBody(route Route, index string, body []byte) (*Request, error) {
 			return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(unknown[0]), "unknown key %q", unknown[0])
 		}
 	case RouteSearch:
-		p, err := readParams(trim(body), paramsKinds, inputschema.Get(inputschema.SiteSearchParams), nil)
+		if stripUnknown && queriesList(body) {
+			return nil, fallback.NewfSafe("input-unknown-key", "queries", "unknown key %q", "queries")
+		}
+		p, err := readParams(trim(body), paramsKinds, inputschema.Get(inputschema.SiteSearchParams), nil, stripUnknown)
 		if err != nil {
 			return nil, err
 		}
 		req.Params = p
 	case RouteFacet:
-		p, err := readParams(trim(body), facetKinds, inputschema.Get(inputschema.SiteFacetSearch), facetStrippedKeys, "facetName")
+		if stripUnknown && queriesList(body) {
+			return nil, fallback.NewfSafe("input-unknown-key", "queries", "unknown key %q", "queries")
+		}
+		p, err := readParams(trim(body), facetKinds, inputschema.Get(inputschema.SiteFacetSearch), facetStrippedKeys, stripUnknown, "facetName")
 		if err != nil {
 			return nil, err
 		}
@@ -587,4 +605,19 @@ func loneSurrogateEscape(raw []byte) bool {
 		}
 	}
 	return false
+}
+
+// queriesList reports whether body is an object with a `queries` list (siteSearchQueries reads its
+// texts instead of the body's `q`). A body this cannot scan reports false: its parse refuses it.
+func queriesList(body []byte) bool {
+	raw := trim(body)
+	if !isObject(raw) {
+		return false
+	}
+	o, err := parseObject(raw)
+	if err != nil {
+		return false
+	}
+	q, ok := o.get("queries")
+	return ok && isArray(trim(q))
 }

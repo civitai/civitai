@@ -93,6 +93,10 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.SearchAnswerUpstreamRejection
 	case nodeanswer.SearchRateLimited:
 		return s.SearchAnswerRateLimited
+	case nodeanswer.SearchBodyParser:
+		return s.SearchAnswerBodyParser
+	case nodeanswer.SearchBanned:
+		return s.SearchAnswerBanned
 	}
 	return false
 }

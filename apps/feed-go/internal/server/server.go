@@ -496,6 +496,16 @@ type Server struct {
 	// its rate limit, with Retry-After, written here (nodeanswer.SearchRateLimited); off, the
 	// `search-rate-limited` hand-back.
 	SearchAnswerRateLimited bool
+	// SearchAnswerBodyParser is FEED_GO_SEARCH_ANSWER_BODY_PARSER (default off): Next's body-parser
+	// refusals (413 past the limit, 400 `Invalid JSON`) written here (nodeanswer.SearchBodyParser) for a
+	// request Next routes to the handler; off, the `search-body-size` and `search-input` hand-backs.
+	SearchAnswerBodyParser bool
+	// SearchStripUnknownKeys is FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS (default off): a body key outside the
+	// schema is dropped as zod strips it (sitesearch.ParseBodyWith); off, `input-unknown-key`.
+	SearchStripUnknownKeys bool
+	// SearchAnswerBanned is FEED_GO_SEARCH_ANSWER_BANNED (default off): a banned session's request gets
+	// MixedAuthEndpoint's 403 here (nodeanswer.SearchBanned); off, the `search-banned` hand-back.
+	SearchAnswerBanned bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
