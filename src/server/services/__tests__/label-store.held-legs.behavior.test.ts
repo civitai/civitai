@@ -296,10 +296,13 @@ describe('the pHash of a held image at another url', () => {
     await expectHeldAtReadTime();
   });
 
-  it('blocked as CSAM in a comma list, its ingestion blocked', async () => {
-    await otherImage(`(${OTHER}, 12, 'u-601', ${HASH}, NULL, 'tos,CSAM', 'Blocked')`);
-    await expectHeldAtReadTime();
-  });
+  it.each(['Blocked', 'Scanned', 'Error'])(
+    'blocked as CSAM in a comma list, its ingestion %s',
+    async (ingestion) => {
+      await otherImage(`(${OTHER}, 12, 'u-601', ${HASH}, NULL, 'tos,CSAM', '${ingestion}')`);
+      await expectHeldAtReadTime();
+    }
+  );
 
   it('owned by the secondary user on a CSAM report', async () => {
     await otherImage(`(${OTHER}, 12, 'u-601', ${HASH}, NULL, NULL, 'Scanned')`);
