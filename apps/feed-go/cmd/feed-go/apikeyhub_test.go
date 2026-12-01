@@ -18,7 +18,7 @@ func TestAPIKeyHubByID(t *testing.T) {
 		t.Fatalf("HubByIDResults = %v", auth.HubByIDResults)
 	}
 	on := func(mut func(*config.Config)) *config.Config {
-		c := &config.Config{APIKeySessionHubFetch: true, AuthInternalToken: "svc-secret-foxtrot",
+		c := &config.Config{APIKeySessionHubFetch: true, AuthInternalToken: "svc-secret-foxtrot", //nolint:gosec // G101: a test fixture, not a credential
 			AuthIssuer: "https://issuer.example.test", AuthHubInternalURL: "http://hub.internal.test:3000"}
 		if mut != nil {
 			mut(c)
