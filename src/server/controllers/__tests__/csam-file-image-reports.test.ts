@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { envMock } from '~/__tests__/mocks/env.mock';
+import { CSAM_PRIVATE_CONTACT_FALLBACK } from '~/server/services/csam-private-contact';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as CsamContextTextService from '~/server/services/csam-context-text';
 import type * as CsamService from '~/server/services/csam.service';
@@ -86,13 +88,19 @@ const MOD = 2;
 const IMAGE = 500;
 const OTHER_IMAGE = 501;
 
+const CONTACT = 'the configured contact';
+const refusalTo = (who: string) =>
+  `Nothing was filed. An image report needs at least one image that still exists. Select only the images you are reporting; don't add one just to file. If there is no image to report, or it no longer exists, don't file here: tell ${who} privately now. It may still need to be reported.`;
+
 beforeEach(() => {
+  envMock.set({ CSAM_PRIVATE_CONTACT: CONTACT });
   bulkSetReportStatus.mockReset().mockResolvedValue(undefined);
   softDeleteUser.mockClear();
   createCsamReport.mockClear();
   createSupplementalCsamReport.mockClear();
   snapshotCsamContextText.mockReset();
   dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+  dbMock.dbWrite.image.count.mockResolvedValue(1 as never);
   dbMock.dbWrite.imageReport.findMany.mockImplementation((async ({
     where,
   }: {
@@ -107,6 +115,123 @@ beforeEach(() => {
 
 const file = (userId: number, imageIds: number[]) =>
   fileCsamReport({ userId, imageIds, type: 'Image', reportedById: MOD } as never);
+
+describe('an image report with no image that still exists', () => {
+  it.each([
+    ['no image ids', [] as number[], 0],
+    ['ids whose images are gone', [IMAGE], 0],
+  ])(
+    'is refused with %s, before anything is filed or the account removed',
+    async (_label, ids, rows) => {
+      dbMock.dbWrite.image.count.mockResolvedValue(rows as never);
+
+      await expect(file(OWNER, ids)).rejects.toThrow(refusalTo(CONTACT));
+      if (ids.length)
+        expect(dbMock.dbWrite.image.count).toHaveBeenCalledWith({ where: { id: { in: ids } } });
+      else expect(dbMock.dbWrite.image.count).not.toHaveBeenCalled();
+      expect(dbMock.dbRead.image.count).not.toHaveBeenCalled();
+      expect(createCsamReport).not.toHaveBeenCalled();
+      expect(createSupplementalCsamReport).not.toHaveBeenCalled();
+      expect(softDeleteUser).not.toHaveBeenCalled();
+    }
+  );
+
+  it('is refused as a supplemental too, when every id lost its row', async () => {
+    dbMock.dbWrite.image.count.mockResolvedValue(0 as never);
+
+    await expect(
+      fileCsamReport({
+        userId: OWNER,
+        imageIds: [IMAGE, OTHER_IMAGE],
+        type: 'Image',
+        reportedById: MOD,
+        supplementalOf: 77,
+      } as never)
+    ).rejects.toThrow(refusalTo(CONTACT));
+    expect(createSupplementalCsamReport).not.toHaveBeenCalled();
+    expect(softDeleteUser).not.toHaveBeenCalled();
+  });
+
+  it('says the configured contact in the cleared wording, with no placeholder', async () => {
+    const error = await file(OWNER, []).catch((e: Error) => e);
+    expect((error as Error).message).toBe(refusalTo(CONTACT));
+    expect((error as Error).message).not.toContain('[WHO');
+  });
+
+  it('still refuses with the role and alerts moderators when no contact is configured', async () => {
+    const fetch = vi.fn(async (..._args: unknown[]) => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    envMock.set({
+      CSAM_PRIVATE_CONTACT: '  ',
+      DISCORD_WEBHOOK_MOD_ALERTS: 'https://alerts.test/hook',
+    });
+    try {
+      await expect(file(OWNER, [])).rejects.toThrow(refusalTo('the CSAM reporting lead'));
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const [url, init] = fetch.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe('https://alerts.test/hook');
+      expect(String(init.body)).toContain('CSAM_PRIVATE_CONTACT');
+      expect(softDeleteUser).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('network down'))],
+    [
+      'throws',
+      () => {
+        throw new Error('bad webhook');
+      },
+    ],
+  ])('still refuses with the role when the alert fetch %s', async (_label, impl) => {
+    vi.stubGlobal('fetch', vi.fn(impl));
+    envMock.set({
+      CSAM_PRIVATE_CONTACT: '',
+      DISCORD_WEBHOOK_MOD_ALERTS: 'https://alerts.test/hook',
+    });
+    try {
+      await expect(file(OWNER, [])).rejects.toThrow(refusalTo(CSAM_PRIVATE_CONTACT_FALLBACK));
+      expect(logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({ payload: { outcome: 'rejected' } })
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('files when only some of the named images are gone', async () => {
+    dbMock.dbWrite.image.count.mockResolvedValue(1 as never);
+
+    await expect(file(OWNER, [IMAGE, OTHER_IMAGE])).resolves.toBeDefined();
+    expect(createCsamReport).toHaveBeenCalled();
+  });
+
+  it('sends no alert when the contact is configured', async () => {
+    const fetch = vi.fn(async (..._args: unknown[]) => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    envMock.set({ DISCORD_WEBHOOK_MOD_ALERTS: 'https://alerts.test/hook' });
+    try {
+      await expect(file(OWNER, [])).rejects.toThrow(refusalTo(CONTACT));
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves a report of another type with no images alone', async () => {
+    await expect(
+      fileCsamReport({
+        userId: OWNER,
+        imageIds: [],
+        type: 'TrainingData',
+        reportedById: MOD,
+      } as never)
+    ).resolves.toBeDefined();
+    expect(createCsamReport).toHaveBeenCalled();
+  });
+});
 
 describe('fileCsamReport', () => {
   it('closes the filed images’ Pending image appeals silently, before the flag comes off', async () => {

@@ -714,6 +714,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // Evaluated with the imageId, so ramp by percentage or boolean. Never changes the visual verdict.
   VIDEO_AUDIO_SCAN = 'video-audio-scan',
 
+  // Adds a second frame extraction to each ingested video, spread across its whole length, on top
+  // of the unchanged first one. DEFAULT-OFF: an unknown flag or unreachable Flipt sends only the
+  // first. Evaluated with the imageId and no context, so ramp by percentage or boolean; a segment
+  // matches nothing, and a boolean enabled with a segment rollout is on for everyone.
+  VIDEO_SCAN_SPREAD_FRAMES = 'video-scan-spread-frames',
+
   // Records image-scan flags in the moderator label queue. DEFAULT-OFF: leave it off until the queue's
   // tables exist. Labels only; it never changes an image's visibility. Evaluated with the imageId.
   SCAN_LABEL_QUEUE_WRITER = 'scan-label-queue-writer',
