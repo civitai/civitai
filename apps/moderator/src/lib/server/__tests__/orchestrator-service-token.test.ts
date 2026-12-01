@@ -46,7 +46,7 @@ beforeEach(() => {
   vi.unstubAllGlobals();
   for (const key of Object.keys(h.env)) delete h.env[key];
   Object.assign(h.env, {
-    ORCHESTRATOR_ENDPOINT: 'https://orch.test',
+    ORCHESTRATOR_ENDPOINT: 'https://orchestration.civitai.com',
     ORCHESTRATOR_ACCESS_TOKEN: 'classic-key',
   });
   process.env.AUTH_JWT_ISSUER = 'https://auth.test';
@@ -84,7 +84,7 @@ describe('manager calls (orchestrator.ts)', () => {
     expect(sentWith()).toEqual(['Bearer hub-token-1', 'Bearer hub-token-1']);
     // The request itself goes through unchanged, not only its credential.
     expect(orchestratorCalls[0]).toMatchObject({
-      url: 'https://orch.test/v1/manager/workflows/wf-1/moderation-gate',
+      url: 'https://orchestration.civitai.com/v1/manager/workflows/wf-1/moderation-gate',
       method: 'POST',
       body: JSON.stringify({ approved: true }),
     });
@@ -173,6 +173,29 @@ describe('the credential log', () => {
     await fresh.releaseModerationGate('wf-1', true);
     await fresh.getManagerWorkflow('wf-1');
     expect(h.logs).toEqual([{ type: 'info', name: 'orchestrator-credential', kind: 'service' }]);
+  });
+});
+
+describe('an endpoint that is not the orchestration resource', () => {
+  it('leaves the app unconfigured, logs it, and sends nothing, not even the classical key', async () => {
+    useClient();
+    h.env.ORCHESTRATOR_ENDPOINT = 'https://orchestration-dev.civitai.com';
+    h.logs.length = 0;
+    expect(orchestrator.isOrchestratorConfigured()).toBe(false);
+    expect(await orchestrator.releaseModerationGate('wf-1', true)).toEqual({
+      ok: false,
+      error: 'Orchestrator is not configured.',
+    });
+    expect(h.logs).toEqual([
+      {
+        type: 'error',
+        name: 'orchestrator-credential-misconfigured',
+        endpointOrigin: 'https://orchestration-dev.civitai.com',
+        resourceOrigin: 'https://orchestration.civitai.com',
+      },
+    ]);
+    expect(orchestratorCalls).toEqual([]);
+    expect(mints).toBe(0);
   });
 });
 

@@ -175,17 +175,45 @@ export type OrchestratorCredential = Pick<ServiceTokenSource, 'token' | 'invalid
 
 const orchestratorSources = new Map<string, ServiceTokenSource>();
 
+export type OrchestratorMisconfiguration = {
+  endpointOrigin: string | null;
+  resourceOrigin: string;
+};
+
+const originOf = (url: string | undefined) => {
+  try {
+    return url ? new URL(url).origin : null;
+  } catch {
+    return null;
+  }
+};
+const reportedMisconfigurations = new Set<string>();
+
 /**
  * An app's own orchestrator credential: a hub service token when `ORCHESTRATOR_CLIENT_ID` and
  * `ORCHESTRATOR_CLIENT_SECRET` are set, and only that; else the classical `ORCHESTRATOR_ACCESS_TOKEN`;
  * else null. `ORCHESTRATOR_MODE=dev` stays classical, since the service resource is the prod
- * orchestrator. The main app's equivalent is `getSystemOrchestratorToken`.
+ * orchestrator. With the client set but `ORCHESTRATOR_ENDPOINT` on another origin than that resource, it is
+ * null, and `onMisconfigured` hears of it once. The main app's equivalent is `getSystemOrchestratorToken`.
  */
 export function systemOrchestratorCredential(
-  env: SystemOrchestratorEnv
+  env: SystemOrchestratorEnv,
+  { onMisconfigured }: { onMisconfigured?: (detail: OrchestratorMisconfiguration) => void } = {}
 ): OrchestratorCredential | null {
   const { ORCHESTRATOR_CLIENT_ID: clientId, ORCHESTRATOR_CLIENT_SECRET: clientSecret } = env;
   if (clientId && clientSecret && env.ORCHESTRATOR_MODE !== 'dev') {
+    // The token's audience is the prod orchestrator: never send it to any other host, and never
+    // fall back to the classical key when the client is configured.
+    const endpointOrigin = originOf(env.ORCHESTRATOR_ENDPOINT);
+    const resourceOrigin = new URL(ORCHESTRATION_RESOURCE).origin;
+    if (endpointOrigin !== resourceOrigin) {
+      const reportKey = `${clientId}\n${endpointOrigin}`;
+      if (!reportedMisconfigurations.has(reportKey)) {
+        reportedMisconfigurations.add(reportKey);
+        onMisconfigured?.({ endpointOrigin, resourceOrigin });
+      }
+      return null;
+    }
     const key = `${clientId}\n${clientSecret}`;
     let source = orchestratorSources.get(key);
     if (!source) {

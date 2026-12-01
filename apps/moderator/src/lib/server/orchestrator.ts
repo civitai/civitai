@@ -6,7 +6,10 @@ import { logAxiomError, logToAxiom } from './axiom';
 let credentialLogged = false;
 /** The app's own orchestrator credential. Read it through here, not from ORCHESTRATOR_ACCESS_TOKEN directly. */
 export function orchestratorCredential() {
-  const found = systemOrchestratorCredential(env);
+  const found = systemOrchestratorCredential(env, {
+    onMisconfigured: (detail) =>
+      void logToAxiom({ type: 'error', name: 'orchestrator-credential-misconfigured', ...detail }),
+  });
   if (found && !credentialLogged) {
     credentialLogged = true;
     void logToAxiom({ type: 'info', name: 'orchestrator-credential', kind: found.kind });

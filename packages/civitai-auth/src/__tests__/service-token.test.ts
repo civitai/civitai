@@ -164,11 +164,47 @@ describe('systemOrchestratorCredential', () => {
       ORCHESTRATOR_CLIENT_ID: 'orch-client',
       ORCHESTRATOR_CLIENT_SECRET: 'x',
       ORCHESTRATOR_ACCESS_TOKEN: 'classic',
+      ORCHESTRATOR_ENDPOINT: `${ORCHESTRATION_RESOURCE}/`,
     });
 
+    expect(credential?.kind).toBe('service');
     expect(await credential?.token()).toBe('hub-tok');
     const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(new URLSearchParams(String(init.body)).get('resource')).toBe(ORCHESTRATION_RESOURCE);
+  });
+
+  it('is null, never classical, when the endpoint is not the resource it mints for, and reports it once', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const onMisconfigured = vi.fn();
+    const env = {
+      ORCHESTRATOR_CLIENT_ID: 'mismatch-client',
+      ORCHESTRATOR_CLIENT_SECRET: 'x',
+      ORCHESTRATOR_ACCESS_TOKEN: 'classic',
+      ORCHESTRATOR_ENDPOINT: 'https://orchestration-dev.civitai.com',
+    };
+
+    expect(systemOrchestratorCredential(env, { onMisconfigured })).toBeNull();
+    expect(systemOrchestratorCredential(env, { onMisconfigured })).toBeNull();
+    expect(onMisconfigured.mock.calls).toEqual([
+      [
+        {
+          endpointOrigin: 'https://orchestration-dev.civitai.com',
+          resourceOrigin: new URL(ORCHESTRATION_RESOURCE).origin,
+        },
+      ],
+    ]);
+    expect(
+      systemOrchestratorCredential(
+        { ...env, ORCHESTRATOR_ENDPOINT: undefined },
+        { onMisconfigured }
+      )
+    ).toBeNull();
+    expect(onMisconfigured).toHaveBeenLastCalledWith({
+      endpointOrigin: null,
+      resourceOrigin: new URL(ORCHESTRATION_RESOURCE).origin,
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('falls back to the classical key without the client env, and is null with neither', async () => {

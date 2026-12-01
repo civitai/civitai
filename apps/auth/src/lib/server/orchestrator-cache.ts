@@ -12,7 +12,10 @@ const TIMEOUT_MS = 5_000;
 
 let credentialLogged = false;
 function credential() {
-  const found = systemOrchestratorCredential(env);
+  const found = systemOrchestratorCredential(env, {
+    onMisconfigured: (detail) =>
+      void logToAxiom({ type: 'error', name: 'orchestrator-credential-misconfigured', ...detail }),
+  });
   if (found && !credentialLogged) {
     credentialLogged = true;
     void logToAxiom({ type: 'info', name: 'orchestrator-credential', kind: found.kind });

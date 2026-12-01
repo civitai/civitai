@@ -23,7 +23,7 @@ beforeEach(() => {
   mints = 0;
   orchestratorStatus = 204;
   process.env.AUTH_JWT_ISSUER = 'https://auth.test';
-  process.env.ORCHESTRATOR_ENDPOINT = 'https://orchestrator.test';
+  process.env.ORCHESTRATOR_ENDPOINT = 'https://orchestration.civitai.com';
   process.env.ORCHESTRATOR_ACCESS_TOKEN = 'classic-key';
   delete process.env.ORCHESTRATOR_CLIENT_ID;
   delete process.env.ORCHESTRATOR_CLIENT_SECRET;
@@ -47,7 +47,8 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const orchestratorCall = () => calls.find((c) => c.url.startsWith('https://orchestrator.test'));
+const orchestratorCall = () =>
+  calls.find((c) => c.url.startsWith('https://orchestration.civitai.com'));
 
 describe('orchestrator cache calls from the hub', () => {
   it('send a hub service token when the orchestrator client env is set', async () => {
@@ -118,7 +119,9 @@ describe('orchestrator cache calls from the hub', () => {
     orchestratorStatus = 204;
     expect(await expireOrchestratorUserTokens(7)).toBe(true);
     expect(
-      calls.filter((c) => c.url.startsWith('https://orchestrator.test')).map((c) => c.authorization)
+      calls
+        .filter((c) => c.url.startsWith('https://orchestration.civitai.com'))
+        .map((c) => c.authorization)
     ).toEqual(['Bearer hub-token', 'Bearer hub-token-2']);
   });
 });
