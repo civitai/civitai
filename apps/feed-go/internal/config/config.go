@@ -518,6 +518,11 @@ type Config struct {
 	// `notPublished`, `pending`, `poiOnly`, `minorOnly`, `baseModels` or `newCreators` (feed.GalleryPorts.FilterKeys). Off, each is
 	// its `input-<key>` fallback, as before the port.
 	GalleryServeFilterKeys bool
+	// GalleryAnswerUnmappedSorts is FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS (default off): an
+	// `image.getImagesAsPostsInfinite` request sorted Random or Recently Added is answered with the app's
+	// 400 (`Sort "<sort>" is not supported`) where the feed mapper refuses it (feed.GalleryPorts.UnmappedSorts).
+	// Off, it is the `input-sort` fallback, as before the port.
+	GalleryAnswerUnmappedSorts bool
 	// JWKSRefresh is FEED_GO_JWKS_REFRESH_MS: how often the signing keys are
 	// refetched, so a key the auth hub removed stops verifying without a restart.
 	JWKSRefresh time.Duration
@@ -751,6 +756,7 @@ func Load() (*Config, error) {
 		GalleryServeInputUser:              boolEnv("FEED_GO_GALLERY_SERVE_INPUT_USER", false),
 		GalleryServeGallerySettingsMiss:    boolEnv("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", false),
 		GalleryServeFilterKeys:             boolEnv("FEED_GO_GALLERY_SERVE_FILTER_KEYS", false),
+		GalleryAnswerUnmappedSorts:         boolEnv("FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", false),
 
 		RedisSysSentinels:        os.Getenv("REDIS_SYS_SENTINELS"),
 		RedisSysSentinelName:     os.Getenv("REDIS_SYS_SENTINEL_NAME"),

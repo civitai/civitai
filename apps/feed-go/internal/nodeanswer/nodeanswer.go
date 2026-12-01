@@ -82,6 +82,12 @@ const (
 	// only because applyDomainFeature reads the input before the validator, and which is answered 400
 	// here on purpose (operator decision 2026-12-01). FEED_GO_TRPC_ANSWER_MALFORMED.
 	TRPCMalformed Kind = "trpc-malformed"
+	// GallerySort: image.getImagesAsPostsInfinite's 400 to `sort: 'Random'` / `'Recently Added'` on the
+	// feed path (getAllImagesIndex's answerWithoutFeed: `Sort "<sort>" is not supported`), where the
+	// mapper reaches the sort (no earlier refusal) and no getAllImages call runs first (a version's
+	// first page fetches its pinned and sponsored posts first, which the app answers otherwise).
+	// FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS.
+	GallerySort Kind = "gallery-sort"
 	// SearchProfanity: the 422 `/api/search/*` answers on the SFW site to a search its profanity check
 	// refuses (src/pages/api/search/[...path].ts, after the rate limit). Not decided by the request
 	// alone: the verdict reads the moderators' lists (internal/profanity), and only a `profane`

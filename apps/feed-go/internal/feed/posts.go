@@ -174,6 +174,15 @@ func (d *Deps) gallerySettings(ctx context.Context, modelID int) (*GallerySettin
 	return nil, fallback.New("gallery-settings-miss")
 }
 
+// galleryFeedSort is the sort the feed query carries: the input's unmapped sort when it has one (the
+// mapper rejects it), else its sort.
+func galleryFeedSort(in *Input) string {
+	if in.UnmappedSort != "" {
+		return in.UnmappedSort
+	}
+	return in.Sort
+}
+
 // Request is one call.
 type Request struct {
 	Input *Input
@@ -490,6 +499,15 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		NewCreatorUserIDs: board,
 	}
 
+	if in.UnmappedSort != "" {
+		// Random / Recently Added order on a collection's items, which the gallery never has: on the
+		// Postgres path, and on a version's first page (its pinned and sponsored posts are fetched with
+		// getAllImages before the page), the app's query orders on a CTE it does not build, which this
+		// service does not reproduce. Only the feed page's refusal is answered (indexSource.serve).
+		if !d.Config.ImageIndexFeed || (inCursor.None() && in.ModelVersionID != 0) {
+			return nil, fallback.New("gallery-sort-query")
+		}
+	}
 	overscan := int(math.Ceil(float64(in.Limit) * 2)) // so posts can be merged
 	// The hidden view's page (and its completions) lists the version's hidden images: `ids` is on the
 	// page fetch's arguments only, never on the pinned or sponsored posts.
@@ -520,7 +538,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 				DisableMinor:    disableMinor,
 				DisablePoi:      disablePoi,
 				ViewerID:        viewer.ID,
-				Sort:            in.Sort,
+				Sort:            galleryFeedSort(in),
 				Period:          in.Period,
 				HasGeneration:   len(in.Generation) > 0,
 				HasRemixOfID:    in.HasRemixOfID,

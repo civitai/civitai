@@ -101,6 +101,11 @@ type Input struct {
 	// images (ImagesQuery.TargetUserID) and the feed query is sent their `userIds`.
 	UserID   int
 	Username string
+	// UnmappedSort is `sort: 'Random'` / `'Recently Added'` as the gallery reads it with
+	// GalleryPorts.UnmappedSorts ("" = none): the feed query carries it, and the mapper's rejection is
+	// the app's 400 (GallerySort); every other query runs the default sort (none runs: Serve refuses
+	// the first page of a version, whose pinned and sponsored getAllImages calls the app runs first).
+	UnmappedSort string
 	// Filters are the gallery filter store's keys (GalleryPorts.FilterKeys).
 	Filters GalleryFilters
 }
@@ -186,7 +191,15 @@ type GalleryPorts struct {
 	// store's `followed`, `notPublished`, `pending`, `poiOnly`, `minorOnly`, `baseModels` or
 	// `newCreators` (Input.Filters). Off, each is its `input-<key>` fallback.
 	FilterKeys bool
+	// UnmappedSorts is FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS: read `sort: 'Random'` / `'Recently Added'`
+	// (Input.UnmappedSort) and answer the app's 400 where the feed mapper refuses it (GallerySort). Off,
+	// either is the `input-sort` fallback.
+	UnmappedSorts bool
 }
+
+// unmappedSorts are the ImageSort values the feed service does not have (mapSearchInputToFeedQuery's
+// SORTS lacks them): on the feed path the mapper rejects them, the app's 400.
+var unmappedSorts = map[string]bool{"Random": true, "Recently Added": true}
 
 // GalleryFilters are the gallery filter store's keys the gallery reads with GalleryPorts.FilterKeys.
 type GalleryFilters struct {
@@ -268,6 +281,12 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if ports.StrippedKeys {
 		absent = galleryAbsentKeys
 	}
+	unmapped := ""
+	if v, _ := m["sort"].(string); ports.UnmappedSorts && unmappedSorts[v] && false {
+		// Parsed as the default sort; the request is refused once the mapper reaches the sort.
+		unmapped = v
+		m = without(m, "sort")
+	}
 	in, err := parseInput(m, unsupported, absent, false)
 	if err != nil {
 		return nil, err
@@ -285,6 +304,7 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if !in.IncludeCosmetics {
 		return nil, fallback.New("input-include-no-cosmetics")
 	}
+	in.UnmappedSort = unmapped
 	if ports.Creator {
 		if err := parseCreator(m, in); err != nil {
 			return nil, err
