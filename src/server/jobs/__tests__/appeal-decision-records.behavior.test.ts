@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
@@ -215,6 +216,27 @@ describe('sweepExcludedRecords', () => {
     expect(await recordIds()).toEqual([2]);
   });
 
+  it.each([
+    ['a bare id', [7, 101]],
+    ['a bare string id', ['101']],
+    ['a string id', [{ id: '101' }]],
+  ])('deletes a record whose image a report later lists as %s', async (_, images) => {
+    await holder.db.query(`INSERT INTO "CsamReport" ("images") VALUES ($1)`, [
+      JSON.stringify(images),
+    ]);
+
+    expect((await sweepExcludedRecords()).swept).toBe(1);
+    expect(await recordIds()).toEqual([2]);
+  });
+
+  it('deletes a record whose file another image shares, listed as a bare id', async () => {
+    await holder.db.exec(`INSERT INTO "Image" ("id", "userId", "url") VALUES (103, 9, 'u-101')`);
+    await holder.db.query(`INSERT INTO "CsamReport" ("images") VALUES ('[103]')`);
+
+    expect((await sweepExcludedRecords()).swept).toBe(1);
+    expect(await recordIds()).toEqual([2]);
+  });
+
   it('deletes every record of an owner later named in a report', async () => {
     await holder.db.query(`INSERT INTO "CsamReport" ("userId") VALUES (8)`);
 
@@ -307,7 +329,7 @@ describe('sweepExcludedRecords', () => {
 
   it.each([
     ['an element without an id', [{ noid: 1 }]],
-    ['a string id', [{ id: '101' }]],
+    ['a bare id of another image', [1010]],
     ['an object, not an array', { id: 101 }],
     ['a json null', null],
     ['a fractional id', [{ id: 101.5 }]],
@@ -661,6 +683,18 @@ describe('sweepLabelStore', () => {
     }
   );
 
+  it.each([
+    ['a bare id', '[7, 118]'],
+    ['a bare string id', '["118"]'],
+  ])('excludes the subject of a gone image a report lists as %s', async (_, images) => {
+    await judged(118);
+    await judged(119);
+    await holder.db.query(`INSERT INTO "CsamReport" ("images") VALUES ($1::jsonb)`, [images]);
+
+    expect(await sweepLabelStore()).toBe(1);
+    expect(await excludedIds()).toEqual([118]);
+  });
+
   it('excludes the subject of a gone image a report names by a string id', async () => {
     await judged(117);
     await holder.db.query(`INSERT INTO "CsamReport" ("images") VALUES ('[{"id": "117"}]')`);
@@ -828,5 +862,28 @@ describe('the store sweep, absent or failing', () => {
     } finally {
       await holder.db.exec(`ALTER TABLE label_store.subject DROP CONSTRAINT forced_failure`);
     }
+  });
+});
+
+describe('the scrub reads one definition of a report listing', () => {
+  const migration = (dir: string) =>
+    readFileSync(
+      path.resolve(
+        __dirname,
+        `../../../../packages/civitai-db-schema/prisma/migrations/${dir}/migration.sql`
+      ),
+      'utf8'
+    );
+
+  it('the appeal record trigger carries CSAM_REPORT_LISTED_IMAGE_IDS_SQL', () => {
+    expect(migration('20271231210300_csam_scalar_listing_appeal_record')).toContain(
+      CSAM_REPORT_LISTED_IMAGE_IDS_SQL
+    );
+  });
+
+  it('label_store.image_row_excluded carries it, schema-qualified', () => {
+    expect(migration('20271231210400_csam_scalar_listing_label_store')).toContain(
+      CSAM_REPORT_LISTED_IMAGE_IDS_SQL.replace('FROM "CsamReport"', 'FROM public."CsamReport"')
+    );
   });
 });

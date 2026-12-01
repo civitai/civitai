@@ -11,6 +11,7 @@ import { clickhouse } from '~/server/clickhouse/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { instrumentB2Client } from '~/server/prom/b2-put.metrics';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { csamInBlockedFor } from '~/server/common/image-visibility';
 import { immediateRemovalSql } from '~/server/utils/image-removal-mode';
 import { createJob } from './job';
@@ -27,10 +28,11 @@ const BATCH = 5000;
 // Training labels this job appends; the sweep removes any whose image becomes excluded.
 const CORRECTION_SOURCE = 'appeal';
 
-const reportNamesImage = (imageId: Prisma.Sql) => Prisma.sql`EXISTS (
+// The containment test also matches an id written as 101.0, which the listed set reads as text.
+const reportNamesImage = (imageId: Prisma.Sql) => Prisma.sql`(EXISTS (
   SELECT 1 FROM "CsamReport" c
   WHERE c.images @> jsonb_build_array(jsonb_build_object('id', ${imageId}))
-)`;
+) OR (${imageId})::text IN (${Prisma.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)}))`;
 
 /**
  * An excluded image, judged on its live row. Restated in sweepLabelStore and in
@@ -164,9 +166,7 @@ export async function sweepLabelStore() {
   // subject, it scans CsamReport twice.
   const [{ excluded }] = await dbWrite.$queryRaw<{ excluded: number }[]>`
     WITH reported_images AS (
-      SELECT DISTINCT e->>'id' AS id
-      FROM "CsamReport" c,
-        jsonb_array_elements(CASE WHEN jsonb_typeof(c.images) = 'array' THEN c.images ELSE '[]' END) e
+      SELECT DISTINCT ri.id FROM (${Prisma.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)}) ri
     ),
     reported_users AS (
       SELECT DISTINCT c."userId" FROM "CsamReport" c WHERE c."userId" IS NOT NULL
