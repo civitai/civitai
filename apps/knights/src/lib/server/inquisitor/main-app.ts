@@ -92,6 +92,8 @@ function postWithPublicHost(
           host: mainAppPublicHost(),
           'content-length': Buffer.byteLength(body),
         },
+        // TLS checks the in-cluster name; Node would otherwise take it from the Host header.
+        servername: target.hostname,
       },
       (res) => {
         res.resume();
