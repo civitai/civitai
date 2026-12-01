@@ -188,7 +188,6 @@ describe('getBankableAmount', () => {
       expect((await getBankableAmount(userId, 0, afterSettle, on))?.remaining).toBe(60_000);
     });
 
-    // alexds9's case: buy Buzz, pay creators with it. It is theirs to bank, and none comes off yours.
     it('leaves no shortfall after paying other users with bought Buzz', async () => {
       mockLedger({ snapshot: 0, earned: 0, bought: 500_000, spent: 500_000, consumed: 0 });
       expect((await getBankableAmount(userId, 0, afterSettle, on))?.remaining).toBe(0);
@@ -210,7 +209,7 @@ describe('getBankableAmount', () => {
       expect(sql).toContain("type = 'purchase' AND fromAccountId = 0");
       expect(sql).toContain("externalTransactionId NOT LIKE 'renewalBonus:%'");
       expect(sql).toContain("description LIKE 'Redeemed code SH-%'");
-      // The earning predicate moved into its own sumIf: in the WHERE it would drop every purchase.
+      // The earning predicate must stay inside its sumIf: in the WHERE it would drop every purchase.
       expect(sql).toMatch(/sumIf\(amount, \( type IN \('licenseFee'/);
     });
   });

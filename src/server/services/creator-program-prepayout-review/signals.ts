@@ -61,7 +61,7 @@ export type CreatorMetrics = {
   account: {
     muted: boolean;
     pendingRestriction: boolean;
-    /** A payment of theirs was refunded or charged back recently: bought Buzz is bankable. */
+    /** A payment of theirs was refunded or charged back in the last 120 days. */
     refundedPayment?: boolean;
   };
 };

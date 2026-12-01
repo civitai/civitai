@@ -158,6 +158,20 @@ describe('runPrepayoutReview', () => {
     ]);
   });
 
+  it('holds a creator with a refunded or charged-back payment', async () => {
+    const { deps, store } = makeDeps(batchRows, {
+      loadAccounts: async (ids) =>
+        new Map(ids.map((id) => [id, account({ refundedPayment: id === 1 })])),
+    });
+
+    await runPrepayoutReview(deps);
+
+    expect(store.saveFlag.mock.calls.map(([f]) => [f.userId, f.signals])).toContainEqual([
+      1,
+      ['refunded-payment'],
+    ]);
+  });
+
   it('does not review after the 14th, when the batch has already settled', async () => {
     const { deps, store, queries } = makeDeps(batchRows, {
       now: () => new Date('2026-11-15T06:00:00Z'),

@@ -151,9 +151,7 @@ async function settleLostDispute(userId: number, disputeId: string): Promise<Dis
   }
 }
 
-// The payer is the Stripe customer on the PaymentIntent: every checkout creates it for the paying
-// user, so for a gift it is the gifter, not the recipient.
-/** One row per refunded or disputed payment on the payer's account history; a redelivery is a no-op. */
+/** Records a refunded payment on the payer's history, once per PaymentIntent; a redelivery is a no-op. */
 async function recordPayerRefund({
   customerId,
   paymentIntentId,
@@ -182,6 +180,8 @@ async function recordPayerRefund({
   });
 }
 
+// The payer is the Stripe customer on the PaymentIntent: every checkout creates it for the paying
+// user, so for a gift it is the gifter, not the recipient.
 async function banPayerForLostDispute({
   customerId,
   disputeId,
