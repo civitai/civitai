@@ -1370,9 +1370,9 @@ export type ResolvedHubSources = {
   heldBrowsingLevel?: number;
   /**
    * Every version of each minor or SFW-only model the hub names (resolved or not, deleted included),
-   * with the level its images may be served at
-   * in this hub, as `[versionId, level]` pairs. An image attributed to one of them in any way is
-   * served only within that level, whichever source brought it in.
+   * with the level its images may be served at in this hub, as `[versionId, level]` pairs. An image
+   * attributed to one of them in any way is served only within that level, whichever source brought
+   * it in.
    */
   heldVersionLevels: [number, number][];
   /**

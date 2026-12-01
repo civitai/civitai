@@ -2,6 +2,9 @@ import * as z from 'zod';
 import { logToAxiom } from '~/server/logging/client';
 import { REDIS_SYS_KEYS, sysRedis, withSysReadDeadline } from '~/server/redis/client';
 
+// An entry a check could not score is tried this many times before a person decides.
+export const MAX_UNSCORED_ATTEMPTS = 3;
+
 export const THEME_REVIEW_MODES = ['shadow', 'flag', 'enforce'] as const;
 export type ThemeReviewMode = (typeof THEME_REVIEW_MODES)[number];
 
@@ -42,4 +45,17 @@ export async function getCrucibleThemeReviews(): Promise<CrucibleThemeReview[] |
     ...review,
     crucibleId: Number(id),
   }));
+}
+
+export const themeVerdictKey = (crucibleId: number) =>
+  `${REDIS_SYS_KEYS.SYSTEM.CRUCIBLE_THEME_REVIEW}:verdicts:${crucibleId}` as const;
+
+/** Entries of the crucible the theme review has finished with (verdict reached, actions carried out). */
+export async function getThemeReviewDoneEntryIds(crucibleId: number) {
+  const stored = await sysRedis.hGetAll(themeVerdictKey(crucibleId));
+  return new Set(
+    Object.entries(stored)
+      .filter(([, raw]) => (JSON.parse(raw) as { done?: boolean }).done)
+      .map(([entryId]) => Number(entryId))
+  );
 }

@@ -80,6 +80,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.Models != nil && s.Models.Config.Ports.NullParity
 	case nodeanswer.InfiniteNoInput:
 		return s.InfiniteServeInputEnvelope
+	case nodeanswer.TRPCMalformed:
+		return s.TRPCAnswerMalformed
 	case nodeanswer.SearchMethod:
 		return s.SearchAnswerMethod
 	}
@@ -295,7 +297,12 @@ var trpcOriginError = trpc.Error{
 // by shape: `no-credential` is the decided one (the 401, a fallback only with TRPCAnswerOrigin off).
 func (s *Server) errOriginFor(r *http.Request) error {
 	if why := originUndecided(s.AllowedOrigins, r); why != "" {
-		return fallback.Safef("origin", "%s", why)
+		fb := fallback.Safef("origin", "%s", why)
+		// A session cookie alone: the app resolves it, then refuses the origin (TRPCAnswerMalformed).
+		if why == "credential-cookie" && originRefusedCertain(s.AllowedOrigins, r, true) {
+			return originMalformed(fb)
+		}
+		return fb
 	}
 	err := fallback.Safef("origin", "%s", "no-credential")
 	return nodeanswer.Wrap(err, nodeanswer.Answer{Kind: nodeanswer.TRPCOrigin, Status: http.StatusUnauthorized})
@@ -378,7 +385,7 @@ var infiniteNoInputError = trpc.Error{
 // Every middleware ahead of the input parser (publicProcedure, heavyProcedure's bulkhead) reads no
 // input but applyDomainFeature, which reads an absent one as `{}`.
 func errNoInputFor(r *http.Request, err error) error {
-	fb := fallback.Wrap("input-envelope", err)
+	fb := envelopeFallback(r, err)
 	if !errors.Is(err, trpc.ErrNoInput) || r.Method != http.MethodGet || batched(r.URL) ||
 		v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery) || !queryReadAsNode(r.URL.RawQuery) ||
 		!bodyless(r) || !jsonHandlerRequest(r.Header) {
@@ -437,6 +444,9 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.InfiniteNoInput && endpoint == EndpointInfinite:
 		e = infiniteNoInputError
+	case a.Kind == nodeanswer.TRPCMalformed:
+		// The app's status and code, this service's message (malformedAnswer).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	default:
 		return false
 	}

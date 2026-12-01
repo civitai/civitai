@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 // Publishing a model only touches that model's own versions: a version id that belongs to a
 // different model is dropped before anything is written, and every version write is also scoped by
@@ -240,5 +242,53 @@ describe('publishModelById and the reviews written from its posts', () => {
     expect(syncReviewsOfMovedPosts).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ change: 'publish', postIds: [5] })
     );
+  });
+});
+
+// Its posts may have been live while it was Private; the Knights publish sweep reads posts by
+// publishedAt and never reaches them, so the publish offers the version itself.
+describe('publishModelById offers versions that leave Private to the Knights', () => {
+  // The offer's config read fails, so queueLeftPrivateForKnights logs the version ids it was given:
+  // that log is what these read. It runs unawaited, so each read waits a tick for it.
+  beforeEach(() => {
+    redisMock.sysRedis.get.mockRejectedValue(new Error('config read failed'));
+  });
+  afterEach(() => {
+    redisMock.sysRedis.get.mockReset();
+  });
+  const offered = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return loggingMock.logToAxiom.mock.calls
+      .map(([entry]) => entry as { type?: string; ids?: number[] })
+      .filter((entry) => entry?.type === 'knights-v2-left-private-error')
+      .map((entry) => entry.ids);
+  };
+  const privateRead = (ids: number[]) =>
+    mockTx.$queryRaw.mockImplementation((async (strings: string[]) =>
+      strings.join('?').includes("AND availability = 'Private'")
+        ? ids.map((id) => ({ id }))
+        : []) as never);
+
+  it('offers a Private version it publishes now', async () => {
+    privateRead([OWN_VERSION_ID]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(await offered()).toEqual([[OWN_VERSION_ID]]);
+  });
+
+  it('offers nothing when none of its versions was Private', async () => {
+    privateRead([]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(await offered()).toEqual([]);
+  });
+
+  // A scheduled version keeps its availability until the go-live job, which offers it then.
+  it('offers nothing for a version it schedules', async () => {
+    privateRead([OWN_VERSION_ID]);
+    await publishModelById({
+      id: MODEL_ID,
+      versionIds: [OWN_VERSION_ID],
+      publishedAt: new Date(Date.now() + 86_400_000),
+    });
+    expect(await offered()).toEqual([]);
   });
 });

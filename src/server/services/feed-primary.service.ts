@@ -335,8 +335,8 @@ export async function serveFromFeed<T extends { id: number }>(
   } finally {
     endHydrate();
   }
-  // Every id was filtered out by the hydrate's own checks or the hold (its statement timeout is thrown, see
-  // feedHydrateQuery). That is not the end of the feed, so the feed's cursor travels with it.
+  // Every id was filtered out by the hydrate's own checks or the hold (its statement timeout is
+  // thrown, see feedHydrateQuery). That is not the end of the feed, so the feed's cursor travels with it.
   if (!rows.length) {
     count('error', 'hydrate:empty');
     return { ok: false, reason: 'hydrate:empty', nextCursor };
