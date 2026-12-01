@@ -176,18 +176,22 @@ func (s *Server) v1ImagesBearer(serving bool) bool {
 // on a request naming a session cookie (`v1-images-query-token-cookie`). Were that value a webhook
 // token, Node would read the cookies instead of answering signed out; a hit cannot be one (it is an API
 // key), so a key's request with a cookie is decided as the header key's is. The shadow (serving false)
-// is unchanged: the Node sampler never samples a `?token=` request.
+// is unchanged: the Node sampler never samples a `?token=` request. Serving, a key with no ApiKey row
+// (header or `?token=`) is answered signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY (answerUnknownKey).
 func (s *Server) v1ImagesCredential(ctx context.Context, r *http.Request, serving bool) (auth.ImagesViewer, error) {
 	opts := auth.ImagesOptions{QueryToken: serving && s.ServeV1ImagesQueryToken}
 	kv, class, err := s.Resolver.ImagesCredentialWith(ctx, r, opts)
-	if class == "" {
-		return kv, err
-	}
-	if s.Metrics != nil {
+	if class != "" && s.Metrics != nil {
 		s.Metrics.V1ImagesQueryToken.WithLabelValues(EndpointV1Images, class).Inc()
 	}
 	if err == nil && class == auth.ImagesQueryTokenSignedOut && v1models.HasSessionCookie(r.Header) {
 		return auth.ImagesViewer{}, fallback.New("v1-images-query-token-cookie")
+	}
+	if serving && auth.UnknownKey(err) {
+		// A key with no ApiKey row, in the header or (class miss) the `?token=`: signed out with
+		// FEED_GO_V1_ANSWER_UNKNOWN_KEY (a `?token=` with a session cookie excepted). The shadow never
+		// fills a miss, so it never sees one.
+		return auth.ImagesViewer{}, s.answerUnknownKey(EndpointV1Images, r, err)
 	}
 	return kv, err
 }
