@@ -794,6 +794,14 @@ func run(log *slog.Logger) error {
 		// Compute, so it falls back).
 		GalleryHolds: sources,
 	}
+	if cfg.V1ImagesServeUsernameMiss && primary != nil {
+		// A replica `username` miss on GET /api/v1/images (FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS), read as
+		// findUserIdByUsername and getAllImagesUncaptured read their dbWrite fallback; each read counted.
+		v1.Primary = primary
+		v1.ObserveUsernameMiss = func(outcome string) {
+			metrics.V1ImagesUsernameMiss.WithLabelValues(server.EndpointV1Images, outcome).Inc()
+		}
+	}
 	if cfg.InfiniteServeUsernameMiss && primary != nil {
 		// A replica `username` miss (FEED_GO_INFINITE_SERVE_USERNAME_MISS), read as findUserIdByUsername
 		// reads its dbWrite fallback.
@@ -897,6 +905,9 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if err := cfg.ValidateInfiniteUsernameMiss(opensPrimary(cfg)); err != nil {
+		return err
+	}
+	if err := cfg.ValidateV1ImagesUsernameMiss(opensPrimary(cfg)); err != nil {
 		return err
 	}
 	if err := mc.ValidateUsernameMiss(opensPrimary(cfg)); err != nil {
@@ -1092,6 +1103,7 @@ func run(log *slog.Logger) error {
 		V1ImagesAnswerPageLimit:    cfg.V1ImagesAnswerPageLimit,
 		V1ImagesAnswerFeedRefused:  cfg.V1ImagesAnswerFeedRefused,
 		V1ImagesAnswerCursor:       cfg.V1ImagesAnswerCursor,
+		V1ImagesServeUsernameMiss:  cfg.V1ImagesServeUsernameMiss,
 		TRPCAnswerOrigin:           cfg.TRPCAnswerOrigin,
 		TRPCAnswerMalformed:        cfg.TRPCAnswerMalformed,
 		InfiniteServeInputEnvelope: cfg.InfiniteServeInputEnvelope,
@@ -1324,6 +1336,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
 		"FEED_GO_V1_IMAGES_ANSWER_CURSOR", cfg.V1ImagesAnswerCursor,
+		"FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS", cfg.V1ImagesServeUsernameMiss,
 		"FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", cfg.V1ImagesServeFeedHydrateEmpty,
 		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
 		"FEED_GO_TRPC_ANSWER_MALFORMED", cfg.TRPCAnswerMalformed,
