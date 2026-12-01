@@ -18,14 +18,14 @@ var apiKeyColumns = []string{"id", "userId", "tokenScope", "tokenScopeWide", "la
 
 // oauthKeyResolver is v1BearerResolver with the principal-cache miss fill on (FEED_GO_BEARER_KEY_MISS_FILL)
 // over a primary whose ApiKey read returns row for any key the cache does not hold.
-func oauthKeyResolver(t *testing.T, row []any) (*auth.Resolver, *testkit.DB) {
+func oauthKeyResolver(t *testing.T, row []any) *auth.Resolver {
 	t.Helper()
 	r, _ := v1BearerResolver(t)
 	db := &testkit.DB{Routes: []testkit.Route{{Match: `FROM "ApiKey"`, Rows: func([]any) (*testkit.Rows, error) {
 		return testkit.NewRows(apiKeyColumns, row), nil
 	}}}}
 	r.APIKeys.Primary = db
-	return r, db
+	return r
 }
 
 // FEED_GO_V1_MODELS_SERVE_OAUTH_KEY on the public list: a key the app never caches (an OAuth client's
@@ -63,7 +63,7 @@ func TestServeV1ModelsListOAuthKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
 			s, up, computes := serveV1Server(t, reg, true)
-			s.Resolver, _ = oauthKeyResolver(t, tc.row)
+			s.Resolver = oauthKeyResolver(t, tc.row)
 			s.V1ModelsServeCredential = true
 			s.V1ListSignedIn = true
 			s.V1ModelsServeOAuthKey = tc.on
@@ -128,7 +128,7 @@ func TestServeParityV1ModelsListReplaysOAuthKeys(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	node := restAnswer(http.StatusOK, v1ListBody, "max-age=0, private, no-cache", v1ListETag)
 	s, trpcNode := v1ParitySrv(t, reg, node)
-	s.Resolver, _ = oauthKeyResolver(t, []any{81, 62, auth.ScopeReadOnly, nil, time.Now().Add(-10 * time.Minute), nil, "client-1", "Access", nil})
+	s.Resolver = oauthKeyResolver(t, []any{81, 62, auth.ScopeReadOnly, nil, time.Now().Add(-10 * time.Minute), nil, "client-1", "Access", nil})
 	s.V1ModelsServeCredential = true
 	s.V1ModelsServeOAuthKey = true
 	r := v1Request("/api/v1/models?limit=2", nil)

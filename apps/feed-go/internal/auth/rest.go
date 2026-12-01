@@ -285,8 +285,7 @@ func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncache
 	if k.isOrchestratorServiceToken(key) {
 		return ListKeyOther, nil, fallback.New("v1-models-key-service")
 	}
-	_ = uncacheable // STUB (red-first commit): the option is ignored, today's behaviour
-	apiKey, err = k.readPrincipalWith(ctx, SecretHash(key, k.Secret), k.now(), false)
+	apiKey, err = k.readPrincipalWith(ctx, SecretHash(key, k.Secret), k.now(), uncacheable)
 	if err != nil {
 		switch fallback.Reason(err) {
 		case "bearer-key-cache-miss", "bearer-key-unknown", "bearer-key-miss-failed":

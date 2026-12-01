@@ -15,6 +15,7 @@ func TestV1ModelsServeOAuthKeySwitch(t *testing.T) {
 	if c := LoadV1Models(); !c.ServeOAuthKey || c.ServeCredential {
 		t.Fatalf("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY=true reads oauth-key=%v credential=%v, want true, false", c.ServeOAuthKey, c.ServeCredential)
 	}
+	//nolint:gosec // G101: a startup refusal message, not a credential
 	const noCredential = "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no OAuth key"
 	const noFill = "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY is on without FEED_GO_BEARER_KEY_MISS_FILL: an OAuth key is never in the principal cache, so its ApiKey row is read from the primary by the miss fill that switch turns on (never in eval mode)"
 	for _, c := range []struct {
