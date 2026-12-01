@@ -256,7 +256,12 @@ input key outside the schema is read as zod strips it only behind
 `FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY` (default off: the `input-unknown-key` fallback; DESIGN.md
 §15.2.18). `pending` is computed only behind `FEED_GO_GETALL_SERVE_INPUT_PENDING` (default off: the
 `input-pending` fallback; DESIGN.md §15.2.19). A JSON null is read as the app's schema reads it only
-behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §15.2.20). `image.getInfinite`'s
+behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §15.2.20).
+`poiOnly` / `minorOnly` (a moderator's filter) are computed only behind
+`FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY` (default off: the `input-poiOnly` / `input-minorOnly`
+fallbacks; DESIGN.md §15.2.21), and a signed-in request with no `browsingLevel` is read at the
+viewer's saved level only behind `FEED_GO_GETALL_SERVE_LEVEL_ABSENT` (default off: the
+`model-level-absent` fallback; DESIGN.md §15.2.22). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a

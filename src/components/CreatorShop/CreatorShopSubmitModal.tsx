@@ -146,9 +146,11 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
 
   const features = useFeatureFlags();
   // Mirrors the server gate: no point offering a type the submit will reject.
-  const typeOptions = features.stickers
-    ? cosmeticTypeOptions
-    : cosmeticTypeOptions.filter((o) => o.value !== CosmeticType.Sticker);
+  const typeOptions = cosmeticTypeOptions.filter(
+    (o) =>
+      (features.stickers || o.value !== CosmeticType.Sticker) &&
+      (features.profileRedesign || o.value !== CosmeticType.SidebarBackground)
+  );
 
   return (
     <Modal {...dialog} size="lg" title={isEdit ? 'Edit item' : 'Submit an item'}>

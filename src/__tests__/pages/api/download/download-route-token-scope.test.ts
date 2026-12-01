@@ -423,6 +423,22 @@ describe('models/[modelVersionId], a bearer the session layer recorded nothing f
   });
 });
 
+// civitai/civitai#11015
+describe.each(ROUTES)('%s, the POI owner view', (...route) => {
+  const poiOwnerView = () => mockGetFileForModelVersion.mock.calls.at(-1)?.[0]?.poiOwnerView;
+
+  it.each([
+    ['a ModelsRead key', personalKey(TokenScope.ModelsRead), false],
+    ['a full-scope key', personalKey(TokenScope.Full), true],
+    ['a cookie session', undefined, true],
+  ])('%s: poiOwnerView is set from the credential', async (_label, context, expected) => {
+    mockGetFileForModelVersion.mockClear();
+    await download(route, { user: { id: 7 }, context });
+    expect(mockGetFileForModelVersion).toHaveBeenCalled();
+    expect(poiOwnerView()).toBe(expected);
+  });
+});
+
 // mini/[id] classes an AIServicesRead key as entitled; the bytes it points at still need ModelsRead.
 it('refuses an AIServicesRead key the bytes under enforce', async () => {
   const { status } = await download(ROUTES[0], {

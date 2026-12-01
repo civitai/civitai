@@ -145,18 +145,23 @@ func (c *Client) Identity(ctx context.Context, userID int, iss, token string) (m
 }
 
 func (c *Client) fetch(ctx context.Context, base, token string) (map[string]any, error) {
-	timeout := c.Timeout
+	return get(ctx, c.HTTP, c.Timeout, base+"/api/auth/identity", token)
+}
+
+// get is one identity read: GET target with `Authorization: Bearer <bearer>`, bounded by timeout (0:
+// DefaultTimeout), its answer read as fetchIdentity reads it. A 401 or 404 wraps ErrInvalid and a
+// *StatusError; another non-2xx status is a *StatusError; a JSON null body wraps ErrInvalid.
+func get(ctx context.Context, hc *http.Client, timeout time.Duration, target, bearer string) (map[string]any, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/auth/identity", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	hc := c.HTTP
+	req.Header.Set("Authorization", "Bearer "+bearer)
 	if hc == nil {
 		hc = defaultHTTP
 	}

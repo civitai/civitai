@@ -179,6 +179,7 @@ beforeEach(async () => {
     );
     return { count: affectedRows ?? 0 };
   }) as never);
+  dbMock.dbWrite.image.count.mockResolvedValue(1 as never);
   dbMock.dbWrite.$executeRaw.mockImplementation((async (
     strings: TemplateStringsArray,
     ...v: unknown[]
