@@ -193,7 +193,7 @@ const RULES_AFTER_SETUP = [
   // An app built to submit paid jobs declared no page.buzzBudgetPerGen, so it ran at the 1000
   // default and its own Create was refused for budget. A prose rule: nothing checks the manifest
   // against the app's estimates.
-  '- When the app submits paid generation jobs, set page.buzzBudgetPerGen in block.manifest.json to cover the largest single job it submits (that job’s estimate cost.total), never above 5000; without it every job is limited to 1000 Buzz and a larger one is refused. Check it again whenever you change what the app generates.',
+  '- When the app submits paid generation jobs, set page.buzzBudgetPerGen in block.manifest.json well above the largest single job it submits (several times that job’s estimate cost.total, never the estimate itself), at most 5000: without it every job is limited to 1000 Buzz, and a job over the budget is refused. Check it again whenever you change what the app generates.',
   NATIVE_DIALOG_RULE,
   // A run grepped the SDK README for "models(", found nothing, and shipped invented models as real ones.
   DATA_RULE,
