@@ -61,14 +61,8 @@ const BYSTANDER = 2;
 const [FIRST, SECOND, THIRD] = TREE_FARM_MILESTONES;
 const idOf = (index: number) => 1000 + index;
 // Distinctive numbers, so a leaked one is found by searching the serialized payload.
-const TARGETS = {
-  badge: 50,
-  background: 177,
-  frame: 433,
-  'badge-anim': 1999,
-  'background-anim': 2777,
-  'frame-anim': 5333,
-};
+const AT = [50, 177, 433, 1999, 2777, 5333, 7919, 9431];
+const TARGETS = Object.fromEntries(TREE_FARM_MILESTONES.map((rung, i) => [rung.id, AT[i]]));
 const setTargets = (value: Record<string, unknown>) =>
   h.pg.query(
     `INSERT INTO "KeyValue" (key, value) VALUES ($1, $2)
@@ -165,6 +159,10 @@ describe('validTargets', () => {
     expect(validTargets([50, undefined, 400])).toEqual([50, null, null]);
     expect(validTargets([50, 150.5, '400'])).toEqual([50, null, null]);
   });
+  it('skips, rather than stops at, an opened rung with no valid target', () => {
+    expect(validTargets([50, undefined, 400], [true, true, false])).toEqual([50, null, 400]);
+    expect(validTargets([50, undefined, 400], [true, false, false])).toEqual([50, null, null]);
+  });
 });
 
 describe('openReachedRungs', () => {
@@ -176,7 +174,7 @@ describe('openReachedRungs', () => {
 
   it('opens exactly the rungs reached, claimable until the claim end, with the participation check', async () => {
     await setTargets(TARGETS);
-    expect(await openReachedRungs(TARGETS.background, AFTER_START)).toEqual([idOf(0), idOf(1)]);
+    expect(await openReachedRungs(AT[1], AFTER_START)).toEqual([idOf(0), idOf(1)]);
     const opened = await rungRow(idOf(0));
     expect(opened.availableStart).not.toBeNull();
     expect(opened.availableEnd).toEqual(TREE_FARM_CLAIM_END);
@@ -188,22 +186,22 @@ describe('openReachedRungs', () => {
   // The brake: a rung closed by hand (availableEnd moved to the past) must stay closed.
   it('never reopens a rung closed by hand', async () => {
     await setTargets(TARGETS);
-    await openReachedRungs(TARGETS.badge, AFTER_START);
+    await openReachedRungs(AT[0], AFTER_START);
     const closedAt = new Date(Date.now() - 60_000);
     await h.pg.query(`UPDATE "Cosmetic" SET "availableEnd" = $2 WHERE id = $1`, [
       idOf(0),
       closedAt,
     ]);
 
-    expect(await openReachedRungs(TARGETS.frame, AFTER_START)).toEqual([idOf(1), idOf(2)]);
+    expect(await openReachedRungs(AT[2], AFTER_START)).toEqual([idOf(1), idOf(2)]);
     expect((await rungRow(idOf(0))).availableEnd).toEqual(closedAt);
   });
 
   // Rungs open in order: a rung whose target is unset, or not above the one before, stops the ladder.
   it('stops at a rung with no target, and at a target not above the previous one', async () => {
-    await setTargets({ badge: 50, frame: 433 });
+    await setTargets({ [FIRST.id]: 50, [THIRD.id]: 433 });
     expect(await openReachedRungs(10_000, AFTER_START)).toEqual([idOf(0)]);
-    await setTargets({ badge: 50, background: 40, frame: 433 });
+    await setTargets({ [FIRST.id]: 50, [SECOND.id]: 40, [THIRD.id]: 433 });
     expect(await openReachedRungs(10_000, AFTER_START)).toEqual([]);
     expect((await rungRow(idOf(2))).availableStart).toBeNull();
   });
@@ -214,7 +212,7 @@ describe('openReachedRungs', () => {
     await cosmetic({ id: 2001, name: SECOND.cosmeticName, source: 'Purchase' });
     await cosmetic({ id: 2002, name: SECOND.cosmeticName, event: 'some-other-event' });
 
-    expect(await openReachedRungs(TARGETS.background, AFTER_START)).toEqual([]);
+    expect(await openReachedRungs(AT[1], AFTER_START)).toEqual([]);
     for (const id of [idOf(0), idOf(1), 2000, 2001, 2002])
       expect((await rungRow(id)).availableStart).toBeNull();
   });
@@ -223,13 +221,8 @@ describe('openReachedRungs', () => {
 // Decision (2026-12-01): players see only the next milestone. A later rung's target, id or reward
 // in a response is the failure, not a cosmetic one; do not widen these reads back to every rung.
 describe('only the next milestone leaves the server', () => {
-  const hidden = [THIRD, ...TREE_FARM_MILESTONES.slice(3)];
-  const hiddenTargets = [
-    TARGETS.frame,
-    TARGETS['badge-anim'],
-    TARGETS['background-anim'],
-    TARGETS['frame-anim'],
-  ];
+  const hidden = TREE_FARM_MILESTONES.slice(2);
+  const hiddenTargets = AT.slice(2, TREE_FARM_MILESTONES.length);
 
   it('getGoal and getMyMilestones carry the opened rung and the next one, nothing later', async () => {
     await setTargets(TARGETS);
@@ -238,8 +231,8 @@ describe('only the next milestone leaves the server', () => {
 
     const goal = await getTreeFarmGoal();
     expect(goal.milestones.map((m) => [m.id, m.at, m.reached])).toEqual([
-      [FIRST.id, TARGETS.badge, true],
-      [SECOND.id, TARGETS.background, false],
+      [FIRST.id, AT[0], true],
+      [SECOND.id, AT[1], false],
     ]);
     const mine = await getMyTreeFarmMilestones(PARTICIPANT);
     expect(mine.map((m) => m.id)).toEqual([FIRST.id, SECOND.id]);
@@ -257,7 +250,8 @@ describe('only the next milestone leaves the server', () => {
     await setTargets(TARGETS);
     await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = $2 WHERE id = $1`, [
       idOf(0),
-      new Date(AFTER_START.getTime() + 86_400_000),
+      // Later than both clocks: the job's `now` (AFTER_START) and the reads' real one.
+      new Date(Math.max(Date.now(), AFTER_START.getTime()) + 86_400_000),
     ]);
     const goal = await getTreeFarmGoal();
     expect(goal.milestones.map((m) => [m.id, m.reached])).toEqual([[FIRST.id, false]]);
@@ -294,38 +288,45 @@ describe('setTreeFarmMilestoneTarget', () => {
   });
 
   it('sets the next rung, keeps the others, and answers with the revealed rungs only', async () => {
-    const goal = await set('background', 180);
-    expect(await storedTargets()).toEqual({ background: 180 });
+    const goal = await set(SECOND.id, 180);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 180 });
     expect(goal.milestones.map((m) => [m.id, m.at])).toEqual([
       [FIRST.id, 50],
       [SECOND.id, 180],
     ]);
-    await set('background', 200);
-    expect(await storedTargets()).toEqual({ background: 200 });
+    await set(SECOND.id, 200);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 200 });
+  });
+
+  // A rung opened by hand with no target must not jam the ladder: the next rung can still be set.
+  it('sets the rung after one opened by hand without a target', async () => {
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = now() WHERE id = $1`, [idOf(1)]);
+    await set(THIRD.id, 433);
+    expect(await openReachedRungs(433, AFTER_START)).toEqual([idOf(2)]);
   });
 
   // A row written by hand as something other than an object would swallow every later set.
   it('replaces a targets row that is not an object', async () => {
-    await setTargets(['badge', 50] as never);
-    await set('background', 180);
-    expect(await storedTargets()).toEqual({ background: 180 });
+    await setTargets([FIRST.id, 50] as never);
+    await set(SECOND.id, 180);
+    expect(await storedTargets()).toEqual({ [SECOND.id]: 180 });
   });
 
   it('refuses an opened rung, a rung past the next one, and a target not above the previous', async () => {
-    await expect(set('badge', 70)).rejects.toThrow(/Only the next milestone/);
-    await expect(set('frame', 500)).rejects.toThrow(/Only the next milestone/);
-    await expect(set('background', 50)).rejects.toThrow(/above the previous/);
+    await expect(set(FIRST.id, 70)).rejects.toThrow(/Only the next milestone/);
+    await expect(set(THIRD.id, 500)).rejects.toThrow(/Only the next milestone/);
+    await expect(set(SECOND.id, 50)).rejects.toThrow(/above the previous/);
     expect(await storedTargets()).toBeNull();
   });
 
   it('refuses a target already reached unless told to open it, judged on the live count', async () => {
-    await expect(set('background', 60)).rejects.toThrow(/allowImmediateOpen/);
+    await expect(set(SECOND.id, 60)).rejects.toThrow(/allowImmediateOpen/);
     // The board's copy lags (10 trees); the job opens on the live count (60), so the guard must too.
     shipped(10);
-    await expect(set('background', 55)).rejects.toThrow(/allowImmediateOpen/);
+    await expect(set(SECOND.id, 55)).rejects.toThrow(/allowImmediateOpen/);
     expect(await storedTargets()).toBeNull();
 
-    await set('background', 60, true);
+    await set(SECOND.id, 60, true);
     expect(await openReachedRungs(60, AFTER_START)).toEqual([idOf(1)]);
   });
 });

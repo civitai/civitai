@@ -52,7 +52,7 @@ export const TREE_FARM_RUNG_IDS = TREE_FARM_MILESTONES.map((rung) => rung.id) as
 /** `{ [rungId]: trees }`. Written only by setTreeFarmMilestoneTarget. */
 export const MILESTONE_TARGETS_KEY = `${EVENT}:milestone-targets`;
 // Only the first rung has a target before anyone sets one; a later default would reveal a number nobody picked.
-const DEFAULT_TARGETS: Partial<Record<TreeFarmRungId, number>> = { badge: 50 };
+const FIRST_TARGET_DEFAULT = 50;
 
 export type TreeFarmBoard = 'ornaments' | 'trees';
 
@@ -202,17 +202,20 @@ type RungCosmetic = {
 };
 
 /**
- * A rung's target counts only if every earlier rung has one and it is above the one before it;
- * anything else is unset, and so is every rung after it.
+ * A target counts only if it is a whole number above the last valid one before it. An unset or
+ * invalid target on an unopened rung leaves every later rung unset too. On an opened rung it does
+ * not: that rung is past, and blocking on it would jam the ladder with no way to set the next.
  */
-export function validTargets(raw: unknown[]): (number | null)[] {
-  let prev: number | null = 0;
-  return raw.map((value) => {
-    prev =
-      prev !== null && typeof value === 'number' && Number.isInteger(value) && value > prev
-        ? value
-        : null;
-    return prev;
+export function validTargets(raw: unknown[], opened: boolean[] = []): (number | null)[] {
+  let prev = 0;
+  let blocked = false;
+  return raw.map((value, index) => {
+    if (!blocked && typeof value === 'number' && Number.isInteger(value) && value > prev) {
+      prev = value;
+      return value;
+    }
+    if (!opened[index]) blocked = true;
+    return null;
   });
 }
 
@@ -224,15 +227,15 @@ async function getMilestoneTargets(db: typeof dbRead | typeof dbWrite) {
     row?.value && typeof row.value === 'object' && !Array.isArray(row.value)
       ? (row.value as Record<string, unknown>)
       : {};
-  return validTargets(
-    TREE_FARM_MILESTONES.map((rung) => stored[rung.id] ?? DEFAULT_TARGETS[rung.id])
+  return TREE_FARM_MILESTONES.map(
+    (rung, index) => stored[rung.id] ?? (index === 0 ? FIRST_TARGET_DEFAULT : undefined)
   );
 }
 
 /** A name matching 2+ cosmetics yields null; openReachedRungs logs it. */
 async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
-  const [rows, targets] = await Promise.all([
+  const [rows, rawTargets] = await Promise.all([
     db.$queryRaw<RungCosmetic[]>`
       SELECT id, name, "availableStart", "availableEnd", "availableQuery" FROM "Cosmetic"
       WHERE name = ANY(${names}::text[]) AND source = 'Claim' AND data->>'event' = ${EVENT}
@@ -241,15 +244,15 @@ async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   ]);
   const byName = new Map<string, RungCosmetic[]>();
   for (const row of rows) byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
-  return TREE_FARM_MILESTONES.map((rung, index) => {
+  const rungs = TREE_FARM_MILESTONES.map((rung) => {
     const matches = byName.get(rung.cosmeticName) ?? [];
-    return {
-      rung,
-      at: targets[index],
-      cosmetic: matches.length === 1 ? matches[0] : null,
-      matches: matches.length,
-    };
+    return { rung, cosmetic: matches.length === 1 ? matches[0] : null, matches: matches.length };
   });
+  const targets = validTargets(
+    rawTargets,
+    rungs.map((r) => hasOpened(r.cosmetic))
+  );
+  return rungs.map((r, index) => ({ ...r, at: targets[index] }));
 }
 
 type Rung = Awaited<ReturnType<typeof getRungCosmetics>>[number];
@@ -308,7 +311,7 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
 /**
  * Sets the next rung's target. Only the next unopened rung: setting a later one early would let a
  * read or a reply reveal it. A target at or below the current count opens the rung on the job's next
- * run (within 2 minutes), so it needs `allowImmediateOpen`.
+ * run (every 2 minutes once the event is public), so it needs `allowImmediateOpen`.
  */
 export async function setTreeFarmMilestoneTarget({
   rung: rungId,
@@ -329,9 +332,8 @@ export async function setTreeFarmMilestoneTarget({
     throw throwBadRequestError(
       `Only the next milestone can be set: "${rungs[next].rung.id}", not "${rungId}".`
     );
-  const prevAt = index ? rungs[index - 1].at : 0;
-  if (prevAt === null)
-    throw throwBadRequestError(`The milestone before "${rungId}" has no valid target.`);
+  // The last target set before this rung; an opened rung without one is skipped (validTargets).
+  const prevAt = rungs.slice(0, index).findLast((r) => r.at !== null)?.at ?? 0;
   if (at <= prevAt)
     throw throwBadRequestError(`The target must be above the previous milestone's ${prevAt}.`);
   if (!allowImmediateOpen) {
@@ -340,7 +342,7 @@ export async function setTreeFarmMilestoneTarget({
     const treesShipped = count?.shipped ?? 0;
     if (at <= treesShipped)
       throw throwBadRequestError(
-        `${treesShipped} trees have already shipped, so ${at} would unlock "${rungId}" within 2 minutes. Pass allowImmediateOpen to do that.`
+        `${treesShipped} trees have already shipped, so ${at} would unlock "${rungId}" on the next board run. Pass allowImmediateOpen to do that.`
       );
   }
 

@@ -23,7 +23,7 @@ export function goalProgress(
 ) {
   const next = milestones.find((m) => !m.reached) ?? null;
   if (next?.at == null) return { next, fraction: 1, remaining: null };
-  const prevAt = milestones.findLast((m) => m.reached)?.at ?? 0;
+  const prevAt = milestones.findLast((m) => m.reached && m.at !== null)?.at ?? 0;
   const fraction = Math.min(1, Math.max(0, (treesShipped - prevAt) / (next.at - prevAt)));
   return { next, fraction, remaining: Math.max(0, next.at - treesShipped) };
 }
