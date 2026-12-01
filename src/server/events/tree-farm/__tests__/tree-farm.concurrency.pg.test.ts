@@ -36,10 +36,9 @@ vi.mock('~/server/selectors/placement-image.selector', () => ({
   publishedPlacementImageWhere: () => ({}),
 }));
 const { afterPostPublish } = vi.hoisted(() => ({ afterPostPublish: vi.fn(async () => undefined) }));
-vi.mock('~/server/services/post.service', () => ({
+vi.mock('~/server/services/post.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   afterPostPublish,
-  addPostImage: vi.fn(),
-  createPost: vi.fn(),
 }));
 
 const { placeOrnament } = await import('~/server/events/tree-farm/tree-farm.service');
@@ -165,6 +164,8 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     return imageId;
   }
 
+  const reasons = (outcomes: PromiseSettledResult<unknown>[]) =>
+    outcomes.flatMap((o) => (o.status === 'rejected' ? [(o.reason as Error).message] : []));
   const count = async (q: string) => Number((await sql.query(q)).rows[0].n);
   const hang = (placerId: number, imageId: number) =>
     placeOrnament({
@@ -182,6 +183,10 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     );
 
     expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+    // Refused by the rule, not by a lock timeout or a pool error that would also leave one winner.
+    expect(reasons(outcomes)).toEqual(
+      Array(PLAYERS - 1).fill(expect.stringMatching(/This tree is full|loading onto the truck/))
+    );
     expect(
       await count(
         `SELECT count(*) AS n FROM "Placement" WHERE "targetId" = ${imageId} AND status = 'approved'`
@@ -197,6 +202,7 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     const outcomes = await Promise.allSettled([hang(1, a), hang(1, b), hang(1, a), hang(1, b)]);
 
     expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+    expect(reasons(outcomes)).toEqual(Array(3).fill("You've already hung that ornament today"));
     expect(await count(`SELECT count(*) AS n FROM "Placement" WHERE "placerId" = 1`)).toBe(1);
   });
 

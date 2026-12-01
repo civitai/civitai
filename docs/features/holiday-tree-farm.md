@@ -60,10 +60,11 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 ## Launch
 
 1. Apply the `EventTree` migration by hand to each writable environment before the code merges (dry
-   run, then the scoped drift check in `.claude/rules/database.md`). Done for 2026: dev and prod.
+   run, then the scoped drift check in `.claude/rules/database.md`).
 2. Deploy with `treeFarm2026Line` off.
-3. `tree-farm.concurrency.pg.test.ts` passes in CI (placers racing for the last slot, one placer on
-   two trees at once, a tree claimed twice publishing once).
+3. `tree-farm.concurrency.pg.test.ts` passes in CI: placers racing for the last slot and one placer
+   on two trees at once (races), plus a deterministic check that publishTree's `shipDoneAt` guard
+   publishes a twice-claimed tree once (not a race test).
 4. Switch `treeFarm2026Line` on and watch the line's health on `treeFarm.getLine` (moderators).
 5. Testers fill a tree: the 21st ornament is refused, the tree ships, Fresh Trees holds it, the slot
    refills.
