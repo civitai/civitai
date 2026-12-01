@@ -519,8 +519,10 @@ const inlineComfyShape = {
   // complete moderation surface — the graph is swept too (see above).
   prompt: z.string().max(PROMPT_MAX).default(''),
   negativePrompt: z.string().max(NEG_PROMPT_MAX).default(''),
-  // The ONLY spend knob. The server derives `stepTimeoutSeconds = maxBuzz` and
-  // stamps it as the step timeout, which is the PHYSICAL cap.
+  // The one spend number the app declares (the token's per-call budget still
+  // gates it). The server derives `stepTimeoutSeconds = maxBuzz` and stamps it as
+  // the step timeout, which is the PHYSICAL cap on this arm only — the
+  // pass-through arm's `maxBuzz` is NOT a ceiling (see below).
   maxBuzz: z.number().int().min(1).max(INLINE_MAX_BUZZ),
 };
 
@@ -630,10 +632,15 @@ export const blockStepBodySchema = makeBlockStepBodySchema(REGISTERED_STEP_IDS);
 // it reaches the worker only through `kind: 'customComfy'`, whose `.strict()`
 // schema and graph checks this arm does not have.
 //
-// `maxBuzz` is the ONLY spend knob an app sets and it works exactly as the
-// inline-comfy arm's does: the server derives `stepTimeoutSeconds = maxBuzz` and
-// stamps it as the step timeout, so `maxBuzz === ceil(stepTimeoutSeconds)` cannot be
-// violated — there is only one number.
+// `maxBuzz` is the one spend number an app sets here, and it is NOT a spend
+// ceiling — unlike the inline-comfy arm's. The submit reserves
+// `max(maxBuzz, whatIf quote)`, so a quoted step is reserved, and billed, above
+// `maxBuzz`; only an UNQUOTED step gets `stepTimeoutSeconds = maxBuzz` stamped as
+// its timeout, which bounds wall-clock time, and spend only for a step billed by
+// compute time. What refuses a job is the token's per-call budget
+// (`page.buzzBudgetPerGen`; the predicate the estimate's `overBudget` uses), in
+// `submitPassThroughStepWorkflow` in blocks.router. Never describe `maxBuzz` to an
+// app author as a maximum.
 //
 // The one exception is a CONFIRMED job (`quoteId`): a fixed orchestrator price above
 // the token's per-call budget that the viewer confirmed in host chrome. That job is
