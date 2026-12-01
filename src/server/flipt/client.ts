@@ -276,9 +276,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Replaces the retired opt-in `hot-path-fetch-timeouts`, whose value no longer
   // has any effect.
   OUTBOUND_FETCH_TIMEOUTS_OFF = 'outbound-fetch-timeouts-off',
-  // OFF switch for the upload bytes check (`~/server/services/upload-bytes-check`). The check runs
-  // unless this reads true; an unreachable Flipt keeps it on. Read on every check, so the key must
-  // exist in flag state (enabled: false) before this code serves traffic.
+  // OFF switch for the upload bytes check. The check runs unless this reads true; an unknown flag or
+  // unreachable Flipt keeps it on. A missing key also logs an eval error on every check, so create
+  // it (enabled: false) before this code serves traffic.
   UPLOAD_BYTES_CHECK_OFF = 'upload-bytes-check-off',
   // getAvailableOAuthProviders: serve an expired provider list at once and refresh it in the
   // background, and skip the hub for 30s after a failed fetch. DEFAULT-OFF: null (absent flag,
