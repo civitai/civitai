@@ -261,7 +261,8 @@ export const buildServableSql = (imageIds: number[]) => Prisma.sql`
 
 /**
  * `rows` without images the shared image gate ("KnightsImageGate") does not mark servable; no gate
- * row is not servable. Videos and audio keep their path: the gate's content rules are image-only.
+ * row is not servable. Videos and audio bypass the gate, which marks every non-image unservable, so
+ * they keep only the candidate query's checks until a video gate exists.
  */
 export async function withoutUnservable<T extends { imageId: number; type: string }>(
   rows: T[],
