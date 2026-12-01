@@ -160,8 +160,7 @@ describe('podiumHero', () => {
     expect(podiumHero([hat(4, true, null)]).hero).toBeUndefined();
   });
 
-  // Justin's call (2026-12-01): the final standings keep showing the hat each player picked. Before
-  // this, the pick was dropped at the event's end and the card flipped to another hat.
+  // Pins #11213: the final standings keep the hat each player picked, after the event too.
   it('heroes the pick over the worn hat, during the event and after it ends', () => {
     const hats = [hat(1, true), hat(2, false), { ...hat(3, false), picked: true }];
     const result = podiumHero(hats);
@@ -170,8 +169,7 @@ describe('podiumHero', () => {
     expect(result.rest.map((h) => h.cosmeticId)).toEqual([1, 2]);
   });
 
-  it('falls back to shelf order when the pick has no art or is not among the hats held', () => {
-    // An un-owned pick never arrives flagged: `picked` is set only on hats the member holds.
+  it('falls back to shelf order when the pick has no art', () => {
     expect(
       podiumHero([hat(1, true), { ...hat(2, false, null), picked: true }]).hero?.cosmeticId
     ).toBe(1);
