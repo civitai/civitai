@@ -5,6 +5,7 @@ import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { queueDocumentsForImageMinorChanges } from '~/server/services/image-models-reindex.service';
+import { queueRestrictedReviewForKnights } from '~/server/services/knights/sources';
 import { chunkIds } from '~/utils/array-helpers';
 
 type Db = Pick<Prisma.TransactionClient, '$queryRaw'>;
@@ -157,7 +158,8 @@ export async function flagRestrictedImages(
  * `modelVersionIds` are written for `imageIds` (all of the versions' images when omitted).
  * Logged, not thrown: the resources are already written, and the reconcile job applies the same
  * rule, so a failure here must not fail the write. Not for use inside a transaction, where a
- * failed statement aborts it anyway.
+ * failed statement aborts it anyway. Offers the newest flagged images to Knights restricted review
+ * (`queueRestrictedReviewForKnights`); a version merge can flag thousands, left to its backlog mode.
  */
 export async function flagImagesOnRestrictedVersions({
   modelVersionIds,
@@ -171,6 +173,7 @@ export async function flagImagesOnRestrictedVersions({
     const result = await flagRestrictedImages(dbWrite, { modelVersionIds: restricted, imageIds });
     // Not awaited: a large version merge flags many images, and the reindex never throws.
     void reindexRestrictedImages(result, 'resource-write');
+    await queueRestrictedReviewForKnights(result.imageIds);
     return result;
   } catch (error) {
     logToAxiom(
