@@ -4745,9 +4745,12 @@ export const getImage = async ({
   ownerSeesHeld = false,
   shownReviewImageLevels,
   ownerReviewedBlocks = false,
+  seesReportListed,
 }: GetImageInput & {
   userId?: number;
   isModerator?: boolean;
+  /** `imageVisibilityConditions`' `seesReportListed`. */
+  seesReportListed?: boolean;
   /** `imageVisibilityConditions`' `ownerSeesHeld`: the image page's read, not a remix or other use. */
   ownerSeesHeld?: boolean;
   /** `imageVisibilityConditions`' `shownReviewImageLevels`: the image page's read only. */
@@ -4763,6 +4766,7 @@ export const getImage = async ({
       ownerSeesHeld,
       shownReviewImageLevels,
       ownerKeepsBlockedRow: true,
+      seesReportListed,
     }),
   ];
 
@@ -5862,9 +5866,14 @@ export async function createImage({
    * making these two routers probe concurrently — not removing the bound.
    */
   const mediaVerdict = await probeCreatedImageMedia(image.url);
-  await assertClientImageUrlsUsable({ urls: [image.url], userId: image.userId });
+  await assertClientImageUrlsUsable({
+    urls: [image.url],
+    userId: image.userId,
+    site: 'image-create',
+  });
   if (clientUrl) {
     await assertClientKeysIssuedToCaller({
+      site: 'image-create',
       urls: [image.url],
       userId: image.userId,
       alsoIssuedTo: clientUrl === true ? undefined : clientUrl.alsoIssuedTo,
@@ -6061,7 +6070,7 @@ export async function checkEntityImageKeys({
   userId: number;
 }) {
   const urls = (images ?? []).filter((i) => !i.id).map((i) => i.url);
-  await assertClientKeysIssuedToCaller({ urls, userId });
+  await assertClientKeysIssuedToCaller({ urls, userId, site: 'entity-images' });
   return urls;
 }
 
@@ -6087,8 +6096,14 @@ export const createEntityImages = async ({
     return [];
   }
 
-  await assertClientImageUrlsUsable({ urls: images.map((i) => i.url), userId, db: dbClient });
+  await assertClientImageUrlsUsable({
+    urls: images.map((i) => i.url),
+    userId,
+    db: dbClient,
+    site: 'entity-images',
+  });
   await assertClientKeysIssuedToCaller({
+    site: 'entity-images',
     urls: uncheckedUrls(images, keysCheckedFor),
     userId,
     db: dbClient,
@@ -6198,15 +6213,13 @@ export const getEntityCoverImage = async ({
   // signed-out viewer the owner of a model held by a system account (userId -1).
   const signedIn = typeof viewer?.id === 'number' && viewer.id > 0;
   const isModerator = !!viewer?.isModerator;
-  // TRUE keeps Prisma.join non-empty: the helper returns no conditions for moderators.
   const imageVisible = Prisma.join(
-    [
-      Prisma.sql`TRUE`,
-      ...imageVisibilityConditions({
-        userId: signedIn ? viewerId ?? undefined : undefined,
-        isModerator,
-      }),
-    ],
+    imageVisibilityConditions({
+      userId: signedIn ? viewerId ?? undefined : undefined,
+      isModerator,
+      seesReportListed,
+      ownerSeesReportListed: true,
+    }),
     ' AND '
   );
   // The IMAGES branch has this through imageVisible; the others pick a cover among many images, so
@@ -6227,8 +6240,8 @@ export const getEntityCoverImage = async ({
     exempt: Prisma.sql`(${signedIn}::boolean AND m."userId" = ${viewerId}) OR ${isModerator}::boolean`,
   });
 
-  // A report-listed image is its uploader's and `seesReportListed` viewers' alone, on every branch
-  // that can pick a bounty, entry or article cover.
+  // A report-listed image is its uploader's and `seesReportListed` viewers' alone: on the IMAGES
+  // branch through imageVisible, and on every branch that can pick a bounty, entry or article cover.
   const reportListedVisible = reportListedImageSql({
     userId: signedIn ? viewerId ?? undefined : undefined,
     seesReportListed,
@@ -6697,8 +6710,14 @@ export const updateEntityImages = async ({
   }[] = [];
 
   if (newImages.length > 0) {
-    await assertClientImageUrlsUsable({ urls: newImages.map((i) => i.url), userId, db: dbClient });
+    await assertClientImageUrlsUsable({
+      urls: newImages.map((i) => i.url),
+      userId,
+      db: dbClient,
+      site: 'entity-images',
+    });
     await assertClientKeysIssuedToCaller({
+      site: 'entity-images',
       urls: uncheckedUrls(newImages, keysCheckedFor),
       userId,
       db: dbClient,

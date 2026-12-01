@@ -2,6 +2,7 @@ import { uniqBy } from 'lodash-es';
 import { useMemo } from 'react';
 import { useQueryUserCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import {
+  isOrnamentCosmeticData,
   stickerPricePerUseFromCosmeticData,
   stickerUsesFromCosmeticData,
 } from '~/shared/utils/sticker-token';
@@ -19,6 +20,8 @@ import type { DraftPurchase } from '~/store/sticker-placement-draft.store';
  * there is no honest number to show.
  */
 export function stickerPurchaseTerms(data: unknown) {
+  // An ornament has no `uses` either, but it is not "unlimited": it hangs once a day.
+  if (isOrnamentCosmeticData(data)) return { usesLabel: '1 hang a day', extraUseLabel: null };
   const uses = stickerUsesFromCosmeticData(data);
   const pricePerUse = stickerPricePerUseFromCosmeticData(data);
 

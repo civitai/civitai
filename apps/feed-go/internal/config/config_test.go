@@ -296,6 +296,8 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		{"FEED_GO_GETALL_SERVE_INPUT_PAGE", func(c *Config) bool { return c.GetAllServeInputPage }},
 		{"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", func(c *Config) bool { return c.GetAllServeInputUnknownKey }},
 		{"FEED_GO_GETALL_SERVE_INPUT_PENDING", func(c *Config) bool { return c.GetAllServeInputPending }},
+		{"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", func(c *Config) bool { return c.GetAllServeInputPoiMinorOnly }},
+		{"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", func(c *Config) bool { return c.GetAllServeLevelAbsent }},
 		{"FEED_GO_GETALL_NULL_PARITY", func(c *Config) bool { return c.GetAllNullParity }},
 	}
 	for _, sw := range switches {
@@ -1696,6 +1698,41 @@ func TestLoadGalleryScheduledPortDefaultOff(t *testing.T) {
 		}
 		if c.GalleryServeInputScheduled != want {
 			t.Errorf("FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED=%q -> %v, want %v", in, c.GalleryServeInputScheduled, want)
+		}
+	}
+}
+
+// The gallery's empty-hydrate retry is off unless set.
+func TestLoadAsPostsFeedHydrateRetryDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.AsPostsFeedHydrateRetry != want {
+			t.Errorf("FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY=%q -> %v, want %v", in, c.AsPostsFeedHydrateRetry, want)
+		}
+	}
+}
+
+// The gallery's postId and stripped-keys ports are off unless set.
+func TestLoadGalleryPostIDAndStrippedKeysPortsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_INPUT_POST_ID", in)
+		t.Setenv("FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeInputPostID != want || c.GalleryServeStrippedKeys != want {
+			t.Errorf("%q -> postId %v, stripped keys %v, want %v", in, c.GalleryServeInputPostID, c.GalleryServeStrippedKeys, want)
 		}
 	}
 }

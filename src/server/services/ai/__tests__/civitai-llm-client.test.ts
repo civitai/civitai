@@ -79,3 +79,49 @@ describe('a successful response whose body is not JSON', () => {
     expect(error.message).toMatch(/^Civitai LLM error 200: /);
   });
 });
+
+describe('a hosted model 5xx', () => {
+  it('is retried, and the answer carries its usage', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ error: 'Chat completion failed' }, { status: 500 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          choices: [{ message: { role: 'assistant', content: '{"ok":true}' } }],
+          usage: { prompt_tokens: 292, completion_tokens: 20 },
+        })
+      );
+
+    const result = await civitaiLLM!.getJsonCompletionWithUsage({
+      model: 'civitai/test-model',
+      messages: [{ role: 'user', content: 'x' }],
+      retries: 1,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({
+      content: { ok: true },
+      usage: { promptTokens: 292, completionTokens: 20 },
+    });
+  });
+
+  it('is not retried when no tries are left', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    fetchMock.mockResolvedValue(Response.json({ error: 'down' }, { status: 503 }));
+    await expect(call()).rejects.toThrow(/^Civitai LLM error 503/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops after its tries when the 5xx persists', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    fetchMock.mockResolvedValue(Response.json({ error: 'down' }, { status: 503 }));
+    await expect(
+      civitaiLLM!.getJsonCompletionWithUsage({
+        model: 'civitai/test-model',
+        messages: [{ role: 'user', content: 'x' }],
+        retries: 1,
+      })
+    ).rejects.toThrow(/^Civitai LLM error 503/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});

@@ -124,7 +124,9 @@ export { reportListedImageSql };
  * Private (or the viewer to own it), on a model the viewer may see or a post the viewer wrote
  * (`postModelVisibleSql`). A postless image needs the
  * viewer to own it, or to be the cover of a readable article, or an image of a viewable bounty. A
- * service review image opens only where the caller opts in (`shownReviewImageLevels`).
+ * service review image opens only where the caller opts in (`shownReviewImageLevels`). A
+ * report-listed image is `seesReportListed` viewers' alone, moderators included, and its uploader's on
+ * a read that shows it to them (`ownerSeesReportListed`), never one that uses it as an input.
  */
 export function imageVisibilityConditions({
   userId,
@@ -133,9 +135,15 @@ export function imageVisibilityConditions({
   shownReviewImageLevels,
   judgingCrucibleIds,
   ownerKeepsBlockedRow = false,
+  seesReportListed = false,
+  ownerSeesReportListed = ownerSeesHeld,
 }: {
   userId?: number;
   isModerator?: boolean;
+  /** `seesReportListed(ctx)`. */
+  seesReportListed?: boolean;
+  /** `userId` sees their own report-listed images. Defaults to `ownerSeesHeld`: the same read. */
+  ownerSeesReportListed?: boolean;
   /**
    * The owner keeps a blocked image's row, for a read whose handler serves it without its media
    * (`viewerCanSeeImageMedia`) or returns no media at all. Never for a read that returns a url.
@@ -160,8 +168,14 @@ export function imageVisibilityConditions({
    */
   judgingCrucibleIds?: number[];
 }) {
-  if (isModerator) return [];
+  const reportListedVisible = reportListedImageSql({
+    userId,
+    seesReportListed,
+    ownerSeesReportListed,
+  });
+  if (isModerator) return [reportListedVisible];
   return [
+    reportListedVisible,
     Prisma.sql`(
       i."needsReview" IS NULL AND ${imageReviewedSql()}
       -- A manager of the collection the image owner's own post was submitted to, once reviewed.

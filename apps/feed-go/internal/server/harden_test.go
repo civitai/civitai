@@ -746,10 +746,10 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_ssr_shadow_field_diffs_total, feed_go_ssr_shadow_response_total and
 	// feed_go_ssr_shadow_compare_viewer_total; 36: feed_go_trpc_entry_total (seeded on the three tRPC
 	// endpoints); 37: feed_go_v1_models_list_key_total (seeded on v1-models); 38:
-	// feed_go_v1_models_list_session_total (seeded on v1-models); 39: feed_go_v1_images_query_token_total
-	// (seeded on v1-images).
-	if checked != 39 {
-		t.Fatalf("checked %d per-endpoint families, want 39 (a family was renamed or lost)", checked)
+	// feed_go_v1_models_list_session_total (seeded on v1-models); 39: feed_go_feed_hydrate_retry_total
+	// (seeded on as-posts); 40: feed_go_v1_images_query_token_total (seeded on v1-images).
+	if checked != 40 {
+		t.Fatalf("checked %d per-endpoint families, want 40 (a family was renamed or lost)", checked)
 	}
 }
 

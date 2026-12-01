@@ -237,10 +237,12 @@ describe('upsertArticle content image urls', () => {
       urls: [NEW_KEY],
       userId: OWNER_ID,
       alsoIssuedTo: MODERATOR_ID,
+      site: 'article-content',
     });
     expect(vi.mocked(assertClientImageUrlsUsable)).toHaveBeenCalledWith({
       urls: [NEW_KEY],
       userId: OWNER_ID,
+      site: 'article-content',
     });
   });
 });
