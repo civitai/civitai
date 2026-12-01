@@ -82,6 +82,8 @@ export type ScanOutcome = {
   hashes?: Partial<Record<ModelHashType, string>>;
   /** Parsed safetensors header. May be unset if the file isn't safetensors. */
   headerData?: unknown;
+  /** Bytes of tensor data per dtype, from the safetensors header. */
+  tensorDtypeBytes?: Record<string, number>;
   /** Full upstream payload (orchestrator step outputs or legacy ScanResult) for forensics. */
   rawScanResult?: unknown;
   /** The stored url a Training Data blob scan copied. Only an outcome naming the file's current url
@@ -300,6 +302,10 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   const headerData = stripNul(outcome.headerData);
   if (headerData !== undefined) {
     data.headerData = headerData as Prisma.InputJsonValue;
+  }
+
+  if (outcome.tensorDtypeBytes) {
+    data.tensorDtypeBytes = outcome.tensorDtypeBytes;
   }
 
   if (outcome.rawScanResult !== undefined) {
@@ -775,7 +781,7 @@ type ModelHashStep = {
 
 type ModelParseMetadataStep = {
   $type: 'modelParseMetadata';
-  output?: { metadata?: string | null };
+  output?: { metadata?: string | null; tensorDtypeBytes?: Record<string, number> | null };
 };
 
 type ModelScanStep =
@@ -1196,6 +1202,10 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     } catch {
       // metadata wasn't valid JSON, skip
     }
+  }
+
+  if (parseMetadata?.output?.tensorDtypeBytes) {
+    outcome.tensorDtypeBytes = parseMetadata.output.tensorDtypeBytes;
   }
 
   await (data.metadata?.op === SCAN_ONLY_RESCAN_OP ? applyScanOnlyOutcome : applyScanOutcome)(

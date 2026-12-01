@@ -176,7 +176,6 @@ import { poiHashSweep } from '~/server/jobs/poi-hash-sweep';
 import { retroactiveHashBlocking } from '~/server/jobs/retroactive-hash-blocking';
 import { rewardsAdImpressions } from '~/server/jobs/rewards-ad-impressions';
 import { scanFilesFallbackJob } from '~/server/jobs/scan-files';
-import { recordTensorDtypeBytesJob } from '~/server/jobs/record-tensor-dtype-bytes';
 import { trainingDataScanHealJob } from '~/server/jobs/training-data-scan-heal';
 import { searchIndexCleanupJob } from '~/server/jobs/search-index-cleanup';
 import { searchIndexQueueDrainJob } from '~/server/jobs/search-index-queue-drain';
@@ -229,7 +228,6 @@ import { booleanString } from '~/utils/zod-helpers';
 export const jobs: Job[] = [
   gdprStripeScrubJob,
   scanFilesFallbackJob,
-  recordTensorDtypeBytesJob,
   trainingDataScanHealJob,
   processHuggingFaceImportsJob,
   archiveStudioTrainingDatasetsJob,

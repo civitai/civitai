@@ -1026,6 +1026,27 @@ describe('model-file-scan.service', () => {
       expect(nulPaths).toEqual([]);
     });
 
+    it("stores the tensor dtype bytes the scan read from the file's header", async () => {
+      mockGetWorkflow.mockResolvedValue({
+        data: {
+          metadata: { fileId: 1 },
+          steps: [
+            {
+              $type: 'modelParseMetadata',
+              output: { metadata: null, tensorDtypeBytes: { BF16: 23_800_000_000, F32: 4096 } },
+            },
+          ],
+        },
+      });
+
+      await processModelFileScanResult(
+        makeReq({ workflowId: 'wf-dtypes', type: 'workflow', status: 'succeeded' })
+      );
+
+      const { data } = mockDbWrite.modelFile.update.mock.calls[0][0];
+      expect(data.tensorDtypeBytes).toEqual({ BF16: 23_800_000_000, F32: 4096 });
+    });
+
     // SSHS_12 is derived from the header, and the hash rows are written after the file is marked
     // scanned — a NUL reaching them leaves a scanned file with no hashes at all.
     it('derives SSHS_12 from the stripped header', async () => {
