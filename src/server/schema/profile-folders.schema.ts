@@ -66,7 +66,7 @@ export const getFolderItemsInput = z.object({ folderId: z.number().int().positiv
 export type GetFolderItemsInput = z.infer<typeof getFolderItemsInput>;
 
 export const getFoldersForItemInput = z.object({
-  type: z.enum(['Image', 'Model', 'Article']),
+  type: z.enum(['Image', 'Model', 'Article', 'Post']),
   id: z.number().int().positive(),
 });
 export type GetFoldersForItemInput = z.infer<typeof getFoldersForItemInput>;

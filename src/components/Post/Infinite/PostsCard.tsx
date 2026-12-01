@@ -11,6 +11,7 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 import { PostReactions } from '~/components/Reaction/Reactions';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { PostsInfiniteModel } from '~/server/services/post.service';
@@ -58,12 +59,17 @@ export function PostsCard({
                       className=""
                       additionalMenuItems={
                         isOwner ? (
-                          <AddArtFrameMenuItem
-                            entityType={CosmeticEntity.Post}
-                            entityId={id}
-                            image={image}
-                            currentCosmetic={cosmetic}
-                          />
+                          <>
+                            <AddArtFrameMenuItem
+                              entityType={CosmeticEntity.Post}
+                              entityId={id}
+                              image={image}
+                              currentCosmetic={cosmetic}
+                            />
+                            {publishedAt && !scheduledAt && (
+                              <AddToFolderMenuItem type="Post" id={id} />
+                            )}
+                          </>
                         ) : null
                       }
                     />

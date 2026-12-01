@@ -13,20 +13,18 @@ import {
 import { IconPlus, IconSearch } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
+import { folderSavePayload } from '~/components/Profile/Folders/folder-rows';
 import { FolderPrivacyBadges } from '~/components/Profile/Folders/FolderPrivacyBadges';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import type { FolderItemType } from '~/server/services/profile-folder-guard';
 import type { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
-import { CollectionType } from '~/shared/utils/prisma/enums';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
 export type AddToFolderModalProps = { type: FolderItemType; id: number };
 
-const idField = { Image: 'imageId', Model: 'modelId', Article: 'articleId' } as const;
-
-/** Put one of your own images, models or articles into your profile folders, or take it out. */
+/** Put one of your own images, models, articles or posts into your profile folders, or take it out. */
 export default function AddToFolderModal({ type, id }: AddToFolderModalProps) {
   const dialog = useDialogContext();
   const utils = trpc.useUtils();
@@ -73,12 +71,13 @@ export default function AddToFolderModal({ type, id }: AddToFolderModalProps) {
   const submit = async () => {
     if (!added.length && !removed.length) return dialog.onClose();
     try {
-      await save.mutateAsync({
-        type: CollectionType[type],
-        [idField[type]]: id,
-        collections: added.map((folder) => ({ collectionId: folder.id })),
-        removeFromCollectionIds: removed.map((folder) => folder.id),
-      });
+      await save.mutateAsync(
+        folderSavePayload(
+          { type, id },
+          added.map((folder) => folder.id),
+          removed.map((folder) => folder.id)
+        )
+      );
       await Promise.all([
         utils.profileFolders.getForItem.invalidate({ type, id }),
         currentUser && utils.profileFolders.getAll.invalidate({ userId: currentUser.id }),
