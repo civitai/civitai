@@ -1866,3 +1866,14 @@ func TestPersonalLeadHiddenMissNeedsThePrimaryPool(t *testing.T) {
 		t.Fatalf("off: %v", err)
 	}
 }
+
+// FEED_GO_INFINITE_SERVE_USERNAME_MISS needs the primary open; off, nothing is refused.
+func TestValidateInfiniteUsernameMiss(t *testing.T) {
+	on := &Config{InfiniteServeUsernameMiss: true}
+	if on.ValidateInfiniteUsernameMiss(false) == nil || on.ValidateInfiniteUsernameMiss(true) != nil {
+		t.Fatal("on: want refused without the primary, accepted with it")
+	}
+	if (&Config{}).ValidateInfiniteUsernameMiss(false) != nil {
+		t.Fatal("off: want accepted")
+	}
+}

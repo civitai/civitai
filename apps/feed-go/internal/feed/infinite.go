@@ -147,7 +147,7 @@ type InfinitePorts struct {
 	// reader gets (collectionReadable). Off, it is the `collection-contributor` fallback.
 	CollectionContributor bool
 	// AnswerFeedRefused is FEED_GO_INFINITE_ANSWER_FEED_REFUSED: a feed query the mapper rejects is
-	// answered with answerWithoutFeed's BAD_REQUEST, its own message (feedRefusedAnswer). Off, it is the
+	// answered with answerWithoutFeed's BAD_REQUEST, its own message (feedRefused). Off, it is the
 	// `feed-<reason>` fallback.
 	AnswerFeedRefused bool
 	// UsernameMiss is FEED_GO_INFINITE_SERVE_USERNAME_MISS: a `username` the replica has no user for is
@@ -1732,7 +1732,7 @@ func IsASCII(s string) bool {
 }
 
 // Node's messages for the feed queries the mapper rejects (answerWithoutFeed, image.service.ts):
-// `sort:<sort>`, DEEP_OFFSET and CURSOR_UNPARSED.
+// DEEP_OFFSET and CURSOR_UNPARSED.
 const (
 	feedDeepOffsetMessage = "This feed cannot be paged this far; narrow the filters"
 	feedCursorMessage     = "Malformed cursor; pass the nextCursor from the previous page"
@@ -1746,10 +1746,10 @@ func (d *InfiniteDeps) feedRefused(reason string) error {
 	if !d.Ports.AnswerFeedRefused {
 		return fb
 	}
+	// (`sort:` is not reached on this route: the parse admits only the sorts the mapper knows, and
+	// Random / Recently Added only beside a collection, on the Postgres path.)
 	msg := ""
 	switch {
-	case strings.HasPrefix(reason, "sort:"):
-		msg = `Sort "` + strings.TrimPrefix(reason, "sort:") + `" is not supported`
 	case reason == fmt.Sprintf("offset>%d", feedsvc.MaxOffset):
 		msg = feedDeepOffsetMessage
 	case reason == "cursor:unparsed":

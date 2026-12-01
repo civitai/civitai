@@ -44,15 +44,15 @@ func TestServeInfiniteFeedRefused(t *testing.T) {
 			t.Errorf("%s off: %v (marked %v), want the plain %s fallback", c.name, err, marked, c.reason)
 		}
 	}
-	// The mapper's `sort:` rejection is answered with answerWithoutFeed's message; a rejection Node does
-	// not name keeps its plain fallback.
+	// A rejection not answered here (the mapper's `sort:`, unreachable on this route, or any other)
+	// keeps its plain fallback.
 	d := &InfiniteDeps{Ports: InfinitePorts{AnswerFeedRefused: true}}
-	wantInfiniteAnswer(t, "sort", d.feedRefused("sort:Hat Turf"), "feed-sort:Hat Turf", nodeanswer.InfiniteFeedRefused,
-		http.StatusBadRequest, "BAD_REQUEST", `Sort "Hat Turf" is not supported`)
-	if err := d.feedRefused("other:thing"); fallback.Reason(err) != "feed-other:thing" {
-		t.Errorf("an unnamed rejection: %v", err)
-	} else if _, marked := nodeanswer.From(err); marked {
-		t.Errorf("an unnamed rejection was answered: %v", err)
+	for _, reason := range []string{"sort:Hat Turf", "other:thing"} {
+		if err := d.feedRefused(reason); fallback.Reason(err) != "feed-"+reason {
+			t.Errorf("%s: %v", reason, err)
+		} else if _, marked := nodeanswer.From(err); marked {
+			t.Errorf("%s was answered: %v", reason, err)
+		}
 	}
 }
 
