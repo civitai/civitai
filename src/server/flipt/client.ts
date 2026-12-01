@@ -743,6 +743,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // imageId, so ramp by percentage or boolean.
   IMAGE_AXIS_SHADOW_WRITE = 'image-axis-shadow-write',
 
+  // Submits a second, shadow-only scan of an ingested image on the v2 rater and stores its axes in
+  // Image.nsfwAxes. DEFAULT-OFF: apply the nsfwAxes migration first. Never changes the verdict.
+  // Evaluated with the imageId, so ramp by percentage.
+  IMAGE_AXIS_SHADOW_SCAN = 'image-axis-shadow-scan',
+
   // Runs sync-generator-loaded-resources. DEFAULT-OFF: while off, ModelVersion.generatorLoaded
   // freezes at its last value — once a UI reads it, clear it if this stays off. Boolean only.
   SYNC_GENERATOR_LOADED_RESOURCES = 'sync-generator-loaded-resources',
