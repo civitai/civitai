@@ -312,7 +312,7 @@ func LoadV1Models() V1Models {
 		AnswerQuery:             boolEnv("FEED_GO_V1_MODELS_ANSWER_QUERY", false),
 		ServeQueryCursor:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR", false),
 		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
-		// The list's answers to a query or cursor the app certainly refuses, with this service's message.
+		// The list's answers to a query or cursor the app certainly refuses, with the app's own body.
 		AnswerMalformed: boolEnv("FEED_GO_V1_MODELS_ANSWER_MALFORMED", false),
 		AnswerCursor:    boolEnv("FEED_GO_V1_MODELS_ANSWER_CURSOR", false),
 

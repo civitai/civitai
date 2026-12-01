@@ -68,7 +68,7 @@ type ListPorts struct {
 	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
 	ServeQueryCursor                                                                              bool
 	// AnswerMalformed is Config.AnswerMalformed: a query the schema certainly refuses that would
-	// otherwise be handed back is marked with this service's 400 (malformed.go).
+	// otherwise be handed back is marked with the schema's 400, the app's own body (malformed.go).
 	AnswerMalformed bool
 	// OwnList: the request's caller was decided as one Node lets read its own lists
 	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's signedInViewer and scopedOwnList), so
