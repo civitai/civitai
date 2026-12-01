@@ -1200,7 +1200,8 @@ describe('the preview opens by itself once the dev server starts', () => {
       expect(warmUps[0]![1]).toEqual({ command: devServerWarmUp(), timeout_ms: 47_000 });
       expect(warmUps[0]![3]).toEqual({ timeoutMs: 57_000 });
       // The script's own bounds, as passed to it: 45 s in all, 20 s of it waiting for the port.
-      expect(devServerWarmUp()).toMatch(/' 5173 45000 20000$/);
+      // …and 400 modules at most, 6 at a time.
+      expect(devServerWarmUp()).toMatch(/' 5173 45000 20000 400 6$/);
     });
 
     it.each([
@@ -1915,10 +1916,19 @@ describe('devServerWarmUp, run', () => {
     return { port: (server.address() as AddressInfo).port, asked };
   }
 
-  async function warmUp(port: number, budgetMs: number, listenMs: number) {
+  async function warmUp(
+    port: number,
+    budgetMs: number,
+    listenMs: number,
+    maxModules = 400,
+    concurrency = 6
+  ) {
     const started = Date.now();
     try {
-      const { stdout } = await run('sh', ['-c', devServerWarmUp(port, budgetMs, listenMs)]);
+      const { stdout } = await run('sh', [
+        '-c',
+        devServerWarmUp(port, budgetMs, listenMs, maxModules, concurrency),
+      ]);
       return { code: 0, stdout: stdout.trim(), ms: Date.now() - started };
     } catch (error) {
       const e = error as { code?: number; stdout?: string };
@@ -1930,19 +1940,84 @@ describe('devServerWarmUp, run', () => {
     }
   }
 
-  // As Vite serves index.html: its own client first, then the app's entry.
-  const PAGE =
-    '<!doctype html><html><head><script type="module" src="/@vite/client"></script></head>' +
-    '<body><div id="root"></div><script type="module" src="/src/entry-7f3a.tsx"></script></body></html>';
+  /**
+   * A small module graph as Vite answers it: the page names its own client and the app's entry;
+   * modules import by absolute path (`/src/…`, `/node_modules/.vite/deps/…?v=…`, `/@fs/…`), a
+   * pre-bundled dependency imports its chunk relatively, one import is dynamic, one is CSS, and
+   * the HMR runtime is named but must never be asked for. `/src/util.js` is imported three times.
+   */
+  const GRAPH: Record<string, string> = {
+    '/':
+      '<!doctype html><html><head><script type="module" src="/@vite/client"></script>' +
+      '<script type="module">import RefreshRuntime from "/@react-refresh"</script></head>' +
+      '<body><script type="module" src="/src/main.js"></script></body></html>',
+    '/src/main.js':
+      'import RefreshRuntime from "/@react-refresh";\n' +
+      'import { createRoot } from "/node_modules/.vite/deps/react-dom_client.js?v=4c1e";\n' +
+      'import App from "/src/App.js";\n' +
+      'import "/src/index.css";\n' +
+      'import { u } from "./util.js";\n' +
+      'const Lazy = () => import("/src/Lazy.js");',
+    '/node_modules/.vite/deps/react-dom_client.js?v=4c1e':
+      'import{a as b}from"./chunk-Q7.js?v=4c1e";export{b as createRoot};',
+    '/node_modules/.vite/deps/chunk-Q7.js?v=4c1e': 'export const a = 1;',
+    '/src/App.js':
+      'import { u } from "/src/util.js";\nimport icon from "/@fs/opt/shared/icon.js";\nexport default 1;',
+    '/src/index.css': 'const __vite__css = "body{}";\nexport default __vite__css;',
+    '/src/util.js': 'export const u = 1;',
+    '/src/Lazy.js': 'import { u } from "../src/util.js";\nexport default 2;',
+    '/@fs/opt/shared/icon.js': 'export default "icon";',
+  };
+  const MODULES = Object.keys(GRAPH).filter((path) => path !== '/');
 
-  it('asks for the page, then the app’s entry (never the dev server’s own client), and exits 0', async () => {
+  it('crawls the whole module graph from the page, asking for each module exactly once', async () => {
     const { port, asked } = await serve((path, res) => {
-      res.statusCode = path === '/' ? 200 : 203;
-      res.end(path === '/' ? PAGE : 'export {}');
+      const body = GRAPH[path];
+      res.statusCode = body === undefined ? 404 : 200;
+      res.end(body ?? 'not found');
     });
     const result = await warmUp(port, 10_000, 5_000);
-    expect(result).toMatchObject({ code: 0, stdout: '/ 200, entry 203' });
-    expect(asked).toEqual(['/', '/src/entry-7f3a.tsx']);
+    expect(result).toMatchObject({ code: 0, stdout: `/ 200, ${MODULES.length} modules` });
+    expect(MODULES).toHaveLength(8);
+    // The page first, then every module of the graph once: no 404, no client, no HMR runtime.
+    expect(asked[0]).toBe('/');
+    expect([...asked.slice(1)].sort()).toEqual([...MODULES].sort());
+  });
+
+  it('asks for at most the cap of modules, and says it stopped there', async () => {
+    // A page whose entry imports 30 modules, each of which imports one more.
+    const fan = Array.from({ length: 30 }, (_, i) => `/src/m${i}.js`);
+    const { port, asked } = await serve((path, res) => {
+      if (path === '/') return res.end('<script type="module" src="/src/main.js"></script>');
+      if (path === '/src/main.js') return res.end(fan.map((m) => `import "${m}";`).join('\n'));
+      res.end(`import "${path.replace('.js', '-leaf.js')}";`);
+    });
+    const result = await warmUp(port, 10_000, 5_000, 12, 6);
+    expect(result).toMatchObject({ code: 0, stdout: '/ 200, 12 modules, capped' });
+    expect(asked).toHaveLength(1 + 12);
+    expect(new Set(asked).size).toBe(asked.length);
+  });
+
+  it('asks for no more modules at once than its concurrency', async () => {
+    const fan = Array.from({ length: 12 }, (_, i) => `/src/m${i}.js`);
+    let inFlight = 0;
+    let most = 0;
+    const { port } = await serve((path, res) => {
+      if (path === '/') return res.end('<script type="module" src="/src/main.js"></script>');
+      if (path === '/src/main.js') return res.end(fan.map((m) => `import "${m}";`).join('\n'));
+      inFlight++;
+      most = Math.max(most, inFlight);
+      setTimeout(() => {
+        inFlight--;
+        res.end('export {}');
+      }, 60);
+    });
+    expect(await warmUp(port, 10_000, 5_000, 400, 3)).toMatchObject({
+      code: 0,
+      stdout: '/ 200, 13 modules',
+    });
+    // Positive control: the fan really was asked for in parallel.
+    expect(most).toBe(3);
   });
 
   it('asks for the page only when it names no module entry of its own', async () => {
@@ -1952,7 +2027,10 @@ describe('devServerWarmUp, run', () => {
         '<script type="module" src="/@vite/client"></script><script src="/plain.js"></script>'
       );
     });
-    expect(await warmUp(port, 10_000, 5_000)).toMatchObject({ code: 0, stdout: '/ 404' });
+    expect(await warmUp(port, 10_000, 5_000)).toMatchObject({
+      code: 0,
+      stdout: '/ 404, 0 modules',
+    });
     expect(asked).toEqual(['/']);
   });
 
@@ -1969,7 +2047,10 @@ describe('devServerWarmUp, run', () => {
       server.listen(port, '127.0.0.1');
     }, 700);
     try {
-      expect(await warmUp(port, 10_000, 5_000)).toMatchObject({ code: 0, stdout: '/ 200' });
+      expect(await warmUp(port, 10_000, 5_000)).toMatchObject({
+        code: 0,
+        stdout: '/ 200, 0 modules',
+      });
       expect(asked).toEqual(['/']);
     } finally {
       clearTimeout(late);
@@ -1989,7 +2070,7 @@ describe('devServerWarmUp, run', () => {
     // Accepts the request and never answers it, as a dev server stuck compiling would.
     const { port, asked } = await serve(() => undefined);
     const result = await warmUp(port, 1_500, 1_000);
-    expect(result).toMatchObject({ code: 4, stdout: 'out of time' });
+    expect(result).toMatchObject({ code: 4, stdout: 'out of time, 0 modules' });
     expect(result.ms).toBeGreaterThanOrEqual(1_400);
     expect(result.ms).toBeLessThan(6_000);
     expect(asked).toEqual(['/']);

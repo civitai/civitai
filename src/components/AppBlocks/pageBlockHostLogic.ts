@@ -1443,9 +1443,10 @@ export const DEV_TUNNEL_READY_TIMEOUT_MS = 30_000;
  * wait and a reload is not repeated. One is still worth it: the timeout that is
  * left in practice is a NEW app's first boot, where the dev server listens before
  * its first dependency pre-bundle and compile and the first frame waits out that
- * compile. The compile is then cached by the dev server (and the runner asks for
- * the first page itself before it opens the preview), so the reload finds it
- * done. A second `timeout` settles on the dev-server copy with the manual Retry.
+ * compile. The compile is then cached by the dev server (and, when the assistant
+ * starts it, the runner loads the page's module graph itself before it opens the
+ * preview), so the reload finds it done. A second `timeout` settles on the
+ * dev-server copy with the manual Retry.
  */
 export const DEV_TUNNEL_TIMEOUT_AUTO_RETRIES = 1;
 

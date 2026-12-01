@@ -245,9 +245,8 @@ export class PreviewRestarter implements PreviewRestarts {
         // installed project a reply's install is not seen, and one a reply starts after that look
         // can still run beside ours. A reply that has just finished installing, before its dev
         // server starts, sees its dev server started early. The preview grant covers the install's
-        // bound and the warm-up's (civitai's `PREVIEW_GRANT_TTL_SECONDS`). The warm-up asks the new
-        // dev server for its first page, so the frame this restart opens finds it compiled.
-        await preview.startDevServer(undefined, { warmUp: true });
+        // bound (civitai's `PREVIEW_GRANT_TTL_SECONDS`).
+        await preview.startDevServer();
         try {
           shown = await preview.reopen();
         } catch (reopenError) {
