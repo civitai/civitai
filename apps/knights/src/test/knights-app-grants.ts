@@ -22,7 +22,6 @@ export const KNIGHTS_APP_GRANTS: Readonly<Record<string, readonly Privilege[]>> 
   KnightsHarvestCursor: ['SELECT', 'INSERT', 'UPDATE'],
   KnightsImagePull: ['SELECT', 'INSERT'],
   KnightsInquisitorReview: ['SELECT', 'INSERT', 'UPDATE'],
-  KnightsInquisitorSkip: ['SELECT', 'INSERT'],
   KnightsInquisitorVote: ['SELECT', 'INSERT'],
   KnightsLegacyPlayerDay: ['SELECT'],
   KnightsNotificationSend: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],

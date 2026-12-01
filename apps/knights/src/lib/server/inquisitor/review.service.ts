@@ -17,6 +17,7 @@ import type { SkillCheckReadSite } from '../metrics';
 import { DEFAULT_SKILL_CHECKS } from '../skill-check/config';
 import { addSkillCheck } from '../skill-check/pool';
 import { levelNeeds, reviewHasVote, servingPlan } from '../skill-check/quota';
+import { recordSkip, type SkipStore } from '../skips';
 import { OverrideWriteError } from './override-error';
 
 type Executor = Kysely<DB> | Transaction<DB>;
@@ -243,8 +244,13 @@ export type ReviewOffer = {
 
 const SERVE_BATCH_PER_QUEUE = 20;
 
-/** The review half of `servableReviews`: open, not claimed by another, not voted on or skipped by this moderator. */
-const openReviewsFor = (db: QueryCreator<DB>, moderatorId: number, now: Date) =>
+/** The review half of `servableReviews`: open, not claimed by another, not voted on or skipped (`skipped`) by this moderator. */
+const openReviewsFor = (
+  db: QueryCreator<DB>,
+  moderatorId: number,
+  now: Date,
+  skipped: readonly number[] = []
+) =>
   db
     .selectFrom('KnightsInquisitorReview as r')
     .where('r.status', '=', 'open')
@@ -266,17 +272,7 @@ const openReviewsFor = (db: QueryCreator<DB>, moderatorId: number, now: Date) =>
         )
       )
     )
-    .where((eb) =>
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom('KnightsInquisitorSkip as skipped')
-            .select(sql<number>`1`.as('one'))
-            .whereRef('skipped.reviewId', '=', 'r.id')
-            .where('skipped.moderatorId', '=', moderatorId)
-        )
-      )
-    );
+    .$if(skipped.length > 0, (qb) => qb.where('r.id', 'not in', skipped));
 
 type ImageBuilder = ExpressionBuilder<DB & { img: DB['Image']; p: DB['Post'] }, 'img' | 'p'>;
 
@@ -288,8 +284,13 @@ const servableReviewImage = (eb: ImageBuilder, moderatorId: number) =>
  * Open reviews this moderator may vote on: not claimed by another, not their own image, not voted on by them, and on an
  * image that passes the safety exclusions now (so held reviews never fill a batch).
  */
-export const servableReviews = (db: Kysely<DB>, moderatorId: number, now: Date) =>
-  openReviewsFor(db, moderatorId, now)
+export const servableReviews = (
+  db: Kysely<DB>,
+  moderatorId: number,
+  now: Date,
+  skipped: readonly number[] = []
+) =>
+  openReviewsFor(db, moderatorId, now, skipped)
     .innerJoin('Image as img', 'img.id', 'r.imageId')
     .innerJoin('Post as p', 'p.id', 'img.postId')
     .where((eb) => servableReviewImage(eb, moderatorId));
@@ -304,13 +305,13 @@ export const countServableReviews = (
   moderatorId: number,
   now: Date,
   cap: number,
-  { voted, levels }: { voted: boolean; levels: string[] }
+  { voted, levels, skipped = [] }: { voted: boolean; levels: string[]; skipped?: readonly number[] }
 ) =>
   db
     .with(
       (wb) => wb('candidate').materialized(),
       (q) =>
-        openReviewsFor(q, moderatorId, now)
+        openReviewsFor(q, moderatorId, now, skipped)
           .where('r.consensusValue', 'in', levels)
           .where((eb) => (voted ? reviewHasVote(eb) : eb.not(reviewHasVote(eb))))
           .select(['r.id', 'r.imageId'])
@@ -497,7 +498,8 @@ export async function nextReview(
     moderatorId,
     now = new Date(),
     poolCap = DEFAULT_SKILL_CHECKS.poolCap,
-  }: { moderatorId: number; now?: Date; poolCap?: number }
+    skipped = [],
+  }: { moderatorId: number; now?: Date; poolCap?: number; skipped?: readonly number[] }
 ): Promise<ReviewOffer | 'unreadable' | null> {
   const unreadable = 'unreadable' as const;
   const served = await failClosed<ReviewOffer | typeof unreadable | null>(
@@ -511,7 +513,7 @@ export async function nextReview(
       ].filter((pass) => pass.levels.length > 0);
       for (const { voted, levels } of passes) {
         const batch = await readWithoutJit(db, (q) =>
-          servableReviews(q, moderatorId, now)
+          servableReviews(q, moderatorId, now, skipped)
             .$call(hasVote(voted))
             .where('r.consensusValue', 'in', levels)
             .select([
@@ -895,11 +897,14 @@ export async function sendToInquisitor(
   });
 }
 
-/** Passes over an open review: it stays open for the other moderators, and this one is not served it again. */
+/**
+ * Passes over an open review: it stays open for the other moderators, and this one is not served it again. Kept in the
+ * players' skip store, so like theirs a skip lapses with the store's cap and expiry.
+ */
 export async function skipReview(
   db: Kysely<DB>,
   input: { reviewId: number; moderatorId: number },
-  deps: { now: () => Date }
+  deps: { now: () => Date; store: SkipStore }
 ): Promise<{ status: 'skipped' } | { status: 'rejected'; reason: 'not-found' | 'not-open' }> {
   const review = await db
     .selectFrom('KnightsInquisitorReview')
@@ -908,15 +913,13 @@ export async function skipReview(
     .executeTakeFirst();
   if (!review) return { status: 'rejected', reason: 'not-found' };
   if (review.status !== 'open') return { status: 'rejected', reason: 'not-open' };
-  await db
-    .insertInto('KnightsInquisitorSkip')
-    .values({
-      reviewId: input.reviewId,
-      moderatorId: input.moderatorId,
-      createdAt: utc(deps.now()),
-    })
-    .onConflict((oc) => oc.columns(['reviewId', 'moderatorId']).doNothing())
-    .execute();
+  // Like the players' skips: a store that is down only means the review may be served again.
+  await recordSkip(
+    deps.store,
+    input.moderatorId,
+    { kind: 'review', id: input.reviewId },
+    deps.now()
+  );
   return { status: 'skipped' };
 }
 

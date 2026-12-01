@@ -5474,12 +5474,6 @@ export interface KnightsInquisitorVote {
   createdAt: Date;
 }
 
-export interface KnightsInquisitorSkip {
-  reviewId: number;
-  moderatorId: number;
-  createdAt: Date;
-}
-
 export interface KnightsYesNoReference {
   id: number;
   imageId: number;

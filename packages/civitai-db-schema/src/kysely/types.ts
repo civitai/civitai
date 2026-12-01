@@ -4022,11 +4022,6 @@ export type KnightsInquisitorReview = {
   closedAt: Timestamp | null;
   checkedAt: Timestamp | null;
 };
-export type KnightsInquisitorSkip = {
-  reviewId: number;
-  moderatorId: number;
-  createdAt: Generated<Timestamp>;
-};
 export type KnightsInquisitorVote = {
   reviewId: number;
   moderatorId: number;
@@ -7467,7 +7462,6 @@ export type DB = {
   KnightsHarvestCursor: KnightsHarvestCursor;
   KnightsImagePull: KnightsImagePull;
   KnightsInquisitorReview: KnightsInquisitorReview;
-  KnightsInquisitorSkip: KnightsInquisitorSkip;
   KnightsInquisitorVote: KnightsInquisitorVote;
   KnightsLegacyPlayerDay: KnightsLegacyPlayerDay;
   KnightsNotificationSend: KnightsNotificationSend;

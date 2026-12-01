@@ -106,7 +106,8 @@ export async function moderatorStats(
     moderatorId,
     now,
     poolCap = DEFAULT_SKILL_CHECKS.poolCap,
-  }: { moderatorId: number; now: Date; poolCap?: number }
+    skipped = [],
+  }: { moderatorId: number; now: Date; poolCap?: number; skipped?: readonly number[] }
 ): Promise<ModeratorStats> {
   const [week, waiting, closed] = await Promise.all([
     db
@@ -134,7 +135,7 @@ export async function moderatorStats(
           }));
           let n = 0;
           for (const { cap, ...filter } of counts) {
-            n += (await countServableReviews(q, moderatorId, now, cap, filter)).n;
+            n += (await countServableReviews(q, moderatorId, now, cap, { ...filter, skipped })).n;
           }
           return { n };
         }),

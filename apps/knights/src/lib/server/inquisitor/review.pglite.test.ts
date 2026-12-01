@@ -27,6 +27,7 @@ import {
   sweepMissingReviews,
 } from './review.service';
 import { addSkillCheck } from '../skill-check/pool';
+import { memorySkipStore, skippedFor } from '../skips';
 import { moderatorStats } from './context';
 import { OverrideWriteError } from './override-error';
 
@@ -61,7 +62,7 @@ afterAll(() => pg.close());
 beforeEach(async () => {
   applyConsensus.mockClear();
   await pg.exec(
-    `TRUNCATE "ModActivity","KnightsInquisitorSkip","KnightsInquisitorVote","KnightsInquisitorReview","KnightsReferenceImage","KnightsVote","KnightsQueueItem","NewOrderPlayer","Image","Post","ImageReport","Report","TextScanHold","TagsOnImageDetails" RESTART IDENTITY CASCADE`
+    `TRUNCATE "ModActivity","KnightsInquisitorVote","KnightsInquisitorReview","KnightsReferenceImage","KnightsVote","KnightsQueueItem","NewOrderPlayer","Image","Post","ImageReport","Report","TextScanHold","TagsOnImageDetails" RESTART IDENTITY CASCADE`
   );
 });
 
@@ -840,33 +841,42 @@ describe('sending a review to the Inquisitors', () => {
 });
 
 describe('skipping a review', () => {
-  const skip = (reviewId: number, moderatorId: number) =>
-    skipReview(db, { reviewId, moderatorId }, { now: () => NOW });
+  // The players' skip store, as the page reads it back: the reviews this moderator passed over.
+  const setup = () => {
+    const store = memorySkipStore();
+    const skip = (reviewId: number, moderatorId: number) =>
+      skipReview(db, { reviewId, moderatorId }, { now: () => NOW, store });
+    const skippedBy = async (moderatorId: number) => (await skippedFor(store, moderatorId)).review;
+    const next = async (moderatorId: number) =>
+      nextReview(db, { moderatorId, skipped: await skippedBy(moderatorId) });
+    return { store, skip, skippedBy, next };
+  };
 
   it('serves the moderator the next review and never this one again, while it stays open for the others', async () => {
+    const { skip, skippedBy, next } = setup();
     // Unvoted reviews are served newest first.
     const older = await reviewed(1);
     const newer = await reviewed(2);
 
     expect(await skip(newer, MOD_A)).toEqual({ status: 'skipped' });
 
-    expect(reviewIdOf(await nextReview(db, { moderatorId: MOD_A }))).toBe(older);
-    expect(reviewIdOf(await nextReview(db, { moderatorId: MOD_B }))).toBe(newer);
+    expect(await skippedBy(MOD_A)).toEqual([newer]);
+    expect(reviewIdOf(await next(MOD_A))).toBe(older);
+    expect(reviewIdOf(await next(MOD_B))).toBe(newer);
     expect((await reviewRow(newer)).status).toBe('open');
     expect(await votesOn(newer)).toEqual([]);
-    expect(await moderatorStats(db, { moderatorId: MOD_A, now: NOW, poolCap: 500 })).toMatchObject({
-      waiting: 1,
-    });
-  });
-
-  it('takes a second skip of the same review without error', async () => {
-    const id = await reviewed(1);
-    await skip(id, MOD_A);
-    expect(await skip(id, MOD_A)).toEqual({ status: 'skipped' });
-    expect(await nextReview(db, { moderatorId: MOD_A })).toBeNull();
+    expect(
+      await moderatorStats(db, {
+        moderatorId: MOD_A,
+        now: NOW,
+        poolCap: 500,
+        skipped: await skippedBy(MOD_A),
+      })
+    ).toMatchObject({ waiting: 1 });
   });
 
   it('lets two moderators confirm a review a third one skipped', async () => {
+    const { skip } = setup();
     const id = await reviewed(1);
     await skip(id, MOD_C);
     await vote(id, MOD_A, '4');
@@ -877,14 +887,28 @@ describe('skipping a review', () => {
   });
 
   it('refuses a review that is gone or no longer open, and records nothing', async () => {
+    const { skip, skippedBy } = setup();
     const id = await reviewed(1);
     await vote(id, MOD_A, '4');
     await vote(id, MOD_B, '8');
     expect(await skip(id, MOD_C)).toEqual({ status: 'rejected', reason: 'not-open' });
     expect(await skip(999, MOD_C)).toEqual({ status: 'rejected', reason: 'not-found' });
-    expect((await pg.query(`SELECT count(*)::int n FROM "KnightsInquisitorSkip"`)).rows[0]).toEqual(
-      { n: 0 }
-    );
+    expect(await skippedBy(MOD_C)).toEqual([]);
+  });
+
+  it('still answers skipped when the store is down; the review may only be served again', async () => {
+    const id = await reviewed(1);
+    const down = {
+      add: async () => {
+        throw new Error('redis down');
+      },
+      list: async () => [],
+    };
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(
+      await skipReview(db, { reviewId: id, moderatorId: MOD_A }, { now: () => NOW, store: down })
+    ).toEqual({ status: 'skipped' });
+    expect((await reviewRow(id)).status).toBe('open');
   });
 });
 

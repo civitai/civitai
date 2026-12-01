@@ -80,8 +80,9 @@ players' votes stay as they were.
 "Not a skill check" is the one-moderator way to keep an image out of the pool without ruling on it (refused while another
 moderator holds the review): it closes the review `excluded`. The image keeps its level and the settled item stays as it
 was, so the players' consensus stands. "Skip" passes over a review for that moderator only: it stays open for the others,
-and the skip is kept in `KnightsInquisitorSkip` (migration `20271211120000_knights_inquisitor_skip`, by hand, then a
-SELECT, INSERT grant for Knights' role, then deploy Knights) so it is not served to them again.
+and the skip goes in the players' skip store (`lib/server/skips.ts`, kind `review`) so it is not served to them again.
+Like a player's skip it lapses with that store's cap and expiry, and a store that is down only means the review may come
+back.
 
 Closes count as `knights_inquisitor_reviews_closed_total{outcome}`.
 

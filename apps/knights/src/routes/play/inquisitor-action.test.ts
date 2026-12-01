@@ -29,8 +29,16 @@ vi.mock('$lib/server/skill-check/runtime', async () => {
   return { skillChecks: async () => ({ ...DEFAULT_SKILL_CHECKS, enabled: true }) };
 });
 vi.mock('$lib/server/image-url', () => ({ imageUrl: (key: string) => key }));
+const skips = vi.hoisted(() => ({ current: undefined as unknown }));
+vi.mock('$lib/server/skip-runtime', () => ({
+  get skipStore() {
+    return skips.current;
+  },
+}));
 
 const { sealItem, sealReview } = await import('$lib/server/feed-token');
+const { memorySkipStore } = await import('$lib/server/skips');
+type Store = ReturnType<typeof memorySkipStore>;
 const { inquisitorActions, inquisitorView } = await import('./inquisitor.server');
 
 let pg: PGlite;
@@ -46,10 +54,11 @@ beforeAll(async () => {
 });
 afterAll(() => pg.close());
 beforeEach(async () => {
+  skips.current = memorySkipStore();
   process.env.CIVITAI_APP_URL = 'https://main.example';
   vi.stubGlobal('fetch', fetchMock);
   await pg.exec(
-    `TRUNCATE "ModActivity","KnightsInquisitorSkip","KnightsInquisitorVote","KnightsInquisitorReview","KnightsReferenceImage","KnightsQueueItem","Image","Post","Report","ImageReport","TagsOnImageDetails" RESTART IDENTITY CASCADE`
+    `TRUNCATE "ModActivity","KnightsInquisitorVote","KnightsInquisitorReview","KnightsReferenceImage","KnightsQueueItem","Image","Post","Report","ImageReport","TagsOnImageDetails" RESTART IDENTITY CASCADE`
   );
 });
 afterEach(() => {
@@ -95,15 +104,16 @@ const call = (
     locals: { user },
   } as never);
 };
-const counts = async () =>
-  (
+const counts = async () => ({
+  ...(
     await pg.query(
       `SELECT (SELECT count(*)::int FROM "KnightsInquisitorVote") AS votes,
               (SELECT count(*)::int FROM "KnightsQueueItem" WHERE status='Inquisitor') AS sent,
-              (SELECT count(*)::int FROM "KnightsInquisitorSkip") AS skips,
               (SELECT count(*)::int FROM "KnightsInquisitorReview" WHERE status='open') AS open`
     )
-  ).rows[0];
+  ).rows[0],
+  skips: (await (skips.current as Store).list(MOD)).length,
+});
 
 describe('inquisitor actions', () => {
   it.each(['inquisitorVote', 'sendToInquisitor', 'inquisitorSkip', 'inquisitorDismiss'] as const)(
