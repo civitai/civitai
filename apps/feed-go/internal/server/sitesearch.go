@@ -591,13 +591,23 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 				return nil, err
 			}
 		}
+		// textBody: Next's body parser reads the body as a string, which only an unrouted path's 404
+		// (route() reads no body) answers as Node does (searchTextBody).
+		textBody := false
 		if err := searchJSONBody(r); err != nil {
-			return nil, err
+			if later == nil || !searchTextBody(r) {
+				return nil, err
+			}
+			textBody = true
 		}
 		// The body and a sample's recorded answer ride on the REQUEST's context: ctx is the computation's
 		// own (computeWithin derives it from its caller's context, which is not the request's in the
 		// shadow).
 		body, _ := r.Context().Value(searchBodyKey{}).([]byte)
+		if len(body) == 0 && !textBody && serving && s.SearchAnswerInvalid {
+			// Next's JSON parser reads an empty body as `{}` (parseJson's special case).
+			body = []byte("{}")
+		}
 		var req *sitesearch.Request
 		if later == nil {
 			if req, err = sitesearch.ParseBody(route, index, body); err != nil {
@@ -605,7 +615,7 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 					return nil, err
 				}
 			}
-		} else if !sitesearch.ValidBody(body) {
+		} else if !textBody && !sitesearch.ValidBody(body) {
 			// Next's body parser answers an unreadable body before the route does.
 			return nil, fallback.New("search-input")
 		}
@@ -633,7 +643,7 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 		var texts []string
 		if color == "green" {
 			// Only the SFW site reads them (searchProfanityVerdict).
-			if texts, err = searchQueryTexts(req, body, later); err != nil {
+			if texts, err = searchQueryTexts(req, body, later, textBody); err != nil {
 				return nil, err
 			}
 		}
@@ -1037,10 +1047,15 @@ func (s *Server) searchRefusalLater(serving bool, r *http.Request, err error) er
 
 // searchQueryTexts are the texts civitai.com's profanity check reads (siteSearchQueries(req.body)): the
 // parsed request's, or, for a request route() will refuse (later), the raw body's as JSON.parse reads
-// it; a body whose reading is not reproduced hands the request back under the refusal's own reason.
-func searchQueryTexts(req *sitesearch.Request, body []byte, later error) ([]string, error) {
+// it (none for a body Next reads as a string, textBody); a body whose reading is not reproduced hands
+// the request back under the refusal's own reason.
+func searchQueryTexts(req *sitesearch.Request, body []byte, later error, textBody bool) ([]string, error) {
 	if later == nil {
 		return req.QueryTexts(), nil
+	}
+	if textBody {
+		// siteSearchQueries of a string body: none.
+		return nil, nil
 	}
 	texts, ok := sitesearch.RawQueryTexts(body)
 	if !ok {
@@ -1090,4 +1105,25 @@ func (s *Server) searchComputeAnswer(serving bool, err error) error {
 		return nodeanswer.Wrap(err, searchNoIndex)
 	}
 	return err
+}
+
+// searchTextBody reports whether Next's body parser reads r's body as a UTF-8 string (parseBody: any
+// Content-Type but JSON and form, `text/plain` when absent; raw-body decodes UTF-8 with replacement,
+// so any bytes under the limit). Another charset, a header Go's media-type parser refuses (Next's own
+// parser may read it otherwise) and repeated headers are not reproduced.
+func searchTextBody(r *http.Request) bool {
+	values := r.Header.Values("Content-Type")
+	switch len(values) {
+	case 0:
+		return true
+	case 1:
+	default:
+		return false
+	}
+	mt, params, err := mime.ParseMediaType(values[0])
+	if err != nil || mt == "application/json" || mt == "application/ld+json" || mt == "application/x-www-form-urlencoded" {
+		return false
+	}
+	cs, ok := params["charset"]
+	return !ok || strings.EqualFold(cs, "utf-8")
 }

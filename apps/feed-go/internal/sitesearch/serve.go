@@ -9,9 +9,7 @@
 package sitesearch
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -144,8 +142,8 @@ var errUpstreamShape = fallback.New("search-upstream-shape")
 // and written again by res.json.
 type Rejection struct {
 	Status int
-	// Body is the backend's JSON object as JSON.stringify writes it again: each key as a JS string
-	// literal, each value compacted (a value's spelling is kept, as the 200's reshaping keeps it).
+	// Body is the backend's JSON object as JSON.stringify writes it again: each key and string value as
+	// a JS string literal, booleans and null as they are.
 	Body []byte
 }
 
@@ -167,7 +165,8 @@ func RejectionOf(err error) (Rejection, bool) {
 }
 
 // rejectionOf is a backend answer Node passes through as a Rejection: a 4xx but 401 and 403 whose body
-// is one JSON object in valid UTF-8 without a duplicate key (JSON.parse's last-wins is not reproduced).
+// is one flat JSON object in valid UTF-8, without a duplicate key (JSON.parse's last-wins is not
+// reproduced), whose values JSON.stringify writes back byte for byte as written here.
 // Any other body (Node's res.json of what its parse gave, `undefined` included) is not answered here.
 func rejectionOf(status int, body []byte) (Rejection, bool) {
 	if status < 400 || status > 499 || status == 401 || status == 403 || !validBody(body) {
@@ -182,16 +181,27 @@ func rejectionOf(status int, body []byte) (Rejection, bool) {
 		return Rejection{}, false
 	}
 	for i, m := range o.members {
-		// JSON.parse orders an array-index key first, and its nested values are read with last-wins:
-		// a flat object with name keys (Meilisearch's `{message, code, type, link}`) only.
-		if isArrayIndex(m.key) || isObject(m.val) || isArray(m.val) {
+		// JSON.parse orders an array-index key first and reads nested values with last-wins, and
+		// JSON.stringify respells a number (`1.50` is `1.5`): a flat object with name keys whose values
+		// are strings, booleans or null (Meilisearch's `{message, code, type, link}`) only, each string
+		// written again as JSON.stringify writes it.
+		if isArrayIndex(m.key) {
 			return Rejection{}, false
 		}
-		var buf bytes.Buffer
-		if err := json.Compact(&buf, m.val); err != nil {
+		switch v := m.val; {
+		case isString(v):
+			if loneSurrogateEscape(v) {
+				return Rejection{}, false
+			}
+			str, err := decodeString(v)
+			if err != nil {
+				return Rejection{}, false
+			}
+			o.members[i].val = appendJSString(nil, str)
+		case string(v) == "true" || string(v) == "false" || isNull(v):
+		default:
 			return Rejection{}, false
 		}
-		o.members[i].val = buf.Bytes()
 	}
 	return Rejection{Status: status, Body: o.bytes()}, true
 }

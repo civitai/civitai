@@ -166,11 +166,11 @@ func TestServeSearchInvalidBodyAfterLimitAndProfanity(t *testing.T) {
 	if w := serveSearch(ps, r); w.Code != http.StatusBadRequest || w.Body.String() != wantInvalidBody {
 		t.Errorf("clean on green: code %d body %s, want the 400", w.Code, w.Body.String())
 	}
-	r = searchRequest(searchToolsPath, `{"q":"😀","hitsPerPage":101}`, nil)
+	r = searchRequest(searchToolsPath, `{"q":"\ud83d\ude00","hitsPerPage":101}`, nil)
 	r.Host = "green.example.test"
 	serveSearch(ps, r)
-	if pnode.calls != 1 {
-		t.Errorf("surrogate escape on green: proxied %d, want handed back", pnode.calls)
+	if pnode.calls != 1 || fallbackCount(t, reg, "search-input-invalid") != 1 {
+		t.Errorf("surrogate escape on green: proxied %d search-input-invalid %v, want handed back once", pnode.calls, fallbackCount(t, reg, "search-input-invalid"))
 	}
 }
 
@@ -227,7 +227,7 @@ func TestServeSearchPassesUpstreamRejection(t *testing.T) {
 	}{
 		{"filter rejected", `{"message":"Attribute ` + "`x`" + ` is not filterable.","code":"invalid_search_filter","type":"invalid_request","link":"https://docs.meilisearch.com/errors#invalid_search_filter"}`,
 			`{"message":"Attribute ` + "`x`" + ` is not filterable.","code":"invalid_search_filter","type":"invalid_request","link":"https://docs.meilisearch.com/errors#invalid_search_filter"}`, 400},
-		{"spaced", "{ \"message\" : \"x\" ,\n \"n\": 1.50 }", `{"message":"x","n":1.50}`, 404},
+		{"spaced, escapes respelled", "{ \"message\" : \"x\\/y \\u00e9\" ,\n \"retry\": false }", `{"message":"x/y é","retry":false}`, 404},
 	} {
 		s, up, rate, node, _ := refusalServer(t, false, true, false)
 		up.res = &sitesearch.Response{Status: c.status, Body: []byte(c.upstream)}
@@ -249,6 +249,7 @@ func TestServeSearchPassesUpstreamRejection(t *testing.T) {
 		{"nested", `{"error":{"message":"x"}}`, 400},
 		{"duplicate key", `{"message":"x","message":"y"}`, 400},
 		{"an index key", `{"message":"x","0":"y"}`, 400},
+		{"a number (JSON.stringify respells it)", `{"message":"x","n":1.50}`, 400},
 	} {
 		s, up, rate, node, reg := refusalServer(t, false, true, false)
 		up.res = &sitesearch.Response{Status: c.status, Body: []byte(c.upstream)}
@@ -286,5 +287,70 @@ func TestServeSearchAnswersRateLimited(t *testing.T) {
 	rate.counts[searchIPWindow] = searchRateIPMax - 1
 	if w := serveSearch(s, searchRequest(searchToolsPath, searchToolsBody, nil)); w.Code != http.StatusOK || node.calls != 0 {
 		t.Errorf("within the window: code %d proxied %d, want served", w.Code, node.calls)
+	}
+}
+
+// Next's body parser reads an empty JSON body as `{}`: on an unrouted path the 404, on a route whose
+// schema requires a key the 400, on the index route a search with no parameters.
+func TestServeSearchEmptyBodyIsAnEmptyObject(t *testing.T) {
+	for _, c := range []struct {
+		name, path, body string
+		status           int
+	}{
+		{"unrouted", "/api/search/indexes/tools_v2/other", wantNotFoundBody, http.StatusNotFound},
+		{"multi-search", "/api/search/multi-search", wantInvalidBody, http.StatusBadRequest},
+		{"facet without facetName", "/api/search/indexes/tools_v2/facet-search", wantInvalidBody, http.StatusBadRequest},
+	} {
+		s, up, _, node, _ := refusalServer(t, true, false, false)
+		w := serveSearch(s, searchRequest(c.path, "", nil))
+		wantSearchAnswer(t, c.name, w, node, c.status, c.body)
+		if len(up.calls) != 0 {
+			t.Errorf("%s: backend %d, want none", c.name, len(up.calls))
+		}
+	}
+	s, up, _, node, _ := refusalServer(t, true, false, false)
+	if w := serveSearch(s, searchRequest(searchToolsPath, "", nil)); w.Code != http.StatusOK || node.calls != 0 || len(up.calls) != 1 {
+		t.Errorf("index route: code %d proxied %d backend %d, want served", w.Code, node.calls, len(up.calls))
+	}
+	// Off, an empty body is the search-input hand-back, as before.
+	s, _, _, node, reg := refusalServer(t, false, false, false)
+	serveSearch(s, searchRequest(searchToolsPath, "", nil))
+	if node.calls != 1 || fallbackCount(t, reg, "search-input") != 1 {
+		t.Errorf("off: proxied %d search-input %v, want handed back", node.calls, fallbackCount(t, reg, "search-input"))
+	}
+}
+
+// A body Next reads as a string (no Content-Type, text/plain, any type but JSON and form, UTF-8) on an
+// unrouted path is the 404 (route() never reads it); on a routed path, a form body or another charset,
+// it stays the search-content-type hand-back.
+func TestServeSearchTextBodyOnUnroutedPath(t *testing.T) {
+	const unrouted = "/api/search/indexes/tools_v2/other"
+	for _, ct := range []string{"", "text/plain", "text/plain; charset=UTF-8", "multipart/form-data; boundary=x", "application/octet-stream"} {
+		s, _, rate, node, _ := refusalServer(t, true, false, false)
+		r := searchRequest(unrouted, "q=anything", nil)
+		if ct == "" {
+			r.Header.Del("Content-Type")
+		} else {
+			r.Header.Set("Content-Type", ct)
+		}
+		w := serveSearch(s, r)
+		wantSearchAnswer(t, "type "+ct, w, node, http.StatusNotFound, wantNotFoundBody)
+		if rate.count(searchIPWindow) != 1 {
+			t.Errorf("type %q: window %d, want 1", ct, rate.count(searchIPWindow))
+		}
+	}
+	for _, c := range []struct{ name, path, ct string }{
+		{"routed path", searchToolsPath, "text/plain"},
+		{"form", unrouted, "application/x-www-form-urlencoded"},
+		{"latin1", unrouted, "text/plain; charset=latin1"},
+		{"JSON in latin1", unrouted, "application/json; charset=latin1"},
+	} {
+		s, _, rate, node, reg := refusalServer(t, true, false, false)
+		r := searchRequest(c.path, "q=anything", nil)
+		r.Header.Set("Content-Type", c.ct)
+		serveSearch(s, r)
+		if node.calls != 1 || fallbackCount(t, reg, "search-content-type") != 1 || rate.charged() != 0 {
+			t.Errorf("%s: proxied %d content-type %v charged %d; want handed back once, refunded", c.name, node.calls, fallbackCount(t, reg, "search-content-type"), rate.charged())
+		}
 	}
 }

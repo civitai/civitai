@@ -53,9 +53,10 @@ func TestRawQueryTexts(t *testing.T) {
 		{`[{"q":"x"}]`, nil, true},
 		{`"q"`, nil, true},
 		{` { "q" : "spaced" } `, []string{"spaced"}, true},
-		{`{"q":"é"}`, []string{"é"}, true},
+		{`{"q":"\u00e9"}`, []string{"é"}, true},
 		{`{"q":"a","q":"b"}`, nil, false},
-		{`{"q":"😀"}`, nil, false},
+		{`{"q":"\ud83d\ude00"}`, nil, false},
+		{`{"q":"😀"}`, []string{"😀"}, true},
 		{`{"queries":[{"q":"\uDC00"}]}`, nil, false},
 		{`{"q":"\\ud800"}`, []string{`\ud800`}, true},
 	} {
@@ -76,7 +77,11 @@ func TestRejectionOf(t *testing.T) {
 		ok     bool
 	}{
 		{400, `{"message":"bad","code":"invalid_search_filter","type":"invalid_request","link":"https://x.test/e"}`, `{"message":"bad","code":"invalid_search_filter","type":"invalid_request","link":"https://x.test/e"}`, true},
-		{404, " {\"message\" : \"gone\",\t\"n\" : 1.50 , \"b\":true,\"z\":null}\n", `{"message":"gone","n":1.50,"b":true,"z":null}`, true},
+		{404, " {\"message\" : \"gone\",\t\"b\":true,\"z\":null}\n", `{"message":"gone","b":true,"z":null}`, true},
+		{400, `{"message":"a\/b \u00e9 \u0001 \"q\""}`, `{"message":"a/b é \u0001 \"q\""}`, true},
+		{400, `{"n":1.50}`, "", false},
+		{400, `{"n":1}`, "", false},
+		{400, `{"m":"\ud800"}`, "", false},
 		{499, `{}`, `{}`, true},
 		{401, `{"message":"x"}`, "", false},
 		{403, `{"message":"x"}`, "", false},
