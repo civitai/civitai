@@ -28,12 +28,12 @@ redisMock.redis.packed.set.mockImplementation(async () => undefined);
 
 /**
  * DIRECT test of the transient-error widening in getModelsRaw — the Meili search
- * behind the tRPC model.getAll path (getModelsInfiniteHandler ->
+ * behind the models feed read (getModelsFeed, model.getAll's before its Node implementation was deleted ->
  * getModelsWithImagesAndModelVersions -> getModelsRaw). Its catch previously
  * only converted civitai's own MeiliCallTimeoutError to a retryable TRPCError
  * SERVICE_UNAVAILABLE; every OTHER transient Meili error (the SDK's own
  * MeiliSearchCommunicationError 408/429/5xx, gateway 502/503/504, network drop)
- * fell through `throw err` as a raw Error -> getModelsInfiniteHandler's
+ * fell through `throw err` as a raw Error -> getModelsFeed's
  * throwDbError wrapped it as TRPCError INTERNAL_SERVER_ERROR -> a 500 (invisible
  * in Axiom). The fix widens the catch to isTransientMeiliError so a transient
  * brownout surfaces as SERVICE_UNAVAILABLE (503). A non-transient error is NOT

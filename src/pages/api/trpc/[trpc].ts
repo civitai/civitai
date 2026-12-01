@@ -346,8 +346,8 @@ export default withAxiom(async (req: NextApiRequest, res: NextApiResponse) => {
   // client headers — see `~/server/trpc/response-write-format`.
   //
   // feed-go shadow (flags `feed-go-shadow`, `feed-go-shadow-infinite` and
-  // `feed-go-shadow-model-getall`, default off): a sampled `image.getImagesAsPostsInfinite`,
-  // `image.getInfinite` or `model.getAll` request runs with a capture scope, and
+  // `feed-go-shadow-model-associated`, default off): a sampled `image.getImagesAsPostsInfinite`,
+  // `image.getInfinite` or `model.getAssociatedResourcesCardData` request runs with a capture scope, and
   // after the handler has written the response its input, the headers the answer depends on and
   // the captured body are POSTed to feed-go's internal compare endpoint for that procedure from
   // `setImmediate`, never awaited. See `~/server/trpc/feed-go-shadow`.

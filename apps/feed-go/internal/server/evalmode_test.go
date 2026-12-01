@@ -194,7 +194,7 @@ func TestEvalModeUnmountsShadowAndProbe(t *testing.T) {
 	paths := []string{
 		"/internal/shadow/" + Procedure, "/internal/shadow" + V1ImagesPath, "/internal/shadow" + V1ModelsPath,
 		"/internal/shadow" + V1ModelsPath + "/id", "/internal/shadow/" + ProcedureInfinite,
-		"/internal/shadow/" + ProcedureModelGetAll, "/internal/shadow/" + ProcedureAssociated,
+		"/internal/shadow/" + ProcedureAssociated,
 		"/internal/shadow" + SearchPath, ProbePathPrefix + Procedure,
 	}
 	for _, eval := range []bool{false, true} {
