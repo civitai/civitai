@@ -407,6 +407,8 @@ export const serverSchema = z
     // deployment config. Unset: the selector skips its run.
     CURATION_HEAD_JSON: z.string().optional(),
     CURATION_PREEMPT_POLICY: z.string().optional(),
+    // Private excluded tag ids for the selector's gate, comma-separated. Unset: the selector skips.
+    CURATION_EXCLUDED_TAG_IDS: z.string().optional(),
     CLICKHOUSE_HOST: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_USERNAME: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_PASSWORD: isProd ? z.string() : z.string().optional(),

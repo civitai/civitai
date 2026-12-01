@@ -1,0 +1,72 @@
+import { PGlite } from '@electric-sql/pglite';
+import type { Prisma } from '@prisma/client';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { childBrowsingTagIds } from '@civitai/shared';
+import { gateKept, parseExcludedTagIds } from '~/server/services/curation-gate';
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+// "KnightsImageGate" is a view over many tables; here it is a table holding its answers, so the
+// test is about what the selector reads from it, not how the view computes them.
+const CONTROL = 1; // passes both columns, no tags: kept
+const NOT_LASTING = 2;
+const NOT_MOD_REVIEW = 3;
+const NO_GATE_ROW = 4;
+const CHILD_TAGGED = 5;
+const PRIVATE_TAGGED = 6;
+const DISABLED_TAG = 7; // a disabled child tag does not count: kept
+const PRIVATE_TAG = 900001; // synthetic
+
+let db: PGlite;
+const query = async (q: Prisma.Sql) =>
+  (await db.query<{ imageId: number }>(q.text, q.values as unknown[])).rows;
+
+beforeAll(async () => {
+  db = new PGlite();
+  const child = childBrowsingTagIds[0];
+  await db.exec(`
+    CREATE TABLE "KnightsImageGate" (
+      "imageId" int PRIMARY KEY, "skillCheckLasting" boolean NOT NULL, "modReviewContent" boolean NOT NULL
+    );
+    CREATE TABLE "TagsOnImageDetails" ("imageId" int NOT NULL, "tagId" int NOT NULL, disabled boolean NOT NULL);
+    INSERT INTO "KnightsImageGate" VALUES
+      (${CONTROL}, true, true), (${NOT_LASTING}, false, true), (${NOT_MOD_REVIEW}, true, false),
+      (${CHILD_TAGGED}, true, true), (${PRIVATE_TAGGED}, true, true), (${DISABLED_TAG}, true, true);
+    INSERT INTO "TagsOnImageDetails" VALUES
+      (${CHILD_TAGGED}, ${child}, false), (${PRIVATE_TAGGED}, ${PRIVATE_TAG}, false),
+      (${DISABLED_TAG}, ${child}, true);
+  `);
+});
+
+afterAll(async () => {
+  await db?.close();
+});
+
+describe('gateKept', () => {
+  const all = [
+    CONTROL,
+    NOT_LASTING,
+    NOT_MOD_REVIEW,
+    NO_GATE_ROW,
+    CHILD_TAGGED,
+    PRIVATE_TAGGED,
+    DISABLED_TAG,
+  ];
+
+  it('keeps only ids passing both gate columns with no enabled excluded tag', async () => {
+    const kept = await gateKept(all, [PRIVATE_TAG], query);
+    expect([...kept].sort()).toEqual([CONTROL, DISABLED_TAG]);
+  });
+
+  it('applies the private tag list only when given (the control for the private leg)', async () => {
+    const kept = await gateKept(all, [], query);
+    expect([...kept].sort()).toEqual([CONTROL, PRIVATE_TAGGED, DISABLED_TAG]);
+  });
+});
+
+describe('parseExcludedTagIds', () => {
+  it('reads a comma list and refuses anything else', () => {
+    expect(parseExcludedTagIds(' 3, 4,')).toEqual([3, 4]);
+    expect(() => parseExcludedTagIds('3,x')).toThrow();
+  });
+});
