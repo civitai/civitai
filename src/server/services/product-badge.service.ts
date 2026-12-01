@@ -28,7 +28,7 @@ const BADGE_TARGET_SIZE = 200;
 /**
  * A monthly badge is live on a UTC day when that day lies within its window by date, the way the
  * delivery jobs compare it (`::date` in deliverMonthlyCosmetics and deliver-purchased-cosmetics).
- * Windows open at a time of day (07:00-11:00 UTC), so a timestamp compare misses the 1st until then.
+ * Windows open at a time of day, so a timestamp compare misses the 1st until then.
  */
 function liveDay(now: Date) {
   const today = startOfDay(now, { utc: true });
