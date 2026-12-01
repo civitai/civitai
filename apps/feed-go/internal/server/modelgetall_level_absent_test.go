@@ -28,24 +28,30 @@ func TestModelGetAllLevelAbsentViewerLevel(t *testing.T) {
 	saved := map[string]any{"id": float64(5), "username": "viewer", "showNsfw": true, "browsingLevel": float64(13)}
 	matureOff := map[string]any{"id": float64(5), "username": "viewer", "showNsfw": false, "browsingLevel": float64(13)}
 	unread := map[string]any{"id": float64(5), "username": "viewer", "showNsfw": true, "browsingLevel": "13"}
+	// A moderator keeps a saved Blocked bit (33 = PG|Blocked): only a moderator's level is not held to
+	// the selectable levels, so this row fails if the fill is not told the viewer is a moderator.
+	moderator := map[string]any{"id": float64(5), "username": "viewer", "isModerator": true, "showNsfw": true, "browsingLevel": float64(33)}
 	const noLevel = `{"json":{"limit":5}}`
 	const sentLevel = `{"json":{"limit":5,"browsingLevel":4}}`
 	for _, c := range []struct {
-		name      string
-		on        bool
-		entry     map[string]any
-		host      string
-		input     string
-		wantLevel int
-		wantCap   int
+		name       string
+		on         bool
+		wantUnread bool
+		entry      map[string]any
+		host       string
+		input      string
+		wantLevel  int
+		wantCap    int
 	}{
-		{"saved level, red", true, saved, "red.example.test", noLevel, 13, 0},
-		{"saved level, blue", true, saved, "blue.example.test", noLevel, 13, 0},
-		{"mature content off", true, matureOff, "red.example.test", noLevel, 1, 0},
-		{"SFW domain", true, saved, "green.example.test", noLevel, 3, 3},
-		{"switch off", false, saved, "red.example.test", noLevel, 0, 0},
-		{"saved level of another kind", true, unread, "red.example.test", noLevel, 0, 0},
-		{"a sent level is not filled", true, saved, "red.example.test", sentLevel, 0, 0},
+		{"saved level, red", true, false, saved, "red.example.test", noLevel, 13, 0},
+		{"saved level, blue", true, false, saved, "blue.example.test", noLevel, 13, 0},
+		{"mature content off", true, false, matureOff, "red.example.test", noLevel, 1, 0},
+		{"SFW domain", true, false, saved, "green.example.test", noLevel, 3, 3},
+		{"moderator, Blocked kept", true, false, moderator, "red.example.test", noLevel, 33, 0},
+		{"switch off", false, false, saved, "red.example.test", noLevel, 0, 0},
+		{"saved level of another kind", true, true, unread, "red.example.test", noLevel, 0, 0},
+		{"another kind, switch off: not marked", false, false, unread, "red.example.test", noLevel, 0, 0},
+		{"a sent level is not filled", true, false, saved, "red.example.test", sentLevel, 0, 0},
 	} {
 		ctx := auth.WithResolved(context.Background(), session(t, c.entry), nil)
 		s := &Server{Models: &modelfeed.Deps{Config: modelfeed.Config{ServeLevelAbsent: c.on}}, Hosts: goldenHosts, HostPrimaries: goldenPrimaries}
@@ -57,9 +63,9 @@ func TestModelGetAllLevelAbsentViewerLevel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: prepare %v (%q)", c.name, err, fallback.Reason(err))
 		}
-		if req.Viewer == nil || req.Viewer.ID != 5 || req.ViewerLevel != c.wantLevel || req.Cap != c.wantCap {
-			t.Errorf("%s: viewer %+v level %d cap %d, want viewer 5, level %d, cap %d",
-				c.name, req.Viewer, req.ViewerLevel, req.Cap, c.wantLevel, c.wantCap)
+		if req.Viewer == nil || req.Viewer.ID != 5 || req.ViewerLevel != c.wantLevel || req.Cap != c.wantCap || req.ViewerLevelUnread != c.wantUnread {
+			t.Errorf("%s: viewer %+v level %d cap %d unread %v, want viewer 5, level %d, cap %d, unread %v",
+				c.name, req.Viewer, req.ViewerLevel, req.Cap, req.ViewerLevelUnread, c.wantLevel, c.wantCap, c.wantUnread)
 		}
 	}
 	// Signed out, the switch on: no viewer, no level read (the cap answers it in resolveLevel).

@@ -43,6 +43,13 @@ func TestResolveLevelAbsentSignedIn(t *testing.T) {
 			t.Errorf("%s: %d %v (%q), want %d %q", c.name, got, err, fallback.Reason(err), c.want, c.reason)
 		}
 	}
+	// Saved preferences of another kind: their own reason, signed in; signed out the mark is ignored.
+	if _, err := resolveLevel(&Input{}, Request{Viewer: viewer, ViewerLevelUnread: true}); fallback.Reason(err) != "model-level-prefs-unread" {
+		t.Errorf("unread prefs: %v, want model-level-prefs-unread", err)
+	}
+	if _, err := resolveLevel(&Input{}, Request{ViewerLevelUnread: true}); fallback.Reason(err) != "model-level-absent" {
+		t.Errorf("unread prefs signed out uncapped: %v, want model-level-absent", err)
+	}
 	// A sent level is unchanged by ViewerLevel: it is the sent one, held and clamped as before.
 	sent := 4
 	if got, err := resolveLevel(&Input{BrowsingLevel: &sent}, Request{Viewer: viewer, ViewerLevel: 13}); err != nil || got != 4 {

@@ -25,7 +25,7 @@ import (
 func TestPoiMinorOnlySwitchOffFallsBackAsBefore(t *testing.T) {
 	every := Ports{IDs: true, Followed: true, HidePaid: true, NewCreators: true, PublishedRange: true, Query: true,
 		Hidden: true, RecentlyAdded: true, SupportsGeneration: true, IsFeatured: true, Availability: true, Page: true,
-		UnknownKeys: true, Pending: true}
+		UnknownKeys: true, Pending: true, NullParity: true}
 	for raw, want := range map[string]string{
 		`{"json":{"poiOnly":true}}`:                    "input-poiOnly",
 		`{"json":{"minorOnly":true}}`:                  "input-minorOnly",

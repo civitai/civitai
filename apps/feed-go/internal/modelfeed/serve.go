@@ -167,6 +167,11 @@ type Request struct {
 	// (auth.SessionUser.BrowsingPrefsUnread unset); such a request then falls back
 	// (`model-level-absent`), as before.
 	ViewerLevel int
+	// ViewerLevelUnread: with Config.ServeLevelAbsent on, the viewer's saved browsingLevel or
+	// showNsfw is of another kind (auth.SessionUser.BrowsingPrefsUnread), so ViewerLevel was not
+	// read. A request with no level then falls back under its own reason, ReasonLevelPrefsUnread,
+	// so the signed-in leftover is countable apart from the crawler's `model-level-absent`.
+	ViewerLevelUnread bool
 	// BoardColor is the request's board color (getRequestBoardDomainColor): which "new & upcoming"
 	// board `newCreators` reads.
 	BoardColor string
@@ -360,6 +365,10 @@ func (b *newCreatorsRead) userIDs(ctx context.Context, d *Deps) ([]int, error) {
 	return ids, nil
 }
 
+// ReasonLevelPrefsUnread is a signed-in request with no `browsingLevel` whose saved preferences are of
+// a kind getServerBrowsingLevel's JavaScript truthiness is not reproduced for (Request.ViewerLevelUnread).
+const ReasonLevelPrefsUnread = "model-level-prefs-unread"
+
 // resolveLevel is resolveRequestBrowsingLevels after applyDomainFeature: a signed-in caller with no
 // level gets their saved one (Request.ViewerLevel; not read: falls back), which the domain cap then
 // clamps (it is not held to the viewer again: getServerBrowsingLevel already held it); a sent level
@@ -370,6 +379,9 @@ func resolveLevel(in *Input, req Request) (int, error) {
 	if in.BrowsingLevel == nil {
 		if req.Viewer != nil {
 			if req.ViewerLevel == 0 {
+				if req.ViewerLevelUnread {
+					return 0, fallback.New(ReasonLevelPrefsUnread)
+				}
 				return 0, fallback.New("model-level-absent")
 			}
 			return browsing.ClampToCap(req.ViewerLevel, req.Cap), nil

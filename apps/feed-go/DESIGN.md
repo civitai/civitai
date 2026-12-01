@@ -3527,8 +3527,9 @@ models where the app's limit is 0. On (`Ports.NullParity`):
 ### 15.2.21 `poiOnly` and `minorOnly` (behind a switch, default off)
 
 `FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY` (default off; `Ports.PoiMinorOnly`). Off, a truthy one is
-`input-poiOnly` / `input-minorOnly`, as before. On, each is `z.boolean().optional()` (null or a
-non-boolean is `input-invalid`), and getModelsRaw reads them only for a moderator (`if (isModerator)`,
+`input-poiOnly` / `input-minorOnly`, as before. On, each is `z.boolean().optional()` (a non-boolean is
+`input-invalid`; a null too, unless `FEED_GO_GETALL_NULL_PARITY` answers it first with the schema's
+400, §15.2.20), and getModelsRaw reads them only for a moderator (`if (isModerator)`,
 `sessionUser?.isModerator`): after the excluded-tag clause it adds `<p>."poi" = true` and
 `<p>."minor" = true` (`<p>` the denormalized-columns alias, `mm` or `mbm`), with no bound value. For
 anyone else, signed out included, they change nothing. Neither sets `isPrivate` or touches the
@@ -3544,9 +3545,10 @@ domain cap then clamps it (`clampToDomainCap`). With `FEED_GO_GETALL_SERVE_LEVEL
 `model-level-absent`, as before. On (`Config.ServeLevelAbsent`), the server reads it off the session
 user (`browsing.RequestLevel`, the function site search's viewer level reads too) into
 `Request.ViewerLevel`, and `resolveLevel` uses it, clamped to the cap and not held to the viewer a
-second time. Still `model-level-absent`: a saved `browsingLevel` or `showNsfw` of another kind
-(`auth.SessionUser.BrowsingPrefsUnread`: its JavaScript truthiness is not reproduced), and an uncapped
-signed-out request (a verified crawler's) with no level.
+second time. Still handed back: a saved `browsingLevel` or `showNsfw` of another kind
+(`auth.SessionUser.BrowsingPrefsUnread`: its JavaScript truthiness is not reproduced), under its own
+reason `model-level-prefs-unread` (`Request.ViewerLevelUnread`), and an uncapped signed-out request (a
+verified crawler's) with no level, still `model-level-absent`.
 
 ### 15.3 Flags
 
