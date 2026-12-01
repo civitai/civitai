@@ -26,6 +26,8 @@ const go = {
   /** Milliseconds the Go service holds each answer. */
   delayMs: 0,
   seen: 0,
+  /** The headers of each request the Go service received, in order. */
+  headers: [] as http.IncomingHttpHeaders[],
 };
 let server: http.Server;
 
@@ -35,8 +37,9 @@ const PAGE = {
 };
 
 beforeAll(async () => {
-  server = http.createServer((_req, res) => {
+  server = http.createServer((req, res) => {
     go.seen++;
+    go.headers.push(req.headers);
     setTimeout(() => {
       if (res.destroyed) return;
       res.writeHead(200, { 'content-type': 'application/json', 'x-feed-go-served': 'go' });
@@ -58,10 +61,11 @@ afterAll(async () => {
 beforeEach(() => {
   go.delayMs = 0;
   go.seen = 0;
+  go.headers = [];
 });
 
 /** A page's helpers, as getServerProxySSGHelpers builds them (signed out; no parsed query). */
-function pageHelpers() {
+function pageHelpers(headers: Record<string, string> = { host: 'civitai.example' }) {
   return createServerSideHelpers({
     router: router({ image: imageRouter }),
     ctx: {
@@ -74,7 +78,7 @@ function pageHelpers() {
       ip: null,
       res: { setHeader: () => undefined },
       cache: null,
-      req: { headers: { host: 'civitai.example' } },
+      req: { headers },
       signal: new AbortController().signal,
     } as never,
     transformer: superjson,
@@ -131,6 +135,37 @@ describe('the page prefetch bound', () => {
     await ssg.image.getInfinite.prefetchInfinite(INPUT);
     expect(go.seen).toBe(1);
     expect(prefetched(ssg)).toEqual([[PAGE]]);
+  });
+
+  // A visitor who arrives from an external link brings its Referer to the page request. The Go
+  // service's origin check refuses that, so the page prefetch names its own site instead (the app's
+  // own render never applied that check to its in-process calls).
+  it('a page prefetch names its own site, whatever Referer the visitor brought', async () => {
+    const external = {
+      host: 'civitai.example',
+      referer: 'https://external.example/some/post',
+      cookie: '__Secure-civ-token=a.b.c',
+    };
+    const ssg = pageHelpers(external);
+    await prefetchWithinSsrBound(() => ssg.image.getInfinite.prefetchInfinite(INPUT));
+    expect(go.seen).toBe(1);
+    expect(go.headers[0].origin).toBe('https://civitai.example');
+    expect(go.headers[0].referer).toBeUndefined();
+    expect(go.headers[0].cookie).toBe('__Secure-civ-token=a.b.c');
+    expect(prefetched(ssg)).toEqual([[PAGE]]);
+  });
+
+  it('control: a call outside a page prefetch forwards its own Origin and Referer as received', async () => {
+    const crossSite = {
+      host: 'civitai.example',
+      origin: 'https://external.example',
+      referer: 'https://external.example/some/post',
+    };
+    const ssg = pageHelpers(crossSite);
+    await ssg.image.getInfinite.prefetchInfinite(INPUT);
+    expect(go.seen).toBe(1);
+    expect(go.headers[0].origin).toBe('https://external.example');
+    expect(go.headers[0].referer).toBe('https://external.example/some/post');
   });
 
   it(`skips a prefetch past ${SSR_PREFETCH_MAX_IN_FLIGHT} at once, asking nothing for it`, async () => {

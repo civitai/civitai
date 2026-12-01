@@ -72,7 +72,7 @@ import {
 } from './../controllers/image.controller';
 import type { InfiniteImagesOutput } from '~/server/controllers/image.controller';
 import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
-import { ssrPrefetchTimeoutMs } from '~/server/trpc/ssr-prefetch-bound';
+import { pagePrefetchHeaders, ssrPrefetchTimeoutMs } from '~/server/trpc/ssr-prefetch-bound';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
 import { cacheIt, edgeCacheIt, noEdgeCacheWhen, rateLimit } from './../middleware.trpc';
 import {
@@ -182,7 +182,9 @@ export const imageRouter = router({
           procedure: 'image.getInfinite',
           input: ctx.forwardInput,
           // A page's SSR request carries no parsed query: forward it with none.
-          req: { headers: ctx.req.headers, query: ctx.req.query ?? {} },
+          // A page's prefetch names its own site, not where the visitor came from
+          // (pagePrefetchHeaders); every other call forwards its headers as received.
+          req: { headers: pagePrefetchHeaders(ctx.req.headers), query: ctx.req.query ?? {} },
           // A page's prefetch gives up after 400 ms (ssr-prefetch-bound.ts); every other call has
           // the route's bound.
           timeoutMs: ssrPrefetchTimeoutMs(),

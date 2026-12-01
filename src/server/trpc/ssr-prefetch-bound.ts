@@ -68,3 +68,22 @@ export function prefetchWithinSsrBound(prefetch: () => Promise<unknown>): Promis
 export function ssrPrefetchTimeoutMs(): number | undefined {
   return instance.current();
 }
+
+/**
+ * The headers a page prefetch forwards: the page request's, without its `origin` and `referer`, so
+ * the forwarder names the request's own site (`origin: https://<host>`, its rule for a request with
+ * neither). The page request's Referer is wherever the visitor came from (an external link, a search
+ * result), which the Go service's origin check refuses; the app's own page render never applied that
+ * check to its in-process calls (its helpers' context sets `acceptableOrigin: true`). Outside a page
+ * prefetch (`ssrPrefetchTimeoutMs()` undefined) the headers are forwarded as received.
+ */
+export function pagePrefetchHeaders<T extends Record<string, unknown>>(headers: T): T {
+  if (instance.current() === undefined) return headers;
+  const out: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    const n = name.toLowerCase();
+    if (n === 'origin' || n === 'referer') continue;
+    out[name] = value;
+  }
+  return out as T;
+}

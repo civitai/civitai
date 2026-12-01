@@ -144,17 +144,18 @@ type CacheRow = {
  * Every other key it rebuilt on a miss keeps its writers on surviving paths unchanged (listed in the
  * PR body), and is not pinned here.
  *
- * The first row has NO dependable writer left in this tree: the deleted handler's `newCreators` read
- * was the only Node path that refilled the images boards (its scheduled writer ships in its own PR,
- * ahead of this one: a merge condition). Its refill function is pinned here; once the job is in this
- * tree, rebase and pin the job's call and its run-jobs registration in its place.
+ * The first row's surviving writer is the `model-feed-cache-writers` job (#11177, every 3 minutes):
+ * the deleted handler's `newCreators` read was the only other Node path that refilled the images
+ * boards. Pinned here: the job's loop over FEED_NEW_CREATOR_BOARDS, which holds both images boards
+ * (IMAGE_NEW_CREATOR_BOARDS), and its run-jobs registration.
  */
 const CACHE_WRITERS: CacheRow[] = [
   {
     key: 'packed:caches:new-creators:images-new, packed:caches:new-creators:images-new-red',
     writer: {
-      file: 'src/server/services/new-creators.service.ts',
-      pattern: /export async function getNewCreatorUserIds\(/,
+      file: 'src/server/jobs/model-feed-cache-writers.ts',
+      pattern:
+        /for \(const boardId of FEED_NEW_CREATOR_BOARDS\) \{[\s\S]*?await refreshNewCreatorBoard\(boardId\)/,
     },
   },
   {
@@ -192,11 +193,17 @@ describe('the keys whose writers the deletion changes keep a writer', () => {
     }
   );
 
-  it('the images boards have no scheduled writer in this tree yet (the merge condition)', () => {
-    // The models boards' job refreshes MODEL_NEW_CREATOR_BOARDS only; when an images job lands,
-    // this case turns red and the first row above moves to it.
-    const job = read('src/server/jobs/model-feed-cache-writers.ts');
-    expect(job).toMatch(/MODEL_NEW_CREATOR_BOARDS/);
-    expect(job).not.toMatch(/images-new/);
+  it('the job writes both images boards, and the job runs', () => {
+    const service = read('src/server/services/new-creators.service.ts');
+    expect(service).toMatch(
+      /export const IMAGE_NEW_CREATOR_BOARDS = \['images-new', 'images-new-red'\] as const;/
+    );
+    expect(service).toMatch(
+      /export const FEED_NEW_CREATOR_BOARDS = \[\s*\.\.\.MODEL_NEW_CREATOR_BOARDS,\s*\.\.\.IMAGE_NEW_CREATOR_BOARDS,/
+    );
+    expect(service).toMatch(/export function refreshNewCreatorBoard\(/);
+    expect(read('src/pages/api/webhooks/run-jobs/[[...run]].ts')).toMatch(
+      /^\s+modelFeedCacheWritersJob,$/m
+    );
   });
 });
