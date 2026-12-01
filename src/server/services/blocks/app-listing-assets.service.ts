@@ -679,45 +679,6 @@ async function remapScreenshotRowIds(args: {
  * steady state for every row written before this existed and is not worth an event
  * each. It stays in the classifier's vocabulary for callers that do not short-circuit.
  */
-/**
- * A row that recorded NO animation reading — written before readings existed, or by a
- * path that never measured its bytes (block generation outputs and sources, ordinary
- * site uploads attached by id) — is measured here, through the same stored-object probe
- * the upload paths use, and refused if it has more than one frame.
- *
- * 🔴 FAILS CLOSED. Unlike the tag re-check above, a row whose bytes cannot be read is
- * REFUSED rather than allowed: without a reading there is no evidence the image is a
- * still, and an animated listing image is exactly what this exists to keep out. The
- * read is bounded by the loosest listing byte cap; an object above it satisfies no
- * listing kind anyway.
- */
-async function assertUnrecordedImageStill(
-  image: { id: number; url: string },
-  kind: ListingAssetKind
-) {
-  const { probeStoredImage, StoredImageProbeError } = await import(
-    '~/server/utils/stored-image-probe'
-  );
-  let animated: boolean;
-  try {
-    ({ animated } = await probeStoredImage(image.url, {
-      maxBytes: MAX_LISTING_ASSET_SIZE_BYTES,
-    }));
-  } catch (err) {
-    if (!(err instanceof StoredImageProbeError)) throw err;
-    throw new TRPCError({
-      code: err.reason === 'store-unavailable' ? 'INTERNAL_SERVER_ERROR' : 'BAD_REQUEST',
-      message:
-        err.reason === 'store-unavailable'
-          ? `we couldn't read that ${kind} back to check it — try again`
-          : `we couldn't read that ${kind} to check it — upload it again`,
-    });
-  }
-  if (animated) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: LISTING_ANIMATED_IMAGE_REASON });
-  }
-}
-
 async function assertStoredObjectUnchanged(
   image: { id: number; url: string; metadata: unknown },
   kind: ListingAssetKind
@@ -762,6 +723,45 @@ async function assertStoredObjectUnchanged(
     code: 'BAD_REQUEST',
     message: 'that image has changed since it was uploaded — upload it again',
   });
+}
+
+/**
+ * A row that recorded NO animation reading — written before readings existed, or by a
+ * path that never measured its bytes (block generation outputs and sources, ordinary
+ * site uploads attached by id) — is measured here, through the same stored-object probe
+ * the upload paths use, and refused if it has more than one frame.
+ *
+ * 🔴 FAILS CLOSED. Unlike the tag re-check above, a row whose bytes cannot be read is
+ * REFUSED rather than allowed: without a reading there is no evidence the image is a
+ * still, and an animated listing image is exactly what this exists to keep out. The
+ * read is bounded by the loosest listing byte cap; an object above it satisfies no
+ * listing kind anyway.
+ */
+async function assertUnrecordedImageStill(
+  image: { id: number; url: string },
+  kind: ListingAssetKind
+) {
+  const { probeStoredImage, StoredImageProbeError } = await import(
+    '~/server/utils/stored-image-probe'
+  );
+  let animated: boolean;
+  try {
+    ({ animated } = await probeStoredImage(image.url, {
+      maxBytes: MAX_LISTING_ASSET_SIZE_BYTES,
+    }));
+  } catch (err) {
+    if (!(err instanceof StoredImageProbeError)) throw err;
+    throw new TRPCError({
+      code: err.reason === 'store-unavailable' ? 'INTERNAL_SERVER_ERROR' : 'BAD_REQUEST',
+      message:
+        err.reason === 'store-unavailable'
+          ? `we couldn't read that ${kind} back to check it — try again`
+          : `we couldn't read that ${kind} to check it — upload it again`,
+    });
+  }
+  if (animated) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: LISTING_ANIMATED_IMAGE_REASON });
+  }
 }
 
 /**
