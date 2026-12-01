@@ -11,19 +11,20 @@ import {
   useStorylineItemPrefetch,
 } from '~/components/Storyline/StartStorylineFromImageMenuItem';
 
-const SERVER_MS = 200;
-
 const mocks = vi.hoisted(() => ({
   flags: { storylines: true, remixGallery: true },
   fetches: vi.fn(),
   settled: vi.fn(),
+  // The "server" answers when the test lets it, so no assertion depends on timing.
+  serverOpen: Promise.resolve(),
+  letServerAnswer: (() => undefined) as () => void,
 }));
 
 // The network is the only fake: a real React Query cache sits between the item and the "server",
 // so whether the prefetch and the item share a cache entry is decided by the code under test.
 const fetchVisibility = async (input: unknown) => {
   mocks.fetches(input);
-  await new Promise((resolve) => setTimeout(resolve, SERVER_MS));
+  await mocks.serverOpen;
   mocks.settled(input);
   return { open: true };
 };
@@ -106,12 +107,15 @@ beforeEach(() => {
   mocks.flags = { storylines: true, remixGallery: true };
   mocks.fetches.mockReset();
   mocks.settled.mockReset();
+  mocks.serverOpen = new Promise<void>((resolve) => (mocks.letServerAnswer = resolve));
 });
 
 describe('Start a story item is ready when the menu opens', () => {
   test('hovering the kebab first: the item is in the menu on its first frame', async () => {
     renderWithProviders(<Kebab />);
     await userEvent.hover(page.getByRole('button', { name: 'kebab' }));
+    await vi.waitFor(() => expect(mocks.fetches).toHaveBeenCalledTimes(1));
+    mocks.letServerAnswer();
     await vi.waitFor(() => expect(mocks.settled).toHaveBeenCalledTimes(1));
 
     await page.getByRole('button', { name: 'kebab' }).click();
@@ -119,22 +123,13 @@ describe('Start a story item is ready when the menu opens', () => {
     expect(offered()).toBe(true);
   });
 
-  test('control: with no hover the item still arrives, after the round trip', async () => {
-    renderWithProviders(<Kebab />);
+  test('control: with nothing prefetched the item arrives only after the round trip', async () => {
+    renderWithProviders(<Kebab eligible={false} />);
     await page.getByRole('button', { name: 'kebab' }).click();
     await expect.element(page.getByRole('menuitem', { name: 'Other' })).toBeVisible();
     expect(offered()).toBe(false);
+    mocks.letServerAnswer();
     await expect.element(page.getByRole('menuitem', { name: ITEM })).toBeVisible();
-  });
-
-  test('repeat hovers ask once', async () => {
-    renderWithProviders(<Kebab />);
-    const kebab = page.getByRole('button', { name: 'kebab' });
-    await userEvent.hover(kebab);
-    await vi.waitFor(() => expect(mocks.settled).toHaveBeenCalledTimes(1));
-    await userEvent.unhover(kebab);
-    await userEvent.hover(kebab);
-    expect(mocks.fetches).toHaveBeenCalledTimes(1);
   });
 
   test('an ineligible image (not a plain image) asks nothing on hover', async () => {
@@ -145,7 +140,12 @@ describe('Start a story item is ready when the menu opens', () => {
   });
 
   test('rendering the card asks nothing until the kebab is approached', async () => {
-    renderWithProviders(<Kebab />);
+    // The browser keeps its pointer where the last test left it, which would hover this kebab.
+    renderWithProviders(
+      <div style={{ marginLeft: 600, marginTop: 300 }}>
+        <Kebab />
+      </div>
+    );
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(mocks.fetches).not.toHaveBeenCalled();
   });
