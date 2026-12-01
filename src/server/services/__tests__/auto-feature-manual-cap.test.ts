@@ -71,13 +71,21 @@ const autoRow = (userId: number) => ({
  * the check looks at the text AFTER the last FROM, so moving a filter into the JOIN or writing it
  * as `IN (…)` or without a space is caught too.
  */
-const respondWith = (windowRows: ReturnType<typeof manualRow>[], excludedImageIds: number[] = []) =>
-  dbMock.dbRead.$queryRaw.mockImplementation(async (query: unknown) => {
+const respondWith = (
+  windowRows: ReturnType<typeof manualRow>[],
+  excludedImageIds: number[] = []
+) => {
+  // The exclusion lookup reads the primary. No Flipt in tests, so the flag reads null, which
+  // keeps filtering.
+  dbMock.dbWrite.$queryRaw.mockImplementation(async (query: unknown) => {
+    const sql = (query as { sql?: string })?.sql ?? '';
+    if (!sql.includes('"CurationExclusion"'))
+      throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
+    return excludedImageIds.map((imageId) => ({ imageId }));
+  });
+  return dbMock.dbRead.$queryRaw.mockImplementation(async (query: unknown) => {
     const sql = (query as { sql?: string })?.sql ?? '';
     if (sql.includes('ImageReaction')) return candidateRows();
-    // No Flipt in tests, so the exclusion flag reads null, which keeps filtering.
-    if (sql.includes('"CurationExclusion"'))
-      return excludedImageIds.map((imageId) => ({ imageId }));
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
 
     const filters = sql.slice(sql.lastIndexOf('FROM'));
@@ -87,6 +95,7 @@ const respondWith = (windowRows: ReturnType<typeof manualRow>[], excludedImageId
       rows = rows.filter((r) => r.note?.startsWith('auto-featured:'));
     return rows;
   });
+};
 
 /** Narrowed once, loudly, so no assertion can pass against the `{ reason }` early-return shape. */
 const pickedUserIds = (result: Awaited<ReturnType<typeof runAutoFeatureImages>>) => {

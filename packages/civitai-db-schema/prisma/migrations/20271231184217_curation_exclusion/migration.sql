@@ -48,3 +48,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS "CurationExclusion_active_key"
 -- And two indexes, CurationExclusion_active_key and CurationExclusion_pkey:
 --
 --   SELECT indexname FROM pg_indexes WHERE tablename = 'CurationExclusion' ORDER BY indexname;
+--
+-- And the app's database role can read it (the auto-feature job SELECTs it every run; without the
+-- privilege featuring stops). Must return true; substitute the role the app connects as:
+--
+--   SELECT has_table_privilege('<app role>', '"CurationExclusion"', 'SELECT');

@@ -1,10 +1,11 @@
 import { Prisma } from '@prisma/client';
-import { dbRead } from '~/server/db/client';
+import { dbWrite } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 
 /**
- * Keeps images out of the auto-feature candidate pool. Rows live in "CurationExclusion" (raw SQL
- * only; the model is `@no-type`). Append-only: undo stamps `undoneAt`.
+ * Keeps images out of the auto-feature candidate pool, so the job never picks them. It does not
+ * unfeature an image already in the collection. Rows live in "CurationExclusion" (raw SQL only;
+ * the model is `@no-type`). Append-only: undo stamps `undoneAt`.
  */
 export const AUTO_FEATURE_SURFACE = 'auto-feature';
 
@@ -29,11 +30,14 @@ export const buildUndoSql = (surface: string, imageIds: number[] | 'all') => Pri
 
 type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;
 
-/** `candidates` without those with an active exclusion, unless `flag` is false (the kill). */
+/**
+ * `candidates` without those with an active exclusion, unless `flag` is false (the kill). Reads the
+ * primary: replica lag must not let an exclusion written just before a run miss it.
+ */
 export async function withoutExcluded<T extends { imageId: number }>(
   candidates: T[],
   flag: boolean | null,
-  query: Query = (sql) => dbRead.$queryRaw(sql)
+  query: Query = (sql) => dbWrite.$queryRaw(sql)
 ) {
   if (flag === false || !candidates.length) return { candidates, excluded: 0 };
   const ids = candidates.map((c) => c.imageId);
