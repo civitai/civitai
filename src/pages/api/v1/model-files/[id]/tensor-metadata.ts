@@ -90,6 +90,7 @@ async function handler(
     modelVersionId: file.modelVersionId,
     fileId: id,
     user,
+    poiOwnerView: credential.ownerView,
     attribution: { caller: 'other', actor: resolveActorFor(user) },
     redCapable: false,
   });

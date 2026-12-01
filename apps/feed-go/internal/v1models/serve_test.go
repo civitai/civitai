@@ -62,6 +62,8 @@ type testWorld struct {
 	modelRow   map[string]any
 	dbErr      error
 	queries    []string
+	// modelArgs is every argument the list's model statement (as "cursorId") bound, by call.
+	modelArgs  [][]any
 	privacyDB  bool
 	paidDB     bool
 	usernames  map[string]int
@@ -136,7 +138,8 @@ func (w *testWorld) deps(t *testing.T) *Deps {
 	}
 	rows := testkit.NewRows
 	db := &testkit.DB{Routes: []testkit.Route{
-		{Match: `as "cursorId"`, Rows: func([]any) (*testkit.Rows, error) {
+		{Match: `as "cursorId"`, Rows: func(args []any) (*testkit.Rows, error) {
+			w.modelArgs = append(w.modelArgs, args)
 			if w.dbErr != nil {
 				return nil, w.dbErr
 			}

@@ -1085,6 +1085,15 @@ describe('updateCrucible — content and images', () => {
     await edit({ heroImage: null });
     expect(written()).toMatchObject({ heroImage: { disconnect: true } });
   });
+
+  it("lets the owner change the banner layout while it's running, but not a setting alongside it", async () => {
+    await edit({ bannerAbove: true });
+    expect(written()).toMatchObject({ bannerAbove: true });
+
+    update.mockClear();
+    await expect(edit({ bannerAbove: false, entryFee: 200 })).rejects.toThrow(/entry fee/);
+    expect(update).not.toHaveBeenCalled();
+  });
 });
 
 // The edited row goes back to the creator, and event tags are moderator data. Prisma returns every

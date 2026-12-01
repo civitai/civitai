@@ -189,7 +189,12 @@ back with its own reason (DESIGN.md §16.12). A list session cookie is handed ba
 (`v1-models-session-cookie`) unless `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` is on (default off; needs
 `FEED_GO_SERVE_V1_MODELS`): then a cookie that resolves to nobody is answered here with the signed-out
 body, and a user (`v1-models-session`) or a banned user (`v1-models-session-banned`) is handed back
-(DESIGN.md §16.13; `feed_go_v1_models_list_session_total` splits them). A list request
+(DESIGN.md §16.13; `feed_go_v1_models_list_session_total` splits them). With
+`FEED_GO_V1_MODELS_SERVE_SIGNED_IN` on as well (default off; needs `FEED_GO_SERVE_V1_MODELS` and
+`FEED_GO_V1_MODELS_SERVE_SESSION_ANON` or `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`), a session user and a
+full-scope personal key's user are answered here as the viewer; a moderator, an own list, a `username`
+filter that may name the viewer and file preferences not read here are handed back under their own
+`v1-models-signed-in-*` reasons (DESIGN.md §16.14). A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
 only with `FEED_GO_V1_MODELS_SERVE_QUERY` on (default off: `v1-models-query`; DESIGN.md §16.11); a
@@ -251,7 +256,12 @@ input key outside the schema is read as zod strips it only behind
 `FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY` (default off: the `input-unknown-key` fallback; DESIGN.md
 §15.2.18). `pending` is computed only behind `FEED_GO_GETALL_SERVE_INPUT_PENDING` (default off: the
 `input-pending` fallback; DESIGN.md §15.2.19). A JSON null is read as the app's schema reads it only
-behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §15.2.20). `image.getInfinite`'s
+behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §15.2.20).
+`poiOnly` / `minorOnly` (a moderator's filter) are computed only behind
+`FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY` (default off: the `input-poiOnly` / `input-minorOnly`
+fallbacks; DESIGN.md §15.2.21), and a signed-in request with no `browsingLevel` is read at the
+viewer's saved level only behind `FEED_GO_GETALL_SERVE_LEVEL_ABSENT` (default off: the
+`model-level-absent` fallback; DESIGN.md §15.2.22). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a

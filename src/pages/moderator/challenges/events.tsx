@@ -27,17 +27,15 @@ import { Meta } from '~/components/Meta/Meta';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import {
-  Form,
-  InputDateTimePicker,
-  InputSelect,
-  InputNumber,
-  InputSimpleImageUpload,
-  InputSwitch,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDateTimePicker } from '~/libs/form/inputs/InputDateTimePicker';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { formatDate, fromDisplayUTC, toDisplayUTC } from '~/utils/date-helpers';
 import { showSuccessNotification, showErrorNotification } from '~/utils/notifications';

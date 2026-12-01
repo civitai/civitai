@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('~/server/events', () => ({ eventEngine: {} }));
+const eventEngine = vi.hoisted(() => ({ cleanUpEndedEvents: vi.fn(), dailyReset: vi.fn() }));
+vi.mock('~/server/events', () => ({ eventEngine }));
 vi.mock('~/server/events/points/sync', () => ({ syncEventHats: vi.fn() }));
 
-const { eventEngineLeaderboardUpdate } = await import('~/server/jobs/event-engine-work');
+const { eventEngineEndedEventCleanup, eventEngineLeaderboardUpdate } = await import(
+  '~/server/jobs/event-engine-work'
+);
 const { LONG_QUERY_REQUEST_TIMEOUT_MS } = await import('~/server/clickhouse/client');
 const { REFEREE_CLICKHOUSE_BUDGET_S, SETTLE_LOCK_S } = await import(
   '~/server/events/points/referee'
@@ -33,5 +36,15 @@ describe('event-engine-leaderboard-update job', () => {
   // and its abort, both inside the lock, are what stop it.
   it("gives the referee's ClickHouse client an idle timeout past the whole lock", () => {
     expect(LONG_QUERY_REQUEST_TIMEOUT_MS).toBeGreaterThan(SETTLE_LOCK_S * 1000);
+  });
+});
+
+describe('event-engine-ended-event-cleanup job', () => {
+  // It grants the end-of-event prizes, so it must run hourly.
+  it('runs the ended-event cleanup every hour', async () => {
+    expect(eventEngineEndedEventCleanup.cron).toMatch(/^\d{1,2} \* \* \* \*$/);
+    await eventEngineEndedEventCleanup.run({}).result;
+    expect(eventEngine.cleanUpEndedEvents).toHaveBeenCalledTimes(1);
+    expect(eventEngine.dailyReset).not.toHaveBeenCalled();
   });
 });

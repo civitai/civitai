@@ -13,6 +13,17 @@ export const eventEngineDailyReset = createJob(
   }
 );
 
+// Grants an ended event's prizes within the hour of their last precondition being met. A new name,
+// not the daily job's, because the scheduler keeps an existing name's cron. Half past, off the hour
+// the settle runs on.
+export const eventEngineEndedEventCleanup = createJob(
+  'event-engine-ended-event-cleanup',
+  '30 * * * *',
+  async () => {
+    await eventEngine.cleanUpEndedEvents();
+  }
+);
+
 // The safety net under the hat write-through: repairs and logs any hat the equip path missed. Named
 // apart from the old every-minute sync because the scheduler keeps an existing name's cron.
 export const eventPointsHatReconcile = createJob(

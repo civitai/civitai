@@ -469,6 +469,7 @@ func TestUnresolvedReason(t *testing.T) {
 		{fallback.Newf("session-id-mismatch", "%s", "41"), "session-id-mismatch"},
 		{fallback.New("session-hub-invalid"), "session-cache-miss"},
 		{fallback.Wrap("session-hub-unavailable", errors.New("hub timeout")), "session-cache-miss"},
+		{fallback.Wrap("session-hub-by-id-unavailable", errors.New("hub timeout")), "session-cache-miss"},
 		{fallback.New("session-hub-other"), "other"},
 		{fallback.New("v1-models-block-token"), "other"},
 		{fallback.New("session-cache-missing"), "other"},

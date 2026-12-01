@@ -991,3 +991,49 @@ describe('prompts sent with each file', () => {
     expect(file.additionalInfo[0].endsWith('… [truncated]')).toBe(true);
   });
 });
+
+describe('the reported user, in the CyberTip XML', () => {
+  const reportedUser = (overrides: Record<string, unknown>) =>
+    dbMock.dbRead.user.findUnique.mockImplementation(async ({ where }: { where: { id: number } }) =>
+      where.id === 10
+        ? { id: 10, email: 'mod@example.invalid', name: 'Mod', isModerator: true }
+        : { id: 20, email: 'user@example.invalid', name: 'User', username: 'user', ...overrides }
+    );
+  const sentXml = () => buildReport(submitReport.mock.calls[0][0]);
+
+  beforeEach(() => {
+    dbMock.dbRead.csamReport.findMany.mockReset().mockResolvedValue([]);
+  });
+
+  it('carries the email as a field, the display name, the service and the earlier CyberTips', async () => {
+    reportedUser({ name: 'Shown Name', emailVerified: new Date('2026-01-02T00:00:00Z') });
+    dbMock.dbRead.csamReport.findMany.mockResolvedValue([
+      { reportId: 900 },
+      { reportId: 905 },
+    ] as never);
+
+    await processCsamReport(report('Image', {}, [{ id: 501 }]));
+
+    const xml = sentXml();
+    expect(xml).toMatch(
+      /<personOrUserReportedPerson>\s*<email verified="true"[^>]*>user@example\.invalid<\/email>/
+    );
+    expect(xml).toContain('<espService>Civitai</espService>');
+    expect(xml).toContain('<displayName>Shown Name</displayName>');
+    expect(xml).toMatch(
+      /<priorCTReports>900<\/priorCTReports>\s*<priorCTReports>905<\/priorCTReports>/
+    );
+    expect(xml).not.toContain('Email: user@example.invalid');
+  });
+
+  it('marks an unconfirmed email unverified, and sends no display name that repeats the username', async () => {
+    reportedUser({ name: 'user', emailVerified: null });
+
+    await processCsamReport(report('Image', {}, [{ id: 501 }]));
+
+    const xml = sentXml();
+    expect(xml).toMatch(/<email verified="false"[^>]*>user@example\.invalid<\/email>/);
+    expect(xml).not.toContain('<displayName>');
+    expect(xml).not.toContain('<priorCTReports>');
+  });
+});

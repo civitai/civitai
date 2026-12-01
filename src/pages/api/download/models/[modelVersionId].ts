@@ -294,6 +294,7 @@ export function createModelDownloadHandler(
           getFileForModelVersion({
             ...args,
             user: user,
+            poiOwnerView: credential.ownerView,
             direct,
             attribution: { caller: 'download-route', actor: resolveActorFor(user) },
             redCapable: isRedCapableHost(req.headers.host),

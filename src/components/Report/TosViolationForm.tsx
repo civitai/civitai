@@ -1,6 +1,7 @@
 import { Radio, Stack } from '@mantine/core';
 import { createReportForm } from '~/components/Report/create-report-form';
-import { InputRadioGroup, InputTextArea } from '~/libs/form';
+import { InputRadioGroup } from '~/libs/form/inputs/InputRadioGroup';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
 import {
   REAL_PERSON_VIOLATION,
   TOS_VIOLATIONS,
