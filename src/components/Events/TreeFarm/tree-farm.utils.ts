@@ -14,20 +14,21 @@ export const formatCountdown = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /**
- * Rungs are spaced evenly because the milestone ladder is steeply nonlinear; the fill moves between
- * neighbouring rungs in proportion to trees shipped.
+ * The goal response holds the opened rungs and the next one, in order. The fill runs from the last
+ * opened rung's target to the next rung's.
  */
 export function goalProgress(
   treesShipped: number,
-  milestones: Pick<TreeFarmMilestone, 'at' | 'cosmetic'>[]
+  milestones: Pick<TreeFarmMilestone, 'at' | 'reached' | 'cosmetic'>[]
 ) {
-  const sorted = [...milestones].sort((a, b) => a.at - b.at);
-  const next = sorted.find((m) => m.at > treesShipped) ?? null;
-  const reached = sorted.filter((m) => m.at <= treesShipped).length;
-  const prevAt = reached ? sorted[reached - 1].at : 0;
-  const span = next ? (treesShipped - prevAt) / (next.at - prevAt) : 0;
-  const fraction = sorted.length ? Math.min(1, (reached + span) / sorted.length) : 0;
-  return { next, fraction, remaining: next ? next.at - treesShipped : 0 };
+  const next = milestones.find((m) => !m.reached) ?? null;
+  // No rungs at all is the empty goal shown while loading, not a finished ladder.
+  if (!next) return { next, fraction: milestones.length ? 1 : 0, remaining: 0 };
+  // An empty bar, not a full one: full means every rung is open.
+  if (next.at === null) return { next, fraction: 0, remaining: null };
+  const prevAt = milestones.findLast((m) => m.reached && m.at !== null)?.at ?? 0;
+  const fraction = Math.min(1, Math.max(0, (treesShipped - prevAt) / (next.at - prevAt)));
+  return { next, fraction, remaining: Math.max(0, next.at - treesShipped) };
 }
 
 /**
