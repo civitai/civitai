@@ -194,7 +194,7 @@ export async function recountVersions(versionIds: number[]) {
   if (tooBig.length) throw new Error(`Too many image rows to recount: ${tooBig.join(', ')}`);
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    // primary: as in countNextHour, a replica behind an advance fails all three attempts.
+    // primary: as in countNextHour, a replica behind an advance mismatches the locked watermark.
     const watermark = await dbWrite.$queryRaw<{ value: Watermark }[]>`
       SELECT value FROM "KeyValue" WHERE key = ${WATERMARK_KEY}
     `.then((r) => r[0]?.value);
