@@ -233,8 +233,13 @@ export default function read({ body, author, viewer }) {
 A document's own fault hides that document and the page goes on: `cause: 'error'` when the call
 threw on it, `cause: 'invalid_result'` when its output is not exactly `{ body: <a plain object> }`
 or `{ hide: true }` (an array, `null` or a string body, `hide: false`, another key next to either,
-a Promise, a `toJSON` that throws), or when its body serialises to more than 64 Ki UTF-16 units
-(measured inside the VM; a stored body returned unchanged always fits). A fault that spends the
+a Promise, a `toJSON` that throws), or when its body serialises to more than 64 KiB of UTF-8
+(`MAX_READ_OUTPUT_BYTES`: first as UTF-16 units inside the VM, which bounds the copy out, then as
+UTF-8 bytes on the copy; a stored body returned unchanged always fits). A whole `200` answer is at
+most 8 MiB (`MAX_READ_RESPONSE_BYTES`): not checked at runtime, it follows from 100 results of a
+200-character key and a 64 KiB body each, and a test pins that arithmetic and measures the largest
+answer. As in check mode, a body key named `__proto__` in the request is dropped by validation
+(zod's record), so the hook never sees it. A fault that spends the
 page (its deadline, its heap or its stack) or a module that does not load (a syntax error, a throw
 at module level, an `import`, top-level await, no default export function) is a page fault, so no
 document of a page that faulted is ever served. Fail closed: the caller hides the whole page on
@@ -243,20 +248,56 @@ runner answers 500 `worker_crashed` rather than return a page whose keys do not 
 
 **One runtime per page, one deadline per page.** Each page gets a fresh QuickJS runtime and
 context: the module is compiled once, and every document is called in that context, so module
-state carries from one document to the next WITHIN a page and never to another page. One deadline
-is armed for the whole page: `timeoutMs + docs × READ_DOC_OVERHEAD_MS` (1 ms per document, for
-parsing its input and serialising its output inside the VM), plus the compile allowance as for a
-hook. Each document's input is parsed and its output serialised inside the VM, and its handles
-are disposed before the next document, so a page never holds more than one document in the
-16 MiB heap at once. The backstop is `readBudgetMs` = `timeoutMs + docs × 1 + 30` (runtime setup,
-the compile-only pass and disposal) plus 100 ms.
+state carries from one document to the next WITHIN a page and never to another page. Each
+document's input is parsed and its output serialised inside the VM, and its handles are disposed
+before the next document, so a page never holds more than one document in the 16 MiB heap at once.
 
-Measured (one dev-box run, `RUNNER_BENCH=1`, pool of 1, small documents, n=200, p50 / p99): over
-HTTP, a 1 KiB hook 0.58 / 1.02 ms for 1 document, 1.00 / 1.96 ms for 25, 1.87 / 2.72 ms for 100;
-a 64 KiB hook 2.57 / 4.44, 3.16 / 6.41 and 3.99 / 7.53 ms. The heaviest page the contract allows,
-100 documents of ~63 KiB with a 64 KiB hook at the default `timeoutMs`, took 65 / 94 ms in the
-worker (n=50) against its 150 ms deadline, and 103 / 133 ms over HTTP: a caller reading pages of
-large documents should send a larger `timeoutMs`.
+**Three clocks** (all in `src/limits.ts`):
+
+1. **The author's: `timeoutMs`** (plus the compile allowance, as for a hook), ONE deadline for the
+   whole page. It counts the module's evaluation, every call of the default export, and the
+   serialisation of an output when that ran author code (a `toJSON` or a getter: QuickJS polled
+   the interrupt while serialising) or came out over the cap.
+2. **The runner's per-document work does not count against the author.** Building a document's
+   input, copying it into the VM and parsing it there, serialising an output that ran no author
+   code, copying it out, parsing and validating it, and disposing its handles are measured per
+   document as they happen, and the deadline is pushed back by exactly that time, up to the
+   page's allowance `readHostAllowanceMs` = 0.25 ms per document + 0.1 ms per KiB of the request
+   (measured at about 0.04 ms per KiB for the costliest shape, below: 2.5x headroom). Past the
+   allowance the runner's work spends the author's time, so a much slower host ends a large page
+   as a clean `timeout`, never at the backstop.
+3. **The backstop**, from dispatch: `readBudgetMs` = `timeoutMs` + the allowance + 0.1 ms per KiB
+   for copying the page into the worker and the answer out (structured clone, outside the VM;
+   measured 0.012-0.06 ms per KiB, warm vs cold) + 30 ms (runtime setup, the compile-only pass and
+   allowance, disposal), plus 100 ms. It is above the latest the deadline can reach plus the work
+   outside it, so a page whose hook polls the interrupt, or ends between documents, never reaches
+   it.
+
+**Between documents the page checks the deadline itself**, not only whether the interrupt fired:
+a hook whose per-document work is one native call (which never polls the interrupt, e.g. a large
+`indexOf`) ends as `timeout` at most one document past its deadline instead of running on to the
+backstop and getting its source quarantined. Only a single native call that outruns the backstop
+on its own (e.g. `a.length = 2 ** 32 - 1; a.includes(1)`) still answers 423.
+
+**Large documents and `timeoutMs`.** `timeoutMs` bounds the author's CPU honestly, so what fits a
+page depends on what the hook does per document. Measured (one dev-box run, over HTTP, pool of 1,
+default 50 ms) on the costliest realistic shape, 62.7 KiB documents of ~1,350 small keys each:
+the largest page served was 100 documents for an identity hook (`{ body: d.body }`) and for a
+key-loop redact (copy every key, null some), and 33 for a deep clone
+(`JSON.parse(JSON.stringify(d.body))`, ~1.5 ms of the author's time per document). A caller
+reading pages of large documents through a hook that does real per-key work should send a larger
+`timeoutMs` (up to 500). The benchmark (`RUNNER_BENCH=1`) measures these sizes and times.
+
+Measured (one dev-box run, `RUNNER_BENCH=1`, pool of 1, p50 / p99): small documents over HTTP, a
+1 KiB hook 0.53 / 3.01 ms for 1 document, 0.96 / 1.53 ms for 25, 2.12 / 3.89 ms for 100; a 64 KiB
+hook 2.78 / 5.75, 2.99 / 5.36 and 3.86 / 6.39 ms. 100 documents of one ~63 KiB string each, 64 KiB
+hook, default `timeoutMs`: 64 / 84 ms in the worker, 98 / 121 ms over HTTP (n=50). The realistic
+shape (100 documents of 62.7 KiB, ~1,350 keys each, 6.4 MB request), n=20: identity 277 / 419 ms
+in the worker and 874 / 1,101 ms over HTTP; key-loop redact 288 / 343 and 875 / 963 ms; both
+served 20/20 against a deadline that can reach 703 ms and a backstop of 1,461 ms. Dispatch to
+answer (the backstop's span) for those pages measured 343-807 ms (identity) and 395-444 ms
+(redact). The rest of the HTTP time is the request thread parsing, validating and hashing the
+6.4 MB body and signing the answer, outside any worker.
 
 ### The hook
 
@@ -281,16 +322,16 @@ state, prototype changes, heap objects) carries over from one call to the next.
 
 All bounds live in `src/limits.ts`.
 
-| bound     | value                                                                                                                                                                        | enforced by                                                                                                                                                                                                                      |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| heap      | 16 MiB                                                                                                                                                                       | `runtime.setMemoryLimit`                                                                                                                                                                                                         |
-| stack     | 256 KiB                                                                                                                                                                      | `runtime.setMaxStackSize` (see below)                                                                                                                                                                                            |
-| time      | `timeoutMs`, [1, 500], default 50, evaluation only (a remix replay: 50, its awaits included; a read page: `timeoutMs` + 1 ms per document, for the whole page)               | interrupt handler (uncatchable; `catch`/`finally` cannot resume; a swallowed interrupt still ends as `timeout`)                                                                                                                  |
-| backstop  | `timeoutMs` + 100 ms (a remix call: (50 + 30) ms per replay + 50 ms + 100 ms; a read page: `timeoutMs` + 1 ms per document + 30 ms + 100 ms, 423 and quarantined like remix) | the pool terminates and replaces the worker; answered 500 (a remix call: 423 `quarantined`, and that app's source is refused for 10 minutes, unless the worker used less CPU than the call's budget: then 500 and no quarantine) |
-| per app   | ⌈`MAX_QUEUE` / 4⌉ calls queued plus in flight (remix mode: 4; read mode: 8)                                                                                                  | the pool; past it that app gets 503 while others proceed                                                                                                                                                                         |
-| source    | 64 KiB (a remix app 32 KiB)                                                                                                                                                  | request validation                                                                                                                                                                                                               |
-| body      | 256 KiB (read mode: 8 MiB)                                                                                                                                                   | Fastify `bodyLimit`                                                                                                                                                                                                              |
-| read page | 1..100 documents; an output body at most 64 Ki UTF-16 units                                                                                                                  | request validation; measured inside the VM                                                                                                                                                                                       |
+| bound     | value                                                                                                                                                                                                                                                          | enforced by                                                                                                                                                                                                                      |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| heap      | 16 MiB                                                                                                                                                                                                                                                         | `runtime.setMemoryLimit`                                                                                                                                                                                                         |
+| stack     | 256 KiB                                                                                                                                                                                                                                                        | `runtime.setMaxStackSize` (see below)                                                                                                                                                                                            |
+| time      | `timeoutMs`, [1, 500], default 50, evaluation only (a remix replay: 50, its awaits included; a read page: `timeoutMs` of the author's time for the whole page, the runner's measured per-document work added back up to 0.25 ms per document + 0.1 ms per KiB) | interrupt handler (uncatchable; `catch`/`finally` cannot resume; a swallowed interrupt still ends as `timeout`)                                                                                                                  |
+| backstop  | `timeoutMs` + 100 ms (a remix call: (50 + 30) ms per replay + 50 ms + 100 ms; a read page: `timeoutMs` + 0.25 ms per document + 0.2 ms per KiB of request + 30 ms + 100 ms, 423 and quarantined like remix)                                                    | the pool terminates and replaces the worker; answered 500 (a remix call: 423 `quarantined`, and that app's source is refused for 10 minutes, unless the worker used less CPU than the call's budget: then 500 and no quarantine) |
+| per app   | ⌈`MAX_QUEUE` / 4⌉ calls queued plus in flight (remix mode: 4; read mode: half of `POOL_SIZE`, at least 1)                                                                                                                                                      | the pool; past it that app gets 503 while others proceed                                                                                                                                                                         |
+| source    | 64 KiB (a remix app 32 KiB)                                                                                                                                                                                                                                    | request validation                                                                                                                                                                                                               |
+| body      | 256 KiB (read mode: 8 MiB)                                                                                                                                                                                                                                     | Fastify `bodyLimit`                                                                                                                                                                                                              |
+| read page | 1..100 documents; an output body at most 64 KiB of UTF-8; an answer at most 8 MiB (derived)                                                                                                                                                                    | request validation; UTF-16 units inside the VM, then UTF-8 bytes on the copy                                                                                                                                                     |
 
 - **A fresh QuickJS runtime per call, inside one shared WebAssembly instance per worker.** The
   QuickJS WASM is compiled once per worker and instantiated once; each call creates and disposes
@@ -346,7 +387,9 @@ All bounds live in `src/limits.ts`.
   (cgroup v2 `/sys/fs/cgroup/cpu.max`, rounded up, capped at the cores Node sees), else
   `availableParallelism()`: that alone reports the node's cores, which would start one worker
   per node core in a 1-CPU pod. One app may hold at most `MAX_PER_APP` (default ⌈`MAX_QUEUE` /
-  4⌉ in check mode, 4 in remix mode, 8 in read mode) calls queued plus in flight.
+  4⌉ in check mode, 4 in remix mode, half of `POOL_SIZE` (at least 1) in read mode: a large
+  read page can hold a worker for over a second, so one app never holds every worker) calls
+  queued plus in flight.
 - Worker replacement: a worker that dies while serving, or is terminated by the backstop, is
   replaced at once. A replacement that fails to start is retried with exponential backoff (100 ms
   doubling to 30 s). A worker that fails during the initial start fails startup instead.
@@ -426,4 +469,6 @@ RUNNER_BENCH=1 pnpm --filter @civitai/storage-hook-runner-app exec vitest run sr
 
 It prints `BENCH` lines with per-call p50/p99 (runtime-per-call as the runner does it, a fresh
 instance per call for comparison, end to end over HTTP, and read pages of 1, 25 and 100 documents
-with 1 KiB and 64 KiB hooks) and asserts only correctness.
+with 1 KiB and 64 KiB hooks, and the largest page of realistic 62.7 KiB many-key documents each
+of three hooks is served at) and asserts only correctness. Add `--reporter=verbose --silent=false`
+if your reporter hides passing tests' output.

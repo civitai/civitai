@@ -4,7 +4,7 @@ import { buildApp } from '../app.ts';
 import { SIG_HEADER } from '../limits.ts';
 import { createMetrics } from '../metrics.ts';
 import { HookPool } from '../pool.ts';
-import { readBudgetMs } from '../limits.ts';
+import { MAX_READ_DOCS, readBudgetMs, readHostAllowanceMs } from '../limits.ts';
 import { evaluateReadOn } from '../read.ts';
 import type { ReadPage } from '../read.ts';
 import { QuickJSInstance, compileQuickJS, evaluateHookOn, instantiate } from '../sandbox.ts';
@@ -14,6 +14,7 @@ import {
   checkBody,
   hmac,
   hookInputJson,
+  manyKeyBody,
   readBody,
   readDoc,
   sha256,
@@ -31,7 +32,11 @@ import {
  *     WASM instance per call (the stronger isolation it does not use), at 1 KiB and 64 KiB hooks;
  *   - end to end through Fastify (HMAC verify + sha256 + pool + worker + response signing);
  *   - read pages of 1, 25 and 100 documents with 1 KiB and 64 KiB read hooks (in-process and over
- *     HTTP), and one page of 100 documents of ~63 KiB each, against the page's budget.
+ *     HTTP), and one page of 100 documents of ~63 KiB each, against the page's budget;
+ *   - the REALISTIC large page: 100 documents of 62.7 KiB of ~1,350 small keys each (what a real
+ *     app stores; one long string costs QuickJS almost nothing) under identity, deep-clone and
+ *     key-loop-redact hooks at the default timeoutMs, over HTTP, and the largest page of them each
+ *     hook is served at.
  */
 
 const N = 200;
@@ -61,6 +66,15 @@ function readHookOfSize(bytes: number): string {
 }
 const READ_HOOKS = { '1KiB': readHookOfSize(1024), '64KiB': readHookOfSize(64 * 1024 - 256) };
 const PAGE_SIZES = [1, 25, 100];
+
+/** The realistic read hooks the large-document benchmark runs (as in read.test.ts). */
+const REALISTIC_HOOKS = {
+  identity: 'export default function read(d) { return { body: d.body } }',
+  'deep clone':
+    'export default function read(d) { return { body: JSON.parse(JSON.stringify(d.body)) }; }',
+  'key-loop redact':
+    'export default function read(d) { const o = {}; for (const k of Object.keys(d.body)) o[k] = k.endsWith("_7") ? null : d.body[k]; return { body: o }; }',
+};
 
 function readPage(n: number, body?: (i: number) => Record<string, unknown>): ReadPage {
   return {
@@ -137,13 +151,22 @@ describe.skipIf(process.env.RUNNER_BENCH !== '1')('benchmark (opt-in: RUNNER_BEN
         for (let i = 0; i < N; i++) {
           const t = performance.now();
           const out = await shared.use((qjs) =>
-            evaluateReadOn(qjs, { source, timeoutMs: 500, page })
+            evaluateReadOn(qjs, {
+              source,
+              timeoutMs: 500,
+              page,
+              hostAllowanceMs: readHostAllowanceMs(n, JSON.stringify(page).length),
+            })
           );
           samples.push(performance.now() - t);
           expect(out.result.kind).toBe('docs');
         }
         report(
-          `in-process read ${name} hook, ${n} docs (budget ${readBudgetMs(50, n)} ms)`,
+          `in-process read ${name} hook, ${n} docs (budget ${readBudgetMs(
+            50,
+            n,
+            JSON.stringify(page).length
+          ).toFixed(0)} ms)`,
           samples
         );
       }
@@ -255,8 +278,8 @@ describe.skipIf(process.env.RUNNER_BENCH !== '1')('benchmark (opt-in: RUNNER_BEN
       const docs = readPage(100, (i) => ({ fill, i })).docs;
       const samples: number[] = [];
       const worker: number[] = [];
+      const body = JSON.stringify(readBody(READ_HOOKS['64KiB'], { docs }));
       for (let i = 0; i < 50; i++) {
-        const body = JSON.stringify(readBody(READ_HOOKS['64KiB'], { docs }));
         const t = performance.now();
         const res = await postRead(body);
         samples.push(performance.now() - t);
@@ -264,10 +287,66 @@ describe.skipIf(process.env.RUNNER_BENCH !== '1')('benchmark (opt-in: RUNNER_BEN
         worker.push(res.json().elapsedMs);
       }
       report(
-        `http read 64KiB hook, 100 docs x 63KiB (budget ${readBudgetMs(50, 100)} ms)`,
+        `http read 64KiB hook, 100 docs x 63KiB (budget ${readBudgetMs(
+          50,
+          100,
+          body.length
+        ).toFixed(0)} ms)`,
         samples
       );
       report('http read 64KiB hook, 100 docs x 63KiB (worker elapsedMs)', worker);
     });
+
+    for (const [name, source] of Object.entries(REALISTIC_HOOKS)) {
+      it(`POST /v1/read, ${name} hook, realistic 62.7 KiB many-key documents, default timeoutMs`, async () => {
+        const docs = Array.from({ length: MAX_READ_DOCS }, (_, i) =>
+          readDoc(i, { body: manyKeyBody(i) })
+        );
+        const page = async (n: number) => {
+          const body = JSON.stringify(readBody(source, { docs: docs.slice(0, n) }));
+          const t = performance.now();
+          const res = await postRead(body);
+          const wall = performance.now() - t;
+          expect(res.statusCode).toBe(200);
+          const { result, elapsedMs } = res.json();
+          return { served: result.kind === 'docs', wall, elapsedMs, bytes: body.length };
+        };
+        // The largest page served, by bisection over 1..100 (each probe the median of 5 tries).
+        const servedAt = async (n: number) => {
+          let ok = 0;
+          for (let i = 0; i < 5; i++) if ((await page(n)).served) ok++;
+          return ok >= 3;
+        };
+        let lo = 0;
+        let hi = MAX_READ_DOCS;
+        if (await servedAt(hi)) lo = hi;
+        while (hi - lo > 1) {
+          const mid = Math.floor((lo + hi) / 2);
+          if (await servedAt(mid)) lo = mid;
+          else hi = mid;
+        }
+        // eslint-disable-next-line no-console
+        console.log(`BENCH realistic ${name}: largest page served at timeoutMs 50 = ${lo} docs`);
+        if (lo > 0) {
+          const wall: number[] = [];
+          const worker: number[] = [];
+          let bytes = 0;
+          let served = 0;
+          for (let i = 0; i < 20; i++) {
+            const r = await page(lo);
+            if (r.served) served++;
+            wall.push(r.wall);
+            worker.push(r.elapsedMs);
+            bytes = r.bytes;
+          }
+          const budget = readBudgetMs(50, lo, bytes).toFixed(0);
+          report(
+            `http read realistic ${name}, ${lo} docs, served ${served}/20 (backstop budget ${budget} ms)`,
+            wall
+          );
+          report(`http read realistic ${name}, ${lo} docs (worker elapsedMs)`, worker);
+        }
+      });
+    }
   });
 });

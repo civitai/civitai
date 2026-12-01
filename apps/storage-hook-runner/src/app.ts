@@ -11,6 +11,7 @@ import {
   REMIX_QUARANTINE_MS,
   SIG_HEADER,
   readBudgetMs,
+  readHostAllowanceMs,
   remixBudgetMs,
 } from './limits.ts';
 import type { Metrics } from './metrics.ts';
@@ -174,7 +175,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     reply: FastifyReply,
     schema: z.ZodType<T>,
     maxSourceBytes: number
-  ): { req: string; body: T } | { sent: FastifyReply } => {
+  ): { req: string; body: T; bytes: number } | { sent: FastifyReply } => {
     const raw = request.body;
     if (!Buffer.isBuffer(raw)) {
       return { sent: refuse(reply, '', 'bad_request', 'content-type must be application/json') };
@@ -215,7 +216,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const message = 'sha256(source) does not match sha256';
       return { sent: refuse(reply, req, 'sha_mismatch', message, body.appId) };
     }
-    return { req, body };
+    return { req, body, bytes: raw.length };
   };
 
   /** A pool rejection as its refusal: each is a runner fault, never an author's. */
@@ -365,9 +366,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     app.post('/v1/read', async (request, reply) => {
       const signed = readSigned(request, reply, ReadRequest, MAX_SOURCE_BYTES);
       if ('sent' in signed) return signed.sent;
-      const { req, body } = signed;
+      const { req, body, bytes } = signed;
       const { collection, app: appRef, from, viewer, docs } = body.input;
       const timeoutMs = clampTimeout(body.timeoutMs);
+      // Sized by the request's bytes, which bound the documents' (see the clocks in limits.ts).
+      const hostAllowanceMs = readHostAllowanceMs(docs.length, bytes);
 
       const ran = await runQuarantined(reply, req, body.appId, body.sha256, (admit) =>
         deps.pool.runRead({
@@ -375,7 +378,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
           source: body.source,
           timeoutMs,
           page: { collection, app: appRef, from, viewer, docs },
-          budgetMs: readBudgetMs(timeoutMs, docs.length),
+          hostAllowanceMs,
+          budgetMs: readBudgetMs(timeoutMs, docs.length, bytes),
           admit,
         })
       );

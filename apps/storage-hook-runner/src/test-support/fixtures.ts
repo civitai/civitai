@@ -140,3 +140,29 @@ export function readBody(
     input,
   };
 }
+
+/**
+ * A realistic large stored body: many small keys (strings, numbers, booleans, small nested
+ * objects) up to about `bytes` of JSON, the shape a real app's document takes, NOT one long string
+ * (which costs QuickJS almost nothing to parse and serialise). At the default 62.7 KiB it has
+ * about 1,350 top-level keys. `seed` makes each document's keys and values distinct.
+ */
+export function manyKeyBody(seed: number, bytes = 64_200): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  let size = 2; // {}
+  for (let i = 0; ; i++) {
+    const key = `field_${seed}_${i.toString(36)}`;
+    const value =
+      i % 4 === 0
+        ? `entry ${i} of document ${seed}: lorem ipsum dolor sit amet, consectetur elit`
+        : i % 4 === 1
+        ? seed * 1000 + i + 0.25
+        : i % 4 === 2
+        ? { id: i, tag: `tag-${i % 17}`, on: i % 2 === 0, score: i / 8 }
+        : i % 3 === 0;
+    const entry = JSON.stringify(key).length + 1 + JSON.stringify(value).length + 1;
+    if (size + entry > bytes) return body;
+    body[key] = value;
+    size += entry;
+  }
+}

@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import {
   DEFAULT_MAX_QUEUE,
-  READ_DEFAULT_MAX_PER_APP,
   REMIX_DEFAULT_MAX_PER_APP,
   defaultMaxPerApp,
+  readDefaultMaxPerApp,
 } from './limits.ts';
 
 /**
@@ -14,9 +14,9 @@ import {
 export type RunnerMode = 'check' | 'remix' | 'read';
 const MODES: readonly string[] = ['check', 'remix', 'read'] satisfies RunnerMode[];
 
-function defaultMaxPerAppFor(mode: RunnerMode, maxQueue: number): number {
+function defaultMaxPerAppFor(mode: RunnerMode, maxQueue: number, poolSize: number): number {
   if (mode === 'remix') return REMIX_DEFAULT_MAX_PER_APP;
-  if (mode === 'read') return READ_DEFAULT_MAX_PER_APP;
+  if (mode === 'read') return readDefaultMaxPerApp(poolSize);
   return defaultMaxPerApp(maxQueue);
 }
 
@@ -84,16 +84,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const mode = raw as RunnerMode;
   const maxQueue = int('MAX_QUEUE', DEFAULT_MAX_QUEUE, env);
+  // One worker per CPU the container may use: the cgroup v2 CPU quota when there is one, else
+  // the cores Node sees. POOL_SIZE overrides it.
+  const poolSize = int('POOL_SIZE', poolSizeFromCpuMax(readCpuMax(), availableParallelism()), env);
   return {
     secret,
     mode,
     host: env.HOST || '0.0.0.0',
     port: int('PORT', 8080, env),
     metricsPort: int('METRICS_PORT', 9091, env),
-    // One worker per CPU the container may use: the cgroup v2 CPU quota when there is one, else
-    // the cores Node sees. POOL_SIZE overrides it.
-    poolSize: int('POOL_SIZE', poolSizeFromCpuMax(readCpuMax(), availableParallelism()), env),
+    poolSize,
     maxQueue,
-    maxPerApp: int('MAX_PER_APP', defaultMaxPerAppFor(mode, maxQueue), env),
+    maxPerApp: int('MAX_PER_APP', defaultMaxPerAppFor(mode, maxQueue, poolSize), env),
   };
 }

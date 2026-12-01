@@ -4,19 +4,28 @@ import { buildApp } from '../app.ts';
 import {
   BACKSTOP_MS,
   MAX_READ_BODY_BYTES,
-  MAX_READ_BODY_CHARS,
   MAX_READ_DOCS,
+  MAX_READ_OUTPUT_BYTES,
+  MAX_READ_RESPONSE_BYTES,
   REMIX_QUARANTINE_MS,
   SIG_HEADER,
   SIG_SKEW_SECONDS,
   readBudgetMs,
-  readDeadlineMs,
+  readHostAllowanceMs,
 } from '../limits.ts';
 import { createMetrics } from '../metrics.ts';
 import type { Metrics } from '../metrics.ts';
 import { HookPool } from '../pool.ts';
 import type { ReadDoc } from '../contract.ts';
-import { SECRET, checkBody, hmac, readBody, readDoc, sha256 } from '../test-support/fixtures.ts';
+import {
+  SECRET,
+  checkBody,
+  hmac,
+  manyKeyBody,
+  readBody,
+  readDoc,
+  sha256,
+} from '../test-support/fixtures.ts';
 
 /** `POST /v1/read` through the real Fastify app and the real worker pool. */
 
@@ -184,15 +193,42 @@ describe('POST /v1/read: page faults', () => {
       cause: 'timeout',
       detail: 'interrupted at the deadline',
     });
-    expect(elapsedMs).toBeGreaterThanOrEqual(readDeadlineMs(10, docs.length));
-    expect(elapsedMs).toBeLessThan(readDeadlineMs(10, docs.length) + BACKSTOP_MS / 2);
+    // The author's 10 ms, plus the runner's measured work on documents 1-3 (a fraction of a ms).
+    expect(elapsedMs).toBeGreaterThanOrEqual(10);
+    expect(elapsedMs).toBeLessThan(10 + BACKSTOP_MS / 2);
   });
 
-  it('defaults the page timeout to 50 ms plus 1 ms per document', async () => {
+  it('defaults the page timeout to 50 ms', async () => {
     const { result, elapsedMs } = await read('export default function read() { for (;;) {} }');
     expect(result).toMatchObject({ kind: 'fault', cause: 'timeout' });
-    expect(elapsedMs).toBeGreaterThanOrEqual(53);
-    expect(elapsedMs).toBeLessThan(53 + BACKSTOP_MS / 2);
+    expect(elapsedMs).toBeGreaterThanOrEqual(50);
+    expect(elapsedMs).toBeLessThan(50 + BACKSTOP_MS / 2);
+  });
+
+  // Each document's work is one native call that never polls the interrupt (~5-10 ms here), so
+  // the interrupt never fires: only the deadline check BETWEEN documents ends the page. Without
+  // it the page runs all 100 documents (~0.5-1 s), past the backstop, and answers 423.
+  it('a hook whose per-document work is native ends the page as timeout between documents, not at the backstop', async () => {
+    const source =
+      'export default function read(d) { return { body: { at: "x".repeat(2e6).indexOf("y") } }; }';
+    const docs = Array.from({ length: 100 }, (_, i) => readDoc(i));
+    const terminated = pool.stats().terminated;
+    const res = await post(JSON.stringify(readBody(source, { docs })));
+    expect(res.statusCode).toBe(200);
+    expect(res.json().result).toEqual({
+      kind: 'fault',
+      cause: 'timeout',
+      detail: 'interrupted at the deadline',
+    });
+    expect(res.json().elapsedMs).toBeGreaterThanOrEqual(50);
+    expect(res.json().elapsedMs).toBeLessThan(50 + BACKSTOP_MS);
+    expect(pool.stats().terminated).toBe(terminated);
+    // POSITIVE CONTROL: the same hook over three documents fits the deadline and is served.
+    const few = await read(source, { docs: docs.slice(0, 3) });
+    expect(few.result).toMatchObject({ kind: 'docs' });
+    expect((few.result as { docs: unknown[] }).docs).toEqual(
+      docs.slice(0, 3).map((d) => ({ key: d.key, body: { at: -1 } }))
+    );
   });
 
   // Each call takes 20 ms; under a deadline per document every one would fit its 50 ms.
@@ -205,6 +241,40 @@ describe('POST /v1/read: page faults', () => {
     // POSITIVE CONTROL: two of the same documents fit the page's deadline.
     const two = await read(source, { docs: docs.slice(0, 2), timeoutMs: 50 });
     expect(two.result).toMatchObject({ kind: 'docs' });
+  });
+
+  // Serialising an output is the runner's work, credited to the page, ONLY when it runs no author
+  // code and fits the cap. Both pages below carry 20+ large (one-string, cheap to parse) documents,
+  // so the page's runner allowance is far larger than the time at stake: only the charge decides.
+  const bigCheapDocs = (n: number) =>
+    Array.from({ length: n }, (_, i) => readDoc(i, { body: { fill: 'z'.repeat(63 * 1024) } }));
+
+  it('a toJSON that spends the time while the output is serialised is charged to the author', async () => {
+    // 4 ms of author code per document, all of it inside serialisation: 80 ms of the author's.
+    const source =
+      'export default function read() { return { body: { toJSON() { const t = Date.now(); while (Date.now() - t < 4) {} return {}; } } }; }';
+    const docs = bigCheapDocs(20);
+    const { result } = await read(source, { docs });
+    expect(result).toMatchObject({ kind: 'fault', cause: 'timeout' });
+    // POSITIVE CONTROL: five of the same documents (20 ms) are served.
+    const five = await read(source, { docs: docs.slice(0, 5) });
+    expect(five.result).toMatchObject({ kind: 'docs' });
+  });
+
+  it('serialising an oversized output is charged to the author', async () => {
+    // Built once at module level; each call returns it. Serialising 400 K characters is native (no
+    // poll), ~1.4 ms on a dev box: ~140 ms over the page, far inside its runner allowance (~665 ms).
+    const source =
+      'const S = "x".repeat(4e5); export default function read() { return { body: { s: S } }; }';
+    const docs = bigCheapDocs(100);
+    const { result } = await read(source, { docs });
+    expect(result).toMatchObject({ kind: 'fault', cause: 'timeout' });
+    // POSITIVE CONTROL: two of the same documents fit, each hidden as too large.
+    const two = await read(source, { docs: docs.slice(0, 2) });
+    expect(two.result).toEqual({
+      kind: 'docs',
+      docs: docs.slice(0, 2).map((d) => ({ key: d.key, hide: true, cause: 'invalid_result' })),
+    });
   });
 
   it.each([
@@ -238,13 +308,55 @@ describe('POST /v1/read: invalid output hides that document', () => {
     // `{"s":"` + n x + `"}` serialises to n + 8 characters.
     const source =
       'export default function read(d) { return { body: { s: "x".repeat(d.body.n) } }; }';
-    const at = readDoc(1, { body: { n: MAX_READ_BODY_CHARS - 8 } });
-    const over = readDoc(2, { body: { n: MAX_READ_BODY_CHARS - 7 } });
+    const at = readDoc(1, { body: { n: MAX_READ_OUTPUT_BYTES - 8 } });
+    const over = readDoc(2, { body: { n: MAX_READ_OUTPUT_BYTES - 7 } });
     const { result } = await read(source, { docs: [at, over] });
     const docs = (result as { docs: Record<string, unknown>[] }).docs;
     expect(docs[0].key).toBe(at.key);
-    expect(JSON.stringify(docs[0].body)).toHaveLength(MAX_READ_BODY_CHARS);
+    expect(JSON.stringify(docs[0].body)).toHaveLength(MAX_READ_OUTPUT_BYTES);
     expect(docs[1]).toEqual({ key: over.key, hide: true, cause: 'invalid_result' });
+  });
+
+  // "é" is one UTF-16 unit and two UTF-8 bytes: a body within the cap in units but over it in
+  // bytes is hidden, and one exactly at the cap in bytes is served.
+  it('the output cap is in UTF-8 bytes, not UTF-16 units', async () => {
+    const source =
+      'export default function read(d) { return { body: { s: "é".repeat(d.body.e) + "x".repeat(d.body.x) } }; }';
+    // `{"s":"` + e x é + x x x + `"}`: 8 + 2e + x bytes, 8 + e + x units.
+    const e = 20_000;
+    const at = readDoc(1, { body: { e, x: MAX_READ_OUTPUT_BYTES - 8 - 2 * e } });
+    const over = readDoc(2, { body: { e, x: MAX_READ_OUTPUT_BYTES - 7 - 2 * e } });
+    const { result } = await read(source, { docs: [at, over] });
+    const docs = (result as { docs: Record<string, unknown>[] }).docs;
+    expect(docs[0].key).toBe(at.key);
+    expect(Buffer.byteLength(JSON.stringify(docs[0].body))).toBe(MAX_READ_OUTPUT_BYTES);
+    // Far under the cap in units: only a byte count hides it.
+    expect(JSON.stringify(docs[0].body).length).toBe(MAX_READ_OUTPUT_BYTES - e);
+    expect(docs[1]).toEqual({ key: over.key, hide: true, cause: 'invalid_result' });
+  });
+
+  it(`the largest answer the bounds allow fits MAX_READ_RESPONSE_BYTES (${MAX_READ_RESPONSE_BYTES})`, async () => {
+    // Arithmetic: every result a key of 200 characters that each JSON-escape to 6 bytes
+    // (\u0001), and a body at the cap.
+    const worstDoc = '{"key":"","body":},'.length + 200 * 6 + MAX_READ_OUTPUT_BYTES;
+    const envelope =
+      '{"ts":0000000000,"req":"","result":{"kind":"docs","docs":[]},"elapsedMs":0000000000.000}'
+        .length + 64;
+    expect(MAX_READ_DOCS * worstDoc + envelope).toBeLessThanOrEqual(MAX_READ_RESPONSE_BYTES);
+    // Measured: 100 documents, every key 200 characters, every body exactly at the cap.
+    const source =
+      'export default function read(d) { return { body: { s: "x".repeat(d.body.n) } }; }';
+    const docs = Array.from({ length: MAX_READ_DOCS }, (_, i) =>
+      readDoc(i, {
+        key: `${String(i).padStart(3, '0')}${'k'.repeat(197)}`,
+        body: { n: MAX_READ_OUTPUT_BYTES - 8 },
+      })
+    );
+    const res = await post(JSON.stringify(readBody(source, { docs, timeoutMs: 500 })));
+    expect(res.statusCode).toBe(200);
+    expect(res.json().result.docs.every((d: { body?: unknown }) => d.body)).toBe(true);
+    expect(Buffer.byteLength(res.body)).toBeGreaterThan(MAX_READ_DOCS * MAX_READ_OUTPUT_BYTES);
+    expect(Buffer.byteLength(res.body)).toBeLessThanOrEqual(MAX_READ_RESPONSE_BYTES);
   });
 
   it.each([
@@ -280,6 +392,39 @@ describe('POST /v1/read: invalid output hides that document', () => {
         { key: docs[1].key, body: { ok: docs[1].key } },
       ],
     });
+  });
+});
+
+describe('POST /v1/read: realistic large documents at the default timeoutMs', () => {
+  // 62.7 KiB of many small keys each (~1,350), the shape a real app stores.
+  const bigDocs = (n: number) =>
+    Array.from({ length: n }, (_, i) => readDoc(i, { body: manyKeyBody(i) }));
+
+  // Page sizes: identity at the contract's largest page. The other two do real per-key work in
+  // the author's own time (deep clone ~1.5 ms, key-loop redact ~0.35 ms per document on a dev
+  // box), which `timeoutMs` bounds honestly: on that box the largest page served at the default
+  // 50 ms was 33 documents for deep clone and 100 for redact (the benchmark measures it). Tested
+  // at about a third of that, so a slower CI runner stays green.
+  it.each([
+    ['identity', 100, 'export default function read(d) { return { body: d.body } }'],
+    [
+      'deep clone',
+      10,
+      'export default function read(d) { return { body: JSON.parse(JSON.stringify(d.body)) }; }',
+    ],
+    [
+      'key-loop redact',
+      50,
+      'export default function read(d) { const o = {}; for (const k of Object.keys(d.body)) o[k] = k.endsWith("_7") ? null : d.body[k]; return { body: o }; }',
+    ],
+  ])('a %s hook over %i of them is served', async (_what, n, source) => {
+    const docs = bigDocs(n);
+    const res = await post(JSON.stringify(readBody(source, { docs })));
+    expect(res.statusCode).toBe(200);
+    const { result } = res.json();
+    expect(result.kind).toBe('docs');
+    expect(result.docs).toHaveLength(n);
+    expect(result.docs.every((d: { body?: unknown }) => d.body !== undefined)).toBe(true);
   });
 });
 
@@ -539,10 +684,13 @@ describe('runner faults', () => {
     }
   });
 
-  it('readBudgetMs is timeoutMs + 1 ms per document + 30 ms', () => {
-    expect(readBudgetMs(50, 1)).toBe(81);
-    expect(readBudgetMs(50, 100)).toBe(180);
-    expect(readBudgetMs(500, 100)).toBe(630);
+  it('readHostAllowanceMs is 0.25 ms per document + 0.1 ms per KiB; readBudgetMs adds timeoutMs, 0.1 ms per KiB of transfer and 30 ms', () => {
+    expect(readHostAllowanceMs(1, 1024)).toBe(0.35);
+    expect(readHostAllowanceMs(100, 0)).toBe(25);
+    expect(readHostAllowanceMs(100, 6400 * 1024)).toBe(665);
+    expect(readBudgetMs(50, 1, 1024)).toBeCloseTo(50 + 0.35 + 0.1 + 30, 9);
+    expect(readBudgetMs(50, 100, 6400 * 1024)).toBeCloseTo(50 + 665 + 640 + 30, 9);
+    expect(readBudgetMs(500, 100, MAX_READ_BODY_BYTES)).toBeCloseTo(500 + 844.2 + 819.2 + 30, 9);
   });
 });
 

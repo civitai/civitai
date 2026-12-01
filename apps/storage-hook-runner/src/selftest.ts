@@ -1,3 +1,4 @@
+import { readHostAllowanceMs } from './limits.ts';
 import type { ReadArgs, ReadOutput, ReadPage } from './read.ts';
 import type { RemixArgs, RemixOutput } from './remix.ts';
 import type { EvaluateArgs, EvaluateOutput } from './sandbox.ts';
@@ -132,6 +133,12 @@ const READ_PAGE: ReadPage = {
   })),
 };
 
+/** As the route sizes it, from the page's JSON in place of the request's bytes. */
+const READ_HOST_ALLOWANCE_MS = readHostAllowanceMs(
+  READ_PAGE.docs.length,
+  JSON.stringify(READ_PAGE).length
+);
+
 type ReadSelfTest = {
   name: string;
   source: string;
@@ -168,7 +175,12 @@ export async function runReadSelfTest(
   for (const t of READ_SELF_TESTS) {
     try {
       checks[t.name] = t.ok(
-        await evaluate({ source: t.source, timeoutMs: t.timeoutMs, page: READ_PAGE })
+        await evaluate({
+          source: t.source,
+          timeoutMs: t.timeoutMs,
+          page: READ_PAGE,
+          hostAllowanceMs: READ_HOST_ALLOWANCE_MS,
+        })
       );
     } catch {
       checks[t.name] = false;

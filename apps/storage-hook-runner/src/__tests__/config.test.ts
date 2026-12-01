@@ -30,12 +30,27 @@ describe('loadConfig', () => {
     );
   });
 
-  it('accepts RUNNER_MODE=read, and MAX_PER_APP defaults to 8 there, whatever MAX_QUEUE is', () => {
+  it('accepts RUNNER_MODE=read, and MAX_PER_APP defaults to half the pool there (at least 1), whatever MAX_QUEUE is', () => {
     const read = { STORAGE_HOOK_RUNNER_SECRET: secret, RUNNER_MODE: 'read', MAX_QUEUE: '100' };
-    expect(loadConfig(read)).toMatchObject({ mode: 'read', maxPerApp: 8 });
-    // POSITIVE CONTROL: the same queue in check mode keeps a quarter of it.
-    expect(loadConfig({ ...read, RUNNER_MODE: 'check' }).maxPerApp).toBe(25);
-    expect(loadConfig({ ...read, MAX_PER_APP: '3' }).maxPerApp).toBe(3);
+    for (const [pool, cap] of [
+      ['1', 1],
+      ['2', 1],
+      ['3', 1],
+      ['7', 3],
+      ['16', 8],
+      ['40', 20],
+    ] as const) {
+      expect(loadConfig({ ...read, POOL_SIZE: pool })).toMatchObject({
+        mode: 'read',
+        poolSize: Number(pool),
+        maxPerApp: cap,
+      });
+      // One app can never hold every worker of a pool larger than 1.
+      if (Number(pool) > 1) expect(cap).toBeLessThan(Number(pool));
+    }
+    // POSITIVE CONTROL: the same queue in check mode keeps a quarter of it, whatever the pool.
+    expect(loadConfig({ ...read, POOL_SIZE: '7', RUNNER_MODE: 'check' }).maxPerApp).toBe(25);
+    expect(loadConfig({ ...read, POOL_SIZE: '7', MAX_PER_APP: '3' }).maxPerApp).toBe(3);
   });
 
   it('MAX_PER_APP defaults to 4 in remix mode, whatever MAX_QUEUE is', () => {
