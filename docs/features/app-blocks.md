@@ -1000,11 +1000,18 @@ cost up to 150, your limit for this app is 500`. Unlike the platform per-app cap
   as on the platform one — so a job that reserves 5,000 and bills 200 gives back 4,800
   when it reaches a terminal state.
 
-### Private and unpublished resources
+### Private and unpublished resources, and the `ecosystem` field
 
 An app-built step or workflow that names a Private or unpublished (not Published) version has its
 output capped at PG-13 with mature content refused, as `kind: 'textToImage'` is for any private
 generation; `checkAppStepResources` returns that cap as `capOutput`.
+
+<!-- @stopgap: app-step-ecosystem-cap (this paragraph and the heading's "and the `ecosystem` field") -->
+A step's `ecosystem` field caps it the same way when it names an ecosystem that restricts mature
+generation (the orchestrator's spelling, matched to our ecosystem key ignoring case), whether or not
+the step names a version. An `ecosystem` whose value is not known before the run (another step's
+output, a repeat's item, a formatted reference) caps it too; a plain `$arguments` reference is read
+from the arguments.
 
 ### Generation input images (`kind: 'textToImage'`, `kind: 'step'` and `kind: 'workflow'`)
 
