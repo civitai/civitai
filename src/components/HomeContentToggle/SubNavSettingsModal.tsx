@@ -19,7 +19,7 @@ import { IconArrowsMoveVertical, IconLock } from '@tabler/icons-react';
 import type { ComponentPropsWithoutRef } from 'react';
 import { forwardRef, useRef } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
-import { SortableItem } from '~/components/ImageUpload/SortableItem';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import { navIcons } from '~/components/HomeContentToggle/nav-icons';
 import { isNavEntryVisible, navRegistry } from '~/components/HomeContentToggle/nav-registry';
 import type { NavGroup } from '~/components/HomeContentToggle/nav-registry';
@@ -55,10 +55,9 @@ const NavRow = forwardRef<
           {row.locked ? (
             <IconLock size={18} className="shrink-0 text-gray-6 dark:text-dark-2" />
           ) : (
-            <IconArrowsMoveVertical
-              size={18}
-              className="shrink-0 cursor-grab text-gray-6 dark:text-dark-2"
-            />
+            <SortableItemHandle label={`Reorder ${label}`} className="-m-1 p-1">
+              <IconArrowsMoveVertical size={18} className="text-gray-6 dark:text-dark-2" />
+            </SortableItemHandle>
           )}
           {navIcons[row.key]({ size: 16 })}
           <Text
@@ -76,13 +75,7 @@ const NavRow = forwardRef<
             Always shown
           </Text>
         ) : (
-          // Stop the drag sensor from swallowing the toggle.
-          <Switch
-            checked={!row.hidden}
-            onChange={onToggle}
-            onPointerDown={(e) => e.stopPropagation()}
-            aria-label={`Show ${label}`}
-          />
+          <Switch checked={!row.hidden} onChange={onToggle} aria-label={`Show ${label}`} />
         )}
       </Group>
     </Paper>
@@ -119,7 +112,7 @@ function GroupColumn({
             row.locked ? (
               <NavRow key={row.key} row={row} />
             ) : (
-              <SortableItem key={row.key} id={row.key}>
+              <SortableItem key={row.key} id={row.key} withHandle>
                 <NavRow row={row} onToggle={() => onToggle(row.key)} />
               </SortableItem>
             )
@@ -165,8 +158,8 @@ export default function SubNavSettingsModal() {
   };
   const shown = rows.filter(isReachable);
 
-  // `SortableItem` spreads dnd-kit's `attributes`, which announce the rows as keyboard-reorderable
-  // to a screen reader. Without this sensor that announcement is a lie.
+  // The drag handles carry dnd-kit's `attributes`, which announce them as keyboard-reorderable to a
+  // screen reader. Without this sensor that announcement is a lie.
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })

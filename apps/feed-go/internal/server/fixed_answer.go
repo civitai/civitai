@@ -72,6 +72,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1 != nil && s.V1.Ports.AnswersInput()
 	case nodeanswer.V1ImagesCursor:
 		return s.V1ImagesAnswerCursor
+	case nodeanswer.V1ImagesUserNotFound:
+		return s.V1ImagesServeUsernameMiss
 	case nodeanswer.TRPCOrigin:
 		return s.TRPCAnswerOrigin
 	case nodeanswer.GetAllInputPage:
@@ -119,7 +121,7 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod},
 	EndpointV1Images: {
 		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,
-		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor,
+		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor, nodeanswer.V1ImagesUserNotFound,
 	},
 }
 

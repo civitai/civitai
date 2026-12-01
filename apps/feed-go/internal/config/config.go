@@ -483,6 +483,13 @@ type Config struct {
 	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
 	// is neither the feed's own nor an offset in range (`v1-cursor`).
 	V1ImagesAnswerCursor bool
+	// V1ImagesServeUsernameMiss is FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS (default off): a `/api/v1/images`
+	// `username` the replica misses is read on the primary, as findUserIdByUsername and
+	// getAllImagesUncaptured read dbWrite next: a user there is the creator scope; none is the feed
+	// path's empty page and the legacy path's 404 `User not found` (feed.V1Deps.Primary,
+	// server.Server.V1ImagesServeUsernameMiss). Off, the `v1-username-miss` fallback. Needs the primary
+	// open (ValidateV1ImagesUsernameMiss).
+	V1ImagesServeUsernameMiss bool
 	// V1ImagesServeFeedHydrateEmpty is FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY (default off): a feed
 	// page whose ids the replica hydrates none of is the app's answer to it (the empty page with the
 	// feed's cursor, answerWithoutFeed('rest')) instead of the feed-hydrate-empty fallback.
@@ -848,6 +855,7 @@ func Load() (*Config, error) {
 		V1ImagesAnswerPageLimit:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
 		V1ImagesAnswerFeedRefused:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
 		V1ImagesAnswerCursor:          boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
+		V1ImagesServeUsernameMiss:     boolEnv("FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS", false),
 		V1ImagesServeFeedHydrateEmpty: boolEnv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", false),
 		InfiniteServeFeedHydrateEmpty: boolEnv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", false),
 		TRPCAnswerOrigin:              boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
@@ -1386,6 +1394,16 @@ func (c *Config) ValidateV1ImagesInput() error {
 		return errors.New("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR is on without FEED_GO_V1_IMAGES_ANSWER_CURSOR: the date cursor's 400 is written with the cursor answer that switch turns on")
 	case c.V1ImagesServeOtherMethods && !c.V1ImagesServeMethods:
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS is on without FEED_GO_V1_IMAGES_SERVE_METHODS: the images route decides a method other than GET only with that switch")
+	}
+	return nil
+}
+
+// ValidateV1ImagesUsernameMiss refuses FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS unless the primary is open
+// (primaryOpen, as ValidateInfiniteUsernameMiss reads it): without it every username miss would still
+// fall back, so the setting would claim what it cannot do.
+func (c *Config) ValidateV1ImagesUsernameMiss(primaryOpen bool) error {
+	if c.V1ImagesServeUsernameMiss && !primaryOpen {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
 	}
 	return nil
 }

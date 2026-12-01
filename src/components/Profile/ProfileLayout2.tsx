@@ -1,5 +1,7 @@
 import { trpc } from '~/utils/trpc';
 import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
+import sidebarSurface from '~/components/Profile/ProfileSidebarSurface.module.scss';
+import clsx from 'clsx';
 
 import React, { useMemo } from 'react';
 
@@ -192,9 +194,10 @@ export function ProfileLayout2({
           blockedByThem || deferredShell ? null : (
             <div
               data-profile-sidebar
-              // Redesign, dark theme: the design's dark sidebar, fading darker downwards. A member's
-              // sidebar colour replaces the base (ProfilePageCustomization).
-              className="scroll-area relative min-h-full w-[320px] border-r border-gray-3 bg-gray-0 @max-sm:hidden dark:border-dark-4 dark:bg-dark-6 [&:has([data-profile-redesign])]:overscroll-none dark:[&:has([data-profile-redesign])]:[background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.45)),rgb(28_29_32)]"
+              className={clsx(
+                'scroll-area relative min-h-full w-[320px] border-r border-gray-3 bg-gray-0 @max-sm:hidden dark:border-dark-4 dark:bg-dark-6 [&:has([data-profile-redesign])]:overscroll-none',
+                sidebarSurface.desktop
+              )}
             >
               <ProfileSidebar username={username} />
             </div>

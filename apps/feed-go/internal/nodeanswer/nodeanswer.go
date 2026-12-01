@@ -66,6 +66,10 @@ const (
 	// V1ImagesCursor: the 400 `/api/v1/images` answers a cursor that is neither the feed's own nor an
 	// offset in range (runImageSearch's assertFeedOffsetCursor). FEED_GO_V1_IMAGES_ANSWER_CURSOR.
 	V1ImagesCursor Kind = "v1-images-cursor"
+	// V1ImagesUserNotFound: the 404 `/api/v1/images` answers on the legacy path for a `username` neither
+	// the replica nor the primary has a user for (getAllImagesUncaptured), as handleEndpointError writes
+	// it. Not decided by the request alone (both databases are read). FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS.
+	V1ImagesUserNotFound Kind = "v1-images-user-not-found"
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"

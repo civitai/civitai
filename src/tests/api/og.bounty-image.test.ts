@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { peopleBrowsingTagIds } from '@civitai/shared';
+import { VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 
 /**
  * A bounty's share card shows only an image a signed-out visitor is served on the bounty page.
@@ -11,6 +12,11 @@ import { peopleBrowsingTagIds } from '@civitai/shared';
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+vi.hoisted(() => {
+  process.env.SERVER_DOMAIN_GREEN = 'civitai.com';
+  process.env.SERVER_DOMAIN_RED = 'civitai.red';
+});
 
 // The card fetches its cover over HTTP; the URLs it asks for name the image it picked.
 const fetchMock = vi.fn(async (_url: RequestInfo | URL) => new Response(null, { status: 404 }));
@@ -137,7 +143,7 @@ beforeEach(() => {
   dbMock.dbRead.bountyMetric.findFirst.mockResolvedValue(null);
 });
 
-const cardImage = async (bountyId: number) => {
+const cardImage = async (bountyId: number, headers: Record<string, string> = {}) => {
   const res = {
     status: vi.fn(() => res),
     setHeader: vi.fn(() => res),
@@ -149,7 +155,7 @@ const cardImage = async (bountyId: number) => {
     {
       method: 'GET',
       query: { type: 'bounty', id: String(bountyId) },
-      headers: {},
+      headers,
     } as unknown as NextApiRequest,
     res
   );
@@ -214,5 +220,27 @@ describe('/api/og?type=bounty image', () => {
       user: { username: 'u' },
     });
     expect(await cardImage(CLEAN)).toEqual(['img-clean']);
+  });
+
+  // The bounty page 404s where the 'bounties' flag is off.
+  it('shows no image on a domain without bounties', async () => {
+    expect(await cardImage(CLEAN, { host: 'civitai.com' })).toEqual([]);
+  });
+
+  it('shows the image on a domain with bounties (control)', async () => {
+    expect(await cardImage(CLEAN, { host: 'civitai.red' })).toEqual(['img-clean']);
+  });
+
+  // The card is cached publicly, so a crawler's pick is what every visitor sees.
+  it('passes over a PG13 image for a verified crawler on a mature domain', async () => {
+    expect(
+      await cardImage(PG13_FIRST, { host: 'civitai.red', [VERIFIED_BOT_HEADER]: 'googlebot' })
+    ).toEqual(['img-after-pg-thirteen']);
+  });
+
+  it('shows a PG image for a verified crawler on a mature domain (control)', async () => {
+    expect(
+      await cardImage(CLEAN, { host: 'civitai.red', [VERIFIED_BOT_HEADER]: 'googlebot' })
+    ).toEqual(['img-clean']);
   });
 });
