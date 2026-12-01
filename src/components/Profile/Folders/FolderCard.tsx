@@ -189,7 +189,7 @@ export function FolderCard({
                     i === 0 ? '-rotate-6' : 'rotate-[4deg]'
                   )}
                 >
-                  <FolderThumb item={sheet} width={320} />
+                  <FolderThumb item={sheet} width={320} aspect={7 / 9} />
                 </div>
               ))}
               <div ref={topCard} className="relative z-10">
