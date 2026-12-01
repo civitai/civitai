@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
+  SkyBlend,
   TreeFarmBoard,
   TreeFarmMine,
   TreeFarmStarter,
@@ -169,4 +170,28 @@ export function useClaimStarter() {
     setPending(false);
   };
   return { claim, pending };
+}
+
+const NEUTRAL_SKY: SkyBlend = { from: 'night', to: 'night', blend: 0 };
+
+// Becomes skyBlendAt(new Date()) from north-pole-time.ts. Neutral until mounted so the server and
+// the first client render agree; then re-read every minute. `?sky=dawn|day|dusk|night|day-dusk`
+// previews a band or the midpoint of a blend while the real clock is stubbed.
+const PREVIEW: Record<string, SkyBlend> = {
+  dawn: { from: 'dawn', to: 'dawn', blend: 0 },
+  day: { from: 'day', to: 'day', blend: 0 },
+  dusk: { from: 'dusk', to: 'dusk', blend: 0 },
+  'night-dawn': { from: 'night', to: 'dawn', blend: 0.5 },
+  'day-dusk': { from: 'day', to: 'dusk', blend: 0.5 },
+};
+export function useSkyBlend(): SkyBlend {
+  const [sky, setSky] = useState<SkyBlend>(NEUTRAL_SKY);
+  useEffect(() => {
+    const read = () =>
+      setSky(PREVIEW[new URLSearchParams(window.location.search).get('sky') ?? ''] ?? NEUTRAL_SKY);
+    read();
+    const id = setInterval(read, 60_000);
+    return () => clearInterval(id);
+  }, []);
+  return sky;
 }

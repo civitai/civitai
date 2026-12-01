@@ -85,8 +85,8 @@ export function StickerPlacementTray({
   imageNsfwLevel: number;
 }) {
   const currentUser = useCurrentUser();
-  const { sticker: owned, isLoading } = useOwnedSticker();
   const isTree = useIsTreeFarmImage(imageId);
+  const { sticker: owned, isLoading } = useOwnedSticker({ includeOrnaments: isTree });
   const { data: mine } = useTreeFarmMine(isTree);
   const ornaments = useMemo(() => (isTree ? ornamentTray(mine) : null), [isTree, mine]);
   const sticker = useMemo(

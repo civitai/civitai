@@ -1,20 +1,24 @@
 import { Container } from '@mantine/core';
-import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
 import clsx from 'clsx';
 import { Text } from '@mantine/core';
-import { TREE_FARM_ART } from './tree-farm.types';
 import { TreeFarmGoalBar } from './TreeFarmGoalBar';
 import { TreeFarmGoalSection } from './TreeFarmGoalSection';
 import { TreeFarmLeaderboardPreview } from './TreeFarmLeaderboardPreview';
 import { TreeFarmLineSection } from './TreeFarmLineSection';
 import { TreeFarmOrnamentsSection } from './TreeFarmOrnamentsSection';
+import { TreeFarmSkyArt } from './TreeFarmSkyArt';
 import { TreeFarmShippedSection } from './TreeFarmShippedSection';
 import { TreeFarmShopSection } from './TreeFarmShopSection';
-import { useTreeFarmGoal, useTreeFarmLine, useTreeFarmMyMilestones } from './tree-farm.data';
+import {
+  useSkyBlend,
+  useTreeFarmGoal,
+  useTreeFarmLine,
+  useTreeFarmMyMilestones,
+} from './tree-farm.data';
 
 export function TreeFarmEventPage() {
   const currentUser = useCurrentUser();
@@ -22,6 +26,7 @@ export function TreeFarmEventPage() {
   const { data: line } = useTreeFarmLine();
   const { data: goal } = useTreeFarmGoal();
   const { data: mine } = useTreeFarmMyMilestones();
+  const sky = useSkyBlend();
   const utils = trpc.useUtils();
 
   return (
@@ -36,19 +41,12 @@ export function TreeFarmEventPage() {
               className="relative aspect-[4/3] w-full @md:absolute @md:inset-0 @md:aspect-auto"
               data-testid="hero-art"
             >
-              <EdgeMedia
-                src={TREE_FARM_ART.home}
-                width={900}
-                className="absolute inset-0 size-full object-cover @md:hidden"
-                fetchPriority="high"
-                alt=""
-              />
-              <EdgeMedia
-                src={TREE_FARM_ART.hero}
+              <TreeFarmSkyArt art="home" sky={sky} width={900} className="@md:hidden" />
+              <TreeFarmSkyArt
+                art="hero"
+                sky={sky}
                 width={1600}
-                className="absolute inset-0 hidden size-full object-cover object-right @md:block"
-                fetchPriority="high"
-                alt=""
+                className="hidden object-right @md:block"
               />
               <div
                 aria-hidden
