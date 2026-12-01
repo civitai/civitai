@@ -137,9 +137,4 @@ func (s *Sources) ImageTags(ctx context.Context, imageIDs []int, viewerID int, i
 	return imageTagsFrom(imageIDs, got, votes)
 }
 
-// ImageResources is imageResourcesCache.fetch for the public images endpoint.
-func (s *Sources) ImageResources(ctx context.Context, imageIDs []int) (map[int][]ImageResource, error) {
-	imageIDs = Unique(imageIDs)
-	got, writable := s.read(ctx, KeyImageResources, imageIDs, 0)
-	return s.imageResourcesFrom(ctx, imageIDs, got, writable)
-}
+// ImageResources is production code now (resources.go: image.getInfinite's includeBaseModel).

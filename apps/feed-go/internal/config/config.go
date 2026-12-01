@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
@@ -87,6 +88,14 @@ type Config struct {
 	// Pprof is FEED_GO_PPROF (default off): serve net/http/pprof under /debug/pprof/ on the internal
 	// listener only (never the public one).
 	Pprof bool
+	// HeapDump is FEED_GO_HEAP_DUMP (default off): take one heap profile when the live heap crosses
+	// HeapDumpThresholdMiB, at most once an hour, served on the internal listener at
+	// /debug/heapdump/latest and logged (internal/heapdump). Off, nothing is started or mounted.
+	HeapDump bool
+	// HeapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB (default 250): the live heap, MiB, above
+	// which HeapDump takes its profile. With HeapDump on, a set value that is not an integer in
+	// [1, 1048576] refuses to start.
+	HeapDumpThresholdMiB int
 	// ServeModelGetAll is FEED_GO_SERVE_MODEL_GETALL (default off): compute `model.getAll` on the public
 	// route (`/api/trpc/model.getAll`). Off, every request there is the `model-getall-off` fallback,
 	// proxied to the Node app unchanged.
@@ -222,6 +231,35 @@ type Config struct {
 	// `image.getInfinite` request with `postIds` (feed.InfinitePorts). Off, such a request is the
 	// `input-postIds` fallback, as before the port.
 	InfiniteServeInputPostIDs bool
+	// InfiniteServeInputNotPublished is FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED (default off): compute an
+	// `image.getInfinite` request with a truthy `notPublished` (the unpublished view; the feed mapper's `visibility=unpublished`) (feed.InfinitePorts.NotPublished). Off, such a request is the
+	// `input-notPublished` fallback, as before the port.
+	InfiniteServeInputNotPublished bool
+	// InfiniteServeInputScheduled is FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED (default off): compute an
+	// `image.getInfinite` request with a truthy `scheduled` (the viewer's own scheduled posts; the feed mapper's `visibility=scheduled`) (feed.InfinitePorts.Scheduled). Off, such a request is the
+	// `input-scheduled` fallback, as before the port.
+	InfiniteServeInputScheduled bool
+	// InfiniteServeInputJumpTo is FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO (default off): compute an
+	// `image.getInfinite` request with `jumpTo` (a creator's chronological feed started at a month) (feed.InfinitePorts.JumpTo). Off, such a request is the
+	// `input-jumpTo` fallback, as before the port.
+	InfiniteServeInputJumpTo bool
+	// InfiniteServeInputIncludeBaseModel is FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL (default off): compute an
+	// `image.getInfinite` request with `includeBaseModel` (each image's resources from imageResourcesCache) (feed.InfinitePorts.IncludeBaseModel). Off, such a request is the
+	// `input-includeBaseModel` fallback, as before the port.
+	InfiniteServeInputIncludeBaseModel bool
+	// InfiniteServeInputHidden is FEED_GO_INFINITE_SERVE_INPUT_HIDDEN (default off): compute an
+	// `image.getInfinite` request with `hidden` (the signed-in viewer's Hide engagements, on Postgres) (feed.InfinitePorts.Hidden). Off, such a request is the
+	// `input-hidden` fallback, as before the port.
+	InfiniteServeInputHidden bool
+	// InfiniteServeInputImageID is FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID (default off): compute an
+	// `image.getInfinite` request with `imageId` (one image by id, on Postgres) (feed.InfinitePorts.ImageID). Off, such a request is the
+	// `input-imageId` fallback, as before the port.
+	InfiniteServeInputImageID bool
+	// InfiniteServeInputUnknownKey is FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY (default off): compute an
+	// `image.getInfinite` request with one of the keys outside getInfiniteImagesSchema production sends
+	// (deleted, id, imageIds, includeMeta, nsfw), read as absent as zod strips it (any other unknown key still falls back) (feed.InfinitePorts.UnknownKey). Off, such a request is the
+	// `input-unknown-key` fallback, as before the port.
+	InfiniteServeInputUnknownKey bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -367,6 +405,23 @@ type Config struct {
 	// page depends only on `read`; feed.InfinitePorts.CollectionContributor). Off, it is the
 	// `collection-contributor` fallback, as before.
 	InfiniteServeCollectionContributor bool
+	// InfiniteAnswerFeedRefused is FEED_GO_INFINITE_ANSWER_FEED_REFUSED (default off): image.getInfinite's
+	// BAD_REQUEST to a feed query the mapper rejects (a sort the feed lacks, a page past the deep offset,
+	// an unparsed cursor), answerWithoutFeed's own message (server.Server.InfiniteAnswerFeedRefused). Off,
+	// the `feed-<reason>` fallback.
+	InfiniteAnswerFeedRefused bool
+	// InfiniteServeUsernameMiss is FEED_GO_INFINITE_SERVE_USERNAME_MISS (default off): a `username` the
+	// replica misses is read on the primary (findUserIdByUsername); none there is the feed path's 404
+	// (feed.InfiniteDeps.Primary, server.Server.InfiniteServeUsernameMiss). Off, or without the primary open, the `username-miss` fallback.
+	InfiniteServeUsernameMiss bool
+	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): a `sort` outside
+	// ImageSort gets the input schema's 400 BAD_REQUEST, this service's message, once the viewer resolves
+	// (server.Server.InfiniteAnswerInputSort). Off, the `input-sort` fallback.
+	InfiniteAnswerInputSort bool
+	// InfiniteServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (default off): an
+	// image.getInfinite `include` holding 'metaSelect' is answered with each image's imageMetaCache
+	// value as its `meta` (feed.InfinitePorts.MetaSelect). Off, it is the `input-include` fallback.
+	InfiniteServeIncludeMetaSelect bool
 	// V1ImagesIgnoreUnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS (default off): on `GET
 	// /api/v1/images`, a query key outside imagesEndpointSchema is ignored, as zod strips it, and kept
 	// in `nextPage` (req.query), v1-models' policy (feed.V1Ports.UnknownKeys). Off, it is the
@@ -399,6 +454,13 @@ type Config struct {
 	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
 	// is neither the feed's own nor an offset in range (`v1-cursor`).
 	V1ImagesAnswerCursor bool
+	// V1ImagesServeFeedHydrateEmpty is FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY (default off): a feed
+	// page whose ids the replica hydrates none of is the app's answer to it (the empty page with the
+	// feed's cursor, answerWithoutFeed('rest')) instead of the feed-hydrate-empty fallback.
+	V1ImagesServeFeedHydrateEmpty bool
+	// InfiniteServeFeedHydrateEmpty is FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY (default off): the same
+	// on image.getInfinite (answerWithoutFeed('website'): `{ items: [], nextCursor, source: 'feed' }`).
+	InfiniteServeFeedHydrateEmpty bool
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: the public tRPC routes' 401 to a request with no
 	// credential from an origin the allow-list does not hold. Only in front of a production build.
 	TRPCAnswerOrigin bool
@@ -406,7 +468,8 @@ type Config struct {
 	// request the app certainly refuses (a malformed input envelope, an absent input, a model.getAll
 	// input its schema refuses, a credentialed caller from an origin the app does not accept) with the
 	// app's status and tRPC code and this service's own message, instead of handing it back. A
-	// malformed envelope is answered 400 where the app answers 500 (deliberate). Like
+	// malformed envelope is answered 400, as the app answers it, except a primitive `json` (the app's
+	// 500, measured: DESIGN.md §6.3.1). Like
 	// FEED_GO_TRPC_ANSWER_ORIGIN, only in front of a production build of the app (its origin 401s; any
 	// other build accepts every origin).
 	TRPCAnswerMalformed bool
@@ -688,6 +751,7 @@ func Load() (*Config, error) {
 		CoverageNext:                     boolEnv("FEED_GO_GENERATION_COVERAGE_NEXT", true),
 		LoadingOpenToAll:                 boolEnv("FEED_GO_GENERATION_LOADING_OPEN_TO_ALL", true),
 		Pprof:                            boolEnv("FEED_GO_PPROF", false),
+		HeapDump:                         boolEnv("FEED_GO_HEAP_DUMP", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
@@ -695,8 +759,15 @@ func Load() (*Config, error) {
 		InfiniteServeGallerySettingsMiss: boolEnv("FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", false),
 		V1ImagesServeGallerySettingsMiss: boolEnv("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", false),
 
-		InfiniteServeInputPostIDs: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", false),
-		InfiniteServeInputHubID:   boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", false),
+		InfiniteServeInputPostIDs:          boolEnv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", false),
+		InfiniteServeInputHubID:            boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", false),
+		InfiniteServeInputNotPublished:     boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED", false),
+		InfiniteServeInputScheduled:        boolEnv("FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED", false),
+		InfiniteServeInputJumpTo:           boolEnv("FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO", false),
+		InfiniteServeInputIncludeBaseModel: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL", false),
+		InfiniteServeInputHidden:           boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HIDDEN", false),
+		InfiniteServeInputImageID:          boolEnv("FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID", false),
+		InfiniteServeInputUnknownKey:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
@@ -723,23 +794,29 @@ func Load() (*Config, error) {
 		V1NodeTimeoutParity:                 boolEnv("FEED_GO_V1_NODE_TIMEOUT_PARITY", false),
 		ServeCrawlers:                       boolEnv("FEED_GO_SERVE_CRAWLERS", false),
 		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
+		InfiniteAnswerFeedRefused:           boolEnv("FEED_GO_INFINITE_ANSWER_FEED_REFUSED", false),
+		InfiniteServeUsernameMiss:           boolEnv("FEED_GO_INFINITE_SERVE_USERNAME_MISS", false),
+		InfiniteAnswerInputSort:             boolEnv("FEED_GO_INFINITE_ANSWER_INPUT_SORT", false),
+		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
 		AnswerRegionBlocked: boolEnv("FEED_GO_ANSWER_REGION_BLOCKED", false),
 
-		V1ModelsAnswerMethod:       boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
-		V1ModelsIDServeMethods:     boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
-		V1ImagesServeMethods:       boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
-		V1ModelsAnswerAuthOnly:     boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
-		V1ModelsAnswerPageLimit:    boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
-		V1ImagesAnswerPageLimit:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
-		V1ImagesAnswerFeedRefused:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
-		V1ImagesAnswerCursor:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
-		TRPCAnswerOrigin:           boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
-		TRPCAnswerMalformed:        boolEnv("FEED_GO_TRPC_ANSWER_MALFORMED", false),
-		InfiniteServeInputEnvelope: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
-		WriteDevalue:               trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
-		ImageLocation:              os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
+		V1ModelsAnswerMethod:          boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
+		V1ModelsIDServeMethods:        boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
+		V1ImagesServeMethods:          boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
+		V1ModelsAnswerAuthOnly:        boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
+		V1ModelsAnswerPageLimit:       boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerPageLimit:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerFeedRefused:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
+		V1ImagesAnswerCursor:          boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
+		V1ImagesServeFeedHydrateEmpty: boolEnv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", false),
+		InfiniteServeFeedHydrateEmpty: boolEnv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", false),
+		TRPCAnswerOrigin:              boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
+		TRPCAnswerMalformed:           boolEnv("FEED_GO_TRPC_ANSWER_MALFORMED", false),
+		InfiniteServeInputEnvelope:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
+		WriteDevalue:                  trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
+		ImageLocation:                 os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
 		GetAllServeInputIDs:                   boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
 		GetAllServeInputFollowed:              boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),
@@ -879,6 +956,9 @@ func Load() (*Config, error) {
 	}
 	if c.DatabaseURL == "" {
 		return nil, errors.New("DATAPACKET_DATABASE_RO_URL, DATABASE_REPLICA_URL or DATABASE_URL is required")
+	}
+	if c.HeapDumpThresholdMiB, err = heapDumpThresholdMiB(c.HeapDump); err != nil {
+		return nil, err
 	}
 	if c.EvalCapture {
 		c.EvalClickHouseURL = os.Getenv("FEED_GO_EVAL_CLICKHOUSE_URL")
@@ -1130,6 +1210,40 @@ func primaryWrites(w hydrate.WriteSet) []string {
 	return out
 }
 
+// DefaultHeapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB's default; maxHeapDumpThresholdMiB
+// (1 TiB) bounds it so HeapDumpThresholdBytes cannot overflow.
+const (
+	DefaultHeapDumpThresholdMiB = 250
+	maxHeapDumpThresholdMiB     = 1 << 20
+)
+
+// HeapDumpThresholdBytes is HeapDumpThresholdMiB in bytes. Out of range (a Config not built by
+// Load) it is the largest uint64, a threshold no heap crosses: never 0, which would dump on any heap.
+func (c *Config) HeapDumpThresholdBytes() uint64 {
+	if c.HeapDumpThresholdMiB <= 0 || c.HeapDumpThresholdMiB > maxHeapDumpThresholdMiB {
+		return math.MaxUint64
+	}
+	return uint64(c.HeapDumpThresholdMiB) << 20
+}
+
+// heapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB: the default when unset; with the switch on,
+// a set value must be a positive integer (a typo must not arm the dump at a threshold nobody chose).
+// With the switch off the value is unused and never refuses a start.
+func heapDumpThresholdMiB(on bool) (int, error) {
+	v := strings.TrimSpace(os.Getenv("FEED_GO_HEAP_DUMP_THRESHOLD_MIB"))
+	if v == "" {
+		return DefaultHeapDumpThresholdMiB, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 || n > maxHeapDumpThresholdMiB {
+		if on {
+			return 0, fmt.Errorf("FEED_GO_HEAP_DUMP_THRESHOLD_MIB=%q: want a positive integer (MiB) up to %d", v, maxHeapDumpThresholdMiB)
+		}
+		return DefaultHeapDumpThresholdMiB, nil
+	}
+	return n, nil
+}
+
 func boolEnv(k string, def bool) bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv(k)))
 	switch v {
@@ -1209,4 +1323,14 @@ func tierMetadataKey() string {
 		return v
 	}
 	return "tier"
+}
+
+// ValidateInfiniteUsernameMiss refuses FEED_GO_INFINITE_SERVE_USERNAME_MISS unless the primary is open
+// (primaryOpen, as V1Models.ValidateUsernameMiss reads it): without it every username miss would still
+// fall back, so the setting would claim what it cannot do.
+func (c *Config) ValidateInfiniteUsernameMiss(primaryOpen bool) error {
+	if c.InfiniteServeUsernameMiss && !primaryOpen {
+		return errors.New("FEED_GO_INFINITE_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
+	}
+	return nil
 }

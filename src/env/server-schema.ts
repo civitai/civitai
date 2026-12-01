@@ -407,7 +407,8 @@ export const serverSchema = z
     // deployment config. Unset: the selector skips its run when the exclusion flag is on.
     CURATION_HEAD_JSON: z.string().optional(),
     CURATION_PREEMPT_POLICY: z.string().optional(),
-    // Private excluded tag ids for the selector's gate, comma-separated. Unset: the selector skips.
+    // Private excluded tag ids for the selector's gate, comma-separated. Unset: the selector skips
+    // unless the exclusion flag is off.
     CURATION_EXCLUDED_TAG_IDS: z.string().optional(),
     CLICKHOUSE_HOST: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_USERNAME: isProd ? z.string() : z.string().optional(),
@@ -642,6 +643,9 @@ export const serverSchema = z
     ORCHESTRATOR_ENDPOINT: isProd ? z.url() : z.url().optional(),
     ORCHESTRATOR_MODE: z.string().default('dev'),
     ORCHESTRATOR_ACCESS_TOKEN: z.string().default(''),
+    // The site's auth-hub service client for orchestrator calls; when set, replaces ORCHESTRATOR_ACCESS_TOKEN.
+    ORCHESTRATOR_CLIENT_ID: z.string().optional(),
+    ORCHESTRATOR_CLIENT_SECRET: z.string().optional(),
     // The orchestrator's own credential for the mini model-version endpoint's epoch arm. Unset: inert.
     ORCHESTRATOR_SERVICE_TOKEN: z.string().optional(),
     // Local-dev opt-in for /api/training-studio/host to hand the shared ORCHESTRATOR_ACCESS_TOKEN

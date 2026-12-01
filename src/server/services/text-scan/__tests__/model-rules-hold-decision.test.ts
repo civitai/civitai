@@ -60,7 +60,7 @@ const asRawSql = (strings: TemplateStringsArray, values: unknown[]) =>
 // Only the columns the decision reads and writes, added to the "Model" the label store fixture creates.
 const MODEL_TABLE = `ALTER TABLE "Model"
   ADD COLUMN "status" TEXT NOT NULL, ADD COLUMN "availability" TEXT NOT NULL DEFAULT 'Public',
-  ADD COLUMN "deletedAt" TIMESTAMP(3), ADD COLUMN "nsfw" BOOLEAN NOT NULL DEFAULT false, ADD COLUMN "meta" JSONB`;
+  ADD COLUMN "deletedAt" TIMESTAMP(3), ADD COLUMN "nsfw" BOOLEAN NOT NULL DEFAULT false`;
 
 // Only the columns the one-pending migration reads to pick a survivor.
 const ENTITY_MODERATION_STUB = `CREATE TABLE "EntityModeration" (

@@ -152,8 +152,6 @@
       /* Mantine sets the button colour inline, so only !important reaches it. */
       color: var(--mantine-color-anchor) !important;
     }
-    /* Frosted over a member's page background, so it shows through as texture (see ProfilePageCustomization). */
-    backdrop-filter: var(--profile-card-blur, none);
   }
 
   & .title {

@@ -1436,33 +1436,43 @@ export const TOKEN_WAIT_TIMEOUT_MS = 15_000;
 export const DEV_TUNNEL_READY_TIMEOUT_MS = 30_000;
 
 /**
+ * How many automatic attempts a `timeout` on the DEV TUNNEL may schedule.
+ *
+ * One automatic attempt: a reload re-keys the iframe and restarts every module
+ * download, so the long window stays the main wait; one retry covers a new app's
+ * first compile, which the dev server then has cached. A second timeout settles
+ * on the dev-server copy with the manual Retry.
+ */
+export const DEV_TUNNEL_TIMEOUT_AUTO_RETRIES = 1;
+
+/**
  * How a surface waits for BLOCK_READY. Produced ONLY by `readyWaitPolicyFor`.
  *
  *  - `readyTimeoutMs`     — the readiness window. Throughout it the init controller
  *                           keeps re-posting BLOCK_INIT to the SAME frame.
- *  - `autoRetryOnTimeout` — whether a `timeout` terminal schedules an automatic
- *                           attempt. An automatic attempt RELOADS the frame (re-keys
- *                           the iframe), which for a dev server restarts every module
- *                           download — so on the dev tunnel the long window above IS
- *                           the retry, and a timeout after it settles immediately.
+ *  - `timeoutAutoRetries` — how many automatic attempts a `timeout` terminal may
+ *                           schedule: a `timeout` arriving after that many
+ *                           automatic attempts this mount (of any cause) settles.
+ *                           `MAX_AUTO_RETRIES` everywhere but the dev tunnel
+ *                           (`DEV_TUNNEL_TIMEOUT_AUTO_RETRIES`, see there for why).
  *                           Other terminals (`fatal`, auth) are unaffected.
  *  - `timeoutCopy`        — which `BlockFallback` copy a `timeout` renders.
  */
 export type ReadyWaitPolicy = {
   readyTimeoutMs: number;
-  autoRetryOnTimeout: boolean;
+  timeoutAutoRetries: number;
   timeoutCopy: 'default' | 'dev-server';
 };
 
 const DEFAULT_READY_WAIT_POLICY: ReadyWaitPolicy = {
   readyTimeoutMs: BLOCK_READY_TIMEOUT_MS,
-  autoRetryOnTimeout: true,
+  timeoutAutoRetries: MAX_AUTO_RETRIES,
   timeoutCopy: 'default',
 };
 
 const DEV_TUNNEL_READY_WAIT_POLICY: ReadyWaitPolicy = {
   readyTimeoutMs: DEV_TUNNEL_READY_TIMEOUT_MS,
-  autoRetryOnTimeout: false,
+  timeoutAutoRetries: DEV_TUNNEL_TIMEOUT_AUTO_RETRIES,
   timeoutCopy: 'dev-server',
 };
 
@@ -1513,8 +1523,9 @@ export function readyWaitPolicyFor(surface: BlockHostSurface): ReadyWaitPolicy {
  * every surface EXCEPT the dev tunnel (`DEV_TUNNEL_READY_TIMEOUT_MS`, see
  * `readyWaitPolicyFor`). A dev-tunnel launch that succeeds within its FIRST
  * attempt (token wait + 30 s) is always inside the sample cap — a test pins that.
- * A dev-tunnel launch that also needed an automatic attempt (an auth re-mint, or a
- * `fatal` remount) can run past the cap; that sample is DROPPED (never clamped).
+ * A dev-tunnel launch that also needed an automatic attempt (an auth re-mint, a
+ * `fatal` remount, or its one `timeout` retry) can run past the cap; that sample
+ * is DROPPED (never clamped).
  * Accepted: the dev tunnel's latency measures the author's own dev server and
  * tunnel, not the platform. (This bound covers the AUTOMATIC path only on every
  * surface — repeated manual Retry can exceed it anywhere; see
@@ -1624,8 +1635,8 @@ export type AutoRetryDecision =
  *
  * Returns `{kind:'none'}` — i.e. the host has SETTLED on this terminal state — when:
  *   - the status is non-terminal (loading/ready) or not auto-retryable;
- *   - the status is `timeout` and the surface's policy says not to retry it
- *     (`autoRetryOnTimeout:false` — the dev tunnel);
+ *   - the status is `timeout` and the surface's timeout budget is spent
+ *     (`timeoutAutoRetries` — one on the dev tunnel);
  *   - the total attempt budget is spent;
  *   - the status is an AUTH terminal and either (a) the re-mint budget is spent,
  *     or (b) no re-mint is wired (`canRemint:false`). In both cases a further
@@ -1641,15 +1652,17 @@ export function decideAutoRetry(args: {
   /** Whether the host actually has a token re-mint available (`onRetryToken`). */
   canRemint: boolean;
   /**
-   * Whether a `timeout` terminal may be auto-retried — `readyWaitPolicyFor(surface)`.
-   * `false` on the dev tunnel, whose long ready window already was the wait.
-   * Omitted = `true` (every other surface, unchanged).
+   * How many automatic attempts a `timeout` terminal may schedule —
+   * `readyWaitPolicyFor(surface).timeoutAutoRetries`: compared with `attempts`,
+   * so a `timeout` after that many automatic attempts settles.
+   * `DEV_TUNNEL_TIMEOUT_AUTO_RETRIES` (1) on the dev tunnel. Omitted =
+   * `MAX_AUTO_RETRIES` (every other surface, unchanged).
    */
-  autoRetryOnTimeout?: boolean;
+  timeoutAutoRetries?: number;
 }): AutoRetryDecision {
-  const { status, attempts, reminted, canRemint, autoRetryOnTimeout = true } = args;
+  const { status, attempts, reminted, canRemint, timeoutAutoRetries = MAX_AUTO_RETRIES } = args;
   if (!isAutoRetryableStatus(status)) return { kind: 'none' };
-  if (status === 'timeout' && !autoRetryOnTimeout) return { kind: 'none' };
+  if (status === 'timeout' && attempts >= timeoutAutoRetries) return { kind: 'none' };
   if (attempts >= MAX_AUTO_RETRIES) return { kind: 'none' };
 
   const remint = isAuthTerminalStatus(status);
@@ -1661,9 +1674,9 @@ export function decideAutoRetry(args: {
   // The reachable ceiling FROM HERE. An auth terminal can only continue while it
   // has re-mint budget, so its ceiling is the attempts already spent plus the
   // re-mints still available — clamped by the attempt cap. A non-auth terminal is
-  // governed by the attempt cap alone. This keeps a MIXED sequence honest too: a
-  // timeout followed by an auth failure has already spent an attempt but no
-  // re-mint, so it correctly reads "attempt 2 of 2".
+  // governed by the attempt cap (a `timeout` also by its own budget, below). This
+  // keeps a MIXED sequence honest too: a timeout followed by an auth failure has
+  // already spent an attempt but no re-mint, so it correctly reads "attempt 2 of 2".
   //
   // Proven never to under-promise: the auth branch is only reached while
   // `reminted < MAX_AUTO_REMINTS`, so `MAX_AUTO_REMINTS - reminted >= 1` and the
@@ -1671,8 +1684,13 @@ export function decideAutoRetry(args: {
   // caps are ever widened past `MAX_AUTO_RETRIES === MAX_AUTO_REMINTS + 1` (e.g.
   // 4 and 2: a timeout shows "1 of 4", a following auth failure "2 of 3"). Today's
   // constants make that unreachable; revisit this line if they change.
+  //
+  // A `timeout` is likewise bounded by its own (possibly lower) budget: the dev
+  // tunnel's one retry reads "attempt 1 of 1", never a second it will not make.
   const maxAttempts = remint
     ? Math.min(MAX_AUTO_RETRIES, attempts + (MAX_AUTO_REMINTS - reminted))
+    : status === 'timeout'
+    ? Math.min(MAX_AUTO_RETRIES, timeoutAutoRetries)
     : MAX_AUTO_RETRIES;
 
   return { kind: 'retry', attempt: attempts + 1, maxAttempts, delayMs, remint };

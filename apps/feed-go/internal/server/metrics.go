@@ -197,12 +197,28 @@ type Metrics struct {
 	// endpoint, class: auth.ImagesQueryTokenClasses), served or handed back alike. Seeded on the images
 	// route for every class; 0 with the switch off (nothing is read then).
 	V1ImagesQueryToken *prometheus.CounterVec
+	// V1UnknownKey counts the public v1 requests whose API key the primary has no ApiKey row for
+	// (auth.UnknownKey), by outcome (feed_go_v1_unknown_key_total: endpoint, outcome:
+	// V1UnknownKeyOutcomes): answered signed out, handed back for a session cookie, or handed back with
+	// FEED_GO_V1_ANSWER_UNKNOWN_KEY off. Seeded on the three v1 routes for every outcome.
+	V1UnknownKey *prometheus.CounterVec
 	// V1ModelsListSession counts the public `GET /api/v1/models` requests whose session cookie
 	// V1ListAnonSessions read, by what the cookie resolved to (feed_go_v1_models_list_session_total:
 	// endpoint, class: V1ModelsListSessionClasses), served or handed back alike, so the share a signed-in
 	// port would answer can be read off the traffic this service receives. Seeded on the list for every
 	// class; 0 with the switch off (nothing is resolved then).
 	V1ModelsListSession *prometheus.CounterVec
+	// V1ModelsOwnList counts the public `GET /api/v1/models` requests naming an own list (`hidden`,
+	// `followed`, `favorites`) whose caller V1ModelsServeOwnList decided (feed_go_v1_models_own_list_total:
+	// endpoint, caller: OwnListCallers, outcome: OwnListOutcomes). Seeded on the list for every pair; 0
+	// with the switch off.
+	V1ModelsOwnList *prometheus.CounterVec
+	// V1ModelsListOwnUsername counts the public `GET /api/v1/models` requests answered for a signed-in
+	// viewer whose `username` filter may name themselves (feed_go_v1_models_list_own_username_total:
+	// endpoint, outcome: V1ModelsOwnUsernameOutcomes): answered (FEED_GO_V1_MODELS_SERVE_OWN_USERNAME on,
+	// the addon tag exclusions left out), unicode (on: a viewer whose username is not ASCII, handed
+	// back), off (the switch off: handed back `v1-models-signed-in-own-username`). Seeded on the list.
+	V1ModelsListOwnUsername *prometheus.CounterVec
 	// TRPCEntry counts requests reaching a public tRPC route by how they entered (TRPCEntryLabel):
 	// entry is trpc-go (the ingress path rewrite turned /api/trpc-go/<procedure> into it, so X-Replaced-Path is
 	// set) or node-path (the request came on /api/trpc/<procedure> itself: the edge route, signed out,
@@ -448,16 +464,28 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "entry", "session"}),
 		V1ModelsListKey: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_key_total",
-			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back); with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on, a full-scope personal key is full-viewer (its user read: answered as that viewer, or handed back under a v1-models-signed-in-* or v1-models-key-own-list reason), full-no-session (a banned or memorialized user, the moderation account, or with FEED_GO_APIKEY_SESSION_HUB_FETCH a user the auth hub does not know: answered signed out) or full (its user not read here: handed back under its own reason). Counted whatever the outcome.",
+			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back); with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on, a full-scope personal key is full-viewer (its user read: answered as that viewer, or handed back under a v1-models-signed-in-* or v1-models-key-own-list reason), full-no-session (a banned or memorialized user, the moderation account, or with FEED_GO_APIKEY_SESSION_HUB_FETCH a user the auth hub does not know: answered signed out) or full (its user not read here: handed back under its own reason); with FEED_GO_V1_MODELS_SERVE_OAUTH_KEY on, a key the app never caches (an OAuth client's key, an Access token) read from the primary with no write due is uncacheable (answered signed out, unless the query names an own list; off, the same key is other). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "class"}),
 		V1ImagesQueryToken: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_images_query_token_total",
 			Help: "Public GET /api/v1/images requests carrying a token query value and no Authorization header, read with FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN on, by class: full (a cached full-scope personal key: decided as the same key in the header), scoped (any other cached key: decided as the header key), miss (no principal-cache entry and no ApiKey row to fill it from, possibly the webhook token, or a failed read: handed back v1-images-query-token-miss), signed-out (a provider or service token: answered signed out, or handed back v1-images-query-token-cookie with a session cookie), other (several token values, an ambiguous escape, a malformed value, or a cached entry the app would not answer from the cache: handed back). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "class"}),
+		V1UnknownKey: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_unknown_key_total",
+			Help: "Public GET /api/v1/images, /api/v1/models and /api/v1/models/{id} requests whose API key (Authorization header or token query value) has no ApiKey row on the primary (a principal-cache miss filled with FEED_GO_BEARER_KEY_MISS_FILL that found none), by outcome: signed-out (FEED_GO_V1_ANSWER_UNKNOWN_KEY on: decided as signed out, as Node answers it), cookie (on: a token query value sent with a session cookie, which may be the webhook token: handed back v1-unknown-key-cookie), off (the switch off: handed back under its usual reason). Counted whatever the outcome.",
+		}, []string{EndpointLabel, "outcome"}),
 		V1ModelsListSession: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_session_total",
 			Help: "Public GET /api/v1/models requests carrying a session cookie and no API credential, read with FEED_GO_V1_MODELS_SERVE_SESSION_ANON on, by what the cookie resolved to: unresolved (nobody: a token that does not verify, a revoked one, the moderation account's, a memorialized account's, or no cookie under the host's names: answered signed out), resolved (a user, FEED_GO_V1_MODELS_SERVE_SIGNED_IN off: handed back v1-models-session), banned (a banned user: handed back v1-models-session-banned, the app answers 403), error (the resolve fell back, e.g. a session-cache miss: handed back under its own reason), signed-in (a user, with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on: answered as that viewer, or handed back under a v1-models-signed-in-* reason; resolved is then never counted). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "class"}),
+		V1ModelsOwnList: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_models_own_list_total",
+			Help: "Public GET /api/v1/models requests naming the caller's own hidden, followed or favorites list, decided with FEED_GO_V1_MODELS_SERVE_OWN_LIST on, by caller (session: a session cookie's user; full-key: a full-scope personal key's user; scoped-key: any other cached key) and outcome: answered (answered here for that caller), unauthorized (the app's 401, answered here: a key with no session for the list, or no CollectionsRead under REST_SCOPE_ENFORCE=enforce), fixed (another answer the app gives the request alone: a 400 or 429), favorites-missing (a favorites request whose bookmark collections the app creates first: handed back), handed-back (any other reason). A moderator's session or full key is handed back before its caller is decided, and not counted here.",
+		}, []string{EndpointLabel, "caller", "outcome"}),
+		V1ModelsListOwnUsername: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_models_list_own_username_total",
+			Help: "Public GET /api/v1/models requests for a signed-in viewer (FEED_GO_V1_MODELS_SERVE_SIGNED_IN) whose username filter may name the viewer, by outcome: answered (FEED_GO_V1_MODELS_SERVE_OWN_USERNAME on: answered with the browsing-settings addon tag exclusions left out, as Node's own scope leaves them), off (the switch off: handed back v1-models-signed-in-own-username). Counted whatever the outcome.",
+		}, []string{EndpointLabel, "outcome"}),
 		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_parity_long_refused_total",
 			Help: "FEED_GO_NODE_TIMEOUT_PARITY (image.getInfinite, model.getAll) and FEED_GO_V1_NODE_TIMEOUT_PARITY (GET /api/v1/models, GET /api/v1/images) computations that reached the request budget with every long slot of the pod taken (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT), and so ended as the deadline fallback, as without the switch.",
@@ -597,7 +625,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -623,8 +651,21 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	for _, c := range auth.ImagesQueryTokenClasses {
 		m.V1ImagesQueryToken.WithLabelValues(EndpointV1Images, c)
 	}
+	for _, e := range []string{EndpointV1Images, EndpointV1Models, EndpointV1ModelsID} {
+		for _, o := range V1UnknownKeyOutcomes {
+			m.V1UnknownKey.WithLabelValues(e, o)
+		}
+	}
 	for _, c := range V1ModelsListSessionClasses {
 		m.V1ModelsListSession.WithLabelValues(EndpointV1Models, c)
+	}
+	for _, c := range OwnListCallers {
+		for _, o := range OwnListOutcomes {
+			m.V1ModelsOwnList.WithLabelValues(EndpointV1Models, c, o)
+		}
+	}
+	for _, o := range V1ModelsOwnUsernameOutcomes {
+		m.V1ModelsListOwnUsername.WithLabelValues(EndpointV1Models, o)
 	}
 	for _, s := range []string{"host", "shared"} {
 		m.SessionCookieSlot.WithLabelValues(s)

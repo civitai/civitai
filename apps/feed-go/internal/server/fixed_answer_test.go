@@ -99,6 +99,7 @@ func TestFixedAnswerSwitchesDefaultOff(t *testing.T) {
 	s := &Server{}
 	for _, k := range []nodeanswer.Kind{
 		nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsIDMethod, nodeanswer.V1ImagesMethod, nodeanswer.V1ModelsAuthedOnly,
+		nodeanswer.V1ModelsOwnListUnauthorized,
 		nodeanswer.V1ModelsPageLimit, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused, nodeanswer.TRPCOrigin,
 		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor,
 		nodeanswer.GetAllInputPage, nodeanswer.GetAllInputNull,
@@ -106,6 +107,8 @@ func TestFixedAnswerSwitchesDefaultOff(t *testing.T) {
 		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
 		nodeanswer.V1ModelsUserNotFound, nodeanswer.GallerySort,
 		nodeanswer.SearchInvalid, nodeanswer.SearchUpstreamRejection, nodeanswer.SearchRateLimited,
+		nodeanswer.SearchBodyParser, nodeanswer.SearchBanned,
+		nodeanswer.InfiniteFeedRefused, nodeanswer.InfiniteUserNotFound, nodeanswer.InfiniteInputSort,
 	} {
 		if s.fixedAnswerOn(k) {
 			t.Errorf("%s is on in a zero Server", k)

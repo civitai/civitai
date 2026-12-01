@@ -1,0 +1,118 @@
+package feed
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
+	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
+)
+
+// wantInfiniteAnswer checks err is reason's fallback marked with kind's tRPC answer.
+func wantInfiniteAnswer(t *testing.T, name string, err error, reason string, kind nodeanswer.Kind, status int, code, msg string) {
+	t.Helper()
+	a, ok := nodeanswer.From(err)
+	if fallback.Reason(err) != reason || !ok || a.Kind != kind || a.Status != status || a.TRPCCode != code || a.TRPCMessage != msg {
+		t.Errorf("%s: reason %q answer %+v (%v); want %s %s %d %s %q", name, fallback.Reason(err), a, ok, reason, kind, status, code, msg)
+	}
+}
+
+// A feed query the mapper rejects is answerWithoutFeed's BAD_REQUEST with Node's own message, marked
+// on its fallback reason (the server writes it only with FEED_GO_INFINITE_ANSWER_FEED_REFUSED), with no
+// feed call; a rejection not answered here keeps its plain fallback.
+func TestServeInfiniteFeedRefused(t *testing.T) {
+	for _, c := range []struct {
+		name, reason, msg string
+		m                 map[string]any
+	}{
+		{"an unparsed cursor", "feed-cursor:unparsed", "Malformed cursor; pass the nextCursor from the previous page", map[string]any{"cursor": "nope"}},
+		{"past the deep offset", "feed-offset>20000", "This feed cannot be paged this far; narrow the filters", map[string]any{"cursor": num("20001")}},
+		{"past the deep offset, an offset cursor", "feed-offset>20000", "This feed cannot be paged this far; narrow the filters", map[string]any{"cursor": "20001|1700000000000"}},
+	} {
+		f := newInfFixture(t)
+		_, _, _, err := serveInf(t, f, c.m, InfiniteRequest{Cap: 1})
+		wantInfiniteAnswer(t, c.name, err, c.reason, nodeanswer.InfiniteFeedRefused, http.StatusBadRequest, "BAD_REQUEST", c.msg)
+		if len(f.feed.queries) != 0 {
+			t.Errorf("%s: feed called %v, want no call", c.name, f.feed.queries)
+		}
+	}
+	// `sort:` (unreachable on this route) and any other rejection keep their plain fallback.
+	for _, reason := range []string{"sort:Hat Turf", "other:thing"} {
+		if err := feedRefused(reason); fallback.Reason(err) != "feed-"+reason {
+			t.Errorf("%s: %v", reason, err)
+		} else if _, marked := nodeanswer.From(err); marked {
+			t.Errorf("%s was answered: %v", reason, err)
+		}
+	}
+}
+
+// primaryUsers is a primary database whose User table holds the given names.
+func primaryUsers(users map[string]int, reads *int) *testkit.DB {
+	return &testkit.DB{Routes: []testkit.Route{{Match: `SELECT id FROM "User" WHERE username = $1 LIMIT 1`, Rows: func(args []any) (*testkit.Rows, error) {
+		*reads++
+		if id, ok := users[args[0].(string)]; ok {
+			return testkit.NewRows([]string{"id"}, []any{id}), nil
+		}
+		return testkit.NewRows([]string{"id"}), nil
+	}}}}
+}
+
+// With the primary wired (FEED_GO_INFINITE_SERVE_USERNAME_MISS), a username the replica misses is read
+// there (findUserIdByUsername's dbWrite fallback): found, the creator scope; nowhere, the feed path's
+// 404 NOT_FOUND `User not found`, and the Postgres path's hand-back. Without it, username-miss.
+func TestServeInfiniteUsernameMiss(t *testing.T) {
+	reads := 0
+	f := newInfFixture(t)
+	f.deps.Primary = primaryUsers(map[string]int{"zed": 2118977}, &reads)
+	_, _, _, err := serveInf(t, f, map[string]any{"username": "zed"}, InfiniteRequest{Cap: 1})
+	if reads != 1 || len(f.feed.queries) != 1 || !strings.Contains(f.feed.queries[0], "2118977") {
+		t.Fatalf("on the primary: reads %d, feed %v (%v); want one read and the creator in the feed query", reads, f.feed.queries, err)
+	}
+
+	reads = 0
+	f = newInfFixture(t)
+	f.deps.Primary = primaryUsers(nil, &reads)
+	_, _, _, err = serveInf(t, f, map[string]any{"username": "zed"}, InfiniteRequest{Cap: 1})
+	wantInfiniteAnswer(t, "nowhere, the feed path", err, "username-miss", nodeanswer.InfiniteUserNotFound, http.StatusNotFound, "NOT_FOUND", "User not found")
+	if reads != 1 || len(f.feed.queries) != 0 {
+		t.Errorf("nowhere: reads %d feed %v, want one read and no feed call", reads, f.feed.queries)
+	}
+
+	reads = 0
+	f = newInfFixture(t)
+	f.deps.Primary = primaryUsers(nil, &reads)
+	_, _, _, err = serveInf(t, f, map[string]any{"username": "zed", "ids": []any{num("11")}}, InfiniteRequest{Cap: 1})
+	if _, marked := nodeanswer.From(err); fallback.Reason(err) != "username-miss" || marked || reads != 1 {
+		t.Errorf("nowhere, the Postgres path: %v (marked %v, reads %d), want the plain username-miss", err, marked, reads)
+	}
+
+	// No primary wired (the switch off): the plain username-miss.
+	f = newInfFixture(t)
+	_, _, _, err = serveInf(t, f, map[string]any{"username": "zed"}, InfiniteRequest{Cap: 1})
+	if _, marked := nodeanswer.From(err); fallback.Reason(err) != "username-miss" || marked {
+		t.Errorf("no primary: %v (marked %v), want the plain username-miss", err, marked)
+	}
+}
+
+// SortOutsideSchema marks an `input-sort` whose value ImageSort does not hold (the schema's refusal);
+// Random and Recently Added outside a collection are ImageSort values Node answers later.
+func TestSortOutsideSchema(t *testing.T) {
+	for input, outside := range map[string]bool{
+		`{"sort":"Most%20Reactions"}`: true,
+		`{"sort":"Hot"}`:              true,
+		`{"sort":5}`:                  true,
+		`{"sort":["Newest"]}`:         true,
+		`{"sort":"Random"}`:           false,
+		`{"sort":"Recently Added"}`:   false,
+	} {
+		_, err := ParseInfinite(parseObj(t, input))
+		if fallback.Reason(err) != "input-sort" || SortOutsideSchema(err) != outside {
+			t.Errorf("%s: %v (outside %v), want input-sort, outside %v", input, err, SortOutsideSchema(err), outside)
+		}
+	}
+	if _, err := ParseInfinite(parseObj(t, `{"sort":"Newest"}`)); err != nil || SortOutsideSchema(err) {
+		t.Errorf("a valid sort: %v", err)
+	}
+}

@@ -22,6 +22,8 @@ import { Flags } from '~/shared/utils/flags';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { parseNumericStringArray } from '~/utils/query-string-helpers';
 import { trpc } from '~/utils/trpc';
+import { Model3DFeedFilters } from '~/components/Filters/FeedFilters/Model3DFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 /**
  * 3D Models feed page.
@@ -169,4 +171,8 @@ function Model3DsPage() {
   );
 }
 
-export default Page(Model3DsPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(Model3DsPage, {
+  InnerLayout: FeedLayout,
+  announcements: true,
+  subNav: <SubNav2 filters={<Model3DFeedFilters ml="auto" />} />,
+});

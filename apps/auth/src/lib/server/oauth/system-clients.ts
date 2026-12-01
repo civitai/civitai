@@ -7,6 +7,7 @@ import {
   tokenScopeLabels,
 } from '@civitai/auth/token-scope';
 import { db } from '$lib/server/db/db';
+import { textArrayEquals } from '$lib/server/db/text-array';
 import { logOAuthEvent } from '$lib/server/oauth/audit-log';
 import { APP_BLOCK_OAUTH_CLIENT_ID_PREFIX } from '$lib/server/oauth/block-guard';
 import { SERVICE_GRANT, SYSTEM_USER_ID } from '$lib/server/oauth/constants';
@@ -184,7 +185,7 @@ export async function rotateServiceSecret(
     .set({ secret: generateSecretHash(clientSecret) })
     .where('id', '=', clientId)
     .where('userId', '=', SYSTEM_USER_ID)
-    .where('grants', '=', [SERVICE_GRANT])
+    .where(textArrayEquals('grants', [SERVICE_GRANT]))
     .returning('id')
     .executeTakeFirst();
   if (!rotated) return null;
@@ -293,8 +294,8 @@ export async function updateSystemClient(
     .set({ ...details, allowedOrigins })
     .where('id', '=', clientId)
     .where('userId', '=', SYSTEM_USER_ID)
-    .where('redirectUris', '=', current.redirectUris)
-    .where('allowedOrigins', '=', current.allowedOrigins)
+    .where(textArrayEquals('redirectUris', current.redirectUris))
+    .where(textArrayEquals('allowedOrigins', current.allowedOrigins))
     .where('skipConsent', '=', current.skipConsent)
     .returning('id')
     .executeTakeFirst();

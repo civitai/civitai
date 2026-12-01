@@ -30,6 +30,11 @@ const (
 	// V1ModelsAuthedOnly: the 401 `/api/v1/models` answers a signed-out caller naming `favorites` or
 	// `hidden`. FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY.
 	V1ModelsAuthedOnly Kind = "v1-models-authed-only"
+	// V1ModelsOwnListUnauthorized: the same 401 to an API key naming `favorites` or `hidden` whose
+	// request holds no session for it (a key that stands for none, or short of MODEL_VIEW_SCOPE under
+	// REST_SCOPE_ENFORCE=enforce) or no CollectionsRead under REST_SCOPE_ENFORCE=enforce.
+	// FEED_GO_V1_MODELS_SERVE_OWN_LIST.
+	V1ModelsOwnListUnauthorized Kind = "v1-models-own-list-unauthorized"
 	// V1ModelsPageLimit: the 429 of `/api/v1/models`' paging guard. FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT.
 	V1ModelsPageLimit Kind = "v1-models-page-limit"
 	// V1ModelsInputInvalid: the 400 `/api/v1/models` answers a query its schema rejects (`{ error:
@@ -78,9 +83,10 @@ const (
 	// state (a malformed input envelope, an absent input, an input the schema refuses, a credentialed
 	// caller from an origin the app does not accept), at the status and tRPC code the app answers it
 	// with (Answer.Status, Answer.TRPCCode) and this service's own message (Answer.TRPCMessage): only
-	// the message text differs from the app's, except a malformed envelope, which the app answers 500
-	// only because applyDomainFeature reads the input before the validator, and which is answered 400
-	// here on purpose (operator decision 2026-12-01). FEED_GO_TRPC_ANSWER_MALFORMED.
+	// the message text differs from the app's, except a malformed envelope whose `json` is a primitive,
+	// which the app answers 500 and which is answered 400 here (operator decision 2026-12-01; the other
+	// measured malformed shapes are the app's 400 too, unless its 403 or 429 comes first: DESIGN.md
+	// §6.3.1). FEED_GO_TRPC_ANSWER_MALFORMED.
 	TRPCMalformed Kind = "trpc-malformed"
 	// GallerySort: image.getImagesAsPostsInfinite's 400 to `sort: 'Random'` / `'Recently Added'` on the
 	// feed path: getAllImagesIndex's answerWithoutFeed (`Sort "<sort>" is not supported`) where the
@@ -110,6 +116,24 @@ const (
 	// Retry-After (Answer.RetryAfter). Not decided by the request alone: the window is the cache's
 	// count. FEED_GO_SEARCH_ANSWER_RATE_LIMITED.
 	SearchRateLimited Kind = "search-rate-limited"
+	// SearchBodyParser: Next's API body parser's refusal on `/api/search/*`, before the route runs
+	// (api-utils parseBody, sendError): 413 `Body exceeded 1mb limit`, 400 `Invalid JSON`, as text.
+	// FEED_GO_SEARCH_ANSWER_BODY_PARSER.
+	SearchBodyParser Kind = "search-body-parser"
+	// SearchBanned: MixedAuthEndpoint's 403 to a banned session on `/api/search/*` (getApiAuthSession,
+	// whenBanned 'refuse'). FEED_GO_SEARCH_ANSWER_BANNED.
+	SearchBanned Kind = "search-banned"
+	// InfiniteFeedRefused: image.getInfinite's BAD_REQUEST to a feed query the mapper rejects
+	// (answerWithoutFeed: `Sort "<sort>" is not supported`, a page past the deep offset, an unparsed
+	// cursor), its own message. FEED_GO_INFINITE_ANSWER_FEED_REFUSED.
+	InfiniteFeedRefused Kind = "infinite-feed-refused"
+	// InfiniteUserNotFound: image.getInfinite's NOT_FOUND to a `username` neither the replica nor the
+	// primary has a user for, on the feed path (getAllImagesIndex). Not decided by the request alone
+	// (both databases are read). FEED_GO_INFINITE_SERVE_USERNAME_MISS.
+	InfiniteUserNotFound Kind = "infinite-user-not-found"
+	// InfiniteInputSort: image.getInfinite's BAD_REQUEST to a `sort` outside ImageSort (the input
+	// schema's refusal), this service's message. FEED_GO_INFINITE_ANSWER_INPUT_SORT.
+	InfiniteInputSort Kind = "infinite-input-sort"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -138,6 +162,12 @@ const (
 	// SearchIndexBody is the site-search route's 403 to an index it does not search, with this service's
 	// message (Node's names the index).
 	SearchIndexBody = `{"message":"Index is not searchable","code":"index_not_accessible","type":"invalid_request"}`
+	// BannedBody is getApiAuthSession's 403 to a banned session (BANNED_ACCOUNT_MESSAGE,
+	// src/server/utils/errorHandling.ts).
+	BannedBody = `{"error":"You cannot perform this action because your account has been banned"}`
+	// BodyTooLargeText and InvalidJSONText are Next's body-parser refusals (sendError: `res.end(message)`).
+	BodyTooLargeText = "Body exceeded 1mb limit"
+	InvalidJSONText  = "Invalid JSON"
 )
 
 // Answer is the response, as the Node route writes it, less the headers every answer of that route

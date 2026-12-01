@@ -61,8 +61,9 @@ func TestParseGalleryFilterKeys(t *testing.T) {
 // `pending` says; `poiOnly` / `minorOnly` only for a moderator.
 func TestBuildGalleryFilterClauses(t *testing.T) {
 	base := ImagesQuery{Limit: 10, Sort: SortNewest, BrowsingLevel: 1, Model3DID: 5}
+	// Honoured: the creator scope is the viewer's own (canRequestUnpublished).
 	draft := base
-	draft.NotPublished, draft.Pending = true, true
+	draft.NotPublished, draft.Pending, draft.ViewerID, draft.TargetUserID = true, true, 2118901, 2118901
 	if sql := draft.Build().SQL; !strings.Contains(sql, `(p."publishedAt" IS NULL)`) || strings.Contains(sql, `(p."publishedAt" < now())`) {
 		t.Fatalf("notPublished: want the draft clause only:\n%s", sql)
 	}

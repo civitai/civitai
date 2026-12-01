@@ -78,7 +78,9 @@ const respondWith = (
   excludedImageIds: number[] = [],
   // What "KnightsImageGate" keeps, for a run whose selector reads it.
   gateKeptImageIds?: number[],
-  unservableImageIds: number[] = []
+  unservableImageIds: number[] = [],
+  // Candidates sharing a held image's pHash.
+  twinImageIds: number[] = []
 ) => {
   // The exclusion lookup reads the primary. No Flipt in tests, so the flag reads null, which
   // keeps filtering.
@@ -100,6 +102,7 @@ const respondWith = (
           .map(({ imageId }) => ({ imageId }));
       if (gateKeptImageIds) return gateKeptImageIds.map((imageId) => ({ imageId }));
     }
+    if (sql.includes('"BlockedImage"')) return twinImageIds.map((imageId) => ({ imageId }));
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
 
     const filters = sql.slice(sql.lastIndexOf('FROM'));
@@ -119,6 +122,7 @@ const pickedUserIds = (result: Awaited<ReturnType<typeof runAutoFeatureImages>>)
 
 beforeEach(() => {
   dbMock.dbRead.$queryRaw.mockClear();
+  dbMock.dbWrite.collectionItem.createMany.mockClear();
   dbMock.dbRead.homeBlock.findFirst.mockImplementation(async () => block);
   dbMock.dbRead.user.findFirst.mockImplementation(async () => ({ id: AUTO_USER }));
   block.metadata = metadata();
@@ -214,6 +218,26 @@ describe('the shared image gate in the run', () => {
   it('never features an image the gate does not mark servable', async () => {
     respondWith([], [], undefined, [1]);
     expect(pickedUserIds(await runAutoFeatureImages())).toEqual([OTHER_CREATOR]);
+  });
+});
+
+// Ruled for civitai/civitai#11130: the twin check runs in the always-on path, so it holds in the
+// default config (selectorDryRun on) on a live run. Don't move it back behind the selector.
+describe('held-pHash twins in a live run with the default selector config', () => {
+  it('never features a copy of a held image', async () => {
+    block.metadata = metadata({ dryRun: false });
+    respondWith([], [], undefined, [], [1]);
+    expect(pickedUserIds(await runAutoFeatureImages())).toEqual([OTHER_CREATOR]);
+    expect(dbMock.dbWrite.collectionItem.createMany).toHaveBeenCalledTimes(1);
+    expect(dbMock.dbWrite.collectionItem.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: [expect.objectContaining({ imageId: 2 })] })
+    );
+  });
+
+  it('features both when neither is a twin (the control)', async () => {
+    block.metadata = metadata({ dryRun: false });
+    respondWith([]);
+    expect(pickedUserIds(await runAutoFeatureImages())).toEqual([CAPPED_CREATOR, OTHER_CREATOR]);
   });
 });
 

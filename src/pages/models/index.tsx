@@ -12,6 +12,8 @@ import {
 } from '~/components/Model/model.utils';
 import type { PeriodMode } from '~/server/schema/base.schema';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { ModelFeedFilters } from '~/components/Filters/FeedFilters/ModelFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 function ModelsPage() {
   const { set, view: queryView, ...queryParams } = useModelQueryParams();
@@ -45,4 +47,8 @@ function ModelsPage() {
   );
 }
 
-export default Page(ModelsPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(ModelsPage, {
+  InnerLayout: FeedLayout,
+  announcements: true,
+  subNav: <SubNav2 filters={<ModelFeedFilters ml="auto" />} />,
+});

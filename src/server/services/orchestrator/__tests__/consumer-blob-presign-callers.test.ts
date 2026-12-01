@@ -57,7 +57,8 @@ const UPSTREAM: [file: string, source: string][] = [
   ],
 ];
 
-const SYSTEM_CREDENTIALS = /internalOrchestratorClient|ORCHESTRATOR_ACCESS_TOKEN/;
+const SYSTEM_CREDENTIALS =
+  /internalOrchestratorClient|ORCHESTRATOR_ACCESS_TOKEN|getSystemOrchestratorToken/;
 
 const root = join(__dirname, '../../../../..');
 const SKIP_DIRS = new Set([
