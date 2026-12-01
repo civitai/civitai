@@ -93,8 +93,9 @@ export const transformData = async ({
   // withholds: the index has no viewer.
   const withheld = (image: NonNullable<Article['coverImage']>) =>
     withheldImageIds.has(image.id) || isMinorMatureImage(image) || isRestrictedImage(image);
+  // A blocked banner is not a fallback: the document carries no block reason for a client to hide by.
   const servable = (image: Article['coverImage']) =>
-    image && !withheld(image) ? servableArticleImage(image) : null;
+    image && !withheld(image) && !hasBlockMarker(image) ? servableArticleImage(image) : null;
   const records = articles
     .map(({ tags, stats, bannerImage, user, ...articleRecord }) => {
       // Blocked or under-review cover: not indexed. Unscanned cover: indexed without it, so the

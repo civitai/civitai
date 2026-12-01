@@ -204,6 +204,16 @@ describe('articles search index', () => {
     );
   });
 
+  it('leaves out a banner-only article whose scanned banner carries a block reason', async () => {
+    const records = await recordsOf({
+      articles: [
+        article({ coverImage: null, bannerImage: { ...image(11, 1), blockedFor: 'moderated' } }),
+      ],
+      cosmetics: {},
+    });
+    expect(records).toEqual([]);
+  });
+
   it('leaves out a banner-only article whose banner awaits review', async () => {
     const records = await recordsOf({
       articles: [article({ coverImage: null, bannerImage: image(11, 1, 'minor') })],
