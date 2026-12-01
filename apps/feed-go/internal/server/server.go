@@ -244,6 +244,11 @@ type Server struct {
 	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
 	// is neither the feed's own nor an offset in range (`v1-cursor`).
 	V1ImagesAnswerCursor bool
+	// V1ImagesServeUsernameMiss is FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS (default off): with the primary
+	// read wired (feed.V1Deps.Primary), `/api/v1/images`' legacy-path 404 to a username neither database
+	// has (nodeanswer.V1ImagesUserNotFound), written here; the feed path's empty page and a user found on
+	// the primary are computed by the port. Off, the `v1-username-miss` hand-back.
+	V1ImagesServeUsernameMiss bool
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: on the public tRPC routes, the app's 401 to a
 	// request from an origin it does not accept that carries no credential (errOriginFor). Only for a
 	// deployment in front of a production build of the app (a non-production build accepts every
