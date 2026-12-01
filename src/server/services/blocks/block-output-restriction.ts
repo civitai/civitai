@@ -38,8 +38,8 @@ import type {
  * (`holdUnrated` / `PENDING_RATING`, `NSFW_CAPPED`, `canUpgrade`,
  * `NEVER_RATED_VIDEO_ECOSYSTEMS`), but this is NOT a copy of them. It is judged against
  * the token's output ceiling ({@link blockOutputCeilingFromClaims}), not the site's
- * domain and viewer settings, an unknown rating fails closed, and a mesh needs EVERY
- * rating source rated (`propagateMeshRating`):
+ * domain and viewer settings, an unknown rating fails closed, a non-GLB mesh needs EVERY
+ * rating source rated, and a blocked source blocks every mesh (`propagateMeshRating`):
  *   0. BLOCKED by the orchestrator (a `blockedReason` other than `none`): the output
  *      keeps its POSITION, with no url. `MatureContent` is a maturity block, so it is
  *      `{ restricted: true, reason: 'ceiling' }`; any other reason (moderation) is
@@ -48,7 +48,7 @@ import type {
  *      held — it is a rating, not the absence of one.
  *   1. NOT RATED YET (`null` / `''`): HELD as `{ pending: true }` — no url, no rating —
  *      when its rating COULD STILL RESTRICT it ({@link ratingCouldRestrict}) and it is
- *      an output the orchestrator rates (`isUnratedOutput`: not audio). The
+ *      an output that awaits a rating (`isUnratedOutput`; see 1a for what does not). The
  *      orchestrator marks a workflow succeeded seconds before it rates the last output,
  *      so a url handed out now would be a restricted output's url a moment later.
  *      When nothing could restrict it, `{ url }`.

@@ -161,7 +161,7 @@ function isSurfaceableBlob(
  * 🔴 Checked apart from `available`: a videoGen output reports `available: true`
  * even when the orchestrator has blocked it.
  */
-function isBlockedBlob(blob: OrchestratorBlobLike) {
+export function isBlockedBlob(blob: OrchestratorBlobLike) {
   const reason = blob.blockedReason;
   return typeof reason === 'string' && reason.length > 0 && reason.toLowerCase() !== 'none';
 }

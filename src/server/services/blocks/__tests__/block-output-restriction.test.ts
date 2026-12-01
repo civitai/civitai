@@ -1250,6 +1250,69 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     ]);
   });
 
+  it('a BLOCKED thumbnail blocks every mesh, GLB included, even with no rating on it', () => {
+    const blockedThumb = (reason: string) =>
+      wf([], {
+        completedAt: COMPLETED,
+        allowMatureContent: false,
+        steps: [
+          {
+            $type: 'polyGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              model: meshBlob('g1', 'glb'),
+              fbxModel: meshBlob('f1', 'fbx'),
+              thumbnail: image('t1', null, { blockedReason: reason }),
+            },
+          },
+        ],
+      });
+    const moderated = snapshotFromWorkflow(blockedThumb('Moderated'), SFW_SIGNED_IN, {
+      now: LONG_AFTER,
+    });
+    expect(moderated.outputs).toStrictEqual([{ blocked: true }, { blocked: true }, { blocked: true }]);
+    expect(moderated).not.toHaveProperty('model3dOutputs');
+    expect(JSON.stringify(moderated)).not.toContain('g1.glb');
+    const listed = projectAppWorkflow(blockedThumb('Moderated'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    expect(listed.images).toStrictEqual([]);
+    expect(
+      snapshotFromWorkflow(blockedThumb('MatureContent'), SFW_SIGNED_IN, { now: LONG_AFTER }).outputs
+    ).toStrictEqual([
+      { restricted: true, reason: 'ceiling' },
+      { restricted: true, reason: 'ceiling' },
+      { restricted: true, reason: 'ceiling' },
+    ]);
+    // `none` is not a block: the control.
+    expect(
+      snapshotFromWorkflow(blockedThumb('none'), SFW_SIGNED_IN, { now: LONG_AFTER }).outputs![0]
+    ).toStrictEqual({ url: 'https://cdn/g1.glb' });
+  });
+
+  it("a pending GLB with nothing landed keeps a rating of its own", () => {
+    const w = wf([], {
+      completedAt: COMPLETED,
+      allowMatureContent: false,
+      steps: [
+        {
+          $type: 'polyGen',
+          name: BLOCK_STEP_NAME,
+          status: 'succeeded',
+          metadata: {},
+          output: {
+            model: { ...meshBlob('g1', 'glb'), nsfwLevel: 'x' },
+            thumbnail: image('t1', null),
+          },
+        },
+      ],
+    });
+    expect(snapshotFromWorkflow(w, SFW_SIGNED_IN, { now: LONG_AFTER }).outputs).toStrictEqual([
+      { restricted: true, reason: 'ceiling' },
+      { pending: true },
+    ]);
+  });
+
   it("SEAM: a mesh is delivered unrated exactly where the site's isUnratedOutput says it is not awaiting a rating", () => {
     const delivered: Record<string, boolean> = {};
     for (const format of ['glb', ' .GLB ', 'fbx', 'obj']) {

@@ -16,7 +16,7 @@ import {
   splitPassThroughStep,
   withEveryBlobSurfaceable,
 } from './steps';
-import { mediaSlotsFromBlobs, slotFromMedia } from './steps';
+import { isBlockedBlob, mediaSlotsFromBlobs, slotFromMedia } from './steps';
 import type { OrchestratorBlobLike, StepOutputSlot, TrainedEpoch } from './steps';
 import { isNeverRatedVideoStep, isUnratedOutput } from '~/shared/orchestrator/workflow-data';
 import { maxNsfwLevel } from '~/shared/constants/orchestrator.constants';
@@ -415,7 +415,9 @@ type MeshRating =
    */
   | { kind: 'pending'; landed?: MeshLevel }
   /** No source exists and none can come (the step is finished): no rating will arrive. */
-  | { kind: 'never' };
+  | { kind: 'never' }
+  /** A source was BLOCKED by the orchestrator: the mesh takes that block, whatever else. */
+  | { kind: 'blocked'; blockedReason: string };
 
 const FINISHED_STEP_STATUSES: ReadonlySet<string> = new Set([
   'succeeded',
@@ -443,25 +445,36 @@ function meshRatingOf(
 ): MeshRating {
   const ratings: Array<Parameters<typeof maxNsfwLevel>[0][number]> = [];
   let pending = false;
-  const read = (level: unknown) => {
+  let blockedReason: string | null = null;
+  const read = (source: unknown) => {
+    if (source === null || typeof source !== 'object') {
+      pending = true;
+      return;
+    }
+    // 🔴 A BLOCKED SOURCE BLOCKS THE MESH. A thumbnail or render the orchestrator blocked
+    // (moderation, or `MatureContent`) is a verdict on the mesh's own content, whatever
+    // rating it carries — and it may carry none, which would otherwise read as "nothing
+    // landed" and hand a GLB out unrated.
+    if (isBlockedBlob(source as OrchestratorBlobLike)) {
+      blockedReason ??= (source as { blockedReason: string }).blockedReason;
+      return;
+    }
+    const level = (source as { nsfwLevel?: unknown }).nsfwLevel;
     if (typeof level !== 'string' || level === '') pending = true;
     else ratings.push(level as Parameters<typeof maxNsfwLevel>[0][number]);
   };
   const thumbnail = (step.output as { thumbnail?: unknown } | undefined)?.thumbnail;
-  if (thumbnail && typeof thumbnail === 'object') {
-    read((thumbnail as { nsfwLevel?: unknown }).nsfwLevel);
-  }
+  if (thumbnail && typeof thumbnail === 'object') read(thumbnail);
   for (const preview of workflow.steps ?? []) {
     if (preview?.$type !== 'model3DPreview') continue;
     if (!FINISHED_STEP_STATUSES.has(preview.status)) {
       pending = true;
       continue;
     }
-    const images =
-      (preview as { output?: { images?: Array<{ nsfwLevel?: unknown } | null> } }).output?.images ??
-      [];
-    for (const image of images) read(image?.nsfwLevel);
+    const images = (preview as { output?: { images?: unknown[] | null } }).output?.images ?? [];
+    for (const image of images) read(image);
   }
+  if (blockedReason !== null) return { kind: 'blocked', blockedReason };
   const verdict = meshVerdict(ratings);
   if (pending) return verdict ? { kind: 'pending', landed: verdict } : { kind: 'pending' };
   if (verdict) return { kind: 'rated', rating: verdict };
@@ -537,6 +550,8 @@ function meshAwaitsRating(s: StepOutputSlot): boolean {
  *   - Any other mesh (an FBX) is strict ({@link meshRatingOf}): every source must have
  *     rated, else it stays unrated and is held; with no source at all on a finished step
  *     it is marked `neverRated`.
+ *   - Any mesh, GLB included, whose thumbnail or a render was BLOCKED by the orchestrator
+ *     takes that block (stricter than the site, which reads ratings only).
  * Non-mesh slots — the thumbnail itself included — are untouched.
  */
 export function propagateMeshRating(
@@ -548,12 +563,15 @@ export function propagateMeshRating(
   const mesh = meshRatingOf(step, workflow);
   return slots.map((s) => {
     if (s.type !== 'model3d') return s;
+    // A blocked source: the classifier's rule 0 decides (`MatureContent` → ceiling,
+    // anything else → blocked). Never a url.
+    if (mesh.kind === 'blocked') return { ...s, blockedReason: mesh.blockedReason };
     if (mesh.kind === 'rated') return meshWithRating(s, mesh.rating);
     if (mesh.kind === 'pending') {
-      // A GLB carries what has landed (none: unrated, delivered by rule 1a). Any other
-      // mesh is held, whatever it carries itself.
+      // A GLB carries what has landed, else its own value (none: unrated, delivered by
+      // rule 1a). Any other mesh is held, whatever it carries itself.
       if (meshAwaitsRating(s)) return { ...s, nsfwLevel: null };
-      return mesh.landed ? meshWithRating(s, mesh.landed) : { ...s, nsfwLevel: null };
+      return mesh.landed ? meshWithRating(s, mesh.landed) : s;
     }
     // No source at all: a rating on the mesh itself is all there is; without one, none
     // will ever come.
