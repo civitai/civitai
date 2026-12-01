@@ -67,7 +67,9 @@ describe('Logo holiday animations', () => {
       );
 
       expect(peeks.length, 'the phone peek animation is running').toBe(1);
-      const animated = peeks[0].effect!.getKeyframes().flatMap((frame) => Object.keys(frame));
+      const animated = (peeks[0].effect as KeyframeEffect)
+        .getKeyframes()
+        .flatMap((frame) => Object.keys(frame));
       expect(animated).not.toContain('top');
       expect(animated).not.toContain('right');
     }
