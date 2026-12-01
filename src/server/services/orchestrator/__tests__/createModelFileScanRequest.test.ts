@@ -82,7 +82,6 @@ vi.mock('~/env/server', () => ({
     DELIVERY_WORKER_ENDPOINT: 'https://delivery.example.com/',
     DELIVERY_WORKER_TOKEN: 'tok',
     STORAGE_RESOLVER_ENDPOINT: '',
-    STORAGE_RESOLVER_AUTH: '',
     LOGGING: [],
   },
 }));

@@ -17,10 +17,11 @@ const mocks = vi.hoisted(() => ({
 
 // Crucible 1 has nothing left for this judge; crucible 2 has a pair.
 const EMPTY_CRUCIBLE_ID = 1;
+const THEMED_CRUCIBLE_ID = 3;
 const crucibleFixture = (id: number) => ({
   id,
   name: `Crucible ${id}`,
-  description: '',
+  description: id === THEMED_CRUCIBLE_ID ? '**Neon** cities, see [the rules](https://a.co)' : '',
   status: CrucibleStatus.Active,
   userId: 999,
   createdAt: new Date('2026-11-01T00:00:00Z'),
@@ -117,6 +118,14 @@ vi.mock('~/components/Crucible/CrucibleJudgingUI', () => ({
 const { default: CrucibleJudgePage } = await import('~/pages/crucibles/[id]/judge');
 
 describe('crucible judge page', () => {
+  test('shows the theme as plain text, without its Markdown', async () => {
+    await renderWithProviders(<CrucibleJudgePage id={THEMED_CRUCIBLE_ID} />, {
+      user: { id: 1, username: 'judge' },
+    });
+    await expect.element(page.getByText('Neon cities, see the rules').first()).toBeVisible();
+    expect(document.body.textContent).not.toContain('**Neon**');
+  });
+
   // "Next crucible" and the suggested crucibles navigate client-side to the same route, so
   // only the id prop changes. Without a remount, the caught-up state of the crucible just finished
   // carried into the next one.

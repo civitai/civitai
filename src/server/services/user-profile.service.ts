@@ -574,6 +574,7 @@ export const updateUserProfile = async ({
   backgroundImage,
   sfwBackgroundImage,
   pageTheme,
+  sfwPageTheme,
   // leaderboardShowcase,
   // profilePicture,
   creatorCardStatsPreferences,
@@ -627,6 +628,7 @@ export const updateUserProfile = async ({
     backgroundImage,
     sfwBackgroundImage,
     pageTheme,
+    sfwPageTheme,
     about: profile.about,
   });
 
@@ -862,6 +864,7 @@ export const updateUserProfile = async ({
           ...profile,
           // A Json column is cleared with DbNull; a plain null is not a JSON value to Prisma.
           pageTheme: pageTheme === null ? Prisma.DbNull : pageTheme,
+          sfwPageTheme: sfwPageTheme === null ? Prisma.DbNull : sfwPageTheme,
           messageAddedAt:
             profile.message === undefined || profile.message === current?.profile?.defaultMessage
               ? undefined

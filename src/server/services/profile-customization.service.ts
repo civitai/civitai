@@ -51,15 +51,16 @@ export async function assertPageCustomizationAllowed({
   backgroundImage,
   sfwBackgroundImage,
   pageTheme,
+  sfwPageTheme,
   about,
 }: Pick<
   UserProfileUpdateSchema,
-  'backgroundImage' | 'sfwBackgroundImage' | 'pageTheme' | 'about'
+  'backgroundImage' | 'sfwBackgroundImage' | 'pageTheme' | 'sfwPageTheme' | 'about'
 > & {
   userId: number;
   profileRedesign: boolean;
 }) {
-  const touched = [backgroundImage, sfwBackgroundImage, pageTheme, about].some(
+  const touched = [backgroundImage, sfwBackgroundImage, pageTheme, sfwPageTheme, about].some(
     (value) => value !== undefined
   );
   if (!touched) return;
@@ -72,6 +73,7 @@ export async function assertPageCustomizationAllowed({
       backgroundImageId: true,
       sfwBackgroundImageId: true,
       pageTheme: true,
+      sfwPageTheme: true,
     },
   });
   const setsImage = (
@@ -79,19 +81,23 @@ export async function assertPageCustomizationAllowed({
     storedId: number | null | undefined
   ) => !!image && image.id !== storedId;
   // A theme colour counts as set only where it differs from what is stored for that theme.
-  const storedTheme = parsePageTheme(stored?.pageTheme);
-  const setsTheme =
-    (['dark', 'light'] as const).some((mode) => {
-      const next = pageTheme?.[mode];
-      const prev = storedTheme?.[mode];
-      return !!next && (next.color !== prev?.color || next.opacity !== prev?.opacity);
-    }) ||
-    (!!pageTheme?.sidebar && pageTheme.sidebar.color !== storedTheme?.sidebar?.color);
+  const setsTheme = (next: UserProfileUpdateSchema['pageTheme'], storedRaw: unknown) => {
+    const storedTheme = parsePageTheme(storedRaw);
+    return (
+      (['dark', 'light'] as const).some((mode) => {
+        const value = next?.[mode];
+        const prev = storedTheme?.[mode];
+        return !!value && (value.color !== prev?.color || value.opacity !== prev?.opacity);
+      }) ||
+      (!!next?.sidebar && next.sidebar.color !== storedTheme?.sidebar?.color)
+    );
+  };
 
   const raises =
     setsImage(backgroundImage, stored?.backgroundImageId) ||
     setsImage(sfwBackgroundImage, stored?.sfwBackgroundImageId) ||
-    setsTheme;
+    setsTheme(pageTheme, stored?.pageTheme) ||
+    setsTheme(sfwPageTheme, stored?.sfwPageTheme);
   if (raises && !(await isMemberTier(userId))) throw throwAuthorizationError(MEMBERS_ONLY);
 }
 
@@ -150,6 +156,7 @@ export async function getProfileCustomization({
       backgroundImageId: true,
       sfwBackgroundImageId: true,
       pageTheme: true,
+      sfwPageTheme: true,
       backgroundImage: { select: backgroundImageSelect },
       sfwBackgroundImage: { select: backgroundImageSelect },
     },
@@ -162,9 +169,13 @@ export async function getProfileCustomization({
   };
   if (!profile) return empty;
   const pageTheme = parsePageTheme(profile.pageTheme);
+  const sfwPageTheme = parsePageTheme(profile.sfwPageTheme);
 
   const isSet =
-    profile.backgroundImageId != null || profile.sfwBackgroundImageId != null || !!pageTheme;
+    profile.backgroundImageId != null ||
+    profile.sfwBackgroundImageId != null ||
+    !!pageTheme ||
+    !!sfwPageTheme;
   if (!isSet) return empty;
 
   const canEdit = sameUser || !!isModerator;
@@ -187,6 +198,7 @@ export async function getProfileCustomization({
         backgroundImage: editable(profile.backgroundImage),
         sfwBackgroundImage: editable(profile.sfwBackgroundImage),
         pageTheme,
+        sfwPageTheme,
       }
     : null;
 
@@ -212,7 +224,7 @@ export async function getProfileCustomization({
 
   return {
     background: visible,
-    pageTheme,
+    pageTheme: green && sfwPageTheme ? sfwPageTheme : pageTheme,
     stored,
   };
 }
