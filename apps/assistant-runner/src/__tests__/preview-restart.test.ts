@@ -647,9 +647,9 @@ describe('PreviewRestarter', () => {
     it.each([
       ['exits non-zero (nothing answered in its bound)', () => runResult(4, 'out of time')],
       [
-        'does not answer',
+        'answers a tool error',
         () => {
-          throw new Error('the warm-up did not answer');
+          throw new Error('the warm-up failed');
         },
       ],
     ])('opens the preview all the same when the warm-up %s', async (_, warmUp) => {
@@ -662,6 +662,30 @@ describe('PreviewRestarter', () => {
       });
       expect(state.warmUps).toBe(1);
       expect(tunnels.started).toHaveLength(1);
+    });
+
+    it('opens the preview all the same when the warm-up call gets no answer (throws)', async () => {
+      const real = AppSandbox.prototype.call;
+      vi.spyOn(AppSandbox.prototype, 'call').mockImplementation(function (
+        this: AppSandbox,
+        ...args: Parameters<AppSandbox['call']>
+      ) {
+        if (args[0] === 'run_command' && args[1]?.command === devServerWarmUp())
+          return Promise.reject(new Error('no answer within 57000 ms'));
+        return real.apply(this, args);
+      });
+      try {
+        fake.add(APP);
+        resumed();
+        expect(await restarter().restart('u-1', APP, 'g')).toEqual({
+          ok: true,
+          blockId: MANIFEST_BLOCK,
+          host: HOST,
+        });
+        expect(tunnels.started).toHaveLength(1);
+      } finally {
+        vi.restoreAllMocks();
+      }
     });
 
     it('asks for no warm-up when the dev server never listens', async () => {

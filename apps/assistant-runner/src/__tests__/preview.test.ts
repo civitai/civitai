@@ -1207,9 +1207,9 @@ describe('the preview opens by itself once the dev server starts', () => {
       ['exits non-zero (out of time)', () => 'exit_code: 4\ntimed_out: false\n---\nout of time'],
       ['is killed at its bound', () => 'exit_code: -1\ntimed_out: true\n---\n'],
       [
-        'does not answer',
+        'answers a tool error',
         () => {
-          throw new Error('the warm-up did not answer');
+          throw new Error('the warm-up failed');
         },
       ],
     ])('opens the preview all the same when the warm-up %s', async (_, warmUp) => {
@@ -1221,6 +1221,26 @@ describe('the preview opens by itself once the dev server starts', () => {
       const { tools, reported } = await open();
       const result = await startDevServer(tools.tools);
       expect(fake.calls.filter((c) => c.args.command === devServerWarmUp())).toHaveLength(1);
+      expect(result).toBe(`${RUNNING}\n\n${AUTO_PREVIEW_SHOWN}`);
+      expect(tunnels.started).toHaveLength(1);
+      expect(shownReports(reported)).toHaveLength(1);
+    });
+
+    // The call itself throws (its answer did not come within its timeout): the
+    // sandbox's own tool error above comes back as an answer, never as a throw.
+    it('opens the preview all the same when the warm-up call gets no answer (throws)', async () => {
+      const real = AppSandbox.prototype.call;
+      vi.spyOn(AppSandbox.prototype, 'call').mockImplementation(function (
+        this: AppSandbox,
+        ...args: Parameters<AppSandbox['call']>
+      ) {
+        if (args[0] === 'run_command' && args[1]?.command === devServerWarmUp())
+          return Promise.reject(new Error('no answer within 57000 ms'));
+        return real.apply(this, args);
+      });
+      fake.add('my-app');
+      const { tools, reported } = await open();
+      const result = await startDevServer(tools.tools);
       expect(result).toBe(`${RUNNING}\n\n${AUTO_PREVIEW_SHOWN}`);
       expect(tunnels.started).toHaveLength(1);
       expect(shownReports(reported)).toHaveLength(1);
