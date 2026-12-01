@@ -2,6 +2,9 @@ import { Prisma } from '@prisma/client';
 import { childBrowsingTagIds } from '@civitai/shared';
 import { dbRead } from '~/server/db/client';
 
+// The view evaluates per row: `= ANY` over it took ~12s per 100 ids on prod, an unnest join ~0.1s.
+const GATE_BATCH = 100;
+
 /**
  * The ids among `imageIds` the selector may pick, read from "KnightsImageGate" (see image-gate.ts
  * for the columns). No gate row means not kept; images with an enabled child-browsing tag or a
@@ -10,9 +13,9 @@ import { dbRead } from '~/server/db/client';
 export function buildGateKeptSql(imageIds: number[], excludedTagIds: number[]) {
   const tagIds = [...childBrowsingTagIds, ...excludedTagIds];
   return Prisma.sql`
-    SELECT g."imageId" FROM "KnightsImageGate" g
-    WHERE g."imageId" = ANY(${imageIds}::int[])
-      AND g."skillCheckLasting" AND g."modReviewContent"
+    SELECT g."imageId" FROM unnest(${imageIds}::int[]) AS u(id)
+    JOIN "KnightsImageGate" g ON g."imageId" = u.id
+    WHERE g."skillCheckLasting" AND g."modReviewContent"
       AND NOT EXISTS (
         SELECT 1 FROM "TagsOnImageDetails" t
         WHERE t."imageId" = g."imageId" AND NOT t."disabled" AND t."tagId" = ANY(${tagIds}::int[])
@@ -26,9 +29,13 @@ export async function gateKept(
   excludedTagIds: number[],
   query: Query = (sql) => dbRead.$queryRaw(sql)
 ) {
-  if (!imageIds.length) return new Set<number>();
-  const rows = await query(buildGateKeptSql(imageIds, excludedTagIds));
-  return new Set(rows.map((r) => r.imageId));
+  const kept = new Set<number>();
+  for (let i = 0; i < imageIds.length; i += GATE_BATCH)
+    for (const r of await query(
+      buildGateKeptSql(imageIds.slice(i, i + GATE_BATCH), excludedTagIds)
+    ))
+      kept.add(r.imageId);
+  return kept;
 }
 
 /**

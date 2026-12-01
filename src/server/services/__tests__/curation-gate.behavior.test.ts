@@ -16,6 +16,7 @@ const CHILD_TAGGED = 5;
 const PRIVATE_TAGGED = 6;
 const DISABLED_TAG = 7; // a disabled child tag does not count: kept
 const PRIVATE_TAG = 900001; // synthetic
+const LATER_BATCH = 1000; // kept; read in a later batch than the rest
 
 let db: PGlite;
 const query = async (q: Prisma.Sql) =>
@@ -34,7 +35,8 @@ beforeAll(async () => {
     CREATE TABLE "TagsOnImageDetails" ("imageId" int NOT NULL, "tagId" int NOT NULL, disabled boolean NOT NULL);
     INSERT INTO "KnightsImageGate" VALUES
       (${CONTROL}, true, true), (${NOT_LASTING}, false, true), (${NOT_MOD_REVIEW}, true, false),
-      (${CHILD_TAGGED}, true, true), (${PRIVATE_TAGGED}, true, true), (${DISABLED_TAG}, true, true);
+      (${CHILD_TAGGED}, true, true), (${PRIVATE_TAGGED}, true, true), (${DISABLED_TAG}, true, true),
+      (${LATER_BATCH}, true, true);
     INSERT INTO "TagsOnImageDetails" VALUES
       (${CHILD_TAGGED}, ${child}, false), (${PRIVATE_TAGGED}, ${PRIVATE_TAG}, false),
       (${DISABLED_TAG}, ${child}, true);
@@ -64,6 +66,12 @@ describe('gateKept', () => {
   it('applies the private tag list only when given (the control for the private leg)', async () => {
     const kept = await gateKept(all, [], query);
     expect([...kept].sort((a, b) => a - b)).toEqual([CONTROL, PRIVATE_TAGGED, DISABLED_TAG]);
+  });
+
+  it('reads every batch, not only the first', async () => {
+    const ids = [CONTROL, ...Array.from({ length: 250 }, (_, i) => 500 + i), LATER_BATCH];
+    const kept = await gateKept(ids, [], query);
+    expect([...kept].sort((a, b) => a - b)).toEqual([CONTROL, LATER_BATCH]);
   });
 });
 
