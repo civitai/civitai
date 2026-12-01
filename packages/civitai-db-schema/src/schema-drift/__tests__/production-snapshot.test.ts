@@ -417,6 +417,13 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'ModelVersion.licensingFeePaidByInvoice',
       // Restricted licensing roots, migration 20271121150000_licensing_root_restricted (manual apply).
       'LicensingRoot.restricted',
+      // Crucible starting images, migration 20271231170000_crucible_starting_images (manual apply).
+      'Crucible.startingImageMode',
+      'Crucible.startingImageNsfwLevel',
+      'CrucibleEntry.referenceVerdict',
+      'CrucibleEntry.referenceAttempts',
+      'CrucibleEntry.referenceCheckedAt',
+      'CrucibleEntry.referenceDetail',
     ]);
     expect(currentFound('missing-column').filter((c) => !inFlightColumns.has(c))).toEqual([]);
     // Control that the kind still fires against a catalog that is behind the schema.
