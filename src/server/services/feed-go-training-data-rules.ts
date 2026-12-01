@@ -55,11 +55,33 @@ export function createTrainingDataRulesPublisher(deps: TrainingDataRulesPublishe
   };
 }
 
+/** Sets `field` of the hash to '1' and its TTL: the one write both writers below make. */
+function writeTrainingDataRulesLive(field: string, ttlMs: number) {
+  return hSetWithTTL(redis, REDIS_KEYS.FEED_GO.TRAINING_DATA_RULES_LIVE, field, '1', ttlMs);
+}
+
 /** Call on every request the public model routes answer. */
 export const publishTrainingDataRulesLive = createTrainingDataRulesPublisher({
-  write: (field, ttlMs) =>
-    hSetWithTTL(redis, REDIS_KEYS.FEED_GO.TRAINING_DATA_RULES_LIVE, field, '1', ttlMs),
+  write: writeTrainingDataRulesLive,
   // Read on each write, not at import, so a module that replaces the listing service loads this.
   rulesId: () => trainingDataListingRulesId(),
   now: Date.now,
 });
+
+/**
+ * Write this build's field now, as `publishTrainingDataRulesLive` writes it: the same hash, field
+ * (`trainingDataListingRulesId`, read at write time), value '1' and
+ * FEED_GO_TRAINING_DATA_RULES_TTL_MS. Unlike the publisher it is awaited, skips the per-process
+ * throttle (it neither reads nor moves the publisher's next write time) and says what happened:
+ * `write_failed` when the cache cluster refused it. The `training-data-rules-live-writer` job calls
+ * this so the field stays live without a request to the public model routes.
+ */
+export async function refreshTrainingDataRulesLive(): Promise<'wrote' | 'write_failed'> {
+  const field = trainingDataListingRulesId();
+  try {
+    await writeTrainingDataRulesLive(field, FEED_GO_TRAINING_DATA_RULES_TTL_MS);
+    return 'wrote';
+  } catch {
+    return 'write_failed';
+  }
+}
