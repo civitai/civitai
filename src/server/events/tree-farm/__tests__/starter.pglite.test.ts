@@ -36,6 +36,8 @@ const PARTICIPATION_BANNED = 4;
 const EXCLUDED_FROM_EVENTS = 5;
 const STARTERS = [101, 102];
 const NOT_A_STARTER = 201;
+// Starter-flagged but not an ornament, so it could never hang on a tree.
+const NOT_AN_ORNAMENT = 202;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 
@@ -72,6 +74,10 @@ beforeEach(async () => {
     NOT_A_STARTER,
     JSON.stringify({ event: EVENT, ornament: true }),
   ]);
+  await h.pg.query(`INSERT INTO "Cosmetic" (id, data) VALUES ($1, $2)`, [
+    NOT_AN_ORNAMENT,
+    JSON.stringify({ event: EVENT, starter: true }),
+  ]);
 });
 
 const owned = async (userId: number) =>
@@ -102,10 +108,13 @@ describe('claimTreeFarmStarter', () => {
     expect(await owned(PLAYER)).toHaveLength(1);
   });
 
-  it('refuses a cosmetic that is not one of the starters', async () => {
-    await expect(
-      claimTreeFarmStarter({ userId: PLAYER, cosmeticId: NOT_A_STARTER })
-    ).rejects.toThrow(/not a starter/);
+  it.each([
+    ['not a starter', NOT_A_STARTER],
+    ['a starter that is not an ornament', NOT_AN_ORNAMENT],
+  ])('refuses a cosmetic that is %s', async (_, cosmeticId) => {
+    await expect(claimTreeFarmStarter({ userId: PLAYER, cosmeticId })).rejects.toThrow(
+      /not a starter/
+    );
     await h.recover();
     expect(await owned(PLAYER)).toEqual([]);
   });

@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { ornamentCosmeticSql } from '~/server/events/tree-farm/ornament-row';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import { cosmeticCache, refreshOwnedStickerCache } from '~/server/redis/caches';
 import { ITEM_HOLDER_BUSY_MESSAGE, lockItemHolder } from '~/server/services/item-holder-lock';
@@ -18,9 +19,9 @@ export const TREE_FARM_STARTER_CLAIM_KEY = `${EVENT}:starter`;
 
 async function getStarterIds(db: typeof dbRead | Prisma.TransactionClient = dbRead) {
   const rows = await db.$queryRaw<{ id: number }[]>`
-    SELECT id FROM "Cosmetic"
-    WHERE data->>'event' = ${EVENT} AND (data->>'starter')::boolean IS TRUE
-    ORDER BY id
+    SELECT c.id FROM "Cosmetic" c
+    WHERE ${ornamentCosmeticSql()} AND (c.data->>'starter')::boolean IS TRUE
+    ORDER BY c.id
   `;
   return rows.map((row) => row.id);
 }

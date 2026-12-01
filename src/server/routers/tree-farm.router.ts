@@ -6,6 +6,7 @@ import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { domainServableLevels, viewerBrowsingLevel } from '~/server/utils/browsing-level';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
+import { treeFarmBoardProcedures } from '~/server/routers/tree-farm-board.procedures';
 import { toQueueImage } from '~/server/utils/queue-image';
 import { canReadEvent } from '~/shared/constants/event-access.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -17,6 +18,7 @@ async function assertReadable(user?: { id: number; isModerator?: boolean }) {
 
 // Holiday Tree Farm (events/tree-farm). Hanging an ornament is the sticker placement mutation.
 export const treeFarmRouter = router({
+  ...treeFarmBoardProcedures,
   // The three trees on the line, masked per viewer; moderators also get the line job's health.
   getLine: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
