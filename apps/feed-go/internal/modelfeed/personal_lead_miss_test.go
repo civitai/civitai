@@ -183,6 +183,9 @@ func TestPersonalLeadHiddenMissFilled(t *testing.T) {
 			}
 		}
 		sort.Strings(keys)
+		if len(keys) == 0 {
+			keys = nil
+		}
 		if !reflect.DeepEqual(keys, c.reads) || !reflect.DeepEqual(*seen, c.seen) {
 			t.Errorf("%s: reads %v observed %v, want %v / %v", c.name, keys, *seen, c.reads, c.seen)
 		}
