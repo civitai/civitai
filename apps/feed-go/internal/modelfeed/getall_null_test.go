@@ -118,7 +118,7 @@ func TestNullParityHandsBackWhatItCannotDecide(t *testing.T) {
 		`{"json":{"tag":null,"rating":null,"modelVersionIds":null}}`,
 	} {
 		_, err := parseWith(t, raw, Ports{NullParity: true, Page: true})
-		if _, ok := nodeanswer.From(err); ok || err == nil {
+		if ok := exactAnswer(err); ok || err == nil {
 			t.Errorf("%s: %v (answer %v), want a plain hand-back", raw, err, ok)
 		}
 	}
