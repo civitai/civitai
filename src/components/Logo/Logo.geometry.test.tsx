@@ -3,13 +3,22 @@
  * decoration with top/right, keeps an idle tab repainting for as long as it is open.
  */
 import '@mantine/core/styles.css';
-import { describe, expect, test, vi } from 'vitest';
+import { afterAll, describe, expect, test, vi } from 'vitest';
 import { cdp } from 'vitest/browser';
 import { renderWithProviders, nextLayout } from '../../../test/geometry-setup';
 import { getHoliday, Logo, LogoVariant } from '~/components/Logo/Logo';
 
 // The Twitch badge beside the logo asks tRPC whether the stream is live.
 vi.mock('~/hooks/useIsLive', () => ({ useIsLive: () => false }));
+
+// Logo reads the date once, when its module loads; fix it to a Christmas day before that import.
+vi.hoisted(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 11, 1));
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
 
 const holidays = ['christmas', 'halloween'] as const;
 // 390 falls under the logo's phone container query, where the decorations peek out on a loop.
@@ -71,11 +80,24 @@ describe('Logo holiday animations', () => {
 
   test("Logo renders today's holiday variant", async () => {
     const { container: logo } = await renderWithProviders(<Logo />);
-    const { container: variant } = await renderWithProviders(
-      <LogoVariant holiday={getHoliday(new Date())} />
-    );
+    const { container: christmas } = await renderWithProviders(<LogoVariant holiday="christmas" />);
+    const { container: plain } = await renderWithProviders(<LogoVariant holiday={null} />);
     await nextLayout();
 
-    expect(logo.innerHTML).toBe(variant.innerHTML);
+    expect(christmas.innerHTML).not.toBe(plain.innerHTML);
+    expect(logo.innerHTML).toBe(christmas.innerHTML);
+  });
+
+  // Thanksgiving 2026 is Thursday, November 26th.
+  test.each([
+    [new Date(2026, 9, 15), 'halloween'],
+    [new Date(2026, 10, 25), null],
+    [new Date(2026, 10, 26), 'christmas'],
+    [new Date(2026, 11, 25), 'christmas'],
+    [new Date(2026, 11, 26), null],
+    [new Date(2026, 5, 10), 'pride'],
+    [new Date(2026, 2, 16), null],
+  ] as const)('getHoliday(%s) is %s', (date, holiday) => {
+    expect(getHoliday(date)).toBe(holiday);
   });
 });

@@ -95,7 +95,7 @@
   }
 }
 
-// Moved with transform rather than top/right, which would repaint the header every frame.
+// Animate transform, not top/right: a layout property repaints the header on every frame.
 @keyframes peekOutDeer {
   0% {
     opacity: 0;
@@ -208,7 +208,7 @@
   }
 }
 
-// Moved with transform rather than top/right, which would repaint the header every frame.
+// Animate transform, not top/right: a layout property repaints the header on every frame.
 @keyframes peekOut {
   0% {
     opacity: 0;
