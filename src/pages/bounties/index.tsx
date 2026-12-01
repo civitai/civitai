@@ -9,6 +9,8 @@ import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import styles from './index.module.css';
 import type { BountyEngagementTypeQueryParam } from '~/components/Bounty/bounty.utils';
 import { useBountyQueryParams } from '~/components/Bounty/bounty.utils';
+import { BountyFeedFilters } from '~/components/Filters/FeedFilters/BountyFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   resolver: async ({ features }) => {
@@ -59,4 +61,8 @@ function BountiesPage() {
   );
 }
 
-export default Page(BountiesPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(BountiesPage, {
+  InnerLayout: FeedLayout,
+  announcements: true,
+  subNav: <SubNav2 filters={<BountyFeedFilters ml="auto" />} />,
+});
