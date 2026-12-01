@@ -1,6 +1,11 @@
 /**
- * The REAL Node answer for each feed-go `/api/v1/models*` golden fixture
+ * The REAL Node answer for each feed-go `/api/v1/models/[id]` golden fixture
  * (apps/feed-go/testdata/golden/v1-models, written by gen-v1-models.mjs).
+ *
+ * Only the `[id]` fixtures (path `/api/v1/models/<id>`) are run here. The list's Node implementation
+ * (`GET /api/v1/models`, src/pages/api/v1/models/index.ts) is deleted: the route now forwards to the Go
+ * feed service, so the list fixtures, and the header cases built on them, are a frozen record of the
+ * Node answers they hold. feed-go's golden harness still runs every one of them.
  *
  * Each fixture names a request and the synthetic world it reads: the model statement's rows, every
  * cache value, every replica row. This file runs the real route handlers
@@ -427,26 +432,32 @@ function jsonValue(v: unknown): unknown {
 
 const normalizeSql = (s: string) => s.split(/\s+/).filter(Boolean).join(' ');
 
-let listHandler: (req: NextApiRequest, res: NextApiResponse) => Promise<unknown>;
 let detailHandler: (req: NextApiRequest, res: NextApiResponse) => Promise<unknown>;
 
 beforeAll(async () => {
   // Read at module scope by [id].ts (the origin cache's TTL, getBaseUrl()): set before its import.
   setEnv({ IS_DATAPACKET: true, NEXTAUTH_URL: BASE_URL });
-  listHandler = (await import('~/pages/api/v1/models/index')).default as any;
   detailHandler = (await import('~/pages/api/v1/models/[id]')).default as any;
 }, 180_000);
 
-const fixtures = loadFixtures();
+/** An `[id]` fixture: its request names one model. The list's (`/api/v1/models`) are not run here. */
+const isDetail = (fx: Fixture) => fx.request.path.startsWith('/api/v1/models/');
 
-describe('feed-go /api/v1/models golden fixtures: the real Node answer', () => {
+const allFixtures = loadFixtures();
+const fixtures = allFixtures.filter(({ fx }) => isDetail(fx));
+
+describe('feed-go /api/v1/models/[id] golden fixtures: the real Node answer', () => {
   it('finds the fixtures (a glob that matched nothing would pass every case below)', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(38);
-    expect(fixtures.filter(({ fx }) => !fx.expect.fallback).length).toBeGreaterThanOrEqual(29);
-    // The text search is reached: fixtures whose search call Node makes.
-    expect(fixtures.filter(({ fx }) => fx.expect.search).length).toBeGreaterThanOrEqual(4);
+    expect(fixtures.length).toBeGreaterThanOrEqual(13);
+    expect(fixtures.filter(({ fx }) => !fx.expect.fallback).length).toBeGreaterThanOrEqual(12);
     // The Training Data listing is reached: fixtures whose statement Node sends.
-    expect(fixtures.filter(({ fx }) => fx.expect.trainingDataSql).length).toBeGreaterThanOrEqual(5);
+    expect(fixtures.filter(({ fx }) => fx.expect.trainingDataSql).length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("leaves the list's fixtures out: its Node implementation is deleted", () => {
+    // Positive control: the directory still holds list fixtures, which the filter must drop.
+    expect(allFixtures.filter(({ fx }) => !isDetail(fx)).length).toBeGreaterThanOrEqual(31);
+    expect(fixtures.every(({ fx }) => fx.request.path.startsWith('/api/v1/models/'))).toBe(true);
   });
 
   it.each(fixtures.filter(({ fx }) => !fx.expect.fallback).map(({ file, fx }) => [file, fx]))(
@@ -579,9 +590,10 @@ async function runFixture(f: Fixture, extraHeaders: Record<string, string>, real
       query: nextQuery(query),
     };
     const id = path.startsWith('/api/v1/models/') ? path.slice('/api/v1/models/'.length) : '';
-    if (id) req.query = { ...req.query, id };
+    if (!id) throw new Error(`${path}: the list's Node implementation is deleted; only [id] runs`);
+    req.query = { ...req.query, id };
     const res = fakeRes();
-    await (id ? detailHandler : listHandler)(req, res);
+    await detailHandler(req, res);
     return { res };
   } finally {
     state.realWrappers = false;
@@ -597,14 +609,20 @@ type HeaderCase = {
   expect: { status?: number; headers: Record<string, string> };
 };
 
-const headerCases: { file: string; hc: HeaderCase }[] = readdirSync(HEADER_DIR)
+const allHeaderCases: { file: string; hc: HeaderCase }[] = readdirSync(HEADER_DIR)
   .filter((f) => f.endsWith('.json'))
   .sort()
   .map((file) => ({ file, hc: JSON.parse(readFileSync(join(HEADER_DIR, file), 'utf8')) }));
+/** The `[id]` header cases: those whose body fixture is an `[id]` one (the list's are frozen). */
+const headerCases = allHeaderCases.filter(({ hc }) =>
+  fixtures.some(({ file }) => file === hc.fixture)
+);
 
-describe('feed-go /api/v1/models header cases: the real Node response headers', () => {
+describe('feed-go /api/v1/models/[id] header cases: the real Node response headers', () => {
   it('finds the cases (a glob that matched nothing would pass every case below)', () => {
-    expect(headerCases.length).toBeGreaterThanOrEqual(9);
+    expect(headerCases.length).toBeGreaterThanOrEqual(5);
+    // Positive control: the list's cases exist and are left out.
+    expect(allHeaderCases.length - headerCases.length).toBeGreaterThanOrEqual(5);
   });
 
   it.each(headerCases.map(({ file, hc }) => [file, hc]))(

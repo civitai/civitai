@@ -10,10 +10,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// The serve-side parity sampler on the public model routes (`GET /api/v1/models`, `GET
-// /api/v1/models/[id]`, DESIGN.md §7.2): a sampled answer this service served is replayed to the
-// /api/v1 Node app (V1Upstream, never the tRPC Upstream) and Node's plain-JSON body and REST headers
-// are compared with what was served, under source="serve-parity".
+// The serve-side parity sampler on the public `GET /api/v1/models/[id]` route (DESIGN.md §7.2): a
+// sampled answer this service served is replayed to the /api/v1 Node app (V1Upstream, never the tRPC
+// Upstream) and Node's plain-JSON body and REST headers are compared with what was served, under
+// source="serve-parity". The list (`GET /api/v1/models`) is no longer replayed: its Node implementation
+// is deleted (DESIGN.md §20.6; modellist_node_deleted_test.go).
 
 // v1ParitySrv is serveV1Server with the sampler on at rate 1: a model route's replay goes to v1, the
 // /api/v1 Node app; trpc is the tRPC Node app, which no model-route replay may reach.
@@ -42,10 +43,7 @@ func restAnswer(status int, body, cacheControl, etag string) *nodeStub {
 	}}
 }
 
-const (
-	v1PublicCC = "public, s-maxage=300, stale-while-revalidate=150"
-	v1DetailCC = "private, no-store"
-)
+const v1DetailCC = "private, no-store"
 
 func v1ParityOutcome(t *testing.T, reg *prometheus.Registry, endpoint, outcome string) float64 {
 	t.Helper()
@@ -62,7 +60,7 @@ func v1ParityTotal(t *testing.T, reg *prometheus.Registry, endpoint string) floa
 	return sum
 }
 
-// A served list or `[id]` answer is replayed exactly once, after the answer is written (the client
+// A served `[id]` answer is replayed exactly once, after the answer is written (the client
 // has the whole answer while the replay is still blocked in Node), to the /api/v1 Node app only, with
 // the request's own path, query, Host and cookies, the replay marker and no client Accept-Encoding;
 // Node's identical body and headers are a match under source="serve-parity" (body and headers), never
@@ -71,7 +69,6 @@ func TestServeParityV1ModelsReplaysToTheV1App(t *testing.T) {
 	cases := []struct {
 		endpoint, target, body, cc, etag string
 	}{
-		{EndpointV1Models, "/api/v1/models?limit=2", v1ListBody, v1PublicCC, v1ListETag},
 		{EndpointV1ModelsID, "/api/v1/models/42", v1DetailBody, v1DetailCC, v1DetailETag},
 	}
 	for _, tc := range cases {
@@ -127,17 +124,17 @@ func TestServeParityV1ModelsReplaysToTheV1App(t *testing.T) {
 // the ETag): the replay picks Node's headers from the same list the REST sampler sends.
 func TestServeParityV1ModelsComparesTheRESTHeaders(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	node := restAnswer(http.StatusOK, v1ListBody, v1PublicCC, `"other"`)
+	node := restAnswer(http.StatusOK, v1DetailBody, v1DetailCC, `"other"`)
 	s, _ := v1ParitySrv(t, reg, node)
-	s.ServeV1ModelsHTTP(httptest.NewRecorder(), v1Request("/api/v1/models?limit=2", nil))
+	s.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
 	s.shadows.Wait()
-	if v, _ := metricValue(t, reg, "feed_go_shadow_response_total", map[string]string{"feed_endpoint": EndpointV1Models, "result": "mismatch", SourceLabel: SourceServeParity}); v != 1 {
+	if v, _ := metricValue(t, reg, "feed_go_shadow_response_total", map[string]string{"feed_endpoint": EndpointV1ModelsID, "result": "mismatch", SourceLabel: SourceServeParity}); v != 1 {
 		t.Fatalf("response{mismatch,serve-parity} = %v, want 1", v)
 	}
-	if v, _ := metricValue(t, reg, "feed_go_shadow_field_diffs_total", map[string]string{"feed_endpoint": EndpointV1Models, "category": "header:etag", "kind": "value", SourceLabel: SourceServeParity}); v != 1 {
+	if v, _ := metricValue(t, reg, "feed_go_shadow_field_diffs_total", map[string]string{"feed_endpoint": EndpointV1ModelsID, "category": "header:etag", "kind": "value", SourceLabel: SourceServeParity}); v != 1 {
 		t.Fatalf("field_diffs{header:etag,value,serve-parity} = %v, want 1", v)
 	}
-	if v := compareCount(t, reg, EndpointV1Models, "match", SourceServeParity); v != 1 {
+	if v := compareCount(t, reg, EndpointV1ModelsID, "match", SourceServeParity); v != 1 {
 		t.Fatalf("compare{match,serve-parity} = %v, want 1 (the body still matches)", v)
 	}
 }
@@ -150,8 +147,8 @@ func TestServeParityV1ModelsConditionalReplayAsksForTheBody(t *testing.T) {
 		headers                          map[string]string
 		code                             int
 	}{
-		{EndpointV1Models, "/api/v1/models?limit=2", v1ListBody, v1PublicCC, v1ListETag,
-			map[string]string{"If-None-Match": v1ListETag}, http.StatusNotModified},
+		{EndpointV1ModelsID, "/api/v1/models/42", v1DetailBody, v1DetailCC, v1DetailETag,
+			map[string]string{"If-None-Match": v1DetailETag}, http.StatusNotModified},
 		{EndpointV1ModelsID, "/api/v1/models/42", v1DetailBody, v1DetailCC, v1DetailETag,
 			map[string]string{"If-None-Match": v1DetailETag, "If-Modified-Since": "Sat, 21 Nov 2026 00:00:00 GMT"}, http.StatusOK},
 	}
@@ -180,9 +177,8 @@ func TestServeParityV1ModelsConditionalReplayAsksForTheBody(t *testing.T) {
 	}
 }
 
-// Each model route's answers are classified by its own selection (CompareSelection): the list by
-// item id (membership, order, fields), `[id]` as one model (fields; a not-found answer against Node's
-// model is membership). Node's `[id]` 404 is a comparable answer: Go's not-found against Node's
+// `[id]`'s answers are classified by its own selection (CompareSelection): one model (fields; a
+// not-found answer against Node's model is membership). Node's `[id]` 404 is a comparable answer: Go's not-found against Node's
 // not-found is match_empty, Go's model from the origin cache match_cached. Each differing path is
 // counted under its category, under source="serve-parity" only.
 func TestServeParityV1ModelsClassification(t *testing.T) {
@@ -193,12 +189,6 @@ func TestServeParityV1ModelsClassification(t *testing.T) {
 		node                   *nodeStub
 		result, diffCategory   string
 	}{
-		{"list membership", EndpointV1Models, "/api/v1/models?limit=2", computed{payload: []byte(`{"items":[{"id":1}],"metadata":{}}`)},
-			restAnswer(http.StatusOK, `{"items":[{"id":2}],"metadata":{}}`, v1PublicCC, v1ListETag), "membership", "items.*.id"},
-		{"list order", EndpointV1Models, "/api/v1/models?limit=2", computed{payload: []byte(`{"items":[{"id":1},{"id":2}],"metadata":{}}`)},
-			restAnswer(http.StatusOK, `{"items":[{"id":2},{"id":1}],"metadata":{}}`, v1PublicCC, v1ListETag), "order", "items.*.id"},
-		{"list fields", EndpointV1Models, "/api/v1/models?limit=2", computed{payload: []byte(`{"items":[{"id":1,"name":"a"}],"metadata":{}}`)},
-			restAnswer(http.StatusOK, `{"items":[{"id":1,"name":"b"}],"metadata":{}}`, v1PublicCC, v1ListETag), "fields", "items.*.name"},
 		{"[id] fields", EndpointV1ModelsID, "/api/v1/models/42", computed{payload: []byte(`{"id":42,"name":"a"}`)},
 			restAnswer(http.StatusOK, `{"id":42,"name":"b"}`, v1DetailCC, v1DetailETag), "fields", "name"},
 		{"[id] Go not found, Node a model", EndpointV1ModelsID, "/api/v1/models/42",
@@ -250,8 +240,7 @@ func TestServeParityV1ModelsClassification(t *testing.T) {
 }
 
 // A replay that fails is counted as its outcome and compares nothing: Node unreachable (the proxy's
-// empty 502), a status other than 200 (or, on `[id]` only, 404), a body that is not JSON, or past the
-// deadline. The answer already served is unchanged.
+// empty 502), a status other than 200 or 404, a body that is not JSON, or past the deadline. The answer already served is unchanged.
 func TestServeParityV1ModelsReplayFailures(t *testing.T) {
 	cases := []struct {
 		name, endpoint, target string
@@ -259,12 +248,11 @@ func TestServeParityV1ModelsReplayFailures(t *testing.T) {
 		timeout                time.Duration
 		outcome                string
 	}{
-		{"unreachable", EndpointV1Models, "/api/v1/models?limit=2", &nodeStub{status: http.StatusBadGateway}, 0, ParityUpstreamError},
+		{"unreachable", EndpointV1ModelsID, "/api/v1/models/42", &nodeStub{status: http.StatusBadGateway}, 0, ParityUpstreamError},
 		{"Node's 500", EndpointV1ModelsID, "/api/v1/models/42", &nodeStub{status: http.StatusInternalServerError, body: `{"error":"x"}`}, 0, ParityUpstreamStatus},
-		{"a 404 on the list", EndpointV1Models, "/api/v1/models?limit=2", &nodeStub{status: http.StatusNotFound, body: `{"error":"x"}`}, 0, ParityUpstreamStatus},
-		{"a 304 Node should never send", EndpointV1Models, "/api/v1/models?limit=2", &nodeStub{status: http.StatusNotModified}, 0, ParityUpstreamStatus},
+		{"a 304 Node should never send", EndpointV1ModelsID, "/api/v1/models/42", &nodeStub{status: http.StatusNotModified}, 0, ParityUpstreamStatus},
 		{"not JSON", EndpointV1ModelsID, "/api/v1/models/42", &nodeStub{status: http.StatusOK, body: `<html>`}, 0, ParityBadBody},
-		{"timeout", EndpointV1Models, "/api/v1/models?limit=2", &nodeStub{status: http.StatusOK, body: v1ListBody, sleep: time.Second}, 20 * time.Millisecond, ParityTimeout},
+		{"timeout", EndpointV1ModelsID, "/api/v1/models/42", &nodeStub{status: http.StatusOK, body: v1DetailBody, sleep: time.Second}, 20 * time.Millisecond, ParityTimeout},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -470,12 +458,12 @@ func TestParityReplaysCredentialOnIDQueryToken(t *testing.T) {
 	}
 }
 
-// Without the /api/v1 upstream the model routes are not replayed (and nothing is counted), however
-// the tRPC upstream is set; a request handed back to Node is never replayed.
+// Without the /api/v1 upstream `[id]` is not replayed (and nothing is counted), however the tRPC
+// upstream is set; a request handed back to Node is never replayed.
 func TestServeParityV1ModelsNeedsItsOwnUpstream(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, trpcNode := v1ParitySrv(t, reg, nil)
-	for _, target := range []string{"/api/v1/models?limit=2", "/api/v1/models/42"} {
+	for _, target := range []string{"/api/v1/models/42"} {
 		w := httptest.NewRecorder()
 		v1Handler(s, target)(w, v1Request(target, nil))
 		s.shadows.Wait()
@@ -483,25 +471,26 @@ func TestServeParityV1ModelsNeedsItsOwnUpstream(t *testing.T) {
 			t.Fatalf("%s: code=%d tRPC replays=%d outcomes=%v, want 200, 0, 0", target, w.Code, trpcNode.callCount(), v1ParityTotal(t, reg, v1Endpoint(target)))
 		}
 	}
-	// A fallback (the list's session cookie) is Node's own answer: never replayed.
+	// A fallback (`[id]` with an Origin header and FEED_GO_V1_MODELS_SERVE_ORIGIN off) is Node's own
+	// answer: never replayed.
 	reg = prometheus.NewRegistry()
-	node := restAnswer(http.StatusOK, v1ListBody, v1PublicCC, v1ListETag)
+	node := restAnswer(http.StatusOK, v1DetailBody, v1DetailCC, v1DetailETag)
 	s, _ = v1ParitySrv(t, reg, node)
 	w := httptest.NewRecorder()
-	s.ServeV1ModelsHTTP(w, v1Request("/api/v1/models?limit=2", map[string]string{"Cookie": "__Secure-civitai-token=t"}))
+	s.ServeV1ModelsIDHTTP(w, v1Request("/api/v1/models/42", map[string]string{"Origin": "https://app.example.test"}))
 	s.shadows.Wait()
-	if w.Header().Get(ServedByHeader) != ServedByNode || node.callCount() != 0 || v1ParityTotal(t, reg, EndpointV1Models) != 0 {
-		t.Fatalf("fallback: served-by=%q replays=%d outcomes=%v, want node, 0, 0", w.Header().Get(ServedByHeader), node.callCount(), v1ParityTotal(t, reg, EndpointV1Models))
+	if w.Header().Get(ServedByHeader) != ServedByNode || node.callCount() != 0 || v1ParityTotal(t, reg, EndpointV1ModelsID) != 0 {
+		t.Fatalf("fallback: served-by=%q replays=%d outcomes=%v, want node, 0, 0", w.Header().Get(ServedByHeader), node.callCount(), v1ParityTotal(t, reg, EndpointV1ModelsID))
 	}
 }
 
-// The replay series of the model routes read 0 from the start: every outcome, the comparison results
-// each route's serve-parity can count (the list: no match_cached, it has no cached answer; `[id]`: no
-// order, one model, and match_empty from its not-found answer), and the header results.
+// The replay series of `[id]` read 0 from the start: every outcome, the comparison results its
+// serve-parity can count (no order, one model, and match_empty from its not-found answer), and the
+// header results. The list has none: it is not replayed (modellist_node_deleted_test.go).
 func TestServeParityV1ModelsSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	NewMetrics(reg)
-	for _, e := range []string{"v1-models", "v1-models-id"} {
+	for _, e := range []string{"v1-models-id"} {
 		for _, o := range []string{"compared", "dropped_queue", "skipped_bulkhead", "skipped_credential", "skipped_closing",
 			"upstream_error", "upstream_status", "timeout", "bad_body"} {
 			if v, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": e, "outcome": o}); !found || v != 0 {
@@ -515,7 +504,6 @@ func TestServeParityV1ModelsSeeded(t *testing.T) {
 		}
 	}
 	want := map[string][]string{
-		"v1-models":    {"match", "match_empty", "fields", "order", "membership", "bad_request"},
 		"v1-models-id": {"match", "match_empty", "match_cached", "fields", "membership", "bad_request"},
 	}
 	for e, results := range want {
@@ -525,7 +513,7 @@ func TestServeParityV1ModelsSeeded(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range [][2]string{{"v1-models", "match_cached"}, {"v1-models-id", "order"}, {"as-posts", "match_cached"}} {
+	for _, c := range [][2]string{{"v1-models-id", "order"}, {"as-posts", "match_cached"}} {
 		if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": c[0], "result": c[1], SourceLabel: SourceServeParity}); found {
 			t.Errorf("compare{%s,%s,serve-parity} exists, but a replay cannot count it", c[0], c[1])
 		}

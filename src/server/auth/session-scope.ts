@@ -158,17 +158,3 @@ export function applySessionScope(
     return { session: { ...session, user: { ...user, isModerator: false } }, insufficient: false };
   return pass;
 }
-
-/**
- * Whether the request's credential holds `scope`, with the same enforcement setting as
- * `applySessionScope`: true for a browser session, and always true unless enforcing.
- */
-export function requestHoldsScope(req: ScopeRequest, scope: SessionScope): boolean {
-  const context = req.context as ScopeContext | undefined;
-  if (context?.tokenScope == null) return true;
-  const enforcement = env.REST_SCOPE_ENFORCE;
-  if (enforcement === 'off' || credentialMeetsScope(heldScope(context.tokenScope), scope))
-    return true;
-  logScopeDecision(req, context, scope, enforcement, 'refused');
-  return enforcement !== 'enforce';
-}

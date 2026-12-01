@@ -189,10 +189,11 @@ func TestEvalModeStubsWithoutAnUpstream(t *testing.T) {
 }
 
 // An eval pod is never sampled: the shadow and probe routes are not mounted (404), its health and
-// metrics routes are.
+// metrics routes are. (Not the model list's shadow: it is not mounted on any pod, its Node
+// implementation being deleted.)
 func TestEvalModeUnmountsShadowAndProbe(t *testing.T) {
 	paths := []string{
-		"/internal/shadow/" + Procedure, "/internal/shadow" + V1ImagesPath, "/internal/shadow" + V1ModelsPath,
+		"/internal/shadow/" + Procedure, "/internal/shadow" + V1ImagesPath,
 		"/internal/shadow" + V1ModelsPath + "/id", "/internal/shadow/" + ProcedureInfinite,
 		"/internal/shadow/" + ProcedureModelGetAll, "/internal/shadow/" + ProcedureAssociated,
 		"/internal/shadow" + SearchPath, ProbePathPrefix + Procedure,

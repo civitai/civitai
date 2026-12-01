@@ -321,8 +321,9 @@ describe('REST card images and the browsing-settings exclusions', () => {
   });
 });
 
-// `/api/v1/models` and the block catalogs serve through `runModelSearch`; `?nsfw=true` there widens
-// only the level filter on images, never the tag and flag exclusions.
+// The block catalogs serve through `runModelSearch` (`/api/v1/models` did too, until its Node
+// implementation was deleted); `?nsfw=true` there widens only the level filter on images, never the
+// tag and flag exclusions.
 describe('the REST list and block catalogs (runModelSearch)', () => {
   async function servedImages(opts: {
     browsingLevel: number;
@@ -405,11 +406,6 @@ describe('the REST handlers, for an anonymous caller', () => {
 
   beforeEach(() => {
     blockClaims.current = undefined;
-  });
-
-  it('GET /api/v1/models?nsfw=true', async () => {
-    const body = await call('~/pages/api/v1/models/index', '/api/v1/models', { nsfw: 'true' });
-    expect(imageUrls(body.items.find((m: { id: number }) => m.id === MODEL))).toEqual(['u1', 'u4']);
   });
 
   it('GET /api/v1/models/{id}', async () => {

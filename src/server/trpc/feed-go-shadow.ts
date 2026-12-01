@@ -38,13 +38,13 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  *   capture, posted to its own compare path (`feed_endpoint="model-associated"`). A signed-in browser
  *   batches it when `trpcBatching` is on for that user, and a batched call is never sampled;
  * - the REST routes, `GET /api/v1/images` (flag `feed-go-shadow-v1-images`) and
- *   `GET /api/v1/models` + `GET /api/v1/models/[id]` (one flag, `feed-go-shadow-v1-models`): the raw
- *   query string, the path and the JSON body the handler passed to `res.json`, captured by the
- *   handler itself. A request carrying an API credential is not mirrored (`skipped_credential`):
+ *   `GET /api/v1/models/[id]` (flag `feed-go-shadow-v1-models`; `GET /api/v1/models`, the list, is no
+ *   longer sampled: its Node implementation is deleted): the raw query string, the path and the JSON
+ *   body the handler passed to `res.json`, captured by the handler itself. A request carrying an API credential is not mirrored (`skipped_credential`):
  *   the body can echo it. The exception, off unless `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS=true`:
  *   an `/api/v1/models/[id]` request whose credential is an Authorization header (never a
  *   `?token=`) is mirrored with a description of it in place of the key
- *   (`feed-go-shadow-credential.ts`: the key's `generateSecretHash`, never the key). The list never.
+ *   (`feed-go-shadow-credential.ts`: the key's `generateSecretHash`, never the key).
  *   Corpus-only samples (`FEED_GO_SHADOW_CORPUS_ONLY_RATE`, default 0: off; feed-go DESIGN.md §19.6
  *   T4): a further fraction of the `[id]` requests that would be `skipped_credential`, and of the
  *   sampled credentialed `image.getInfinite` requests (in place of their shadow sample), is posted
@@ -100,7 +100,10 @@ export const FEED_GO_SHADOW_INFINITE_PATH = `/internal/shadow/${FEED_GO_SHADOW_I
 /** The REST route mirrored under its own flag, and feed-go's compare path for it. */
 export const FEED_GO_SHADOW_V1_IMAGES_ROUTE = '/api/v1/images';
 export const FEED_GO_SHADOW_V1_IMAGES_PATH = `/internal/shadow${FEED_GO_SHADOW_V1_IMAGES_ROUTE}`;
-/** The REST model routes (one flag), and feed-go's compare paths for them. */
+/**
+ * The REST model routes, and feed-go's compare path for `[id]` (the only one still sampled: the list's
+ * Node implementation is deleted, and feed-go no longer mounts its compare path).
+ */
 export const FEED_GO_SHADOW_V1_MODELS_ROUTE = '/api/v1/models';
 export const FEED_GO_SHADOW_V1_MODELS_PATH = `/internal/shadow${FEED_GO_SHADOW_V1_MODELS_ROUTE}`;
 export const FEED_GO_SHADOW_V1_MODELS_ID_PATH = `${FEED_GO_SHADOW_V1_MODELS_PATH}/id`;
@@ -215,8 +218,7 @@ export type FeedGoShadowConfig = {
   url: string | undefined;
   /** Full compare endpoint URL for `/api/v1/images`, or undefined (disabled). */
   v1ImagesUrl: string | undefined;
-  /** Full compare endpoint URLs for `/api/v1/models` and `/api/v1/models/[id]`. */
-  v1ModelsUrl: string | undefined;
+  /** Full compare endpoint URL for `/api/v1/models/[id]`. */
   v1ModelsIdUrl: string | undefined;
   /** Full compare endpoint URL for `image.getInfinite`, or undefined (disabled). */
   infiniteUrl: string | undefined;
@@ -259,12 +261,6 @@ export type FeedGoShadowConfig = {
    */
   v1ImagesCredentials?: boolean;
   /**
-   * `FEED_GO_SHADOW_V1_MODELS_QUERY` (`true` or `1`; default off): mirror a `GET /api/v1/models`
-   * request with a text `query` (the search path). Off, such a request is never sampled, as before
-   * feed-go answered it.
-   */
-  v1ModelsQuery?: boolean;
-  /**
    * `FEED_GO_SHADOW_CORPUS_ONLY_RATE` (default 0: off; clamped to [0, 1], junk reads 0): the fraction
    * of sampled `/api/v1/models/[id]` and `image.getInfinite` requests carrying an API credential that
    * are posted as corpus-only samples (see `corpusOnly`): an `[id]` one rather than counted
@@ -282,7 +278,6 @@ type Env = Record<string, string | undefined>;
 export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConfig {
   let url: string | undefined;
   let v1ImagesUrl: string | undefined;
-  let v1ModelsUrl: string | undefined;
   let v1ModelsIdUrl: string | undefined;
   let infiniteUrl: string | undefined;
   let modelGetAllUrl: string | undefined;
@@ -299,7 +294,6 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
         url = new URL(FEED_GO_SHADOW_PATH, parsed).toString();
         v1ImagesUrl = new URL(FEED_GO_SHADOW_V1_IMAGES_PATH, parsed).toString();
-        v1ModelsUrl = new URL(FEED_GO_SHADOW_V1_MODELS_PATH, parsed).toString();
         v1ModelsIdUrl = new URL(FEED_GO_SHADOW_V1_MODELS_ID_PATH, parsed).toString();
         infiniteUrl = new URL(FEED_GO_SHADOW_INFINITE_PATH, parsed).toString();
         modelGetAllUrl = new URL(FEED_GO_SHADOW_MODEL_GET_ALL_PATH, parsed).toString();
@@ -313,7 +307,6 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
     } catch {
       url = undefined;
       v1ImagesUrl = undefined;
-      v1ModelsUrl = undefined;
       v1ModelsIdUrl = undefined;
       infiniteUrl = undefined;
       modelGetAllUrl = undefined;
@@ -328,7 +321,6 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
   return {
     url,
     v1ImagesUrl,
-    v1ModelsUrl,
     v1ModelsIdUrl,
     infiniteUrl,
     modelGetAllUrl,
@@ -342,9 +334,6 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
     probeV1ImagesRate: envNumber(env.FEED_GO_GOFIRST_PROBE_V1_IMAGES_SAMPLE_RATE, 0, 0, 1),
     v1ModelsCredentials: ['true', '1'].includes(
       (env.FEED_GO_SHADOW_V1_MODELS_CREDENTIALS ?? '').trim().toLowerCase()
-    ),
-    v1ModelsQuery: ['true', '1'].includes(
-      (env.FEED_GO_SHADOW_V1_MODELS_QUERY ?? '').trim().toLowerCase()
     ),
     v1ImagesCredentials: ['true', '1'].includes(
       (env.FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS ?? '').trim().toLowerCase()
@@ -521,13 +510,9 @@ type Captured = { envelope: unknown } | { data: unknown } | { siteSearch: SiteSe
  * The REST routes: their samples carry a path and capture their own JSON body (site-search: its call
  * and the backend's answer too).
  */
-type RestEndpoint = Extract<
-  FeedGoShadowEndpoint,
-  'v1-images' | 'v1-models' | 'v1-models-id' | 'site-search'
->;
+type RestEndpoint = Extract<FeedGoShadowEndpoint, 'v1-images' | 'v1-models-id' | 'site-search'>;
 const REST_ENDPOINTS: ReadonlySet<FeedGoShadowEndpoint> = new Set<FeedGoShadowEndpoint>([
   'v1-images',
-  'v1-models',
   'v1-models-id',
   'site-search',
 ]);
@@ -587,7 +572,7 @@ export type FeedGoShadowDeps = {
   enabled: () => boolean;
   /** The `feed-go-shadow-v1-images` flag (absent: the REST route is never sampled). */
   enabledV1Images?: () => boolean;
-  /** The `feed-go-shadow-v1-models` flag (absent: neither model route is sampled). */
+  /** The `feed-go-shadow-v1-models` flag (absent: `/api/v1/models/[id]` is never sampled). */
   enabledV1Models?: () => boolean;
   /** The `feed-go-shadow-site-search` flag (absent: `POST /api/search/*` is never sampled). */
   enabledSiteSearch?: () => boolean;
@@ -616,7 +601,7 @@ export type FeedGoShadowDeps = {
   /** Epoch milliseconds clock for the probe's start time (production: timeOrigin + now). */
   epochNow?: () => number;
   /**
-   * Headers a model sample (`v1-models`, `v1-models-id`) carries besides the request's (production:
+   * Headers a model sample (`v1-models-id`) carries besides the request's (production:
    * the Training Data statement hash, FEED_GO_TRAINING_DATA_SQL_HEADER). Absent or throwing: none.
    */
   modelSampleHeaders?: () => Record<string, string>;
@@ -695,7 +680,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   /** The mirrored REST routes: each one's compare URL and flag. */
   const restRoutes: Record<RestEndpoint, { url: string | undefined; enabled: () => boolean }> = {
     'v1-images': { url: config.v1ImagesUrl, enabled: enabledV1Images },
-    'v1-models': { url: config.v1ModelsUrl, enabled: enabledV1Models },
     'v1-models-id': { url: config.v1ModelsIdUrl, enabled: enabledV1Models },
     'site-search': { url: config.siteSearchUrl, enabled: enabledSiteSearch },
   };
@@ -860,12 +844,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
       // feed-go's own replay of a model-route request it served (feed-go-parity-replay.ts), as in
       // `begin`: it compares that answer itself.
       if (isFeedGoParityReplay(req.headers)) return undefined;
-      // The list's text search is mirrored only with FEED_GO_SHADOW_V1_MODELS_QUERY. A text query is
-      // any value other than the one empty string (the handler's `if (query)`).
-      if (endpoint === 'v1-models' && !config.v1ModelsQuery) {
-        const q = req.query.query;
-        if (q !== undefined && q !== '') return undefined;
-      }
       if (!route.enabled()) return undefined;
       if (random() >= config.rate) return undefined;
       // Node's body can echo the credential (`metadata.nextPage` keeps `?token=`): never mirrored,
@@ -886,7 +864,7 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
         endpoint === 'site-search' ? JSON.stringify(req.body) : q < 0 ? '' : target.slice(q + 1);
       if (typeof input !== 'string') return undefined;
       const headers = pickShadowHeaders(req);
-      if (endpoint === 'v1-models' || endpoint === 'v1-models-id') {
+      if (endpoint === 'v1-models-id') {
         try {
           Object.assign(headers, deps.modelSampleHeaders?.());
         } catch {
@@ -911,7 +889,7 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
 
   /**
    * The header describing the request's credential (FEED_GO_SAMPLE_CREDENTIAL_HEADER), or undefined
-   * when the request is not mirrored: another route (the list included), that route's credential
+   * when the request is not mirrored: another route, that route's credential
    * sampling off (`[id]`: v1ModelsCredentials; the images route: v1ImagesCredentials; each route
    * hands its own description in as `opts.credential`), a `?token=` (the query string itself carries
    * it, and the images body's `nextPage` keeps it), or no description.
@@ -1499,17 +1477,18 @@ export function beginFeedGoShadowV1Images(
 }
 
 /**
- * `GET /api/v1/models` (`kind: 'list'`) or `GET /api/v1/models/[id]` (`kind: 'id'`): whether this
- * request is sampled (see `beginRest`). Never throws.
+ * `GET /api/v1/models/[id]` (`kind: 'id'`): whether this request is sampled (see `beginRest`). Never
+ * throws. The list (`GET /api/v1/models`) is no longer sampled: its Node implementation is deleted.
  */
 export function beginFeedGoShadowV1Models(
   req: ShadowRequestLike,
-  kind: 'list' | 'id',
+  kind: 'id',
   opts?: RestSampleOptions
 ): FeedGoShadowSample | undefined {
   try {
+    if (kind !== 'id') return undefined;
     const owner = getInstance();
-    const sample = owner.beginRest(kind === 'list' ? 'v1-models' : 'v1-models-id', req, opts);
+    const sample = owner.beginRest('v1-models-id', req, opts);
     if (sample) owners.set(sample, owner);
     return sample;
   } catch {

@@ -682,8 +682,6 @@
     "src/tests/api/v1/models/id-file-download-url.test.ts",
     "src/tests/api/v1/models/id-origin-cache.test.ts",
     "src/tests/api/v1/models/id-overflow-validation.test.ts",
-    "src/tests/api/v1/models/index-refactor.test.ts",
-    "src/tests/api/v1/models/transient-503.test.ts",
     "src/tests/api/v1/tags.test.ts",
     "src/tests/api/v1/users/index.test.ts",
     "src/tests/api/webhooks/resource-training-v2.service-contract.test.ts",

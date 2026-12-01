@@ -543,6 +543,22 @@ describe('serveRest', () => {
       expect(call().headers).toEqual({ host: 'civitai.example', 'x-feed-go-no-handback': '1' });
     });
 
+    // The list's Go route reads `?token=` itself (FEED_GO_V1_MODELS_SERVE_CREDENTIAL) and keeps it in
+    // `metadata.nextPage`, as Node's handler did; converting it would drop it from the next page's URL.
+    it('passes v1-models (the list) ?token= through unchanged, adding no Authorization (default opt-in set)', async () => {
+      expect(FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES.has('v1-models')).toBe(false);
+      const { call } = await forwarded(
+        '/api/v1/models?limit=3&token=abc123&query=a+b%20c',
+        {},
+        'v1-models',
+        FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES
+      );
+      expect(call().url).toBe(
+        'http://feed-go.test:8080/api/v1/models?limit=3&token=abc123&query=a+b%20c'
+      );
+      expect(call().headers).toEqual({ host: 'civitai.example', 'x-feed-go-no-handback': '1' });
+    });
+
     it("reads no token past a `#`, as the app's URL parse ends the query there", async () => {
       const { call } = await forwarded('/api/v1/models?a=1#&token=k');
       expect(call().url).toBe('http://feed-go.test:8080/api/v1/models?a=1#&token=k');

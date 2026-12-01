@@ -431,11 +431,15 @@ describe('feed-go shadow, end to end', () => {
           'v1-images',
           'infinite',
           'model-getall',
-          'v1-models',
           'v1-models-id',
           'model-associated',
         ])
       );
+      // The list's Node implementation is deleted: no `v1-models` series is seeded any more.
+      expect(
+        values.map((v) => v.labels.feed_endpoint),
+        name
+      ).not.toContain('v1-models');
       for (const v of values) expect(Object.keys(v.labels), name).not.toContain('endpoint');
     }
   });
@@ -614,27 +618,59 @@ describe('feed-go shadow, model.getAll end to end', () => {
 // The module-level sampler as the model routes use it (getInstance's wiring, not a test harness):
 // every model sample carries this build's Training Data rule set, the statement's SHA-256 and the
 // decision's version, which feed-go requires before it lists a Training Data file.
-describe('feed-go shadow: /api/v1/models samples carry the Training Data rule set', () => {
+describe('feed-go shadow: /api/v1/models/[id] samples carry the Training Data rule set', () => {
   const expected = `${createHash('sha256')
     .update(trainingDataListingSql([]).text)
     .digest('hex')};rules=${TRAINING_DATA_LISTING_RULES_VERSION}`;
 
-  it.each([
-    ['list', '/api/v1/models?limit=1', FEED_GO_SHADOW_V1_MODELS_PATH],
-    ['id', '/api/v1/models/42', FEED_GO_SHADOW_V1_MODELS_ID_PATH],
-  ] as const)('the %s route', async (kind, url, path) => {
+  it.each([['id', '/api/v1/models/42', FEED_GO_SHADOW_V1_MODELS_ID_PATH]] as const)(
+    'the %s route',
+    async (kind, url, path) => {
+      flag.v1Models = true;
+      resetFeedGoShadowForTests();
+      const sample = beginFeedGoShadowV1Models(
+        { method: 'GET', url, headers: { host: 'site.example.test' }, query: {} },
+        kind
+      );
+      expect(sample, 'sampled').toBeDefined();
+      captureFeedGoShadowRest(sample!, { id: 42 });
+      finishFeedGoShadow(sample!, 200);
+      const received = await receivedWithin(1);
+      expect(received.map((r) => r.path)).toEqual([path]);
+      expect(received[0].body.headers[FEED_GO_TRAINING_DATA_SQL_HEADER]).toBe(expected);
+      expect(trainingDataListingRulesId()).toBe(expected);
+    }
+  );
+
+  // The list's Node implementation is deleted: the module sampler takes no list sample, with the
+  // flag on and a rate of 1, while `[id]` on the same sampler is sampled (the control).
+  it('the list is never sampled', async () => {
     flag.v1Models = true;
     resetFeedGoShadowForTests();
-    const sample = beginFeedGoShadowV1Models(
-      { method: 'GET', url, headers: { host: 'site.example.test' }, query: {} },
-      kind
+    const list = beginFeedGoShadowV1Models(
+      {
+        method: 'GET',
+        url: '/api/v1/models?limit=1',
+        headers: { host: 'site.example.test' },
+        query: {},
+      },
+      'list' as never
     );
-    expect(sample, 'sampled').toBeDefined();
-    captureFeedGoShadowRest(sample!, kind === 'list' ? { items: [], metadata: {} } : { id: 42 });
-    finishFeedGoShadow(sample!, 200);
+    expect(list).toBeUndefined();
+    const control = beginFeedGoShadowV1Models(
+      {
+        method: 'GET',
+        url: '/api/v1/models/42',
+        headers: { host: 'site.example.test' },
+        query: {},
+      },
+      'id'
+    );
+    expect(control, 'the [id] control is sampled').toBeDefined();
+    captureFeedGoShadowRest(control!, { id: 42 });
+    finishFeedGoShadow(control!, 200);
     const received = await receivedWithin(1);
-    expect(received.map((r) => r.path)).toEqual([path]);
-    expect(received[0].body.headers[FEED_GO_TRAINING_DATA_SQL_HEADER]).toBe(expected);
-    expect(trainingDataListingRulesId()).toBe(expected);
+    expect(received.map((r) => r.path)).toEqual([FEED_GO_SHADOW_V1_MODELS_ID_PATH]);
+    expect(received.map((r) => r.path)).not.toContain(FEED_GO_SHADOW_V1_MODELS_PATH);
   });
 });

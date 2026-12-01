@@ -120,29 +120,3 @@ func TestServeV1ModelsListOAuthKey(t *testing.T) {
 		})
 	}
 }
-
-// Serve-parity replays a list answer served for an OAuth key with that key, as it replays any key
-// answered signed out (V1ModelsViewerAPIKeySignedOut): Node's own reading of the OAuth key is what the
-// signed-out body is held to.
-func TestServeParityV1ModelsListReplaysOAuthKeys(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	node := restAnswer(http.StatusOK, v1ListBody, "max-age=0, private, no-cache", v1ListETag)
-	s, trpcNode := v1ParitySrv(t, reg, node)
-	s.Resolver = oauthKeyResolver(t, []any{81, 62, auth.ScopeReadOnly, nil, time.Now().Add(-10 * time.Minute), nil, "client-1", "Access", nil})
-	s.V1ModelsServeCredential = true
-	s.V1ModelsServeOAuthKey = true
-	r := v1Request("/api/v1/models?limit=2", nil)
-	r.Header.Set("Authorization", "Bearer k-oauth")
-	w := httptest.NewRecorder()
-	s.ServeV1ModelsHTTP(w, r)
-	s.shadows.Wait()
-	if w.Code != http.StatusOK || w.Header().Get(ServedByHeader) != ServedByGo {
-		t.Fatalf("precondition: code=%d served-by=%q, want Go's 200", w.Code, w.Header().Get(ServedByHeader))
-	}
-	if node.callCount() != 1 || trpcNode.callCount() != 0 || node.headers[0].Get("Authorization") != "Bearer k-oauth" {
-		t.Fatalf("replays %d (v1) %d (tRPC), Authorization %q; want 1, 0, the key", node.callCount(), trpcNode.callCount(), node.headers)
-	}
-	if v := v1ParityOutcome(t, reg, EndpointV1Models, ParityCompared); v != 1 {
-		t.Fatalf("serve_parity{compared} = %v, want 1", v)
-	}
-}
