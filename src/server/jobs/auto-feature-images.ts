@@ -58,9 +58,10 @@ type RunResult = Awaited<ReturnType<typeof runAutoFeatureImages>>;
 const ZERO_RUNS_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /**
- * Pages when two runs in a row with a live curation selector picked nothing: a selector run that
- * skipped (`selector-*`) or one that judged and left no picks. Any run that picks resets the count;
- * a dry-run or killed selector leaves it alone.
+ * Pages when two live selector runs in a row had candidates and the selector removed every one.
+ * Any other live run resets the count. Runs that skipped (a Qdrant failure is its own
+ * `job-misconfigured` signal), dry runs and killed runs leave it alone; caps or an empty window
+ * picking nothing never count.
  */
 export async function trackSelectorZeroRuns(
   result: RunResult,
@@ -75,23 +76,20 @@ export async function trackSelectorZeroRuns(
     page: notifyModAlert,
   }
 ) {
-  const skipped = 'reason' in result && result.reason.startsWith('selector-');
-  const live = 'picked' in result && result.selector.status === 'ran' && !result.selector.dryRun;
-  if ('picked' in result && result.picked > 0) {
+  if (!('picked' in result)) return;
+  const { selector } = result;
+  if (selector.status !== 'ran' || selector.dryRun) return;
+  if (!(selector.before > 0 && selector.after === 0)) {
     await deps.reset();
     return;
   }
-  if (!skipped && !live) return;
   const n = await deps.incr();
   if (n !== 2) return;
-  // Not necessarily the selector's doing: caps or an empty window also pick zero. The counts in
-  // the job-summary say which. The kill (flag false) also turns off the gate and every existing
-  // exclusion, so it is not the first thing to reach for.
   const outcome = await deps.page(
-    'Auto-feature: two live selector runs picked nothing',
-    `Two consecutive auto-feature runs with the curation selector live picked zero images (last: ${
-      skipped ? (result as { reason: string }).reason : 'ran'
-    }). Check the job-summary selector counts before acting.`
+    'Auto-feature: the curation selector removed every candidate twice',
+    `Two consecutive live auto-feature runs had candidates and the curation selector removed all ` +
+      `of them (last run: ${selector.before} in, ${selector.gateFailed} gate-failed, ` +
+      `${selector.noVector} without a vector, ${selector.preempted} pre-empted).`
   );
   if (outcome !== 'delivered')
     logToAxiom({ type: 'error', name: 'auto-feature-selector-page', outcome });

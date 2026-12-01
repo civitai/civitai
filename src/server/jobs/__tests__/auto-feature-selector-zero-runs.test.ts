@@ -6,11 +6,22 @@ const { trackSelectorZeroRuns } = await import('~/server/jobs/auto-feature-image
 
 type Result = Parameters<typeof trackSelectorZeroRuns>[0];
 
-const ran = (picked: number, dryRun = false) =>
+/** A finished run: `before` candidates into the selector, `after` out, `picked` by the caps. */
+const ran = ({ before, after, picked = after, dryRun = false }: Record<string, number | boolean>) =>
   ({
     picked,
-    selector: { status: 'ran', dryRun, gateFailed: 0, noVector: 0, preempted: 0, written: 0 },
+    selector: {
+      status: 'ran',
+      dryRun,
+      before,
+      after,
+      gateFailed: 0,
+      noVector: 0,
+      preempted: 0,
+      written: 0,
+    },
   } as unknown as Result);
+const removedAll = ran({ before: 10, after: 0 });
 const skipped = { reason: 'selector-vector-read-failed' } as unknown as Result;
 
 /** A counter that behaves like the Redis one, and the pages it would send. */
@@ -33,29 +44,35 @@ function fakes() {
   };
 }
 
+const feed = async (deps: ReturnType<typeof fakes>['deps'], ...results: Result[]) => {
+  for (const r of results) await trackSelectorZeroRuns(r, deps);
+};
+
 describe('trackSelectorZeroRuns', () => {
-  it('pages on the second consecutive live zero-pick run, once', async () => {
+  it('pages once, on the second consecutive live run where the selector removed every candidate', async () => {
     const { deps, pages } = fakes();
-    await trackSelectorZeroRuns(ran(0), deps);
+    await feed(deps, removedAll);
     expect(pages).toHaveLength(0);
-    await trackSelectorZeroRuns(skipped, deps);
-    expect(pages).toHaveLength(1);
-    await trackSelectorZeroRuns(ran(0), deps);
+    await feed(deps, removedAll, removedAll);
     expect(pages).toHaveLength(1);
   });
 
-  it('a run that picks resets the count (the control)', async () => {
+  it('a live run where the selector left candidates resets the count (the control)', async () => {
     const { deps, pages } = fakes();
-    await trackSelectorZeroRuns(ran(0), deps);
-    await trackSelectorZeroRuns(ran(3), deps);
-    await trackSelectorZeroRuns(ran(0), deps);
+    // Caps picking nothing from what the selector left is not the selector's doing.
+    await feed(deps, removedAll, ran({ before: 10, after: 4, picked: 0 }), removedAll);
     expect(pages).toHaveLength(0);
   });
 
-  it('a dry-run selector never counts', async () => {
+  it('never counts an empty window, a skipped run or a dry run', async () => {
     const { deps, pages } = fakes();
-    await trackSelectorZeroRuns(ran(0, true), deps);
-    await trackSelectorZeroRuns(ran(0, true), deps);
+    await feed(deps, ran({ before: 0, after: 0 }), ran({ before: 0, after: 0 }));
+    await feed(deps, skipped, skipped);
+    await feed(
+      deps,
+      ran({ before: 10, after: 0, dryRun: true }),
+      ran({ before: 10, after: 0, dryRun: true })
+    );
     expect(pages).toHaveLength(0);
   });
 });

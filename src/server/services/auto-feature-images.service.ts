@@ -399,7 +399,13 @@ export async function runAutoFeatureImages({
     candidates: fetched.length,
     excluded,
     exclusionFlag,
-    selector: { ...selector, dryRun: dryRun || config.selectorDryRun },
+    selector: {
+      ...selector,
+      dryRun: dryRun || config.selectorDryRun,
+      // Candidates into and out of the selector: the pager's signal (`trackSelectorZeroRuns`).
+      before: unexcluded.length,
+      after: candidates.length,
+    },
     // What the caps were applied to, and what they refused. A short run is legitimate — the caps
     // doing their job — but it is otherwise indistinguishable from the job not running at all,
     // which is the shape of a 79-hour outage nobody noticed in August.
