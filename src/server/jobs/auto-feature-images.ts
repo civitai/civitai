@@ -83,11 +83,16 @@ export async function trackSelectorZeroRuns(
   }
   if (!skipped && !live) return;
   const n = await deps.incr();
-  if (n === 2)
-    await deps.page(
-      'Auto-feature: curation selector picked nothing twice',
-      `Two consecutive auto-feature runs with the selector live picked zero images (last: ${
-        skipped ? (result as { reason: string }).reason : 'judged, nothing left'
-      }). Turning curation-exclusion-auto-feature off is the kill.`
-    );
+  if (n !== 2) return;
+  // Not necessarily the selector's doing: caps or an empty window also pick zero. The counts in
+  // the job-summary say which. The kill (flag false) also turns off the gate and every existing
+  // exclusion, so it is not the first thing to reach for.
+  const outcome = await deps.page(
+    'Auto-feature: two live selector runs picked nothing',
+    `Two consecutive auto-feature runs with the curation selector live picked zero images (last: ${
+      skipped ? (result as { reason: string }).reason : 'ran'
+    }). Check the job-summary selector counts before acting.`
+  );
+  if (outcome !== 'delivered')
+    logToAxiom({ type: 'error', name: 'auto-feature-selector-page', outcome });
 }

@@ -6,11 +6,13 @@ type Call = { url: string; body: { ids: number[]; with_payload: boolean; with_ve
 /** A Qdrant retrieve endpoint holding a point for every id in `stored`. */
 function qdrant(stored: Set<number>, answer?: (call: Call) => Response | Promise<Response>) {
   const calls: Call[] = [];
+  const inits: RequestInit[] = [];
   let inFlight = 0;
   let maxInFlight = 0;
   const fetch = async (url: string, init: RequestInit) => {
     const call = { url, body: JSON.parse(String(init.body)) } as Call;
     calls.push(call);
+    inits.push(init);
     inFlight++;
     maxInFlight = Math.max(maxInFlight, inFlight);
     await new Promise((r) => setTimeout(r, 1));
@@ -19,7 +21,7 @@ function qdrant(stored: Set<number>, answer?: (call: Call) => Response | Promise
     const result = call.body.ids.filter((id) => stored.has(id)).map((id) => ({ id, vector: [id] }));
     return new Response(JSON.stringify({ result }), { status: 200 });
   };
-  return { fetch, calls, maxInFlight: () => maxInFlight };
+  return { fetch, calls, inits, maxInFlight: () => maxInFlight };
 }
 
 const base = { url: 'http://q:6333/', collection: 'images', timeoutMs: 100, maxIds: 1000 };
@@ -63,6 +65,23 @@ describe('readVectors', () => {
       throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     });
     await expect(readVectors([1], { ...base, fetch: q.fetch })).rejects.toThrow(VectorReadError);
+  });
+
+  it('stops taking batches once one fails, and refuses redirects', async () => {
+    // Only the first batch fails; every other batch would succeed.
+    const q = qdrant(new Set(), (call) =>
+      call.body.ids[0] === 0
+        ? new Response('nope', { status: 503 })
+        : new Response(JSON.stringify({ result: [] }))
+    );
+    const ids = Array.from({ length: 20 }, (_, i) => i);
+    await expect(
+      readVectors(ids, { ...base, batchSize: 2, concurrency: 2, fetch: q.fetch })
+    ).rejects.toThrow('503');
+    await new Promise((r) => setTimeout(r, 50));
+    // The batch in flight beside the failure may finish; no worker takes another.
+    expect(q.calls.length).toBeLessThanOrEqual(3);
+    expect(q.inits[0].redirect).toBe('error');
   });
 
   it('throws on a non-2xx answer', async () => {

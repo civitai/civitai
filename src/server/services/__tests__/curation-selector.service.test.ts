@@ -98,6 +98,26 @@ describe('runSelector', () => {
     expect(calls.audit.every((a) => (a as { applied: boolean }).applied === false)).toBe(true);
   });
 
+  it('a shadow-run error becomes a skip with the candidates untouched; a live error throws', async () => {
+    const gateDown = { gateKept: () => Promise.reject(new Error('permission denied')) };
+    const shadow = await run(true, fakes(gateDown).deps, true);
+    expect(shadow).toMatchObject({ status: 'skip', reason: 'error', candidates });
+    await expect(run(true, fakes(gateDown).deps)).rejects.toThrow('permission denied');
+  });
+
+  it('a failed exclusion write leaves no audit row claiming it applied', async () => {
+    const { deps, calls } = fakes({
+      writeExclusions: () => Promise.reject(new Error('insert failed')),
+    });
+    await expect(run(true, deps)).rejects.toThrow('insert failed');
+    expect(calls.audit).toEqual([]);
+  });
+
+  it('a blank private tag list counts as unset', async () => {
+    const { deps } = fakes({ config: { ...config, excludedTagIds: ' , ' } });
+    expect(await run(null, deps)).toMatchObject({ status: 'skip', reason: 'unconfigured' });
+  });
+
   it('missing private config skips rather than running without the gate', async () => {
     const { deps } = fakes({ config: { ...config, excludedTagIds: undefined } });
     expect(await run(null, deps)).toMatchObject({ status: 'skip', reason: 'unconfigured' });

@@ -61,7 +61,12 @@ const siteDeps = (collectionId: number, userId: number): SelectorDeps => ({
 
 export type SelectorResult<T> =
   | { status: 'off'; candidates: T[] }
-  | { status: 'skip'; reason: 'unconfigured' | 'vector-read-failed'; candidates: T[] }
+  | {
+      status: 'skip';
+      reason: 'unconfigured' | 'vector-read-failed' | 'error';
+      error?: string;
+      candidates: T[];
+    }
   | {
       status: 'ran';
       candidates: T[];
@@ -80,9 +85,23 @@ export type SelectorResult<T> =
  * - true: gate, then vectors and the head. Gate-failed and no-vector candidates are dropped from
  *   this run's picks without a row; head pre-empts are dropped and recorded in CurationExclusion.
  * Dry run: every decision is audited with applied = 0, and the candidates come back unchanged
- * with nothing written. `skip` means the caller must not pick from this run.
+ * with nothing written, and any error becomes a `skip` so a shadow run never changes the job.
+ * A live `skip` means the caller must not pick from this run; a live error is thrown.
  */
 export async function runSelector<T extends { imageId: number }>(
+  candidates: T[],
+  flag: boolean | null,
+  opts: { dryRun: boolean; collectionId: number; userId: number; deps?: SelectorDeps }
+): Promise<SelectorResult<T>> {
+  try {
+    return await select(candidates, flag, opts);
+  } catch (e) {
+    if (!opts.dryRun) throw e;
+    return { status: 'skip', reason: 'error', error: (e as Error).message, candidates };
+  }
+}
+
+async function select<T extends { imageId: number }>(
   candidates: T[],
   flag: boolean | null,
   {
@@ -93,12 +112,14 @@ export async function runSelector<T extends { imageId: number }>(
   }: { dryRun: boolean; collectionId: number; userId: number; deps?: SelectorDeps }
 ): Promise<SelectorResult<T>> {
   if (flag === false) return { status: 'off', candidates };
-  if (!deps.config.excludedTagIds) return { status: 'skip', reason: 'unconfigured', candidates };
+  // An empty list counts as unset: a live gate never runs without the private tags.
+  const excludedTagIds = parseExcludedTagIds(deps.config.excludedTagIds ?? '');
+  if (!excludedTagIds.length) return { status: 'skip', reason: 'unconfigured', candidates };
   const selector = flag === null ? null : loadSelectorConfig(deps.config);
   if (flag === true && !selector) return { status: 'skip', reason: 'unconfigured', candidates };
 
   const ids = candidates.map((c) => c.imageId);
-  const kept = await deps.gateKept(ids, parseExcludedTagIds(deps.config.excludedTagIds));
+  const kept = await deps.gateKept(ids, excludedTagIds);
 
   let judged: { keep: number[]; gateFailed: number[]; noVector: number[]; preempt: number[] };
   if (!selector) {
@@ -120,10 +141,12 @@ export async function runSelector<T extends { imageId: number }>(
     judged = judgeCandidates({ ids, gateKept: kept, vectors, ...selector });
   }
 
-  const applied = !dryRun;
+  // Written before the audit, so an audit row saying applied never outlives a failed write.
+  const written =
+    !dryRun && judged.preempt.length ? (await deps.writeExclusions(judged.preempt)).length : 0;
   await deps.audit(
     (['keep', 'preempt', 'gateFailed', 'noVector'] as const).flatMap((decision) =>
-      judged[decision].map((imageId) => ({ imageId, decision, applied }))
+      judged[decision].map((imageId) => ({ imageId, decision, applied: !dryRun }))
     )
   );
 
@@ -132,9 +155,8 @@ export async function runSelector<T extends { imageId: number }>(
     noVector: judged.noVector.length,
     preempted: judged.preempt.length,
   };
-  if (dryRun) return { status: 'ran', candidates, ...counts, written: 0 };
+  if (dryRun) return { status: 'ran', candidates, ...counts, written };
 
-  const written = judged.preempt.length ? (await deps.writeExclusions(judged.preempt)).length : 0;
   const keep = new Set(judged.keep);
   return {
     status: 'ran',

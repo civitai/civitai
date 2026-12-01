@@ -32,7 +32,7 @@ export async function gateKept(
   return new Set(rows.map((r) => r.imageId));
 }
 
-/** Parses the private excluded-tag list (comma-separated integers). Throws on anything else. */
+/** Parses the private excluded-tag list (comma-separated integers; blank is empty). Throws on anything else. */
 export function parseExcludedTagIds(raw: string) {
   const ids = raw
     .split(',')

@@ -50,13 +50,16 @@ export async function readVectors(
 
   const out = new Map<number, number[]>();
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < batches.length) {
+    while (!failed && next < batches.length) {
       const batch = batches[next++];
       let res: Response;
       try {
         res = await doFetch(endpoint, {
           method: 'POST',
+          // The api-key header would follow a redirect to another origin.
+          redirect: 'error',
           headers,
           body: JSON.stringify({ ids: batch, with_payload: false, with_vector: true }),
         });
@@ -72,6 +75,14 @@ export async function readVectors(
         if (Array.isArray(p.vector)) out.set(Number(p.id), p.vector as number[]);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
+  // The first failure stops the other workers taking new batches; the run is skipped anyway.
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, batches.length) }, () =>
+      worker().catch((e) => {
+        failed = true;
+        throw e;
+      })
+    )
+  );
   return out;
 }
