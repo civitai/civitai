@@ -196,12 +196,12 @@ const BUZZ_BUDGET_PER_GEN_RULE_TEXT =
 // The whole sentence: an app sent maxBuzz believing it capped the charge, and a step job was
 // charged several times that (the host reserves max(maxBuzz, quote)).
 const MAX_BUZZ_RULE_TEXT =
-  "- maxBuzz on a kind: 'step' body is the least the job reserves, not a maximum: the job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: the limit is page.buzzBudgetPerGen, which an estimate's overBudget is judged against, and the price to show is the estimate's cost.total.";
+  "- maxBuzz on a kind: 'step' body is the least the job reserves, not a maximum: the job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: what refuses a job is page.buzzBudgetPerGen (an estimate's overBudget), and the price to show is the estimate's cost.total.";
 
 // The whole sentence: a finished job held for its rating read 'processing', the app looked stuck,
 // and the user paid for a second job.
 const IN_FLIGHT_RULE_TEXT =
-  '- While a paid job runs, or its snapshot has ratingPending: true (a finished job can read \'processing\' for a few minutes while its result waits for its rating), show "Finishing…", never an error or a retry, keep the action that started it disabled, and never start the job again.';
+  '- Until a paid job's status is final, show "Finishing…", never an error or a retry, keep the action that started it disabled, and never start the job again: a finished job reads \'processing\' for a few minutes while its result waits for its rating (its snapshot has ratingPending: true). Once the status is final, show its result (or its error), show any output still pending as being checked, and enable the action again.';
 
 // The whole sentence: that second job carried a NEW idempotency key, so the host could not see it
 // as a repeat of the first.

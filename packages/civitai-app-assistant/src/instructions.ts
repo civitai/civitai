@@ -182,14 +182,14 @@ export const NATIVE_DIALOG_RULE =
  * rule: nothing checks how an app uses maxBuzz.
  */
 export const MAX_BUZZ_RULE =
-  "- maxBuzz on a kind: 'step' body is the least the job reserves, not a maximum: the job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: the limit is page.buzzBudgetPerGen, which an estimate's overBudget is judged against, and the price to show is the estimate's cost.total.";
+  "- maxBuzz on a kind: 'step' body is the least the job reserves, not a maximum: the job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: what refuses a job is page.buzzBudgetPerGen (an estimate's overBudget), and the price to show is the estimate's cost.total.";
 
 /**
  * A finished job whose output waits for its rating reads `processing` (and carries `ratingPending`)
  * for a few minutes. An app showed that as stuck, and the user paid for a second job. A prose rule.
  */
 export const IN_FLIGHT_RULE =
-  '- While a paid job runs, or its snapshot has ratingPending: true (a finished job can read \'processing\' for a few minutes while its result waits for its rating), show "Finishing…", never an error or a retry, keep the action that started it disabled, and never start the job again.';
+  '- Until a paid job's status is final, show "Finishing…", never an error or a retry, keep the action that started it disabled, and never start the job again: a finished job reads \'processing\' for a few minutes while its result waits for its rating (its snapshot has ratingPending: true). Once the status is final, show its result (or its error), show any output still pending as being checked, and enable the action again.';
 
 /**
  * One key per user action. The host treats a repeat of the same key within 10 minutes as the same
