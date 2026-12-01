@@ -44,7 +44,7 @@ const MIGRATIONS = [
   )
 );
 
-const migrationPath = (name: string) =>
+export const migrationPath = (name: string) =>
   fileURLToPath(
     new URL(
       `../../../../packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`,

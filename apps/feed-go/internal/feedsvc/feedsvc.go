@@ -51,6 +51,9 @@ var sorts = map[string]string{
 	"Oldest":         "oldest",
 }
 
+// maxIDs is the mapper's `ids.slice(0, 200)`.
+const maxIDs = 200
+
 var periodDays = map[string]int{"Day": 1, "Week": 7, "Month": 30, "Year": 365, "AllTime": 0}
 
 var levels = []int{1, 2, 4, 8, 16, 32}
@@ -119,11 +122,19 @@ type Query struct {
 	// PublishedOnly is `publishedOnly: true` (UNSUPPORTED_FLAGS, after `pending`): image.getInfinite
 	// sends it only without a `userId` (beside one it routes to Postgres, or the handler withdrew it).
 	PublishedOnly bool
+	// IDs is the input's `ids` as sent (the gallery's hidden view: the version's hidden images): the
+	// positive ones are sent, the first maxIDs of them; a non-empty list of none is refused (`ids:none`,
+	// an empty page).
+	IDs []int
 	// Scheduled is `scheduled: true` (the mapper's `visibility: 'scheduled'`, after the model scope):
 	// refused without a creator scope (`flag:scheduled:no-user`, an empty page), else sent as
 	// `visibility=scheduled` after `model3dIds`. Only the gallery sets it (image.getInfinite falls
 	// back on `scheduled`, and on `notPublished`, which the mapper reads first).
 	Scheduled bool
+	// NotPublished is `notPublished: true` (the mapper's `visibility: 'unpublished'`, read before
+	// `scheduled`): refused without a creator scope (`flag:unpublished:no-user`, an empty page), else
+	// sent as `visibility=unpublished`. The mapper reads the input as sent (no authorization here).
+	NotPublished bool
 	// Techniques is the input's `techniques` as sent; the positive ids are sent (after `tools`), in
 	// order and with repeats. Unlike `tags`, a list of only impossible ids is not refused: no
 	// `techniques` is sent.
@@ -445,6 +456,12 @@ func Map(q Query) (string, *Refusal) {
 		// 'tags:none' with an empty page.
 		return skip("tags:none")
 	}
+	// `ids` right after `tags` in the mapper's emptied loop: only impossible ids match nothing, which
+	// serveFromFeed answers with an empty page ('ids:none').
+	ids := positive(q.IDs)
+	if len(q.IDs) > 0 && len(ids) == 0 {
+		return skip("ids:none")
+	}
 	if len(tags) > maxExcluded {
 		return skip(fmt.Sprintf("tags>%d", maxExcluded))
 	}
@@ -465,8 +482,15 @@ func Map(q Query) (string, *Refusal) {
 	}
 	// `visibility`: `scheduled: true` is the creator's own scheduled posts, so without a creator
 	// (`!userId`: 0, as Node's truthiness reads it) it is refused, an empty page.
-	if q.Scheduled && q.UserID == 0 {
-		return skip("flag:scheduled:no-user")
+	visibility := ""
+	switch {
+	case q.NotPublished:
+		visibility = "unpublished"
+	case q.Scheduled:
+		visibility = "scheduled"
+	}
+	if visibility != "" && q.UserID == 0 {
+		return skip("flag:" + visibility + ":no-user")
 	}
 
 	// Parsed last: a cursor the feed cannot read is refused, so every other reason comes first.
@@ -567,14 +591,18 @@ func Map(q Query) (string, *Refusal) {
 	if techniques := positive(q.Techniques); len(techniques) > 0 {
 		p.set("techniques", join(techniques))
 	}
+	// `ints(input.ids).slice(0, 200)`, after `techniques` and before the post ids.
+	if len(ids) > 0 {
+		p.set("ids", join(ids[:min(len(ids), maxIDs)]))
+	}
 	if len(postIDs) > 0 {
 		p.set("postIds", join(uniq(postIDs)))
 	}
 	if q.Model3DID != 0 {
 		p.set("model3dIds", strconv.Itoa(q.Model3DID))
 	}
-	if q.Scheduled {
-		p.set("visibility", "scheduled")
+	if visibility != "" {
+		p.set("visibility", visibility)
 	}
 	p.set("sort", sort)
 	if days != 0 {

@@ -82,8 +82,18 @@ type Deps struct {
 	// Models resolves a post's version and a version's model (resolveImageModelIds' caches) for the
 	// gates of a request with a `postId`; nil = not configured (such a request falls back).
 	Models modelResolver
-	Config Config
-	Now    func() time.Time
+	// Usernames resolves a `username` (the creator scope); nil = not configured (a request naming a
+	// creator by username falls back).
+	Usernames UsernameLookup
+	// NewCreators reads the "new & upcoming" boards (`newCreators`); nil = not configured (a request
+	// with `newCreators: true` falls back).
+	NewCreators *NewCreatorBoards
+	// GalleryHolds rebuilds a gallery-settings miss (Config.Gallery.SettingsMiss): with the
+	// `gallery-settings` write-back on it writes the whole entry, as Node does, which is then read;
+	// otherwise the miss still falls back. nil = not configured (a miss falls back).
+	GalleryHolds GalleryHoldSource
+	Config       Config
+	Now          func() time.Time
 }
 
 func (d *Deps) promotions() PromotionStore {
@@ -136,6 +146,34 @@ func postScopeGates(ctx context.Context, d *Deps, in *Input, viewerID int) (mode
 	return modelIDs, len(posts) > 0, nil
 }
 
+// UsernameLookup is the user-by-username read (findUserIdByUsername's replica read).
+type UsernameLookup interface {
+	UserIDByUsername(ctx context.Context, username string) (int, bool, error)
+}
+
+// gallerySettings is getGallerySettingsByModelId for the gallery: the cached entry, or with
+// Config.Gallery.SettingsMiss and GalleryHolds a miss rebuilt as Node rebuilds it. GalleryHolds writes
+// the whole entry back when the `gallery-settings` write-back is on, and the entry is then read as any
+// other (a model the rebuild finds no row for has Node's "none" marker: no settings). Without the
+// write-back only the hold would be known, which cannot name a version's pinned posts (skipped on every
+// page) or hidden images, so the miss still falls back.
+func (d *Deps) gallerySettings(ctx context.Context, modelID int) (*GallerySettings, error) {
+	s, err := d.Gallery.Settings(ctx, modelID)
+	if fallback.Reason(err) != "gallery-settings-miss" || !d.Config.Gallery.SettingsMiss || d.GalleryHolds == nil {
+		return s, err
+	}
+	if _, err := d.GalleryHolds.GalleryHolds(ctx, []int{modelID}); err != nil {
+		return nil, err
+	}
+	if s, err := d.Gallery.Settings(ctx, modelID); fallback.Reason(err) != "gallery-settings-miss" {
+		// Written back by the rebuild (or by Node meanwhile): the entry Node would read.
+		return s, err
+	}
+	// Not written back (the `gallery-settings` write-back off): only the hold is known, which cannot
+	// say which posts a version pins (skipped on every page) or hides. Hand back as before.
+	return nil, fallback.New("gallery-settings-miss")
+}
+
 // Request is one call.
 type Request struct {
 	Input *Input
@@ -149,6 +187,9 @@ type Request struct {
 	// BoardColor is getRequestBoardDomainColor of the request's host: getAllImages' `domain` in each of
 	// the handler's calls (ImagesQuery.Domain).
 	BoardColor string
+	// ViewerUsername is the session user's name (the own-scope check of the addon exclusions reads
+	// it); "" when signed out.
+	ViewerUsername string
 }
 
 // AddonFilters is what enforceBlockedBrowsingTags (the addon half; tag filters are a fallback
@@ -186,11 +227,22 @@ func stripBlockedTags(ctx context.Context, blocked *BlockedTags, tags []int) (ke
 // ResolveAddonFilters is those two steps for one getAllImages call at browsingLevel: Node runs them
 // on a copy of the input for every call, so each call resolves the addons at its own level.
 func ResolveAddonFilters(in *Input, addons []browsing.Addon, browsingLevel int, isModerator bool) AddonFilters {
-	resolved := browsing.ResolveAddons(addons, AddonLevel(browsingLevel), isModerator, "")
+	return resolveGalleryAddons(in, addons, browsingLevel, isModerator, false)
+}
+
+// resolveGalleryAddons is ResolveAddonFilters with applyAddonExclusions' own-scope carve-out: on the
+// viewer's own creator scope (ownScope) the addons' tags are not excluded.
+func resolveGalleryAddons(in *Input, addons []browsing.Addon, browsingLevel int, isModerator, own bool) AddonFilters {
+	// enforceBlockedBrowsingTags' `scope: input.newCreators ? 'newCreators' : undefined`.
+	scope := ""
+	if in.Filters.NewCreators {
+		scope = "newCreators"
+	}
+	resolved := browsing.ResolveAddons(addons, AddonLevel(browsingLevel), isModerator, scope)
 	// In the order Node's input holds them: as sent, then (when any) the addons' tags unioned in by a
 	// Set, then the challenge tag unioned in. The feed-service query sends this list as is.
 	excluded := append([]int(nil), in.ExcludedTagIDs...)
-	if len(resolved.ExcludedTagIDs) > 0 {
+	if !own && len(resolved.ExcludedTagIDs) > 0 {
 		excluded = unionInts(excluded, resolved.ExcludedTagIDs)
 	}
 	if in.HideChallenges {
@@ -238,6 +290,19 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	}
 	browsingLevel, preCap := in.ApplyDomainCap(req.Cap, viewer.IsModerator)
 
+	// The owner's hidden view (`hidden && input.modelId`), checked first: only a moderator or the
+	// model's owner (galleryOwnerId: the session user; a banned session has none) gets anything.
+	fetchHidden := in.Hidden && in.ModelID != 0
+	if fetchHidden && !viewer.IsModerator {
+		owner, found, err := d.Gallery.ModelOwner(ctx, in.ModelID)
+		if err != nil {
+			return nil, err
+		}
+		if viewer.ID == 0 || !found || owner != viewer.ID {
+			return empty, nil
+		}
+	}
+
 	// Model-gallery gates: settings, the held level of minor / SFW-only models, taken-down and owner-only models.
 	var modelIDs []int
 	if in.ModelID != 0 {
@@ -257,7 +322,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	}
 	var settings *GallerySettings
 	if in.ModelID != 0 {
-		s, err := d.Gallery.Settings(ctx, in.ModelID)
+		s, err := d.gallerySettings(ctx, in.ModelID)
 		if err != nil {
 			return nil, err
 		}
@@ -293,7 +358,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 			s := settings
 			if mid != in.ModelID {
 				var err error
-				if s, err = d.Gallery.Settings(ctx, mid); err != nil {
+				if s, err = d.gallerySettings(ctx, mid); err != nil {
 					return nil, err
 				}
 			}
@@ -335,12 +400,46 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	// getAllImages resolves its addon exclusions at each call's own browsing level, so the page and
 	// the sponsored fetch (which runs at the sponsored level) each get their own.
 	addons := d.Addons.Addons(ctx)
-	filtersAt := func(lvl int) AddonFilters { return ResolveAddonFilters(in, addons, lvl, viewer.IsModerator) }
+	// applyAddonExclusions reads the raw input: the viewer's own `userId`, or (without one) their
+	// `username`, case-insensitively.
+	own := ownScope(viewer.ID, req.ViewerUsername, in.UserID, in.Username)
+	filtersAt := func(lvl int) AddonFilters { return resolveGalleryAddons(in, addons, lvl, viewer.IsModerator, own) }
 	pageFilters := filtersAt(browsingLevel)
 	excluded := pageFilters.ExcludedTagIDs
 	disablePoi := pageFilters.DisablePoi
 	disableMinor := pageFilters.DisableMinor
 
+	// The creator scope: `userId ?? findUserIdByUsername(username)` (prepareImageFeedRequest; the pinned
+	// and sponsored posts' getAllImages resolve the same name to the same id), after the gates that
+	// answer an empty gallery without reading it.
+	creatorID := in.UserID
+	if creatorID == 0 && in.Username != "" {
+		if d.Usernames == nil {
+			return nil, fallback.New("username-unconfigured")
+		}
+		id, found, err := d.Usernames.UserIDByUsername(ctx, in.Username)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			// The feed path answers 404 (getAllImagesIndex); getAllImages reads the primary next.
+			return nil, fallback.New("username-miss")
+		}
+		creatorID = id
+	}
+
+	// `newCreators`: the board of the request's color, read once for the feed query and every
+	// getAllImages call (each reads the same cache entry in Node).
+	var board []int
+	if in.Filters.NewCreators {
+		if d.NewCreators == nil {
+			return nil, fallback.New("new-creators-unconfigured")
+		}
+		var err error
+		if board, err = d.NewCreators.UserIDs(ctx, NewCreatorBoardID(req.BoardColor)); err != nil {
+			return nil, err
+		}
+	}
 	q := ImagesQuery{
 		Limit:          int(math.Ceil(float64(in.Limit) * 2)), // overscan, so posts can be merged
 		Sort:           in.Sort,
@@ -378,13 +477,32 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		// where there is no model scope (`postId && !modelId`).
 		PostID:     in.PostID,
 		IndexOrder: in.PostID != 0 && in.ModelID == 0,
+		// And the creator scope (`i."userId" = <creator>`, a page of the viewer's own never cached).
+		TargetUserID: creatorID,
+		// And the filter store's keys: `pending`, `notPublished` where getAllImages honours it
+		// (canRequestUnpublished), a moderator's `poiOnly` / `minorOnly`.
+		Pending:           in.Filters.Pending,
+		NotPublished:      in.Filters.NotPublished && (viewer.IsModerator || (viewer.ID != 0 && creatorID == viewer.ID)),
+		PoiOnly:           in.Filters.PoiOnly,
+		MinorOnly:         in.Filters.MinorOnly,
+		BaseModels:        in.Filters.BaseModels,
+		NewCreators:       in.Filters.NewCreators,
+		NewCreatorUserIDs: board,
 	}
 
 	overscan := int(math.Ceil(float64(in.Limit) * 2)) // so posts can be merged
+	// The hidden view's page (and its completions) lists the version's hidden images: `ids` is on the
+	// page fetch's arguments only, never on the pinned or sponsored posts.
+	var hiddenIDs []int
+	if fetchHidden {
+		hiddenIDs = settings.HiddenFor(in.ModelVersionID)
+	}
+	pageQ := q
+	pageQ.IDs = hiddenIDs
 	var src pageSource
 	if d.Config.ImageIndexFeed {
 		// feedHydrateQuery: the feed already applied the paging, the period and the model scope.
-		hq := q
+		hq := pageQ
 		hq.ModelID, hq.ModelVersionID, hq.Period, hq.Cursor = 0, 0, "AllTime", 0
 		hq.ThrowOnStatementTimeout = true
 		src = &indexSource{
@@ -410,10 +528,19 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 				Tools:           in.Tools,
 				Tags:            tags,
 				Techniques:      in.Techniques,
-				// The gallery never has a creator scope, so the feed refuses it (an empty page).
+				// Without a creator scope the feed refuses it (an empty page); with one it is
+				// `visibility=scheduled`.
 				Scheduled: in.Scheduled,
 				// `[...postIds, postId]`: refused on the page (`input:postId`), sent beside a completion.
 				PostID: in.PostID,
+				IDs:    hiddenIDs,
+				UserID: creatorID,
+				// The mapper refuses `pending` (flag:pending) and reads `notPublished` as sent.
+				Pending:           in.Filters.Pending,
+				NotPublished:      in.Filters.NotPublished,
+				BaseModels:        in.Filters.BaseModels,
+				NewCreators:       in.Filters.NewCreators,
+				NewCreatorUserIDs: board,
 			},
 			hydrate: func(ctx context.Context, ids, postIDs []int) ([]Image, error) {
 				h := hq
@@ -435,7 +562,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 			// getCursor reads a single-field sort's cursor as one integer; anything else is a 400.
 			return nil, fallback.Newf("input-cursor", "%q", in.CursorText)
 		}
-		src = &dbSource{d: d, q: q, viewer: viewer, now: now}
+		src = &dbSource{d: d, q: pageQ, viewer: viewer, now: now}
 	}
 
 	// The first page's pinned posts and sponsored post, before the page loop (which skips both).

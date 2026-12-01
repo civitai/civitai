@@ -3648,6 +3648,10 @@ const REDIS_KEYS_UNPREFIXED = {
     // Must equal BIRTHDAY_2026_EVENT; birthday2026.event.ts fails to compile otherwise.
     '2026': { BASE: 'birthday2026' },
   },
+  TREE_FARM: {
+    // Must equal TREE_FARM_2026_EVENT; treefarm2026.event.ts fails to compile otherwise.
+    '2026': { BASE: 'treefarm2026' },
+  },
   BEEHIIV: {
     NEWSLETTER: 'newsletter',
   },

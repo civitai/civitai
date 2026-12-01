@@ -6847,10 +6847,7 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
   if (!modelIds) return 0;
 
   const levels = await getShowcaseHeldLevels([...modelIds].map((modelId) => ({ modelId })));
-  let held: number | undefined;
-  for (const level of levels.values())
-    held = Flags.intersection(held ?? allBrowsingLevelsFlag, level);
-  return held;
+  return levels.size ? intersectLevels(levels.values()) : undefined;
 }
 
 /**
@@ -9275,14 +9272,26 @@ let candidatesRefreshing = false;
 const PERSONAL_LEAD_CANDIDATES_L1_MS = 60 * 1000;
 let candidatesL1: { data: PersonalLeadCandidate[]; at: number } | undefined;
 
-async function refreshPersonalLeadCandidates() {
+/**
+ * Rebuild the global candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`
+ * for an hour) under its 60 s refresh lock. Two callers write it the same way: the background refresh a
+ * stale read starts (`getPersonalLeadCandidates`), and the `model-feed-cache-writers` job, which keeps
+ * it fresh for the Go feed service without a Node read. A lock held elsewhere is `lock_held` and writes
+ * nothing; a lock command that failed is `lock_failed` and writes nothing; a write the cluster refused
+ * is `write_failed`. The background refresh ignores the outcome.
+ */
+export async function refreshPersonalLeadCandidates(): Promise<
+  'wrote' | 'lock_held' | 'lock_failed' | 'write_failed'
+> {
   const key = REDIS_KEYS.CACHES.PERSONAL_HOT_LEAD_CANDIDATES;
   const gotLock = await clusterCacheGuard
     .call('personal hot lead candidates lock', () =>
       redis.setNxKeepTtlWithEx(`${REDIS_KEYS.CACHE_LOCKS}:${key}`, '1', 60)
     )
-    .catch(() => false);
-  if (!gotLock) return;
+    .catch(() => 'failed' as const);
+  // The lock command itself failing (the cluster, its guard's deadline or breaker) is not contention.
+  if (gotLock === 'failed') return 'lock_failed';
+  if (!gotLock) return 'lock_held';
   const { kyselyRead } = await loadKyselyDb();
   const data = await listRecentlyVersionedModels(kyselyRead, {
     since: new Date(Date.now() - PERSONAL_LEAD_WINDOW_MS),
@@ -9294,11 +9303,12 @@ async function refreshPersonalLeadCandidates() {
       name: 'personal-hot-lead-candidates-capped',
       payload: { count: data.length },
     });
-  await clusterCacheGuard.writeBestEffort('personal hot lead candidates set', () =>
+  const wrote = await clusterCacheGuard.writeBestEffort('personal hot lead candidates set', () =>
     redis.packed.set(key, { data, cachedAt: Date.now() } satisfies CandidatesEntry, {
       EX: PERSONAL_LEAD_CANDIDATES_TTL_S,
     })
   );
+  return wrote ? 'wrote' : 'write_failed';
 }
 
 /**

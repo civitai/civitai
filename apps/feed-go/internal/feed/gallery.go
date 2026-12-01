@@ -19,6 +19,9 @@ type GallerySettings struct {
 	Level       *int             `json:"level"`
 	SfwHeld     *bool            `json:"sfwHeld"`
 	PinnedPosts map[string][]int `json:"pinnedPosts"`
+	// HiddenImages are the image ids each version hides from its gallery (the owner's hidden view,
+	// Input.Hidden, lists them).
+	HiddenImages map[string][]int `json:"hiddenImages"`
 }
 
 // GalleryStore reads what the model-gallery gates need.
@@ -178,6 +181,32 @@ func (s *GallerySettings) PinnedFor(versionID int) []int {
 		return nil
 	}
 	return s.PinnedPosts[strconv.Itoa(versionID)]
+}
+
+// HiddenFor returns the image ids a version hides from its gallery (`hiddenImages[modelVersionId] ??
+// []`): none without settings or a version.
+func (s *GallerySettings) HiddenFor(versionID int) []int {
+	if s == nil || versionID == 0 {
+		return nil
+	}
+	return s.HiddenImages[strconv.Itoa(versionID)]
+}
+
+// ModelOwner returns a model's owner (`dbRead.model.findUnique({ where: { id }, select: { userId } })`
+// on the replica); found is false when no model has the id.
+func (g *GalleryStore) ModelOwner(ctx context.Context, modelID int) (owner int, found bool, err error) {
+	rows, err := g.DB.Query(ctx, `SELECT "userId" FROM "Model" WHERE id = $1`, modelID)
+	if err != nil {
+		return 0, false, err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		if err := rows.Scan(&owner); err != nil {
+			return 0, false, err
+		}
+		found = true
+	}
+	return owner, found, rows.Err()
 }
 
 // VersionModel returns a version's model id, or 0 when the version does not exist.

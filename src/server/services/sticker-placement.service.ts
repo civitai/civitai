@@ -20,6 +20,8 @@ import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { onPlacementsTakenDown } from '~/server/events/points/hooks';
 import { resolvePlacementSpaceFor } from '~/server/services/placement-space.service';
 import { spendStickerUsesFor } from '~/server/services/sticker.service';
+import { findEventTreeByImage, placeOrnament } from '~/server/events/tree-farm/tree-farm.service';
+import { isOrnamentData } from '~/shared/utils/ornament';
 import {
   placementImageSelect,
   publishedPlacementImageWhere,
@@ -161,9 +163,10 @@ async function loadPlaceableSticker({
       owned: boolean;
       flags: number;
       imageNsfwLevel: number;
+      data: unknown;
     }[]
   >`
-    SELECT c.id, c."createdById",
+    SELECT c.id, c."createdById", c.data,
            EXISTS (
              SELECT 1 FROM "UserCosmetic" uc
              WHERE uc."cosmeticId" = c.id AND uc."userId" = ${placerId}
@@ -175,6 +178,7 @@ async function loadPlaceableSticker({
 
   if (!cosmetic) throw throwBadRequestError('placement: that sticker no longer exists');
   if (!cosmetic.owned) throw throwAuthorizationError('placement: you do not own that sticker');
+  if (isOrnamentData(cosmetic.data)) throw throwBadRequestError('placement: ornaments go on trees');
   if (isKeptOffRow(cosmetic)) throw throwBadRequestError(stickerPlacementRefusal(cosmetic.flags));
 
   return cosmetic;
@@ -207,6 +211,8 @@ export type CreateStickerPlacement = {
    * place under their name with nothing raising.
    */
   placerId: number;
+  /** From the session too. Event access lets moderators play a flagged event's preview. */
+  placerIsModerator?: boolean;
   imageId: number;
   data: Omit<StickerPlacementInput, 'cosmeticId'> & { cosmeticId: number };
   /** Movement over a video. Its pose at time zero replaces the one in `data`. */
@@ -266,12 +272,24 @@ const commentFrom = (data: { comment?: string | null }) => normalizeStickerComme
  */
 export async function createStickerPlacement({
   placerId,
+  placerIsModerator,
   imageId,
   data: requested,
   track,
   free = false,
   spendType,
 }: CreateStickerPlacement) {
+  // A tree takes ornaments by its own rule only; its post space is `off`, so the paths below would refuse it.
+  const tree = await findEventTreeByImage(imageId);
+  if (tree)
+    return placeOrnament({
+      placerId,
+      placerIsModerator,
+      imageId,
+      data: requested,
+      hasTrack: !!track,
+    });
+
   // `data` stays the pose every reader draws, so a moving sticker is drawn where it starts by
   // anything that does not know about tracks, and the size check below sees the real start.
   const data = track ? { ...requested, ...trackStartPose(track) } : requested;

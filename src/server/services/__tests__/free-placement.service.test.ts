@@ -642,6 +642,9 @@ describe('the advisory locks have exactly one call site', () => {
   // the hourly count, recount, pause and each backfill step. The only advisory lock in those
   // transactions; it then takes ModelVersionMetric row locks in ascending id order.
   const ALLOWED = [
+    // Tree Farm: its own lock classes (0x74ee0010/11), each taken first in its transaction.
+    'events/tree-farm/line.service.ts',
+    'events/tree-farm/tree-farm.service.ts',
     'metrics/model-image-count.ts',
     'services/access-token.service.ts',
     'services/app-hibernation/hibernation.repo.ts',

@@ -5,7 +5,7 @@ import { stickerPurchaseTerms } from '~/components/Sticker/sticker.util';
 // the shop labels them "Unlimited uses", which promises something the tree rule refuses.
 describe('stickerPurchaseTerms for a Tree Farm ornament', () => {
   it('says once a day, not unlimited', () => {
-    expect(stickerPurchaseTerms({ url: 'x', ornament: true })).toEqual({
+    expect(stickerPurchaseTerms({ url: 'x', event: 'treefarm2026', ornament: true })).toEqual({
       usesLabel: '1 hang a day',
       extraUseLabel: null,
     });
