@@ -12938,7 +12938,7 @@ model CreatorProgramPayoutReviewRun {
 /// One thing the Knights gold shop sells. `kind` decides which reference columns apply (see the migration's CHECK): a Buzz pack (`buzz`), a cosmetic (`cosmeticId`) or membership time (`tier` + `months`). Prices and the catalog live here, so changing them needs no deploy. `rotating` items take part in the daily rotation; the others are always on sale. `minRank` gates the purchase to that rank or above.
 model KnightsShopItem {
   id          Int      @id @default(autoincrement())
-  kind        String // buzz_pack | cosmetic | membership
+  kind        String // buzz_pack | cosmetic | membership | shield
   name        String
   description String   @default("")
   price       Int

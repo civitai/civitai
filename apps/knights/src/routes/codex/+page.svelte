@@ -206,7 +206,8 @@
           Miss a day and the streak resets, unless a shield covers it. You start with
           {facts.watch.startingShields} shield and get one more each week. Unused shields stack up to your
           rank's limit: {facts.watch.shieldCaps.Knight} as a Knight, {facts.watch.shieldCaps.Templar} as a
-          Templar, {facts.watch.shieldCaps.Paladin} as a Paladin.
+          Templar, {facts.watch.shieldCaps.Paladin} as a Paladin. Below your limit you can also buy one in the
+          shop, one a week; a bought shield is kept until it is used.
         </p>
         <p>
           A shield is used up automatically, either way: it keeps your streak when you miss exactly one day

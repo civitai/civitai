@@ -30,7 +30,7 @@ const isDay = (value: string | null): value is string =>
   new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
 
 const STATUSES = ['live', 'retired', 'all'] as const;
-const KINDS = ['buzz_pack', 'membership', 'cosmetic'] as const;
+const KINDS = ['buzz_pack', 'shield', 'membership', 'cosmetic'] as const;
 
 const intParam = (value: string | null) =>
   value && /^\d{1,9}$/.test(value) ? Number(value) : undefined;

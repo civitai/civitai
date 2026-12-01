@@ -100,24 +100,45 @@ export async function ensureKeeper(trx: Executor, playerId: number, today: Day) 
 }
 
 /**
- * Spends one shield to block a game-issued smite, counting the week's grant and the rank's cap. False when none is held.
- * Takes the KnightsPlayer row lock: call it after locking the player's NewOrderPlayer row, the order the vote path takes them.
+ * The player's shields after the week's grant, capped by their rank, under the KnightsPlayer row lock. Lock the player's
+ * NewOrderPlayer row first, the order the vote path takes them. Write a change back with `saveShields`.
  */
-export async function spendShield(
+export async function lockShields(
   trx: Executor,
   { playerId, rank, now }: { playerId: number; rank: string; now: Date }
-): Promise<boolean> {
+): Promise<StreakState> {
   const today = utcDay(now);
   await ensureKeeper(trx, playerId, today);
-  const stored = await readKeeper(trx, playerId, true);
-  if (!stored) return false;
-  const state = grantWeeklyShield(stored, today, shieldCapFor(rank));
-  if (state.shields <= 0) return false;
+  const stored = (await readKeeper(trx, playerId, true)) ?? newPlayerState(today);
+  return grantWeeklyShield(stored, today, shieldCapFor(rank));
+}
+
+/** The shields the player holds now, after the week's grant, capped by their rank. Reads without a lock. */
+export async function heldShields(
+  db: Executor,
+  { playerId, rank, now }: { playerId: number; rank: string; now: Date }
+): Promise<number> {
+  const today = utcDay(now);
+  const stored = (await readKeeper(db, playerId)) ?? newPlayerState(today);
+  return grantWeeklyShield(stored, today, shieldCapFor(rank)).shields;
+}
+
+export async function saveShields(trx: Executor, playerId: number, state: StreakState) {
   await trx
     .updateTable('KnightsPlayer')
-    .set({ shields: state.shields - 1, shieldWeek: dateOf(state.shieldWeek) })
+    .set({ shields: state.shields, shieldWeek: dateOf(state.shieldWeek) })
     .where('playerId', '=', playerId)
     .execute();
+}
+
+/** Spends one shield to block a game-issued smite. False when none is held. Same lock order as `lockShields`. */
+export async function spendShield(
+  trx: Executor,
+  player: { playerId: number; rank: string; now: Date }
+): Promise<boolean> {
+  const state = await lockShields(trx, player);
+  if (state.shields <= 0) return false;
+  await saveShields(trx, player.playerId, { ...state, shields: state.shields - 1 });
   return true;
 }
 
