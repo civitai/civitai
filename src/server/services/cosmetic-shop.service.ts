@@ -1265,6 +1265,7 @@ export const purchaseCosmeticShopItem = async ({
   packsEnabled,
   expectedVersion,
   mysteryBoxEnabled,
+  mysteryBoxesHidden,
   creatorMysteryPacksEnabled,
   countryCode,
 }: PurchaseCosmeticShopItemInput & {
@@ -1274,6 +1275,7 @@ export const purchaseCosmeticShopItem = async ({
   stickersEnabled?: boolean;
   packsEnabled?: boolean;
   mysteryBoxEnabled?: boolean;
+  mysteryBoxesHidden?: boolean;
   creatorMysteryPacksEnabled?: boolean;
   /** The buyer's country (`getRegion`), for the mystery box region block. */
   countryCode?: string | null;
@@ -1329,6 +1331,7 @@ export const purchaseCosmeticShopItem = async ({
       payWith,
       buzzType,
       mysteryBoxEnabled,
+      mysteryBoxesHidden,
       creatorMysteryPacksEnabled,
       countryCode,
     });

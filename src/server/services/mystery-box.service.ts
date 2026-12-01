@@ -788,12 +788,15 @@ export async function getMysteryBoxesForEvent({
   isModerator,
   event,
   mysteryBoxEnabled,
+  listingsShown = true,
   countryCode,
 }: {
   userId: number;
   isModerator?: boolean;
   event: string;
   mysteryBoxEnabled: boolean | undefined;
+  /** False for a viewer who hid Mystery Boxes: only the boxes they hold. */
+  listingsShown?: boolean;
   countryCode: string | null | undefined;
 }): Promise<MysteryBoxView[]> {
   if (!mysteryBoxEnabled || (await mysteryBoxesHiddenIn(countryCode))) return [];
@@ -804,7 +807,12 @@ export async function getMysteryBoxesForEvent({
 
   const boxes = await readEventBoxes(event, SHOWN_BOX_STATUSES);
   if (!boxes.length) return [];
-  return buildBoxViews(boxes, { userId, team, playable, withPack: true });
+  return buildBoxViews(boxes, {
+    userId,
+    team,
+    playable: playable && listingsShown,
+    withPack: true,
+  });
 }
 
 // How long a purchase still settling counts against what is left for its buyer, from its last
@@ -889,6 +897,14 @@ const purchaseResult = (items: { id: bigint; itemDefinitionId: number }[]) => ({
  * buyer's item-holder lock, and the claim is written before that lock is released, so two tabs
  * cannot both buy the last thing left for them.
  */
+/**
+ * Whether a buyer's own "Show Mystery Boxes" opt-out refuses this purchase. New purchases only: a
+ * claim already pending may have been charged, and finishing it is what turns that charge into the
+ * box they paid for. The kill switch and region block refuse both; this is the buyer's choice.
+ */
+export const optOutRefusesPurchase = (hidden: boolean | undefined, pendingClaim: unknown) =>
+  !!hidden && !pendingClaim;
+
 export async function purchaseMysteryBox({
   userId,
   isModerator,
@@ -899,6 +915,7 @@ export async function purchaseMysteryBox({
   payWith = 'default',
   buzzType,
   mysteryBoxEnabled,
+  mysteryBoxesHidden,
   creatorMysteryPacksEnabled,
   countryCode,
 }: {
@@ -911,6 +928,8 @@ export async function purchaseMysteryBox({
   payWith?: 'default' | 'blue-first';
   buzzType: BuzzSpendType;
   mysteryBoxEnabled: boolean | undefined;
+  /** The buyer turned "Show Mystery Boxes" off: new purchases are refused. */
+  mysteryBoxesHidden?: boolean;
   creatorMysteryPacksEnabled?: boolean;
   countryCode: string | null | undefined;
 }): Promise<MysteryBoxPurchaseResult> {
@@ -957,6 +976,8 @@ export async function purchaseMysteryBox({
   // region block still wins, as state unknown.
   const event = await runPurchaseChecks(pendingClaim, async () => {
     if (!mysteryBoxEnabled) throw throwBadRequestError('This box is not available');
+    if (optOutRefusesPurchase(mysteryBoxesHidden, pendingClaim))
+      throw throwBadRequestError("You've turned off Mystery Boxes in your settings");
     // Box listings are unlisted by design, so `listed` is not asked.
     if (shopItem.status !== CosmeticShopItemStatus.Published)
       throw throwBadRequestError('This box is not available');

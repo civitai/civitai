@@ -40,7 +40,7 @@ export const mysteryBoxRouter = router({
       getMysteryBoxesForEvent({
         ...input,
         ...mysteryBoxViewer(ctx),
-        mysteryBoxEnabled: await mysteryBoxesShownTo(ctx),
+        listingsShown: await mysteryBoxesShownTo(ctx),
       })
     ),
   // Per viewer (flag, country, event access): a signed-out answer is otherwise edge-cached by URL.
@@ -86,7 +86,8 @@ export const mysteryBoxRouter = router({
       getMysteryPackViewsForSeller({
         sellerId: input.sellerId,
         userId: ctx.user.id,
-        enabled: creatorMysteryPacksEnabled(ctx.features) && (await mysteryBoxesShownTo(ctx)),
+        enabled: creatorMysteryPacksEnabled(ctx.features),
+        listingsShown: await mysteryBoxesShownTo(ctx),
         countryCode: ctx.req ? getRegion(ctx.req).countryCode : null,
       })
     ),

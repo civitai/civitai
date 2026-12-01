@@ -76,7 +76,8 @@ describe('purchaseShopItem hands the service the mystery box flag and the buyer 
     await purchase({ mysteryBox: true });
     dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
     expect((mockPurchase.mock.calls as unknown[][])[0]?.[0]).toMatchObject({
-      mysteryBoxEnabled: false,
+      mysteryBoxEnabled: true,
+      mysteryBoxesHidden: true,
     });
   });
 
