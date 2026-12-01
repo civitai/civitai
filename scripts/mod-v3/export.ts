@@ -6,7 +6,8 @@
  *     [--candidates <file.sql>]        one SELECT with an "imageId" column; default: the rating label sets
  *     [--locked-limit N]               default candidates only: newest moderator-locked images (default 50000)
  *     [--exclude-tag-ids-file <path>]  integer tag ids, one per line, kept off the repo; their images are dropped
- *     [--batch N]                      images per statement (default 50000)
+ *     [--batch N]                      images per statement (default 10000)
+ *     [--statement-timeout-ms N]       per-statement cap, set in the transaction (default 30000)
  *     [--max-batches N]                stop after N batches: a pilot, marked incomplete; the real run starts over
  *                                      in a new --out, so every row comes from one snapshot (no resume on purpose)
  *     [--print-sql]                    write <out>/batch.sql for review and exit without connecting
@@ -281,7 +282,10 @@ async function main() {
     return;
   }
 
-  const batch = Number(arg('--batch') ?? 50000);
+  const batch = Number(arg('--batch') ?? 10000);
+  const statementTimeoutMs = Number(arg('--statement-timeout-ms') ?? 30000);
+  if (!Number.isInteger(statementTimeoutMs) || statementTimeoutMs < 1000)
+    throw new Error('Bad --statement-timeout-ms');
   const maxBatches = Number(arg('--max-batches') ?? Infinity);
   if (!Number.isInteger(batch) || batch < 1) throw new Error('Bad --batch');
   const statePath = join(out, 'state.json');
@@ -310,6 +314,7 @@ async function main() {
   try {
     await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await client.query('SET LOCAL jit = off');
+    await client.query(`SET LOCAL statement_timeout = ${statementTimeoutMs}`);
     state.snapshots++;
     const meta = (
       await client.query(

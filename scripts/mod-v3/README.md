@@ -6,7 +6,7 @@ prompts. It reads a replica and Qdrant, and it writes only local files.
 ## 1. Export (replica, read-only, batched)
 
 ```bash
-DATABASE_URL=<replica> pnpm exec tsx scripts/mod-v3/export.ts --out <dir> [--batch 10000] [--max-batches N]
+DATABASE_URL=<replica> pnpm exec tsx scripts/mod-v3/export.ts --out <dir> [--batch 10000] [--max-batches N] [--statement-timeout-ms 30000]
   [--candidates <file.sql>] [--locked-limit N] [--exclude-tag-ids-file <path>] [--print-sql] [--control-weak-gate]
 ```
 
