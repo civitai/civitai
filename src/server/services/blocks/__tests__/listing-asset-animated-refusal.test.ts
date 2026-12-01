@@ -77,6 +77,8 @@ import { persistBlockUploadImage } from '../block-image-upload.service';
 import { ingestListingAssetFromUrl } from '../listing-meta.service';
 import { persistListingAssetImage } from '../offsite-listing.service';
 import { apngFrameCount, isAnimatedRaster } from '~/server/utils/image-animation';
+import { withStoredObjectReading, type StoredObjectReading } from '../stored-object-integrity';
+import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
 
 /** Pinned literally, not imported: the wording is the contract under test. */
 const ANIMATED_REFUSAL =
@@ -89,7 +91,11 @@ const ANIMATED_REFUSAL =
 const store = new Map<string, Buffer>();
 const etagOf = (bytes: Buffer) => `"${createHash('md5').update(bytes).digest('hex')}"`;
 
+/** Set when every store request should fail as infrastructure (a 5xx), not as a miss. */
+let storeOutage: Error | null = null;
+
 mockS3Send.mockImplementation(async (command: unknown) => {
+  if (storeOutage) throw storeOutage;
   const key = (command as { input: { Key: string } }).input.Key;
   const bytes = store.get(key);
   if (!bytes) {
@@ -234,11 +240,21 @@ const ANIMATED = {
   apng: () => apng([10, 200]),
 };
 
+/** The `Image.metadata` createImage would write for its last call: metadata + the server-owned reading. */
+function writtenMetadata() {
+  const arg = mockCreateImage.mock.calls[0][0] as {
+    metadata: Record<string, unknown>;
+    storedObjectReading?: StoredObjectReading | null;
+  };
+  return withStoredObjectReading(arg.metadata, arg.storedObjectReading) as Record<string, unknown>;
+}
+
 const OWNER = 42;
 const KEY = '55555555-5555-4555-8555-555555555555';
 
 beforeEach(() => {
   store.clear();
+  storeOutage = null;
   mockCreateImage.mockReset().mockResolvedValue({ id: 777 });
   mockUploadToStore.mockReset().mockResolvedValue({ key: 'imported-key' });
   mockSafeFetch.mockReset();
@@ -331,8 +347,7 @@ describe('persistListingAssetImage refuses animated bytes, whatever the client s
       store.set(KEY, await make());
       await expect(persist()).resolves.toEqual({ imageId: 777 });
       expect(mockCreateImage).toHaveBeenCalledTimes(1);
-      const metadata = (mockCreateImage.mock.calls[0][0] as { metadata: Record<string, unknown> })
-        .metadata;
+      const metadata = writtenMetadata();
       expect(metadata.storedAnimated).toBe(false);
     });
   }
@@ -386,8 +401,7 @@ describe('a block-uploaded animated image cannot be attached as a listing cover'
   async function blockPersistThenAttachAsCover(bytes: Buffer) {
     store.set(KEY, bytes);
     await persistBlockUploadImage({ input: { url: KEY } as never, userId: OWNER });
-    const metadata = (mockCreateImage.mock.calls[0][0] as { metadata: Record<string, unknown> })
-      .metadata;
+    const metadata = writtenMetadata();
     mockDb.appListing.findUnique.mockResolvedValue(LISTING);
     mockDb.image.findUnique.mockResolvedValue({
       id: 500,
@@ -495,6 +509,35 @@ describe('a row with no recorded reading is measured at attach', () => {
       message: "we couldn't read that cover to check it — upload it again",
     });
     expect(mockDb.appListing.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses, as retryable, when the store cannot be consulted to measure an unrecorded row', async () => {
+    store.set(KEY, await STILLS.webp());
+    unrecordedRow();
+    storeOutage = Object.assign(new Error('boom'), { $metadata: { httpStatusCode: 503 } });
+    await expect(attach()).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: "we couldn't read that cover back to check it — try again",
+    });
+    expect(mockDb.appListing.update).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The reading is TRUSTED, so it must never come from a client. A client's image create
+   * passes `metadata` through `stripBlockProvenanceMetadata` (`imageSchema`'s transform, and
+   * again inside `createImage`), which drops server-owned keys; a forged `storedAnimated: false`
+   * (and `storedEtag`) therefore never reaches the row, and the attach gate measures the bytes.
+   */
+  it('a CLIENT-forged still reading is stripped, so an animated upload is still measured and refused', async () => {
+    store.set(KEY, await animatedWebp());
+    const clientMetadata = { size: 1000, storedAnimated: false, storedEtag: 'forged-tag' };
+    const written = withStoredObjectReading(stripBlockProvenanceMetadata(clientMetadata), null);
+    expect(written).toEqual({ size: 1000 });
+    unrecordedRow(written as Record<string, unknown>);
+    await expect(attach()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: ANIMATED_REFUSAL,
+    });
   });
 
   it('a recorded still reading is trusted: no read of the bytes at attach', async () => {

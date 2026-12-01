@@ -104,7 +104,11 @@ import {
   setListingIcon,
 } from '../app-listing-assets.service';
 import { persistListingAssetImage } from '../offsite-listing.service';
-import { readRecordedEtag } from '../stored-object-integrity';
+import {
+  readRecordedEtag,
+  withStoredObjectReading,
+  type StoredObjectReading,
+} from '../stored-object-integrity';
 
 // ---------------------------------------------------------------------------
 // A minimal object store the real probe + the real head both talk to.
@@ -194,7 +198,12 @@ async function persistAndCaptureMetadata() {
     userId: OWNER,
   } as never);
   expect(mockCreateImage).toHaveBeenCalledTimes(1);
-  return (mockCreateImage.mock.calls[0][0] as { metadata: Record<string, unknown> }).metadata;
+  // What createImage writes: its metadata plus the server-owned reading.
+  const arg = mockCreateImage.mock.calls[0][0] as {
+    metadata: Record<string, unknown>;
+    storedObjectReading?: StoredObjectReading | null;
+  };
+  return withStoredObjectReading(arg.metadata, arg.storedObjectReading) as Record<string, unknown>;
 }
 
 /** The row the attach gate loads, carrying persist's own metadata verbatim. */

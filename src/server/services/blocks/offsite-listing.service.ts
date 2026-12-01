@@ -132,10 +132,6 @@ import {
   type ListingProblemKind,
 } from '~/server/services/blocks/listing-problems';
 import { measureUploadedImage } from '~/server/services/blocks/measure-uploaded-image';
-import {
-  storedObjectAnimatedMetadata,
-  storedObjectEtagMetadata,
-} from '~/server/services/blocks/stored-object-integrity';
 import { notifyAppListingOwner } from '~/server/services/blocks/app-listing-notify';
 import {
   deriveContentRatingFromAssets,
@@ -4327,13 +4323,10 @@ export async function persistListingAssetImage(opts: {
     // entity tag alongside it records WHICH stored object those measurements came
     // from, so the attach gate can re-check that the object still is that one
     // instead of trusting a reading taken before the upload grant expired.
-    // `storedAnimated: false` records the reading taken above (an animated upload was
-    // refused), so the attach gate need not measure these bytes again.
-    metadata: {
-      size: measured.sizeBytes,
-      ...storedObjectEtagMetadata(measured.etag),
-      ...storedObjectAnimatedMetadata(measured.animated),
-    },
+    metadata: { size: measured.sizeBytes },
+    // The reading taken above (`animated` is false: an animated upload was refused), so the
+    // attach gate need not measure these bytes again. Server-owned: only this argument writes it.
+    storedObjectReading: { etag: measured.etag, animated: measured.animated },
     userId,
   });
   return { imageId: image.id };
