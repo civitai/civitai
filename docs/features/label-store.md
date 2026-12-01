@@ -117,9 +117,9 @@ Readers get a role that can select five views and nothing else: `labels_feed`, `
 `("txid", "id") > (cursor)` in that order, and apply each row to keep a copy of the labels and predictions. The view holds back rows of transactions still running, so a cursor never skips one;
 a long transaction on the primary delays the feed until it ends.
 
-`training_examples` reads each image subject's `Image` row when queried, through the gate's
-`imageNotPersonFlagged`. It leaves out a subject whose row is gone or carries a minor or real-person
-flag, and brings it back when the flag is lifted. A flag change writes no `changes_feed` row, so read
+`training_examples` reads each image subject's `Image` row when queried. It leaves out a subject whose
+row is gone, carries a minor or real-person flag (the gate's `imageNotPersonFlagged`), or is held for
+minor or real-person review (`needsReview` of `minor` or `poi`), and brings it back when that is lifted. A flag change writes no `changes_feed` row, so read
 trainable examples from `training_examples` itself rather than from a copy kept off the feed.
 
 The reader role is created outside this repo; the migration's grant block is re-run once it exists.
