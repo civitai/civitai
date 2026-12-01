@@ -6,7 +6,7 @@
  *   DATABASE_URL=<replica> pnpm exec tsx scripts/mod-v3/export.ts --out <dir>
  *     [--candidates <file.sql>]        one SELECT with an "imageId" column, read through a cursor in pages (each FETCH
  *                                      must fit the timeout, so the query must stream); default: the rating label sets
- *     [--locked-limit N]               default candidates only: newest moderator-locked images (default 50000)
+ *     [--locked-limit N]               default candidates only: moderator-locked images, most recently ruled first (default 50000)
  *     [--exclude-tag-ids-file <path>]  integer tag ids, one per line, kept off the repo; their images are dropped
  *     [--batch N]                      images per gate statement (default 10000)
  *     [--statement-timeout-ms N]       per-statement cap, set in the transaction (default 30000)
@@ -31,7 +31,15 @@
  * (path, sha256, rows of each output, and the directory). `node scripts/mod-v3/manifest.mjs absent` proves deletion.
  */
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
 import { sql } from 'kysely';
@@ -376,8 +384,10 @@ async function main() {
   if (flag('--resume'))
     throw new Error('--resume is not supported: start a fresh run in a new --out');
   const exportPath = join(out, 'export.csv');
+  // Rows land here and are renamed only once the run finishes; a failed run leaves no export behind.
+  const partialPath = join(out, 'export.csv.partial');
   const auditPath = join(out, 'audit.csv');
-  if (existsSync(auditPath) || existsSync(exportPath))
+  if (existsSync(auditPath) || existsSync(exportPath) || existsSync(partialPath))
     throw new Error(`${out} already holds a run: use a new --out`);
 
   const url = process.env.DATABASE_URL;
@@ -424,13 +434,11 @@ async function main() {
     const candidateCols = [
       ...new Set(candidates.flatMap((r) => Object.keys(r)).filter((k) => k !== 'imageId')),
     ];
-    const header = [
-      'imageId',
-      ...candidateCols,
-      ...(candidatesFile ? [] : ['modTouched']),
-      'splitKey',
-    ];
-    if (!weakGate) writeFileSync(exportPath, `${header.join(',')}\n`);
+    for (const reserved of ['modTouched', 'splitKey'])
+      if (candidateCols.includes(reserved))
+        throw new Error(`--candidates must not return "${reserved}"`);
+    const header = ['imageId', ...candidateCols, 'modTouched', 'splitKey'];
+    if (!weakGate) writeFileSync(partialPath, `${header.join(',')}\n`);
 
     const legs: Record<string, LegTotals> = Object.fromEntries(
       legNames.map((n) => [n, { images: 0, controlId: null, leaked: 0 }])
@@ -464,18 +472,13 @@ async function main() {
         for (const row of byImage.get(id) ?? []) {
           const modTouched =
             row.source === 'mod_confirmed' || row.source === 'mod_locked' || j._modTouched;
-          lines += `${[
-            id,
-            ...candidateCols.map((c) => row[c]),
-            ...(candidatesFile ? [] : [modTouched]),
-            j._splitKey,
-          ]
+          lines += `${[id, ...candidateCols.map((c) => row[c]), modTouched, j._splitKey]
             .map(csvCell)
             .join(',')}\n`;
           exportRows++;
         }
       }
-      if (lines) appendFileSync(exportPath, lines);
+      if (lines) appendFileSync(partialPath, lines);
       console.error(
         `batch ${batches + 1}: ${Math.min(cursor + batch, ids.length)}/${ids.length} images, ${
           Date.now() - t
@@ -509,6 +512,7 @@ async function main() {
         2
       )
     );
+    if (!weakGate) renameSync(partialPath, exportPath);
     const outputs = [auditPath, metaPath, ...(weakGate ? [] : [exportPath])];
     writeFileSync(
       join(out, 'manifest.json'),
@@ -533,6 +537,7 @@ async function main() {
     }
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
+    rmSync(partialPath, { force: true });
     throw error;
   } finally {
     await client.end();
