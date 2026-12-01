@@ -209,7 +209,12 @@ describe('openReachedRungs', () => {
     expect((await rungRow(idOf(0))).availableEnd).toEqual(ENDS_AT);
     expect((await rungRow(idOf(1))).availableEnd).toEqual(TREE_FARM_CLAIM_END);
 
-    // The page shows each card's own date, including the date the next rung will close at.
+    // The page shows each card's own date, including the date the next rung will close at, which
+    // is the one opening stamps, not whatever the unopened row holds.
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableEnd" = $2 WHERE id = $1`, [
+      idOf(2),
+      TREE_FARM_CLAIM_END,
+    ]);
     const goal = await getTreeFarmGoal();
     expect(goal.milestones.map((m) => m.claimsCloseAt)).toEqual([
       ENDS_AT,
@@ -239,7 +244,8 @@ describe('openReachedRungs', () => {
   });
 });
 
-// Decision (2026-12-01): players see only the next milestone. A later rung's target, id or reward
+// Decision (2026-12-01, civitai/civitai#11208; docs/features/holiday-tree-farm.md "Community goal
+// milestones"): players see only the next milestone. A later rung's target, id or reward
 // in a response is the failure, not a cosmetic one; do not widen these reads back to every rung.
 describe('only the next milestone leaves the server', () => {
   const hidden = TREE_FARM_MILESTONES.slice(2);
