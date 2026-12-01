@@ -213,6 +213,10 @@ const voidedIds = () =>
       return v.imageId;
     });
 
+// updatePendingImageRatings reads the image's votes to grade them.
+const votesGraded = () =>
+  mockCh.$query.mock.calls.some(([sql]) => (sql as string[]).join('').includes('WHERE imageId'));
+
 const NO_CONSENSUS = { level: NsfwLevel.X, score: 100 };
 const CONSENSUS_X = { level: NsfwLevel.X, score: 10_000 };
 
@@ -254,6 +258,26 @@ describe('grading a Knight vote when it is cast', () => {
     expect(mockUpdateLevel).not.toHaveBeenCalled();
     expect(inquisitorPool.getCount).toHaveBeenCalledWith(WITHHELD);
     expect(voidedIds()).toEqual([]);
+  });
+
+  it('a consensus the write refuses (withheld since the check) stays Pending and goes to a moderator', async () => {
+    mockUpdateLevel.mockResolvedValue(undefined);
+    expect(await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally: CONSENSUS_X })).toBe(
+      NewOrderImageRatingStatus.Pending
+    );
+    expect(mockUpdateLevel).toHaveBeenCalledOnce();
+    expect(inquisitorPool.getCount).toHaveBeenCalledWith(CLEAN);
+    expect(votesGraded()).toBe(false);
+    expect(voidedIds()).toEqual([]);
+  });
+
+  it('control: a consensus the write applies grades the votes and sends nothing to a moderator', async () => {
+    mockUpdateLevel.mockResolvedValue(NsfwLevel.X);
+    expect(await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally: CONSENSUS_X })).toBe(
+      NewOrderImageRatingStatus.Correct
+    );
+    expect(inquisitorPool.getCount).not.toHaveBeenCalled();
+    expect(votesGraded()).toBe(true);
   });
 
   it('judges the loosening against the primary level when the replica still has the old one', async () => {

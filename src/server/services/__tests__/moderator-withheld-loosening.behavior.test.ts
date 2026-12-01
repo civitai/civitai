@@ -187,7 +187,7 @@ describe('updateImageNsfwLevel', () => {
         )
       ).rows[0].nsfwLevel;
     try {
-      expect(await consensus(WITHHELD, 1)).toBe(8);
+      expect(await consensus(WITHHELD, 1)).toBeUndefined();
       expect(await level(WITHHELD)).toBe(8);
       await settle(consensus(CLEAN, 1));
       expect(await level(CLEAN)).toBe(1);

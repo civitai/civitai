@@ -655,7 +655,21 @@ async function processImageRating({
         loosensImageLevel(primaryLevel, consensus) &&
         (await withheldImageIds([imageId], { csamReview: false })).has(imageId);
 
-      if (isExcessiveDownRating || isWithheldDownRating) {
+      // The write refuses a loosening of an image withheld since the check above; that escalates too.
+      let escalate = isExcessiveDownRating || isWithheldDownRating;
+      if (!escalate && consensus) {
+        currentNsfwLevel = await updateImageNsfwLevel({
+          id: imageId,
+          nsfwLevel: consensus,
+          userId: playerId,
+          isModerator: true,
+          activity: 'setNsfwLevelKono',
+          status: 'Actioned',
+        });
+        escalate = currentNsfwLevel === undefined;
+      }
+
+      if (escalate && consensus) {
         // No decision made yet — keep all votes (including this one) Pending until mod acts
         currentNsfwLevel = undefined;
 
@@ -695,19 +709,7 @@ async function processImageRating({
             )}) escalated to Inquisitor queue`,
           });
       } else {
-        // Apply the consensus decision (same level, up-rating, or down-rating by 1 level)
-        if (consensus) {
-          currentNsfwLevel = await updateImageNsfwLevel({
-            id: imageId,
-            nsfwLevel: consensus,
-            userId: playerId,
-            isModerator: true,
-            activity: 'setNsfwLevelKono',
-            status: 'Actioned',
-          });
-        }
-
-        decidedLevel = consensus ? currentNsfwLevel ?? consensus : null;
+        decidedLevel = consensus ? currentNsfwLevel : null;
 
         // Update pending ratings
         await updatePendingImageRatings({ imageId, rating: consensus });

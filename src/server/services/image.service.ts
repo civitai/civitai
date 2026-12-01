@@ -6995,7 +6995,8 @@ export async function updateImageNsfwLevel({
           )
           AND (${reblock} OR NOT ${hasBlockMarkerSql('i')})
       `;
-      if (!written) return !reblock && hasBlockMarker(image) ? skippedBlocked() : image.nsfwLevel;
+      // undefined: refused as a withheld loosening, so the caller sends it to a moderator.
+      if (!written) return !reblock && hasBlockMarker(image) ? skippedBlocked() : undefined;
     }
     try {
       await dbWrite.image.update({
