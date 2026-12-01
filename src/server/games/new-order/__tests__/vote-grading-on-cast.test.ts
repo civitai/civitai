@@ -308,25 +308,42 @@ describe('grading a Knight vote when it is cast', () => {
     }
   );
 
-  it('a consensus refused on a lock an earlier Knights vote set still goes to a moderator', async () => {
-    mockUpdateLevel.mockResolvedValue(undefined);
-    dbMock.dbWrite.image.findUnique.mockResolvedValue({
-      nsfwLevel: NsfwLevel.XXX,
-      nsfwLevelLocked: true,
-      metadata: { nsfwLevelReason: KNIGHTS_VOTE_NSFW_LEVEL_REASON },
-      ingestion: 'Scanned',
-      blockedFor: null,
-    } as never);
-    try {
-      expect(await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally: CONSENSUS_X })).toBe(
-        NewOrderImageRatingStatus.Pending
-      );
-      expect(inquisitorPool.getCount).toHaveBeenCalledWith(CLEAN);
-      expect(gradedAgainst()).toBeUndefined();
-    } finally {
-      dbMock.dbWrite.image.findUnique.mockReset();
+  // The same cases as apps/knights moderatorRuledImageSql / moderatorRuling: only a moderator's lock
+  // on a level above 0, with no block marker, is a ruling; change them together. (A Blocked level
+  // never gets here: it escalates as an excessive down-rating before the write.)
+  const moderatorLock = {
+    nsfwLevel: NsfwLevel.R,
+    nsfwLevelLocked: true,
+    metadata: { nsfwLevelReason: 'moderator' },
+    ingestion: 'Scanned',
+    blockedFor: null,
+  };
+  it.each([
+    ['a moderator lock with no reason', { metadata: null }, NsfwLevel.R],
+    ['an unlocked image', { nsfwLevelLocked: false }, undefined],
+    [
+      'a lock an earlier Knights vote set',
+      { metadata: { nsfwLevelReason: KNIGHTS_VOTE_NSFW_LEVEL_REASON } },
+      undefined,
+    ],
+    ['a locked level of 0', { nsfwLevel: 0 }, undefined],
+    ['Blocked ingestion', { ingestion: 'Blocked' }, undefined],
+    ['a block reason', { blockedFor: 'Moderated' }, undefined],
+  ])(
+    'a refused consensus on %s: closes at the lock or goes to a moderator',
+    async (_, row, ruled) => {
+      mockUpdateLevel.mockResolvedValue(undefined);
+      dbMock.dbWrite.image.findUnique.mockResolvedValue({ ...moderatorLock, ...row } as never);
+      try {
+        await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally: CONSENSUS_X });
+        expect(gradedAgainst()).toEqual(ruled === undefined ? undefined : [CLEAN, ruled]);
+        if (ruled === undefined) expect(inquisitorPool.getCount).toHaveBeenCalledWith(CLEAN);
+        else expect(inquisitorPool.getCount).not.toHaveBeenCalled();
+      } finally {
+        dbMock.dbWrite.image.findUnique.mockReset();
+      }
     }
-  });
+  );
 
   it('control: a consensus the write applies grades the votes and sends nothing to a moderator', async () => {
     mockUpdateLevel.mockResolvedValue(NsfwLevel.X);
