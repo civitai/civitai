@@ -21,7 +21,7 @@ describe('trainingEtaRange', () => {
     }
   );
 
-  it('other engines keep the old 18 min per 2,000 steps as the centre, with a wide band, flagged estimate', () => {
+  it('other engines use a flat 18 min per 2,000 steps as the centre, with a wide band, flagged estimate', () => {
     const r = trainingEtaRange('ai-toolkit', 'sdxl', 2000);
     expect(r).toEqual({ low: 9, high: 45, calibrated: false });
     expect(etaRangeLabel([r])).toBe('~9–45 min (estimate)');

@@ -859,10 +859,9 @@ export interface ParamsSeed {
   seed?: StepSeed;
 }
 
-/** A run's params on entering Review again. Params still at the previous seed follow the new one wholesale;
- *  a hand-edited run keeps every value it has, Steps included, even if the image count changed since
- *  (the exposure check says if it drifted). Steps still at the previous seed are not an edit, so they
- *  follow the new image count. */
+/** A run's params on entering Review again. Params still entirely at the previous seed's defaults follow
+ *  the new seed. Otherwise hand edits are kept, except Steps still at the previous seed's value, which follow
+ *  the new image count; edited Steps stay (the exposure check flags drift). */
 export function reseedRunParams(
   run: Run,
   existing: RunParams | undefined,

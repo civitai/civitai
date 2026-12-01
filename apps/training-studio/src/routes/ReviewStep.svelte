@@ -426,7 +426,7 @@
   const isExtra = (field: ParamField): field is ExtraParamField =>
     EXTRA_PARAM_FIELDS.includes(field as ExtraParamField);
 
-  // The seed Review's step default came from, so "recommended" matches what was seeded.
+  // Same seed TrainingFlow used, so seeded Steps aren't flagged as a deviation from "recommended".
   const stepSeed = $derived(
     trainsPairs ? undefined : { imageCount, media: selection.media }
   );
