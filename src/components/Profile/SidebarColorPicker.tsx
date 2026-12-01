@@ -6,7 +6,9 @@ import { Popover, Tooltip } from '~/components/MantineOverlays';
 import { CustomColor } from '~/components/Profile/CardColorPicker';
 import {
   darkenHex,
+  defaultSidebarColor,
   profileCardInk,
+  profileSidebarBackground,
   suggestedCardColor,
 } from '~/components/Profile/profile-card-color';
 
@@ -14,8 +16,6 @@ type HashedImage = { hash?: string | null } | null | undefined;
 
 // Dark tones: the sidebar sits darker than the page, with the name and buttons on it.
 const presets = ['#1b2a4a', '#2b3a2e', '#3d2c5c', '#4a2333', '#3b2f24', '#24343a'];
-// The default dark base, as in ProfileLayout2's sidebar class (rgb(28 29 32)).
-const defaultSidebar = '#1c1d20';
 const selectedRing = 'ring-2 ring-blue-5 ring-offset-2 ring-offset-transparent';
 
 /**
@@ -47,7 +47,7 @@ export function SidebarColorPicker({
     (swatch, i, all) => all.findIndex((other) => other.color === swatch.color) === i
   );
   const isCustom = !!value && !swatches.some((swatch) => swatch.color === value);
-  const shown = value ?? defaultSidebar;
+  const shown = value ?? defaultSidebarColor;
   const ink = profileCardInk(shown, 100, 'dark') === 'dark' ? '#212529' : '#f1f3f5';
 
   return (
@@ -60,7 +60,7 @@ export function SidebarColorPicker({
           aria-hidden
           className="flex h-24 w-20 shrink-0 flex-col items-center gap-1.5 rounded-md border border-dark-4 pt-3"
           style={{
-            background: `linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.45)),${shown}`,
+            background: profileSidebarBackground(shown),
             color: ink,
           }}
         >
@@ -117,7 +117,7 @@ export function SidebarColorPicker({
                 </Tooltip>
               </Popover.Target>
               <Popover.Dropdown>
-                <CustomColor fallback={defaultSidebar} value={value} onChange={onChange} />
+                <CustomColor fallback={defaultSidebarColor} value={value} onChange={onChange} />
               </Popover.Dropdown>
             </Popover>
           </Group>

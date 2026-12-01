@@ -85,7 +85,8 @@ export async function getProfileFolders(
     userId,
     viewerId,
     isModerator,
-  }: GetProfileFoldersInput & { viewerId?: number; isModerator?: boolean },
+    browsingLevel,
+  }: GetProfileFoldersInput & { viewerId?: number; isModerator?: boolean; browsingLevel: number },
   loadSummaries = getViewerFolderSummaries
 ) {
   const seesAll = seesAllFolders({ userId, viewerId, isModerator });
@@ -105,7 +106,8 @@ export async function getProfileFolders(
 
   const summaries = await loadSummaries(
     folders.map((folder) => folder.id),
-    seesAll
+    seesAll,
+    browsingLevel
   );
 
   const storedRows = (profile?.folderRows ?? []) as FolderRowSchema[];

@@ -5,6 +5,7 @@ import { useRouter } from 'next/router';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
 import { useQueryArticles } from '~/components/Article/article.utils';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { ArticlesInfinite } from '~/components/Article/Infinite/ArticlesInfinite';
 import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { ImageCard } from '~/components/Cards/ImageCard';
@@ -70,12 +71,13 @@ function UserFolderPage() {
     { username },
     { enabled: !!username }
   );
+  const browsingLevel = useBrowsingLevelDebounced();
   const {
     data: folder,
     isLoading: folderLoading,
     error,
   } = trpc.profileFolders.get.useQuery(
-    { userId: user?.id ?? 0, folderId },
+    { userId: user?.id ?? 0, folderId, browsingLevel },
     { enabled: !!user && Number.isInteger(folderId) && folderId > 0, retry: false }
   );
 

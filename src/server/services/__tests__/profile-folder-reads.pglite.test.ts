@@ -5,10 +5,15 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { CacheTTL } from '~/server/common/constants';
+import { NsfwLevel } from '~/server/common/enums';
+import {
+  allBrowsingLevelsFlag,
+  publicBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
 
 /**
- * The folder reads against real tables: per-type counts, which items a folder card shows, and who
- * may open a folder. Ids are invented.
+ * The folder reads against real tables: per-type counts and card items held to what a viewer may
+ * see, and who may open a folder. Ids are invented.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -61,6 +66,31 @@ beforeAll(async () => {
       status text NOT NULL DEFAULT 'ACCEPTED'
     );
     CREATE TABLE "UserProfile" ("userId" int PRIMARY KEY);
+    CREATE TABLE "Model" (
+      id int PRIMARY KEY, "nsfwLevel" int NOT NULL DEFAULT 1,
+      status text NOT NULL DEFAULT 'Published', mode text, "deletedAt" timestamp,
+      availability text NOT NULL DEFAULT 'Public'
+    );
+    CREATE TABLE "Post" (
+      id int PRIMARY KEY, "publishedAt" timestamp DEFAULT now() - interval '1 day',
+      availability text NOT NULL DEFAULT 'Public'
+    );
+    CREATE TYPE "ImageIngestionStatus" AS ENUM
+      ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+    CREATE TABLE "Image" (
+      id int PRIMARY KEY, "postId" int, "userId" int NOT NULL DEFAULT 5,
+      "nsfwLevel" int NOT NULL DEFAULT 1, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
+      "needsReview" text, ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned',
+      "acceptableMinor" boolean NOT NULL DEFAULT false, minor boolean NOT NULL DEFAULT false,
+      "blockedFor" text, "modelRestricted" boolean NOT NULL DEFAULT false,
+      "tosViolation" boolean NOT NULL DEFAULT false,
+      metadata jsonb, "scanJobs" jsonb
+    );
+    CREATE TABLE "Article" (
+      id int PRIMARY KEY, "nsfwLevel" int NOT NULL DEFAULT 1,
+      status text NOT NULL DEFAULT 'Published', "publishedAt" timestamp DEFAULT now(),
+      availability text NOT NULL DEFAULT 'Public', ingestion text NOT NULL DEFAULT 'Scanned'
+    );
   `);
   const [part1, part2] = MIGRATION.split(/^-- Part 2.*$/m);
   await pg.exec(part1);
@@ -71,16 +101,35 @@ afterAll(async () => {
   await pg?.close();
 });
 
-const item = (id: number, column: 'modelId' | 'imageId' | 'articleId', extra = '') =>
-  pg.query(
+const entityTable = { modelId: 'Model', imageId: 'Image', articleId: 'Article' } as const;
+
+/** A folder item and the visible, PG-rated model, image (on a published post) or article it holds. */
+const item = async (id: number, column: 'modelId' | 'imageId' | 'articleId', extra = '') => {
+  if (column === 'imageId') {
+    await pg.query(`INSERT INTO "Post" (id) VALUES ($1) ON CONFLICT DO NOTHING`, [id]);
+    await pg.query(`INSERT INTO "Image" (id, "postId") VALUES ($1, $1) ON CONFLICT DO NOTHING`, [
+      id,
+    ]);
+  } else
+    await pg.query(`INSERT INTO "${entityTable[column]}" (id) VALUES ($1) ON CONFLICT DO NOTHING`, [
+      id,
+    ]);
+  await pg.query(
     `INSERT INTO "CollectionItem" (id, "collectionId", "${column}"${extra ? ', status' : ''})
      VALUES ($1, $2, $1${extra ? ', $3' : ''})`,
     extra ? [id, FOLDER, extra] : [id, FOLDER]
   );
+};
+
+const summaryAt = async (browsingLevel = allBrowsingLevelsFlag) =>
+  (await getFolderSummaries([FOLDER], browsingLevel)).get(FOLDER);
 
 beforeEach(async () => {
   installFakeCacheRedis();
-  await pg.exec(`DELETE FROM "CollectionItem"; DELETE FROM "Collection";`);
+  await pg.exec(`
+    DELETE FROM "CollectionItem"; DELETE FROM "Collection";
+    DELETE FROM "Model"; DELETE FROM "Image"; DELETE FROM "Post"; DELETE FROM "Article";
+  `);
   await pg.query(
     `INSERT INTO "Collection" (id, "userId", mode, read) VALUES
        ($1, $4, 'Folder', 'Public'), ($2, $4, 'Folder', 'Private'), ($3, $4, NULL, 'Public'),
@@ -96,21 +145,86 @@ describe('getFolderSummaries', () => {
     await item(3, 'imageId');
     await item(4, 'articleId');
     await item(5, 'imageId', 'REJECTED');
-    const summary = (await getFolderSummaries([FOLDER, PRIVATE_FOLDER])).get(FOLDER);
+    const summary = (await getFolderSummaries([FOLDER, PRIVATE_FOLDER], allBrowsingLevelsFlag)).get(
+      FOLDER
+    );
     expect(summary?.counts).toEqual({ Model: 1, Image: 2, Article: 1, total: 4 });
-    expect((await getFolderSummaries([PRIVATE_FOLDER])).get(PRIVATE_FOLDER)?.counts.total).toBe(0);
+    expect(
+      (await getFolderSummaries([PRIVATE_FOLDER], allBrowsingLevelsFlag)).get(PRIVATE_FOLDER)
+        ?.counts.total
+    ).toBe(0);
+  });
+
+  it('counts and shows only what the feeds would list', async () => {
+    for (let id = 1; id <= 10; id++) await item(id, id <= 7 ? 'imageId' : 'modelId');
+    for (let id = 11; id <= 15; id++) await item(id, 'articleId');
+    for (let id = 16; id <= 23; id++) await item(id, id <= 18 || id === 23 ? 'imageId' : 'modelId');
+    await pg.exec(`
+      UPDATE "Post" SET "publishedAt" = NULL WHERE id = 1;
+      UPDATE "Post" SET "publishedAt" = now() + interval '1 day' WHERE id = 2;
+      UPDATE "Post" SET availability = 'Private' WHERE id = 3;
+      UPDATE "Image" SET "needsReview" = 'minor' WHERE id = 4;
+      UPDATE "Image" SET ingestion = 'Pending' WHERE id = 5;
+      UPDATE "Model" SET status = 'Draft' WHERE id = 8;
+      UPDATE "Model" SET mode = 'TakenDown' WHERE id = 9;
+      UPDATE "Article" SET status = 'Draft' WHERE id = 12;
+      UPDATE "Article" SET ingestion = 'Pending' WHERE id = 13;
+      UPDATE "Article" SET availability = 'Private' WHERE id = 14;
+      UPDATE "Article" SET "publishedAt" = NULL WHERE id = 15;
+      UPDATE "Image" SET "acceptableMinor" = TRUE WHERE id = 16;
+      UPDATE "Image" SET "blockedFor" = 'tos' WHERE id = 17;
+      UPDATE "Image" SET ingestion = 'Pending', "nsfwLevelLocked" = TRUE WHERE id = 6;
+      UPDATE "Image" SET "nsfwLevel" = 0 WHERE id = 18;
+      UPDATE "Model" SET availability = 'Private' WHERE id = 19;
+      UPDATE "Model" SET "deletedAt" = now() WHERE id = 20;
+      UPDATE "Image" SET "tosViolation" = TRUE WHERE id = 23;
+    `);
+    const summary = await summaryAt();
+    expect(summary?.counts).toEqual({ Model: 3, Image: 2, Article: 1, total: 6 });
+    expect(summary?.preview.map((ref) => ref.id)).toEqual([22, 21, 11, 10, 7, 6]);
+  });
+
+  it("holds counts and card items to the viewer's browsing level", async () => {
+    await item(1, 'imageId');
+    await item(2, 'imageId');
+    await item(3, 'modelId');
+    await pg.exec(`
+      UPDATE "Image" SET "nsfwLevel" = ${NsfwLevel.X} WHERE id = 2;
+      UPDATE "Model" SET "nsfwLevel" = ${NsfwLevel.R} WHERE id = 3;
+    `);
+    expect((await summaryAt())?.counts).toEqual({ Model: 1, Image: 2, Article: 0, total: 3 });
+    const atPg = await summaryAt(publicBrowsingLevelsFlag);
+    expect(atPg?.counts).toEqual({ Model: 0, Image: 1, Article: 0, total: 1 });
+    expect(atPg?.preview).toEqual([{ type: 'Image', id: 1 }]);
+    expect((await summaryAt(NsfwLevel.X))?.counts).toEqual({
+      Model: 0,
+      Image: 1,
+      Article: 0,
+      total: 1,
+    });
+  });
+
+  it('fills the card from what the viewer may see when the newest or showcased items are above it', async () => {
+    for (let id = 1; id <= 10; id++) await item(id, 'imageId');
+    await pg.exec(`UPDATE "Image" SET "nsfwLevel" = ${NsfwLevel.X} WHERE id > 2`);
+    const ids = async () => (await summaryAt(publicBrowsingLevelsFlag))?.preview.map((r) => r.id);
+    expect(await ids()).toEqual([2, 1]);
+
+    await pg.exec(`UPDATE "CollectionItem" SET "showcasedAt" = now() WHERE id = 9`);
+    expect(await ids()).toEqual([2, 1]);
+    expect((await summaryAt())?.preview.map((r) => r.id)).toEqual([9]);
   });
 
   it('shows the newest items on the card until something is showcased, then only those', async () => {
     for (let id = 1; id <= 10; id++) await item(id, 'imageId');
-    const newest = (await getFolderSummaries([FOLDER])).get(FOLDER)?.preview.map((ref) => ref.id);
+    const newest = (await summaryAt())?.preview.map((ref) => ref.id);
     expect(newest).toEqual([10, 9, 8, 7, 6, 5, 4, 3]);
 
     await pg.exec(`
       UPDATE "CollectionItem" SET "showcasedAt" = now() - interval '1 hour' WHERE id = 2;
       UPDATE "CollectionItem" SET "showcasedAt" = now() WHERE id = 7;
     `);
-    const showcased = (await getFolderSummaries([FOLDER])).get(FOLDER)?.preview;
+    const showcased = (await summaryAt())?.preview;
     expect(showcased).toEqual([
       { type: 'Image', id: 2 },
       { type: 'Image', id: 7 },
@@ -121,19 +235,37 @@ describe('getFolderSummaries', () => {
 describe('getProfileFolder', () => {
   it('opens a public folder for a visitor, with its counts', async () => {
     await item(1, 'modelId');
-    const folder = await getProfileFolder({ folderId: FOLDER, userId: OWNER, viewerId: STRANGER });
+    await item(2, 'imageId');
+    await pg.exec(`UPDATE "Image" SET "nsfwLevel" = ${NsfwLevel.R} WHERE id = 2`);
+    const folder = await getProfileFolder({
+      folderId: FOLDER,
+      userId: OWNER,
+      viewerId: STRANGER,
+      browsingLevel: publicBrowsingLevelsFlag,
+    });
     expect(folder).toMatchObject({ id: FOLDER, isOwner: false, counts: { Model: 1, total: 1 } });
   });
 
   it('opens an unlisted folder for a visitor who has its link', async () => {
     await expect(
-      getProfileFolder({ folderId: UNLISTED_FOLDER, userId: OWNER, viewerId: STRANGER })
+      getProfileFolder({
+        folderId: UNLISTED_FOLDER,
+        userId: OWNER,
+        viewerId: STRANGER,
+        browsingLevel: allBrowsingLevelsFlag,
+      })
     ).resolves.toMatchObject({ id: UNLISTED_FOLDER, isOwner: false });
   });
 
   it('hides a private folder from a visitor but not from its owner or a moderator', async () => {
     const open = (viewerId?: number, isModerator?: boolean) =>
-      getProfileFolder({ folderId: PRIVATE_FOLDER, userId: OWNER, viewerId, isModerator });
+      getProfileFolder({
+        folderId: PRIVATE_FOLDER,
+        userId: OWNER,
+        viewerId,
+        isModerator,
+        browsingLevel: allBrowsingLevelsFlag,
+      });
     await expect(open(STRANGER)).rejects.toThrow(/not found/i);
     await expect(open(undefined)).rejects.toThrow(/not found/i);
     await expect(open(OWNER)).resolves.toMatchObject({ id: PRIVATE_FOLDER, isOwner: true });
@@ -142,11 +274,43 @@ describe('getProfileFolder', () => {
 
   it("does not open a regular collection, or a folder under another user's profile", async () => {
     await expect(
-      getProfileFolder({ folderId: COLLECTION, userId: OWNER, viewerId: OWNER })
+      getProfileFolder({
+        folderId: COLLECTION,
+        userId: OWNER,
+        viewerId: OWNER,
+        browsingLevel: allBrowsingLevelsFlag,
+      })
     ).rejects.toThrow(/not found/i);
     await expect(
-      getProfileFolder({ folderId: FOLDER, userId: STRANGER, viewerId: STRANGER })
+      getProfileFolder({
+        folderId: FOLDER,
+        userId: STRANGER,
+        viewerId: STRANGER,
+        browsingLevel: allBrowsingLevelsFlag,
+      })
     ).rejects.toThrow(/not found/i);
+  });
+});
+
+describe('getProfileFolderHandler', () => {
+  // The level a client sends is its own claim: a signed-out viewer is held to PG whatever it asks.
+  it("holds a signed-out viewer's requested level to the domain cap", async () => {
+    const { getProfileFolderHandler } = await import(
+      '~/server/controllers/profile-folders.controller'
+    );
+    await item(1, 'imageId');
+    await item(2, 'imageId');
+    await pg.exec(`UPDATE "Image" SET "nsfwLevel" = ${NsfwLevel.X} WHERE id = 2`);
+    const ctx = {
+      user: undefined,
+      features: { canViewNsfw: true, isGreen: false },
+      req: { headers: { host: 'civitai.red' } },
+    } as unknown as Parameters<typeof getProfileFolderHandler>[0]['ctx'];
+    const folder = await getProfileFolderHandler({
+      input: { userId: OWNER, folderId: FOLDER, browsingLevel: allBrowsingLevelsFlag },
+      ctx,
+    });
+    expect(folder.counts).toEqual({ Model: 0, Image: 1, Article: 0, total: 1 });
   });
 });
 
@@ -154,12 +318,15 @@ describe('getViewerFolderSummaries', () => {
   it('serves visitors a cached summary while the owner reads the folder live', async () => {
     await item(1, 'modelId');
     const visitorCount = async () =>
-      (await getViewerFolderSummaries([FOLDER], false)).get(FOLDER)?.counts.total;
+      (await getViewerFolderSummaries([FOLDER], false, allBrowsingLevelsFlag)).get(FOLDER)?.counts
+        .total;
     expect(await visitorCount()).toBe(1);
 
     await item(2, 'imageId');
     expect(await visitorCount()).toBe(1);
-    expect((await getViewerFolderSummaries([FOLDER], true)).get(FOLDER)?.counts).toEqual({
+    expect(
+      (await getViewerFolderSummaries([FOLDER], true, allBrowsingLevelsFlag)).get(FOLDER)?.counts
+    ).toEqual({
       Model: 1,
       Image: 1,
       Article: 0,
@@ -169,12 +336,14 @@ describe('getViewerFolderSummaries', () => {
       folderId: FOLDER,
       userId: OWNER,
       viewerId: STRANGER,
+      browsingLevel: allBrowsingLevelsFlag,
     });
     expect(visitorFolder.counts.total).toBe(1);
     const ownerFolder = await getProfileFolder({
       folderId: FOLDER,
       userId: OWNER,
       viewerId: OWNER,
+      browsingLevel: allBrowsingLevelsFlag,
     });
     expect(ownerFolder.counts.total).toBe(2);
 
