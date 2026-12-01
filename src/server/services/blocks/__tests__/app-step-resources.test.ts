@@ -128,6 +128,7 @@ describe('checkAppStepResources', () => {
     it.each([
       ['a pass-through step', () => check({ ...fibo, ecosystem: 'sdxl' })],
       ['a workflow step', () => checkWorkflow(workflow('sdxl'))],
+      ['a step whose ecosystem is null', () => check({ ...fibo, ecosystem: null })],
       [
         'a workflow step reading it from the arguments',
         () => checkWorkflow(workflow(fromArguments, 'sdxl')),
@@ -147,6 +148,7 @@ describe('checkAppStepResources', () => {
       ['an argument whose default is restricted', { ...fromArguments, default: 'fibo2' }],
       ['a missing argument', { $ref: '$arguments', path: 'missing' }],
       ['a value that is not a string', 42],
+      ['a name outside printable ASCII', 'fıbo2'],
     ])('caps an ecosystem read from %s, whatever it resolves to', async (_, ecosystem) => {
       await expect(checkWorkflow(workflow(ecosystem, 'sdxl'))).resolves.toEqual({
         capOutput: true,

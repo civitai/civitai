@@ -478,6 +478,8 @@ const ECOSYSTEM_BY_ORCHESTRATOR_SPELLING: ReadonlyMap<string, string> = new Map(
 
 const capsEcosystem = (spelling: unknown) => {
   if (typeof spelling !== 'string') return false;
+  // The orchestrator folds case and trims by other rules than ours outside printable ASCII.
+  if (/[^\x20-\x7e]/.test(spelling)) return true;
   const trimmed = spelling.trim();
   return capsGenerationOutput({
     baseModels: [],
