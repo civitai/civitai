@@ -228,6 +228,14 @@ or service token is answered signed out, a miss is filled from the primary as th
 this service does not hold), a failed read and every other shape are handed back under a
 `v1-images-query-token-*` reason
 (DESIGN.md §13.8.1; `feed_go_v1_images_query_token_total` counts the classes).
+Three more images key ports, each default off and needing `FEED_GO_V1_IMAGES_SERVE_BEARER`:
+`FEED_GO_V1_IMAGES_SERVE_KEY_NONE` reads an Authorization header with no token part as no credential
+(the cookies decide, as Node's `resolveSession`), `FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE` (needs
+`REST_SCOPE_ENFORCE` mirrored from the app) answers a key short of MediaRead and AIServicesRead as
+`applySessionScope` does (signed out under `enforce`, the key's user with neither view otherwise), and
+`FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY` (needs `FEED_GO_BEARER_KEY_MISS_FILL`) reads a key the app never
+caches from the primary and decides it as any non-full key (DESIGN.md §13.8.1, "Key ports";
+`feed_go_v1_images_key_port_total`).
 `FEED_GO_V1_ANSWER_UNKNOWN_KEY` (default off; needs `FEED_GO_BEARER_AUTH`, and acts only with
 `FEED_GO_BEARER_KEY_MISS_FILL`) answers an API key the primary has no ApiKey row for on all three v1
 routes as Node does, with the signed-out body and the credentialed headers, instead of handing it back
