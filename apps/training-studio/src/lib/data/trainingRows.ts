@@ -64,36 +64,58 @@ export type RunState =
   | 'unreviewed'
   | 'failed';
 
+/** A `civitai-badge` intent, plus `neutral` for the grey states the kit has no intent for. */
+export type RunStateIntent = 'info' | 'success' | 'warning' | 'error' | 'neutral';
+
 /** Badge presentation per run state, shared by the My-trainings list and the run detail page so the
  * two can't drift when a state is added or recolored. */
-export const RUN_STATE_BADGE: Record<RunState, { label: string; cls: string; dot: string }> = {
-  ready: { label: 'Ready', cls: 'text-emerald-400 bg-emerald-500/15', dot: 'bg-emerald-400' },
+export const RUN_STATE_BADGE: Record<
+  RunState,
+  { label: string; cls: string; dot: string; intent: RunStateIntent; pulse?: boolean }
+> = {
+  ready: {
+    label: 'Ready',
+    cls: 'text-emerald-400 bg-emerald-500/15',
+    dot: 'bg-emerald-400',
+    intent: 'success',
+  },
   training: {
     label: 'Training',
     cls: 'text-primary bg-primary/15',
-    dot: 'bg-primary animate-pulse',
+    dot: 'bg-primary',
+    intent: 'info',
+    pulse: true,
   },
   review: {
     label: TRAINING_REVIEW_COPY.pendingLabel,
     cls: 'text-buzz bg-buzz/15',
     dot: 'bg-buzz',
+    intent: 'warning',
   },
   published: {
     label: 'Published',
     cls: 'text-emerald-400 bg-emerald-500/15',
     dot: 'bg-emerald-400',
+    intent: 'success',
   },
   rejected: {
     label: TRAINING_REVIEW_COPY.notApprovedLabel,
     cls: 'text-red-400 bg-red-500/15',
     dot: 'bg-red-400',
+    intent: 'error',
   },
   unreviewed: {
     label: TRAINING_REVIEW_COPY.unreviewedLabel,
     cls: 'text-dark-1 bg-dark-4',
     dot: 'bg-dark-2',
+    intent: 'neutral',
   },
-  failed: { label: 'Failed', cls: 'text-red-400 bg-red-500/15', dot: 'bg-red-400' },
+  failed: {
+    label: 'Failed',
+    cls: 'text-red-400 bg-red-500/15',
+    dot: 'bg-red-400',
+    intent: 'error',
+  },
 };
 
 /** Runs that ended without training: no weights, nothing to cancel. */

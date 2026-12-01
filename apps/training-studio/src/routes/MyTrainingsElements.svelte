@@ -335,7 +335,6 @@
   {:else}
     <div class="grid grid-cols-[repeat(auto-fill,minmax(232px,1fr))] gap-4">
       {#each visibleRows as r (r.workflowId ?? r.name)}
-        {@const badge = RUN_STATE_BADGE[r.state]}
         <civitai-media-card
           class="group [--civitai-media-card-ratio:4/5] has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-offset-2 has-[a:focus-visible]:outline-primary"
         >
@@ -353,12 +352,7 @@
             <div slot="media" class="size-full overflow-hidden">{@render cardCover(r)}</div>
           {/if}
 
-          <span
-            slot="top-start"
-            class="pointer-events-none inline-flex h-[26px] items-center gap-1.5 rounded-full bg-black/55 px-2.5 text-xs font-bold text-white backdrop-blur-sm"
-          >
-            <span class="size-1.5 rounded-full {badge.dot}"></span>{badge.label}
-          </span>
+          <span slot="top-start" class="pointer-events-none"><RunStateBadge state={r.state} /></span>
 
           {#if r.workflowId}
             <civitai-menu
