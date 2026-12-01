@@ -3,6 +3,7 @@ import type { WorkflowStepTemplate, WorkflowTemplate } from '@civitai/orchestrat
 import { randomUUID } from 'crypto';
 import { env } from '~/env/server';
 import { dbWrite } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { ratingV2ShadowWebhookCounter } from '~/server/prom/rating-v2-shadow.metrics';
 import {
@@ -116,7 +117,20 @@ async function storeShadowAxes(workflowId: unknown): Promise<ShadowResult> {
   try {
     const updated = await dbWrite.$executeRaw`
       UPDATE "Image" SET "nsfwAxes" = ${nsfwAxesShadowValue(axes)} WHERE id = ${imageId}`;
-    return updated ? 'written' : 'deleted_skip';
+    if (!updated) return 'deleted_skip';
+    // Which rater checkpoint wrote the value: "nsfwAxes" does not record it.
+    logToAxiom(
+      {
+        name: 'image-nsfw-axes',
+        type: 'info',
+        message: 'rating axes stored',
+        imageId,
+        workflowId,
+        details: { modelRef: axes.rater, checkpointSha256: axes.raterVersion },
+      },
+      'webhooks'
+    );
+    return 'written';
   } catch (error) {
     if (!isNsfwAxesMissing(error)) throw error;
     // Acknowledged so a flag turned on before the migration does not retry forever.

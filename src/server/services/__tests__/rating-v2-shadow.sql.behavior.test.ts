@@ -106,6 +106,12 @@ const workflow = ({ output, ...over }: Workflow & { output?: unknown } = {}): Wo
 const rated = (sexual = 'S2', violence = 'V1') =>
   workflow({ output: { ratingV2: ratingV2(sexual, violence) } });
 
+// The provenance line each stored write logs; every other outcome logs none.
+const writeLogs = () =>
+  loggingMock.logToAxiom.mock.calls.filter(
+    ([event]) => (event as { message?: unknown }).message === 'rating axes stored'
+  );
+
 const deliver = (data: Workflow | undefined) => {
   mockGetWorkflow.mockResolvedValue({ data });
   return processRatingV2ShadowCallback('wf-shadow');
@@ -128,6 +134,19 @@ describe('rating-v2 shadow callback — the write', () => {
     expect(after.nsfwLevel).toBe(NSFW_LEVEL);
     expect(after.scanJobs).toEqual(SCAN_JOBS);
     expect(inc).toHaveBeenCalledWith({ result: 'written' });
+    expect(writeLogs()).toEqual([
+      [
+        {
+          name: 'image-nsfw-axes',
+          type: 'info',
+          message: 'rating axes stored',
+          imageId: ID,
+          workflowId: 'wf-shadow',
+          details: { modelRef: 'radio-alpha', checkpointSha256: 'c0ffee' },
+        },
+        'webhooks',
+      ],
+    ]);
   });
 
   it('raises the sexual high-water to the new level, and sets it on a row with no axes', async () => {
@@ -154,6 +173,7 @@ describe('rating-v2 shadow callback — the write', () => {
   it('acknowledges a deleted image without writing', async () => {
     expect(await deliver(rated())).toBe('deleted_skip');
     expect(inc).toHaveBeenCalledWith({ result: 'deleted_skip' });
+    expect(writeLogs()).toEqual([]);
   });
 });
 
@@ -173,6 +193,7 @@ describe('rating-v2 shadow callback — no usable rating', () => {
     expect((await row()).nsfwAxes).toBe(before);
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
     expect(inc).toHaveBeenCalledWith({ result: 'no_rating' });
+    expect(writeLogs()).toEqual([]);
   });
 });
 
@@ -208,6 +229,7 @@ describe('rating-v2 shadow callback — not a shadow scan of this image', () => 
 
     expect((await row()).nsfwAxes).toBeNull();
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(writeLogs()).toEqual([]);
   });
 
   it('writes nothing for a scan that did not succeed', async () => {
