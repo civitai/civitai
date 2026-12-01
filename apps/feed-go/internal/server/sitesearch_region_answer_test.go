@@ -100,6 +100,9 @@ func TestSearchRegionUndecided(t *testing.T) {
 		{"a crawler before an etag", http.MethodPost, searchToolsPath + "?etag=1", "application/json",
 			map[string]string{verifiedBotHeader: "googlebot"}, `{"q":"t"}`, "crawler"},
 		{"an etag before the content type", http.MethodPost, searchToolsPath + "?etag=1", "text/plain", nil, `{"q":"t"}`, "etag"},
+		{"an etag with a malformed escape", http.MethodPost, searchToolsPath + "?etag=%zz", "application/json", nil, `{"q":"t"}`, "etag"},
+		{"a malformed escape on another key", http.MethodPost, searchToolsPath + "?x=1%", "application/json", nil, `{"q":"t"}`, "etag"},
+		{"an empty etag", http.MethodPost, searchToolsPath + "?etag=", "application/json", nil, `{"q":"t"}`, "etag"},
 		{"the content type before the body", http.MethodPost, searchToolsPath, "text/plain", nil, `{"q":`, "content-type"},
 		{"a malformed body", http.MethodPost, searchToolsPath, "application/json", nil, `{"q":`, "body"},
 	} {

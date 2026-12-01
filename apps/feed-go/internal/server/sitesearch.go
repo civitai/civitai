@@ -21,6 +21,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
@@ -215,7 +216,7 @@ func searchRegionUndecided(r *http.Request) string {
 		return "credential"
 	case len(r.Header.Values(verifiedBotHeader)) > 0:
 		return "crawler"
-	case r.URL.Query().Has("etag"):
+	case etagQueryPossible(r.URL.RawQuery):
 		return "etag"
 	case searchJSONBody(r) != nil:
 		return "content-type"
@@ -225,6 +226,22 @@ func searchRegionUndecided(r *http.Request) string {
 		return "body"
 	}
 	return ""
+}
+
+// etagQueryPossible reports whether the wrapper may read an `etag` query: any `etag` key Node's
+// lenient parser (feed.ParseSearch) reads, or a query it does not read as Node does (a malformed escape
+// url.ParseQuery would drop, `?etag=%zz`, is a non-empty value there, which checkNotUpToDate reads).
+func etagQueryPossible(raw string) bool {
+	params, err := feed.ParseSearch(raw)
+	if err != nil {
+		return true
+	}
+	for _, p := range params {
+		if p.Key == "etag" {
+			return true
+		}
+	}
+	return false
 }
 
 // searchRegionDecided reports whether err is a blocked region's hand-back whose answer is the
