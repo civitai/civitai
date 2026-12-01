@@ -163,7 +163,7 @@ export async function sweepLabelStore() {
   `;
   if (!present) return 0;
   // excludedImageRow's rule (also label_store.image_excluded), with the report sets read once: per
-  // subject, it scans CsamReport twice.
+  // subject, it scans CsamReport more than once.
   const [{ excluded }] = await dbWrite.$queryRaw<{ excluded: number }[]>`
     WITH reported_images AS (
       SELECT DISTINCT ri.id FROM (${Prisma.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)}) ri
