@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { CompiledQuery, sql } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { getCsamSupplementalCandidates } from '@civitai/db-queries/csam-queue';
-import { SHOWN_RENDITIONS } from '@civitai/shared/held-media';
+import { csamReportListedImageIdsSql, SHOWN_RENDITIONS } from '@civitai/shared/held-media';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import type {
   CreateCsamReportSchema,
@@ -62,13 +62,12 @@ async function resolveSupplemental(
   const notOwned = imageIds.filter((id) => !owned.some((image) => image.id === id));
   if (notOwned.length) throwBadRequestError(`Not this user's images: ${ids(notOwned)}`);
 
+  if (!Number.isSafeInteger(userId)) throwBadRequestError(`Bad user id: ${userId}`);
+  const onUser = (report: string) => `${report}."userId" = ${userId}`;
   const { rows: listed } = await sql<{ id: number }>`
-    SELECT DISTINCT (e ->> 'id')::int AS id
-    FROM "CsamReport" r
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(r.images) = 'array' THEN r.images ELSE '[]'::jsonb END
-    ) e
-    WHERE r."userId" = ${userId} AND e ->> 'id' = ANY(${imageIds.map(String)}::text[])
+    SELECT DISTINCT (listed.id)::int AS id
+    FROM (${sql.raw(csamReportListedImageIdsSql(onUser))}) listed
+    WHERE listed.id = ANY(${imageIds.map(String)}::text[])
     ORDER BY 1`.execute(db);
   if (listed.length) throwBadRequestError(`Already in a report: ${ids(listed.map((r) => r.id))}`);
 
