@@ -115,9 +115,10 @@ export async function afterTagWrite(items: TagOnImageArgs[]): Promise<void> {
   // Bust after the recompute (busting first lets a reader refill the thumbnail entry with the old
   // level), and even when it throws, since the tag rows are already written.
   try {
-    await sql`SELECT update_nsfw_levels_new(ARRAY[${sql.join(
+    // A song is rated only by its own scans, never recomputed from its tags.
+    await sql`SELECT update_nsfw_levels_new(ARRAY(SELECT id FROM "Image" WHERE id = ANY(ARRAY[${sql.join(
       imageIds.map((id) => sql`${id}::int`)
-    )}])`.execute(dbWrite);
+    )}]) AND type <> 'audio'))`.execute(dbWrite);
   } finally {
     // Non-throwing, or a Redis failure here would skip the thumbnail and avatar refreshes below.
     await bustAfterWrite('tag-write-cache-bust', () => bustImageTagCaches(imageIds));

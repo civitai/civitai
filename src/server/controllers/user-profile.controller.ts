@@ -41,6 +41,8 @@ import { archiveUserProfile } from '~/server/services/csam.service-new';
 import { logToAxiom } from '~/server/logging/client';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { getShowcaseHatForUser } from '~/server/events/showcase-hat';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
+import { canSeeSongs } from '~/server/services/song-visibility-sql';
 
 export const getUserContentOverviewHandler = async ({
   input,
@@ -59,8 +61,11 @@ export const getUserContentOverviewHandler = async ({
       username: input.username,
       variant,
     });
-
-    return overview;
+    // Songs are counted for everyone and cached once: only the owner (on a full credential) and
+    // viewers who can see songs get the count.
+    const songViewer = ownerOrModeratorViewer(ctx);
+    if (!overview || canSeeSongs(songViewer) || songViewer?.id === overview.id) return overview;
+    return { ...overview, audioCount: 0 };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);

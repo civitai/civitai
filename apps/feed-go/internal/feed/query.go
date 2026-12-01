@@ -37,6 +37,8 @@ type ImagesQuery struct {
 	ExcludedUsers  []int
 	ViewerID       int
 	IsModerator    bool
+	// CanSeeSongs is Viewer.CanSeeSongs: other users' songs are served (songsHiddenSql).
+	CanSeeSongs bool
 	// SessionUserID is getAllImages' `userId` (`user?.id`) where it differs from ViewerID, the owner
 	// view (feedViewer's id): a scoped API key on /api/v1/images, whose user is not the owner of its
 	// own content there (credentialViews) but still makes a page of their own content theirs alone
@@ -220,6 +222,14 @@ func (q *ImagesQuery) Build() Built {
 	}
 	if len(q.Types) > 0 {
 		and = append(and, `i.type = ANY(`+a.add(q.Types)+`::text[]::"MediaType"[])`)
+	}
+	// songsHiddenSql: a viewer who cannot see songs (Viewer.CanSeeSongs) gets none but their own.
+	if !q.IsModerator && !q.CanSeeSongs {
+		if q.ViewerID != 0 {
+			and = append(and, `(i."type" != 'audio' OR i."userId" = `+a.add(q.ViewerID)+`)`)
+		} else {
+			and = append(and, `i."type" != 'audio'`)
+		}
 	}
 	if q.WithMeta {
 		and = append(and, `NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`)

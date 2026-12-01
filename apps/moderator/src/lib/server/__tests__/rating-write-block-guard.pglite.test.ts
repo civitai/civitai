@@ -40,6 +40,7 @@ const SCHEMA = `
 CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
+  "type" TEXT NOT NULL DEFAULT 'image',
   "ingestion" "ImageIngestionStatus" NOT NULL,
   "blockedFor" TEXT,
   "metadata" JSONB,

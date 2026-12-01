@@ -52,6 +52,8 @@ import {
 
 /** The search service's collections of Image rows: stills and clips are embedded apart. */
 type MediaCollection = 'images' | 'videos';
+// A song is an Image row (`audio`); image search serves none, even to a viewer who may see songs.
+const IMAGE_SEARCH_TYPES = [MediaType.image, MediaType.video];
 
 type HydratedImage = Awaited<ReturnType<typeof getAllImages>>['items'][number];
 
@@ -211,7 +213,7 @@ export async function searchSemanticImages({
         sort: ImageSort.Newest,
         browsingLevel: level,
         ...feedFilters,
-        ...(collection === 'videos' && { types: [MediaType.video] }),
+        types: collection === 'videos' ? [MediaType.video] : IMAGE_SEARCH_TYPES,
         excludedUserIds: [...excludedUserIds, ...alsoExcludedUserIds],
         disablePoi: addons.disablePoi,
         disableMinor: addons.disableMinor,
