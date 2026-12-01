@@ -602,7 +602,12 @@ const SAFETENSORS_DTYPE_BYTES: Record<string, number> = {
   BOOL: 1,
 };
 
-const CHECKPOINT_WEIGHT_FILE_TYPES = new Set(['Model', 'Pruned Model', 'UNet', 'Diffusion Model']);
+export const CHECKPOINT_WEIGHT_FILE_TYPES = new Set([
+  'Model',
+  'Pruned Model',
+  'UNet',
+  'Diffusion Model',
+]);
 
 // Mirrors llama.cpp's current ggml_type enum and block sizes for GGUF tensor-info parsing.
 const GGML_TYPES: Record<number, { name: string; blockSize: number; typeSize: number }> = {

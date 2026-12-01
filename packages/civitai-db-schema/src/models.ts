@@ -1291,6 +1291,7 @@ export interface ModelFile {
   hashes?: ModelFileHash[];
   metadata: JsonValue | null;
   headerData: JsonValue | null;
+  tensorDtypeBytes: JsonValue | null;
   visibility: ModelFileVisibility;
   dataPurged: boolean;
   replacedAt: Date | null;

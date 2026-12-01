@@ -1559,6 +1559,7 @@ model ModelFile {
   hashes            ModelFileHash[]
   metadata          Json?
   headerData        Json?
+  tensorDtypeBytes  Json?
   visibility        ModelFileVisibility @default(Public)
   dataPurged        Boolean             @default(false)
   replacedAt        DateTime?
