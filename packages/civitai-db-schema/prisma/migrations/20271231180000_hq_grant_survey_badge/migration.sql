@@ -3,7 +3,9 @@
 -- nothing else. The badge comes in four team colors; the function picks the completer's team's badge itself, from the
 -- event join cap they hold. The caller passes only a user id, so it cannot choose a team or a cosmetic.
 -- A stolen hq_regwrites password can therefore grant one of these four free badges (the holder's own team's), once,
--- to non-banned, non-deleted users who joined the event, one live call per transaction, and nothing more.
+-- to non-banned, non-deleted users who joined the event, one live call per transaction, and nothing more to write.
+-- It can also read, per user id, through the outcome: whether the user is banned or deleted, holds a badge, or joined
+-- a team.
 --
 -- Apply MANUALLY, per environment, as the owner of "UserCosmetic" (from a superuser session: SET ROLE <that owner>;),
 -- never as a superuser: the file refuses. BEFORE applying, DevOps creates:
@@ -54,7 +56,7 @@ BEGIN
      OR pg_catalog.has_schema_privilege('public', 'regwrites', 'CREATE') THEN
     RAISE EXCEPTION 'PUBLIC holds USAGE or CREATE on schema regwrites; revoke it first';
   END IF;
-  -- a member of the owner or of the applying role could SET ROLE and write "UserCosmetic" directly
+  -- a member of regwrite_owner or of the applying role could SET ROLE and write "UserCosmetic" directly
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'hq_regwrites')
      AND (pg_catalog.pg_has_role('hq_regwrites', 'regwrite_owner', 'MEMBER')
           OR pg_catalog.pg_has_role('hq_regwrites', current_user, 'MEMBER')) THEN

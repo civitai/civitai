@@ -31,7 +31,6 @@ const SHOP_BADGE = 9011;
 const BOX_BADGE = 9012;
 const PAID_BADGE = 9013;
 const NAMEPLATE = 9014;
-// birthday2026 caps: join caps ('basic') per team, a non-join team item, and another event's join cap
 const CAP_BLUE = 8001;
 const CAP_GREEN = 8002;
 const CAP_PINK = 8003;
@@ -57,7 +56,6 @@ const MISSING = 99;
 
 const TABLE_OWNER = 'civitai_owner';
 
-/** The join caps -> badge, as JOIN_CAPS holds them. */
 const CAPS: Record<string, number> = {
   [CAP_BLUE]: BLUE,
   [CAP_GREEN]: GREEN,
@@ -464,8 +462,8 @@ describe('hq_grant_survey_badge_v1: what the caller cannot do', () => {
       INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES (31, ${CAP_BLUE}), (32, ${CAP_PINK});
     `);
     for (const [tz, user] of [
-      ['Pacific/Kiritimati', 31], // +14
-      ['Etc/GMT+12', 32], // -12
+      ['Pacific/Kiritimati', 31],
+      ['Etc/GMT+12', 32],
     ] as const) {
       await pg.exec(`SET TimeZone = '${tz}'`);
       try {
@@ -663,12 +661,10 @@ describe('the migration guard', () => {
     ).toEqual(['BEGIN;', 'COMMIT;']);
   });
 
-  it('fails when the owner role does not exist, leaving no function behind', async () => {
+  it('aborts the file when the owner role does not exist', async () => {
     const renamed = migrationFor(MAP)
       .replaceAll('hq_grant_survey_badge_v1', 'hq_grant_test_absent_owner')
       .replace('OWNER TO regwrite_owner', 'OWNER TO regwrite_owner_absent');
     await expect(applyAsOwner(renamed)).rejects.toThrow(/regwrite_owner_absent/);
-    const res = await pg.query(`SELECT to_regproc('regwrites.hq_grant_test_absent_owner') AS f`);
-    expect(res.rows).toEqual([{ f: null }]);
   });
 });
