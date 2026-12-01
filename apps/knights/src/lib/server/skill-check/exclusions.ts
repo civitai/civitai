@@ -37,7 +37,7 @@ export const minorSignalLevel = (eb: Builder, options?: ClauseOptions) =>
   ]);
 
 /** The scan half of 'minor-signal': no scan flag or moderator vote on its label item points at a minor. */
-const minorSignalScan = (eb: Builder) =>
+export const minorSignalScan = (eb: Builder) =>
   none(
     eb,
     eb
@@ -260,6 +260,13 @@ export const LIFTING_EXCLUSIONS = new Set([
 ]);
 
 /** The exclusions as "KnightsImageGate" carries them: 'minor-signal' without `minorSignalLevel`. */
+/** The exclusion named `name` from `SKILL_CHECK_EXCLUSIONS`; throws on a name it does not have. */
+export function skillCheckExclusion(name: string) {
+  const found = SKILL_CHECK_EXCLUSIONS.find((exclusion) => exclusion.name === name);
+  if (!found) throw new Error(`No skill-check exclusion named ${name}`);
+  return found.clause;
+}
+
 export const gateExclusions = (lasting: boolean) =>
   SKILL_CHECK_EXCLUSIONS.filter(({ name }) => !lasting || !LIFTING_EXCLUSIONS.has(name)).map(
     ({ name, clause }) =>

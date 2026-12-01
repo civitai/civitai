@@ -9,7 +9,7 @@ import {
   servableImageContent as servableImageContentFromTables,
 } from '@civitai/db/knights';
 import { inlineSql, offlineDb } from './offline-sql';
-import { gateExclusions } from './skill-check/exclusions';
+import { gateExclusions, skillCheckExclusion } from './skill-check/exclusions';
 
 type Joined = DB & { img: DB['Image']; p: DB['Post'] };
 type Builder = ExpressionBuilder<Joined, 'img' | 'p'>;
@@ -34,7 +34,14 @@ export type ImageGateColumn = (typeof IMAGE_GATE_COLUMNS)[number];
  * (`imageGateViewSql`); the main app and the moderator app keep reading the tables directly.
  */
 export const imageGateColumns: Record<ImageGateColumn, (eb: Builder) => Expression<SqlBool>> = {
-  servable: servableImageFromTables,
+  // A CSAM signal or a CSAM-report listing keeps an image from players until Scan Labels or a
+  // moderator decides it. Not in `sweepServable`: a sweep reading it would close the undecided items.
+  servable: (eb) =>
+    eb.and([
+      servableImageFromTables(eb),
+      skillCheckExclusion('csam-signal')(eb),
+      skillCheckExclusion('reported-image')(eb),
+    ]),
   sweepServable: servableImageContentFromTables,
   skillCheckEligible: (eb) =>
     eb.and([servableImageFromTables(eb), ...gateExclusions(false).map((clause) => clause(eb))]),
