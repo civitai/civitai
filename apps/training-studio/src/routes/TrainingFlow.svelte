@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { IconCheck, IconArrowLeft, IconHistory } from '@tabler/icons-svelte';
   import { backend, hostConfig, navigate } from '$lib/host';
-  import { isMatureNsfwLevel, ratingBreakdown } from '$lib/nsfw-rating';
+  import { higherNsfwRating, isMatureNsfwLevel, ratingBreakdown } from '$lib/nsfw-rating';
   import { submitNotice } from '$lib/submit-notice.svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import SelectStep from './SelectStep.svelte';
@@ -277,12 +277,17 @@
         ).length
       : images.filter(isImgMature).length
   );
-  // A pair counts once whatever its two sides were rated, and a dataset with v2 verdicts counts mature by
-  // verdict, not upload rating, so neither gets a breakdown.
+  // A pair counts once, at the higher of its two ratings. A dataset with v2 verdicts counts mature
+  // by verdict, not upload rating, so it gets no breakdown.
   const matureRatings = $derived(
-    trainsPairs || images.some((i) => i.v2Mature !== undefined)
+    (trainsPairs
+      ? ratingBreakdown(
+          readyPairs.map((p) => higherNsfwRating(p.before.nsfwLevel, p.after?.nsfwLevel))
+        )
+      : images.some((i) => i.v2Mature !== undefined)
       ? []
-      : ratingBreakdown(images.filter(isTrainable).map((i) => i.nsfwLevel)).filter((r) => r.mature)
+      : ratingBreakdown(images.filter(isTrainable).map((i) => i.nsfwLevel))
+    ).filter((r) => r.mature)
   );
 
   // The blobs the submit sends (buildTrainingRuns / pairItems), keyed order-free.
