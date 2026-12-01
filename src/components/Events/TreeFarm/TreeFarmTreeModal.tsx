@@ -1,3 +1,4 @@
+import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { useEffect } from 'react';
 import { Button, Modal, Stack, Text } from '@mantine/core';
 import { IconSnowflake } from '@tabler/icons-react';
@@ -36,8 +37,7 @@ export default function TreeFarmTreeModal({ tree }: { tree: TreeFarmTree }) {
       <Stack gap="md">
         <StickerPlacementBatchProvider imageIds={[tree.imageId]}>
           <div className="relative mx-auto w-full max-w-[420px]">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
+            <EdgeMedia
               src={tree.image.url}
               alt={`Tree ${tree.slot + 1}`}
               width={tree.image.width}

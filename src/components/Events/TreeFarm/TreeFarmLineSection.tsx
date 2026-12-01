@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { IconTree } from '@tabler/icons-react';
+import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmMeter } from './TreeFarmMeter';
 import TreeFarmTreeModal from './TreeFarmTreeModal';
@@ -37,9 +38,9 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
   return (
     <div className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-3')}>
       <div className="relative overflow-hidden rounded-xl">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
+        <EdgeMedia
           src={tree.image.url}
+          width={450}
           alt={`Tree ${tree.slot + 1}`}
           className="aspect-[2/3] w-full object-cover"
           loading="lazy"

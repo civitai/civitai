@@ -2,6 +2,7 @@ import { Button, Text } from '@mantine/core';
 import clsx from 'clsx';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmGoalBar } from './TreeFarmGoalBar';
 import { TreeFarmMeter } from './TreeFarmMeter';
@@ -49,10 +50,10 @@ export function TreeFarmHomeHeader() {
         </div>
       </div>
       {tree && (
-        <div className={clsx(styles.tile, 'flex flex-col gap-2 rounded-xl p-2 max-@sm:hidden')}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
+        <div className={clsx(styles.tile, 'max-@sm:hidden flex flex-col gap-2 rounded-xl p-2')}>
+          <EdgeMedia
             src={tree.image.url}
+            width={300}
             alt="The tree filling now"
             className="aspect-[2/3] w-full rounded-lg object-cover"
           />
