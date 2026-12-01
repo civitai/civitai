@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import {
   getAppEarningsSchema,
   getPendingAppTransferSchema,
@@ -361,6 +362,7 @@ export const appCollaboratorsRouter = router({
     .use(rateLimit(usageLimits('apps.ownership-transfers')))
     .input(initiateAppTransferSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App ownership can't be transferred while impersonating");
       assertNotBanned(ctx.user as SessionUser);
       const { initiateTransfer } = await import(
         '~/server/services/blocks/app-ownership-transfer.service'
@@ -382,6 +384,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(transferIdSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App ownership can't be transferred while impersonating");
       assertNotBanned(ctx.user as SessionUser);
       const { acceptTransfer } = await import(
         '~/server/services/blocks/app-ownership-transfer.service'
