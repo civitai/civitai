@@ -110,7 +110,6 @@ async function measure(
     centre: a.centre - p.centre,
     digitWindow: getComputedStyle(pair.querySelector('[data-testid="cnf-digit"]')!).height,
     digitFontSize: getComputedStyle(pair.querySelector('[data-testid="cnf-digit"]')!).fontSize,
-    // One stack row, and the step from one row to the next (the row plus the gap between them).
     rowPitch: `${stackRows(pair)[0].height}px`,
     rowStep: `${stackRows(pair)[1].top - stackRows(pair)[0].top}px`,
   };

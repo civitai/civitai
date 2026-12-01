@@ -60,7 +60,37 @@ function bands(rows: number[]) {
   return out;
 }
 
-async function windowBands(shiftPx: number) {
+/** Per device-pixel row inside `box`, whether any pixel there is the gradient's red half. */
+async function redRows(host: Element, box: DOMRect) {
+  const base64 = await page.elementLocator(host).screenshot({ save: false });
+  const img = new Image();
+  img.src = `data:image/png;base64,${base64}`;
+  await img.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = img.width;
+  canvas.height = img.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(img, 0, 0);
+  const { data } = ctx.getImageData(0, 0, img.width, img.height);
+  const hostBox = host.getBoundingClientRect();
+  const scale = img.width / hostBox.width;
+  const x0 = Math.floor((box.left - hostBox.left) * scale);
+  const x1 = Math.ceil((box.right - hostBox.left) * scale);
+  const y0 = Math.floor((box.top - hostBox.top) * scale);
+  const y1 = Math.ceil((box.bottom - hostBox.top) * scale);
+  const rows: boolean[] = [];
+  for (let y = y0; y < y1; y++) {
+    let red = false;
+    for (let x = x0; x < x1; x++) {
+      const i = (y * img.width + x) * 4;
+      if (data[i] > 150 && data[i + 1] < 90 && data[i + 2] < 90) red = true;
+    }
+    rows.push(red);
+  }
+  return rows;
+}
+
+async function windowBands(shiftPx: number, gap?: string) {
   document.documentElement.style.fontSize = '16px';
   renderWithProviders(
     <div style={{ background: '#fff', color: '#000', fontSize: 14, fontWeight: 700 }}>
@@ -77,6 +107,7 @@ async function windowBands(shiftPx: number) {
   for (const n of DIGITS) {
     const row = document.querySelector(`[data-testid="row${n}"]`)!;
     const digit = row.querySelector<HTMLElement>('[data-testid="cnf-digit"]')!;
+    if (gap) digit.parentElement!.style.setProperty('--cnf-gap', gap);
     (digit.firstElementChild as HTMLElement).style.translate = `0 ${shiftPx}px`;
     await nextLayout();
     out[n] = bands(await inkRows(row, digit.getBoundingClientRect()));
@@ -92,10 +123,18 @@ describe('CustomNumberFlow digit window', () => {
       expect(perDigit[n].length, `digit ${n}: ink bands ${JSON.stringify(perDigit[n])}`).toBe(1);
     }
   });
+
+  // Control: with the rows touching, the same shift shows a neighbour, so the cases above test it.
+  test('shows a neighbour with the stack 3px off when the rows touch', async () => {
+    const perDigit = await windowBands(-3, '0px');
+
+    expect(DIGITS.filter((n) => perDigit[n].length > 1).length).toBeGreaterThan(0);
+  });
 });
 
-// The gradient is clipped to the digits' text, so it has to sit on the element that holds that text.
-test('a gradient count paints its digits', async () => {
+// The gradient is clipped to the digits' text, one tile per stack row. A tile out of step with the
+// rows would paint each digit with a different slice of it.
+test('a gradient count paints every digit with the same slice of the gradient', async () => {
   renderWithProviders(
     <div
       data-testid="gradient"
@@ -104,21 +143,29 @@ test('a gradient count paints its digits', async () => {
         fontSize: 14,
         fontWeight: 700,
         padding: 10,
-        width: 60,
-        ['--buzz-gradient' as string]: 'linear-gradient(#000, #000)',
+        width: 'fit-content',
+        ['--buzz-gradient' as string]: 'linear-gradient(#000 50%, #e00 50%)',
       }}
     >
-      <CustomNumberFlow value={54} gradient />
+      <CustomNumberFlow value={1234567890} gradient />
     </div>
   );
   await nextLayout();
   const host = document.querySelector('[data-testid="gradient"]')!;
-  const digits = [...host.querySelectorAll('[data-testid="cnf-digit"]')];
-  expect(digits).toHaveLength(2);
+  const digits = [...host.querySelectorAll<HTMLElement>('[data-testid="cnf-digit"]')];
+  expect(digits).toHaveLength(10);
+  const firstRed: Record<string, number> = {};
   for (const digit of digits) {
-    const inked = (await inkRows(host, digit.getBoundingClientRect())).reduce((a, b) => a + b, 0);
-    expect(inked, `ink pixels in digit ${(digit as HTMLElement).dataset.digit}`).toBeGreaterThan(
-      10
+    firstRed[digit.dataset.digit!] = (await redRows(host, digit.getBoundingClientRect())).indexOf(
+      true
     );
   }
+  const rows = Object.values(firstRed);
+  expect(Math.min(...rows), `first red row per digit ${JSON.stringify(firstRed)}`).toBeGreaterThan(
+    0
+  );
+  expect(
+    Math.max(...rows) - Math.min(...rows),
+    `first red row per digit ${JSON.stringify(firstRed)}`
+  ).toBeLessThanOrEqual(1);
 });
