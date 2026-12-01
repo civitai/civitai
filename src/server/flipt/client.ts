@@ -3,6 +3,12 @@ import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
 
 export enum FLIPT_FEATURE_FLAGS {
+  // The Crucible starting-image check job. Off, or Flipt unreadable: the job pauses and entries
+  // wait unchecked; an enforce crucible's entries are then not accepted until it resumes.
+  CRUCIBLE_STARTING_IMAGES_JOB = 'crucible-starting-images-job',
+  // Variant: which judges the starting-image check runs (STARTING_IMAGE_JUDGE_PRESETS). Unknown,
+  // missing or unreadable: `qwen`, the self-hosted judge alone.
+  CRUCIBLE_STARTING_IMAGES_JUDGE = 'crucible-starting-images-judge',
   // Mirrors the `knightsApp` fliptKey (KNIGHTS_APP_FLIPT_FLAG) and the Knights app's own access flag.
   // Read here with no user for the server-side cutover from the old in-app game.
   KNIGHTS_APP = 'knights-of-new-order-app',
@@ -276,6 +282,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Replaces the retired opt-in `hot-path-fetch-timeouts`, whose value no longer
   // has any effect.
   OUTBOUND_FETCH_TIMEOUTS_OFF = 'outbound-fetch-timeouts-off',
+  // Upload bytes check OFF switch; unknown flag or unreachable Flipt keeps the check on. Create the
+  // key (enabled: false) first, or every check logs an eval error.
+  UPLOAD_BYTES_CHECK_OFF = 'upload-bytes-check-off',
   // getAvailableOAuthProviders: serve an expired provider list at once and refresh it in the
   // background, and skip the hub for 30s after a failed fetch. DEFAULT-OFF: null (absent flag,
   // uninitialised client) keeps the plain behaviour, a bounded refetch that falls back to the last

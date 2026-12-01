@@ -459,6 +459,13 @@ describe('upsertBlocklist', () => {
     expect(insertSpy).not.toHaveBeenCalled();
   });
 
+  it('refuses to create the ScanMinorReviewTag row, which only the seed may create', async () => {
+    await expect(
+      upsertBlocklist({ userId: MOD_ID, type: 'ScanMinorReviewTag', blocklist: ['zorb tag'] })
+    ).rejects.toBeInstanceOf(BlocklistNotSeededError);
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+
   it('adds to the ProfanityWord row once it exists, and logs the entries', async () => {
     rows[12] = { type: 'ProfanityWord', data: ['zorblat'] };
     const { count } = await upsertBlocklist({

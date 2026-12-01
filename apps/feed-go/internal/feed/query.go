@@ -92,6 +92,14 @@ type ImagesQuery struct {
 	// changes nothing. getAllImages skips the carve-out beside `publishedOnly`, so a caller that reads
 	// `publishedOnly` must not set it then (only the gallery sets it, which falls back on publishedOnly).
 	Scheduled bool
+	// NotPublished is `notPublished` where getAllImages honours it (`notPublished &&
+	// canRequestUnpublished(...)`: a moderator, or the creator scope being the viewer's own; the caller
+	// decides): only posts never published, `(p."publishedAt" IS NULL)`, in place of the published
+	// clause, whatever `pending` says.
+	NotPublished bool
+	// PoiOnly and MinorOnly are `poiOnly` / `minorOnly`: for a moderator only, the images flagged POI /
+	// minor (`(i."poi" = TRUE)`, `(i."minor" = TRUE)`); for anyone else nothing.
+	PoiOnly, MinorOnly bool
 	// Techniques is the input's `techniques`: only images with an ImageTechnique row for any of these
 	// technique ids. Not personalized: the query keeps its cache policy.
 	Techniques []int
@@ -222,7 +230,9 @@ func (q *ImagesQuery) Build() Built {
 	// Not pending: strict published-only, with the owner carve-out for `scheduled` (`ownerId &&
 	// !publishedOnly && scheduled`: the viewer's own posts scheduled for later too). Pending: no
 	// publish clause at all (the per-image transform still drops another creator's unpublished image).
-	if !q.Pending {
+	if q.NotPublished {
+		and = append(and, `(p."publishedAt" IS NULL)`)
+	} else if !q.Pending {
 		if q.Scheduled && q.ViewerID != 0 {
 			and = append(and, `(p."publishedAt" < now() OR (p."userId" = `+a.add(q.ViewerID)+` AND p."publishedAt" > now()))`)
 		} else {
@@ -261,6 +271,15 @@ func (q *ImagesQuery) Build() Built {
 			and = append(and, `(`+notExcluded+` OR i."userId" = `+a.add(q.ViewerID)+`)`)
 		} else {
 			and = append(and, notExcluded)
+		}
+	}
+
+	if q.IsModerator {
+		if q.PoiOnly {
+			and = append(and, `(i."poi" = TRUE)`)
+		}
+		if q.MinorOnly {
+			and = append(and, `(i."minor" = TRUE)`)
 		}
 	}
 

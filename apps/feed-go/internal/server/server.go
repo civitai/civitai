@@ -302,6 +302,11 @@ type Server struct {
 	// by hydrate.MissCompute.MetricsFullWait). Off, it is the `metrics-miss-failed` fallback, as
 	// before. Never in the shadow or the Go-first probe.
 	AsPostsMetricsFullWait bool
+	// AsPostsHydrateEmptyRetry is FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY (default off): on the public
+	// gallery route, a feed page whose ids the replica hydrates none of is read once more after a pause
+	// (feed.WithHydrateRetry, counted in feed_go_feed_hydrate_retry_total), and a second empty read is
+	// Node's empty page with the feed's cursor. Off, it is the `feed-hydrate-empty` fallback.
+	AsPostsHydrateEmptyRetry bool
 	// Fallback serves what this service does not (a reverse proxy to the Node app). Required to serve
 	// public traffic; nil only in shadow-only deployments, where the public route is not exposed.
 	Fallback http.Handler
@@ -429,6 +434,16 @@ type Server struct {
 	// handed back (`v1-images-session-moderator`). Off, the public route behaves as before it existed;
 	// the shadow, which computes every cookie sample, is the same either way.
 	ServeV1ImagesSession bool
+	// ServeV1ImagesQueryToken is FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_BEARER): on the PUBLIC `/api/v1/images` route, a `?token=` with no
+	// Authorization header is read (auth.ImagesOptions.QueryToken): a principal-cache hit is decided as
+	// the same key in the header (a miss filled from the primary first, as the header key's miss is), a
+	// token that stands for no session is answered signed out, and everything else (a value with no
+	// ApiKey row, which may be the webhook token, included) is handed back under a
+	// `v1-images-query-token-*` reason, counted by class
+	// (feed_go_v1_images_query_token_total). Off, such a request is `bearer-query-token`, as before it
+	// existed. The shadow never sees one (the Node sampler does not sample a `?token=` request).
+	ServeV1ImagesQueryToken bool
 	// V1Fallback serves what the public `/api/v1/models` routes do not (a reverse proxy to the Node app
 	// that answers `/api/v1`, FEED_GO_V1_FALLBACK_URL: a different upstream from Fallback). The routes
 	// are mounted only when it is set.
@@ -691,6 +706,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	req := feed.Request{Input: in, Cap: cap, BannedSession: user != nil && user.Banned, BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries)}
 	if authorized {
 		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator}
+		req.ViewerUsername = user.Username
 	}
 	return req, user, nil
 }
@@ -905,7 +921,8 @@ func (s *Server) computeV1(ctx context.Context, r *http.Request) (*computed, err
 // A request carrying an API credential (any Authorization line, any non-empty `token` value: the
 // looser reading of v1ModelsPreflight) falls back `bearer-token` unless the images bearer switch of
 // this path is on (v1ImagesBearer); then the credential is decided as getApiAuthSession decides it
-// (auth.Resolver.ImagesCredential) and the page is read with runImageSearch's credentialViews: a
+// (auth.Resolver.ImagesCredentialWith, a `?token=` read only when serving with
+// ServeV1ImagesQueryToken: v1ImagesCredential) and the page is read with runImageSearch's credentialViews: a
 // full-scope personal key as its user's cookie session reads it, any other key with neither the
 // owner's nor the moderator's view but its user's id as the feed query's viewer (V1Request.Viewer and
 // SessionUserID).
@@ -930,7 +947,7 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		if !s.v1ImagesBearer(serving) || s.Resolver == nil {
 			return nil, fallback.New("bearer-token")
 		}
-		kv, err := s.Resolver.ImagesCredential(ctx, r)
+		kv, err := s.v1ImagesCredential(ctx, r, serving)
 		if err != nil {
 			return nil, err
 		}
@@ -1384,7 +1401,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return inner(hydrate.WithMetricsFullWait(ctx), r)
 		}
 	}
+	if s.AsPostsHydrateEmptyRetry {
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(feed.WithHydrateRetry(ctx, s.countHydrateRetry), r)
+		}
+	}
 	s.serve(w, r, EndpointAsPosts, Procedure, nil, fn)
+}
+
+// countHydrateRetry counts one gallery empty-hydrate retry's outcome.
+func (s *Server) countHydrateRetry(outcome string) {
+	if s.Metrics != nil {
+		s.Metrics.HydrateRetry.WithLabelValues(EndpointAsPosts, outcome).Inc()
+	}
 }
 
 // errModelGetAllOff is the `model-getall-off` fallback: the public model.getAll route with

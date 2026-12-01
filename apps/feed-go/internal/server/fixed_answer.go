@@ -82,6 +82,9 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.InfiniteServeInputEnvelope
 	case nodeanswer.TRPCMalformed:
 		return s.TRPCAnswerMalformed
+	case nodeanswer.GallerySort:
+		// Marked only with the port on (feed.GalleryPorts.UnmappedSorts).
+		return s.galleryPorts().UnmappedSorts
 	case nodeanswer.SearchMethod:
 		return s.SearchAnswerMethod
 	}
@@ -446,6 +449,9 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		e = infiniteNoInputError
 	case a.Kind == nodeanswer.TRPCMalformed:
 		// The app's status and code, this service's message (malformedAnswer).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.GallerySort && endpoint == EndpointAsPosts:
+		// The app's own BAD_REQUEST, message included (answerWithoutFeed's throwBadRequestError).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	default:
 		return false
