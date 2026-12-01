@@ -32,6 +32,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
+	"github.com/civitai/civitai/apps/feed-go/internal/heapdump"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
@@ -1252,6 +1253,12 @@ func run(log *slog.Logger) error {
 	log.Info("blocked-region requests answered here (451) instead of handed back", "FEED_GO_ANSWER_REGION_BLOCKED", cfg.AnswerRegionBlocked)
 	// pprof only on the internal listener, and only with FEED_GO_PPROF set (default off).
 	// OpenMetrics on request only with tracing on: the exemplars ride in that format alone.
+	// The heap-threshold dump (FEED_GO_HEAP_DUMP, default off): off, no goroutine, no series, no route.
+	if d := heapdump.Start(ctx, cfg.HeapDump, uint64(cfg.HeapDumpThresholdMiB)<<20, reg, log); d != nil {
+		srv.HeapDump = d.Handler()
+		log.Info("heap-threshold dump enabled on the internal listener", "addr", cfg.InternalAddr,
+			"path", heapdump.Path, "FEED_GO_HEAP_DUMP_THRESHOLD_MIB", cfg.HeapDumpThresholdMiB)
+	}
 	internal := server.InternalMux(srv, server.MetricsHandler(reg, tp != nil), cfg.Pprof)
 	if cfg.Pprof {
 		log.Info("pprof enabled on the internal listener", "addr", cfg.InternalAddr, "path", "/debug/pprof/")

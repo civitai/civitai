@@ -34,6 +34,7 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 |                                   | `POST /internal/shadow/model.getAll`                   | shadow comparison of `model.getAll` (DESIGN.md §15)                                                                                             |
 |                                   | `POST /internal/shadow/api/v1/models`, `…/models/id`   | shadow comparison of the REST model endpoints, body and response headers (DESIGN.md §16)                                                        |
 |                                   | `GET /debug/pprof/…`                                   | `net/http/pprof`, only with `FEED_GO_PPROF=true` (default off; DESIGN.md §10.2)                                                                 |
+|                                   | `GET /debug/heapdump/latest[/goroutine]`               | the heap-threshold dump's last heap (or goroutine) profile, only with `FEED_GO_HEAP_DUMP=true` (default off; 404 until a dump; "Heap-threshold dump" below, DESIGN.md §10.2) |
 
 A public route named in `FEED_GO_HANDBACK_OFF` (comma-separated endpoint labels: `as-posts`,
 `model-getall`, `infinite`, `v1-images`, `v1-models`, `v1-models-id`, `site-search`; default empty; set
@@ -339,6 +340,41 @@ I/O waits included (`decode hydrate` covers its Redis and Postgres round trips),
 `/metrics` carries, next to `process_cpu_seconds_total` and the default Go series, the runtime's CPU
 classes and GC families (`go_cpu_classes_*`: GC, scavenger, idle and user CPU seconds; `go_gc_*`), a
 fixed set the runtime defines.
+
+### Heap-threshold dump
+
+A transient live-heap spike is gone before anyone can pull `/debug/pprof/heap` by hand.
+`FEED_GO_HEAP_DUMP=true` (default off) starts a watcher that samples the live heap once a second
+(runtime/metrics `/gc/heap/live:bytes`, the series behind `go_gc_heap_live_bytes`; no stop-the-world)
+and, the first time it is above `FEED_GO_HEAP_DUMP_THRESHOLD_MIB` (default 250; with the switch on it
+must be a positive integer or startup refuses it), writes the heap profile and the goroutine profile
+(`debug=0`) in memory. At most one dump per process per hour; a later dump replaces the earlier one
+(`internal/heapdump`). Off, no goroutine, no series and no route exist.
+
+Each dump is read two ways, neither needing an exec into the pod nor any credential:
+
+- **Endpoint** (internal listener only; the public listener never routes it, `internal/server/heapdump_mux_test.go`):
+
+  ```bash
+  kubectl -n <ns> port-forward pod/<pod> 9090:9090
+  curl -sSfo heap.pb.gz http://localhost:9090/debug/heapdump/latest            # 404 until a dump
+  curl -sSfo goroutine.pb.gz http://localhost:9090/debug/heapdump/latest/goroutine
+  go tool pprof -sample_index=inuse_space -top heap.pb.gz
+  go tool pprof -http=:0 heap.pb.gz
+  ```
+
+  The response headers `X-Heap-Dump-At` and `X-Heap-Dump-Live-Bytes` say when and at what live heap
+  it fired. The dump lives in process memory: a restart loses it, so read it before the pod goes.
+- **Log line**: one `heap dump taken` line (level WARN) per dump, with `at`, `live_heap_bytes`,
+  `threshold_bytes`, `heap_profile_bytes`, `goroutine_profile_bytes` and, when the base64 is at most
+  192 KiB, `heap_profile_b64` (decode with `base64 -d > heap.pb.gz`); over that cap it carries
+  `heap_profile_b64_omitted` instead and the profile is on the endpoint only.
+
+Metrics: `feed_go_heap_dumps_total{result=taken|skipped_rate_limited|error}` (pre-initialised at 0
+with the switch on; `skipped_rate_limited` counts a crossing of the threshold inside the hour, once per
+crossing, not once per sample) and `feed_go_heap_dump_last_live_bytes`. The heap profile's in-use
+figures are as of a recent completed GC (up to two cycles old, per `runtime/pprof`); the watcher does
+not force a GC, which would record the heap after the spiking request ended.
 
 Benchmarks (run by the `feed-go benchmarks (allocs/op gate)` job of `.github/workflows/feed-go.yml`,
 on a dispatch): `BenchmarkRoute/{as-posts,infinite,model-getall}` is one served signed-in request per

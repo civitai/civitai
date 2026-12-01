@@ -87,6 +87,14 @@ type Config struct {
 	// Pprof is FEED_GO_PPROF (default off): serve net/http/pprof under /debug/pprof/ on the internal
 	// listener only (never the public one).
 	Pprof bool
+	// HeapDump is FEED_GO_HEAP_DUMP (default off): take one heap profile when the live heap crosses
+	// HeapDumpThresholdMiB, at most once an hour, served on the internal listener at
+	// /debug/heapdump/latest and logged (internal/heapdump). Off, nothing is started or mounted.
+	HeapDump bool
+	// HeapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB (default 250): the live heap, MiB, above
+	// which HeapDump takes its profile. With HeapDump on, a set value that is not a positive integer
+	// refuses to start.
+	HeapDumpThresholdMiB int
 	// ServeModelGetAll is FEED_GO_SERVE_MODEL_GETALL (default off): compute `model.getAll` on the public
 	// route (`/api/trpc/model.getAll`). Off, every request there is the `model-getall-off` fallback,
 	// proxied to the Node app unchanged.
@@ -862,6 +870,9 @@ func Load() (*Config, error) {
 	if c.DatabaseURL == "" {
 		return nil, errors.New("DATAPACKET_DATABASE_RO_URL, DATABASE_REPLICA_URL or DATABASE_URL is required")
 	}
+	if c.HeapDumpThresholdMiB, err = heapDumpThresholdMiB(c.HeapDump); err != nil {
+		return nil, err
+	}
 	if c.EvalCapture {
 		c.EvalClickHouseURL = os.Getenv("FEED_GO_EVAL_CLICKHOUSE_URL")
 		c.EvalClickHouseUser = os.Getenv("FEED_GO_EVAL_CLICKHOUSE_USER")
@@ -1096,6 +1107,30 @@ func primaryWrites(w hydrate.WriteSet) []string {
 		}
 	}
 	return out
+}
+
+// DefaultHeapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB's default.
+const DefaultHeapDumpThresholdMiB = 250
+
+// heapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB: the default when unset; with the switch on,
+// a set value must be a positive integer (a typo must not arm the dump at a threshold nobody chose).
+// With the switch off the value is unused and never refuses a start.
+func heapDumpThresholdMiB(on bool) (int, error) {
+	if !on || on { // STUB: red-first commit
+		return 0, nil
+	}
+	v := strings.TrimSpace(os.Getenv("FEED_GO_HEAP_DUMP_THRESHOLD_MIB"))
+	if v == "" {
+		return DefaultHeapDumpThresholdMiB, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		if on {
+			return 0, fmt.Errorf("FEED_GO_HEAP_DUMP_THRESHOLD_MIB=%q: want a positive integer (MiB)", v)
+		}
+		return DefaultHeapDumpThresholdMiB, nil
+	}
+	return n, nil
 }
 
 func boolEnv(k string, def bool) bool {

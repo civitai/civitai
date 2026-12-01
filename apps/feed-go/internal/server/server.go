@@ -192,6 +192,9 @@ type Server struct {
 	// Version is this binary's release (main.version), sent as VersionHeader on every public answer
 	// (PublicMux). Empty, the header is not sent.
 	Version string
+	// HeapDump serves the heap-threshold dump (heapdump.Dumper.Handler) on the internal listener only;
+	// nil (FEED_GO_HEAP_DUMP off) mounts nothing.
+	HeapDump http.Handler
 	// Readiness answers the internal /readyz (the zero value is ready); Drain fails it at shutdown.
 	Readiness Readiness
 	Resolver  *auth.Resolver
