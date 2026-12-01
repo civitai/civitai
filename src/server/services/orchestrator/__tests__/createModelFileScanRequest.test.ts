@@ -801,7 +801,10 @@ describe('createImageIngestionRequest', () => {
     ],
     [true, [['imageScanning', 'image']]],
   ])('repeats the per-frame steps over video frames (flag %s)', async (flagOn, templates) => {
-    mockIsFlipt.mockResolvedValue(flagOn);
+    // The spread step has its own suite below.
+    mockIsFlipt.mockImplementation(async (flag: string) =>
+      flag === 'video-scan-spread-frames' ? false : flagOn
+    );
     await createImageIngestionRequest({ imageId: 1, url: 'video-key', type: 'video' });
     const steps = submittedSteps() as Array<{
       $type: string;
@@ -880,8 +883,29 @@ describe('createImageIngestionRequest video frame sampling', () => {
       maxFrames: 50,
     },
   };
-  const SAMPLES = 100;
-  const lastSampleSeconds = ({ frameRate }: FrameInput) => (SAMPLES - 1) / frameRate;
+  const MAX_SPREAD_FRAMES = 100;
+  const MAX_UPLOAD_SECONDS = 245;
+  // ffmpeg samples at k / frameRate and may emit one frame past duration * frameRate.
+  const framesEmitted = ({ frameRate }: FrameInput, duration: number) =>
+    Math.floor(duration * frameRate) + 1;
+  const lastSampleSeconds = (input: FrameInput, duration: number) =>
+    (framesEmitted(input, duration) - 1) / input.frameRate;
+  // The spread's hard limits: no sample dropped as a near-duplicate, none past the 100-frame cap.
+  const expectEverySampleKeptWithinCap = (input: FrameInput, duration: number) => {
+    expect(input.uniqueThreshold).toBe(1);
+    expect(input.maxFrames).toBe(MAX_SPREAD_FRAMES);
+    expect(framesEmitted(input, duration)).toBeLessThanOrEqual(MAX_SPREAD_FRAMES);
+  };
+  const expectFallbackSpread = () => {
+    const [first, spread] = extractions();
+    expect(first).toEqual(todaysFirstExtraction);
+    expect(spread.name).toBe('videoFramesSpread');
+    expectEverySampleKeptWithinCap(spread.input, MAX_UPLOAD_SECONDS);
+    expect(lastSampleSeconds(spread.input, MAX_UPLOAD_SECONDS)).toBeGreaterThanOrEqual(
+      MAX_UPLOAD_SECONDS * 0.95
+    );
+    expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
+  };
   const durationLog = () =>
     mockLogToAxiom.mock.calls
       .map(([entry]) => entry)
@@ -936,11 +960,10 @@ describe('createImageIngestionRequest video frame sampling', () => {
       expect(spread.name).toBe('videoFramesSpread');
       expect(spread.input.frameRate).toBeGreaterThan(0);
       expect(spread.input.frameRate).toBeLessThan(1);
-      expect(lastSampleSeconds(spread.input)).toBeGreaterThanOrEqual(duration * 0.9);
-      expect(lastSampleSeconds(spread.input)).toBeLessThanOrEqual(duration);
-      // No sample is dropped: none is MORE than 100% similar, and the cap clears the count.
-      expect(spread.input.uniqueThreshold).toBe(1);
-      expect(spread.input.maxFrames).toBeGreaterThan(SAMPLES);
+      const walked = Math.min(duration, 60 * 60);
+      expect(lastSampleSeconds(spread.input, walked)).toBeGreaterThanOrEqual(walked * 0.95);
+      expect(lastSampleSeconds(spread.input, walked)).toBeLessThanOrEqual(walked);
+      expectEverySampleKeptWithinCap(spread.input, walked);
       expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
       expect(mockInvokeVideoMetadata).toHaveBeenCalledWith(
         expect.objectContaining({ body: { video: expect.stringContaining('video-key') } })
@@ -952,7 +975,7 @@ describe('createImageIngestionRequest video frame sampling', () => {
     reportedDuration(30);
     probedDuration(240);
     await submitVideo();
-    expect(lastSampleSeconds(extractions()[1].input)).toBeGreaterThanOrEqual(240 * 0.9);
+    expect(lastSampleSeconds(extractions()[1].input, 240)).toBeGreaterThanOrEqual(240 * 0.95);
 
     mockSubmitWorkflow.mockClear();
     reportedDuration(240);
@@ -972,37 +995,34 @@ describe('createImageIngestionRequest video frame sampling', () => {
     ['missing', undefined],
     ['zero', '00:00:00'],
     ['not a TimeSpan', '240'],
-  ])(
-    'falls back to the single 1fps extraction when the probed duration is %s',
-    async (_, duration) => {
-      reportedDuration(240);
-      probedDuration(duration);
-      await submitVideo();
+  ])('spreads at the fallback spacing when the probed duration is %s', async (_, duration) => {
+    reportedDuration(30);
+    probedDuration(duration);
+    await submitVideo();
 
-      expect(extractions()).toEqual([todaysFirstExtraction]);
-    }
-  );
+    expectFallbackSpread();
+  });
 
-  it('falls back to the single 1fps extraction when the probe fails', async () => {
-    reportedDuration(240);
+  it('spreads at the fallback spacing when the probe fails', async () => {
+    reportedDuration(30);
     mockInvokeVideoMetadata.mockResolvedValueOnce({ data: undefined, error: { detail: 'bad' } });
     await submitVideo();
-    expect(extractions()).toEqual([todaysFirstExtraction]);
+    expectFallbackSpread();
 
     mockSubmitWorkflow.mockClear();
     mockInvokeVideoMetadata.mockRejectedValueOnce(new Error('connection reset'));
     await submitVideo();
-    expect(extractions()).toEqual([todaysFirstExtraction]);
+    expectFallbackSpread();
   });
 
-  it('falls back to the single 1fps extraction when the probe passes its deadline', async () => {
-    reportedDuration(240);
+  it('spreads at the fallback spacing when the probe passes its deadline', async () => {
+    reportedDuration(30);
     mockInvokeVideoMetadata.mockReturnValueOnce(new Promise(() => undefined));
     const submitted = submitVideo();
     await vi.advanceTimersByTimeAsync(10_000);
     await submitted;
 
-    expect(extractions()).toEqual([todaysFirstExtraction]);
+    expectFallbackSpread();
   });
 
   it('keeps the first extraction unchanged and bounds the rate for a very long probe', async () => {

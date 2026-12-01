@@ -26,6 +26,7 @@ import { hashContent } from '~/server/services/entity-moderation.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { videoDurationSeconds } from '~/server/services/blocks/block-collection-item-fields';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
+import { constants } from '~/server/common/constants';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import { EntityModerationStatus, ModelHashType, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
@@ -81,23 +82,27 @@ export function imageIngestionLogName(useImageScanning: boolean) {
 type MediaUrlRef = { $ref: string; path: string };
 
 const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
-const SPREAD_FRAME_SAMPLES = 100;
+// The spread extraction never returns more frames than this.
+const SPREAD_MAX_FRAMES = 100;
+// ffmpeg can emit one frame past the count its rate asks for, so the rate asks for one fewer.
+const SPREAD_FRAME_SAMPLES = SPREAD_MAX_FRAMES - 1;
 // Keeps every spread sample: the extractor drops a frame only when it is MORE than
-// uniqueThreshold similar to a kept one, and ffmpeg can emit one frame past the sample count.
-const SPREAD_FRAME_EXTRACTION = {
-  uniqueThreshold: 1,
-  maxFrames: SPREAD_FRAME_SAMPLES + 1,
-} as const;
+// uniqueThreshold similar to a kept one, or past maxFrames.
+const SPREAD_FRAME_EXTRACTION = { uniqueThreshold: 1, maxFrames: SPREAD_MAX_FRAMES } as const;
+// With no measured duration, the samples are spaced for the longest video an upload may be.
+const SPREAD_FALLBACK_DURATION_SECONDS = constants.mediaUpload.maxVideoDurationSeconds;
 // Bounds the spread for an implausible duration.
 const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
 
 /**
- * frameRate for a second extraction spread evenly across a video of this length, or undefined
- * when the length is unknown or the first extraction already reaches the end at its own rate.
+ * frameRate for a second extraction spread evenly across a video of this length, at the fallback
+ * spacing when the length is unknown, or undefined when the first extraction already walks to the
+ * end at its own rate.
  */
 export function spreadFrameRate(durationSeconds: number | undefined): number | undefined {
-  if (durationSeconds === undefined || !Number.isFinite(durationSeconds)) return undefined;
-  if (durationSeconds * VIDEO_FRAME_EXTRACTION.frameRate <= SPREAD_FRAME_SAMPLES) return undefined;
+  if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
+    return SPREAD_FRAME_SAMPLES / SPREAD_FALLBACK_DURATION_SECONDS;
+  if (durationSeconds * VIDEO_FRAME_EXTRACTION.frameRate <= SPREAD_MAX_FRAMES) return undefined;
   return SPREAD_FRAME_SAMPLES / Math.min(durationSeconds, SPREAD_MAX_DURATION_SECONDS);
 }
 
@@ -122,7 +127,7 @@ async function storedVideoDuration(imageId: number) {
 async function probedVideoDuration(imageId: number, url: string) {
   const startedAt = Date.now();
   const [probed, reportedSeconds] = await Promise.all([
-    // A probe error costs the spread step, never the scan submit.
+    // A probe error leaves the spread at its fallback spacing; it never fails the scan submit.
     probeVideoDimensions(url).catch(() => null),
     storedVideoDuration(imageId),
   ]);
