@@ -417,7 +417,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'ModelVersion.licensingFeePaidByInvoice',
       // Restricted licensing roots, migration 20271121150000_licensing_root_restricted (manual apply).
       'LicensingRoot.restricted',
-      // Crucible starting images, migration 20271231120000_crucible_starting_images (manual apply).
+      // Crucible starting images, migration 20271231170000_crucible_starting_images (manual apply).
       'Crucible.startingImageMode',
       'Crucible.startingImageNsfwLevel',
       'CrucibleEntry.referenceVerdict',
