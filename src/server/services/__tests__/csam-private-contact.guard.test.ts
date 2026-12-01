@@ -28,7 +28,7 @@ function files(dir: string): string[] {
 
 const found = files(ROOT)
   .filter((file) => NEEDLES.some((needle) => readFileSync(file, 'utf8').includes(needle)))
-  .map((file) => relative(ROOT, file));
+  .map((file) => relative(ROOT, file).replace(/\\/g, '/'));
 
 describe('the CSAM private contact stays on the server', () => {
   it('finds the server module and the env key (control: the walk can see them)', () => {
@@ -42,5 +42,15 @@ describe('the CSAM private contact stays on the server', () => {
 
   it('is named by no file outside the server layer, its env files and tests', () => {
     expect(found.filter((rel) => !ALLOWED(rel))).toEqual([]);
+  });
+
+  it('is never declared as a NEXT_PUBLIC_ variable in any env schema', () => {
+    const schemas = found.filter((rel) => rel.startsWith('src/env/'));
+    expect(schemas).toContain('src/env/server-schema.ts');
+    for (const rel of schemas)
+      expect(
+        readFileSync(join(ROOT, rel), 'utf8').includes('NEXT_PUBLIC_CSAM_PRIVATE_CONTACT'),
+        rel
+      ).toBe(false);
   });
 });
