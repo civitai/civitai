@@ -153,9 +153,11 @@ describe('CreatorCardSimple with a video profile background', () => {
   });
 });
 
+// Policy from civitai/civitai#11062 (hq:creator_card_animated_kpj7): purchased animated cosmetics
+// animate whatever Autoplay GIFs says; only video backgrounds follow it.
 describe('CreatorCardSimple with an animated image profile background', () => {
-  // A GIF/WebP background has type 'image' and no video metadata, so EdgeMedia2's own default is
-  // "still" whatever the setting says; the card has to pass the setting through.
+  // A GIF/WebP background has type 'image' and no video metadata, so EdgeMedia2 defaults it to
+  // still when Autoplay GIFs is off; the card passes anim explicitly to keep it animated.
   async function renderImageBackgroundCard() {
     await renderAtViewport(
       <IntersectionObserverProvider>
@@ -201,7 +203,7 @@ describe('CreatorCardSimple with an animated image profile background', () => {
 });
 
 // Avatar cosmetics bought in the shop (frame, animated badge) play whatever the Autoplay GIFs
-// setting says; only a caller's explicit autoplayAnimations={false} stills them.
+// setting says (civitai/civitai#11062); only a caller's explicit autoplayAnimations={false} stills them.
 describe('UserAvatarSimple animated cosmetics', () => {
   const FRAME = '11111111-1111-4111-8111-111111111111';
   const BADGE = '22222222-2222-4222-8222-222222222222';
